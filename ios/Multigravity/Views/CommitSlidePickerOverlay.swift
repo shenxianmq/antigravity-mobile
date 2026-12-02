@@ -175,7 +175,9 @@ public struct CommitSlidePickerOverlay: View {
                                 RoundedRectangle(cornerRadius: 8, style: .continuous)
                                     .stroke(isHovered ? Color.primary.opacity(0.25) : Color.clear, lineWidth: 1)
                             )
+                            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                         }
+                        .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                         .buttonStyle(.plain)
                     }
                 }
