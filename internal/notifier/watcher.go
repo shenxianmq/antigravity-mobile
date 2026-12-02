@@ -14,6 +14,8 @@ import (
 const (
 	actionNotifyCooldown          = 20 * time.Second
 	pendingApprovalPollTTL        = 2 * time.Hour
+	defaultBgTextWaitTTL          = 10 * time.Minute
+	defaultBgWaitMaxTTL           = 2 * time.Hour
 	watcherAlertQueueSize         = 64
 	watcherAlertWorkers           = 4
 	watcherDetailFetchConcurrency = 4
@@ -25,6 +27,8 @@ type sessionTrackingState struct {
 	lastSteps             int
 	title                 string
 	waitingForBackground  bool
+	waitingBgSince        time.Time
+	waitingBgProgressSig  string
 	pendingApprovalKey    string
 	pendingApprovalSince  time.Time
 	fetchRetryCount       int
@@ -50,6 +54,8 @@ type Watcher struct {
 	cacheGuardInterval time.Duration
 	stallThreshold     time.Duration
 	stallBgThreshold   time.Duration
+	bgTextWaitTTL      time.Duration
+	bgWaitMaxTTL       time.Duration
 	nowFunc            func() time.Time
 }
 
@@ -87,6 +93,20 @@ func (w *Watcher) effectiveStallBgThreshold() time.Duration {
 		return 0
 	}
 	return time.Duration(mins) * time.Minute
+}
+
+func (w *Watcher) effectiveBgTextWaitTTL() time.Duration {
+	if w != nil && w.bgTextWaitTTL > 0 {
+		return w.bgTextWaitTTL
+	}
+	return defaultBgTextWaitTTL
+}
+
+func (w *Watcher) effectiveBgWaitMaxTTL() time.Duration {
+	if w != nil && w.bgWaitMaxTTL > 0 {
+		return w.bgWaitMaxTTL
+	}
+	return defaultBgWaitMaxTTL
 }
 
 func hasActiveBackgroundCommand(tasks []proxy.RunningTaskItem) bool {
@@ -345,6 +365,8 @@ type watcherDetailJob struct {
 	prevStatus               string
 	prevSteps                int
 	wasWaitingBg             bool
+	waitingBgSince           time.Time
+	waitingBgProgressSig     string
 	prevPendingApprovalKey   string
 	prevPendingApprovalSince time.Time
 	prevRetries              int
@@ -495,6 +517,8 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 			prev.pendingApprovalKey = ""
 			prev.pendingApprovalSince = time.Time{}
 			prev.waitingForBackground = false
+			prev.waitingBgSince = time.Time{}
+			prev.waitingBgProgressSig = ""
 			prev.lastStatus = status
 			prev.lastSteps = steps
 			if title != "" && title != MsgUntitledSession {
@@ -533,6 +557,8 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 		prevStatus := prev.lastStatus
 		prevSteps := prev.lastSteps
 		wasWaitingBg := prev.waitingForBackground
+		waitingBgSince := prev.waitingBgSince
+		waitingBgProgressSig := prev.waitingBgProgressSig
 		prevPendingKey := prev.pendingApprovalKey
 		prevPendingSince := prev.pendingApprovalSince
 		prevRetries := prev.fetchRetryCount
@@ -585,6 +611,8 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 			prevStatus:               prevStatus,
 			prevSteps:                prevSteps,
 			wasWaitingBg:             wasWaitingBg,
+			waitingBgSince:           waitingBgSince,
+			waitingBgProgressSig:     waitingBgProgressSig,
 			prevPendingApprovalKey:   prevPendingKey,
 			prevPendingApprovalSince: prevPendingSince,
 			prevRetries:              prevRetries,
@@ -639,12 +667,19 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 		fetchErr := results[idx].err
 
 		nextWaitingBg := job.wasWaitingBg
+		nextWaitingBgSince := job.waitingBgSince
+		nextWaitingBgSig := job.waitingBgProgressSig
 		nextRetries := job.prevRetries
 		nextPendingKey := job.prevPendingApprovalKey
 		nextPendingSince := job.prevPendingApprovalSince
 		nextCacheGuardCheckAt := job.lastCacheGuardCheckAt
 		nextProgressAt := job.lastProgressAt
 		nextProgressSig := job.lastProgressSig
+		clearWaitingBg := func() {
+			nextWaitingBg = false
+			nextWaitingBgSince = time.Time{}
+			nextWaitingBgSig = ""
+		}
 		setPending := func(key string) {
 			nextPendingKey = key
 			if key == "" {
@@ -656,7 +691,7 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 
 		if status == "CASCADE_RUN_STATUS_RUNNING" {
 			runningCount++
-			nextWaitingBg = false
+			clearWaitingBg()
 			nextRetries = 0
 			if fetchErr == nil && details != nil {
 				curPendingKey := approvalKeyForDetails(details)
@@ -840,13 +875,15 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 							setPending("")
 						}
 						nextWaitingBg = true
+						nextWaitingBgSince = now
+						nextWaitingBgSig = progressSignatureForDetails(steps, details)
 						runningCount++
 						if hasLive {
 							w.dispatchLiveUpdate(details)
 						}
 					} else {
 						setPending("")
-						nextWaitingBg = false
+						clearWaitingBg()
 						cid, dTitle, totalSteps := id, details.Title, details.TotalSteps
 						if hasAlert && !w.dispatchAlert(func() { _ = w.notifier.NotifyCompleted(cid, dTitle, totalSteps) }) {
 							enqueued = false
@@ -872,8 +909,29 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 			}
 		} else if job.wasWaitingBg {
 			// Session was waiting for background task or transitional step to finish while in IDLE
+			emitLiveEndIfActive := func(dTitle string, totalSteps int) {
+				if !hasLive {
+					return
+				}
+				la := w.notifier.LiveActivity()
+				w.notifier.mu.RLock()
+				hasHubLiveEnd := w.notifier.hubLiveEnd != nil
+				w.notifier.mu.RUnlock()
+				if (la != nil && la.IsActive()) || hasHubLiveEnd {
+					cid := id
+					if dTitle == "" || dTitle == MsgUntitledSession {
+						dTitle = title
+					}
+					if totalSteps <= 0 {
+						totalSteps = steps
+					}
+					_ = w.dispatchAlert(func() {
+						w.notifier.EmitLiveEnd(context.Background(), cid, dTitle, "COMPLETED", totalSteps)
+					})
+				}
+			}
 			if fetchErr == nil && details != nil {
-				inProgress, _ := IsCascadeInProgress(details, job.hasSubagent)
+				inProgress, reason := IsCascadeInProgress(details, job.hasSubagent)
 				if !inProgress {
 					enqueued := true
 					slog.Info(fmt.Sprintf("[Watcher] ✅ 会话 %s 后台任务已完成", shortID(id)))
@@ -924,7 +982,7 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 						runningCount++
 						continue
 					}
-					nextWaitingBg = false
+					clearWaitingBg()
 				} else {
 					if job.prevPendingApprovalKey != "" && approvalKeyForDetails(details) == "" {
 						if hasAlert {
@@ -933,10 +991,41 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 						}
 						setPending("")
 					}
-					runningCount++ // Still waiting, keep scan frequency fast (1500ms)
-					if hasLive {
-						w.dispatchLiveUpdate(details)
+					curBgSig := progressSignatureForDetails(steps, details)
+					if nextWaitingBgSince.IsZero() || steps > job.prevSteps || (nextWaitingBgSig != "" && curBgSig != nextWaitingBgSig) {
+						nextWaitingBgSince = now
+						nextWaitingBgSig = curBgSig
+					} else if nextWaitingBgSig == "" {
+						nextWaitingBgSig = curBgSig
 					}
+
+					hasActiveStep, _ := hasActiveCurrentTurnStep(details.Steps)
+					hasConcreteActivity := proxy.HasActiveNonDaemonTasks(details.RunningTasks) || job.hasSubagent || hasActiveStep
+					waitLimit := w.effectiveBgWaitMaxTTL()
+					waitKind := "max"
+					if !hasConcreteActivity {
+						waitLimit = w.effectiveBgTextWaitTTL()
+						waitKind = "heuristic"
+					}
+					stalled := now.Sub(nextWaitingBgSince)
+					if waitLimit > 0 && stalled >= waitLimit {
+						slog.Info(fmt.Sprintf("[Watcher] ⏱️ 会话 %s 后台等待超时退出 (%s, 无进展 %s, 原因: %s)", shortID(id), waitKind, stalled.Round(time.Second), reason))
+						clearWaitingBg()
+						emitLiveEndIfActive(details.Title, details.TotalSteps)
+					} else {
+						runningCount++ // Still waiting, keep scan frequency fast (1500ms)
+						if hasLive {
+							w.dispatchLiveUpdate(details)
+						}
+					}
+				}
+			} else {
+				if nextWaitingBgSince.IsZero() || steps > job.prevSteps {
+					nextWaitingBgSince = now
+				} else if maxTTL := w.effectiveBgWaitMaxTTL(); maxTTL > 0 && now.Sub(nextWaitingBgSince) >= maxTTL {
+					slog.Info(fmt.Sprintf("[Watcher] ⏱️ 会话 %s 后台等待超时退出 (fetch_error, 无进展 %s)", shortID(id), now.Sub(nextWaitingBgSince).Round(time.Second)))
+					clearWaitingBg()
+					emitLiveEndIfActive(title, steps)
 				}
 			}
 		} else if job.prevPendingApprovalKey != "" {
@@ -1004,6 +1093,8 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 			prev.lastUpdated = now
 		}
 		prev.waitingForBackground = nextWaitingBg
+		prev.waitingBgSince = nextWaitingBgSince
+		prev.waitingBgProgressSig = nextWaitingBgSig
 		prev.pendingApprovalKey = nextPendingKey
 		prev.pendingApprovalSince = nextPendingSince
 		prev.fetchRetryCount = nextRetries

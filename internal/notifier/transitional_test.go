@@ -208,3 +208,144 @@ func TestIsCascadeInProgress(t *testing.T) {
 		t.Errorf("expected inProgress=true when a non-daemon background task notice precedes a short reply")
 	}
 }
+
+func TestIsCascadeInProgress_StaleAndResolvedTasks(t *testing.T) {
+	t.Run("ignores prior turn RUNNING and PENDING steps after newer USER_INPUT", func(t *testing.T) {
+		details := &proxy.TrajectoryDetails{
+			Steps: []proxy.TrajectoryStep{
+				{Type: "CORTEX_STEP_TYPE_USER_INPUT", Status: "CORTEX_STEP_STATUS_DONE"},
+				{Type: "CORTEX_STEP_TYPE_RUN_COMMAND", Status: "CORTEX_STEP_STATUS_RUNNING"},
+				{Type: "CORTEX_STEP_TYPE_RUN_COMMAND", Status: "CORTEX_STEP_STATUS_PENDING"},
+				{Type: "CORTEX_STEP_TYPE_USER_INPUT", Status: "CORTEX_STEP_STATUS_DONE"},
+				{
+					Type:            "CORTEX_STEP_TYPE_PLANNER_RESPONSE",
+					Status:          "CORTEX_STEP_STATUS_DONE",
+					PlannerResponse: &proxy.TrajectoryPlannerResponse{Response: "新的一轮已经处理完。"},
+				},
+			},
+		}
+		if inProgress, reason := IsCascadeInProgress(details, false); inProgress {
+			t.Fatalf("expected inProgress=false for stale prior-turn RUNNING/PENDING steps, got true (%s)", reason)
+		}
+	})
+
+	t.Run("ignores current turn RUNNING step resolved by SYSTEM_MESSAGE finished or canceled", func(t *testing.T) {
+		details := &proxy.TrajectoryDetails{
+			Steps: []proxy.TrajectoryStep{
+				{Type: "CORTEX_STEP_TYPE_USER_INPUT", Status: "CORTEX_STEP_STATUS_DONE"},
+				{
+					Type:    "CORTEX_STEP_TYPE_RUN_COMMAND",
+					Status:  "CORTEX_STEP_STATUS_RUNNING",
+					Content: "Tool is running as a background task with task id: c/task-21",
+				},
+				{
+					Type:   "CORTEX_STEP_TYPE_SYSTEM_MESSAGE",
+					Status: "CORTEX_STEP_STATUS_DONE",
+					SystemMessage: &struct {
+						Content string `json:"content"`
+						Message string `json:"message,omitempty"`
+					}{
+						Content: `Task id "c/task-21" finished with result: Command exited with code 0.`,
+					},
+				},
+				{
+					Type:            "CORTEX_STEP_TYPE_PLANNER_RESPONSE",
+					Status:          "CORTEX_STEP_STATUS_DONE",
+					PlannerResponse: &proxy.TrajectoryPlannerResponse{Response: "好了。"},
+				},
+			},
+		}
+		if inProgress, reason := IsCascadeInProgress(details, false); inProgress {
+			t.Fatalf("expected inProgress=false when RUNNING task received finished SYSTEM_MESSAGE, got true (%s)", reason)
+		}
+
+		// Also verify canceled notification
+		details.Steps[2].SystemMessage.Content = `Task id "c/task-21" was canceled with result: Canceled`
+		if inProgress, reason := IsCascadeInProgress(details, false); inProgress {
+			t.Fatalf("expected inProgress=false when RUNNING task received canceled SYSTEM_MESSAGE, got true (%s)", reason)
+		}
+	})
+
+	t.Run("Option B resolved when matching SYSTEM_MESSAGE arrives before latestIdx", func(t *testing.T) {
+		details := &proxy.TrajectoryDetails{
+			Steps: []proxy.TrajectoryStep{
+				{Type: "CORTEX_STEP_TYPE_USER_INPUT", Status: "CORTEX_STEP_STATUS_DONE"},
+				{
+					Type:    "CORTEX_STEP_TYPE_GENERIC",
+					Status:  "CORTEX_STEP_STATUS_DONE",
+					Content: "Tool is running as a background task with task id: c/task-88",
+				},
+				{
+					Type:    "CORTEX_STEP_TYPE_SYSTEM_MESSAGE",
+					Status:  "CORTEX_STEP_STATUS_DONE",
+					Content: `Task id "c/task-88" finished with result: ok`,
+				},
+				{
+					Type:            "CORTEX_STEP_TYPE_PLANNER_RESPONSE",
+					Status:          "CORTEX_STEP_STATUS_DONE",
+					PlannerResponse: &proxy.TrajectoryPlannerResponse{Response: "已核对无误。"},
+				},
+			},
+		}
+		if inProgress, reason := IsCascadeInProgress(details, false); inProgress {
+			t.Fatalf("expected inProgress=false after Option B task finished, got true (%s)", reason)
+		}
+	})
+
+	t.Run("Option B without explicit taskID resolved by any task completion SYSTEM_MESSAGE before latestIdx", func(t *testing.T) {
+		details := &proxy.TrajectoryDetails{
+			Steps: []proxy.TrajectoryStep{
+				{Type: "CORTEX_STEP_TYPE_USER_INPUT", Status: "CORTEX_STEP_STATUS_DONE"},
+				{
+					Type:    "CORTEX_STEP_TYPE_GENERIC",
+					Status:  "CORTEX_STEP_STATUS_DONE",
+					Content: "Tool is running as a background task. YOU MUST TAKE ONE OF THE FOLLOWING TWO ACTIONS.",
+				},
+				{
+					Type:    "CORTEX_STEP_TYPE_SYSTEM_MESSAGE",
+					Status:  "CORTEX_STEP_STATUS_DONE",
+					Content: `Task id "c/task-99" finished with result: ok`,
+				},
+				{
+					Type:            "CORTEX_STEP_TYPE_PLANNER_RESPONSE",
+					Status:          "CORTEX_STEP_STATUS_DONE",
+					PlannerResponse: &proxy.TrajectoryPlannerResponse{Response: "收尾完成。"},
+				},
+			},
+		}
+		if inProgress, reason := IsCascadeInProgress(details, false); inProgress {
+			t.Fatalf("expected inProgress=false when id-less Option B launch is followed by completion SYSTEM_MESSAGE, got true (%s)", reason)
+		}
+	})
+
+	t.Run("Option B stays inProgress if another launched task is still unresolved", func(t *testing.T) {
+		details := &proxy.TrajectoryDetails{
+			Steps: []proxy.TrajectoryStep{
+				{Type: "CORTEX_STEP_TYPE_USER_INPUT", Status: "CORTEX_STEP_STATUS_DONE"},
+				{
+					Type:    "CORTEX_STEP_TYPE_GENERIC",
+					Status:  "CORTEX_STEP_STATUS_DONE",
+					Content: "Tool is running as a background task with task id: c/task-1",
+				},
+				{
+					Type:    "CORTEX_STEP_TYPE_GENERIC",
+					Status:  "CORTEX_STEP_STATUS_DONE",
+					Content: "Tool is running as a background task with task id: c/task-2",
+				},
+				{
+					Type:    "CORTEX_STEP_TYPE_SYSTEM_MESSAGE",
+					Status:  "CORTEX_STEP_STATUS_DONE",
+					Content: `Task id "c/task-1" finished with result: ok`,
+				},
+				{
+					Type:            "CORTEX_STEP_TYPE_PLANNER_RESPONSE",
+					Status:          "CORTEX_STEP_STATUS_DONE",
+					PlannerResponse: &proxy.TrajectoryPlannerResponse{Response: "task-1 完了，继续看 task-2。"},
+				},
+			},
+		}
+		if inProgress, _ := IsCascadeInProgress(details, false); !inProgress {
+			t.Fatalf("expected inProgress=true while c/task-2 has not yet received completion SYSTEM_MESSAGE")
+		}
+	})
+}
