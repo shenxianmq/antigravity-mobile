@@ -32,6 +32,7 @@ public final class ModelSlidePickerState {
 
     public enum Layout {
         static let defaultRowHeight: CGFloat = 34
+        static let rightRowHeight: CGFloat = 38
         static let compactRowHeight: CGFloat = 30
         static let minRowHeight: CGFloat = 24
         static let defaultRowSpacing: CGFloat = 3
@@ -161,7 +162,7 @@ public final class ModelSlidePickerState {
         return min(preferred, max(Layout.minRowHeight, floor(maxRow)))
     }
 
-    public var rightRowHeight: CGFloat { Layout.defaultRowHeight }
+    public var rightRowHeight: CGFloat { Layout.rightRowHeight }
     public var rightRowSpacing: CGFloat { Layout.defaultRowSpacing }
 
     public var leftContentNeedsScroll: Bool {
@@ -233,6 +234,7 @@ public final class ModelSlidePickerState {
         if isInRightColumn, let rowIdx = hoveredRowIndex, let rightRect = rightCardRect(for: rowIdx) {
             if point.x < leftRect.maxX - Layout.columnLockHysteresis {
                 isInRightColumn = false
+                hoveredVariantIndex = nil
                 // Fall through to left column evaluation
             } else if point.x > rightRect.maxX + 64 || point.y < rightRect.minY - 56 || point.y > rightRect.maxY + 56 {
                 clearHover()
@@ -281,15 +283,13 @@ public final class ModelSlidePickerState {
         if leftHitRect.contains(point) {
             hasEnteredMenu = true
             isInRightColumn = false
+            hoveredVariantIndex = nil
             let localY = point.y - (leftRect.minY + Layout.cardPadding)
             let step = leftRowHeight + leftRowSpacing
             let idx = min(max(0, Int(floor(localY / step))), rows.count - 1)
             if hoveredRowIndex != idx {
                 hoveredRowIndex = idx
-                hoveredVariantIndex = rows[idx].defaultVariantIndex
                 selectionHaptic.selectionChanged()
-            } else if hoveredVariantIndex != rows[idx].defaultVariantIndex {
-                hoveredVariantIndex = rows[idx].defaultVariantIndex
             }
             return
         }
@@ -305,15 +305,26 @@ public final class ModelSlidePickerState {
         clearHover()
     }
 
+    public func preferredVariantIndex(for row: ModelPickerRow) -> Int {
+        if let activeIdx = row.variantsTopToBottom.firstIndex(where: {
+            $0.id.caseInsensitiveCompare(activeModelID) == .orderedSame
+        }) {
+            return activeIdx
+        }
+        return min(max(0, row.defaultVariantIndex), max(0, row.variantsTopToBottom.count - 1))
+    }
+
     public func endDrag(onSelect: (String) -> Void) {
         guard isPresented else { return }
         if let rowIdx = hoveredRowIndex, rows.indices.contains(rowIdx) {
             let row = rows[rowIdx]
             let variantIdx: Int
-            if let vIdx = hoveredVariantIndex, row.variantsTopToBottom.indices.contains(vIdx) {
+            if isInRightColumn,
+               let vIdx = hoveredVariantIndex,
+               row.variantsTopToBottom.indices.contains(vIdx) {
                 variantIdx = vIdx
             } else {
-                variantIdx = min(max(0, row.defaultVariantIndex), row.variantsTopToBottom.count - 1)
+                variantIdx = preferredVariantIndex(for: row)
             }
             if row.variantsTopToBottom.indices.contains(variantIdx) {
                 let chosen = row.variantsTopToBottom[variantIdx]
@@ -505,13 +516,13 @@ public struct ModelSlidePickerOverlay: View {
                     .transition(.opacity)
                 }
                 leftColumnCard(size: leftRect.size)
-                    .position(x: leftRect.midX, y: leftRect.midY)
                     .transition(
                         .asymmetric(
                             insertion: .opacity.combined(with: .scale(scale: 0.94, anchor: .bottomLeading)),
                             removal: .opacity
                         )
                     )
+                    .position(x: leftRect.midX, y: leftRect.midY)
 
                 // Right column: Thinking intensity Low -> Medium -> High -> Extra (top to bottom), Medium aligned to hovered row
                 if let hoveredIdx = state.hoveredRowIndex,
@@ -519,8 +530,8 @@ public struct ModelSlidePickerOverlay: View {
                    let rightRect = state.rightCardRect(for: hoveredIdx) {
                     let row = state.rows[hoveredIdx]
                     rightColumnCard(for: row, rowIndex: hoveredIdx, width: rightRect.width)
-                        .position(x: rightRect.midX, y: rightRect.midY)
                         .transition(.opacity.combined(with: .scale(scale: 0.95, anchor: .leading)))
+                        .position(x: rightRect.midX, y: rightRect.midY)
                 }
             }
             .zIndex(500)
@@ -543,17 +554,18 @@ public struct ModelSlidePickerOverlay: View {
                         onSelectModel(only.id)
                         state.dismiss()
                     } else if state.hoveredRowIndex == index {
-                        // Second tap on same family picks default (Medium)
-                        let defIdx = min(max(0, row.defaultVariantIndex), row.variantsTopToBottom.count - 1)
-                        if row.variantsTopToBottom.indices.contains(defIdx) {
+                        // Second tap on same family keeps current active variant if present, otherwise picks default
+                        let targetIdx = state.preferredVariantIndex(for: row)
+                        if row.variantsTopToBottom.indices.contains(targetIdx) {
                             UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                            onSelectModel(row.variantsTopToBottom[defIdx].id)
+                            onSelectModel(row.variantsTopToBottom[targetIdx].id)
                             state.dismiss()
                         }
                     } else {
                         UISelectionFeedbackGenerator().selectionChanged()
                         state.hoveredRowIndex = index
-                        state.hoveredVariantIndex = row.defaultVariantIndex
+                        state.hoveredVariantIndex = nil
+                        state.isInRightColumn = false
                     }
                 } label: {
                     HStack(spacing: 6) {
@@ -595,8 +607,10 @@ public struct ModelSlidePickerOverlay: View {
                         RoundedRectangle(cornerRadius: 8, style: .continuous)
                             .stroke(rowBorderColor(color: rowColor, isHovered: isHovered, isCurrentActive: isCurrentActive), lineWidth: isHovered ? 1.25 : 1)
                     )
+                    .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                 }
-                .buttonStyle(.plain)
+                .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .buttonStyle(SlidePickerRowButtonStyle())
                 .overlay(alignment: .top) {
                     if row.isGroupStart {
                         Rectangle()
@@ -632,10 +646,12 @@ public struct ModelSlidePickerOverlay: View {
     @ViewBuilder
     private func rightColumnCard(for row: ModelPickerRow, rowIndex: Int, width: CGFloat) -> some View {
         let rowColor = accentColor(for: row.providerKind)
+        let isRightColumnHovering = !state.isInteractiveTapMode && state.isInRightColumn && state.hoveredRowIndex == rowIndex
         VStack(alignment: .leading, spacing: state.rightRowSpacing) {
             ForEach(Array(row.variantsTopToBottom.enumerated()), id: \.element.id) { vIdx, variant in
-                let isHovered = state.hoveredRowIndex == rowIndex && state.hoveredVariantIndex == vIdx
+                let isHovered = isRightColumnHovering && state.hoveredVariantIndex == vIdx
                 let isCurrentActive = variant.id.caseInsensitiveCompare(state.activeModelID) == .orderedSame
+                let showActiveHighlight = isCurrentActive && !isRightColumnHovering
                 let label = row.usesEffortLabels ? variant.effortDisplayLabel : variant.label
 
                 Button {
@@ -658,14 +674,16 @@ public struct ModelSlidePickerOverlay: View {
                     .padding(.horizontal, 10)
                     .frame(maxWidth: .infinity)
                     .frame(height: state.rightRowHeight)
-                    .background(rowBackground(color: rowColor, isHovered: isHovered, isCurrentActive: isCurrentActive))
+                    .background(rowBackground(color: rowColor, isHovered: isHovered, isCurrentActive: showActiveHighlight))
                     .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                     .overlay(
                         RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .stroke(rowBorderColor(color: rowColor, isHovered: isHovered, isCurrentActive: isCurrentActive), lineWidth: isHovered ? 1.25 : 1)
+                            .stroke(rowBorderColor(color: rowColor, isHovered: isHovered, isCurrentActive: showActiveHighlight), lineWidth: isHovered ? 1.25 : 1)
                     )
+                    .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                 }
-                .buttonStyle(.plain)
+                .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .buttonStyle(SlidePickerRowButtonStyle())
             }
         }
         .padding(ModelSlidePickerState.Layout.cardPadding)
@@ -708,6 +726,18 @@ public struct ModelSlidePickerOverlay: View {
             return color.opacity(0.42)
         }
         return Color.clear
+    }
+}
+
+private struct SlidePickerRowButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(Color.primary.opacity(configuration.isPressed ? 0.08 : 0))
+                    .allowsHitTesting(false)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
     }
 }
 

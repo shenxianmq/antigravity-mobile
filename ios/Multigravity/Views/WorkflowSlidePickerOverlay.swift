@@ -246,7 +246,9 @@ public struct WorkflowSlidePickerOverlay: View {
                         RoundedRectangle(cornerRadius: 8, style: .continuous)
                             .stroke(isHovered ? Color.primary.opacity(0.32) : Color.clear, lineWidth: isHovered ? 1.25 : 1)
                     )
+                    .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                 }
+                .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                 .buttonStyle(.plain)
             } else {
                 ForEach(Array(state.quickTemplates.enumerated()), id: \.element.id) { index, item in
@@ -282,7 +284,9 @@ public struct WorkflowSlidePickerOverlay: View {
                             RoundedRectangle(cornerRadius: 8, style: .continuous)
                                 .stroke(isHovered ? Color.primary.opacity(0.32) : Color.clear, lineWidth: isHovered ? 1.25 : 1)
                         )
+                        .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                     }
+                    .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                     .buttonStyle(.plain)
                 }
             }

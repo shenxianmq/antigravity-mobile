@@ -312,6 +312,7 @@ class ModelSlidePickerState {
                 if (rightRect != null) {
                     if (point.x < leftRect.right - hysteresis) {
                         isInRightColumn = false
+                        hoveredVariantIndex = null
                     } else if (
                         point.x > rightRect.right + 64.dp.toPx() ||
                         point.y < rightRect.top - 56.dp.toPx() ||
@@ -363,14 +364,12 @@ class ModelSlidePickerState {
             if (leftHitRect.contains(point)) {
                 hasEnteredMenu = true
                 isInRightColumn = false
+                hoveredVariantIndex = null
                 val localY = point.y - (leftRect.top + pad)
                 val idx = floor(localY / leftStep).toInt().coerceIn(0, rows.lastIndex)
                 if (hoveredRowIndex != idx) {
                     hoveredRowIndex = idx
-                    hoveredVariantIndex = rows[idx].defaultVariantIndex
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                } else if (hoveredVariantIndex != rows[idx].defaultVariantIndex) {
-                    hoveredVariantIndex = rows[idx].defaultVariantIndex
                 }
                 return
             }
@@ -387,13 +386,25 @@ class ModelSlidePickerState {
         }
     }
 
+    fun preferredVariantIndex(row: ModelPickerRow): Int {
+        val activeIdx = row.variantsTopToBottom.indexOfFirst {
+            it.id.equals(activeModelId, ignoreCase = true)
+        }
+        if (activeIdx >= 0) return activeIdx
+        return row.defaultVariantIndex.coerceIn(0, row.variantsTopToBottom.lastIndex.coerceAtLeast(0))
+    }
+
     fun endDrag(onSelect: (String) -> Unit) {
         if (!isPresented) return
         val rowIdx = hoveredRowIndex
         if (rowIdx != null && rowIdx in rows.indices) {
             val row = rows[rowIdx]
-            val variantIdx = hoveredVariantIndex?.takeIf { it in row.variantsTopToBottom.indices }
-                ?: row.defaultVariantIndex.coerceIn(0, row.variantsTopToBottom.lastIndex)
+            val variantIdx = if (isInRightColumn) {
+                hoveredVariantIndex?.takeIf { it in row.variantsTopToBottom.indices }
+                    ?: preferredVariantIndex(row)
+            } else {
+                preferredVariantIndex(row)
+            }
             row.variantsTopToBottom.getOrNull(variantIdx)?.let { chosen ->
                 onSelect(chosen.id)
             }
@@ -544,8 +555,8 @@ fun ModelSlidePickerOverlay(
                                         state.dismiss()
                                     }
                                 } else if (state.hoveredRowIndex == index) {
-                                    val defIdx = row.defaultVariantIndex.coerceIn(0, row.variantsTopToBottom.lastIndex)
-                                    row.variantsTopToBottom.getOrNull(defIdx)?.let { chosen ->
+                                    val targetIdx = state.preferredVariantIndex(row)
+                                    row.variantsTopToBottom.getOrNull(targetIdx)?.let { chosen ->
                                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                         onSelectModel(chosen.id)
                                         state.dismiss()
@@ -553,7 +564,8 @@ fun ModelSlidePickerOverlay(
                                 } else {
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     state.hoveredRowIndex = index
-                                    state.hoveredVariantIndex = row.defaultVariantIndex
+                                    state.hoveredVariantIndex = null
+                                    state.isInRightColumn = false
                                 }
                             }
                         ) {
@@ -635,16 +647,17 @@ fun ModelSlidePickerOverlay(
                         IntOffset(rightRect.left.roundToInt(), rightRect.top.roundToInt())
                     }
                 ) {
+                    val isRightColumnHovering = !state.isInteractiveTapMode && state.isInRightColumn && state.hoveredRowIndex == hoveredIdx
                     Column(
                         verticalArrangement = Arrangement.spacedBy(ModelSlidePickerState.Layout.defaultRowSpacing)
                     ) {
                         row.variantsTopToBottom.forEachIndexed { vIdx, variant ->
-                            val isHovered = state.hoveredRowIndex == hoveredIdx && state.hoveredVariantIndex == vIdx
+                            val isHovered = isRightColumnHovering && state.hoveredVariantIndex == vIdx
                             val isCurrentActive = variant.id.equals(state.activeModelId, ignoreCase = true)
                             val label = if (row.usesEffortLabels) variant.effortDisplayLabel else variant.label
                             ModelPickerOptionRow(
                                 isHovered = isHovered,
-                                isCurrentActive = isCurrentActive,
+                                isCurrentActive = isCurrentActive && !isRightColumnHovering,
                                 accentColor = rowColor,
                                 rowHeight = ModelSlidePickerState.Layout.defaultRowHeight,
                                 onClick = {
