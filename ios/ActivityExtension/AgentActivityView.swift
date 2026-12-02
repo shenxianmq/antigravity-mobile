@@ -537,7 +537,7 @@ private struct AgentSmallActivityView: View {
     }
 }
 
-// MARK: - Lock Screen Live Activity View (JD-Style Layout & Adaptive Contrast)
+// MARK: - Lock Screen Live Activity View (Native Liquid Glass & Adaptive Contrast)
 
 struct AgentLockScreenView: View {
     let context: ActivityViewContext<AgentActivityAttributes>
@@ -547,15 +547,10 @@ struct AgentLockScreenView: View {
         currentLiveActivitySummaryVisibility().hidesLockScreenDetails
     }
     
+    // Follow SwiftUI's Lock Screen container environment directly instead of UIKit's
+    // process-wide UITraitCollection.current, which defaults to .light in extensions.
     private var isDark: Bool {
-        #if canImport(UIKit)
-        if UITraitCollection.current.userInterfaceStyle == .dark {
-            return true
-        } else if UITraitCollection.current.userInterfaceStyle == .light {
-            return false
-        }
-        #endif
-        return colorScheme == .dark
+        colorScheme == .dark
     }
     
     // MARK: - Semantic Colors (Adaptive for Light and Dark)
@@ -584,7 +579,7 @@ struct AgentLockScreenView: View {
     // Secondary metadata text (elapsed time, separators, sub-labels)
     private var secondaryTextColor: Color {
         isDark
-            ? Color(red: 0.62, green: 0.65, blue: 0.70)
+            ? Color.white.opacity(0.68)
             : Color(red: 0.42, green: 0.45, blue: 0.50)
     }
     
@@ -741,14 +736,6 @@ struct AgentLockScreenView: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 12)
-        .activityBackgroundTint(
-            isDark
-                ? Color(red: 0.110, green: 0.110, blue: 0.118)
-                : Color.white
-        )
-        .activitySystemActionForegroundColor(
-            isDark ? Color.white : Color(red: 0.10, green: 0.10, blue: 0.12)
-        )
     }
     
     // MARK: - Avatar Badge (Frameless Floating Logo)
