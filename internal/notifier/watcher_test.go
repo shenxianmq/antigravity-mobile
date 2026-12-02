@@ -555,3 +555,311 @@ func TestWatcherActivityChangeCallback(t *testing.T) {
 	}
 }
 
+func TestWatcherActivityChange_StalePriorTurnRunningStep(t *testing.T) {
+	var mu sync.Mutex
+	statusVal := "CASCADE_RUN_STATUS_IDLE"
+	stepCountVal := 3
+
+	mockUpstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		mu.Lock()
+		curStatus := statusVal
+		curSteps := stepCountVal
+		mu.Unlock()
+		if strings.HasSuffix(r.URL.Path, "/GetAllCascadeTrajectories") {
+			w.Write([]byte(`{
+				"trajectorySummaries": {
+					"cas_stale_turn": {
+						"summary": "Stale prior turn running step",
+						"status": "` + curStatus + `",
+						"stepCount": ` + jsonNumber(curSteps) + `,
+						"lastModifiedTime": "2026-12-01T00:00:00Z"
+					}
+				}
+			}`))
+			return
+		}
+		if strings.HasSuffix(r.URL.Path, "/GetCascadeTrajectory") {
+			w.Write([]byte(`{
+				"status": "` + curStatus + `",
+				"trajectory": {
+					"trajectoryId": "cas_stale_turn",
+					"cascadeId": "cas_stale_turn",
+					"steps": [
+						{"type": "CORTEX_STEP_TYPE_USER_INPUT", "status": "CORTEX_STEP_STATUS_DONE", "userInput": {"userResponse": "Turn 1"}},
+						{"type": "CORTEX_STEP_TYPE_RUN_COMMAND", "status": "CORTEX_STEP_STATUS_RUNNING", "taskDetails": {"id": "cas_stale_turn/task-old", "description": "old cmd"}},
+						{"type": "CORTEX_STEP_TYPE_USER_INPUT", "status": "CORTEX_STEP_STATUS_DONE", "userInput": {"userResponse": "Turn 2"}},
+						{"type": "CORTEX_STEP_TYPE_PLANNER_RESPONSE", "status": "CORTEX_STEP_STATUS_DONE", "plannerResponse": {"response": "本轮已全部完成。"}}
+					]
+				}
+			}`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer mockUpstream.Close()
+
+	port := mockUpstream.Listener.Addr().(*net.TCPAddr).Port
+	sender := &mockSender{}
+	p := proxy.NewProxy(inspector.NewInspector(10 * time.Second))
+	p.SetTestUpstream(port, "test-token")
+	notif := NewNotifierWithSender(config.NotificationConfig{Enabled: true}, sender)
+	watcher := NewWatcher(p, notif)
+
+	curTime := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	watcher.nowFunc = func() time.Time { return curTime }
+
+	var states []bool
+	watcher.SetOnActivityChange(func(active bool) {
+		states = append(states, active)
+	})
+
+	// 1. Baseline sync while IDLE -> false
+	watcher.scanOnce()
+
+	// 2. Session becomes RUNNING -> true
+	curTime = curTime.Add(time.Minute)
+	time.Sleep(300 * time.Millisecond)
+	mu.Lock()
+	statusVal = "CASCADE_RUN_STATUS_RUNNING"
+	stepCountVal = 4
+	mu.Unlock()
+	watcher.scanOnce()
+
+	// 3. Session returns to IDLE with stale prior-turn RUNNING step -> must release activity (false)
+	curTime = curTime.Add(time.Minute)
+	time.Sleep(300 * time.Millisecond)
+	mu.Lock()
+	statusVal = "CASCADE_RUN_STATUS_IDLE"
+	stepCountVal = 5
+	mu.Unlock()
+	watcher.scanOnce()
+
+	if len(states) != 3 || states[0] != false || states[1] != true || states[2] != false {
+		t.Fatalf("unexpected activity callback sequence: %v, want [false true false]", states)
+	}
+	if sender.count.Load() != 1 {
+		t.Fatalf("expected 1 completion notification, got %d", sender.count.Load())
+	}
+}
+
+func TestWatcherWaitingBackgroundTextTimeout(t *testing.T) {
+	var mu sync.Mutex
+	statusVal := "CASCADE_RUN_STATUS_IDLE"
+	stepCountVal := 2
+
+	mockUpstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		mu.Lock()
+		curStatus := statusVal
+		curSteps := stepCountVal
+		mu.Unlock()
+		if strings.HasSuffix(r.URL.Path, "/GetAllCascadeTrajectories") {
+			w.Write([]byte(`{
+				"trajectorySummaries": {
+					"cas_bg_text_ttl": {
+						"summary": "Text wait TTL test",
+						"status": "` + curStatus + `",
+						"stepCount": ` + jsonNumber(curSteps) + `,
+						"lastModifiedTime": "2026-12-01T00:00:00Z"
+					}
+				}
+			}`))
+			return
+		}
+		if strings.HasSuffix(r.URL.Path, "/GetCascadeTrajectory") {
+			w.Write([]byte(`{
+				"status": "` + curStatus + `",
+				"trajectory": {
+					"trajectoryId": "cas_bg_text_ttl",
+					"cascadeId": "cas_bg_text_ttl",
+					"steps": [
+						{"type": "CORTEX_STEP_TYPE_USER_INPUT", "status": "CORTEX_STEP_STATUS_DONE"},
+						{"type": "CORTEX_STEP_TYPE_PLANNER_RESPONSE", "status": "CORTEX_STEP_STATUS_DONE", "plannerResponse": {"response": "正在等待后台结果返回..."}}
+					]
+				}
+			}`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer mockUpstream.Close()
+
+	port := mockUpstream.Listener.Addr().(*net.TCPAddr).Port
+	sender := &mockSender{}
+	p := proxy.NewProxy(inspector.NewInspector(10 * time.Second))
+	p.SetTestUpstream(port, "test-token")
+	notif := NewNotifierWithSender(config.NotificationConfig{Enabled: true}, sender)
+
+	liveEndCount := 0
+	notif.EnableHubRelay(nil, func(*proxy.TrajectoryDetails) {}, func(cascadeID, title, state string, totalSteps int) {
+		liveEndCount++
+	})
+
+	watcher := NewWatcher(p, notif)
+	curTime := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	watcher.nowFunc = func() time.Time { return curTime }
+
+	var states []bool
+	watcher.SetOnActivityChange(func(active bool) {
+		states = append(states, active)
+	})
+
+	// 1. Baseline sync -> false
+	watcher.scanOnce()
+
+	// 2. RUNNING -> true
+	curTime = curTime.Add(time.Minute)
+	time.Sleep(300 * time.Millisecond)
+	mu.Lock()
+	statusVal = "CASCADE_RUN_STATUS_RUNNING"
+	stepCountVal = 3
+	mu.Unlock()
+	watcher.scanOnce()
+
+	// 3. RUNNING -> IDLE with "正在等待..." -> enters waitingForBackground -> true
+	curTime = curTime.Add(time.Minute)
+	time.Sleep(300 * time.Millisecond)
+	mu.Lock()
+	statusVal = "CASCADE_RUN_STATUS_IDLE"
+	stepCountVal = 4
+	mu.Unlock()
+	if running := watcher.scanOnce(); running != 1 {
+		t.Fatalf("expected runningCount=1 when entering heuristic waitingForBackground, got %d", running)
+	}
+
+	// 4. Advance 5 minutes (below 10m TTL) -> still waiting -> true
+	curTime = curTime.Add(5 * time.Minute)
+	if running := watcher.scanOnce(); running != 1 {
+		t.Fatalf("expected runningCount=1 after 5m without progress, got %d", running)
+	}
+
+	// 5. Advance another 5 minutes (total 10m >= defaultBgTextWaitTTL) -> exits waiting -> false
+	curTime = curTime.Add(5 * time.Minute)
+	if running := watcher.scanOnce(); running != 0 {
+		t.Fatalf("expected runningCount=0 after 10m heuristic timeout, got %d", running)
+	}
+
+	want := []bool{false, true, true, true, false}
+	if len(states) != len(want) {
+		t.Fatalf("unexpected activity sequence length: got %v, want %v", states, want)
+	}
+	for i := range want {
+		if states[i] != want[i] {
+			t.Fatalf("states[%d] = %v, want %v (full: %v)", i, states[i], want[i], states)
+		}
+	}
+	if _, ok := watcher.IdleSince(); !ok {
+		t.Fatalf("expected IdleSince() to report idle after waitingForBackground timeout")
+	}
+	if liveEndCount != 1 {
+		t.Fatalf("expected EmitLiveEnd called once on timeout, got %d", liveEndCount)
+	}
+}
+
+func TestWatcherWaitingBackgroundMaxTimeout(t *testing.T) {
+	var mu sync.Mutex
+	statusVal := "CASCADE_RUN_STATUS_IDLE"
+	stepCountVal := 2
+
+	mockUpstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		mu.Lock()
+		curStatus := statusVal
+		curSteps := stepCountVal
+		mu.Unlock()
+		if strings.HasSuffix(r.URL.Path, "/GetAllCascadeTrajectories") {
+			w.Write([]byte(`{
+				"trajectorySummaries": {
+					"cas_bg_max_ttl": {
+						"summary": "Max wait TTL test",
+						"status": "` + curStatus + `",
+						"stepCount": ` + jsonNumber(curSteps) + `,
+						"lastModifiedTime": "2026-12-01T00:00:00Z"
+					}
+				}
+			}`))
+			return
+		}
+		if strings.HasSuffix(r.URL.Path, "/GetCascadeTrajectory") {
+			w.Write([]byte(`{
+				"status": "` + curStatus + `",
+				"trajectory": {
+					"trajectoryId": "cas_bg_max_ttl",
+					"cascadeId": "cas_bg_max_ttl",
+					"steps": [
+						{"type": "CORTEX_STEP_TYPE_USER_INPUT", "status": "CORTEX_STEP_STATUS_DONE"},
+						{"type": "CORTEX_STEP_TYPE_RUN_COMMAND", "status": "CORTEX_STEP_STATUS_RUNNING", "taskDetails": {"id": "cas_bg_max_ttl/task-1", "description": "long build"}}
+					]
+				}
+			}`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer mockUpstream.Close()
+
+	port := mockUpstream.Listener.Addr().(*net.TCPAddr).Port
+	sender := &mockSender{}
+	p := proxy.NewProxy(inspector.NewInspector(10 * time.Second))
+	p.SetTestUpstream(port, "test-token")
+	notif := NewNotifierWithSender(config.NotificationConfig{Enabled: true}, sender)
+	watcher := NewWatcher(p, notif)
+
+	curTime := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	watcher.nowFunc = func() time.Time { return curTime }
+
+	var states []bool
+	watcher.SetOnActivityChange(func(active bool) {
+		states = append(states, active)
+	})
+
+	// 1. Baseline sync -> false
+	watcher.scanOnce()
+
+	// 2. RUNNING -> true
+	curTime = curTime.Add(time.Minute)
+	time.Sleep(300 * time.Millisecond)
+	mu.Lock()
+	statusVal = "CASCADE_RUN_STATUS_RUNNING"
+	stepCountVal = 3
+	mu.Unlock()
+	watcher.scanOnce()
+
+	// 3. RUNNING -> IDLE with active non-daemon RunningTask -> enters waitingForBackground -> true
+	curTime = curTime.Add(time.Minute)
+	time.Sleep(300 * time.Millisecond)
+	mu.Lock()
+	statusVal = "CASCADE_RUN_STATUS_IDLE"
+	stepCountVal = 4
+	mu.Unlock()
+	if running := watcher.scanOnce(); running != 1 {
+		t.Fatalf("expected runningCount=1 when entering concrete waitingForBackground, got %d", running)
+	}
+
+	// 4. Advance 30 minutes (past 10m heuristic TTL, below 2h max TTL) -> must stay active -> true
+	curTime = curTime.Add(30 * time.Minute)
+	if running := watcher.scanOnce(); running != 1 {
+		t.Fatalf("expected runningCount=1 after 30m with active task, got %d", running)
+	}
+
+	// 5. Advance to 2 hours total with zero progress -> exits waitingForBackground -> false
+	curTime = curTime.Add(90 * time.Minute)
+	if running := watcher.scanOnce(); running != 0 {
+		t.Fatalf("expected runningCount=0 after 2h max wait timeout, got %d", running)
+	}
+
+	want := []bool{false, true, true, true, false}
+	if len(states) != len(want) {
+		t.Fatalf("unexpected activity sequence length: got %v, want %v", states, want)
+	}
+	for i := range want {
+		if states[i] != want[i] {
+			t.Fatalf("states[%d] = %v, want %v (full: %v)", i, states[i], want[i], states)
+		}
+	}
+	if _, ok := watcher.IdleSince(); !ok {
+		t.Fatalf("expected IdleSince() to report idle after 2h max timeout")
+	}
+}
+
