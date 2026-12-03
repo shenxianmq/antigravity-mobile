@@ -5,6 +5,8 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -862,4 +864,136 @@ func TestWatcherWaitingBackgroundMaxTimeout(t *testing.T) {
 		t.Fatalf("expected IdleSince() to report idle after 2h max timeout")
 	}
 }
+
+func TestWatcherTeamworkExecutionSuppression(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("MGY_ANTIGRAVITY_DATA_DIR", filepath.Join(home, ".gemini", "antigravity"))
+
+	writeSub := func(owner, child, typeName, state string) {
+		t.Helper()
+		dir := filepath.Join(home, ".gemini", "antigravity", "brain", owner, ".system_generated", "subagents")
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			t.Fatalf("mkdir %s: %v", dir, err)
+		}
+		payload := map[string]interface{}{
+			"conversationId": child,
+			"state":          state,
+			"subagentDescriptor": map[string]interface{}{
+				"typeName": typeName,
+				"role":     "Role",
+			},
+		}
+		data, _ := json.Marshal(payload)
+		if err := os.WriteFile(filepath.Join(dir, child+".json"), data, 0644); err != nil {
+			t.Fatalf("write subagent: %v", err)
+		}
+	}
+
+	rootID := "tw-watch-root"
+	d1ID := "tw-watch-d1"
+	orchID := "tw-watch-orch"
+	writeSub(rootID, d1ID, "teamwork", "SUBAGENT_STATE_ALIVE")
+	writeSub(d1ID, orchID, "teamwork_orchestrator", "SUBAGENT_STATE_ALIVE")
+
+	var mu sync.Mutex
+	rootStatus := "CASCADE_RUN_STATUS_RUNNING"
+	stepCount := 24
+	respText := "公子，Round 1 阶段进展：\n\n- **全仓摸底完成**：已定位 5 个 P1 候选\n- **进入并行修复**：后端与前端双轨推进中"
+
+	mockUpstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		mu.Lock()
+		curStatus := rootStatus
+		curSteps := stepCount
+		curResp := respText
+		mu.Unlock()
+
+		if strings.HasSuffix(r.URL.Path, "/GetAllCascadeTrajectories") {
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"trajectorySummaries": map[string]interface{}{
+					rootID: map[string]interface{}{
+						"summary":                         "Teamwork 多轮封版审查",
+						"status":                          curStatus,
+						"latestExecutorTerminationReason": "EXECUTOR_TERMINATION_REASON_NO_TOOL_CALL",
+						"stepCount":                       curSteps,
+						"lastModifiedTime":                "2026-12-03T19:20:00Z",
+					},
+					d1ID: map[string]interface{}{
+						"summary":          "Teamwork Coordinator",
+						"status":           "CASCADE_RUN_STATUS_IDLE",
+						"stepCount":        50,
+						"lastModifiedTime": "2026-12-03T19:20:00Z",
+						"trajectoryMetadata": map[string]interface{}{
+							"parentConversationId": rootID,
+							"rootConversationId":   rootID,
+							"nestingDepth":         1,
+						},
+					},
+				},
+			})
+			return
+		}
+		if strings.HasSuffix(r.URL.Path, "/GetCascadeTrajectory") {
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"status": curStatus,
+				"trajectory": map[string]interface{}{
+					"trajectoryId": rootID,
+					"cascadeId":    rootID,
+					"steps": []map[string]interface{}{
+						{"type": "CORTEX_STEP_TYPE_USER_INPUT", "status": "CORTEX_STEP_STATUS_DONE"},
+						{
+							"type":            "CORTEX_STEP_TYPE_PLANNER_RESPONSE",
+							"status":          "CORTEX_STEP_STATUS_DONE",
+							"plannerResponse": map[string]interface{}{"response": curResp},
+						},
+					},
+				},
+			})
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer mockUpstream.Close()
+
+	port := mockUpstream.Listener.Addr().(*net.TCPAddr).Port
+	sender := &mockSender{}
+	p := proxy.NewProxy(inspector.NewInspector(10 * time.Second))
+	p.SetTestUpstream(port, "test-token")
+	notif := NewNotifierWithSender(config.NotificationConfig{Enabled: true}, sender)
+	watcher := NewWatcher(p, notif)
+
+	// 1. Baseline sync (root RUNNING)
+	watcher.scanOnce()
+
+	// 2. Root forwards multi-bullet progress report and goes IDLE while orchestrator is ALIVE (even though all summaries are IDLE)
+	time.Sleep(300 * time.Millisecond)
+	mu.Lock()
+	rootStatus = "CASCADE_RUN_STATUS_IDLE"
+	stepCount = 26
+	mu.Unlock()
+
+	if running := watcher.scanOnce(); running == 0 {
+		t.Fatalf("expected runningCount > 0 while teamwork_orchestrator is ALIVE, got %d", running)
+	}
+	if sender.count.Load() != 0 {
+		t.Fatalf("expected 0 completion notifications while teamwork is running, got %d", sender.count.Load())
+	}
+
+	// 3. Teamwork finishes: orchestrator transitions to KILLED and final summary arrives -> delivers exactly 1 completion notification
+	writeSub(d1ID, orchID, "teamwork_orchestrator", "SUBAGENT_STATE_KILLED")
+	time.Sleep(300 * time.Millisecond)
+	mu.Lock()
+	stepCount = 30
+	respText = "公子，全部多轮封版审查与验收已顺利完成：\n\n- 全部单测通过\n- 已达封版标准"
+	mu.Unlock()
+
+	if running := watcher.scanOnce(); running != 0 {
+		t.Fatalf("expected runningCount == 0 after teamwork_orchestrator KILLED, got %d", running)
+	}
+	if sender.count.Load() != 1 {
+		t.Fatalf("expected exactly 1 completion notification after genuine teamwork finish, got %d", sender.count.Load())
+	}
+}
+
 
