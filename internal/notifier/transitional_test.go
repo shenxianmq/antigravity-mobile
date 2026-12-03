@@ -44,6 +44,12 @@ func TestTransitionalProgressMessage(t *testing.T) {
 		"```json\n{\"status\": \"ok\", \"count\": 50}\n```",
 		"| 序号 | 组合代码 | 净值 |\n| --- | --- | --- |\n| 1 | ZH218369 | 15.26 |",
 		"Done. All tasks finished successfully.",
+		"都办妥啦公子：\n\n- **Commit**：`fe2f5e5` — `fix(history): 修复 100% 满额曲线顶边裁切与空闲滑动 resetsAt 误判重置`\n- **GitHub (`origin`)**：`44984c1..fe2f5e5 main -> main` 推送成功\n- **NAS (`gitea`)**：`44984c1..fe2f5e5 main -> main` 备份成功\n- **安装验收**：`/Applications/QuotaPeek.app` 与最新 Release 构建二进制 SHA256 完全一致（`da03696e…`），严格验签通过，已在后台正常运行（PID `55215`）。",
+		"应用已安装并重启，已在后台正常运行（PID 55215）。",
+		"已修复等待后台完成状态卡住的问题。",
+		"无需等待后台任务完成，已直接返回。",
+		"### 改动说明\n已在后台服务加入健康检查逻辑。",
+		"Service is running normally in the background.",
 	}
 
 	for _, text := range negativeCases {
