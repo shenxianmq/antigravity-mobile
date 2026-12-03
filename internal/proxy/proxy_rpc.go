@@ -645,6 +645,7 @@ func (p *Proxy) handleGetAllCascadeTrajectories(w http.ResponseWriter, r *http.R
 	// so multi-level subagent chains and swarm members propagate accurately up to their visible
 	// root conversation, while Step 1 cache freshness checks still compare against raw values.
 	rawStatuses := make(map[string]string, len(summaries))
+	rawTerminationReasons := make(map[string]string, len(summaries))
 	rawModTimes := make(map[string]time.Time, len(summaries))
 	subagentIDs := make(map[string]bool)
 	subagentParents := make(map[string]string)
@@ -655,6 +656,9 @@ func (p *Proxy) handleGetAllCascadeTrajectories(w http.ResponseWriter, r *http.R
 		}
 		if st, ok := s["status"].(string); ok {
 			rawStatuses[id] = st
+		}
+		if reason, ok := s["latestExecutorTerminationReason"].(string); ok {
+			rawTerminationReasons[id] = reason
 		}
 		if modStr, ok := s["lastModifiedTime"].(string); ok && modStr != "" {
 			if t, err := parseTime(modStr); err == nil {
@@ -699,6 +703,7 @@ func (p *Proxy) handleGetAllCascadeTrajectories(w http.ResponseWriter, r *http.R
 	}
 
 	runningSubagentParents := make(map[string]bool)
+	subagentAncestors := make(map[string]bool)
 	subagentLatestModTime := make(map[string]time.Time)
 	sidecarProjectIDs := fetchSidecarProjectIDs()
 	resolveWorkspace := p.BuildWorkspaceResolver()
@@ -788,6 +793,7 @@ func (p *Proxy) handleGetAllCascadeTrajectories(w http.ResponseWriter, r *http.R
 		if isSubagentTrajectoryMap(s, id) {
 			ancestor := resolveVisibleAncestor(id)
 			if ancestor != "" {
+				subagentAncestors[ancestor] = true
 				status, _ := s["status"].(string)
 				if status == "CASCADE_RUN_STATUS_RUNNING" {
 					runningSubagentParents[ancestor] = true
@@ -1186,6 +1192,11 @@ func (p *Proxy) handleGetAllCascadeTrajectories(w http.ResponseWriter, r *http.R
 			}
 			if !sw.LatestActivityTime.IsZero() {
 				bumpSummaryLastModifiedTime(s, sw.LatestActivityTime)
+			}
+		} else if subagentAncestors[id] && !isSummaryArchived(s) && s["status"] != "CASCADE_RUN_STATUS_RUNNING" {
+			if HasActiveTeamworkExecution(id, rawStatuses, rawTerminationReasons) {
+				s["status"] = "CASCADE_RUN_STATUS_RUNNING"
+				s["hasRunningSubagents"] = true
 			}
 		}
 	}

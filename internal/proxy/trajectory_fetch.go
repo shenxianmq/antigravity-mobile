@@ -1222,12 +1222,20 @@ func (p *Proxy) FetchRawCascadeSummariesWithMaxAge(maxAge time.Duration) (map[st
 
 	filterDeletedZombieSummaries(summaries)
 
+	rawStatuses := make(map[string]string, len(summaries))
+	rawTerminationReasons := make(map[string]string, len(summaries))
 	subagentIDs := make(map[string]bool)
 	subagentParents := make(map[string]string)
 	subagentRoots := make(map[string]string)
 	for id, s := range summaries {
 		if s == nil || IsDeletedCascade(id) {
 			continue
+		}
+		if st, ok := s["status"].(string); ok {
+			rawStatuses[id] = st
+		}
+		if reason, ok := s["latestExecutorTerminationReason"].(string); ok {
+			rawTerminationReasons[id] = reason
 		}
 		if isSubagentTrajectoryMap(s, id) {
 			subagentIDs[id] = true
@@ -1267,6 +1275,7 @@ func (p *Proxy) FetchRawCascadeSummariesWithMaxAge(maxAge time.Duration) (map[st
 	}
 
 	runningSubagents := make(map[string]bool)
+	ancestorsWithSubagents := make(map[string]bool)
 	// Filter out internal subagent sessions while tracking parents of actively running subagents
 	for id, s := range summaries {
 		if IsDeletedCascade(id) {
@@ -1274,15 +1283,33 @@ func (p *Proxy) FetchRawCascadeSummariesWithMaxAge(maxAge time.Duration) (map[st
 			continue
 		}
 		if isSubagentTrajectoryMap(s, id) {
-			status, _ := s["status"].(string)
-			if status == "CASCADE_RUN_STATUS_RUNNING" {
-				if ancestor := resolveVisibleAncestor(id); ancestor != "" {
+			ancestor := resolveVisibleAncestor(id)
+			if ancestor != "" {
+				ancestorsWithSubagents[ancestor] = true
+				status, _ := s["status"].(string)
+				if status == "CASCADE_RUN_STATUS_RUNNING" {
 					runningSubagents[ancestor] = true
 				}
 			}
 			delete(summaries, id)
 		} else if isSideQuestionTrajectoryMap(s, id) {
 			delete(summaries, id)
+		}
+	}
+
+	// Keep active /teamwork root conversations marked as having running subagents even when
+	// every trajectory momentarily reports IDLE (e.g. orchestrators parked on schedule timers
+	// or leaf workers waiting on background commands).
+	for id := range ancestorsWithSubagents {
+		if runningSubagents[id] {
+			continue
+		}
+		s := summaries[id]
+		if s == nil || IsCascadeArchived(id, s) {
+			continue
+		}
+		if HasActiveTeamworkExecution(id, rawStatuses, rawTerminationReasons) {
+			runningSubagents[id] = true
 		}
 	}
 
