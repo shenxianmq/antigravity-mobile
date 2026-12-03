@@ -3,8 +3,14 @@ package notifier
 import (
 	"regexp"
 	"strings"
+	"unicode/utf8"
 
 	"antigravity-mobile/internal/proxy"
+)
+
+var (
+	markdownHeadingRegex  = regexp.MustCompile(`(?m)^#{1,6}\s+`)
+	markdownListItemRegex = regexp.MustCompile(`(?m)^\s*(?:[-*•]|\d+[.)、])\s+`)
 )
 
 var transitionalPatterns = []*regexp.Regexp{
@@ -12,7 +18,7 @@ var transitionalPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`^正在(调用|呼叫|执行|執行|等待|运行|執行中|刷新|重新整理|重试|重試|拉取|扫描|掃描|分析|处理|處理|构建|建置|打包|推送|推播|生成|產生|验证|驗證|检查|檢查|排查|爬取|抓取|测试|測試|准备|準備|发起|發起|请求|請求|下载|下載|查询|查詢|编译|編譯|部署|同步)`),
 
 	// 2. 含有在后台/背景运行或启动等过渡描述
-	regexp.MustCompile(`(已在后台|已在背景|正在后台|正在背景|在后台执行|在背景執行|在后台运行|在背景執行|已启动后台|已啟動背景|已派发后台|已派發背景|已派出子代理|已调用子代理|已呼叫子代理|已启动任务|已啟動任務|已发起任务|已發起任務)`),
+	regexp.MustCompile(`(已在后台(启动|执行|运行|派发|处理|构建|编译|测试|扫描|抓取|拉取|下载|同步|跑)|已在背景(啟動|執行|運行|派發|處理|建置|編譯|測試|掃描|抓取|拉取|下載|同步|跑)|正在后台|正在背景|在后台执行|在背景執行|在后台运行|在背景運行|已启动后台|已啟動背景|已派发后台|已派發背景|已派出子代理|已调用子代理|已呼叫子代理|已启动任务|已啟動任務|已发起任务|已發起任務)`),
 
 	// 3. 正在等待...完成/返回/结果
 	regexp.MustCompile(`正在等待.*(完成|返回|回傳|结果|結果|汇报|回報|响应|回應|结束|結束|就绪|就緒|回复|回覆)`),
@@ -21,7 +27,7 @@ var transitionalPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`(测试|測試|执行|執行|扫描|掃描|构建|建置|抓取|任务|任務|操作)?完成[后後]将(自动)?(汇报|回報|播报|播報|通知|更新|输出|輸出|返回|回傳|同步)`),
 	regexp.MustCompile(`(测试|測試|执行|執行|扫描|掃描|构建|建置|抓取|任务|任務|操作)?完成後將(自動)?(回報|播報|通知|更新|輸出|回傳|同步)`),
 	regexp.MustCompile(`稍[后後](将|將|会|會)(自动|自動)?(汇报|回報|播报|播報|通知|更新|输出|輸出|返回|回傳|同步)`),
-	regexp.MustCompile(`等待.*(返回|回傳|完成|执行结果|執行結果|执行完毕|執行完畢)`),
+	regexp.MustCompile(`(^|[，,。；;！!\s])(正在)?等待[^，,。；;！!\n]{0,20}(返回|回傳|完成|执行结果|執行結果|执行完毕|執行完畢)`),
 
 	// 5. 结尾带有省略号且处于进行时的短句
 	regexp.MustCompile(`^(正在|请稍[候后]|請稍[候後]|等待中|处理中|處理中).*(\.{3}|…)$`),
@@ -35,6 +41,29 @@ var transitionalPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`(?i)proceeding to .* while .* finishes`),
 }
 
+var completionDeliveryPhrases = []string{
+	"执行完毕", "執行完畢",
+	"更新完毕", "更新完畢",
+	"执行完成", "執行完成",
+	"已完成", "处理完毕", "處理完畢",
+	"全部成功", "顺利完成", "順利完成",
+	"已顺利执行完毕", "已順利執行完畢", "已成功",
+	"推送成功", "备份成功", "部署成功", "构建成功", "安装成功",
+	"启动成功", "重启成功", "保存成功", "同步成功",
+	"测试通过", "全部通过", "验证通过", "验收通过", "验签通过", "检查通过",
+	"正常运行", "健康运行", "稳定运行", "常驻运行", "运行正常",
+	"都办妥", "已办妥",
+	"修复完成", "处理完成", "提交完成", "部署完成", "安装完成", "更新完成",
+}
+
+var completionDeliveryPhrasesLower = []string{
+	"completed successfully",
+	"finished successfully",
+	"all tests pass",
+	"successfully deployed",
+	"running normally",
+}
+
 // IsTransitionalProgressMessage determines if an agent's response is an intermediate
 // transitional statement (过程句) indicating that work is ongoing in the background.
 func IsTransitionalProgressMessage(text string) bool {
@@ -43,16 +72,26 @@ func IsTransitionalProgressMessage(text string) bool {
 		return false
 	}
 
-	// Final reports with code fences, markdown tables, or explicit completion statements
-	// are deliverables, not intermediate transitional sentences
-	if strings.Contains(t, "```") || strings.Contains(t, "| ---") ||
-		strings.Contains(t, "执行完毕") || strings.Contains(t, "執行完畢") ||
-		strings.Contains(t, "更新完毕") || strings.Contains(t, "更新完畢") ||
-		strings.Contains(t, "执行完成") || strings.Contains(t, "執行完成") ||
-		strings.Contains(t, "已完成") || strings.Contains(t, "处理完毕") || strings.Contains(t, "處理完畢") ||
-		strings.Contains(t, "全部成功") || strings.Contains(t, "顺利完成") || strings.Contains(t, "順利完成") ||
-		strings.Contains(t, "已顺利执行完毕") || strings.Contains(t, "已順利執行完畢") || strings.Contains(t, "已成功") {
+	// Final reports with code fences, markdown tables, structured headings/lists,
+	// or explicit completion/steady-state statements are deliverables, not transitional sentences.
+	if strings.Contains(t, "```") || strings.Contains(t, "| ---") {
 		return false
+	}
+	if markdownHeadingRegex.MatchString(t) ||
+		len(markdownListItemRegex.FindAllStringIndex(t, 2)) >= 2 ||
+		(strings.Contains(t, "\n\n") && utf8.RuneCountInString(t) >= 160) {
+		return false
+	}
+	for _, phrase := range completionDeliveryPhrases {
+		if strings.Contains(t, phrase) {
+			return false
+		}
+	}
+	lower := strings.ToLower(t)
+	for _, phrase := range completionDeliveryPhrasesLower {
+		if strings.Contains(lower, phrase) {
+			return false
+		}
 	}
 
 	for _, re := range transitionalPatterns {
