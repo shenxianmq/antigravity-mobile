@@ -542,12 +542,16 @@ func (p *Proxy) computeGatewaySummary(ctx context.Context, allowFetch bool) *Gat
 	// Build parent map for running subagent propagation.
 	parentMap := make(map[string]string, len(env.TrajectorySummaries))
 	rawStatuses := make(map[string]string, len(env.TrajectorySummaries))
+	rawTerminationReasons := make(map[string]string, len(env.TrajectorySummaries))
 	for id, s := range env.TrajectorySummaries {
 		if s == nil {
 			continue
 		}
 		if st, ok := s["status"].(string); ok {
 			rawStatuses[id] = st
+		}
+		if reason, ok := s["latestExecutorTerminationReason"].(string); ok {
+			rawTerminationReasons[id] = reason
 		}
 		if meta, ok := s["trajectoryMetadata"].(map[string]interface{}); ok && meta != nil {
 			if pid, ok := meta["parentConversationId"].(string); ok && strings.TrimSpace(pid) != "" {
@@ -575,13 +579,15 @@ func (p *Proxy) computeGatewaySummary(ctx context.Context, allowFetch bool) *Gat
 	}
 
 	runningSubagentParents := make(map[string]bool)
+	subagentAncestors := make(map[string]bool)
 	for id, s := range env.TrajectorySummaries {
 		if s == nil || IsDeletedCascade(id) {
 			continue
 		}
 		if isSubagentTrajectoryMap(s, id) {
-			if rawStatuses[id] == "CASCADE_RUN_STATUS_RUNNING" {
-				if anc := resolveAncestor(id); anc != "" {
+			if anc := resolveAncestor(id); anc != "" {
+				subagentAncestors[anc] = true
+				if rawStatuses[id] == "CASCADE_RUN_STATUS_RUNNING" {
 					runningSubagentParents[anc] = true
 				}
 			}
@@ -661,6 +667,9 @@ func (p *Proxy) computeGatewaySummary(ctx context.Context, allowFetch bool) *Gat
 
 		needsInput, _ := s["needsInput"].(bool)
 		isRunning := status == "CASCADE_RUN_STATUS_RUNNING" || runningSubagentParents[id]
+		if !isRunning && subagentAncestors[id] && HasActiveTeamworkExecution(id, rawStatuses, rawTerminationReasons) {
+			isRunning = true
+		}
 		modStr, _ := s["lastModifiedTime"].(string)
 		if entry, ok := defaultSummaryEnrichment.GetFresh(id, stepCount, modStr, status); ok {
 			proceedDismissed := entry.CanProceed && IsProceedDismissed(entry.CascadeID, entry.StepCount)
