@@ -57,15 +57,19 @@ private suspend fun Call.await(): Response = suspendCancellableCoroutine { conti
     })
 }
 
+data class ConditionalConversationsResult(
+    val notModified: Boolean,
+    val etag: String? = null,
+    val partialNodes: List<String> = emptyList(),
+    val items: List<ConversationItem> = emptyList(),
+    val response: GetAllCascadeTrajectoriesResponse? = null
+)
+
 class ApiClient(
     private val context: Context,
     private val prefs: PreferencesManager,
     private val connectionManager: ConnectionManager? = null
 ) {
-    init {
-        defaultInstance = this
-    }
-
     companion object {
         const val IMAGE_PREVIEW_THUMB = "thumb"
         const val IMAGE_PREVIEW_FULL = "1"
@@ -116,6 +120,23 @@ class ApiClient(
         @Volatile
         var currentCascadeId: String? = null
 
+        /**
+         * Returns a localized user-facing diagnostic when Cloudflare edge rejects a disconnected
+         * Argo Tunnel with HTTP 530 (e.g. `error code: 1033`), or null for unrelated errors.
+         */
+        fun formatCloudflareTunnelOfflineError(statusCode: Int, rawBody: String): String? {
+            if (statusCode != 530) return null
+            val lower = rawBody.trim().lowercase()
+            val matched = lower.isEmpty() ||
+                lower == "http 530" ||
+                lower.contains("1033") ||
+                lower.contains("cloudflare") ||
+                lower.contains("argo tunnel") ||
+                lower.contains("tunnel")
+            if (!matched) return null
+            return "电脑端隧道未连接（Cloudflare 1033），请确认电脑上 mgy 正在运行并已联网，或升级 mgy 至最新版本后重试".loc
+        }
+
         suspend fun fetchFileContent(uri: String, cascadeId: String? = null): Result<FileContentResponse> {
             val inst = defaultInstance ?: return Result.failure(IllegalStateException("ApiClient not initialized"))
             return inst.fetchFileContent(uri, cascadeId)
@@ -129,6 +150,7 @@ class ApiClient(
          * gateway endpoints stored in [prefs], preventing Bearer/device-token leakage to third-party origins.
          */
         fun isConfiguredGatewayOrigin(url: HttpUrl, prefs: PreferencesManager?): Boolean {
+            if (DemoGateway.isEnabled && DemoGateway.isDemoUrl(url)) return true
             if (prefs == null) return false
             val endpoints = listOfNotNull(
                 prefs.gatewayBaseUrl,
@@ -154,7 +176,7 @@ class ApiClient(
 
     val currentBaseUrl: String?
         get() {
-            val avoidLan = (connectionManager?.isCellular ?: false) || !(connectionManager?.isWifi ?: true)
+            val avoidLan = connectionManager?.let { !it.isDirectWifi } ?: false
             return prefs.getEffectiveGatewayUrl(avoidLan, connectionManager) ?: prefs.gatewayBaseUrl
         }
 
@@ -172,8 +194,9 @@ class ApiClient(
         .connectionPool(connectionPool)
         .dns(CloudflareOptimizedDns)
         .cache(Cache(File(context.cacheDir, "http_cache"), 10L * 1024L * 1024L))
+        .addInterceptor(DemoModeInterceptor())
         .addInterceptor(RouteFailoverInterceptor(prefs, connectionManager))
-        .addInterceptor(E2eeTransportInterceptor(prefs, connectionManager))
+        .addInterceptor(E2eeTransportInterceptor(prefs, connectionManager, context.cacheDir))
         .addInterceptor(CloudflareEdgeFallbackInterceptor(connectionPool))
         .addInterceptor(LanCleartextSecurityInterceptor())
         .retryOnConnectionFailure(true)
@@ -184,6 +207,10 @@ class ApiClient(
 
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
     private val messagesEtagCache = java.util.concurrent.ConcurrentHashMap<String, Pair<String, StreamUpdatePayload>>()
+
+    init {
+        defaultInstance = this
+    }
 
     private sealed class PairAttemptOutcome {
         data class Success(val response: PairResponse) : PairAttemptOutcome()
@@ -507,21 +534,47 @@ class ApiClient(
     }
 
     /**
-     * Fetch all conversations via ConnectRPC GetAllCascadeTrajectories
+     * Conditional conversation-list fetch supporting ETag / 304 Not Modified and
+     * partial-node warnings (`X-Hub-Partial-Nodes` / `X-MGY-Partial-Nodes`).
      */
-    suspend fun fetchConversations(): Result<List<ConversationItem>> = withContext(Dispatchers.IO) {
+    suspend fun fetchConversationsConditional(
+        ifNoneMatch: String? = null
+    ): Result<ConditionalConversationsResult> = withContext(Dispatchers.IO) {
         val baseUrl = currentBaseUrl ?: return@withContext Result.failure(IllegalStateException("未配置网关地址".loc))
         val url = "$baseUrl/api/exa.language_server_pb.LanguageServerService/GetAllCascadeTrajectories"
 
         try {
-            val req = buildAuthorizedRequest(url)
+            val reqBuilder = buildAuthorizedRequest(url)
                 .post("{}".toRequestBody(jsonMediaType))
-                .build()
+            val cleanIfNoneMatch = ifNoneMatch?.trim()?.takeIf { it.isNotEmpty() }
+            if (cleanIfNoneMatch != null) {
+                reqBuilder.header("If-None-Match", cleanIfNoneMatch)
+            }
+            val req = reqBuilder.build()
 
             client.newCall(req).await().use { response ->
-                if (!response.isSuccessful) {
-                    return@withContext Result.failure(RuntimeException("获取会话列表失败 (%d)".loc(response.code)))
+                val responseEtag = response.header("ETag")?.trim()?.takeIf { it.isNotEmpty() }
+                if (response.code == 304) {
+                    return@withContext Result.success(
+                        ConditionalConversationsResult(
+                            notModified = true,
+                            etag = responseEtag ?: cleanIfNoneMatch
+                        )
+                    )
                 }
+                if (!response.isSuccessful) {
+                    return@withContext Result.failure(RuntimeException(formatHttpError(response, "获取会话列表失败".loc)))
+                }
+                val rawPartial = listOfNotNull(
+                    response.header("X-Hub-Partial-Nodes"),
+                    response.header("X-MGY-Partial-Nodes")
+                ).joinToString(",")
+                val partialNodes = rawPartial
+                    .split(",")
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() }
+                    .distinct()
+
                 val bodyStr = response.body?.string() ?: "{}"
                 val resp = json.decodeFromString<GetAllCascadeTrajectoriesResponse>(bodyStr)
                 val summaries = resp.trajectorySummaries ?: emptyMap()
@@ -530,16 +583,14 @@ class ApiClient(
                 val list = summaries.mapNotNull { (id, summary) ->
                     if (summary.isSubagent) return@mapNotNull null
                     val localViewTime = prefs.getLastViewTime(id)
-                    val serverPinned = summary.annotations?.pinned
+                    val serverPinned = summary.annotations?.pinned == true
                     val isPinned = if (summary.isSideQuestion == true) {
                         false
-                    } else if (serverPinned != null) {
+                    } else {
                         if (serverPinned != localPinnedIds.contains(id)) {
                             prefs.setPinned(id, serverPinned)
                         }
                         serverPinned
-                    } else {
-                        localPinnedIds.contains(id)
                     }
                     val item = ConversationItem.fromSummary(
                         id = id,
@@ -554,12 +605,26 @@ class ApiClient(
                         .thenByDescending { it.id }
                 )
 
-                Result.success(list)
+                Result.success(
+                    ConditionalConversationsResult(
+                        notModified = false,
+                        etag = responseEtag,
+                        partialNodes = partialNodes,
+                        items = list,
+                        response = resp
+                    )
+                )
             }
         } catch (e: Exception) {
             Result.failure(e)
         }
     }
+
+    /**
+     * Fetch all conversations via ConnectRPC GetAllCascadeTrajectories
+     */
+    suspend fun fetchConversations(): Result<List<ConversationItem>> =
+        fetchConversationsConditional(ifNoneMatch = null).map { it.items }
 
     /**
      * Fetch Cockpit Quota status
@@ -645,7 +710,7 @@ class ApiClient(
                 if (response.isSuccessful) {
                     Result.success(Unit)
                 } else {
-                    Result.failure(RuntimeException("切换账号失败: HTTP %d".loc(response.code)))
+                    Result.failure(RuntimeException(formatHttpError(response, "切换账号失败".loc)))
                 }
             }
         } catch (e: Exception) {
@@ -699,9 +764,9 @@ class ApiClient(
             val req = buildAuthorizedRequest(url).get().build()
             client.newCall(req).await().use { response ->
                 if (!response.isSuccessful) {
-                    val errMsg = response.body?.string()?.take(200) ?: ""
-                    Log.e("ApiClient", "fetchProjects failed (${response.code}): $errMsg")
-                    return@withContext Result.failure(RuntimeException("获取工作区列表失败 (%d)".loc(response.code)))
+                    val friendly = formatHttpError(response, "获取工作区列表失败".loc)
+                    Log.e("ApiClient", "fetchProjects failed (${response.code}): $friendly")
+                    return@withContext Result.failure(RuntimeException(friendly))
                 }
                 val bodyStr = response.body?.string() ?: "[]"
                 val list = json.decodeFromString<List<ProjectItem>>(bodyStr)
@@ -750,7 +815,7 @@ class ApiClient(
                 if (response.isSuccessful) {
                     Result.success(Unit)
                 } else {
-                    Result.failure(RuntimeException("修改工作区备注失败: HTTP %d".loc(response.code)))
+                    Result.failure(RuntimeException(formatHttpError(response, "修改工作区备注失败".loc)))
                 }
             }
         } catch (e: Exception) {
@@ -784,9 +849,7 @@ class ApiClient(
 
             client.newCall(req).await().use { response ->
                 if (!response.isSuccessful) {
-                    val errMsg = formatUpstreamUnavailableError(response)
-                        ?: "创建会话失败: HTTP %d".loc(response.code)
-                    return@withContext Result.failure(RuntimeException(errMsg))
+                    return@withContext Result.failure(RuntimeException(formatHttpError(response, "创建会话失败".loc)))
                 }
                 val bodyStr = response.body?.string() ?: "{}"
                 val resObj = json.parseToJsonElement(bodyStr).jsonObject
@@ -823,7 +886,7 @@ class ApiClient(
                 if (response.isSuccessful) {
                     Result.success(Unit)
                 } else {
-                    Result.failure(RuntimeException("删除会话失败: HTTP %d".loc(response.code)))
+                    Result.failure(RuntimeException(formatHttpError(response, "删除会话失败".loc)))
                 }
             }
         } catch (e: Exception) {
@@ -855,7 +918,7 @@ class ApiClient(
                 if (response.isSuccessful) {
                     Result.success(Unit)
                 } else {
-                    Result.failure(RuntimeException("重命名会话失败: HTTP %d".loc(response.code)))
+                    Result.failure(RuntimeException(formatHttpError(response, "重命名会话失败".loc)))
                 }
             }
         } catch (e: Exception) {
@@ -887,7 +950,7 @@ class ApiClient(
                 if (response.isSuccessful) {
                     Result.success(Unit)
                 } else {
-                    Result.failure(RuntimeException("设置置顶状态失败: HTTP %d".loc(response.code)))
+                    Result.failure(RuntimeException(formatHttpError(response, "设置置顶状态失败".loc)))
                 }
             }
         } catch (e: Exception) {
@@ -896,6 +959,14 @@ class ApiClient(
     }
 
     private fun formatUpstreamUnavailableError(response: okhttp3.Response): String? {
+        if (response.code == 530) {
+            val snippet = try {
+                response.peekBody(512).string()
+            } catch (_: Exception) {
+                ""
+            }
+            return formatCloudflareTunnelOfflineError(530, snippet)
+        }
         if (response.code != 503) return null
         val mgyErr = response.header("X-Mgy-Error")?.trim()?.lowercase()
         val bodyStr = try {
@@ -905,12 +976,16 @@ class ApiClient(
         }
         var code: String? = null
         var reason: String? = null
+        var canLaunch = false
+        var launchTarget: String? = null
         var hint = bodyStr.lowercase()
         if (bodyStr.isNotBlank()) {
             try {
                 val obj = json.parseToJsonElement(bodyStr).jsonObject
                 code = obj["code"]?.jsonPrimitive?.contentOrNull?.trim()?.lowercase()
                 reason = obj["reason"]?.jsonPrimitive?.contentOrNull?.trim()?.lowercase()
+                canLaunch = obj["can_launch_upstream"]?.jsonPrimitive?.booleanOrNull == true
+                launchTarget = obj["launch_target"]?.jsonPrimitive?.contentOrNull?.trim()?.lowercase()
                 val errPart = obj["error"]?.jsonPrimitive?.contentOrNull.orEmpty()
                 val msgPart = obj["message"]?.jsonPrimitive?.contentOrNull.orEmpty()
                 hint = "$errPart $msgPart".lowercase()
@@ -924,16 +999,367 @@ class ApiClient(
             hint.contains("language_server not connected") ||
             hint.contains("upstream not connected")
         if (!matched) return null
-        return when (reason) {
+        val formatted = when (reason) {
             "ls_access_denied" -> "检测到电脑端 Antigravity 权限隔离（如管理员权限启动），请以相同权限运行 mgy 或用普通权限重启 Antigravity 后重试".loc
             "ls_not_ready" -> "已检测到电脑端 Antigravity，正在等待服务就绪（请确认已登录并进入主界面），请稍后重试".loc
+            "cli_missing_csrf" -> "检测到手动启动的 agy 缺少 --csrf_token，请改用 mgy -cli 或在 .env 中配置 MGY_AUTO_START_CLI=1".loc
             else -> "电脑端 Antigravity 未打开或尚未连接，请先在电脑上启动 Antigravity 后重试".loc
+        }
+        ErrorDiagnostics.recordUpstreamLaunchHint(
+            message = formatted,
+            reason = reason,
+            canLaunch = canLaunch,
+            target = launchTarget
+        )
+        return formatted
+    }
+
+    private fun formatHttpError(response: okhttp3.Response, actionLabel: String? = null): String {
+        return formatUpstreamUnavailableError(response)
+            ?: ErrorDiagnostics.formatHttpResponseError(response, actionLabel)
+    }
+
+    /**
+     * Runs a fast 4-hop live diagnostic probe: Device Network -> /healthz -> /gateway/status -> Antigravity Upstream.
+     */
+    suspend fun runLinkDiagnosticProbe(): List<DiagnosticHopResult> = withContext(Dispatchers.IO) {
+        val hops = mutableListOf<DiagnosticHopResult>()
+        val isWifi = connectionManager?.isWifi == true
+        val isCellular = connectionManager?.isCellular == true
+        val isVpn = connectionManager?.isVpnActive == true
+        val netDesc = when {
+            isWifi -> if (isVpn) "当前通过 Wi-Fi (VPN) 联网".loc else "当前通过 Wi-Fi 联网".loc
+            isCellular -> if (isVpn) "当前通过蜂窝移动网络 (VPN) 联网".loc else "当前通过蜂窝移动网络联网".loc
+            isVpn -> "当前通过 VPN 联网".loc
+            else -> "网络状态未知或可能离线，请检查手机网络".loc
+        }
+        val baseUrl = currentBaseUrl?.trim()?.trimEnd('/')
+        if (baseUrl.isNullOrBlank()) {
+            hops.add(
+                DiagnosticHopResult(
+                    id = "net",
+                    title = "1. 手机网络与地址".loc,
+                    status = DiagnosticHopStatus.FAILED,
+                    detail = "尚未配置有效的网关地址，请先扫码配对或在设置中填写".loc
+                )
+            )
+            return@withContext hops
+        }
+
+        val route = ConnectionManager.classifyRoute(
+            urlString = baseUrl,
+            lanUrl = prefs.lanServerUrl,
+            customUrl = prefs.customServerUrl,
+            isE2eeReady = E2eeCrypto.isReady(prefs)
+        )
+        hops.add(
+            DiagnosticHopResult(
+                id = "net",
+                title = "1. 手机网络与路由".loc,
+                status = if (isWifi || isCellular || isVpn) DiagnosticHopStatus.OK else DiagnosticHopStatus.WARNING,
+                detail = "$netDesc · ${route.shortLabel}"
+            )
+        )
+
+        val probeClient = client.newBuilder()
+            .connectTimeout(5, TimeUnit.SECONDS)
+            .readTimeout(5, TimeUnit.SECONDS)
+            .build()
+
+        // Hop 2: /healthz
+        val healthStart = System.currentTimeMillis()
+        try {
+            val healthReq = buildAuthorizedRequest("$baseUrl/healthz").get().build()
+            probeClient.newCall(healthReq).await().use { resp ->
+                val ms = (System.currentTimeMillis() - healthStart).toInt().coerceAtLeast(1)
+                if (resp.isSuccessful) {
+                    hops.add(
+                        DiagnosticHopResult(
+                            id = "gateway",
+                            title = "2. 电脑端 mgy 网关连通性".loc,
+                            status = DiagnosticHopStatus.OK,
+                            detail = "网关在线并正常响应".loc,
+                            latencyMs = ms
+                        )
+                    )
+                } else {
+                    val (code, detail) = ErrorDiagnostics.extractResponseSummary(resp)
+                    val guide = ErrorDiagnostics.diagnose(resp.code, code, detail)
+                    hops.add(
+                        DiagnosticHopResult(
+                            id = "gateway",
+                            title = "2. 电脑端 mgy 网关连通性".loc,
+                            status = DiagnosticHopStatus.FAILED,
+                            detail = "${guide.title} (HTTP ${resp.code})",
+                            latencyMs = ms
+                        )
+                    )
+                    hops.add(DiagnosticHopResult("auth", "3. 身份凭证与加密通道".loc, DiagnosticHopStatus.PENDING, "前置网关未连通，跳过检测".loc))
+                    hops.add(DiagnosticHopResult("upstream", "4. 电脑端 Antigravity 服务".loc, DiagnosticHopStatus.PENDING, "前置网关未连通，跳过检测".loc))
+                    return@withContext hops
+                }
+            }
+        } catch (e: Exception) {
+            val ms = (System.currentTimeMillis() - healthStart).toInt().coerceAtLeast(1)
+            val guide = ErrorDiagnostics.diagnose(e.message ?: e.javaClass.simpleName)
+            hops.add(
+                DiagnosticHopResult(
+                    id = "gateway",
+                    title = "2. 电脑端 mgy 网关连通性".loc,
+                    status = DiagnosticHopStatus.FAILED,
+                    detail = guide.title,
+                    latencyMs = ms
+                )
+            )
+            hops.add(DiagnosticHopResult("auth", "3. 身份凭证与加密通道".loc, DiagnosticHopStatus.PENDING, "前置网关未连通，跳过检测".loc))
+            hops.add(DiagnosticHopResult("upstream", "4. 电脑端 Antigravity 服务".loc, DiagnosticHopStatus.PENDING, "前置网关未连通，跳过检测".loc))
+            return@withContext hops
+        }
+
+        // Hop 3 & 4: /gateway/status
+        val statusStart = System.currentTimeMillis()
+        try {
+            val statusReq = buildAuthorizedRequest("$baseUrl/gateway/status").get().build()
+            probeClient.newCall(statusReq).await().use { resp ->
+                val ms = (System.currentTimeMillis() - statusStart).toInt().coerceAtLeast(1)
+                if (resp.isSuccessful) {
+                    val bodyStr = resp.body?.string().orEmpty()
+                    hops.add(
+                        DiagnosticHopResult(
+                            id = "auth",
+                            title = "3. 身份凭证与加密通道".loc,
+                            status = DiagnosticHopStatus.OK,
+                            detail = "配对凭证有效，状态接口正常".loc,
+                            latencyMs = ms
+                        )
+                    )
+                    hops.add(ErrorDiagnostics.parseUpstreamStatusHop(bodyStr))
+                } else {
+                    val (code, detail) = ErrorDiagnostics.extractResponseSummary(resp)
+                    val guide = ErrorDiagnostics.diagnose(resp.code, code, detail)
+                    hops.add(
+                        DiagnosticHopResult(
+                            id = "auth",
+                            title = "3. 身份凭证与加密通道".loc,
+                            status = DiagnosticHopStatus.FAILED,
+                            detail = "${guide.title} (HTTP ${resp.code})",
+                            latencyMs = ms
+                        )
+                    )
+                    hops.add(DiagnosticHopResult("upstream", "4. 电脑端 Antigravity 服务".loc, DiagnosticHopStatus.PENDING, "状态鉴权未通过，无法获取上游状态".loc))
+                }
+            }
+        } catch (e: Exception) {
+            val ms = (System.currentTimeMillis() - statusStart).toInt().coerceAtLeast(1)
+            val guide = ErrorDiagnostics.diagnose(e.message ?: e.javaClass.simpleName)
+            hops.add(
+                DiagnosticHopResult(
+                    id = "auth",
+                    title = "3. 身份凭证与加密通道".loc,
+                    status = DiagnosticHopStatus.FAILED,
+                    detail = guide.title,
+                    latencyMs = ms
+                )
+            )
+            hops.add(DiagnosticHopResult("upstream", "4. 电脑端 Antigravity 服务".loc, DiagnosticHopStatus.PENDING, "状态鉴权未通过，无法获取上游状态".loc))
+        }
+        hops
+    }
+
+    /**
+     * Queries GET /gateway/status to determine whether the host gateway advertises remote upstream launch capability.
+     */
+    suspend fun probeUpstreamLaunchCapability(): UpstreamLaunchCapability = withContext(Dispatchers.IO) {
+        val baseUrl = currentBaseUrl?.trim()?.trimEnd('/')
+        if (baseUrl.isNullOrBlank()) {
+            return@withContext UpstreamLaunchCapability(canLaunch = false)
+        }
+        val probeClient = client.newBuilder()
+            .connectTimeout(5, TimeUnit.SECONDS)
+            .readTimeout(5, TimeUnit.SECONDS)
+            .build()
+        try {
+            val req = buildAuthorizedRequest("$baseUrl/gateway/status").get().build()
+            probeClient.newCall(req).await().use { resp ->
+                if (!resp.isSuccessful) {
+                    return@withContext UpstreamLaunchCapability(canLaunch = false)
+                }
+                val body = resp.body?.string().orEmpty()
+                val obj = json.parseToJsonElement(body).jsonObject
+                val status = obj["status"]?.jsonPrimitive?.contentOrNull?.trim()?.lowercase().orEmpty()
+                val upstreamHealthy = obj["upstream"]?.jsonObject?.get("is_healthy")?.jsonPrimitive?.booleanOrNull == true
+                if (status == "connected" || upstreamHealthy) {
+                    return@withContext UpstreamLaunchCapability(canLaunch = false, alreadyConnected = true)
+                }
+                val reason = obj["upstream_reason"]?.jsonPrimitive?.contentOrNull?.trim()?.lowercase().orEmpty()
+                val canLaunch = obj["can_launch_upstream"]?.jsonPrimitive?.booleanOrNull == true &&
+                    (reason.isEmpty() || reason == "antigravity_not_running")
+                val target = obj["launch_target"]?.jsonPrimitive?.contentOrNull?.trim()?.lowercase()?.ifEmpty { null }
+                UpstreamLaunchCapability(canLaunch = canLaunch, target = target, alreadyConnected = false)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            UpstreamLaunchCapability(canLaunch = false)
+        }
+    }
+
+    /**
+     * Sends POST /gateway/upstream/launch and polls GET /gateway/status every 1.5s (up to 25s) until connected.
+     */
+    suspend fun launchUpstreamAndWait(
+        targetHint: String?,
+        onStatusUpdate: (String) -> Unit
+    ): UpstreamLaunchOutcome = withContext(Dispatchers.IO) {
+        val baseUrl = currentBaseUrl?.trim()?.trimEnd('/')
+        if (baseUrl.isNullOrBlank()) {
+            return@withContext UpstreamLaunchOutcome.Failed("尚未配置有效的网关地址，请先扫码配对或在设置中填写".loc)
+        }
+
+        val initialMsg = if (targetHint == "cli") {
+            "正在唤醒电脑端 Antigravity CLI...".loc
+        } else {
+            "正在启动电脑端 Antigravity...".loc
+        }
+        withContext(Dispatchers.Main.immediate) { onStatusUpdate(initialMsg) }
+
+        val launchClient = client.newBuilder()
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(12, TimeUnit.SECONDS)
+            .build()
+
+        try {
+            val req = buildAuthorizedRequest("$baseUrl/gateway/upstream/launch")
+                .post("{}".toRequestBody(jsonMediaType))
+                .build()
+            launchClient.newCall(req).await().use { resp ->
+                val bodyStr = resp.body?.string().orEmpty()
+                val obj = try {
+                    if (bodyStr.isNotBlank()) json.parseToJsonElement(bodyStr).jsonObject else null
+                } catch (_: Exception) {
+                    null
+                }
+                val ok = obj?.get("ok")?.jsonPrimitive?.booleanOrNull ?: resp.isSuccessful
+                val status = obj?.get("status")?.jsonPrimitive?.contentOrNull?.trim()?.lowercase().orEmpty()
+                val msg = obj?.get("message")?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                if (!ok) {
+                    return@withContext UpstreamLaunchOutcome.Failed(
+                        msg.ifBlank { "启动电脑端 Antigravity 失败，请检查电脑状态后重试".loc }
+                    )
+                }
+                if (status == "already_running") {
+                    return@withContext UpstreamLaunchOutcome.Connected
+                }
+                if (status == "already_starting") {
+                    withContext(Dispatchers.Main.immediate) { onStatusUpdate("已启动，等待服务就绪...".loc) }
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            return@withContext UpstreamLaunchOutcome.Failed(
+                e.message?.takeIf { it.isNotBlank() } ?: "启动电脑端 Antigravity 失败，请检查电脑状态后重试".loc
+            )
+        }
+
+        val pollClient = client.newBuilder()
+            .connectTimeout(5, TimeUnit.SECONDS)
+            .readTimeout(5, TimeUnit.SECONDS)
+            .build()
+        val deadline = System.currentTimeMillis() + 25_000L
+        var lastReason = ""
+        while (System.currentTimeMillis() < deadline) {
+            ensureActive()
+            delay(1_500L)
+            ensureActive()
+            try {
+                val statusReq = buildAuthorizedRequest("$baseUrl/gateway/status").get().build()
+                pollClient.newCall(statusReq).await().use { resp ->
+                    if (!resp.isSuccessful) return@use
+                    val body = resp.body?.string().orEmpty()
+                    val obj = json.parseToJsonElement(body).jsonObject
+                    val status = obj["status"]?.jsonPrimitive?.contentOrNull?.trim()?.lowercase().orEmpty()
+                    val healthy = obj["upstream"]?.jsonObject?.get("is_healthy")?.jsonPrimitive?.booleanOrNull == true
+                    if (status == "connected" || healthy) {
+                        return@withContext UpstreamLaunchOutcome.Connected
+                    }
+                    val reason = obj["upstream_reason"]?.jsonPrimitive?.contentOrNull?.trim()?.lowercase().orEmpty()
+                    if (reason.isNotEmpty()) lastReason = reason
+                    when (reason) {
+                        "ls_not_ready" -> withContext(Dispatchers.Main.immediate) {
+                            onStatusUpdate("已启动，等待服务就绪...".loc)
+                        }
+                        "ls_access_denied" -> return@withContext UpstreamLaunchOutcome.Failed(
+                            "检测到电脑端 Antigravity 权限隔离（如管理员权限启动），请以相同权限运行 mgy 或用普通权限重启 Antigravity 后重试".loc
+                        )
+                        "cli_missing_csrf" -> return@withContext UpstreamLaunchOutcome.Failed(
+                            "检测到手动启动的 agy 缺少 --csrf_token，请改用 mgy -cli 或在 .env 中配置 MGY_AUTO_START_CLI=1".loc
+                        )
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+            }
+        }
+
+        if (lastReason == "ls_not_ready") {
+            UpstreamLaunchOutcome.TimedOut("电脑端可能停留在登录页或弹窗确认，请在电脑确认后点击重试".loc)
+        } else {
+            UpstreamLaunchOutcome.TimedOut("等待电脑端启动超时，请确认电脑端已打开 Antigravity 后点击重试".loc)
         }
     }
 
     /**
      * Fetch paginated messages for a cascade session
      */
+    /**
+     * Fetches recent sanitized gateway logs from GET /gateway/diagnostics/logs for one-tap field diagnostics.
+     */
+    suspend fun fetchGatewayDiagnosticLogs(lines: Int = 120): GatewayDiagnosticLogsResult = withContext(Dispatchers.IO) {
+        val baseUrl = currentBaseUrl?.trim()?.trimEnd('/')
+        if (baseUrl.isNullOrBlank()) {
+            return@withContext GatewayDiagnosticLogsResult(ok = false, error = "unpaired")
+        }
+        val clamped = lines.coerceIn(1, 300)
+        val diagClient = client.newBuilder()
+            .connectTimeout(3, TimeUnit.SECONDS)
+            .readTimeout(3, TimeUnit.SECONDS)
+            .build()
+        try {
+            val req = buildAuthorizedRequest("$baseUrl/gateway/diagnostics/logs?lines=$clamped").get().build()
+            diagClient.newCall(req).await().use { resp ->
+                if (!resp.isSuccessful) {
+                    val hint = if (resp.code == 404) "HTTP 404 (upgrade mgy gateway)" else "HTTP ${resp.code}"
+                    return@withContext GatewayDiagnosticLogsResult(ok = false, error = hint)
+                }
+                val bodyStr = resp.body?.string().orEmpty()
+                val obj = org.json.JSONObject(bodyStr)
+                val arr = obj.optJSONArray("lines")
+                val logLines = buildList {
+                    if (arr != null) {
+                        for (i in 0 until arr.length()) {
+                            add(arr.optString(i, ""))
+                        }
+                    }
+                }
+                GatewayDiagnosticLogsResult(
+                    ok = true,
+                    gatewayVersion = obj.optString("gateway_version", ""),
+                    gatewayOs = obj.optString("os", ""),
+                    gatewayArch = obj.optString("arch", ""),
+                    uptimeSec = obj.optLong("uptime_sec", 0L),
+                    upstreamConnected = obj.optBoolean("upstream_connected", false),
+                    upstreamReason = obj.optString("upstream_reason", ""),
+                    totalBuffered = obj.optInt("total_buffered", logLines.size),
+                    lines = logLines
+                )
+            }
+        } catch (t: Throwable) {
+            GatewayDiagnosticLogsResult(ok = false, error = t.message ?: t.javaClass.simpleName)
+        }
+    }
+
     suspend fun fetchMessages(
         cascadeId: String,
         limit: Int = 15,
@@ -962,9 +1388,7 @@ class ApiClient(
                     return@withContext Result.success(cached.second)
                 }
                 if (!response.isSuccessful) {
-                    val errMsg = formatUpstreamUnavailableError(response)
-                        ?: "获取消息失败: HTTP %d".loc(response.code)
-                    return@withContext Result.failure(RuntimeException(errMsg))
+                    return@withContext Result.failure(RuntimeException(formatHttpError(response, "获取消息失败".loc)))
                 }
                 if (response.networkResponse?.code == 304 && cached != null) {
                     return@withContext Result.success(cached.second)
@@ -1000,7 +1424,8 @@ class ApiClient(
         attachmentIds: List<String> = emptyList(),
         /** 有序斜杠命令名列表（如 ["teamwork", "goal"]）。网关会补全权威定义；命令条目按序排在文本条目之前。 */
         slashCommands: List<String> = emptyList(),
-        contextItems: List<ContextMentionItem> = emptyList()
+        contextItems: List<ContextMentionItem> = emptyList(),
+        draftScopeKey: String? = null
     ): Result<Unit> = withContext(Dispatchers.IO) {
         val baseUrl = currentBaseUrl ?: return@withContext Result.failure(IllegalStateException("未配置网关地址".loc))
         val url = "$baseUrl/api/exa.language_server_pb.LanguageServerService/SendUserCascadeMessage"
@@ -1008,6 +1433,7 @@ class ApiClient(
         val cleanSlashes = slashCommands.map { it.trim() }.filter { it.isNotEmpty() }
         val payload = buildJsonObject {
             put("cascadeId", cascadeId)
+            draftScopeKey?.trim()?.takeIf { it.isNotEmpty() }?.let { put("draftScopeKey", it) }
             putJsonArray("items") {
                 cleanSlashes.forEachIndexed { idx, cmd ->
                     if (idx > 0) {
@@ -1080,9 +1506,7 @@ class ApiClient(
                 if (response.isSuccessful) {
                     Result.success(Unit)
                 } else {
-                    val errMsg = formatUpstreamUnavailableError(response)
-                        ?: "发送失败: HTTP %d".loc(response.code)
-                    Result.failure(RuntimeException(errMsg))
+                    Result.failure(RuntimeException(formatHttpError(response, "发送失败".loc)))
                 }
             }
         } catch (e: Exception) {
@@ -1119,7 +1543,7 @@ class ApiClient(
                 if (response.isSuccessful) {
                     Result.success(Unit)
                 } else {
-                    Result.failure(RuntimeException("删除队列消息失败: HTTP %d".loc(response.code)))
+                    Result.failure(RuntimeException(formatHttpError(response, "删除队列消息失败".loc)))
                 }
             }
         } catch (e: Exception) {
@@ -1150,7 +1574,7 @@ class ApiClient(
                 if (response.isSuccessful) {
                     Result.success(Unit)
                 } else {
-                    Result.failure(RuntimeException("取消失败: HTTP %d".loc(response.code)))
+                    Result.failure(RuntimeException(formatHttpError(response, "取消失败".loc)))
                 }
             }
         } catch (e: Exception) {
@@ -1170,7 +1594,7 @@ class ApiClient(
                 .build()
             client.newCall(req).await().use { response ->
                 if (response.isSuccessful) Result.success(Unit)
-                else Result.failure(RuntimeException("关停子代理失败: HTTP %d".loc(response.code)))
+                else Result.failure(RuntimeException(formatHttpError(response, "关停子代理失败".loc)))
             }
         } catch (e: Exception) {
             Result.failure(e)
@@ -1202,7 +1626,7 @@ class ApiClient(
                 if (response.isSuccessful) {
                     Result.success(Unit)
                 } else {
-                    Result.failure(RuntimeException("停止任务失败: HTTP %d".loc(response.code)))
+                    Result.failure(RuntimeException(formatHttpError(response, "停止任务失败".loc)))
                 }
             }
         } catch (e: Exception) {
@@ -1253,7 +1677,7 @@ class ApiClient(
                 if (response.isSuccessful) {
                     Result.success(Unit)
                 } else {
-                    Result.failure(RuntimeException("交互提交失败: HTTP %d".loc(response.code)))
+                    Result.failure(RuntimeException(formatHttpError(response, "交互提交失败".loc)))
                 }
             }
         } catch (e: Exception) {
@@ -1303,7 +1727,7 @@ class ApiClient(
                 if (response.isSuccessful) {
                     Result.success(Unit)
                 } else {
-                    Result.failure(RuntimeException("执行方案推进失败: HTTP %d".loc(response.code)))
+                    Result.failure(RuntimeException(formatHttpError(response, "执行方案推进失败".loc)))
                 }
             }
         } catch (e: Exception) {
@@ -1325,7 +1749,7 @@ class ApiClient(
             val req = buildAuthorizedRequest(url).get().build()
             client.newCall(req).await().use { response ->
                 if (!response.isSuccessful) {
-                    return@withContext Result.failure(RuntimeException("获取文件失败: HTTP %d".loc(response.code)))
+                    return@withContext Result.failure(RuntimeException(formatHttpError(response, "获取文件失败".loc)))
                 }
                 val bodyStr = response.body?.string() ?: "{}"
                 val fileResp = json.decodeFromString<FileContentResponse>(bodyStr)
@@ -1561,8 +1985,15 @@ class ApiClient(
                         )
                     }
                     if (!response.isSuccessful) {
+                        val serverMsg = runCatching {
+                            val raw = response.body?.string().orEmpty()
+                            if (raw.isNotBlank()) {
+                                val obj = json.parseToJsonElement(raw).jsonObject
+                                obj["message"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }
+                            } else null
+                        }.getOrNull()
                         return@withContext Result.failure(
-                            HttpStatusException(response.code, "下载文件失败: HTTP %d".loc(response.code))
+                            HttpStatusException(response.code, serverMsg ?: "下载文件失败: HTTP %d".loc(response.code))
                         )
                     }
                     val body = response.body ?: return@withContext Result.failure(RuntimeException("空响应体".loc))
@@ -1785,13 +2216,24 @@ class ApiClient(
         }
     }
 
-    /** 手机端 "/" 菜单（系统命令 + 技能）。 */
-    suspend fun getSlashCommands(refresh: Boolean = false): Result<List<SlashCommandOption>> =
-        postGatewayJson(
+    /** 手机端 "/" 菜单（系统命令 + 技能）；可携带会话或工作区作用域，便于多机 Hub 精准路由至对应节点。 */
+    suspend fun getSlashCommands(
+        refresh: Boolean = false,
+        cascadeId: String? = null,
+        workspaceUri: String? = null,
+        projectId: String? = null
+    ): Result<List<SlashCommandOption>> {
+        val body = buildJsonObject {
+            if (!cascadeId.isNullOrBlank()) put("cascadeId", cascadeId)
+            if (!workspaceUri.isNullOrBlank()) put("workspaceUri", workspaceUri)
+            if (!projectId.isNullOrBlank()) put("projectId", projectId)
+        }.toString()
+        return postGatewayJson(
             if (refresh) "/gateway/slash-commands?refresh=1" else "/gateway/slash-commands",
-            "{}",
+            body,
             "获取斜杠命令失败".loc
         ).mapCatching { json.decodeFromString<SlashCommandsResponse>(it).commands }
+    }
 
     /** 可选模型目录（网关从 language_server 实时取，失败时返回内置兜底）。 */
     suspend fun getModels(refresh: Boolean = false): Result<ModelsResponse> =
@@ -2109,7 +2551,14 @@ class ApiClient(
     }
 
     private fun isAvoidLanNow(): Boolean =
-        (connectionManager?.isCellular ?: false) || !(connectionManager?.isWifi ?: true)
+        connectionManager?.let { !it.isDirectWifi } ?: false
+
+    private fun candidateUrlsFor(context: GatewayRequestContext): List<String> =
+        context.candidateUrls(
+            isCellular = isAvoidLanNow(),
+            allowVpnLan = connectionManager?.isVpnActive == true,
+            verifiedLanCheck = { url -> connectionManager?.isVerifiedLanEndpoint(url) == true }
+        )
 
     /**
      * Registers the device push token (FCM / remote push) with the active gateway (or fans out across all paired gateways).
@@ -2127,6 +2576,10 @@ class ApiClient(
             put("token", token)
             put("fcm_token", token)
             put("lang", currentPushLangCode())
+            put("notifications_enabled", prefs.enableLiveNotifications)
+            put("sound_complete", prefs.notificationCompleteSound)
+            put("sound_action", prefs.notificationActionSound)
+            put("sound_error", prefs.notificationErrorSound)
             prefs.deviceId?.let { put("device_id", it) }
         }
 
@@ -2172,7 +2625,7 @@ class ApiClient(
         gatewayLabel: String,
         platform: String = "android"
     ): Result<Unit> = withContext(Dispatchers.IO) {
-        val candidates = context.candidateUrls(isAvoidLanNow())
+        val candidates = candidateUrlsFor(context)
         if (candidates.isEmpty()) return@withContext Result.failure(IllegalStateException("No gateway URL"))
         val payload = buildJsonObject {
             put("platform", platform)
@@ -2181,6 +2634,10 @@ class ApiClient(
             put("lang", currentPushLangCode())
             put("show_gateway_label", showGatewayLabel)
             put("gateway_label", gatewayLabel)
+            put("notifications_enabled", prefs.enableLiveNotifications)
+            put("sound_complete", prefs.notificationCompleteSound)
+            put("sound_action", prefs.notificationActionSound)
+            put("sound_error", prefs.notificationErrorSound)
             context.deviceId?.takeIf { it.isNotBlank() }?.let { put("device_id", it) }
         }.toString()
 
@@ -2208,8 +2665,76 @@ class ApiClient(
         Result.failure(lastErr ?: RuntimeException("registerPushTokenForContext failed"))
     }
 
+    /**
+     * Syncs notification enabled flag and per-category ringtone preferences across all paired gateways
+     * without requiring a new FCM token.
+     */
+    suspend fun syncPushPreferencesToAllGateways(prefs: PreferencesManager = this.prefs) = withContext(Dispatchers.IO) {
+        val store = GatewayProfileStore.getOrCreate(context, prefs)
+        val contexts = store.allRequestContexts()
+        if (contexts.isNotEmpty()) {
+            val showLabel = contexts.size > 1
+            for (ctx in contexts) {
+                val candidates = candidateUrlsFor(ctx)
+                if (candidates.isEmpty()) continue
+                val payload = buildJsonObject {
+                    put("token_type", "preferences")
+                    put("platform", "android")
+                    put("lang", currentPushLangCode())
+                    put("notifications_enabled", prefs.enableLiveNotifications)
+                    put("sound_complete", prefs.notificationCompleteSound)
+                    put("sound_action", prefs.notificationActionSound)
+                    put("sound_error", prefs.notificationErrorSound)
+                    put("show_gateway_label", showLabel)
+                    put("gateway_label", ctx.displayName)
+                    val resolvedDeviceId = ctx.deviceId?.takeIf { it.isNotBlank() }
+                        ?: prefs.deviceId?.takeIf { it.isNotBlank() }
+                    resolvedDeviceId?.let { put("device_id", it) }
+                }.toString()
+                for (base in candidates) {
+                    try {
+                        val req = buildContextRequest("$base/api/v1/device/push-token", ctx)
+                            .post(payload.toRequestBody(jsonMediaType))
+                            .build()
+                        val callClient = if (ConnectionManager.isLanHost(ConnectionManager.extractHost(base))) {
+                            client.newBuilder().connectTimeout(2, TimeUnit.SECONDS).readTimeout(4, TimeUnit.SECONDS).build()
+                        } else {
+                            client
+                        }
+                        callClient.newCall(req).await().use { resp ->
+                            if (resp.isSuccessful) break
+                        }
+                    } catch (e: Exception) {
+                        Log.d("ApiClient", "syncPushPreferencesToAllGateways($base) error: ${e.message}")
+                    }
+                }
+            }
+            return@withContext
+        }
+
+        val baseUrl = currentBaseUrl ?: return@withContext
+        val payload = buildJsonObject {
+            put("token_type", "preferences")
+            put("platform", "android")
+            put("lang", currentPushLangCode())
+            put("notifications_enabled", prefs.enableLiveNotifications)
+            put("sound_complete", prefs.notificationCompleteSound)
+            put("sound_action", prefs.notificationActionSound)
+            put("sound_error", prefs.notificationErrorSound)
+            prefs.deviceId?.takeIf { it.isNotBlank() }?.let { put("device_id", it) }
+        }.toString()
+        try {
+            val req = buildAuthorizedRequest("$baseUrl/api/v1/device/push-token")
+                .post(payload.toRequestBody(jsonMediaType))
+                .build()
+            client.newCall(req).await().use { _ -> }
+        } catch (e: Exception) {
+            Log.d("ApiClient", "syncPushPreferencesToAllGateways fallback error: ${e.message}")
+        }
+    }
+
     suspend fun unregisterPushTokenForContext(context: GatewayRequestContext): Result<Unit> = withContext(Dispatchers.IO) {
-        val candidates = context.candidateUrls(isAvoidLanNow())
+        val candidates = candidateUrlsFor(context)
         if (candidates.isEmpty()) return@withContext Result.success(Unit)
         val payload = buildJsonObject {
             put("platform", "android")
@@ -2229,7 +2754,7 @@ class ApiClient(
     }
 
     suspend fun unpairContext(context: GatewayRequestContext): Result<Unit> = withContext(Dispatchers.IO) {
-        val candidates = context.candidateUrls(isAvoidLanNow())
+        val candidates = candidateUrlsFor(context)
         for (base in candidates) {
             try {
                 val req = buildContextRequest("$base/api/v1/auth/unpair", context)
@@ -2246,7 +2771,7 @@ class ApiClient(
     suspend fun fetchGatewaySummary(
         context: GatewayRequestContext
     ): Pair<GatewaySummarySnapshot, GatewayStatusMeta?> = withContext(Dispatchers.IO) {
-        val candidates = context.candidateUrls(isAvoidLanNow())
+        val candidates = candidateUrlsFor(context)
         for (base in candidates) {
             val isLan = ConnectionManager.isLanHost(ConnectionManager.extractHost(base))
             val timeoutMs = if (isLan) 1500L else 3500L
@@ -2357,7 +2882,7 @@ class ApiClient(
         if (!CacheManager.isValidCascadeId(cascadeId)) {
             return@withContext Result.failure(IllegalArgumentException("无效的会话 ID".loc))
         }
-        val candidates = context.candidateUrls(isAvoidLanNow())
+        val candidates = candidateUrlsFor(context)
         if (candidates.isEmpty()) return@withContext Result.failure(IllegalStateException("未配置网关地址".loc))
         val encodedCid = URLEncoder.encode(cascadeId, "UTF-8")
         var lastErr: Exception? = null
@@ -2394,7 +2919,7 @@ class ApiClient(
         questionResponses: List<QuestionResponse>? = null,
         context: GatewayRequestContext
     ): Result<Unit> = withContext(Dispatchers.IO) {
-        val candidates = context.candidateUrls(isAvoidLanNow())
+        val candidates = candidateUrlsFor(context)
         if (candidates.isEmpty()) return@withContext Result.failure(IllegalStateException("未配置网关地址".loc))
         val bodyStr = json.encodeToString(
             InteractionSubmitRequest(
@@ -2434,7 +2959,7 @@ class ApiClient(
         model: String? = null,
         context: GatewayRequestContext
     ): Result<Unit> = withContext(Dispatchers.IO) {
-        val candidates = context.candidateUrls(isAvoidLanNow())
+        val candidates = candidateUrlsFor(context)
         if (candidates.isEmpty()) return@withContext Result.failure(IllegalStateException("未配置网关地址".loc))
         val comment = buildJsonObject {
             put("artifactUri", artifactUri)
@@ -2494,7 +3019,7 @@ class ApiClient(
         totalSteps: Int = 0,
         context: GatewayRequestContext
     ): Result<Unit> = withContext(Dispatchers.IO) {
-        val candidates = context.candidateUrls(isAvoidLanNow())
+        val candidates = candidateUrlsFor(context)
         if (candidates.isEmpty()) return@withContext Result.failure(IllegalStateException("未配置网关地址".loc))
         val payload = buildJsonObject {
             put("cascadeId", cascadeId)
@@ -2522,7 +3047,7 @@ class ApiClient(
         killBackgroundTasks: Boolean? = null,
         context: GatewayRequestContext
     ): Result<Unit> = withContext(Dispatchers.IO) {
-        val candidates = context.candidateUrls(isAvoidLanNow())
+        val candidates = candidateUrlsFor(context)
         if (candidates.isEmpty()) return@withContext Result.failure(IllegalStateException("未配置网关地址".loc))
         val payload = buildJsonObject {
             put("cascadeId", cascadeId)
@@ -2568,6 +3093,18 @@ class ApiClient(
             Log.w("ApiClient", "getWsTicket error: ${e.message}")
             Result.failure(e)
         }
+    }
+
+    /** True when the active gateway URL routes attachment uploads through the E2EE relay pool (64 MB cap). */
+    fun isRelayUploadActive(): Boolean {
+        val baseUrl = currentBaseUrl?.trim()?.trimEnd('/') ?: return false
+        val parsed = runCatching { java.net.URI("$baseUrl/api/v1/attachments") }.getOrNull() ?: return false
+        return E2eeCrypto.shouldEncrypt(
+            parsed.scheme ?: "",
+            parsed.host ?: "",
+            parsed.rawPath ?: "/api/v1/attachments",
+            prefs
+        )
     }
 
     /**
@@ -2618,6 +3155,47 @@ class ApiClient(
                 .post(body)
                 .build()
             val uploadClient = client.newBuilder()
+                .writeTimeout(300, TimeUnit.SECONDS)
+                .readTimeout(180, TimeUnit.SECONDS)
+                .build()
+            uploadClient.newCall(request).await().use { response ->
+                val respStr = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    val msg = runCatching {
+                        val obj = json.parseToJsonElement(respStr).jsonObject
+                        obj["message"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }
+                            ?: obj["error"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }
+                    }.getOrNull() ?: "HTTP ${response.code}"
+                    return@withContext Result.failure(RuntimeException(msg))
+                }
+                Result.success(json.decodeFromString<UploadedAttachment>(respStr))
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Uploads raw bytes (e.g., compressed draft images) to `POST /api/v1/attachments`.
+     */
+    suspend fun uploadAttachmentBytes(
+        bytes: ByteArray,
+        displayName: String,
+        mimeType: String = "application/octet-stream"
+    ): Result<UploadedAttachment> = withContext(Dispatchers.IO) {
+        val baseUrl = currentBaseUrl?.trim()?.trimEnd('/')
+            ?: return@withContext Result.failure(IllegalStateException("未配置网关地址".loc))
+        if (bytes.isEmpty()) {
+            return@withContext Result.failure(IllegalArgumentException("Empty attachment bytes"))
+        }
+        try {
+            val uploadUrl = "$baseUrl/api/v1/attachments"
+            val mediaType = runCatching { mimeType.toMediaType() }.getOrElse { "application/octet-stream".toMediaType() }
+            val request = buildAuthorizedRequest(uploadUrl)
+                .header("X-File-Name", android.net.Uri.encode(displayName))
+                .post(bytes.toRequestBody(mediaType))
+                .build()
+            val uploadClient = client.newBuilder()
                 .writeTimeout(120, TimeUnit.SECONDS)
                 .readTimeout(120, TimeUnit.SECONDS)
                 .build()
@@ -2635,6 +3213,185 @@ class ApiClient(
             Result.failure(e)
         }
     }
+
+    /**
+     * Builds an authenticated Gateway attachment read URL (`GET /api/v1/attachments/{id}` with optional `?preview=thumb`).
+     */
+    fun attachmentPreviewUrl(attachmentId: String, previewThumb: Boolean = true): String? {
+        val cleanId = attachmentId.trim().lowercase()
+        if (cleanId.isEmpty()) return null
+        val baseUrl = currentBaseUrl?.trim()?.trimEnd('/') ?: return null
+        val suffix = if (previewThumb) "?preview=thumb" else ""
+        return "$baseUrl/api/v1/attachments/${URLEncoder.encode(cleanId, "UTF-8")}$suffix"
+    }
+
+    /**
+     * Downloads an uploaded attachment (or its `?preview=thumb` JPEG thumbnail) via `GET /api/v1/attachments/{id}`
+     * with Gateway auth headers & E2EE transport.
+     */
+    suspend fun fetchAttachmentBytes(
+        attachmentId: String,
+        previewThumb: Boolean = false
+    ): Result<ByteArray> = withContext(Dispatchers.IO) {
+        val url = attachmentPreviewUrl(attachmentId, previewThumb)
+            ?: return@withContext Result.failure(IllegalStateException("未配置网关地址".loc))
+        try {
+            val request = buildAuthorizedRequest(url)
+                .removeHeader("Content-Type")
+                .get()
+                .build()
+            client.newCall(request).await().use { response ->
+                if (!response.isSuccessful) {
+                    return@withContext Result.failure(RuntimeException("HTTP ${response.code}"))
+                }
+                val bytes = response.body?.bytes()
+                    ?: return@withContext Result.failure(RuntimeException("Empty attachment response"))
+                Result.success(bytes)
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    // region Cross-Device Roaming Drafts (/gateway/drafts)
+
+    suspend fun fetchDrafts(
+        sinceRev: Long? = null,
+        includeDeleted: Boolean = false
+    ): Result<DraftListResponse> = withContext(Dispatchers.IO) {
+        val baseUrl = currentBaseUrl?.trim()?.trimEnd('/')
+            ?: return@withContext Result.failure(IllegalStateException("未配置网关地址".loc))
+        try {
+            val params = mutableListOf<String>()
+            if (sinceRev != null && sinceRev > 0L) {
+                params.add("sinceRev=$sinceRev")
+            }
+            if (includeDeleted) {
+                params.add("includeDeleted=1")
+            }
+            val query = if (params.isEmpty()) "" else "?${params.joinToString("&")}"
+            val request = buildAuthorizedRequest("$baseUrl/gateway/drafts$query")
+                .removeHeader("Content-Type")
+                .get()
+                .build()
+            client.newCall(request).await().use { response ->
+                val body = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    return@withContext Result.failure(RuntimeException("HTTP ${response.code}: $body"))
+                }
+                Result.success(json.decodeFromString<DraftListResponse>(body))
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun fetchDraft(scopeKey: String): Result<DraftSingleResponse> = withContext(Dispatchers.IO) {
+        val baseUrl = currentBaseUrl?.trim()?.trimEnd('/')
+            ?: return@withContext Result.failure(IllegalStateException("未配置网关地址".loc))
+        try {
+            val encodedScope = URLEncoder.encode(scopeKey.trim(), "UTF-8")
+            val request = buildAuthorizedRequest("$baseUrl/gateway/drafts?scopeKey=$encodedScope")
+                .removeHeader("Content-Type")
+                .get()
+                .build()
+            client.newCall(request).await().use { response ->
+                val body = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    return@withContext Result.failure(RuntimeException("HTTP ${response.code}: $body"))
+                }
+                Result.success(json.decodeFromString<DraftSingleResponse>(body))
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Saves or clears a roaming draft via `PUT /gateway/drafts`.
+     * Both HTTP 200 (`ok` | `merged` | `superseded_by_sent`) and HTTP 409 (`conflict` with `serverDraft`
+     * + `mergedAttachments`) decode into `Result.success(DraftPutResponse)`.
+     */
+    suspend fun putDraft(request: DraftPutRequest): Result<DraftPutResponse> = withContext(Dispatchers.IO) {
+        val baseUrl = currentBaseUrl?.trim()?.trimEnd('/')
+            ?: return@withContext Result.failure(IllegalStateException("未配置网关地址".loc))
+        try {
+            val payload = json.encodeToString(request)
+            val httpRequest = buildAuthorizedRequest("$baseUrl/gateway/drafts")
+                .put(payload.toRequestBody(jsonMediaType))
+                .build()
+            client.newCall(httpRequest).await().use { response ->
+                val body = response.body?.string().orEmpty()
+                if (response.isSuccessful || response.code == 409) {
+                    val parsed = json.decodeFromString<DraftPutResponse>(body)
+                    val normalized = if (response.code == 409 && parsed.status.isBlank()) {
+                        parsed.copy(status = "conflict")
+                    } else {
+                        parsed
+                    }
+                    return@withContext Result.success(normalized)
+                }
+                Result.failure(RuntimeException("HTTP ${response.code}: $body"))
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Deletes/clears a roaming draft via `DELETE /gateway/drafts`.
+     * Handles both HTTP 200 and HTTP 409 (`conflict` with `serverDraft`).
+     */
+    suspend fun deleteDraft(
+        scopeKey: String,
+        reason: String = "cleared",
+        deviceId: String = "",
+        deviceLabel: String = "",
+        baseRev: Long? = null,
+        force: Boolean = false
+    ): Result<DraftPutResponse> = withContext(Dispatchers.IO) {
+        val baseUrl = currentBaseUrl?.trim()?.trimEnd('/')
+            ?: return@withContext Result.failure(IllegalStateException("未配置网关地址".loc))
+        try {
+            val params = mutableListOf(
+                "scopeKey=${URLEncoder.encode(scopeKey.trim(), "UTF-8")}",
+                "reason=${URLEncoder.encode(reason.trim(), "UTF-8")}"
+            )
+            if (deviceId.isNotBlank()) {
+                params.add("deviceId=${URLEncoder.encode(deviceId.trim(), "UTF-8")}")
+            }
+            if (deviceLabel.isNotBlank()) {
+                params.add("deviceLabel=${URLEncoder.encode(deviceLabel.trim(), "UTF-8")}")
+            }
+            if (baseRev != null && baseRev > 0L) {
+                params.add("baseRev=$baseRev")
+            }
+            if (force) {
+                params.add("force=1")
+            }
+            val httpRequest = buildAuthorizedRequest("$baseUrl/gateway/drafts?${params.joinToString("&")}")
+                .removeHeader("Content-Type")
+                .delete()
+                .build()
+            client.newCall(httpRequest).await().use { response ->
+                val body = response.body?.string().orEmpty()
+                if (response.isSuccessful || response.code == 409) {
+                    val parsed = json.decodeFromString<DraftPutResponse>(body)
+                    val normalized = if (response.code == 409 && parsed.status.isBlank()) {
+                        parsed.copy(status = "conflict")
+                    } else {
+                        parsed
+                    }
+                    return@withContext Result.success(normalized)
+                }
+                Result.failure(RuntimeException("HTTP ${response.code}: $body"))
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    // endregion
 
     /**
      * 获取全局所有正在运行的后台任务（language_server ListBackgroundTasks，经网关补全会话与工作区信息）
@@ -2876,7 +3633,7 @@ class ApiClient(
                 .build()
             client.newCall(request).await().use { response ->
                 if (response.isSuccessful) Result.success(Unit)
-                else Result.failure(RuntimeException("归档操作失败: HTTP %d".loc(response.code)))
+                else Result.failure(RuntimeException(formatHttpError(response, "归档操作失败".loc)))
             }
         } catch (e: Exception) {
             Result.failure(e)
@@ -3163,6 +3920,7 @@ class RouteFailoverInterceptor(
     }
 
     private fun isRelayGatewayOfflineResponse(response: okhttp3.Response): Boolean {
+        if (response.code == 530) return true
         if (response.code != 503) return false
         val snippet = try {
             response.peekBody(256).string().lowercase()
@@ -3273,16 +4031,27 @@ class RouteFailoverInterceptor(
                 return response
             }
 
-            // Multi-VPS relay migration: when an old relay node returns HTTP 503 gateway_offline
-            // (or 502/503 on a safe read request), discover the active node via /api/relay/pool
-            // and transparently retry once so quota/list loads recover on the first attempt.
+            // Multi-VPS relay / legacy CF tunnel migration: when an old relay or retired CF tunnel returns
+            // HTTP 503 gateway_offline / HTTP 530 (Cloudflare 1033) (or 502/503 on a safe read request),
+            // prefer local LAN on Wi-Fi first, then discover the active node via /api/relay/pool and retry once.
             if (!isLan &&
                 connectionManager != null &&
                 request.body?.isOneShot() != true &&
-                (response.code == 502 || response.code == 503) &&
+                (response.code == 502 || response.code == 503 || response.code == 530) &&
                 !isGatewayUpstreamUnavailableResponse(response) &&
                 (isRelayGatewayOfflineResponse(response) || isSafeReadRequest(request))
             ) {
+                val lanFallback = connectionManager.probeLanFastBlocking(prefs)
+                if (!lanFallback.isNullOrBlank()) {
+                    try {
+                        retryOnTargetBase(chain, request, lanFallback, reqEpoch)?.let { lanResp ->
+                            response.close()
+                            return lanResp
+                        }
+                    } catch (lanEx: Exception) {
+                        Log.w("ApiClient", "LAN fast fallback to $lanFallback failed: ${lanEx.message}")
+                    }
+                }
                 val failedOrigin = originOf(originalUrl)
                 val migratedUrl = connectionManager.migrateUnreachableCloudBlocking(prefs, failedOrigin)
                 if (!migratedUrl.isNullOrBlank()) {
@@ -3320,7 +4089,7 @@ class RouteFailoverInterceptor(
                     null
                 }
                 if (fallbackResponse != null) {
-                    if ((fallbackResponse.code == 502 || fallbackResponse.code == 503) &&
+                    if ((fallbackResponse.code == 502 || fallbackResponse.code == 503 || fallbackResponse.code == 530) &&
                         !isGatewayUpstreamUnavailableResponse(fallbackResponse) &&
                         connectionManager != null &&
                         (isRelayGatewayOfflineResponse(fallbackResponse) || isSafeReadRequest(request))

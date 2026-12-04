@@ -5,6 +5,7 @@ public struct SwarmSheet: View {
     @Environment(\.scenePhase) private var scenePhase
     @Namespace private var tabIndicatorNamespace
     @State private var settings = AppSettings.shared
+    @State private var aiAssist = AIAssistManager.shared
 
     public let cascadeId: String
     public let onSelectConversation: ((String) -> Void)?
@@ -15,6 +16,7 @@ public struct SwarmSheet: View {
     @State private var isLoadingEarlier: Bool = false
     @State private var lastETag: String? = nil
     @State private var errorMessage: String? = nil
+    @State private var consecutivePollFailures: Int = 0
     private let swarmPageSize = 80
 
     // Overview feedback & interactive state
@@ -111,7 +113,12 @@ public struct SwarmSheet: View {
             }
         }
         .animation(.easeInOut(duration: 0.2), value: toastMessage)
+        .onChange(of: aiAssist.prefs.swarmTranslateEnabled) { _, _ in
+            lastETag = nil
+            Task { await loadSnapshot(silent: false) }
+        }
         .task {
+            Task { await aiAssist.fetchStatus() }
             await loadSnapshot(silent: false)
             // Live auto-refresh every 3 seconds while sheet is open and app is foreground active
             while !Task.isCancelled {
@@ -140,12 +147,13 @@ public struct SwarmSheet: View {
                 Task { await loadSnapshot(silent: false) }
             }) {
                 HStack(spacing: 5) {
+                    let isReconnecting = consecutivePollFailures >= 2
                     Circle()
-                        .fill(isLoading ? SwarmTheme.warnAmber : SwarmTheme.liveGreen)
+                        .fill((isLoading || isReconnecting) ? SwarmTheme.warnAmber : SwarmTheme.liveGreen)
                         .frame(width: 7, height: 7)
-                    Text("Live")
+                    Text(isReconnecting ? String(localized: "重连中") : String(localized: "Live"))
                         .font(.system(size: 12, weight: .medium))
-                        .foregroundColor(SwarmTheme.muted)
+                        .foregroundColor(isReconnecting ? SwarmTheme.warnAmber : SwarmTheme.muted)
                 }
                 .padding(.horizontal, 8)
                 .padding(.vertical, 4)
@@ -252,10 +260,14 @@ public struct SwarmSheet: View {
                             }
                             .buttonStyle(.plain)
                         }
-                        Text(stallText)
-                            .font(.system(size: 12))
-                            .foregroundColor(SwarmTheme.muted)
-                            .padding(.leading, 15)
+                        SwarmTranslatableText(
+                            text: stallText,
+                            sourceModule: "ios.swarm_overview",
+                            font: .system(size: 12),
+                            color: SwarmTheme.muted,
+                            lineLimit: nil
+                        )
+                        .padding(.leading, 15)
                     }
                     .padding(12)
                     .background(SwarmTheme.warnAmber.opacity(0.10))
@@ -626,10 +638,13 @@ public struct SwarmSheet: View {
                         .foregroundColor(SwarmTheme.warnAmber)
                         .lineLimit(1)
                 } else if !subtitle.isEmpty {
-                    Text(subtitle)
-                        .font(.system(size: 12))
-                        .foregroundColor(task.liveActivity != nil ? SwarmTheme.muted : SwarmTheme.faint)
-                        .lineLimit(1)
+                    SwarmTranslatableText(
+                        text: subtitle,
+                        sourceModule: "ios.swarm_overview",
+                        font: .system(size: 12),
+                        color: task.liveActivity != nil ? SwarmTheme.muted : SwarmTheme.faint,
+                        lineLimit: 1
+                    )
                 }
             }
         }
@@ -721,10 +736,13 @@ public struct SwarmSheet: View {
                             .font(.system(size: 12, weight: .semibold))
                             .foregroundColor(SwarmTheme.ink.opacity(0.82))
                     }
-                    Text(thread.now)
-                        .font(.system(size: 12))
-                        .foregroundColor(SwarmTheme.muted)
-                        .lineLimit(1)
+                    SwarmTranslatableText(
+                        text: thread.now,
+                        sourceModule: "ios.swarm_overview",
+                        font: .system(size: 12),
+                        color: SwarmTheme.muted,
+                        lineLimit: 1
+                    )
                 }
                 .padding(.leading, 16)
                 .padding(.top, 4)
@@ -810,10 +828,13 @@ public struct SwarmSheet: View {
                             .font(.system(size: 14, weight: .semibold))
                             .foregroundColor(SwarmTheme.ink)
                         if let now = coord?.now, !now.isEmpty {
-                            Text(now)
-                                .font(.system(size: 12.5))
-                                .foregroundColor(SwarmTheme.muted)
-                                .lineLimit(1)
+                            SwarmTranslatableText(
+                                text: now,
+                                sourceModule: "ios.swarm_overview",
+                                font: .system(size: 12.5),
+                                color: SwarmTheme.muted,
+                                lineLimit: 1
+                            )
                         }
                     }
 
@@ -1198,12 +1219,22 @@ public struct SwarmSheet: View {
             let st = $0.status.lowercased()
             return st == "working" || st == "error" || st == "stuck"
         }
+        let lastSeqByAgent: [String: Int] = {
+            var map: [String: Int] = [:]
+            map.reserveCapacity(liveWorkers.count)
+            for msg in snap.messages {
+                if msg.seq > (map[msg.agent] ?? 0) {
+                    map[msg.agent] = msg.seq
+                }
+            }
+            return map
+        }()
         let standbyWorkers = liveWorkers.filter {
             let st = $0.status.lowercased()
             return st != "working" && st != "error" && st != "stuck"
         }.sorted { a, b in
-            let seqA = snap.messages.last(where: { $0.agent == a.name })?.seq ?? 0
-            let seqB = snap.messages.last(where: { $0.agent == b.name })?.seq ?? 0
+            let seqA = lastSeqByAgent[a.name] ?? 0
+            let seqB = lastSeqByAgent[b.name] ?? 0
             if seqA != seqB { return seqA > seqB }
             return a.name < b.name
         }
@@ -1256,7 +1287,7 @@ public struct SwarmSheet: View {
 
                         // ACTIVE group
                         if !activeWorkers.isEmpty {
-                            VStack(alignment: .leading, spacing: 8) {
+                            LazyVStack(alignment: .leading, spacing: 8) {
                                 memberSectionHeader(title: String(localized: "ACTIVE"), count: activeWorkers.count)
                                 ForEach(activeWorkers) { m in
                                     memberRow(m, snap: snap, highlightedCard: true)
@@ -1267,7 +1298,7 @@ public struct SwarmSheet: View {
 
                         // STANDING BY group
                         if !standbyWorkers.isEmpty {
-                            VStack(alignment: .leading, spacing: 6) {
+                            LazyVStack(alignment: .leading, spacing: 6) {
                                 memberSectionHeader(title: String(localized: "STANDING BY"), count: standbyWorkers.count)
                                 ForEach(standbyWorkers) { m in
                                     memberRow(m, snap: snap, highlightedCard: false)
@@ -1405,10 +1436,13 @@ public struct SwarmSheet: View {
                                 .lineLimit(1)
                                 .fixedSize(horizontal: true, vertical: false)
                         } else {
-                            Text(roleHint)
-                                .font(.system(size: 12))
-                                .foregroundColor(SwarmTheme.faint)
-                                .lineLimit(1)
+                            SwarmTranslatableText(
+                                text: roleHint,
+                                sourceModule: "ios.swarm_member",
+                                font: .system(size: 12),
+                                color: SwarmTheme.faint,
+                                lineLimit: 1
+                            )
                         }
 
                         if member.isCurrent {
@@ -1443,17 +1477,24 @@ public struct SwarmSheet: View {
 
                     // For active workers, show brief ownership line above activity (matching screenshot 2)
                     if (isWorking || isError) && !isCoord {
-                        Text(roleHint)
-                            .font(.system(size: 12))
-                            .foregroundColor(SwarmTheme.faint)
-                            .lineLimit(1)
+                        SwarmTranslatableText(
+                            text: roleHint,
+                            sourceModule: "ios.swarm_member",
+                            font: .system(size: 12),
+                            color: SwarmTheme.faint,
+                            lineLimit: 1
+                        )
                     }
 
                     if !bodyPreview.isEmpty {
-                        Text(CompactMarkdownPreviewRenderer.attributed(bodyPreview, fontSize: 12.5))
-                            .font(.system(size: 12.5))
-                            .foregroundColor((isWorking || isCoord) ? SwarmTheme.ink.opacity(0.88) : SwarmTheme.muted)
-                            .lineLimit(2)
+                        SwarmTranslatableText(
+                            text: bodyPreview,
+                            sourceModule: "ios.swarm_member",
+                            font: .system(size: 12.5),
+                            color: (isWorking || isCoord) ? SwarmTheme.ink.opacity(0.88) : SwarmTheme.muted,
+                            lineLimit: 2,
+                            compactMarkdownFontSize: 12.5
+                        )
                     }
                 }
             }
@@ -1630,7 +1671,9 @@ public struct SwarmSheet: View {
                 self.snapshot = snap
             }
             self.errorMessage = nil
+            self.consecutivePollFailures = 0
         } catch {
+            self.consecutivePollFailures += 1
             if !silent || self.snapshot == nil {
                 self.errorMessage = error.localizedDescription
             }

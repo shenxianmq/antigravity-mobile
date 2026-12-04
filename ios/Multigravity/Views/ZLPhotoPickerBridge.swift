@@ -10,20 +10,52 @@ public final class ZLPhotoPickerBridge: NSObject, PHPickerViewControllerDelegate
     public static let shared = ZLPhotoPickerBridge()
 
     private var onImagesPicked: (([UIImage]) -> Void)?
+    private var onVideosPicked: (([URL]) -> Void)?
+    private var maxImageSlotsForSession: Int = 10
+    private var maxVideoSlotsForSession: Int = 5
 
     private override init() {
         super.init()
     }
 
     public func present(maxCount: Int = 10, onImagesPicked: @escaping ([UIImage]) -> Void) {
-        guard maxCount > 0 else { return }
+        presentMedia(
+            maxImageSlots: maxCount,
+            maxVideoSlots: 0,
+            onImagesPicked: onImagesPicked,
+            onVideosPicked: { _ in }
+        )
+    }
+
+    /// Presents the sandboxed system `PHPickerViewController` supporting both photos and videos
+    /// without requesting full Photo Library permissions.
+    public func presentMedia(
+        maxImageSlots: Int,
+        maxVideoSlots: Int,
+        onImagesPicked: @escaping ([UIImage]) -> Void,
+        onVideosPicked: @escaping ([URL]) -> Void
+    ) {
+        let clampedImages = max(0, maxImageSlots)
+        let clampedVideos = max(0, maxVideoSlots)
+        let totalLimit = clampedImages + clampedVideos
+        guard totalLimit > 0 else { return }
+
+        self.maxImageSlotsForSession = clampedImages
+        self.maxVideoSlotsForSession = clampedVideos
         self.onImagesPicked = onImagesPicked
+        self.onVideosPicked = onVideosPicked
 
         presentWhenReady { [weak self] topVC in
             guard let self else { return }
             var config = PHPickerConfiguration()
-            config.filter = .images
-            config.selectionLimit = maxCount
+            if clampedImages > 0 && clampedVideos > 0 {
+                config.filter = .any(of: [.images, .videos])
+            } else if clampedVideos > 0 {
+                config.filter = .videos
+            } else {
+                config.filter = .images
+            }
+            config.selectionLimit = min(10, totalLimit)
             config.selection = .ordered
             config.preferredAssetRepresentationMode = .current
 
@@ -36,26 +68,95 @@ public final class ZLPhotoPickerBridge: NSObject, PHPickerViewControllerDelegate
     nonisolated public func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
         Task { @MainActor in
             picker.dismiss(animated: true)
-            let callback = self.onImagesPicked
+            let imageCallback = self.onImagesPicked
+            let videoCallback = self.onVideosPicked
+            let imageCap = self.maxImageSlotsForSession
+            let videoCap = self.maxVideoSlotsForSession
             self.onImagesPicked = nil
-            guard !results.isEmpty, let callback else { return }
+            self.onVideosPicked = nil
+            guard !results.isEmpty else { return }
 
-            let loaded = await Self.loadImagesInOrder(from: results)
-            if !loaded.isEmpty {
-                callback(loaded)
+            let loaded = await Self.loadMediaInOrder(from: results, maxImages: imageCap, maxVideos: videoCap)
+            if !loaded.images.isEmpty, let imageCallback {
+                imageCallback(loaded.images)
+            }
+            if !loaded.videoURLs.isEmpty, let videoCallback {
+                videoCallback(loaded.videoURLs)
             }
         }
     }
 
-    private static func loadImagesInOrder(from results: [PHPickerResult]) async -> [UIImage] {
-        var indexed: [(Int, UIImage)] = []
-        indexed.reserveCapacity(results.count)
-        for (idx, item) in results.enumerated() {
-            if let img = await loadSingleImage(from: item.itemProvider) {
-                indexed.append((idx, img))
+    private static func loadMediaInOrder(
+        from results: [PHPickerResult],
+        maxImages: Int,
+        maxVideos: Int
+    ) async -> (images: [UIImage], videoURLs: [URL]) {
+        var images: [UIImage] = []
+        var videoURLs: [URL] = []
+        for item in results {
+            let provider = item.itemProvider
+            if provider.hasItemConformingToTypeIdentifier(UTType.movie.identifier) {
+                guard videoURLs.count < maxVideos else { continue }
+                if let url = await loadSingleVideoURL(from: provider) {
+                    videoURLs.append(url)
+                }
+            } else {
+                guard images.count < maxImages else { continue }
+                if let img = await loadSingleImage(from: provider) {
+                    images.append(img)
+                }
             }
         }
-        return indexed.sorted { $0.0 < $1.0 }.map(\.1)
+        return (images, videoURLs)
+    }
+
+    private static func loadSingleVideoURL(from provider: NSItemProvider) async -> URL? {
+        let typeId: String
+        if provider.hasItemConformingToTypeIdentifier(UTType.mpeg4Movie.identifier) {
+            typeId = UTType.mpeg4Movie.identifier
+        } else if provider.hasItemConformingToTypeIdentifier(UTType.quickTimeMovie.identifier) {
+            typeId = UTType.quickTimeMovie.identifier
+        } else {
+            typeId = UTType.movie.identifier
+        }
+        let suggestedBase = provider.suggestedName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return await withCheckedContinuation { cont in
+            var resumed = false
+            _ = provider.loadFileRepresentation(forTypeIdentifier: typeId) { url, _ in
+                guard !resumed else { return }
+                resumed = true
+                guard let url else {
+                    cont.resume(returning: nil)
+                    return
+                }
+                let stagingDir = FileManager.default.temporaryDirectory
+                    .appendingPathComponent("mgy-picked-videos", isDirectory: true)
+                    .appendingPathComponent(UUID().uuidString, isDirectory: true)
+                do {
+                    try FileManager.default.createDirectory(at: stagingDir, withIntermediateDirectories: true)
+                    let ext = url.pathExtension.isEmpty ? "mov" : url.pathExtension
+                    let rawName: String
+                    if !suggestedBase.isEmpty {
+                        rawName = (suggestedBase as NSString).pathExtension.isEmpty
+                            ? "\(suggestedBase).\(ext)"
+                            : suggestedBase
+                    } else if !url.lastPathComponent.isEmpty {
+                        rawName = url.lastPathComponent
+                    } else {
+                        rawName = "video_\(Int(Date().timeIntervalSince1970)).\(ext)"
+                    }
+                    let target = stagingDir.appendingPathComponent(rawName)
+                    if FileManager.default.fileExists(atPath: target.path) {
+                        try? FileManager.default.removeItem(at: target)
+                    }
+                    try FileManager.default.copyItem(at: url, to: target)
+                    cont.resume(returning: target)
+                } catch {
+                    try? FileManager.default.removeItem(at: stagingDir)
+                    cont.resume(returning: nil)
+                }
+            }
+        }
     }
 
     private static func loadSingleImage(from provider: NSItemProvider) async -> UIImage? {

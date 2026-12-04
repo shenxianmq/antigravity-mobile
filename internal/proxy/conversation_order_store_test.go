@@ -10,6 +10,7 @@ import (
 
 func TestConversationOrderSyncRoundTrip(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
+	t.Setenv("MULTIGRAVITY_DATA_DIR", "")
 	p := &Proxy{}
 
 	// 1. Initial GET returns default activity mode and updatedAtMs == 0
@@ -86,30 +87,69 @@ func TestConversationOrderSyncRoundTrip(t *testing.T) {
 	}
 }
 
-func TestScriptCheckSkipsChineseWithCodeTokensAndLinks(t *testing.T) {
-	alreadyZh := []string{
-		"正在读取 Record.tsx",
-		"**对话结束后...**：在 [l10n_patches.go](file:///Users/baiya-mac/work/multigravity/internal/proxy/l10n_patches.go) 完成修复",
-		"REC vNext 完整版 (Carbon High Fork :5194)",
-		"QA-B测试",
+func TestConversationOrderPinnedFolderCanonicalOrderAndAnnotationSync(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("MULTIGRAVITY_DATA_DIR", "")
+	p := &Proxy{}
+
+	// 1. Pinned folders sent in alphabetical UUID order must be returned ordered by CustomFolderOrder.
+	patch := map[string]interface{}{
+		"orderMode":           "creation",
+		"folderOrderAnchored": true,
+		"pinnedFolderIds":     []string{"project:aaa-baiya", "project:bbb-mgy", "project:ccc-rec"},
+		"customFolderOrder":   []string{"project:ccc-rec", "project:zzz-docker", "project:bbb-mgy", "project:aaa-baiya"},
 	}
-	for _, sample := range alreadyZh {
-		if stepDetailNeedsTranslation(sample, "zh-Hans") {
-			t.Errorf("expected stepDetailNeedsTranslation(%q, zh-Hans) == false", sample)
-		}
-		if titleNeedsTranslation(sample, "zh-Hans") {
-			t.Errorf("expected titleNeedsTranslation(%q, zh-Hans) == false", sample)
-		}
+	body, _ := json.Marshal(patch)
+	rec := httptest.NewRecorder()
+	p.HandleConversationOrder(rec, httptest.NewRequest(http.MethodPost, "/gateway/conversation-order", bytes.NewReader(body)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var status ConversationOrderStatusResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &status); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	wantPinned := []string{"project:ccc-rec", "project:bbb-mgy", "project:aaa-baiya"}
+	if len(status.PinnedFolderIDs) != 3 || status.PinnedFolderIDs[0] != wantPinned[0] || status.PinnedFolderIDs[1] != wantPinned[1] || status.PinnedFolderIDs[2] != wantPinned[2] {
+		t.Fatalf("expected PinnedFolderIDs ordered by CustomFolderOrder %v, got %v", wantPinned, status.PinnedFolderIDs)
+	}
+	wantWebPinned := []string{"ccc-rec", "bbb-mgy", "aaa-baiya"}
+	if len(status.WebPinnedProjectIDs) != 3 || status.WebPinnedProjectIDs[0] != wantWebPinned[0] || status.WebPinnedProjectIDs[1] != wantWebPinned[1] || status.WebPinnedProjectIDs[2] != wantWebPinned[2] {
+		t.Fatalf("expected WebPinnedProjectIDs %v, got %v", wantWebPinned, status.WebPinnedProjectIDs)
 	}
 
-	englishSamples := []string{
-		"I am waiting for the remaining interactive QA checks on #/calendar, #/goals, #/shopping, and the mobile drawers to finish.",
-		"Configure private LAN and Tailscale domain gateways",
-		"Translation Benchmark Report",
+	// 2. Desktop Web reordering pinned workspaces alone updates CustomFolderOrder relative positions.
+	reorderPatch := map[string]interface{}{
+		"webPinnedProjectIds": []string{"bbb-mgy", "ccc-rec", "aaa-baiya"},
 	}
-	for _, sample := range englishSamples {
-		if !stepDetailNeedsTranslation(sample, "zh-Hans") {
-			t.Errorf("expected stepDetailNeedsTranslation(%q, zh-Hans) == true", sample)
-		}
+	reorderBody, _ := json.Marshal(reorderPatch)
+	rec2 := httptest.NewRecorder()
+	p.HandleConversationOrder(rec2, httptest.NewRequest(http.MethodPost, "/gateway/conversation-order", bytes.NewReader(reorderBody)))
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d", rec2.Code)
+	}
+	var afterReorder ConversationOrderStatusResponse
+	if err := json.Unmarshal(rec2.Body.Bytes(), &afterReorder); err != nil {
+		t.Fatalf("unmarshal afterReorder: %v", err)
+	}
+	if len(afterReorder.WebPinnedProjectIDs) != 3 || afterReorder.WebPinnedProjectIDs[0] != "bbb-mgy" || afterReorder.WebPinnedProjectIDs[1] != "ccc-rec" {
+		t.Fatalf("expected reordered WebPinnedProjectIDs [bbb-mgy ccc-rec aaa-baiya], got %v", afterReorder.WebPinnedProjectIDs)
+	}
+	if len(afterReorder.CustomFolderOrder) != 4 || afterReorder.CustomFolderOrder[0] != "project:bbb-mgy" || afterReorder.CustomFolderOrder[1] != "project:zzz-docker" || afterReorder.CustomFolderOrder[2] != "project:ccc-rec" {
+		t.Fatalf("expected CustomFolderOrder relative merge, got %v", afterReorder.CustomFolderOrder)
+	}
+
+	// 3. Annotation pin/unpin sync updates PinnedConversationOrder across all clients.
+	p.SyncPinnedConversationFromAnnotation([]string{"cid-first"}, true)
+	p.SyncPinnedConversationFromAnnotation([]string{"cid-second"}, true)
+	stPinned := p.GetConversationOrderStatus()
+	if len(stPinned.PinnedConversationOrder) != 2 || stPinned.PinnedConversationOrder[0] != "cid-second" || stPinned.PinnedConversationOrder[1] != "cid-first" {
+		t.Fatalf("expected PinnedConversationOrder [cid-second cid-first], got %v", stPinned.PinnedConversationOrder)
+	}
+	p.SyncPinnedConversationFromAnnotation([]string{"cid-second"}, false)
+	stUnpinned := p.GetConversationOrderStatus()
+	if len(stUnpinned.PinnedConversationOrder) != 1 || stUnpinned.PinnedConversationOrder[0] != "cid-first" {
+		t.Fatalf("expected PinnedConversationOrder [cid-first] after unpin, got %v", stUnpinned.PinnedConversationOrder)
 	}
 }
+

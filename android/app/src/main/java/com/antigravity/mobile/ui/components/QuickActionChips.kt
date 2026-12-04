@@ -79,6 +79,7 @@ import com.antigravity.mobile.data.model.ModelEffortRank
 import com.antigravity.mobile.data.model.ModelsResponse
 import com.antigravity.mobile.data.model.SlashCommandOption
 import com.antigravity.mobile.data.model.WorkflowTemplateRecord
+import com.antigravity.mobile.data.service.ModelPickerQuotaCache
 import com.antigravity.mobile.ui.theme.AntigravityTheme
 import com.antigravity.mobile.ui.theme.modelProviderAccent
 
@@ -116,6 +117,7 @@ fun QuickActionChips(
     onContinue: () -> Unit,
     showProceed: Boolean,
     onProceed: () -> Unit,
+    allowModelLongPressTip: Boolean = true,
     onLongPressTipShown: () -> Unit = {},
     showPermissionChip: Boolean = false,
     effectivePermissionMode: String = "strict",
@@ -155,24 +157,32 @@ fun QuickActionChips(
     }
 
     val context = androidx.compose.ui.platform.LocalContext.current
-    val tipsPrefs = remember { context.getSharedPreferences("antigravity_tips", android.content.Context.MODE_PRIVATE) }
     var showLongPressTip by remember { mutableStateOf(false) }
+    val canShowModelLongPressTip = allowModelLongPressTip && suggestedResponses.isEmpty()
 
     val dismissTip: () -> Unit = {
         if (showLongPressTip) {
             showLongPressTip = false
-            tipsPrefs.edit().putBoolean("has_seen_model_long_press_tooltip", true).apply()
         }
     }
 
-    LaunchedEffect(Unit) {
-        val hasSeen = tipsPrefs.getBoolean("has_seen_model_long_press_tooltip", false)
+    LaunchedEffect(canShowModelLongPressTip) {
+        if (!canShowModelLongPressTip) {
+            showLongPressTip = false
+            return@LaunchedEffect
+        }
+        val hasSeen = com.antigravity.mobile.data.service.DiscoveryTooltipManager.hasSeenModelLongPressTip(context)
         if (!hasSeen) {
             kotlinx.coroutines.delay(600)
-            showLongPressTip = true
-            latestOnLongPressTipShown()
-            kotlinx.coroutines.delay(5000)
-            dismissTip()
+            if (!com.antigravity.mobile.data.service.DiscoveryTooltipManager.hasSeenModelLongPressTip(context) &&
+                modelSlidePickerState?.isPresented != true
+            ) {
+                com.antigravity.mobile.data.service.DiscoveryTooltipManager.markModelLongPressTipSeen(context)
+                showLongPressTip = true
+                latestOnLongPressTipShown()
+                kotlinx.coroutines.delay(5000)
+                showLongPressTip = false
+            }
         }
     }
 
@@ -200,10 +210,12 @@ fun QuickActionChips(
                 .border(1.dp, colors.border, RoundedCornerShape(10.dp))
                 .combinedClickable(
                     onClick = {
+                        dismissTip()
                         haptic.light()
                         onAddImage()
                     },
                     onLongClick = {
+                        dismissTip()
                         haptic.medium()
                         onAddImageLongClick?.invoke()
                     }
@@ -212,7 +224,7 @@ fun QuickActionChips(
         ) {
             Icon(
                 imageVector = Icons.Default.Add,
-                contentDescription = "Add Media",
+                contentDescription = "添加附件".loc,
                 tint = colors.accentIndigo,
                 modifier = Modifier.size(16.dp)
             )
@@ -336,6 +348,19 @@ fun QuickActionChips(
             35f
         }
         val chipShape = RoundedCornerShape(10.dp)
+        val quotaAccount by ModelPickerQuotaCache.account.collectAsState()
+        val quotaEnabled by ModelPickerQuotaCache.enabled.collectAsState()
+        val quotaWeekly by ModelPickerQuotaCache.weekly.collectAsState()
+        val activeQuotaPct = remember(quotaAccount, quotaEnabled, quotaWeekly, activeModel, modelCatalog) {
+            if (!quotaEnabled) null
+            else ModelPickerQuotaCache.remainingPercentForActiveModel(
+                account = quotaAccount,
+                activeModel = activeModel,
+                models = modelCatalog?.models.orEmpty(),
+                weekly = quotaWeekly
+            )
+        }
+        val showLowQuotaDot = activeQuotaPct != null && activeQuotaPct <= 20.0
         Box(contentAlignment = Alignment.TopStart) {
             Box(
                 modifier = Modifier
@@ -418,6 +443,7 @@ fun QuickActionChips(
                         detectDragGesturesAfterLongPress(
                             onDragStart = {
                                 dismissTip()
+                                com.antigravity.mobile.data.service.DiscoveryTooltipManager.markModelLongPressTipSeen(context)
                                 haptic.medium()
                                 permissionSlidePickerState?.dismiss()
                                 workflowSlidePickerState?.dismiss()
@@ -454,7 +480,19 @@ fun QuickActionChips(
                 )
             }
 
-            if (showLongPressTip && suggestedResponses.isEmpty()) {
+            if (showLowQuotaDot) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .offset(x = 2.dp, y = (-2).dp)
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xFFE5484D))
+                        .border(1.dp, colors.background, CircleShape)
+                )
+            }
+
+            if (showLongPressTip && canShowModelLongPressTip && modelSlidePickerState?.isPresented != true) {
                 val gapPx = with(density) { 8.dp.roundToPx() }
                 val edgePaddingPx = with(density) { 12.dp.roundToPx() }
                 val tooltipPositionProvider = remember(gapPx, edgePaddingPx) {
@@ -624,7 +662,7 @@ fun QuickActionChips(
                 contentAlignment = Alignment.Center
             ) {
                 Text(
-                    text = "Workflow",
+                    text = "工作流".loc,
                     color = colors.textPrimary,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Medium
@@ -885,6 +923,7 @@ private fun SuggestedReplyChip(
                         contentDescription = when (com.antigravity.mobile.ui.util.L10n.currentLang) {
                             com.antigravity.mobile.ui.util.L10n.AppLang.EN -> "Dismiss suggestion"
                             com.antigravity.mobile.ui.util.L10n.AppLang.JA -> "提案を閉じる"
+                            com.antigravity.mobile.ui.util.L10n.AppLang.TR -> "Öneriyi kapat"
                             com.antigravity.mobile.ui.util.L10n.AppLang.ZH_HANT -> "關閉建議"
                             com.antigravity.mobile.ui.util.L10n.AppLang.ZH -> "关闭建议"
                         },

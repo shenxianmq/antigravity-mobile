@@ -17,7 +17,6 @@ object DiscoveryTooltipManager {
     private const val KEY_APP_FIRST_LAUNCH_AT_MS = "app_first_launch_at_ms"
     private const val KEY_MODEL_LONG_PRESS_TIP = "has_seen_model_long_press_tooltip"
     private const val KEY_WORKSPACE_FILTER_TIP = "has_seen_workspace_filter_tooltip"
-    private const val KEY_SETTINGS_GEAR_SORT_TIP = "has_seen_settings_gear_sort_tooltip"
     private const val KEY_CHAT_TOOLS_PERMISSION_TIP = "has_seen_chat_tools_permission_tooltip"
 
     private const val MATURITY_INTERVAL_MS = 24L * 60L * 60L * 1000L
@@ -51,9 +50,6 @@ object DiscoveryTooltipManager {
     fun hasSeenWorkspaceFilterTip(context: Context): Boolean =
         prefs(context).getBoolean(KEY_WORKSPACE_FILTER_TIP, false)
 
-    fun hasSeenSettingsGearSortTip(context: Context): Boolean =
-        prefs(context).getBoolean(KEY_SETTINGS_GEAR_SORT_TIP, false)
-
     fun hasSeenChatToolsPermissionTip(context: Context): Boolean =
         prefs(context).getBoolean(KEY_CHAT_TOOLS_PERMISSION_TIP, false)
 
@@ -65,13 +61,6 @@ object DiscoveryTooltipManager {
     fun canShowWorkspaceFilterTip(context: Context): Boolean {
         if (hasShownHomeTipThisSession) return false
         if (hasSeenWorkspaceFilterTip(context)) return false
-        return isMatureForDiscovery(context)
-    }
-
-    fun canShowSettingsGearSortTip(context: Context): Boolean {
-        if (hasShownHomeTipThisSession) return false
-        if (hasSeenSettingsGearSortTip(context)) return false
-        if (!hasSeenWorkspaceFilterTip(context)) return false
         return isMatureForDiscovery(context)
     }
 
@@ -90,17 +79,14 @@ object DiscoveryTooltipManager {
         }
     }
 
-    fun markSettingsGearSortTipSeen(context: Context, markSessionShown: Boolean = false) {
-        prefs(context).edit().putBoolean(KEY_SETTINGS_GEAR_SORT_TIP, true).apply()
-        if (markSessionShown) {
-            hasShownHomeTipThisSession = true
-        }
-    }
-
     fun markChatToolsPermissionTipSeen(context: Context, markSessionShown: Boolean = false) {
         prefs(context).edit().putBoolean(KEY_CHAT_TOOLS_PERMISSION_TIP, true).apply()
         if (markSessionShown) {
             hasShownChatToolsTipThisSession = true
         }
+    }
+
+    fun markModelLongPressTipSeen(context: Context) {
+        prefs(context).edit().putBoolean(KEY_MODEL_LONG_PRESS_TIP, true).apply()
     }
 }

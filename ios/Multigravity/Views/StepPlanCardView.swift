@@ -479,8 +479,12 @@ public enum ElapsedTimerFormatter {
         let m = (secs % 3600) / 60
         let s = secs % 60
         switch AppUILanguage.current {
-        case .zhHans, .zhHant:
+        case .zhHans:
             if h > 0 { return "\(h)时\(m)分\(s)秒" }
+            if m > 0 { return "\(m)分\(s)秒" }
+            return "\(s)秒"
+        case .zhHant:
+            if h > 0 { return "\(h)時\(m)分\(s)秒" }
             if m > 0 { return "\(m)分\(s)秒" }
             return "\(s)秒"
         case .ja:
@@ -491,7 +495,44 @@ public enum ElapsedTimerFormatter {
             if h > 0 { return "\(h)h \(m)m \(s)s" }
             if m > 0 { return "\(m)m \(s)s" }
             return "\(s)s"
+        case .tr:
+            if h > 0 { return "\(h)sa \(m)dk \(s)sn" }
+            if m > 0 { return "\(m)dk \(s)sn" }
+            return "\(s)sn"
         }
+    }
+}
+
+// MARK: - Zero-Transaction Pulsing Opacity (Prevents SwiftUI `.animation(.repeatForever)` Position Flight)
+
+/// Drives a smooth breathing opacity pulse using `TimelineView` without attaching an implicit
+/// SwiftUI `Transaction` animation to the view. This prevents `.animation(.repeatForever, value:)`
+/// from accidentally animating the view's layout `position`/`frame` when a `ScrollView` aligns on entry.
+struct PulsingOpacityModifier: ViewModifier {
+    let isActive: Bool
+    let minOpacity: Double
+    let period: Double
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        if isActive && !reduceMotion {
+            TimelineView(.animation(minimumInterval: 1.0 / 24.0)) { context in
+                let t = context.date.timeIntervalSinceReferenceDate
+                let phase = (t.truncatingRemainder(dividingBy: period) + period)
+                    .truncatingRemainder(dividingBy: period) / period
+                let wave = 0.5 + 0.5 * cos(phase * 2.0 * .pi)
+                let alpha = minOpacity + (1.0 - minOpacity) * wave
+                content.opacity(alpha)
+            }
+        } else {
+            content
+        }
+    }
+}
+
+extension View {
+    func pulsingOpacity(isActive: Bool, minOpacity: Double = 0.62, period: Double = 2.4) -> some View {
+        modifier(PulsingOpacityModifier(isActive: isActive, minOpacity: minOpacity, period: period))
     }
 }
 
@@ -506,7 +547,6 @@ public struct ActiveFocusToolRowView: View {
     public let isExpandable: Bool
 
     @State private var isExpanded: Bool = false
-    @State private var shimmerOn: Bool = false
 
     public init(
         focusText: String,
@@ -574,9 +614,6 @@ public struct ActiveFocusToolRowView: View {
             .zIndex(1)
         }
         .frame(maxWidth: .infinity, alignment: .topLeading)
-        .onAppear {
-            shimmerOn = true
-        }
     }
 
     private var rowContent: some View {
@@ -584,8 +621,7 @@ public struct ActiveFocusToolRowView: View {
             Text(focusText)
                 .font(.system(size: 13, weight: .regular))
                 .foregroundColor(.secondary)
-                .opacity(shimmerOn ? 0.62 : 1.0)
-                .animation(.easeInOut(duration: 1.2).repeatForever(autoreverses: true), value: shimmerOn)
+                .pulsingOpacity(isActive: true, minOpacity: 0.62, period: 2.4)
                 .lineLimit(1)
                 .truncationMode(.tail)
 

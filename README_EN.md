@@ -1,11 +1,12 @@
 # Multigravity 📱✨
 
 <p align="center">
-  <a href="README.md">简体中文</a> &nbsp;|&nbsp; <a href="README_ZH_HANT.md">繁體中文</a> &nbsp;|&nbsp; <b>English</b> &nbsp;|&nbsp; <a href="README_JA.md">日本語</a>
+  <a href="README.md">简体中文</a> &nbsp;|&nbsp; <a href="README_ZH_HANT.md">繁體中文</a> &nbsp;|&nbsp; <b>English</b> &nbsp;|&nbsp; <a href="README_JA.md">日本語</a> &nbsp;|&nbsp; <a href="README_TR.md">Türkçe</a>
 </p>
 
 > **The Full-Stack Mobile & Remote Companion for Google Antigravity AI Agent.**  
 > Real-time chats, decision approvals, multi-agent workflows, context watermarks, and quota monitoring on your iPhone, iPhone Duo, iPad, Android, or mobile browser — anytime, anywhere.  
+> 🔒 **Official Local ConnectRPC Bridge · Zero Credential Extraction**: The local Go gateway talks directly to the official Antigravity runtime on your own machine over local **ConnectRPC** — **never extracting Google OAuth tokens and never acting as an API proxy**. Relay paths enforce `mgy-e2ee-v1` zero-knowledge E2EE, and optional standby-account quota checks are on-demand lazy-loaded with zero background polling.  
 > 
 > *The repository is named `antigravity-mobile`, the official product brand is **Multigravity**, and the global CLI tool is **`mgy`**.*
 
@@ -28,7 +29,7 @@
 </p>
 
 <p align="center">
-  🌐 <b>Website</b>: <a href="https://multigravity.app/">multigravity.app</a> &nbsp;·&nbsp; 🍎 <b>App Store</b>: <a href="https://apps.apple.com/app/id6835508934">Download for iOS</a> &nbsp;·&nbsp; 🧪 <b>TestFlight</b>: <a href="https://testflight.apple.com/join/YM7f4aSK">Public Beta</a> &nbsp;·&nbsp; 📦 <a href="https://github.com/GHSaiMo/antigravity-mobile/releases/latest">Latest Release v1.3.0</a> &nbsp;·&nbsp; 𝕏 <a href="https://x.com/MultigravityApp">@MultigravityApp</a> &nbsp;·&nbsp; ✈️ <a href="https://t.me/mgyapp">Telegram</a> &nbsp;·&nbsp; 💬 <a href="#wechat-group">WeChat Group</a> &nbsp;·&nbsp; ☕ <a href="#sponsor">Sponsor</a>
+  🌐 <b>Website</b>: <a href="https://multigravity.app/">multigravity.app</a> &nbsp;·&nbsp; 🍎 <b>App Store</b>: <a href="https://apps.apple.com/app/id6835508934">Download for iOS</a> &nbsp;·&nbsp; 🧪 <b>TestFlight</b>: <a href="https://testflight.apple.com/join/YM7f4aSK">Public Beta</a> &nbsp;·&nbsp; 📦 <a href="https://github.com/GHSaiMo/antigravity-mobile/releases/latest">Latest Release v1.3.1</a> &nbsp;·&nbsp; 𝕏 <a href="https://x.com/MultigravityApp">@MultigravityApp</a> &nbsp;·&nbsp; ✈️ <a href="https://t.me/mgyapp">Telegram</a> &nbsp;·&nbsp; 💬 <a href="#wechat-group">WeChat Group</a> &nbsp;·&nbsp; ☕ <a href="#sponsor">Sponsor</a>
 </p>
 
 > 🎉 **Multigravity for iOS is officially available on the Apple App Store!**  
@@ -61,7 +62,7 @@ irm https://raw.githubusercontent.com/GHSaiMo/antigravity-mobile/main/scripts/in
 
 **Let your AI Agent install it (Antigravity / Claude Code / Cursor / Codex):**
 ```text
-Read https://multigravity.app/install.md and install & start Multigravity (mgy) on this machine for me.
+Read https://multigravity.app/install.md, install Multigravity (mgy) as a background service on this machine, and show me the pairing QR code or link.
 ```
 <sub>Or load the bundled Agent Skill directly: [`skills/multigravity-setup/SKILL.md`](skills/multigravity-setup/SKILL.md)</sub>
 
@@ -80,8 +81,8 @@ irm https://ghfast.top/https://raw.githubusercontent.com/GHSaiMo/antigravity-mob
 </details>
 
 ### 2. Install or Open the Mobile / Web Client
-- **iOS**: 🎉 Officially released on the Apple App Store! Install directly via **[App Store](https://apps.apple.com/app/id6835508934)** with one tap (native **English / 简体中文 / 繁體中文 / 日本語** UI), join the **[TestFlight Public Beta](https://testflight.apple.com/join/YM7f4aSK)**, or sideload `Multigravity-v1.3.0-unsigned.ipa` from [GitHub Releases](https://github.com/GHSaiMo/antigravity-mobile/releases/latest) (for building from source, see [iOS Local Build & Device Debugging Guide](docs/ios_build_guide_en.md)).
-- **Android**: Download `Multigravity-v1.3.0.apk` directly from [GitHub Releases](https://github.com/GHSaiMo/antigravity-mobile/releases/latest) (signed with our private release keystore with built-in SHA-256 verified in-app updates under **Settings → About → Version** and [Obtainium](https://github.com/ImranR98/Obtainium) tracking; existing `v1.2.7`–`v1.2.9` users upgrade in-place, while `v1.2.6` or earlier users need a one-time uninstall first).
+- **iOS**: 🎉 Officially released on the Apple App Store! Install directly via **[App Store](https://apps.apple.com/app/id6835508934)** with one tap (native **English / 简体中文 / 繁體中文 / 日本語 / Türkçe** UI), join the **[TestFlight Public Beta](https://testflight.apple.com/join/YM7f4aSK)**, or sideload `Multigravity-v1.3.1-unsigned.ipa` from [GitHub Releases](https://github.com/GHSaiMo/antigravity-mobile/releases/latest) (for building from source, see [iOS Local Build & Device Debugging Guide](docs/ios_build_guide_en.md)).
+- **Android**: Download `Multigravity-v1.3.1.apk` directly from [GitHub Releases](https://github.com/GHSaiMo/antigravity-mobile/releases/latest) (signed with our private release keystore with built-in SHA-256 verified in-app updates under **Settings → About → Version** and [Obtainium](https://github.com/ImranR98/Obtainium) tracking; existing `v1.2.7`–`v1.3.0` users upgrade in-place, while `v1.2.6` or earlier users need a one-time uninstall first).
 - **PC Desktop Web / Mobile PWA**: No app installation needed. Open your permanent dedicated subdomain (`https://<8hex>.multigravity.app`) shown in the `mgy` console to use the full **Desktop Workbench (non-PWA)** on PC or add the mobile PWA (`/?view=pwa`) to your Home Screen — fully E2EE and automatically tracking node switches without re-pairing.
 
 ### 3. Launch & Scan QR Code to Pair
@@ -138,9 +139,9 @@ Purpose-built for **iPhone Duo** and iOS 27.1+: the compact cover display embrac
 ## ✨ Key Features
 
 ### 1. Consistent Real-Time Streaming, Launchpad & AI Assist Suite Across All Platforms
-- **4-Surface Coverage, 4-Language Native UI & Decoupled Multi-Gateway**: Native **iOS** (SwiftUI / Swift 6, with **iPhone Duo** foldable adaptation & Home Screen Quick Actions), native **Android** (Jetpack Compose Material 3), zero-build embedded **PWA Web**, and the **Desktop Workbench (`/`)** — supporting automatic **English / 简体中文 / 繁體中文 / 日本語** negotiation (with clean English fallback for other locales), **decoupled multi-host switching** (horizontal title swipe, centered host slide picker & inactive-host approval alerts), and one-tap remote **`mgy` gateway self-updates** under **Settings → About → Host Updates**.
+- **4-Surface Coverage, 5-Language Native UI & Decoupled Multi-Gateway**: Native **iOS** (SwiftUI / Swift 6, with **iPhone Duo** foldable adaptation & Home Screen Quick Actions), native **Android** (Jetpack Compose Material 3), zero-build embedded **PWA Web**, and the **Desktop Workbench (`/`)** — supporting automatic **English / 简体中文 / 繁體中文 / 日本語 / Türkçe** negotiation (with clean English fallback for other locales), **decoupled multi-host switching** (horizontal title swipe, centered host slide picker & inactive-host approval alerts), and one-tap remote **`mgy` gateway self-updates** under **Settings → About → Host Updates**.
 - **Two-State New Chat Launchpad & Per-Account Model Sync**: Switch seamlessly between Compact Focus and Expanded Explore states with pinned slash commands, prompt templates, workflow launchers, and cross-device synced shortcuts; syncs **primary & secondary model preferences per account** across devices.
-- **AI Assist Suite**: Statelessly powered by local Antigravity RPC (zero extra sessions, synced toggles across devices) with support for **custom API keys, gateway provider catalogs, and live remote `/models` selection**: **Smart Translation** (auto-translated titles, outline chapters, **lazy on-expand step/thinking translation to prevent token explosion**, Live Focus & iOS Live Activities — default-OFF on English devices while dynamically targeting Simplified/Traditional Chinese, Japanese, or other native locales), **Next-Prompt Suggestions** (inline chip with tap-to-fill and 1.5s hold-to-send progress bar), and **Post-Compact Rehydration** (lightweight local `PreInvocation` hook restoring recent context once after `/compact`).
+- **AI Assist Suite**: Statelessly powered by local Antigravity RPC (zero extra sessions, synced toggles across devices) with support for **custom API keys, gateway provider catalogs, and live remote `/models` selection**: **Smart Translation** (auto-translated titles, outline chapters, **lazy on-expand step/thinking translation to prevent token explosion**, Live Focus & iOS Live Activities — default-OFF on English devices while dynamically targeting Simplified/Traditional Chinese, Japanese, Turkish, or other native locales), **Next-Prompt Suggestions** (inline chip with tap-to-fill and 1.5s hold-to-send progress bar), and **Post-Compact Rehydration** (lightweight local `PreInvocation` hook restoring recent context once after `/compact`).
 - **Desktop-Parity Step Plan Card, Offline KaTeX & On-Demand Fullscreen Composer**: Native **Step Plan Cards**, expandable `Working` progress rows, **non-destructive on-demand fullscreen composer**, **conversation sort modes**, **manual-scroll auto-follow pause**, **full-session Turn Outline, tail-window disk caching**, and >64 MiB streaming trajectory decode; 180+ language syntax highlighting, high-contrast light-mode inline code (`#D97706`), word-level inline code diffs, **offline KaTeX math rendering (with `mhchem` & bundled fonts)**, Mermaid auto-repair, **dual-tier HD image previews**, **interactive HTML artifact preview cards**, theme-injected **MCP Apps (`ui://`) / Generative UI**, and lazy-loaded PDF previews.
 
 ### 2. Critical Decisions, Antigravity 2.36.0 Capabilities & Model Synergy
@@ -159,7 +160,7 @@ Purpose-built for **iPhone Duo** and iOS 27.1+: the compact cover display embrac
 
 ### 5. Context Breakdown, Threshold Auto-Switch & Quota Dashboard
 - **Real-Time Context Breakdown, Token Summary & Throughput**: Chat top bar displays live context utilization rings, **Context Breakdown inspection with clickable Top-3 consumer step jumps**, session token summaries, compaction ceiling hints, and `TTFT / TPS` rates, with automatic one-tap `/compact` rescue cards near limits.
-- **Low-Risk Quota Refresh, Banked Quota Resets, Classic Book Easter Egg & Swipeable Token Charts**: Real-time quota monitoring for Claude / Gemini (5h & Weekly) and Argon with read-only **Banked Quota Resets**; the active account reads directly from local LS while backup accounts use zero background polling with **10-minute on-demand lazy refresh** via **Cockpit Tools v1.5+** local WebSocket. Includes **idle-safe threshold auto-switching**, dynamic pricing/quota estimates, swipeable **3-view Token History carousel**, **4-language Global Classic Book Token Easter Egg**, and WYSIWYG report posters.
+- **Low-Risk Quota Refresh, Banked Quota Resets, Classic Book Easter Egg & Swipeable Token Charts**: Real-time quota monitoring for Claude / Gemini (5h & Weekly) and Argon with read-only **Banked Quota Resets**; the active account reads directly from local LS while backup accounts use zero background polling with **10-minute on-demand lazy refresh** via **Cockpit Tools v1.5+** local WebSocket. Includes **idle-safe threshold auto-switching**, dynamic pricing/quota estimates, swipeable **3-view Token History carousel**, **5-language Global Classic Book Token Easter Egg**, and WYSIWYG report posters.
 - **Full-Size Quota & Active Chats Widgets + CarPlay Live Activities (iOS)**: Complete WidgetKit suite covering `QuotaStatusWidget` (`Inline` / `Circular` / `Rectangular` / `Small`–`ExtraLarge`) and **`AgentStatusWidget` (Active Chats `Small`–`Large`)** across iPhone, iPad, StandBy, iOS 26 CarPlay Widgets, and macOS Desktop — displaying live 5h/7d balances, ticking reset countdowns, one-tap refresh, and multi-session status; CarPlay Dashboard and Apple Watch Smart Stack also display high-contrast two-row live execution steps and approval alerts.
 
 ### 6. Mobile Engineering Loop & Hardware Ecosystem
@@ -168,7 +169,7 @@ Purpose-built for **iPhone Duo** and iOS 27.1+: the compact cover display embrac
 
 ### 7. Zero-Knowledge E2EE, Multi-Region Relay Pool & Secure Push
 - **Permanent Dedicated Subdomain, Multi-Region E2EE Relay Pool & Zero-Re-Pair SSO**: Connects out-of-the-box to the zero-knowledge multi-VPS E2EE relay pool with zero `cloudflared` dependency (loss-aware multi-sample RTT probing, hysteresis pinning, sleep/wake fast probe, automatic failover), exposing your **permanent subdomain (`https://<8hex>.multigravity.app`) for direct PC Desktop Workbench (non-PWA) access** with central SSO vault & 503 auto-heal across node switches; also supports **[BYO-Relay](docs/self_hosted_relay_guide_en.md)**, **[IPv6 Direct (Dual-Stack / Native HTTPS)](docs/ipv6_direct_guide_en.md)**, LAN Wi-Fi, and Tailscale.
-- **Per-Device 4-Language Push, 3-Mode Live Activity Privacy, Lock-Screen Approvals & 5-Bucket Quota Guardian**: Native **iOS APNs, Lock-Screen Quick Approvals & Live Activities** (with 30s routine APNs throttling and **3-mode Live Activity summary privacy: Show All / Hide on Lock / Hide All**) and **Android FCM**, localized **per paired device** in **English / 简体中文 / 繁體中文 / 日本語** (clean English fallback for other locales); supports **push redaction (`MGY_PUSH_REDACT`)**, customizable notification preferences, task stall alerts, distinct high-risk push titles, silent dismissal of desktop-resolved banners, all 5 quota pools, and task-time host idle-sleep prevention.
+- **Per-Device 5-Language Push, 3-Mode Live Activity Privacy, Lock-Screen Approvals & 5-Bucket Quota Guardian**: Native **iOS APNs, Lock-Screen Quick Approvals & Live Activities** (with 30s routine APNs throttling and **3-mode Live Activity summary privacy: Show All / Hide on Lock / Hide All**) and **Android FCM**, localized **per paired device** in **English / 简体中文 / 繁體中文 / 日本語 / Türkçe** (clean English fallback for other locales); supports **push redaction (`MGY_PUSH_REDACT`)**, customizable notification preferences, task stall alerts, distinct high-risk push titles, silent dismissal of desktop-resolved banners, all 5 quota pools, and task-time host idle-sleep prevention.
 - **Zero-Knowledge E2EE v2 & Local-First Security**: Implements **E2EE v2** (ECDH P-256 + HKDF-SHA256 + AES-256-GCM with replay & WebSocket sequence protection), Force-E2EE, and strict plaintext rejection over relay routes (`HTTP 426`), with Keychain / EncryptedSharedPreferences storage, sensitive path blacklists, and WebSocket rate limiting.
 
 ---
@@ -193,7 +194,7 @@ Mobile Clients (iOS / Android / PWA) ──[LAN / Tailscale / Zero-Knowledge E2E
 mgy                  # Start gateway in foreground and print pairing QR code
 mgy service install  # Register native auto-start background daemon (Windows Task Scheduler / macOS launchd / Linux systemd)
 mgy service status   # Inspect daemon status & logs (supports start / stop / restart / logs -f / uninstall)
-mgy update           # Check & self-update mgy gateway (supports specific versions, e.g. mgy update v1.3.0)
+mgy update           # Check & self-update mgy gateway (supports specific versions, e.g. mgy update v1.3.1)
 mgy pair             # Generate a new pairing QR code (supports -copy / -uri / -hub for a 6-char Hub code)
 mgy hub              # Start multi-host Hub (auto-scans LAN mgy hosts; supports -headless)
 mgy hub pair <name>  # Pair a discovered LAN mgy host with a 6-char confirmation code
@@ -205,8 +206,8 @@ mgy help             # Show full command list and startup options
 ```
 
 - **Default Config Path**: `~/.multigravity/.env` (automatically migrates legacy `~/.antigravity-mobile/`).
-- **Core Environment Variables**: `MULTIGRAVITY_PORT` (`58900`), `CF_TUNNEL_ENABLED` (`1`), `APNS_ENABLED` (`1`), `MGY_PREVENT_SLEEP` (`1` task-time idle-sleep guard), `MGY_LANG` (`zh` / `zh-Hant` / `en` / `ja` auto-detect), `MULTIGRAVITY_LOG_LEVEL` (`info`).
-- **Advanced Documentation**: Browse the [Documentation Hub](docs/README.md) — including [Self-Hosted Relay (BYO-Relay) Guide](docs/self_hosted_relay_guide_en.md), [IPv6 Direct Guide](docs/ipv6_direct_guide_en.md), [Multi-Host Hub Guide](docs/hub_guide_en.md), [Installation & Operations Guide](docs/installation_and_testing_guide_en.md), [iOS Build Guide](docs/ios_build_guide_en.md), and [language_server RPC Notes](docs/ls_rpc_integration_notes.md).
+- **Core Environment Variables**: `MULTIGRAVITY_PORT` (`58900`), `CF_TUNNEL_ENABLED` (`1`), `APNS_ENABLED` (`1`), `MGY_PREVENT_SLEEP` (`1` task-time idle-sleep guard), `MGY_LANG` (`zh` / `zh-Hant` / `en` / `ja` / `tr` auto-detect), `MULTIGRAVITY_LOG_LEVEL` (`info`).
+- **Advanced Documentation**: Browse the [Documentation Hub](docs/README.md) — including [Antigravity CLI (`agy`) Integration & Troubleshooting Guide](docs/agy_cli_guide_en.md), [Self-Hosted Relay (BYO-Relay) Guide](docs/self_hosted_relay_guide_en.md), [IPv6 Direct Guide](docs/ipv6_direct_guide_en.md), [Multi-Host Hub Guide](docs/hub_guide_en.md), [Installation & Operations Guide](docs/installation_and_testing_guide_en.md), [iOS Build Guide](docs/ios_build_guide_en.md), and [language_server RPC Notes](docs/ls_rpc_integration_notes.md).
 
 <details>
 <summary>🗑️ Completely Uninstall Gateway & Clean Configurations</summary>
@@ -282,14 +283,22 @@ Scan the QR code below to join the **mgy WeChat User Group** (valid for 7 days; 
 <a id="sponsor"></a>
 ## ☕ Sponsor & Support
 
-**Multigravity** is completely free, open-source, ad-free, and has no paywalls on core features. If it saves you time in your daily workflow, consider buying the author a coffee via WeChat Pay — all sponsorships go directly toward covering ongoing infrastructure costs:
+**Multigravity** is completely free, open-source, ad-free, and has no paywalls on core features. If it saves you time in your daily workflow, consider supporting the project on **Afdian** (supports WeChat Pay, Alipay, and custom one-time or monthly amounts) — all sponsorships go directly toward covering ongoing infrastructure costs:
 
-- 🌐 **Multi-region zero-knowledge relay pool (`mgy-relay`)** & VPS bandwidth
-- 🔔 **APNs / push notification relay** & website domain hosting
+- 🌐 **9-region zero-knowledge relay pool (`mgy-relay`)** & VPS bandwidth
+- 🔔 **APNs / push notification relay**, Cloudflare infrastructure & website domain hosting
 - 🍎 **Apple Developer Program annual membership** (for official iOS App Store & TestFlight distribution)
 
 <p align="center">
   <img src="images/wechat_sponsor.jpg" alt="WeChat Sponsor QR Code" width="240" />
+</p>
+
+<p align="center">
+  <a href="https://afdian.com/a/multigravity">
+    <img src="https://img.shields.io/badge/Afdian-Sponsor_Multigravity-5E5CE6?style=for-the-badge" alt="Sponsor Multigravity on Afdian" />
+  </a>
+  <br />
+  <a href="https://afdian.com/a/multigravity">https://afdian.com/a/multigravity</a>
 </p>
 
 ---

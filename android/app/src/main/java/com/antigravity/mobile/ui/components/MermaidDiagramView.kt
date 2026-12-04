@@ -15,7 +15,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -78,7 +77,7 @@ fun MermaidDiagramView(
     val clipboardManager = LocalClipboardManager.current
     val context = LocalContext.current
     val haptic = rememberHaptic()
-    val isDark = isSystemInDarkTheme()
+    val isDark = colors.isDark
 
     Column(
         modifier = modifier
@@ -407,11 +406,16 @@ private fun MermaidWebViewContainer(
     val htmlContent = remember(code, isDark, isFullscreen) {
         buildMermaidHtml(code = code, isDark = isDark, isFullscreen = isFullscreen)
     }
+    val latestOnHeightMeasured by rememberUpdatedState(onHeightMeasured)
+    val latestOnError by rememberUpdatedState(onError)
+    val isReleased = remember { java.util.concurrent.atomic.AtomicBoolean(false) }
 
     AndroidView(
         modifier = modifier,
         factory = { ctx ->
-            WebView(ctx).apply {
+            isReleased.set(false)
+            // Use applicationContext so Android 14 Chromium UiModeManager listeners never retain MainActivity.
+            WebView(ctx.applicationContext).apply {
                 setBackgroundColor(android.graphics.Color.TRANSPARENT)
                 isVerticalScrollBarEnabled = false
                 isHorizontalScrollBarEnabled = true
@@ -431,15 +435,21 @@ private fun MermaidWebViewContainer(
                     object {
                         @JavascriptInterface
                         fun postSize(height: Int, width: Int) {
+                            if (isReleased.get()) return
                             Handler(Looper.getMainLooper()).post {
-                                onHeightMeasured?.invoke(height)
+                                if (!isReleased.get()) {
+                                    latestOnHeightMeasured?.invoke(height)
+                                }
                             }
                         }
 
                         @JavascriptInterface
                         fun postError(error: String) {
+                            if (isReleased.get()) return
                             Handler(Looper.getMainLooper()).post {
-                                onError?.invoke(error)
+                                if (!isReleased.get()) {
+                                    latestOnError?.invoke(error)
+                                }
                             }
                         }
                     },
@@ -451,9 +461,23 @@ private fun MermaidWebViewContainer(
             }
         },
         update = { webView ->
-            if (webView.tag != htmlContent) {
+            if (!isReleased.get() && webView.tag != htmlContent) {
                 webView.tag = htmlContent
                 webView.loadDataWithBaseURL("file:///android_asset/", htmlContent, "text/html", "UTF-8", null)
+            }
+        },
+        onRelease = { webView ->
+            isReleased.set(true)
+            runCatching {
+                webView.stopLoading()
+                webView.removeJavascriptInterface("AndroidBridge")
+                webView.webChromeClient = null
+                webView.webViewClient = android.webkit.WebViewClient()
+                (webView.parent as? android.view.ViewGroup)?.removeView(webView)
+                webView.clearHistory()
+                webView.loadUrl("about:blank")
+                webView.onPause()
+                webView.destroy()
             }
         }
     )
@@ -500,7 +524,8 @@ private fun buildMermaidHtml(code: String, isDark: Boolean, isFullscreen: Boolea
               -webkit-overflow-scrolling: touch;
             }
             #container {
-              display: inline-block;
+              display: block;
+              width: 100%;
               max-width: 100%;
               text-align: center;
             }
@@ -688,9 +713,22 @@ private fun buildMermaidHtml(code: String, isDark: Boolean, isFullscreen: Boolea
                   }
                 });
 
+                function cleanupMermaidTemp(id) {
+                  if (id) {
+                    ['d' + id, id, 'i' + id].forEach(function(elId) {
+                      const el = document.getElementById(elId);
+                      if (el) el.remove();
+                    });
+                  }
+                  document.querySelectorAll('body > [id^="dmermaid_"], body > svg[id^="mermaid_"], body > iframe[id^="imermaid_"]').forEach(function(el) {
+                    el.remove();
+                  });
+                }
+
                 function doRender(targetCode, isRetry) {
                   const id = 'mermaid_' + Math.random().toString(36).substring(2, 9);
                   mermaid.render(id, targetCode).then(function(result) {
+                    cleanupMermaidTemp(id);
                     const container = document.getElementById('container');
                     container.innerHTML = result.svg;
 
@@ -707,6 +745,7 @@ private fun buildMermaidHtml(code: String, isDark: Boolean, isFullscreen: Boolea
                       reportSize(h, w);
                     }, 60);
                   }).catch(function(err) {
+                    cleanupMermaidTemp(id);
                     if (!isRetry) {
                       const repaired = repairMermaid(targetCode);
                       if (repaired && repaired !== targetCode) {
@@ -719,7 +758,32 @@ private fun buildMermaidHtml(code: String, isDark: Boolean, isFullscreen: Boolea
                   });
                 }
 
-                doRender(rawCode, false);
+                if (typeof mermaid.parse === 'function') {
+                  Promise.resolve().then(function() {
+                    return mermaid.parse(rawCode);
+                  }).then(function(ok) {
+                    if (ok === false) throw new Error('Mermaid syntax error');
+                    doRender(rawCode, false);
+                  }).catch(function(parseErr) {
+                    const repaired = repairMermaid(rawCode);
+                    if (repaired && repaired !== rawCode) {
+                      Promise.resolve().then(function() {
+                        return mermaid.parse(repaired);
+                      }).then(function(ok) {
+                        if (ok === false) throw parseErr;
+                        doRender(repaired, true);
+                      }).catch(function(retryParseErr) {
+                        const msg = (retryParseErr && retryParseErr.message) ? retryParseErr.message : String(retryParseErr);
+                        reportError(msg);
+                      });
+                    } else {
+                      const msg = (parseErr && parseErr.message) ? parseErr.message : String(parseErr);
+                      reportError(msg);
+                    }
+                  });
+                } else {
+                  doRender(rawCode, false);
+                }
               } catch (e) {
                 reportError(String(e));
               }

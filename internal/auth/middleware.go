@@ -92,7 +92,7 @@ const (
 // IsWhitelistedPath checks if a request path should bypass authentication.
 func IsWhitelistedPath(path string) bool {
 	// Root and standard static web files
-	if path == "/" || path == "/index.html" || path == "/desktop" || path == "/pwa" || path == "/onboarding" || path == "/manifest.json" || path == "/manifest-en.json" || path == "/manifest-ja.json" || path == "/manifest-zh-hant.json" ||
+	if path == "/" || path == "/index.html" || path == "/desktop" || path == "/pwa" || path == "/onboarding" || path == "/manifest.json" || path == "/manifest-en.json" || path == "/manifest-ja.json" || path == "/manifest-zh-hant.json" || path == "/manifest-tr.json" ||
 		path == "/sw.js" || path == "/style.css" || strings.HasPrefix(path, "/js/") ||
 		path == "/mermaid.min.js" || path == "/favicon.ico" ||
 		strings.HasPrefix(path, "/c/") || path == "/history" {
@@ -250,6 +250,21 @@ func AuthMiddlewareWithPolicy(store *AuthStore, next http.Handler, policy AuthPo
 			}
 			if hubTok != "" {
 				if hubID, valid := policy.HubTokenValidator(hubTok); valid {
+					// Subordinate Hub node tokens ("hub-node:*") may ONLY report internal
+					// node events back to the Hub; they must NEVER access client APIs or
+					// other nodes on the Hub. Controller tokens ("hub-controller:*", used
+					// when a Hub proxies client requests to a remote node) retain full access.
+					if strings.HasPrefix(hubID, "hub-node:") {
+						if r.Method != http.MethodPost || r.URL.Path != "/api/v1/hub/internal/event" {
+							auditWarn("HUB_NODE_TOKEN_SCOPE_DENIED", "ip", ExtractClientIP(r), "hub_id", hubID, "method", r.Method, "path", r.URL.Path)
+							w.Header().Set("Content-Type", "application/json")
+							w.WriteHeader(http.StatusForbidden)
+							_ = json.NewEncoder(w).Encode(map[string]string{
+								"error": "forbidden: hub node token is restricted to /api/v1/hub/internal/event",
+							})
+							return
+						}
+					}
 					device = &PairedDevice{
 						DeviceID:   hubID,
 						DeviceName: "Multigravity Hub",
@@ -432,9 +447,22 @@ func MaxBytesMiddleware(maxBytes int64, next http.Handler) http.Handler {
 	if maxBytes <= 0 {
 		maxBytes = 64 * 1024 * 1024 // 64MB default safety limit
 	}
+	return MaxBytesMiddlewareFunc(func(*http.Request) int64 { return maxBytes }, next)
+}
+
+// MaxBytesMiddlewareFunc wraps incoming request bodies with a per-request http.MaxBytesReader ceiling.
+// Returning a value <= 0 falls back to the 64 MiB default safety limit.
+func MaxBytesMiddlewareFunc(limitForRequest func(*http.Request) int64, next http.Handler) http.Handler {
+	const defaultLimit int64 = 64 * 1024 * 1024
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Body != nil {
-			r.Body = http.MaxBytesReader(w, r.Body, maxBytes)
+			limit := defaultLimit
+			if limitForRequest != nil {
+				if v := limitForRequest(r); v > 0 {
+					limit = v
+				}
+			}
+			r.Body = http.MaxBytesReader(w, r.Body, limit)
 		}
 		next.ServeHTTP(w, r)
 	})

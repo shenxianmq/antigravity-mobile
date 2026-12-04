@@ -663,9 +663,9 @@ func formatBtwPromptForLang(question, quote, lang string) string {
 	}
 	quoted := strings.Join(lines, "\n")
 	if q == "" {
-		return i18n.T4For(l, "请解释以下内容：\n", "請解釋以下內容：\n", "Please explain the following:\n", "以下の内容を説明してください：\n") + quoted
+		return i18n.T5For(l, "请解释以下内容：\n", "請解釋以下內容：\n", "Please explain the following:\n", "以下の内容を説明してください：\n", "Lütfen aşağıdakini açıklayın:\n") + quoted
 	}
-	return i18n.T4For(l, "关于以下内容：\n", "關於以下內容：\n", "Regarding the following:\n", "以下の内容について：\n") + quoted + "\n\n" + q
+	return i18n.T5For(l, "关于以下内容：\n", "關於以下內容：\n", "Regarding the following:\n", "以下の内容について：\n", "Aşağıdaki hakkında:\n") + quoted + "\n\n" + q
 }
 
 func formatBtwInsertText(cascadeID, title, question, answer string) string {
@@ -724,16 +724,53 @@ func (p *Proxy) handleBtwStart(w http.ResponseWriter, r *http.Request) {
 		StepIndex       *int          `json:"stepIndex,omitempty"`
 		Attachments     []interface{} `json:"attachments"`
 		Media           []interface{} `json:"media"`
+		ContextItems    []interface{} `json:"contextItems"`
 	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, 256*1024)).Decode(&req); err != nil {
+	if err := json.NewDecoder(io.LimitReader(r.Body, 32<<20)).Decode(&req); err != nil {
 		writeRPCError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
 
 	promptText := formatBtwPromptForLang(req.Question, req.Quote, resolveRequestUILang(r))
-	if strings.TrimSpace(promptText) == "" && len(req.Attachments) == 0 && len(req.Media) == 0 {
+	if strings.TrimSpace(promptText) == "" && len(req.Attachments) == 0 && len(req.Media) == 0 && len(req.ContextItems) == 0 {
 		writeRPCError(w, http.StatusBadRequest, "question or quote is required")
 		return
+	}
+	if len(req.Media) > 0 {
+		if imgErr := validateInlineMediaImages(map[string]interface{}{"media": req.Media}); imgErr != nil {
+			w.Header().Set(HeaderMgyError, ErrCodeInvalidImage)
+			writeRPCError(w, http.StatusBadRequest, imgErr.Error())
+			return
+		}
+	}
+
+	// Build and validate the outgoing SendUserCascadeMessage payload (including attachment refs)
+	// BEFORE calling StartCascade so invalid/expired attachments never create orphaned side cascades.
+	items := []interface{}{}
+	if strings.TrimSpace(promptText) != "" || (len(req.Attachments) == 0 && len(req.ContextItems) == 0) {
+		items = append(items, map[string]interface{}{"text": promptText})
+	}
+	msgMap := map[string]interface{}{
+		"items": items,
+	}
+	if len(req.Attachments) > 0 {
+		msgMap["attachments"] = req.Attachments
+		if _, err := applyAttachmentsToMessage(msgMap); err != nil {
+			w.Header().Set(HeaderMgyError, ErrCodeInvalidAttachments)
+			writeRPCError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+	}
+	if len(req.Media) > 0 {
+		if existing, ok := msgMap["media"].([]interface{}); ok {
+			msgMap["media"] = append(existing, req.Media...)
+		} else {
+			msgMap["media"] = req.Media
+		}
+	}
+	if len(req.ContextItems) > 0 {
+		msgMap["contextItems"] = req.ContextItems
+		appendNormalizedContextItems(msgMap)
 	}
 
 	parentID := strings.TrimSpace(req.ParentCascadeID)
@@ -771,10 +808,12 @@ func (p *Proxy) handleBtwStart(w http.ResponseWriter, r *http.Request) {
 
 	startRaw, code, err := p.callUpstreamRPC(r.Context(), "StartCascade", startPayload)
 	if err != nil {
+		annotateUpstreamErrorHeader(w.Header(), code, []byte(err.Error()))
 		writeRPCError(w, code, err.Error())
 		return
 	}
 	if code != http.StatusOK {
+		annotateUpstreamErrorHeader(w.Header(), code, startRaw)
 		writeRPCError(w, code, strings.TrimSpace(string(startRaw)))
 		return
 	}
@@ -782,6 +821,7 @@ func (p *Proxy) handleBtwStart(w http.ResponseWriter, r *http.Request) {
 		CascadeID string `json:"cascadeId"`
 	}
 	if err := json.Unmarshal(startRaw, &startRes); err != nil || strings.TrimSpace(startRes.CascadeID) == "" {
+		annotateUpstreamErrorHeader(w.Header(), http.StatusBadGateway, nil)
 		writeRPCError(w, http.StatusBadGateway, "upstream StartCascade returned empty cascadeId")
 		return
 	}
@@ -797,24 +837,7 @@ func (p *Proxy) handleBtwStart(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	msgMap := map[string]interface{}{
-		"cascadeId": sideID,
-		"items":     []interface{}{map[string]interface{}{"text": promptText}},
-	}
-	if len(req.Attachments) > 0 {
-		msgMap["attachments"] = req.Attachments
-		if _, err := applyAttachmentsToMessage(msgMap); err != nil {
-			writeRPCError(w, http.StatusBadRequest, err.Error())
-			return
-		}
-	}
-	if len(req.Media) > 0 {
-		if existing, ok := msgMap["media"].([]interface{}); ok {
-			msgMap["media"] = append(existing, req.Media...)
-		} else {
-			msgMap["media"] = req.Media
-		}
-	}
+	msgMap["cascadeId"] = sideID
 
 	// Inherit model & cascadeConfig from parent cascade or requested model
 	p.ensureLiveModels(r.Context())
@@ -843,16 +866,19 @@ func (p *Proxy) handleBtwStart(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if cfgObj != nil {
+		cfgObj = stripPermissionFieldsFromCascadeConfig(cfgObj)
 		msgMap["cascadeConfig"] = cfgObj
 		applyOrchestratorAgentSpec(msgMap, cfgObj)
 	}
 
 	sendRaw, sendCode, sendErr := p.callUpstreamRPC(r.Context(), "SendUserCascadeMessage", msgMap)
 	if sendErr != nil {
+		annotateUpstreamErrorHeader(w.Header(), sendCode, []byte(sendErr.Error()))
 		writeRPCError(w, sendCode, sendErr.Error())
 		return
 	}
 	if sendCode != http.StatusOK {
+		annotateUpstreamErrorHeader(w.Header(), sendCode, sendRaw)
 		writeRPCError(w, sendCode, strings.TrimSpace(string(sendRaw)))
 		return
 	}
@@ -860,6 +886,13 @@ func (p *Proxy) handleBtwStart(w http.ResponseWriter, r *http.Request) {
 	title := strings.TrimSpace(req.Question)
 	if title == "" {
 		title = strings.TrimSpace(req.Quote)
+	}
+	if title == "" && len(req.ContextItems) > 0 {
+		if cm, ok := req.ContextItems[0].(map[string]interface{}); ok {
+			if lbl, _ := cm["label"].(string); strings.TrimSpace(lbl) != "" {
+				title = "@" + strings.TrimSpace(lbl)
+			}
+		}
 	}
 	if rTitle := []rune(title); len(rTitle) > 60 {
 		title = string(rTitle[:60]) + "..."
@@ -931,14 +964,15 @@ func (p *Proxy) handleBtwReply(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		CascadeID   string        `json:"cascadeId"`
-		Message     string        `json:"message"`
-		Question    string        `json:"question"`
-		Model       string        `json:"model"`
-		Attachments []interface{} `json:"attachments"`
-		Media       []interface{} `json:"media"`
+		CascadeID    string        `json:"cascadeId"`
+		Message      string        `json:"message"`
+		Question     string        `json:"question"`
+		Model        string        `json:"model"`
+		Attachments  []interface{} `json:"attachments"`
+		Media        []interface{} `json:"media"`
+		ContextItems []interface{} `json:"contextItems"`
 	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, 256*1024)).Decode(&req); err != nil {
+	if err := json.NewDecoder(io.LimitReader(r.Body, 32<<20)).Decode(&req); err != nil {
 		writeRPCError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
@@ -948,19 +982,31 @@ func (p *Proxy) handleBtwReply(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	text := strings.TrimSpace(firstNonEmpty(req.Message, req.Question))
-	if text == "" && len(req.Attachments) == 0 && len(req.Media) == 0 {
+	if text == "" && len(req.Attachments) == 0 && len(req.Media) == 0 && len(req.ContextItems) == 0 {
 		writeRPCError(w, http.StatusBadRequest, "message is required")
 		return
 	}
+	if len(req.Media) > 0 {
+		if imgErr := validateInlineMediaImages(map[string]interface{}{"media": req.Media}); imgErr != nil {
+			w.Header().Set(HeaderMgyError, ErrCodeInvalidImage)
+			writeRPCError(w, http.StatusBadRequest, imgErr.Error())
+			return
+		}
+	}
 
 	port, token := p.ActiveUpstream()
+	replyItems := []interface{}{}
+	if text != "" || (len(req.Attachments) == 0 && len(req.ContextItems) == 0) {
+		replyItems = append(replyItems, map[string]interface{}{"text": text})
+	}
 	msgMap := map[string]interface{}{
 		"cascadeId": sideID,
-		"items":     []interface{}{map[string]interface{}{"text": text}},
+		"items":     replyItems,
 	}
 	if len(req.Attachments) > 0 {
 		msgMap["attachments"] = req.Attachments
 		if _, err := applyAttachmentsToMessage(msgMap); err != nil {
+			w.Header().Set(HeaderMgyError, ErrCodeInvalidAttachments)
 			writeRPCError(w, http.StatusBadRequest, err.Error())
 			return
 		}
@@ -971,6 +1017,10 @@ func (p *Proxy) handleBtwReply(w http.ResponseWriter, r *http.Request) {
 		} else {
 			msgMap["media"] = req.Media
 		}
+	}
+	if len(req.ContextItems) > 0 {
+		msgMap["contextItems"] = req.ContextItems
+		appendNormalizedContextItems(msgMap)
 	}
 
 	p.ensureLiveModels(r.Context())
@@ -1009,16 +1059,19 @@ func (p *Proxy) handleBtwReply(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if cfgObj != nil {
+		cfgObj = stripPermissionFieldsFromCascadeConfig(cfgObj)
 		msgMap["cascadeConfig"] = cfgObj
 		applyOrchestratorAgentSpec(msgMap, cfgObj)
 	}
 
 	sendRaw, sendCode, sendErr := p.callUpstreamRPC(r.Context(), "SendUserCascadeMessage", msgMap)
 	if sendErr != nil {
+		annotateUpstreamErrorHeader(w.Header(), sendCode, []byte(sendErr.Error()))
 		writeRPCError(w, sendCode, sendErr.Error())
 		return
 	}
 	if sendCode != http.StatusOK {
+		annotateUpstreamErrorHeader(w.Header(), sendCode, sendRaw)
 		writeRPCError(w, sendCode, strings.TrimSpace(string(sendRaw)))
 		return
 	}
@@ -1062,10 +1115,12 @@ func (p *Proxy) handleBtwCancel(w http.ResponseWriter, r *http.Request) {
 		"cascadeId": sideID,
 	})
 	if err != nil {
+		annotateUpstreamErrorHeader(w.Header(), code, []byte(err.Error()))
 		writeRPCError(w, code, err.Error())
 		return
 	}
 	if code != http.StatusOK {
+		annotateUpstreamErrorHeader(w.Header(), code, raw)
 		writeRPCError(w, code, strings.TrimSpace(string(raw)))
 		return
 	}
@@ -1303,11 +1358,11 @@ func (p *Proxy) buildSideQuestionCardsForLang(ctx context.Context, parentID stri
 
 func isDefaultSideQuestionTitle(title string) bool {
 	t := strings.TrimSpace(title)
-	return t == "" || t == "旁路快问" || t == "旁路快問" || t == "サイド質問" || strings.EqualFold(t, "Side question")
+	return t == "" || t == "旁路快问" || t == "旁路快問" || t == "サイド質問" || t == "Yan soru" || t == "Yan Soru" || strings.EqualFold(t, "Side question")
 }
 
 func defaultSideQuestionTitleForLang(lang string) string {
-	return i18n.T4For(i18n.ResolveLang(lang), "旁路快问", "旁路快問", "Side question", "サイド質問")
+	return i18n.T5For(i18n.ResolveLang(lang), "旁路快问", "旁路快問", "Side question", "サイド質問", "Yan soru")
 }
 func resolveSideQuestionAnchorMessageID(allMessages []CascadeMessageItem, forkStepIndex int) string {
 	if len(allMessages) == 0 {

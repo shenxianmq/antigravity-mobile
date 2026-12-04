@@ -1,4 +1,5 @@
 import AVFoundation
+import Observation
 import SwiftUI
 
 public struct ConversationListView: View {
@@ -27,12 +28,8 @@ public struct ConversationListView: View {
     @State private var shareInbox = ShareInbox.shared
     @State private var pendingShareItem: ConversationItem? = nil
     
-    @State private var conversationToDelete: ConversationItem?
-    @State private var showDeleteConfirm = false
-    @State private var conversationToPin: ConversationItem?
-    @State private var showPinConfirm = false
-    @State private var conversationToArchive: ConversationItem?
-    @State private var showArchiveConfirm = false
+    @State private var pendingRowConfirmation: ConversationRowConfirmation? = nil
+    @State private var pendingRowConfirmationTask: Task<Void, Never>? = nil
     @State private var conversationToRename: ConversationItem?
     @State private var renameText = ""
     @State private var showRenameAlert = false
@@ -48,18 +45,15 @@ public struct ConversationListView: View {
     @State private var showEasterEgg = false
     @State private var firstCardPeekOffset: CGFloat = 0
     @State private var firstCardWorkspaceIconRect: CGRect = .zero
-    @State private var settingsGearAnchorRect: CGRect = .zero
     @State private var homeOverlayGlobalOrigin: CGPoint = .zero
     @State private var hasMeasuredHomeOverlayOrigin: Bool = false
     @State private var showWorkspaceFilterTip: Bool = false
-    @State private var showSettingsGearSortTip: Bool = false
     @State private var homeTipTask: Task<Void, Never>? = nil
 
     @State private var gatewayPickerState = GatewaySlidePickerState()
     @State private var gatewayStore = GatewayProfileStore.shared
     @State private var gatewaySwitcher = GatewaySwitcher.shared
-    @State private var isNavTitleCollapsed: Bool = false
-    @State private var isCollapsedTitlePressed: Bool = false
+    @State private var navTitleState = NavTitleCollapseState()
     @State private var scrollToTopToken: Int = 0
     @State private var gatewayToRename: GatewayProfile? = nil
     @State private var gatewayRenameText = ""
@@ -74,7 +68,22 @@ public struct ConversationListView: View {
     
     public init() {
         _ = SwipeActionAdjuster.activateOnce
-        ShareInbox.shared.cleanupStale()
+    }
+
+    private func showCopyToast(_ message: String, durationNs: UInt64 = 1_800_000_000) {
+        copyToastTask?.cancel()
+        withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+            copyToastMessage = message
+        }
+        copyToastTask = Task {
+            try? await Task.sleep(nanoseconds: durationNs)
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+                    copyToastMessage = nil
+                }
+            }
+        }
     }
 
     private func copyConversationId(_ id: String) {
@@ -82,18 +91,24 @@ public struct ConversationListView: View {
         guard !trimmed.isEmpty else { return }
         UIPasteboard.general.string = trimmed
         UINotificationFeedbackGenerator().notificationOccurred(.success)
-        copyToastTask?.cancel()
-        withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
-            copyToastMessage = String(localized: "已复制会话 ID")
-        }
-        copyToastTask = Task {
-            try? await Task.sleep(nanoseconds: 1_600_000_000)
-            guard !Task.isCancelled else { return }
-            await MainActor.run {
-                withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
-                    copyToastMessage = nil
-                }
+        showCopyToast(String(localized: "已复制会话 ID"), durationNs: 1_600_000_000)
+    }
+
+    private func handleCopyFieldDiagnosticLogs() {
+        dismissHomeDiscoveryTooltips()
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        Task { @MainActor in
+            let res = await DiagnosticLogStore.shared.copyFieldLogsToClipboard()
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+            let msg: String
+            if res.hasCrashReport {
+                msg = String(localized: "已复制现场日志（含闪退堆栈）")
+            } else if res.hasGatewayLogs {
+                msg = String(localized: "已复制现场日志（含网关日志）")
+            } else {
+                msg = String(localized: "已复制现场日志")
             }
+            showCopyToast(msg, durationNs: 2_200_000_000)
         }
     }
     
@@ -278,32 +293,6 @@ public struct ConversationListView: View {
                 .zIndex(550)
             }
 
-            if showSettingsGearSortTip && navigationPath.isEmpty && hasMeasuredHomeOverlayOrigin && settingsGearAnchorRect.width > 0 {
-                let containerW = layoutGeometry.width > 0 ? layoutGeometry.width : 390
-                let maxBubbleW = min(280, max(180, containerW - 24))
-                let localGearMidX = settingsGearAnchorRect.midX - homeOverlayGlobalOrigin.x
-                let localGearBottomY = max(settingsGearAnchorRect.maxY, settingsGearAnchorRect.midY + 22) - homeOverlayGlobalOrigin.y
-                let anchorX = max(16, min(localGearMidX - 22, max(16, containerW - maxBubbleW - 12)))
-                let arrowInset = max(12, min(localGearMidX - anchorX - 3.5, maxBubbleW - 24))
-                let bubbleY = max(44, localGearBottomY + 6)
-                DiscoveryTooltipBubbleView(
-                    icon: "arrow.up.arrow.down",
-                    text: String(localized: "长按设置可切换会话排序"),
-                    arrowEdge: .top,
-                    arrowHorizontalAlignment: .leading,
-                    arrowHorizontalInset: arrowInset,
-                    maxWidth: maxBubbleW,
-                    onDismiss: dismissHomeDiscoveryTooltips
-                )
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                .offset(x: anchorX, y: bubbleY)
-                .transition(.asymmetric(
-                    insertion: .scale(scale: 0.88, anchor: .topLeading).combined(with: .opacity),
-                    removal: .opacity
-                ))
-                .zIndex(550)
-            }
-
             if showEasterEgg {
                 EasterEggModalView(isPresented: $showEasterEgg)
                     .zIndex(999)
@@ -333,7 +322,7 @@ public struct ConversationListView: View {
             }
         }
         .sheet(isPresented: $showSettings) {
-            SettingsSheet()
+            SettingsSheet(linkMonitor: viewModel.linkMonitor)
                 .presentationDragIndicator(.visible)
         }
         .sheet(isPresented: $showNewConversation, onDismiss: {
@@ -370,7 +359,6 @@ public struct ConversationListView: View {
                     await viewModel.fetchQuotas(force: true)
                 },
                 enableSwitchButton: true,
-                linkMonitor: viewModel.linkMonitor,
                 initialTab: accountQuotaInitialTab
             )
             .presentationDragIndicator(.visible)
@@ -493,6 +481,7 @@ public struct ConversationListView: View {
     private func applyLifecycleModifiers<Content: View>(_ content: Content) -> some View {
         content
         .onAppear {
+            DiagnosticLogStore.shared.setCurrentScreen("ConversationList")
             handleListAppear()
         }
         .onChange(of: navigationPath) { oldPath, newPath in
@@ -502,6 +491,7 @@ public struct ConversationListView: View {
                 dismissHomeDiscoveryTooltips()
                 PushNotificationManager.shared.clearDeliveredNotifications(for: viewingId)
             } else if !oldPath.isEmpty && !hasBlockingModalPresented {
+                DiagnosticLogStore.shared.setCurrentScreen("ConversationList")
                 // 用户看完刚跑完的会话后心满意足返回列表页：顺势承接未过期的爽点窗口
                 AppReviewManager.shared.flushPendingPromptIfReady(delay: 0.9)
                 scheduleHomeDiscoveryTooltipIfNeeded()
@@ -553,7 +543,8 @@ public struct ConversationListView: View {
                 async let launchpad: Void = LaunchpadShortcutsStore.shared.refresh()
                 async let mcp: Void = CacheManager.shared.fetchAndCacheMcpAndSkills()
                 async let aiAssist: Void = AIAssistManager.shared.fetchStatus()
-                _ = await (projects, workflows, launchpad, mcp, aiAssist)
+                async let drafts: Void = RoamingDraftSyncManager.shared.pullIncrementalIfPaired(force: true)
+                _ = await (projects, workflows, launchpad, mcp, aiAssist, drafts)
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .conversationDraftChanged)) { _ in
@@ -630,8 +621,16 @@ public struct ConversationListView: View {
             viewModel.refreshConversationOrder()
             viewModel.handleLocalOrderModeChanged()
         }
-        .onChange(of: settings.groupConversationsByWorkspace) { _, _ in
+        .onChange(of: settings.groupConversationsByWorkspace) { _, newValue in
             conversationDragState.reset()
+            if !newValue && (workspaceDrawer.isPresented || workspaceDrawer.isMounted) {
+                workspaceDrawer.close(animated: false)
+            }
+        }
+        .onChange(of: settings.showHomeStatusFilterBar) { _, newValue in
+            if !newValue && viewModel.selectedStatusFilter != .all {
+                viewModel.selectedStatusFilter = .all
+            }
         }
         .onChange(of: settings.selectedQuotaBucket) { _, _ in
             viewModel.publishQuotaToWidget()
@@ -640,6 +639,9 @@ public struct ConversationListView: View {
             if let item = pendingShareItem {
                 pendingShareItem = nil
                 navigationPath = [item]
+                shareInbox.notifyDeliveryReady()
+            } else if shareInbox.hasPendingDeliveries {
+                shareInbox.notifyDeliveryReady()
             }
         }) {
             ShareTargetSheet(
@@ -650,20 +652,24 @@ public struct ConversationListView: View {
                     let session = CacheManager.shared.createLocalDraftSession(project: project)
                     let item = session.toConversationItem()
                     pendingShareItem = item
-                    shareInbox.deliver(to: item.id)
+                    shareInbox.deliver(to: item.id, notifyImmediately: false)
                 },
                 onSelectConversation: { item in
                     // Already open: the chat picks the files up itself; otherwise open it after the sheet closes.
-                    if navigationPath.last?.id != item.id { pendingShareItem = item }
-                    shareInbox.deliver(to: item.id)
+                    let isAlreadyOpen = (navigationPath.last?.id == item.id)
+                    if !isAlreadyOpen {
+                        pendingShareItem = item
+                    }
+                    shareInbox.deliver(to: item.id, notifyImmediately: isAlreadyOpen)
                 }
             )
         }
         .overlay(alignment: .bottom) {
             if !shareInbox.files.isEmpty && !shareInbox.showSheet && navigationPath.isEmpty && settings.isPaired {
                 // Sits above the bottom search capsule (centered), drawn with the native glass effect.
-                // When iPhone Duo places the search button in the vertical side bar, sit closer to the bottom edge.
-                SharePendingDeliveryPill(count: shareInbox.files.count) {
+                // When iPhone Duo places the search button in the vertical side bar, or on iOS 18 iPhone
+                // where system search sits at the top navigation bar, sit closer to the bottom edge.
+                SharePendingDeliveryPill(count: shareInbox.files.count, usesSplitLayout: usesSplitLayout) {
                     shareInbox.showSheet = true
                 }
             }
@@ -764,15 +770,13 @@ public struct ConversationListView: View {
                     showRenameAlert = true
                 },
                 onArchive: item.isSideQuestion ? nil : {
-                    conversationToArchive = item
-                    showArchiveConfirm = true
+                    presentRowConfirmation(.archive(item))
                 },
                 onCopyId: {
                     copyConversationId(item.id)
                 },
                 onDelete: {
-                    conversationToDelete = item
-                    showDeleteConfirm = true
+                    presentRowConfirmation(.delete(item))
                 }
             ))
         let canDrag = viewModel.canDragReorderConversations && !item.isDraft && peerCount >= 2
@@ -856,10 +860,10 @@ public struct ConversationListView: View {
         showGatewayRenameAlert = false
         showGatewayRemoveAlert = false
         showRenameAlert = false
-        showDeleteConfirm = false
-        showPinConfirm = false
-        showArchiveConfirm = false
-        conversationToArchive = nil
+        if pendingRowConfirmation != nil {
+            hadModal = true
+        }
+        clearRowConfirmation()
         showPairingConfirm = false
         showQuickActionUnpairedAlert = false
         pendingPairing = nil
@@ -1126,7 +1130,6 @@ public struct ConversationListView: View {
     }
 
     private func selectConversationSortOrder(_ order: AppSettings.ConversationSortOrder) {
-        DiscoveryTooltipStore.shared.markSettingsGearSortUsed()
         dismissHomeDiscoveryTooltips()
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
         settings.conversationSortOrder = order
@@ -1135,10 +1138,9 @@ public struct ConversationListView: View {
     private func dismissHomeDiscoveryTooltips() {
         homeTipTask?.cancel()
         homeTipTask = nil
-        guard showWorkspaceFilterTip || showSettingsGearSortTip else { return }
+        guard showWorkspaceFilterTip else { return }
         withAnimation(.easeOut(duration: 0.18)) {
             showWorkspaceFilterTip = false
-            showSettingsGearSortTip = false
         }
     }
 
@@ -1148,8 +1150,7 @@ public struct ConversationListView: View {
               navigationPath.isEmpty,
               viewModel.selectedWorkspaceFilter == nil,
               viewModel.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              !showWorkspaceFilterTip,
-              !showSettingsGearSortTip else {
+              !showWorkspaceFilterTip else {
             return
         }
         let store = DiscoveryTooltipStore.shared
@@ -1162,15 +1163,8 @@ public struct ConversationListView: View {
             distinctWorkspaceCount: distinctWorkspaces,
             conversationCount: visibleCount
         ) && firstCardWorkspaceIconRect.width > 0 && firstCardWorkspaceIconRect.minY > 60
-        let canGearSortTip = store.canShowSettingsGearSortTip(
-            conversationCount: visibleCount,
-            workspaceTipCanShowNow: store.canShowWorkspaceFilterTip(
-                distinctWorkspaceCount: distinctWorkspaces,
-                conversationCount: visibleCount
-            )
-        ) && settingsGearAnchorRect.width > 0
 
-        guard canWorkspaceTip || canGearSortTip else { return }
+        guard canWorkspaceTip else { return }
 
         homeTipTask?.cancel()
         homeTipTask = Task { @MainActor in
@@ -1182,7 +1176,7 @@ public struct ConversationListView: View {
                   !store.hasShownHomeTipThisSession else {
                 return
             }
-            if canWorkspaceTip && firstCardWorkspaceIconRect.width > 0 && firstCardWorkspaceIconRect.minY > 60 {
+            if firstCardWorkspaceIconRect.width > 0 && firstCardWorkspaceIconRect.minY > 60 {
                 store.markHomeTipShownThisSession()
                 store.markWorkspaceFilterUsed()
                 withAnimation(.spring(response: 0.36, dampingFraction: 0.78)) {
@@ -1192,17 +1186,6 @@ public struct ConversationListView: View {
                 guard !Task.isCancelled else { return }
                 withAnimation(.easeOut(duration: 0.18)) {
                     showWorkspaceFilterTip = false
-                }
-            } else if canGearSortTip && settingsGearAnchorRect.width > 0 {
-                store.markHomeTipShownThisSession()
-                store.markSettingsGearSortUsed()
-                withAnimation(.spring(response: 0.36, dampingFraction: 0.78)) {
-                    showSettingsGearSortTip = true
-                }
-                try? await Task.sleep(nanoseconds: 5_500_000_000)
-                guard !Task.isCancelled else { return }
-                withAnimation(.easeOut(duration: 0.18)) {
-                    showSettingsGearSortTip = false
                 }
             }
         }
@@ -1401,134 +1384,85 @@ public struct ConversationListView: View {
             ? (gatewayStore.activeProfile?.resolvedDisplayName ?? "Multigravity")
             : "Multigravity"
         let hasPendingAction = isMultiHost && gatewayStore.hasInactivePendingAction
-        return HStack(spacing: 4) {
-            Text(titleText)
-                .font(.system(size: isMultiHost ? 16.5 : 17, weight: .semibold))
-                .foregroundColor(.primary)
-                .lineLimit(1)
-                .truncationMode(.tail)
-            if isMultiHost {
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 10.5, weight: .bold))
-                    .foregroundColor(.secondary)
-                    .rotationEffect(.degrees(gatewayPickerState.isPresented ? 180 : 0))
-                    .animation(.spring(response: 0.25, dampingFraction: 0.82), value: gatewayPickerState.isPresented)
-                    .fixedSize()
-                if hasPendingAction {
-                    Circle()
-                        .fill(Color.orange)
-                        .frame(width: 5.5, height: 5.5)
-                        .fixedSize()
-                }
-            }
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 8)
-        .frame(minWidth: 108, minHeight: 36)
-        .contentShape(Rectangle())
-        .opacity(isNavTitleCollapsed ? ((isMultiHost && isCollapsedTitlePressed) ? 0.55 : 1) : 0)
-        .offset(y: isNavTitleCollapsed ? 0 : 4)
-        .animation(.easeOut(duration: 0.16), value: isNavTitleCollapsed)
-        .animation(.easeOut(duration: 0.10), value: isCollapsedTitlePressed)
-        .overlay {
-            CollapsedHostTitleGestureOverlay(
-                isEnabled: isNavTitleCollapsed,
-                onPressChanged: { pressed in
-                    let effective = pressed && shouldUseCollapsedHostHeader
-                    if isCollapsedTitlePressed != effective {
-                        isCollapsedTitlePressed = effective
+        return CollapsedNavigationTitleView(
+            navTitleState: navTitleState,
+            isMultiHost: isMultiHost,
+            titleText: titleText,
+            hasPendingAction: hasPendingAction,
+            gatewayPickerState: gatewayPickerState,
+            onTap: { anchorRectInWindow, windowSize in
+                if shouldUseCollapsedHostHeader {
+                    if gatewayPickerState.isPresented {
+                        gatewayPickerState.dismiss()
+                        return
                     }
-                },
-                onTap: { anchorRectInWindow, windowSize in
-                    if shouldUseCollapsedHostHeader {
-                        if gatewayPickerState.isPresented {
-                            gatewayPickerState.dismiss()
-                            return
-                        }
-                        GatewayProfileStore.shared.updateActiveSummary(from: viewModel.conversations)
-                        let columnRect: CGRect? = usesSplitLayout
-                            ? CGRect(x: 0, y: 0, width: splitColumnMetrics.sidebarWidth, height: windowSize.height)
-                            : nil
-                        gatewayPickerState.openInteractive(
-                            anchorRect: anchorRectInWindow,
-                            containerSize: windowSize,
-                            centered: true,
-                            columnRect: columnRect
-                        )
-                    } else {
-                        handleEasterEggTap()
-                    }
-                },
-                canBeginLongPress: {
-                    AppSettings.shared.isPaired && !AppSettings.shared.isDemoMode
-                },
-                onLongPressBegan: { anchorRectInWindow, windowSize in
-                    gatewayPickerState.containerSize = windowSize
                     GatewayProfileStore.shared.updateActiveSummary(from: viewModel.conversations)
                     let columnRect: CGRect? = usesSplitLayout
                         ? CGRect(x: 0, y: 0, width: splitColumnMetrics.sidebarWidth, height: windowSize.height)
                         : nil
-                    gatewayPickerState.open(
+                    gatewayPickerState.openInteractive(
                         anchorRect: anchorRectInWindow,
+                        containerSize: windowSize,
                         centered: true,
                         columnRect: columnRect
                     )
-                },
-                onLongPressChanged: { pointInWindow in
-                    gatewayPickerState.updateDrag(
-                        at: pointInWindow,
-                        profileCount: GatewayProfileStore.shared.profiles.count
-                    )
-                },
-                onLongPressEnded: {
-                    gatewayPickerState.endDrag(
-                        profiles: GatewayProfileStore.shared.profiles,
-                        onSelectProfile: { profile in
-                            _ = GatewaySwitcher.shared.switchTo(
-                                profileId: profile.id,
-                                currentConversations: viewModel.conversations,
-                                showToast: true
-                            )
-                        },
-                        onAddGateway: {
-                            openAddGatewayFlow()
-                        }
-                    )
-                },
-                onLongPressCancelled: {
-                    gatewayPickerState.dismiss()
-                },
-                canHorizontalSwipe: {
-                    AppSettings.shared.isPaired
-                        && !AppSettings.shared.isDemoMode
-                        && GatewayProfileStore.shared.hasMultipleGateways
-                        && !gatewayPickerState.isPresented
-                },
-                onHorizontalSwipe: { step in
-                    UIImpactFeedbackGenerator(style: .rigid).impactOccurred()
-                    _ = GatewaySwitcher.shared.cycle(
-                        step: step,
-                        currentConversations: viewModel.conversations,
-                        showToast: true
-                    )
+                } else {
+                    handleEasterEggTap()
                 }
-            )
-        }
-        .allowsHitTesting(isNavTitleCollapsed)
-        .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(isMultiHost ? .isButton : .isHeader)
-        .accessibilityHidden(!isNavTitleCollapsed)
-        .accessibilityLabel(
-            isMultiHost
-                ? (hasPendingAction
-                    ? String(localized: "当前主机 \(titleText)，其他主机有待审批")
-                    : String(localized: "当前主机 \(titleText)"))
-                : "Multigravity"
-        )
-        .accessibilityHint(
-            isMultiHost
-                ? String(localized: "轻点展开主机切换面板，左右轻扫快速切换主机")
-                : ""
+            },
+            canBeginLongPress: {
+                AppSettings.shared.isPaired && !AppSettings.shared.isDemoMode
+            },
+            onLongPressBegan: { anchorRectInWindow, windowSize in
+                gatewayPickerState.containerSize = windowSize
+                GatewayProfileStore.shared.updateActiveSummary(from: viewModel.conversations)
+                let columnRect: CGRect? = usesSplitLayout
+                    ? CGRect(x: 0, y: 0, width: splitColumnMetrics.sidebarWidth, height: windowSize.height)
+                    : nil
+                gatewayPickerState.open(
+                    anchorRect: anchorRectInWindow,
+                    centered: true,
+                    columnRect: columnRect
+                )
+            },
+            onLongPressChanged: { pointInWindow in
+                gatewayPickerState.updateDrag(
+                    at: pointInWindow,
+                    profileCount: GatewayProfileStore.shared.profiles.count
+                )
+            },
+            onLongPressEnded: {
+                gatewayPickerState.endDrag(
+                    profiles: GatewayProfileStore.shared.profiles,
+                    onSelectProfile: { profile in
+                        _ = GatewaySwitcher.shared.switchTo(
+                            profileId: profile.id,
+                            currentConversations: viewModel.conversations,
+                            showToast: true
+                        )
+                    },
+                    onAddGateway: {
+                        openAddGatewayFlow()
+                    }
+                )
+            },
+            onLongPressCancelled: {
+                gatewayPickerState.dismiss()
+            },
+            canHorizontalSwipe: {
+                AppSettings.shared.isPaired
+                    && !AppSettings.shared.isDemoMode
+                    && GatewayProfileStore.shared.hasMultipleGateways
+                    && !gatewayPickerState.isPresented
+            },
+            onHorizontalSwipe: { step in
+                UIImpactFeedbackGenerator(style: .rigid).impactOccurred()
+                _ = GatewaySwitcher.shared.cycle(
+                    step: step,
+                    currentConversations: viewModel.conversations,
+                    showToast: true
+                )
+            }
         )
     }
 
@@ -1563,62 +1497,23 @@ public struct ConversationListView: View {
                 }
             }
             .onChange(of: shouldUseCollapsedHostHeader) { _, isMulti in
-                if !isMulti && isCollapsedTitlePressed {
-                    isCollapsedTitlePressed = false
+                if !isMulti && navTitleState.isPressed {
+                    navTitleState.isPressed = false
                 }
             }
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
-                    Menu {
-                        Section(String(localized: "会话排序")) {
-                            Button {
-                                selectConversationSortOrder(.recent)
-                            } label: {
-                                Label(
-                                    String(localized: "最近活跃"),
-                                    systemImage: settings.conversationSortOrder == .recent ? "checkmark" : "clock"
-                                )
-                            }
-                            Button {
-                                selectConversationSortOrder(.created)
-                            } label: {
-                                Label(
-                                    String(localized: "创建时间"),
-                                    systemImage: settings.conversationSortOrder == .created ? "checkmark" : "calendar"
-                                )
-                            }
-                        }
-                        Divider()
-                        Button {
+                    ToolbarSettingsControl(
+                        accessibilityLabel: String(localized: "设置"),
+                        onTap: {
                             dismissHomeDiscoveryTooltips()
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
                             showSettings = true
-                        } label: {
-                            Label(String(localized: "打开设置"), systemImage: "gearshape")
-                        }
-                    } label: {
-                        Image(systemName: "gearshape")
-                            .onGeometryChange(for: CGRect.self) { proxy in
-                                proxy.frame(in: .global)
-                            } action: { newRect in
-                                if newRect.width > 0 && (abs(settingsGearAnchorRect.minY - newRect.minY) > 1 || abs(settingsGearAnchorRect.minX - newRect.minX) > 1) {
-                                    settingsGearAnchorRect = newRect
-                                    scheduleHomeDiscoveryTooltipIfNeeded()
-                                }
-                            }
-                    } primaryAction: {
-                        dismissHomeDiscoveryTooltips()
-                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        showSettings = true
-                    }
-                    .background(
-                        Button("") { showSettings = true }
-                            .keyboardShortcut(",", modifiers: .command)
-                            .opacity(0)
-                            .frame(width: 0, height: 0)
+                        },
+                        onLongPress: handleCopyFieldDiagnosticLogs
                     )
-                    .accessibilityLabel(String(localized: "设置"))
-                    .accessibilityHint(String(localized: "短按打开设置，长按切换会话排序"))
-                    .help(String(localized: "设置（长按切换会话排序）"))
+                    .frame(width: 36, height: 36)
+                    .help(String(localized: "设置（长按一键复制现场日志）"))
                 }
                 // Always keep `.principal` mounted so switching between multi-host and single-host
                 // never sets `navigationItem.titleView = nil` on an expanded large-title navigation bar
@@ -1632,15 +1527,29 @@ public struct ConversationListView: View {
                         onTap: handleNewConversationTapped,
                         onLongPress: handleDirectPureChatLongPress
                     )
-                    .frame(width: 32, height: 32)
-                    .background(
-                        Button("") { handleNewConversationTapped() }
-                            .keyboardShortcut("n", modifiers: .command)
-                            .opacity(0)
-                            .frame(width: 0, height: 0)
-                    )
+                    .frame(width: 36, height: 36)
                     .help(viewModel.selectedWorkspaceFilter.map { String(localized: "在 \($0.displayName) 新建会话（长按直接发起纯对话）") } ?? String(localized: "新建会话（长按直接发起纯对话）"))
                 }
+            }
+            .background {
+                // Keep hardware keyboard shortcuts outside ToolbarItem so SwiftUI never injects
+                // duplicate hidden UIButton/accessibility nodes inside navigation bar button hosts.
+                ZStack {
+                    Button("") {
+                        dismissHomeDiscoveryTooltips()
+                        showSettings = true
+                    }
+                    .keyboardShortcut(",", modifiers: .command)
+
+                    Button("") {
+                        handleNewConversationTapped()
+                    }
+                    .keyboardShortcut("n", modifiers: .command)
+                }
+                .opacity(0)
+                .frame(width: 0, height: 0)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
             }
             .background(
                 NavigationBarTapHelper(
@@ -1715,8 +1624,8 @@ public struct ConversationListView: View {
                         )
                     },
                     onTitleCollapsedChanged: { collapsed in
-                        if isNavTitleCollapsed != collapsed {
-                            isNavTitleCollapsed = collapsed
+                        if navTitleState.isCollapsed != collapsed {
+                            navTitleState.isCollapsed = collapsed
                         }
                     }
                 )
@@ -1921,72 +1830,41 @@ public struct ConversationListView: View {
     private func errorView(_ err: String) -> some View {
         let hasMultiple = !settings.isDemoMode && gatewayStore.hasMultipleGateways
         let activeHostName = gatewayStore.activeProfile?.resolvedDisplayName ?? ""
-        return VStack(spacing: 14) {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .font(.system(size: 44))
-                .foregroundColor(.orange)
-            Text(hasMultiple && !activeHostName.isEmpty
-                 ? String(localized: "无法连接「\(activeHostName)」")
-                 : String(localized: "无法连接网关"))
-                .font(.system(size: 17, weight: .semibold))
-                .multilineTextAlignment(.center)
-                .padding(.horizontal, 24)
-            Text(err)
-                .font(.system(size: 13))
-                .foregroundColor(.secondary)
-                .multilineTextAlignment(.center)
-                .padding(.horizontal, 32)
-            
-            VStack(spacing: 10) {
-                HStack(spacing: 12) {
-                    Button("智能重测端点") {
-                        Task {
-                            await ConnectionManager.shared.probeEndpoints()
-                            await viewModel.fetchConversations()
-                        }
-                    }
-                    .buttonStyle(.borderedProminent)
-                    
-                    Button("重试") {
-                        Task {
-                            await viewModel.fetchConversations()
-                        }
-                    }
-                    .buttonStyle(.bordered)
+        let headerText: String? = (hasMultiple && !activeHostName.isEmpty)
+            ? String(localized: "无法连接「\(activeHostName)」")
+            : nil
+        return ErrorDiagnosticStateView(
+            rawError: err,
+            headerOverride: headerText,
+            actionContext: "fetchConversations",
+            onRetry: {
+                Task { await viewModel.fetchConversations() }
+            },
+            onSmartProbe: {
+                Task {
+                    await ConnectionManager.shared.probeEndpoints()
+                    await viewModel.fetchConversations()
                 }
-                
-                HStack(spacing: 20) {
-                    if hasMultiple {
-                        Button("切换其他主机") {
-                            let containerW = layoutGeometry.width > 0 ? layoutGeometry.width : 390
-                            let containerH = layoutGeometry.height > 0 ? layoutGeometry.height : 844
-                            let columnRect: CGRect? = usesSplitLayout
-                                ? CGRect(x: 0, y: 0, width: splitColumnMetrics.sidebarWidth, height: containerH)
-                                : nil
-                            let anchorCenterX = usesSplitLayout ? (splitColumnMetrics.sidebarWidth / 2) : (containerW / 2)
-                            let anchor = CGRect(x: anchorCenterX - 80, y: 104, width: 160, height: 32)
-                            gatewayPickerState.openInteractive(
-                                anchorRect: anchor,
-                                containerSize: CGSize(width: containerW, height: containerH),
-                                centered: true,
-                                columnRect: columnRect
-                            )
-                        }
-                        .font(.system(size: 14, weight: .medium))
-                        .foregroundColor(.indigo)
-                    }
-
-                    Button("打开设置") {
-                        showSettings = true
-                    }
-                    .font(.system(size: 14))
-                    .foregroundColor(.secondary)
-                }
-                .padding(.top, 4)
-            }
-            .padding(.top, 6)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+            },
+            onOpenSettings: {
+                showSettings = true
+            },
+            onSwitchGateway: hasMultiple ? {
+                let containerW = layoutGeometry.width > 0 ? layoutGeometry.width : 390
+                let containerH = layoutGeometry.height > 0 ? layoutGeometry.height : 844
+                let columnRect: CGRect? = usesSplitLayout
+                    ? CGRect(x: 0, y: 0, width: splitColumnMetrics.sidebarWidth, height: containerH)
+                    : nil
+                let anchorCenterX = usesSplitLayout ? (splitColumnMetrics.sidebarWidth / 2) : (containerW / 2)
+                let anchor = CGRect(x: anchorCenterX - 80, y: 104, width: 160, height: 32)
+                gatewayPickerState.openInteractive(
+                    anchorRect: anchor,
+                    containerSize: CGSize(width: containerW, height: containerH),
+                    centered: true,
+                    columnRect: columnRect
+                )
+            } : nil
+        )
     }
     
     private var emptyView: some View {
@@ -2017,7 +1895,8 @@ public struct ConversationListView: View {
     }
 
     private var canOpenWorkspaceDrawer: Bool {
-        !workspaceDrawer.isPresented
+        settings.groupConversationsByWorkspace
+            && !workspaceDrawer.isPresented
             && (usesSplitLayout || navigationPath.isEmpty)
             && !hasBlockingModalPresented
             && viewModel.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -2050,7 +1929,6 @@ public struct ConversationListView: View {
 
     private var listView: some View {
         let _ = draftsVersion
-        let statusCounts = viewModel.computeStatusFilterCounts()
         let activeDraftIDs: Set<String> = {
             var set = Set<String>()
             for item in viewModel.conversations {
@@ -2060,7 +1938,9 @@ public struct ConversationListView: View {
             }
             return set
         }()
+        let statusCounts = viewModel.computeStatusFilterCounts(activeDraftIDs: activeDraftIDs)
         let isQueryEmpty = viewModel.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let filtered = viewModel.filteredConversations
 
         return ScrollViewReader { listScrollProxy in
         List {
@@ -2093,32 +1973,88 @@ public struct ConversationListView: View {
                 ? viewModel.makeWorkspaceSections(from: viewModel.workspaceFilteredConversations)
                 : []
             let workspaceSections = viewModel.isGroupedByWorkspace
-                ? viewModel.makeWorkspaceSections(from: viewModel.filteredConversations)
+                ? viewModel.makeWorkspaceSections(from: filtered)
                 : []
             let headerSections = allUnfilteredSections.isEmpty ? workspaceSections : allUnfilteredSections
 
-            if isQueryEmpty && !viewModel.conversations.isEmpty {
+            if let syncWarn = viewModel.syncWarningMessage, !syncWarn.isEmpty {
+                HStack(spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(.orange)
+                    Text(syncWarn)
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(.primary)
+                        .lineLimit(2)
+                    Spacer(minLength: 4)
+                    Button(String(localized: "重试")) {
+                        Task { await viewModel.fetchConversations(isBackgroundPoll: false) }
+                    }
+                    .font(.system(size: 12, weight: .semibold))
+                    .buttonStyle(.borderless)
+                    Button {
+                        withAnimation(.snappy(duration: 0.2)) {
+                            viewModel.syncWarningMessage = nil
+                        }
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(Color.orange.opacity(0.12))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .strokeBorder(Color.orange.opacity(0.28), lineWidth: 0.8)
+                        )
+                )
+                .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
+                .listRowSeparator(.hidden)
+                .listRowBackground(Color.clear)
+            }
+
+            let showWorkbenchToolbar = settings.groupConversationsByWorkspace && viewModel.selectedWorkspaceFilter == nil
+            let showStatusFilter = settings.showHomeStatusFilterBar
+
+            if isQueryEmpty && !viewModel.conversations.isEmpty && (showWorkbenchToolbar || showStatusFilter) {
                 VStack(alignment: .leading, spacing: 8) {
-                    if viewModel.selectedWorkspaceFilter == nil {
+                    if showWorkbenchToolbar {
                         workspaceSectionsToolbar(sections: headerSections)
                     } else if !viewModel.globalBackgroundTasks.isEmpty {
-                        compactBackgroundTasksPill
+                        if settings.groupConversationsByWorkspace {
+                            compactBackgroundTasksPill
+                        } else {
+                            globalBackgroundTasksCapsule
+                        }
                     }
-                    statusQuickFilterBar(counts: statusCounts)
+                    if showStatusFilter {
+                        statusQuickFilterBar(counts: statusCounts)
+                    }
                 }
                 .listRowInsets(EdgeInsets(top: 2, leading: 16, bottom: 4, trailing: 16))
                 .listRowSeparator(.hidden)
                 .listRowBackground(Color.clear)
             } else if !viewModel.globalBackgroundTasks.isEmpty {
-                compactBackgroundTasksPill
-                    .listRowInsets(EdgeInsets(top: 2, leading: 16, bottom: 4, trailing: 16))
-                    .listRowSeparator(.hidden)
-                    .listRowBackground(Color.clear)
+                Group {
+                    if settings.groupConversationsByWorkspace {
+                        compactBackgroundTasksPill
+                    } else {
+                        globalBackgroundTasksCapsule
+                    }
+                }
+                .listRowInsets(EdgeInsets(top: 2, leading: 16, bottom: 4, trailing: 16))
+                .listRowSeparator(.hidden)
+                .listRowBackground(Color.clear)
             }
 
             if let activeFilter = viewModel.selectedWorkspaceFilter,
                !viewModel.isAutoExitingArchive,
-               viewModel.filteredConversations.isEmpty && unmatchedContentHits.isEmpty && !viewModel.isSearchingContent {
+               filtered.isEmpty && unmatchedContentHits.isEmpty && !viewModel.isSearchingContent {
                 VStack(spacing: 10) {
                     Image(systemName: viewModel.searchQuery.isEmpty ? (activeFilter.isArchived ? "archivebox" : (activeFilter.isStarred ? "star" : (activeFilter.isPureChat ? "bubble.left" : "folder"))) : "magnifyingglass")
                         .font(.system(size: 28))
@@ -2150,7 +2086,7 @@ public struct ConversationListView: View {
                 .listRowBackground(Color.clear)
             } else if viewModel.selectedWorkspaceFilter == nil,
                       viewModel.selectedStatusFilter != .all,
-                      viewModel.filteredConversations.isEmpty && unmatchedContentHits.isEmpty && !viewModel.isSearchingContent {
+                      filtered.isEmpty && unmatchedContentHits.isEmpty && !viewModel.isSearchingContent {
                 VStack(spacing: 10) {
                     Image(systemName: "line.3.horizontal.decrease.circle")
                         .font(.system(size: 28))
@@ -2174,7 +2110,7 @@ public struct ConversationListView: View {
                 .listRowBackground(Color.clear)
             }
 
-            let displayRows = makeDisplayRows(sections: workspaceSections, activeDraftIDs: activeDraftIDs)
+            let displayRows = makeDisplayRows(sections: workspaceSections, filteredConversations: filtered, activeDraftIDs: activeDraftIDs)
             let firstConversationId = displayRows.lazy.compactMap { row -> String? in
                 if case .conversation(let item, _, _, _, _) = row { return item.id }
                 return nil
@@ -2228,6 +2164,7 @@ public struct ConversationListView: View {
                         peerIndex: peerIndex,
                         peerCount: peerCount
                     )
+                    .modifier(rowConfirmationModifier(for: item.id))
                     .listRowInsets(EdgeInsets(
                         top: isInWorkspaceFolder ? 4 : 6,
                         leading: 16,
@@ -2240,10 +2177,7 @@ public struct ConversationListView: View {
                         if !item.isSideQuestion {
                             Button {
                                 UserDefaults.standard.set(true, forKey: "has_seen_swipe_gesture_hint")
-                                conversationToPin = item
-                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
-                                    showPinConfirm = true
-                                }
+                                presentRowConfirmation(.pin(item), delay: 0.12)
                             } label: {
                                 Image(uiImage: Self.pinActionImage(isPinned: item.isPinned))
                             }
@@ -2253,10 +2187,7 @@ public struct ConversationListView: View {
                     .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                         Button {
                             UserDefaults.standard.set(true, forKey: "has_seen_swipe_gesture_hint")
-                            conversationToDelete = item
-                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
-                                showDeleteConfirm = true
-                            }
+                            presentRowConfirmation(.delete(item), delay: 0.12)
                         } label: {
                             Image(uiImage: Self.trashActionImage)
                         }
@@ -2265,10 +2196,7 @@ public struct ConversationListView: View {
                         if !item.isDraft && !item.isSideQuestion {
                             Button {
                                 UserDefaults.standard.set(true, forKey: "has_seen_swipe_gesture_hint")
-                                conversationToArchive = item
-                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
-                                    showArchiveConfirm = true
-                                }
+                                presentRowConfirmation(.archive(item), delay: 0.12)
                             } label: {
                                 Image(uiImage: Self.archiveActionImage(isArchived: item.isArchived))
                             }
@@ -2344,13 +2272,41 @@ public struct ConversationListView: View {
             }
         }
         }
-        .modifier(ListLevelConfirmationDialogsModifier(
-            showPinConfirm: $showPinConfirm,
-            conversationToPin: $conversationToPin,
-            showArchiveConfirm: $showArchiveConfirm,
-            conversationToArchive: $conversationToArchive,
-            showDeleteConfirm: $showDeleteConfirm,
-            conversationToDelete: $conversationToDelete,
+    }
+
+    private func presentRowConfirmation(_ confirmation: ConversationRowConfirmation, delay: TimeInterval = 0) {
+        pendingRowConfirmationTask?.cancel()
+        pendingRowConfirmationTask = nil
+        if delay <= 0 {
+            pendingRowConfirmation = confirmation
+            return
+        }
+        pendingRowConfirmationTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            guard !Task.isCancelled else { return }
+            pendingRowConfirmationTask = nil
+            pendingRowConfirmation = confirmation
+        }
+    }
+
+    private func clearRowConfirmation(matching targetId: String? = nil) {
+        if let targetId {
+            if pendingRowConfirmation?.targetId == targetId {
+                pendingRowConfirmation = nil
+            }
+            return
+        }
+        pendingRowConfirmationTask?.cancel()
+        pendingRowConfirmationTask = nil
+        pendingRowConfirmation = nil
+    }
+
+    private func rowConfirmationModifier(for rowId: String) -> ConversationRowConfirmationDialogModifier {
+        ConversationRowConfirmationDialogModifier(
+            confirmation: pendingRowConfirmation?.targetId == rowId ? pendingRowConfirmation : nil,
+            onDismiss: {
+                clearRowConfirmation(matching: rowId)
+            },
             onTogglePin: { target in
                 UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                 viewModel.togglePin(item: target)
@@ -2365,7 +2321,7 @@ public struct ConversationListView: View {
                     await viewModel.deleteConversation(item: target)
                 }
             }
-        ))
+        )
     }
 
     /// 内容命中里去掉已经按标题/工作区出现在上面列表中的会话，同时遵守当前项目筛选。
@@ -2508,8 +2464,8 @@ public struct ConversationListView: View {
 
     private func handleAllGatewaysCleared() {
         isPairingInProgress = false
-        isNavTitleCollapsed = false
-        isCollapsedTitlePressed = false
+        navTitleState.isCollapsed = false
+        navTitleState.isPressed = false
         viewModel.stopAutoRefresh()
         viewModel.conversations.removeAll()
         viewModel.resetBranchExpansionState()
@@ -2521,6 +2477,7 @@ public struct ConversationListView: View {
         showSettings = false
         CacheManager.shared.clearCache()
         DocumentCacheManager.shared.clearCache()
+        RoamingDraftSyncManager.shared.clearAllStorage()
     }
 
     private func handleTokenRevoked(_ notification: Notification) {
@@ -2837,6 +2794,7 @@ public struct ConversationListView: View {
 
     private func makeDisplayRows(
         sections: [ConversationListViewModel.WorkspaceSection],
+        filteredConversations: [ConversationItem],
         activeDraftIDs: Set<String>
     ) -> [ConversationListRow] {
         if viewModel.isGroupedByWorkspace {
@@ -2860,7 +2818,7 @@ public struct ConversationListView: View {
             return rows
         }
 
-        let groups = ConversationListViewModel.groupConversationsWithBranches(viewModel.filteredConversations)
+        let groups = ConversationListViewModel.groupConversationsWithBranches(filteredConversations)
         var rows: [ConversationListRow] = []
         rows.reserveCapacity(groups.count * 2)
         // Group peer buckets by folderID + isPinned when ungrouped
@@ -2917,7 +2875,8 @@ public struct ConversationListView: View {
                     .foregroundStyle(.indigo)
                     .lineLimit(1)
             }
-            .padding(.horizontal, 9)
+            .fixedSize(horizontal: true, vertical: false)
+            .padding(.horizontal, 8.5)
             .padding(.vertical, 5)
             .background(Color.indigo.opacity(colorScheme == .dark ? 0.16 : 0.11), in: Capsule())
             .overlay(
@@ -2997,7 +2956,7 @@ public struct ConversationListView: View {
         let allCollapsed = isGrouped && viewModel.areAllFoldersCollapsed(in: sections)
         let isCreation = settings.conversationListOrder == .creationTime
 
-        return HStack(spacing: 6) {
+        let leadingControl = Group {
             if isGrouped && sections.count > 1 {
                 Button {
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
@@ -3012,6 +2971,7 @@ public struct ConversationListView: View {
                             .foregroundStyle(.primary.opacity(0.88))
                             .lineLimit(1)
                     }
+                    .fixedSize(horizontal: true, vertical: false)
                     .padding(.horizontal, 9.5)
                     .padding(.vertical, 5)
                     .background(Color(uiColor: .secondarySystemBackground), in: Capsule())
@@ -3035,14 +2995,11 @@ public struct ConversationListView: View {
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                 }
+                .fixedSize(horizontal: true, vertical: false)
             }
+        }
 
-            if !viewModel.globalBackgroundTasks.isEmpty {
-                compactBackgroundTasksPill
-            }
-
-            Spacer(minLength: 4)
-
+        let collapseControl = Group {
             if isGrouped && sections.count > 1 && viewModel.selectedStatusFilter == .all {
                 Button {
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
@@ -3058,6 +3015,7 @@ public struct ConversationListView: View {
                             .font(.system(size: 11.5, weight: .medium))
                             .lineLimit(1)
                     }
+                    .fixedSize(horizontal: true, vertical: false)
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 8.5)
                     .padding(.vertical, 5)
@@ -3071,70 +3029,96 @@ public struct ConversationListView: View {
                 .buttonStyle(.borderless)
                 .accessibilityLabel(allCollapsed ? String(localized: "全部展开") : String(localized: "全部收起"))
             }
+        }
 
-            Menu {
-                Section(String(localized: "会话列表排序")) {
-                    Button {
-                        guard settings.conversationListOrder != .creationTime else { return }
-                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        withAnimation(.snappy(duration: 0.26, extraBounce: 0)) {
-                            settings.conversationListOrder = .creationTime
-                        }
-                    } label: {
-                        Label(
-                            String(localized: "创建时间（支持拖动排序）"),
-                            systemImage: isCreation ? "checkmark" : "arrow.up.arrow.down"
-                        )
-                    }
-
-                    Button {
-                        guard settings.conversationListOrder != .recentActivity else { return }
-                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        withAnimation(.snappy(duration: 0.26, extraBounce: 0)) {
-                            settings.conversationListOrder = .recentActivity
-                        }
-                    } label: {
-                        Label(
-                            String(localized: "最近活动"),
-                            systemImage: !isCreation ? "checkmark" : "clock.arrow.circlepath"
-                        )
-                    }
-                }
-
-                Divider()
-
+        let sortMenu = Menu {
+            Section(String(localized: "会话列表排序")) {
                 Button {
+                    guard settings.conversationListOrder != .creationTime else { return }
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
                     withAnimation(.snappy(duration: 0.26, extraBounce: 0)) {
-                        settings.groupConversationsByWorkspace.toggle()
+                        settings.conversationListOrder = .creationTime
                     }
                 } label: {
                     Label(
-                        String(localized: "按工作区折叠分组"),
-                        systemImage: settings.groupConversationsByWorkspace ? "checkmark" : "folder"
+                        String(localized: "创建时间（支持拖动排序）"),
+                        systemImage: isCreation ? "checkmark" : "arrow.up.arrow.down"
                     )
                 }
-            } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: isCreation ? "arrow.up.arrow.down" : "clock.arrow.circlepath")
-                        .font(.system(size: 10, weight: .semibold))
-                    Text(isCreation ? String(localized: "创建时间") : String(localized: "最近活动"))
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .lineLimit(1)
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 8.5, weight: .bold))
+
+                Button {
+                    guard settings.conversationListOrder != .recentActivity else { return }
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    withAnimation(.snappy(duration: 0.26, extraBounce: 0)) {
+                        settings.conversationListOrder = .recentActivity
+                    }
+                } label: {
+                    Label(
+                        String(localized: "最近活动"),
+                        systemImage: !isCreation ? "checkmark" : "clock.arrow.circlepath"
+                    )
                 }
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 9)
-                .padding(.vertical, 5)
-                .background(Color(uiColor: .secondarySystemBackground), in: Capsule())
-                .overlay(
-                    Capsule()
-                        .stroke(Color.primary.opacity(0.06), lineWidth: 0.7)
-                )
-                .contentShape(Capsule())
             }
-            .buttonStyle(.borderless)
+
+            Divider()
+
+            Button {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                withAnimation(.snappy(duration: 0.26, extraBounce: 0)) {
+                    settings.groupConversationsByWorkspace.toggle()
+                }
+            } label: {
+                Label(
+                    String(localized: "按工作区折叠分组"),
+                    systemImage: settings.groupConversationsByWorkspace ? "checkmark" : "folder"
+                )
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: isCreation ? "arrow.up.arrow.down" : "clock.arrow.circlepath")
+                    .font(.system(size: 10, weight: .semibold))
+                Text(isCreation ? String(localized: "创建时间") : String(localized: "最近活动"))
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .lineLimit(1)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 8.5, weight: .bold))
+            }
+            .fixedSize(horizontal: true, vertical: false)
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 5)
+            .background(Color(uiColor: .secondarySystemBackground), in: Capsule())
+            .overlay(
+                Capsule()
+                    .stroke(Color.primary.opacity(0.06), lineWidth: 0.7)
+            )
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.borderless)
+
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: 6) {
+                leadingControl
+                if !viewModel.globalBackgroundTasks.isEmpty {
+                    compactBackgroundTasksPill
+                }
+                Spacer(minLength: 4)
+                collapseControl
+                sortMenu
+            }
+            .padding(.vertical, 1)
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    leadingControl
+                    if !viewModel.globalBackgroundTasks.isEmpty {
+                        compactBackgroundTasksPill
+                    }
+                    collapseControl
+                    sortMenu
+                }
+                .padding(.vertical, 1)
+            }
         }
     }
 
@@ -3175,10 +3159,10 @@ public struct ConversationListView: View {
         case .draft:
             Text(ConversationStatusBadgeStrings.draft)
                 .font(.system(size: 9.5, weight: .bold))
-                .foregroundStyle(.yellow)
+                .foregroundStyle(colorScheme == .dark ? Color.yellow : Color(red: 0.70, green: 0.43, blue: 0.0))
                 .padding(.horizontal, 5.5)
                 .padding(.vertical, 2)
-                .background(Color.yellow.opacity(0.15), in: Capsule())
+                .background(colorScheme == .dark ? Color.yellow.opacity(0.15) : Color.orange.opacity(0.14), in: Capsule())
         case .unread:
             HStack(spacing: 4) {
                 Circle()
@@ -3427,15 +3411,15 @@ public struct ConversationListView: View {
                 viewModel.toggleFolderOverflow(section.id)
             }
         } label: {
-            HStack(spacing: 6) {
-                Image(systemName: isExpanded ? "chevron.up" : "ellipsis")
-                    .font(.system(size: 10.5, weight: .semibold))
-                    .foregroundStyle(.secondary)
+            HStack(spacing: 7) {
+                Image(systemName: isExpanded ? "chevron.up" : "plus.circle.fill")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(isExpanded ? Color.secondary : Color.accentColor)
                 Text(isExpanded
-                     ? String(localized: "收起较早会话")
+                     ? String(localized: "收起较早会话（默认显示前 5 条）")
                      : String(localized: "展开其余 \(section.hiddenOverflowCount) 个会话"))
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(.secondary)
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundStyle(isExpanded ? Color.secondary : Color.accentColor)
                     .lineLimit(1)
 
                 if !isExpanded && hiddenAgg.status != .none {
@@ -3450,15 +3434,19 @@ public struct ConversationListView: View {
 
                 if !isExpanded {
                     Image(systemName: "chevron.down")
-                        .font(.system(size: 9.5, weight: .semibold))
-                        .foregroundStyle(.tertiary)
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(Color.accentColor.opacity(0.8))
                 }
             }
             .padding(.horizontal, 14)
-            .padding(.vertical, 8)
+            .padding(.vertical, 9)
             .background(
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(Color(uiColor: .secondarySystemBackground).opacity(0.6))
+                    .fill(isExpanded ? Color(uiColor: .secondarySystemBackground).opacity(0.6) : Color.accentColor.opacity(0.08))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .strokeBorder(isExpanded ? Color.clear : Color.accentColor.opacity(0.22), lineWidth: 0.8)
+                    )
             )
             .contentShape(Rectangle())
         }
@@ -3655,16 +3643,14 @@ public struct ConversationListView: View {
                             },
                             onDelete: {
                                 swipedBranchChildId = nil
-                                conversationToDelete = child
-                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
-                                    showDeleteConfirm = true
-                                }
+                                presentRowConfirmation(.delete(child), delay: 0.08)
                             },
                             isSplit: usesSplitLayout,
                             statusBadge: {
                                 sideQuestionStatusBadge(item: child, hasDraft: childHasDraft)
                             }
                         )
+                        .modifier(rowConfirmationModifier(for: child.id))
                         .padding(.leading, 28)
                         .padding(.trailing, 8)
                         .padding(.bottom, bottomPad)
@@ -3998,10 +3984,10 @@ public struct ConversationListView: View {
                         .lineLimit(1)
                         .fixedSize(horizontal: true, vertical: false)
                         .layoutPriority(1)
-                        .foregroundColor(.yellow)
+                        .foregroundColor(colorScheme == .dark ? .yellow : Color(red: 0.70, green: 0.43, blue: 0.0))
                         .padding(.horizontal, 7)
                         .padding(.vertical, 3)
-                        .background(Color.yellow.opacity(0.15))
+                        .background(colorScheme == .dark ? Color.yellow.opacity(0.15) : Color.orange.opacity(0.14))
                         .cornerRadius(6)
                 } else if item.isUnread {
                     ZStack {
@@ -4022,7 +4008,7 @@ public struct ConversationListView: View {
                     if isInWorkspaceFolder {
                         if let pr = item.pullRequest {
                             GitHubPRPillBadge(item: pr, compact: true)
-                        } else if let branch = item.normalizedBranchName {
+                        } else if settings.showConversationBranchBadge, let branch = item.normalizedBranchName {
                             HStack(spacing: 3) {
                                 Image(systemName: "arrow.triangle.branch")
                                     .font(.system(size: 9.5, weight: .semibold))
@@ -4062,15 +4048,13 @@ public struct ConversationListView: View {
                                 .padding(.vertical, 6)
                                 .padding(.horizontal, 5)
                                 .contentShape(Rectangle())
-                                .onGeometryChange(for: CGRect.self) { proxy in
-                                    isTooltipAnchorCard ? proxy.frame(in: .global) : .zero
-                                } action: { newRect in
-                                    guard isTooltipAnchorCard, newRect.width > 0 else { return }
+                                .modifier(OptionalGlobalRectReporter(isEnabled: isTooltipAnchorCard) { newRect in
+                                    guard newRect.width > 0 else { return }
                                     if abs(firstCardWorkspaceIconRect.minY - newRect.minY) > 1 || abs(firstCardWorkspaceIconRect.minX - newRect.minX) > 1 {
                                         firstCardWorkspaceIconRect = newRect
                                         scheduleHomeDiscoveryTooltipIfNeeded()
                                     }
-                                }
+                                })
                         }
                         .buttonStyle(.borderless)
                         .padding(.vertical, -6)
@@ -4092,13 +4076,14 @@ public struct ConversationListView: View {
 
                         if let pr = item.pullRequest {
                             GitHubPRPillBadge(item: pr, compact: true)
-                        } else if let branch = item.normalizedBranchName {
+                        } else if settings.showConversationBranchBadge, let branch = item.normalizedBranchName {
                             HStack(spacing: 2.5) {
                                 Image(systemName: "arrow.triangle.branch")
                                     .font(.system(size: 9, weight: .semibold))
                                 Text(branch)
                                     .font(.system(size: 10.5, weight: .medium, design: .monospaced))
                                     .lineLimit(1)
+                                    .truncationMode(.middle)
                             }
                             .padding(.horizontal, 5)
                             .padding(.vertical, 1.5)
@@ -4228,33 +4213,56 @@ private extension UIColor {
 
 private enum SwipeActionAdjuster {
     static let activateOnce: Void = {
-        // Center swipe action button in card's vacated area by shifting 16pt (compensating for 16pt card margin)
+        // Center swipe action button in card's vacated area by shifting 16pt (compensating for 16pt card margin).
+        // Always add/replace `layoutSubviews` strictly on the target private swipe-action class via `class_addMethod`
+        // so we NEVER mutate `UIButton.layoutSubviews` / `UIView.layoutSubviews` when the subclass inherits it
+        // (on iOS 18, `UISwipeActionButton` inherits `layoutSubviews` directly from `UIButton`).
         if let dynamicCls = NSClassFromString("_UISwipeActionDynamicButtonView") {
-            let orig = #selector(UIView.layoutSubviews)
-            let swiz = #selector(UIView.agy_swipeDynamicButtonViewLayoutSubviews)
-            if let m1 = class_getInstanceMethod(dynamicCls, orig),
-               let m2 = class_getInstanceMethod(UIView.self, swiz) {
-                method_exchangeImplementations(m1, m2)
-            }
+            swizzleLayoutSubviews(on: dynamicCls)
         } else if let actionBtnCls = NSClassFromString("UISwipeActionButton") {
-            let orig = #selector(UIView.layoutSubviews)
-            let swiz = #selector(UIView.agy_swipeActionButtonLayoutSubviews)
-            if let m1 = class_getInstanceMethod(actionBtnCls, orig),
-               let m2 = class_getInstanceMethod(UIView.self, swiz) {
-                method_exchangeImplementations(m1, m2)
-            }
+            swizzleLayoutSubviews(on: actionBtnCls)
         }
     }()
+
+    private static func swizzleLayoutSubviews(on targetClass: AnyClass) {
+        let selector = #selector(UIView.layoutSubviews)
+        guard let existingMethod = class_getInstanceMethod(targetClass, selector) else { return }
+        let originalIMP = method_getImplementation(existingMethod)
+        let typeEncoding = method_getTypeEncoding(existingMethod)
+
+        typealias LayoutSubviewsIMP = @convention(c) (AnyObject, Selector) -> Void
+        let originalFunc = unsafeBitCast(originalIMP, to: LayoutSubviewsIMP.self)
+
+        let block: @convention(block) (UIView) -> Void = { view in
+            originalFunc(view, selector)
+            MainActor.assumeIsolated {
+                guard view.isKind(of: targetClass) else { return }
+                let offset = view.agy_computeSwipeButtonOffset()
+                guard offset != 0 else { return }
+                let targetTransform = CGAffineTransform(translationX: offset, y: 0)
+                if view.transform != targetTransform {
+                    view.transform = targetTransform
+                }
+            }
+        }
+        let newIMP = imp_implementationWithBlock(block)
+
+        if !class_addMethod(targetClass, selector, newIMP, typeEncoding) {
+            method_setImplementation(existingMethod, newIMP)
+        }
+    }
 }
 
 private extension UIView {
-    private func agy_computeSwipeButtonOffset() -> CGFloat {
-        // Find ancestor PullView
+    func agy_computeSwipeButtonOffset() -> CGFloat {
+        // Find ancestor swipe PullView; never shift views outside a swipe-action container.
+        var sawSwipeContainer = false
         var current: UIView? = self.superview
         while let v = current {
             // Layer 1: Check cellEdge property on pull view
             // UIRectEdge.left (2) -> leading (+16), UIRectEdge.right (8) -> trailing (-16)
             if v.responds(to: NSSelectorFromString("cellEdge")) {
+                sawSwipeContainer = true
                 if let edge = v.value(forKey: "cellEdge") as? UInt {
                     if edge == 2 {
                         return 16
@@ -4266,7 +4274,8 @@ private extension UIView {
             
             // Layer 2: Check pull view frame relative to its superview / cell
             let className = String(describing: type(of: v))
-            if className.contains("PullView") {
+            if className.contains("PullView") || className.contains("SwipeAction") {
+                sawSwipeContainer = true
                 if let parent = v.superview {
                     let midX = v.frame.midX
                     let parentMidX = parent.bounds.midX
@@ -4279,8 +4288,8 @@ private extension UIView {
             current = v.superview
         }
         
-        // Layer 3: Check window coordinate
-        if let window = self.window {
+        // Layer 3: Window fallback only when confirmed inside a swipe-action container
+        if sawSwipeContainer, let window = self.window {
             let midX = self.convert(self.bounds, to: window).midX
             let winMidX = window.bounds.midX
             if winMidX > 0 {
@@ -4288,23 +4297,7 @@ private extension UIView {
             }
         }
         
-        return -16
-    }
-
-    @objc func agy_swipeDynamicButtonViewLayoutSubviews() {
-        agy_swipeDynamicButtonViewLayoutSubviews()
-        let targetTransform = CGAffineTransform(translationX: agy_computeSwipeButtonOffset(), y: 0)
-        if self.transform != targetTransform {
-            self.transform = targetTransform
-        }
-    }
-    
-    @objc func agy_swipeActionButtonLayoutSubviews() {
-        agy_swipeActionButtonLayoutSubviews()
-        let targetTransform = CGAffineTransform(translationX: agy_computeSwipeButtonOffset(), y: 0)
-        if self.transform != targetTransform {
-            self.transform = targetTransform
-        }
+        return 0
     }
     
     var nearestNavigationController: UINavigationController? {
@@ -4616,6 +4609,21 @@ private final class NavigationBarHookView: UIView {
     }
     
     func configure() {
+        if window != nil,
+           let nav = nearestNavigationController,
+           let coordinator = self.coordinator,
+           observedNavBar === nav.navigationBar,
+           boundsObservation != nil,
+           coordinator.hookView === self,
+           coordinator.navigationController === nav {
+            let recognizers = nav.navigationBar.gestureRecognizers ?? []
+            let hasTap = recognizers.contains { ($0 is NavigationBarTapGestureRecognizer) && $0.delegate === coordinator }
+            let hasLP = recognizers.contains { ($0 is NavigationBarLongPressGestureRecognizer) && $0.delegate === coordinator }
+            let hasPan = recognizers.contains { ($0 is NavigationBarHorizontalPanGestureRecognizer) && $0.delegate === coordinator }
+            if hasTap && hasLP && hasPan {
+                return
+            }
+        }
         DispatchQueue.main.async { [weak self] in
             guard let self = self else { return }
             guard let nav = self.nearestNavigationController else { return }
@@ -4687,19 +4695,25 @@ private final class NavigationBarHookView: UIView {
         let isRootTop = nav.viewControllers.count <= 1 || nav.topViewController === self.nearestViewController
         guard isRootTop else { return }
 
-        let height = navBar.bounds.height
-        guard height > 1 else { return }
+        let rawHeight = navBar.bounds.height
+        guard rawHeight > 1 else { return }
 
-        // Hysteresis thresholds between inline bar (~44–54pt) and expanded large title (~96pt).
+        let contentRowMaxY = navBar.agy_topContentRowMaxY()
+        let effectiveHeight = navBar.agy_effectiveTitleBarHeight()
+        let collapseEnter = max(58, contentRowMaxY + 4)
+        let collapseExit = max(64, contentRowMaxY + 10)
+
+        // Hysteresis thresholds between inline bar (~44–54pt) and expanded large title (~96–106pt),
+        // excluding any embedded iOS 18 UISearchBar below the title row.
         let nextCollapsed: Bool
         if let prev = lastReportedCollapsed {
             if prev {
-                nextCollapsed = height < 64
+                nextCollapsed = effectiveHeight < collapseExit
             } else {
-                nextCollapsed = height <= 58
+                nextCollapsed = effectiveHeight <= collapseEnter
             }
         } else {
-            nextCollapsed = height <= 58
+            nextCollapsed = effectiveHeight <= collapseEnter
         }
 
         if nextCollapsed != lastReportedCollapsed {
@@ -4963,18 +4977,36 @@ private struct NavigationBarTapHelper: UIViewRepresentable {
             
             // Check if touch is on the dedicated collapsed host title overlay or an interactive control (gear, plus, search, etc.)
             var current: UIView? = touch.view
+            var sawBarItemHost = false
+            var isInsideTitleControl = false
             while let v = current, v !== navBar {
                 if v is CollapsedHostTitleGestureView {
                     return false
                 }
                 let clsName = NSStringFromClass(type(of: v))
+                if clsName.contains("NavigationBarTitleControl") {
+                    isInsideTitleControl = true
+                }
                 if v is UIControl && !(v is UILabel) && !clsName.contains("NavigationBarTitleControl") {
                     return false
                 }
-                if clsName.contains("ButtonBarButton") || clsName.contains("Search") {
+                if clsName.contains("ButtonBarButton")
+                    || clsName.contains("ButtonBarStackView")
+                    || clsName.contains("NavigationButtonBar")
+                    || clsName.contains("UIPlatformGlassInteraction")
+                    || clsName.contains("NavigationBarPlatter")
+                    || clsName.contains("Search") {
                     return false
                 }
+                if clsName.contains("UIKitBarItemHost") {
+                    sawBarItemHost = true
+                }
                 current = v.superview
+            }
+            // Reject SwiftUI bar-item hosts (leading/trailing toolbar buttons) while keeping
+            // the centered `.principal` title control eligible when collapsed.
+            if sawBarItemHost && !isInsideTitleControl {
+                return false
             }
             
             let point = touch.location(in: navBar)
@@ -4984,22 +5016,55 @@ private struct NavigationBarTapHelper: UIViewRepresentable {
         private func titleHitTarget(for point: CGPoint, in navBar: UINavigationBar) -> (rect: CGRect, isCollapsedInline: Bool)? {
             let width = navBar.bounds.width
             let height = navBar.bounds.height
-            let isCollapsed = height <= 60
+            let contentRowMaxY = navBar.agy_topContentRowMaxY()
+            let searchMinY = navBar.agy_visibleEmbeddedSearchBarMinY(minY: contentRowMaxY)
+            let effectiveHeight = searchMinY.map { min(height, $0) } ?? height
+            let largeTitleContainer = navBar.agy_visibleLargeTitleContainerFrame(minY: contentRowMaxY)
+            let isCollapsed = (effectiveHeight <= max(60, contentRowMaxY + 6)) && (largeTitleContainer == nil)
 
             if !isCollapsed {
+                // Keep expanded large-title hit testing strictly below the top bar button row
+                // (`_UINavigationBarContentView` = 44pt on iOS 18, `UIKit.NavigationBarContentView` = 54pt on iOS 26/27)
+                // and strictly above any embedded search bar (iOS 18 `.searchable` at y = 96..<148).
+                let minLargeTitleY = max(contentRowMaxY, largeTitleContainer?.minY ?? contentRowMaxY)
+                let rawMaxLargeTitleY: CGFloat
+                if let container = largeTitleContainer {
+                    rawMaxLargeTitleY = container.maxY
+                } else if let searchMinY {
+                    rawMaxLargeTitleY = searchMinY
+                } else {
+                    rawMaxLargeTitleY = height
+                }
+                let maxLargeTitleY = max(minLargeTitleY, rawMaxLargeTitleY)
+                guard point.y >= minLargeTitleY && point.y <= maxLargeTitleY + 4 else { return nil }
+
                 // 1. Expanded large title: search for visible large title UILabel
                 let labels = findLargeTitleLabels(in: navBar)
-                for label in labels where !label.isHidden && label.alpha > 0.05 {
+                for label in labels where isEffectivelyVisible(label, inside: navBar) {
                     let frameInNavBar = label.convert(label.bounds, to: navBar)
-                    guard frameInNavBar.minY >= 24 else { continue }
-                    let hitRect = frameInNavBar.insetBy(dx: -20, dy: -12)
+                    guard frameInNavBar.minY >= minLargeTitleY - 6 && frameInNavBar.maxY <= maxLargeTitleY + 8 else { continue }
+                    let expanded = frameInNavBar.insetBy(dx: -20, dy: -12)
+                    let clampedMinY = max(minLargeTitleY, expanded.minY)
+                    let clampedMaxY = min(maxLargeTitleY + 4, expanded.maxY)
+                    let hitRect = CGRect(
+                        x: expanded.minX,
+                        y: clampedMinY,
+                        width: expanded.width,
+                        height: max(0, clampedMaxY - clampedMinY)
+                    )
                     if hitRect.contains(point) {
                         return (frameInNavBar, false)
                     }
                 }
-                // 2. Fallback geometry for expanded large title area
-                let largeTitleRect = CGRect(x: 16, y: 36, width: min(280, width * 0.76), height: max(32, height - 40))
-                if largeTitleRect.insetBy(dx: -8, dy: -6).contains(point) {
+                // 2. Fallback geometry for expanded large title area (also covers iOS 26/27 where
+                // UIKit.NavigationBarLargeTitleView may not expose a direct UILabel child).
+                let largeTitleRect = CGRect(
+                    x: 16,
+                    y: minLargeTitleY,
+                    width: min(280, width * 0.76),
+                    height: max(28, maxLargeTitleY - minLargeTitleY - 4)
+                )
+                if largeTitleRect.insetBy(dx: -8, dy: 0).contains(point) {
                     return (largeTitleRect, false)
                 }
                 return nil
@@ -5028,12 +5093,23 @@ private struct NavigationBarTapHelper: UIViewRepresentable {
                 }
             }
 
-            // 3. Fallback centered inline zone (strictly clear of leading/trailing bar buttons)
-            let inlineTitleRect = CGRect(x: width * 0.22, y: 0, width: width * 0.56, height: height)
+            // 3. Fallback centered inline zone (strictly clear of leading/trailing bar buttons and any embedded search bar)
+            let inlineTitleRect = CGRect(x: width * 0.22, y: 0, width: width * 0.56, height: effectiveHeight)
             if inlineTitleRect.contains(point) {
                 return (inlineTitleRect, true)
             }
             return nil
+        }
+
+        private func isEffectivelyVisible(_ view: UIView, inside ancestor: UIView) -> Bool {
+            var current: UIView? = view
+            while let v = current, v !== ancestor {
+                if v.isHidden || v.alpha <= 0.05 || v.bounds.height <= 4 {
+                    return false
+                }
+                current = v.superview
+            }
+            return true
         }
 
         private func findLargeTitleLabels(in view: UIView) -> [UILabel] {
@@ -5069,6 +5145,71 @@ private struct NavigationBarTapHelper: UIViewRepresentable {
             walk(navBar)
             return results
         }
+    }
+}
+
+private extension UINavigationBar {
+    /// Bottom Y (in `self` coordinates) of the top bar-button content row
+    /// (`_UINavigationBarContentView` = 44pt on iOS 18 portrait, `UIKit.NavigationBarContentView` = 54pt on iOS 26/27).
+    func agy_topContentRowMaxY() -> CGFloat {
+        for subview in subviews where !subview.isHidden && subview.alpha > 0.05 {
+            let clsName = NSStringFromClass(type(of: subview))
+            if clsName.contains("NavigationBarContentView") {
+                let frame = subview.convert(subview.bounds, to: self)
+                if frame.height >= 24 && frame.maxY > 0 {
+                    return frame.maxY
+                }
+            }
+        }
+        if #available(iOS 26.0, *) {
+            return min(54, bounds.height)
+        }
+        return min(44, bounds.height)
+    }
+
+    /// Visible expanded large-title container rect in `self` coordinates
+    /// (`_UINavigationBarLargeTitleView` on iOS 18, `UIKit.NavigationBarLargeTitleView` on iOS 26/27).
+    func agy_visibleLargeTitleContainerFrame(minY: CGFloat) -> CGRect? {
+        func find(in view: UIView, depth: Int) -> CGRect? {
+            for subview in view.subviews where !subview.isHidden && subview.alpha > 0.05 {
+                let clsName = NSStringFromClass(type(of: subview))
+                if clsName.contains("NavigationBarLargeTitleView") {
+                    let frame = subview.convert(subview.bounds, to: self)
+                    if frame.height > 16 && frame.maxY > minY + 12 {
+                        return frame
+                    }
+                }
+                if depth < 2, let nested = find(in: subview, depth: depth + 1) {
+                    return nested
+                }
+            }
+            return nil
+        }
+        return find(in: self, depth: 0)
+    }
+
+    /// Top Y (in `self` coordinates) of any visible embedded search bar (e.g. `SwiftUI.UIKitSearchBar` on iOS 18 iPhone).
+    func agy_visibleEmbeddedSearchBarMinY(minY: CGFloat) -> CGFloat? {
+        var earliest: CGFloat?
+        for subview in subviews where !subview.isHidden && subview.alpha > 0.05 {
+            let clsName = NSStringFromClass(type(of: subview))
+            if clsName.contains("SearchBar") {
+                let frame = subview.convert(subview.bounds, to: self)
+                if frame.height > 8 && frame.minY >= minY - 4 {
+                    earliest = earliest.map { min($0, frame.minY) } ?? frame.minY
+                }
+            }
+        }
+        return earliest
+    }
+
+    /// Non-search navigation bar height (excludes an embedded iOS 18 search bar below the title row).
+    func agy_effectiveTitleBarHeight() -> CGFloat {
+        let contentMaxY = agy_topContentRowMaxY()
+        if let searchMinY = agy_visibleEmbeddedSearchBarMinY(minY: contentMaxY) {
+            return min(bounds.height, searchMinY)
+        }
+        return bounds.height
     }
 }
 
@@ -5129,10 +5270,19 @@ private struct DisableVerticalToolbarIfAvailable: ViewModifier {
 }
 
 /// Floating pill shown when files await delivery from the Share Extension.
-/// Adjusts bottom clearance when iPhone Duo moves search into the trailing vertical bar.
+/// Adjusts bottom clearance when iPhone Duo moves search into the trailing vertical bar,
+/// or on iOS 18 iPhone where `.searchable` renders under the top navigation bar.
 private struct SharePendingDeliveryPill: View {
     let count: Int
+    let usesSplitLayout: Bool
     let action: () -> Void
+
+    private var defaultBottomPadding: CGFloat {
+        if #available(iOS 26.0, *) {
+            return 76
+        }
+        return usesSplitLayout ? 76 : 16
+    }
 
     var body: some View {
         #if compiler(>=6.4.1)
@@ -5140,11 +5290,11 @@ private struct SharePendingDeliveryPill: View {
             SharePendingDeliveryPillV27(count: count, action: action)
         } else {
             pillButton
-                .padding(.bottom, 76)
+                .padding(.bottom, defaultBottomPadding)
         }
         #else
         pillButton
-            .padding(.bottom, 76)
+            .padding(.bottom, defaultBottomPadding)
         #endif
     }
 
@@ -5155,7 +5305,7 @@ private struct SharePendingDeliveryPill: View {
                 .foregroundStyle(.primary)
                 .padding(.horizontal, 18)
                 .padding(.vertical, 11)
-                .glassEffect(.regular.interactive(), in: .capsule)
+                .mgyGlassCapsule()
         }
         .buttonStyle(.plain)
     }
@@ -5323,7 +5473,7 @@ private struct ConversationSearch: ViewModifier {
                     }
                     .padding(.horizontal, 16)
                     .frame(height: 48)
-                    .glassEffect(.regular.interactive(), in: .capsule)
+                    .mgyGlassCapsule()
                     .padding(.horizontal, 16)
                     .padding(.bottom, capsuleBottomPadding)
                 }
@@ -5355,7 +5505,7 @@ struct TerminalRunningIndicator: View {
     var color: Color = .green
     
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 0.1)) { timeline in
+        TimelineView(.periodic(from: .now, by: 0.5)) { timeline in
             let elapsed = timeline.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1.05)
             let isCaretVisible = elapsed <= 0.5775 // 55% of 1.05s
             
@@ -5707,12 +5857,21 @@ private struct BranchChildSwipeRow<StatusBadge: View>: View {
     }
 }
 
-/// 首页右上角「+」原生导航栏按钮：
-/// - 基于 UIButton（真实 UIControl，天然避开 NavigationBarTapHelper 拦截并适配 Liquid Glass 药丸样式）
-/// - 轻点：走原有新建会话逻辑（选工作区或跟随当前筛选）
-/// - 长按（0.35s）：轻震反馈，直接跳过工作区选择弹窗，进入纯对话并默认唤起键盘。
-private struct ToolbarNewChatControl: UIViewRepresentable {
+/// 扩展点击热区的导航栏原生按钮，兼顾 iOS 18 与 iOS 26/27 Liquid Glass 圆形胶囊点击体验。
+private final class ToolbarHitExpandedButton: UIButton {
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        bounds.insetBy(dx: -8, dy: -8).contains(point)
+    }
+}
+
+/// 导航栏单点 + 长按原生按钮公共封装：
+/// - 基于真实 UIButton（UIControl），天然避开 NavigationBarTapHelper 拦截并适配 Liquid Glass 药丸样式；
+/// - 每次 .touchDown 自动重置长按抑制标志，长按触发后在下一轮主线程立即清除，避免吞掉紧随其后的正常单击。
+private struct ToolbarIconActionControl: UIViewRepresentable {
+    let systemImage: String
+    let symbolWeight: UIImage.SymbolWeight
     let accessibilityLabel: String
+    let accessibilityHint: String
     let onTap: () -> Void
     let onLongPress: () -> Void
 
@@ -5720,13 +5879,16 @@ private struct ToolbarNewChatControl: UIViewRepresentable {
         Coordinator(onTap: onTap, onLongPress: onLongPress)
     }
 
-    func makeUIView(context: Context) -> UIButton {
-        let button = UIButton(type: .system)
-        let config = UIImage.SymbolConfiguration(pointSize: 16, weight: .semibold)
-        button.setImage(UIImage(systemName: "plus", withConfiguration: config), for: .normal)
+    func makeUIView(context: Context) -> ToolbarHitExpandedButton {
+        let button = ToolbarHitExpandedButton(type: .system)
+        let config = UIImage.SymbolConfiguration(pointSize: 16, weight: symbolWeight)
+        button.setImage(UIImage(systemName: systemImage, withConfiguration: config), for: .normal)
         button.tintColor = .systemIndigo
+        button.backgroundColor = .clear
+        button.isOpaque = false
         button.accessibilityLabel = accessibilityLabel
-        button.accessibilityHint = String(localized: "轻点新建会话，长按直接发起纯对话")
+        button.accessibilityHint = accessibilityHint
+        button.addTarget(context.coordinator, action: #selector(Coordinator.handleTouchDown), for: .touchDown)
         button.addTarget(context.coordinator, action: #selector(Coordinator.handleTap), for: .touchUpInside)
 
         let lp = UILongPressGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleLongPress(_:)))
@@ -5736,11 +5898,12 @@ private struct ToolbarNewChatControl: UIViewRepresentable {
         return button
     }
 
-    func updateUIView(_ uiView: UIButton, context: Context) {
+    func updateUIView(_ uiView: ToolbarHitExpandedButton, context: Context) {
         context.coordinator.onTap = onTap
         context.coordinator.onLongPress = onLongPress
         uiView.tintColor = .systemIndigo
         uiView.accessibilityLabel = accessibilityLabel
+        uiView.accessibilityHint = accessibilityHint
     }
 
     final class Coordinator: NSObject {
@@ -5751,6 +5914,10 @@ private struct ToolbarNewChatControl: UIViewRepresentable {
         init(onTap: @escaping () -> Void, onLongPress: @escaping () -> Void) {
             self.onTap = onTap
             self.onLongPress = onLongPress
+        }
+
+        @objc func handleTouchDown() {
+            suppressNextTap = false
         }
 
         @objc func handleTap() {
@@ -5771,7 +5938,7 @@ private struct ToolbarNewChatControl: UIViewRepresentable {
                 }
                 onLongPress()
             case .ended, .cancelled, .failed:
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+                DispatchQueue.main.async { [weak self] in
                     self?.suppressNextTap = false
                 }
             default:
@@ -5787,6 +5954,7 @@ fileprivate enum ConversationStatusBadgeStrings {
         case .zhHans: return "待确认"
         case .zhHant: return "待確認"
         case .ja: return "確認待ち"
+        case .tr: return "Onay gerekli"
         case .en: return "Action required"
         }
     }
@@ -5796,6 +5964,7 @@ fileprivate enum ConversationStatusBadgeStrings {
         case .zhHans: return "待确认"
         case .zhHant: return "待確認"
         case .ja: return "確認待ち"
+        case .tr: return "İşlem"
         case .en: return "Action"
         }
     }
@@ -5805,6 +5974,7 @@ fileprivate enum ConversationStatusBadgeStrings {
         case .zhHans: return "异常"
         case .zhHant: return "異常"
         case .ja: return "エラー"
+        case .tr: return "Hata"
         case .en: return "Error"
         }
     }
@@ -5814,6 +5984,7 @@ fileprivate enum ConversationStatusBadgeStrings {
         case .zhHans: return "运行中"
         case .zhHant: return "執行中"
         case .ja: return "実行中"
+        case .tr: return "Çalışıyor"
         case .en: return "Working"
         }
     }
@@ -5823,6 +5994,7 @@ fileprivate enum ConversationStatusBadgeStrings {
         case .zhHans: return "执行命令"
         case .zhHant: return "執行命令"
         case .ja: return "コマンド実行中"
+        case .tr: return "Komut çalışıyor"
         case .en: return "Running command"
         }
     }
@@ -5831,18 +6003,63 @@ fileprivate enum ConversationStatusBadgeStrings {
         switch AppUILanguage.current {
         case .zhHans, .zhHant: return "草稿"
         case .ja: return "下書き"
+        case .tr: return "TASLAK"
         case .en: return "DRAFT"
         }
     }
 }
 
-private struct ListLevelConfirmationDialogsModifier: ViewModifier {
-    @Binding var showPinConfirm: Bool
-    @Binding var conversationToPin: ConversationItem?
-    @Binding var showArchiveConfirm: Bool
-    @Binding var conversationToArchive: ConversationItem?
-    @Binding var showDeleteConfirm: Bool
-    @Binding var conversationToDelete: ConversationItem?
+private enum ConversationRowConfirmation: Equatable {
+    case pin(ConversationItem)
+    case archive(ConversationItem)
+    case delete(ConversationItem)
+
+    var item: ConversationItem {
+        switch self {
+        case .pin(let item), .archive(let item), .delete(let item):
+            return item
+        }
+    }
+
+    var targetId: String { item.id }
+
+    var title: String {
+        switch self {
+        case .pin(let item):
+            return item.isPinned
+                ? String(localized: "确定取消置顶此会话吗？")
+                : String(localized: "确定置顶此会话吗？\n置顶后该会话将固定显示在会话列表顶部。")
+        case .archive(let item):
+            return item.isArchived
+                ? String(localized: "确定取消归档此会话吗？")
+                : String(localized: "确定归档此会话吗？\n归档后该会话将移入「已归档」，随时可查看或恢复。")
+        case .delete(let item):
+            return item.isDraft
+                ? String(localized: "确定删除此草稿会话吗？\n此操作将删除本地临时会话且无法撤销。")
+                : String(localized: "确定删除此会话吗？\n此操作将永久删除会话记录且无法撤销。")
+        }
+    }
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        switch (lhs, rhs) {
+        case (.pin(let a), .pin(let b)):
+            return a.id == b.id && a.isPinned == b.isPinned
+        case (.archive(let a), .archive(let b)):
+            return a.id == b.id && a.isArchived == b.isArchived
+        case (.delete(let a), .delete(let b)):
+            return a.id == b.id && a.isDraft == b.isDraft
+        default:
+            return false
+        }
+    }
+}
+
+/// 行级统一确认弹窗修饰器：
+/// - 挂载在具体会话卡片 / 旁路子行上，确保 iOS 26/27 Liquid Glass 与 iPad 气泡精准锚定在被操作行旁（避免挂在 List 容器级时飘到顶部）；
+/// - 将置顶 / 归档 / 删除三类确认收敛为单一 `.confirmationDialog`，未激活行不触发本地化字符串查找，兼顾列表滚动性能。
+private struct ConversationRowConfirmationDialogModifier: ViewModifier {
+    let confirmation: ConversationRowConfirmation?
+    let onDismiss: () -> Void
     let onTogglePin: (ConversationItem) -> Void
     let onToggleArchive: (ConversationItem) -> Void
     let onDelete: (ConversationItem) -> Void
@@ -5850,60 +6067,37 @@ private struct ListLevelConfirmationDialogsModifier: ViewModifier {
     func body(content: Content) -> some View {
         content
             .confirmationDialog(
-                (conversationToPin?.isPinned == true)
-                    ? String(localized: "确定取消置顶此会话吗？")
-                    : String(localized: "确定置顶此会话吗？\n置顶后该会话将固定显示在会话列表顶部。"),
-                isPresented: $showPinConfirm,
-                titleVisibility: .visible
-            ) {
-                Button((conversationToPin?.isPinned == true) ? String(localized: "取消置顶") : String(localized: "置顶会话")) {
-                    showPinConfirm = false
-                    if let target = conversationToPin {
+                confirmation?.title ?? "",
+                isPresented: Binding(
+                    get: { confirmation != nil },
+                    set: { isPresented in
+                        if !isPresented {
+                            onDismiss()
+                        }
+                    }
+                ),
+                titleVisibility: .visible,
+                presenting: confirmation
+            ) { active in
+                switch active {
+                case .pin(let target):
+                    Button(target.isPinned ? String(localized: "取消置顶") : String(localized: "置顶会话")) {
+                        onDismiss()
                         onTogglePin(target)
                     }
-                    conversationToPin = nil
-                }
-                Button("取消", role: .cancel) {
-                    showPinConfirm = false
-                    conversationToPin = nil
-                }
-            }
-            .confirmationDialog(
-                (conversationToArchive?.isArchived == true)
-                    ? String(localized: "确定取消归档此会话吗？")
-                    : String(localized: "确定归档此会话吗？\n归档后该会话将移入「已归档」，随时可查看或恢复。"),
-                isPresented: $showArchiveConfirm,
-                titleVisibility: .visible
-            ) {
-                Button((conversationToArchive?.isArchived == true) ? String(localized: "取消归档") : String(localized: "归档会话")) {
-                    showArchiveConfirm = false
-                    if let target = conversationToArchive {
+                case .archive(let target):
+                    Button(target.isArchived ? String(localized: "取消归档") : String(localized: "归档会话")) {
+                        onDismiss()
                         onToggleArchive(target)
                     }
-                    conversationToArchive = nil
-                }
-                Button("取消", role: .cancel) {
-                    showArchiveConfirm = false
-                    conversationToArchive = nil
-                }
-            }
-            .confirmationDialog(
-                (conversationToDelete?.isDraft == true)
-                    ? String(localized: "确定删除此草稿会话吗？\n此操作将删除本地临时会话且无法撤销。")
-                    : String(localized: "确定删除此会话吗？\n此操作将永久删除会话记录且无法撤销。"),
-                isPresented: $showDeleteConfirm,
-                titleVisibility: .visible
-            ) {
-                Button("删除", role: .destructive) {
-                    showDeleteConfirm = false
-                    if let target = conversationToDelete {
-                        conversationToDelete = nil
+                case .delete(let target):
+                    Button("删除", role: .destructive) {
+                        onDismiss()
                         onDelete(target)
                     }
                 }
                 Button("取消", role: .cancel) {
-                    showDeleteConfirm = false
-                    conversationToDelete = nil
+                    onDismiss()
                 }
             }
     }
@@ -5991,16 +6185,14 @@ private struct WorkspaceQuickDrawerHostView: View {
                                         : Color(uiColor: .systemGroupedBackground).opacity(0.86)
                                 )
                         }
-                        .ignoresSafeArea()
                     }
                     .clipShape(drawerShape)
                     .overlay {
                         drawerShape
-                            .stroke(
+                            .strokeBorder(
                                 colorScheme == .dark ? Color.white.opacity(0.11) : Color.black.opacity(0.08),
                                 lineWidth: 0.8
                             )
-                            .ignoresSafeArea()
                             .allowsHitTesting(false)
                     }
                     .shadow(color: Color.black.opacity(0.28 * Double(p)), radius: 22, x: 8, y: 0)
@@ -6061,11 +6253,13 @@ private struct WorkspaceDrawerPanelContent: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 8) {
+            HStack(spacing: 6) {
                 Text(String(localized: "工作区"))
                     .font(.system(size: 18, weight: .bold))
                     .foregroundStyle(.primary)
                     .lineLimit(1)
+                    .minimumScaleFactor(0.76)
+                    .allowsTightening(true)
 
                 Text("\(sections.count)")
                     .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
@@ -6073,6 +6267,7 @@ private struct WorkspaceDrawerPanelContent: View {
                     .padding(.horizontal, 7)
                     .padding(.vertical, 2)
                     .background(Color.primary.opacity(0.08), in: Capsule())
+                    .fixedSize()
 
                 Spacer(minLength: 4)
 
@@ -6083,9 +6278,12 @@ private struct WorkspaceDrawerPanelContent: View {
                                 .font(.system(size: 9.5, weight: .bold))
                             Text(allCollapsed ? String(localized: "展开") : String(localized: "收起"))
                                 .font(.system(size: 11.5, weight: .medium))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.80)
+                                .allowsTightening(true)
                         }
                         .foregroundStyle(.secondary)
-                        .padding(.horizontal, 9)
+                        .padding(.horizontal, 8.5)
                         .padding(.vertical, 5)
                         .background(Color.primary.opacity(0.07), in: Capsule())
                     }
@@ -6247,10 +6445,10 @@ private struct WorkspaceDrawerPanelContent: View {
         case .draft:
             Text(ConversationStatusBadgeStrings.draft)
                 .font(.system(size: 9.5, weight: .bold))
-                .foregroundColor(.yellow)
+                .foregroundColor(colorScheme == .dark ? .yellow : Color(red: 0.70, green: 0.43, blue: 0.0))
                 .padding(.horizontal, 5.5)
                 .padding(.vertical, 2)
-                .background(Color.yellow.opacity(0.15), in: Capsule())
+                .background(colorScheme == .dark ? Color.yellow.opacity(0.15) : Color.orange.opacity(0.14), in: Capsule())
         case .unread:
             HStack(spacing: 4) {
                 Circle()
@@ -6267,6 +6465,158 @@ private struct WorkspaceDrawerPanelContent: View {
             .background(Color.blue.opacity(unreadCount > 1 ? 0.12 : 0), in: Capsule())
         case .none:
             EmptyView()
+        }
+    }
+}
+
+/// 首页左上角「⚙」原生导航栏按钮：
+/// - 轻点：打开设置页
+/// - 长按（0.35s）：震动反馈，一键复制脱敏的现场诊断日志（含闪退堆栈、客户端与网关日志）。
+private struct ToolbarSettingsControl: View {
+    let accessibilityLabel: String
+    let onTap: () -> Void
+    let onLongPress: () -> Void
+
+    var body: some View {
+        ToolbarIconActionControl(
+            systemImage: "gearshape",
+            symbolWeight: .medium,
+            accessibilityLabel: accessibilityLabel,
+            accessibilityHint: String(localized: "轻点打开设置，长按一键复制现场日志"),
+            onTap: onTap,
+            onLongPress: onLongPress
+        )
+    }
+}
+
+/// 首页右上角「+」原生导航栏按钮：
+/// - 轻点：走原有新建会话逻辑（选工作区或跟随当前筛选）
+/// - 长按（0.35s）：轻震反馈，直接跳过工作区选择弹窗，进入纯对话并默认唤起键盘。
+private struct ToolbarNewChatControl: View {
+    let accessibilityLabel: String
+    let onTap: () -> Void
+    let onLongPress: () -> Void
+
+    var body: some View {
+        ToolbarIconActionControl(
+            systemImage: "plus",
+            symbolWeight: .semibold,
+            accessibilityLabel: accessibilityLabel,
+            accessibilityHint: String(localized: "轻点新建会话，长按直接发起纯对话"),
+            onTap: onTap,
+            onLongPress: onLongPress
+        )
+    }
+}
+
+/// 隔离大标题折叠与按压态：仅由工具栏中间 `CollapsedNavigationTitleView` 观察，
+/// 避免列表上下滑过大标题折叠阈值时触发整个 `ConversationListView` / `List` 重绘。
+@Observable
+@MainActor
+private final class NavTitleCollapseState {
+    var isCollapsed: Bool = false
+    var isPressed: Bool = false
+}
+
+private struct CollapsedNavigationTitleView: View {
+    let navTitleState: NavTitleCollapseState
+    let isMultiHost: Bool
+    let titleText: String
+    let hasPendingAction: Bool
+    let gatewayPickerState: GatewaySlidePickerState
+    let onTap: (CGRect, CGSize) -> Void
+    let canBeginLongPress: () -> Bool
+    let onLongPressBegan: (CGRect, CGSize) -> Void
+    let onLongPressChanged: (CGPoint) -> Void
+    let onLongPressEnded: () -> Void
+    let onLongPressCancelled: () -> Void
+    let canHorizontalSwipe: () -> Bool
+    let onHorizontalSwipe: (Int) -> Void
+
+    var body: some View {
+        let isCollapsed = navTitleState.isCollapsed
+        let isPressed = navTitleState.isPressed
+        HStack(spacing: 4) {
+            Text(titleText)
+                .font(.system(size: isMultiHost ? 16.5 : 17, weight: .semibold))
+                .foregroundColor(.primary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+            if isMultiHost {
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 10.5, weight: .bold))
+                    .foregroundColor(.secondary)
+                    .rotationEffect(.degrees(gatewayPickerState.isPresented ? 180 : 0))
+                    .animation(.spring(response: 0.25, dampingFraction: 0.82), value: gatewayPickerState.isPresented)
+                    .fixedSize()
+                if hasPendingAction {
+                    Circle()
+                        .fill(Color.orange)
+                        .frame(width: 5.5, height: 5.5)
+                        .fixedSize()
+                }
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .frame(minWidth: 108, minHeight: 36)
+        .contentShape(Rectangle())
+        .opacity(isCollapsed ? ((isMultiHost && isPressed) ? 0.55 : 1) : 0)
+        .offset(y: isCollapsed ? 0 : 4)
+        .animation(.easeOut(duration: 0.16), value: isCollapsed)
+        .animation(.easeOut(duration: 0.10), value: isPressed)
+        .overlay {
+            CollapsedHostTitleGestureOverlay(
+                isEnabled: isCollapsed,
+                onPressChanged: { pressed in
+                    let effective = pressed && isMultiHost
+                    if navTitleState.isPressed != effective {
+                        navTitleState.isPressed = effective
+                    }
+                },
+                onTap: onTap,
+                canBeginLongPress: canBeginLongPress,
+                onLongPressBegan: onLongPressBegan,
+                onLongPressChanged: onLongPressChanged,
+                onLongPressEnded: onLongPressEnded,
+                onLongPressCancelled: onLongPressCancelled,
+                canHorizontalSwipe: canHorizontalSwipe,
+                onHorizontalSwipe: onHorizontalSwipe
+            )
+        }
+        .allowsHitTesting(isCollapsed)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(isMultiHost ? .isButton : .isHeader)
+        .accessibilityHidden(!isCollapsed)
+        .accessibilityLabel(
+            isMultiHost
+                ? (hasPendingAction
+                    ? String(localized: "当前主机 \(titleText)，其他主机有待审批")
+                    : String(localized: "当前主机 \(titleText)"))
+                : "Multigravity"
+        )
+        .accessibilityHint(
+            isMultiHost
+                ? String(localized: "轻点展开主机切换面板，左右轻扫快速切换主机")
+                : ""
+        )
+    }
+}
+
+private struct OptionalGlobalRectReporter: ViewModifier {
+    let isEnabled: Bool
+    let onChange: (CGRect) -> Void
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if isEnabled {
+            content.onGeometryChange(for: CGRect.self) { proxy in
+                proxy.frame(in: .global)
+            } action: { newRect in
+                onChange(newRect)
+            }
+        } else {
+            content
         }
     }
 }

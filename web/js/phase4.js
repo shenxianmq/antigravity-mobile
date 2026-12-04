@@ -18,6 +18,7 @@
       heightPx: 800,
       pollTimer: 0,
       renewTick: 0,
+      pullingBrowserFrame: false,
     },
     _sshPollTimer: 0,
     _activeSnapshots: [],
@@ -229,17 +230,15 @@
         } else {
           await this.pullBrowserFrame();
         }
+        this.ensureBrowserVisibilityBinding();
         this._bv.renewTick = 0;
         this._bv.pollTimer = setInterval(() => {
           if (!this._bv.open) return;
+          if (typeof document !== "undefined" && document.visibilityState !== "visible") return;
           this.pullBrowserFrame();
           this._bv.renewTick++;
-          if (this._bv.renewTick % 18 === 0 && this._bv.sessionId && this._bv.tabId) {
-            fetch("/gateway/browser/renew", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ sessionId: this._bv.sessionId, tabId: this._bv.tabId, leaseSeconds: 60 }),
-            }).catch(() => {});
+          if (this._bv.renewTick % 18 === 0) {
+            this.renewBrowserLease();
           }
         }, 850);
       } catch (err) {
@@ -248,11 +247,36 @@
       }
     },
 
+    renewBrowserLease() {
+      if (!this._bv.open || !this._bv.sessionId || !this._bv.tabId) return;
+      fetch("/gateway/browser/renew", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ sessionId: this._bv.sessionId, tabId: this._bv.tabId, leaseSeconds: 60 }),
+      }).catch(() => {});
+    },
+
+    ensureBrowserVisibilityBinding() {
+      if (this._bv.visBound || typeof document === "undefined") return;
+      this._bv.visBound = true;
+      document.addEventListener("visibilitychange", () => {
+        if (document.visibilityState === "visible" && this._bv.open && this._bv.sessionId && this._bv.tabId) {
+          this.renewBrowserLease();
+          this.pullBrowserFrame();
+        }
+      });
+    },
+
     async pullBrowserFrame() {
-      if (!this._bv.sessionId || !this._bv.tabId) return;
+      if (!this._bv.sessionId || !this._bv.tabId || this._bv.pullingBrowserFrame) return;
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+      const reqSessionId = this._bv.sessionId;
+      const reqTabId = this._bv.tabId;
+      this._bv.pullingBrowserFrame = true;
       try {
-        const res = await fetch(`/gateway/browser/frame?sessionId=${encodeURIComponent(this._bv.sessionId)}&tabId=${encodeURIComponent(this._bv.tabId)}`);
+        const res = await fetch(`/gateway/browser/frame?sessionId=${encodeURIComponent(reqSessionId)}&tabId=${encodeURIComponent(reqTabId)}`);
         const d = await res.json().catch(() => ({}));
+        if (!this._bv.open || this._bv.sessionId !== reqSessionId || this._bv.tabId !== reqTabId) return;
         if (d.widthPx > 0) this._bv.widthPx = d.widthPx;
         if (d.heightPx > 0) this._bv.heightPx = d.heightPx;
         if (d.imageData) {
@@ -269,7 +293,9 @@
           const urlEl = document.getElementById("p4-bv-url");
           if (urlEl && document.activeElement !== urlEl && !urlEl.value) urlEl.value = d.tab.url;
         }
-      } catch (_) {}
+      } catch (_) {} finally {
+        this._bv.pullingBrowserFrame = false;
+      }
     },
 
     async ensureBrowserControl() {
@@ -359,13 +385,14 @@
         overlay.className = "ios-sheet-overlay hidden";
         document.body.appendChild(overlay);
       }
-      const authUrl = startResponse.authUrl || "";
+      const rawAuthUrl = typeof startResponse.authUrl === "string" ? startResponse.authUrl.trim() : "";
+      const authUrl = /^https?:\/\//i.test(rawAuthUrl) ? rawAuthUrl : "";
       const isLoopback = !!startResponse.isLoopbackCallback;
       overlay.innerHTML = `
         <div class="ios-sheet-card" style="max-height:82vh;">
           <div class="sheet-grabber"></div>
           <div class="sheet-header">
-            <div style="width:48px;"></div>
+            <button type="button" class="sheet-header-btn" id="p4-oauth-cancel">${_esc(_t("取消"))}</button>
             <h2 class="sheet-title">${_esc(title)}</h2>
             <button type="button" class="sheet-header-btn primary" id="p4-oauth-done">${_esc(_t("完成"))}</button>
           </div>
@@ -373,6 +400,7 @@
             <p class="settings-note" style="margin:0;">${_esc(isLoopback
               ? _t("该认证使用电脑本机回调地址 (127.0.0.1 / localhost)。推荐直接在宿主浏览器接管完成登录，或登录后将回调链接粘贴回此处转发给电脑端。")
               : _t("请打开下方授权链接完成登录，完成后点击「完成」。"))}</p>
+            ${!authUrl ? `<div class="p4-warn-box">${_esc(startResponse.error || _t("未获取到有效的授权链接，请关闭后重试。"))}</div>` : ""}
             ${authUrl && isLoopback ? `<button type="button" class="git-btn primary" id="p4-oauth-host-browser">${_esc(_t("在宿主浏览器直接接管登录"))}</button>` : ""}
             ${authUrl ? `<a class="git-btn" style="text-align:center;text-decoration:none;" href="${_esc(authUrl)}" target="_blank" rel="noopener noreferrer">${_esc(_t("在手机系统浏览器打开"))} ↗</a>` : ""}
             ${isLoopback ? `
@@ -390,13 +418,18 @@
         </div>`;
       overlay.classList.remove("hidden");
 
-      const close = () => {
+      const dismiss = () => {
+        overlay.classList.add("hidden");
+      };
+      const done = () => {
         overlay.classList.add("hidden");
         onCompleted?.();
       };
-      overlay.onclick = (e) => { if (e.target === overlay) close(); };
-      document.getElementById("p4-oauth-done")?.addEventListener("click", close);
+      overlay.onclick = (e) => { if (e.target === overlay) dismiss(); };
+      document.getElementById("p4-oauth-cancel")?.addEventListener("click", dismiss);
+      document.getElementById("p4-oauth-done")?.addEventListener("click", done);
       document.getElementById("p4-oauth-host-browser")?.addEventListener("click", () => {
+        if (!authUrl) return;
         overlay.classList.add("hidden");
         this.openBrowserViewer({ initialUrl: authUrl });
       });
@@ -410,8 +443,8 @@
           body: JSON.stringify({ callbackUrl: cb }),
         });
         const d = await r.json().catch(() => ({}));
-        if (stEl) stEl.textContent = d.ok ? (d.message || _t("回调已成功转发至电脑端")) : (d.error || _t("转发失败"));
-        if (d.ok) onCompleted?.();
+        if (stEl) stEl.textContent = r.ok && d.ok ? (d.message || _t("回调已成功转发至电脑端")) : (d.error || _t("转发失败"));
+        if (r.ok && d.ok) onCompleted?.();
       });
       document.getElementById("p4-oauth-mcp-submit")?.addEventListener("click", async () => {
         const code = document.getElementById("p4-oauth-mcp-code")?.value.trim();
@@ -420,7 +453,7 @@
         const r = await fetch("/gateway/mcp/oauth/complete", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ serverName: mcpServerName, code }),
+          body: JSON.stringify({ serverName: mcpServerName, authorizationCode: code }),
         });
         const d = await r.json().catch(() => ({}));
         if (stEl) stEl.textContent = r.ok && d.ok !== false ? _t("MCP 授权已提交") : (d.error || _t("提交失败"));
@@ -610,7 +643,7 @@
           ${mdHtml}` : ""}`;
 
         document.getElementById("p4-du-apply")?.addEventListener("click", async (e) => {
-          if (!confirm(_t("确认重启并更新桌面端？更新期间 Antigravity 将短暂重启。"))) return;
+          if (!(await window.MgyDialog.confirm(_t("确认重启并更新桌面端？更新期间 Antigravity 将短暂重启。"), { destructive: true }))) return;
           e.target.disabled = true;
           const r = await fetch("/gateway/desktop/update/apply", {
             method: "POST",
@@ -630,7 +663,7 @@
         });
 
         document.getElementById("p4-gw-apply")?.addEventListener("click", async (e) => {
-          if (!confirm(_t("确认更新并重启 mgy 网关？电脑端将下载校验最新版本并重启，期间会短暂断开重连。"))) return;
+          if (!(await window.MgyDialog.confirm(_t("确认更新并重启 mgy 网关？电脑端将下载校验最新版本并重启，期间会短暂断开重连。"), { destructive: true }))) return;
           e.target.disabled = true;
           state.gatewayErr = "";
           state.gatewayNotice = "";
@@ -737,48 +770,68 @@
       };
 
       const loadAll = async (forceRefresh) => {
+        if (this._hostUpdatesLoadingPromise && !forceRefresh) {
+          return this._hostUpdatesLoadingPromise;
+        }
         state.loading = true;
         state.desktopErr = "";
         state.gatewayErr = "";
         render();
 
-        await Promise.all([
-          fetch(forceRefresh ? "/gateway/desktop/update?refresh=1" : "/gateway/desktop/update")
-            .then(async (r) => {
-              const d = await r.json().catch(() => ({}));
-              if (r.ok && d.ok !== false) state.desktop = d;
-              else state.desktopErr = d.error || `HTTP ${r.status}`;
-            })
-            .catch((e) => { state.desktopErr = e.message; }),
-          fetch("/gateway/desktop/changelog")
-            .then((r) => (r.ok ? r.json() : {}))
-            .then((cl) => { if (cl.markdown) state.changelog = cl.markdown; })
-            .catch(() => {}),
-          fetch(forceRefresh ? "/gateway/self/update?refresh=1" : "/gateway/self/update")
-            .then(async (r) => {
-              if (r.status === 404) {
-                state.gatewayUnsupported = true;
-                return;
-              }
-              const g = await r.json().catch(() => ({}));
-              if (r.ok && g.ok !== false) {
-                state.gatewayUnsupported = false;
-                state.gateway = g;
-                if (g.state === "failed" && g.error) state.gatewayErr = g.error;
-                if (isGwBusy(g)) {
-                  startGwPoll(g.currentVersion || "", g.targetVersion || g.latestVersion || "");
+        const run = (async () => {
+          await Promise.all([
+            fetch(forceRefresh ? "/gateway/desktop/update?refresh=1" : "/gateway/desktop/update")
+              .then(async (r) => {
+                const d = await r.json().catch(() => ({}));
+                if (r.ok && d.ok !== false) state.desktop = d;
+                else state.desktopErr = d.error || `HTTP ${r.status}`;
+              })
+              .catch((e) => { state.desktopErr = e.message; })
+              .then(async () => {
+                const currentVer = String(state.desktop?.currentVersion || state.desktop?.latestVersion || "").trim();
+                const clUrl = currentVer
+                  ? `/gateway/desktop/changelog?version=${encodeURIComponent(currentVer)}`
+                  : "/gateway/desktop/changelog";
+                try {
+                  const r = await fetch(clUrl);
+                  if (r.ok) {
+                    const cl = await r.json().catch(() => ({}));
+                    if (cl && cl.markdown) state.changelog = cl.markdown;
+                  }
+                } catch (_) {}
+              }),
+            fetch(forceRefresh ? "/gateway/self/update?refresh=1" : "/gateway/self/update")
+              .then(async (r) => {
+                if (r.status === 404) {
+                  state.gatewayUnsupported = true;
+                  return;
                 }
-              } else {
-                state.gatewayErr = g.error || `HTTP ${r.status}`;
-              }
-            })
-            .catch((e) => { state.gatewayErr = e.message; }),
-        ]);
+                const g = await r.json().catch(() => ({}));
+                if (r.ok && g.ok !== false) {
+                  state.gatewayUnsupported = false;
+                  state.gateway = g;
+                  if (g.state === "failed" && g.error) state.gatewayErr = g.error;
+                  if (isGwBusy(g)) {
+                    startGwPoll(g.currentVersion || "", g.targetVersion || g.latestVersion || "");
+                  }
+                } else {
+                  state.gatewayErr = g.error || `HTTP ${r.status}`;
+                }
+              })
+              .catch((e) => { state.gatewayErr = e.message; }),
+          ]);
 
-        state.loading = false;
-        this._hostUpdatesCache = { desktop: state.desktop, gateway: state.gateway };
-        render();
-        this.refreshSettingsDesktopUpdateRow();
+          state.loading = false;
+          this._hostUpdatesCache = { desktop: state.desktop, gateway: state.gateway };
+          render();
+          this.refreshSettingsDesktopUpdateRow();
+        })();
+        this._hostUpdatesLoadingPromise = run;
+        try {
+          await run;
+        } finally {
+          if (this._hostUpdatesLoadingPromise === run) this._hostUpdatesLoadingPromise = null;
+        }
       };
 
       this._hostUpdatesReload = loadAll;
@@ -961,47 +1014,89 @@
       }
     },
 
+    stopSshPoll() {
+      if (this._sshPollTimer) {
+        clearInterval(this._sshPollTimer);
+        this._sshPollTimer = 0;
+      }
+    },
+
     pollSshConnectJob(jobId, name, container) {
-      if (this._sshPollTimer) clearInterval(this._sshPollTimer);
+      this.stopSshPoll();
       let promptOpen = false;
+      let inFlight = false;
+      let consecutiveErrors = 0;
+      const startedAt = Date.now();
+      const MAX_SSH_POLL_MS = 120000;
       showToast?.(`${_t("正在连接 SSH")} ${name}…`);
       this._sshPollTimer = setInterval(async () => {
+        const sheetNew = document.getElementById("sheet-new");
+        const modalClosed = (sheetNew && sheetNew.classList.contains("hidden")) || (container && !container.isConnected);
+        if (modalClosed) {
+          this.stopSshPoll();
+          return;
+        }
+        if (Date.now() - startedAt > MAX_SSH_POLL_MS) {
+          this.stopSshPoll();
+          showToast?.(_t("SSH 连接超时，请重试"), 3000);
+          return;
+        }
+        if (promptOpen || inFlight) return;
+        inFlight = true;
         try {
           const r = await fetch(`/gateway/remotes/connect/status?jobId=${encodeURIComponent(jobId)}`);
+          if (!r.ok) {
+            consecutiveErrors++;
+            if (consecutiveErrors >= 10) {
+              this.stopSshPoll();
+              showToast?.(_t("SSH 连接状态查询失败"), 3000);
+            }
+            return;
+          }
+          consecutiveErrors = 0;
           const d = await r.json().catch(() => ({}));
           const job = d.job;
           if (!job) return;
           if (job.status === "prompt" && !promptOpen) {
             promptOpen = true;
-            const ans = prompt(job.prompt?.message || _t("请输入 SSH 认证信息 / 密码："));
-            if (ans !== null) {
-              await fetch("/gateway/remotes/prompt", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ jobId, response: ans }),
-              });
-            }
+            const ans = await window.MgyDialog.prompt(job.prompt?.message || _t("请输入 SSH 认证信息 / 密码："), "", { inputType: "password" });
             promptOpen = false;
+            if (ans === null) {
+              this.stopSshPoll();
+              showToast?.(_t("已取消 SSH 连接"));
+              return;
+            }
+            await fetch("/gateway/remotes/prompt", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ jobId, response: ans }),
+            });
           } else if (job.status === "connected") {
-            clearInterval(this._sshPollTimer);
-            this._sshPollTimer = 0;
+            this.stopSshPoll();
             showToast?.(`${_t("已连接远端主机")} ${name}`);
             this.renderRemoteSshSection(container);
             if (typeof openNewSheet === "function") openNewSheet();
           } else if (job.status === "error" || job.done) {
-            clearInterval(this._sshPollTimer);
-            this._sshPollTimer = 0;
+            this.stopSshPoll();
             if (job.error) showToast?.(job.error, 3000);
           }
-        } catch (_) {}
+        } catch (_) {
+          consecutiveErrors++;
+          if (consecutiveErrors >= 10) {
+            this.stopSshPoll();
+            showToast?.(_t("SSH 连接中断，请重试"), 3000);
+          }
+        } finally {
+          inFlight = false;
+        }
       }, 950);
     },
 
     // --- 6. Worktree PR Create / Update (Embedded in #sheet-git) ---
     async openWorktreePrDialog(cascadeId, onDone) {
-      const title = prompt(_t("输入 Worktree PR 标题（留空由桌面端自动生成）："), "");
+      const title = await window.MgyDialog.prompt(_t("输入 Worktree PR 标题（留空由桌面端自动生成）："), "", { title: _t("创建 Worktree PR") });
       if (title === null) return;
-      const draft = confirm(_t("是否创建为草稿 PR (Draft)？（点「取消」则创建正式 PR）"));
+      const draft = await window.MgyDialog.confirm(_t("是否创建为草稿 PR (Draft)？（点「取消」则创建正式 PR）"), { confirmText: _t("草稿 PR"), cancelText: _t("正式 PR") });
       try {
         const r = await fetch("/gateway/worktree/pr", {
           method: "POST",
@@ -1092,8 +1187,14 @@
     },
 
     // --- 8. Marketplace Search / Featured (Embedded in Tools -> Plugins Tab) ---
-    async renderMarketplaceSection(container, installedIds, onInstalled) {
+    async renderMarketplaceSection(container, installedIds, onInstalled, options = {}) {
       if (!container) return;
+      if (options?.marketplaceDisabled) {
+        container.innerHTML = `
+          <div class="p3-section-header" style="margin-top:14px;"><span>${_esc(_t("插件市场"))}</span></div>
+          <div class="p4-warn-box">${_esc(_t("该组织管理员已禁用插件市场"))}</div>`;
+        return;
+      }
       container.innerHTML = `
         <div class="p3-section-header" style="margin-top:14px;"><span>${_esc(_t("插件市场"))}</span></div>
         <div class="p4-search-bar" style="margin-bottom:8px;">
@@ -1109,6 +1210,14 @@
         try {
           const r = await fetch(url);
           const d = await r.json().catch(() => ({}));
+          if (r.status === 403 || d.code === "MARKETPLACE_DISABLED_BY_ADMIN" || d.marketplaceDisabled) {
+            listEl.innerHTML = `<div class="p4-warn-box">${_esc(d.error || _t("该组织管理员已禁用插件市场"))}</div>`;
+            return;
+          }
+          if (!r.ok) {
+            listEl.innerHTML = `<div class="p3-empty">${_esc(d.error || _t("加载插件市场失败"))}</div>`;
+            return;
+          }
           const items = Array.isArray(d.items) ? d.items : [];
           if (!items.length) {
             listEl.innerHTML = `<div class="p3-empty">${_esc(_t("未找到市场插件"))}</div>`;
@@ -1156,12 +1265,13 @@
       load("");
     },
 
-    // --- 9. Unified Long-Press Context ActionSheet (Rename / Pin / Archive / Delete) ---
+    // --- 9. Unified Long-Press Context ActionSheet (Rename / Star / Pin / Archive / Delete) ---
     openConvContextMenu(id, title) {
       if (!id) return;
       const item = typeof currentTrajectories === "object" ? currentTrajectories[id] : null;
       const isSideQuestion = Boolean(item?.isSideQuestion);
       const isPinned = !isSideQuestion && Boolean(item?.annotations?.pinned);
+      const isStarred = !isSideQuestion && Boolean(item?.annotations?.starred);
       const isArchived = !isSideQuestion && Boolean(item?.annotations?.archived);
 
       let overlay = document.getElementById("p4-conv-menu-overlay");
@@ -1175,6 +1285,7 @@
         ? ""
         : `
             <button type="button" class="ios-actionsheet-btn" id="p4-cm-rename">${_esc(_t("重命名会话"))}</button>
+            <button type="button" class="ios-actionsheet-btn" id="p4-cm-star">${_esc(isStarred ? _t("取消星标") : _t("星标会话"))}</button>
             <button type="button" class="ios-actionsheet-btn" id="p4-cm-pin">${_esc(isPinned ? _t("取消置顶") : _t("置顶会话"))}</button>
             <button type="button" class="ios-actionsheet-btn" id="p4-cm-archive">${_esc(isArchived ? _t("取消归档") : _t("归档会话"))}</button>`;
       overlay.innerHTML = `
@@ -1198,6 +1309,10 @@
         close();
         if (typeof openRenameAlert === "function") openRenameAlert(id, title);
       });
+      document.getElementById("p4-cm-star")?.addEventListener("click", () => {
+        close();
+        this.toggleStarConversation(id, !isStarred);
+      });
       document.getElementById("p4-cm-pin")?.addEventListener("click", () => {
         close();
         this.togglePinConversation(id, !isPinned);
@@ -1210,6 +1325,36 @@
         close();
         if (typeof openDeleteActionSheet === "function") openDeleteActionSheet(id);
       });
+    },
+
+    async toggleStarConversation(id, starred) {
+      if (!id || currentTrajectories?.[id]?.isSideQuestion) return;
+      const prev = currentTrajectories?.[id]?.annotations?.starred;
+      if (currentTrajectories && currentTrajectories[id]) {
+        if (!currentTrajectories[id].annotations) currentTrajectories[id].annotations = {};
+        currentTrajectories[id].annotations.starred = starred;
+        if (typeof renderConversationList === "function") {
+          renderConversationList(currentTrajectories, { forceReorder: true });
+        }
+      }
+      try {
+        const res = await fetch("/gateway/cascade/star", {
+          method: "POST",
+          credentials: "same-origin",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ cascadeId: id, starred: !!starred }),
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        showToast?.(starred ? _t("已添加星标") : _t("已取消星标"));
+      } catch (_) {
+        if (currentTrajectories && currentTrajectories[id]?.annotations) {
+          currentTrajectories[id].annotations.starred = prev;
+          if (typeof renderConversationList === "function") {
+            renderConversationList(currentTrajectories, { forceReorder: true });
+          }
+        }
+        showToast?.(_t("星标操作失败"));
+      }
     },
 
     async togglePinConversation(id, pinned) {
@@ -1228,6 +1373,16 @@
           annotations: { pinned },
           mergeAnnotations: true,
         });
+        if (window.gatewayOrderState) {
+          const cur = Array.isArray(window.gatewayOrderState.pinnedConversationOrder)
+            ? window.gatewayOrderState.pinnedConversationOrder.filter((x) => x !== id)
+            : [];
+          window.gatewayOrderState.pinnedConversationOrder = pinned ? [id, ...cur] : cur;
+          window.pushGatewayOrderPatch?.({ pinnedConversationOrder: window.gatewayOrderState.pinnedConversationOrder });
+          if (typeof renderConversationList === "function" && currentTrajectories) {
+            renderConversationList(currentTrajectories, { forceReorder: true });
+          }
+        }
         showToast?.(pinned ? _t("已置顶会话") : _t("已取消置顶"));
       } catch (_) {
         if (currentTrajectories && currentTrajectories[id]?.annotations) {

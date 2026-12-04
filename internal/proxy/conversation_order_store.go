@@ -353,9 +353,64 @@ func (s *conversationOrderPrefsStore) saveLocked() error {
 	return nil
 }
 
+func orderPinnedFoldersByCustomOrder(pinnedFolders []string, customFolders []string) []string {
+	cleanPinned := dedupeNonEmptyStrings(pinnedFolders, canonicalizeFolderID)
+	if len(cleanPinned) <= 1 || len(customFolders) == 0 {
+		return cleanPinned
+	}
+	rank := make(map[string]int, len(customFolders))
+	for idx, id := range customFolders {
+		if _, exists := rank[id]; !exists {
+			rank[id] = idx
+		}
+	}
+	out := append([]string(nil), cleanPinned...)
+	sort.SliceStable(out, func(i, j int) bool {
+		ri, oki := rank[out[i]]
+		if !oki {
+			ri = -1
+		}
+		rj, okj := rank[out[j]]
+		if !okj {
+			rj = -1
+		}
+		return ri < rj
+	})
+	return out
+}
+
+func mergeRelativeOrderIntoCustomOrder(customOrder []string, orderedSubset []string) []string {
+	cleanCustom := dedupeNonEmptyStrings(customOrder, canonicalizeFolderID)
+	cleanSubset := dedupeNonEmptyStrings(orderedSubset, canonicalizeFolderID)
+	if len(cleanSubset) == 0 {
+		return cleanCustom
+	}
+	subsetSet := make(map[string]struct{}, len(cleanSubset))
+	for _, id := range cleanSubset {
+		subsetSet[id] = struct{}{}
+	}
+	cursor := 0
+	out := make([]string, 0, len(cleanCustom)+len(cleanSubset))
+	for _, id := range cleanCustom {
+		if _, inSubset := subsetSet[id]; inSubset {
+			if cursor < len(cleanSubset) {
+				out = append(out, cleanSubset[cursor])
+				cursor++
+			}
+		} else {
+			out = append(out, id)
+		}
+	}
+	for cursor < len(cleanSubset) {
+		out = append(out, cleanSubset[cursor])
+		cursor++
+	}
+	return dedupeNonEmptyStrings(out, canonicalizeFolderID)
+}
+
 func buildConversationOrderStatusResponse(prefs ConversationOrderPrefs) ConversationOrderStatusResponse {
-	pinnedFolders := dedupeNonEmptyStrings(prefs.PinnedFolderIDs, canonicalizeFolderID)
 	customFolders := dedupeNonEmptyStrings(prefs.CustomFolderOrder, canonicalizeFolderID)
+	pinnedFolders := orderPinnedFoldersByCustomOrder(prefs.PinnedFolderIDs, customFolders)
 	pinnedConvos := dedupeNonEmptyStrings(prefs.PinnedConversationOrder, nil)
 
 	convoMap := make(map[string][]string, len(prefs.CustomConversationOrder))
@@ -440,7 +495,12 @@ func (p *Proxy) ApplyConversationOrderPatch(patch ConversationOrderPatch) (Conve
 		} else {
 			s.prefs.CustomFolderOrder = mergeWebProjectIDsIntoCanonical(s.prefs.CustomFolderOrder, *patch.WebProjectsOrder)
 		}
+	} else if patch.WebPinnedProjectIDs != nil && len(*patch.WebPinnedProjectIDs) > 1 && len(s.prefs.CustomFolderOrder) > 0 {
+		// Desktop Web reordered pinned workspaces directly; reflect that relative order into CustomFolderOrder.
+		canonicalWebPinned := dedupeNonEmptyStrings(*patch.WebPinnedProjectIDs, canonicalizeFolderID)
+		s.prefs.CustomFolderOrder = mergeRelativeOrderIntoCustomOrder(s.prefs.CustomFolderOrder, canonicalWebPinned)
 	}
+	s.prefs.PinnedFolderIDs = orderPinnedFoldersByCustomOrder(s.prefs.PinnedFolderIDs, s.prefs.CustomFolderOrder)
 
 	if patch.CustomConversationOrder != nil {
 		nextMap := make(map[string][]string, len(*patch.CustomConversationOrder)+1)
@@ -504,9 +564,75 @@ func (p *Proxy) ApplyConversationOrderPatch(patch ConversationOrderPatch) (Conve
 	s.mu.Unlock()
 
 	if changed {
+		p.events.NotifyConversationOrderChanged()
 		p.events.requestCheck()
 	}
 	return resp, changed, nil
+}
+
+// SyncPinnedConversationFromAnnotation keeps PinnedConversationOrder aligned whenever any
+// client (Desktop Web, Web PWA, iOS, or Android) pins or unpins a conversation via
+// UpdateConversationAnnotations, and nudges /gateway/events so other clients refresh promptly.
+func (p *Proxy) SyncPinnedConversationFromAnnotation(cascadeIDs []string, pinned bool) {
+	cleanIDs := dedupeNonEmptyStrings(cascadeIDs, nil)
+	if len(cleanIDs) == 0 {
+		return
+	}
+	s := &p.conversationOrder
+	s.mu.Lock()
+	s.ensureLoadedLocked()
+
+	cur := dedupeNonEmptyStrings(s.prefs.PinnedConversationOrder, nil)
+	idSet := make(map[string]struct{}, len(cleanIDs))
+	for _, cid := range cleanIDs {
+		idSet[cid] = struct{}{}
+	}
+	var next []string
+	if pinned {
+		// Prepend newly pinned IDs that aren't already ranked while preserving existing order.
+		existingSet := make(map[string]struct{}, len(cur))
+		for _, cid := range cur {
+			existingSet[cid] = struct{}{}
+		}
+		for _, cid := range cleanIDs {
+			if _, ok := existingSet[cid]; !ok {
+				next = append(next, cid)
+			}
+		}
+		next = append(next, cur...)
+	} else {
+		for _, cid := range cur {
+			if _, drop := idSet[cid]; !drop {
+				next = append(next, cid)
+			}
+		}
+	}
+	if next == nil {
+		next = []string{}
+	}
+	changed := len(next) != len(cur)
+	if !changed {
+		for i := range next {
+			if next[i] != cur[i] {
+				changed = true
+				break
+			}
+		}
+	}
+	if changed {
+		s.prefs.PinnedConversationOrder = next
+		nowMs := time.Now().UnixMilli()
+		if nowMs <= s.prefs.UpdatedAtMs {
+			nowMs = s.prefs.UpdatedAtMs + 1
+		}
+		s.prefs.UpdatedAtMs = nowMs
+		_ = s.saveLocked()
+	}
+	s.mu.Unlock()
+	if changed {
+		p.events.NotifyConversationOrderChanged()
+		p.events.requestCheck()
+	}
 }
 
 // HandleConversationOrder serves GET and POST /gateway/conversation-order.

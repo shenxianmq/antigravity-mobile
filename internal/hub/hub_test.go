@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -95,7 +96,8 @@ func TestStoreAndDiscoveryPacket(t *testing.T) {
 		t.Fatalf("unexpected parsed node: %+v", nc)
 	}
 
-	// Verify discovery packet handling: matching cluster hash auto-joins, non-matching stays in discovered.
+	// Verify discovery packet handling: unauthenticated UDP packets (even carrying a replayed
+	// ClusterHash) MUST stay in the pending Discovered list and NEVER auto-join.
 	h, err := NewHub(Options{
 		HubID:            "hub-1",
 		HubName:          "HubMac",
@@ -123,15 +125,11 @@ func TestStoreAndDiscoveryPacket(t *testing.T) {
 	}
 	h.handleDiscoveryPacket(pktGood, &net.UDPAddr{IP: net.IPv4(192, 168, 50, 12), Port: 58901})
 
-	joined, ok := h.Store().GetNode("mac-m1")
-	if !ok || joined.BaseURL != "http://192.168.50.12:58900" {
-		t.Fatalf("expected auto-joined node mac-m1, got ok=%v node=%+v", ok, joined)
-	}
-	if joined.Token != DeriveNodeToken("top-secret-cluster", "mac-m1") {
-		t.Fatalf("expected derived node token, got %q", joined.Token)
+	if _, exists := h.Store().GetNode("mac-m1"); exists {
+		t.Fatalf("UDP discovery with ClusterHash must NOT auto-join without authenticated registration")
 	}
 
-	// Non-matching cluster hash should stay pending in Discovered, NOT auto-joined.
+	// Non-matching cluster hash should also stay pending in Discovered, NOT auto-joined.
 	h.handleDiscoveryPacket(DiscoveryPacket{
 		Type:        pktTypeNodeAnnounce,
 		NodeID:      "stranger-box",
@@ -144,8 +142,13 @@ func TestStoreAndDiscoveryPacket(t *testing.T) {
 		t.Fatalf("stranger node must NOT auto-join without matching secret")
 	}
 	status := h.BuildStatusResponse(false)
-	if len(status.Discovered) != 1 || status.Discovered[0].NodeID != "stranger-box" {
-		t.Fatalf("expected stranger-box in discovered list, got %+v", status.Discovered)
+	if len(status.Discovered) != 2 {
+		t.Fatalf("expected 2 pending discovered candidates, got %+v", status.Discovered)
+	}
+	for _, d := range status.Discovered {
+		if d.HasSecretMatch || !d.RequiresPairCode {
+			t.Fatalf("discovered candidate must require pairing and never auto-trust ClusterHash: %+v", d)
+		}
 	}
 }
 
@@ -1059,6 +1062,9 @@ func TestNodePushRelaySender_FourLanguages(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewNodeAgent: %v", err)
 	}
+	agent.mu.Lock()
+	agent.nodeToken = GenerateNodeToken()
+	agent.mu.Unlock()
 
 	sender := &nodePushRelaySender{agent: agent}
 	err = sender.Send(context.Background(), notifier.PushPayload{
@@ -1066,21 +1072,24 @@ func TestNodePushRelaySender_FourLanguages(t *testing.T) {
 		Title:     "Task Complete",
 		Body:      "Done",
 		Localize: func(lang string) (string, string) {
-			return i18n.T4For(lang, "任务完成", "任務完成", "Task Complete", "タスク完了"),
-				i18n.T4For(lang, "请查看终端输出", "請檢視終端機輸出", "Check terminal output", "ターミナル出力を確認してください")
+			return i18n.T5For(lang, "任务完成", "任務完成", "Task Complete", "タスク完了", "Görev Tamamlandı"),
+				i18n.T5For(lang, "请查看终端输出", "請檢視終端機輸出", "Check terminal output", "ターミナル出力を確認してください", "Terminal çıktısını kontrol edin")
 		},
 	})
 	if err != nil {
 		t.Fatalf("nodePushRelaySender.Send failed: %v", err)
 	}
 
-	for _, wantLang := range []string{i18n.LangZh, i18n.LangZhHant, i18n.LangEn, i18n.LangJa} {
+	for _, wantLang := range []string{i18n.LangZh, i18n.LangZhHant, i18n.LangEn, i18n.LangJa, i18n.LangTr} {
 		if _, ok := got.Localized[wantLang]; !ok {
 			t.Fatalf("missing language %q in relayed event Localized map: %+v", wantLang, got.Localized)
 		}
 	}
 	if pair := got.Localized[i18n.LangZhHant]; pair[0] != "任務完成" || pair[1] != "請檢視終端機輸出" {
 		t.Fatalf("unexpected zh-Hant localized relay payload: %+v", pair)
+	}
+	if pair := got.Localized[i18n.LangTr]; pair[0] != "Görev Tamamlandı" || pair[1] != "Terminal çıktısını kontrol edin" {
+		t.Fatalf("unexpected tr localized relay payload: %+v", pair)
 	}
 }
 
@@ -1144,5 +1153,479 @@ func TestHeadlessHubRoutesAIAssistTranslateToRemoteNode(t *testing.T) {
 	}
 	if !strings.Contains(rec.Body.String(), "已转发至远端节点翻译") {
 		t.Fatalf("unexpected translate response body: %s", rec.Body.String())
+	}
+}
+
+func TestHubCascadeMissDoesNotMisrouteAndProbesHiddenSubagent(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+
+	var localDefaultHits atomic.Int32
+	var remoteSubagentHits atomic.Int32
+	m1 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/exa.language_server_pb.LanguageServerService/GetAllCascadeTrajectories":
+			// Hidden subagent "sub-m1-only" is intentionally absent (filtered by proxy).
+			writeJSON(w, http.StatusOK, map[string]any{
+				"trajectorySummaries": map[string]any{
+					"parent-m1": map[string]any{"summary": "Parent on M1"},
+				},
+			})
+		case "/api/exa.language_server_pb.LanguageServerService/GetCascadeTrajectory":
+			var req struct {
+				CascadeID string `json:"cascadeId"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			if req.CascadeID == "sub-m1-only" || req.CascadeID == "parent-m1" {
+				writeJSON(w, http.StatusOK, map[string]any{"trajectory": map[string]any{"cascadeId": req.CascadeID}})
+				return
+			}
+			writeJSONError(w, http.StatusNotFound, "not found")
+		case "/gateway/cascade/messages":
+			cid := r.URL.Query().Get("cascadeId")
+			if cid == "sub-m1-only" {
+				remoteSubagentHits.Add(1)
+				writeJSON(w, http.StatusOK, map[string]any{"cascadeId": cid, "status": "IDLE"})
+				return
+			}
+			if cid == "parent-m1" {
+				writeJSON(w, http.StatusOK, map[string]any{
+					"cascadeId":     "parent-m1",
+					"subagents":     []map[string]any{{"conversationId": "sub-from-parent"}},
+					"sideQuestions": []map[string]any{{"cascadeId": "side-from-parent"}},
+					"swarm":         map[string]any{"coordinatorId": "swarm-coord-m1"},
+				})
+				return
+			}
+			writeJSONError(w, http.StatusNotFound, "not found")
+		case "/gateway/swarm":
+			writeJSON(w, http.StatusOK, map[string]any{
+				"cascadeId":     "parent-m1",
+				"coordinatorId": "swarm-coord-m1",
+				"members":       []map[string]any{{"conversationId": "swarm-worker-m1"}},
+			})
+		default:
+			writeJSONError(w, http.StatusNotFound, "not found")
+		}
+	}))
+	defer m1.Close()
+
+	localMux := http.NewServeMux()
+	localMux.HandleFunc("/api/exa.language_server_pb.LanguageServerService/GetAllCascadeTrajectories", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]any{"trajectorySummaries": map[string]any{}})
+	})
+	localMux.HandleFunc("/api/exa.language_server_pb.LanguageServerService/GetCascadeTrajectory", func(w http.ResponseWriter, r *http.Request) {
+		writeJSONError(w, http.StatusNotFound, "not found")
+	})
+	localMux.HandleFunc("/gateway/btw/start", func(w http.ResponseWriter, r *http.Request) {
+		localDefaultHits.Add(1)
+		writeJSON(w, http.StatusOK, map[string]any{"cascadeId": "wrong-local"})
+	})
+
+	h, err := NewHub(Options{
+		HubID:            "hub-miss",
+		HubName:          "HubMac",
+		DataDir:          t.TempDir(),
+		StaticNodes:      []string{"m1=" + m1.URL},
+		DisableDiscovery: true,
+		Inspector:        &stubInspector{healthy: true, port: 44444},
+		ListTimeout:      800 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("NewHub: %v", err)
+	}
+	defer h.Stop()
+	handler := h.WrapHandler(localMux)
+
+	// 1. Unknown parentCascadeId must return 404 and NEVER fall back to default local node.
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/gateway/btw/start", strings.NewReader(`{"parentCascadeId":"ghost-cid","question":"hi"}`)))
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("unknown cascadeId should return 404, got %d %s", rec.Code, rec.Body.String())
+	}
+	if localDefaultHits.Load() != 0 {
+		t.Fatalf("unknown cascadeId must not hit default local node, hits=%d", localDefaultHits.Load())
+	}
+
+	// 2. Hidden subagent not in GetAllCascadeTrajectories is discovered via probeCascadeOwner and routed to m1.
+	subRec := httptest.NewRecorder()
+	handler.ServeHTTP(subRec, httptest.NewRequest(http.MethodGet, "/gateway/cascade/messages?cascadeId=sub-m1-only", nil))
+	if subRec.Code != http.StatusOK || remoteSubagentHits.Load() != 1 {
+		t.Fatalf("hidden subagent probe failed: code=%d hits=%d body=%s", subRec.Code, remoteSubagentHits.Load(), subRec.Body.String())
+	}
+	if nid, ok := h.lookupCascadeNode("sub-m1-only"); !ok || nid != "m1" {
+		t.Fatalf("expected sub-m1-only indexed to m1, got (%q, %v)", nid, ok)
+	}
+
+	// 3. Parent /gateway/cascade/messages and /gateway/swarm responses passively index child IDs.
+	h.indexCascade("parent-m1", "m1")
+	msgRec := httptest.NewRecorder()
+	handler.ServeHTTP(msgRec, httptest.NewRequest(http.MethodGet, "/gateway/cascade/messages?cascadeId=parent-m1", nil))
+	if msgRec.Code != http.StatusOK {
+		t.Fatalf("parent messages => %d %s", msgRec.Code, msgRec.Body.String())
+	}
+	swarmRec := httptest.NewRecorder()
+	handler.ServeHTTP(swarmRec, httptest.NewRequest(http.MethodGet, "/gateway/swarm?cascadeId=parent-m1", nil))
+	if swarmRec.Code != http.StatusOK {
+		t.Fatalf("parent swarm => %d %s", swarmRec.Code, swarmRec.Body.String())
+	}
+	for _, wantCID := range []string{"sub-from-parent", "side-from-parent", "swarm-coord-m1", "swarm-worker-m1"} {
+		if nid, ok := h.lookupCascadeNode(wantCID); !ok || nid != "m1" {
+			t.Errorf("expected child %s indexed to m1, got (%q, %v)", wantCID, nid, ok)
+		}
+	}
+}
+
+func TestHubBtwRoutingAttachmentsAndLocalInspect(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+
+	var remoteAttUploaded atomic.Int32
+	var remoteReplyBody map[string]any
+	m1 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/attachments":
+			remoteAttUploaded.Add(1)
+			_, _ = io.ReadAll(r.Body)
+			writeJSON(w, http.StatusOK, proxy.Attachment{
+				ID:   "remote-att",
+				Name: "notes.txt",
+				Path: "/remote/m1/notes.txt",
+			})
+		case "/gateway/btw/reply":
+			_ = json.NewDecoder(r.Body).Decode(&remoteReplyBody)
+			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "cascadeId": "side-m1"})
+		case "/gateway/btw/list":
+			writeJSON(w, http.StatusOK, map[string]any{
+				"parentCascadeId": "parent-m1",
+				"items": []map[string]any{
+					{"cascadeId": "hist-side-1"},
+					{"cascadeId": "hist-side-2"},
+				},
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer m1.Close()
+
+	localProxy := proxy.NewProxy(&stubInspector{healthy: true, port: 44444})
+	localMux := http.NewServeMux()
+	localMux.HandleFunc("POST /api/v1/attachments", localProxy.HandleAttachmentUpload)
+	localMux.HandleFunc("/gateway/btw/start", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "cascadeId": "local-side-new", "parentCascadeId": "parent-local"})
+	})
+	localMux.HandleFunc("/gateway/cascade/fork", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]any{"cascadeId": "local-fork-new"})
+	})
+
+	h, err := NewHub(Options{
+		HubID:            "hub-btw",
+		HubName:          "HubMac",
+		DataDir:          t.TempDir(),
+		StaticNodes:      []string{"m1=" + m1.URL},
+		DisableDiscovery: true,
+		Inspector:        &stubInspector{healthy: true, port: 44444},
+	})
+	if err != nil {
+		t.Fatalf("NewHub: %v", err)
+	}
+	defer h.Stop()
+	h.indexCascade("parent-m1", "m1")
+	h.indexCascade("side-m1", "m1")
+	h.indexCascade("parent-local", LocalNodeID)
+	handler := h.WrapHandler(localMux)
+
+	// 1. Upload attachment to Hub inbox, then send /gateway/btw/reply to remote side-m1 -> must replicate!
+	upReq := httptest.NewRequest(http.MethodPost, "/api/v1/attachments", strings.NewReader("btw reply attachment"))
+	upReq.Header.Set("X-File-Name", "notes.txt")
+	upRec := httptest.NewRecorder()
+	handler.ServeHTTP(upRec, upReq)
+	if upRec.Code != http.StatusOK {
+		t.Fatalf("upload failed: %d %s", upRec.Code, upRec.Body.String())
+	}
+	var att proxy.Attachment
+	if err := json.Unmarshal(upRec.Body.Bytes(), &att); err != nil || att.ID == "" {
+		t.Fatalf("invalid upload resp: %s", upRec.Body.String())
+	}
+
+	replyPayload, _ := json.Marshal(map[string]any{
+		"cascadeId":   "side-m1",
+		"message":     "see " + att.Path,
+		"attachments": []string{att.ID},
+	})
+	repRec := httptest.NewRecorder()
+	handler.ServeHTTP(repRec, httptest.NewRequest(http.MethodPost, "/gateway/btw/reply", bytes.NewReader(replyPayload)))
+	if repRec.Code != http.StatusOK {
+		t.Fatalf("btw/reply failed: %d %s", repRec.Code, repRec.Body.String())
+	}
+	if remoteAttUploaded.Load() != 1 {
+		t.Fatalf("expected attachment replicated for /gateway/btw/reply, count=%d", remoteAttUploaded.Load())
+	}
+	if msg, _ := remoteReplyBody["message"].(string); !strings.Contains(msg, "/remote/m1/notes.txt") {
+		t.Fatalf("expected remote path rewrite in btw/reply message, got %q", msg)
+	}
+
+	// 2. /gateway/btw/list on remote m1 must index returned historical side questions.
+	listRec := httptest.NewRecorder()
+	handler.ServeHTTP(listRec, httptest.NewRequest(http.MethodGet, "/gateway/btw/list?cascadeId=parent-m1", nil))
+	if listRec.Code != http.StatusOK {
+		t.Fatalf("btw/list failed: %d %s", listRec.Code, listRec.Body.String())
+	}
+	for _, sid := range []string{"hist-side-1", "hist-side-2"} {
+		if nid, ok := h.lookupCascadeNode(sid); !ok || nid != "m1" {
+			t.Errorf("expected %s indexed to m1 from btw/list, got (%q, %v)", sid, nid, ok)
+		}
+	}
+
+	// 3. Local /gateway/btw/start and /gateway/cascade/fork (!useRemote) must still inspect and index new cascadeId!
+	localStartRec := httptest.NewRecorder()
+	handler.ServeHTTP(localStartRec, httptest.NewRequest(http.MethodPost, "/gateway/btw/start", strings.NewReader(`{"parentCascadeId":"parent-local","question":"local q"}`)))
+	if localStartRec.Code != http.StatusOK {
+		t.Fatalf("local btw/start failed: %d %s", localStartRec.Code, localStartRec.Body.String())
+	}
+	if nid, ok := h.lookupCascadeNode("local-side-new"); !ok || nid != LocalNodeID {
+		t.Fatalf("expected local-side-new indexed to local, got (%q, %v)", nid, ok)
+	}
+
+	localForkRec := httptest.NewRecorder()
+	handler.ServeHTTP(localForkRec, httptest.NewRequest(http.MethodPost, "/gateway/cascade/fork", strings.NewReader(`{"cascadeId":"parent-local"}`)))
+	if localForkRec.Code != http.StatusOK {
+		t.Fatalf("local fork failed: %d %s", localForkRec.Code, localForkRec.Body.String())
+	}
+	if nid, ok := h.lookupCascadeNode("local-fork-new"); !ok || nid != LocalNodeID {
+		t.Fatalf("expected local-fork-new indexed to local, got (%q, %v)", nid, ok)
+	}
+}
+
+func TestHubSlashCommandsScopedAndAggregated(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+
+	m1 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/gateway/slash-commands" {
+			writeJSON(w, http.StatusOK, proxy.SlashCommandsResponse{
+				Commands: []proxy.SlashCommandOption{
+					{Name: "plan", Title: "plan", Kind: "system", UsageCount: 2},
+					{Name: "m1-only-skill", Title: "M1 Skill", Kind: "skill", DefinitionPath: "/m1/SKILL.md", UsageCount: 1},
+				},
+			})
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer m1.Close()
+
+	localMux := http.NewServeMux()
+	localMux.HandleFunc("/gateway/slash-commands", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, proxy.SlashCommandsResponse{
+			Commands: []proxy.SlashCommandOption{
+				{Name: "plan", Title: "plan", Kind: "system", UsageCount: 3},
+				{Name: "local-only-skill", Title: "Local Skill", Kind: "skill", DefinitionPath: "/local/SKILL.md", UsageCount: 4},
+			},
+		})
+	})
+
+	h, err := NewHub(Options{
+		HubID:            "hub-slash",
+		HubName:          "HubMac",
+		DataDir:          t.TempDir(),
+		StaticNodes:      []string{"m1=" + m1.URL},
+		DisableDiscovery: true,
+		Inspector:        &stubInspector{healthy: true, port: 44444},
+	})
+	if err != nil {
+		t.Fatalf("NewHub: %v", err)
+	}
+	defer h.Stop()
+	h.indexCascade("cid-m1", "m1")
+	h.indexCascade("cid-local", LocalNodeID)
+	handler := h.WrapHandler(localMux)
+
+	fetchNames := func(method, urlStr, body string) map[string]proxy.SlashCommandOption {
+		t.Helper()
+		var rdr io.Reader
+		if body != "" {
+			rdr = strings.NewReader(body)
+		}
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, httptest.NewRequest(method, urlStr, rdr))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s %s => %d %s", method, urlStr, rec.Code, rec.Body.String())
+		}
+		var res proxy.SlashCommandsResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &res); err != nil {
+			t.Fatalf("decode %s: %v", urlStr, err)
+		}
+		out := make(map[string]proxy.SlashCommandOption, len(res.Commands))
+		for _, c := range res.Commands {
+			out[c.Name] = c
+		}
+		return out
+	}
+
+	// 1. Scoped to m1 via query -> ONLY m1 commands (no local-only-skill).
+	m1Cmds := fetchNames(http.MethodGet, "/gateway/slash-commands?cascadeId=cid-m1", "")
+	if _, ok := m1Cmds["m1-only-skill"]; !ok {
+		t.Fatalf("expected m1-only-skill for cid-m1, got %+v", m1Cmds)
+	}
+	if _, leaked := m1Cmds["local-only-skill"]; leaked {
+		t.Fatalf("local-only-skill must not leak into cid-m1 menu: %+v", m1Cmds)
+	}
+
+	// 2. Scoped to local via POST JSON body -> ONLY local commands (no m1-only-skill).
+	localCmds := fetchNames(http.MethodPost, "/gateway/slash-commands", `{"cascadeId":"cid-local"}`)
+	if _, ok := localCmds["local-only-skill"]; !ok {
+		t.Fatalf("expected local-only-skill for cid-local, got %+v", localCmds)
+	}
+	if _, leaked := localCmds["m1-only-skill"]; leaked {
+		t.Fatalf("m1-only-skill must not leak into cid-local menu: %+v", localCmds)
+	}
+
+	// 3. Unscoped -> union of local + m1 with summed usage counts.
+	allCmds := fetchNames(http.MethodGet, "/gateway/slash-commands", "")
+	if _, ok := allCmds["m1-only-skill"]; !ok {
+		t.Fatalf("unscoped slash-commands missing m1-only-skill: %+v", allCmds)
+	}
+	if _, ok := allCmds["local-only-skill"]; !ok {
+		t.Fatalf("unscoped slash-commands missing local-only-skill: %+v", allCmds)
+	}
+	if allCmds["plan"].UsageCount != 5 {
+		t.Errorf("expected summed plan usageCount=5, got %d", allCmds["plan"].UsageCount)
+	}
+}
+
+func TestHubForwardInspectedResponseOver8MiBIntact(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+
+	// Build a valid JSON response strictly larger than the 8 MiB passive inspection cap.
+	bigBlob := strings.Repeat("A", (8<<20)+256*1024)
+	payload, err := json.Marshal(map[string]any{
+		"cascadeId": "cid-huge",
+		"blob":      bigBlob,
+		"tail":      "end-sentinel",
+	})
+	if err != nil {
+		t.Fatalf("marshal payload: %v", err)
+	}
+	if len(payload) <= 8<<20 {
+		t.Fatalf("expected payload > 8 MiB, got %d", len(payload))
+	}
+
+	m1 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/gateway/cascade/messages" {
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(payload)
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer m1.Close()
+
+	h, err := NewHub(Options{
+		HubID:            "hub-big-resp",
+		HubName:          "HubMac",
+		DataDir:          t.TempDir(),
+		StaticNodes:      []string{"m1=" + m1.URL},
+		DisableDiscovery: true,
+		Inspector:        &stubInspector{healthy: true, port: 44444},
+	})
+	if err != nil {
+		t.Fatalf("NewHub: %v", err)
+	}
+	defer h.Stop()
+	h.indexCascade("cid-huge", "m1")
+
+	handler := h.WrapHandler(http.NotFoundHandler())
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/gateway/cascade/messages?cascadeId=cid-huge", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d", rec.Code)
+	}
+	if rec.Body.Len() != len(payload) {
+		t.Fatalf("response truncated: got %d bytes, want %d bytes", rec.Body.Len(), len(payload))
+	}
+	if gotCL := rec.Header().Get("Content-Length"); gotCL != "" && gotCL != strconv.Itoa(len(payload)) {
+		t.Fatalf("unexpected Content-Length header %q, want %d", gotCL, len(payload))
+	}
+	var decoded struct {
+		CascadeID string `json:"cascadeId"`
+		Tail      string `json:"tail"`
+		Blob      string `json:"blob"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &decoded); err != nil {
+		t.Fatalf("large response was not valid JSON: %v", err)
+	}
+	if decoded.CascadeID != "cid-huge" || decoded.Tail != "end-sentinel" || len(decoded.Blob) != len(bigBlob) {
+		t.Fatalf("decoded payload mismatch: cid=%q tail=%q blobLen=%d", decoded.CascadeID, decoded.Tail, len(decoded.Blob))
+	}
+}
+
+func TestHubDiagnosticsLogsPinnedLocallyWithOptionalNodeOverride(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+
+	m1 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/gateway/diagnostics/logs" {
+			writeJSON(w, http.StatusOK, map[string]any{
+				"gateway_name": "RemoteM1",
+				"lines":        []string{"remote-log-line"},
+			})
+			return
+		}
+		if r.URL.Path == "/gateway/status" {
+			writeJSON(w, http.StatusOK, proxy.GatewayStatus{Status: "connected", GatewayName: "RemoteM1"})
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer m1.Close()
+
+	localMux := http.NewServeMux()
+	localMux.HandleFunc("/gateway/diagnostics/logs", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"gateway_name": "HeadlessHub",
+			"lines":        []string{"hub-local-log-line"},
+		})
+	})
+
+	h, err := NewHub(Options{
+		HubID:            "hub-diag",
+		HubName:          "HeadlessHub",
+		Headless:         true,
+		DataDir:          t.TempDir(),
+		StaticNodes:      []string{"m1=" + m1.URL},
+		DisableDiscovery: true,
+		Inspector:        &stubInspector{healthy: false},
+	})
+	if err != nil {
+		t.Fatalf("NewHub: %v", err)
+	}
+	defer h.Stop()
+	handler := h.WrapHandler(localMux)
+
+	// 1. Default request in headless Hub mode MUST stay on local Hub (not routed to m1).
+	recLocal := httptest.NewRecorder()
+	handler.ServeHTTP(recLocal, httptest.NewRequest(http.MethodGet, "/gateway/diagnostics/logs?lines=50", nil))
+	if recLocal.Code != http.StatusOK {
+		t.Fatalf("local diagnostics logs failed: %d %s", recLocal.Code, recLocal.Body.String())
+	}
+	if !strings.Contains(recLocal.Body.String(), `"HeadlessHub"`) || strings.Contains(recLocal.Body.String(), `"RemoteM1"`) {
+		t.Fatalf("expected Hub local diagnostics logs, got: %s", recLocal.Body.String())
+	}
+
+	// 2. Explicit ?node=m1 forwards to remote node m1.
+	recRemote := httptest.NewRecorder()
+	handler.ServeHTTP(recRemote, httptest.NewRequest(http.MethodGet, "/gateway/diagnostics/logs?node=m1", nil))
+	if recRemote.Code != http.StatusOK {
+		t.Fatalf("remote diagnostics logs failed: %d %s", recRemote.Code, recRemote.Body.String())
+	}
+	if !strings.Contains(recRemote.Body.String(), `"RemoteM1"`) {
+		t.Fatalf("expected remote node logs for ?node=m1, got: %s", recRemote.Body.String())
+	}
+
+	// 3. Explicit unknown node returns 503 instead of silently falling back.
+	recMissing := httptest.NewRecorder()
+	handler.ServeHTTP(recMissing, httptest.NewRequest(http.MethodGet, "/gateway/diagnostics/logs?node=missing-node", nil))
+	if recMissing.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 for unknown ?node=, got %d %s", recMissing.Code, recMissing.Body.String())
 	}
 }

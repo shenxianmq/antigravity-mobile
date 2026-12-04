@@ -223,6 +223,140 @@ test("repairMermaid quotes bare subgraph titles and nested-paren node labels wit
   );
 });
 
+test("renderAllMermaidDiagrams pre-parses before render and cleans leaked Mermaid 10.9.1 error nodes on retry/failure", async () => {
+  const raw = [
+    "flowchart TD",
+    "  subgraph Container 1: 40ft FCL (4,000 Gallons)",
+    "    A[190-061G Matte: 2,000 G (1 batch / 11 pallets)]",
+    "  end",
+  ].join("\n");
+
+  function createHarness(mermaidMock) {
+    const domNodes = new Map();
+    const removedIds = [];
+    const targetAttrs = new Map([
+      ["data-processed", "false"],
+      ["data-raw-code", encodeURIComponent(raw)],
+    ]);
+    const target = {
+      isConnected: true,
+      innerHTML: "",
+      getAttribute: (k) => targetAttrs.get(k) ?? null,
+      setAttribute: (k, v) => targetAttrs.set(k, String(v)),
+    };
+    const fakeDoc = {
+      querySelectorAll: (sel) => (sel.includes("mermaid-render-target") ? [target] : []),
+      getElementById: (id) => domNodes.get(id) ?? null,
+    };
+    const leakErrorNode = (id) => {
+      domNodes.set("d" + id, {
+        id: "d" + id,
+        remove() {
+          removedIds.push("d" + id);
+          domNodes.delete("d" + id);
+        },
+      });
+    };
+    const ctx = {
+      window: {
+        location: { origin: "http://localhost:8080" },
+        matchMedia: () => ({ matches: false }),
+      },
+      location: { origin: "http://localhost:8080", host: "localhost:8080" },
+      document: fakeDoc,
+      DOMParser: class {
+        parseFromString(str) {
+          return {
+            querySelector: () => ({
+              tagName: "svg",
+              attributes: [],
+              outerHTML: str,
+              querySelectorAll: () => [],
+            }),
+          };
+        }
+      },
+      mermaid: mermaidMock(leakErrorNode),
+      fetch: () => Promise.resolve({ json: () => Promise.resolve({}) }),
+      URL,
+      URLSearchParams,
+      console,
+      setTimeout,
+      Map,
+      Set,
+      Object,
+      Array,
+      String,
+      Number,
+      Boolean,
+      RegExp,
+      Math,
+      Date,
+      Promise,
+      Error,
+      decodeURIComponent,
+      encodeURIComponent,
+    };
+    vm.runInNewContext(mediaSource, ctx, { filename: "web/js/media.js" });
+    return { ctx, target, domNodes, removedIds };
+  }
+
+  // Case 1: mermaid.parse catches raw syntax error before mermaid.render, so render is only called once with repaired code
+  const renderCalls1 = [];
+  const h1 = createHarness(() => ({
+    initialize() {},
+    async parse(code) {
+      if (code.includes("subgraph Container 1:")) throw new Error("Syntax error in text");
+      return true;
+    },
+    async render(id, code) {
+      renderCalls1.push({ id, code });
+      return { svg: "<svg><g>ok</g></svg>" };
+    },
+  }));
+  await h1.ctx.renderAllMermaidDiagrams(h1.ctx.document);
+  assert.equal(renderCalls1.length, 1, "mermaid.render should only be called once with repaired syntax");
+  assert.ok(renderCalls1[0].code.includes('subgraph "Container 1: 40ft FCL (4,000 Gallons)"'));
+  assert.equal(h1.domNodes.size, 0, "no leaked error nodes in DOM");
+  assert.equal(h1.target.innerHTML, "<svg><g>ok</g></svg>");
+
+  // Case 2: mermaid.render throws on first attempt (e.g. draw failure without parse) and leaks #d<id> before retry succeeds
+  const renderCalls2 = [];
+  const h2 = createHarness((leakErrorNode) => ({
+    initialize() {},
+    async render(id, code) {
+      renderCalls2.push({ id, code });
+      if (renderCalls2.length === 1) {
+        leakErrorNode(id);
+        throw new Error("Syntax error in text");
+      }
+      return { svg: "<svg><g>repaired-ok</g></svg>" };
+    },
+  }));
+  await h2.ctx.renderAllMermaidDiagrams(h2.ctx.document);
+  assert.equal(renderCalls2.length, 2, "should retry once with repaired code");
+  assert.equal(h2.domNodes.size, 0, "leaked #d<firstId> error SVG must be removed before/after retry");
+  assert.ok(h2.removedIds.includes("d" + renderCalls2[0].id));
+  assert.equal(h2.target.innerHTML, "<svg><g>repaired-ok</g></svg>");
+
+  // Case 3: both first attempt and retry fail -> both leaked #d<uniqueId> and #d<retryId> must be cleaned up
+  const renderCalls3 = [];
+  const h3 = createHarness((leakErrorNode) => ({
+    initialize() {},
+    async render(id) {
+      renderCalls3.push(id);
+      leakErrorNode(id);
+      throw new Error("Fatal draw error");
+    },
+  }));
+  await h3.ctx.renderAllMermaidDiagrams(h3.ctx.document);
+  assert.equal(renderCalls3.length, 2);
+  assert.equal(h3.domNodes.size, 0, "both leaked error SVGs must be cleaned up when retry also fails");
+  assert.ok(h3.removedIds.includes("d" + renderCalls3[0]));
+  assert.ok(h3.removedIds.includes("d" + renderCalls3[1]));
+  assert.match(h3.target.innerHTML, /class="mermaid-error"/);
+});
+
 function loadMediaRuntimeWithKatex() {
   const katexSource = fs.readFileSync(path.join(__dirname, "js", "vendor", "katex", "katex.min.js"), "utf8");
   const mhchemSource = fs.readFileSync(path.join(__dirname, "js", "vendor", "katex", "mhchem.min.js"), "utf8");
@@ -336,6 +470,117 @@ test("KaTeX strips \\label commands and ignores unformatted shell variables", ()
   const mixed = katexMedia.renderMarkdown("检查$HOME与$PATH，第 $n$th 项满足 $x_1 + x_2 = \\frac{a+b}{c+d}$。");
   assert.ok(mixed.includes("$HOME与$PATH"), `shell variables in mixed sentence must stay literal, got: ${mixed}`);
   assert.match(mixed, /<span class="math-inline katex-inline"><span class="katex">/);
+});
+
+test("Desktop Web power tools safely hooks iframe srcdoc & allow=clipboard-write without literal </script", () => {
+  const desktopSource = fs.readFileSync(
+    path.join(__dirname, "..", "internal", "proxy", "desktop_power_tools.js"),
+    "utf8"
+  );
+  assert.ok(
+    !desktopSource.toLowerCase().includes("</script"),
+    "desktop_power_tools.js is embedded inline inside <script> in HandleDesktopIndex and must never contain literal </script"
+  );
+
+  let storedSrcdoc = "";
+  const attrs = new Map();
+  class FakeElement {
+    constructor(tagName) {
+      this.tagName = tagName;
+    }
+    getAttribute(k) {
+      return attrs.get(k.toLowerCase()) ?? null;
+    }
+    setAttribute(k, v) {
+      attrs.set(k.toLowerCase(), String(v));
+    }
+  }
+  class FakeIframe extends FakeElement {
+    constructor() {
+      super("IFRAME");
+    }
+  }
+  Object.defineProperty(FakeIframe.prototype, "srcdoc", {
+    configurable: true,
+    enumerable: true,
+    get() {
+      return storedSrcdoc;
+    },
+    set(v) {
+      storedSrcdoc = String(v);
+    },
+  });
+
+  const winListeners = [];
+  const ctx = {
+    window: {
+      __MGY_DESKTOP_LANG__: "zh",
+      isSecureContext: false,
+      location: { pathname: "/", href: "http://192.168.1.10:8080/" },
+      addEventListener(type, fn) {
+        winListeners.push({ type, fn });
+      },
+      matchMedia: () => ({ matches: true }),
+    },
+    document: {
+      readyState: "loading",
+      hidden: false,
+      addEventListener() {},
+      querySelectorAll: () => [],
+      getElementById: () => null,
+    },
+    localStorage: { getItem: () => null, setItem() {} },
+    Element: FakeElement,
+    HTMLIFrameElement: FakeIframe,
+    MutationObserver: class { observe() {} disconnect() {} },
+    fetch: () => Promise.resolve({ ok: true, json: () => Promise.resolve({}) }),
+    URL,
+    URLSearchParams,
+    Promise,
+    Object,
+    Array,
+    String,
+    Number,
+    Boolean,
+    RegExp,
+    Math,
+    Date,
+    Map,
+    Set,
+    Error,
+    console,
+    setTimeout,
+    clearTimeout,
+    setInterval: () => 0,
+    clearInterval() {},
+  };
+  ctx.window.Element = FakeElement;
+  ctx.window.HTMLIFrameElement = FakeIframe;
+  ctx.globalThis = ctx.window;
+
+  vm.runInNewContext(desktopSource, ctx, { filename: "internal/proxy/desktop_power_tools.js" });
+
+  // 1. UCb interactive HTML artifact (unsafe-inline CSP) -> gets allow="clipboard-write" and bridge right after CSP meta
+  const frame = new FakeIframe();
+  frame.srcdoc = `<!DOCTYPE html><html class="dark"><head><meta http-equiv="Content-Security-Policy" content="script-src 'unsafe-inline' https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js; frame-src 'none'"><title>Vnext2 Blueprint</title></head><body><button onclick="copyBallot()">一键复制拍板结论</button></body></html>`;
+  assert.equal(frame.getAttribute("allow"), "clipboard-write");
+  assert.ok(storedSrcdoc.includes('<script id="mgy-iframe-clipboard-bridge">'));
+  assert.ok(
+    storedSrcdoc.indexOf('http-equiv="Content-Security-Policy"') <
+      storedSrcdoc.indexOf('id="mgy-iframe-clipboard-bridge"'),
+    "bridge script must appear after CSP meta tag"
+  );
+
+  // 2. Nonce-protected CSP -> preserves nonce attribute on injected script
+  storedSrcdoc = "";
+  frame.srcdoc = `<!DOCTYPE html><html><head><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-abc123XYZ'"></head><body></body></html>`;
+  assert.ok(storedSrcdoc.includes('<script id="mgy-iframe-clipboard-bridge" nonce="abc123XYZ">'));
+
+  // 3. Scriptless sandbox (default-src 'none' without script-src) -> skipped cleanly without CSP violation
+  storedSrcdoc = "";
+  const strictHtml = `<!DOCTYPE html><html><head><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'"></head><body>static</body></html>`;
+  frame.srcdoc = strictHtml;
+  assert.equal(storedSrcdoc, strictHtml);
 });
 
 test("PWA HTML artifact & <agent-embed> inject clipboard-write permission and non-HTTPS / sandboxed clipboard bridge", async () => {
@@ -465,115 +710,4 @@ test("PWA HTML artifact & <agent-embed> inject clipboard-write permission and no
   assert.equal(sandboxPosted.length, 1);
   assert.equal(sandboxPosted[0].text, "sandbox fallback payload");
   assert.equal(sandboxPosted[0].syncCopied, false);
-});
-
-test("Desktop Web power tools safely hooks iframe srcdoc & allow=clipboard-write without literal </script", () => {
-  const desktopSource = fs.readFileSync(
-    path.join(__dirname, "..", "internal", "proxy", "desktop_power_tools.js"),
-    "utf8"
-  );
-  assert.ok(
-    !desktopSource.toLowerCase().includes("</script"),
-    "desktop_power_tools.js is embedded inline inside <script> in HandleDesktopIndex and must never contain literal </script"
-  );
-
-  let storedSrcdoc = "";
-  const attrs = new Map();
-  class FakeElement {
-    constructor(tagName) {
-      this.tagName = tagName;
-    }
-    getAttribute(k) {
-      return attrs.get(k.toLowerCase()) ?? null;
-    }
-    setAttribute(k, v) {
-      attrs.set(k.toLowerCase(), String(v));
-    }
-  }
-  class FakeIframe extends FakeElement {
-    constructor() {
-      super("IFRAME");
-    }
-  }
-  Object.defineProperty(FakeIframe.prototype, "srcdoc", {
-    configurable: true,
-    enumerable: true,
-    get() {
-      return storedSrcdoc;
-    },
-    set(v) {
-      storedSrcdoc = String(v);
-    },
-  });
-
-  const winListeners = [];
-  const ctx = {
-    window: {
-      __MGY_DESKTOP_LANG__: "zh",
-      isSecureContext: false,
-      location: { pathname: "/", href: "http://192.168.1.10:8080/" },
-      addEventListener(type, fn) {
-        winListeners.push({ type, fn });
-      },
-      matchMedia: () => ({ matches: true }),
-    },
-    document: {
-      readyState: "loading",
-      hidden: false,
-      addEventListener() {},
-      querySelectorAll: () => [],
-      getElementById: () => null,
-    },
-    localStorage: { getItem: () => null, setItem() {} },
-    Element: FakeElement,
-    HTMLIFrameElement: FakeIframe,
-    MutationObserver: class { observe() {} disconnect() {} },
-    fetch: () => Promise.resolve({ ok: true, json: () => Promise.resolve({}) }),
-    URL,
-    URLSearchParams,
-    Promise,
-    Object,
-    Array,
-    String,
-    Number,
-    Boolean,
-    RegExp,
-    Math,
-    Date,
-    Map,
-    Set,
-    Error,
-    console,
-    setTimeout,
-    clearTimeout,
-    setInterval: () => 0,
-    clearInterval() {},
-  };
-  ctx.window.Element = FakeElement;
-  ctx.window.HTMLIFrameElement = FakeIframe;
-  ctx.globalThis = ctx.window;
-
-  vm.runInNewContext(desktopSource, ctx, { filename: "internal/proxy/desktop_power_tools.js" });
-
-  // 1. UCb interactive HTML artifact (unsafe-inline CSP) -> gets allow="clipboard-write" and bridge right after CSP meta
-  const frame = new FakeIframe();
-  frame.srcdoc = `<!DOCTYPE html><html class="dark"><head><meta http-equiv="Content-Security-Policy" content="script-src 'unsafe-inline' https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js; frame-src 'none'"><title>Vnext2 Blueprint</title></head><body><button onclick="copyBallot()">一键复制拍板结论</button></body></html>`;
-  assert.equal(frame.getAttribute("allow"), "clipboard-write");
-  assert.ok(storedSrcdoc.includes('<script id="mgy-iframe-clipboard-bridge">'));
-  assert.ok(
-    storedSrcdoc.indexOf('http-equiv="Content-Security-Policy"') <
-      storedSrcdoc.indexOf('id="mgy-iframe-clipboard-bridge"'),
-    "bridge script must appear after CSP meta tag"
-  );
-
-  // 2. Nonce-protected CSP -> preserves nonce attribute on injected script
-  storedSrcdoc = "";
-  frame.srcdoc = `<!DOCTYPE html><html><head><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-abc123XYZ'"></head><body></body></html>`;
-  assert.ok(storedSrcdoc.includes('<script id="mgy-iframe-clipboard-bridge" nonce="abc123XYZ">'));
-
-  // 3. Scriptless sandbox (default-src 'none' without script-src) -> skipped cleanly without CSP violation
-  storedSrcdoc = "";
-  const strictHtml = `<!DOCTYPE html><html><head><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'"></head><body>static</body></html>`;
-  frame.srcdoc = strictHtml;
-  assert.equal(storedSrcdoc, strictHtml);
 });

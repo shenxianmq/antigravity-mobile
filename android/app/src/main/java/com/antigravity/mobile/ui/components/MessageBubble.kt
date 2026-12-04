@@ -21,6 +21,7 @@ import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Undo
 import androidx.compose.material.icons.filled.UnfoldLess
 import androidx.compose.material.icons.filled.SubdirectoryArrowLeft
+import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material.icons.filled.UnfoldMore
 import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material.icons.filled.Warning
@@ -31,6 +32,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.getValue
@@ -68,6 +71,8 @@ import coil.compose.AsyncImagePainter
 import coil.compose.SubcomposeAsyncImage
 import coil.compose.SubcomposeAsyncImageContent
 import coil.request.ImageRequest
+import com.antigravity.mobile.data.service.AIAssistCache
+import com.antigravity.mobile.data.service.AIAssistTranslateItem
 import com.antigravity.mobile.data.service.ApiClient
 import android.graphics.Bitmap
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -213,6 +218,19 @@ fun MessageBubble(
             attemptInfo != null -> "ERROR · 尝试 %1\$d/%2\$d".loc(attemptInfo.first, attemptInfo.second)
             else -> "ERROR"
         }
+        val guidedBubble = remember(message.errorKind, errText) {
+            com.antigravity.mobile.data.service.ErrorDiagnostics.diagnoseChatBubbleError(message.errorKind, errText)
+        }
+        if (guidedBubble != null) {
+            GuidedBubbleErrorCard(
+                guide = guidedBubble,
+                badgeText = badgeText,
+                rawContent = errText,
+                onStartNewSessionClick = onStartNewSessionClick,
+                modifier = modifier
+            )
+            return
+        }
         val titleText = when {
             attemptInfo != null && attemptInfo.first > 1 -> "执行遇到错误 (已重试 %d 次)".loc(attemptInfo.first)
             else -> "执行遇到错误".loc
@@ -264,7 +282,7 @@ fun MessageBubble(
                                 .padding(horizontal = 6.dp, vertical = 2.dp)
                         ) {
                             Text(
-                                text = badgeText.uppercase(),
+                                text = com.antigravity.mobile.ui.util.L10n.uppercaseUi(badgeText),
                                 color = colors.accentRed,
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.Bold,
@@ -421,14 +439,10 @@ fun MessageBubble(
                             if (onImageGroupClick != null) {
                                 onImageGroupClick(allUserImages, index)
                             } else {
-                                val fallbackBmp = item.bitmap ?: item.bytes?.let { b ->
-                                    try {
-                                        val opts = BitmapFactory.Options().apply {
-                                            if (b.size > 2 * 1024 * 1024) inSampleSize = 2
-                                        }
-                                        BitmapFactory.decodeByteArray(b, 0, b.size, opts)
-                                    } catch (_: Exception) { null }
-                                }
+                                val fallbackBmp = item.bitmap ?: com.antigravity.mobile.ui.util.ImageDecodeSafety.safeDecodeBitmapBytes(
+                                    bytes = item.bytes,
+                                    maxDimension = com.antigravity.mobile.ui.util.ImageDecodeSafety.DEFAULT_PREVIEW_MAX_DIM
+                                )
                                 onImageClick?.invoke(item.url, fallbackBmp)
                             }
                         }
@@ -973,7 +987,61 @@ fun MessageBubble(
             }
         } else {
             val hasArtifacts = !message.artifacts.isNullOrEmpty()
-            if (displayText.isNotBlank() || hasArtifacts) {
+            val standaloneAgentImages = remember(message.imageUrls, displayText, urlResolver) {
+                val raw = message.imageUrls?.filter { it.isNotBlank() && FileIconResolver.isImage(it) }.orEmpty()
+                if (raw.isEmpty()) emptyList()
+                else raw.filter { u ->
+                    val fname = u.substringAfterLast('/').substringBefore('?')
+                    !displayText.contains(u) && (fname.isBlank() || !displayText.contains(fname))
+                }.map { u -> ImageViewerItem(url = urlResolver?.invoke(u) ?: u) }
+            }
+            if (displayText.isNotBlank() || hasArtifacts || standaloneAgentImages.isNotEmpty()) {
+                val aiAssistStatus by AIAssistCache.statusFlow.collectAsState()
+                val contentTranslateActive = AIAssistCache.isAnyContentTranslateActive(aiAssistStatus)
+                val currentCascadeId = LocalCurrentCascadeId.current
+                var translatedAgentContent by remember(message.id, displayText, contentTranslateActive) {
+                    mutableStateOf(
+                        if (!isStreaming && contentTranslateActive && displayText.isNotBlank()) {
+                            AIAssistCache.cachedMarkdownProseTranslation(
+                                raw = displayText,
+                                sourceModule = "android.agent_reply",
+                                cascadeId = currentCascadeId
+                            )
+                        } else {
+                            null
+                        }
+                    )
+                }
+                var showOriginalAgentContent by remember(message.id) { mutableStateOf(false) }
+
+                LaunchedEffect(message.id, isStreaming, displayText, contentTranslateActive, currentCascadeId) {
+                    if (!isStreaming && contentTranslateActive && displayText.isNotBlank()) {
+                        val cached = AIAssistCache.cachedMarkdownProseTranslation(
+                            raw = displayText,
+                            sourceModule = "android.agent_reply",
+                            cascadeId = currentCascadeId
+                        )
+                        if (!cached.isNullOrBlank()) {
+                            translatedAgentContent = cached
+                        }
+                        val translated = AIAssistCache.translateMarkdownProseOnDemand(
+                            raw = displayText,
+                            sourceModule = "android.agent_reply",
+                            cascadeId = currentCascadeId
+                        )
+                        if (!translated.isNullOrBlank()) {
+                            translatedAgentContent = translated
+                        }
+                    }
+                }
+
+                val hasTranslatedAgentContent = !isStreaming && contentTranslateActive && !translatedAgentContent.isNullOrBlank()
+                val effectiveAgentText = if (hasTranslatedAgentContent && !showOriginalAgentContent) {
+                    translatedAgentContent!!
+                } else {
+                    displayText
+                }
+
                 // Agent Bubble: Card background, textPrimary, 18.dp radius with subtle soft shadow
                 // 非流式状态下：长按文字直接原位选字；长按气泡边缘或文字行尾空白处弹出菜单（菜单内仍保留「选择文本」兜底）
                 var showAgentMenu by remember { mutableStateOf(false) }
@@ -1001,7 +1069,7 @@ fun MessageBubble(
                         if (allowDirectSelection) {
                             BlankLongPressHost(onBlankLongPress = { showAgentMenu = true }) {
                                 MarkdownContentView(
-                                    content = displayText,
+                                    content = effectiveAgentText,
                                     onPlanClick = onPlanClick,
                                     urlResolver = urlResolver,
                                     onImageClick = { url -> onImageClick?.invoke(url, null) },
@@ -1011,7 +1079,7 @@ fun MessageBubble(
                             }
                         } else {
                             MarkdownContentView(
-                                content = displayText,
+                                content = effectiveAgentText,
                                 onPlanClick = onPlanClick,
                                 urlResolver = urlResolver,
                                 onImageClick = { url -> onImageClick?.invoke(url, null) },
@@ -1025,20 +1093,79 @@ fun MessageBubble(
                         )
                     }
 
+                    if (standaloneAgentImages.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            standaloneAgentImages.forEachIndexed { idx, imgItem ->
+                                val rawUrl = imgItem.url.orEmpty()
+                                val previewUrl = remember(rawUrl) {
+                                    ApiClient.withImagePreview(rawUrl, ApiClient.IMAGE_PREVIEW_THUMB)
+                                }
+                                val cacheKey = remember(previewUrl) { ApiClient.mediaCacheKey(previewUrl) }
+                                Box(
+                                    modifier = Modifier
+                                        .size(width = 148.dp, height = 112.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .border(0.5.dp, colors.border, RoundedCornerShape(12.dp))
+                                        .clickable {
+                                            if (onImageGroupClick != null) {
+                                                onImageGroupClick(standaloneAgentImages, idx)
+                                            } else {
+                                                onImageClick?.invoke(imgItem.url, null)
+                                            }
+                                        }
+                                ) {
+                                    SubcomposeAsyncImage(
+                                        model = ImageRequest.Builder(context)
+                                            .data(previewUrl)
+                                            .diskCacheKey(cacheKey)
+                                            .memoryCacheKey(cacheKey)
+                                            .crossfade(true)
+                                            .build(),
+                                        contentDescription = "Agent image",
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                }
+                            }
+                        }
+                    }
+
                     DropdownMenu(
                         expanded = showAgentMenu,
                         onDismissRequest = { showAgentMenu = false },
                         containerColor = colors.surface
                     ) {
                         if (displayText.isNotBlank()) {
+                            if (hasTranslatedAgentContent) {
+                                DropdownMenuItem(
+                                    text = { Text(if (showOriginalAgentContent) "查看译文".loc else "查看原文".loc) },
+                                    leadingIcon = {
+                                        Icon(
+                                            Icons.Default.Translate,
+                                            contentDescription = if (showOriginalAgentContent) "查看译文".loc else "查看原文".loc,
+                                            tint = colors.accentIndigo
+                                        )
+                                    },
+                                    onClick = {
+                                        showAgentMenu = false
+                                        showOriginalAgentContent = !showOriginalAgentContent
+                                    }
+                                )
+                                HorizontalDivider(color = colors.border.copy(alpha = 0.4f))
+                            }
                             if (onInsertToParentClick != null) {
                                 DropdownMenuItem(
                                     text = { Text("插入主对话".loc) },
                                     leadingIcon = { Icon(Icons.Default.SubdirectoryArrowLeft, contentDescription = "插入主对话".loc) },
                                     onClick = {
                                         showAgentMenu = false
-                                        val plain = MarkdownPlainText.convert(displayText)
-                                        onInsertToParentClick(plain.ifEmpty { displayText })
+                                        val plain = MarkdownPlainText.convert(effectiveAgentText)
+                                        onInsertToParentClick(plain.ifEmpty { effectiveAgentText })
                                     }
                                 )
                                 HorizontalDivider(color = colors.border.copy(alpha = 0.4f))
@@ -1052,8 +1179,8 @@ fun MessageBubble(
                                     leadingIcon = { Icon(Icons.Default.VolumeUp, contentDescription = "语音播报".loc) },
                                     onClick = {
                                         showAgentMenu = false
-                                        val plain = MarkdownPlainText.convert(displayText)
-                                        onNarrateClick?.invoke(plain.ifEmpty { displayText })
+                                        val plain = MarkdownPlainText.convert(effectiveAgentText)
+                                        onNarrateClick?.invoke(plain.ifEmpty { effectiveAgentText })
                                     }
                                 )
                                 HorizontalDivider(color = colors.border.copy(alpha = 0.4f))
@@ -1076,8 +1203,8 @@ fun MessageBubble(
                                         leadingIcon = { Icon(Icons.AutoMirrored.Outlined.LiveHelp, contentDescription = "旁路快问".loc) },
                                         onClick = {
                                             showAgentMenu = false
-                                            val plain = MarkdownPlainText.convert(displayText)
-                                            onAskBtwClick(message.stepIndex, plain.ifEmpty { displayText })
+                                            val plain = MarkdownPlainText.convert(effectiveAgentText)
+                                            onAskBtwClick(message.stepIndex, plain.ifEmpty { effectiveAgentText })
                                         }
                                     )
                                 }
@@ -1089,8 +1216,8 @@ fun MessageBubble(
                                 leadingIcon = { Icon(Icons.Default.SelectAll, contentDescription = "选择文本".loc) },
                                 onClick = {
                                     showAgentMenu = false
-                                    val plain = MarkdownPlainText.convert(displayText)
-                                    textSelectionContent = plain.ifEmpty { displayText }
+                                    val plain = MarkdownPlainText.convert(effectiveAgentText)
+                                    textSelectionContent = plain.ifEmpty { effectiveAgentText }
                                 }
                             )
                             DropdownMenuItem(
@@ -1098,8 +1225,8 @@ fun MessageBubble(
                                 leadingIcon = { Icon(Icons.Default.ContentCopy, contentDescription = "复制全文".loc) },
                                 onClick = {
                                     showAgentMenu = false
-                                    val plain = MarkdownPlainText.convert(displayText)
-                                    copyAll(plain.ifEmpty { displayText })
+                                    val plain = MarkdownPlainText.convert(effectiveAgentText)
+                                    copyAll(plain.ifEmpty { effectiveAgentText })
                                 }
                             )
                             if (onExportMarkdownClick != null) {
@@ -1117,7 +1244,7 @@ fun MessageBubble(
                                 leadingIcon = { Icon(Icons.Default.Share, contentDescription = "分享长图".loc) },
                                 onClick = {
                                     showAgentMenu = false
-                                    shareCardRequest = ShareCardRequest(displayText, false, emptyList())
+                                    shareCardRequest = ShareCardRequest(effectiveAgentText, false, emptyList())
                                 }
                             )
                         }
@@ -1140,8 +1267,8 @@ fun MessageBubble(
                                 .clip(RoundedCornerShape(999.dp))
                                 .background(colors.accentIndigo.copy(alpha = 0.10f))
                                 .clickable {
-                                    val plain = MarkdownPlainText.convert(displayText)
-                                    onInsertToParentClick(plain.ifEmpty { displayText })
+                                    val plain = MarkdownPlainText.convert(effectiveAgentText)
+                                    onInsertToParentClick(plain.ifEmpty { effectiveAgentText })
                                 }
                                 .padding(horizontal = 10.dp, vertical = 5.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -1178,8 +1305,60 @@ fun ArtifactPreviewCard(
 ) {
     val colors = AntigravityTheme.colors
     val haptic = rememberHaptic()
+    val aiAssistStatus by AIAssistCache.statusFlow.collectAsState()
+    val contentTranslateActive = AIAssistCache.isAnyContentTranslateActive(aiAssistStatus)
+    val currentCascadeId = LocalCurrentCascadeId.current
     val isVideo = com.antigravity.mobile.data.service.FileIconResolver.isVideo(artifact.title) ||
         com.antigravity.mobile.data.service.FileIconResolver.isVideo(artifact.uri)
+
+    val rawTitle = artifact.title.trim()
+    val rawSummary = artifact.summary?.trim().orEmpty()
+    var translatedTitle by remember(artifact.uri, rawTitle, contentTranslateActive) {
+        mutableStateOf(
+            if (contentTranslateActive && rawTitle.isNotEmpty()) {
+                AIAssistCache.cachedStepDetailTranslation("artifact", rawTitle)
+            } else null
+        )
+    }
+    var translatedSummary by remember(artifact.uri, rawSummary, contentTranslateActive) {
+        mutableStateOf(
+            if (contentTranslateActive && rawSummary.isNotEmpty()) {
+                AIAssistCache.cachedStepDetailTranslation("artifact", rawSummary)
+            } else null
+        )
+    }
+
+    LaunchedEffect(artifact.uri, rawTitle, rawSummary, contentTranslateActive, currentCascadeId) {
+        if (!contentTranslateActive) return@LaunchedEffect
+        val reqItems = buildList {
+            if (rawTitle.isNotEmpty() && AIAssistCache.needsStepDetailTranslation(rawTitle)) {
+                add(AIAssistTranslateItem(id = "title", kind = "artifact", text = rawTitle))
+            }
+            if (rawSummary.isNotEmpty() && AIAssistCache.needsStepDetailTranslation(rawSummary)) {
+                add(AIAssistTranslateItem(id = "summary", kind = "artifact", text = rawSummary))
+            }
+        }
+        if (reqItems.isEmpty()) return@LaunchedEffect
+        val map = AIAssistCache.translateStepDetailsOnDemand(
+            items = reqItems,
+            sourceModule = "android.artifact_card",
+            cascadeId = currentCascadeId,
+            allowAnyContentGate = true
+        )
+        map["title"]?.takeIf { it.isNotBlank() }?.let { translatedTitle = it }
+        map["summary"]?.takeIf { it.isNotBlank() }?.let { translatedSummary = it }
+    }
+
+    val resolvedTitle = when {
+        rawTitle.isEmpty() -> if (isVideo) "MP4 视频".loc else "文档详情".loc
+        contentTranslateActive -> translatedTitle ?: AIAssistCache.cachedStepDetailTranslation("artifact", rawTitle) ?: rawTitle
+        else -> rawTitle
+    }
+    val resolvedSummary = when {
+        rawSummary.isEmpty() -> null
+        contentTranslateActive -> translatedSummary ?: AIAssistCache.cachedStepDetailTranslation("artifact", rawSummary) ?: rawSummary
+        else -> rawSummary
+    }
 
     Column(
         modifier = modifier
@@ -1205,7 +1384,7 @@ fun ArtifactPreviewCard(
                 fontSize = 15.sp
             )
             Text(
-                text = artifact.title.ifBlank { if (isVideo) "MP4 视频".loc else "文档详情".loc },
+                text = resolvedTitle,
                 color = colors.textPrimary,
                 fontSize = 14.sp,
                 fontWeight = FontWeight.SemiBold,
@@ -1230,9 +1409,9 @@ fun ArtifactPreviewCard(
         }
 
         // Summary text if present
-        if (!artifact.summary.isNullOrBlank()) {
+        if (!resolvedSummary.isNullOrBlank()) {
             Text(
-                text = artifact.summary,
+                text = resolvedSummary,
                 color = colors.textSecondary,
                 fontSize = 12.5.sp,
                 lineHeight = 17.5.sp

@@ -16,6 +16,7 @@ public final class CommitSlidePickerState {
         case .zhHans: return ["提交并推送", "仅本地提交"]
         case .zhHant: return ["提交並推送", "僅本機提交"]
         case .ja: return ["コミットしてプッシュ", "ローカルコミットのみ"]
+        case .tr: return ["Commit ve Push", "Yalnızca Commit"]
         case .en: return ["Commit and Push", "Commit Only"]
         }
     }
@@ -175,9 +176,7 @@ public struct CommitSlidePickerOverlay: View {
                                 RoundedRectangle(cornerRadius: 8, style: .continuous)
                                     .stroke(isHovered ? Color.primary.opacity(0.25) : Color.clear, lineWidth: 1)
                             )
-                            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                         }
-                        .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                         .buttonStyle(.plain)
                     }
                 }

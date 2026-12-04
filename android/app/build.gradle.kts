@@ -48,8 +48,8 @@ android {
         applicationId = "com.antigravity.mobile"
         minSdk = 26
         targetSdk = 36
-        versionCode = 53
-        versionName = "1.3.0"
+        versionCode = 60
+        versionName = "1.3.2-beta.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -96,6 +96,7 @@ android {
             // - Distinct applicationId to avoid trademark collision & separate Play App Signing.
             // - Zero REQUEST_INSTALL_PACKAGES permission and zero self-update APK installer code.
             // - Zero READ_MEDIA_IMAGES / storage permissions (uses Android system Photo Picker).
+            // - Zero FOREGROUND_SERVICE / FOREGROUND_SERVICE_DATA_SYNC permissions (uses FCM + standard notifications).
             applicationId = "com.ghsaimo.multigravity"
             buildConfigField("boolean", "ENABLE_SELF_UPDATE", "false")
             buildConfigField("boolean", "ENABLE_INLINE_PHOTO_LIBRARY", "false")
@@ -140,6 +141,9 @@ android {
     }
     testOptions {
         unitTests.isReturnDefaultValues = true
+        unitTests.all {
+            it.systemProperty("kotlinx.coroutines.fast.service.loader", "false")
+        }
     }
     lint {
         abortOnError = false
@@ -197,6 +201,14 @@ dependencies {
 
     // In-App Browser (Chrome Custom Tabs)
     implementation("androidx.browser:browser:1.8.0")
+
+    // Hardware-accelerated video compression for oversized video attachments
+    implementation("androidx.media3:media3-common:1.5.1")
+    implementation("androidx.media3:media3-effect:1.5.1")
+    implementation("androidx.media3:media3-transformer:1.5.1")
+
+    // Google Play In-App Review API (strictly play flavor only; direct APK keeps zero Play Core review dependency)
+    "playImplementation"("com.google.android.play:review-ktx:2.0.2")
 
     // Testing
     testImplementation("junit:junit:4.13.2")

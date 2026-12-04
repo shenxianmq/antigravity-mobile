@@ -30,8 +30,11 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.antigravity.mobile.data.model.PairingInfo
 import com.antigravity.mobile.data.service.ApiClient
+import com.antigravity.mobile.data.service.AppReviewManager
 import com.antigravity.mobile.data.service.CacheManager
 import com.antigravity.mobile.data.service.ConnectionManager
+import com.antigravity.mobile.data.service.DemoGateway
+import com.antigravity.mobile.data.service.DraftSyncManager
 import com.antigravity.mobile.data.service.GatewayProfileStore
 import com.antigravity.mobile.data.service.GatewaySwitcher
 import com.antigravity.mobile.data.service.NotificationActionReceiver
@@ -79,6 +82,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var connectionManager: ConnectionManager
     private lateinit var apiClient: ApiClient
     private lateinit var wsClient: StreamWebSocketClient
+    private lateinit var draftSyncManager: DraftSyncManager
 
     private lateinit var pairingViewModel: PairingViewModel
     private lateinit var conversationListViewModel: ConversationListViewModel
@@ -100,16 +104,22 @@ class MainActivity : ComponentActivity() {
     private val pendingDeepLinkPairFlow = MutableStateFlow<PairingInfo?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        com.antigravity.mobile.data.service.DiagnosticLogStore.installCrashHandler(applicationContext)
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
 
         // Initialize Services
         prefs = PreferencesManager(applicationContext)
+        DemoGateway.isEnabled = prefs.isDemoMode
+        if (prefs.isDemoMode) {
+            DemoGateway.reset()
+        }
         gatewayProfileStore = GatewayProfileStore.getOrCreate(applicationContext, prefs)
         connectionManager = ConnectionManager(applicationContext)
         connectionManager.startMonitoring(prefs)
         apiClient = ApiClient(applicationContext, prefs, connectionManager)
         wsClient = StreamWebSocketClient(prefs, connectionManager)
+        draftSyncManager = DraftSyncManager(apiClient, prefs)
         cacheManager = CacheManager(applicationContext)
         val documentCacheManager = com.antigravity.mobile.data.service.DocumentCacheManager(applicationContext)
         gatewayProfileStore.attachRuntimeDependencies(
@@ -119,8 +129,8 @@ class MainActivity : ComponentActivity() {
             apiClient = apiClient,
             wsClient = wsClient
         )
-        // Refresh notification channels with current system locale on every activity creation
-        com.antigravity.mobile.data.service.NotificationChannelManager.createNotificationChannels(applicationContext)
+        // Refresh notification channels & active per-category sound channels on every activity creation
+        com.antigravity.mobile.data.service.NotificationChannelManager.syncSoundChannels(applicationContext, prefs)
         liveActivityManager = com.antigravity.mobile.data.service.LiveActivityNotificationManager.getOrCreate(
             context = applicationContext,
             prefs = prefs,
@@ -135,6 +145,7 @@ class MainActivity : ComponentActivity() {
                 val path = request.url.encodedPath
                 val isGatewayPath = path.startsWith("/api/v1/files/raw") ||
                     path.startsWith("/api/v1/files/zip-entry") ||
+                    path.startsWith("/api/v1/attachments/") ||
                     path.startsWith("/static/")
                 val isTrustedGatewayOrigin = ApiClient.isConfiguredGatewayOrigin(request.url, prefs)
                 if (!token.isNullOrBlank() && isGatewayPath && isTrustedGatewayOrigin && request.header("Authorization") == null) {
@@ -165,17 +176,17 @@ class MainActivity : ComponentActivity() {
             .build()
 
         coil.Coil.setImageLoader(
-            coil.ImageLoader.Builder(this)
+            coil.ImageLoader.Builder(applicationContext)
                 .okHttpClient(coilOkHttpClient)
                 .respectCacheHeaders(false)
                 .memoryCache {
-                    coil.memory.MemoryCache.Builder(this)
+                    coil.memory.MemoryCache.Builder(applicationContext)
                         .maxSizePercent(0.20)
                         .build()
                 }
                 .diskCache {
                     coil.disk.DiskCache.Builder()
-                        .directory(cacheDir.resolve("image_cache"))
+                        .directory(applicationContext.cacheDir.resolve("image_cache"))
                         .maxSizeBytes(100L * 1024L * 1024L)
                         .build()
                 }
@@ -192,12 +203,21 @@ class MainActivity : ComponentActivity() {
             prefs = prefs,
             cacheManager = cacheManager,
             liveActivityManager = liveActivityManager,
-            connectionManager = connectionManager
+            connectionManager = connectionManager,
+            draftSyncManager = draftSyncManager
         )
         pairingViewModel.setPreheatAction {
             conversationListViewModel.loadInitialData()
         }
-        chatViewModel = ChatViewModel(apiClient, wsClient, prefs, documentCacheManager, liveActivityManager, cacheManager).apply {
+        chatViewModel = ChatViewModel(
+            apiClient = apiClient,
+            wsClient = wsClient,
+            prefs = prefs,
+            documentCacheManager = documentCacheManager,
+            liveActivityManager = liveActivityManager,
+            cacheManager = cacheManager,
+            draftSyncManager = draftSyncManager
+        ).apply {
             onConversationUpdated = { item ->
                 conversationListViewModel.upsertConversation(item)
             }
@@ -250,6 +270,7 @@ class MainActivity : ComponentActivity() {
                         nav.popBackStack("conversations", false)
                     }
                     wsClient.disconnect(intentional = true)
+                    draftSyncManager.resetForGatewaySwitch()
                     chatViewModel.resetSession()
                     conversationListViewModel.resetForGatewaySwitch()
                 }
@@ -311,6 +332,13 @@ class MainActivity : ComponentActivity() {
                 val startDestination = if (prefs.isPaired()) "conversations" else "pair"
                 var chatQuotaSheetTab by remember { mutableStateOf<Int?>(null) }
                 var showChatWorkspaceSwitcher by remember { mutableStateOf(false) }
+                var suppressRootBackAfterChatPop by remember { mutableStateOf(false) }
+                LaunchedEffect(suppressRootBackAfterChatPop) {
+                    if (suppressRootBackAfterChatPop) {
+                        kotlinx.coroutines.delay(550L)
+                        suppressRootBackAfterChatPop = false
+                    }
+                }
 
                 androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.fillMaxSize()) {
                 NavHost(
@@ -357,8 +385,18 @@ class MainActivity : ComponentActivity() {
                         PairingScreen(
                             viewModel = pairingViewModel,
                             onLaunchScanner = { launchScannerOrFallback() },
+                            onDemoTapped = {
+                                prefs.enterDemoMode()
+                                conversationListViewModel.onDemoModeEntered()
+                                navController.navigate("conversations") {
+                                    popUpTo("pair") { inclusive = true }
+                                }
+                            },
                             openManualInputSignal = openUnpairedManualSignal,
                             onPairedSuccess = {
+                                draftSyncManager.resetForGatewaySwitch()
+                                draftSyncManager.pullAllOrIncremental(forceFull = true)
+                                AppReviewManager.recordActiveDayIfEligible(this@MainActivity, prefs)
                                 conversationListViewModel.startAutoRefresh()
                                 navController.navigate("conversations") {
                                     popUpTo("pair") { inclusive = true }
@@ -368,6 +406,9 @@ class MainActivity : ComponentActivity() {
                     }
 
                     composable("conversations") {
+                        androidx.activity.compose.BackHandler(enabled = suppressRootBackAfterChatPop) {
+                            // Swallow accidental duplicate Back presses while ChatScreen's popExitTransition settles.
+                        }
                         ConversationListScreen(
                             viewModel = conversationListViewModel,
                             onSelectConversation = { cascadeId, title, isNew, isUnread, status, lastModifiedTime ->
@@ -469,8 +510,11 @@ class MainActivity : ComponentActivity() {
                             initialStatus = status,
                             viewModel = chatViewModel,
                             onNavigateBack = {
-                                conversationListViewModel.reloadFromCache()
-                                navController.popBackStack()
+                                if (navController.currentDestination?.route?.startsWith("chat/") == true) {
+                                    suppressRootBackAfterChatPop = true
+                                    navController.popBackStack()
+                                }
+                                conversationListViewModel.reloadFromCacheAsync()
                             },
                             onOpenSubagent = { sub ->
                                 val subTitle = URLEncoder.encode(sub.displayName, "UTF-8")
@@ -788,9 +832,13 @@ class MainActivity : ComponentActivity() {
                     openChatForShare(draft.id, title, true, ConversationStatus.IDLE, null)
                 },
                 onSelectConversation = { item ->
-                    openChatForShare(item.id, item.displayTitle, false, item.status, item.lastModifiedTime)
+                    openChatForShare(item.id, item.displayTitle, item.isDraft, item.status, item.lastModifiedTime)
                 },
                 onSelectCurrent = {
+                    val currentCid = chatViewModel.uiState.value.cascadeId
+                    if (currentCid.isNotBlank()) {
+                        draftSyncManager.onLocalShareDelivery(currentCid)
+                    }
                     val uris = ShareInbox.deliverableUris(this@MainActivity)
                     if (uris.isNotEmpty()) {
                         chatViewModel.addAttachmentsFromUris(this@MainActivity, uris)
@@ -863,6 +911,9 @@ class MainActivity : ComponentActivity() {
         } catch (e: Exception) {
             Log.w("MainActivity", "Failed to open $cascadeId for shared files: ${e.message}")
             return
+        }
+        if (uris.isNotEmpty() || !pendingText.isNullOrBlank()) {
+            draftSyncManager.onLocalShareDelivery(cascadeId)
         }
         if (uris.isNotEmpty()) {
             chatViewModel.addAttachmentsFromUris(this, uris)
@@ -943,6 +994,7 @@ class MainActivity : ComponentActivity() {
             )
             if (switched) {
                 wsClient.disconnect(intentional = true)
+                draftSyncManager.resetForGatewaySwitch()
                 chatViewModel.resetSession()
                 conversationListViewModel.resetForGatewaySwitch()
             }
@@ -1080,32 +1132,48 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        if (::prefs.isInitialized) {
+            AppReviewManager.attachActivity(this, prefs)
+            if (prefs.isPaired()) {
+                AppReviewManager.recordActiveDayIfEligible(this, prefs)
+                val onListRoute = activeNavController?.currentBackStackEntry?.destination?.route == "conversations"
+                if (onListRoute) {
+                    AppReviewManager.flushBackgroundDelightIfReady()
+                }
+            }
+        }
         if (::liveActivityManager.isInitialized) {
             liveActivityManager.refreshActiveActivitiesNow()
             liveActivityManager.cleanUpOrphanedActivities()
         }
+        if (::connectionManager.isInitialized && ::prefs.isInitialized) {
+            connectionManager.setAppForeground(true, prefs)
+        }
         if (::connectionManager.isInitialized && ::prefs.isInitialized && prefs.isPaired()) {
             connectionManager.noteForegroundResume()
+            if (::draftSyncManager.isInitialized) {
+                draftSyncManager.pullAllOrIncremental()
+            }
             lifecycleScope.launch(Dispatchers.IO) {
                 com.antigravity.mobile.data.service.AIAssistCache.refresh(apiClient)
             }
             val lastProbe = connectionManager.lastProbeTime.value ?: 0L
             val probeStale = System.currentTimeMillis() - lastProbe > 15_000L
-            val needsLanCheck = connectionManager.isWifi &&
-                !connectionManager.isCellular &&
-                !prefs.lanServerUrl.isNullOrBlank() &&
+            val hasUnselectedLan = !prefs.lanServerUrl.isNullOrBlank() &&
                 !ConnectionManager.isSameEndpoint(prefs.gatewayBaseUrl, prefs.lanServerUrl)
+            val needsLanCheck = connectionManager.isDirectWifi && hasUnselectedLan
+            val needsVpnLanCheck = connectionManager.isVpnActive && !connectionManager.isDirectWifi && hasUnselectedLan
             val needsRecovery = ::conversationListViewModel.isInitialized && (
                 conversationListViewModel.quotaData.value == null ||
                     !conversationListViewModel.linkSnapshot.value.connected
                 )
-            if (needsLanCheck || probeStale || needsRecovery) {
+            if (needsLanCheck || needsVpnLanCheck || probeStale || needsRecovery) {
                 lifecycleScope.launch(Dispatchers.IO) {
                     if (needsLanCheck) {
                         val switched = connectionManager.probeLanFastIfNeeded(prefs, force = true)
                         if (switched) return@launch
                     }
-                    if (probeStale || needsRecovery) {
+                    if (needsVpnLanCheck || probeStale || needsRecovery) {
                         connectionManager.probeEndpoints(prefs)
                     }
                 }
@@ -1113,8 +1181,22 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onPause() {
+        AppReviewManager.detachActivity(this)
+        super.onPause()
+        if (::draftSyncManager.isInitialized) {
+            draftSyncManager.flushAllDirtyNow()
+        }
+    }
+
     override fun onStop() {
         super.onStop()
+        if (::connectionManager.isInitialized) {
+            connectionManager.setAppForeground(false)
+        }
+        if (::draftSyncManager.isInitialized) {
+            draftSyncManager.flushAllDirtyNow()
+        }
         // Session snapshots are written to disk in batches; persist the latest before the process may be killed.
         if (::cacheManager.isInitialized) {
             cacheManager.flushPendingSessionWrites()
@@ -1130,6 +1212,25 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
-        connectionManager.stopMonitoring()
+        com.antigravity.mobile.ui.components.KaTeXRenderEngine.detachFromActivity(this)
+        activeNavController = null
+        if (::liveActivityManager.isInitialized) {
+            liveActivityManager.onBackgroundTaskEnded = null
+        }
+        if (::chatViewModel.isInitialized) {
+            chatViewModel.onConversationUpdated = null
+        }
+        if (::conversationListViewModel.isInitialized) {
+            conversationListViewModel.stopAutoRefresh()
+        }
+        if (::wsClient.isInitialized) {
+            wsClient.disconnect(intentional = true)
+        }
+        if (::draftSyncManager.isInitialized) {
+            draftSyncManager.close()
+        }
+        if (::connectionManager.isInitialized) {
+            connectionManager.stopMonitoring()
+        }
     }
 }

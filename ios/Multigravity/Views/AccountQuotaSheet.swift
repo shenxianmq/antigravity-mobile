@@ -39,8 +39,6 @@ public struct AccountQuotaSheet: View {
     
     /// 是否显示账号切换按钮。网关会先退出电脑上的 Antigravity 再注入新账号。
     public let enableSwitchButton: Bool
-    /// Live gateway link monitor; when set the sheet shows a connection detail card with a reconnect button.
-    public let linkMonitor: ConversationEventsClient?
     
     public init(
         quotaResponse: Binding<CockpitQuotaResponse?>,
@@ -52,10 +50,8 @@ public struct AccountQuotaSheet: View {
         onLazyRefresh: (() async -> Void)? = nil,
         onAppearFetch: (() async -> Void)? = nil,
         enableSwitchButton: Bool = true,
-        linkMonitor: ConversationEventsClient? = nil,
         initialTab: Int = 0
     ) {
-        self.linkMonitor = linkMonitor
         self._quotaResponse = quotaResponse
         self.tokenHistory = tokenHistory
         self.isLoadingTokenHistory = isLoadingTokenHistory
@@ -328,6 +324,7 @@ public struct AccountQuotaSheet: View {
                         Button(action: {
                             isMasked.toggle()
                             AppSettings.shared.syncWidgetConfiguration()
+                            AppSettings.shared.pushCockpitEmailMaskedToGateway(isMasked)
                         }) {
                             Image(systemName: isMasked ? "eye.slash.fill" : "eye.slash")
                                 .font(.system(size: 15, weight: .medium))
@@ -660,117 +657,228 @@ public struct AccountQuotaSheet: View {
         )
     }
 
+    private struct BankedResetTicketShape: Shape {
+        let cornerRadius: CGFloat
+        let stubWidth: CGFloat
+        let notchRadius: CGFloat
+
+        func path(in rect: CGRect) -> Path {
+            let r = min(cornerRadius, min(rect.width, rect.height) / 2)
+            let nr = min(notchRadius, rect.height / 3)
+            let minCutX = rect.minX + r + nr + 2
+            let maxCutX = rect.maxX - r - nr - 2
+            let cutX = min(max(rect.maxX - stubWidth, minCutX), maxCutX)
+
+            var p = Path()
+            p.move(to: CGPoint(x: rect.minX + r, y: rect.minY))
+            p.addLine(to: CGPoint(x: cutX - nr, y: rect.minY))
+            p.addArc(
+                center: CGPoint(x: cutX, y: rect.minY),
+                radius: nr,
+                startAngle: .degrees(180),
+                endAngle: .degrees(0),
+                clockwise: true
+            )
+            p.addLine(to: CGPoint(x: rect.maxX - r, y: rect.minY))
+            p.addArc(
+                center: CGPoint(x: rect.maxX - r, y: rect.minY + r),
+                radius: r,
+                startAngle: .degrees(-90),
+                endAngle: .degrees(0),
+                clockwise: false
+            )
+            p.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY - r))
+            p.addArc(
+                center: CGPoint(x: rect.maxX - r, y: rect.maxY - r),
+                radius: r,
+                startAngle: .degrees(0),
+                endAngle: .degrees(90),
+                clockwise: false
+            )
+            p.addLine(to: CGPoint(x: cutX + nr, y: rect.maxY))
+            p.addArc(
+                center: CGPoint(x: cutX, y: rect.maxY),
+                radius: nr,
+                startAngle: .degrees(0),
+                endAngle: .degrees(180),
+                clockwise: true
+            )
+            p.addLine(to: CGPoint(x: rect.minX + r, y: rect.maxY))
+            p.addArc(
+                center: CGPoint(x: rect.minX + r, y: rect.maxY - r),
+                radius: r,
+                startAngle: .degrees(90),
+                endAngle: .degrees(180),
+                clockwise: false
+            )
+            p.addLine(to: CGPoint(x: rect.minX, y: rect.minY + r))
+            p.addArc(
+                center: CGPoint(x: rect.minX + r, y: rect.minY + r),
+                radius: r,
+                startAngle: .degrees(180),
+                endAngle: .degrees(270),
+                clockwise: false
+            )
+            p.closeSubpath()
+            return p
+        }
+    }
+
+    private struct BankedResetPerforationLine: Shape {
+        let cornerRadius: CGFloat
+        let stubWidth: CGFloat
+        let notchRadius: CGFloat
+
+        func path(in rect: CGRect) -> Path {
+            let r = min(cornerRadius, min(rect.width, rect.height) / 2)
+            let nr = min(notchRadius, rect.height / 3)
+            let minCutX = rect.minX + r + nr + 2
+            let maxCutX = rect.maxX - r - nr - 2
+            let cutX = min(max(rect.maxX - stubWidth, minCutX), maxCutX)
+
+            var p = Path()
+            let topY = rect.minY + nr + 1
+            let botY = max(topY, rect.maxY - nr - 1)
+            p.move(to: CGPoint(x: cutX, y: topY))
+            p.addLine(to: CGPoint(x: cutX, y: botY))
+            return p
+        }
+    }
+
     @ViewBuilder
     private func bankedResetsSection(_ resets: [BankedQuotaReset]) -> some View {
-        let tealAccent = colorScheme == .dark
+        let isDark = colorScheme == .dark
+        let tealAccent = isDark
             ? Color(red: 20.0 / 255.0, green: 184.0 / 255.0, blue: 166.0 / 255.0)
             : Color(red: 13.0 / 255.0, green: 148.0 / 255.0, blue: 136.0 / 255.0)
-        let amberWarn = colorScheme == .dark
+        let amberWarn = isDark
             ? Color(red: 245.0 / 255.0, green: 158.0 / 255.0, blue: 11.0 / 255.0)
             : Color(red: 217.0 / 255.0, green: 119.0 / 255.0, blue: 6.0 / 255.0)
+        let stubWidth: CGFloat = 80
+        let notchRadius: CGFloat = 5
+        let ticketShape = BankedResetTicketShape(
+            cornerRadius: 10,
+            stubWidth: stubWidth,
+            notchRadius: notchRadius
+        )
+        let perforationLine = BankedResetPerforationLine(
+            cornerRadius: 10,
+            stubWidth: stubWidth,
+            notchRadius: notchRadius
+        )
+
         VStack(alignment: .leading, spacing: 6) {
             ForEach(Array(resets.enumerated()), id: \.offset) { _, card in
                 let isReady = card.effectiveClaimable
-                HStack(alignment: .center, spacing: 8) {
-                    Image(systemName: "arrow.counterclockwise.circle.fill")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundColor(isReady ? tealAccent : .secondary)
+                let isReadySoon = isReady && card.isExpiringSoon
+                let stubAccent: Color = isReadySoon ? amberWarn : (isReady ? tealAccent : .secondary)
+                let stubFill: Color = isReadySoon
+                    ? amberWarn.opacity(isDark ? 0.15 : 0.12)
+                    : (isReady ? tealAccent.opacity(isDark ? 0.15 : 0.11) : Color.clear)
+                let borderColor: Color = isReadySoon
+                    ? amberWarn.opacity(isDark ? 0.44 : 0.40)
+                    : (isReady ? tealAccent.opacity(isDark ? 0.38 : 0.34) : Color.primary.opacity(isDark ? 0.08 : 0.09))
+                let dashColor: Color = isReadySoon
+                    ? amberWarn.opacity(0.45)
+                    : (isReady ? tealAccent.opacity(isDark ? 0.42 : 0.36) : Color.primary.opacity(0.16))
+                let pills = card.scopePills
 
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack(spacing: 5) {
+                HStack(spacing: 0) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(alignment: .center, spacing: 6) {
                             Text(card.resolvedTitle)
                                 .font(.system(size: 12.5, weight: .semibold))
                                 .foregroundColor(.primary)
                                 .lineLimit(1)
                                 .truncationMode(.tail)
 
-                            Text("×\(card.remainingCount)")
-                                .font(.system(size: 10.5, weight: .bold, design: .rounded))
-                                .foregroundColor(isReady ? tealAccent : .secondary)
-                                .lineLimit(1)
-                                .padding(.horizontal, 5)
-                                .padding(.vertical, 1)
-                                .background(
-                                    isReady ? tealAccent.opacity(0.14) : Color(uiColor: .tertiarySystemFill)
-                                )
-                                .clipShape(Capsule())
+                            Spacer(minLength: 4)
+
+                            if let exp = card.formattedExpireLabel {
+                                HStack(spacing: 2.5) {
+                                    if card.isExpiringSoon {
+                                        Image(systemName: "clock")
+                                            .font(.system(size: 9.5, weight: .semibold))
+                                    }
+                                    Text(exp)
+                                        .font(.system(size: 10, weight: card.isExpiringSoon ? .bold : .medium))
+                                        .lineLimit(1)
+                                }
+                                .foregroundColor(card.isExpiringSoon ? amberWarn : .secondary)
                                 .fixedSize(horizontal: true, vertical: false)
                                 .layoutPriority(1)
+                            }
                         }
 
-                        if card.formattedBuckets != nil || card.formattedExpireLabel != nil {
+                        if !pills.isEmpty {
                             HStack(spacing: 4) {
-                                if let scope = card.formattedBuckets {
-                                    Text(scope)
-                                        .font(.system(size: 10.5))
-                                        .foregroundColor(.secondary)
+                                ForEach(Array(pills.enumerated()), id: \.offset) { idx, pill in
+                                    Text(pill)
+                                        .font(.system(size: 10, weight: idx == 0 ? .semibold : .medium))
+                                        .foregroundColor(idx == 0 ? Color.primary.opacity(0.86) : .secondary)
                                         .lineLimit(1)
-                                        .truncationMode(.tail)
-                                }
-                                if card.formattedBuckets != nil && card.formattedExpireLabel != nil {
-                                    Text("·")
-                                        .font(.system(size: 10.5))
-                                        .foregroundColor(.secondary.opacity(0.7))
-                                        .fixedSize(horizontal: true, vertical: false)
-                                        .accessibilityHidden(true)
-                                }
-                                if let exp = card.formattedExpireLabel {
-                                    Text(exp)
-                                        .font(.system(size: 10.5, weight: card.isExpiringSoon ? .semibold : .regular))
-                                        .foregroundColor(card.isExpiringSoon ? amberWarn : .secondary)
-                                        .lineLimit(1)
-                                        .fixedSize(horizontal: true, vertical: false)
-                                        .layoutPriority(1)
+                                        .minimumScaleFactor(0.85)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 1.5)
+                                        .background(Color(uiColor: .tertiarySystemFill))
+                                        .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
                                 }
                             }
                         }
                     }
+                    .padding(.leading, 11)
+                    .padding(.trailing, 10)
+                    .padding(.vertical, 8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
 
-                    Spacer(minLength: 4)
+                    VStack(spacing: 2) {
+                        Text("×\(card.remainingCount)")
+                            .font(.system(size: 15.5, weight: .heavy, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundColor(stubAccent)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
 
-                    Text(card.statusLabel)
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundColor(isReady ? tealAccent : .secondary)
-                        .lineLimit(1)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
-                        .background(
-                            isReady
-                                ? tealAccent.opacity(0.14)
-                                : Color(uiColor: .tertiarySystemFill)
-                        )
-                        .clipShape(Capsule())
-                        .fixedSize(horizontal: true, vertical: false)
-                        .layoutPriority(1)
+                        Text(card.statusLabel)
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundColor(stubAccent)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.68)
+                            .allowsTightening(true)
+                    }
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 7)
+                    .frame(width: stubWidth)
+                    .frame(maxHeight: .infinity)
+                    .background(stubFill)
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 8)
-                .background(
-                    RoundedRectangle(cornerRadius: 9, style: .continuous)
-                        .fill(Color(uiColor: .tertiarySystemGroupedBackground))
+                .fixedSize(horizontal: false, vertical: true)
+                .background(Color(uiColor: .tertiarySystemGroupedBackground))
+                .clipShape(ticketShape)
+                .overlay(
+                    perforationLine
+                        .stroke(dashColor, style: StrokeStyle(lineWidth: 1, dash: [3, 2.5]))
                 )
                 .overlay(
-                    RoundedRectangle(cornerRadius: 9, style: .continuous)
-                        .stroke(
-                            isReady ? tealAccent.opacity(0.32) : Color.primary.opacity(0.05),
-                            lineWidth: isReady ? 0.8 : 0.5
-                        )
+                    ticketShape
+                        .stroke(borderColor, lineWidth: isReady ? 0.9 : 0.6)
                 )
             }
         }
     }
     
     private func carbonAuroraGradientColors(isDark: Bool) -> [Color] {
+        // Aligned with Android AccountQuotaSheet & AGENTS.md §9 (Sky / Indigo / Teal, no magenta)
         isDark
             ? [
-                Color(red: 66.0 / 255.0, green: 133.0 / 255.0, blue: 244.0 / 255.0),
-                Color(red: 155.0 / 255.0, green: 114.0 / 255.0, blue: 207.0 / 255.0),
-                Color(red: 1.0, green: 117.0 / 255.0, blue: 151.0 / 255.0)
+                Color(red: 56.0 / 255.0, green: 189.0 / 255.0, blue: 248.0 / 255.0),
+                Color(red: 99.0 / 255.0, green: 102.0 / 255.0, blue: 241.0 / 255.0),
+                Color(red: 45.0 / 255.0, green: 212.0 / 255.0, blue: 191.0 / 255.0)
             ]
             : [
-                Color(red: 66.0 / 255.0, green: 133.0 / 255.0, blue: 244.0 / 255.0),
-                Color(red: 155.0 / 255.0, green: 114.0 / 255.0, blue: 207.0 / 255.0),
-                Color(red: 240.0 / 255.0, green: 98.0 / 255.0, blue: 146.0 / 255.0)
+                Color(red: 37.0 / 255.0, green: 99.0 / 255.0, blue: 235.0 / 255.0),
+                Color(red: 79.0 / 255.0, green: 70.0 / 255.0, blue: 229.0 / 255.0),
+                Color(red: 13.0 / 255.0, green: 148.0 / 255.0, blue: 136.0 / 255.0)
             ]
     }
     
@@ -848,26 +956,26 @@ public struct AccountQuotaSheet: View {
             ? Color(red: 1.0, green: 159.0 / 255.0, blue: 10.0 / 255.0)
             : Color(red: 217.0 / 255.0, green: 119.0 / 255.0, blue: 6.0 / 255.0)
         let carbonAccent = isDark
-            ? Color(red: 197.0 / 255.0, green: 138.0 / 255.0, blue: 249.0 / 255.0)
-            : Color(red: 124.0 / 255.0, green: 58.0 / 255.0, blue: 237.0 / 255.0)
+            ? Color(red: 129.0 / 255.0, green: 140.0 / 255.0, blue: 248.0 / 255.0)
+            : Color(red: 79.0 / 255.0, green: 70.0 / 255.0, blue: 229.0 / 255.0)
         let carbonAuroraColors = carbonAuroraGradientColors(isDark: isDark)
         let carbonTitleColors: [Color] = isDark
             ? [
-                Color(red: 138.0 / 255.0, green: 180.0 / 255.0, blue: 248.0 / 255.0),
-                Color(red: 197.0 / 255.0, green: 138.0 / 255.0, blue: 249.0 / 255.0),
-                Color(red: 1.0, green: 139.0 / 255.0, blue: 203.0 / 255.0)
+                Color(red: 56.0 / 255.0, green: 189.0 / 255.0, blue: 248.0 / 255.0),
+                Color(red: 129.0 / 255.0, green: 140.0 / 255.0, blue: 248.0 / 255.0),
+                Color(red: 45.0 / 255.0, green: 212.0 / 255.0, blue: 191.0 / 255.0)
             ]
             : [
                 Color(red: 37.0 / 255.0, green: 99.0 / 255.0, blue: 235.0 / 255.0),
-                Color(red: 124.0 / 255.0, green: 58.0 / 255.0, blue: 237.0 / 255.0),
-                Color(red: 219.0 / 255.0, green: 39.0 / 255.0, blue: 119.0 / 255.0)
+                Color(red: 79.0 / 255.0, green: 70.0 / 255.0, blue: 229.0 / 255.0),
+                Color(red: 13.0 / 255.0, green: 148.0 / 255.0, blue: 136.0 / 255.0)
             ]
         let isSpecial = isArgon || isCarbon
         let color: Color = {
             if isCarbon {
-                return percent < 20.0 ? Color.red : carbonAccent
+                return percent <= 20.0 ? Color.red : carbonAccent
             } else if isArgon {
-                return percent < 20.0 ? Color.red : argonAccent
+                return percent <= 20.0 ? Color.red : argonAccent
             } else {
                 return colorForPercent(percent)
             }
@@ -904,7 +1012,7 @@ public struct AccountQuotaSheet: View {
                 }
                 
                 Spacer()
-                Text(String(format: "%.1f%%", percent))
+                Text(AppUILanguage.formatPercent(percent, decimals: 1))
                     .font(.system(size: 12, weight: .bold, design: .monospaced))
                     .foregroundColor(color)
             }
@@ -915,12 +1023,12 @@ public struct AccountQuotaSheet: View {
                     Capsule()
                         .fill(
                             isCarbon
-                                ? Color(red: 155.0 / 255.0, green: 114.0 / 255.0, blue: 207.0 / 255.0).opacity(isDark ? 0.18 : 0.14)
+                                ? Color(red: 99.0 / 255.0, green: 102.0 / 255.0, blue: 241.0 / 255.0).opacity(isDark ? 0.18 : 0.14)
                                 : (isArgon
                                     ? Color(red: 1.0, green: 159.0 / 255.0, blue: 10.0 / 255.0).opacity(isDark ? 0.16 : 0.18)
                                     : Color.primary.opacity(0.08))
                         )
-                    if isCarbon && percent >= 20.0 {
+                    if isCarbon && percent > 20.0 {
                         Capsule()
                             .fill(
                                 LinearGradient(
@@ -930,8 +1038,8 @@ public struct AccountQuotaSheet: View {
                                 )
                             )
                             .frame(width: max(0, min(geo.size.width, geo.size.width * CGFloat(percent / 100.0))))
-                            .shadow(color: Color(red: 155.0 / 255.0, green: 114.0 / 255.0, blue: 207.0 / 255.0).opacity(isDark ? 0.42 : 0.30), radius: 3, x: 0, y: 0)
-                    } else if isArgon && percent >= 20.0 {
+                            .shadow(color: Color(red: 99.0 / 255.0, green: 102.0 / 255.0, blue: 241.0 / 255.0).opacity(isDark ? 0.42 : 0.30), radius: 3, x: 0, y: 0)
+                    } else if isArgon && percent > 20.0 {
                         Capsule()
                             .fill(
                                 LinearGradient(
@@ -984,9 +1092,9 @@ public struct AccountQuotaSheet: View {
                         .fill(
                             LinearGradient(
                                 colors: [
-                                    Color(red: 66.0 / 255.0, green: 133.0 / 255.0, blue: 244.0 / 255.0).opacity(isDark ? 0.12 : 0.08),
-                                    Color(red: 155.0 / 255.0, green: 114.0 / 255.0, blue: 207.0 / 255.0).opacity(isDark ? 0.10 : 0.07),
-                                    Color(red: 240.0 / 255.0, green: 98.0 / 255.0, blue: 146.0 / 255.0).opacity(isDark ? 0.08 : 0.06)
+                                    Color(red: 56.0 / 255.0, green: 189.0 / 255.0, blue: 248.0 / 255.0).opacity(isDark ? 0.12 : 0.08),
+                                    Color(red: 99.0 / 255.0, green: 102.0 / 255.0, blue: 241.0 / 255.0).opacity(isDark ? 0.10 : 0.07),
+                                    Color(red: 45.0 / 255.0, green: 212.0 / 255.0, blue: 191.0 / 255.0).opacity(isDark ? 0.08 : 0.06)
                                 ],
                                 startPoint: .topLeading,
                                 endPoint: .bottomTrailing
@@ -1017,9 +1125,9 @@ public struct AccountQuotaSheet: View {
                         .stroke(
                             LinearGradient(
                                 colors: [
-                                    Color(red: 66.0 / 255.0, green: 133.0 / 255.0, blue: 244.0 / 255.0).opacity(isDark ? 0.45 : 0.42),
-                                    Color(red: 155.0 / 255.0, green: 114.0 / 255.0, blue: 207.0 / 255.0).opacity(isDark ? 0.42 : 0.38),
-                                    Color(red: 240.0 / 255.0, green: 98.0 / 255.0, blue: 146.0 / 255.0).opacity(isDark ? 0.38 : 0.36)
+                                    Color(red: 56.0 / 255.0, green: 189.0 / 255.0, blue: 248.0 / 255.0).opacity(isDark ? 0.45 : 0.42),
+                                    Color(red: 99.0 / 255.0, green: 102.0 / 255.0, blue: 241.0 / 255.0).opacity(isDark ? 0.42 : 0.38),
+                                    Color(red: 45.0 / 255.0, green: 212.0 / 255.0, blue: 191.0 / 255.0).opacity(isDark ? 0.38 : 0.36)
                                 ],
                                 startPoint: .topLeading,
                                 endPoint: .bottomTrailing
@@ -1101,19 +1209,17 @@ public struct AccountQuotaSheet: View {
         guard let friendly = bucket?.resetFriendly, !friendly.isEmpty else {
             return String(localized: "配额充足")
         }
-        if friendly == "已就绪" {
-            return String(localized: "已就绪")
-        }
-        if friendly == "未知" {
-            return String(localized: "未知")
-        }
-        if friendly == "配额充足" {
-            return String(localized: "配额充足")
+        let localized = CockpitQuotaBucket.localizedResetFriendly(friendly)
+        let lower = friendly.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if friendly == "已就绪" || friendly == "就绪" || lower == "ready"
+            || friendly == "未知" || lower == "unknown"
+            || friendly == "配额充足" {
+            return localized
         }
         if let timeStr = formatEstimatedResetTime(bucket?.resetTime) {
-            return "\(friendly) \(timeStr)"
+            return "\(localized) \(timeStr)"
         }
-        return friendly
+        return localized
     }
     
     private func formatEstimatedResetTime(_ resetTimeStr: String?) -> String? {
@@ -1153,7 +1259,7 @@ public struct AccountQuotaSheet: View {
     private func colorForPercent(_ p: Double) -> Color {
         if p >= 50 {
             return .green
-        } else if p >= 20 {
+        } else if p > 20 {
             return .orange
         } else {
             return .red
@@ -1646,15 +1752,23 @@ extension AccountQuotaSheet {
                                     .font(.system(size: 11, design: .monospaced))
                             }
                             if isExpanded, let detail {
-                                HStack {
+                                HStack(spacing: 4) {
                                     Text("\(String(localized: "Input")) \(Self.formatTokensCompact(detail.input))")
-                                    Spacer()
+                                        .lineLimit(1)
+                                        .minimumScaleFactor(0.78)
+                                    Spacer(minLength: 2)
                                     Text("\(String(localized: "缓存")) \(Self.formatTokensCompact(detail.cacheRead))")
-                                    Spacer()
+                                        .lineLimit(1)
+                                        .minimumScaleFactor(0.78)
+                                    Spacer(minLength: 2)
                                     Text("\(String(localized: "Output")) \(Self.formatTokensCompact(detail.output))")
+                                        .lineLimit(1)
+                                        .minimumScaleFactor(0.78)
                                     if detail.thinking > 0 {
-                                        Spacer()
+                                        Spacer(minLength: 2)
                                         Text("\(String(localized: "Thinking")) \(Self.formatTokensCompact(detail.thinking))")
+                                            .lineLimit(1)
+                                            .minimumScaleFactor(0.78)
                                     }
                                 }
                                 .font(.system(size: 10, design: .monospaced))

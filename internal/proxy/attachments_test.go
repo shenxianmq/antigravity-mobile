@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"antigravity-mobile/internal/e2ee"
 )
 
 func setupInbox(t *testing.T) string {
@@ -418,11 +420,104 @@ func TestApplyAttachmentsErrors(t *testing.T) {
 	if _, err := applyAttachmentsToMessage(mk("../../etc/passwd")); err == nil {
 		t.Error("path-like id should fail")
 	}
-	if _, err := applyAttachmentsToMessage(mk("a", "b", "c", "d", "e", "f")); err == nil {
-		t.Error("too many attachments should fail")
+	tooMany := make([]string, maxAttachmentsPerMsg+1)
+	for i := range tooMany {
+		tooMany[i] = "0123456789abcdef"
+	}
+	if _, err := applyAttachmentsToMessage(mk(tooMany...)); err == nil || !strings.Contains(err.Error(), "24") {
+		t.Errorf("more than %d attachments should fail with 24-file limit, got err=%v", maxAttachmentsPerMsg, err)
 	}
 	if changed, err := applyAttachmentsToMessage(map[string]interface{}{"text": "t"}); changed || err != nil {
 		t.Error("no attachments key must be a no-op")
+	}
+}
+
+func TestApplyAttachmentsAllows24Files(t *testing.T) {
+	setupInbox(t)
+	if maxAttachmentsPerMsg != 24 {
+		t.Fatalf("maxAttachmentsPerMsg = %d, want 24", maxAttachmentsPerMsg)
+	}
+	attList := make([]interface{}, 0, 24)
+	for i := 0; i < 24; i++ {
+		a := decodeAttachment(t, upload(t, "f"+string(rune('a'+i))+".txt", []byte("body-"+string(rune('A'+i)))))
+		attList = append(attList, map[string]interface{}{"id": a.ID})
+	}
+	msg := map[string]interface{}{
+		"cascadeId":   "c-24",
+		"text":        "batch",
+		"items":       []interface{}{map[string]interface{}{"text": "batch"}},
+		"attachments": attList,
+	}
+	changed, err := applyAttachmentsToMessage(msg)
+	if err != nil || !changed {
+		t.Fatalf("24 attachments should succeed cleanly, got changed=%v err=%v", changed, err)
+	}
+	if media, ok := msg["media"].([]interface{}); !ok || len(media) != 24 {
+		t.Fatalf("expected 24 staged media entries, got %d", len(media))
+	}
+}
+
+func TestAttachmentLifecycle_24hOrphanVs30dSentRetention(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("MULTIGRAVITY_DATA_DIR", tmp)
+	inbox := filepath.Join(tmp, "inbox")
+	t.Setenv("MGY_INBOX_DIR", inbox)
+
+	draftsMu.Lock()
+	draftsLoaded = false
+	draftsPath = ""
+	draftsGlobalRev = 0
+	draftsStore = make(map[string]*RoamingDraft)
+	draftsMu.Unlock()
+
+	sentAtt := decodeAttachment(t, upload(t, "sent.txt", []byte("sent payload")))
+	orphanRecent := decodeAttachment(t, upload(t, "orphan_recent.txt", []byte("orphan recent payload")))
+	orphanExpired := decodeAttachment(t, upload(t, "orphan_expired.txt", []byte("orphan expired payload")))
+	abandonedOld := decodeAttachment(t, upload(t, "abandoned.txt", []byte("abandoned upload payload")))
+
+	// Mark sentAtt as sent via applyAttachmentsToMessage
+	_, err := applyAttachmentsToMessage(map[string]interface{}{
+		"cascadeId":   "c-life",
+		"text":        "hi",
+		"attachments": []interface{}{map[string]interface{}{"id": sentAtt.ID}},
+	})
+	if err != nil {
+		t.Fatalf("apply sent attachment: %v", err)
+	}
+
+	// Age sentAtt to 48 hours (past 24h orphan window, well within 30d sent TTL)
+	t48h := time.Now().Add(-48 * time.Hour)
+	_ = os.Chtimes(sentAtt.Path, t48h, t48h)
+	// Age abandonedOld (never attached or sent) to 25 hours
+	t25h := time.Now().Add(-25 * time.Hour)
+	_ = os.Chtimes(abandonedOld.Path, t25h, t25h)
+
+	// Mark orphanRecent as orphaned 12 hours ago, orphanExpired as orphaned 25 hours ago
+	MarkAttachmentsOrphanedInInbox(inbox, []string{orphanRecent.ID}, time.Now().Add(-12*time.Hour))
+	MarkAttachmentsOrphanedInInbox(inbox, []string{orphanExpired.ID}, time.Now().Add(-25*time.Hour))
+
+	removed := CleanupInbox(inbox, 30*24*time.Hour)
+	if removed != 2 {
+		t.Fatalf("expected 2 expired orphans removed, got %d", removed)
+	}
+	if _, err := os.Stat(sentAtt.Path); err != nil {
+		t.Errorf("sent attachment must survive 48h under 30d TTL: %v", err)
+	}
+	if _, err := os.Stat(orphanRecent.Path); err != nil {
+		t.Errorf("orphan within 24h grace period must survive: %v", err)
+	}
+	if _, err := os.Stat(orphanExpired.Path); !os.IsNotExist(err) {
+		t.Errorf("orphan older than 24h must be removed")
+	}
+	if _, err := os.Stat(abandonedOld.Path); !os.IsNotExist(err) {
+		t.Errorf("abandoned unreferenced upload older than 24h must be removed")
+	}
+
+	// Aging sentAtt past 30 days removes it cleanly
+	t31d := time.Now().Add(-31 * 24 * time.Hour)
+	_ = os.Chtimes(sentAtt.Path, t31d, t31d)
+	if removed2 := CleanupInbox(inbox, 30*24*time.Hour); removed2 != 1 {
+		t.Fatalf("expected sent attachment past 30d removed, got %d", removed2)
 	}
 }
 
@@ -474,5 +569,69 @@ func TestBuildTrajectoryMessages_NonImageMediaDoesNotBecomeImageURL(t *testing.T
 	// The text must contain the attachment block for record.m4a
 	if !strings.Contains(msg.Text, attachmentHeader) || !strings.Contains(msg.Text, "record.m4a") {
 		t.Errorf("expected Text to contain synthesized attachment block for record.m4a, got %q", msg.Text)
+	}
+}
+
+func TestAttachmentUploadRelayVsDirectLimit(t *testing.T) {
+	setupInbox(t)
+	t.Setenv("MGY_MAX_UPLOAD_MB", "")
+
+	if defaultInboxQuotaMB != 4096 {
+		t.Fatalf("defaultInboxQuotaMB = %d, want 4096", defaultInboxQuotaMB)
+	}
+	if got := DirectAttachmentRouteMaxBytes(); got != 200*1024*1024 {
+		t.Fatalf("DirectAttachmentRouteMaxBytes() = %d, want 200MB", got)
+	}
+
+	directReq := httptest.NewRequest(http.MethodPost, "/api/v1/attachments", nil)
+	if lim, capped := maxUploadBytesForRequest(directReq, "video"); lim != 200*1024*1024 || capped {
+		t.Fatalf("direct video limit = (%d, %v), want (200MB, false)", lim, capped)
+	}
+
+	relayReq := httptest.NewRequest(http.MethodPost, "/api/v1/attachments", nil)
+	relayReq = relayReq.WithContext(e2ee.WithRelayTransport(relayReq.Context()))
+	if lim, capped := maxUploadBytesForRequest(relayReq, "video"); lim != 64*1024*1024 || !capped {
+		t.Fatalf("relay video limit = (%d, %v), want (64MB, true)", lim, capped)
+	}
+	if lim, capped := maxUploadBytesForRequest(relayReq, "document"); lim != 50*1024*1024 || capped {
+		t.Fatalf("relay document limit = (%d, %v), want (50MB, false)", lim, capped)
+	}
+
+	// Declared Content-Length > 64MB on relay is rejected with relay-specific 413 message.
+	overRelay := httptest.NewRequest(http.MethodPost, "/api/v1/attachments", nil)
+	overRelay = overRelay.WithContext(e2ee.WithRelayTransport(overRelay.Context()))
+	overRelay.Header.Set("X-File-Name", "clip.mp4")
+	overRelay.ContentLength = 65 * 1024 * 1024
+	rec := httptest.NewRecorder()
+	(&Proxy{}).HandleAttachmentUpload(rec, overRelay)
+	if rec.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("relay 65MB status = %d, want 413", rec.Code)
+	}
+	if !strings.Contains(rec.Body.String(), "64MB") || !strings.Contains(rec.Body.String(), "200MB") {
+		t.Fatalf("relay 413 body missing expected hint: %s", rec.Body.String())
+	}
+}
+
+func TestExceedsRelayRawDownloadLimit(t *testing.T) {
+	const limit = 64 << 20
+	const fileSize = 150 << 20
+
+	if exceedsRelayRawDownloadLimit(32<<20, "", limit) {
+		t.Error("32MB file should not exceed 64MB relay download limit")
+	}
+	if exceedsRelayRawDownloadLimit(limit, "bytes=0-1048575", limit) {
+		t.Error("exact 64MB file with Range should be allowed")
+	}
+	if !exceedsRelayRawDownloadLimit(fileSize, "", limit) {
+		t.Error("150MB full download without Range should exceed 64MB limit")
+	}
+	if !exceedsRelayRawDownloadLimit(fileSize, "bytes=0-", limit) {
+		t.Error("open-ended Range bytes=0- on 150MB file should exceed 64MB limit")
+	}
+	if !exceedsRelayRawDownloadLimit(fileSize, "bytes=0-1048575", limit) {
+		t.Error("150MB file must remain blocked on relay even with bounded Range header")
+	}
+	if !exceedsRelayRawDownloadLimit(fileSize, "bytes=-1048576", limit) {
+		t.Error("150MB file must remain blocked on relay even with suffix Range header")
 	}
 }

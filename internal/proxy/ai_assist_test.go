@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -294,6 +295,234 @@ func TestTitleTranslator_FutureOnlyOverwriteAndSkipExisting(t *testing.T) {
 	mu.Unlock()
 	if callsAfterSecond != callsAfterFirst {
 		t.Fatalf("expected 0 extra model calls on re-observation, got %d", callsAfterSecond-callsAfterFirst)
+	}
+}
+
+func TestExtractFutureTitleCandidate_SanitizedAnnotationFallback(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+
+	enabledAt := time.Now().Add(-1 * time.Minute)
+	futureStr := time.Now().Add(5 * time.Second).UTC().Format(time.RFC3339Nano)
+	fullTitle := "Evaluating Frontend Architecture Migration Plan"
+	truncated := SanitizeTitle(fullTitle)
+	if truncated == fullTitle || !strings.HasSuffix(truncated, "...") {
+		t.Fatalf("expected SanitizeTitle(%q) to truncate with ellipsis, got %q", fullTitle, truncated)
+	}
+
+	// Pre-sanitized annotations.title matching SanitizeTitle(summary) must NOT be treated as manual rename,
+	// and must recover the full untruncated summary as SourceTitle.
+	sTruncated := map[string]interface{}{
+		"summary":          fullTitle,
+		"annotations":      map[string]interface{}{"title": truncated},
+		"createdTime":      futureStr,
+		"lastModifiedTime": futureStr,
+	}
+	cand, ok := extractFutureTitleCandidate("conv-sanitized-fallback", sTruncated, nil, enabledAt, "zh-Hans")
+	if !ok {
+		t.Fatalf("expected truncated annotations.title matching SanitizeTitle(summary) to remain eligible")
+	}
+	if cand.SourceTitle != fullTitle {
+		t.Fatalf("expected full untruncated SourceTitle %q, got %q", fullTitle, cand.SourceTitle)
+	}
+
+	// Genuine manual rename (even when >36 runes) must still be skipped.
+	sRenamed := map[string]interface{}{
+		"summary":          fullTitle,
+		"annotations":      map[string]interface{}{"title": "My Custom Long Manually Renamed Conversation Title"},
+		"createdTime":      futureStr,
+		"lastModifiedTime": futureStr,
+	}
+	if _, ok := extractFutureTitleCandidate("conv-long-manual-rename", sRenamed, nil, enabledAt, "zh-Hans"); ok {
+		t.Fatalf("expected genuine manual rename to be skipped")
+	}
+}
+
+func TestTitleTranslator_LongTitleAbove36RunesEndToEnd(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("MULTIGRAVITY_DATA_DIR", t.TempDir())
+
+	oldDebounce := titleTranslateDebounce
+	titleTranslateDebounce = 15 * time.Millisecond
+	t.Cleanup(func() { titleTranslateDebounce = oldDebounce })
+
+	const (
+		cidBoth        = "conv-long-both"
+		cidSummaryOnly = "conv-long-summary-only"
+		cidRenamedLong = "conv-long-renamed"
+		cidRenamed     = "conv-short-renamed"
+		titleBoth      = "Evaluating Frontend Architecture Migration Plan"
+		titleSummary   = "Implementing Distributed Rate Limiter Middleware"
+	)
+	for _, cid := range []string{cidBoth, cidSummaryOnly, cidRenamedLong, cidRenamed} {
+		ClearTrajectoryCache(cid)
+		idCopy := cid
+		t.Cleanup(func() { ClearTrajectoryCache(idCopy) })
+	}
+
+	futureStr := time.Now().Add(10 * time.Second).UTC().Format(time.RFC3339Nano)
+	mockUpstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if strings.HasSuffix(r.URL.Path, "/GetAllCascadeTrajectories") {
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"trajectorySummaries": map[string]interface{}{
+					cidBoth: map[string]interface{}{
+						"status":           "CASCADE_RUN_STATUS_IDLE",
+						"stepCount":        4,
+						"summary":          titleBoth,
+						"annotations":      map[string]interface{}{"title": titleBoth},
+						"createdTime":      futureStr,
+						"lastModifiedTime": futureStr,
+					},
+					cidSummaryOnly: map[string]interface{}{
+						"status":           "CASCADE_RUN_STATUS_IDLE",
+						"stepCount":        4,
+						"summary":          titleSummary,
+						"createdTime":      futureStr,
+						"lastModifiedTime": futureStr,
+					},
+					cidRenamedLong: map[string]interface{}{
+						"status":           "CASCADE_RUN_STATUS_IDLE",
+						"stepCount":        4,
+						"summary":          titleBoth,
+						"annotations":      map[string]interface{}{"title": "Custom Long Renamed Conversation Title Beyond Limit"},
+						"createdTime":      futureStr,
+						"lastModifiedTime": futureStr,
+					},
+					cidRenamed: map[string]interface{}{
+						"status":           "CASCADE_RUN_STATUS_IDLE",
+						"stepCount":        4,
+						"summary":          titleBoth,
+						"annotations":      map[string]interface{}{"title": "My Short Custom Name"},
+						"createdTime":      futureStr,
+						"lastModifiedTime": futureStr,
+					},
+				},
+			})
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer mockUpstream.Close()
+
+	port := mockUpstream.Listener.Addr().(*net.TCPAddr).Port
+	p := NewProxy(inspector.NewInspector(5 * time.Second))
+	p.mediumClient = mockUpstream.Client()
+	p.updateUpstream(inspector.InstanceInfo{
+		PID:       1234,
+		Port:      port,
+		CSRFToken: "test-token",
+		IsHealthy: true,
+	})
+
+	enableReq := httptest.NewRequest(http.MethodPost, "/gateway/ai-assist/prefs",
+		strings.NewReader(`{"titleTranslateEnabled":true,"titleTranslateLang":"zh-Hans","titleTranslateLangName":"Simplified Chinese","engineMode":"builtin"}`))
+	enableRec := httptest.NewRecorder()
+	p.HandleAIAssistPrefs(enableRec, enableReq)
+	if enableRec.Code != http.StatusOK {
+		t.Fatalf("enable prefs status = %d: %s", enableRec.Code, enableRec.Body.String())
+	}
+
+	var mu sync.Mutex
+	seenPrompts := []string{}
+	written := map[string]string{}
+	doneCh := make(chan struct{}, 2)
+
+	p.titleWriteHook = func(ctx context.Context, cascadeID, title string) error {
+		mu.Lock()
+		written[cascadeID] = title
+		mu.Unlock()
+		return nil
+	}
+	p.lsModelResponseHook = func(ctx context.Context, prompt, modelEnum string) (string, error) {
+		isTitleAutoPrompt := strings.Contains(prompt, "Translate EVERY conversation title")
+		mu.Lock()
+		if isTitleAutoPrompt {
+			seenPrompts = append(seenPrompts, prompt)
+		}
+		mu.Unlock()
+		if isTitleAutoPrompt {
+			defer func() {
+				select {
+				case doneCh <- struct{}{}:
+				default:
+				}
+			}()
+		}
+		out := map[string]string{}
+		var items []struct {
+			ID    string `json:"id"`
+			Title string `json:"title"`
+		}
+		if idx := strings.Index(prompt, "[{"); idx >= 0 && json.Unmarshal([]byte(prompt[idx:]), &items) == nil {
+			for _, it := range items {
+				switch it.Title {
+				case titleBoth:
+					out[it.ID] = "评估前端架构迁移计划"
+				case titleSummary:
+					out[it.ID] = "实现分布式限流中间件"
+				default:
+					out[it.ID] = "意外输入: " + it.Title
+				}
+			}
+		}
+		b, _ := json.Marshal(out)
+		return string(b), nil
+	}
+
+	req := httptest.NewRequest(http.MethodPost, "/api/exa.language_server_pb.LanguageServerService/GetAllCascadeTrajectories", strings.NewReader(`{}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	p.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GetAllCascadeTrajectories status = %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// Verify mobile response still returns 36-rune sanitized title.
+	var resp struct {
+		TrajectorySummaries map[string]struct {
+			Annotations struct {
+				Title string `json:"title"`
+			} `json:"annotations"`
+		} `json:"trajectorySummaries"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("unmarshal response: %v", err)
+	}
+	if got := resp.TrajectorySummaries[cidBoth].Annotations.Title; got != SanitizeTitle(titleBoth) {
+		t.Fatalf("expected sanitized display title %q, got %q", SanitizeTitle(titleBoth), got)
+	}
+
+	select {
+	case <-doneCh:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for auto title translation of >36-rune titles")
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		n := len(written)
+		mu.Unlock()
+		if n >= 2 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	mu.Lock()
+	gotBoth := written[cidBoth]
+	gotSummary := written[cidSummaryOnly]
+	totalWritten := len(written)
+	prompts := append([]string(nil), seenPrompts...)
+	mu.Unlock()
+
+	if totalWritten != 2 || gotBoth != "评估前端架构迁移计划" || gotSummary != "实现分布式限流中间件" {
+		t.Fatalf("unexpected written titles (count=%d): %+v (prompts=%v)", totalWritten, written, prompts)
+	}
+	if len(prompts) == 0 || !strings.Contains(prompts[0], titleBoth) || !strings.Contains(prompts[0], titleSummary) {
+		t.Fatalf("expected model prompt to receive full untruncated titles, got %v", prompts)
 	}
 }
 
@@ -909,6 +1138,8 @@ func TestAIAssist_FourLocaleContractAndEnglishSuppression(t *testing.T) {
 		{"zh-TW,zh-Hant;q=0.9", "zh-Hant", "Traditional Chinese"},
 		{"zh-HK,zh;q=0.9", "zh-Hant", "Traditional Chinese"},
 		{"ja-JP,ja;q=0.9", "ja", "Japanese"},
+		{"tr-TR,tr;q=0.9", "tr", "Turkish"},
+		{"tr-CY,tr;q=0.9", "tr", "Turkish"},
 		{"en-US,en;q=0.9", "en", "English"},
 		{"fr-FR,fr;q=0.9,en;q=0.8", "fr-FR", "French"},
 		{"ko-KR,ko;q=0.9", "ko-KR", "Korean"},
@@ -1010,8 +1241,14 @@ func TestAIAssist_FourLocaleContractAndEnglishSuppression(t *testing.T) {
 	if cleanedFr != strings.Trim(frenchLong, "«»") {
 		t.Fatalf("expected 104-rune French title accepted with guillemets trimmed, got %q", cleanedFr)
 	}
-	if cleanTranslatedTitleOutput("無題のセッション") != "" || cleanTranslatedTitleOutput("Current Session") != "" || cleanTranslatedTitleOutput("未命名對話") != "" || cleanTranslatedTitleOutput("目前會話") != "" {
+	if cleanTranslatedTitleOutput("無題のセッション") != "" || cleanTranslatedTitleOutput("Current Session") != "" || cleanTranslatedTitleOutput("未命名對話") != "" || cleanTranslatedTitleOutput("目前會話") != "" || cleanTranslatedTitleOutput("Adsız Sohbet") != "" || cleanTranslatedTitleOutput("Yeni Sohbet") != "" {
 		t.Fatal("expected localized untitled placeholders rejected by cleanTranslatedTitleOutput")
+	}
+	if isTranslationAcceptable("Fix iOS Dynamic Island Push", "Fix iOS Dynamic Island Push", "tr") {
+		t.Fatal("expected verbatim English echo rejected for tr")
+	}
+	if !isTranslationAcceptable("Fix iOS Dynamic Island Push", "iOS Dynamic Island bildirimini düzelt", "tr") {
+		t.Fatal("expected Turkish translation accepted for tr")
 	}
 
 	// 6. Next-Prompt multi-locale language detection & filler filters
@@ -1037,7 +1274,7 @@ func TestAIAssist_FourLocaleContractAndEnglishSuppression(t *testing.T) {
 	if strings.Contains(frPrompt, "user's language (English)") {
 		t.Fatalf("French next-prompt must NOT force English, got:\n%s", frPrompt)
 	}
-	for _, filler := range []string{"merci", "danke", "gracias", "감사합니다", "aucune suggestion", "없음"} {
+	for _, filler := range []string{"merci", "danke", "gracias", "감사합니다", "aucune suggestion", "없음", "devam et", "tamam", "teşekkürler", "öneri yok"} {
 		if got := sanitizeNextPromptSuggestion(filler, nextPromptChecklist{}); got != "" {
 			t.Errorf("expected %q filtered by sanitizeNextPromptSuggestion, got %q", filler, got)
 		}
@@ -1152,6 +1389,9 @@ func TestAIAssistStepDetailTranslate_CancelSafetyValidationAndMultiLocale(t *tes
 		if strings.Contains(prompt, "Japanese (ja)") {
 			return `[{"i":0,"t":"権限設定を確認しています。"}]`, nil
 		}
+		if strings.Contains(prompt, "Turkish (tr)") {
+			return `[{"i":0,"t":"İzin yapılandırması inceleniyor."}]`, nil
+		}
 		return `[{"i":0,"t":"正在检查权限配置。"}]`, nil
 	}
 
@@ -1178,6 +1418,16 @@ func TestAIAssistStepDetailTranslate_CancelSafetyValidationAndMultiLocale(t *tes
 	_ = json.Unmarshal(recJa.Body.Bytes(), &jaResp)
 	if jaResp.TargetLang != "ja" || jaResp.Translations["j0"] != "権限設定を確認しています。" {
 		t.Fatalf("expected explicit ja locale to override gateway default zh-Hans, got %+v", jaResp)
+	}
+
+	// 5. Multi-device locale: explicit targetLang="tr-TR" normalizes to "tr" and translates to Turkish
+	trBody := `{"targetLang":"tr-TR","items":[{"id":"t0","kind":"thought","text":"Inspecting permission configuration now."}]}`
+	recTr := httptest.NewRecorder()
+	p.HandleAIAssistTranslate(recTr, httptest.NewRequest(http.MethodPost, "/gateway/ai-assist/translate", strings.NewReader(trBody)))
+	var trResp AIAssistTranslateResponse
+	_ = json.Unmarshal(recTr.Body.Bytes(), &trResp)
+	if trResp.TargetLang != "tr" || trResp.Translations["t0"] != "İzin yapılandırması inceleniyor." {
+		t.Fatalf("expected explicit tr-TR locale to normalize to tr and translate, got %+v", trResp)
 	}
 }
 
@@ -1612,5 +1862,298 @@ func TestAIAssist_DecoupledTranslationAndNextPromptEngines(t *testing.T) {
 	npOut2, npModel2, err := p.CallNextPromptModelResponse(context.Background(), "Suggest next prompt 2")
 	if err != nil || npOut2 != "提示词引擎输出" || npModel2.ID != "deepseek-chat" || npHits != 1 {
 		t.Fatalf("unexpected custom next-prompt routing: out=%q model=%+v err=%v npHits=%d", npOut2, npModel2, err, npHits)
+	}
+}
+
+func TestStepDetailTranslate_T2006DecouplingT2008PlaceholdersAndT2013CacheShellFilter(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("MULTIGRAVITY_DATA_DIR", tmp)
+
+	// 1. T2-013: Multi-word CLI commands & shell pipelines must be skipped; natural prose must NOT be skipped
+	for _, cmd := range []string{
+		`git commit -m "fix the auth bug" && npm run build --production`,
+		`curl -s http://127.0.0.1:59112/healthz | jq .status`,
+		`export PATH="/Users/baiya-mac/.cache/mygo-build/go/bin:$PATH" && go test -race ./...`,
+		`docker compose up -d --build`,
+		`kubectl get pods -n prod | grep CrashLoopBackOff`,
+		`$ go build ./cmd/gateway`,
+		`./scripts/deploy.sh --env=staging`,
+	} {
+		if stepDetailNeedsTranslation(cmd, "zh-Hans") {
+			t.Errorf("expected CLI command to be skipped by stepDetailNeedsTranslation: %q", cmd)
+		}
+	}
+	for _, prose := range []string{
+		"Run `go test ./...` to verify the changes.",
+		"Go ahead and check the sidebar contrast.",
+		"Check the [[MGY_0]] file and run [[MGY_1]] before deploying to [[MGY_2]].",
+		"Reading configuration files and verifying step translation.",
+	} {
+		if !stepDetailNeedsTranslation(prose, "zh-Hans") {
+			t.Errorf("expected natural prose to require translation: %q", prose)
+		}
+	}
+
+	// 2. T2-008: Placeholder integrity validation in isStepDetailTranslationAcceptable
+	origPH := "Check the [[MGY_0]] file and run [[MGY_1]] before deploying to [[MGY_2]]."
+	if !isStepDetailTranslationAcceptable(origPH, "在部署到 [[MGY_2]] 之前，请检查 [[MGY_0]] 文件并运行 [[MGY_1]]。", "zh-Hans") {
+		t.Fatal("expected valid placeholder-preserving translation to be accepted")
+	}
+	if isStepDetailTranslationAcceptable(origPH, "请检查 [[MGY_0]] 文件并运行 [[MGY_1]]。", "zh-Hans") {
+		t.Fatal("expected translation dropping [[MGY_2]] to be rejected")
+	}
+	if isStepDetailTranslationAcceptable(origPH, "请检查 [[MGY_0]] 文件并运行 [[MGY_0]] 和 [[MGY_1]]。", "zh-Hans") {
+		t.Fatal("expected translation duplicating [[MGY_0]] to be rejected")
+	}
+	if isStepDetailTranslationAcceptable("Check the config file.", "检查配置文件 [[MGY_0]]。", "zh-Hans") {
+		t.Fatal("expected translation hallucinating extra placeholder to be rejected")
+	}
+
+	// 3. T2-006: Enabling ONLY titleTranslateEnabled MUST issue 0 LLM calls for prose/artifact/title/subagent/task
+	p := &Proxy{}
+	calls := 0
+	p.lsModelResponseHook = func(ctx context.Context, prompt, modelEnum string) (string, error) {
+		calls++
+		return `[{"i":0,"t":"正在验证共享翻译缓存行为。"}]`, nil
+	}
+	on := true
+	builtin := AIAssistEngineBuiltin
+	_, _ = p.aiAssistPrefs.Update(AIAssistPrefsPatch{
+		TitleTranslateEnabled: &on,
+		EngineMode:            &builtin,
+	})
+	for _, kind := range []string{"prose", "artifact", "title", "subagent", "task", "thought", "tool_title", "focus", "step_plan"} {
+		body := fmt.Sprintf(`{"targetLang":"zh-Hans","items":[{"id":"x1","kind":%q,"text":"Verifying shared translation cache behavior."}]}`, kind)
+		rec := httptest.NewRecorder()
+		p.HandleAIAssistTranslate(rec, httptest.NewRequest(http.MethodPost, "/gateway/ai-assist/translate", strings.NewReader(body)))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("kind=%s status=%d", kind, rec.Code)
+		}
+	}
+	if calls != 0 {
+		t.Fatalf("T2-006 violation: enabling ONLY titleTranslateEnabled triggered %d LLM calls (want 0)", calls)
+	}
+
+	// 4. T2-013: Unified cache key across prose, tool_title, thought, artifact, focus -> 1 LLM call total!
+	_, _ = p.aiAssistPrefs.Update(AIAssistPrefsPatch{
+		StepDetailTranslateEnabled: &on,
+		FocusTranslateEnabled:      &on,
+	})
+	for _, kind := range []string{"prose", "tool_title", "thought", "artifact", "focus"} {
+		body := fmt.Sprintf(`{"targetLang":"zh-Hans","items":[{"id":"u1","kind":%q,"text":"Verifying shared translation cache behavior."}]}`, kind)
+		rec := httptest.NewRecorder()
+		p.HandleAIAssistTranslate(rec, httptest.NewRequest(http.MethodPost, "/gateway/ai-assist/translate", strings.NewReader(body)))
+		var resp AIAssistTranslateResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("unmarshal kind=%s: %v", kind, err)
+		}
+		if resp.Translations["u1"] != "正在验证共享翻译缓存行为。" {
+			t.Fatalf("kind=%s expected cached translation, got %+v", kind, resp.Translations)
+		}
+	}
+	if calls != 1 {
+		t.Fatalf("T2-013 violation: identical text across 5 kinds triggered %d LLM calls (want 1)", calls)
+	}
+}
+
+func TestScriptCheckSkipsChineseWithCodeTokensAndLinks(t *testing.T) {
+	alreadyZh := []string{
+		"正在读取 Record.tsx",
+		"**对话结束后...**：在 [l10n_patches.go](file:///Users/baiya-mac/work/multigravity/internal/proxy/l10n_patches.go) 完成修复",
+		"REC vNext 完整版 (Carbon High Fork :5194)",
+		"QA-B测试",
+	}
+	for _, sample := range alreadyZh {
+		if stepDetailNeedsTranslation(sample, "zh-Hans") {
+			t.Errorf("expected stepDetailNeedsTranslation(%q, zh-Hans) == false", sample)
+		}
+		if titleNeedsTranslation(sample, "zh-Hans") {
+			t.Errorf("expected titleNeedsTranslation(%q, zh-Hans) == false", sample)
+		}
+	}
+
+	englishSamples := []string{
+		"I am waiting for the remaining interactive QA checks on #/calendar, #/goals, #/shopping, and the mobile drawers to finish.",
+		"Configure private LAN and Tailscale domain gateways",
+		"Translation Benchmark Report",
+	}
+	for _, sample := range englishSamples {
+		if !stepDetailNeedsTranslation(sample, "zh-Hans") {
+			t.Errorf("expected stepDetailNeedsTranslation(%q, zh-Hans) == true", sample)
+		}
+	}
+}
+
+func TestAIAssistEngineProfiles_PersistAcrossSwitchesAndReload(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("MULTIGRAVITY_DATA_DIR", tmp)
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("MGY_AI_ASSIST_ENGINE", "")
+	t.Setenv("MGY_AI_ASSIST_API_KEY", "")
+
+	p := NewProxy(inspector.NewInspector(time.Second))
+
+	postPrefs := func(target *Proxy, body string) AIAssistStatusResponse {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		target.HandleAIAssistPrefs(rec, httptest.NewRequest(http.MethodPost, "/gateway/ai-assist/prefs", strings.NewReader(body)))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("POST %s -> status=%d body=%s", body, rec.Code, rec.Body.String())
+		}
+		var st AIAssistStatusResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &st); err != nil {
+			t.Fatalf("unmarshal status: %v", err)
+		}
+		return st
+	}
+
+	getPrefs := func(target *Proxy) AIAssistStatusResponse {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		target.HandleAIAssistPrefs(rec, httptest.NewRequest(http.MethodGet, "/gateway/ai-assist/prefs", nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET prefs -> status=%d body=%s", rec.Code, rec.Body.String())
+		}
+		var st AIAssistStatusResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &st); err != nil {
+			t.Fatalf("unmarshal status: %v", err)
+		}
+		return st
+	}
+
+	// 1. Save custom OpenAI relay (non-preset host)
+	postPrefs(p, `{"engineMode":"openai","customBaseUrl":"https://my-relay.example.com/v1","customModel":"hy-mt2-1.8b","customApiKey":"sk-relay-1234567890abcd"}`)
+
+	// 2. Switch within OpenAI to DeepSeek with custom model
+	postPrefs(p, `{"engineMode":"openai","customBaseUrl":"https://api.deepseek.com/v1","customModel":"deepseek-chat","customApiKey":"sk-ds-abcdef1234567890"}`)
+
+	// 3. Switch to Gemini with custom proxy
+	postPrefs(p, `{"engineMode":"gemini","customBaseUrl":"https://gemini-proxy.example.com","customModel":"gemini-3.8-flash","customApiKey":"AIzaSyProxy1234567890"}`)
+
+	// 4. Switch to Antigravity Built-in (even simulating legacy client sending empty URL/model!)
+	stBuiltin := postPrefs(p, `{"engineMode":"builtin","customBaseUrl":"","customModel":""}`)
+	if stBuiltin.Prefs.EngineMode != AIAssistEngineBuiltin {
+		t.Fatalf("expected engineMode=builtin, got %q", stBuiltin.Prefs.EngineMode)
+	}
+
+	// 5. Configure Next-Prompt dedicated Anthropic engine, then switch Next-Prompt back to inherit with legacy empty fields
+	postPrefs(p, `{"nextPromptEngineMode":"anthropic","nextPromptCustomBaseUrl":"https://api.anthropic.com","nextPromptCustomModel":"claude-sonnet-5-5","nextPromptCustomApiKey":"sk-ant-1234567890abcdef"}`)
+	postPrefs(p, `{"nextPromptEngineMode":"inherit","nextPromptCustomBaseUrl":"","nextPromptCustomModel":""}`)
+
+	// 6. Reload from disk via a fresh Proxy instance (simulates gateway restart)
+	pReload := NewProxy(inspector.NewInspector(time.Second))
+	st := getPrefs(pReload)
+
+	// Verify per-provider translation profiles survived switching to builtin and gateway restart
+	if got := st.ProviderProfiles[AIAssistEngineOpenAI]; got.BaseURL != "https://api.deepseek.com/v1" || got.Model != "deepseek-chat" {
+		t.Fatalf("expected persisted openai provider profile, got %+v", got)
+	}
+	if got := st.ProviderProfiles[AIAssistEngineGemini]; got.BaseURL != "https://gemini-proxy.example.com" || got.Model != "gemini-3.8-flash" {
+		t.Fatalf("expected persisted gemini provider profile, got %+v", got)
+	}
+	// Verify Next-Prompt provider profile survived switching to inherit
+	if got := st.NextPromptProviderProfiles[AIAssistEngineAnthropic]; got.BaseURL != "https://api.anthropic.com" || got.Model != "claude-sonnet-5-5" {
+		t.Fatalf("expected persisted next-prompt anthropic profile, got %+v", got)
+	}
+	// Verify per-slot profiles preserved BOTH my-relay AND DeepSeek under OpenAI
+	if got := st.SlotProfiles["openai|https://my-relay.example.com"]; got.BaseURL != "https://my-relay.example.com/v1" || got.Model != "hy-mt2-1.8b" {
+		t.Fatalf("expected persisted custom relay slot profile, got %+v", got)
+	}
+	if got := st.SlotProfiles["openai|https://api.deepseek.com"]; got.BaseURL != "https://api.deepseek.com/v1" || got.Model != "deepseek-chat" {
+		t.Fatalf("expected persisted deepseek slot profile, got %+v", got)
+	}
+	// Verify all API key slots survived and remain masked
+	for _, slot := range []string{
+		"openai|https://my-relay.example.com",
+		"openai|https://api.deepseek.com",
+		"gemini|https://gemini-proxy.example.com",
+		"anthropic|https://api.anthropic.com",
+	} {
+		if st.SavedKeySlots[slot] == "" {
+			t.Fatalf("expected saved masked key for slot %q, got %+v", slot, st.SavedKeySlots)
+		}
+	}
+
+	// Verify dispatched provider presets include saved custom relay & updated DeepSeek model WITHOUT mutating DefaultBaseURL
+	var openaiSpec, geminiSpec *AIAssistProviderSpec
+	for i := range st.Providers {
+		switch st.Providers[i].ID {
+		case AIAssistEngineOpenAI:
+			openaiSpec = &st.Providers[i]
+		case AIAssistEngineGemini:
+			geminiSpec = &st.Providers[i]
+		}
+	}
+	if openaiSpec == nil || openaiSpec.DefaultBaseURL != "https://api.openai.com/v1" {
+		t.Fatalf("expected canonical openai DefaultBaseURL preserved, got %+v", openaiSpec)
+	}
+	foundRelayPreset := false
+	foundDeepSeekUpdated := false
+	for _, ep := range openaiSpec.EndpointPresets {
+		if ep.BaseURL == "https://my-relay.example.com/v1" && ep.DefaultModel == "hy-mt2-1.8b" {
+			foundRelayPreset = true
+		}
+		if ep.ID == "deepseek" && ep.DefaultModel == "deepseek-chat" {
+			foundDeepSeekUpdated = true
+		}
+	}
+	if !foundRelayPreset || !foundDeepSeekUpdated {
+		t.Fatalf("expected openai presets enriched with custom relay & saved deepseek model, got %+v", openaiSpec.EndpointPresets)
+	}
+	if geminiSpec == nil || geminiSpec.DefaultBaseURL != "https://generativelanguage.googleapis.com" {
+		t.Fatalf("expected canonical gemini DefaultBaseURL preserved, got %+v", geminiSpec)
+	}
+	if len(geminiSpec.EndpointPresets) < 2 || geminiSpec.EndpointPresets[0].BaseURL != "https://generativelanguage.googleapis.com" || geminiSpec.EndpointPresets[1].BaseURL != "https://gemini-proxy.example.com" {
+		t.Fatalf("expected gemini presets with official + custom proxy, got %+v", geminiSpec.EndpointPresets)
+	}
+
+	// 7. Minimal switch-back patch (engineMode only) automatically restores OpenAI DeepSeek URL, model & key
+	stBackOpenAI := postPrefs(pReload, `{"engineMode":"openai"}`)
+	if stBackOpenAI.Prefs.CustomBaseURL != "https://api.deepseek.com/v1" || stBackOpenAI.Prefs.CustomModel != "deepseek-chat" || !stBackOpenAI.HasCustomAPIKey || !stBackOpenAI.UsingCustomEngine {
+		t.Fatalf("expected minimal switch back to openai to restore deepseek profile & key, got %+v", stBackOpenAI)
+	}
+
+	// 8. Minimal switch-back for Next-Prompt to anthropic restores Anthropic config without leaking OpenAI URL
+	stBackNP := postPrefs(pReload, `{"nextPromptEngineMode":"anthropic"}`)
+	if stBackNP.Prefs.NextPromptCustomBaseURL != "https://api.anthropic.com" || stBackNP.Prefs.NextPromptCustomModel != "claude-sonnet-5-5" || !stBackNP.NextPromptHasCustomAPIKey || !stBackNP.NextPromptUsingCustomEngine {
+		t.Fatalf("expected minimal next-prompt switch back to anthropic to restore profile & key, got %+v", stBackNP)
+	}
+}
+
+func TestAIAssistEngineProfiles_LegacyDiskUpgradeBackfill(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("MULTIGRAVITY_DATA_DIR", tmp)
+	t.Setenv("HOME", t.TempDir())
+
+	// Simulate pre-upgrade ai_assist_prefs.json without providerProfiles / slotProfiles
+	legacyJSON := `{
+  "engineMode": "openai",
+  "customBaseUrl": "https://legacy-relay.example.com/v1",
+  "customModel": "qwen3.8-flash",
+  "customApiKeys": {
+    "openai|https://legacy-relay.example.com": "sk-legacy-1234567890abcd"
+  }
+}`
+	if err := os.WriteFile(filepath.Join(tmp, "ai_assist_prefs.json"), []byte(legacyJSON), 0600); err != nil {
+		t.Fatalf("write legacy prefs: %v", err)
+	}
+
+	p := NewProxy(inspector.NewInspector(time.Second))
+
+	// Immediately switch to builtin (like an older client) and verify legacy config was preserved
+	rec := httptest.NewRecorder()
+	p.HandleAIAssistPrefs(rec, httptest.NewRequest(http.MethodPost, "/gateway/ai-assist/prefs", strings.NewReader(`{"engineMode":"builtin","customBaseUrl":"","customModel":""}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST builtin status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var st AIAssistStatusResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &st); err != nil {
+		t.Fatalf("unmarshal status: %v", err)
+	}
+	if got := st.ProviderProfiles[AIAssistEngineOpenAI]; got.BaseURL != "https://legacy-relay.example.com/v1" || got.Model != "qwen3.8-flash" {
+		t.Fatalf("expected legacy openai profile backfilled and preserved, got %+v", got)
+	}
+	if got := st.SlotProfiles["openai|https://legacy-relay.example.com"]; got.BaseURL != "https://legacy-relay.example.com/v1" || got.Model != "qwen3.8-flash" {
+		t.Fatalf("expected legacy slot profile backfilled and preserved, got %+v", got)
 	}
 }

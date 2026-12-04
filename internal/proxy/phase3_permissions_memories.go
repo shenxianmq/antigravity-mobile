@@ -131,27 +131,83 @@ func buildPermissionStateFromMode(mode, source string) PermissionState {
 }
 
 // stripPermissionFieldsFromCascadeConfig removes stale per-turn toolConfig permission/runCommand
-// overrides from cached or historical cascadeConfigs so Antigravity language_server always resolves
-// authoritative permissions from ConversationAnnotations.permission_preset -> global settings.
+// overrides and server-expanded declarativeMixinConfig snapshots from cached or historical
+// cascadeConfigs so Antigravity language_server always resolves authoritative permissions from
+// ConversationAnnotations.permission_preset -> global settings and re-derives Plan & Execute
+// components from the current turn's model + customAgentSpec.
 func stripPermissionFieldsFromCascadeConfig(cfgObj interface{}) interface{} {
+	cleaned, _ := stripCascadeConfigServerSnapshots(cfgObj)
+	return cleaned
+}
+
+func stripCascadeConfigServerSnapshots(cfgObj interface{}) (interface{}, bool) {
 	cfgMap, ok := cfgObj.(map[string]interface{})
 	if !ok || cfgMap == nil {
-		return cfgObj
+		return cfgObj, false
 	}
 	pCfg, ok := cfgMap["plannerConfig"].(map[string]interface{})
 	if !ok || pCfg == nil {
-		return cfgObj
+		return cfgObj, false
 	}
-	toolCfg, ok := pCfg["toolConfig"].(map[string]interface{})
-	if !ok || toolCfg == nil {
-		return cfgObj
+	changed := false
+	if _, hasMixin := pCfg["declarativeMixinConfig"]; hasMixin {
+		delete(pCfg, "declarativeMixinConfig")
+		changed = true
 	}
-	delete(toolCfg, "permissionConfig")
-	delete(toolCfg, "runCommand")
-	if len(toolCfg) == 0 {
-		delete(pCfg, "toolConfig")
+	if toolCfg, ok := pCfg["toolConfig"].(map[string]interface{}); ok && toolCfg != nil {
+		if _, exists := toolCfg["permissionConfig"]; exists {
+			delete(toolCfg, "permissionConfig")
+			changed = true
+		}
+		if _, exists := toolCfg["runCommand"]; exists {
+			delete(toolCfg, "runCommand")
+			changed = true
+		}
+		if len(toolCfg) == 0 && changed {
+			delete(pCfg, "toolConfig")
+		}
 	}
-	return cfgObj
+	return cfgObj, changed
+}
+
+// cascadeConfigHasPlanExecuteMixin reports whether a historical cascadeConfig carries
+// server-expanded Plan & Execute tools/hooks/prompt sections in plannerConfig.declarativeMixinConfig.
+func cascadeConfigHasPlanExecuteMixin(cfgObj interface{}) bool {
+	cfgMap, ok := cfgObj.(map[string]interface{})
+	if !ok || cfgMap == nil {
+		return false
+	}
+	pCfg, ok := cfgMap["plannerConfig"].(map[string]interface{})
+	if !ok || pCfg == nil {
+		return false
+	}
+	mixin, ok := pCfg["declarativeMixinConfig"].(map[string]interface{})
+	if !ok || mixin == nil {
+		return false
+	}
+	matchList := func(key string, needles ...string) bool {
+		rawList, ok := mixin[key].([]interface{})
+		if !ok {
+			return false
+		}
+		for _, item := range rawList {
+			s, ok := item.(string)
+			if !ok {
+				continue
+			}
+			lower := strings.ToLower(strings.TrimSpace(s))
+			for _, needle := range needles {
+				if lower == needle {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	return matchList("tools", "enter_plan_mode", "exit_plan_mode") ||
+		matchList("preInvocationHooks", "plan_mode_review") ||
+		matchList("preToolHooks", "plan_mode_gate") ||
+		matchList("promptSections", "plan_execute_protocol")
 }
 
 func stripPermissionFieldsFromCascadeConfigBytes(raw json.RawMessage) json.RawMessage {
@@ -162,7 +218,10 @@ func stripPermissionFieldsFromCascadeConfigBytes(raw json.RawMessage) json.RawMe
 	if err := json.Unmarshal(raw, &cfgObj); err != nil {
 		return raw
 	}
-	cleaned := stripPermissionFieldsFromCascadeConfig(cfgObj)
+	cleaned, changed := stripCascadeConfigServerSnapshots(cfgObj)
+	if !changed {
+		return raw
+	}
 	encoded, err := json.Marshal(cleaned)
 	if err != nil {
 		return raw
@@ -468,7 +527,7 @@ func (p *Proxy) HandleCascadePermissions(w http.ResponseWriter, r *http.Request)
 		Preset    string `json:"preset"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 64*1024)).Decode(&req); err != nil {
-		writeRPCError(w, http.StatusBadRequest, i18n.T4For(uiLang, "无效的请求体", "無效的請求內容", "Invalid request body", "リクエストボディが無効です"))
+		writeRPCError(w, http.StatusBadRequest, i18n.T5For(uiLang, "无效的请求体", "無效的請求內容", "Invalid request body", "リクエストボディが無効です", "Geçersiz istek gövdesi"))
 		return
 	}
 
@@ -484,24 +543,26 @@ func (p *Proxy) HandleCascadePermissions(w http.ResponseWriter, r *http.Request)
 	}
 	normMode, isInherit, ok := parseCascadePermissionMode(rawTarget)
 	if !ok {
-		writeRPCError(w, http.StatusBadRequest, i18n.T4For(
+		writeRPCError(w, http.StatusBadRequest, i18n.T5For(
 			uiLang,
 			"无效的权限模式: "+rawTarget,
 			"無效的權限模式: "+rawTarget,
 			"Invalid permission mode: "+rawTarget,
 			"無効な権限モード: "+rawTarget,
+			"Geçersiz izin modu: "+rawTarget,
 		))
 		return
 	}
 
 	port, _ := p.ActiveUpstream()
 	if port <= 0 {
-		writeRPCError(w, http.StatusServiceUnavailable, i18n.T4For(
+		writeRPCError(w, http.StatusServiceUnavailable, i18n.T5For(
 			uiLang,
 			"电脑端 Antigravity 未连接，无法同步单会话权限",
 			"電腦端 Antigravity 未連線，無法同步單對話權限",
 			"Desktop Antigravity is offline; cannot sync per-conversation permissions",
 			"デスクトップの Antigravity が未接続のため、会話ごとの権限を同期できません",
+			"Masaüstü Antigravity çevrimdışı; sohbet başına izinler senkronize edilemiyor",
 		))
 		return
 	}
@@ -527,8 +588,8 @@ func (p *Proxy) HandleCascadePermissions(w http.ResponseWriter, r *http.Request)
 	}
 	if status >= 400 {
 		detail := strings.TrimSpace(string(rawBody))
-		if len(detail) > 240 {
-			detail = string([]rune(detail)[:240])
+		if rDetail := []rune(detail); len(rDetail) > 240 {
+			detail = string(rDetail[:240])
 		}
 		if detail == "" {
 			detail = fmt.Sprintf("upstream returned HTTP %d", status)
@@ -612,6 +673,74 @@ func (p *Proxy) HandlePermissions(w http.ResponseWriter, r *http.Request) {
 			target = m
 		}
 	}
+	label, upPreset, execPolicy, filePolicy, sandbox := permissionPresetProfile(target)
+	canonical, resolvedMode, _, unlocked := classifyPermissionPreset(upPreset, execPolicy, filePolicy)
+
+	// Antigravity 2.37.0 parity: check enterprise admin controls and validate with upstream BEFORE
+	// mutating local ~/.gemini/config/config.json so org-blocked permission escalations never persist.
+	if port, _ := p.ActiveUpstream(); port > 0 {
+		admin := p.fetchAdminControls(r.Context())
+		if admin.Applicable {
+			if admin.PermissionPresetLocked {
+				writeRPCError(w, http.StatusForbidden, "permission preset is locked by organization administrator")
+				return
+			}
+			if maxRank := permissionPresetRank(admin.MaxPermissionPreset); maxRank >= 0 {
+				if reqRank := permissionPresetRank(resolvedMode); reqRank > maxRank {
+					writeRPCError(w, http.StatusForbidden, fmt.Sprintf("permission preset %q exceeds organization maximum (%s)", resolvedMode, admin.MaxPermissionPreset))
+					return
+				}
+			}
+		}
+
+		// Antigravity 2.35+ UpdatePermissionSettingsRequest uses top-level "preset".
+		ctx, cancel := context.WithTimeout(r.Context(), 1500*time.Millisecond)
+		upBody, status, rpcErr := p.callUpstreamRPC(ctx, "UpdatePermissionSettings", map[string]interface{}{
+			"preset": upPreset,
+		})
+		cancel()
+		upstreamOK := rpcErr == nil && status == http.StatusOK
+		if !upstreamOK && rpcErr == nil && (status == http.StatusForbidden || status == http.StatusUnauthorized) {
+			writeRPCError(w, status, extractConnectErrorMessage(upBody, "permission change blocked by policy"))
+			return
+		}
+		if !upstreamOK {
+			// Legacy fallback for older Antigravity versions expecting nested "settings".
+			ctx2, cancel2 := context.WithTimeout(r.Context(), 1500*time.Millisecond)
+			upBody2, status2, rpcErr2 := p.callUpstreamRPC(ctx2, "UpdatePermissionSettings", map[string]interface{}{
+				"settings": map[string]interface{}{
+					"permissionPreset":             upPreset,
+					"autoExecutionPolicy":          execPolicy,
+					"nonWorkspaceFileAccessPolicy": filePolicy,
+					"enableTerminalSandbox":        sandbox,
+				},
+			})
+			cancel2()
+			if rpcErr2 == nil && status2 == http.StatusOK {
+				upstreamOK = true
+			} else if rpcErr2 == nil && (status2 == http.StatusForbidden || status2 == http.StatusUnauthorized || status2 == http.StatusBadRequest) {
+				writeRPCError(w, status2, extractConnectErrorMessage(upBody2, "permission change rejected by upstream"))
+				return
+			}
+		}
+
+		state, err := writeLocalPermissionPreset(target)
+		if err != nil {
+			writeRPCError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		state.GlobalMode = state.Mode
+		state.GlobalLabel = state.Label
+		if upstreamOK {
+			state.Source = "upstream+local"
+		}
+		writeJSONStatus(w, http.StatusOK, state)
+		return
+	}
+
+	_ = label
+	_ = canonical
+	_ = unlocked
 	state, err := writeLocalPermissionPreset(target)
 	if err != nil {
 		writeRPCError(w, http.StatusInternalServerError, err.Error())
@@ -619,34 +748,6 @@ func (p *Proxy) HandlePermissions(w http.ResponseWriter, r *http.Request) {
 	}
 	state.GlobalMode = state.Mode
 	state.GlobalLabel = state.Label
-
-	if port, _ := p.ActiveUpstream(); port > 0 {
-		// Antigravity 2.35+ UpdatePermissionSettingsRequest uses top-level "preset".
-		ctx, cancel := context.WithTimeout(r.Context(), 1500*time.Millisecond)
-		_, status, rpcErr := p.callUpstreamRPC(ctx, "UpdatePermissionSettings", map[string]interface{}{
-			"preset": state.PermissionPreset,
-		})
-		cancel()
-		if rpcErr == nil && status == http.StatusOK {
-			state.Source = "upstream+local"
-		} else {
-			// Legacy fallback for older Antigravity versions expecting nested "settings".
-			ctx2, cancel2 := context.WithTimeout(r.Context(), 1500*time.Millisecond)
-			_, status2, rpcErr2 := p.callUpstreamRPC(ctx2, "UpdatePermissionSettings", map[string]interface{}{
-				"settings": map[string]interface{}{
-					"permissionPreset":             state.PermissionPreset,
-					"autoExecutionPolicy":          state.AutoExecutionPolicy,
-					"nonWorkspaceFileAccessPolicy": state.NonWorkspaceFilePolicy,
-					"enableTerminalSandbox":        state.EnableTerminalSandbox,
-				},
-			})
-			cancel2()
-			if rpcErr2 == nil && status2 == http.StatusOK {
-				state.Source = "upstream+local"
-			}
-		}
-	}
-
 	writeJSONStatus(w, http.StatusOK, state)
 }
 

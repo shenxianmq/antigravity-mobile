@@ -196,13 +196,20 @@ func (sd *stepDetailTranslatorState) putLocked(cacheKey, translated string) {
 	sd.scheduleDiskFlushLocked()
 }
 
+func normalizeStepDetailCacheKind(kind string) string {
+	cleanKind := strings.ToLower(strings.TrimSpace(kind))
+	switch cleanKind {
+	case "", "detail", "prose", "tool_title", "thought", "artifact", "focus", "subagent", "task", "title":
+		return "text"
+	default:
+		return cleanKind
+	}
+}
+
 func makeStepDetailCacheKey(kind, targetLang, normalizedText string) string {
 	sum := sha256.Sum256([]byte(normalizedText))
 	shortHash := hex.EncodeToString(sum[:16])
-	cleanKind := strings.ToLower(strings.TrimSpace(kind))
-	if cleanKind == "" {
-		cleanKind = "detail"
-	}
+	cleanKind := normalizeStepDetailCacheKind(kind)
 	return "detail:" + cleanKind + "|" + strings.ToLower(strings.TrimSpace(targetLang)) + "|" + shortHash
 }
 
@@ -244,20 +251,156 @@ func looksLikeBareCodeToken(t string) bool {
 }
 
 var (
+	reNonProsePlaceholder     = regexp.MustCompile(`\[\[MGY_\d+\]\]`)
 	reNonProseMarkdownLinkURL = regexp.MustCompile(`\]\((?:https?:|file:|/)[^)\s]*\)`)
 	reNonProseBareURL         = regexp.MustCompile(`(?i)\b(?:https?|file)://[^\s<>)"']+`)
 	reNonProseInlineCode      = regexp.MustCompile("`[^`]*`")
 	reNonProseFilePath        = regexp.MustCompile(`(?:^|[\s(])(?:/[\w.+\-]+){2,}`)
 	reNonProseFileName        = regexp.MustCompile(`(?i)\b[\w.+\-]+\.(?:tsx?|jsx?|go|swift|py|rs|md|json|ya?ml|css|scss|html|sh|sql|proto|pb|xcstrings|toml|lock|mjs|cjs|vue|svelte|kt|java|c|cpp|h|hpp)\b`)
+	reNonProseMention         = regexp.MustCompile(`@[a-zA-Z0-9_\-]+`)
 	reNonProseCodeIdent       = regexp.MustCompile(`\b(?:[a-z]+[A-Z]\w*|\w+_\w+)\b`)
+	reShellQuoted             = regexp.MustCompile(`"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'`)
+	reShellEnvAssign          = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=\S*$`)
+	reShellFlag               = regexp.MustCompile(`(?:^|\s)--?[A-Za-z0-9][A-Za-z0-9_-]*(?:=\S*)?`)
+	reShellPipeOrChain        = regexp.MustCompile(`(?:\s\|\s|\s&&\s|\s\|\|\s|;\s|\s2>&1|\s>>?\s|\$\(|\$\{)`)
+	reShellPathOrURL          = regexp.MustCompile(`(?:^|\s)(?:\.\.?/|~/|/[A-Za-z0-9_.\-/]+|https?://\S+|:[0-9]{2,5}\b)`)
 )
 
+var unambiguousShellCmds = map[string]bool{
+	"git": true, "gh": true, "curl": true, "wget": true,
+	"npm": true, "npx": true, "pnpm": true, "yarn": true, "bun": true, "node": true, "deno": true,
+	"gofmt": true, "golangci-lint": true, "cargo": true, "rustc": true, "rustup": true,
+	"python": true, "python3": true, "pip": true, "pip3": true, "uv": true, "pytest": true, "poetry": true,
+	"docker": true, "docker-compose": true, "podman": true, "kubectl": true, "helm": true, "terraform": true,
+	"aws": true, "gcloud": true, "az": true, "brew": true, "apt": true, "apt-get": true, "yum": true, "dnf": true, "pacman": true,
+	"systemctl": true, "launchctl": true, "journalctl": true,
+	"ssh": true, "scp": true, "rsync": true, "sftp": true, "lsof": true, "netstat": true, "ss": true,
+	"ps": true, "pgrep": true, "pkill": true, "killall": true,
+	"rg": true, "grep": true, "egrep": true, "fgrep": true, "ag": true, "fd": true,
+	"ls": true, "ll": true, "cd": true, "pwd": true, "cp": true, "mv": true, "rm": true,
+	"mkdir": true, "rmdir": true, "chmod": true, "chown": true, "ln": true,
+	"wc": true, "uniq": true, "tr": true, "sed": true, "awk": true, "xargs": true, "tee": true, "jq": true, "yq": true,
+	"tar": true, "gzip": true, "gunzip": true, "unzip": true, "zip": true,
+	"sh": true, "bash": true, "zsh": true, "fish": true, "sudo": true, "nohup": true,
+	"cmake": true, "ninja": true, "bazel": true, "gradle": true, "mvn": true,
+	"xcodebuild": true, "swift": true, "swiftc": true, "xcrun": true, "simctl": true, "adb": true, "fastlane": true,
+	"sqlite3": true, "psql": true, "mysql": true, "redis-cli": true, "mongosh": true,
+	"openssl": true, "ssh-keygen": true, "base64": true, "shasum": true, "sha256sum": true, "md5": true,
+	"printf": true, "uname": true, "whoami": true, "whereis": true, "hostname": true, "ifconfig": true,
+	"dig": true, "nslookup": true, "nc": true, "ncat": true, "socat": true, "httpie": true,
+	"tsc": true, "eslint": true, "prettier": true, "vite": true, "webpack": true, "esbuild": true,
+	"playwright": true, "vitest": true, "jest": true, "mocha": true, "cypress": true, "mgy": true,
+}
+
+var ambiguousShellCmds = map[string]bool{
+	"go": true, "make": true, "find": true, "open": true, "cat": true, "head": true, "tail": true,
+	"sort": true, "cut": true, "diff": true, "kill": true, "time": true, "watch": true, "test": true,
+	"set": true, "echo": true, "export": true, "source": true, "patch": true, "date": true, "touch": true,
+	"less": true, "more": true, "read": true, "wait": true, "sleep": true, "which": true, "ping": true, "env": true,
+}
+
+var goSubcommands = map[string]bool{
+	"build": true, "test": true, "run": true, "mod": true, "get": true, "vet": true,
+	"fmt": true, "install": true, "tool": true, "env": true, "version": true, "generate": true, "work": true, "clean": true, "doc": true, "list": true,
+}
+
+func countUnquotedEnglishGlueWords(unquoted string) int {
+	n := 0
+	for _, tok := range strings.Fields(strings.ToLower(unquoted)) {
+		tok = strings.Trim(tok, ".,;:!?()[]{}")
+		switch tok {
+		case "the", "and", "is", "are", "was", "were", "that", "this", "should", "would", "could", "will", "into", "from", "with", "for", "before", "after", "when", "while", "your", "our", "their", "about", "because", "please", "ensure", "make", "sure":
+			n++
+		}
+	}
+	return n
+}
+
+// looksLikeShellCommand detects multi-word CLI commands and shell pipelines (e.g.
+// `git commit -m "fix" && npm run build --production`, `curl -s http://... | jq .status`)
+// so terminal invocations are never billed to the translation LLM, while preserving
+// natural-language prose that mentions commands inside sentences.
+func looksLikeShellCommand(t string) bool {
+	s := strings.TrimSpace(t)
+	if s == "" || !strings.ContainsAny(s, " \t") {
+		return false
+	}
+	// Multi-paragraph prose or sentence-like text with placeholders is not a shell command.
+	if strings.Contains(s, "\n\n") || reNonProsePlaceholder.MatchString(s) {
+		return false
+	}
+	// Strip optional leading shell prompt "$ " / "% "
+	if strings.HasPrefix(s, "$ ") || strings.HasPrefix(s, "% ") {
+		s = strings.TrimSpace(s[2:])
+	}
+	// Strip quoted arguments before analyzing prose glue words or flags/pipes.
+	unquoted := reShellQuoted.ReplaceAllString(s, " ")
+	if strings.Contains(unquoted, ". ") || strings.HasSuffix(strings.TrimSpace(unquoted), ".") && !reShellPipeOrChain.MatchString(unquoted) && !reShellFlag.MatchString(unquoted) {
+		// Natural English sentences often end with a period and lack flags/pipes.
+		if countUnquotedEnglishGlueWords(unquoted) >= 2 {
+			return false
+		}
+	}
+	fields := strings.Fields(unquoted)
+	if len(fields) < 2 {
+		return false
+	}
+
+	// Skip leading environment variable assignments (e.g. CGO_ENABLED=0 GOOS=linux go build ...)
+	idx := 0
+	hadEnvAssign := false
+	for idx < len(fields) && reShellEnvAssign.MatchString(fields[idx]) {
+		hadEnvAssign = true
+		idx++
+	}
+	if idx >= len(fields) {
+		return hadEnvAssign
+	}
+
+	cmd := fields[idx]
+	// Executable path invocation (e.g. ./scripts/deploy.sh --env=prod or /usr/local/bin/foo bar)
+	if strings.HasPrefix(cmd, "./") || strings.HasPrefix(cmd, "../") || strings.HasPrefix(cmd, "/") || strings.HasPrefix(cmd, "~/") {
+		return countUnquotedEnglishGlueWords(unquoted) <= 1
+	}
+
+	hasFlag := reShellFlag.MatchString(unquoted)
+	hasPipe := reShellPipeOrChain.MatchString(unquoted)
+	hasPath := reShellPathOrURL.MatchString(unquoted)
+	glueCount := countUnquotedEnglishGlueWords(unquoted)
+
+	if unambiguousShellCmds[cmd] {
+		// Reject accidental English sentences starting with lowercase tool name (unlikely, extra safety).
+		if glueCount >= 3 && !hasFlag && !hasPipe && !hasPath {
+			return false
+		}
+		return true
+	}
+
+	if ambiguousShellCmds[cmd] {
+		if cmd == "go" && idx+1 < len(fields) && goSubcommands[fields[idx+1]] && glueCount <= 1 {
+			return true
+		}
+		if (hasFlag || hasPipe || hasPath || hadEnvAssign || (cmd == "export" && idx+1 < len(fields) && strings.Contains(fields[idx+1], "="))) && glueCount <= 1 {
+			return true
+		}
+		return false
+	}
+
+	// Generic unlisted binary in a shell pipeline/chain with flags or paths (e.g. `mytool --flag | jq .`)
+	if hasPipe && (hasFlag || hasPath || hadEnvAssign) && glueCount <= 1 {
+		return true
+	}
+	return false
+}
+
 func stripNonProseTokensForScriptCheck(s string) string {
-	cleaned := reNonProseInlineCode.ReplaceAllString(s, " ")
+	cleaned := reNonProsePlaceholder.ReplaceAllString(s, " ")
+	cleaned = reNonProseInlineCode.ReplaceAllString(cleaned, " ")
 	cleaned = reNonProseMarkdownLinkURL.ReplaceAllString(cleaned, "]")
 	cleaned = reNonProseBareURL.ReplaceAllString(cleaned, " ")
 	cleaned = reNonProseFilePath.ReplaceAllString(cleaned, " ")
 	cleaned = reNonProseFileName.ReplaceAllString(cleaned, " ")
+	cleaned = reNonProseMention.ReplaceAllString(cleaned, " ")
 	cleaned = reNonProseCodeIdent.ReplaceAllString(cleaned, " ")
 	return strings.TrimSpace(cleaned)
 }
@@ -272,7 +415,7 @@ func stepDetailNeedsTranslation(raw, targetLang string) bool {
 		(strings.HasPrefix(t, "[") && strings.HasSuffix(t, "]")) {
 		return false
 	}
-	if looksLikeBareCodeToken(t) {
+	if looksLikeBareCodeToken(t) || looksLikeShellCommand(t) {
 		return false
 	}
 
@@ -365,9 +508,10 @@ func buildStepDetailBatchPrompt(texts []string, targetLang, targetLangName strin
 	sb.WriteString(langSpec)
 	sb.WriteString(".\n")
 	sb.WriteString("Rules:\n")
-	sb.WriteString("1. Keep code identifiers, file names, CLI flags, API names, model names (e.g. Carbon, Turbo, Gemini, Claude), and paths in their original form.\n")
-	sb.WriteString("2. Preserve paragraph tone and technical precision without adding commentary.\n")
-	sb.WriteString("3. Output ONLY a valid JSON array of objects [{\"i\":0,\"t\":\"...\"}, ...] matching the exact input indices `i`. No markdown fences.\n\n")
+	sb.WriteString("1. Keep code identifiers, file names, @mentions, status tags (e.g. [done], [stall]), CLI flags, API names, model names (e.g. Carbon, Turbo, Gemini, Claude), and paths in their original form.\n")
+	sb.WriteString("2. Preserve any placeholder tokens like [[MGY_0]], [[MGY_1]] verbatim without translating, modifying, or dropping them.\n")
+	sb.WriteString("3. Preserve paragraph tone and technical precision without adding commentary.\n")
+	sb.WriteString("4. Output ONLY a valid JSON array of objects [{\"i\":0,\"t\":\"...\"}, ...] matching the exact input indices `i`. No markdown fences.\n\n")
 	sb.WriteString("Input:\n")
 	sb.Write(encoded)
 	return sb.String()
@@ -383,7 +527,7 @@ func buildSingleItemDirectPrompt(text, targetLang, targetLangName string) string
 	var sb strings.Builder
 	sb.WriteString("Translate the following technical text into natural, accurate, concise ")
 	sb.WriteString(langSpec)
-	sb.WriteString(". Keep code identifiers, file names, URLs, Markdown links, CLI flags, and model names in their original form. Output ONLY the translated text with no explanation or quotes:\n\n")
+	sb.WriteString(". Keep code identifiers, file names, @mentions, status tags (e.g. [done], [stall]), URLs, Markdown links, CLI flags, model names, and any placeholder tokens like [[MGY_0]], [[MGY_1]] verbatim. Output ONLY the translated text with no explanation or quotes:\n\n")
 	sb.WriteString(redactSensitiveForAI(text))
 	return sb.String()
 }
@@ -518,6 +662,28 @@ func isStepDetailTranslationAcceptable(orig, translated, targetLang string) bool
 	if trRunes > maxAllowed {
 		return false
 	}
+	// If the source contains inline DOM placeholders ([[MGY_0]], [[MGY_1]], ...), require every
+	// placeholder to survive verbatim with matching multiplicity so DOM rehydration never corrupts nodes.
+	origPH := reNonProsePlaceholder.FindAllString(orig, -1)
+	trPH := reNonProsePlaceholder.FindAllString(tr, -1)
+	if len(origPH) != len(trPH) {
+		return false
+	}
+	if len(origPH) > 0 {
+		counts := make(map[string]int, len(origPH))
+		for _, tok := range origPH {
+			counts[tok]++
+		}
+		for _, tok := range trPH {
+			counts[tok]--
+			if counts[tok] < 0 {
+				return false
+			}
+		}
+		origNoPH := strings.TrimSpace(reNonProsePlaceholder.ReplaceAllString(orig, " "))
+		trNoPH := strings.TrimSpace(reNonProsePlaceholder.ReplaceAllString(tr, " "))
+		return isTranslationAcceptable(origNoPH, trNoPH, targetLang)
+	}
 	return isTranslationAcceptable(orig, tr, targetLang)
 }
 
@@ -566,7 +732,7 @@ func (p *Proxy) HandleAIAssistTranslate(w http.ResponseWriter, r *http.Request) 
 	}
 
 	prefs := p.AIAssistPrefs()
-	anyTranslateOn := prefs.StepDetailTranslateEnabled || prefs.FocusTranslateEnabled || prefs.StepPlanTranslateEnabled || prefs.TitleTranslateEnabled
+	anyTranslateOn := prefs.StepDetailTranslateEnabled || prefs.FocusTranslateEnabled || prefs.StepPlanTranslateEnabled
 	logCategory := "step_detail"
 	featureEnabled := prefs.StepDetailTranslateEnabled
 	disabledReason := "stepDetailTranslateEnabled=false"
@@ -586,6 +752,10 @@ func (p *Proxy) HandleAIAssistTranslate(w http.ResponseWriter, r *http.Request) 
 	case "prose", "artifact", "title", "subagent", "task":
 		featureEnabled = anyTranslateOn
 		disabledReason = "allTranslateToggles=false"
+	case "swarm", "swarm_board", "swarm,swarm_board", "swarm_board,swarm":
+		logCategory = "swarm"
+		featureEnabled = prefs.SwarmTranslateEnabled
+		disabledReason = "swarmTranslateEnabled=false"
 	}
 	// Strict server-side gate: when the feature is disabled, perform zero model calls
 	// (req.Force only bypasses failBackoff, except explicit settings connectivity probes).
@@ -667,6 +837,10 @@ func (p *Proxy) HandleAIAssistTranslate(w http.ResponseWriter, r *http.Request) 
 		case "tool_title":
 			if !strings.Contains(trimmed, "\n") && utf8.RuneCountInString(trimmed) <= liveTextMaxInputRunes {
 				liveCacheKey = makeLiveTextCacheKey(liveTextKindFocus, targetLang, trimmed)
+			}
+		case "swarm":
+			if !strings.Contains(trimmed, "\n") && utf8.RuneCountInString(trimmed) <= swarmTextMaxInputRunes {
+				liveCacheKey = makeLiveTextCacheKey(liveTextKindSwarm, targetLang, trimmed)
 			}
 		}
 

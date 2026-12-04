@@ -184,6 +184,9 @@ public final class GatewayWebSocketTask: @unchecked Sendable {
             let delegate = SessionDelegate()
             let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
             let task = session.webSocketTask(with: effectiveRequest)
+            // Align URLSessionWebSocketTask payload ceiling with NWConnection (16 MiB) so large
+            // stream init or list delta frames never disconnect at Apple's 1 MiB default.
+            task.maximumMessageSize = 16 * 1024 * 1024
             self.engine = .urlSession(session: session, task: task, delegate: delegate)
             delegate.owner = self
         }
@@ -499,7 +502,7 @@ public final class GatewayWebSocketTask: @unchecked Sendable {
             onAuthRejected?()
         } else if statusCode == 426, let host = originalHost, !host.isEmpty, E2EECrypto.shared.isReady {
             E2EECrypto.shared.markHostRequiresE2EE(host)
-        } else if statusCode == 502 || statusCode == 503 {
+        } else if statusCode == 502 || statusCode == 503 || statusCode == 530 {
             onRelayUnavailable?()
         }
     }

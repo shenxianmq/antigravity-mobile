@@ -353,6 +353,10 @@ extension ChatViewModel {
         }
         fileUploadTasks.removeAll()
         let key = draftKey
+        if !key.isEmpty {
+            RoamingDraftSyncManager.shared.noteDraftSubmitting(localKey: key)
+        }
+        isApplyingRemoteOrRestoringDraft = true
         inputText = ""
         selectedImageData = []
         selectedFiles = []
@@ -361,6 +365,7 @@ extension ChatViewModel {
         suggestedResponses = []
         suggestedResponseSource = ""
         dismissedPredictedSuggestion = nil
+        isApplyingRemoteOrRestoringDraft = false
         if !key.isEmpty {
             cacheManager.clearDraft(key: key)
         }
@@ -409,6 +414,16 @@ extension ChatViewModel {
                 }
             }
             self.saveCurrentDraft(includeImages: true)
+            if !self.draftKey.isEmpty {
+                if !images.isEmpty {
+                    RoamingDraftSyncManager.shared.noteLocalImagesChanged(localKey: self.draftKey, images: self.selectedImageData)
+                }
+                if !files.isEmpty {
+                    RoamingDraftSyncManager.shared.noteLocalFilesChanged(localKey: self.draftKey)
+                } else if !text.isEmpty {
+                    RoamingDraftSyncManager.shared.noteLocalTextChanged(localKey: self.draftKey, text: self.inputText)
+                }
+            }
             if !files.isEmpty {
                 NotificationCenter.default.post(name: .conversationDraftChanged, object: self.draftKey)
             }
@@ -490,7 +505,18 @@ extension ChatViewModel {
         let bodyText = AttachmentRules.appendBlock(to: text, files: sendFiles)
         // language_server 把斜杠命令的显示文本生成为 "/name1 /name2 内容"，本地气泡与队列条目保持一致
         let displayText = SlashCommandFilter.displayText(commands: cleanSlashes, bodyText: bodyText)
-        let attachmentIds = sendFiles.compactMap(\.attachmentId)
+        let originDraftKey = self.draftKey
+        let originScopeKey = RoamingDraftSyncManager.scopeKey(forLocalKey: originDraftKey)
+        let resolvedSend = await RoamingDraftSyncManager.shared.resolveSendAttachments(
+            localKey: originDraftKey,
+            images: sendImages,
+            files: sendFiles,
+            baseURL: url
+        )
+        let rpcImages = resolvedSend.inlineImages
+        let hasRPCImages = !rpcImages.isEmpty
+        let attachmentIds = resolvedSend.attachmentIds
+        let hasRPCAttachments = !attachmentIds.isEmpty
         
         hasUserManuallySelectedModel = true
         updateCascadeConfigRawModel(activeModelEnum, modelName: activeModel)
@@ -595,26 +621,30 @@ extension ChatViewModel {
 
                 let isTimeoutError: (Error) -> Bool = { err in
                     let desc = err.localizedDescription
+                    let lower = desc.lowercased()
                     return desc.contains("超时")
                         || desc.contains("逾時")
-                        || desc.contains("timed out")
+                        || lower.contains("timed out")
                         || desc.contains("タイムアウト")
+                        || lower.contains("zaman aşımı")
                         || desc.contains("送达服务器")
                         || desc.contains("送達伺服器")
                         || desc.contains("サーバーに届き")
+                        || lower.contains("sunucuya ulaşmış olabilir")
                 }
                 let attemptSend: () async throws -> Void = {
                     try await self.apiClient.sendMessage(
                         cascadeId: targetCascadeId,
                         text: text,
                         model: currentModel,
-                        images: hasImages ? sendImages : nil,
+                        images: hasRPCImages ? rpcImages : nil,
                         deliveryStrategy: 2,
                         cascadeConfigRaw: capturedConfigRaw,
                         clientMessageId: queueClientMsgId,
-                        attachmentIds: attachmentIds,
+                        attachmentIds: hasRPCAttachments ? attachmentIds : nil,
                         slashCommands: hasSlash ? cleanSlashes : nil,
                         contextItems: hasContextItems ? currentContextItems : nil,
+                        draftScopeKey: isDraftSend ? originScopeKey : nil,
                         baseURL: url
                     )
                 }
@@ -639,6 +669,9 @@ extension ChatViewModel {
 
                 if isSupersededOrCancelled() { return }
                 guard let err = finalError else {
+                    if isDraftSend {
+                        RoamingDraftSyncManager.shared.markDraftSent(scopeKey: originScopeKey, sendDeleteRequest: false)
+                    }
                     syncUpstreamModelSelection()
                     return
                 }
@@ -694,6 +727,8 @@ extension ChatViewModel {
         self.lastLocalSendAt = Date()
         if !cascadeId.isEmpty {
             apiClient.invalidateMessagesETagCache(for: cascadeId)
+            cacheManager.markConversationAsRead(cascadeId: cascadeId)
+            ChatScrollBookmarkStore.shared.clear(for: cascadeId)
         }
         
         // If this was an uninitiated session, clear the flag upon sending first message
@@ -746,7 +781,7 @@ extension ChatViewModel {
                 let pid = isPure ? "outside-of-project" : (project.rawId ?? (project.id != project.uri ? project.id : nil))
                 let wsUri = isPure ? "" : project.uri
                 let capturedDraftPermMode = self.localDraftPermissionMode
-                let needsSeparateSend = hasImages || hasFiles || hasSlash || hasContextItems || (capturedDraftPermMode != nil)
+                let needsSeparateSend = hasImages || hasFiles || hasRPCAttachments || hasSlash || hasContextItems || (capturedDraftPermMode != nil)
                 let initialPrompt = needsSeparateSend ? "" : text
                 let newCascadeId = try await apiClient.createCascade(
                     workspaceUri: wsUri,
@@ -806,6 +841,8 @@ extension ChatViewModel {
                     lastModified: Date()
                 )
                 self.cacheManager.upsertConversation(newConv)
+                self.cacheManager.markConversationAsRead(cascadeId: newCascadeId)
+                ChatScrollBookmarkStore.shared.clear(for: newCascadeId)
                 
                 syncLiveActivity()
                 
@@ -822,15 +859,17 @@ extension ChatViewModel {
                         cascadeId: newCascadeId,
                         text: text,
                         model: activeModel,
-                        images: hasImages ? sendImages : nil,
+                        images: hasRPCImages ? rpcImages : nil,
                         cascadeConfigRaw: cascadeConfigRaw,
                         clientMessageId: UUID().uuidString,
-                        attachmentIds: attachmentIds,
+                        attachmentIds: hasRPCAttachments ? attachmentIds : nil,
                         slashCommands: hasSlash ? cleanSlashes : nil,
                         contextItems: hasContextItems ? currentContextItems : nil,
+                        draftScopeKey: originScopeKey,
                         baseURL: url
                     )
                 }
+                RoamingDraftSyncManager.shared.markDraftSent(scopeKey: originScopeKey, sendDeleteRequest: true)
                 
                 // Allow upstream 250ms to register task and update state before first eager sync
                 try? await Task.sleep(nanoseconds: 250_000_000)
@@ -841,14 +880,18 @@ extension ChatViewModel {
                     cascadeId: cascadeId,
                     text: text,
                     model: activeModel,
-                    images: hasImages ? sendImages : nil,
+                    images: hasRPCImages ? rpcImages : nil,
                     cascadeConfigRaw: cascadeConfigRaw,
                     clientMessageId: clientMessageId,
-                    attachmentIds: attachmentIds,
+                    attachmentIds: hasRPCAttachments ? attachmentIds : nil,
                     slashCommands: hasSlash ? cleanSlashes : nil,
                     contextItems: hasContextItems ? currentContextItems : nil,
+                    draftScopeKey: isDraftSend ? originScopeKey : nil,
                     baseURL: url
                 )
+                if isDraftSend {
+                    RoamingDraftSyncManager.shared.markDraftSent(scopeKey: originScopeKey, sendDeleteRequest: false)
+                }
                 // Allow upstream 250ms to register task and update state before first eager sync
                 try? await Task.sleep(nanoseconds: 250_000_000)
                 await self.loadMessages(isBackgroundPoll: true)
@@ -860,13 +903,16 @@ extension ChatViewModel {
             let errorDesc = error.localizedDescription
             errorMessage = errorDesc
             
+            let errorLower = errorDesc.lowercased()
             let isTimeoutOrDispatched = errorDesc.contains("超时") ||
                                        errorDesc.contains("逾時") ||
-                                       errorDesc.contains("timed out") ||
+                                       errorLower.contains("timed out") ||
                                        errorDesc.contains("タイムアウト") ||
+                                       errorLower.contains("zaman aşımı") ||
                                        errorDesc.contains("送达服务器") ||
                                        errorDesc.contains("送達伺服器") ||
-                                       errorDesc.contains("サーバーに届き")
+                                       errorDesc.contains("サーバーに届き") ||
+                                       errorLower.contains("sunucuya ulaşmış olabilir")
             
             if isTimeoutOrDispatched {
                 // Keep the optimistic message in the chat list, but stop active loading spinners so user can see it
@@ -951,6 +997,10 @@ extension ChatViewModel {
         draftKeysToPurge.insert("draft_project_\(resolvedProject.id)")
 
         for key in draftKeysToPurge {
+            RoamingDraftSyncManager.shared.markDraftSent(
+                scopeKey: RoamingDraftSyncManager.scopeKey(forLocalKey: key),
+                sendDeleteRequest: true
+            )
             self.cacheManager.deleteLocalDraftSession(id: key)
             self.cacheManager.clearDraft(key: key)
             self.cacheManager.clearDraftImages(key: key)
@@ -974,6 +1024,8 @@ extension ChatViewModel {
             lastModified: Date()
         )
         self.cacheManager.upsertConversation(newConv)
+        self.cacheManager.markConversationAsRead(cascadeId: newCascadeId)
+        ChatScrollBookmarkStore.shared.clear(for: newCascadeId)
         connectStream()
     }
 

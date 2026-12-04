@@ -3619,6 +3619,14 @@ function repairMermaid(code) {
   }
 }
 
+function cleanupMermaidTemp(id) {
+  if (!id || typeof document === "undefined") return;
+  ["d" + id, id, "i" + id].forEach((elId) => {
+    const el = typeof document.getElementById === "function" ? document.getElementById(elId) : null;
+    if (el && typeof el.remove === "function") el.remove();
+  });
+}
+
 let mermaidRenderCounter = 0;
 async function renderAllMermaidDiagrams(root = document) {
   const targets = (root && root.querySelectorAll) ? root.querySelectorAll('.mermaid-render-target[data-processed="false"]') : [];
@@ -3645,32 +3653,57 @@ async function renderAllMermaidDiagrams(root = document) {
     }
 
     const uniqueId = `mermaid-svg-${Date.now()}-${++mermaidRenderCounter}`;
+    let retryId = null;
     try {
+      let codeToRender = code;
+      let repairedUsed = false;
+      if (typeof mermaid.parse === "function") {
+        try {
+          const parsed = await mermaid.parse(code);
+          if (parsed === false) throw new Error("Mermaid syntax error");
+        } catch (parseErr) {
+          const repaired = repairMermaid(code);
+          if (repaired && repaired !== code) {
+            const retryParsed = await mermaid.parse(repaired);
+            if (retryParsed === false) throw parseErr;
+            codeToRender = repaired;
+            repairedUsed = true;
+          } else {
+            throw parseErr;
+          }
+        }
+      }
+
       let result;
       try {
-        result = await mermaid.render(uniqueId, code);
+        result = await mermaid.render(uniqueId, codeToRender);
       } catch (renderErr) {
-        const repaired = repairMermaid(code);
-        if (repaired && repaired !== code) {
-          const retryId = `mermaid-svg-${Date.now()}-${++mermaidRenderCounter}`;
-          result = await mermaid.render(retryId, repaired);
+        cleanupMermaidTemp(uniqueId);
+        if (!repairedUsed) {
+          const repaired = repairMermaid(codeToRender);
+          if (repaired && repaired !== codeToRender) {
+            retryId = `mermaid-svg-${Date.now()}-${++mermaidRenderCounter}`;
+            result = await mermaid.render(retryId, repaired);
+          } else {
+            throw renderErr;
+          }
         } else {
           throw renderErr;
         }
       }
+      cleanupMermaidTemp(uniqueId);
+      if (retryId) cleanupMermaidTemp(retryId);
 
-      if (!target.isConnected) return;
+      if (!target.isConnected) continue;
       target.innerHTML = sanitizeSVG(result.svg);
       if (typeof result.bindFunctions === "function") {
         result.bindFunctions(target);
       }
     } catch (err) {
-      if (!target.isConnected) return;
+      cleanupMermaidTemp(uniqueId);
+      if (retryId) cleanupMermaidTemp(retryId);
+      if (!target.isConnected) continue;
       console.warn("Mermaid render error:", err);
-      const tempErr = document.getElementById("d" + uniqueId);
-      if (tempErr) tempErr.remove();
-      const bodySvgs = document.querySelectorAll(`body > svg[id="${uniqueId}"], body > svg#d${uniqueId}`);
-      bodySvgs.forEach(s => s.remove());
 
       target.innerHTML = `
         <div class="mermaid-error">
@@ -4045,13 +4078,15 @@ const ImageViewerManager = {
       img.style.transform = "";
       img.src = "";
 
+      const expectedUrl = this.currentUrl;
       const tempImg = new Image();
       tempImg.onload = () => {
+        if (this.currentUrl !== expectedUrl) return;
         this.naturalWidth = tempImg.naturalWidth;
         this.naturalHeight = tempImg.naturalHeight;
         this.isLongScreenshot = (this.naturalHeight / this.naturalWidth) >= 1.8;
 
-        img.src = this.currentUrl;
+        img.src = expectedUrl;
         if (this.isLongScreenshot) {
           img.classList.add("is-long-screenshot");
         }
@@ -4062,10 +4097,11 @@ const ImageViewerManager = {
         this.zoomFit();
       };
       tempImg.onerror = () => {
+        if (this.currentUrl !== expectedUrl) return;
         if (loadingEl) loadingEl.classList.add("hidden");
-        const backup = (fallbackUrl && fallbackUrl !== this.currentUrl)
+        const backup = (fallbackUrl && fallbackUrl !== expectedUrl)
           ? fallbackUrl
-          : ((thumbUrl && thumbUrl !== this.currentUrl) ? thumbUrl : "");
+          : ((thumbUrl && thumbUrl !== expectedUrl) ? thumbUrl : "");
         if (backup) {
           img.src = backup;
           if (metaEl) metaEl.textContent = "已回退显示缩略图";
@@ -4073,7 +4109,7 @@ const ImageViewerManager = {
           metaEl.textContent = "图片加载失败";
         }
       };
-      tempImg.src = this.currentUrl;
+      tempImg.src = expectedUrl;
     }
 
     modal.classList.remove("hidden");
@@ -4160,13 +4196,13 @@ window.installPluginFromCard = async function(pluginId) {
       body: JSON.stringify({ pluginId, cascadeId, autoResume: true })
     });
     if (res.ok) {
-      alert(typeof t === "function" ? t("插件已成功安装！已自动为您继续对话。") : "插件已成功安装！已自动为您继续对话。");
+      window.MgyDialog?.alert(typeof t === "function" ? t("插件已成功安装！已自动为您继续对话。") : "插件已成功安装！已自动为您继续对话。");
     } else {
       const err = await res.json().catch(() => ({}));
-      alert(typeof t === "function" ? t("安装失败: " + (err.error || t("未知错误"))) : "安装失败: " + (err.error || "未知错误"));
+      window.MgyDialog?.alert(typeof t === "function" ? t("安装失败: " + (err.error || t("未知错误"))) : "安装失败: " + (err.error || "未知错误"));
     }
   } catch (e) {
-    alert(typeof t === "function" ? t("请求出错: " + e.message) : "请求出错: " + e.message);
+    window.MgyDialog?.alert(typeof t === "function" ? t("请求出错: " + e.message) : "请求出错: " + e.message);
   }
 };
 

@@ -358,9 +358,7 @@ public struct PermissionSlidePickerOverlay: View {
                                 lineWidth: isHovered ? 1.25 : 1
                             )
                     )
-                    .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                 }
-                .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                 .buttonStyle(.plain)
                 .overlay(alignment: .top) {
                     if option.isGroupStart {

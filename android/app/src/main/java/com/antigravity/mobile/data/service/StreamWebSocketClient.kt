@@ -21,7 +21,7 @@ enum class ConnectionStatus {
 
 class StreamWebSocketClient(
     private val prefs: PreferencesManager,
-    private val connectionManager: ConnectionManager? = null
+    internal val connectionManager: ConnectionManager? = null
 ) {
     private val json = JsonConfig.instance
 
@@ -44,12 +44,35 @@ class StreamWebSocketClient(
 
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private var reconnectJob: Job? = null
+    private var connectWatchdogJob: Job? = null
     private var reconnectAttempt = 0
+    @Volatile private var connectionGeneration: Long = 0L
     @Volatile private var openedAtMs: Long = 0L
     @Volatile private var lastFrameAtMs: Long = 0L
     @Volatile private var lastStreamRev: Long = 0L
     @Volatile private var revCascadeId: String? = null
+    @Volatile private var activeRouteKey: String? = null
+    @Volatile internal var lastConnectedRouteKey: String? = null
+    @Volatile internal var lastResumeAtMs: Long = 0L
     private val deltaReassembler = StreamDeltaReassembler()
+
+    private val demoConversationListener: (String) -> Unit = { mutatedId ->
+        val cid = activeCascadeId
+        if (DemoGateway.isEnabled && !isIntentionallyClosed && cid != null && cid == mutatedId) {
+            emitDemoSnapshot(cid)
+        }
+    }
+
+    private fun emitDemoSnapshot(cascadeId: String) {
+        runCatching {
+            val raw = DemoGateway.streamPayloadJson(cascadeId)
+            val payload = json.decodeFromString<StreamUpdatePayload>(raw)
+            lastFrameAtMs = System.currentTimeMillis()
+            _streamUpdates.value = payload
+        }.onFailure { e ->
+            Log.w("StreamWS", "Demo snapshot decode failed: ${e.message}")
+        }
+    }
 
     fun hasRecentFrame(withinMs: Long = 20_000L): Boolean {
         val last = lastFrameAtMs
@@ -58,9 +81,25 @@ class StreamWebSocketClient(
             (System.currentTimeMillis() - last) <= withinMs
     }
 
+    internal fun currentEffectiveRouteKey(): String? {
+        if (prefs.isDemoMode || DemoGateway.isEnabled) {
+            return ConnectionManager.normalizedEndpointKey(DemoGateway.BASE_URL)
+        }
+        val avoidLan = connectionManager?.let { !it.isDirectWifi } ?: false
+        val baseUrl = prefs.getEffectiveGatewayUrl(avoidLan, connectionManager) ?: prefs.gatewayBaseUrl
+        return ConnectionManager.normalizedEndpointKey(baseUrl)
+    }
+
     init {
         connectionManager?.addOnRouteChangedListener { newUrl ->
             if (activeCascadeId != null && !isIntentionallyClosed) {
+                val latestKey = currentEffectiveRouteKey() ?: ConnectionManager.normalizedEndpointKey(newUrl)
+                val status = _connectionStatus.value
+                if (latestKey != null && latestKey == activeRouteKey &&
+                    (status == ConnectionStatus.CONNECTED || status == ConnectionStatus.CONNECTING)
+                ) {
+                    return@addOnRouteChangedListener
+                }
                 Log.d("StreamWS", "Route changed to $newUrl, reconnecting stream...")
                 disconnect(intentional = false)
                 startConnection()
@@ -74,8 +113,16 @@ class StreamWebSocketClient(
         startConnection()
     }
 
-    fun connect(cascadeId: String) {
-        if (_connectionStatus.value == ConnectionStatus.CONNECTED && activeCascadeId == cascadeId) {
+    fun connect(cascadeId: String, force: Boolean = false) {
+        val currentStatus = _connectionStatus.value
+        val currentRoute = currentEffectiveRouteKey()
+        if (!force && activeCascadeId == cascadeId &&
+            (currentStatus == ConnectionStatus.CONNECTED || currentStatus == ConnectionStatus.CONNECTING) &&
+            (currentRoute == null || currentRoute == activeRouteKey)
+        ) {
+            if (currentRoute != null) {
+                lastConnectedRouteKey = currentRoute
+            }
             return
         }
 
@@ -94,9 +141,13 @@ class StreamWebSocketClient(
 
     fun disconnect(intentional: Boolean = true) {
         isIntentionallyClosed = intentional
+        DemoGateway.removeConversationListener(demoConversationListener)
         reconnectAttempt = 0
+        connectionGeneration++
         reconnectJob?.cancel()
         reconnectJob = null
+        connectWatchdogJob?.cancel()
+        connectWatchdogJob = null
         try {
             webSocket?.close(1000, "Normal Closure")
         } catch (_: Exception) {}
@@ -107,12 +158,29 @@ class StreamWebSocketClient(
     }
 
     private fun startConnection() {
-        val avoidLan = (connectionManager?.isCellular ?: false) || !(connectionManager?.isWifi ?: true)
+        val cascadeId = activeCascadeId ?: return
+        if (prefs.isDemoMode || DemoGateway.isEnabled) {
+            val demoKey = ConnectionManager.normalizedEndpointKey(DemoGateway.BASE_URL)
+            activeRouteKey = demoKey
+            lastConnectedRouteKey = demoKey
+            _connectionStatus.value = ConnectionStatus.CONNECTED
+            openedAtMs = System.currentTimeMillis()
+            DemoGateway.addConversationListener(demoConversationListener)
+            emitDemoSnapshot(cascadeId)
+            return
+        }
+        val avoidLan = connectionManager?.let { !it.isDirectWifi } ?: false
         val baseUrl = prefs.getEffectiveGatewayUrl(avoidLan, connectionManager) ?: prefs.gatewayBaseUrl ?: run {
             _connectionStatus.value = ConnectionStatus.FAILED
             return
         }
-        val cascadeId = activeCascadeId ?: return
+        val routeKey = ConnectionManager.normalizedEndpointKey(baseUrl)
+        activeRouteKey = routeKey
+        lastConnectedRouteKey = routeKey
+
+        val gen = ++connectionGeneration
+        connectWatchdogJob?.cancel()
+        connectWatchdogJob = null
 
         val wsUrl = buildWebSocketUrl(baseUrl, cascadeId)
         _connectionStatus.value = ConnectionStatus.CONNECTING
@@ -128,8 +196,14 @@ class StreamWebSocketClient(
 
         val request = requestBuilder.build()
 
-        webSocket = E2eeWebSocketHelper.openWebSocket(client, request, prefs, object : WebSocketListener() {
+        val ws = E2eeWebSocketHelper.openWebSocket(client, request, prefs, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
+                if (gen != connectionGeneration) {
+                    try { webSocket.close(1000, "stale") } catch (_: Exception) {}
+                    return
+                }
+                connectWatchdogJob?.cancel()
+                connectWatchdogJob = null
                 Log.d("StreamWS", "Connected to cascade stream: $cascadeId")
                 openedAtMs = System.currentTimeMillis()
                 lastFrameAtMs = openedAtMs
@@ -140,6 +214,7 @@ class StreamWebSocketClient(
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
+                if (gen != connectionGeneration) return
                 try {
                     val raw = json.decodeFromString<StreamUpdatePayload>(text)
                     lastFrameAtMs = System.currentTimeMillis()
@@ -173,6 +248,9 @@ class StreamWebSocketClient(
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                if (gen != connectionGeneration) return
+                connectWatchdogJob?.cancel()
+                connectWatchdogJob = null
                 val httpCode = response?.code ?: 0
                 Log.w("StreamWS", "WebSocket failure (http=$httpCode): ${t.message}")
                 if (httpCode == 401 || httpCode == 403) {
@@ -189,6 +267,9 @@ class StreamWebSocketClient(
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                if (gen != connectionGeneration) return
+                connectWatchdogJob?.cancel()
+                connectWatchdogJob = null
                 Log.d("StreamWS", "WebSocket closed: $code - $reason")
                 if (code == 4001 || code == 4003) {
                     isIntentionallyClosed = true
@@ -205,6 +286,16 @@ class StreamWebSocketClient(
                 }
             }
         })
+        webSocket = ws
+        connectWatchdogJob = scope.launch {
+            delay(10_000L)
+            if (gen == connectionGeneration && _connectionStatus.value == ConnectionStatus.CONNECTING && !isIntentionallyClosed) {
+                Log.w("StreamWS", "Handshake watchdog timeout (10s), reconnecting...")
+                try { ws.cancel() } catch (_: Exception) {}
+                _connectionStatus.value = ConnectionStatus.FAILED
+                scheduleReconnect()
+            }
+        }
     }
 
     private fun scheduleReconnect() {

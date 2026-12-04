@@ -7,6 +7,7 @@ enum DesktopToolLocale {
     case zhHans
     case zhHant
     case ja
+    case tr
     case en
 
     static var current: DesktopToolLocale {
@@ -14,6 +15,7 @@ enum DesktopToolLocale {
         case .zhHans: return .zhHans
         case .zhHant: return .zhHant
         case .ja: return .ja
+        case .tr: return .tr
         case .en: return .en
         }
     }
@@ -25,9 +27,14 @@ enum DesktopToolSummaryFormatter {
         let m = clamped / 60
         let s = clamped % 60
         switch DesktopToolLocale.current {
-        case .zhHans, .zhHant:
+        case .zhHans:
             if m > 0 {
                 return s > 0 ? "\(m)分\(s)秒" : "\(m)分钟"
+            }
+            return "\(clamped)秒"
+        case .zhHant:
+            if m > 0 {
+                return s > 0 ? "\(m)分\(s)秒" : "\(m)分鐘"
             }
             return "\(clamped)秒"
         case .ja:
@@ -40,6 +47,11 @@ enum DesktopToolSummaryFormatter {
                 return s > 0 ? "\(m)m \(s)s" : "\(m)m"
             }
             return "\(clamped)s"
+        case .tr:
+            if m > 0 {
+                return s > 0 ? "\(m)dk \(s)sn" : "\(m)dk"
+            }
+            return "\(clamped)sn"
         }
     }
 
@@ -73,6 +85,7 @@ enum DesktopToolSummaryFormatter {
             case .zhHans: return "思考中..."
             case .zhHant: return "思考中..."
             case .ja: return "思考中..."
+            case .tr: return "Düşünüyor..."
             case .en: return "Thinking..."
             }
         }
@@ -81,6 +94,7 @@ enum DesktopToolSummaryFormatter {
             case .zhHans: return "已思考 \(dur)"
             case .zhHant: return "已思考 \(dur)"
             case .ja: return "\(dur) 思考"
+            case .tr: return "\(dur) düşündü"
             case .en: return "Thought for \(dur)"
             }
         }
@@ -88,6 +102,7 @@ enum DesktopToolSummaryFormatter {
         case .zhHans: return "思考过程"
         case .zhHant: return "思考過程"
         case .ja: return "思考プロセス"
+        case .tr: return "Düşünme Süreci"
         case .en: return "Thought Process"
         }
     }
@@ -100,53 +115,53 @@ enum DesktopToolSummaryFormatter {
         if locale == .en { return p }
         switch p.lowercased() {
         case "analyzed":
-            switch locale { case .zhHans: return "已分析"; case .zhHant: return "已分析"; default: return "分析済み" }
+            switch locale { case .zhHans: return "已分析"; case .zhHant: return "已分析"; case .tr: return "İncelendi"; default: return "分析済み" }
         case "analyzing":
-            switch locale { case .zhHans: return "正在分析"; case .zhHant: return "正在分析"; default: return "分析中" }
+            switch locale { case .zhHans: return "正在分析"; case .zhHant: return "正在分析"; case .tr: return "İnceleniyor"; default: return "分析中" }
         case "read":
-            switch locale { case .zhHans: return "已读取"; case .zhHant: return "已讀取"; default: return "読み取り済み" }
+            switch locale { case .zhHans: return "已读取"; case .zhHant: return "已讀取"; case .tr: return "Okundu"; default: return "読み取り済み" }
         case "reading":
-            switch locale { case .zhHans: return "正在读取"; case .zhHant: return "正在讀取"; default: return "読み取り中" }
+            switch locale { case .zhHans: return "正在读取"; case .zhHant: return "正在讀取"; case .tr: return "Okunuyor"; default: return "読み取り中" }
         case "edited":
-            switch locale { case .zhHans: return "已编辑"; case .zhHant: return "已編輯"; default: return "編集済み" }
+            switch locale { case .zhHans: return "已编辑"; case .zhHant: return "已編輯"; case .tr: return "Düzenlendi"; default: return "編集済み" }
         case "editing":
-            switch locale { case .zhHans: return "正在编辑"; case .zhHant: return "正在編輯"; default: return "編集中" }
+            switch locale { case .zhHans: return "正在编辑"; case .zhHant: return "正在編輯"; case .tr: return "Düzenleniyor"; default: return "編集中" }
         case "created":
-            switch locale { case .zhHans: return "已创建"; case .zhHant: return "已建立"; default: return "作成済み" }
+            switch locale { case .zhHans: return "已创建"; case .zhHant: return "已建立"; case .tr: return "Oluşturuldu"; default: return "作成済み" }
         case "creating":
-            switch locale { case .zhHans: return "正在创建"; case .zhHant: return "正在建立"; default: return "作成中" }
+            switch locale { case .zhHans: return "正在创建"; case .zhHant: return "正在建立"; case .tr: return "Oluşturuluyor"; default: return "作成中" }
         case "deleted":
-            switch locale { case .zhHans: return "已删除"; case .zhHant: return "已刪除"; default: return "削除済み" }
+            switch locale { case .zhHans: return "已删除"; case .zhHant: return "已刪除"; case .tr: return "Silindi"; default: return "削除済み" }
         case "deleting":
-            switch locale { case .zhHans: return "正在删除"; case .zhHant: return "正在刪除"; default: return "削除中" }
+            switch locale { case .zhHans: return "正在删除"; case .zhHant: return "正在刪除"; case .tr: return "Siliniyor"; default: return "削除中" }
         case "ran":
-            switch locale { case .zhHans: return "已运行"; case .zhHant: return "已執行"; default: return "実行済み" }
+            switch locale { case .zhHans: return "已运行"; case .zhHant: return "已執行"; case .tr: return "Çalıştırıldı"; default: return "実行済み" }
         case "running":
-            switch locale { case .zhHans: return "正在运行"; case .zhHant: return "正在執行"; default: return "実行中" }
+            switch locale { case .zhHans: return "正在运行"; case .zhHant: return "正在執行"; case .tr: return "Çalıştırılıyor"; default: return "実行中" }
         case "run":
-            switch locale { case .zhHans: return "运行"; case .zhHant: return "執行"; default: return "実行" }
+            switch locale { case .zhHans: return "运行"; case .zhHant: return "執行"; case .tr: return "Çalıştır"; default: return "実行" }
         case "searched":
-            switch locale { case .zhHans: return "已搜索"; case .zhHant: return "已搜尋"; default: return "検索済み" }
+            switch locale { case .zhHans: return "已搜索"; case .zhHant: return "已搜尋"; case .tr: return "Arandı"; default: return "検索済み" }
         case "searching":
-            switch locale { case .zhHans: return "正在搜索"; case .zhHant: return "正在搜尋"; default: return "検索中" }
+            switch locale { case .zhHans: return "正在搜索"; case .zhHant: return "正在搜尋"; case .tr: return "Aranıyor"; default: return "検索中" }
         case "listed":
-            switch locale { case .zhHans: return "已浏览"; case .zhHant: return "已瀏覽"; default: return "一覧取得済み" }
+            switch locale { case .zhHans: return "已浏览"; case .zhHant: return "已瀏覽"; case .tr: return "Listelendi"; default: return "一覧取得済み" }
         case "listing":
-            switch locale { case .zhHans: return "正在浏览"; case .zhHant: return "正在瀏覽"; default: return "一覧取得中" }
+            switch locale { case .zhHans: return "正在浏览"; case .zhHant: return "正在瀏覽"; case .tr: return "Listeleniyor"; default: return "一覧取得中" }
         case "rejected":
-            switch locale { case .zhHans: return "已拒绝"; case .zhHant: return "已拒絕"; default: return "拒否済み" }
+            switch locale { case .zhHans: return "已拒绝"; case .zhHant: return "已拒絕"; case .tr: return "Reddedildi"; default: return "拒否済み" }
         case "canceled":
-            switch locale { case .zhHans: return "已取消"; case .zhHant: return "已取消"; default: return "キャンセル済み" }
+            switch locale { case .zhHans: return "已取消"; case .zhHant: return "已取消"; case .tr: return "İptal edildi"; default: return "キャンセル済み" }
         case "interrupted":
-            switch locale { case .zhHans: return "已中断"; case .zhHant: return "已中斷"; default: return "中断" }
+            switch locale { case .zhHans: return "已中断"; case .zhHant: return "已中斷"; case .tr: return "Kesildi"; default: return "中断" }
         case "errored":
-            switch locale { case .zhHans: return "执行出错"; case .zhHant: return "執行出錯"; default: return "エラー" }
+            switch locale { case .zhHans: return "执行出错"; case .zhHant: return "執行出錯"; case .tr: return "Hata"; default: return "エラー" }
         case "canceled edit to":
-            switch locale { case .zhHans: return "已取消编辑"; case .zhHant: return "已取消編輯"; default: return "編集キャンセル" }
+            switch locale { case .zhHans: return "已取消编辑"; case .zhHant: return "已取消編輯"; case .tr: return "Düzenleme iptal"; default: return "編集キャンセル" }
         case "canceled creation of":
-            switch locale { case .zhHans: return "已取消创建"; case .zhHant: return "已取消建立"; default: return "作成キャンセル" }
+            switch locale { case .zhHans: return "已取消创建"; case .zhHant: return "已取消建立"; case .tr: return "Oluşturma iptal"; default: return "作成キャンセル" }
         case "canceled deletion of":
-            switch locale { case .zhHans: return "已取消删除"; case .zhHant: return "已取消刪除"; default: return "削除キャンセル" }
+            switch locale { case .zhHans: return "已取消删除"; case .zhHant: return "已取消刪除"; case .tr: return "Silme iptal"; default: return "削除キャンセル" }
         default: return p
         }
     }
@@ -156,6 +171,7 @@ enum DesktopToolSummaryFormatter {
         case .zhHans: return "\(count) 条结果"
         case .zhHant: return "\(count) 筆結果"
         case .ja: return "\(count) 件"
+        case .tr: return "\(count) sonuç"
         case .en: return count == 1 ? "1 result" : "\(count) results"
         }
     }
@@ -165,6 +181,7 @@ enum DesktopToolSummaryFormatter {
         case .zhHans: return "…（上方已省略 \(count) 行）"
         case .zhHant: return "…（上方已省略 \(count) 行）"
         case .ja: return "…（上部の \(count) 行を省略）"
+        case .tr: return "… (yukarıdaki \(count) satır gizlendi)"
         case .en: return "… (\(count) \(count == 1 ? "line" : "lines") above hidden)"
         }
     }
@@ -192,6 +209,7 @@ enum DesktopToolSummaryFormatter {
             case .zhHans: return "已完成"
             case .zhHant: return "已完成"
             case .ja: return "完了"
+            case .tr: return "Tamamlandı"
             case .en: return "Done"
             }
         }
@@ -269,6 +287,10 @@ enum DesktopToolSummaryFormatter {
                 if files > 0 { return "ファイル" }
                 if artifacts > 0 { return "ドキュメント" }
                 return ""
+            case .tr:
+                if files > 0 { return (files + artifacts) == 1 ? "dosya" : "dosyalar" }
+                if artifacts > 0 { return artifacts == 1 ? "çıktı" : "çıktılar" }
+                return ""
             case .en:
                 if files > 0 { return (files + artifacts) == 1 ? "file" : "files" }
                 if artifacts > 0 { return artifacts == 1 ? "artifact" : "artifacts" }
@@ -286,6 +308,8 @@ enum DesktopToolSummaryFormatter {
                 parts.append(noun.isEmpty ? "已探索" : "已瀏覽\(noun)")
             case .ja:
                 parts.append(noun.isEmpty ? "調査済み" : "\(noun)を調査")
+            case .tr:
+                parts.append(noun.isEmpty ? "İncelendi" : "\(noun.prefix(1).uppercased() + noun.dropFirst()) incelendi")
             case .en:
                 parts.append(noun.isEmpty ? "Explored" : "Explored \(noun)")
             }
@@ -298,6 +322,9 @@ enum DesktopToolSummaryFormatter {
                 parts.append(parts.isEmpty ? "已執行指令" : "執行指令")
             case .ja:
                 parts.append("コマンドを実行")
+            case .tr:
+                let cmdLabel = terminalCount == 1 ? "komut" : "komutlar"
+                parts.append(parts.isEmpty ? "\(cmdLabel.prefix(1).uppercased() + cmdLabel.dropFirst()) çalıştırıldı" : "\(cmdLabel) çalıştırıldı")
             case .en:
                 let verb = parts.isEmpty ? "Ran" : "ran"
                 parts.append("\(verb) \(terminalCount == 1 ? "command" : "commands")")
@@ -314,6 +341,9 @@ enum DesktopToolSummaryFormatter {
                 parts.append(noun.isEmpty ? "\(verb)檔案" : "\(verb)\(noun)")
             case .ja:
                 parts.append(noun.isEmpty ? "ファイルを編集" : "\(noun)を編集")
+            case .tr:
+                let target = noun.isEmpty ? "dosyalar" : noun
+                parts.append(parts.isEmpty ? "\(target.prefix(1).uppercased() + target.dropFirst()) düzenlendi" : "\(target) düzenlendi")
             case .en:
                 let verb = parts.isEmpty ? "Edited" : "edited"
                 parts.append(noun.isEmpty ? "\(verb) files" : "\(verb) \(noun)")
@@ -324,7 +354,7 @@ enum DesktopToolSummaryFormatter {
             switch locale {
             case .zhHans, .zhHant: return parts.joined(separator: "、")
             case .ja: return parts.joined(separator: "・")
-            case .en: return parts.joined(separator: ", ")
+            case .en, .tr: return parts.joined(separator: ", ")
             }
         }
 
@@ -332,6 +362,7 @@ enum DesktopToolSummaryFormatter {
         case .zhHans: return "已完成 \(effectiveToolCount) 项操作"
         case .zhHant: return "已完成 \(effectiveToolCount) 項操作"
         case .ja: return "\(effectiveToolCount) 件の操作を完了"
+        case .tr: return "\(effectiveToolCount) işlem tamamlandı"
         case .en: return effectiveToolCount == 1 ? "Completed 1 action" : "Completed \(effectiveToolCount) actions"
         }
     }
@@ -711,7 +742,6 @@ private struct DesktopThinkingStepRowView: View {
     let isRunning: Bool
     let isParentExpanded: Bool
     @State private var isExpanded: Bool
-    @State private var shimmerOn: Bool = false
     @State private var translatedByParagraph: [String: String] = [:]
     @State private var activeTranslateOps: Int = 0
     @State private var showOriginal: Bool = false
@@ -780,35 +810,77 @@ private struct DesktopThinkingStepRowView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Button {
-                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                withAnimation(.spring(response: 0.26, dampingFraction: 1.0)) {
-                    isExpanded.toggle()
+            HStack(spacing: 6) {
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    withAnimation(.spring(response: 0.26, dampingFraction: 1.0)) {
+                        isExpanded.toggle()
+                    }
+                } label: {
+                    HStack(spacing: 5) {
+                        Text(titleText)
+                            .font(.system(size: 12.5, weight: .regular))
+                            .foregroundColor(.secondary)
+                            .pulsingOpacity(isActive: isRunning, minOpacity: 0.55, period: 2.4)
+                            .lineLimit(1)
+
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 9.5, weight: .medium))
+                            .foregroundColor(.secondary.opacity(0.65))
+                            .rotationEffect(.degrees(isExpanded ? 90 : 0))
+
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.vertical, 4)
+                    .padding(.horizontal, 4)
+                    .contentShape(Rectangle())
                 }
-            } label: {
-                HStack(spacing: 5) {
-                    Text(titleText)
-                        .font(.system(size: 12.5, weight: .regular))
-                        .foregroundColor(.secondary)
-                        .opacity(isRunning && shimmerOn ? 0.55 : 1.0)
-                        .animation(
-                            isRunning ? .easeInOut(duration: 1.2).repeatForever(autoreverses: true) : .default,
-                            value: shimmerOn
-                        )
+                .buttonStyle(.plain)
+
+                if isExpanded && canOfferTranslation {
+                    Button {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        if hasAnyTranslation {
+                            withAnimation(.easeInOut(duration: 0.16)) {
+                                showOriginal.toggle()
+                            }
+                        } else if !isTranslating {
+                            scheduleTranslation(forceManual: true, immediate: true)
+                        }
+                    } label: {
+                        HStack(spacing: 3.5) {
+                            if isTranslating {
+                                ProgressView()
+                                    .controlSize(.mini)
+                                    .scaleEffect(0.72)
+                                Text(String(localized: "翻译中"))
+                                    .font(.system(size: 10.5, weight: .medium))
+                            } else if hasAnyTranslation {
+                                Image(systemName: "character.bubble.fill")
+                                    .font(.system(size: 9.5))
+                                Text(showOriginal ? String(localized: "看译文") : String(localized: "原文"))
+                                    .font(.system(size: 10.5, weight: .medium))
+                            } else {
+                                Image(systemName: "character.bubble")
+                                    .font(.system(size: 9.5))
+                                Text(String(localized: "翻译"))
+                                    .font(.system(size: 10.5, weight: .medium))
+                            }
+                        }
                         .lineLimit(1)
-
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 9.5, weight: .medium))
-                        .foregroundColor(.secondary.opacity(0.65))
-                        .rotationEffect(.degrees(isExpanded ? 90 : 0))
-
-                    Spacer(minLength: 0)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .foregroundColor(hasAnyTranslation && !showOriginal ? .indigo : .secondary)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2.5)
+                        .background(
+                            Capsule()
+                                .fill(hasAnyTranslation && !showOriginal ? Color.indigo.opacity(0.12) : Color(uiColor: .tertiarySystemFill))
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.trailing, 4)
                 }
-                .padding(.vertical, 4)
-                .padding(.horizontal, 4)
-                .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
 
             AccordionRevealContainer(isExpanded: isExpanded, topSpacing: 2) {
                 HStack(alignment: .top, spacing: 8) {
@@ -843,7 +915,6 @@ private struct DesktopThinkingStepRowView: View {
             }
         }
         .onAppear {
-            if isRunning { shimmerOn = true }
             if isParentExpanded && isExpanded {
                 scheduleTranslation(forceManual: false, immediate: !isRunning)
             }
@@ -1031,7 +1102,6 @@ private struct DesktopToolStepRowView: View {
     var isParentExpanded: Bool = true
     var translatedHeaderTitle: String? = nil
     @State private var isExpanded: Bool = false
-    @State private var shimmerOn: Bool = false
     @State private var translatedBodyByParagraph: [String: String] = [:]
     @State private var isTranslatingBody: Bool = false
     @State private var showOriginalBody: Bool = false
@@ -1190,7 +1260,6 @@ private struct DesktopToolStepRowView: View {
             }
         }
         .onAppear {
-            if isRunning { shimmerOn = true }
             if isExpanded, isParentExpanded, AIAssistManager.shared.isStepDetailTranslateActive,
                let md = detail.markdown?.trimmingCharacters(in: .whitespacesAndNewlines), !md.isEmpty {
                 translateMarkdownBody(md, force: false)
@@ -1357,11 +1426,7 @@ private struct DesktopToolStepRowView: View {
 
             Spacer(minLength: 0)
         }
-        .opacity(isRunning && shimmerOn ? 0.55 : 1.0)
-        .animation(
-            isRunning ? .easeInOut(duration: 1.2).repeatForever(autoreverses: true) : .default,
-            value: shimmerOn
-        )
+        .pulsingOpacity(isActive: isRunning, minOpacity: 0.55, period: 2.4)
         .padding(.vertical, 4)
         .padding(.horizontal, 4)
         .contentShape(Rectangle())

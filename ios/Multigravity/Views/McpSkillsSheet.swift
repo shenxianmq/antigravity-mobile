@@ -49,7 +49,7 @@ public struct McpSkillsSheet: View {
     }
     @State private var selectedAutomation: AutomationNavSelection? = nil
     @State private var showStopAllTasksConfirm: Bool = false
-    @State private var pendingStopDaemonTask: GlobalBackgroundTaskItem? = nil
+    @State private var pendingStopTask: GlobalBackgroundTaskItem? = nil
     @State private var actionErrorMessage: String? = nil
     @State private var noticeToastMessage: String? = nil
     @State private var noticeToastSeq: Int = 0
@@ -65,6 +65,7 @@ public struct McpSkillsSheet: View {
     @State private var marketplaceItems: [MarketplaceItem] = []
     @State private var isLoadingMarketplace: Bool = false
     @State private var hasLoadedMarketplace: Bool = false
+    @State private var marketplaceDisabledReason: String? = nil
     @State private var pendingDeletePlugin: CascadePluginItem? = nil
     @State private var deletingPluginIds: Set<String> = []
     @State private var oauthSheetContext: OAuthSheetContext? = nil
@@ -115,6 +116,11 @@ public struct McpSkillsSheet: View {
                     Text("任务").tag(Tab.tasks)
                 }
                 .pickerStyle(.segmented)
+                .onChange(of: selectedTab) { _, newTab in
+                    if newTab == .plugins && !hasLoadedMarketplace && !isLoadingMarketplace {
+                        Task { await loadMarketplace(query: searchText) }
+                    }
+                }
                 .padding(.horizontal, 16)
                 .padding(.top, 10)
                 .padding(.bottom, 8)
@@ -271,23 +277,27 @@ public struct McpSkillsSheet: View {
                 Text("将终止当前列表中所有会话的运行命令与常驻守护进程，未保存的运行状态可能会中断。")
             }
             .confirmationDialog(
-                "停止常驻服务？",
+                pendingStopTask?.isDaemon == true ? String(localized: "停止常驻服务？") : String(localized: "停止后台任务？"),
                 isPresented: Binding(
-                    get: { pendingStopDaemonTask != nil },
-                    set: { if !$0 { pendingStopDaemonTask = nil } }
+                    get: { pendingStopTask != nil },
+                    set: { if !$0 { pendingStopTask = nil } }
                 ),
                 titleVisibility: .visible,
-                presenting: pendingStopDaemonTask
+                presenting: pendingStopTask
             ) { task in
-                Button("停止服务", role: .destructive) {
+                Button(task.isDaemon ? String(localized: "停止服务") : String(localized: "确认停止"), role: .destructive) {
                     Task { await stopSingleTask(task) }
-                    pendingStopDaemonTask = nil
+                    pendingStopTask = nil
                 }
                 Button("取消", role: .cancel) {
-                    pendingStopDaemonTask = nil
+                    pendingStopTask = nil
                 }
             } message: { task in
-                Text("「\(task.displayTitle)」为常驻守护任务，终止后对应本地服务或监听端口将下线。")
+                if task.isDaemon {
+                    Text("「\(task.displayTitle)」为常驻守护任务，终止后对应本地服务或监听端口将下线。")
+                } else {
+                    Text("确定要终止「\(task.displayTitle)」吗？")
+                }
             }
             .alert("操作失败", isPresented: Binding(
                 get: { actionErrorMessage != nil },
@@ -1064,7 +1074,17 @@ public struct McpSkillsSheet: View {
             .font(.system(size: 11.5, weight: .medium))
             .disabled(isLoadingMarketplace)
         }) {
-            if isLoadingMarketplace && marketplaceItems.isEmpty {
+            if let disabledMsg = marketplaceDisabledReason {
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: "lock.shield")
+                        .font(.system(size: 14))
+                        .foregroundColor(.orange)
+                    Text(disabledMsg)
+                        .font(.system(size: 13))
+                        .foregroundColor(.secondary)
+                }
+                .padding(.vertical, 4)
+            } else if isLoadingMarketplace && marketplaceItems.isEmpty {
                 HStack {
                     ProgressView().scaleEffect(0.8)
                     Text("正在查询官方插件市场...")
@@ -1142,9 +1162,28 @@ public struct McpSkillsSheet: View {
         isLoadingMarketplace = true
         defer { isLoadingMarketplace = false; hasLoadedMarketplace = true }
         do {
+            marketplaceDisabledReason = nil
             marketplaceItems = try await APIClient.shared.searchMarketplace(query: query, baseURL: url)
         } catch {
-            actionErrorMessage = error.localizedDescription
+            let desc = error.localizedDescription
+            let guide = ErrorDiagnostics.diagnose(message: desc)
+            let lower = desc.lowercased()
+            let isPolicyBlocked = guide.category == .policyBlocked
+                || lower.contains("marketplace_disabled")
+                || lower.contains("admin_policy_blocked")
+                || lower.contains("administrator")
+                || lower.contains("禁用插件市场")
+                || lower.contains("停用外掛市場")
+                || lower.contains("policy")
+            if isPolicyBlocked {
+                marketplaceDisabledReason = guide.category == .policyBlocked ? guide.summary : desc
+                marketplaceItems = []
+            } else if case APIError.serverError(let sc, _) = error, sc == 403 {
+                marketplaceDisabledReason = String(localized: "管理员策略已禁用官方插件市场")
+                marketplaceItems = []
+            } else {
+                actionErrorMessage = desc
+            }
         }
     }
 
@@ -1186,8 +1225,7 @@ public struct McpSkillsSheet: View {
                         mcpServerName: nil
                     )
                 } else {
-                    await loadData()
-                    showNoticeToast(String(localized: "已触发授权流程"))
+                    actionErrorMessage = String(localized: "未获取到插件授权链接，请点击重试。")
                 }
             } catch {
                 actionErrorMessage = error.localizedDescription
@@ -1242,8 +1280,7 @@ public struct McpSkillsSheet: View {
                         mcpServerName: serverName
                     )
                 } else {
-                    await loadData()
-                    showNoticeToast(String(localized: "已触发 MCP 授权"))
+                    actionErrorMessage = String(localized: "未获取到 MCP 授权链接，请点击重试。")
                 }
             } catch {
                 actionErrorMessage = error.localizedDescription
@@ -1791,8 +1828,8 @@ public struct McpSkillsSheet: View {
 
                 Button {
                     UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                    if task.isDaemon {
-                        pendingStopDaemonTask = task
+                    if task.isDaemon || settings.confirmBeforeStop {
+                        pendingStopTask = task
                     } else {
                         Task { await stopSingleTask(task) }
                     }
@@ -2124,6 +2161,16 @@ public struct McpSkillsSheet: View {
         isLoading = false
     }
     
+    private static func demoT(_ zh: String, _ zhHant: String, _ en: String, _ ja: String, _ tr: String) -> String {
+        switch AppUILanguage.current {
+        case .zhHans: return zh
+        case .zhHant: return zhHant
+        case .ja: return ja
+        case .tr: return tr
+        case .en: return en
+        }
+    }
+
     private func applyDemoData() {
         self.mcpServers = [
             McpServerState(
@@ -2132,30 +2179,36 @@ public struct McpSkillsSheet: View {
                 tools: [
                     McpToolDefinition(
                         name: "search_repositories",
-                        description: DemoGateway.t(
+                        description: Self.demoT(
                             "检索 GitHub 开源仓库、Issue 与 Pull Request 上下文",
+                            "檢索 GitHub 開源儲存庫、Issue 與 Pull Request 上下文",
                             "Search GitHub repositories, issues, and pull requests",
-                            "GitHub リポジトリ・Issue・Pull Request のコンテキストを検索"
+                            "GitHub リポジトリ・Issue・Pull Request のコンテキストを検索",
+                            "GitHub depolarında, Issue ve PR bağlamında arama yapar"
                         ),
                         serverName: "github",
                         jsonSchemaString: "{\"properties\":{\"query\":{\"type\":\"string\",\"description\":\"Search query\"}},\"required\":[\"query\"]}"
                     ),
                     McpToolDefinition(
                         name: "get_file_contents",
-                        description: DemoGateway.t(
+                        description: Self.demoT(
                             "按分支与路径读取仓库源码文件内容",
+                            "依分支與路徑讀取儲存庫原始碼檔案內容",
                             "Read file contents by branch and path from a repository",
-                            "ブランチとパスを指定してリポジトリのソースファイルを読み取り"
+                            "ブランチとパスを指定してリポジトリのソースファイルを読み取り",
+                            "Depodaki kaynak dosya içeriğini branch ve yola göre okur"
                         ),
                         serverName: "github",
                         jsonSchemaString: "{\"properties\":{\"owner\":{\"type\":\"string\"},\"repo\":{\"type\":\"string\"},\"path\":{\"type\":\"string\"}},\"required\":[\"owner\",\"repo\",\"path\"]}"
                     )
                 ],
                 serverInfo: McpServerInfoDetail(name: "github-mcp", version: "2.4.0"),
-                instructions: DemoGateway.t(
+                instructions: Self.demoT(
                     "GitHub 仓库检索与 PR 协作工具集",
+                    "GitHub 儲存庫檢索與 PR 協作工具組",
                     "GitHub repository search and pull request integration",
-                    "GitHub リポジトリ検索および PR 連携ツールセット"
+                    "GitHub リポジトリ検索および PR 連携ツールセット",
+                    "GitHub depo arama ve PR entegrasyon araç seti"
                 )
             ),
             McpServerState(
@@ -2164,20 +2217,24 @@ public struct McpSkillsSheet: View {
                 tools: [
                     McpToolDefinition(
                         name: "get_current_weather",
-                        description: DemoGateway.t(
+                        description: Self.demoT(
                             "获取指定城市的当前实时天气情况",
+                            "取得指定城市的目前即時天氣狀況",
                             "Fetch current weather conditions for a city",
-                            "指定した都市の現在の天気情報を取得"
+                            "指定した都市の現在の天気情報を取得",
+                            "Belirtilen şehir için anlık hava durumunu getirir"
                         ),
                         serverName: "weather",
                         jsonSchemaString: "{\"properties\":{\"city\":{\"type\":\"string\",\"description\":\"City name\"}},\"required\":[\"city\"]}"
                     )
                 ],
                 serverInfo: McpServerInfoDetail(name: "weather-service", version: "1.2.0"),
-                instructions: DemoGateway.t(
+                instructions: Self.demoT(
                     "全球实时与未来天气查询",
+                    "全球即時與未來天氣查詢",
                     "Global real-time and forecast weather service",
-                    "世界のリアルタイム天気・予報検索サービス"
+                    "世界のリアルタイム天気・予報検索サービス",
+                    "Küresel anlık hava durumu ve tahmin servisi"
                 )
             ),
             McpServerState(
@@ -2186,64 +2243,80 @@ public struct McpSkillsSheet: View {
                 tools: [
                     McpToolDefinition(
                         name: "explain_query",
-                        description: DemoGateway.t(
+                        description: Self.demoT(
                             "执行只读 EXPLAIN ANALYZE 查询计划诊断",
+                            "執行唯讀 EXPLAIN ANALYZE 查詢計畫診斷",
                             "Run read-only EXPLAIN ANALYZE query plan diagnostics",
-                            "読み取り専用の EXPLAIN ANALYZE 実行計画診断を実行"
+                            "読み取り専用の EXPLAIN ANALYZE 実行計画診断を実行",
+                            "Salt okunur EXPLAIN ANALYZE sorgu planı tanılama çalıştırır"
                         ),
                         serverName: "postgres",
                         jsonSchemaString: "{\"properties\":{\"sql\":{\"type\":\"string\"}},\"required\":[\"sql\"]}"
                     )
                 ],
                 serverInfo: McpServerInfoDetail(name: "postgres-mcp", version: "1.8.0"),
-                instructions: DemoGateway.t(
+                instructions: Self.demoT(
                     "PostgreSQL 只读 Schema 与执行计划排查",
+                    "PostgreSQL 唯讀 Schema 與執行計畫排查",
                     "Read-only PostgreSQL schema and query-plan inspector",
-                    "PostgreSQL 読み取り専用スキーマ＆実行計画インスペクター"
+                    "PostgreSQL 読み取り専用スキーマ＆実行計画インスペクター",
+                    "Salt okunur PostgreSQL şema ve sorgu planı inceleyici"
                 )
             )
         ]
         self.skills = [
             SkillInfo(
                 name: "chart-generator",
-                description: DemoGateway.t(
+                description: Self.demoT(
                     "自动化图表生成与多维度可视化分析",
+                    "自動化圖表產生與多維度視覺化分析",
                     "Automated data visualization and chart rendering",
-                    "自動グラフ生成と多次元データ可視化"
+                    "自動グラフ生成と多次元データ可視化",
+                    "Otomatik veri görselleştirme ve grafik oluşturma"
                 ),
                 path: "builtin/skills/chart-generator/SKILL.md",
-                content: DemoGateway.t(
+                content: Self.demoT(
                     "# Chart Generator\n自动根据输入数据渲染交互图表",
+                    "# Chart Generator\n自動根據輸入資料繪製互動圖表",
                     "# Chart Generator\nRender interactive charts directly from structured datasets.",
-                    "# Chart Generator\n構造化データからインタラクティブなグラフを自動描画します。"
+                    "# Chart Generator\n構造化データからインタラクティブなグラフを自動描画します。",
+                    "# Chart Generator\nYapılandırılmış veri kümelerinden doğrudan etkileşimli grafikler oluşturur."
                 )
             ),
             SkillInfo(
                 name: "sql-inspector",
-                description: DemoGateway.t(
+                description: Self.demoT(
                     "SQL 查询调优与执行计划诊断",
+                    "SQL 查詢調校與執行計畫診斷",
                     "SQL query tuning and execution plan diagnostics",
-                    "SQL クエリチューニングと実行計画診断"
+                    "SQL クエリチューニングと実行計画診断",
+                    "SQL sorgu optimizasyonu ve yürütme planı tanılama"
                 ),
                 path: "builtin/skills/sql-inspector/SKILL.md",
-                content: DemoGateway.t(
+                content: Self.demoT(
                     "# SQL Inspector\n分析 SQL 慢查询并提出索引优化方案",
+                    "# SQL Inspector\n分析 SQL 慢查詢並提出索引最佳化方案",
                     "# SQL Inspector\nAnalyze slow SQL queries and recommend safe indexing strategies.",
-                    "# SQL Inspector\nスロークエリを解析し、安全なインデックス最適化案を提案します。"
+                    "# SQL Inspector\nスロークエリを解析し、安全なインデックス最適化案を提案します。",
+                    "# SQL Inspector\nYavaş SQL sorgularını analiz eder ve güvenli indeks stratejileri önerir."
                 )
             ),
             SkillInfo(
                 name: "swift-concurrency-audit",
-                description: DemoGateway.t(
+                description: Self.demoT(
                     "Swift 6 并发模型与 Actor 隔离静态审查",
+                    "Swift 6 並行模型與 Actor 隔離靜態審查",
                     "Swift 6 concurrency and actor-isolation audit workflow",
-                    "Swift 6 並行処理モデルと Actor 分離の静的監査"
+                    "Swift 6 並行処理モデルと Actor 分離の静的監査",
+                    "Swift 6 eşzamanlılık ve Actor izolasyon denetimi"
                 ),
                 path: "config/skills/swift-concurrency-audit/SKILL.md",
-                content: DemoGateway.t(
+                content: Self.demoT(
                     "# Swift Concurrency Audit\n检查 @MainActor 隔离、Sendable 合规性与取消传递",
+                    "# Swift Concurrency Audit\n檢查 @MainActor 隔離、Sendable 合規性與取消傳遞",
                     "# Swift Concurrency Audit\nVerify @MainActor isolation, Sendable conformance, and task cancellation.",
-                    "# Swift Concurrency Audit\n@MainActor 分離・Sendable 準拠・キャンセル伝播を検証します。"
+                    "# Swift Concurrency Audit\n@MainActor 分離・Sendable 準拠・キャンセル伝播を検証します。",
+                    "# Swift Concurrency Audit\n@MainActor izolasyonunu, Sendable uyumluluğunu ve görev iptalini doğrular."
                 )
             )
         ]

@@ -470,4 +470,80 @@ func GetTLSConfig() TLSConfig {
 	}
 }
 
+// GetAutoStartCLI reports whether mgy should automatically spawn and supervise
+// `agy --csrf_token=<random-uuid> remote-control serve` when no suitable upstream
+// instance is available. Controlled via MGY_AUTO_START_CLI or MULTIGRAVITY_AUTO_START_CLI.
+func GetAutoStartCLI() bool {
+	return envBoolAny("MGY_AUTO_START_CLI", "MULTIGRAVITY_AUTO_START_CLI")
+}
+
+// GetCLIBinaryPath returns an optional explicit path to the Antigravity CLI binary
+// (agy / antigravity-cli) configured via MGY_CLI_BINARY or MULTIGRAVITY_CLI_BINARY.
+func GetCLIBinaryPath() string {
+	if v := strings.TrimSpace(os.Getenv("MGY_CLI_BINARY")); v != "" {
+		return v
+	}
+	return strings.TrimSpace(os.Getenv("MULTIGRAVITY_CLI_BINARY"))
+}
+
+// GetUpstreamCSRFToken returns an optional explicit CSRF token fallback configured via
+// MGY_UPSTREAM_CSRF_TOKEN or MULTIGRAVITY_UPSTREAM_CSRF_TOKEN. Useful when a user launches
+// an external agy / language_server with --csrf_token but OS privilege isolation hides its
+// command line from process-table inspection.
+func GetUpstreamCSRFToken() string {
+	if v := strings.TrimSpace(os.Getenv("MGY_UPSTREAM_CSRF_TOKEN")); v != "" {
+		return v
+	}
+	return strings.TrimSpace(os.Getenv("MULTIGRAVITY_UPSTREAM_CSRF_TOKEN"))
+}
+
+// GetAllowRemoteLaunch reports whether paired clients may trigger POST /gateway/upstream/launch
+// to wake the local Antigravity Desktop / CLI upstream. Defaults to true; set
+// MGY_ALLOW_REMOTE_LAUNCH=0 (or false/no/off) to disable remote launching completely.
+func GetAllowRemoteLaunch() bool {
+	for _, key := range []string{"MGY_ALLOW_REMOTE_LAUNCH", "MULTIGRAVITY_ALLOW_REMOTE_LAUNCH"} {
+		raw := strings.ToLower(strings.TrimSpace(os.Getenv(key)))
+		if raw == "" {
+			continue
+		}
+		switch raw {
+		case "0", "false", "no", "off":
+			return false
+		case "1", "true", "yes", "on":
+			return true
+		}
+	}
+	return true
+}
+
+// GetAutoLaunchUpstream returns the opt-in automatic upstream launch policy when an active
+// client RPC encounters antigravity_not_running. Returns "desktop", "cli", or "off" (default).
+// Controlled via MGY_AUTO_LAUNCH_UPSTREAM or MULTIGRAVITY_AUTO_LAUNCH_UPSTREAM.
+func GetAutoLaunchUpstream() string {
+	for _, key := range []string{"MGY_AUTO_LAUNCH_UPSTREAM", "MULTIGRAVITY_AUTO_LAUNCH_UPSTREAM"} {
+		raw := strings.ToLower(strings.TrimSpace(os.Getenv(key)))
+		if raw == "" {
+			continue
+		}
+		switch raw {
+		case "desktop", "app":
+			return "desktop"
+		case "cli":
+			return "cli"
+		case "0", "false", "no", "off":
+			return "off"
+		}
+	}
+	return "off"
+}
+
+// GetDesktopAppPath returns an optional host-configured path to the Antigravity Desktop
+// bundle or executable via MGY_DESKTOP_APP_PATH or MULTIGRAVITY_DESKTOP_APP_PATH.
+func GetDesktopAppPath() string {
+	if v := strings.TrimSpace(os.Getenv("MGY_DESKTOP_APP_PATH")); v != "" {
+		return v
+	}
+	return strings.TrimSpace(os.Getenv("MULTIGRAVITY_DESKTOP_APP_PATH"))
+}
+
 

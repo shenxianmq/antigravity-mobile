@@ -1,15 +1,20 @@
 package proxy
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"antigravity-mobile/internal/inspector"
 )
 
 func zeroTime() time.Time { return time.Time{} }
@@ -17,23 +22,26 @@ func zeroTime() time.Time { return time.Time{} }
 // resetLiveModels isolates the process-wide registry between tests.
 func resetLiveModels(t *testing.T) {
 	t.Helper()
+	liveModels.waitIdle(2 * time.Second)
 	liveModels.mu.Lock()
 	savedOptions, savedByID, savedByEnum := liveModels.options, liveModels.byID, liveModels.byEnum
 	savedOfficialDef := liveModels.officialDef
 	savedOrchSpecs, savedOrchByEnum := liveModels.orchSpecs, liveModels.orchByPlannerEnum
-	savedFetched, savedAttempt, savedInflight := liveModels.fetchedAt, liveModels.lastAttempt, liveModels.inflight
+	savedFetched, savedAttempt := liveModels.fetchedAt, liveModels.lastAttempt
 	liveModels.options, liveModels.byID, liveModels.byEnum = nil, nil, nil
 	liveModels.officialDef = ""
 	liveModels.orchSpecs, liveModels.orchByPlannerEnum = nil, nil
 	liveModels.fetchedAt, liveModels.lastAttempt = zeroTime(), zeroTime()
-	liveModels.inflight = false
+	liveModels.generation++
 	liveModels.mu.Unlock()
 	t.Cleanup(func() {
+		liveModels.waitIdle(2 * time.Second)
 		liveModels.mu.Lock()
 		liveModels.options, liveModels.byID, liveModels.byEnum = savedOptions, savedByID, savedByEnum
 		liveModels.officialDef = savedOfficialDef
 		liveModels.orchSpecs, liveModels.orchByPlannerEnum = savedOrchSpecs, savedOrchByEnum
-		liveModels.fetchedAt, liveModels.lastAttempt, liveModels.inflight = savedFetched, savedAttempt, savedInflight
+		liveModels.fetchedAt, liveModels.lastAttempt = savedFetched, savedAttempt
+		liveModels.generation++
 		liveModels.mu.Unlock()
 	})
 }
@@ -293,24 +301,26 @@ func TestTrajectoryStartedAt(t *testing.T) {
 	}
 }
 
-func fakeModelsLS(t *testing.T, calls *int, fail bool) *Proxy {
-	return newFakeLSProxy(t, func(w http.ResponseWriter, r *http.Request) {
+func fakeModelsLS(t *testing.T, calls *atomic.Int32, fail bool) *Proxy {
+	p := newFakeLSProxy(t, func(w http.ResponseWriter, r *http.Request) {
 		if !strings.HasSuffix(r.URL.Path, "/GetAvailableModels") {
 			http.NotFound(w, r)
 			return
 		}
-		*calls++
+		calls.Add(1)
 		if fail {
 			http.Error(w, "boom", http.StatusInternalServerError)
 			return
 		}
 		_ = json.NewEncoder(w).Encode(map[string]interface{}{"response": map[string]interface{}{"models": realisticModels()}})
 	})
+	t.Cleanup(p.Shutdown)
+	return p
 }
 
 func TestHandleModels_LiveCachesAndRefreshes(t *testing.T) {
 	resetLiveModels(t)
-	calls := 0
+	var calls atomic.Int32
 	p := fakeModelsLS(t, &calls, false)
 
 	get := func(path string) ModelsResponse {
@@ -328,25 +338,25 @@ func TestHandleModels_LiveCachesAndRefreshes(t *testing.T) {
 	}
 
 	res := get("/gateway/models")
-	if !res.Live || calls != 1 {
-		t.Fatalf("first call should fetch: live=%v calls=%d", res.Live, calls)
+	if !res.Live || calls.Load() != 1 {
+		t.Fatalf("first call should fetch: live=%v calls=%d", res.Live, calls.Load())
 	}
 	if res.Defaults["gemini"] != "gemini-3.8-flash-high" || res.Defaults["claude"] != "claude-opus-4-6-thinking" {
 		t.Errorf("defaults = %v", res.Defaults)
 	}
 	get("/gateway/models")
-	if calls != 1 {
-		t.Errorf("fresh cache must not refetch, calls=%d", calls)
+	if calls.Load() != 1 {
+		t.Errorf("fresh cache must not refetch, calls=%d", calls.Load())
 	}
 	get("/gateway/models?refresh=1")
-	if calls != 2 {
-		t.Errorf("refresh=1 must refetch, calls=%d", calls)
+	if calls.Load() != 2 {
+		t.Errorf("refresh=1 must refetch, calls=%d", calls.Load())
 	}
 }
 
 func TestHandleModels_UpstreamFailureFallsBackAndBacksOff(t *testing.T) {
 	resetLiveModels(t)
-	calls := 0
+	var calls atomic.Int32
 	p := fakeModelsLS(t, &calls, true)
 
 	for i := 0; i < 3; i++ {
@@ -359,8 +369,8 @@ func TestHandleModels_UpstreamFailureFallsBackAndBacksOff(t *testing.T) {
 			t.Fatalf("fallback list expected on failure: code=%d live=%v n=%d", w.Code, res.Live, len(res.Models))
 		}
 	}
-	if calls != 1 {
-		t.Errorf("failures must back off instead of hammering upstream, calls=%d", calls)
+	if calls.Load() != 1 {
+		t.Errorf("failures must back off instead of hammering upstream, calls=%d", calls.Load())
 	}
 
 	// 没有上游时同样给兜底
@@ -1460,5 +1470,483 @@ func TestHandleJetboxWriteState_SyntheticIDAndColdStartAnchor(t *testing.T) {
 	_ = json.Unmarshal(gotCfg2, &cfg2Obj)
 	if !cascadeConfigHasPlanExecute(cfg2Obj) {
 		t.Fatalf("cold-start anchor cached config missing planExecuteConfig: %s", string(gotCfg2))
+	}
+}
+
+func TestIssue46_StripDeclarativeMixinAndRegularTurnPersistence(t *testing.T) {
+	resetLiveModels(t)
+	cid := "test-issue46-declarative-mixin"
+	pollutedOrchCfg := []byte(`{
+		"plannerConfig": {
+			"planModel": "MODEL_PLACEHOLDER_M532",
+			"modelName": "gemini-pro-orchestrator-neon-high",
+			"planExecuteConfig": {"executionModel": "MODEL_PLACEHOLDER_M525"},
+			"declarativeMixinConfig": {
+				"tools": ["enter_plan_mode", "exit_plan_mode"],
+				"preInvocationHooks": ["plan_mode_review"],
+				"preToolHooks": ["plan_mode_gate"],
+				"promptSections": ["plan_execute_protocol"],
+				"forceDisableFundamentalComponents": true
+			}
+		}
+	}`)
+
+	t.Cleanup(func() {
+		defaultTrajCache.cascadeModelsMu.Lock()
+		delete(defaultTrajCache.cascadeModels, cid)
+		delete(defaultTrajCache.cascadePlanExecute, cid)
+		defaultTrajCache.cascadeModelsMu.Unlock()
+		defaultTrajCache.cascadeConfigsMu.Lock()
+		delete(defaultTrajCache.cascadeConfigs, cid)
+		defaultTrajCache.cascadeConfigsMu.Unlock()
+	})
+
+	// 1. SetCascadeModel must strip declarativeMixinConfig before caching.
+	SetCascadeModel(cid, "gemini-pro-orchestrator-neon-high", pollutedOrchCfg)
+	SetCascadePlanExecute(cid, true)
+	_, cachedAfterSet := GetCascadeModel(cid)
+	if strings.Contains(string(cachedAfterSet), "declarativeMixinConfig") {
+		t.Fatalf("SetCascadeModel leaked declarativeMixinConfig into cache: %s", string(cachedAfterSet))
+	}
+
+	var eventsMu sync.Mutex
+	var annotationEvents []map[string]interface{}
+	p := newFakeLSProxy(t, func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/UpdateConversationAnnotations") {
+			var body map[string]interface{}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			eventsMu.Lock()
+			annotationEvents = append(annotationEvents, body)
+			eventsMu.Unlock()
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{}`))
+	})
+	port, token := p.ActiveUpstream()
+
+	var forwardedSend map[string]interface{}
+	captureRP := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		forwardedSend = nil
+		_ = json.NewDecoder(r.Body).Decode(&forwardedSend)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{}`))
+	})
+
+	// 2. Turn 1: Client switches from Orchestrator to regular Gemini 4 Hydrogen while echoing
+	//    the historical polluted cascadeConfig (including declarativeMixinConfig).
+	req1Body := `{"cascadeId":"` + cid + `","text":"turn 1 regular","cascadeConfig":` + string(pollutedOrchCfg) + `}`
+	req1 := httptest.NewRequest(http.MethodPost, "/api/exa.language_server_pb.LanguageServerService/SendUserCascadeMessage", strings.NewReader(req1Body))
+	req1.Header.Set("X-Antigravity-Model", "gemini-4-hydrogen-high")
+	p.handleSendUserCascadeMessage(httptest.NewRecorder(), req1, captureRP, "/exa.language_server_pb.LanguageServerService/SendUserCascadeMessage", port, token)
+
+	pCfg1 := forwardedSend["cascadeConfig"].(map[string]interface{})["plannerConfig"].(map[string]interface{})
+	if _, hasPEC := pCfg1["planExecuteConfig"]; hasPEC {
+		t.Fatalf("Turn 1 regular model still had planExecuteConfig: %+v", pCfg1)
+	}
+	if _, hasMixin := pCfg1["declarativeMixinConfig"]; hasMixin {
+		t.Fatalf("Turn 1 regular model still had declarativeMixinConfig: %+v", pCfg1)
+	}
+	defAgent1 := forwardedSend["customAgentSpec"].(map[string]interface{})["builtinAgent"].(map[string]interface{})["defaultAgent"].(map[string]interface{})
+	if defAgent1["planExecute"] != false {
+		t.Fatalf("Turn 1 expected customAgentSpec...planExecute=false, got %+v", defAgent1)
+	}
+	_, cachedAfterTurn1 := GetCascadeModel(cid)
+	if strings.Contains(string(cachedAfterTurn1), "declarativeMixinConfig") || strings.Contains(string(cachedAfterTurn1), "planExecuteConfig") {
+		t.Fatalf("Turn 1 polluted cascade cache: %s", string(cachedAfterTurn1))
+	}
+
+	// 3. Turn 2 (and simulated restart: in-memory cascadePlanExecute / cascadeModels cleared):
+	//    sending another regular-model message without customAgentSpec must STILL explicitly send
+	//    customAgentSpec.builtinAgent.defaultAgent.planExecute = false.
+	defaultTrajCache.cascadeModelsMu.Lock()
+	delete(defaultTrajCache.cascadeModels, cid)
+	delete(defaultTrajCache.cascadePlanExecute, cid)
+	defaultTrajCache.cascadeModelsMu.Unlock()
+	defaultTrajCache.cascadeConfigsMu.Lock()
+	delete(defaultTrajCache.cascadeConfigs, cid)
+	defaultTrajCache.cascadeConfigsMu.Unlock()
+
+	req2 := httptest.NewRequest(http.MethodPost, "/api/exa.language_server_pb.LanguageServerService/SendUserCascadeMessage",
+		strings.NewReader(`{"cascadeId":"`+cid+`","text":"turn 2 regular after restart"}`))
+	req2.Header.Set("X-Antigravity-Model", "gemini-4-hydrogen-high")
+	p.handleSendUserCascadeMessage(httptest.NewRecorder(), req2, captureRP, "/exa.language_server_pb.LanguageServerService/SendUserCascadeMessage", port, token)
+
+	defAgent2 := forwardedSend["customAgentSpec"].(map[string]interface{})["builtinAgent"].(map[string]interface{})["defaultAgent"].(map[string]interface{})
+	if defAgent2["planExecute"] != false {
+		t.Fatalf("Turn 2 after restart must still explicitly set customAgentSpec...planExecute=false, got %+v", defAgent2)
+	}
+
+	// 4. Previously corrupted payload (planExecuteConfig already removed, only declarativeMixinConfig left)
+	//    must still self-heal by stripping declarativeMixinConfig AND clearing annotations.planExecute=false.
+	eventsMu.Lock()
+	annotationEvents = nil
+	eventsMu.Unlock()
+	corruptedOnlyMixin := `{"cascadeId":"` + cid + `","text":"self heal","cascadeConfig":{"plannerConfig":{"planModel":"MODEL_PLACEHOLDER_M525","declarativeMixinConfig":{"tools":["enter_plan_mode"],"promptSections":["plan_execute_protocol"]}}}}`
+	req3 := httptest.NewRequest(http.MethodPost, "/api/exa.language_server_pb.LanguageServerService/SendUserCascadeMessage", strings.NewReader(corruptedOnlyMixin))
+	req3.Header.Set("X-Antigravity-Model", "gemini-4-hydrogen-high")
+	p.handleSendUserCascadeMessage(httptest.NewRecorder(), req3, captureRP, "/exa.language_server_pb.LanguageServerService/SendUserCascadeMessage", port, token)
+
+	pCfg3 := forwardedSend["cascadeConfig"].(map[string]interface{})["plannerConfig"].(map[string]interface{})
+	if _, hasMixin := pCfg3["declarativeMixinConfig"]; hasMixin {
+		t.Fatalf("self-heal turn still leaked declarativeMixinConfig: %+v", pCfg3)
+	}
+	eventsMu.Lock()
+	ann3Count := len(annotationEvents)
+	eventsMu.Unlock()
+	if ann3Count == 0 {
+		t.Fatalf("expected self-heal turn with residual plan_execute declarativeMixinConfig to clear annotations.planExecute=false")
+	}
+
+	// 5. Non-builtin customAgentSpec must be preserved untouched on non-Orchestrator turns.
+	nonBuiltinPayload := map[string]interface{}{
+		"customAgentSpec": map[string]interface{}{
+			"customAgent": map[string]interface{}{"name": "reviewer"},
+		},
+	}
+	clearOrchestratorAgentSpec(nonBuiltinPayload)
+	if _, hasBuiltin := nonBuiltinPayload["customAgentSpec"].(map[string]interface{})["builtinAgent"]; hasBuiltin {
+		t.Fatalf("clearOrchestratorAgentSpec clobbered non-builtin customAgentSpec: %+v", nonBuiltinPayload["customAgentSpec"])
+	}
+}
+
+func TestIssue46_ResolveActiveModel_RegularTurnAfterOrchestratorDoesNotRevert(t *testing.T) {
+	resetLiveModels(t)
+	cid := "test-issue46-resolve-regular-after-orch"
+	t.Cleanup(func() {
+		defaultTrajCache.cascadeModelsMu.Lock()
+		delete(defaultTrajCache.cascadeModels, cid)
+		delete(defaultTrajCache.cascadePlanExecute, cid)
+		defaultTrajCache.cascadeModelsMu.Unlock()
+		defaultTrajCache.cascadeConfigsMu.Lock()
+		delete(defaultTrajCache.cascadeConfigs, cid)
+		defaultTrajCache.cascadeConfigsMu.Unlock()
+	})
+
+	SetCascadePlanExecute(cid, true)
+
+	orchEntry := json.RawMessage(`{"plannerConfig":{"planModel":"MODEL_PLACEHOLDER_M532","planExecuteConfig":{"executionModel":"MODEL_PLACEHOLDER_M525"},"declarativeMixinConfig":{"tools":["enter_plan_mode","exit_plan_mode"],"promptSections":["plan_execute_protocol"]}}}`)
+	regularEntry := json.RawMessage(`{"plannerConfig":{"planModel":"MODEL_PLACEHOLDER_M525","modelName":"gemini-4-hydrogen-high"}}`)
+
+	for _, withNilAnnotations := range []bool{false, true} {
+		SetCascadePlanExecute(cid, true)
+		resp := &upstreamTrajectoryResp{}
+		resp.Trajectory.CascadeID = cid
+		if !withNilAnnotations {
+			resp.Trajectory.Annotations = &struct {
+				Title                  string            `json:"title"`
+				LastUserViewTime       string            `json:"lastUserViewTime"`
+				PlanExecute            bool              `json:"planExecute,omitempty"`
+				SideQuestionCascadeIDs []string          `json:"sideQuestionCascadeIds,omitempty"`
+				SideQuestionTitles     map[string]string `json:"sideQuestionTitles,omitempty"`
+			}{PlanExecute: false}
+		}
+		resp.Trajectory.ExecutorMetadatas = []struct {
+			CascadeConfig json.RawMessage `json:"cascadeConfig"`
+		}{
+			{CascadeConfig: orchEntry},
+			{CascadeConfig: regularEntry},
+		}
+
+		gotModel, gotCfg := resolveActiveModel(resp)
+		if gotModel != "gemini-4-hydrogen-high" {
+			t.Fatalf("withNilAnnotations=%v: resolveActiveModel model = %q, want gemini-4-hydrogen-high", withNilAnnotations, gotModel)
+		}
+		if strings.Contains(string(gotCfg), "planExecuteConfig") || strings.Contains(string(gotCfg), "declarativeMixinConfig") {
+			t.Fatalf("withNilAnnotations=%v: resolveActiveModel reverted to historical Orchestrator config: %s", withNilAnnotations, string(gotCfg))
+		}
+		if IsCascadePlanExecute(cid) {
+			t.Fatalf("withNilAnnotations=%v: expected IsCascadePlanExecute to be cleared when latest turn is regular", withNilAnnotations)
+		}
+	}
+
+	// Name-only recorded regular model must also pick newest regular config rather than historical Orchestrator config.
+	SetCascadeModel(cid, "gemini-4-hydrogen-high", nil)
+	resp2 := &upstreamTrajectoryResp{}
+	resp2.Trajectory.CascadeID = cid
+	resp2.Trajectory.ExecutorMetadatas = []struct {
+		CascadeConfig json.RawMessage `json:"cascadeConfig"`
+	}{
+		{CascadeConfig: orchEntry},
+		{CascadeConfig: regularEntry},
+	}
+	gotModel2, gotCfg2 := resolveActiveModel(resp2)
+	if gotModel2 != "gemini-4-hydrogen-high" {
+		t.Fatalf("name-only recorded model = %q, want gemini-4-hydrogen-high", gotModel2)
+	}
+	if strings.Contains(string(gotCfg2), "planExecuteConfig") || strings.Contains(string(gotCfg2), "declarativeMixinConfig") {
+		t.Fatalf("name-only recorded regular model picked historical Orchestrator config: %s", string(gotCfg2))
+	}
+}
+
+func TestHandleModels_SingleflightCoalescesAndForceRefetches(t *testing.T) {
+	resetLiveModels(t)
+	var calls atomic.Int32
+	firstStarted := make(chan struct{})
+	releaseFirst := make(chan struct{})
+	var closeStarted sync.Once
+
+	p := newFakeLSProxy(t, func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasSuffix(r.URL.Path, "/GetAvailableModels") {
+			http.NotFound(w, r)
+			return
+		}
+		n := calls.Add(1)
+		if n == 1 {
+			closeStarted.Do(func() { close(firstStarted) })
+			<-releaseFirst
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{"response": map[string]interface{}{
+				"models": map[string]upstreamModel{
+					"claude-opus-5-5-high": {DisplayName: "Claude Opus 5.5 (High)", Model: "MODEL_PLACEHOLDER_M402", ModelProvider: "MODEL_PROVIDER_ANTHROPIC", Recommended: true},
+				},
+			}})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{"response": map[string]interface{}{
+			"models": map[string]upstreamModel{
+				"claude-sonnet-4-6": {DisplayName: "Claude Sonnet 4.6 (Thinking)", Model: "MODEL_PLACEHOLDER_M35", ModelProvider: "MODEL_PROVIDER_ANTHROPIC", Recommended: true},
+			},
+		}})
+	})
+	t.Cleanup(p.Shutdown)
+
+	// Wait until the background ensureLiveModels from SetTestUpstream has entered upstream.
+	select {
+	case <-firstStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for initial refresh to start")
+	}
+
+	// 1. Concurrent non-force callers must wait for the in-flight refresh (not return fallback)
+	//    and coalesce onto the single upstream call.
+	const callers = 4
+	results := make([]ModelsResponse, callers)
+	var wg sync.WaitGroup
+	for i := 0; i < callers; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			rec := httptest.NewRecorder()
+			p.HandleModels(rec, httptest.NewRequest(http.MethodGet, "/gateway/models", nil))
+			_ = json.Unmarshal(rec.Body.Bytes(), &results[idx])
+		}(i)
+	}
+
+	// 2. A caller with a cancelled context unblocks promptly instead of hanging.
+	cancelCtx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+	defer cancel()
+	cancelRec := httptest.NewRecorder()
+	p.HandleModels(cancelRec, httptest.NewRequest(http.MethodGet, "/gateway/models", nil).WithContext(cancelCtx))
+	if cancelRec.Code != http.StatusOK {
+		t.Fatalf("cancelled caller status = %d", cancelRec.Code)
+	}
+
+	// 3. A concurrent forceRefresh=1 arriving while the non-force refresh is in flight
+	//    must wait for it AND trigger a fresh follow-up fetch instead of returning stale v1 data.
+	var forceRes ModelsResponse
+	var forceWG sync.WaitGroup
+	forceWG.Add(1)
+	go func() {
+		defer forceWG.Done()
+		rec := httptest.NewRecorder()
+		p.HandleModels(rec, httptest.NewRequest(http.MethodGet, "/gateway/models?refresh=1", nil))
+		_ = json.Unmarshal(rec.Body.Bytes(), &forceRes)
+	}()
+
+	time.Sleep(40 * time.Millisecond)
+	close(releaseFirst)
+	wg.Wait()
+	forceWG.Wait()
+
+	for i, res := range results {
+		if !res.Live || len(res.Models) != 1 {
+			t.Fatalf("concurrent caller %d got fallback/unexpected models: live=%v models=%+v", i, res.Live, res.Models)
+		}
+	}
+	if !forceRes.Live || len(forceRes.Models) != 1 || forceRes.Models[0].ID != "claude-sonnet-4-6" {
+		t.Fatalf("force refresh did not observe fresh v2 models: live=%v models=%+v", forceRes.Live, forceRes.Models)
+	}
+	if gotCalls := calls.Load(); gotCalls != 2 {
+		t.Fatalf("upstream GetAvailableModels calls = %d, want 2 (1 shared + 1 forced)", gotCalls)
+	}
+}
+
+func TestUpdateUpstream_InvalidatesAuthAndNuxCachesAndProxiesVoiceChats(t *testing.T) {
+	resetLiveModels(t)
+	var voiceHit atomic.Bool
+	var voiceQuery atomic.Value
+	p := newFakeLSProxy(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/voice/chats" {
+			voiceHit.Store(true)
+			voiceQuery.Store(r.URL.RawQuery)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"chats":[]}`))
+			return
+		}
+		http.NotFound(w, r)
+	})
+	t.Cleanup(p.Shutdown)
+	port, token := p.ActiveUpstream()
+	// Ensure reverse proxy uses the TLS test server's transport.
+	p.transport = p.mediumClient.Transport.(*http.Transport)
+	p.SetTestUpstream(port, token)
+
+	// 1. /voice/chats must proxy to upstream LS instead of 404/HTML fallback (T1-006).
+	voiceRec := httptest.NewRecorder()
+	p.ServeHTTP(voiceRec, httptest.NewRequest(http.MethodGet, "/voice/chats?conversation_id=cid-123", nil))
+	if voiceRec.Code != http.StatusOK || !voiceHit.Load() {
+		t.Fatalf("/voice/chats proxy failed: code=%d hit=%v body=%s", voiceRec.Code, voiceHit.Load(), voiceRec.Body.String())
+	}
+	if gotQ, _ := voiceQuery.Load().(string); gotQ != "conversation_id=cid-123" {
+		t.Fatalf("/voice/chats query = %q, want conversation_id=cid-123", gotQ)
+	}
+
+	// 2. IsActiveUpstream matches active (port, token) and rejects stale pairs (T5-010).
+	if !p.IsActiveUpstream(port, token) {
+		t.Fatal("IsActiveUpstream should match active port/token")
+	}
+	if p.IsActiveUpstream(port, "other-token") || p.IsActiveUpstream(port+1, token) || p.IsActiveUpstream(0, "") {
+		t.Fatal("IsActiveUpstream should reject mismatched or zero upstream")
+	}
+
+	// 3. Seed authStatusCache & nuxCache, then switch token -> both caches must be cleared.
+	seedCaches := func() {
+		p.authStatusCacheMu.Lock()
+		p.authStatusCacheBody = []byte(`{"email":"old@example.com"}`)
+		p.authStatusCachedAt = time.Now()
+		p.authStatusCacheMu.Unlock()
+		p.nuxCacheMu.Lock()
+		p.nuxCacheBody = []byte(`{"nuxes":[]}`)
+		p.nuxCachedAt = time.Now()
+		p.nuxCacheMu.Unlock()
+	}
+	assertCachesCleared := func(label string) {
+		t.Helper()
+		p.authStatusCacheMu.RLock()
+		authEmpty := len(p.authStatusCacheBody) == 0 && p.authStatusCachedAt.IsZero()
+		p.authStatusCacheMu.RUnlock()
+		p.nuxCacheMu.RLock()
+		nuxEmpty := len(p.nuxCacheBody) == 0 && p.nuxCachedAt.IsZero()
+		p.nuxCacheMu.RUnlock()
+		if !authEmpty || !nuxEmpty {
+			t.Fatalf("%s: expected authStatusCache and nuxCache cleared (authEmpty=%v nuxEmpty=%v)", label, authEmpty, nuxEmpty)
+		}
+	}
+
+	seedCaches()
+	p.SetTestUpstream(port, "new-account-token")
+	assertCachesCleared("upstream token change")
+
+	// 4. Disconnect (port == 0) must also immediately clear both caches.
+	seedCaches()
+	p.updateUpstream(inspector.InstanceInfo{IsHealthy: false, Port: 0})
+	assertCachesCleared("upstream disconnect")
+	if p.IsActiveUpstream(port, "new-account-token") {
+		t.Fatal("IsActiveUpstream should be false after disconnect")
+	}
+}
+
+func TestHandleSendUserCascadeMessage_PlanExecuteAnnotationRetryOn503(t *testing.T) {
+	resetLiveModels(t)
+	cid := "test-plan-exec-retry-503"
+	t.Cleanup(func() {
+		defaultTrajCache.cascadeModelsMu.Lock()
+		delete(defaultTrajCache.cascadeModels, cid)
+		delete(defaultTrajCache.cascadePlanExecute, cid)
+		delete(defaultTrajCache.cascadePlanExecuteSynced, cid)
+		defaultTrajCache.cascadeModelsMu.Unlock()
+		defaultTrajCache.cascadeConfigsMu.Lock()
+		delete(defaultTrajCache.cascadeConfigs, cid)
+		defaultTrajCache.cascadeConfigsMu.Unlock()
+	})
+
+	var annMu sync.Mutex
+	var annStatuses []int
+	var annValues []bool
+	failNextAnn := true
+
+	p := newFakeLSProxy(t, func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/UpdateConversationAnnotations") {
+			var body map[string]interface{}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			annMap, _ := body["annotations"].(map[string]interface{})
+			val, _ := annMap["planExecute"].(bool)
+			annMu.Lock()
+			annValues = append(annValues, val)
+			if failNextAnn {
+				failNextAnn = false
+				annStatuses = append(annStatuses, http.StatusServiceUnavailable)
+				annMu.Unlock()
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_, _ = w.Write([]byte(`{"error":"upstream 503"}`))
+				return
+			}
+			annStatuses = append(annStatuses, http.StatusOK)
+			annMu.Unlock()
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{}`))
+	})
+	port, token := p.ActiveUpstream()
+	noopRP := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{}`))
+	})
+
+	turnNum := 0
+	sendTurn := func(model string) {
+		turnNum++
+		req := httptest.NewRequest(http.MethodPost, "/api/exa.language_server_pb.LanguageServerService/SendUserCascadeMessage",
+			strings.NewReader(fmt.Sprintf(`{"cascadeId":%q,"text":"turn %d"}`, cid, turnNum)))
+		req.Header.Set("X-Antigravity-Model", model)
+		rec := httptest.NewRecorder()
+		p.handleSendUserCascadeMessage(rec, req, noopRP, "/exa.language_server_pb.LanguageServerService/SendUserCascadeMessage", port, token)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("sendTurn(%s) got %d", model, rec.Code)
+		}
+	}
+
+	// 1. Entering Orchestrator: first UpdateConversationAnnotations returns 503 -> must retry on Turn 2!
+	sendTurn("gemini-pro-orchestrator-opus-5-5-high")
+	if synced, ok := GetCascadePlanExecuteSynced(cid); ok && synced {
+		t.Fatalf("must not mark planExecute synced=true after 503")
+	}
+	sendTurn("gemini-pro-orchestrator-opus-5-5-high")
+	if synced, ok := GetCascadePlanExecuteSynced(cid); !ok || !synced {
+		t.Fatalf("expected planExecute synced=true after Turn 2 retry succeeded")
+	}
+	// Turn 3 while already synced=true should NOT make a redundant annotation RPC.
+	sendTurn("gemini-pro-orchestrator-opus-5-5-high")
+
+	// 2. Switching away to a regular model: first clear returns 503 -> must keep pending and retry on next turn!
+	annMu.Lock()
+	failNextAnn = true
+	annMu.Unlock()
+
+	sendTurn("gemini-4-neon-high")
+	if !IsCascadePlanExecute(cid) {
+		t.Fatalf("must keep cascadePlanExecute pending after 503 clear failure so next turn retries")
+	}
+	sendTurn("gemini-4-neon-high")
+	if IsCascadePlanExecute(cid) {
+		t.Fatalf("expected cascadePlanExecute cleared after Turn 2 clear retry succeeded")
+	}
+	if synced, ok := GetCascadePlanExecuteSynced(cid); !ok || synced {
+		t.Fatalf("expected synced=false after clear retry succeeded, got synced=%v ok=%v", synced, ok)
+	}
+	// Next regular turn should NOT make a redundant annotation RPC.
+	sendTurn("gemini-4-neon-high")
+
+	annMu.Lock()
+	defer annMu.Unlock()
+	// Expect exactly 4 annotation calls: [true(503), true(200), false(503), false(200)].
+	if len(annValues) != 4 || len(annStatuses) != 4 {
+		t.Fatalf("expected 4 annotation calls (503+200 enable, 503+200 disable), got values=%v statuses=%v", annValues, annStatuses)
+	}
+	wantVals := []bool{true, true, false, false}
+	wantCodes := []int{http.StatusServiceUnavailable, http.StatusOK, http.StatusServiceUnavailable, http.StatusOK}
+	for i := range wantVals {
+		if annValues[i] != wantVals[i] || annStatuses[i] != wantCodes[i] {
+			t.Fatalf("annotation call[%d]: got (%v, %d), want (%v, %d)", i, annValues[i], annStatuses[i], wantVals[i], wantCodes[i])
+		}
 	}
 }

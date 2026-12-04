@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -34,11 +35,19 @@ const (
 	FrameTypeBinRaw   byte = 0x01 // [0x01][u32 BE metaLen][metaJSON][rawBody]
 	FrameTypeBinFlate byte = 0x02 // [0x02][raw-deflate([u32 BE metaLen][metaJSON][rawBody])]
 
-	compressMinBytes  = 512
-	flateLevel        = 4 // fast speed + strong JSON compression (~4.5x-8x smaller than base64 JSON)
-	wsCompressedFlag  = byte(0x80)
+	compressMinBytes = 512
+	flateLevel       = 4 // fast speed + strong JSON compression (~4.5x-8x smaller than base64 JSON)
+	wsCompressedFlag = byte(0x80)
 
-	maxEncryptedRPCBytes = 64 << 20 // 64 MiB safety ceiling matching gateway MaxBytesMiddleware
+	// MaxRelayPayloadBytes is the maximum plaintext upload/download payload size permitted over the relay pool (64 MiB).
+	MaxRelayPayloadBytes = 64 << 20
+	// RelayEnvelopeHeadroom reserves 64 KiB for binary v2 request metadata + AES-256-GCM nonce/tag
+	// so an exact 64 MiB file never trips the outer encrypted RPC ceiling.
+	RelayEnvelopeHeadroom = 64 << 10
+	// MaxEncryptedRPCBytes is the outer encrypted HTTP body ceiling for POST /api/v1/e2ee/rpc.
+	MaxEncryptedRPCBytes = MaxRelayPayloadBytes + RelayEnvelopeHeadroom
+	// MaxRelayResponseBytes is the default in-memory OOM ceiling for buffered E2EE RPC responses.
+	MaxRelayResponseBytes = 64 << 20
 )
 
 var flateWriterPool = sync.Pool{
@@ -108,12 +117,12 @@ func decodeInnerHTTPRequest(plainBytes []byte) (method, path string, headers map
 		if first == FrameTypeBinFlate {
 			fr := flate.NewReader(bytes.NewReader(plainBytes[1:]))
 			var err error
-			unpacked, err = io.ReadAll(io.LimitReader(fr, maxEncryptedRPCBytes+1))
+			unpacked, err = io.ReadAll(io.LimitReader(fr, MaxEncryptedRPCBytes+1))
 			_ = fr.Close()
 			if err != nil {
 				return "", "", nil, nil, 0, "", http.StatusBadRequest, "invalid_inner_request"
 			}
-			if len(unpacked) > maxEncryptedRPCBytes {
+			if len(unpacked) > MaxEncryptedRPCBytes {
 				return "", "", nil, nil, 0, "", http.StatusRequestEntityTooLarge, "payload_too_large"
 			}
 		} else {
@@ -154,6 +163,48 @@ type InnerHTTPMeta struct {
 	Headers map[string]string `json:"h,omitempty"`
 }
 
+const maxE2EECompressBytes = 32 << 20 // 32 MiB: keep large conversation lists deflate-compressed over relay
+
+func isRestrictedInnerHeader(name string) bool {
+	lower := strings.ToLower(strings.TrimSpace(name))
+	switch lower {
+	case "accept-encoding", "cf-connecting-ip", "cf-ipcountry", "cf-ray",
+		"x-forwarded-for", "x-forwarded-proto", "x-forwarded-host", "x-real-ip", "forwarded":
+		return true
+	}
+	return strings.HasPrefix(lower, "x-mgy-")
+}
+
+func shouldSkipE2EECompression(headers map[string]string, bodyLen int) bool {
+	if bodyLen < compressMinBytes || bodyLen > maxE2EECompressBytes {
+		return true
+	}
+	for k, v := range headers {
+		lk := strings.ToLower(strings.TrimSpace(k))
+		lv := strings.ToLower(strings.TrimSpace(v))
+		if lk == "content-encoding" && lv != "" && lv != "identity" {
+			return true
+		}
+		if lk == "content-type" {
+			if semi := strings.IndexByte(lv, ';'); semi >= 0 {
+				lv = strings.TrimSpace(lv[:semi])
+			}
+			switch {
+			case strings.HasPrefix(lv, "video/"),
+				strings.HasPrefix(lv, "audio/"),
+				lv == "application/zip",
+				lv == "application/gzip",
+				lv == "application/x-gzip",
+				lv == "application/pdf",
+				lv == "application/octet-stream",
+				(strings.HasPrefix(lv, "image/") && lv != "image/svg+xml" && lv != "image/bmp" && lv != "image/x-icon"):
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func encodeBinaryHTTPResponse(status int, headers map[string]string, body []byte, allowFlate bool) ([]byte, error) {
 	metaJSON, err := json.Marshal(InnerHTTPMeta{
 		Status:  status,
@@ -169,7 +220,7 @@ func encodeBinaryHTTPResponse(status int, headers map[string]string, body []byte
 	copy(payload[5:5+len(metaJSON)], metaJSON)
 	copy(payload[5+len(metaJSON):], body)
 
-	if allowFlate && rawLen >= compressMinBytes {
+	if allowFlate && rawLen >= compressMinBytes && !shouldSkipE2EECompression(headers, len(body)) {
 		if comp, ok := deflateRaw(payload[1:]); ok && len(comp) < rawLen {
 			out := make([]byte, 1+len(comp))
 			out[0] = FrameTypeBinFlate
@@ -205,14 +256,15 @@ type TokenValidator func(rawToken string) (string, bool)
 
 // Handler serves E2EE-encrypted HTTP RPC and WebSocket tunnels.
 type Handler struct {
-	Identity       *Identity
-	LookupKey      KeyLookup
-	ValidateToken  TokenValidator
-	InnerHandler   http.Handler
-	LocalWSAddr    func() string
-	PairDispatcher func(rawPairBody []byte, clientPubB64 string, outerReq *http.Request) (pairRespJSON []byte, deviceID string, status int, err error)
-	ReplayGuard    *ReplayGuard
-	StrictReplay   bool
+	Identity         *Identity
+	LookupKey        KeyLookup
+	ValidateToken    TokenValidator
+	InnerHandler     http.Handler
+	LocalWSAddr      func() string
+	PairDispatcher   func(rawPairBody []byte, clientPubB64 string, outerReq *http.Request) (pairRespJSON []byte, deviceID string, status int, err error)
+	ReplayGuard      *ReplayGuard
+	StrictReplay     bool
+	MaxResponseBytes int // optional override for testing; defaults to MaxRelayResponseBytes (64 MiB)
 
 	replayInitOnce sync.Once
 	defaultReplay  *ReplayGuard
@@ -295,7 +347,7 @@ func isRelayStaticWebPath(method, path string) bool {
 	if method == http.MethodGet || method == http.MethodHead {
 		switch path {
 		case "/", "/index.html", "/desktop", "/pwa", "/style.css", "/sw.js", "/favicon.ico",
-			"/manifest.json", "/manifest-en.json", "/manifest-ja.json", "/manifest-zh-hant.json", "/mermaid.min.js",
+			"/manifest.json", "/manifest-en.json", "/manifest-ja.json", "/manifest-zh-hant.json", "/manifest-tr.json", "/mermaid.min.js",
 			"/main.js", "/jetbox.css", "/compiled_tailwind.css", "/prism_bundle.js",
 			"/diff_worker.js", "/audio_processor.js", "/icon.png":
 			return true
@@ -328,23 +380,31 @@ func (h *Handler) HandleRPC(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	encBody, err := io.ReadAll(io.LimitReader(r.Body, maxEncryptedRPCBytes+1))
+	encBody, err := io.ReadAll(io.LimitReader(r.Body, MaxEncryptedRPCBytes+1))
 	if err != nil {
+		if isMaxBytesErr(err) {
+			writeE2EEErrorWithMessage(w, http.StatusRequestEntityTooLarge, "payload_too_large",
+				"当前通过中继连接，单文件上限 64MB（局域网直连最高支持 200MB）")
+			return
+		}
 		writeE2EEError(w, http.StatusBadRequest, "read_body_failed")
 		return
 	}
-	if len(encBody) > maxEncryptedRPCBytes {
-		writeE2EEError(w, http.StatusRequestEntityTooLarge, "payload_too_large")
+	if len(encBody) > MaxEncryptedRPCBytes {
+		writeE2EEErrorWithMessage(w, http.StatusRequestEntityTooLarge, "payload_too_large",
+			"当前通过中继连接，单文件上限 64MB（局域网直连最高支持 200MB）")
 		return
 	}
 
 	plainBytes, err := Decrypt(key, encBody, FrameAAD(deviceID, "c2s"))
+	encBody = nil // release ciphertext buffer early to lower peak memory on large uploads
 	if err != nil {
 		writeE2EEError(w, http.StatusUnauthorized, "e2ee_decrypt_failed")
 		return
 	}
 
 	innerMethod, innerPath, innerHeaders, innerBody, tsMs, reqID, errStatus, errCode := decodeInnerHTTPRequest(plainBytes)
+	plainBytes = nil
 	if errCode != "" {
 		writeE2EEError(w, errStatus, errCode)
 		return
@@ -352,6 +412,14 @@ func (h *Handler) HandleRPC(w http.ResponseWriter, r *http.Request) {
 	if !strings.HasPrefix(innerPath, "/") || strings.HasPrefix(innerPath, "//") || strings.HasPrefix(innerPath, "/api/v1/e2ee/") {
 		writeE2EEError(w, http.StatusBadRequest, "invalid_inner_path")
 		return
+	}
+	if h.ValidateToken != nil {
+		for _, rawToken := range extractInnerAuthTokens(innerHeaders, innerPath) {
+			if tokDevID, valid := h.ValidateToken(rawToken); valid && tokDevID != "" && tokDevID != deviceID {
+				writeE2EEError(w, http.StatusUnauthorized, "invalid_auth")
+				return
+			}
+		}
 	}
 	if tsMs != 0 || reqID != "" || h.StrictReplay {
 		if tsMs == 0 || reqID == "" {
@@ -384,8 +452,15 @@ func (h *Handler) HandleRPC(w http.ResponseWriter, r *http.Request) {
 	// Preserve IsRelayTransport on innerCtx (so LAN-only guards like hub node pairing remain enforced),
 	// and explicitly mark the inner request as E2EE-decrypted so handlers like /desktop know it came
 	// through the authenticated AES-256-GCM envelope rather than plaintext relay HTTP.
-	innerCtx := WithE2EEDecrypted(context.WithoutCancel(r.Context()), deviceID)
-	innerReq, err := http.NewRequestWithContext(innerCtx, strings.ToUpper(innerMethod), "http://"+r.Host+innerPath, bytes.NewReader(innerBody))
+	// Read-only methods propagate outer client cancellation to avoid buffering 64 MiB responses after disconnect;
+	// mutating methods stay detached from transient socket cancellation once accepted.
+	upperMethod := strings.ToUpper(innerMethod)
+	baseCtx := r.Context()
+	if upperMethod != http.MethodGet && upperMethod != http.MethodHead && upperMethod != http.MethodOptions {
+		baseCtx = context.WithoutCancel(baseCtx)
+	}
+	innerCtx := WithE2EEDecrypted(baseCtx, deviceID)
+	innerReq, err := http.NewRequestWithContext(innerCtx, upperMethod, "http://"+r.Host+innerPath, bytes.NewReader(innerBody))
 	if err != nil {
 		writeE2EEError(w, http.StatusBadRequest, "build_inner_request_failed")
 		return
@@ -393,9 +468,8 @@ func (h *Handler) HandleRPC(w http.ResponseWriter, r *http.Request) {
 	innerReq.Host = r.Host
 	innerReq.RemoteAddr = r.RemoteAddr
 	for k, v := range innerHeaders {
-		// Prevent inner GzipHandler from emitting pre-compressed bytes that synthetic
-		// client-side HTTP responses (URLSession / OkHttp / fetch) would not auto-inflate.
-		if strings.EqualFold(strings.TrimSpace(k), "Accept-Encoding") {
+		// Prevent inner GzipHandler from emitting pre-compressed bytes and strip client-spoofed proxy/internal headers.
+		if isRestrictedInnerHeader(k) {
 			continue
 		}
 		innerReq.Header.Set(k, v)
@@ -409,40 +483,63 @@ func (h *Handler) HandleRPC(w http.ResponseWriter, r *http.Request) {
 	}
 	innerReq.Header.Set("X-Forwarded-Proto", "https")
 
-	rec := newBufferedResponseWriter()
+	maxRespBytes := h.MaxResponseBytes
+	if maxRespBytes <= 0 {
+		maxRespBytes = MaxRelayResponseBytes
+	}
+	rec := newBufferedResponseWriter(maxRespBytes)
 	h.InnerHandler.ServeHTTP(rec, innerReq)
+	innerBody = nil
 
-	respHeaders := make(map[string]string, len(rec.header))
-	for k, vals := range rec.header {
-		if len(vals) == 0 {
-			continue
+	var respStatus int
+	var respHeaders map[string]string
+	var respBody []byte
+	if rec.overflowed {
+		respStatus = http.StatusRequestEntityTooLarge
+		respHeaders = map[string]string{
+			"Content-Type":  "application/json; charset=utf-8",
+			"Cache-Control": "no-store",
+			"X-Mgy-Error":   "relay_response_too_large",
 		}
-		respHeaders[k] = strings.Join(vals, ", ")
+		respBody = []byte(`{"error":"relay_response_too_large","message":"文件超过中继 64MB 传输上限，请切换局域网直连后预览或下载"}`)
+	} else {
+		respStatus = rec.statusCode
+		respHeaders = make(map[string]string, len(rec.header))
+		for k, vals := range rec.header {
+			if len(vals) == 0 {
+				continue
+			}
+			respHeaders[k] = strings.Join(vals, ", ")
+		}
+		respBody = rec.body.Bytes()
 	}
 	acceptEnc := r.Header.Get(HeaderAcceptEnc)
 	var respPlain []byte
 	if headerContainsToken(acceptEnc, "bin2") {
 		respPlain, err = encodeBinaryHTTPResponse(
-			rec.statusCode,
+			respStatus,
 			respHeaders,
-			rec.body.Bytes(),
+			respBody,
 			headerContainsToken(acceptEnc, "flate"),
 		)
 	} else {
 		innerResp := InnerHTTPResponse{
-			Status:  rec.statusCode,
+			Status:  respStatus,
 			Headers: respHeaders,
 		}
-		if rec.body.Len() > 0 {
-			innerResp.BodyB64 = base64.StdEncoding.EncodeToString(rec.body.Bytes())
+		if len(respBody) > 0 {
+			innerResp.BodyB64 = base64.StdEncoding.EncodeToString(respBody)
 		}
 		respPlain, err = json.Marshal(innerResp)
 	}
+	respBody = nil
+	rec.body.Reset()
 	if err != nil {
 		writeE2EEError(w, http.StatusInternalServerError, "encode_inner_response_failed")
 		return
 	}
 	respEnc, err := Encrypt(key, respPlain, FrameAAD(deviceID, "s2c"))
+	respPlain = nil
 	if err != nil {
 		writeE2EEError(w, http.StatusInternalServerError, "encrypt_response_failed")
 		return
@@ -530,8 +627,32 @@ func (h *Handler) HandleEncryptedPair(w http.ResponseWriter, r *http.Request) {
 func writeE2EEError(w http.ResponseWriter, status int, code string) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
+	if strings.TrimSpace(code) != "" {
+		w.Header().Set("X-Mgy-Error", code)
+	}
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(map[string]string{"error": code})
+}
+
+func writeE2EEErrorWithMessage(w http.ResponseWriter, status int, code, message string) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	if strings.TrimSpace(code) != "" {
+		w.Header().Set("X-Mgy-Error", code)
+	}
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(map[string]string{"error": code, "message": message})
+}
+
+func isMaxBytesErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	_, ok := err.(*http.MaxBytesError)
+	if ok {
+		return true
+	}
+	return strings.Contains(err.Error(), "http: request body too large")
 }
 
 type bufferedResponseWriter struct {
@@ -539,12 +660,15 @@ type bufferedResponseWriter struct {
 	body        bytes.Buffer
 	statusCode  int
 	wroteHeader bool
+	maxBytes    int
+	overflowed  bool
 }
 
-func newBufferedResponseWriter() *bufferedResponseWriter {
+func newBufferedResponseWriter(maxBytes int) *bufferedResponseWriter {
 	return &bufferedResponseWriter{
 		header:     make(http.Header),
 		statusCode: http.StatusOK,
+		maxBytes:   maxBytes,
 	}
 }
 
@@ -561,7 +685,62 @@ func (b *bufferedResponseWriter) Write(p []byte) (int, error) {
 	if !b.wroteHeader {
 		b.WriteHeader(http.StatusOK)
 	}
+	if b.overflowed {
+		return 0, io.ErrShortWrite
+	}
+	if b.maxBytes > 0 && b.body.Len()+len(p) > b.maxBytes {
+		b.overflowed = true
+		b.body.Reset()
+		return 0, io.ErrShortWrite
+	}
 	return b.body.Write(p)
 }
 
 func (b *bufferedResponseWriter) Flush() {}
+
+const deviceCookieName = "agy_dt"
+
+// extractInnerAuthTokens collects all credential candidates that auth.ExtractToken may accept on
+// an inner E2EE HTTP request (Authorization: Bearer, Cookie: agy_dt, and query auth_token/token)
+// so HandleRPC can reject any cross-device credential mismatched against X-Mgy-E2EE-Device.
+func extractInnerAuthTokens(headers map[string]string, innerPath string) []string {
+	var tokens []string
+	for k, v := range headers {
+		trimmedKey := strings.TrimSpace(k)
+		if strings.EqualFold(trimmedKey, "Authorization") {
+			val := strings.TrimSpace(v)
+			if len(val) > 7 && strings.EqualFold(val[:7], "Bearer ") {
+				if tok := strings.TrimSpace(val[7:]); tok != "" {
+					tokens = append(tokens, tok)
+				}
+			}
+			continue
+		}
+		if strings.EqualFold(trimmedKey, "Cookie") && strings.TrimSpace(v) != "" {
+			probeReq := http.Request{Header: http.Header{"Cookie": []string{v}}}
+			for _, c := range probeReq.Cookies() {
+				if c.Name == deviceCookieName {
+					if tok := strings.TrimSpace(c.Value); tok != "" {
+						tokens = append(tokens, tok)
+					}
+				}
+			}
+		}
+	}
+	if idx := strings.IndexByte(innerPath, '?'); idx >= 0 {
+		rawQuery := innerPath[idx+1:]
+		if frag := strings.IndexByte(rawQuery, '#'); frag >= 0 {
+			rawQuery = rawQuery[:frag]
+		}
+		// Match net/http Request.URL.Query(): inspect all valid params even if a sibling param is malformed.
+		q, _ := url.ParseQuery(rawQuery)
+		for _, key := range []string{"auth_token", "token"} {
+			for _, raw := range q[key] {
+				if tok := strings.TrimSpace(raw); tok != "" {
+					tokens = append(tokens, tok)
+				}
+			}
+		}
+	}
+	return tokens
+}

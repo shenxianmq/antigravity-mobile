@@ -95,29 +95,33 @@ internal fun ChatViewModel.openMarkdownViewer(uri: String, title: String) {
 internal fun ChatViewModel.openAttachmentImageViewer(attachment: AttachmentImage) {
     val selected = _uiState.value.selectedImages
     val index = selected.indexOf(attachment).coerceAtLeast(0)
+    fun toViewerItem(img: AttachmentImage): ImageViewerItem {
+        val fullUrl = if (img.isThumbOnly && !img.attachmentId.isNullOrBlank()) {
+            apiClient.attachmentPreviewUrl(img.attachmentId, previewThumb = false)
+        } else null
+        return ImageViewerItem(
+            bitmap = img.bitmap,
+            url = fullUrl,
+            bytes = img.byteArray.takeIf { it.isNotEmpty() && fullUrl == null }
+        )
+    }
     val items = if (selected.isNotEmpty()) {
-        selected.map { ImageViewerItem(bitmap = it.bitmap, bytes = it.byteArray) }
+        selected.map { toViewerItem(it) }
     } else {
-        listOf(ImageViewerItem(bitmap = attachment.bitmap, bytes = attachment.byteArray))
+        listOf(toViewerItem(attachment))
     }
     openImageViewer(items = items, initialIndex = index)
 
+    if (attachment.byteArray.isEmpty() || (attachment.isThumbOnly && !attachment.attachmentId.isNullOrBlank())) {
+        return
+    }
+
     viewModelScope.launch(Dispatchers.IO) {
         try {
-            val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeByteArray(attachment.byteArray, 0, attachment.byteArray.size, options)
-            val maxDim = maxOf(options.outWidth, options.outHeight)
-            var sampleSize = 1
-            if (maxDim > 2560) {
-                while ((maxDim / (sampleSize * 2)) >= 2560) {
-                    sampleSize *= 2
-                }
-            }
-            val decodeOptions = BitmapFactory.Options().apply {
-                inSampleSize = sampleSize
-                inPreferredConfig = Bitmap.Config.ARGB_8888
-            }
-            val highRes = BitmapFactory.decodeByteArray(attachment.byteArray, 0, attachment.byteArray.size, decodeOptions)
+            val highRes = com.antigravity.mobile.ui.util.ImageDecodeSafety.safeDecodeBitmapBytes(
+                bytes = attachment.byteArray,
+                maxDimension = com.antigravity.mobile.ui.util.ImageDecodeSafety.DEFAULT_PREVIEW_MAX_DIM
+            )
             if (highRes != null) {
                 withContext(Dispatchers.Main) {
                     _uiState.value.imageViewerData?.let { current ->
@@ -131,8 +135,12 @@ internal fun ChatViewModel.openAttachmentImageViewer(attachment: AttachmentImage
                     }
                 }
             }
-        } catch (_: Exception) {
-            // Keep existing bitmap preview
+        } catch (t: Throwable) {
+            com.antigravity.mobile.data.service.DiagnosticLogStore.recordError(
+                "ImageViewer",
+                "High-res attachment decode failed",
+                t
+            )
         }
     }
 }

@@ -19,6 +19,7 @@ import (
 	"sync"
 	"time"
 
+	"antigravity-mobile/internal/cockpit"
 	"antigravity-mobile/internal/inspector"
 	"antigravity-mobile/internal/localtls"
 	"antigravity-mobile/internal/updater"
@@ -51,6 +52,9 @@ type GatewayStatus struct {
 	Summary               *GatewaySummary         `json:"summary,omitempty"`
 	Upstream              *inspector.InstanceInfo `json:"upstream,omitempty"`
 	UpstreamReason        string                  `json:"upstream_reason,omitempty"`
+	CanLaunchUpstream     bool                    `json:"can_launch_upstream,omitempty"`
+	LaunchTarget          string                  `json:"launch_target,omitempty"`
+	LaunchState           string                  `json:"launch_state,omitempty"`
 	ActiveStreamCascadeID string                  `json:"active_stream_cascade_id,omitempty"`
 	ActiveStreamTitle     string                  `json:"active_stream_title,omitempty"`
 	Timestamp             time.Time               `json:"timestamp"`
@@ -127,7 +131,8 @@ type Proxy struct {
 	lastConnectedPID   int
 	lastConnectedPort  int
 	lastConnectedToken string
-	notifier        NotificationSink
+	modelsWarmCancel   context.CancelFunc
+	notifier           NotificationSink
 	gatewayID       string
 	gatewayName     string
 	gatewayVersion  string
@@ -151,8 +156,15 @@ type Proxy struct {
 	// allTrajectories shares one GetAllCascadeTrajectories response across Watcher, list polls and lookups.
 	allTrajectories allTrajectoriesSnapshot
 
+	// enrichedList caches enriched GetAllCascadeTrajectories responses (for ETag/304) and tracks
+	// per-cascade baselines for /gateway/events?delta=1 incremental summaries_delta push.
+	enrichedList enrichedListCache
+
 	// rescanFlights coalesces concurrent on-demand upstream rescans when activePort == 0.
 	rescanFlights flightGroup[*inspector.InstanceInfo]
+
+	// upstreamLaunch manages remote/auto desktop & CLI launch coordination, singleflight, and cooldown.
+	upstreamLaunch upstreamLaunchState
 
 	// events fans conversation-list change notifications out to /gateway/events subscribers.
 	events eventsHub
@@ -197,8 +209,9 @@ type Proxy struct {
 	cachedProjectsAt     time.Time
 	projectsFlights      flightGroup[[]ProjectItem]
 
-	cloneJobsMu sync.Mutex
-	cloneJobs   map[string]*cloneRepoJob
+	cloneJobsMu        sync.Mutex
+	cloneJobs          map[string]*cloneRepoJob
+	activeCloneTargets map[string]string // canonical targetDir -> active jobID
 
 	remoteJobsMu sync.Mutex
 	remoteJobs   map[string]*remoteConnectJob
@@ -217,12 +230,14 @@ type Proxy struct {
 	authStatusCacheHeaders http.Header
 	authStatusCachedAt     time.Time
 
-	// userStatusMu caches GetActiveUserStatus (email/name) for activeUserStatusTTL.
-	userStatusMu    sync.RWMutex
-	cachedUserEmail string
-	cachedUserName  string
-	cachedUserPort  int
-	cachedUserAt    time.Time
+	// userStatusMu caches GetActiveUserStatus (email/name) for activeUserStatusTTL and tracks
+	// the last observed live account email to detect external IDE/Cockpit account switches.
+	userStatusMu             sync.RWMutex
+	cachedUserEmail          string
+	cachedUserName           string
+	cachedUserPort           int
+	cachedUserAt             time.Time
+	lastObservedAccountEmail string
 
 	// Active WebSocket connection tracking for graceful shutdown
 	wsConnsMu sync.Mutex
@@ -295,6 +310,32 @@ func (p *Proxy) ActiveUpstream() (int, string) {
 	return p.activePort, p.activeToken
 }
 
+// IsActiveUpstream reports whether (port, token) still matches the currently connected upstream.
+func (p *Proxy) IsActiveUpstream(port int, token string) bool {
+	if port <= 0 {
+		return false
+	}
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.activePort == port && p.activeToken == token
+}
+
+// invalidateDesktopRPCCaches clears cached GetAuthStatus and GetCascadeNuxes responses
+// so upstream disconnects, restarts, or account switches never serve stale account data.
+func (p *Proxy) invalidateDesktopRPCCaches() {
+	p.authStatusCacheMu.Lock()
+	p.authStatusCacheBody = nil
+	p.authStatusCacheHeaders = nil
+	p.authStatusCachedAt = time.Time{}
+	p.authStatusCacheMu.Unlock()
+
+	p.nuxCacheMu.Lock()
+	p.nuxCacheBody = nil
+	p.nuxCacheHeaders = nil
+	p.nuxCachedAt = time.Time{}
+	p.nuxCacheMu.Unlock()
+}
+
 func (p *Proxy) triggerForceScan() *inspector.InstanceInfo {
 	if p.insp == nil {
 		return nil
@@ -321,12 +362,24 @@ func (p *Proxy) upstreamFailureReason() string {
 // and show clear guidance instead of triggering unnecessary relay node failovers.
 func (p *Proxy) writeUpstreamUnavailable(w http.ResponseWriter) {
 	reason := p.upstreamFailureReason()
-	payload, _ := json.Marshal(map[string]string{
+	body := map[string]any{
 		"code":    ErrCodeUpstreamUnavailable,
 		"reason":  reason,
 		"error":   "Antigravity upstream not connected",
 		"message": "Antigravity language_server is not connected",
-	})
+	}
+	if reason == inspector.ReasonAntigravityNotRunning {
+		if capInfo := p.inspectUpstreamLaunchCapability(true); capInfo.CanLaunch {
+			body["can_launch_upstream"] = true
+			if capInfo.Target != "" {
+				body["launch_target"] = capInfo.Target
+			}
+			if capInfo.State != "" && capInfo.State != "idle" {
+				body["launch_state"] = capInfo.State
+			}
+		}
+	}
+	payload, _ := json.Marshal(body)
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set(HeaderMgyError, ErrCodeUpstreamUnavailable)
 	w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
@@ -375,6 +428,11 @@ func (p *Proxy) ensureActiveUpstream(ctx context.Context) (int, string, *httputi
 	p.mu.RLock()
 	port, token, rp = p.activePort, p.activeToken, p.activeProxy
 	p.mu.RUnlock()
+	if port == 0 {
+		if autoMode := p.effectiveAutoLaunchMode(); autoMode != "off" && p.upstreamFailureReason() == inspector.ReasonAntigravityNotRunning {
+			go p.tryAutoLaunchUpstream(autoMode)
+		}
+	}
 	return port, token, rp
 }
 
@@ -472,14 +530,98 @@ func (p *Proxy) GetActiveUserStatus() (email string, name string, err error) {
 	email = strings.TrimSpace(data.UserStatus.Email)
 	name = strings.TrimSpace(data.UserStatus.Name)
 	if email != "" {
+		lower := strings.ToLower(email)
 		p.userStatusMu.Lock()
+		prevObserved := p.lastObservedAccountEmail
+		p.lastObservedAccountEmail = lower
 		p.cachedUserEmail = email
 		p.cachedUserName = name
 		p.cachedUserPort = port
 		p.cachedUserAt = time.Now()
 		p.userStatusMu.Unlock()
+		if prevObserved != "" && prevObserved != lower {
+			slog.Info("[Proxy] Detected external account switch via GetActiveUserStatus", "from", prevObserved, "to", lower)
+			p.InvalidateAllAccountCaches(email, "external_switch")
+			// Re-populate the fresh user email we just retrieved.
+			p.userStatusMu.Lock()
+			p.cachedUserEmail = email
+			p.cachedUserName = name
+			p.cachedUserPort = port
+			p.cachedUserAt = time.Now()
+			p.userStatusMu.Unlock()
+		}
 	}
 	return email, name, nil
+}
+
+// ObserveLiveAccountEmail compares a freshly retrieved live account email against the previously
+// observed account email and triggers full account cache invalidation + account_switched broadcast
+// if the account changed externally (e.g. inside Antigravity Desktop or Cockpit Tools).
+func (p *Proxy) ObserveLiveAccountEmail(email string) {
+	trimmed := strings.TrimSpace(email)
+	if p == nil || trimmed == "" {
+		return
+	}
+	lower := strings.ToLower(trimmed)
+	p.userStatusMu.Lock()
+	prev := p.lastObservedAccountEmail
+	p.lastObservedAccountEmail = lower
+	p.userStatusMu.Unlock()
+	if prev != "" && prev != lower {
+		slog.Info("[Proxy] Detected external account switch", "from", prev, "to", lower)
+		p.InvalidateAllAccountCaches(trimmed, "external_switch")
+	}
+}
+
+// InvalidateAllAccountCaches atomically bumps AccountEpoch, clears all account/quota/auth/nux/
+// model/desktop caches across the gateway, and broadcasts an account_switched event over
+// /gateway/events so Desktop Web, Mobile Web, and iOS synchronize immediately.
+func (p *Proxy) InvalidateAllAccountCaches(email, reason string) uint64 {
+	epoch := cockpit.BumpAccountEpoch()
+	cockpit.InvalidateQuotaCache()
+	liveModels.invalidate()
+	ClearDesktopStaticCache()
+	if p == nil {
+		return epoch
+	}
+	p.invalidateDesktopRPCCaches()
+	p.userStatusMu.Lock()
+	p.cachedUserEmail = ""
+	p.cachedUserName = ""
+	p.cachedUserPort = 0
+	p.cachedUserAt = time.Time{}
+	if trimmed := strings.TrimSpace(email); trimmed != "" {
+		p.lastObservedAccountEmail = strings.ToLower(trimmed)
+	}
+	p.userStatusMu.Unlock()
+	p.invalidateEnrichedListCache()
+	p.BroadcastAccountSwitched(email, epoch, reason)
+	return epoch
+}
+
+// FinalizeAccountSwitch runs after an explicit or automatic account switch: it invalidates all
+// gateway/cockpit/desktop caches, refreshes the new account's live models, and pushes an
+// account_switched event to all connected clients.
+func (p *Proxy) FinalizeAccountSwitch(ctx context.Context, fallbackIdentifier, reason string) (string, uint64) {
+	epoch := cockpit.BumpAccountEpoch()
+	cockpit.InvalidateQuotaCache()
+	ClearDesktopStaticCache()
+	if p == nil {
+		return strings.TrimSpace(fallbackIdentifier), epoch
+	}
+	p.RefreshLiveModelsAfterSwitch(ctx)
+	resolvedEmail := strings.TrimSpace(fallbackIdentifier)
+	if liveEmail, _, err := p.GetActiveUserStatus(); err == nil && strings.TrimSpace(liveEmail) != "" {
+		resolvedEmail = strings.TrimSpace(liveEmail)
+	}
+	p.userStatusMu.Lock()
+	if resolvedEmail != "" {
+		p.lastObservedAccountEmail = strings.ToLower(resolvedEmail)
+	}
+	p.userStatusMu.Unlock()
+	p.invalidateEnrichedListCache()
+	p.BroadcastAccountSwitched(resolvedEmail, epoch, reason)
+	return resolvedEmail, epoch
 }
 
 // NewProxy creates a new reverse proxy backed by the inspector.
@@ -669,6 +811,14 @@ func (p *Proxy) trajectoryHTTPClient() *http.Client {
 // Shutdown gracefully closes all tracked WebSocket connections and releases upstream resources.
 // Must be called before http.Server.Shutdown to allow hijacked connections to drain.
 func (p *Proxy) Shutdown() {
+	p.mu.Lock()
+	warmCancel := p.modelsWarmCancel
+	p.modelsWarmCancel = nil
+	p.mu.Unlock()
+	if warmCancel != nil {
+		warmCancel()
+	}
+	p.stopUpstreamLaunchProbes()
 	p.agentStateHub.StopAll()
 	p.summariesHub.StopAll()
 	p.cancelAllCloneJobs()
@@ -699,13 +849,20 @@ func (p *Proxy) updateUpstream(info inspector.InstanceInfo) {
 	if !info.IsHealthy || info.Port <= 0 {
 		p.mu.Lock()
 		wasConnected := p.activePort != 0
+		prevWarmCancel := p.modelsWarmCancel
+		p.modelsWarmCancel = nil
 		p.activeProxy = nil
 		p.activePort = 0
 		p.activeToken = ""
 		p.mu.Unlock()
+		if prevWarmCancel != nil {
+			prevWarmCancel()
+		}
+		p.invalidateDesktopRPCCaches()
 		if wasConnected {
 			p.invalidateAllTrajectories()
 			p.invalidateProjectsCache()
+			p.invalidateDesktopRemoteUpdateCache()
 		}
 		return
 	}
@@ -713,9 +870,9 @@ func (p *Proxy) updateUpstream(info inspector.InstanceInfo) {
 	if info.AppDataDir != "" {
 		setActiveAntigravityDataDir(info.AppDataDir)
 	}
+	p.invalidateDesktopRemoteUpdateCache()
 
 	p.mu.Lock()
-	defer p.mu.Unlock()
 
 	targetURL, _ := url.Parse(fmt.Sprintf("https://127.0.0.1:%d", info.Port))
 	rp := httputil.NewSingleHostReverseProxy(targetURL)
@@ -727,6 +884,7 @@ func (p *Proxy) updateUpstream(info inspector.InstanceInfo) {
 			return
 		}
 		slog.Warn(fmt.Sprintf("[Proxy] Upstream proxy error for %s %s", req.Method, req.URL.Path), "err", err)
+		rw.Header().Set(HeaderMgyError, ErrCodeUpstreamProxyError)
 		rw.WriteHeader(http.StatusBadGateway)
 	}
 
@@ -784,6 +942,9 @@ func (p *Proxy) updateUpstream(info inspector.InstanceInfo) {
 				}
 			}
 		}
+		if resp.StatusCode >= 400 {
+			peekAndAnnotateUpstreamError(resp)
+		}
 		return nil
 	}
 
@@ -792,6 +953,7 @@ func (p *Proxy) updateUpstream(info inspector.InstanceInfo) {
 		p.lastConnectedToken == token &&
 		(info.PID == 0 || p.lastConnectedPID == 0 || p.lastConnectedPID == info.PID)
 	upstreamSwitched := prevPort != 0 && (prevPort != port || prevToken != token)
+	endpointChanged := prevPort != port || prevToken != token
 
 	p.activeProxy = rp
 	p.activePort = port
@@ -799,22 +961,53 @@ func (p *Proxy) updateUpstream(info inspector.InstanceInfo) {
 	p.lastConnectedPID = info.PID
 	p.lastConnectedPort = port
 	p.lastConnectedToken = token
+	var (
+		prevWarmCancel context.CancelFunc
+		warmCtx        context.Context
+	)
+	if upstreamSwitched || !sameProcessInstance {
+		prevWarmCancel = p.modelsWarmCancel
+		var warmCancel context.CancelFunc
+		warmCtx, warmCancel = context.WithCancel(context.Background())
+		p.modelsWarmCancel = warmCancel
+	}
+	p.mu.Unlock()
+
+	if prevWarmCancel != nil {
+		prevWarmCancel()
+	}
 	p.userStatusMu.Lock()
 	p.cachedUserEmail = ""
 	p.cachedUserName = ""
 	p.cachedUserPort = 0
 	p.cachedUserAt = time.Time{}
 	p.userStatusMu.Unlock()
+	if endpointChanged || !sameProcessInstance {
+		p.invalidateDesktopRPCCaches()
+	}
 	p.invalidateAllTrajectories()
 	p.invalidateProjectsCache()
+	p.onUpstreamConnectedResetLaunch()
 	if upstreamSwitched || !sameProcessInstance {
-		liveModels.invalidate()
+		gen := liveModels.invalidate()
 		if p.mediumClient != nil {
-			go p.ensureLiveModels(context.Background())
+			go p.ensureLiveModelsForGen(warmCtx, gen)
+		}
+		if upstreamSwitched {
+			ClearDesktopStaticCache()
+			cockpit.InvalidateQuotaCache()
+			if p.shortClient != nil {
+				go func() {
+					_, _, _ = p.GetActiveUserStatus()
+				}()
+			}
 		}
 		go func(prt int) {
 			p.agentStateHub.OnUpstreamChanged(p, prt)
 			p.summariesHub.OnUpstreamChanged(p, prt)
+			if prt > 0 {
+				p.summariesHub.EnsureStarted(p, prt)
+			}
 		}(port)
 	}
 	if verboseRPC {
@@ -853,8 +1046,16 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		p.handleStatus(w, r)
 		return
 	}
+	if r.URL.Path == "/gateway/diagnostics/logs" {
+		p.handleDiagnosticLogs(w, r)
+		return
+	}
 	if r.URL.Path == "/gateway/rescan" {
 		p.handleRescan(w, r)
+		return
+	}
+	if r.URL.Path == "/gateway/upstream/launch" {
+		p.HandleUpstreamLaunch(w, r)
 		return
 	}
 	if r.URL.Path == "/gateway/cascade/messages" {
@@ -1029,6 +1230,9 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.URL.Path == "/gateway/cascade/fork":
 		p.HandleCascadeFork(w, r)
 		return
+	case r.URL.Path == "/gateway/worktree/pr":
+		p.HandleWorktreePR(w, r)
+		return
 	case strings.HasPrefix(r.URL.Path, "/gateway/worktree/"):
 		p.HandleWorktree(w, r)
 		return
@@ -1123,14 +1327,23 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.URL.Path == "/gateway/ai-assist/models":
 		p.HandleAIAssistModels(w, r)
 		return
+	case r.URL.Path == "/gateway/file-limits":
+		p.HandleFileLimits(w, r)
+		return
 	case r.URL.Path == "/gateway/ai-assist/logs":
 		p.HandleAIAssistLogs(w, r)
 		return
 	case r.URL.Path == "/gateway/conversation-order":
 		p.HandleConversationOrder(w, r)
 		return
-	case r.URL.Path == "/gateway/file-limits":
-		p.HandleFileLimits(w, r)
+	case r.URL.Path == "/gateway/ui-preferences":
+		p.HandleUIPreferences(w, r)
+		return
+	case r.URL.Path == "/gateway/drafts":
+		p.HandleDrafts(w, r)
+		return
+	case strings.HasPrefix(r.URL.Path, "/api/v1/attachments/"):
+		p.HandleAttachmentRead(w, r)
 		return
 	// Phase 4 native feature routes (BrowserViewer, Remoting/SSH, Marketplace, Plugin/MCP OAuth, Desktop Update, Code Search, Artifact Snapshots, Worktree PR, Star)
 	case strings.HasPrefix(r.URL.Path, "/gateway/browser/"):
@@ -1165,9 +1378,6 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.URL.Path == "/gateway/artifacts/snapshots":
 		p.HandleArtifactSnapshots(w, r)
 		return
-	case r.URL.Path == "/gateway/worktree/pr":
-		p.HandleWorktreePR(w, r)
-		return
 	case r.URL.Path == "/gateway/cascade/star":
 		p.HandleStarCascade(w, r)
 		return
@@ -1184,6 +1394,10 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.URL.Path == "/voice/health" {
 		p.handleVoiceHealth(w, r)
+		return
+	}
+	if strings.HasPrefix(r.URL.Path, "/voice/") {
+		p.handleVoiceHTTPProxy(w, r)
 		return
 	}
 
@@ -1210,6 +1424,22 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	http.NotFound(w, r)
+}
+
+// handleVoiceHTTPProxy proxies non-WebSocket /voice/* HTTP endpoints (such as /voice/chats)
+// directly to the active Antigravity language_server.
+func (p *Proxy) handleVoiceHTTPProxy(w http.ResponseWriter, r *http.Request) {
+	p.mu.RLock()
+	rp := p.activeProxy
+	p.mu.RUnlock()
+	if rp == nil {
+		_, _, rp = p.ensureActiveUpstream(r.Context())
+	}
+	if rp == nil {
+		p.writeUpstreamUnavailable(w)
+		return
+	}
+	rp.ServeHTTP(w, r)
 }
 
 // SetActiveStream records the currently connected active cascade stream on mobile.
@@ -1320,10 +1550,24 @@ func (p *Proxy) handleStatus(w http.ResponseWriter, r *http.Request) {
 	cur := p.insp.Current()
 	status := "disconnected"
 	upstreamReason := ""
+	canLaunchUpstream := false
+	launchTarget := ""
+	launchState := ""
 	if cur != nil && cur.IsHealthy {
 		status = "connected"
 	} else {
 		upstreamReason = p.upstreamFailureReason()
+		capInfo := p.inspectUpstreamLaunchCapability(true)
+		if upstreamReason == inspector.ReasonAntigravityNotRunning && capInfo.CanLaunch {
+			canLaunchUpstream = true
+			launchTarget = capInfo.Target
+			if capInfo.State != "" && capInfo.State != "idle" {
+				launchState = capInfo.State
+			}
+		} else if upstreamReason == inspector.ReasonLSNotReady && capInfo.State == "launching" {
+			launchTarget = capInfo.Target
+			launchState = "launching"
+		}
 	}
 
 	activeID, activeTitle := p.ActiveStream()
@@ -1343,6 +1587,9 @@ func (p *Proxy) handleStatus(w http.ResponseWriter, r *http.Request) {
 		Summary:               summary,
 		Upstream:              publicInstanceInfo(cur),
 		UpstreamReason:        upstreamReason,
+		CanLaunchUpstream:     canLaunchUpstream,
+		LaunchTarget:          launchTarget,
+		LaunchState:           launchState,
 		ActiveStreamCascadeID: activeID,
 		ActiveStreamTitle:     activeTitle,
 		Timestamp:             time.Now(),

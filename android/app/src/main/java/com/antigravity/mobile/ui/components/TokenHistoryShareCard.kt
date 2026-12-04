@@ -477,10 +477,10 @@ private fun InspectorCardSection(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            InspectorCell("Input", formatTokensCompact(record.input), colors)
-            InspectorCell("Cache Hit", formatTokensCompact(record.cacheRead), colors)
-            InspectorCell("Output", formatTokensCompact(record.output), colors)
-            InspectorCell("Thinking", formatTokensCompact(record.thinking), colors)
+            InspectorCell("输入".loc, formatTokensCompact(record.input), colors)
+            InspectorCell("缓存命中".loc, formatTokensCompact(record.cacheRead), colors)
+            InspectorCell("输出".loc, formatTokensCompact(record.output), colors)
+            InspectorCell("思考".loc, formatTokensCompact(record.thinking), colors)
         }
 
         if (record.models.isNotEmpty()) {
@@ -629,7 +629,10 @@ fun TokenHistoryShareCardSheet(
     }
 
     ModalBottomSheet(
-        onDismissRequest = onDismiss,
+        onDismissRequest = {
+            onDismiss()
+            com.antigravity.mobile.data.service.AppReviewManager.flushPendingPromptIfReady()
+        },
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         sheetMaxWidth = androidx.compose.ui.unit.Dp.Unspecified,
         containerColor = AntigravityTheme.colors.surface,
@@ -651,7 +654,14 @@ fun TokenHistoryShareCardSheet(
                     onClick = {
                         scope.launch {
                             busy = true
-                            ShareImageUtils.saveBitmapToGallery(context, capture())
+                            val bmp = capture()
+                            ShareImageUtils.saveBitmapToGallery(context, bmp)
+                            if (bmp != null) {
+                                com.antigravity.mobile.data.service.AppReviewManager.recordHighValueDelight(
+                                    com.antigravity.mobile.data.service.ReviewHighValueMoment.SHARE_CARD_EXPORTED,
+                                    deferUntilDismiss = true
+                                )
+                            }
                             busy = false
                         }
                     },
@@ -670,7 +680,14 @@ fun TokenHistoryShareCardSheet(
                     onClick = {
                         scope.launch {
                             busy = true
-                            ShareImageUtils.shareBitmap(context, capture())
+                            val bmp = capture()
+                            ShareImageUtils.shareBitmap(context, bmp)
+                            if (bmp != null) {
+                                com.antigravity.mobile.data.service.AppReviewManager.recordHighValueDelight(
+                                    com.antigravity.mobile.data.service.ReviewHighValueMoment.SHARE_CARD_EXPORTED,
+                                    deferUntilDismiss = true
+                                )
+                            }
                             busy = false
                         }
                     },

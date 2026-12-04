@@ -7,7 +7,7 @@ extension ChatView {
     var floatingActivityHub: some View {
         let suppressForVoiceTip = showVoiceTroubleshootBubble && !voiceCall.isInCall
         if !suppressForVoiceTip && !isInputExpanded {
-            let deliverables = Self.extractOverviewDeliverables(from: viewModel.messages)
+            let deliverables = isOverviewHubExpanded ? Self.extractOverviewDeliverables(from: viewModel.messages) : []
             ChatActivityFloatingHubView(
                 isExpanded: $isOverviewHubExpanded,
                 cascadeId: viewModel.cascadeId,
@@ -110,6 +110,44 @@ extension ChatView {
     var floatingCards: some View {
         let suppressAuxCardsForVoiceTip = showVoiceTroubleshootBubble && !voiceCall.isInCall
 
+        if !AppSettings.shared.useFloatingOverviewHub {
+            if !viewModel.runningTasks.isEmpty && !suppressAuxCardsForVoiceTip {
+                RunningTasksCardView(
+                    cascadeId: viewModel.cascadeId,
+                    items: viewModel.runningTasks,
+                    onStop: { task in
+                        Task {
+                            await viewModel.stopTask(task)
+                        }
+                    },
+                    onSendToBackground: { task in
+                        Task {
+                            await viewModel.sendTaskToBackground(stepIndices: [task.stepIndex])
+                        }
+                    },
+                    onToggleExpand: { isExpanded in
+                        handleFloatingCardToggle(isExpanded: isExpanded)
+                    }
+                )
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+
+            // 底部只放仍在运行的子代理（方便随时关停）；已结束的留在消息流里的内联卡片中，不占底部位置
+            let runningSubagents = viewModel.subagents.filter(\.isRunning)
+            if !runningSubagents.isEmpty && !suppressAuxCardsForVoiceTip {
+                SubagentsCardView(
+                    items: runningSubagents,
+                    canStop: GatewayCompatStore.shared.isAvailable(GatewayFeature.subagents),
+                    onStop: { item in
+                        Task { await viewModel.stopSubagent(item) }
+                    },
+                    onToggleExpand: { isExpanded in
+                        handleFloatingCardToggle(isExpanded: isExpanded)
+                    }
+                )
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
         if !viewModel.queuedMessages.isEmpty && !suppressAuxCardsForVoiceTip {
             let activeSubagents = viewModel.subagents.filter { $0.isRunning }
             let blockingTasks = viewModel.runningTasks.filter { $0.isDaemon != true }
@@ -257,15 +295,41 @@ extension ChatView {
     @ViewBuilder
     var errorBanner: some View {
         if let err = viewModel.errorMessage, (!viewModel.messages.isEmpty || viewModel.isNewConversation) {
+            let guide = ErrorDiagnostics.diagnose(message: err)
+            let isActionable = !err.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             HStack(spacing: 8) {
-                Image(systemName: "exclamationmark.triangle.fill")
-                    .foregroundColor(.orange)
-                    .font(.system(size: 14))
-                Text(err)
-                    .font(.system(size: 12.5, weight: .medium))
-                    .foregroundColor(.primary)
-                    .lineLimit(3)
-                Spacer()
+                Button {
+                    showErrorTroubleshootSheet = true
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundColor(guide.severity == .critical ? .red : .orange)
+                            .font(.system(size: 14))
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(guide.category == .generic ? err : guide.title)
+                                .font(.system(size: 12.5, weight: .semibold))
+                                .foregroundColor(.primary)
+                                .lineLimit(2)
+                                .multilineTextAlignment(.leading)
+                            if guide.category != .generic, let firstCheck = guide.checks.first {
+                                Text(firstCheck)
+                                    .font(.system(size: 11.5))
+                                    .foregroundColor(.secondary)
+                                    .lineLimit(1)
+                            }
+                        }
+                        Spacer(minLength: 4)
+                        if isActionable {
+                            Text("排查 ›")
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .foregroundColor(.indigo)
+                                .fixedSize()
+                        }
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
                 Button(action: {
                     viewModel.errorMessage = nil
                 }) {
@@ -275,9 +339,13 @@ extension ChatView {
                 }
                 .buttonStyle(.plain)
             }
-            .padding(.horizontal, 14)
+            .padding(.horizontal, 12)
             .padding(.vertical, 8)
             .background(Color(uiColor: .secondarySystemBackground))
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .stroke((guide.severity == .critical ? Color.red : Color.orange).opacity(0.25), lineWidth: 1)
+            )
             .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
             .padding(.horizontal, 16)
             .padding(.bottom, 6)

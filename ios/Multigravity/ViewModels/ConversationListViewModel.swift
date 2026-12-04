@@ -144,6 +144,8 @@ public final class ConversationListViewModel {
     public var pinnedFolderIDs: Set<String> = []
     /// 用户自定义调整过的工作区文件夹顺序（按网关隔离持久化）。
     public var customFolderOrder: [String] = []
+    /// 已置顶会话的跨端同步排序（按网关隔离持久化）。
+    public var pinnedConversationOrder: [String] = []
     /// 标记现有文件夹顺序是否已完成首次锚定（锚定后原有顺序锁定，后续新文件夹自动排在最顶部）。
     public var folderOrderAnchored: Bool = false
     /// 会话较多的工作区文件夹中，用户已点击「展开其余会话」的文件夹 ID 集合。
@@ -160,6 +162,10 @@ public final class ConversationListViewModel {
     public var isAutoExitingArchive: Bool = false
     public var isLoading: Bool = false
     public var errorMessage: String? = nil
+    /// Non-blocking warning shown when a refresh fails or Hub reports partial node timeouts
+    /// while cached conversations are already on screen.
+    public var syncWarningMessage: String? = nil
+    @ObservationIgnored private var conversationsListETag: String? = nil
     
     public var quotaResponse: CockpitQuotaResponse? = nil
     public var tokenHistory: TokenHistoryResponse? = nil
@@ -179,6 +185,8 @@ public final class ConversationListViewModel {
     private var recentlyArchivedStates: [String: (archived: Bool, settledAt: Date)] = [:]
     private let archiveSettlementWindow: TimeInterval = 5.0
     private var archiveAutoExitTask: Task<Void, Never>? = nil
+    // Optimistic pin overrides to prevent in-flight background polls from reverting local pin toggles before RPC settles
+    private var pendingPinStates: [String: (pinned: Bool, expiresAt: Date)] = [:]
     
     private var pollTask: Task<Void, Never>? = nil
     /// Gateway push hints for list changes; polling is the fallback and a slow safety net.
@@ -602,27 +610,80 @@ public final class ConversationListViewModel {
         "antigravity.workspace_folder_anchored." + profileStorageSuffix
     }
 
+    private var pinnedConversationOrderStorageKey: String {
+        "antigravity.pinned_conversation_order." + profileStorageSuffix
+    }
+
+    private var expandedOverflowFoldersStorageKey: String {
+        "antigravity.expanded_overflow_folders." + profileStorageSuffix
+    }
+
+    @ObservationIgnored private var cachedManualOrder: [String: [String]]? = nil
+    @ObservationIgnored private var cachedManualOrderKey: String = ""
+
     private var manualOrder: [String: [String]] {
-        UserDefaults.standard.dictionary(forKey: manualOrderStorageKey) as? [String: [String]] ?? [:]
+        let key = manualOrderStorageKey
+        if let cached = cachedManualOrder, cachedManualOrderKey == key {
+            return cached
+        }
+        let loaded = UserDefaults.standard.dictionary(forKey: key) as? [String: [String]] ?? [:]
+        cachedManualOrder = loaded
+        cachedManualOrderKey = key
+        return loaded
+    }
+
+    private func saveManualOrder(_ ranks: [String: [String]]) {
+        let key = manualOrderStorageKey
+        cachedManualOrder = ranks
+        cachedManualOrderKey = key
+        UserDefaults.standard.set(ranks, forKey: key)
     }
 
     private func loadWorkspaceFolderPreferences() {
         let defaults = UserDefaults.standard
+        let orderKey = manualOrderStorageKey
+        cachedManualOrder = defaults.dictionary(forKey: orderKey) as? [String: [String]] ?? [:]
+        cachedManualOrderKey = orderKey
         collapsedFolderIDs = Set(defaults.stringArray(forKey: collapsedFoldersStorageKey) ?? [])
         pinnedFolderIDs = Set(defaults.stringArray(forKey: pinnedFoldersStorageKey) ?? [])
         customFolderOrder = defaults.stringArray(forKey: customFolderOrderStorageKey) ?? []
+        pinnedConversationOrder = defaults.stringArray(forKey: pinnedConversationOrderStorageKey) ?? []
         folderOrderAnchored = defaults.bool(forKey: folderOrderAnchoredStorageKey)
         lastRemoteOrderUpdatedAtMs = 0
         searchCollapsedFolderIDs.removeAll()
-        expandedOverflowFolderIDs.removeAll()
+        expandedOverflowFolderIDs = Set(defaults.stringArray(forKey: expandedOverflowFoldersStorageKey) ?? [])
+    }
+
+    private func saveExpandedOverflowFolders() {
+        UserDefaults.standard.set(Array(expandedOverflowFolderIDs).sorted(), forKey: expandedOverflowFoldersStorageKey)
     }
 
     private func saveCollapsedFolders() {
         UserDefaults.standard.set(Array(collapsedFolderIDs).sorted(), forKey: collapsedFoldersStorageKey)
     }
 
+    private func orderedPinnedFolderIDs() -> [String] {
+        let rankByID = Dictionary(
+            customFolderOrder.enumerated().map { ($0.element, $0.offset) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        return Array(pinnedFolderIDs).sorted { a, b in
+            let ra = rankByID[a] ?? -1
+            let rb = rankByID[b] ?? -1
+            if ra != rb { return ra < rb }
+            return a < b
+        }
+    }
+
     private func savePinnedFolders(syncRemote: Bool = true) {
-        UserDefaults.standard.set(Array(pinnedFolderIDs).sorted(), forKey: pinnedFoldersStorageKey)
+        UserDefaults.standard.set(orderedPinnedFolderIDs(), forKey: pinnedFoldersStorageKey)
+        if syncRemote {
+            schedulePushConversationOrderPrefsToGateway()
+        }
+    }
+
+    private func savePinnedConversationOrder(syncRemote: Bool = true) {
+        UserDefaults.standard.set(pinnedConversationOrder, forKey: pinnedConversationOrderStorageKey)
         if syncRemote {
             schedulePushConversationOrderPrefsToGateway()
         }
@@ -647,8 +708,9 @@ public final class ConversationListViewModel {
         }
         pendingOrderSyncTask?.cancel()
         let modeStr = settings.conversationListOrder == .creationTime ? "creation" : "activity"
-        let pinned = Array(pinnedFolderIDs).sorted()
+        let pinned = orderedPinnedFolderIDs()
         let folders = customFolderOrder
+        let pinnedConvos = pinnedConversationOrder
         let anchored = folderOrderAnchored
         var convoRanks = manualOrder
         convoRanks.removeValue(forKey: "__flat__")
@@ -662,12 +724,18 @@ public final class ConversationListViewModel {
                 pinnedFolderIds: pinned,
                 customFolderOrder: folders,
                 customConversationOrder: convoRanks,
+                pinnedConversationOrder: pinnedConvos,
                 ifUnsetOnly: ifUnsetOnly ? true : nil
             )
             if let resp = try? await self.apiClient.updateConversationOrderPrefs(patch, baseURL: baseURL),
                GatewayRuntimeState.shared.epoch == startEpoch {
                 if let ts = resp.updatedAtMs, ts > self.lastRemoteOrderUpdatedAtMs {
                     self.lastRemoteOrderUpdatedAtMs = ts
+                }
+                // Reconcile against returned server snapshot when seeding with ifUnsetOnly
+                // so losing a first-seed race converges immediately instead of dropping server state.
+                if ifUnsetOnly {
+                    self.applyRemoteConversationOrderPrefs(resp)
                 }
             }
         }
@@ -676,6 +744,7 @@ public final class ConversationListViewModel {
     @MainActor
     public func syncConversationOrderPrefsFromGateway(baseURL: URL) async {
         guard !settings.isDemoMode, settings.isPaired else { return }
+        await settings.syncUIPreferencesFromGateway(baseURL: baseURL)
         let startEpoch = GatewayRuntimeState.shared.epoch
         guard let remote = try? await apiClient.fetchConversationOrderPrefs(baseURL: baseURL),
               GatewayRuntimeState.shared.epoch == startEpoch else {
@@ -685,14 +754,18 @@ public final class ConversationListViewModel {
         if remoteUpdated == 0 {
             // Gateway has never persisted unified order yet; if iOS has custom preferences, seed gateway once
             let localRanks = manualOrder.filter { $0.key != "__flat__" && !$0.value.isEmpty }
-            if settings.conversationListOrder == .creationTime || !pinnedFolderIDs.isEmpty || !customFolderOrder.isEmpty || !localRanks.isEmpty {
+            if settings.conversationListOrder == .creationTime || folderOrderAnchored || !pinnedFolderIDs.isEmpty || !customFolderOrder.isEmpty || !pinnedConversationOrder.isEmpty || !localRanks.isEmpty {
                 schedulePushConversationOrderPrefsToGateway(ifUnsetOnly: true)
             }
             return
         }
         guard remoteUpdated > lastRemoteOrderUpdatedAtMs else { return }
         lastRemoteOrderUpdatedAtMs = remoteUpdated
+        applyRemoteConversationOrderPrefs(remote)
+    }
 
+    @MainActor
+    private func applyRemoteConversationOrderPrefs(_ remote: APIClient.ConversationOrderSyncStatus) {
         isApplyingRemoteOrderPrefs = true
         defer { isApplyingRemoteOrderPrefs = false }
 
@@ -716,9 +789,15 @@ public final class ConversationListViewModel {
             saveCustomFolderOrder(syncRemote: false)
             anyChanged = true
         }
+        let remotePinnedConvos = remote.pinnedConversationOrder ?? []
+        if pinnedConversationOrder != remotePinnedConvos {
+            pinnedConversationOrder = remotePinnedConvos
+            savePinnedConversationOrder(syncRemote: false)
+            anyChanged = true
+        }
         let remoteConvoRanks = remote.customConversationOrder ?? [:]
         if manualOrder != remoteConvoRanks {
-            UserDefaults.standard.set(remoteConvoRanks, forKey: manualOrderStorageKey)
+            saveManualOrder(remoteConvoRanks)
             anyChanged = true
         }
         if anyChanged && !conversations.isEmpty {
@@ -767,7 +846,7 @@ public final class ConversationListViewModel {
         var ranks = manualOrder
         ConversationManualOrder.removingOrder(for: folderID, items: conversations, from: &ranks)
         ranks.removeValue(forKey: "__flat__")
-        UserDefaults.standard.set(ranks, forKey: manualOrderStorageKey)
+        saveManualOrder(ranks)
         schedulePushConversationOrderPrefsToGateway()
         withAnimation(.snappy) { refreshConversationOrder() }
     }
@@ -781,11 +860,16 @@ public final class ConversationListViewModel {
         order.move(fromOffsets: IndexSet(integer: from), toOffset: anchor + (after ? 1 : 0))
         guard order != original else { return false }
 
-        var ranks = manualOrder
-        ranks[target.manualFolderID] = ConversationManualOrder.merging(
-            order, into: ConversationManualOrder.savedOrder(for: target, in: ranks)
-        )
-        UserDefaults.standard.set(ranks, forKey: manualOrderStorageKey)
+        if target.isPinned {
+            pinnedConversationOrder = ConversationManualOrder.merging(order, into: pinnedConversationOrder)
+            savePinnedConversationOrder(syncRemote: false)
+        } else {
+            var ranks = manualOrder
+            ranks[target.manualFolderID] = ConversationManualOrder.merging(
+                order, into: ConversationManualOrder.savedOrder(for: target, in: ranks)
+            )
+            saveManualOrder(ranks)
+        }
         if settings.conversationListOrder != .creationTime {
             settings.conversationListOrder = .creationTime
         } else {
@@ -797,23 +881,35 @@ public final class ConversationListViewModel {
 
     private func sortItems(_ items: [ConversationItem]) -> [ConversationItem] {
         let order = settings.conversationListOrder
-        return Self.sortItems(items, order: order, manualRanks: order == .creationTime ? manualOrder : [:])
+        return Self.sortItems(
+            items,
+            order: order,
+            manualRanks: order == .creationTime ? manualOrder : [:],
+            pinnedOrder: pinnedConversationOrder
+        )
     }
 
     public static func sortItems(
         _ items: [ConversationItem],
         sortOrder: AppSettings.ConversationSortOrder
     ) -> [ConversationItem] {
-        sortItems(items, order: sortOrder == .created ? .creationTime : .recentActivity, manualRanks: [:])
+        sortItems(items, order: sortOrder == .created ? .creationTime : .recentActivity, manualRanks: [:], pinnedOrder: [])
     }
 
     public static func sortItems(
         _ items: [ConversationItem],
         order: AppSettings.ConversationListOrder = .recentActivity,
-        manualRanks: [String: [String]] = [:]
+        manualRanks: [String: [String]] = [:],
+        pinnedOrder: [String] = []
     ) -> [ConversationItem] {
+        let pinnedRank = Dictionary(pinnedOrder.enumerated().map { ($0.element, $0.offset) }, uniquingKeysWith: { first, _ in first })
         let flat = items.sorted { a, b in
             if a.isPinned != b.isPinned { return a.isPinned }
+            if a.isPinned && b.isPinned && !pinnedRank.isEmpty {
+                let ra = pinnedRank[a.id] ?? -1
+                let rb = pinnedRank[b.id] ?? -1
+                if ra != rb { return ra < rb }
+            }
             if a.isDraft != b.isDraft { return a.isDraft }
             if order != .recentActivity {
                 let aCreated = a.serverCreatedAt
@@ -966,13 +1062,12 @@ public final class ConversationListViewModel {
         searchCollapsedBranchParentIDs.removeAll()
         manuallyCollapsedActionBranchParentIDs.removeAll()
         searchCollapsedFolderIDs.removeAll()
-        expandedOverflowFolderIDs.removeAll()
     }
 
     // MARK: - 工作区折叠文件夹分组 (对齐桌面 Web 工作台)
 
-    private static let folderPreviewLimit = 6
-    private static let folderOverflowThreshold = 8
+    private static let folderPreviewLimit = 5
+    private static let folderOverflowThreshold = 6
 
     public struct WorkspaceSection: Identifiable, Sendable {
         public let id: String
@@ -1061,12 +1156,18 @@ public final class ConversationListViewModel {
         saveCollapsedFolders()
     }
 
+    private func overflowFolderKey(_ folderID: String) -> String {
+        selectedWorkspaceFilter == .archived ? "archived:\(folderID)" : folderID
+    }
+
     public func toggleFolderOverflow(_ folderID: String) {
-        if expandedOverflowFolderIDs.contains(folderID) {
-            expandedOverflowFolderIDs.remove(folderID)
+        let key = overflowFolderKey(folderID)
+        if expandedOverflowFolderIDs.contains(key) {
+            expandedOverflowFolderIDs.remove(key)
         } else {
-            expandedOverflowFolderIDs.insert(folderID)
+            expandedOverflowFolderIDs.insert(key)
         }
+        saveExpandedOverflowFolders()
     }
 
     public func togglePinFolder(_ folderID: String) {
@@ -1341,13 +1442,11 @@ public final class ConversationListViewModel {
         let orderedBuckets = pinnedBuckets + unpinnedBuckets
         let isSearching = !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || selectedStatusFilter != .all
         let ranks = manualOrder
-        let multipleSections = orderedBuckets.count > 1
 
         return orderedBuckets.map { bucket in
             let collapsed = selectedStatusFilter != .all ? false : isFolderCollapsed(bucket.id)
-            let isOverflowExpanded = expandedOverflowFolderIDs.contains(bucket.id)
+            let isOverflowExpanded = expandedOverflowFolderIDs.contains(overflowFolderKey(bucket.id))
             let shouldTruncate = !isSearching
-                && multipleSections
                 && !isOverflowExpanded
                 && bucket.groups.count >= Self.folderOverflowThreshold
             let visible = shouldTruncate ? Array(bucket.groups.prefix(Self.folderPreviewLimit)) : bucket.groups
@@ -1398,12 +1497,17 @@ public final class ConversationListViewModel {
         }
     }
 
-    public func computeStatusFilterCounts() -> StatusFilterCounts {
+    public func computeStatusFilterCounts(activeDraftIDs: Set<String>? = nil) -> StatusFilterCounts {
         let base = workspaceFilteredConversations
         var counts = StatusFilterCounts()
         counts.all = base.count
         for item in base {
-            let hasLocalDraft = item.isDraft || cacheManager.hasDraft(for: item.id)
+            let hasLocalDraft: Bool
+            if let activeDraftIDs {
+                hasLocalDraft = item.isDraft || activeDraftIDs.contains(item.id)
+            } else {
+                hasLocalDraft = item.isDraft || cacheManager.hasDraft(for: item.id)
+            }
             if item.isWorking {
                 counts.running += 1
             }
@@ -1456,6 +1560,8 @@ public final class ConversationListViewModel {
             )
             self.conversations = sortItems(all)
             self.markReorderedNow()
+        } else if self.conversations.contains(where: \.isDraft) {
+            self.conversations.removeAll(where: \.isDraft)
         }
     }
     
@@ -1478,7 +1584,16 @@ public final class ConversationListViewModel {
                 // Don't trust an old green dot after the app was suspended: reconnect when the heartbeat went stale.
                 eventsClient.reconnectIfStale()
                 let probeStale = ConnectionManager.shared.lastProbeDate.map { Date().timeIntervalSince($0) > 15 } ?? true
-                if probeStale || !eventsClient.isConnected || quotaResponse == nil {
+                let needsVpnLanCheck: Bool = {
+                    guard ConnectionManager.shared.isVpnActive, !ConnectionManager.shared.isDirectWifi else {
+                        return false
+                    }
+                    guard let lanKey = NetworkStatus.normalizedEndpointKey(settings.lanServerURL) else {
+                        return false
+                    }
+                    return NetworkStatus.normalizedEndpointKey(settings.activeServerURL) != lanKey
+                }()
+                if probeStale || needsVpnLanCheck || !eventsClient.isConnected || quotaResponse == nil {
                     Task {
                         await ConnectionManager.shared.probeEndpoints()
                     }
@@ -1489,6 +1604,9 @@ public final class ConversationListViewModel {
         }
 
         await fetchConversations(isBackgroundPoll: !conversations.isEmpty)
+        Task {
+            await RoamingDraftSyncManager.shared.pullIncrementalIfPaired()
+        }
     }
 
     @MainActor
@@ -1519,6 +1637,9 @@ public final class ConversationListViewModel {
             }
         }
         await fetchConversations(isBackgroundPoll: false)
+        Task {
+            await RoamingDraftSyncManager.shared.pullIncrementalIfPaired(force: true)
+        }
     }
     
     public func startAutoRefresh() {
@@ -1528,6 +1649,33 @@ public final class ConversationListViewModel {
         eventsClient.onChange = { [weak self] in
             guard let self else { return }
             Task { await self.fetchConversations(isBackgroundPoll: true) }
+        }
+        eventsClient.onSummariesDelta = { [weak self] delta in
+            guard let self else { return }
+            self.applySummariesDelta(delta)
+        }
+        eventsClient.onAccountSwitched = { [weak self] _ in
+            guard let self else { return }
+            Task { @MainActor in
+                await self.fetchQuotas(force: true)
+                if let url = self.settings.serverURL {
+                    await ModelCatalogStore.shared.refresh(settings: self.settings, baseURL: url, force: true)
+                }
+            }
+        }
+        eventsClient.onQuotaChanged = { [weak self] _ in
+            guard let self else { return }
+            Task { @MainActor in
+                await self.fetchQuotas(force: true)
+            }
+        }
+        eventsClient.onUIPreferencesChange = { [weak self] in
+            guard let self, let url = self.settings.serverURL else { return }
+            Task { await self.settings.syncUIPreferencesFromGateway(baseURL: url) }
+        }
+        eventsClient.onConversationOrderChange = { [weak self] in
+            guard let self, let url = self.settings.serverURL else { return }
+            Task { await self.syncConversationOrderPrefsFromGateway(baseURL: url) }
         }
         eventsClient.onConnectionStateChange = { [weak self] _ in
             guard let self, self.pollTask != nil else { return }
@@ -1566,8 +1714,78 @@ public final class ConversationListViewModel {
         pendingReorderTask = nil
         eventsClient.onConnectionStateChange = nil
         eventsClient.onNeedRouteProbe = nil
+        eventsClient.onUIPreferencesChange = nil
+        eventsClient.onConversationOrderChange = nil
+        eventsClient.onSummariesDelta = nil
+        eventsClient.onAccountSwitched = nil
+        eventsClient.onQuotaChanged = nil
         eventsClient.stop()
         eventsClient.onChange = nil
+    }
+
+    @MainActor
+    private func applySummariesDelta(_ delta: SummariesDeltaEvent) {
+        guard !conversations.isEmpty else {
+            Task { await fetchConversations(isBackgroundPoll: true) }
+            return
+        }
+        var byID = Dictionary(conversations.map { ($0.id, $0) }, uniquingKeysWith: { _, new in new })
+        var mutated = false
+        for cid in delta.removed {
+            if byID.removeValue(forKey: cid) != nil {
+                mutated = true
+            }
+        }
+        let decoder = APIClient.sharedDecoder
+        let now = Date()
+        for (cid, rawData) in delta.upsertedRaw {
+            guard !pendingDeleteCascadeIDs.contains(cid),
+                  recentlyDeletedIDs[cid] == nil,
+                  !cacheManager.isDeletedConversation(cascadeId: cid) else {
+                continue
+            }
+            guard let summary = try? decoder.decode(TrajectorySummary.self, from: rawData) else {
+                continue
+            }
+            if summary.isSubagent {
+                if byID.removeValue(forKey: cid) != nil { mutated = true }
+                continue
+            }
+            var item = ConversationItem(id: cid, summary: summary)
+            if item.isSubagent {
+                if byID.removeValue(forKey: cid) != nil { mutated = true }
+                continue
+            }
+            let existing = byID[cid]
+            item = item.withFallbackOrderingMetadata(from: existing)
+            let currentT = item.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            if currentT.isEmpty || currentT == "未命名会话" {
+                if let knownTitle = existing?.title, !knownTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, knownTitle != "未命名会话" {
+                    item = item.withTitle(knownTitle)
+                } else if let cachedTitle = cacheManager.cachedSessionTitle(for: cid), !cachedTitle.isEmpty {
+                    item = item.withTitle(cachedTitle)
+                }
+            }
+            byID[cid] = item
+            mutated = true
+        }
+        guard mutated else { return }
+        conversationsListETag = nil
+        let drafts = cacheManager.loadLocalDraftConversations()
+        let draftIDs = Set(drafts.map(\.id))
+        let nonDraft = applyPinOverrides(
+            applyArchiveOverrides(
+                Array(byID.values).filter { !$0.isDraft && !draftIDs.contains($0.id) && !$0.isSubagent },
+                fetchedAt: now
+            )
+        )
+        anchorAndRegisterVisibleFolders(from: nonDraft)
+        let sorted = sortItems(drafts + nonDraft)
+        let buffered = applyReorderBuffer(sorted: sorted, forceReorder: false)
+        updateConversationsWithAnimation(buffered)
+        cacheManager.saveConversations(nonDraft)
+        GatewayProfileStore.shared.updateActiveSummary(from: nonDraft)
+        ActivityManager.shared.syncWithConversations(nonDraft)
     }
 
     @MainActor
@@ -1578,6 +1796,8 @@ public final class ConversationListViewModel {
         cancelArchiveAutoExit()
 
         conversations = []
+        conversationsListETag = nil
+        syncWarningMessage = nil
         searchQuery = ""
         contentHits = []
         isSearchingContent = false
@@ -1590,6 +1810,7 @@ public final class ConversationListViewModel {
         recentlyDeletedIDs.removeAll()
         pendingArchiveStates.removeAll()
         recentlyArchivedStates.removeAll()
+        pendingPinStates.removeAll()
 
         errorMessage = nil
         isLoading = false
@@ -1663,9 +1884,30 @@ public final class ConversationListViewModel {
         let fetchStartedAt = Date()
         do {
             async let orderSync: Void = syncConversationOrderPrefsFromGateway(baseURL: url)
-            let items = try await apiClient.fetchConversations(baseURL: url)
+            let fetchResult = try await apiClient.fetchConversationsConditional(
+                baseURL: url,
+                ifNoneMatch: conversations.isEmpty ? nil : conversationsListETag
+            )
             _ = await orderSync
             guard GatewayRuntimeState.shared.epoch == startEpoch else { return }
+            let items: [ConversationItem]
+            switch fetchResult {
+            case .notModified(let etag):
+                if let etag { conversationsListETag = etag }
+                self.syncWarningMessage = nil
+                self.errorMessage = nil
+                self.isLoading = false
+                refreshAuxiliaryHomeData(baseURL: settings.serverURL ?? url)
+                return
+            case .loaded(let loadedItems, let etag, let partialNodes):
+                conversationsListETag = etag
+                items = loadedItems
+                if !partialNodes.isEmpty {
+                    self.syncWarningMessage = String(localized: "部分节点响应超时（\(partialNodes.joined(separator: ", "))），列表可能不完整")
+                } else {
+                    self.syncWarningMessage = nil
+                }
+            }
             purgeExpiredTombstones()
             let cleaned = items.filter { item in
                 !item.isSubagent &&
@@ -1691,9 +1933,11 @@ public final class ConversationListViewModel {
             }
             let drafts = cacheManager.loadLocalDraftConversations()
             let draftIds = Set(drafts.map(\.id))
-            let nonDraftEnriched = applyArchiveOverrides(
-                enriched.filter { !draftIds.contains($0.id) && !$0.isDraft },
-                fetchedAt: fetchStartedAt
+            let nonDraftEnriched = applyPinOverrides(
+                applyArchiveOverrides(
+                    enriched.filter { !draftIds.contains($0.id) && !$0.isDraft },
+                    fetchedAt: fetchStartedAt
+                )
             )
             anchorAndRegisterVisibleFolders(from: nonDraftEnriched)
             let sorted = sortItems(drafts + nonDraftEnriched)
@@ -1740,13 +1984,14 @@ public final class ConversationListViewModel {
                     }
                     let drafts = cacheManager.loadLocalDraftConversations()
                     let draftIds = Set(drafts.map(\.id))
-                    let nonDraftEnriched = applyArchiveOverrides(
-                        enriched.filter { !draftIds.contains($0.id) && !$0.isDraft },
-                        fetchedAt: retryStartedAt
+                    let nonDraftEnriched = applyPinOverrides(
+                        applyArchiveOverrides(
+                            enriched.filter { !draftIds.contains($0.id) && !$0.isDraft },
+                            fetchedAt: retryStartedAt
+                        )
                     )
                     anchorAndRegisterVisibleFolders(from: nonDraftEnriched)
-                    let pinnedIds = cacheManager.getPinnedConversationIDs()
-                    let all = (drafts + nonDraftEnriched).map { $0.withPinned(pinnedIds.contains($0.id)) }
+                    let all = drafts + nonDraftEnriched
                     let buffered = applyReorderBuffer(sorted: sortItems(all), forceReorder: !isBackgroundPoll)
                     updateConversationsWithAnimation(buffered)
                     cacheManager.saveConversations(nonDraftEnriched)
@@ -1756,6 +2001,8 @@ public final class ConversationListViewModel {
                     QuotaWidgetStore.shared.publishConversationsFromApp(items: nonDraftEnriched, isDemo: settings.isDemoMode)
                     self.isLoading = false
                     self.errorMessage = nil
+                    self.syncWarningMessage = nil
+                    self.conversationsListETag = nil
                     self.lastNotifiedRouteURL = self.normalizedCurrentRouteURL()
                     self.eventsClient.reconnect(onlyIfStarted: true)
                     self.refreshAuxiliaryHomeData(baseURL: retryURL)
@@ -1767,6 +2014,8 @@ public final class ConversationListViewModel {
             guard GatewayRuntimeState.shared.epoch == startEpoch else { return }
             if conversations.isEmpty {
                 self.errorMessage = error.localizedDescription
+            } else {
+                self.syncWarningMessage = String(localized: "列表同步失败，当前显示本地缓存：\(error.localizedDescription)")
             }
             self.isLoading = false
             return
@@ -2032,6 +2281,7 @@ public final class ConversationListViewModel {
     }
 
     private func updateConversationsWithAnimation(_ newItems: [ConversationItem]) {
+        guard self.conversations != newItems else { return }
         let oldIDs = self.conversations.map(\.id)
         let newIDs = newItems.map(\.id)
         if oldIDs != newIDs && !oldIDs.isEmpty {
@@ -2061,10 +2311,33 @@ public final class ConversationListViewModel {
         updateConversationsWithAnimation(sorted)
     }
     
+    private func applyPinOverrides(_ items: [ConversationItem]) -> [ConversationItem] {
+        guard !pendingPinStates.isEmpty else { return items }
+        let now = Date()
+        pendingPinStates = pendingPinStates.filter { $0.value.expiresAt > now }
+        guard !pendingPinStates.isEmpty else { return items }
+        return items.map { item in
+            if let override = pendingPinStates[item.id] {
+                if item.isPinned == override.pinned {
+                    return item
+                }
+                cacheManager.setPinned(cascadeId: item.id, pinned: override.pinned)
+                return item.withPinned(override.pinned)
+            }
+            return item
+        }
+    }
+
     @MainActor
     public func togglePin(item: ConversationItem) {
         guard !item.isSideQuestion else { return }
         let newPinned = cacheManager.togglePin(cascadeId: item.id)
+        pendingPinStates[item.id] = (pinned: newPinned, expiresAt: Date().addingTimeInterval(4.0))
+        pinnedConversationOrder.removeAll { $0 == item.id }
+        if newPinned {
+            pinnedConversationOrder.insert(item.id, at: 0)
+        }
+        savePinnedConversationOrder(syncRemote: true)
         if let idx = conversations.firstIndex(where: { $0.id == item.id }) {
             var updated = conversations
             updated[idx] = updated[idx].withPinned(newPinned)
@@ -2194,12 +2467,14 @@ public final class ConversationListViewModel {
     @MainActor
     public func deleteConversation(item: ConversationItem) async {
         if item.isDraft {
+            RoamingDraftSyncManager.shared.deleteRemoteDraft(localKey: item.id, reason: "deleted")
             cacheManager.deleteLocalDraftSession(id: item.id)
             cacheManager.clearDraft(key: item.id)
             self.conversations.removeAll(where: { $0.id == item.id })
             NotificationCenter.default.post(name: .conversationDraftDeleted, object: item.id)
             return
         }
+        let hadConversationDraft = cacheManager.hasDraft(for: item.id)
         
         guard let url = settings.serverURL else {
             self.errorMessage = String(localized: "请在设置中配置有效的服务器地址")
@@ -2222,6 +2497,9 @@ public final class ConversationListViewModel {
             try await apiClient.deleteConversation(cascadeId: item.id, baseURL: url)
             // Succeeded: remove from active pending, but retain in recentlyDeletedIDs for tombstoneTTL
             self.pendingDeleteCascadeIDs.remove(item.id)
+            if hadConversationDraft {
+                RoamingDraftSyncManager.shared.deleteRemoteDraft(localKey: item.id, reason: "deleted")
+            }
         } catch {
             // Revert on failure
             self.pendingDeleteCascadeIDs.remove(item.id)

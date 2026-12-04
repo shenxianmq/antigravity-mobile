@@ -68,6 +68,7 @@ type slashCommandCache struct {
 	options          []SlashCommandOption
 	infoByName       map[string]json.RawMessage // authoritative SlashCommandInfo per command name (hidden ones included)
 	systemInfoByName map[string]json.RawMessage // visible upstream system commands (lowercased key) eligible for plain-text leading /cmd upgrade
+	syntheticNames   map[string]bool            // gateway-synthesized menu entries absent from upstream GetSlashCommands
 }
 
 func (c *slashCommandCache) fresh() bool {
@@ -83,13 +84,19 @@ type upstreamSlashCommand struct {
 
 // buildSlashCommandTables turns the raw upstream commands into the visible menu and the info lookup.
 func buildSlashCommandTables(raw []upstreamSlashCommand) ([]SlashCommandOption, map[string]json.RawMessage) {
-	options, infoByName, _ := buildSlashCommandTablesWithSystem(raw)
+	options, infoByName, _, _ := buildSlashCommandTablesFull(raw)
 	return options, infoByName
 }
 
 func buildSlashCommandTablesWithSystem(raw []upstreamSlashCommand) ([]SlashCommandOption, map[string]json.RawMessage, map[string]json.RawMessage) {
+	options, infoByName, systemInfoByName, _ := buildSlashCommandTablesFull(raw)
+	return options, infoByName, systemInfoByName
+}
+
+func buildSlashCommandTablesFull(raw []upstreamSlashCommand) ([]SlashCommandOption, map[string]json.RawMessage, map[string]json.RawMessage, map[string]bool) {
 	infoByName := map[string]json.RawMessage{}
 	systemInfoByName := map[string]json.RawMessage{}
+	syntheticNames := map[string]bool{}
 	var options []SlashCommandOption
 	for _, c := range raw {
 		var info struct {
@@ -146,7 +153,8 @@ func buildSlashCommandTablesWithSystem(raw []upstreamSlashCommand) ([]SlashComma
 			Icon:        "point.3.connected.trianglepath.dotted",
 			Kind:        "system",
 		})
-		infoByName["workflow"] = json.RawMessage(`{"name":"workflow","type":"COMMAND_TYPE_SYSTEM","icon":"point.3.connected.trianglepath.dotted"}`)
+		infoByName["workflow"] = json.RawMessage(`{"name":"workflow","type":"SLASH_COMMAND_TYPE_SYSTEM","icon":"point.3.connected.trianglepath.dotted"}`)
+		syntheticNames["workflow"] = true
 	}
 	if !hasBtw {
 		options = append(options, SlashCommandOption{
@@ -156,7 +164,8 @@ func buildSlashCommandTablesWithSystem(raw []upstreamSlashCommand) ([]SlashComma
 			Icon:        "chat_add_on",
 			Kind:        "system",
 		})
-		infoByName["btw"] = json.RawMessage(`{"name":"btw","type":"COMMAND_TYPE_SYSTEM","icon":"chat_add_on"}`)
+		infoByName["btw"] = json.RawMessage(`{"name":"btw","type":"SLASH_COMMAND_TYPE_SYSTEM","icon":"chat_add_on"}`)
+		syntheticNames["btw"] = true
 	}
 
 	// 系统命令在前，技能在后；组内按名称排序，菜单稳定
@@ -166,7 +175,7 @@ func buildSlashCommandTablesWithSystem(raw []upstreamSlashCommand) ([]SlashComma
 		}
 		return options[i].Name < options[j].Name
 	})
-	return options, infoByName, systemInfoByName
+	return options, infoByName, systemInfoByName, syntheticNames
 }
 
 // fetchSlashCommands queries GetSlashCommands, which requires a model in the cascade config.
@@ -212,22 +221,27 @@ func (p *Proxy) fetchSlashCommands(ctx context.Context, port int, token string) 
 
 // slashCommandsSnapshot returns the cached menu and info table, refreshing when stale (or when force).
 func (p *Proxy) slashCommandsSnapshot(ctx context.Context, force bool) ([]SlashCommandOption, map[string]json.RawMessage, error) {
-	options, infoByName, _, err := p.slashCommandsSnapshotFull(ctx, force)
+	options, infoByName, _, _, err := p.slashCommandsSnapshotAll(ctx, force)
 	return options, infoByName, err
 }
 
 func (p *Proxy) slashCommandsSnapshotFull(ctx context.Context, force bool) ([]SlashCommandOption, map[string]json.RawMessage, map[string]json.RawMessage, error) {
+	options, infoByName, systemInfoByName, _, err := p.slashCommandsSnapshotAll(ctx, force)
+	return options, infoByName, systemInfoByName, err
+}
+
+func (p *Proxy) slashCommandsSnapshotAll(ctx context.Context, force bool) ([]SlashCommandOption, map[string]json.RawMessage, map[string]json.RawMessage, map[string]bool, error) {
 	p.slashCache.mu.Lock()
 	defer p.slashCache.mu.Unlock()
 	if !force && p.slashCache.fresh() {
-		return p.slashCache.options, p.slashCache.infoByName, p.slashCache.systemInfoByName, nil
+		return p.slashCache.options, p.slashCache.infoByName, p.slashCache.systemInfoByName, p.slashCache.syntheticNames, nil
 	}
 	port, token := p.ActiveUpstream()
 	if port == 0 {
 		if p.slashCache.infoByName != nil {
-			return p.slashCache.options, p.slashCache.infoByName, p.slashCache.systemInfoByName, nil // 上游暂时不可用：继续用旧缓存
+			return p.slashCache.options, p.slashCache.infoByName, p.slashCache.systemInfoByName, p.slashCache.syntheticNames, nil // 上游暂时不可用：继续用旧缓存
 		}
-		return nil, nil, nil, fmt.Errorf("no active Antigravity upstream")
+		return nil, nil, nil, nil, fmt.Errorf("no active Antigravity upstream")
 	}
 	ctx, cancel := context.WithTimeout(ctx, slashCommandsTimeout)
 	defer cancel()
@@ -235,13 +249,13 @@ func (p *Proxy) slashCommandsSnapshotFull(ctx context.Context, force bool) ([]Sl
 	if err != nil {
 		if p.slashCache.infoByName != nil {
 			slog.Warn("[Slash] refresh failed, serving cached commands", "err", err)
-			return p.slashCache.options, p.slashCache.infoByName, p.slashCache.systemInfoByName, nil
+			return p.slashCache.options, p.slashCache.infoByName, p.slashCache.systemInfoByName, p.slashCache.syntheticNames, nil
 		}
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
-	p.slashCache.options, p.slashCache.infoByName, p.slashCache.systemInfoByName = buildSlashCommandTablesWithSystem(raw)
+	p.slashCache.options, p.slashCache.infoByName, p.slashCache.systemInfoByName, p.slashCache.syntheticNames = buildSlashCommandTablesFull(raw)
 	p.slashCache.fetchedAt = time.Now()
-	return p.slashCache.options, p.slashCache.infoByName, p.slashCache.systemInfoByName, nil
+	return p.slashCache.options, p.slashCache.infoByName, p.slashCache.systemInfoByName, p.slashCache.syntheticNames, nil
 }
 
 func localizeSlashCommandsForLang(options []SlashCommandOption, lang string) []SlashCommandOption {
@@ -255,37 +269,39 @@ func localizeSlashCommandsForLang(options []SlashCommandOption, lang string) []S
 		if out[i].Kind == "system" && out[i].DefinitionPath == "" {
 			switch strings.ToLower(strings.TrimSpace(out[i].Name)) {
 			case "workflow":
-				out[i].Title = i18n.T4For(l, "工作流", "工作流", "Workflow", "ワークフロー")
-				out[i].Description = i18n.T4For(l,
+				out[i].Title = i18n.T5For(l, "工作流", "工作流", "Workflow", "ワークフロー", "İş Akışı")
+				out[i].Description = i18n.T5For(l,
 					"编排 Python 多智能体工作流，并行执行多阶段任务",
 					"編排 Python 多智慧體工作流，並行執行多階段任務",
 					"Orchestrate a Python multi-agent workflow for parallel staged tasks",
 					"Python マルチエージェントワークフローで複数タスクを並列実行",
+					"Paralel aşamalı görevler için Python çoklu ajan iş akışını orkestre et",
 				)
 			case "btw":
-				out[i].Title = i18n.T4For(l, "旁路快问", "旁路快問", "Side Question", "サイド質問")
-				out[i].Description = i18n.T4For(l,
+				out[i].Title = i18n.T5For(l, "旁路快问", "旁路快問", "Side Question", "サイド質問", "Yan Soru")
+				out[i].Description = i18n.T5For(l,
 					"基于当前上下文分支快问，不打断主对话",
 					"基於目前上下文分支快問，不中斷主對話",
 					"Ask a quick side question from current context without interrupting the main chat",
 					"現在のコンテキストからメイン会話を止めずに分岐質問",
+					"Ana sohbeti bölmeden mevcut bağlamdan hızlı bir yan soru sor",
 				)
 			case "compact":
-				out[i].Title = i18n.T4For(l, "压缩上下文", "壓縮上下文", out[i].Title, "コンテキスト圧縮")
+				out[i].Title = i18n.T5For(l, "压缩上下文", "壓縮上下文", out[i].Title, "コンテキスト圧縮", "Bağlamı Sıkıştır")
 			case "plan":
-				out[i].Title = i18n.T4For(l, "规划方案", "規劃方案", out[i].Title, "プラン作成")
+				out[i].Title = i18n.T5For(l, "规划方案", "規劃方案", out[i].Title, "プラン作成", "Plan Oluştur")
 			case "goal":
-				out[i].Title = i18n.T4For(l, "持续目标", "持續目標", out[i].Title, "ゴール実行")
+				out[i].Title = i18n.T5For(l, "持续目标", "持續目標", out[i].Title, "ゴール実行", "Hedef Yürüt")
 			case "boost":
-				out[i].Title = i18n.T4For(l, "深度增强", "深度增強", out[i].Title, "ブースト")
+				out[i].Title = i18n.T5For(l, "深度增强", "深度增強", out[i].Title, "ブースト", "Güçlendir")
 			case "teamwork":
-				out[i].Title = i18n.T4For(l, "团队协作", "團隊協作", out[i].Title, "チームワーク")
+				out[i].Title = i18n.T5For(l, "团队协作", "團隊協作", out[i].Title, "チームワーク", "Ekip Çalışması")
 			case "grill-me":
-				out[i].Title = i18n.T4For(l, "追问对齐", "追問對齊", out[i].Title, "要件ヒアリング")
+				out[i].Title = i18n.T5For(l, "追问对齐", "追問對齊", out[i].Title, "要件ヒアリング", "Gereksinim Hizala")
 			case "learn":
-				out[i].Title = i18n.T4For(l, "沉淀经验", "沉澱經驗", out[i].Title, "学習ルール化")
+				out[i].Title = i18n.T5For(l, "沉淀经验", "沉澱經驗", out[i].Title, "学習ルール化", "Deneyimi Kaydet")
 			case "swarm":
-				out[i].Title = i18n.T4For(l, "蜂群协作", "蜂群協作", out[i].Title, "スウォーム")
+				out[i].Title = i18n.T5For(l, "蜂群协作", "蜂群協作", out[i].Title, "スウォーム", "Sürü İş Birliği")
 			}
 		}
 	}
@@ -388,12 +404,12 @@ func (p *Proxy) expandSlashCommands(ctx context.Context, rawMap map[string]inter
 		return p.upgradeLeadingPlainTextSystemSlash(ctx, rawMap, items)
 	}
 
-	_, infoByName, err := p.slashCommandsSnapshot(ctx, false)
+	_, infoByName, _, syntheticNames, err := p.slashCommandsSnapshotAll(ctx, false)
 	if err != nil {
-		return false, fmt.Errorf("%s: %w", i18n.T4("斜杠命令列表不可用", "斜線指令清單不可用", "slash commands unavailable", "スラッシュコマンド一覧を利用できません"), err)
+		return false, fmt.Errorf("%s: %w", i18n.T5("斜杠命令列表不可用", "斜線指令清單不可用", "slash commands unavailable", "スラッシュコマンド一覧を利用できません", "eğik çizgi komutları kullanılamıyor"), err)
 	}
 	refreshed := false
-	for _, it := range items {
+	for idx, it := range items {
 		m, ok := it.(map[string]interface{})
 		if !ok {
 			continue
@@ -405,12 +421,49 @@ func (p *Proxy) expandSlashCommands(ctx context.Context, rawMap map[string]inter
 		if name == "" {
 			return false, fmt.Errorf("invalid_argument: slash command name is required")
 		}
+		lowerName := strings.ToLower(name)
+		// Gateway-synthesized menu shortcuts (/btw, /workflow) do not exist in upstream GetSlashCommands:
+		// - /btw creates a side-question branch and must go through /gateway/btw/start, never SendUserCascadeMessage.
+		// - /workflow is a UI template shortcut; downgrade to plain text "/workflow" so LS never rejects it.
+		if syntheticNames[name] || syntheticNames[lowerName] {
+			switch lowerName {
+			case "btw":
+				return false, fmt.Errorf("invalid_argument: %s", i18n.T5(
+					"/btw 为旁路快问命令，不能通过主对话发送，请单独使用旁路快问",
+					"/btw 為旁路快問指令，無法透過主對話傳送，請單獨使用旁路快問",
+					"/btw is a side-question command and must be sent via /gateway/btw/start instead of the main chat",
+					"/btw はサイド質問コマンドのためメイン会話からは送信できません",
+					"/btw bir yan soru komutudur ve ana sohbet yerine /gateway/btw/start üzerinden gönderilmelidir",
+				))
+			case "workflow":
+				items[idx] = map[string]interface{}{"text": "/workflow"}
+				cockpit.RecordSlashCommandUsage("workflow")
+				continue
+			}
+		}
 		info, known := infoByName[name]
 		if !known && !refreshed {
 			// 刚装的技能：强制刷新一次再判断
 			refreshed = true
-			if _, fresh, rerr := p.slashCommandsSnapshot(ctx, true); rerr == nil {
+			if _, fresh, _, freshSyn, rerr := p.slashCommandsSnapshotAll(ctx, true); rerr == nil {
 				infoByName = fresh
+				syntheticNames = freshSyn
+				if syntheticNames[name] || syntheticNames[lowerName] {
+					if lowerName == "btw" {
+						return false, fmt.Errorf("invalid_argument: %s", i18n.T5(
+							"/btw 为旁路快问命令，不能通过主对话发送，请单独使用旁路快问",
+							"/btw 為旁路快問指令，無法透過主對話傳送，請單獨使用旁路快問",
+							"/btw is a side-question command and must be sent via /gateway/btw/start instead of the main chat",
+							"/btw はサイド質問コマンドのためメイン会話からは送信できません",
+							"/btw bir yan soru komutudur ve ana sohbet yerine /gateway/btw/start üzerinden gönderilmelidir",
+						))
+					}
+					if lowerName == "workflow" {
+						items[idx] = map[string]interface{}{"text": "/workflow"}
+						cockpit.RecordSlashCommandUsage("workflow")
+						continue
+					}
+				}
 				info, known = infoByName[name]
 			}
 		}
@@ -424,6 +477,7 @@ func (p *Proxy) expandSlashCommands(ctx context.Context, rawMap map[string]inter
 		slash["info"] = decoded
 		cockpit.RecordSlashCommandUsage(name)
 	}
+	rawMap["items"] = items
 	return true, nil
 }
 

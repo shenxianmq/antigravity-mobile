@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -802,6 +803,46 @@ func buildTrajectoryMessages(steps []TrajectoryStep) ([]CascadeMessageItem, int)
 				}
 			}
 			continue
+		} else if s.McpTool != nil && s.McpTool.AppView != nil && strings.TrimSpace(s.McpTool.AppView.ResourceURI) != "" {
+			// Antigravity 2.37.0 parity: surface interactive MCP App views inline instead of hiding
+			// them (or adjacent agent replies) inside a collapsed "Worked for" tools batch.
+			flushTools()
+			embedSrc := strings.TrimSpace(s.McpTool.AppView.ResourceURI)
+			if srv := strings.TrimSpace(s.McpTool.ServerName); srv != "" && strings.HasPrefix(strings.ToLower(embedSrc), "ui://") && !strings.Contains(embedSrc, "serverName=") {
+				sep := "?"
+				if strings.Contains(embedSrc, "?") {
+					sep = "&"
+				}
+				embedSrc = embedSrc + sep + "serverName=" + url.QueryEscape(srv)
+			}
+			embedTitle := strings.TrimSpace(s.McpTool.ToolName)
+			if embedTitle == "" && s.McpTool.ToolCall != nil {
+				embedTitle = strings.TrimSpace(s.McpTool.ToolCall.Name)
+			}
+			if embedTitle == "" {
+				embedTitle = strings.TrimSpace(s.McpTool.ServerName)
+			}
+			if embedTitle == "" {
+				embedTitle = "MCP App"
+			}
+			escAttr := func(v string) string {
+				v = strings.ReplaceAll(v, "&", "&amp;")
+				v = strings.ReplaceAll(v, `"`, "&quot;")
+				v = strings.ReplaceAll(v, "<", "&lt;")
+				v = strings.ReplaceAll(v, ">", "&gt;")
+				return v
+			}
+			embedTag := fmt.Sprintf(`<agent-embed src="%s" title="%s"></agent-embed>`, escAttr(embedSrc), escAttr(embedTitle))
+			stepIdx := idx
+			allMessages = append(allMessages, CascadeMessageItem{
+				ID:        fmt.Sprintf("mcp-app-step-%d", idx),
+				Type:      "agent",
+				Role:      "assistant",
+				Text:      embedTag,
+				Content:   embedTag,
+				StepIndex: &stepIdx,
+				Timestamp: s.Metadata.CreatedAt,
+			})
 		} else if strings.HasPrefix(stepType, "CORTEX_STEP_TYPE_") && stepType != "CORTEX_STEP_TYPE_SYSTEM_MESSAGE" && stepType != "CORTEX_STEP_TYPE_ERROR_MESSAGE" {
 			detail, visible := buildToolDetailItem(s, idx)
 			if !visible {
@@ -1044,11 +1085,9 @@ func extractArtifactsFromStep(s TrajectoryStep) []ArtifactItem {
 }
 
 var (
-	markdownFileLinkRegex    = regexp.MustCompile(`(?i)\[([^\]]+)\]\(((?:file://)?(/[^\s\)><\*` + "`" + `]+\.(?:md|markdown)))\)`)
-	systemMessageIntroRegex  = regexp.MustCompile(`(?is)The following is a <SYSTEM_MESSAGE> not actually sent by the user.*?(?:<SYSTEM_MESSAGE>|\z)`)
-	systemMessageTagRegex    = regexp.MustCompile(`(?is)<SYSTEM_MESSAGE>.*?</SYSTEM_MESSAGE>`)
-	backgroundTaskIDRegex    = regexp.MustCompile(`(?i)with task id:\s*"?([^\s"',.;\)\]]+)"?`)
-	taskCompletedNoticeRegex = regexp.MustCompile(`(?i)Task id\s+"([^"]+)"\s+(?:finished|was cancel(?:ed|led)|completed|failed)\s+with result:`)
+	markdownFileLinkRegex   = regexp.MustCompile(`(?i)\[([^\]]+)\]\(((?:file://)?(/[^\s\)><\*` + "`" + `]+\.(?:md|markdown)))\)`)
+	systemMessageIntroRegex = regexp.MustCompile(`(?is)The following is a <SYSTEM_MESSAGE> not actually sent by the user.*?(?:<SYSTEM_MESSAGE>|\z)`)
+	systemMessageTagRegex   = regexp.MustCompile(`(?is)<SYSTEM_MESSAGE>.*?</SYSTEM_MESSAGE>`)
 )
 
 // CleanInternalSystemMessage removes internal system/task protocol messages (<SYSTEM_MESSAGE>...</SYSTEM_MESSAGE>)
@@ -1230,8 +1269,12 @@ func trajectoryDuration(steps []TrajectoryStep) string {
 func resolveActiveModel(rawResp *upstreamTrajectoryResp) (string, json.RawMessage) {
 	var activeConfig json.RawMessage
 	var activeModel string
+	recordedModel := false
+	recordedConfig := false
+	recordedPlanExec := false
 	if cid := rawResp.Trajectory.CascadeID; cid != "" {
 		if recModel, recCfg := GetCascadeModel(cid); recModel != "" {
+			recordedModel = true
 			if isBareOrchestratorAnchor(recModel) {
 				if spec, ok := resolveBareOrchestratorAnchorSpec(recModel); ok {
 					activeModel = spec.ID
@@ -1242,26 +1285,46 @@ func resolveActiveModel(rawResp *upstreamTrajectoryResp) (string, json.RawMessag
 				activeModel = canonicalModelName(recModel)
 			}
 			if len(recCfg) > 0 {
-				activeConfig = recCfg
+				activeConfig = stripPermissionFieldsFromCascadeConfigBytes(recCfg)
+				recordedConfig = true
+			}
+			recordedPlanExec = isSyntheticOrchestratorID(activeModel) || isBareOrchestratorAnchor(activeModel)
+			if !recordedPlanExec && len(activeConfig) > 0 {
+				var recCfgObj interface{}
+				if json.Unmarshal(activeConfig, &recCfgObj) == nil && cascadeConfigHasPlanExecute(recCfgObj) {
+					recordedPlanExec = true
+				}
 			}
 		}
 	}
 
 	annPlanExec := rawResp.Trajectory.Annotations != nil && rawResp.Trajectory.Annotations.PlanExecute
 	sawPlanExec := annPlanExec
+	if recordedModel {
+		sawPlanExec = recordedPlanExec
+	}
 	var fallbackRegularModel string
 	var fallbackPlanExecConfig json.RawMessage
 	var latestAnyConfig json.RawMessage
+	latestChecked := false
+	latestIsRegular := false
 
 	for i := len(rawResp.Trajectory.ExecutorMetadatas) - 1; i >= 0; i-- {
 		cfg := rawResp.Trajectory.ExecutorMetadatas[i].CascadeConfig
 		if len(cfg) == 0 || string(cfg) == "null" || string(cfg) == "{}" {
 			continue
 		}
+		cleanedCfg := stripPermissionFieldsFromCascadeConfigBytes(cfg)
 		if len(latestAnyConfig) == 0 {
-			latestAnyConfig = cfg
+			latestAnyConfig = cleanedCfg
 		}
 		if activeModel != "" && len(activeConfig) > 0 {
+			break
+		}
+		if recordedModel && !recordedPlanExec {
+			// Explicitly recorded non-Orchestrator model without cached config:
+			// take the newest sanitized config and stop before older Orchestrator turns.
+			activeConfig = latestAnyConfig
 			break
 		}
 		var cfgMap map[string]interface{}
@@ -1269,13 +1332,23 @@ func resolveActiveModel(rawResp *upstreamTrajectoryResp) (string, json.RawMessag
 			continue
 		}
 		hasPlanExec := cascadeConfigHasPlanExecute(cfgMap)
-		if hasPlanExec {
+		if !latestChecked {
+			latestChecked = true
+			if !annPlanExec && !hasPlanExec && !recordedPlanExec {
+				latestIsRegular = true
+			}
+		}
+		if hasPlanExec && !latestIsRegular {
 			sawPlanExec = true
 			if len(fallbackPlanExecConfig) == 0 {
-				fallbackPlanExecConfig = cfg
+				fallbackPlanExecConfig = cleanedCfg
 			}
 		}
 		if activeModel != "" {
+			if sawPlanExec && len(fallbackPlanExecConfig) > 0 {
+				activeConfig = fallbackPlanExecConfig
+				break
+			}
 			continue
 		}
 		p, ok := cfgMap["plannerConfig"].(map[string]interface{})
@@ -1289,7 +1362,7 @@ func resolveActiveModel(rawResp *upstreamTrajectoryResp) (string, json.RawMessag
 				pm, _ = rm["model"].(string)
 			}
 		}
-		if hasPlanExec || sawPlanExec {
+		if (hasPlanExec || sawPlanExec) && !latestIsRegular {
 			if mn != "" && isSyntheticOrchestratorID(mn) {
 				activeModel = canonicalModelName(mn)
 			} else if pm != "" {
@@ -1321,11 +1394,22 @@ func resolveActiveModel(rawResp *upstreamTrajectoryResp) (string, json.RawMessag
 				}
 			}
 			activeModel = fallbackRegularModel
+			if activeModel != "" {
+				activeConfig = latestAnyConfig
+				break
+			}
 		}
 	}
 
-	if sawPlanExec && rawResp.Trajectory.CascadeID != "" {
-		SetCascadePlanExecute(rawResp.Trajectory.CascadeID, true)
+	if rawResp.Trajectory.CascadeID != "" {
+		if rawResp.Trajectory.Annotations != nil {
+			SetCascadePlanExecuteSynced(rawResp.Trajectory.CascadeID, rawResp.Trajectory.Annotations.PlanExecute)
+		}
+		if sawPlanExec {
+			SetCascadePlanExecute(rawResp.Trajectory.CascadeID, true)
+		} else if latestIsRegular {
+			SetCascadePlanExecute(rawResp.Trajectory.CascadeID, false)
+		}
 	}
 	if activeModel == "" {
 		if sawPlanExec {
@@ -1340,9 +1424,9 @@ func resolveActiveModel(rawResp *upstreamTrajectoryResp) (string, json.RawMessag
 		} else if len(latestAnyConfig) > 0 {
 			activeConfig = latestAnyConfig
 		}
-		if len(activeConfig) > 0 {
-			SetLastKnownCascadeConfig(activeConfig)
-		}
+	}
+	if !recordedConfig && len(activeConfig) > 0 {
+		SetLastKnownCascadeConfig(activeConfig)
 	}
 	return activeModel, activeConfig
 }
@@ -1461,19 +1545,14 @@ func collectApprovedArtifacts(steps []TrajectoryStep) map[string]bool {
 	return approvedArtifacts
 }
 
-// LastUserInputIndex returns the index of the latest USER_INPUT step, or -1 if there is none.
-func LastUserInputIndex(steps []TrajectoryStep) int {
+// lastUserInputIndex returns the index of the latest USER_INPUT step, or -1 if there is none.
+func lastUserInputIndex(steps []TrajectoryStep) int {
 	for i := len(steps) - 1; i >= 0; i-- {
 		if steps[i].Type == "CORTEX_STEP_TYPE_USER_INPUT" {
 			return i
 		}
 	}
 	return -1
-}
-
-// lastUserInputIndex returns the index of the latest USER_INPUT step, or -1 if there is none.
-func lastUserInputIndex(steps []TrajectoryStep) int {
-	return LastUserInputIndex(steps)
 }
 
 // detectProceed reports whether the latest turn holds an artifact awaiting user feedback.
@@ -1689,6 +1768,7 @@ func buildPendingInteraction(rawResp *upstreamTrajectoryResp, steps []Trajectory
 				} else {
 					applyPermissionOptions(pi)
 				}
+				filterPermissionOptionsByScope(pi, req.Permission.ApprovalScopeFilter)
 			} else if req.AskQuestion != nil && len(req.AskQuestion.Questions) > 0 {
 				pi.Type = "ask_question"
 				var questions []InteractionQuestion
@@ -1858,228 +1938,74 @@ func (p *Proxy) buildQueuedMessages(rawResp *upstreamTrajectoryResp, steps []Tra
 	return queuedMessages
 }
 
-// StepBackgroundTaskID returns the explicit background task ID carried by a step,
-// checking TaskDetails.ID first and then any "with task id: <id>" notice in step text.
-func StepBackgroundTaskID(s TrajectoryStep) string {
-	if s.TaskDetails != nil {
-		if id := strings.TrimSpace(s.TaskDetails.ID); id != "" {
-			return id
-		}
-	}
-	var texts []string
-	if s.Content != "" {
-		texts = append(texts, s.Content)
-	}
-	if s.SystemMessage != nil {
-		if s.SystemMessage.Content != "" {
-			texts = append(texts, s.SystemMessage.Content)
-		}
-		if s.SystemMessage.Message != "" {
-			texts = append(texts, s.SystemMessage.Message)
-		}
-	}
-	for _, txt := range texts {
-		if m := backgroundTaskIDRegex.FindStringSubmatch(txt); len(m) >= 2 {
-			if id := strings.TrimSpace(m[1]); id != "" {
-				return id
-			}
-		}
-	}
-	return ""
-}
-
-func extractSystemMessageBlocks(text string) []string {
-	if !strings.Contains(text, "<SYSTEM_MESSAGE>") && !strings.Contains(text, "<system_message>") {
-		return nil
-	}
-	blocks := systemMessageTagRegex.FindAllString(text, -1)
-	if len(blocks) > 0 {
-		return blocks
-	}
-	if idx := strings.Index(strings.ToUpper(text), "<SYSTEM_MESSAGE>"); idx >= 0 {
-		return []string{text[idx:]}
-	}
-	return nil
-}
-
-func extractSystemMessageTaskCompletions(s TrajectoryStep) []string {
-	var sources []string
-	if s.SystemMessage != nil {
-		if t := strings.TrimSpace(s.SystemMessage.Content); t != "" {
-			sources = append(sources, t)
-		}
-		if t := strings.TrimSpace(s.SystemMessage.Message); t != "" {
-			sources = append(sources, t)
-		}
-	}
-	if s.Type == "CORTEX_STEP_TYPE_SYSTEM_MESSAGE" {
-		if t := strings.TrimSpace(s.Content); t != "" {
-			sources = append(sources, t)
-		}
-	} else if s.Content != "" {
-		if blocks := extractSystemMessageBlocks(s.Content); len(blocks) > 0 {
-			sources = append(sources, blocks...)
-		}
-	}
-	if s.PlannerResponse != nil && s.PlannerResponse.Response != "" {
-		if blocks := extractSystemMessageBlocks(s.PlannerResponse.Response); len(blocks) > 0 {
-			sources = append(sources, blocks...)
-		}
-	}
-	if len(sources) == 0 {
-		return nil
-	}
-	var ids []string
-	for _, src := range sources {
-		matches := taskCompletedNoticeRegex.FindAllStringSubmatch(src, -1)
-		for _, m := range matches {
-			if len(m) >= 2 {
-				if id := strings.TrimSpace(m[1]); id != "" {
-					ids = append(ids, id)
-				}
-			}
-		}
-	}
-	return ids
-}
-
-func taskIDsMatch(a, b string) bool {
-	a = strings.TrimSpace(a)
-	b = strings.TrimSpace(b)
-	if a == "" || b == "" {
-		return false
-	}
-	if a == b {
-		return true
-	}
-	if !strings.Contains(a, "/") && strings.HasSuffix(b, "/"+a) {
-		return true
-	}
-	if !strings.Contains(b, "/") && strings.HasSuffix(a, "/"+b) {
-		return true
-	}
-	return false
-}
-
-// IsBackgroundTaskCompletedInRange reports whether steps[startIdx..endIdx] (inclusive)
-// contains a SYSTEM_MESSAGE completion/cancellation notice for taskID.
-// When taskID is empty, it reports whether any background task completion/cancellation
-// SYSTEM_MESSAGE exists in that range.
-func IsBackgroundTaskCompletedInRange(steps []TrajectoryStep, startIdx, endIdx int, taskID string) bool {
-	if len(steps) == 0 {
-		return false
-	}
-	if startIdx < 0 {
-		startIdx = 0
-	}
-	if endIdx >= len(steps) {
-		endIdx = len(steps) - 1
-	}
-	if startIdx > endIdx {
-		return false
-	}
-	target := strings.TrimSpace(taskID)
-	for j := startIdx; j <= endIdx; j++ {
-		completedIDs := extractSystemMessageTaskCompletions(steps[j])
-		if len(completedIDs) == 0 {
-			continue
-		}
-		if target == "" {
-			return true
-		}
-		for _, cid := range completedIDs {
-			if taskIDsMatch(cid, target) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
 // buildRunningTasks lists steps still RUNNING (background commands) with their best-effort command line.
-// Standing daemons (IsDaemon=true) are preserved across turns; non-daemon RUNNING steps from
-// superseded turns (idx < lastUserInputIdx) or already resolved by a subsequent SYSTEM_MESSAGE
-// completion/cancellation notice are ignored.
 func buildRunningTasks(steps []TrajectoryStep) []RunningTaskItem {
-	lastUserIdx := lastUserInputIndex(steps)
 	var runningTasks []RunningTaskItem
 	for idx, s := range steps {
-		if s.Status != "CORTEX_STEP_STATUS_RUNNING" {
-			continue
-		}
-		isDaemon := IsDaemonStep(s)
-		explicitTaskID := StepBackgroundTaskID(s)
-		if !isDaemon {
-			if idx < lastUserIdx {
-				continue
-			}
-			if explicitTaskID != "" && IsBackgroundTaskCompletedInRange(steps, idx+1, len(steps)-1, explicitTaskID) {
-				continue
-			}
-		}
-
 		stepIdx := idx
 		if s.Metadata.SourceTrajectoryStepInfo != nil && s.Metadata.SourceTrajectoryStepInfo.StepIndex > 0 {
 			stepIdx = s.Metadata.SourceTrajectoryStepInfo.StepIndex
 		}
 
-		cmdLine := ""
-		toolName := "run_command"
-		taskID := fmt.Sprintf("task-%d", stepIdx)
-		logURI := ""
+		if s.Status == "CORTEX_STEP_STATUS_RUNNING" {
+			cmdLine := ""
+			toolName := "run_command"
+			taskID := fmt.Sprintf("task-%d", stepIdx)
+			logURI := ""
 
-		if explicitTaskID != "" {
-			taskID = explicitTaskID
-		}
-		if s.TaskDetails != nil {
-			if s.TaskDetails.Description != "" {
-				cmdLine = s.TaskDetails.Description
-			}
-			if s.TaskDetails.LogURI != "" {
-				logURI = s.TaskDetails.LogURI
-			}
-		}
-		if cmdLine == "" && s.RunCommand != nil {
-			if s.RunCommand.CommandLine != "" {
-				cmdLine = s.RunCommand.CommandLine
-			} else if s.RunCommand.ProposedCommandLine != "" {
-				cmdLine = s.RunCommand.ProposedCommandLine
-			}
-		}
-		if s.Metadata.ToolCall != nil && s.Metadata.ToolCall.Name != "" {
-			toolName = s.Metadata.ToolCall.Name
-		}
-
-		if cmdLine == "" && s.Metadata.ToolCall != nil {
-			cmdLine = s.Metadata.ToolCall.ArgumentsJson
-		}
-		if cmdLine == "" {
-			cmdLine = s.Metadata.ToolAction
-		}
-
-		toolSummary := s.Metadata.ToolSummary
-		if toolSummary == "" {
-			if rawArgs := extractStepToolArgsJSON(s); rawArgs != "" && strings.Contains(rawArgs, "toolSummary") {
-				var argMeta struct {
-					ToolSummary string `json:"toolSummary"`
+			if s.TaskDetails != nil {
+				if s.TaskDetails.ID != "" {
+					taskID = s.TaskDetails.ID
 				}
-				if err := json.Unmarshal([]byte(rawArgs), &argMeta); err == nil && argMeta.ToolSummary != "" {
-					toolSummary = argMeta.ToolSummary
+				if s.TaskDetails.Description != "" {
+					cmdLine = s.TaskDetails.Description
+				}
+				if s.TaskDetails.LogURI != "" {
+					logURI = s.TaskDetails.LogURI
 				}
 			}
-		}
+			if cmdLine == "" && s.RunCommand != nil {
+				if s.RunCommand.CommandLine != "" {
+					cmdLine = s.RunCommand.CommandLine
+				} else if s.RunCommand.ProposedCommandLine != "" {
+					cmdLine = s.RunCommand.ProposedCommandLine
+				}
+			}
+			if s.Metadata.ToolCall != nil && s.Metadata.ToolCall.Name != "" {
+				toolName = s.Metadata.ToolCall.Name
+			}
 
-		runningTasks = append(runningTasks, RunningTaskItem{
-			ID:          taskID,
-			StepIndex:   stepIdx,
-			ToolName:    toolName,
-			CommandLine: cmdLine,
-			ToolSummary: toolSummary,
-			ToolAction:  s.Metadata.ToolAction,
-			LogURI:      logURI,
-			StartedAt:   s.Metadata.CreatedAt,
-			IsDaemon:    isDaemon,
-		})
+			if cmdLine == "" && s.Metadata.ToolCall != nil {
+				cmdLine = s.Metadata.ToolCall.ArgumentsJson
+			}
+			if cmdLine == "" {
+				cmdLine = s.Metadata.ToolAction
+			}
+
+			toolSummary := s.Metadata.ToolSummary
+			if toolSummary == "" {
+				if rawArgs := extractStepToolArgsJSON(s); rawArgs != "" && strings.Contains(rawArgs, "toolSummary") {
+					var argMeta struct {
+						ToolSummary string `json:"toolSummary"`
+					}
+					if err := json.Unmarshal([]byte(rawArgs), &argMeta); err == nil && argMeta.ToolSummary != "" {
+						toolSummary = argMeta.ToolSummary
+					}
+				}
+			}
+
+			runningTasks = append(runningTasks, RunningTaskItem{
+				ID:          taskID,
+				StepIndex:   stepIdx,
+				ToolName:    toolName,
+				CommandLine: cmdLine,
+				ToolSummary: toolSummary,
+				ToolAction:  s.Metadata.ToolAction,
+				LogURI:      logURI,
+				StartedAt:   s.Metadata.CreatedAt,
+				IsDaemon:    IsDaemonStep(s),
+			})
+		}
 	}
 	return runningTasks
 }
@@ -2103,7 +2029,7 @@ func resolveFinalStatus(status string, steps []TrajectoryStep, lastUserInputIdx 
 				}
 			}
 			break
-		} else if s.Type == "CORTEX_STEP_TYPE_PLANNER_RESPONSE" || s.RunCommand != nil || s.CodeAction != nil || s.TaskDetails != nil {
+		} else if s.Type == "CORTEX_STEP_TYPE_PLANNER_RESPONSE" || s.RunCommand != nil || s.CodeAction != nil || s.TaskDetails != nil || s.McpTool != nil {
 			// A subsequent step was executed after any earlier error; not terminated by error
 			break
 		}

@@ -95,12 +95,28 @@ func isArtifactApproval(status interface{}) bool {
 	return false
 }
 
+// CascadeMessagesMetaResponse is the slim response returned by GET /gateway/cascade/messages?fields=meta.
+type CascadeMessagesMetaResponse struct {
+	CascadeID               string            `json:"cascadeId"`
+	Status                  string            `json:"status"`
+	Title                   string            `json:"title,omitempty"`
+	TurnOutline             []TurnOutlineItem `json:"turnOutline,omitempty"`
+	ContextMeter            *ContextMeterItem `json:"contextMeter,omitempty"`
+	SuggestedResponses      []string          `json:"suggestedResponses,omitempty"`
+	SuggestedResponseSource string            `json:"suggestedResponseSource,omitempty"`
+	TotalSteps              int               `json:"totalSteps"`
+	LastModifiedTime        string            `json:"lastModifiedTime,omitempty"`
+}
+
 func (p *Proxy) handleCascadeMessages(w http.ResponseWriter, r *http.Request) {
 	cascadeID := r.URL.Query().Get("cascadeId")
 	if cascadeID == "" {
+		w.Header().Set(HeaderMgyError, ErrCodeInvalidCascadeID)
 		http.Error(w, `{"error":"missing cascadeId"}`, http.StatusBadRequest)
 		return
 	}
+
+	isMetaOnly := strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("fields")), "meta")
 
 	limit := 15
 	if l := r.URL.Query().Get("limit"); l != "" {
@@ -138,6 +154,7 @@ func (p *Proxy) handleCascadeMessages(w http.ResponseWriter, r *http.Request) {
 
 	if IsDeletedCascade(cascadeID) {
 		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set(HeaderMgyError, ErrCodeUpstreamNotFound)
 		w.WriteHeader(http.StatusNotFound)
 		w.Write([]byte(`{"error":"cascade trajectory has been deleted"}`))
 		return
@@ -148,6 +165,7 @@ func (p *Proxy) handleCascadeMessages(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		errBytes, _ := json.Marshal(map[string]string{"error": err.Error()})
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		annotateUpstreamErrorHeader(w.Header(), http.StatusBadGateway, errBytes)
 		w.Header().Set("Content-Length", strconv.Itoa(len(errBytes)))
 		w.WriteHeader(http.StatusBadGateway)
 		_, _ = w.Write(errBytes)
@@ -155,7 +173,7 @@ func (p *Proxy) handleCascadeMessages(w http.ResponseWriter, r *http.Request) {
 	}
 
 	details := p.ParseTrajectoryDetailsCached(rawResp)
-	if !details.IsScheduledTask && details.ParentConversation == "" {
+	if !isMetaOnly && !details.IsScheduledTask && details.ParentConversation == "" {
 		parentBranchID := ""
 		if details.BranchOrigin != nil {
 			parentBranchID = details.BranchOrigin.ParentCascadeID
@@ -172,38 +190,80 @@ func (p *Proxy) handleCascadeMessages(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 	}
-	details.AllMessages = p.enrichSubagentMessages(details.AllMessages)
-	registerTrajectorySubagentLinks(cascadeID, details.ParentConversation, details.Subagents, details.AllMessages)
-	if details.BranchOrigin != nil && details.BranchOrigin.ParentCascadeID != "" && details.BranchOrigin.ParentTitle == "" {
-		originCopy := *details.BranchOrigin
-		if pt := p.lookupCascadeTitle(originCopy.ParentCascadeID, port, token); pt != "" {
-			originCopy.ParentTitle = pt
+	if !isMetaOnly {
+		details.AllMessages = p.enrichSubagentMessages(details.AllMessages)
+		registerTrajectorySubagentLinks(cascadeID, details.ParentConversation, details.Subagents, details.AllMessages)
+		if details.BranchOrigin != nil && details.BranchOrigin.ParentCascadeID != "" && details.BranchOrigin.ParentTitle == "" {
+			originCopy := *details.BranchOrigin
+			if pt := p.lookupCascadeTitle(originCopy.ParentCascadeID, port, token); pt != "" {
+				originCopy.ParentTitle = pt
+			}
+			details.BranchOrigin = &originCopy
 		}
-		details.BranchOrigin = &originCopy
-	}
-	if details.BranchOrigin == nil || !details.BranchOrigin.IsSideQuestion {
-		details.SideQuestions = p.buildSideQuestionCardsForLang(r.Context(), cascadeID, details.AllMessages, port, token, resolveRequestUILang(r))
+		if details.BranchOrigin == nil || !details.BranchOrigin.IsSideQuestion {
+			details.SideQuestions = p.buildSideQuestionCardsForLang(r.Context(), cascadeID, details.AllMessages, port, token, resolveRequestUILang(r))
+		}
 	}
 	if details.Title == "" || details.Title == "未命名会话" {
 		if t := p.lookupCascadeTitle(cascadeID, port, token); t != "" {
 			details.Title = t
 		}
 	}
-	if qm := p.GetCachedOrFetchPendingMessages(cascadeID, port, token); qm != nil {
-		details.QueuedMessages = qm
-	} else if details.QueuedMessages == nil {
-		details.QueuedMessages = []QueuedMessageItem{}
+	lastActivityAt := extractLastActivityAt(rawResp.Trajectory.Steps)
+	if !isMetaOnly {
+		if qm := p.GetCachedOrFetchPendingMessages(cascadeID, port, token); qm != nil {
+			details.QueuedMessages = qm
+		} else if details.QueuedMessages == nil {
+			details.QueuedMessages = []QueuedMessageItem{}
+		}
+		details.QueuedMessages = p.FilterQueuedMessagesAgainstTrajectory(cascadeID, details.QueuedMessages, rawResp.Trajectory.Steps, details.AllMessages)
 	}
-	details.QueuedMessages = p.FilterQueuedMessagesAgainstTrajectory(cascadeID, details.QueuedMessages, rawResp.Trajectory.Steps, details.AllMessages)
 	details.ContextMeter = applyTrajectoryContextEnrichmentForLang(
 		withLastActivityAt(
 			p.fetchUpstreamGeneratorMetadata(cascadeID, port, token),
-			extractLastActivityAt(rawResp.Trajectory.Steps),
+			lastActivityAt,
 		),
 		rawResp.Trajectory.Steps,
 		details.AllMessages,
 		resolveRequestUILang(r),
 	)
+
+	if isMetaOnly {
+		sugResponses, sugSource := p.ResolveOrScheduleNextPrompt(cascadeID, &details, rawResp, false)
+		lastMod := lastActivityAt
+		if lastMod == "" {
+			lastMod = details.StartedAt
+		}
+		respBytes, err := json.Marshal(CascadeMessagesMetaResponse{
+			CascadeID:               cascadeID,
+			Status:                  details.Status,
+			Title:                   details.Title,
+			TurnOutline:             details.TurnOutline,
+			ContextMeter:            sanitizeContextMeterForClient(details.ContextMeter),
+			SuggestedResponses:      sugResponses,
+			SuggestedResponseSource: sugSource,
+			TotalSteps:              details.TotalSteps,
+			LastModifiedTime:        lastMod,
+		})
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		sum := sha256.Sum256(respBytes)
+		etag := fmt.Sprintf(`"mgy-%x"`, sum[:12])
+		w.Header().Set("ETag", etag)
+		w.Header().Set("Cache-Control", "private, no-cache")
+		if ifNoneMatchMatches(r.Header.Get("If-None-Match"), etag) {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.Header().Set("Content-Length", strconv.Itoa(len(respBytes)))
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(respBytes)
+		return
+	}
+
 	liveTranslations := p.ApplyLiveTextTranslations(cascadeID, &details, extractRequestLangHint(r), true)
 
 	totalMsgs := len(details.AllMessages)
@@ -291,7 +351,7 @@ func (p *Proxy) handleCascadeMessages(w http.ResponseWriter, r *http.Request) {
 		ProceedDismissed:        details.ProceedDismissed,
 		ProceedArtifactURI:      details.ProceedArtifactURI,
 		PendingInteraction:      details.PendingInteraction,
-		Swarm:                   GetSwarmBrief(cascadeID),
+		Swarm:                   p.ApplySwarmBriefTranslation(cascadeID, GetSwarmBrief(cascadeID), extractRequestLangHint(r), true),
 		ContextMeter:            sanitizeContextMeterForClient(details.ContextMeter),
 		SuggestedResponses:      sugResponses,
 		SuggestedResponseSource: sugSource,
@@ -503,6 +563,7 @@ func SetCascadeModel(cascadeID, modelName string, cfg json.RawMessage) {
 		defaultTrajCache.cascadeModelsMu.Unlock()
 	}
 	if len(cfg) > 0 && string(cfg) != "null" && string(cfg) != "{}" {
+		cleanedCfg := stripPermissionFieldsFromCascadeConfigBytes(cfg)
 		defaultTrajCache.cascadeConfigsMu.Lock()
 		if defaultTrajCache.cascadeConfigs == nil {
 			defaultTrajCache.cascadeConfigs = make(map[string]json.RawMessage)
@@ -517,9 +578,9 @@ func SetCascadeModel(cascadeID, modelName string, cfg json.RawMessage) {
 				}
 			}
 		}
-		defaultTrajCache.cascadeConfigs[cascadeID] = cfg
+		defaultTrajCache.cascadeConfigs[cascadeID] = cleanedCfg
 		defaultTrajCache.cascadeConfigsMu.Unlock()
-		SetLastKnownCascadeConfig(cfg)
+		SetLastKnownCascadeConfig(cleanedCfg)
 	}
 }
 
@@ -589,6 +650,46 @@ func IsCascadePlanExecute(cascadeID string) bool {
 	return defaultTrajCache.cascadePlanExecute[cascadeID]
 }
 
+// SetCascadePlanExecuteSynced records the upstream 2xx-confirmed annotations.planExecute state
+// for cascadeID so transient 503/timeout failures during UpdateConversationAnnotations are
+// automatically retried on subsequent turns.
+func SetCascadePlanExecuteSynced(cascadeID string, enabled bool) {
+	if cascadeID == "" {
+		return
+	}
+	defaultTrajCache.cascadeModelsMu.Lock()
+	defer defaultTrajCache.cascadeModelsMu.Unlock()
+	if defaultTrajCache.cascadePlanExecuteSynced == nil {
+		defaultTrajCache.cascadePlanExecuteSynced = make(map[string]bool)
+	}
+	if len(defaultTrajCache.cascadePlanExecuteSynced) > maxMetadataMapSize {
+		count := 0
+		for k := range defaultTrajCache.cascadePlanExecuteSynced {
+			delete(defaultTrajCache.cascadePlanExecuteSynced, k)
+			count++
+			if count >= maxMetadataMapSize/2 {
+				break
+			}
+		}
+	}
+	defaultTrajCache.cascadePlanExecuteSynced[cascadeID] = enabled
+}
+
+// GetCascadePlanExecuteSynced returns the last upstream 2xx-confirmed annotations.planExecute
+// value and whether a confirmed state has been recorded for cascadeID.
+func GetCascadePlanExecuteSynced(cascadeID string) (bool, bool) {
+	if cascadeID == "" {
+		return false, false
+	}
+	defaultTrajCache.cascadeModelsMu.RLock()
+	defer defaultTrajCache.cascadeModelsMu.RUnlock()
+	if defaultTrajCache.cascadePlanExecuteSynced == nil {
+		return false, false
+	}
+	val, ok := defaultTrajCache.cascadePlanExecuteSynced[cascadeID]
+	return val, ok
+}
+
 // GetCascadeConfig retrieves the cascade config for the given conversation or falls back to last known.
 func (p *Proxy) GetCascadeConfig(cascadeID string, port int, token string) json.RawMessage {
 	if cascadeID != "" {
@@ -602,8 +703,9 @@ func (p *Proxy) GetCascadeConfig(cascadeID string, port int, token string) json.
 			for i := len(metas) - 1; i >= 0; i-- {
 				cfg := metas[i].CascadeConfig
 				if len(cfg) > 0 && string(cfg) != "null" && string(cfg) != "{}" {
-					SetLastKnownCascadeConfig(cfg)
-					return cfg
+					cleaned := stripPermissionFieldsFromCascadeConfigBytes(cfg)
+					SetLastKnownCascadeConfig(cleaned)
+					return cleaned
 				}
 			}
 		}
