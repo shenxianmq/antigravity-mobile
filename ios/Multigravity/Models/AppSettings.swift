@@ -246,35 +246,35 @@ public final class AppSettings {
     private let useFloatingOverviewHubKey = "antigravity.use_floating_overview_hub"
     private let useGlassAttachmentPopoverKey = "antigravity.use_glass_attachment_popover"
 
-    /// 首页工作区工作台模式（工作区折叠分组 + 顶部工具胶囊 + 左侧工作区抽屉 + 长按拖动排序；本机偏好，默认关闭以维持极简扁平列表）
+    /// 首页工作区工作台模式（工作区折叠分组 + 顶部工具胶囊 + 左侧工作区抽屉 + 长按拖动排序；本机偏好，默认开启）
     public var groupConversationsByWorkspace: Bool {
         didSet {
             UserDefaults.standard.set(groupConversationsByWorkspace, forKey: groupConversationsByWorkspaceKey)
         }
     }
 
-    /// 首页状态快捷筛选条（全部 / 运行中 / 待处理 / 已完成 / 草稿；本机偏好，默认关闭）
+    /// 首页状态快捷筛选条（全部 / 运行中 / 待处理 / 已完成 / 草稿；本机偏好，默认开启）
     public var showHomeStatusFilterBar: Bool {
         didSet {
             UserDefaults.standard.set(showHomeStatusFilterBar, forKey: showHomeStatusFilterBarKey)
         }
     }
 
-    /// 首页会话卡片 Git 分支标签（如 main；本机偏好，默认关闭）
+    /// 首页会话卡片 Git 分支标签（如 main；本机偏好，默认开启）
     public var showConversationBranchBadge: Bool {
         didSet {
             UserDefaults.standard.set(showConversationBranchBadge, forKey: showConversationBranchBadgeKey)
         }
     }
 
-    /// 对话页任务与工具面板形态：false = 经典底部任务辅助栏（默认），true = 右上角「概览」浮层 Hub
+    /// 对话页任务与工具面板形态：false = 经典底部任务辅助栏，true = 右上角「概览」浮层 Hub（默认开启）
     public var useFloatingOverviewHub: Bool {
         didSet {
             UserDefaults.standard.set(useFloatingOverviewHub, forKey: useFloatingOverviewHubKey)
         }
     }
 
-    /// 对话页附件选择方式：false = 经典相册直选抽屉（默认），true = 轻量玻璃气泡菜单（免完整相册权限）
+    /// 对话页附件选择方式：false = 经典相册直选抽屉，true = 轻量玻璃气泡菜单（免完整相册权限，默认开启）
     public var useGlassAttachmentPopover: Bool {
         didSet {
             UserDefaults.standard.set(useGlassAttachmentPopover, forKey: useGlassAttachmentPopoverKey)
@@ -1613,11 +1613,21 @@ public final class AppSettings {
         self.cachedPermissionPreset = UserDefaults.standard.string(forKey: cachedPermissionPresetKey) ?? "strict"
         self.showInputBarPermissionChip = UserDefaults.standard.bool(forKey: showInputBarPermissionChipKey)
         self.confirmBeforeStop = UserDefaults.standard.bool(forKey: confirmBeforeStopKey)
-        self.groupConversationsByWorkspace = UserDefaults.standard.bool(forKey: groupConversationsByWorkspaceKey)
-        self.showHomeStatusFilterBar = UserDefaults.standard.bool(forKey: showHomeStatusFilterBarKey)
-        self.showConversationBranchBadge = UserDefaults.standard.bool(forKey: showConversationBranchBadgeKey)
-        self.useFloatingOverviewHub = UserDefaults.standard.bool(forKey: useFloatingOverviewHubKey)
-        self.useGlassAttachmentPopover = UserDefaults.standard.bool(forKey: useGlassAttachmentPopoverKey)
+        self.groupConversationsByWorkspace = defaults.object(forKey: groupConversationsByWorkspaceKey) == nil
+            ? true
+            : defaults.bool(forKey: groupConversationsByWorkspaceKey)
+        self.showHomeStatusFilterBar = defaults.object(forKey: showHomeStatusFilterBarKey) == nil
+            ? true
+            : defaults.bool(forKey: showHomeStatusFilterBarKey)
+        self.showConversationBranchBadge = defaults.object(forKey: showConversationBranchBadgeKey) == nil
+            ? true
+            : defaults.bool(forKey: showConversationBranchBadgeKey)
+        self.useFloatingOverviewHub = defaults.object(forKey: useFloatingOverviewHubKey) == nil
+            ? true
+            : defaults.bool(forKey: useFloatingOverviewHubKey)
+        self.useGlassAttachmentPopover = defaults.object(forKey: useGlassAttachmentPopoverKey) == nil
+            ? true
+            : defaults.bool(forKey: useGlassAttachmentPopoverKey)
         syncWidgetConfiguration(reloadWidget: false)
     }
 }
