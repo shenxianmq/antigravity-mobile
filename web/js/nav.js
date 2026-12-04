@@ -936,6 +936,7 @@ window.setConversationSortOrder = setConversationSortOrder;
 const CONV_GROUP_STORAGE_KEY = "mgy_group_by_workspace";
 const CONV_COLLAPSED_FOLDERS_KEY = "mgy_collapsed_ws_folders";
 const gatewayOrderState = {
+  orderMode: "activity",
   folderOrderAnchored: false,
   pinnedFolderIds: [],
   customFolderOrder: [],
@@ -1104,10 +1105,10 @@ function syncMobileWebOrderModeFromGateway() {
         changed = true;
       }
       if (typeof d.orderMode === "string") {
-        const remoteOrder = d.orderMode === "creation" ? "created" : "recent";
-        if (getConversationSortOrder() !== remoteOrder) {
-          setConversationSortOrder(remoteOrder, true);
-          return;
+        const nextMode = d.orderMode === "creation" ? "creation" : "activity";
+        if (gatewayOrderState.orderMode !== nextMode) {
+          gatewayOrderState.orderMode = nextMode;
+          changed = true;
         }
       }
       if (changed && typeof currentTrajectories !== "undefined" && currentTrajectories) {
@@ -1994,6 +1995,7 @@ function buildConversationListSignature({
     Array.from(expandedBranchParentIds).sort().join(","),
     Array.from(searchCollapsedBranchParentIds).sort().join(","),
     Array.from(manuallyCollapsedActionBranchParentIds).sort().join(","),
+    gatewayOrderState.orderMode || "",
     (gatewayOrderState.pinnedFolderIds || []).join(","),
     (gatewayOrderState.customFolderOrder || []).join(","),
     (gatewayOrderState.pinnedConversationOrder || []).join(","),
@@ -2238,7 +2240,8 @@ function renderConversationList(summaries, { forceReorder = false } = {}) {
     const orderIds = Array.isArray(map[folderKey]) && map[folderKey].length > 0
       ? map[folderKey]
       : (Array.isArray(map["__flat__"]) && map["__flat__"].length > 0 ? map["__flat__"] : []);
-    if (sortOrder !== "created" || (orderIds.length === 0 && pinnedConvRank.size === 0)) {
+    const manualOrderActive = sortOrder === "created" || gatewayOrderState.orderMode === "creation";
+    if ((!manualOrderActive && pinnedConvRank.size === 0) || (orderIds.length === 0 && pinnedConvRank.size === 0)) {
       return grpList;
     }
     const rank = new Map(orderIds.map((id, idx) => [id, idx]));
@@ -2254,7 +2257,7 @@ function renderConversationList(summaries, { forceReorder = false } = {}) {
           if (pa !== pb) return pa - pb;
           return a.idx - b.idx;
         }
-        if (rank.size > 0) {
+        if (manualOrderActive && rank.size > 0) {
           // Keep newly created (unranked) items at the top ahead of ranked items, matching iOS & Desktop Web
           const ra = rank.has(a.g.root.id) ? rank.get(a.g.root.id) : -1;
           const rb = rank.has(b.g.root.id) ? rank.get(b.g.root.id) : -1;
@@ -2951,6 +2954,7 @@ function bindConversationDragAndFolderControls(listEl) {
           ...(gatewayOrderState.customConversationOrder || {}),
           [folderKey]: merged,
         };
+        gatewayOrderState.orderMode = "creation";
         if (getConversationSortOrder() !== "created") {
           setConversationSortOrder("created", true);
         }
