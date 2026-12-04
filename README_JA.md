@@ -1,11 +1,12 @@
 # Multigravity 📱✨
 
 <p align="center">
-  <a href="README.md">简体中文</a> &nbsp;|&nbsp; <a href="README_ZH_HANT.md">繁體中文</a> &nbsp;|&nbsp; <a href="README_EN.md">English</a> &nbsp;|&nbsp; <b>日本語</b>
+  <a href="README.md">简体中文</a> &nbsp;|&nbsp; <a href="README_ZH_HANT.md">繁體中文</a> &nbsp;|&nbsp; <a href="README_EN.md">English</a> &nbsp;|&nbsp; <b>日本語</b> &nbsp;|&nbsp; <a href="README_TR.md">Türkçe</a>
 </p>
 
 > **Google Antigravity AI Agent のためのフルスタック・モバイル＆リモートコンパニオン。**  
 > いつでもどこでも、iPhone・iPhone Duo・iPad・Android・モバイルブラウザからリアルタイム対話、承認・意思決定、マルチエージェントワークフローの実行、コンテキスト使用率やクォータ消費の監視までシームレスに行えます。  
+> 🔒 **純正ローカル ConnectRPC 直結・認証情報抽出ゼロ**：ローカル Go ゲートウェイが PC 上の純正 Antigravity とローカル **ConnectRPC** で直接通信します。**Google OAuth トークンを一切抽出せず、サードパーティ API プロキシでもありません**。リレー経路は `mgy-e2ee-v1` ゼロ知識 E2EE を強制し、オプションのサブアカウント残量もバックグラウンド巡回なしのオンデマンド遅延取得です。  
 > 
 > *リポジトリ名は `antigravity-mobile`、公式プロダクト名は **Multigravity**、グローバル CLI ツール名は **`mgy`** です。*
 
@@ -28,7 +29,7 @@
 </p>
 
 <p align="center">
-  🌐 <b>公式サイト</b>：<a href="https://multigravity.app/ja.html">multigravity.app/ja.html</a> &nbsp;·&nbsp; 🍎 <b>App Store</b>：<a href="https://apps.apple.com/app/id6835508934">iOS 正式版をダウンロード</a> &nbsp;·&nbsp; 🧪 <b>TestFlight</b>：<a href="https://testflight.apple.com/join/YM7f4aSK">パブリックベータ</a> &nbsp;·&nbsp; 📦 <a href="https://github.com/GHSaiMo/antigravity-mobile/releases/latest">最新リリース v1.3.0</a> &nbsp;·&nbsp; 𝕏 <a href="https://x.com/MultigravityApp">@MultigravityApp</a> &nbsp;·&nbsp; ✈️ <a href="https://t.me/mgyapp">Telegram</a> &nbsp;·&nbsp; 💬 <a href="#wechat-group">WeChat ユーザーグループ</a> &nbsp;·&nbsp; ☕ <a href="#sponsor">スポンサー</a>
+  🌐 <b>公式サイト</b>：<a href="https://multigravity.app/ja.html">multigravity.app/ja.html</a> &nbsp;·&nbsp; 🍎 <b>App Store</b>：<a href="https://apps.apple.com/app/id6835508934">iOS 正式版をダウンロード</a> &nbsp;·&nbsp; 🧪 <b>TestFlight</b>：<a href="https://testflight.apple.com/join/YM7f4aSK">パブリックベータ</a> &nbsp;·&nbsp; 📦 <a href="https://github.com/GHSaiMo/antigravity-mobile/releases/latest">最新リリース v1.3.1</a> &nbsp;·&nbsp; 𝕏 <a href="https://x.com/MultigravityApp">@MultigravityApp</a> &nbsp;·&nbsp; ✈️ <a href="https://t.me/mgyapp">Telegram</a> &nbsp;·&nbsp; 💬 <a href="#wechat-group">WeChat ユーザーグループ</a> &nbsp;·&nbsp; ☕ <a href="#sponsor">スポンサー</a>
 </p>
 
 > 🎉 **Multigravity for iOS が Apple App Store にて正式公開されました！**  
@@ -61,7 +62,7 @@ irm https://raw.githubusercontent.com/GHSaiMo/antigravity-mobile/main/scripts/in
 
 **AI エージェントに自動インストールさせる（Antigravity / Claude Code / Cursor / Codex）:**
 ```text
-Read https://multigravity.app/install.md and install & start Multigravity (mgy) on this machine for me.
+Read https://multigravity.app/install.md, install Multigravity (mgy) as a background service on this machine, and show me the pairing QR code or link.
 ```
 <sub>リポジトリ同梱の Agent Skill も利用できます：[`skills/multigravity-setup/SKILL.md`](skills/multigravity-setup/SKILL.md)</sub>
 
@@ -80,8 +81,8 @@ irm https://ghfast.top/https://raw.githubusercontent.com/GHSaiMo/antigravity-mob
 </details>
 
 ### 2. モバイル／Web クライアントのインストール・起動
-- **iOS**：🎉 Apple App Store にて正式配信中。**[App Store](https://apps.apple.com/app/id6835508934)** からワンタップでインストールできるほか（**日本語 / English / 简体中文 / 繁體中文** 4 言語ネイティブ対応）、**[TestFlight パブリックベータ](https://testflight.apple.com/join/YM7f4aSK)** や [GitHub Releases](https://github.com/GHSaiMo/antigravity-mobile/releases/latest) の `Multigravity-v1.3.0-unsigned.ipa`（サイドロード向け）も利用できます（ソースビルドは [iOS ローカルビルド＆実機デバッグガイド](docs/ios_build_guide_ja.md) を参照）。
-- **Android**：[GitHub Releases](https://github.com/GHSaiMo/antigravity-mobile/releases/latest) から `Multigravity-v1.3.0.apk` を直接ダウンロードしてインストールしてください（独立プライベート署名＆SHA-256 検証付きアプリ内更新に対応し、「設定 → バージョン情報」や [Obtainium](https://github.com/ImranR98/Obtainium) で自動追従可能。`v1.2.7`〜`v1.2.9` からはそのまま上書き更新でき、`v1.2.6` 以前の旧版のみ初回アンインストールが必要です）。
+- **iOS**：🎉 Apple App Store にて正式配信中。**[App Store](https://apps.apple.com/app/id6835508934)** からワンタップでインストールできるほか（**日本語 / English / 简体中文 / 繁體中文 / Türkçe** 5 言語ネイティブ対応）、**[TestFlight パブリックベータ](https://testflight.apple.com/join/YM7f4aSK)** や [GitHub Releases](https://github.com/GHSaiMo/antigravity-mobile/releases/latest) の `Multigravity-v1.3.1-unsigned.ipa`（サイドロード向け）も利用できます（ソースビルドは [iOS ローカルビルド＆実機デバッグガイド](docs/ios_build_guide_ja.md) を参照）。
+- **Android**：[GitHub Releases](https://github.com/GHSaiMo/antigravity-mobile/releases/latest) から `Multigravity-v1.3.1.apk` を直接ダウンロードしてインストールしてください（独立プライベート署名＆SHA-256 検証付きアプリ内更新に対応し、「設定 → バージョン情報」や [Obtainium](https://github.com/ImranR98/Obtainium) で自動追従可能。`v1.2.7`〜`v1.3.0` からはそのまま上書き更新でき、`v1.2.6` 以前の旧版のみ初回アンインストールが必要です）。
 - **PC デスクトップ Web / モバイル PWA**：アプリをインストールせず、コンソールに表示される固定専用サブドメイン（`https://<8桁ID>.multigravity.app`）を開くだけで、PC ブラウザでフル機能の**デスクトップワークベンチ（非 PWA）**を E2EE 利用したり、スマホブラウザからホーム画面へ追加（`/?view=pwa`）できます。
 
 ### 3. 起動して QR コードでペアリング
@@ -138,7 +139,7 @@ mgy
 ## ✨ 主な機能
 
 ### 1. 全プラットフォームで一貫したリアルタイム体験・Launchpad・AI アシストスイート
-- **4 プラットフォーム・4 言語ネイティブ対応＆マルチゲートウェイ切替**：ネイティブ **iOS**（SwiftUI / Swift 6、**iPhone Duo** 折りたたみ対応＆ホーム画面クイックアクション搭載）、ネイティブ **Android**（Jetpack Compose Material 3）、組み込み **PWA Web**、**デスクトップワークベンチ（`/`）**のすべてで**日本語 / English / 简体中文 / 繁體中文**（その他言語は英語 UI へクリーンにフォールバック）に対応。**複数ホストの独立管理・横スワイプ切替**や、「設定 → バージョン情報 → ホスト更新」からの `mgy` 遠隔ワンタップ更新を備えています。
+- **4 プラットフォーム・5 言語ネイティブ対応＆マルチゲートウェイ切替**：ネイティブ **iOS**（SwiftUI / Swift 6、**iPhone Duo** 折りたたみ対応＆ホーム画面クイックアクション搭載）、ネイティブ **Android**（Jetpack Compose Material 3）、組み込み **PWA Web**、**デスクトップワークベンチ（`/`）**のすべてで**日本語 / English / 简体中文 / 繁體中文 / Türkçe**（その他言語は英語 UI へクリーンにフォールバック）に対応。**複数ホストの独立管理・横スワイプ切替**や、「設定 → バージョン情報 → ホスト更新」からの `mgy` 遠隔ワンタップ更新を備えています。
 - **2 状態「新規チャット Launchpad」＆アカウント別モデル同期**：コンパクト／展開の 2 状態で使えるモバイル Launchpad と端末間同期ショートカットにより、スラッシュコマンドやワークフローを即座に起動。アカウントごとの**メイン／サブモデル設定も端末間で自動同期**します。
 - **AI アシストスイート**：ローカル Antigravity ネイティブ RPC でステートレス実行（余計な会話生成なし・端末間設定同期）し、**カスタム API キー＆リモート `/models` 選択**にも対応。**スマート翻訳**（タイトル・見出し・**展開時のみの遅延ステップ／思考翻訳でトークン消費を抑制**・リアルタイム状態・iOS Live Activity 翻訳）、**次プロンプト提案チップ**（タップで入力・1.5 秒長押し直送信）、**ロングセッション記憶保護**（`/compact` 後の自動再注入 Hook）を搭載します。
 - **ステップ計画カード・オフライン KaTeX＆オンデマンド全画面コンポーザー**：全クライアントで**ステップ計画カード**・**非破壊のオンデマンド全画面コンポーザー**・**会話ソートモード**・`Working` 行・**手動スクロール時の自動追従一時停止**・**全ターン目次＆64 MiB 超履歴のストリーミング復号**をネイティブ実装。180 言語以上の構文ハイライト、高視認ライトモード・インラインコード（`#D97706`）、単語単位 Diff、**オフライン KaTeX 数式（`mhchem`・ローカルフォント同梱）**、Mermaid 自動修復、**インタラクティブ HTML 成果物カード**、テーマ注入 **MCP Apps (`ui://`) / Generative UI**、高密度 PDF プレビューを備えています。
@@ -159,7 +160,7 @@ mgy
 
 ### 5. コンテキスト内訳・しきい値自動切替・クォータダッシュボード
 - **リアルタイムのコンテキスト内訳・トークン集計・スループット**：チャット上部バーにコンテキスト使用率リング、**コンテキスト内訳（Context Breakdown）と Top 3 消費ステップへのワンタップジャンプ**、トークン集計・圧縮上限ガイド、`TTFT / TPS` 生成速度を表示。上限付近ではワンタップ `/compact` レスキューカードへ自動昇格します。
-- **低リスククォータ更新・Banked Quota Resets・世界名作書籍換算＆トークン履歴 3 ビューチャート**：Claude / Gemini（5時間枠＆週間枠）および Argon と読み取り専用 **Banked Quota Resets** をリアルタイム監視。メインアカウントはローカル LS 直読、サブアカウントは定期バックグラウンド巡回を廃止し **Cockpit Tools v1.5+** ローカル WebSocket による 10 分クールダウン遅延取得へ移行しました。アイドル安全自動切替、トークン履歴 3 ビューカルーセル、**4 言語対応の世界名作書籍トークン換算**、WYSIWYG レポート画像出力を備えています。
+- **低リスククォータ更新・Banked Quota Resets・世界名作書籍換算＆トークン履歴 3 ビューチャート**：Claude / Gemini（5時間枠＆週間枠）および Argon と読み取り専用 **Banked Quota Resets** をリアルタイム監視。メインアカウントはローカル LS 直読、サブアカウントは定期バックグラウンド巡回を廃止し **Cockpit Tools v1.5+** ローカル WebSocket による 10 分クールダウン遅延取得へ移行しました。アイドル安全自動切替、トークン履歴 3 ビューカルーセル、**5 言語対応の世界名作書籍トークン換算**、WYSIWYG レポート画像出力を備えています。
 - **フルサイズクォータ＆アクティブチャットウィジェット・車載詳細ステップ（iOS）**：全サイズ対応のクォータウィジェット（`Inline` / `Circular` / `Rectangular` / `Small`〜`ExtraLarge`）に加え、複数セッションの進行状況を一覧できる **`AgentStatusWidget`（アクティブチャット `Small`〜`Large`）** を搭載（iPhone / iPad / StandBy / iOS 26 CarPlay / Mac デスクトップ対応）。CarPlay ダッシュボードと Apple Watch スマートスタックでも、高コントラストな 2 段表示で現在ステップと承認待ちをひと目で確認できます。
 
 ### 6. モバイル完結の開発ループとハードウェア連携
@@ -168,7 +169,7 @@ mgy
 
 ### 7. ゼロ知識 E2EE・マルチリージョンリレープール・セキュア通知
 - **固定専用サブドメイン・マルチリージョン E2EE リレープール＆再ペアリング不要 SSO**：`cloudflared` 不要でゼロ知識マルチ VPS リレープールへ自動接続（ロス感知計測・ヒステリシス固定・スリープ復帰高速プローブ・自動フェイルオーバー）。**固定専用サブドメイン（`https://<8桁ID>.multigravity.app`）から PC デスクトップワークベンチ（非 PWA）へ直結**し、中央 SSO ボルトと 503 自動修復でノード切替時も再ペアリング不要です。**[BYO-Relay](docs/self_hosted_relay_guide_ja.md)**・**[IPv6 直結](docs/ipv6_direct_guide_ja.md)**・LAN Wi-Fi・Tailscale も併用可能です。
-- **端末別 4 言語通知・Dynamic Island 3 段階プライバシー制御・ロック画面承認＆全 5 プール守護**：iOS の **APNs / ロック画面クイック承認 / Dynamic Island**（通常進捗 30 秒スロットリングおよび**3 段階の要約プライバシー制御：すべて表示 / ロック時非表示 / すべて非表示**）と Android の **FCM** が端末ごとの言語（**日本語 / English / 简体中文 / 繁體中文**）に合わせて通知。**通知本文秘匿（`MGY_PUSH_REDACT`）**、カテゴリ別通知設定、停滞アラート、承認済みバナー自動消去、全 5 プール守護、稼働中ホストスリープ防止を標準搭載します。
+- **端末別 5 言語通知・Dynamic Island 3 段階プライバシー制御・ロック画面承認＆全 5 プール守護**：iOS の **APNs / ロック画面クイック承認 / Dynamic Island**（通常進捗 30 秒スロットリングおよび**3 段階の要約プライバシー制御：すべて表示 / ロック時非表示 / すべて非表示**）と Android の **FCM** が端末ごとの言語（**日本語 / English / 简体中文 / 繁體中文 / Türkçe**）に合わせて通知。**通知本文秘匿（`MGY_PUSH_REDACT`）**、カテゴリ別通知設定、停滞アラート、承認済みバナー自動消去、全 5 プール守護、稼働中ホストスリープ防止を標準搭載します。
 - **ゼロ知識 E2EE v2 とローカルファースト設計**：全クライアント＆ゲートウェイに **E2EE v2 エンドツーエンド暗号化**（ECDH P-256 + HKDF-SHA256 + AES-256-GCM＋リプレイ・WS 連番保護）と強制 E2EE を実装し、リレー経路での平文アクセスを厳格に拒否（HTTP 426）。Keychain / EncryptedSharedPreferences 保護、機密パスブラックリスト、WebSocket レート制限も標準搭載しています。
 
 ---
@@ -193,7 +194,7 @@ mgy
 mgy                  # ゲートウェイをフォアグラウンド起動し、ペアリング用 QR コードを表示
 mgy service install  # OS ネイティブ自動起動サービスを登録（Windows タスク スケジューラ / macOS launchd / Linux systemd）
 mgy service status   # 自動起動サービス状態・ログを確認（start / stop / restart / logs -f / uninstall 対応）
-mgy update           # mgy ゲートウェイを確認・ワンタップ自己更新（バージョン指定可: mgy update v1.3.0）
+mgy update           # mgy ゲートウェイを確認・ワンタップ自己更新（バージョン指定可: mgy update v1.3.1）
 mgy pair             # 新しいペアリング用 QR コードを発行（-copy / -uri / -hub 6 桁 Hub コード対応）
 mgy hub              # マルチホスト集約 Hub を起動（LAN 内の mgy を自動スキャン、-headless 対応）
 mgy hub pair <name>  # 検出された LAN 内 mgy を 6 桁確認コードでペアリング接続
@@ -205,8 +206,8 @@ mgy help             # 全コマンド一覧と起動オプションを表示
 ```
 
 - **デフォルト設定パス**：`~/.multigravity/.env`（旧 `~/.antigravity-mobile/` からの自動マイグレーションに対応）。
-- **主な環境変数**：`MULTIGRAVITY_PORT` (`58900`)、`CF_TUNNEL_ENABLED` (`1`)、`APNS_ENABLED` (`1`)、`MGY_PREVENT_SLEEP` (`1` 稼働時スリープ防止)、`MGY_LANG` (`zh` / `zh-Hant` / `en` / `ja` 自動判別)、`MULTIGRAVITY_LOG_LEVEL` (`info`)。
-- **詳細ドキュメント**：全体インデックスは [ドキュメント一覧](docs/README.md) を参照してください（[セルフホストリレー（BYO-Relay）構築ガイド](docs/self_hosted_relay_guide_ja.md) · [IPv6 直結設定ガイド](docs/ipv6_direct_guide_ja.md) · [マルチホスト Hub 接続ガイド](docs/hub_guide_ja.md) · [インストール＆運用テストガイド](docs/installation_and_testing_guide_ja.md) · [iOS ローカルビルドガイド](docs/ios_build_guide_ja.md) · [language_server RPC 技術ノート](docs/ls_rpc_integration_notes.md)）。
+- **主な環境変数**：`MULTIGRAVITY_PORT` (`58900`)、`CF_TUNNEL_ENABLED` (`1`)、`APNS_ENABLED` (`1`)、`MGY_PREVENT_SLEEP` (`1` 稼働時スリープ防止)、`MGY_LANG` (`zh` / `zh-Hant` / `en` / `ja` / `tr` 自動判別)、`MULTIGRAVITY_LOG_LEVEL` (`info`)。
+- **詳細ドキュメント**：全体インデックスは [ドキュメント一覧](docs/README.md) を参照してください（[Antigravity CLI (`agy`) 連携・トラブルシューティングガイド](docs/agy_cli_guide_ja.md) · [セルフホストリレー（BYO-Relay）構築ガイド](docs/self_hosted_relay_guide_ja.md) · [IPv6 直結設定ガイド](docs/ipv6_direct_guide_ja.md) · [マルチホスト Hub 接続ガイド](docs/hub_guide_ja.md) · [インストール＆運用テストガイド](docs/installation_and_testing_guide_ja.md) · [iOS ローカルビルドガイド](docs/ios_build_guide_ja.md) · [language_server RPC 技術ノート](docs/ls_rpc_integration_notes.md)）。
 
 <details>
 <summary>🗑️ ゲートウェイの完全アンインストールと設定削除</summary>
@@ -282,14 +283,22 @@ make test           # Go のユニットテストおよび結合テストを実�
 <a id="sponsor"></a>
 ## ☕ スポンサー・支援
 
-**Multigravity** は完全無料・オープンソース・広告なしで、主要機能にペイウォールを設けていません。日々の開発効率向上に役立っていれば、WeChat Pay の投げ銭コードからコーヒー一杯ご馳走いただけると嬉しいです。いただいたご支援は以下の継続的な運用コストに優先的に充当します：
+**Multigravity** は完全無料・オープンソース・広告なしで、主要機能にペイウォールを設けていません。日々の開発効率向上に役立っていれば、**Afdian（爱发电）**（WeChat Pay / Alipay・任意金額の一回支援または月額支援に対応）からご支援いただけると嬉しいです。いただいたご支援は以下の継続的な運用コストに優先的に充当します：
 
-- 🌐 **マルチリージョン・ゼロ知識リレーノード (`mgy-relay`)** およびサーバー帯域費
-- 🔔 **APNs / プッシュ通知リレー** および公式サイト・ドメイン運用費
+- 🌐 **グローバル 9 リージョン・ゼロ知識リレープール (`mgy-relay`)** およびサーバー帯域費
+- 🔔 **APNs / プッシュ通知リレー**・Cloudflare インフラおよび公式サイト運用費
 - 🍎 **Apple Developer Program 年間メンバーシップ費**（iOS App Store 正式配信・TestFlight パブリックベータ維持のため）
 
 <p align="center">
   <img src="images/wechat_sponsor.jpg" alt="WeChat スポンサー QR コード" width="240" />
+</p>
+
+<p align="center">
+  <a href="https://afdian.com/a/multigravity">
+    <img src="https://img.shields.io/badge/Afdian-Sponsor_Multigravity-5E5CE6?style=for-the-badge" alt="Afdian で Multigravity を支援" />
+  </a>
+  <br />
+  <a href="https://afdian.com/a/multigravity">https://afdian.com/a/multigravity</a>
 </p>
 
 ---

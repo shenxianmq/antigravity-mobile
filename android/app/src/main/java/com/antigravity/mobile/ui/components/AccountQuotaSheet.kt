@@ -18,6 +18,7 @@ import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
@@ -28,11 +29,18 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
@@ -50,7 +58,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.antigravity.mobile.data.model.AutoSwitchConfig
@@ -474,6 +484,7 @@ fun AccountQuotaSheet(
                                             text = when (L10n.currentLang) {
                                                 L10n.AppLang.EN -> "Auto Tightest"
                                                 L10n.AppLang.JA -> "自動最小"
+                                                L10n.AppLang.TR -> "Oto En Az"
                                                 L10n.AppLang.ZH_HANT -> "自動最緊"
                                                 L10n.AppLang.ZH -> "自动最紧"
                                             },
@@ -981,6 +992,90 @@ private fun AccountQuotaCard(
     }
 }
 
+private fun buildBankedResetTicketPath(
+    size: Size,
+    cornerRadiusPx: Float,
+    stubWidthPx: Float,
+    notchRadiusPx: Float
+): Pair<Path, Float> {
+    val w = size.width
+    val h = size.height
+    val r = minOf(cornerRadiusPx, w / 2f, h / 2f)
+    val nr = minOf(notchRadiusPx, h / 3f)
+    val minCutX = r + nr + 2f
+    val maxCutX = (w - r - nr - 2f).coerceAtLeast(minCutX)
+    val cutX = (w - stubWidthPx).coerceIn(minCutX, maxCutX)
+
+    val path = Path().apply {
+        moveTo(r, 0f)
+        lineTo(cutX - nr, 0f)
+        arcTo(
+            rect = Rect(cutX - nr, -nr, cutX + nr, nr),
+            startAngleDegrees = 180f,
+            sweepAngleDegrees = -180f,
+            forceMoveTo = false
+        )
+        lineTo(w - r, 0f)
+        arcTo(
+            rect = Rect(w - 2f * r, 0f, w, 2f * r),
+            startAngleDegrees = -90f,
+            sweepAngleDegrees = 90f,
+            forceMoveTo = false
+        )
+        lineTo(w, h - r)
+        arcTo(
+            rect = Rect(w - 2f * r, h - 2f * r, w, h),
+            startAngleDegrees = 0f,
+            sweepAngleDegrees = 90f,
+            forceMoveTo = false
+        )
+        lineTo(cutX + nr, h)
+        arcTo(
+            rect = Rect(cutX - nr, h - nr, cutX + nr, h + nr),
+            startAngleDegrees = 0f,
+            sweepAngleDegrees = -180f,
+            forceMoveTo = false
+        )
+        lineTo(r, h)
+        arcTo(
+            rect = Rect(0f, h - 2f * r, 2f * r, h),
+            startAngleDegrees = 90f,
+            sweepAngleDegrees = 90f,
+            forceMoveTo = false
+        )
+        lineTo(0f, r)
+        arcTo(
+            rect = Rect(0f, 0f, 2f * r, 2f * r),
+            startAngleDegrees = 180f,
+            sweepAngleDegrees = 90f,
+            forceMoveTo = false
+        )
+        close()
+    }
+    return path to cutX
+}
+
+private class BankedResetTicketShape(
+    private val cornerRadius: Dp,
+    private val stubWidth: Dp,
+    private val notchRadius: Dp
+) : Shape {
+    override fun createOutline(
+        size: Size,
+        layoutDirection: LayoutDirection,
+        density: Density
+    ): Outline = with(density) {
+        val (path, _) = buildBankedResetTicketPath(
+            size = size,
+            cornerRadiusPx = cornerRadius.toPx(),
+            stubWidthPx = stubWidth.toPx(),
+            notchRadiusPx = notchRadius.toPx()
+        )
+        Outline.Generic(path)
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun BankedResetsReadOnlySection(
     resets: List<com.antigravity.mobile.data.model.BankedQuotaReset>
@@ -989,22 +1084,49 @@ private fun BankedResetsReadOnlySection(
     val isDark = colors.isDark
     val tealAccent = if (isDark) Color(0xFF14B8A6) else Color(0xFF0D9488)
     val amberWarn = if (isDark) Color(0xFFF59E0B) else Color(0xFFD97706)
-    val inactiveBadgeBg = colors.textSecondary.copy(alpha = if (isDark) 0.18f else 0.13f)
-    val inactiveBadgeText = colors.textPrimary.copy(alpha = if (isDark) 0.76f else 0.68f)
+    val pillBg = colors.textSecondary.copy(alpha = if (isDark) 0.16f else 0.12f)
+    val stubWidth = 80.dp
+    val cornerRadius = 10.dp
+    val notchRadius = 5.dp
+    val ticketShape = remember(cornerRadius, stubWidth, notchRadius) {
+        BankedResetTicketShape(cornerRadius, stubWidth, notchRadius)
+    }
 
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         resets.forEach { card ->
-            val isClaimable = card.effectiveClaimable
-            val scopeText = card.formattedBuckets
+            val isReady = card.effectiveClaimable
+            val isReadySoon = isReady && card.isExpiringSoon
+            val stubAccent = when {
+                isReadySoon -> amberWarn
+                isReady -> tealAccent
+                else -> colors.textSecondary
+            }
+            val stubFill = when {
+                isReadySoon -> amberWarn.copy(alpha = if (isDark) 0.15f else 0.12f)
+                isReady -> tealAccent.copy(alpha = if (isDark) 0.15f else 0.11f)
+                else -> Color.Transparent
+            }
+            val borderColor = when {
+                isReadySoon -> amberWarn.copy(alpha = if (isDark) 0.44f else 0.40f)
+                isReady -> tealAccent.copy(alpha = if (isDark) 0.38f else 0.34f)
+                else -> colors.border
+            }
+            val dashColor = when {
+                isReadySoon -> amberWarn.copy(alpha = 0.45f)
+                isReady -> tealAccent.copy(alpha = if (isDark) 0.42f else 0.36f)
+                else -> colors.textSecondary.copy(alpha = 0.24f)
+            }
+            val borderWidthDp = if (isReady) 0.9.dp else 0.6.dp
+            val pills = card.scopePills
             val expireText = card.formattedExpireMmDd?.let { mmdd ->
-                "%s 过期".loc(mmdd)
+                if (card.isExpiringSoon) "%s 临期".loc(mmdd) else "%s 过期".loc(mmdd)
             }
             val statusText = when {
                 card.isExpired -> "已过期".loc
-                isClaimable -> "可核销".loc
+                isReady -> "可核销".loc
                 card.isUsageBelowThreshold -> "未达阈值".loc
                 else -> "暂不可用".loc
             }
@@ -1012,31 +1134,48 @@ private fun BankedResetsReadOnlySection(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(9.dp))
-                    .background(colors.surfaceVariant.copy(alpha = if (isDark) 0.85f else 0.55f))
-                    .border(
-                        width = if (isClaimable) 0.8.dp else 0.5.dp,
-                        color = if (isClaimable) tealAccent.copy(alpha = 0.35f) else colors.border,
-                        shape = RoundedCornerShape(9.dp)
-                    )
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    .height(IntrinsicSize.Min)
+                    .clip(ticketShape)
+                    .background(colors.surfaceVariant.copy(alpha = if (isDark) 0.85f else 0.58f))
+                    .drawWithContent {
+                        drawContent()
+                        val nrPx = minOf(notchRadius.toPx(), size.height / 3f)
+                        val (borderPath, cutX) = buildBankedResetTicketPath(
+                            size = size,
+                            cornerRadiusPx = cornerRadius.toPx(),
+                            stubWidthPx = stubWidth.toPx(),
+                            notchRadiusPx = notchRadius.toPx()
+                        )
+                        val dashStartY = nrPx + 1.dp.toPx()
+                        val dashEndY = (size.height - nrPx - 1.dp.toPx()).coerceAtLeast(dashStartY)
+                        drawLine(
+                            color = dashColor,
+                            start = Offset(cutX, dashStartY),
+                            end = Offset(cutX, dashEndY),
+                            strokeWidth = 1.dp.toPx(),
+                            pathEffect = PathEffect.dashPathEffect(
+                                floatArrayOf(3.dp.toPx(), 2.5.dp.toPx()),
+                                0f
+                            )
+                        )
+                        drawPath(
+                            path = borderPath,
+                            color = borderColor,
+                            style = Stroke(width = borderWidthDp.toPx())
+                        )
+                    },
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(
-                    imageVector = Icons.Default.Refresh,
-                    contentDescription = null,
-                    tint = if (isClaimable) tealAccent else colors.textSecondary,
-                    modifier = Modifier.size(15.dp)
-                )
-
                 Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(start = 11.dp, end = 10.dp, top = 8.dp, bottom = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Row(
+                        modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Text(
                             text = card.resolvedTitle,
@@ -1047,63 +1186,27 @@ private fun BankedResetsReadOnlySection(
                             style = CompactTextStyle,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false)
+                            modifier = Modifier.weight(1f)
                         )
-                        Box(
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .background(
-                                    if (isClaimable) tealAccent.copy(alpha = 0.14f)
-                                    else inactiveBadgeBg
-                                )
-                                .padding(horizontal = 5.dp, vertical = 1.dp)
-                        ) {
-                            Text(
-                                text = "×${card.remainingCount}",
-                                color = if (isClaimable) tealAccent else inactiveBadgeText,
-                                fontSize = 10.5.sp,
-                                lineHeight = 12.sp,
-                                fontWeight = FontWeight.Bold,
-                                style = CompactTextStyle,
-                                maxLines = 1,
-                                softWrap = false
-                            )
-                        }
-                    }
-
-                    if (scopeText != null || expireText != null) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            if (scopeText != null) {
-                                Text(
-                                    text = scopeText,
-                                    color = colors.textSecondary,
-                                    fontSize = 10.5.sp,
-                                    lineHeight = 13.sp,
-                                    style = CompactTextStyle,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f, fill = false)
-                                )
-                            }
-                            if (scopeText != null && expireText != null) {
-                                Text(
-                                    text = "·",
-                                    color = colors.textMuted,
-                                    fontSize = 10.5.sp,
-                                    lineHeight = 13.sp,
-                                    style = CompactTextStyle
-                                )
-                            }
-                            if (expireText != null) {
+                        if (expireText != null) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(2.5.dp)
+                            ) {
+                                if (card.isExpiringSoon) {
+                                    Icon(
+                                        imageVector = Icons.Default.Schedule,
+                                        contentDescription = null,
+                                        tint = amberWarn,
+                                        modifier = Modifier.size(10.dp)
+                                    )
+                                }
                                 Text(
                                     text = expireText,
                                     color = if (card.isExpiringSoon) amberWarn else colors.textSecondary,
-                                    fontSize = 10.5.sp,
-                                    lineHeight = 13.sp,
-                                    fontWeight = if (card.isExpiringSoon) FontWeight.SemiBold else FontWeight.Normal,
+                                    fontSize = 10.sp,
+                                    lineHeight = 12.sp,
+                                    fontWeight = if (card.isExpiringSoon) FontWeight.Bold else FontWeight.Medium,
                                     style = CompactTextStyle,
                                     maxLines = 1,
                                     softWrap = false
@@ -1111,26 +1214,66 @@ private fun BankedResetsReadOnlySection(
                             }
                         }
                     }
+
+                    if (pills.isNotEmpty()) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            pills.forEachIndexed { idx, pill ->
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(4.dp))
+                                        .background(pillBg)
+                                        .padding(horizontal = 6.dp, vertical = 1.5.dp)
+                                ) {
+                                    Text(
+                                        text = pill,
+                                        color = if (idx == 0) colors.textPrimary.copy(alpha = 0.86f) else colors.textSecondary,
+                                        fontSize = 10.sp,
+                                        lineHeight = 12.sp,
+                                        fontWeight = if (idx == 0) FontWeight.SemiBold else FontWeight.Medium,
+                                        style = CompactTextStyle,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
 
-                Box(
+                Column(
                     modifier = Modifier
-                        .clip(CircleShape)
-                        .background(
-                            if (isClaimable) tealAccent.copy(alpha = 0.14f)
-                            else inactiveBadgeBg
-                        )
-                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                        .width(stubWidth)
+                        .fillMaxHeight()
+                        .background(stubFill)
+                        .padding(horizontal = 4.dp, vertical = 7.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
                 ) {
                     Text(
-                        text = statusText,
-                        color = if (isClaimable) tealAccent else inactiveBadgeText,
-                        fontSize = 10.5.sp,
-                        lineHeight = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
+                        text = "×${card.remainingCount}",
+                        color = stubAccent,
+                        fontSize = 15.5.sp,
+                        lineHeight = 17.sp,
+                        fontWeight = FontWeight.ExtraBold,
                         style = CompactTextStyle,
                         maxLines = 1,
                         softWrap = false
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    val isLongStubLabel = statusText.length >= 11
+                    Text(
+                        text = statusText,
+                        color = stubAccent,
+                        fontSize = if (isLongStubLabel) 8.5.sp else 9.5.sp,
+                        lineHeight = if (isLongStubLabel) 10.sp else 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        style = CompactTextStyle,
+                        textAlign = TextAlign.Center,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
@@ -1265,12 +1408,12 @@ private fun QuotaMetricCell(
     } else {
         listOf(Color(0xFF2563EB), Color(0xFF4F46E5), Color(0xFF0D9488))
     }
-    val isDanger = percent < 20.0
+    val isDanger = percent <= 20.0
     val color = when {
         isCarbon -> if (isDanger) colors.accentRed else carbonAccent
         isArgon -> if (isDanger) colors.accentRed else argonAccent
         percent >= 50 -> colors.accentGreen
-        percent >= 20 -> colors.accentOrange
+        percent > 20 -> colors.accentOrange
         else -> colors.accentRed
     }
     val isSpecial = isArgon || isCarbon
@@ -1359,11 +1502,12 @@ private fun QuotaMetricCell(
                 horizontalArrangement = Arrangement.spacedBy(5.dp),
                 modifier = Modifier.weight(1f, fill = false)
             ) {
+                val displayTitle = L10n.localizeQuotaTitle(title)
                 if (isCarbon) {
                     Text(
                         text = buildAnnotatedString {
                             withStyle(SpanStyle(brush = Brush.horizontalGradient(carbonTitleColors))) {
-                                append(title)
+                                append(displayTitle)
                             }
                         },
                         fontSize = 11.5.sp,
@@ -1375,7 +1519,7 @@ private fun QuotaMetricCell(
                     )
                 } else {
                     Text(
-                        text = title,
+                        text = displayTitle,
                         color = if (isArgon) argonAccent else colors.textSecondary,
                         fontSize = if (isSpecial) 11.5.sp else 11.sp,
                         lineHeight = 13.sp,
@@ -1388,7 +1532,7 @@ private fun QuotaMetricCell(
             }
             Spacer(modifier = Modifier.width(6.dp))
             Text(
-                text = String.format(Locale.US, "%.1f%%", percent),
+                text = L10n.formatPercent(percent, decimals = 1),
                 color = color,
                 fontSize = 12.sp,
                 lineHeight = 13.sp,
@@ -1502,7 +1646,7 @@ private fun WeeklyPaceDetailDialog(
                         .background(if (info.isOverPacing) Color(0xFFFF9F0A) else colors.accentGreen)
                 )
                 Text(
-                    text = "$title 消耗节奏分析".loc,
+                    text = "${L10n.localizeQuotaTitle(title)} 消耗节奏分析".loc,
                     fontSize = 17.sp,
                     fontWeight = FontWeight.Bold,
                     color = colors.textPrimary
@@ -1579,6 +1723,7 @@ private fun WeeklyPaceDetailDialog(
                                 label = when (L10n.currentLang) {
                                     L10n.AppLang.EN -> "Observed Cycle Used"
                                     L10n.AppLang.JA -> "今周期の観測消費量"
+                                    L10n.AppLang.TR -> "Dönemde Gözlenen Kullanım"
                                     L10n.AppLang.ZH_HANT -> "本週期觀測已耗"
                                     L10n.AppLang.ZH -> "本周期观测已耗"
                                 },
@@ -1591,6 +1736,7 @@ private fun WeeklyPaceDetailDialog(
                                 label = when (L10n.currentLang) {
                                     L10n.AppLang.EN -> "Estimated Remaining"
                                     L10n.AppLang.JA -> "残り推定トークン"
+                                    L10n.AppLang.TR -> "Tahmini Kalan"
                                     L10n.AppLang.ZH_HANT -> "本週期估算約剩"
                                     L10n.AppLang.ZH -> "本周期估算约剩"
                                 },
@@ -1666,48 +1812,56 @@ private fun AutoSwitchCollapsibleCard() {
         "watching" -> when (L10n.currentLang) {
             L10n.AppLang.EN -> "Watching"
             L10n.AppLang.JA -> "監視中"
+            L10n.AppLang.TR -> "İzleniyor"
             L10n.AppLang.ZH_HANT -> "監控中"
             L10n.AppLang.ZH -> "监控中"
         }
         "pending_debounce" -> when (L10n.currentLang) {
             L10n.AppLang.EN -> "Pending"
             L10n.AppLang.JA -> "確認中"
+            L10n.AppLang.TR -> "Bekliyor"
             L10n.AppLang.ZH_HANT -> "防抖確認"
             L10n.AppLang.ZH -> "防抖确认"
         }
         "cooldown" -> when (L10n.currentLang) {
             L10n.AppLang.EN -> "Cooldown"
             L10n.AppLang.JA -> "クールダウン"
+            L10n.AppLang.TR -> "Bekleme Süresi"
             L10n.AppLang.ZH_HANT -> "冷卻中"
             L10n.AppLang.ZH -> "冷却中"
         }
         "waiting_idle" -> when (L10n.currentLang) {
             L10n.AppLang.EN -> "Waiting Idle"
             L10n.AppLang.JA -> "待機中"
+            L10n.AppLang.TR -> "Boşta Bekliyor"
             L10n.AppLang.ZH_HANT -> "等待閒置"
             L10n.AppLang.ZH -> "等待空闲"
         }
         "no_candidates" -> when (L10n.currentLang) {
             L10n.AppLang.EN -> "No Backup"
             L10n.AppLang.JA -> "候補なし"
+            L10n.AppLang.TR -> "Yedek Yok"
             L10n.AppLang.ZH_HANT -> "無可用備號"
             L10n.AppLang.ZH -> "无可用备号"
         }
         "switched" -> when (L10n.currentLang) {
             L10n.AppLang.EN -> "Switched"
             L10n.AppLang.JA -> "切替済"
+            L10n.AppLang.TR -> "Değiştirildi"
             L10n.AppLang.ZH_HANT -> "已切換"
             L10n.AppLang.ZH -> "已切换"
         }
         "error" -> when (L10n.currentLang) {
             L10n.AppLang.EN -> "Error"
             L10n.AppLang.JA -> "エラー"
+            L10n.AppLang.TR -> "Hata"
             L10n.AppLang.ZH_HANT -> "切換異常"
             L10n.AppLang.ZH -> "切换异常"
         }
         else -> when (L10n.currentLang) {
             L10n.AppLang.EN -> "Off"
             L10n.AppLang.JA -> "オフ"
+            L10n.AppLang.TR -> "Kapalı"
             L10n.AppLang.ZH_HANT -> "已關閉"
             L10n.AppLang.ZH -> "已关闭"
         }
@@ -1736,6 +1890,7 @@ private fun AutoSwitchCollapsibleCard() {
                     text = when (L10n.currentLang) {
                         L10n.AppLang.EN -> "Threshold Auto-Switch"
                         L10n.AppLang.JA -> "しきい値自動アカウント切替"
+                        L10n.AppLang.TR -> "Eşikli Otomatik Geçiş"
                         L10n.AppLang.ZH_HANT -> "閾值自動切換帳號"
                         L10n.AppLang.ZH -> "阈值自动切号"
                     },
@@ -1785,6 +1940,7 @@ private fun AutoSwitchCollapsibleCard() {
                         text = when (L10n.currentLang) {
                             L10n.AppLang.EN -> "Enable Auto-Switch"
                             L10n.AppLang.JA -> "自動切替を有効にする"
+                            L10n.AppLang.TR -> "Otomatik Geçişi Etkinleştir"
                             L10n.AppLang.ZH_HANT -> "啟用閾值自動切換"
                             L10n.AppLang.ZH -> "启用阈值自动切换"
                         },
@@ -1805,6 +1961,7 @@ private fun AutoSwitchCollapsibleCard() {
                     text = when (L10n.currentLang) {
                         L10n.AppLang.EN -> "Monitored Bucket"
                         L10n.AppLang.JA -> "監視バケット"
+                        L10n.AppLang.TR -> "İzlenen Kota Havuzu"
                         L10n.AppLang.ZH_HANT -> "監控額度維度"
                         L10n.AppLang.ZH -> "监控额度维度"
                     },
@@ -1833,7 +1990,7 @@ private fun AutoSwitchCollapsibleCard() {
                                 .padding(horizontal = 9.dp, vertical = 5.dp)
                         ) {
                             Text(
-                                text = label,
+                                text = L10n.localizeQuotaTitle(label),
                                 fontSize = 11.sp,
                                 fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
                                 color = if (active) colors.accentBlue else colors.textSecondary
@@ -1847,6 +2004,7 @@ private fun AutoSwitchCollapsibleCard() {
                     text = when (L10n.currentLang) {
                         L10n.AppLang.EN -> "Switch Below Remaining (%)"
                         L10n.AppLang.JA -> "残量しきい値 (%)"
+                        L10n.AppLang.TR -> "Kalan Şunun Altına Düşünce Geç (%)"
                         L10n.AppLang.ZH_HANT -> "剩餘低於閾值時切換"
                         L10n.AppLang.ZH -> "剩余低于阈值时切换"
                     },
@@ -1890,6 +2048,7 @@ private fun AutoSwitchCollapsibleCard() {
                             text = when (L10n.currentLang) {
                                 L10n.AppLang.EN -> "Wait Until Idle"
                                 L10n.AppLang.JA -> "実行完了まで待機"
+                                L10n.AppLang.TR -> "Boşta Olana Kadar Bekle"
                                 L10n.AppLang.ZH_HANT -> "僅在閒置時切換"
                                 L10n.AppLang.ZH -> "仅在空闲时切换"
                             },
@@ -1900,6 +2059,7 @@ private fun AutoSwitchCollapsibleCard() {
                             text = when (L10n.currentLang) {
                                 L10n.AppLang.EN -> "Avoid restarting IDE while a task is running"
                                 L10n.AppLang.JA -> "タスク実行中の IDE 再起動を防止します"
+                                L10n.AppLang.TR -> "Görev çalışırken IDE'nin yeniden başlatılmasını önler"
                                 L10n.AppLang.ZH_HANT -> "避免在任務執行中重新啟動 Antigravity"
                                 L10n.AppLang.ZH -> "避免在任务执行中重启 Antigravity"
                             },

@@ -33,11 +33,21 @@ func (p *Proxy) checkAndRecordMessageDedup(key string, ttl time.Duration) bool {
 		// Lazy expiry: remove stale key immediately
 		delete(p.msgDedup, key)
 	}
-	// Periodic cleanup of stale entries if map expands
+	// Periodic cleanup of stale entries if map expands (with hard cap to prevent O(N^2) scans)
 	if len(p.msgDedup) > 128 {
 		for k, t := range p.msgDedup {
 			if now.Sub(t) > 120*time.Second {
 				delete(p.msgDedup, k)
+			}
+		}
+		if len(p.msgDedup) > 256 {
+			evicted := 0
+			for k := range p.msgDedup {
+				delete(p.msgDedup, k)
+				evicted++
+				if evicted >= 128 {
+					break
+				}
 			}
 		}
 	}
@@ -64,6 +74,16 @@ func (p *Proxy) getCascadeDedup(key string, ttl time.Duration) string {
 		for k, v := range p.cascadeDedup {
 			if now.Sub(v.createdAt) > 120*time.Second {
 				delete(p.cascadeDedup, k)
+			}
+		}
+		if len(p.cascadeDedup) > 128 {
+			evicted := 0
+			for k := range p.cascadeDedup {
+				delete(p.cascadeDedup, k)
+				evicted++
+				if evicted >= 64 {
+					break
+				}
 			}
 		}
 	}
@@ -111,6 +131,16 @@ func (p *Proxy) markClientMessageSuperseded(clientMsgID string) {
 		for k, t := range p.supersededClientMsgs {
 			if now.Sub(t) > supersededClientMsgTTL {
 				delete(p.supersededClientMsgs, k)
+			}
+		}
+		if len(p.supersededClientMsgs) > 256 {
+			evicted := 0
+			for k := range p.supersededClientMsgs {
+				delete(p.supersededClientMsgs, k)
+				evicted++
+				if evicted >= 128 {
+					break
+				}
 			}
 		}
 	}
@@ -282,8 +312,9 @@ func (p *Proxy) cleanupSupersededQueuedMessage(cascadeID, supersedesMsgID, super
 
 	// Not in upstream yet (e.g. concurrent WHEN_IDLE upload was already mid-flight to upstream):
 	// run bounded background follow-up probes to catch and remove it as soon as it lands.
-	go func() {
-		for _, wait := range supersedeProbeDelays {
+	delays := append([]time.Duration(nil), supersedeProbeDelays...)
+	go func(probeDelays []time.Duration) {
+		for _, wait := range probeDelays {
 			time.Sleep(wait)
 			curPort, curToken := p.ActiveUpstream()
 			if curPort <= 0 {
@@ -293,7 +324,7 @@ func (p *Proxy) cleanupSupersededQueuedMessage(cascadeID, supersedesMsgID, super
 				return
 			}
 		}
-	}()
+	}(delays)
 }
 
 func (p *Proxy) handleSendUserCascadeMessage(w http.ResponseWriter, r *http.Request, rp http.Handler, reqPath string, port int, token string) {
@@ -343,6 +374,7 @@ func (p *Proxy) handleSendUserCascadeMessage(w http.ResponseWriter, r *http.Requ
 	// P6: fast-reject oversized requests using Content-Length before reading any bytes.
 	const maxBodySize = 50 * 1024 * 1024
 	if cl := r.ContentLength; cl > maxBodySize {
+		w.Header().Set(HeaderMgyError, ErrCodePayloadTooLarge)
 		http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
 		return
 	}
@@ -360,6 +392,7 @@ func (p *Proxy) handleSendUserCascadeMessage(w http.ResponseWriter, r *http.Requ
 			return
 		}
 		if int64(len(data)) > maxBodySize {
+			w.Header().Set(HeaderMgyError, ErrCodePayloadTooLarge)
 			http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
 			return
 		}
@@ -376,9 +409,18 @@ func (p *Proxy) handleSendUserCascadeMessage(w http.ResponseWriter, r *http.Requ
 
 	var rawMap map[string]interface{}
 	cascadeID := ""
+	draftScopeKey := strings.TrimSpace(r.Header.Get("X-Mgy-Draft-Scope"))
+	if draftScopeKey != "" {
+		r.Header.Del("X-Mgy-Draft-Scope")
+	}
 	if err := json.Unmarshal(bodyBytes, &rawMap); err == nil {
 		cascadeID, _ = rawMap["cascadeId"].(string)
+		if dsk, ok := rawMap["draftScopeKey"].(string); ok {
+			draftScopeKey = strings.TrimSpace(dsk)
+			delete(rawMap, "draftScopeKey")
+		}
 		if strings.TrimSpace(cascadeID) == "" {
+			w.Header().Set(HeaderMgyError, ErrCodeInvalidCascadeID)
 			http.Error(w, `{"error":"invalid_argument: cascadeId is required"}`, http.StatusBadRequest)
 			return
 		}
@@ -387,7 +429,7 @@ func (p *Proxy) handleSendUserCascadeMessage(w http.ResponseWriter, r *http.Requ
 		attachmentsApplied, attErr := applyAttachmentsToMessage(rawMap)
 		if attErr != nil {
 			slog.Warn("[Proxy] SendUserCascadeMessage attachment resolution failed", "err", attErr)
-			writeAttachmentError(w, http.StatusBadRequest, "invalid_attachments", attErr.Error())
+			writeAttachmentError(w, http.StatusBadRequest, ErrCodeInvalidAttachments, attErr.Error())
 			return
 		}
 
@@ -395,6 +437,7 @@ func (p *Proxy) handleSendUserCascadeMessage(w http.ResponseWriter, r *http.Requ
 		// upstream so a bad image cannot poison subsequent turns in the conversation.
 		if imgErr := validateInlineMediaImages(rawMap); imgErr != nil {
 			slog.Warn("[Proxy] SendUserCascadeMessage rejected invalid inline image", "cascadeId", shortCascadeID(cascadeID), "err", imgErr)
+			w.Header().Set(HeaderMgyError, ErrCodeInvalidImage)
 			writeJSONError(w, imgErr.Error(), http.StatusBadRequest)
 			return
 		}
@@ -412,6 +455,7 @@ func (p *Proxy) handleSendUserCascadeMessage(w http.ResponseWriter, r *http.Requ
 		slashApplied, slashErr := p.expandSlashCommands(r.Context(), rawMap)
 		if slashErr != nil {
 			slog.Warn("[Proxy] SendUserCascadeMessage slash command rejected", "err", slashErr)
+			w.Header().Set(HeaderMgyError, ErrCodeInvalidSlashCommand)
 			writeJSONError(w, slashErr.Error(), http.StatusBadRequest)
 			return
 		}
@@ -424,7 +468,7 @@ func (p *Proxy) handleSendUserCascadeMessage(w http.ResponseWriter, r *http.Requ
 		}
 
 		// Normalize `@` contextItems into native TextOrScopeItem items[]
-		appendNormalizedContextItems(rawMap)
+		contextItemsApplied := appendNormalizedContextItems(rawMap)
 
 		// Short-window idempotency check: prevent duplicate triggers within 15 seconds
 		// PERF: use streaming hasher to avoid full string copy for sha256
@@ -437,11 +481,14 @@ func (p *Proxy) handleSendUserCascadeMessage(w http.ResponseWriter, r *http.Requ
 						contentHasher.Write([]byte(t))
 						contentLen += len(t)
 					}
-				}
-				if itemMap, ok := it.(map[string]interface{}); ok {
 					if name, _, isSlash := slashCommandName(itemMap); isSlash && name != "" {
 						contentHasher.Write([]byte("/" + name))
 						contentLen += len(name) + 1
+					} else if scopeObj, ok := itemMap["item"].(map[string]interface{}); ok && len(scopeObj) > 0 {
+						if sb, err := json.Marshal(scopeObj); err == nil {
+							contentHasher.Write(sb)
+							contentLen += len(sb)
+						}
 					}
 				}
 			}
@@ -522,8 +569,9 @@ func (p *Proxy) handleSendUserCascadeMessage(w http.ResponseWriter, r *http.Requ
 		// unmarshal→modify→remarshal which is expensive for large payloads.
 		_, hasModel := rawMap["model"]
 		_, hasCfgRaw := rawMap["cascadeConfigRaw"]
+		_, hasCascadeCfg := rawMap["cascadeConfig"]
 		_, hasText := rawMap["text"]
-		needsModification := targetModel != "" || hasModel || hasCfgRaw || hasText || attachmentsApplied || slashApplied || clientIDApplied || tagApplied || imagesDropped
+		needsModification := targetModel != "" || hasModel || hasCfgRaw || hasCascadeCfg || hasText || attachmentsApplied || slashApplied || clientIDApplied || tagApplied || imagesDropped || contextItemsApplied
 
 		if !needsModification {
 			// No changes required — forward original bytes as-is.
@@ -560,7 +608,7 @@ func (p *Proxy) handleSendUserCascadeMessage(w http.ResponseWriter, r *http.Requ
 			var preExistingCfgObj interface{}
 			if len(configToUse) > 0 {
 				if err := json.Unmarshal(configToUse, &preExistingCfgObj); err == nil {
-					if cascadeConfigHasPlanExecute(preExistingCfgObj) {
+					if cascadeConfigHasPlanExecute(preExistingCfgObj) || cascadeConfigHasPlanExecuteMixin(preExistingCfgObj) {
 						wasPlanExecute = true
 					}
 				}
@@ -626,18 +674,30 @@ func (p *Proxy) handleSendUserCascadeMessage(w http.ResponseWriter, r *http.Requ
 			}
 
 			nowPlanExecute := cascadeConfigHasPlanExecute(rawMap["cascadeConfig"])
+			syncedVal, hasSynced := GetCascadePlanExecuteSynced(cascadeID)
 			if nowPlanExecute {
 				SetCascadePlanExecute(cascadeID, true)
-				if !wasPlanExecute && cascadeID != "" && port > 0 {
-					p.setCascadePlanExecuteAnnotation(cascadeID, port, token, true)
+				needsEnableSync := !wasPlanExecute || !hasSynced || !syncedVal
+				if needsEnableSync && cascadeID != "" && port > 0 {
+					if p.setCascadePlanExecuteAnnotation(cascadeID, port, token, true) {
+						SetCascadePlanExecuteSynced(cascadeID, true)
+					}
 				}
-			} else if wasPlanExecute {
-				// Explicitly disable Plan & Execute when transitioning a Plan & Execute cascade
-				// back to a non-Orchestrator model so upstream stops constructing plan_mode_* tools/hooks.
+			} else {
+				// Always explicitly disable Plan & Execute on non-Orchestrator turns so cascades
+				// created in Plan & Execute mode do not inherit StartCascade's planExecute=true
+				// on subsequent turns or after gateway restarts (matching official Web/Desktop).
 				clearOrchestratorAgentSpec(rawMap)
-				SetCascadePlanExecute(cascadeID, false)
-				if cascadeID != "" && port > 0 {
-					p.setCascadePlanExecuteAnnotation(cascadeID, port, token, false)
+				needsClearSync := wasPlanExecute || (hasSynced && syncedVal)
+				if needsClearSync {
+					if cascadeID != "" && port > 0 {
+						if p.setCascadePlanExecuteAnnotation(cascadeID, port, token, false) {
+							SetCascadePlanExecute(cascadeID, false)
+							SetCascadePlanExecuteSynced(cascadeID, false)
+						}
+					} else {
+						SetCascadePlanExecute(cascadeID, false)
+					}
 				}
 			}
 
@@ -654,6 +714,9 @@ func (p *Proxy) handleSendUserCascadeMessage(w http.ResponseWriter, r *http.Requ
 		}
 	}
 
+	if cascadeID == "" && len(bodyBytes) > 0 {
+		cascadeID = extractCascadeIDFromBinaryBody(bodyBytes)
+	}
 	if verboseRPC {
 		slog.Info("[Proxy] SendUserCascadeMessage", "cascadeId", shortCascadeID(cascadeID), "payloadLen", len(bodyBytes))
 	} else {
@@ -694,6 +757,7 @@ func (p *Proxy) handleSendUserCascadeMessage(w http.ResponseWriter, r *http.Requ
 		if supersedesMsgID != "" || supersedesClientID != "" {
 			p.cleanupSupersededQueuedMessage(cascadeID, supersedesMsgID, supersedesClientID, port, token)
 		}
+		p.MarkDraftSent(cascadeID, draftScopeKey)
 		p.notifyStreamTouch(cascadeID)
 	}
 	if rw.statusCode >= 200 && rw.statusCode < 300 {
@@ -710,15 +774,16 @@ func (p *Proxy) handleSendUserCascadeMessage(w http.ResponseWriter, r *http.Requ
 			slog.Info("[Proxy] SendUserCascadeMessage upstream success", "status", rw.statusCode, "bodyLen", len(respBody))
 		}
 	} else {
+		annotateUpstreamErrorHeader(w.Header(), rw.statusCode, respBody)
 		w.WriteHeader(rw.statusCode)
 		w.Write(respBody)
 		slog.Warn("⚠️  [Proxy] SendUserCascadeMessage upstream error", "status", rw.statusCode, "body", string(respBody))
 	}
 }
 
-func (p *Proxy) setCascadePlanExecuteAnnotation(cascadeID string, port int, token string, enabled bool) {
+func (p *Proxy) setCascadePlanExecuteAnnotation(cascadeID string, port int, token string, enabled bool) bool {
 	if cascadeID == "" || port == 0 || p.shortClient == nil {
-		return
+		return false
 	}
 	payload, err := json.Marshal(map[string]interface{}{
 		"cascadeId":        cascadeID,
@@ -728,23 +793,34 @@ func (p *Proxy) setCascadePlanExecuteAnnotation(cascadeID string, port int, toke
 		},
 	})
 	if err != nil {
-		return
+		return false
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	annURL := fmt.Sprintf("https://127.0.0.1:%d/exa.language_server_pb.LanguageServerService/UpdateConversationAnnotations", port)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, annURL, bytes.NewReader(payload))
 	if err != nil {
-		return
+		return false
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Connect-Protocol-Version", "1")
 	if token != "" {
 		req.Header.Set("x-codeium-csrf-token", token)
 	}
-	if resp, err := p.shortClient.Do(req); err == nil {
-		resp.Body.Close()
+	resp, err := p.shortClient.Do(req)
+	if err != nil {
+		slog.Warn("[Proxy] UpdateConversationAnnotations(planExecute) failed (will retry on next turn)",
+			"cascadeId", shortCascadeID(cascadeID), "enabled", enabled, "err", err)
+		return false
 	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		slog.Warn("[Proxy] UpdateConversationAnnotations(planExecute) returned non-2xx (will retry on next turn)",
+			"cascadeId", shortCascadeID(cascadeID), "enabled", enabled, "status", resp.StatusCode)
+		return false
+	}
+	return true
 }
 
 func (p *Proxy) handleJetboxWriteState(w http.ResponseWriter, r *http.Request, rp http.Handler, reqPath string) {
@@ -946,6 +1022,7 @@ func (p *Proxy) handleDeleteCascadeTrajectory(w http.ResponseWriter, r *http.Req
 		if isSafeCascadeID {
 			RecordDeletedCascade(reqData.CascadeID)
 			ClearTrajectoryCache(reqData.CascadeID)
+			p.summariesHub.DeleteEntry(reqData.CascadeID)
 			p.notifySideQuestionDeleted(reqData.CascadeID)
 			// Clean up local files only after upstream confirms deletion.
 			cockpit.ArchiveConversationTokens(reqData.CascadeID)
@@ -1113,6 +1190,8 @@ func (p *Proxy) handleUpdateConversationAnnotations(w http.ResponseWriter, r *ht
 					writeAnnotationPinned(cid, *payload.Annotations.Pinned)
 				}
 			}
+			p.SyncPinnedConversationFromAnnotation(activeIDs, *payload.Annotations.Pinned)
+			p.invalidateAllTrajectories()
 		}
 
 		if payload.Annotations.Archived != nil {

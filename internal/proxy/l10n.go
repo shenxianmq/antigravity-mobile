@@ -25,6 +25,8 @@ import (
 
 var reDisposeGC = regexp.MustCompile(`(this\._disposeEntry\([a-zA-Z0-9_$]+\)\s*\}\s*,\s*)(?:3E4|30000)(\s*\))`)
 var reOnboardingFeature = regexp.MustCompile(`onboarding:\{feature:\{enabled:!0,screens:\[[^\]]*\]\}`)
+var reOnboardingNeedCheck = regexp.MustCompile(`\b([a-zA-Z0-9_$]+)=![a-zA-Z0-9_$]+\?\.length\|\|[a-zA-Z0-9_$]+\.includes\(2\)`)
+var reHasOnboardingScreens = regexp.MustCompile(`hasOnboardingScreens:[a-zA-Z0-9_$]+`)
 var reGoogleFontsImport = regexp.MustCompile(`@import\s+url\(\s*(?:'https://fonts\.googleapis\.com/[^'\r\n]*'|"https://fonts\.googleapis\.com/[^"\r\n]*"|\\'https://fonts\.googleapis\.com/[^'\r\n]*\\'|\\"https://fonts\.googleapis\.com/[^"\r\n]*\\"|https://fonts\.googleapis\.com/[^)\s\r\n]*)\s*\)\s*;?`)
 
 // Anti-flicker patches for Desktop Web conversation switching (language-independent):
@@ -62,7 +64,7 @@ var uiKeyExact = map[string]bool{
 	"placeholder": true, "description": true, "subtitle": true, "detail": true,
 	"alt": true, "header": true, "heading": true, "caption": true, "hint": true,
 	"message": true, "emptyMessage": true, `"aria-label"`: true, "ariaLabel": true,
-	"linkLabel": true, "deleteTitle": true, "buttonText": true,
+	"linkLabel": true, "deleteTitle": true, "buttonText": true, "mainContent": true,
 	"content": true, "error": true, "reason": true, "prefix": true, "displayName": true,
 }
 
@@ -185,6 +187,24 @@ func literalContext(data []byte, start, end int) literalCtx {
 	return c
 }
 
+// isObjectPropertyKey reports whether the double-quoted literal at data[start:end+1] is
+// a JS object literal property key (`{"Key": value}` or `, "Key": value}`).
+// Distinguishes object keys from ternary branches (`c?"Key":x`) and `case "Key":`.
+func isObjectPropertyKey(data []byte, start, end int) bool {
+	j := end + 1
+	for j < len(data) && (data[j] == ' ' || data[j] == '\t' || data[j] == '\n' || data[j] == '\r') {
+		j++
+	}
+	if j >= len(data) || data[j] != ':' {
+		return false
+	}
+	i := start - 1
+	for i >= 0 && (data[i] == ' ' || data[i] == '\t' || data[i] == '\n' || data[i] == '\r') {
+		i--
+	}
+	return i >= 0 && (data[i] == '{' || data[i] == ',')
+}
+
 // translateLiteral returns the translation for the literal content at data[start:end+1].
 func translateLiteral(data []byte, start, end int) (string, bool) {
 	content := data[start+1 : end]
@@ -204,9 +224,9 @@ func translateLiteral(data []byte, start, end int) (string, bool) {
 	if ctx.call {
 		return "", false
 	}
-	// Legacy anywhere-rules also translate ===/case operands: the settings navigation uses
-	// its titles as ids, so both sides must be translated consistently.
-	if inAny {
+	// Legacy anywhere-rules also translate ===/case operands (settings navigation uses its
+	// titles as ids), but NEVER rewrite object-literal property keys (`{"Key": ...}`).
+	if inAny && !isObjectPropertyKey(data, start, end) {
 		return zhAny, true
 	}
 	if ctx.compare {
@@ -311,10 +331,10 @@ func PatchMainJS(data []byte) []byte {
 	// or before JetboxSubscribeToState sets agentOnboardingCompleted=2, TanStack router or the
 	// auth listener immediately redirects to `/onboarding?login=true` ("安全声明与数据使用"),
 	// where it gets trapped because `c.login` prevents automatic redirection back to `/`.
-	// Neutralizing `q = !1`, `hasOnboardingScreens: !1`, and disabling onboarding feature flags
-	// prevents any web redirection to /onboarding.
-	data = bytes.ReplaceAll(data, []byte("q=!p?.length||p.includes(2)"), []byte("q=!1"))
-	data = bytes.ReplaceAll(data, []byte("hasOnboardingScreens:f"), []byte("hasOnboardingScreens:!1"))
+	// Neutralizing `q = !1` / `p = !1`, `hasOnboardingScreens: !1`, and disabling onboarding
+	// feature flags prevents any web redirection to /onboarding across minified variable renames.
+	data = reOnboardingNeedCheck.ReplaceAll(data, []byte("${1}=!1"))
+	data = reHasOnboardingScreens.ReplaceAll(data, []byte("hasOnboardingScreens:!1"))
 	data = reOnboardingFeature.ReplaceAll(data, []byte("onboarding:{feature:{enabled:!1,screens:[]}"))
 
 	// Eliminate multi-flash & mid-screen layout jump when switching to long/active conversations.
@@ -326,7 +346,7 @@ func PatchMainJS(data []byte) []byte {
 	return data
 }
 
-// LocalizeMainJSForLang applies PatchMainJS and optional static UI localization for lang ("zh" | "zh-Hant" | "en" | "ja").
+// LocalizeMainJSForLang applies PatchMainJS and optional static UI localization for lang ("zh" | "zh-Hant" | "en" | "ja" | "tr").
 // English ("en") returns patched native upstream English without text rewriting.
 func LocalizeMainJSForLang(data []byte, lang string) []byte {
 	data = PatchMainJS(data)
@@ -344,6 +364,9 @@ func LocalizeMainJSForLang(data []byte, lang string) []byte {
 	case i18n.LangJa:
 		data = applyL10nPatchesJa(data)
 		return translateStringLiteralsJa(data)
+	case i18n.LangTr:
+		data = applyL10nPatchesTr(data)
+		return translateStringLiteralsTr(data)
 	default:
 		return data
 	}

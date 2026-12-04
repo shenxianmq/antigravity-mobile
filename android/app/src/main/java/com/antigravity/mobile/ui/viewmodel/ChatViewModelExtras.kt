@@ -106,6 +106,7 @@ fun ChatViewModel.switchDraftProject(project: com.antigravity.mobile.data.model.
         }
         p.saveLocalDraftSession(updated)
     }
+    draftSyncManager?.onLocalAttachmentChanged(state.cascadeId)
     viewModelScope.launch {
         refreshActionAvailability(changesSupported = false)
         refreshProjectTrust()
@@ -227,8 +228,17 @@ fun ChatViewModel.commitGit(message: String, paths: List<String>, push: Boolean)
             .onSuccess { res ->
                 val s = _uiState.value.gitSheet ?: return@onSuccess
                 _uiState.value = _uiState.value.copy(gitSheet = s.copy(isWorking = false, result = res))
+                if (res.pushError.isNullOrBlank()) {
+                    com.antigravity.mobile.data.service.AppReviewManager.recordHighValueDelight(
+                        com.antigravity.mobile.data.service.ReviewHighValueMoment.GIT_COMMIT_SUCCEEDED,
+                        deferUntilDismiss = true
+                    )
+                } else {
+                    com.antigravity.mobile.data.service.AppReviewManager.recordFriction()
+                }
             }
             .onFailure { err ->
+                com.antigravity.mobile.data.service.AppReviewManager.recordFriction()
                 val s = _uiState.value.gitSheet ?: return@onFailure
                 _uiState.value = _uiState.value.copy(
                     gitSheet = s.copy(isWorking = false, actionError = err.message ?: "提交失败".loc)
@@ -250,8 +260,13 @@ fun ChatViewModel.retryGitPush() {
                 _uiState.value = _uiState.value.copy(
                     gitSheet = s.copy(isWorking = false, result = s.result?.copy(pushed = true, pushError = null))
                 )
+                com.antigravity.mobile.data.service.AppReviewManager.recordHighValueDelight(
+                    com.antigravity.mobile.data.service.ReviewHighValueMoment.GIT_COMMIT_SUCCEEDED,
+                    deferUntilDismiss = true
+                )
             }
             .onFailure { err ->
+                com.antigravity.mobile.data.service.AppReviewManager.recordFriction()
                 val s = _uiState.value.gitSheet ?: return@onFailure
                 _uiState.value = _uiState.value.copy(
                     gitSheet = s.copy(isWorking = false, actionError = err.message ?: "推送失败".loc)
@@ -262,6 +277,7 @@ fun ChatViewModel.retryGitPush() {
 
 fun ChatViewModel.closeGitSheet() {
     _uiState.value = _uiState.value.copy(gitSheet = null)
+    com.antigravity.mobile.data.service.AppReviewManager.flushPendingPromptIfReady()
 }
 
 /** 回退到「让 Agent 来提交」：保留原有行为，适合需要 Agent 理解改动并写提交信息的场景。 */
@@ -300,18 +316,58 @@ fun ChatViewModel.exportMarkdown(onReady: (title: String, markdown: String) -> U
 
 // region 斜杠命令
 
-/** 首次键入 "/" 时懒加载命令列表；已加载或正在加载时什么都不做。失败后下次键入 "/" 会重试。 */
+private data class SlashCommandFetchScope(
+    val key: String,
+    val cascadeId: String? = null,
+    val workspaceUri: String? = null,
+    val projectId: String? = null
+)
+
+private fun ChatViewModel.currentSlashCommandScope(): SlashCommandFetchScope {
+    val cid = _uiState.value.cascadeId
+    if (cid.isNotBlank() && !cid.startsWith("local_draft_") && !cid.startsWith("draft_")) {
+        return SlashCommandFetchScope(key = "c:$cid", cascadeId = cid)
+    }
+    val proj = currentDraftProject
+    if (proj != null && !proj.isPureChat) {
+        val pid = proj.rawId?.takeIf { it.isNotBlank() }
+        val uri = proj.uri.takeIf { it.isNotBlank() }
+        if (pid != null || uri != null) {
+            return SlashCommandFetchScope(key = "d:${pid ?: uri}", workspaceUri = uri, projectId = pid)
+        }
+    }
+    return SlashCommandFetchScope(key = "global")
+}
+
+/** 首次键入 "/" 或切换不同节点会话时按当前会话/工作区作用域懒加载命令列表；多机 Hub 下自动命中目标节点技能。 */
 fun ChatViewModel.ensureSlashCommands() {
     val st = _uiState.value
-    if (st.slashCommands.isNotEmpty() || st.isLoadingSlashCommands) return
+    val scope = currentSlashCommandScope()
+    if (slashCommandsLoadedScopeKey == scope.key && st.slashCommands.isNotEmpty()) return
+    if (st.isLoadingSlashCommands && slashCommandsInFlightScopeKey == scope.key) return
+    slashCommandsInFlightScopeKey = scope.key
     _uiState.value = st.copy(isLoadingSlashCommands = true)
     viewModelScope.launch {
-        apiClient.getSlashCommands()
+        apiClient.getSlashCommands(
+            cascadeId = scope.cascadeId,
+            workspaceUri = scope.workspaceUri,
+            projectId = scope.projectId
+        )
             .onSuccess { list ->
-                _uiState.value = _uiState.value.copy(slashCommands = list, isLoadingSlashCommands = false)
+                if (currentSlashCommandScope().key == scope.key) {
+                    slashCommandsLoadedScopeKey = scope.key
+                    if (slashCommandsInFlightScopeKey == scope.key) slashCommandsInFlightScopeKey = ""
+                    _uiState.value = _uiState.value.copy(slashCommands = list, isLoadingSlashCommands = false)
+                } else if (slashCommandsInFlightScopeKey == scope.key) {
+                    slashCommandsInFlightScopeKey = ""
+                    _uiState.value = _uiState.value.copy(isLoadingSlashCommands = false)
+                }
             }
             .onFailure {
-                _uiState.value = _uiState.value.copy(isLoadingSlashCommands = false)
+                if (slashCommandsInFlightScopeKey == scope.key) {
+                    slashCommandsInFlightScopeKey = ""
+                    _uiState.value = _uiState.value.copy(isLoadingSlashCommands = false)
+                }
             }
     }
 }
@@ -326,6 +382,19 @@ fun ChatViewModel.stripTrailingSlashQuery(cursorOffset: Int? = null): Int {
 }
 
 /**
+ * 追加 Workflow 模板到当前输入文本（已有正文时自动先加入换行符再追加），并持久化草稿；
+ * 返回本次追加模板的起始字符偏移，便于仅在新追加片段中定位首个 `[占位符]`。
+ */
+fun ChatViewModel.appendWorkflowTemplate(templatePrompt: String): Int {
+    val (merged, insertedStart) = com.antigravity.mobile.data.model.WorkflowTemplateDefaults.appendToInput(
+        existing = _inputText.value,
+        templatePrompt = templatePrompt
+    )
+    onInputTextChanged(merged)
+    return insertedStart
+}
+
+/**
  * 选中/反选命令：仅剥离光标处正在输入的 "/xx"，完整保留前后正文；支持叠加多个有序命令。
  * `/btw` 与主会话命令互斥，选中时独立占位，选中其他命令时自动清掉 `/btw`。
  * 返回剥离后的新光标位置，便于输入栏就地还原光标。
@@ -334,7 +403,6 @@ fun ChatViewModel.selectSlashCommand(command: SlashCommandOption, cursorOffset: 
     val currentText = _inputText.value
     val targetCursor = cursorOffset ?: currentText.length
     val (cleaned, nextCursor) = com.antigravity.mobile.data.model.SlashCommandFilter.stripQuery(currentText, targetCursor)
-    _inputText.value = cleaned
     val current = _uiState.value.selectedSlashCommands
     val updated = if (command.name.equals("btw", ignoreCase = true)) {
         if (current.size == 1 && current[0].name.equals("btw", ignoreCase = true)) {
@@ -354,6 +422,13 @@ fun ChatViewModel.selectSlashCommand(command: SlashCommandOption, cursorOffset: 
         selectedSlashCommands = updated,
         focusInputTrigger = _uiState.value.focusInputTrigger + 1
     )
+    if (cleaned != currentText) {
+        _inputText.value = cleaned
+    }
+    val cid = _uiState.value.cascadeId
+    if (cid.startsWith("local_draft_")) {
+        saveDraftFor(targetCid = cid, text = cleaned)
+    }
     return nextCursor
 }
 
@@ -361,10 +436,18 @@ fun ChatViewModel.removeSlashCommand(command: SlashCommandOption) {
     _uiState.value = _uiState.value.copy(
         selectedSlashCommands = _uiState.value.selectedSlashCommands.filterNot { it.name == command.name }
     )
+    val cid = _uiState.value.cascadeId
+    if (cid.startsWith("local_draft_")) {
+        saveDraftFor(targetCid = cid, text = _inputText.value)
+    }
 }
 
 fun ChatViewModel.clearSlashCommands() {
     _uiState.value = _uiState.value.copy(selectedSlashCommands = emptyList())
+    val cid = _uiState.value.cascadeId
+    if (cid.startsWith("local_draft_")) {
+        saveDraftFor(targetCid = cid, text = _inputText.value)
+    }
 }
 
 // endregion

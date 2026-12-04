@@ -424,6 +424,9 @@ func buildAutoSwitchAlert(lang, bucketKey, fromEmail, toEmail string, toRemPct f
 		case i18n.LangJa:
 			return fmt.Sprintf("アカウント自動切替 · %s", bucketTitle),
 				fmt.Sprintf("%s の枠が閾値以下になったため、%s（残り %.0f%%）へ自動切替しました。", fromEmail, toEmail, toRemPct)
+		case i18n.LangTr:
+			return fmt.Sprintf("Hesap Otomatik Değiştirildi · %s", bucketTitle),
+				fmt.Sprintf("%s kotası eşiğin altına düştü; boşta iken %s hesabına geçildi (%%%.0f kalan).", fromEmail, toEmail, toRemPct)
 		default:
 			return fmt.Sprintf("Switched Account · %s", bucketTitle),
 				fmt.Sprintf("Quota dropped below threshold on %s; switched cleanly to %s (%.0f%% remaining).", fromEmail, toEmail, toRemPct)
@@ -493,7 +496,7 @@ func EvaluateAutoSwitch(resp *CockpitQuotaResponse, liveEmail string, rt AutoSwi
 	}
 
 	metric := quotaMetricForBucketKey(cur, cfg.TargetBucket)
-	if metric == nil {
+	if metric == nil || metric.IsPlaceholder || metric.IsCachedFallback {
 		defaultAutoSwitch.status.State = "watching"
 		defaultAutoSwitch.status.Reason = "target_bucket_missing"
 		defaultAutoSwitch.debounceKey = ""

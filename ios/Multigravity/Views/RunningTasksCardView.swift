@@ -57,7 +57,7 @@ public struct RunningTasksCardView: View {
     @State private var expandedCommandIds: Set<String> = []
     @State private var copiedCommandId: String? = nil
     @State private var showTerminalPanel: Bool = false
-    @State private var pendingStopDaemonTask: RunningTaskItem? = nil
+    @State private var pendingStopTask: RunningTaskItem? = nil
     @State private var translatedTaskTitles: [String: String] = [:]
     
     public init(
@@ -122,8 +122,8 @@ public struct RunningTasksCardView: View {
                 } else if items.count == 1, let singleTask = items.first {
                     Button(action: {
                         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                        if singleTask.isDaemon == true {
-                            pendingStopDaemonTask = singleTask
+                        if singleTask.isDaemon == true || settings.confirmBeforeStop {
+                            pendingStopTask = singleTask
                         } else {
                             onStop(singleTask)
                         }
@@ -229,24 +229,28 @@ public struct RunningTasksCardView: View {
             }
         }
         .confirmationDialog(
-            "停止常驻服务？",
+            pendingStopTask?.isDaemon == true ? String(localized: "停止常驻服务？") : String(localized: "停止后台任务？"),
             isPresented: Binding(
-                get: { pendingStopDaemonTask != nil },
-                set: { if !$0 { pendingStopDaemonTask = nil } }
+                get: { pendingStopTask != nil },
+                set: { if !$0 { pendingStopTask = nil } }
             ),
             titleVisibility: .visible,
-            presenting: pendingStopDaemonTask
+            presenting: pendingStopTask
         ) { item in
-            Button("停止服务", role: .destructive) {
+            Button(item.isDaemon == true ? String(localized: "停止服务") : String(localized: "确认停止"), role: .destructive) {
                 onStop(item)
-                pendingStopDaemonTask = nil
+                pendingStopTask = nil
             }
             Button("取消", role: .cancel) {
-                pendingStopDaemonTask = nil
+                pendingStopTask = nil
             }
         } message: { item in
             let title = item.toolSummary ?? item.toolAction ?? ToolLocalization.localizedName(for: item.toolName)
-            Text("「\(title)」为常驻服务任务，终止后对应本地端口或开发服务将下线。")
+            if item.isDaemon == true {
+                Text("「\(title)」为常驻服务任务，终止后对应本地端口或开发服务将下线。")
+            } else {
+                Text("确定要终止「\(title)」吗？")
+            }
         }
     }
     
@@ -296,8 +300,8 @@ public struct RunningTasksCardView: View {
                 // Stop Task Button
                 Button(action: {
                     UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                    if item.isDaemon == true {
-                        pendingStopDaemonTask = item
+                    if item.isDaemon == true || settings.confirmBeforeStop {
+                        pendingStopTask = item
                     } else {
                         onStop(item)
                     }
@@ -670,7 +674,7 @@ public struct ChatActivityFloatingHubView: View {
     @State private var isDeliverablesCollapsed: Bool = false
     @State private var expandedCommandIds: Set<String> = []
     @State private var copiedCommandId: String? = nil
-    @State private var pendingStopDaemonTask: RunningTaskItem? = nil
+    @State private var pendingStopTask: RunningTaskItem? = nil
     @State private var pendingStopSubagent: SubagentItem? = nil
     @State private var translatedLabels: [String: String] = [:]
     @State private var liveDiffStats: (files: Int, additions: Int, deletions: Int)? = nil
@@ -801,6 +805,14 @@ public struct ChatActivityFloatingHubView: View {
                 return "ターミナル \(taskCount)"
             }
             return "サブAgent \(activeSubCount)"
+        case .tr:
+            if taskCount > 0 && activeSubCount > 0 {
+                return "Görev \(taskCount) · Ajan \(activeSubCount)"
+            }
+            if taskCount > 0 {
+                return "Görev \(taskCount)"
+            }
+            return "Alt Ajan \(activeSubCount)"
         case .en:
             if taskCount > 0 && activeSubCount > 0 {
                 return "Tasks \(taskCount) · Agents \(activeSubCount)"
@@ -870,24 +882,28 @@ public struct ChatActivityFloatingHubView: View {
                 await refreshDiffStatsIfNeeded()
             }
             .confirmationDialog(
-                "停止常驻服务？",
+                pendingStopTask?.isDaemon == true ? String(localized: "停止常驻服务？") : String(localized: "停止后台任务？"),
                 isPresented: Binding(
-                    get: { pendingStopDaemonTask != nil },
-                    set: { if !$0 { pendingStopDaemonTask = nil } }
+                    get: { pendingStopTask != nil },
+                    set: { if !$0 { pendingStopTask = nil } }
                 ),
                 titleVisibility: .visible,
-                presenting: pendingStopDaemonTask
+                presenting: pendingStopTask
             ) { item in
-                Button("停止服务", role: .destructive) {
+                Button(item.isDaemon == true ? String(localized: "停止服务") : String(localized: "确认停止"), role: .destructive) {
                     onStopTask(item)
-                    pendingStopDaemonTask = nil
+                    pendingStopTask = nil
                 }
                 Button("取消", role: .cancel) {
-                    pendingStopDaemonTask = nil
+                    pendingStopTask = nil
                 }
             } message: { item in
                 let title = resolvedLabel(item.toolSummary ?? item.toolAction ?? ToolLocalization.localizedName(for: item.toolName))
-                Text("「\(title)」为常驻服务任务，终止后对应本地端口或开发服务将下线。")
+                if item.isDaemon == true {
+                    Text("「\(title)」为常驻服务任务，终止后对应本地端口或开发服务将下线。")
+                } else {
+                    Text("确定要终止「\(title)」吗？")
+                }
             }
             .confirmationDialog(
                 "关停子代理？",
@@ -1565,8 +1581,8 @@ public struct ChatActivityFloatingHubView: View {
 
                 Button {
                     UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                    if item.isDaemon == true {
-                        pendingStopDaemonTask = item
+                    if item.isDaemon == true || AppSettings.shared.confirmBeforeStop {
+                        pendingStopTask = item
                     } else {
                         onStopTask(item)
                     }
@@ -1838,13 +1854,33 @@ public enum SubagentTypeLocalizer {
         guard AppUILanguage.current != .en else { return raw }
         switch raw.lowercased() {
         case "browser":
-            return AppUILanguage.current == .ja ? "ブラウザ" : "浏览器"
+            switch AppUILanguage.current {
+            case .zhHant: return "瀏覽器"
+            case .ja: return "ブラウザ"
+            case .tr: return "Tarayıcı"
+            default: return "浏览器"
+            }
         case "research":
-            return AppUILanguage.current == .ja ? "調査" : "调研"
+            switch AppUILanguage.current {
+            case .zhHant: return "調研"
+            case .ja: return "調査"
+            case .tr: return "Araştırma"
+            default: return "调研"
+            }
         case "self":
-            return AppUILanguage.current == .ja ? "汎用" : "通用"
+            switch AppUILanguage.current {
+            case .zhHant: return "通用"
+            case .ja: return "汎用"
+            case .tr: return "Genel"
+            default: return "通用"
+            }
         case "image-generator", "image_generator":
-            return AppUILanguage.current == .ja ? "画像生成" : "图像"
+            switch AppUILanguage.current {
+            case .zhHant: return "圖像"
+            case .ja: return "画像生成"
+            case .tr: return "Görsel"
+            default: return "图像"
+            }
         default:
             return raw
         }

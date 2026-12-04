@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"hash/fnv"
 	"log/slog"
@@ -17,16 +18,34 @@ import (
 )
 
 const (
-	liveActivityMinRoutineInterval  = 30 * time.Second
-	liveActivityFailBaseBackoff     = 15 * time.Second
-	liveActivityFailMaxBackoff      = 5 * time.Minute
-	liveActivityStaleTTL            = 30 * time.Minute
-	liveActivityEndDismissDelaySec  = 15
-	maxLiveActivityCoalesceWorkers  = 4
+	liveActivityMinRoutineInterval   = 60 * time.Second
+	liveActivityFailBaseBackoff      = 15 * time.Second
+	liveActivityFailMaxBackoff       = 5 * time.Minute
+	liveActivityClientErrBaseBackoff = 2 * time.Minute
+	liveActivityClientErrMaxBackoff  = 30 * time.Minute
+	liveActivityStaleTTL             = 30 * time.Minute
+	liveActivityEndDismissDelaySec   = 15
+	maxLiveActivityCoalesceWorkers   = 4
 	// MaxLiveActivityCards caps concurrent Live Activity cards (WAITING_APPROVAL > most recently active).
 	MaxLiveActivityCards  = 3
 	liveActivityMemberTTL = 90 * time.Second
 )
+
+// isCriticalLiveActivityStatusTransition reports whether moving from prevStatus to nextStatus
+// requires bypassing routine throttling and foreground suppression. Routine flips between
+// active work states (RUNNING <-> TASK_RUNNING) are intentionally non-critical.
+func isCriticalLiveActivityStatusTransition(prevStatus, nextStatus string) bool {
+	if prevStatus == nextStatus {
+		return false
+	}
+	isRoutineWork := func(s string) bool {
+		return s == "RUNNING" || s == "TASK_RUNNING"
+	}
+	if isRoutineWork(prevStatus) && isRoutineWork(nextStatus) {
+		return false
+	}
+	return true
+}
 
 type liveActivityMember struct {
 	pending  bool
@@ -318,6 +337,10 @@ func isLiveActivityUntitledTitle(title string) bool {
 		t == "目前對話" ||
 		t == "無題のセッション" ||
 		t == "現在のセッション" ||
+		t == "Adsız Oturum" ||
+		t == "Adsız Sohbet" ||
+		t == "Mevcut Oturum" ||
+		t == "Yeni Sohbet" ||
 		strings.EqualFold(t, "Untitled") ||
 		strings.EqualFold(t, "Untitled Session") ||
 		strings.EqualFold(t, "Current Session") ||
@@ -328,7 +351,7 @@ func hasActiveProceed(details *proxy.TrajectoryDetails) bool {
 	return details != nil && details.CanProceed && !details.ProceedDismissed
 }
 
-// BuildContentStateForLang builds a compact (< 1.5 KB) LiveActivityContentState localized for lang ("zh"/"zh-Hant"/"en"/"ja").
+// BuildContentStateForLang builds a compact (< 1.5 KB) LiveActivityContentState localized for lang ("zh"/"zh-Hant"/"en"/"ja"/"tr").
 func BuildContentStateForLang(details *proxy.TrajectoryDetails, now time.Time, lang string) LiveActivityContentState {
 	resolvedLang := i18n.ResolveLang(lang)
 	title := strings.TrimSpace(SanitizePushText(details.Title))
@@ -487,10 +510,10 @@ func buildRedactedLatestActionForLang(details *proxy.TrajectoryDetails, blocking
 		if pi.ApprovalPreview != nil && pi.ApprovalPreview.RiskLevel == "high" && pi.Type != "ask_question" {
 			return msgRedactedLiveActivityHighRiskFor(resolvedLang)
 		}
-		return i18n.T4For(resolvedLang, "等待用户审批操作", "等待使用者審批操作", "Waiting for approval", "承認待ちです")
+		return i18n.T5For(resolvedLang, "等待用户审批操作", "等待使用者審批操作", "Waiting for approval", "承認待ちです", "Onay bekleniyor")
 	}
 	if hasActiveProceed(details) {
-		return i18n.T4For(resolvedLang, "方案待确认，可点击 Proceed", "方案待確認，可點擊 Proceed", "Plan ready — tap Proceed", "計画を確認して Proceed")
+		return i18n.T5For(resolvedLang, "方案待确认，可点击 Proceed", "方案待確認，可點擊 Proceed", "Plan ready — tap Proceed", "計画を確認して Proceed", "Plan hazır — Proceed'e dokunun")
 	}
 	if details.ActivePlan != nil && details.ActivePlan.TotalCount > 0 {
 		return fmt.Sprintf("%d/%d", details.ActivePlan.DoneCount, details.ActivePlan.TotalCount)
@@ -499,9 +522,9 @@ func buildRedactedLatestActionForLang(details *proxy.TrajectoryDetails, blocking
 		return msgRedactedLiveActivityRunningTasksFor(resolvedLang, blockingCount)
 	}
 	if details.TotalSteps > 0 {
-		return i18n.Sprintf4For(resolvedLang, "正在执行第 %d 步...", "正在執行第 %d 步...", "Running step %d...", "ステップ %d を実行中...", details.TotalSteps)
+		return i18n.Sprintf5For(resolvedLang, "正在执行第 %d 步...", "正在執行第 %d 步...", "Running step %d...", "ステップ %d を実行中...", "Adım %d çalışıyor...", details.TotalSteps)
 	}
-	return i18n.T4For(resolvedLang, "Agent 正在执行...", "Agent 正在執行...", "Agent is working...", "Agent が実行中...")
+	return i18n.T5For(resolvedLang, "Agent 正在执行...", "Agent 正在執行...", "Agent is working...", "Agent が実行中...", "Agent çalışıyor...")
 }
 
 func buildLatestActionSummaryForLang(details *proxy.TrajectoryDetails, activeTaskTitle, lang string) string {
@@ -513,12 +536,12 @@ func buildLatestActionSummaryForLang(details *proxy.TrajectoryDetails, activeTas
 			summary = strings.TrimSpace(SanitizePushText(pi.Title))
 		}
 		if summary == "" {
-			return i18n.T4For(resolvedLang, "等待用户审批操作", "等待使用者審批操作", "Waiting for approval", "承認待ちです")
+			return i18n.T5For(resolvedLang, "等待用户审批操作", "等待使用者審批操作", "Waiting for approval", "承認待ちです", "Onay bekleniyor")
 		}
-		return i18n.Sprintf4For(resolvedLang, "待审批: %s", "待審批: %s", "Approval: %s", "承認待ち: %s", truncateString(summary, 80))
+		return i18n.Sprintf5For(resolvedLang, "待审批: %s", "待審批: %s", "Approval: %s", "承認待ち: %s", "Onay: %s", truncateString(summary, 80))
 	}
 	if hasActiveProceed(details) {
-		return i18n.T4For(resolvedLang, "方案待确认，可点击 Proceed", "方案待確認，可點擊 Proceed", "Plan ready — tap Proceed", "計画を確認して Proceed")
+		return i18n.T5For(resolvedLang, "方案待确认，可点击 Proceed", "方案待確認，可點擊 Proceed", "Plan ready — tap Proceed", "計画を確認して Proceed", "Plan hazır — Proceed'e dokunun")
 	}
 	if activeTaskTitle != "" {
 		return activeTaskTitle
@@ -544,9 +567,9 @@ func buildLatestActionSummaryForLang(details *proxy.TrajectoryDetails, activeTas
 		}
 	}
 	if details.TotalSteps > 0 {
-		return i18n.Sprintf4For(resolvedLang, "正在执行第 %d 步...", "正在執行第 %d 步...", "Running step %d...", "ステップ %d を実行中...", details.TotalSteps)
+		return i18n.Sprintf5For(resolvedLang, "正在执行第 %d 步...", "正在執行第 %d 步...", "Running step %d...", "ステップ %d を実行中...", "Adım %d çalışıyor...", details.TotalSteps)
 	}
-	return i18n.T4For(resolvedLang, "Agent 正在执行...", "Agent 正在執行...", "Agent is working...", "Agent が実行中...")
+	return i18n.T5For(resolvedLang, "Agent 正在执行...", "Agent 正在執行...", "Agent is working...", "Agent が実行中...", "Agent çalışıyor...")
 }
 
 func buildPlanOrFocusSummary(details *proxy.TrajectoryDetails) string {
@@ -647,8 +670,8 @@ func (d *LiveActivityDispatcher) SyncFromDetails(ctx context.Context, details *p
 	}
 
 	isCriticalTransition := !exists ||
-		tr.lastStatus != baseState.Status ||
-		tr.lastPending != baseState.HasPendingAction
+		tr.lastPending != baseState.HasPendingAction ||
+		isCriticalLiveActivityStatusTransition(tr.lastStatus, baseState.Status)
 
 	// Pre-filter targets by backoff, push-to-start TTL, and routine throttle before running per-device translation.
 	var candidates []APNsLiveActivityTarget
@@ -754,6 +777,7 @@ func (d *LiveActivityDispatcher) SyncFromDetails(ctx context.Context, details *p
 		priority = 10
 	}
 
+	collapseID := liveActivityCollapseID(cascadeID)
 	for _, item := range prepared {
 		target := item.target
 		targetState := item.state
@@ -762,6 +786,7 @@ func (d *LiveActivityDispatcher) SyncFromDetails(ctx context.Context, details *p
 			Priority:     priority,
 			Timestamp:    now.Unix(),
 			StaleDate:    now.Add(liveActivityStaleTTL).Unix(),
+			CollapseID:   collapseID,
 			ContentState: targetState,
 		}
 		if target.IsStart {
@@ -769,6 +794,7 @@ func (d *LiveActivityDispatcher) SyncFromDetails(ctx context.Context, details *p
 			d.client.Store().MarkLiveActivityStarted(target.DeviceID, cascadeID, now)
 			req.Event = "start"
 			req.Priority = 10
+			req.CollapseID = ""
 			req.AttributesType = "AgentActivityAttributes"
 			d.mu.Lock()
 			gwID := d.gatewayID
@@ -813,9 +839,16 @@ func (d *LiveActivityDispatcher) SyncFromDetails(ctx context.Context, details *p
 				if shift > 4 {
 					shift = 4
 				}
-				backoff := liveActivityFailBaseBackoff * time.Duration(1<<shift)
-				if backoff > liveActivityFailMaxBackoff {
-					backoff = liveActivityFailMaxBackoff
+				baseBackoff := liveActivityFailBaseBackoff
+				maxBackoff := liveActivityFailMaxBackoff
+				var rej *apnsRejectedError
+				if errors.As(err, &rej) && rej.IsNonRateLimitClientError() {
+					baseBackoff = liveActivityClientErrBaseBackoff
+					maxBackoff = liveActivityClientErrMaxBackoff
+				}
+				backoff := baseBackoff * time.Duration(1<<shift)
+				if backoff > maxBackoff {
+					backoff = maxBackoff
 				}
 				curTr.retryAfter[target.DeviceID] = now.Add(backoff)
 			}
@@ -893,15 +926,15 @@ func (d *LiveActivityDispatcher) EndSessionImmediate(ctx context.Context, cascad
 func liveActivityEndSummary(lang, finalStatus string, quiet bool) string {
 	resolved := i18n.ResolveLang(lang)
 	if quiet {
-		return i18n.T4For(resolved, "已让位给需要处理的会话", "已讓位給需要處理的對話", "Yielded to a session needing attention", "対応が必要なセッションに切替え")
+		return i18n.T5For(resolved, "已让位给需要处理的会话", "已讓位給需要處理的對話", "Yielded to a session needing attention", "対応が必要なセッションに切替え", "Dikkat gereken oturuma geçildi")
 	}
 	switch finalStatus {
 	case "FAILED":
-		return i18n.T4For(resolved, "执行遇到错误", "執行遇到錯誤", "Execution error", "実行エラー")
+		return i18n.T5For(resolved, "执行遇到错误", "執行遇到錯誤", "Execution error", "実行エラー", "Çalıştırma hatası")
 	case "CANCELLED":
-		return i18n.T4For(resolved, "任务已终止", "任務已終止", "Task stopped", "タスク停止")
+		return i18n.T5For(resolved, "任务已终止", "任務已終止", "Task stopped", "タスク停止", "Görev durduruldu")
 	default:
-		return i18n.T4For(resolved, "任务已完成", "任務已完成", "Task completed", "タスク完了")
+		return i18n.T5For(resolved, "任务已完成", "任務已完成", "Task completed", "タスク完了", "Görev tamamlandı")
 	}
 }
 
@@ -951,6 +984,7 @@ func (d *LiveActivityDispatcher) sendEndWithDismissDelay(ctx context.Context, ca
 			Priority:      10,
 			Timestamp:     now.Unix(),
 			DismissalDate: now.Add(dismissDelay).Unix(),
+			CollapseID:    liveActivityCollapseID(cascadeID),
 			ContentState:  finalState,
 		}
 		if err := d.client.SendLiveActivity(ctx, target, req); err != nil {
@@ -983,6 +1017,18 @@ func (d *LiveActivityDispatcher) CleanupStaleTracks(maxAge time.Duration) {
 			delete(d.endedAt, cid)
 		}
 	}
+}
+
+func liveActivityCollapseID(cascadeID string) string {
+	clean := strings.TrimSpace(cascadeID)
+	if clean == "" {
+		return ""
+	}
+	id := "la-" + clean
+	if len(id) > 64 {
+		return id[:64]
+	}
+	return id
 }
 
 func hashContentState(s LiveActivityContentState) string {

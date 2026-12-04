@@ -20,17 +20,14 @@ extension APIClient {
     internal func decodeFetchMessagesResult(from data: Data, baseURL: URL) throws -> FetchMessagesResult {
         let decoded = try JSONDecoder().decode(PaginatedMessagesResponse.self, from: data)
         let chatMessages = (decoded.messages ?? []).map { item -> ChatMessage in
-            let sender: ChatMessage.MessageSender = {
-                switch item.type {
-                case "user": return .user
-                case "agent": return .agent
-                case "error": return .error
-                case "subagent": return .subagent
-                case "workflow": return .workflow
-                case "step_plan": return .stepPlan
-                default: return .toolBatch(count: item.toolCount ?? 1, tools: item.toolNames ?? [])
-                }
-            }()
+            let sender = ChatMessage.MessageSender.resolve(
+                type: item.type,
+                text: item.text,
+                artifacts: item.artifacts,
+                toolCount: item.toolCount,
+                toolNames: item.toolNames,
+                toolDetails: item.toolDetails
+            )
 
             let imgDataList = (item.media ?? []).compactMap { Data(base64Encoded: $0) }
 

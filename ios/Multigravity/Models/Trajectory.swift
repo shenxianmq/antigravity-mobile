@@ -480,8 +480,9 @@ public struct SendUserCascadeMessageRequest: Codable, Sendable {
     public let deliveryStrategy: Int?
     public let attachments: [AttachmentRef]?
     public let contextItems: [ContextMentionItem]?
+    public let draftScopeKey: String?
     
-    public init(cascadeId: String, text: String, model: String? = nil, images: [ImageDataPayload]? = nil, media: [MediaDataPayload]? = nil, deliveryStrategy: Int? = nil, cascadeConfigRaw: String? = nil, attachments: [AttachmentRef]? = nil, slashCommands: [String]? = nil, contextItems: [ContextMentionItem]? = nil) {
+    public init(cascadeId: String, text: String, model: String? = nil, images: [ImageDataPayload]? = nil, media: [MediaDataPayload]? = nil, deliveryStrategy: Int? = nil, cascadeConfigRaw: String? = nil, attachments: [AttachmentRef]? = nil, slashCommands: [String]? = nil, contextItems: [ContextMentionItem]? = nil, draftScopeKey: String? = nil) {
         self.cascadeId = cascadeId
         self.model = model
         let cleanSlashes = (slashCommands ?? [])
@@ -511,9 +512,11 @@ public struct SendUserCascadeMessageRequest: Codable, Sendable {
         self.deliveryStrategy = deliveryStrategy
         self.attachments = attachments
         self.contextItems = (contextItems?.isEmpty == false) ? contextItems : nil
+        let trimmedScope = draftScopeKey?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.draftScopeKey = (trimmedScope?.isEmpty == false) ? trimmedScope : nil
     }
     
-    public init(cascadeId: String, items: [SendItem] = [], model: String? = nil, images: [ImageDataPayload]? = nil, media: [MediaDataPayload]? = nil, deliveryStrategy: Int? = nil, cascadeConfigRaw: String? = nil, artifactComments: [ArtifactCommentPayload]? = nil, contextItems: [ContextMentionItem]? = nil) {
+    public init(cascadeId: String, items: [SendItem] = [], model: String? = nil, images: [ImageDataPayload]? = nil, media: [MediaDataPayload]? = nil, deliveryStrategy: Int? = nil, cascadeConfigRaw: String? = nil, artifactComments: [ArtifactCommentPayload]? = nil, contextItems: [ContextMentionItem]? = nil, draftScopeKey: String? = nil) {
         self.cascadeId = cascadeId
         self.model = model
         self.items = items
@@ -524,6 +527,8 @@ public struct SendUserCascadeMessageRequest: Codable, Sendable {
         self.deliveryStrategy = deliveryStrategy
         self.attachments = nil
         self.contextItems = (contextItems?.isEmpty == false) ? contextItems : nil
+        let trimmedScope = draftScopeKey?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.draftScopeKey = (trimmedScope?.isEmpty == false) ? trimmedScope : nil
     }
 }
 
@@ -767,6 +772,40 @@ public struct ChatMessage: Identifiable, Hashable, Sendable, Codable {
         case subagent
         case workflow
         case stepPlan
+
+        /// Single source of truth for resolving gateway message types across REST and stream payloads.
+        public static func resolve(
+            type: String,
+            text: String,
+            artifacts: [ArtifactItem]?,
+            toolCount: Int?,
+            toolNames: [String]?,
+            toolDetails: [ToolDetailItem]? = nil
+        ) -> MessageSender {
+            let resolvedToolCount = toolCount ?? max(toolDetails?.count ?? 0, toolNames?.count ?? 0)
+            switch type.lowercased() {
+            case "user":
+                return .user
+            case "agent":
+                return .agent
+            case "tools":
+                return .toolBatch(count: resolvedToolCount, tools: toolNames ?? [])
+            case "error":
+                return .error
+            case "subagent":
+                return .subagent
+            case "workflow":
+                return .workflow
+            case "step_plan", "stepplan":
+                return .stepPlan
+            default:
+                // Antigravity 2.37.0 parity: never swallow unknown/MCP App items that carry visible content or artifacts into a collapsed tool batch.
+                if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !(artifacts ?? []).isEmpty {
+                    return .agent
+                }
+                return .toolBatch(count: resolvedToolCount, tools: toolNames ?? [])
+            }
+        }
         
         private enum CodingKeys: String, CodingKey {
             case type, count, tools
@@ -935,6 +974,52 @@ public struct ChatMessage: Identifiable, Hashable, Sendable, Codable {
 
     public var isScheduledTaskPrompt: Bool {
         isScheduledTask == true
+    }
+
+    /// Self-heals cached `tools-*` messages that were briefly misclassified as `.agent`
+    /// when `case "tools":` was missing from REST decoding.
+    public func repairedFromLegacyToolMisclassification() -> ChatMessage {
+        guard isAgent,
+              id.hasPrefix("tools-"),
+              artifacts.isEmpty,
+              toolCount > 0
+                || !toolNames.isEmpty
+                || !(toolDetails?.isEmpty ?? true)
+                || !(thinking?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+                || !(thinkingBlocks?.isEmpty ?? true) else {
+            return self
+        }
+        let resolvedCount = max(toolCount, max(toolDetails?.count ?? 0, toolNames.count))
+        return ChatMessage(
+            id: id,
+            sender: .toolBatch(count: resolvedCount, tools: toolNames),
+            content: content,
+            thinking: thinking,
+            toolCount: resolvedCount,
+            toolNames: toolNames,
+            imageDataList: imageDataList,
+            imageUrls: imageUrls,
+            artifacts: artifacts,
+            stepIndex: stepIndex,
+            attemptCount: attemptCount,
+            maxAttempts: maxAttempts,
+            model: model,
+            modelName: modelName,
+            subagent: subagent,
+            workflow: workflow,
+            stepPlan: stepPlan,
+            focusText: focusText,
+            startedAt: startedAt,
+            timestamp: timestamp,
+            slashCommands: slashCommands,
+            clientMessageId: clientMessageId,
+            errorKind: errorKind,
+            isOverflow: isOverflow,
+            thinkingDuration: thinkingDuration,
+            thinkingBlocks: thinkingBlocks,
+            toolDetails: toolDetails,
+            isScheduledTask: isScheduledTask
+        )
     }
 
     public var localizedToolNames: [String] {

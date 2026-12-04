@@ -5,6 +5,7 @@
 
 (function () {
   const PERM_CHIP_STORAGE_KEY = "agy_show_input_bar_perm_chip";
+  const CONFIRM_STOP_STORAGE_KEY = "agy_confirm_before_stop";
   const PERM_WRENCH_SVG = `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"></path></svg>`;
   const PERM_BOLT_SVG = `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon></svg>`;
   const PERM_CHIP_ICONS = {
@@ -27,6 +28,16 @@
         return false;
       }
     })(),
+    confirmBeforeStop: (() => {
+      try {
+        return localStorage.getItem(CONFIRM_STOP_STORAGE_KEY) === "1";
+      } catch (_) {
+        return false;
+      }
+    })(),
+    shouldConfirmBeforeStop() {
+      return Boolean(this.confirmBeforeStop);
+    },
     permissionRequestGen: 0,
     contextItems: [], // Selected @ mentions for active draft
     mentionItems: [],
@@ -231,7 +242,7 @@
       const normalized = this.canonicalPermissionMode(modeOrPreset);
       if (normalized === "turbo") {
         const msg = tr("开启「全自动 (无沙箱)」后 Agent 将自动执行终端命令并访问工作区外文件（同步作用于桌面端全部会话）。确定开启吗？");
-        if (!confirm(msg)) {
+        if (!(await window.MgyDialog.confirm(msg, { destructive: true }))) {
           this.renderPermissionUI();
           return;
         }
@@ -273,7 +284,7 @@
       const normalized = raw ? this.canonicalPermissionMode(raw) : "";
       if (normalized === "turbo") {
         const msg = tr("开启当前会话的「全自动 (无沙箱)」后，Agent 在本会话中将自动执行终端命令并访问工作区外文件（仅影响当前会话，不影响其他会话）。确定开启吗？");
-        if (!confirm(msg)) return;
+        if (!(await window.MgyDialog.confirm(msg, { destructive: true }))) return;
       }
 
       if (this.isDraftConversation()) {
@@ -376,6 +387,10 @@
       const chipToggle = document.getElementById("settings-show-input-perm-chip");
       if (chipToggle) {
         chipToggle.checked = Boolean(this.showInputBarPermissionChip);
+      }
+      const confirmStopToggle = document.getElementById("settings-confirm-before-stop");
+      if (confirmStopToggle) {
+        confirmStopToggle.checked = Boolean(this.confirmBeforeStop);
       }
 
       // 3. Chat top-right tools button
@@ -491,6 +506,19 @@
             localStorage.setItem(PERM_CHIP_STORAGE_KEY, this.showInputBarPermissionChip ? "1" : "0");
           } catch (_) {}
           this.renderPermissionUI();
+          window.MgyUIPrefsSync?.patch?.({ showInputBarPermissionChip: this.showInputBarPermissionChip });
+        });
+      }
+
+      const confirmStopToggle = document.getElementById("settings-confirm-before-stop");
+      if (confirmStopToggle) {
+        confirmStopToggle.checked = Boolean(this.confirmBeforeStop);
+        confirmStopToggle.addEventListener("change", () => {
+          this.confirmBeforeStop = Boolean(confirmStopToggle.checked);
+          try {
+            localStorage.setItem(CONFIRM_STOP_STORAGE_KEY, this.confirmBeforeStop ? "1" : "0");
+          } catch (_) {}
+          window.MgyUIPrefsSync?.patch?.({ confirmBeforeStop: this.confirmBeforeStop });
         });
       }
 
@@ -714,6 +742,7 @@
               </div>
               <div class="p3-row-actions">
                 <button type="button" class="p3-mini-btn" data-mcp-oauth="${escapeHtml(name)}">OAuth</button>
+                <button type="button" class="p3-mini-btn danger" data-mcp-oauth-disconnect="${escapeHtml(name)}" title="断开 MCP OAuth 授权">断开</button>
                 <label class="wf-switch"><input type="checkbox" data-mcp-toggle="${escapeHtml(name)}" ${enabled ? "checked" : ""}><span class="wf-switch-slider"></span></label>
               </div>
             </div>`;
@@ -728,7 +757,8 @@
                 body: JSON.stringify({ serverName }),
               });
               const d = await r.json().catch(() => ({}));
-              if (d.ok || d.authUrl) {
+              const hasValidUrl = typeof d.authUrl === "string" && /^https?:\/\//i.test(d.authUrl.trim());
+              if (r.ok && hasValidUrl) {
                 window.Phase4?.openOAuthHybrid?.({
                   title: `MCP OAuth · ${serverName}`,
                   startResponse: d,
@@ -736,7 +766,35 @@
                   onCompleted: () => this.renderToolsTab(true),
                 });
               } else {
-                showToast?.(d.error || "该 MCP 服务无需或不支持 OAuth", 2600);
+                showToast?.(d.error || "服务器未返回授权链接，请稍后重试", 2800);
+              }
+            });
+          });
+          body.querySelectorAll("[data-mcp-oauth-disconnect]").forEach((btn) => {
+            btn.addEventListener("click", async () => {
+              const tr = (s) => (typeof t === "function" ? t(s) : s);
+              const serverName = btn.getAttribute("data-mcp-oauth-disconnect");
+              if (!serverName) return;
+              const ok = window.MgyDialog
+                ? await window.MgyDialog.confirm(tr(`确定断开「${serverName}」的 MCP OAuth 授权吗？`), { title: tr("断开 MCP OAuth"), destructive: true })
+                : true;
+              if (!ok) return;
+              try {
+                const r = await fetch("/gateway/mcp/oauth/disconnect", {
+                  method: "POST",
+                  credentials: "same-origin",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({ serverName }),
+                });
+                const d = await r.json().catch(() => ({}));
+                if (r.ok && d.ok !== false) {
+                  showToast?.(tr(`已断开「${serverName}」的 OAuth 授权`));
+                  this.renderToolsTab(true);
+                } else {
+                  showToast?.(d.error || tr("断开 MCP OAuth 失败"), 2600);
+                }
+              } catch (err) {
+                showToast?.(tr("断开 MCP OAuth 失败: ") + (err?.message || ""), 2600);
               }
             });
           });
@@ -762,8 +820,12 @@
 
         if (this.toolsTab === "skills") {
           const wsUri = (typeof currentTrajectories === "object" && activeCascadeId && currentTrajectories[activeCascadeId]?.workspaceUris?.[0]) || "";
+          const slashParams = [];
+          if (typeof activeCascadeId !== "undefined" && activeCascadeId) slashParams.push(`cascadeId=${encodeURIComponent(activeCascadeId)}`);
+          if (wsUri) slashParams.push(`workspaceUri=${encodeURIComponent(wsUri)}`);
+          const slashUrl = "/gateway/slash-commands" + (slashParams.length ? `?${slashParams.join("&")}` : "");
           const [scRes, memRes] = await Promise.all([
-            fetch("/gateway/slash-commands"),
+            fetch(slashUrl),
             fetch("/gateway/memories" + (wsUri ? `?workspaceUri=${encodeURIComponent(wsUri)}` : "")),
           ]);
           const scData = await scRes.json().catch(() => ({}));
@@ -854,7 +916,7 @@
           body.querySelectorAll("[data-mem-del]").forEach((btn) => {
             btn.addEventListener("click", async () => {
               const item = this.memories[Number(btn.getAttribute("data-mem-del"))];
-              if (!item || !confirm(typeof t === "function" ? t(`确定删除「${item.title}」？`) : `确定删除「${item.title}」？`)) return;
+              if (!item || !(await window.MgyDialog.confirm(typeof t === "function" ? t(`确定删除「${item.title}」？`) : `确定删除「${item.title}」？`, { destructive: true }))) return;
               const r = await fetch("/gateway/memories", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
@@ -950,14 +1012,15 @@
                 body: JSON.stringify({ plugin, provider }),
               });
               const d = await r.json().catch(() => ({}));
-              if (d.ok || d.authUrl) {
+              const hasValidUrl = typeof d.authUrl === "string" && /^https?:\/\//i.test(d.authUrl.trim());
+              if (r.ok && hasValidUrl) {
                 window.Phase4?.openOAuthHybrid?.({
                   title: typeof t === "function" ? t(`${pv.name || provider} 登录`) : `${pv.name || provider} 登录`,
                   startResponse: d,
                   onCompleted: () => this.renderToolsTab(false),
                 });
               } else {
-                showToast?.(d.error || (typeof t === "function" ? t("发起登录失败") : "发起登录失败"), 2600);
+                showToast?.(d.error || (typeof t === "function" ? t("服务器未返回授权链接，请稍后重试") : "服务器未返回授权链接，请稍后重试"), 2800);
               }
             });
           });
@@ -967,11 +1030,16 @@
               if (!pv) return;
               const plugin = pv.plugin || (pv.id || "").split(":")[0] || "";
               const provider = pv.provider || ((pv.id || "").includes(":") ? pv.id.split(":").slice(1).join(":") : pv.id || pv.name);
-              await fetch("/gateway/plugins/auth/signout", {
+              const r = await fetch("/gateway/plugins/auth/signout", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({ plugin, provider }),
               });
+              if (!r.ok) {
+                const d = await r.json().catch(() => ({}));
+                showToast?.(d.error || (typeof t === "function" ? t("退出登录失败") : "退出登录失败"), 2600);
+                return;
+              }
               showToast?.(typeof t === "function" ? t("已退出登录") : "已退出登录");
               this.renderToolsTab(false);
             });
@@ -983,11 +1051,16 @@
               if (!pv || !accountId) return;
               const plugin = pv.plugin || (pv.id || "").split(":")[0] || "";
               const provider = pv.provider || ((pv.id || "").includes(":") ? pv.id.split(":").slice(1).join(":") : pv.id || pv.name);
-              await fetch("/gateway/plugins/auth/default", {
+              const r = await fetch("/gateway/plugins/auth/default", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({ plugin, provider, accountId }),
               });
+              if (!r.ok) {
+                const d = await r.json().catch(() => ({}));
+                showToast?.(d.error || (typeof t === "function" ? t("切换默认账号失败") : "切换默认账号失败"), 2600);
+                return;
+              }
               this.renderToolsTab(false);
             });
           });
@@ -995,7 +1068,7 @@
             btn.addEventListener("click", async () => {
               const pluginId = btn.getAttribute("data-plugin-del");
               const confirmMsg = typeof t === "function" ? t(`确定卸载插件「${pluginId}」？`) : `确定卸载插件「${pluginId}」？`;
-              if (!pluginId || !confirm(confirmMsg)) return;
+              if (!pluginId || !(await window.MgyDialog.confirm(confirmMsg, { destructive: true }))) return;
               const r = await fetch("/gateway/plugins/delete", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
@@ -1030,7 +1103,12 @@
             });
           });
           const installedIds = new Set(list.filter((pl) => pl.installed !== false).map((pl) => pl.id || pl.name));
-          window.Phase4?.renderMarketplaceSection?.(document.getElementById("p4-marketplace-mount"), installedIds, () => this.renderToolsTab(false));
+          window.Phase4?.renderMarketplaceSection?.(
+            document.getElementById("p4-marketplace-mount"),
+            installedIds,
+            () => this.renderToolsTab(false),
+            { marketplaceDisabled: Boolean(data.marketplaceDisabled) }
+          );
           return;
         }
 
@@ -1292,12 +1370,15 @@
             </div>
             <div class="p3-section-header" style="margin-top:16px;">全局后台任务 (${bgTasks.length})</div>
             <div class="p3-list">
-              ${bgTasks.map((tk) => `<div class="p3-row">
+              ${bgTasks.map((tk, idx) => `<div class="p3-row">
                 <div class="p3-row-main">
                   <div class="p3-row-title">${escapeHtml(tk.title || tk.toolName || tk.commandLine || "任务")}</div>
                   <div class="p3-row-sub">${escapeHtml(tk.commandLine || "")}</div>
                 </div>
-                ${tk.conversationId ? `<button type="button" class="p3-mini-btn" data-jump-cid="${escapeHtml(tk.conversationId)}">打开</button>` : ""}
+                <div class="p3-row-actions">
+                  <button type="button" class="p3-mini-btn" data-bg-log-idx="${idx}">日志</button>
+                  ${tk.conversationId ? `<button type="button" class="p3-mini-btn" data-jump-cid="${escapeHtml(tk.conversationId)}">打开</button>` : ""}
+                </div>
               </div>`).join("") || `<div class="p3-empty">暂无后台任务</div>`}
             </div>`;
 
@@ -1335,6 +1416,37 @@
               e.preventDefault();
               document.getElementById("p3-term-send")?.click();
             }
+          });
+          body.querySelectorAll("[data-bg-log-idx]").forEach((b) => {
+            b.addEventListener("click", async () => {
+              const tk = bgTasks[Number(b.getAttribute("data-bg-log-idx"))];
+              if (!tk) return;
+              const fetchLog = async () => {
+                const res = await fetch("/gateway/tasks/background/log", {
+                  method: "POST",
+                  credentials: "same-origin",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({
+                    taskId: tk.taskId || tk.id || "",
+                    conversationId: tk.conversationId || "",
+                    logUri: tk.logUri || "",
+                    maxBytes: 32768,
+                  }),
+                });
+                const d = await res.json().catch(() => ({}));
+                const tr = (s) => (typeof t === "function" ? t(s) : s);
+                if (!res.ok) return d.error || `HTTP ${res.status}`;
+                return d.content || d.log || tr("(暂无日志输出)");
+              };
+              const tr = (s) => (typeof t === "function" ? t(s) : s);
+              const viewer = window.MgyDialog?.viewerModal({
+                title: `${tr("后台任务日志")} · ${tk.title || tk.toolName || tk.taskId || tr("任务")}`,
+                initialText: tr("正在加载日志…"),
+                onRefresh: fetchLog,
+              });
+              const txt = await fetchLog().catch((e) => tr("加载失败: ") + (e?.message || ""));
+              viewer?.setText(txt);
+            });
           });
           body.querySelectorAll("[data-jump-cid]").forEach((b) => {
             b.addEventListener("click", () => {
@@ -1538,10 +1650,11 @@
       };
 
       const createDir = async () => {
-        const raw = prompt(
+        const raw = await window.MgyDialog.prompt(
           typeof t === "function"
             ? t(`在 ${state.currentDisplay || "~"} 下新建目录名称，或输入 ~/... 自定义路径：`)
-            : `在 ${state.currentDisplay || "~"} 下新建目录名称，或输入 ~/... 自定义路径：`
+            : `在 ${state.currentDisplay || "~"} 下新建目录名称，或输入 ~/... 自定义路径：`,
+          ""
         );
         if (!raw || !raw.trim()) return;
         const trimmed = raw.trim();
@@ -1941,7 +2054,7 @@
         row.addEventListener("click", () => st.actions.loadDirs(row.getAttribute("data-dir-enter")));
       });
       subEl.querySelectorAll("[data-sub-action]").forEach((btn) => {
-        btn.addEventListener("click", () => {
+        btn.addEventListener("click", async () => {
           const act = btn.getAttribute("data-sub-action");
           if (act === "back") {
             this.resetNewSheetSubView();
@@ -1958,7 +2071,7 @@
           } else if (act === "cancel-clone") {
             st.actions.cancelClone();
           } else if (act === "manual-path") {
-            const p = prompt(typeof t === "function" ? t("输入电脑本地目录路径 (如 ~/Projects/my-app)：") : "输入电脑本地目录路径 (如 ~/Projects/my-app)：", st.currentPath || "");
+            const p = await window.MgyDialog.prompt(typeof t === "function" ? t("输入电脑本地目录路径 (如 ~/Projects/my-app)：") : "输入电脑本地目录路径 (如 ~/Projects/my-app)：", st.currentPath || "");
             if (p && p.trim()) st.actions.addWorkspace(p.trim());
           } else if (act === "start-chat" && st.completedProject) {
             const proj = st.completedProject;
@@ -1991,28 +2104,51 @@
       let lpTimer = 0;
       let suppressNextClick = false;
 
-      const showProjectMenu = (card) => {
+      const showProjectMenu = async (card) => {
         const idx = Number(card.getAttribute("data-index"));
         const proj = Array.isArray(discoveredProjects) ? discoveredProjects[idx] : null;
         if (!proj) return;
-        const wsMenuPrompt = window.I18n?.isZhHant?.()
-          ? `工作區「${proj.name}」操作：\n1 = 在獨立 Git Worktree 開啟新對話\n2 = 設定工作區備註別名\n請輸入序號 (1 或 2)：`
-          : (window.I18n?.isZhHans?.()
-              ? `工作区「${proj.name}」操作：\n1 = 在独立 Git Worktree 开启新会话\n2 = 设置工作区备注别名\n请输入序号 (1 或 2)：`
-              : (window.I18n?.isJa?.()
-                  ? `ワークスペース「${proj.name}」の操作：\n1 = 独立した Git Worktree で新規会話を開始\n2 = ワークスペースのメモ・別名を設定\n番号を入力 (1 または 2)：`
-                  : `Workspace "${proj.name}" actions:\n1 = Start new chat in an isolated Git Worktree\n2 = Set workspace alias / note\nEnter choice (1 or 2):`));
-        const action = prompt(wsMenuPrompt);
-        if (action === "1") {
+        const _t = (s) => (typeof t === "function" ? t(s) : s);
+        const choice = window.MgyDialog
+          ? await window.MgyDialog.actionSheet({
+              title: proj.name,
+              subtitle: proj.path || proj.uri || "",
+              actions: [
+                { id: "worktree", label: _t("在独立 Git Worktree 开启新会话") },
+                { id: "alias", label: _t("设置工作区备注别名") },
+              ],
+            })
+          : null;
+        if (choice === "worktree") {
           this.createWorktreeSession(proj);
-        } else if (action === "2") {
-          const cur = this.workspaceNotes[proj.uri || proj.path] || "";
-          const note = prompt(typeof t === "function" ? t(`为「${proj.name}」设置备注 (留空清除)：`) : `为「${proj.name}」设置备注 (留空清除)：`, cur);
+        } else if (choice === "alias") {
+          const cur = proj.alias || this.workspaceNotes[proj.uri || proj.path] || "";
+          const note = window.MgyDialog
+            ? await window.MgyDialog.prompt(_t("留空将清除备注别名，自动同步至多端"), cur, {
+                title: _t(`为「${proj.name}」设置备注`),
+                placeholder: _t("输入别名或备注…"),
+              })
+            : null;
           if (note !== null) {
-            if (note.trim()) this.workspaceNotes[proj.uri || proj.path] = note.trim();
-            else delete this.workspaceNotes[proj.uri || proj.path];
-            localStorage.setItem("agy_workspace_notes", JSON.stringify(this.workspaceNotes));
-            renderNewProjectsList?.(discoveredProjects);
+            const trimmed = note.trim();
+            const targetPath = proj.path || proj.uri || "";
+            try {
+              const res = await fetch("/gateway/projects/alias", {
+                method: "POST",
+                credentials: "same-origin",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ path: targetPath, alias: trimmed }),
+              });
+              if (!res.ok) throw new Error(`HTTP ${res.status}`);
+              proj.alias = trimmed;
+              if (trimmed) this.workspaceNotes[proj.uri || proj.path] = trimmed;
+              else delete this.workspaceNotes[proj.uri || proj.path];
+              localStorage.setItem("agy_workspace_notes", JSON.stringify(this.workspaceNotes));
+              renderNewProjectsList?.(discoveredProjects);
+              showToast?.(trimmed ? _t("工作区别名已同步保存") : _t("已清除工作区别名"));
+            } catch (err) {
+              showToast?.(_t("保存工作区别名失败: ") + (err?.message || ""));
+            }
           }
         }
       };
@@ -2447,6 +2583,7 @@
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ query: query || "", cascadeId: activeCascadeId || "", workspaceUri: wsUri, limit: 25 }),
         });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = await res.json();
         if (reqSeq !== this._mentionReqSeq || !this.mentionOpen) return;
         const items = Array.isArray(data.items) ? data.items : [];
@@ -2467,7 +2604,11 @@
             if (item) this.selectMention(item);
           });
         });
-      } catch (_) {}
+      } catch (err) {
+        if (reqSeq !== this._mentionReqSeq || !this.mentionOpen) return;
+        const list = picker.querySelector(".p3-mention-list");
+        if (list) list.innerHTML = `<div class="p3-empty">${escapeHtml(err?.message ? `加载失败: ${err.message}` : "加载上下文失败，请重试")}</div>`;
+      }
     },
 
     selectMention(item) {
@@ -2549,6 +2690,19 @@
       this.contextItems = [];
       this.renderContextChips();
       return items;
+    },
+
+    restoreContextItems(items) {
+      if (!Array.isArray(items) || items.length === 0) return;
+      const existingKeys = new Set(this.contextItems.map((it) => `${it.type}:${it.value || it.uri || it.label}`));
+      for (const it of items) {
+        const key = `${it.type}:${it.value || it.uri || it.label}`;
+        if (!existingKeys.has(key)) {
+          existingKeys.add(key);
+          this.contextItems.push(it);
+        }
+      }
+      this.renderContextChips();
     },
 
     // --- 5. Suggested Responses (hides when input focused, drafting, or dismissed) ---
@@ -2772,6 +2926,8 @@
       if (!btn) return;
       let timer = 0;
       let holding = false;
+      let startX = 0;
+      let startY = 0;
 
       const canDictate = () => {
         const inputEl = document.getElementById("chat-input");
@@ -2780,16 +2936,29 @@
         return !hasText && !isRunning;
       };
 
-      btn.addEventListener("touchstart", () => {
+      btn.addEventListener("touchstart", (e) => {
         if (!canDictate()) return;
         holding = false;
+        const touch = e.touches && e.touches[0];
+        startX = touch ? touch.clientX : 0;
+        startY = touch ? touch.clientY : 0;
         timer = setTimeout(() => {
           holding = true;
           this.startDictation();
         }, 450);
       }, { passive: true });
+      btn.addEventListener("touchmove", (e) => {
+        if (!timer || holding) return;
+        const touch = e.touches && e.touches[0];
+        if (!touch) return;
+        if (Math.hypot(touch.clientX - startX, touch.clientY - startY) > 12) {
+          clearTimeout(timer);
+          timer = 0;
+        }
+      }, { passive: true });
       btn.addEventListener("touchend", () => {
         clearTimeout(timer);
+        timer = 0;
         if (holding) {
           holding = false;
           this.stopDictation();
@@ -2797,6 +2966,7 @@
       });
       btn.addEventListener("touchcancel", () => {
         clearTimeout(timer);
+        timer = 0;
         if (holding) {
           holding = false;
           this.stopDictation();
@@ -2804,9 +2974,52 @@
       });
     },
 
+    _joinDictationText(base, append) {
+      const b = String(base || "").trim();
+      const a = String(append || "").trim();
+      if (!b) return a;
+      if (!a) return b;
+      if (/[\s\n]$/.test(base) || /^\s/.test(append)) return String(base) + String(append);
+      const isCjkChar = (ch) => /[\u3000-\u303f\u3040-\u309f\u30a0-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uff00-\uffef]/.test(ch);
+      return (isCjkChar(b[b.length - 1]) || isCjkChar(a[0])) ? (b + a) : (b + " " + a);
+    },
+
+    _resampleTo16kInt16(f32, srcRate) {
+      const targetRate = 16000;
+      if (!srcRate || Math.abs(srcRate - targetRate) < 100) {
+        const i16 = new Int16Array(f32.length);
+        for (let i = 0; i < f32.length; i++) {
+          const s = Math.max(-1, Math.min(1, f32[i]));
+          i16[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
+        }
+        return i16;
+      }
+      const ratio = srcRate / targetRate;
+      const outLen = Math.max(1, Math.floor(f32.length / ratio));
+      const i16 = new Int16Array(outLen);
+      for (let i = 0; i < outLen; i++) {
+        const pos = i * ratio;
+        const idx = Math.floor(pos);
+        const frac = pos - idx;
+        const a = f32[idx] || 0;
+        const b = f32[Math.min(idx + 1, f32.length - 1)] || a;
+        const s = Math.max(-1, Math.min(1, a + (b - a) * frac));
+        i16[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
+      }
+      return i16;
+    },
+
     async startDictation() {
       if (this.isDictating) return;
+      if (this._dictateCloseTimer) {
+        clearTimeout(this._dictateCloseTimer);
+        this._dictateCloseTimer = 0;
+      }
+      try { this.dictateWs?.close(); } catch (_) {}
+      this.dictateWs = null;
+
       this.isDictating = true;
+      const gen = (this._dictateGen = (this._dictateGen || 0) + 1);
       triggerHaptic?.("medium");
       showToast?.("🎙️ 正在聆听实时听写（松开结束）…", 10000);
       const btn = document.getElementById("btn-send");
@@ -2814,13 +3027,13 @@
 
       try {
         const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, sampleRate: 16000 } });
-        if (!this.isDictating) {
+        if (!this.isDictating || gen !== this._dictateGen) {
           stream.getTracks().forEach((t) => t.stop());
           return;
         }
         this.dictateStream = stream;
         const ticketParam = await this.acquireWsTicketQueryParam("&");
-        if (!this.isDictating) {
+        if (!this.isDictating || gen !== this._dictateGen) {
           stream.getTracks().forEach((t) => t.stop());
           this.dictateStream = null;
           return;
@@ -2830,64 +3043,125 @@
         this.dictateWs = ws;
 
         const inputEl = document.getElementById("chat-input");
-        const baseText = inputEl ? inputEl.value : "";
+        this._dictateCommitted = inputEl ? inputEl.value.trim() : "";
+        this._dictateInterim = "";
+        const applyTranscript = (full) => {
+          if (!inputEl) return;
+          inputEl.value = full;
+          inputEl.dispatchEvent(new Event("input", { bubbles: true }));
+        };
 
         ws.onmessage = (ev) => {
+          if (gen !== this._dictateGen) return;
           try {
             const msg = JSON.parse(ev.data);
+            if (msg.error) {
+              const tr = (s) => (typeof t === "function" ? t(s) : s);
+              showToast?.(tr("听写错误: ") + msg.error, 2600);
+              this.stopDictation({ immediate: true });
+              return;
+            }
             const txt = msg.text || msg.transcript || msg.transcription?.text || msg.update?.text || msg.update?.transcript || "";
-            if (txt && inputEl) {
-              inputEl.value = baseText ? (baseText.trimEnd() + " " + txt) : txt;
-              inputEl.dispatchEvent(new Event("input", { bubbles: true }));
+            const isFinal = Boolean(msg.isFinal || msg.transcription?.isFinal || msg.update?.isFinal);
+            if (txt) {
+              if (isFinal) {
+                this._dictateCommitted = this._joinDictationText(this._dictateCommitted, txt);
+                this._dictateInterim = "";
+                applyTranscript(this._dictateCommitted);
+              } else {
+                this._dictateInterim = txt;
+                applyTranscript(this._joinDictationText(this._dictateCommitted, this._dictateInterim));
+              }
+            }
+            if (msg.type === "complete") {
+              if (this._dictateInterim) {
+                this._dictateCommitted = this._joinDictationText(this._dictateCommitted, this._dictateInterim);
+                this._dictateInterim = "";
+                applyTranscript(this._dictateCommitted);
+              }
+              if (this._dictateCloseTimer) {
+                clearTimeout(this._dictateCloseTimer);
+                this._dictateCloseTimer = 0;
+              }
+              try { ws.close(); } catch (_) {}
+              if (this.dictateWs === ws) this.dictateWs = null;
             }
           } catch (_) {}
         };
+        ws.onclose = () => {
+          if (gen !== this._dictateGen) return;
+          if (this._dictateInterim) {
+            this._dictateCommitted = this._joinDictationText(this._dictateCommitted, this._dictateInterim);
+            this._dictateInterim = "";
+            applyTranscript(this._dictateCommitted);
+          }
+          if (this.dictateWs === ws) this.dictateWs = null;
+        };
 
         const AC = window.AudioContext || window.webkitAudioContext;
-        const ac = new AC({ sampleRate: 16000 });
+        let ac;
+        try {
+          ac = new AC({ sampleRate: 16000 });
+        } catch (_) {
+          ac = new AC();
+        }
         this.dictateCtx = ac;
         const src = ac.createMediaStreamSource(stream);
         const proc = ac.createScriptProcessor(4096, 1, 1);
         proc.onaudioprocess = (e) => {
-          if (!this.isDictating || ws.readyState !== 1) return;
+          if (!this.isDictating || gen !== this._dictateGen || ws.readyState !== 1) return;
           const f32 = e.inputBuffer.getChannelData(0);
-          const i16 = new Int16Array(f32.length);
-          for (let i = 0; i < f32.length; i++) {
-            const s = Math.max(-1, Math.min(1, f32[i]));
-            i16[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
-          }
+          const i16 = this._resampleTo16kInt16(f32, ac.sampleRate);
           ws.send(i16.buffer);
         };
         src.connect(proc);
         proc.connect(ac.destination);
       } catch (err) {
         showToast?.("麦克风或听写初始化失败: " + err.message, 2500);
-        this.stopDictation();
+        this.stopDictation({ immediate: true });
       }
     },
 
-    stopDictation() {
-      if (!this.isDictating) return;
+    stopDictation({ immediate = false } = {}) {
+      if (!this.isDictating && !this.dictateWs && !this.dictateStream) return;
+      const wasDictating = this.isDictating;
       this.isDictating = false;
       document.getElementById("btn-send")?.classList.remove("dictating");
-      showToast?.("听写结束，可编辑后发送", 1200);
-      if (this.dictateWs && this.dictateWs.readyState === 1) {
-        try { this.dictateWs.send(JSON.stringify({ type: "end" })); } catch (_) {}
+      if (wasDictating && !immediate) {
+        showToast?.("听写结束，可编辑后发送", 1200);
       }
-      setTimeout(() => {
-        try { this.dictateWs?.close(); } catch (_) {}
-        this.dictateWs = null;
-      }, 400);
       try { this.dictateCtx?.close(); } catch (_) {}
       this.dictateCtx = null;
       this.dictateStream?.getTracks()?.forEach((t) => t.stop());
       this.dictateStream = null;
+
+      const closingWs = this.dictateWs;
+      if (!closingWs) return;
+      if (immediate) {
+        if (this._dictateCloseTimer) {
+          clearTimeout(this._dictateCloseTimer);
+          this._dictateCloseTimer = 0;
+        }
+        try { closingWs.close(); } catch (_) {}
+        if (this.dictateWs === closingWs) this.dictateWs = null;
+        return;
+      }
+      if (closingWs.readyState === 1) {
+        try { closingWs.send(JSON.stringify({ type: "end" })); } catch (_) {}
+      }
+      if (this._dictateCloseTimer) clearTimeout(this._dictateCloseTimer);
+      this._dictateCloseTimer = setTimeout(() => {
+        this._dictateCloseTimer = 0;
+        try { closingWs.close(); } catch (_) {}
+        if (this.dictateWs === closingWs) this.dictateWs = null;
+      }, 1800);
     },
 
     // --- 7. Fork & Narration ---
     async forkAtStep(stepIndex) {
       if (!activeCascadeId) return;
-      const useWt = confirm(typeof t === "function" ? t("从该步骤分叉新会话？\n点击「确定」将在独立 Git Worktree 创建分叉（失败可取消改普通分叉）；或请用 Worktree 参数。") : "从该步骤分叉新会话？\n点击「确定」将在独立 Git Worktree 创建分叉（失败可取消改普通分叉）；或请用 Worktree 参数。");
+      const tr = (s) => (typeof t === "function" ? t(s) : s);
+      const useWt = await window.MgyDialog.confirm(tr("从该步骤分叉新会话？\n点击「独立 Worktree」将在新 Worktree 创建分叉，点「普通分叉」则在同一工作区分叉。"), { confirmText: tr("独立 Worktree"), cancelText: tr("普通分叉") });
       try {
         const res = await fetch("/gateway/cascade/fork", {
           method: "POST",
@@ -2942,7 +3216,7 @@
             ? "zh-TW"
             : (window.I18n?.isZhHans?.()
                 ? "zh-CN"
-                : (window.I18n?.isJa?.() ? "ja-JP" : "en-US"));
+                : (window.I18n?.isJa?.() ? "ja-JP" : (window.I18n?.isTr?.() ? "tr-TR" : "en-US")));
           if (title) title.textContent = typeof t === "function" ? t("🔊 系统朗读中") : "🔊 系统朗读中";
           u.onend = () => this.stopNarration();
           speechSynthesis.speak(u);
@@ -3335,32 +3609,35 @@
       const isZhHantLang = window.I18n?.isZhHant?.();
       const isZhHansLang = window.I18n?.isZhHans?.();
       const isJapanese = window.I18n?.isJa?.();
+      const isTurkish = window.I18n?.isTr?.();
       const dayNames = isZhHantLang
         ? ["週日", "週一", "週二", "週三", "週四", "週五", "週六"]
         : (isZhHansLang
           ? ["周日", "周一", "周二", "周三", "周四", "周五", "周六"]
           : (isJapanese
             ? ["日曜", "月曜", "火曜", "水曜", "木曜", "金曜", "土曜"]
-            : ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]));
+            : (isTurkish
+              ? ["Paz", "Pzt", "Sal", "Çar", "Per", "Cum", "Cmt"]
+              : ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"])));
       let label = expr;
       if (d.preset === "hourly") {
-        label = isZhHantLang ? "每小時" : (isZhHansLang ? "每小时" : (isJapanese ? "毎時" : "Hourly"));
+        label = isZhHantLang ? "每小時" : (isZhHansLang ? "每小时" : (isJapanese ? "毎時" : (isTurkish ? "Saatlik" : "Hourly")));
       } else if (d.preset === "daily") {
-        label = (isZhHantLang || isZhHansLang) ? `每天 ${timeStr}` : (isJapanese ? `毎日 ${timeStr}` : `Daily ${timeStr}`);
+        label = (isZhHantLang || isZhHansLang) ? `每天 ${timeStr}` : (isJapanese ? `毎日 ${timeStr}` : (isTurkish ? `Her gün ${timeStr}` : `Daily ${timeStr}`));
       } else if (d.preset === "weekdays") {
-        label = (isZhHantLang || isZhHansLang) ? `工作日 ${timeStr}` : (isJapanese ? `平日 ${timeStr}` : `Weekdays ${timeStr}`);
+        label = (isZhHantLang || isZhHansLang) ? `工作日 ${timeStr}` : (isJapanese ? `平日 ${timeStr}` : (isTurkish ? `Hafta içi ${timeStr}` : `Weekdays ${timeStr}`));
       } else if (d.preset === "weekly") {
         label = (isZhHantLang || isZhHansLang)
           ? `每${dayNames[d.weekday % 7]} ${timeStr}`
-          : (isJapanese ? `毎週${dayNames[d.weekday % 7]} ${timeStr}` : `Every ${dayNames[d.weekday % 7]} ${timeStr}`);
+          : (isJapanese ? `毎週${dayNames[d.weekday % 7]} ${timeStr}` : (isTurkish ? `Her ${dayNames[d.weekday % 7]} ${timeStr}` : `Every ${dayNames[d.weekday % 7]} ${timeStr}`));
       } else if (d.customKind === "every_hours") {
-        label = isZhHantLang ? `每 ${d.everyHours} 小時` : (isZhHansLang ? `每 ${d.everyHours} 小时` : (isJapanese ? `${d.everyHours} 時間ごと` : `Every ${d.everyHours}h`));
+        label = isZhHantLang ? `每 ${d.everyHours} 小時` : (isZhHansLang ? `每 ${d.everyHours} 小时` : (isJapanese ? `${d.everyHours} 時間ごと` : (isTurkish ? `Her ${d.everyHours} sa` : `Every ${d.everyHours}h`)));
       } else if (d.customKind === "multi_days") {
         const sep = (isZhHantLang || isZhHansLang) ? "、" : (isJapanese ? "・" : ", ");
         const days = d.weekdays.map((x) => dayNames[x % 7]).join(sep);
         label = (isZhHantLang || isZhHansLang) ? `每${days} ${timeStr}` : (isJapanese ? `毎週${days} ${timeStr}` : `${days} ${timeStr}`);
       } else if (d.customKind === "monthly") {
-        label = (isZhHantLang || isZhHansLang) ? `每月 ${d.dayOfMonth} 日 ${timeStr}` : (isJapanese ? `毎月 ${d.dayOfMonth} 日 ${timeStr}` : `Monthly day ${d.dayOfMonth} ${timeStr}`);
+        label = (isZhHantLang || isZhHansLang) ? `每月 ${d.dayOfMonth} 日 ${timeStr}` : (isJapanese ? `毎月 ${d.dayOfMonth} 日 ${timeStr}` : (isTurkish ? `Her ayın ${d.dayOfMonth}. günü ${timeStr}` : `Monthly day ${d.dayOfMonth} ${timeStr}`));
       } else {
         label = d.rawCron || expr;
       }
@@ -3380,11 +3657,14 @@
       ];
       const isChinese = window.I18n?.isZh?.();
       const isJapanese = window.I18n?.isJa?.();
+      const isTurkish = window.I18n?.isTr?.();
       const dayLabels = isChinese
         ? ["日", "一", "二", "三", "四", "五", "六"]
         : (isJapanese
           ? ["日", "月", "火", "水", "木", "金", "土"]
-          : ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"]);
+          : (isTurkish
+            ? ["Pz", "Pt", "Sa", "Ça", "Pe", "Cu", "Ct"]
+            : ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"]));
       const rawCronPh = typeof t === "function" ? t("如 0 9 * * 1-5") : "如 0 9 * * 1-5";
       const tzPh = typeof t === "function" ? t("如 Asia/Shanghai") : "如 Asia/Shanghai";
       const needTime = draft.preset === "daily" || draft.preset === "weekdays" || draft.preset === "weekly" || (draft.preset === "custom" && (draft.customKind === "multi_days" || draft.customKind === "monthly"));
@@ -3846,10 +4126,10 @@
         setPromptEditing(true);
       }
 
-      document.getElementById("btn-auto-back")?.addEventListener("click", () => {
+      document.getElementById("btn-auto-back")?.addEventListener("click", async () => {
         if (isPromptDirty()) {
           const msg = typeof t === "function" ? t("有未保存的指令修改，确定放弃并返回吗？") : "有未保存的指令修改，确定放弃并返回吗？";
-          if (!confirm(msg)) return;
+          if (!(await window.MgyDialog.confirm(msg, { destructive: true }))) return;
         }
         this._selectedAutomationId = null;
         this.renderToolsTab(false);
@@ -3926,10 +4206,10 @@
         e.target.textContent = expanded ? (typeof t === "function" ? t("收起指令") : "收起指令") : (typeof t === "function" ? t("展开完整指令") : "展开完整指令");
       });
       document.getElementById("btn-auto-prompt-edit")?.addEventListener("click", () => setPromptEditing(true));
-      document.getElementById("btn-auto-prompt-cancel")?.addEventListener("click", () => {
+      document.getElementById("btn-auto-prompt-cancel")?.addEventListener("click", async () => {
         if (isPromptDirty()) {
           const msg = typeof t === "function" ? t("有未保存的指令修改，确定放弃吗？") : "有未保存的指令修改，确定放弃吗？";
-          if (!confirm(msg)) return;
+          if (!(await window.MgyDialog.confirm(msg, { destructive: true }))) return;
         }
         setPromptEditing(false);
       });
@@ -4005,7 +4285,7 @@
         this.renderToolsTab(false);
       });
       document.getElementById("btn-auto-detail-del")?.addEventListener("click", async () => {
-        if (!confirm(typeof t === "function" ? t(`确定删除定时任务「${sc.name || sc.id}」？`) : `确定删除定时任务「${sc.name || sc.id}」？`)) return;
+        if (!(await window.MgyDialog.confirm(typeof t === "function" ? t(`确定删除定时任务「${sc.name || sc.id}」？`) : `确定删除定时任务「${sc.name || sc.id}」？`, { destructive: true }))) return;
         const r = await fetch("/gateway/automations/delete", {
           method: "POST",
           headers: { "Content-Type": "application/json" },

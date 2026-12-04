@@ -20,7 +20,7 @@ enum ConversationManualOrder {
             )
         }
         var result = creationOrder
-        for (bucket, slots) in slotsByBucket where !bucket.isDraft && slots.count > 1 {
+        for (bucket, slots) in slotsByBucket where !bucket.isDraft && !bucket.isPinned && slots.count > 1 {
             let savedOrder = savedOrder(for: creationOrder[slots[0]], in: ranks)
             guard !savedOrder.isEmpty else { continue }
             let byID = Dictionary(savedOrder.enumerated().map { ($0.element, $0.offset) },

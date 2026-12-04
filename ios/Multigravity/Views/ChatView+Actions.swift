@@ -1,18 +1,38 @@
 import SwiftUI
 import PhotosUI
 import AVFoundation
+import Photos
 import VisionKit
 
 extension ChatView {
     func handleCancel() {
         guard !viewModel.isSending, !viewModel.isPostSendStopGuarded else { return }
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        if AppSettings.shared.confirmBeforeStop {
+            showStopTaskConfirmAlert = true
+            return
+        }
         Task {
             await viewModel.cancelTask()
         }
     }
     
     func handleSend() {
+        guard !viewModel.isSending else { return }
+        if dictationManager.isDictating || dictationManager.isFinalizing {
+            Task { @MainActor in
+                let flushed = await dictationManager.stopAndFlush()
+                if !flushed.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    viewModel.inputText = flushed
+                }
+                performSendNow()
+            }
+            return
+        }
+        performSendNow()
+    }
+
+    private func performSendNow() {
         guard !viewModel.isSending else { return }
         let text = viewModel.inputText.trimmingCharacters(in: .whitespacesAndNewlines)
         let images = viewModel.selectedImageData
@@ -21,19 +41,43 @@ extension ChatView {
         let contextItems = viewModel.selectedContextItems
         let isSlashBtw = slashes.count == 1 && slashes[0].name.lowercased() == "btw"
         let isTypedBtw = slashes.isEmpty && (text == "/btw" || text.hasPrefix("/btw "))
-        if images.isEmpty && files.isEmpty && contextItems.isEmpty && (isSlashBtw || isTypedBtw) {
+        if isSlashBtw || isTypedBtw {
+            // Wait until any attached files have finished uploading before starting /btw.
+            guard files.allSatisfy({ $0.isUploaded }) else { return }
             let question = isSlashBtw ? text : String(text.dropFirst(4)).trimmingCharacters(in: .whitespacesAndNewlines)
-            viewModel.inputText = ""
-            viewModel.selectedSlashCommands = []
+            let hasExtras = !images.isEmpty || !files.isEmpty || !contextItems.isEmpty
             isInputFocused = false
             if isInputExpanded {
                 isInputExpanded = false
             }
-            if question.isEmpty || viewModel.isDraftConversation || viewModel.cascadeId.isEmpty {
-                btwSheetPresentation = BtwSheetPresentation()
-            } else {
+            if (!question.isEmpty || hasExtras) && !viewModel.isDraftConversation && !viewModel.cascadeId.isEmpty {
+                viewModel.clearCurrentDraftForSubmission()
                 Task {
-                    _ = await viewModel.startBtwAndOpen(question: question)
+                    let ok = await viewModel.startBtwAndOpen(
+                        question: question,
+                        images: images,
+                        files: files,
+                        contextItems: contextItems
+                    )
+                    if !ok {
+                        await MainActor.run {
+                            if viewModel.inputText.isEmpty { viewModel.inputText = text }
+                            if viewModel.selectedImageData.isEmpty && !images.isEmpty { viewModel.selectedImageData = images }
+                            if viewModel.selectedFiles.isEmpty && !files.isEmpty { viewModel.selectedFiles = files }
+                            if viewModel.selectedSlashCommands.isEmpty && !slashes.isEmpty { viewModel.selectedSlashCommands = slashes }
+                            if viewModel.selectedContextItems.isEmpty && !contextItems.isEmpty { viewModel.selectedContextItems = contextItems }
+                        }
+                    }
+                }
+            } else {
+                if !hasExtras {
+                    viewModel.inputText = ""
+                    viewModel.selectedSlashCommands = []
+                }
+                if viewModel.isDraftConversation || viewModel.cascadeId.isEmpty {
+                    viewModel.errorMessage = String(localized: "请先在主会话发送至少一条消息后再发起旁路快问")
+                } else {
+                    btwSheetPresentation = BtwSheetPresentation()
                 }
             }
             return
@@ -48,7 +92,7 @@ extension ChatView {
                 isInputExpanded = false
             }
         }
-        scrollHUD.hasUserInteracted = false
+        scrollHUD.enterFollowingBottom(clearEntrySettle: true)
         viewModel.armPostSendStopGuard(duration: 0.65)
         viewModel.clearCurrentDraftForSubmission()
         Task {
@@ -64,12 +108,45 @@ extension ChatView {
         }
     }
     
+    /// Converts the photos and videos picked in the classic "+" drawer and adds them to the draft.
+    func handlePickedAssets(_ assets: [PHAsset]) {
+        let imageAssets = assets.filter { $0.mediaType != .video }
+        let videoAssets = assets.filter { $0.mediaType == .video }
+        if !videoAssets.isEmpty {
+            viewModel.addVideoAssets(videoAssets)
+        }
+        if !imageAssets.isEmpty {
+            Task {
+                let images = await PhotoAssetLoader.loadImages(imageAssets)
+                let compressed = images.compactMap { compressAndResizeImage($0) }
+                guard !compressed.isEmpty else { return }
+                viewModel.appendDraftImages(compressed)
+            }
+        }
+    }
+
     /// Compresses and adds privacy-picked UIImage items to the current draft.
     func handlePickedImages(_ images: [UIImage]) {
         let compressed = images.compactMap { compressAndResizeImage($0) }
         guard !compressed.isEmpty else { return }
         UINotificationFeedbackGenerator().notificationOccurred(.success)
         viewModel.appendDraftImages(compressed)
+    }
+
+    /// Routes privacy-picked video file URLs into the unified attachment + compression pipeline
+    /// (64 MB relay / 200 MB direct limit with automatic H.264/AAC compression prompt).
+    func handlePickedVideoURLs(_ urls: [URL]) {
+        guard !urls.isEmpty else { return }
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
+        viewModel.addFiles(from: urls)
+        for url in urls {
+            let parent = url.deletingLastPathComponent()
+            if parent.deletingLastPathComponent().lastPathComponent == "mgy-picked-videos" {
+                try? FileManager.default.removeItem(at: parent)
+            } else {
+                try? FileManager.default.removeItem(at: url)
+            }
+        }
     }
     
     func removeImage(at index: Int) {
@@ -298,7 +375,7 @@ extension ChatView {
         } else {
             viewModel.inputText += "\n" + toAppend
         }
-        scrollHUD.hasUserInteracted = false
+        scrollHUD.enterFollowingBottom(clearEntrySettle: true)
         isInputFocused = true
     }
     

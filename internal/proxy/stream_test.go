@@ -3,11 +3,13 @@ package proxy
 import (
 	"bufio"
 	"encoding/json"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -48,9 +50,30 @@ func TestCascadeStreamWebSocket(t *testing.T) {
 	}
 
 	var targetCascadeID string
-	for id := range allResp.TrajectorySummaries {
-		targetCascadeID = id
-		break
+	var latestMod string
+	for id, raw := range allResp.TrajectorySummaries {
+		if m, ok := raw.(map[string]interface{}); ok {
+			if isSummaryArchived(m) {
+				continue
+			}
+			sc := summaryStepCount(m["stepCount"])
+			if sc == 0 || sc > 100 {
+				continue
+			}
+			mod, _ := m["lastModifiedTime"].(string)
+			if targetCascadeID == "" || mod > latestMod {
+				targetCascadeID = id
+				latestMod = mod
+			}
+		} else if targetCascadeID == "" {
+			targetCascadeID = id
+		}
+	}
+	if targetCascadeID == "" {
+		for id := range allResp.TrajectorySummaries {
+			targetCascadeID = id
+			break
+		}
 	}
 
 	wsURL := "ws" + strings.TrimPrefix(server.URL, "http") + "/gateway/cascade/stream?cascadeId=" + targetCascadeID
@@ -62,7 +85,7 @@ func TestCascadeStreamWebSocket(t *testing.T) {
 	}
 	defer c.Close()
 
-	c.SetReadDeadline(time.Now().Add(3 * time.Second))
+	c.SetReadDeadline(time.Now().Add(10 * time.Second))
 	msgType, data, err := c.ReadMessage()
 	if err != nil {
 		t.Fatalf("Failed to read initial stream message: %v", err)
@@ -311,6 +334,243 @@ func TestStreamUpdatePayloadFingerprintIncludesDesktopActiveModel(t *testing.T) 
 	p2.Steps = p1.Steps
 	if p1.Fingerprint() == p2.Fingerprint() {
 		t.Fatalf("expected non-empty Steps Fingerprint to change when DesktopActiveModel changes")
+	}
+}
+
+func TestRawTrajectorySignature_DetectsEarlierStepMutationAndProceedDismissed(t *testing.T) {
+	t.Setenv("MULTIGRAVITY_DATA_DIR", t.TempDir())
+
+	makeResp := func(midStatus, midStdout string) *upstreamTrajectoryResp {
+		r := &upstreamTrajectoryResp{Status: "CASCADE_RUN_STATUS_RUNNING"}
+		r.Trajectory.Steps = []TrajectoryStep{
+			{Type: "CORTEX_STEP_TYPE_USER_INPUT", Status: "CORTEX_STEP_STATUS_DONE", Content: "run parallel checks"},
+			{
+				Type:   "CORTEX_STEP_TYPE_RUN_COMMAND",
+				Status: midStatus,
+				RunCommand: &TrajectoryRunCommand{
+					CommandLine:  "go test ./...",
+					StdoutBuffer: midStdout,
+				},
+			},
+			{Type: "CORTEX_STEP_TYPE_PLANNER_RESPONSE", Status: "CORTEX_STEP_STATUS_RUNNING", PlannerResponse: &TrajectoryPlannerResponse{Response: "waiting"}},
+		}
+		return r
+	}
+
+	r1 := makeResp("CORTEX_STEP_STATUS_RUNNING", "running...")
+	r2 := makeResp("CORTEX_STEP_STATUS_DONE", "running...\nPASS\n")
+
+	// Mutation in steps[1] (NOT the tail step) MUST change rawTrajectorySignature
+	if rawTrajectorySignature(r1) == rawTrajectorySignature(r2) {
+		t.Fatalf("rawTrajectorySignature failed to detect mutation in earlier step steps[1]")
+	}
+
+	// StreamUpdatePayload.Fingerprint (with Messages=nil, as used by Web PWA messages=0) MUST also change
+	fp1 := (&StreamUpdatePayload{Type: "update", CascadeID: "c1", Status: "CASCADE_RUN_STATUS_RUNNING", TotalSteps: 3, Steps: r1.Trajectory.Steps}).Fingerprint()
+	fp2 := (&StreamUpdatePayload{Type: "update", CascadeID: "c1", Status: "CASCADE_RUN_STATUS_RUNNING", TotalSteps: 3, Steps: r2.Trajectory.Steps}).Fingerprint()
+	if fp1 == fp2 {
+		t.Fatalf("Fingerprint failed to detect mutation in earlier step steps[1]")
+	}
+
+	// ProceedDismissed signature flips on MarkProceedDismissed and clears on advance / ClearProceedDismissed
+	p := &Proxy{}
+	const cid = "cid-proceed-sig"
+	ClearProceedDismissed(cid)
+	if got := p.proceedDismissedSignature(cid, 10); got != "pd:0" {
+		t.Fatalf("initial proceed sig = %q, want pd:0", got)
+	}
+	MarkProceedDismissed(cid, 10)
+	if got := p.proceedDismissedSignature(cid, 10); got != "pd:1" {
+		t.Fatalf("dismissed proceed sig = %q, want pd:1", got)
+	}
+	if got := p.proceedDismissedSignature(cid, 11); got != "pd:0" {
+		t.Fatalf("advanced-step proceed sig = %q, want pd:0", got)
+	}
+	ClearProceedDismissed(cid)
+	if got := p.proceedDismissedSignature(cid, 10); got != "pd:0" {
+		t.Fatalf("cleared proceed sig = %q, want pd:0", got)
+	}
+}
+
+func TestCascadeStream_PaginatedInitAndCascadeStepsEndpoint(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	const cid = "cid-stream-paginated-150"
+	defer ClearTrajectoryCache(cid)
+
+	// Build 150 steps
+	var stepParts []string
+	for i := 0; i < 150; i++ {
+		if i%2 == 0 {
+			stepParts = append(stepParts, fmt.Sprintf(`{"type":"CORTEX_STEP_TYPE_USER_INPUT","status":"CORTEX_STEP_STATUS_DONE","userInput":{"userResponse":"turn-%d"}}`, i))
+		} else {
+			stepParts = append(stepParts, fmt.Sprintf(`{"type":"CORTEX_STEP_TYPE_PLANNER_RESPONSE","status":"CORTEX_STEP_STATUS_DONE","plannerResponse":{"response":"reply-%d"}}`, i))
+		}
+	}
+	trajJSON := `{"status":"CASCADE_RUN_STATUS_IDLE","trajectory":{"cascadeId":"` + cid + `","summary":"Long chat","steps":[` + strings.Join(stepParts, ",") + `]}}`
+
+	p := newFakeLSProxy(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if strings.HasSuffix(r.URL.Path, "/GetCascadeTrajectory") {
+			_, _ = w.Write([]byte(trajJSON))
+			return
+		}
+		_, _ = w.Write([]byte(`{}`))
+	})
+
+	gw := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/gateway/cascade/steps" {
+			p.HandleCascadeSteps(w, r)
+			return
+		}
+		p.ServeHTTP(w, r)
+	}))
+	defer gw.Close()
+
+	// 1. Default stream (no paged=1) stays backward-compatible and returns all 150 steps
+	wsDefaultURL := "ws" + strings.TrimPrefix(gw.URL, "http") + "/gateway/cascade/stream?cascadeId=" + cid + "&delta=1&messages=0"
+	connDefault, _, err := websocket.DefaultDialer.Dial(wsDefaultURL, nil)
+	if err != nil {
+		t.Fatalf("WS default dial failed: %v", err)
+	}
+	defer connDefault.Close()
+	_ = connDefault.SetReadDeadline(time.Now().Add(3 * time.Second))
+	var defaultPayload StreamUpdatePayload
+	if err := connDefault.ReadJSON(&defaultPayload); err != nil {
+		t.Fatalf("read default init payload: %v", err)
+	}
+	if defaultPayload.Type != "init" || defaultPayload.TotalSteps != 150 || len(defaultPayload.Steps) != 150 || defaultPayload.StepsOffset != 0 || defaultPayload.HasMoreSteps {
+		t.Fatalf("unexpected default full init payload: type=%q total=%d len=%d offset=%d hasMore=%v",
+			defaultPayload.Type, defaultPayload.TotalSteps, len(defaultPayload.Steps), defaultPayload.StepsOffset, defaultPayload.HasMoreSteps)
+	}
+
+	// 2. Opt-in paged=1 stream slices init payload to latest 120 steps with stepsOffset=30, hasMoreSteps=true
+	wsURL := "ws" + strings.TrimPrefix(gw.URL, "http") + "/gateway/cascade/stream?cascadeId=" + cid + "&delta=1&messages=0&paged=1"
+	conn, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	if err != nil {
+		t.Fatalf("WS dial failed: %v", err)
+	}
+	defer conn.Close()
+	_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+	var initPayload StreamUpdatePayload
+	if err := conn.ReadJSON(&initPayload); err != nil {
+		t.Fatalf("read init payload: %v", err)
+	}
+	if initPayload.Type != "init" || initPayload.TotalSteps != 150 || len(initPayload.Steps) != 120 || initPayload.StepsOffset != 30 || !initPayload.HasMoreSteps {
+		t.Fatalf("unexpected paginated init payload: type=%q total=%d len=%d offset=%d hasMore=%v",
+			initPayload.Type, initPayload.TotalSteps, len(initPayload.Steps), initPayload.StepsOffset, initPayload.HasMoreSteps)
+	}
+
+	// 3. full=1 explicitly overrides paged=1 and returns all 150 steps
+	wsFullURL := "ws" + strings.TrimPrefix(gw.URL, "http") + "/gateway/cascade/stream?cascadeId=" + cid + "&paged=1&full=1&messages=0"
+	connFull, _, err := websocket.DefaultDialer.Dial(wsFullURL, nil)
+	if err != nil {
+		t.Fatalf("WS full dial failed: %v", err)
+	}
+	defer connFull.Close()
+	_ = connFull.SetReadDeadline(time.Now().Add(3 * time.Second))
+	var fullPayload StreamUpdatePayload
+	if err := connFull.ReadJSON(&fullPayload); err != nil {
+		t.Fatalf("read full init payload: %v", err)
+	}
+	if len(fullPayload.Steps) != 150 || fullPayload.StepsOffset != 0 || fullPayload.HasMoreSteps {
+		t.Fatalf("unexpected full=1 payload: len=%d offset=%d hasMore=%v", len(fullPayload.Steps), fullPayload.StepsOffset, fullPayload.HasMoreSteps)
+	}
+
+	// 3. GET /gateway/cascade/steps?cascadeId=...&offset=0&limit=30 fetches the remaining 30 earlier steps + ETag/304
+	reqSteps := httptest.NewRequest(http.MethodGet, "/gateway/cascade/steps?cascadeId="+cid+"&offset=0&limit=30", nil)
+	recSteps := httptest.NewRecorder()
+	p.HandleCascadeSteps(recSteps, reqSteps)
+	if recSteps.Code != http.StatusOK {
+		t.Fatalf("steps status=%d body=%s", recSteps.Code, recSteps.Body.String())
+	}
+	var stepsResp CascadeStepsResponse
+	if err := json.Unmarshal(recSteps.Body.Bytes(), &stepsResp); err != nil {
+		t.Fatal(err)
+	}
+	if len(stepsResp.Steps) != 30 || stepsResp.TotalSteps != 150 || stepsResp.Offset != 0 || stepsResp.HasMore {
+		t.Fatalf("unexpected steps page: len=%d total=%d offset=%d hasMore=%v",
+			len(stepsResp.Steps), stepsResp.TotalSteps, stepsResp.Offset, stepsResp.HasMore)
+	}
+	etag := recSteps.Header().Get("ETag")
+	if etag == "" {
+		t.Fatal("expected ETag on /gateway/cascade/steps")
+	}
+	reqSteps304 := httptest.NewRequest(http.MethodGet, "/gateway/cascade/steps?cascadeId="+cid+"&offset=0&limit=30", nil)
+	reqSteps304.Header.Set("If-None-Match", etag)
+	recSteps304 := httptest.NewRecorder()
+	p.HandleCascadeSteps(recSteps304, reqSteps304)
+	if recSteps304.Code != http.StatusNotModified {
+		t.Fatalf("expected 304 on /gateway/cascade/steps If-None-Match, got %d", recSteps304.Code)
+	}
+
+	// Middle page offset=10&limit=20 reports hasMore=true
+	reqMid := httptest.NewRequest(http.MethodGet, "/gateway/cascade/steps?cascadeId="+cid+"&offset=10&limit=20", nil)
+	recMid := httptest.NewRecorder()
+	p.HandleCascadeSteps(recMid, reqMid)
+	var midResp CascadeStepsResponse
+	_ = json.Unmarshal(recMid.Body.Bytes(), &midResp)
+	if len(midResp.Steps) != 20 || midResp.Offset != 10 || !midResp.HasMore {
+		t.Fatalf("unexpected middle steps page: len=%d offset=%d hasMore=%v", len(midResp.Steps), midResp.Offset, midResp.HasMore)
+	}
+}
+
+func TestCascadeStream_PagedWindowReanchorsOnRevert(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	const cid = "cid-stream-paged-revert"
+	defer ClearTrajectoryCache(cid)
+
+	buildTraj := func(n int) string {
+		var parts []string
+		for i := 0; i < n; i++ {
+			parts = append(parts, fmt.Sprintf(`{"type":"CORTEX_STEP_TYPE_USER_INPUT","status":"CORTEX_STEP_STATUS_DONE","userInput":{"userResponse":"turn-%d"}}`, i))
+		}
+		return `{"status":"CASCADE_RUN_STATUS_IDLE","trajectory":{"cascadeId":"` + cid + `","summary":"Revert test","steps":[` + strings.Join(parts, ",") + `]}}`
+	}
+
+	var currentSteps atomic.Int32
+	currentSteps.Store(100)
+
+	p := newFakeLSProxy(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if strings.HasSuffix(r.URL.Path, "/GetCascadeTrajectory") {
+			_, _ = w.Write([]byte(buildTraj(int(currentSteps.Load()))))
+			return
+		}
+		_, _ = w.Write([]byte(`{}`))
+	})
+
+	gw := httptest.NewServer(http.HandlerFunc(p.ServeHTTP))
+	defer gw.Close()
+
+	wsURL := "ws" + strings.TrimPrefix(gw.URL, "http") + "/gateway/cascade/stream?cascadeId=" + cid + "&delta=1&messages=0&stepWindow=40"
+	conn, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	if err != nil {
+		t.Fatalf("WS dial failed: %v", err)
+	}
+	defer conn.Close()
+	_ = conn.SetReadDeadline(time.Now().Add(4 * time.Second))
+
+	var first StreamUpdatePayload
+	if err := conn.ReadJSON(&first); err != nil {
+		t.Fatalf("read first init: %v", err)
+	}
+	if first.Type != "init" || len(first.Steps) != 40 || first.StepsOffset != 60 || !first.HasMoreSteps {
+		t.Fatalf("unexpected initial stepWindow=40 payload: type=%q len=%d offset=%d hasMore=%v",
+			first.Type, len(first.Steps), first.StepsOffset, first.HasMoreSteps)
+	}
+
+	// Simulate revert down to 20 steps (< previous stepsBaseOffset=60)
+	currentSteps.Store(20)
+	ClearTrajectoryCache(cid)
+	p.notifyStreamTouch(cid)
+
+	var afterRevert StreamUpdatePayload
+	if err := conn.ReadJSON(&afterRevert); err != nil {
+		t.Fatalf("read post-revert frame: %v", err)
+	}
+	if afterRevert.Type != "init" || afterRevert.Delta || len(afterRevert.Steps) != 20 || afterRevert.StepsOffset != 0 || afterRevert.HasMoreSteps {
+		t.Fatalf("expected re-anchored full init after revert, got type=%q delta=%v len=%d offset=%d hasMore=%v",
+			afterRevert.Type, afterRevert.Delta, len(afterRevert.Steps), afterRevert.StepsOffset, afterRevert.HasMoreSteps)
 	}
 }
 

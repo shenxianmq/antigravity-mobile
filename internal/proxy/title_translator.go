@@ -33,6 +33,11 @@ type titleCandidate struct {
 	LastModTime  time.Time
 }
 
+type rawSummaryTitles struct {
+	annTitle     string
+	summaryTitle string
+}
+
 type titleTranslatorState struct {
 	mu           sync.Mutex
 	baselineIDs  map[string]bool // existing cascade IDs snapshot when enabled; never modified
@@ -191,6 +196,8 @@ func normalizeTitleTargetLang(rawCode, rawName string) (string, string) {
 		return "zh-Hans", "Simplified Chinese"
 	case lower == "ja" || strings.HasPrefix(lower, "ja-"):
 		return "ja", "Japanese"
+	case lower == "tr" || strings.HasPrefix(lower, "tr-") || lower == "turkish" || lower == "türkçe" || lower == "turkce":
+		return "tr", "Turkish"
 	case lower == "en" || strings.HasPrefix(lower, "en-"):
 		return "en", "English"
 	}
@@ -246,6 +253,11 @@ func isUntitledPlaceholderTitle(title string) bool {
 		t == "無題のセッション" ||
 		t == "現在のセッション" ||
 		t == "現在の会話" ||
+		t == "Adsız Sohbet" ||
+		t == "Adsız Oturum" ||
+		t == "Mevcut Sohbet" ||
+		t == "Mevcut Oturum" ||
+		t == "Yeni Sohbet" ||
 		strings.EqualFold(t, "Untitled") ||
 		strings.EqualFold(t, "Untitled Session") ||
 		strings.EqualFold(t, "Current Session") ||
@@ -534,11 +546,11 @@ func isAutoTruncatedSummaryTitle(annTitle, summaryTitle string) bool {
 	return len(prefix) >= 8 && strings.HasPrefix(summaryTitle, prefix)
 }
 
-func extractFutureTitleCandidate(id string, s map[string]interface{}, enabledAt time.Time, targetLang string) (titleCandidate, bool) {
+func extractFutureTitleCandidate(id string, s map[string]interface{}, raw *rawSummaryTitles, enabledAt time.Time, targetLang string) (titleCandidate, bool) {
 	if id == "" || !cascadeIDRe.MatchString(id) || IsDeletedCascade(id) {
 		return titleCandidate{}, false
 	}
-	if isSubagentTrajectoryMap(s, id) {
+	if isSubagentTrajectoryMap(s, id) || isSideQuestionTrajectoryMap(s, id) {
 		return titleCandidate{}, false
 	}
 
@@ -583,12 +595,21 @@ func extractFutureTitleCandidate(id string, s map[string]interface{}, enabledAt 
 	if sm, ok := s["summary"].(string); ok {
 		summaryTitle = strings.TrimSpace(sm)
 	}
+	if raw != nil {
+		annTitle = strings.TrimSpace(raw.annTitle)
+		summaryTitle = strings.TrimSpace(raw.summaryTitle)
+	}
 	// If annotations.title already differs from upstream summary, the title was either
-	// manually renamed by the user or already overwritten by a prior translation — UNLESS
-	// upstream simply auto-truncated summary into annotations.title with "..." / "…".
+	// manually renamed by the user or already overwritten by a prior translation.
+	// Exception: callers that ran SanitizeTitle or upstream auto-truncated summary
+	// into annotations.title with "..." / "…"; treat that as unedited and translate
+	// the full untruncated summaryTitle.
 	isTruncatedFromSummary := isAutoTruncatedSummaryTitle(annTitle, summaryTitle)
-	if annTitle != "" && summaryTitle != "" && annTitle != summaryTitle && !isTruncatedFromSummary {
-		return titleCandidate{}, false
+	if annTitle != "" && summaryTitle != "" && annTitle != summaryTitle {
+		if annTitle != SanitizeTitle(summaryTitle) && !isTruncatedFromSummary {
+			return titleCandidate{}, false
+		}
+		annTitle = summaryTitle
 	}
 
 	effectiveTitle := annTitle
@@ -611,6 +632,10 @@ func extractFutureTitleCandidate(id string, s map[string]interface{}, enabledAt 
 // and asynchronously overwrites English titles of newly created conversations (created after
 // the option was enabled) with translated titles directly in Antigravity.
 func (p *Proxy) MaybeAutoTranslateSummaries(summaries map[string]map[string]interface{}) {
+	p.maybeAutoTranslateSummaries(summaries, nil)
+}
+
+func (p *Proxy) maybeAutoTranslateSummaries(summaries map[string]map[string]interface{}, rawTitles map[string]rawSummaryTitles) {
 	if p == nil || len(summaries) == 0 {
 		return
 	}
@@ -647,7 +672,13 @@ func (p *Proxy) MaybeAutoTranslateSummaries(summaries map[string]map[string]inte
 		if _, queued := ts.pendingAuto[id]; queued {
 			continue
 		}
-		cand, eligible := extractFutureTitleCandidate(id, s, enabledAt, targetLang)
+		var raw *rawSummaryTitles
+		if rawTitles != nil {
+			if rt, ok := rawTitles[id]; ok {
+				raw = &rt
+			}
+		}
+		cand, eligible := extractFutureTitleCandidate(id, s, raw, enabledAt, targetLang)
 		if !eligible {
 			continue
 		}

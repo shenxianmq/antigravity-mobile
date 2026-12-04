@@ -208,6 +208,7 @@ extension ChatViewModel {
 
     @MainActor
     public func selectMentionItem(_ item: ContextMentionItem) {
+        markDraftMutated()
         if !selectedContextItems.contains(where: { $0.id == item.id && $0.label == item.label }) {
             selectedContextItems.append(item)
         }
@@ -217,6 +218,10 @@ extension ChatViewModel {
             inputText = stripped.text
             inputSelectionUTF16 = NSRange(location: stripped.newCursorUTF16Offset, length: 0)
             pendingCursorUTF16Offset = stripped.newCursorUTF16Offset
+        }
+        let key = draftKey
+        if !key.isEmpty && !selectedContextItems.isEmpty {
+            RoamingDraftSyncManager.shared.noteLocalComposerTokensChanged(localKey: key)
         }
         isMentionPickerDismissedForCurrentAt = false
         closeMentionPicker(userDismissed: false)
@@ -305,12 +310,21 @@ extension ChatViewModel {
         }
     }
 
-    /// 发起旁路快问分支（可选 stepIndex 精准继承至该条消息及之前上下文），创建后立即进入完整分支会话。
+    /// 发起旁路快问分支（可选 stepIndex 精准继承至该条消息及之前上下文），支持附带图片、文件与 @ 上下文，创建后立即进入完整分支会话。
     @MainActor
-    public func startBtwAndOpen(question: String, stepIndex: Int? = nil, quote: String? = nil) async -> Bool {
+    public func startBtwAndOpen(
+        question: String,
+        stepIndex: Int? = nil,
+        quote: String? = nil,
+        images: [Data] = [],
+        files: [DraftFile] = [],
+        contextItems: [ContextMentionItem] = []
+    ) async -> Bool {
         let trimmedQ = question.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedQuote = quote?.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedQ.isEmpty || !(trimmedQuote ?? "").isEmpty else { return false }
+        let attachmentIds = files.compactMap(\.attachmentId)
+        let hasExtras = !images.isEmpty || !attachmentIds.isEmpty || !contextItems.isEmpty
+        guard !trimmedQ.isEmpty || !(trimmedQuote ?? "").isEmpty || hasExtras else { return false }
         guard let url = settings.gatewayURL, !isDraftConversation, !cascadeId.isEmpty else {
             errorMessage = String(localized: "请先在主会话发送至少一条消息后再发起旁路快问")
             return false
@@ -327,11 +341,20 @@ extension ChatViewModel {
                 quote: (trimmedQuote?.isEmpty == false) ? trimmedQuote : nil,
                 stepIndex: stepIndex,
                 model: requestedModel,
+                images: images.isEmpty ? nil : images,
+                attachmentIds: attachmentIds.isEmpty ? nil : attachmentIds,
+                contextItems: contextItems.isEmpty ? nil : contextItems,
                 baseURL: url
             )
+            let fallbackBaseTitle: String = {
+                if !trimmedQ.isEmpty { return trimmedQ }
+                if let q = trimmedQuote, !q.isEmpty { return q }
+                if let firstCtx = contextItems.first, !firstCtx.label.isEmpty { return "@\(firstCtx.label)" }
+                return String(localized: "旁路快问")
+            }()
             let resolvedTitle = (res.title?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
                 ? res.title!
-                : ConversationItem.sanitizeTitle(trimmedQ.isEmpty ? (trimmedQuote ?? String(localized: "旁路快问")) : trimmedQ)
+                : ConversationItem.sanitizeTitle(fallbackBaseTitle)
             let effectiveForkStep = res.forkStepIndex ?? stepIndex ?? max(0, stepCount - 1)
             let newItem = ConversationItem(
                 id: res.cascadeId,

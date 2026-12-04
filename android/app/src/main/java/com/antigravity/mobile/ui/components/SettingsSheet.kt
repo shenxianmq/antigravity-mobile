@@ -12,7 +12,7 @@ import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import android.widget.Toast
-import androidx.activity.compose.BackHandler
+import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
@@ -37,6 +37,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -46,7 +47,6 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -73,13 +73,26 @@ import androidx.compose.ui.unit.sp
 import com.antigravity.mobile.data.model.ModelDefaults
 import com.antigravity.mobile.data.model.ModelOption
 import com.antigravity.mobile.data.model.ModelsResponse
+import com.antigravity.mobile.data.service.AlertSoundCategory
 import com.antigravity.mobile.data.service.ApiClient
 import com.antigravity.mobile.data.service.AppReleaseInfo
 import com.antigravity.mobile.data.service.AppUpdateInstaller
 import com.antigravity.mobile.data.service.AppUpdateParser
 import com.antigravity.mobile.data.service.AppUpdateState
 import com.antigravity.mobile.data.service.ConnectionManager
+import com.antigravity.mobile.data.service.DiagnosticHopResult
+import com.antigravity.mobile.data.service.E2eeCrypto
+import com.antigravity.mobile.data.service.ErrorDiagnostics
+import com.antigravity.mobile.data.service.GatewayRouteKind
+import com.antigravity.mobile.data.service.LinkHealth
+import com.antigravity.mobile.data.service.LinkHealthState
+import com.antigravity.mobile.data.service.LinkSnapshot
+import com.antigravity.mobile.data.service.NotificationChannelManager
+import com.antigravity.mobile.data.service.NotificationSoundOption
+import com.antigravity.mobile.data.service.NotificationSoundPlayer
 import com.antigravity.mobile.data.service.PreferencesManager
+import com.antigravity.mobile.data.service.clearAIAssistLogs
+import com.antigravity.mobile.data.service.fetchAIAssistLogs
 import com.antigravity.mobile.data.service.fetchDesktopUpdateStatus
 import com.antigravity.mobile.data.service.fetchGatewaySelfUpdateStatus
 import com.antigravity.mobile.data.service.fetchPermissionSettings
@@ -89,55 +102,20 @@ import com.antigravity.mobile.ui.theme.modelProviderAccent
 import com.antigravity.mobile.ui.util.L10n
 import com.antigravity.mobile.ui.util.loc
 import com.antigravity.mobile.ui.util.rememberHaptic
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
-private enum class SettingsSubpage {
-    MAIN,
-    COMPACT,
-    AGENT_PERMISSIONS,
-    NOTIFICATION_ALERTS,
-    AI_ASSIST,
-    AI_ASSIST_ENGINE,
-    TIPS,
-    HOST_UPDATES;
-
-    val title: String
-        get() = when (this) {
-            MAIN -> "设置".loc
-            COMPACT -> "界面显示".loc
-            AGENT_PERMISSIONS -> "Agent 权限模式".loc
-            NOTIFICATION_ALERTS -> when (L10n.currentLang) {
-                L10n.AppLang.EN -> "Alert Types"
-                L10n.AppLang.JA -> "通知項目"
-                L10n.AppLang.ZH_HANT -> "提醒內容"
-                L10n.AppLang.ZH -> "提醒内容"
-            }
-            AI_ASSIST -> when (L10n.currentLang) {
-                L10n.AppLang.EN -> "AI Assist"
-                L10n.AppLang.JA -> "AI アシスト"
-                L10n.AppLang.ZH_HANT -> "智慧輔助"
-                L10n.AppLang.ZH -> "智能辅助"
-            }
-            AI_ASSIST_ENGINE -> when (L10n.currentLang) {
-                L10n.AppLang.EN -> "Inference Channel"
-                L10n.AppLang.JA -> "推論チャネル"
-                L10n.AppLang.ZH_HANT -> "推論通道"
-                L10n.AppLang.ZH -> "推理通道"
-            }
-            TIPS -> "手势与使用技巧".loc
-            HOST_UPDATES -> "宿主机更新".loc
-        }
-}
-
 private fun resolveAppShareUrl(): String {
     // 统一按当前语言指向官网 OG 落地页（direct / play 均合规；待 play 变体正式上架 Google Play 后可在此按渠道覆写）
     return when (L10n.currentLang) {
-        L10n.AppLang.ZH, L10n.AppLang.ZH_HANT -> "https://multigravity.app/zh.html"
+        L10n.AppLang.ZH -> "https://multigravity.app/zh.html"
+        L10n.AppLang.ZH_HANT -> "https://multigravity.app/zh-hant.html"
         L10n.AppLang.JA -> "https://multigravity.app/ja.html"
-        L10n.AppLang.EN -> "https://multigravity.app/"
+        L10n.AppLang.EN, L10n.AppLang.TR -> "https://multigravity.app/"
     }
 }
 
@@ -187,6 +165,10 @@ fun SettingsSheet(
     onUnpair: () -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
+    connectionManager: ConnectionManager? = null,
+    linkSnapshot: LinkSnapshot? = null,
+    onReconnectEvents: (() -> Unit)? = null,
+    onRunLinkProbe: (suspend () -> List<DiagnosticHopResult>)? = null,
     onCreateAutomationWithPrompt: (() -> Unit)? = null,
     onLoadModels: suspend () -> Result<ModelsResponse> = { Result.failure(IllegalStateException("未提供模型目录".loc)) },
     onSaveFavoriteModels: ((String, String) -> Unit)? = null
@@ -194,6 +176,7 @@ fun SettingsSheet(
     var showUnpairAlert by remember { mutableStateOf(false) }
     var showClearCacheAlert by remember { mutableStateOf(false) }
     var showMcpSkillsSheet by remember { mutableStateOf(false) }
+    var showLicensesDialog by remember { mutableStateOf(false) }
     var alertPrefs by remember { mutableStateOf(ApiClient.AlertPreferencesPayload()) }
     var alertPrefsError by remember { mutableStateOf<String?>(null) }
     val aiAssistStatus by com.antigravity.mobile.data.service.AIAssistCache.statusFlow.collectAsState()
@@ -202,7 +185,8 @@ fun SettingsSheet(
     var gatewayUpdateStatus by remember { mutableStateOf<com.antigravity.mobile.data.model.GatewaySelfUpdateStatus?>(null) }
     var hostUpdatesRefreshSignal by remember { mutableIntStateOf(0) }
     var isHostUpdatesBusy by remember { mutableStateOf(false) }
-    var activeSubpage by remember { mutableStateOf(SettingsSubpage.MAIN) }
+    var navStack by remember { mutableStateOf(SettingsNavStack()) }
+    var lastRenderedDepth by remember { mutableIntStateOf(1) }
     val sheetScope = rememberCoroutineScope()
     val context = LocalContext.current
     val permPrefs = remember { context.getSharedPreferences("antigravity_tips", Context.MODE_PRIVATE) }
@@ -259,331 +243,518 @@ fun SettingsSheet(
             }
         }
     }
-    var renderedSubpage by remember { mutableStateOf<SettingsSubpage?>(null) }
-    val subpageProgress = remember { Animatable(0f) }
-    LaunchedEffect(activeSubpage) {
-        if (activeSubpage != SettingsSubpage.MAIN) {
-            subpageProgress.animateTo(
-                targetValue = 1f,
-                animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing)
-            )
-        } else {
-            subpageProgress.animateTo(
-                targetValue = 0f,
-                animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing)
-            )
-            if (activeSubpage == SettingsSubpage.MAIN) {
-                renderedSubpage = null
-            }
-        }
-    }
+
     val colors = AntigravityTheme.colors
     val focusManager = LocalFocusManager.current
-    val connectionManager = remember { ConnectionManager(context) }
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val resolvedConnectionManager = connectionManager ?: remember { ConnectionManager(context) }
     val currentThemeMode by prefs.themeModeFlow.collectAsState()
-    val openSubpage: (SettingsSubpage) -> Unit = { target ->
-        focusManager.clearFocus()
-        renderedSubpage = target
-        activeSubpage = target
+
+    val openProgress = remember { Animatable(0f) }
+    val dismissPreviewProgress = remember { Animatable(0f) }
+    val topEnterProgress = remember { Animatable(1f) }
+    val popProgress = remember { Animatable(0f) }
+    var isDismissing by remember { mutableStateOf(false) }
+    var isPopCommitting by remember { mutableStateOf(false) }
+    var popJob by remember { mutableStateOf<Job?>(null) }
+
+    LaunchedEffect(Unit) {
+        openProgress.animateTo(
+            targetValue = 1f,
+            animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing)
+        )
     }
-    val navigateBack: () -> Unit = {
-        focusManager.clearFocus()
-        if (activeSubpage == SettingsSubpage.AI_ASSIST_ENGINE) {
-            renderedSubpage = SettingsSubpage.AI_ASSIST
-            activeSubpage = SettingsSubpage.AI_ASSIST
+
+    LaunchedEffect(navStack.depth) {
+        if (navStack.depth > lastRenderedDepth) {
+            popProgress.snapTo(0f)
+            topEnterProgress.snapTo(0f)
+            lastRenderedDepth = navStack.depth
+            topEnterProgress.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = 250, easing = FastOutSlowInEasing)
+            )
         } else {
-            activeSubpage = SettingsSubpage.MAIN
+            lastRenderedDepth = navStack.depth
         }
     }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        sheetMaxWidth = Dp.Unspecified,
-        containerColor = Color.Transparent,
-        shape = RectangleShape,
-        tonalElevation = 0.dp,
-        dragHandle = null,
-        contentWindowInsets = { WindowInsets(0, 0, 0, 0) },
-        modifier = modifier
-            .fillMaxWidth()
-            .fillMaxHeight()
-    ) {
-        TallSheetBody(containerColor = colors.background, onDismiss = onDismiss) {
-            BackHandler(enabled = activeSubpage != SettingsSubpage.MAIN) {
-                navigateBack()
-            }
+    fun dismissWithAnimation() {
+        if (isDismissing) return
+        isDismissing = true
+        focusManager.clearFocus()
+        popJob?.cancel()
+        sheetScope.launch {
+            openProgress.animateTo(
+                targetValue = 0f,
+                animationSpec = tween(durationMillis = 210, easing = FastOutSlowInEasing)
+            )
+            onDismiss()
+        }
+    }
 
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .fillMaxHeight()
-            ) {
-                // Floating grab handle hinting pull-down dismissal (matching iOS Capsule 38x5)
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 10.dp, bottom = 14.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(width = 38.dp, height = 5.dp)
-                            .clip(CircleShape)
-                            .background(colors.textMuted.copy(alpha = 0.35f))
+    val openSubpage: (SettingsSubpage) -> Unit = { target ->
+        if (!isDismissing) {
+            focusManager.clearFocus()
+            if (isPopCommitting) {
+                popJob?.cancel()
+                val popped = navStack.pop()
+                navStack = popped.nextStack
+                lastRenderedDepth = navStack.depth
+                isPopCommitting = false
+            }
+            val next = navStack.push(target)
+            if (next != navStack) {
+                navStack = next
+            }
+        }
+    }
+
+    fun commitPopAnimated(fromProgress: Float? = null) {
+        if (isDismissing) return
+        focusManager.clearFocus()
+        if (!navStack.canPop) {
+            dismissWithAnimation()
+            return
+        }
+        if (isPopCommitting) return
+        isPopCommitting = true
+        popJob?.cancel()
+        popJob = sheetScope.launch {
+            try {
+                val startProgress = fromProgress ?: (1f - (topEnterProgress.value - popProgress.value).coerceIn(0f, 1f))
+                topEnterProgress.snapTo(1f)
+                popProgress.snapTo(startProgress.coerceIn(0f, 1f))
+                val remaining = (1f - popProgress.value).coerceIn(0f, 1f)
+                val durationMs = (remaining * 230f).toInt().coerceIn(80, 230)
+                popProgress.animateTo(
+                    targetValue = 1f,
+                    animationSpec = tween(durationMillis = durationMs, easing = FastOutSlowInEasing)
+                )
+                val res = navStack.pop()
+                navStack = res.nextStack
+                lastRenderedDepth = navStack.depth
+                topEnterProgress.snapTo(1f)
+                popProgress.snapTo(0f)
+            } finally {
+                isPopCommitting = false
+            }
+        }
+    }
+
+    val latestNavStack by rememberUpdatedState(navStack)
+    PredictiveBackHandler(enabled = !isDismissing) { backEvents ->
+        val poppingSubpage = latestNavStack.canPop
+        var sawProgress = false
+        try {
+            backEvents.collect { event ->
+                sawProgress = true
+                val p = event.progress.coerceIn(0f, 1f)
+                if (poppingSubpage) {
+                    topEnterProgress.snapTo(1f)
+                    popProgress.snapTo(p)
+                } else {
+                    dismissPreviewProgress.snapTo(p)
+                }
+            }
+            if (poppingSubpage) {
+                commitPopAnimated(fromProgress = if (sawProgress) popProgress.value else 0f)
+            } else {
+                dismissWithAnimation()
+            }
+        } catch (_: CancellationException) {
+            if (poppingSubpage) {
+                sheetScope.launch {
+                    popProgress.animateTo(
+                        targetValue = 0f,
+                        animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing)
                     )
                 }
+            } else {
+                sheetScope.launch {
+                    dismissPreviewProgress.animateTo(
+                        targetValue = 0f,
+                        animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing)
+                    )
+                }
+            }
+        }
+    }
 
-                // Sliding navigation container: keep MAIN mounted so its scroll position is never reset
-                BoxWithConstraints(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f)
-                        .clipToBounds()
-                ) {
-                    val widthPx = constraints.maxWidth.toFloat()
+    val topGap = WindowInsets.statusBars.union(WindowInsets.displayCutout)
+        .asPaddingValues()
+        .calculateTopPadding() + 8.dp
 
-                    Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .graphicsLayer {
-                                translationX = -widthPx * subpageProgress.value
-                            }
-                    ) {
-                        SettingsPageHeader(
-                            title = SettingsSubpage.MAIN.title,
-                            showBack = false,
-                            onBack = {}
-                        )
-                        HorizontalDivider(thickness = 0.5.dp, color = colors.border)
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .weight(1f)
-                        ) {
-                            MainSettingsContent(
-                                prefs = prefs,
-                                connectionManager = connectionManager,
-                                currentThemeMode = currentThemeMode,
-                                alertPrefs = alertPrefs,
-                                aiAssistStatus = aiAssistStatus,
-                                globalPermMode = permMode,
-                                desktopUpdateStatus = desktopUpdateStatus,
-                                gatewayUpdateStatus = gatewayUpdateStatus,
-                                onThemeModeChange = onThemeModeChange,
-                                onOpenCompactSettings = { openSubpage(SettingsSubpage.COMPACT) },
-                                onOpenAgentPermissions = {
-                                    permSyncError = null
-                                    openSubpage(SettingsSubpage.AGENT_PERMISSIONS)
-                                    if (prefs.isPaired()) {
-                                        sheetScope.launch {
-                                            ApiClient.defaultInstance?.fetchPermissionSettings()?.onSuccess {
-                                                permMode = it.effectiveGlobalMode
-                                                permPrefs.edit().putString("cached_permission_preset", it.effectiveGlobalMode).apply()
-                                            }
-                                        }
-                                    }
-                                },
-                                onOpenAIAssist = {
-                                    openSubpage(SettingsSubpage.AI_ASSIST)
-                                    if (prefs.isPaired()) {
-                                        sheetScope.launch {
-                                            aiAssistSyncError = null
-                                            com.antigravity.mobile.data.service.AIAssistCache.refresh(ApiClient.defaultInstance)
-                                        }
-                                    }
-                                },
-                                onOpenNotificationAlerts = {
-                                    openSubpage(SettingsSubpage.NOTIFICATION_ALERTS)
-                                    if (prefs.isPaired()) {
-                                        sheetScope.launch {
-                                            ApiClient.defaultInstance?.fetchAlertPreferences()?.onSuccess {
-                                                alertPrefs = it
-                                                alertPrefsError = null
-                                            }
-                                        }
-                                    }
-                                },
-                                onOpenTipsGuide = { openSubpage(SettingsSubpage.TIPS) },
-                                onOpenHostUpdates = { openSubpage(SettingsSubpage.HOST_UPDATES) },
-                                onPromptUnpair = { showUnpairAlert = true },
-                                onPromptClearCache = { showClearCacheAlert = true },
-                                onOpenMcpSkills = { showMcpSkillsSheet = true },
-                                onLoadModels = onLoadModels,
-                                onSaveFavoriteModels = onSaveFavoriteModels
-                            )
-                        }
-                    }
+    BoxWithConstraints(
+        modifier = modifier.fillMaxSize()
+    ) {
+        val heightPx = constraints.maxHeight.toFloat()
 
-                    val currentSubpage = renderedSubpage
-                    if (currentSubpage != null && currentSubpage != SettingsSubpage.MAIN) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .graphicsLayer {
-                                    translationX = widthPx * (1f - subpageProgress.value)
-                                }
-                                .background(colors.background)
-                                .pointerInput(currentSubpage, widthPx) {
-                                    var totalDragX = 0f
-                                    detectHorizontalDragGestures(
-                                        onDragStart = { totalDragX = 0f },
-                                        onHorizontalDrag = { change, dragAmount ->
-                                            val nextDrag = (totalDragX + dragAmount).coerceIn(0f, widthPx)
-                                            if (nextDrag > 0f || totalDragX > 0f) {
-                                                change.consume()
-                                                totalDragX = nextDrag
-                                                if (widthPx > 0f) {
-                                                    sheetScope.launch {
-                                                        subpageProgress.snapTo((1f - totalDragX / widthPx).coerceIn(0f, 1f))
-                                                    }
-                                                }
-                                            }
-                                        },
-                                        onDragEnd = {
-                                            if (widthPx > 0f && totalDragX > widthPx * 0.28f) {
-                                                if (activeSubpage == SettingsSubpage.AI_ASSIST_ENGINE) {
-                                                    navigateBack()
-                                                    sheetScope.launch {
-                                                        subpageProgress.animateTo(
-                                                            targetValue = 1f,
-                                                            animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing)
-                                                        )
-                                                    }
-                                                } else {
-                                                    navigateBack()
-                                                }
-                                            } else {
+        // Full-screen touch-absorbing scrim; tapping the exposed topGap strip closes Settings cleanly.
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Color.Black.copy(
+                        alpha = (0.36f * openProgress.value * (1f - dismissPreviewProgress.value * 0.4f))
+                            .coerceIn(0f, 0.36f)
+                    )
+                )
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = { dismissWithAnimation() }
+                )
+        )
+
+        // In-window TallSheet card: zero AnchoredDraggableState / zero nested-scroll collapse.
+        Column(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxSize()
+                .padding(top = topGap)
+                .graphicsLayer {
+                    val slideY = heightPx * (1f - openProgress.value) +
+                        heightPx * 0.14f * dismissPreviewProgress.value
+                    translationY = slideY
+                    val s = 1f - 0.03f * dismissPreviewProgress.value
+                    scaleX = s
+                    scaleY = s
+                }
+                .clip(RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp))
+                .background(colors.background)
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = {}
+                )
+                .imePadding()
+        ) {
+            Spacer(modifier = Modifier.height(12.dp))
+
+            // Scroll-preserving multi-level navigation stack (L1 -> L2 -> L3 -> ...)
+            BoxWithConstraints(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .clipToBounds()
+            ) {
+                val widthPx = constraints.maxWidth.toFloat()
+                val entries = navStack.entries
+                val lastIndex = entries.lastIndex
+                val isAwaitingPushAnim = navStack.depth > lastRenderedDepth
+                val effectiveProgress = if (isAwaitingPushAnim) {
+                    0f
+                } else {
+                    (topEnterProgress.value - popProgress.value).coerceIn(0f, 1f)
+                }
+
+                entries.forEachIndexed { index, page ->
+                    key(page) {
+                        val isTop = index == lastIndex
+                        val isImmediateParent = lastIndex > 0 && index == lastIndex - 1
+                        val isHiddenAncestor = index < lastIndex - 1
+
+                        val dragModifier = if (isTop && lastIndex > 0) {
+                            Modifier.pointerInput(page, widthPx) {
+                                var totalDragX = 0f
+                                detectHorizontalDragGestures(
+                                    onDragStart = { totalDragX = 0f },
+                                    onHorizontalDrag = { change, dragAmount ->
+                                        val nextDrag = (totalDragX + dragAmount).coerceIn(0f, widthPx)
+                                        if (nextDrag > 0f || totalDragX > 0f) {
+                                            change.consume()
+                                            totalDragX = nextDrag
+                                            if (widthPx > 0f) {
                                                 sheetScope.launch {
-                                                    subpageProgress.animateTo(
-                                                        targetValue = 1f,
-                                                        animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing)
-                                                    )
+                                                    topEnterProgress.snapTo(1f)
+                                                    popProgress.snapTo((totalDragX / widthPx).coerceIn(0f, 1f))
                                                 }
                                             }
-                                            totalDragX = 0f
-                                        },
-                                        onDragCancel = {
-                                            totalDragX = 0f
+                                        }
+                                    },
+                                    onDragEnd = {
+                                        if (widthPx > 0f && totalDragX > widthPx * 0.28f) {
+                                            commitPopAnimated(fromProgress = (totalDragX / widthPx).coerceIn(0f, 1f))
+                                        } else {
                                             sheetScope.launch {
-                                                subpageProgress.animateTo(
-                                                    targetValue = 1f,
+                                                popProgress.animateTo(
+                                                    targetValue = 0f,
                                                     animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing)
                                                 )
                                             }
                                         }
-                                    )
+                                        totalDragX = 0f
+                                    },
+                                    onDragCancel = {
+                                        totalDragX = 0f
+                                        sheetScope.launch {
+                                            popProgress.animateTo(
+                                                targetValue = 0f,
+                                                animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing)
+                                            )
+                                        }
+                                    }
+                                )
+                            }
+                        } else {
+                            Modifier
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .graphicsLayer {
+                                    translationX = when {
+                                        lastIndex == 0 -> 0f
+                                        isTop -> widthPx * (1f - effectiveProgress)
+                                        isImmediateParent -> -0.28f * widthPx * effectiveProgress
+                                        else -> -0.28f * widthPx
+                                    }
+                                    alpha = if (isHiddenAncestor) 0f else 1f
                                 }
+                                .background(colors.background)
+                                .then(dragModifier)
                                 .clickable(
                                     interactionSource = remember { MutableInteractionSource() },
                                     indication = null,
                                     onClick = {}
                                 )
                         ) {
-                            SettingsPageHeader(
-                                title = currentSubpage.title,
-                                showBack = true,
-                                backLabel = if (currentSubpage == SettingsSubpage.AI_ASSIST_ENGINE) {
-                                    SettingsSubpage.AI_ASSIST.title
-                                } else {
-                                    "设置".loc
-                                },
-                                onBack = { navigateBack() },
-                                trailingContent = if (currentSubpage == SettingsSubpage.HOST_UPDATES) {
-                                    {
-                                        IconButton(
-                                            onClick = {
-                                                if (!isHostUpdatesBusy) {
-                                                    hostUpdatesRefreshSignal++
-                                                }
-                                            },
-                                            enabled = !isHostUpdatesBusy,
-                                            modifier = Modifier
-                                                .align(Alignment.CenterEnd)
-                                                .size(34.dp)
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Default.Refresh,
-                                                contentDescription = "刷新".loc,
-                                                tint = if (isHostUpdatesBusy) colors.textMuted else colors.accentBlue,
-                                                modifier = Modifier.size(20.dp)
-                                            )
+                            Column(modifier = Modifier.fillMaxSize()) {
+                                val headerTrailing: (@Composable BoxScope.() -> Unit)? = when (page) {
+                                    SettingsSubpage.MAIN -> {
+                                        {
+                                            IconButton(
+                                                onClick = { dismissWithAnimation() },
+                                                modifier = Modifier
+                                                    .align(Alignment.CenterEnd)
+                                                    .size(34.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.Close,
+                                                    contentDescription = "关闭".loc,
+                                                    tint = colors.textSecondary,
+                                                    modifier = Modifier.size(20.dp)
+                                                )
+                                            }
                                         }
                                     }
-                                } else null
-                            )
-                            HorizontalDivider(thickness = 0.5.dp, color = colors.border)
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .weight(1f)
-                            ) {
-                                when (currentSubpage) {
-                                    SettingsSubpage.COMPACT -> CompactModeSubpageContent(prefs = prefs)
-                                    SettingsSubpage.NOTIFICATION_ALERTS -> NotificationAlertsSubpageContent(
-                                        alertPrefs = alertPrefs,
-                                        syncError = alertPrefsError,
-                                        isPaired = prefs.isPaired(),
-                                        onToggle = { key, value ->
-                                            val prev = alertPrefs
-                                            alertPrefs = prev.withUpdated(key, value)
-                                            alertPrefsError = null
-                                            if (prefs.isPaired()) {
-                                                sheetScope.launch {
-                                                    val res = ApiClient.defaultInstance?.updateAlertPreference(key, value)
-                                                    if (res != null && res.isSuccess) {
-                                                        alertPrefs = res.getOrThrow()
-                                                    } else {
-                                                        alertPrefs = prev
-                                                        alertPrefsError = when (L10n.currentLang) {
-                                                            L10n.AppLang.EN -> "Sync failed. Check gateway connection."
-                                                            L10n.AppLang.JA -> "同期に失敗しました。接続を確認してください。"
-                                                            L10n.AppLang.ZH_HANT -> "同步失敗，請檢查閘道連線"
-                                                            L10n.AppLang.ZH -> "同步失败，请检查网关连接"
+                                    SettingsSubpage.HOST_UPDATES -> {
+                                        {
+                                            IconButton(
+                                                onClick = {
+                                                    if (!isHostUpdatesBusy) {
+                                                        hostUpdatesRefreshSignal++
+                                                    }
+                                                },
+                                                enabled = !isHostUpdatesBusy,
+                                                modifier = Modifier
+                                                    .align(Alignment.CenterEnd)
+                                                    .size(34.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.Refresh,
+                                                    contentDescription = "刷新".loc,
+                                                    tint = if (isHostUpdatesBusy) colors.textMuted else colors.accentBlue,
+                                                    modifier = Modifier.size(20.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                    else -> null
+                                }
+
+                                SettingsPageHeader(
+                                    title = page.title,
+                                    showBack = index > 0,
+                                    backLabel = if (index > 0) navStack.backLabelFor(index) else "设置".loc,
+                                    onBack = { commitPopAnimated(fromProgress = 0f) },
+                                    trailingContent = headerTrailing
+                                )
+                                HorizontalDivider(thickness = 0.5.dp, color = colors.border)
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .weight(1f)
+                                ) {
+                                    when (page) {
+                                        SettingsSubpage.MAIN -> MainSettingsContent(
+                                            prefs = prefs,
+                                            connectionManager = resolvedConnectionManager,
+                                            linkSnapshot = linkSnapshot,
+                                            currentThemeMode = currentThemeMode,
+                                            alertPrefs = alertPrefs,
+                                            aiAssistStatus = aiAssistStatus,
+                                            globalPermMode = permMode,
+                                            desktopUpdateStatus = desktopUpdateStatus,
+                                            gatewayUpdateStatus = gatewayUpdateStatus,
+                                            onThemeModeChange = onThemeModeChange,
+                                            onOpenNetworkDiagnostics = { openSubpage(SettingsSubpage.NETWORK_DIAGNOSTICS) },
+                                            onOpenCompactSettings = { openSubpage(SettingsSubpage.COMPACT) },
+                                            onOpenAgentPermissions = {
+                                                permSyncError = null
+                                                openSubpage(SettingsSubpage.AGENT_PERMISSIONS)
+                                                if (prefs.isPaired()) {
+                                                    sheetScope.launch {
+                                                        ApiClient.defaultInstance?.fetchPermissionSettings()?.onSuccess {
+                                                            permMode = it.effectiveGlobalMode
+                                                            permPrefs.edit().putString("cached_permission_preset", it.effectiveGlobalMode).apply()
+                                                        }
+                                                    }
+                                                }
+                                            },
+                                            onOpenAIAssist = {
+                                                openSubpage(SettingsSubpage.AI_ASSIST)
+                                                if (prefs.isPaired()) {
+                                                    sheetScope.launch {
+                                                        aiAssistSyncError = null
+                                                        com.antigravity.mobile.data.service.AIAssistCache.refresh(ApiClient.defaultInstance)
+                                                    }
+                                                }
+                                            },
+                                            onOpenNotificationAlerts = {
+                                                openSubpage(SettingsSubpage.NOTIFICATION_ALERTS)
+                                                if (prefs.isPaired()) {
+                                                    sheetScope.launch {
+                                                        ApiClient.defaultInstance?.fetchAlertPreferences()?.onSuccess {
+                                                            alertPrefs = it
+                                                            alertPrefsError = null
+                                                        }
+                                                    }
+                                                }
+                                            },
+                                            onOpenNotificationSounds = { openSubpage(SettingsSubpage.NOTIFICATION_SOUNDS) },
+                                            onOpenTipsGuide = { openSubpage(SettingsSubpage.TIPS) },
+                                            onOpenHostUpdates = { openSubpage(SettingsSubpage.HOST_UPDATES) },
+                                            onOpenLicenses = { showLicensesDialog = true },
+                                            onPromptUnpair = { showUnpairAlert = true },
+                                            onPromptClearCache = { showClearCacheAlert = true },
+                                            onOpenMcpSkills = { showMcpSkillsSheet = true },
+                                            onLoadModels = onLoadModels,
+                                            onSaveFavoriteModels = onSaveFavoriteModels
+                                        )
+                                        SettingsSubpage.NETWORK_DIAGNOSTICS -> NetworkDiagnosticsSubpageContent(
+                                            prefs = prefs,
+                                            connectionManager = resolvedConnectionManager,
+                                            linkSnapshot = linkSnapshot,
+                                            onReconnectEvents = onReconnectEvents,
+                                            onRunLinkProbe = onRunLinkProbe
+                                        )
+                                        SettingsSubpage.COMPACT -> CompactModeSubpageContent(
+                                            prefs = prefs,
+                                            onOpenWorkbenchMode = { openSubpage(SettingsSubpage.WORKBENCH_MODE) }
+                                        )
+                                        SettingsSubpage.WORKBENCH_MODE -> WorkbenchModeSubpageContent(
+                                            prefs = prefs
+                                        )
+                                        SettingsSubpage.NOTIFICATION_ALERTS -> NotificationAlertsSubpageContent(
+                                            prefs = prefs,
+                                            alertPrefs = alertPrefs,
+                                            syncError = alertPrefsError,
+                                            isPaired = prefs.isPaired(),
+                                            onToggle = { key, value ->
+                                                val prev = alertPrefs
+                                                alertPrefs = prev.withUpdated(key, value)
+                                                alertPrefsError = null
+                                                if (prefs.isPaired()) {
+                                                    sheetScope.launch {
+                                                        val res = ApiClient.defaultInstance?.updateAlertPreference(key, value)
+                                                        if (res != null && res.isSuccess) {
+                                                            alertPrefs = res.getOrThrow()
+                                                        } else {
+                                                            alertPrefs = prev
+                                                            alertPrefsError = when (L10n.currentLang) {
+                                                                L10n.AppLang.EN -> "Sync failed. Check gateway connection."
+                                                                L10n.AppLang.JA -> "同期に失敗しました。接続を確認してください。"
+                                                                L10n.AppLang.TR -> "Eşitleme başarısız. Ağ geçidi bağlantısını kontrol edin."
+                                                                L10n.AppLang.ZH_HANT -> "同步失敗，請檢查閘道連線"
+                                                                L10n.AppLang.ZH -> "同步失败，请检查网关连接"
+                                                            }
                                                         }
                                                     }
                                                 }
                                             }
-                                        }
-                                    )
-                                    SettingsSubpage.AGENT_PERMISSIONS -> AgentPermissionsSubpageContent(
-                                        prefs = prefs,
-                                        globalPermMode = permMode,
-                                        syncError = permSyncError,
-                                        onApplyGlobalMode = { applyGlobalPermissionMode(it) }
-                                    )
-                                    SettingsSubpage.AI_ASSIST -> AIAssistSubpageContent(
-                                        status = aiAssistStatus,
-                                        syncError = aiAssistSyncError,
-                                        isPaired = prefs.isPaired(),
-                                        onSyncError = { aiAssistSyncError = it },
-                                        onOpenEngineSettings = {
-                                            openSubpage(SettingsSubpage.AI_ASSIST_ENGINE)
-                                            if (prefs.isPaired()) {
-                                                sheetScope.launch {
-                                                    com.antigravity.mobile.data.service.AIAssistCache.refresh(ApiClient.defaultInstance)
+                                        )
+                                        SettingsSubpage.NOTIFICATION_SOUNDS -> NotificationSoundsSubpageContent(
+                                            prefs = prefs
+                                        )
+                                        SettingsSubpage.AGENT_PERMISSIONS -> AgentPermissionsSubpageContent(
+                                            prefs = prefs,
+                                            globalPermMode = permMode,
+                                            syncError = permSyncError,
+                                            onApplyGlobalMode = { applyGlobalPermissionMode(it) }
+                                        )
+                                        SettingsSubpage.AI_ASSIST -> AIAssistSubpageContent(
+                                            status = aiAssistStatus,
+                                            syncError = aiAssistSyncError,
+                                            isPaired = prefs.isPaired(),
+                                            onSyncError = { aiAssistSyncError = it },
+                                            onOpenEngineSettings = {
+                                                openSubpage(SettingsSubpage.AI_ASSIST_ENGINE)
+                                                if (prefs.isPaired()) {
+                                                    sheetScope.launch {
+                                                        com.antigravity.mobile.data.service.AIAssistCache.refresh(ApiClient.defaultInstance)
+                                                    }
                                                 }
+                                            },
+                                            onOpenNextPromptEngineSettings = {
+                                                openSubpage(SettingsSubpage.AI_ASSIST_NEXT_PROMPT_ENGINE)
+                                                if (prefs.isPaired()) {
+                                                    sheetScope.launch {
+                                                        com.antigravity.mobile.data.service.AIAssistCache.refresh(ApiClient.defaultInstance)
+                                                    }
+                                                }
+                                            },
+                                            onOpenTranslationLogs = {
+                                                openSubpage(SettingsSubpage.AI_ASSIST_LOGS)
                                             }
-                                        }
-                                    )
-                                    SettingsSubpage.AI_ASSIST_ENGINE -> AIAssistEngineSubpageContent(
-                                        status = aiAssistStatus,
-                                        isPaired = prefs.isPaired()
-                                    )
-                                    SettingsSubpage.TIPS -> TipsAndGesturesSubpageContent()
-                                    SettingsSubpage.HOST_UPDATES -> HostUpdatesSubpageContent(
-                                        initialDesktopStatus = desktopUpdateStatus,
-                                        initialGatewayStatus = gatewayUpdateStatus,
-                                        refreshSignal = hostUpdatesRefreshSignal,
-                                        onBusyChange = { isHostUpdatesBusy = it },
-                                        onStatusUpdated = { dSt, gSt ->
-                                            if (dSt != null) desktopUpdateStatus = dSt
-                                            if (gSt != null) gatewayUpdateStatus = gSt
-                                        }
-                                    )
-                                    SettingsSubpage.MAIN -> Unit
+                                        )
+                                        SettingsSubpage.AI_ASSIST_ENGINE -> AIAssistEngineSubpageContent(
+                                            status = aiAssistStatus,
+                                            isPaired = prefs.isPaired(),
+                                            isNextPromptTarget = false
+                                        )
+                                        SettingsSubpage.AI_ASSIST_NEXT_PROMPT_ENGINE -> AIAssistEngineSubpageContent(
+                                            status = aiAssistStatus,
+                                            isPaired = prefs.isPaired(),
+                                            isNextPromptTarget = true
+                                        )
+                                        SettingsSubpage.AI_ASSIST_LOGS -> AIAssistLogsSubpageContent(
+                                            isPaired = prefs.isPaired()
+                                        )
+                                        SettingsSubpage.TIPS -> TipsAndGesturesSubpageContent()
+                                        SettingsSubpage.HOST_UPDATES -> HostUpdatesSubpageContent(
+                                            initialDesktopStatus = desktopUpdateStatus,
+                                            initialGatewayStatus = gatewayUpdateStatus,
+                                            refreshSignal = hostUpdatesRefreshSignal,
+                                            onBusyChange = { isHostUpdatesBusy = it },
+                                            onStatusUpdated = { dSt, gSt ->
+                                                if (dSt != null) desktopUpdateStatus = dSt
+                                                if (gSt != null) gatewayUpdateStatus = gSt
+                                            }
+                                        )
+                                    }
                                 }
+                            }
+
+                            // Subtle depth scrim & touch guard on parent pages underneath the active page
+                            if (!isTop) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .background(
+                                            if (isImmediateParent) {
+                                                Color.Black.copy(alpha = (0.12f * effectiveProgress).coerceIn(0f, 0.12f))
+                                            } else {
+                                                Color.Transparent
+                                            }
+                                        )
+                                        .clickable(
+                                            interactionSource = remember { MutableInteractionSource() },
+                                            indication = null,
+                                            onClick = {}
+                                        )
+                                )
                             }
                         }
                     }
@@ -593,22 +764,27 @@ fun SettingsSheet(
     }
 
     if (showUnpairAlert) {
+        val isDemo = prefs.isDemoMode
         AlertDialog(
             onDismissRequest = { showUnpairAlert = false },
             title = {
                 Text(
-                    text = "确定解除设备配对？".loc,
+                    text = if (isDemo) "确定退出演示模式？".loc else "确定解除设备配对？".loc,
                     color = colors.textPrimary,
                     fontWeight = FontWeight.Bold
                 )
             },
             text = {
-                val gwStore = com.antigravity.mobile.data.service.GatewayProfileStore.sharedOrNull()
-                val activeHostName = gwStore?.activeProfile?.resolvedDisplayName
-                val msg = if (gwStore?.hasMultipleGateways == true && !activeHostName.isNullOrBlank()) {
-                    "解除与「%s」的配对将通知该网关清理此设备绑定，并自动切换至其他已配对主机。".loc(activeHostName)
+                val msg = if (isDemo) {
+                    "将退出演示模式并回到欢迎页，演示数据会被清除。".loc
                 } else {
-                    "解除配对将通知网关清理此设备绑定，并清除本地访问令牌与网关配置。".loc
+                    val gwStore = com.antigravity.mobile.data.service.GatewayProfileStore.sharedOrNull()
+                    val activeHostName = gwStore?.activeProfile?.resolvedDisplayName
+                    if (gwStore?.hasMultipleGateways == true && !activeHostName.isNullOrBlank()) {
+                        "解除与「%s」的配对将通知该网关清理此设备绑定，并自动切换至其他已配对主机。".loc(activeHostName)
+                    } else {
+                        "解除配对将通知网关清理此设备绑定，并清除本地访问令牌与网关配置。".loc
+                    }
                 }
                 Text(
                     text = msg,
@@ -625,7 +801,7 @@ fun SettingsSheet(
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = colors.accentRed)
                 ) {
-                    Text("解除配对".loc)
+                    Text(if (isDemo) "退出演示模式".loc else "解除配对".loc)
                 }
             },
             dismissButton = {
@@ -658,6 +834,13 @@ fun SettingsSheet(
                 Button(
                     onClick = {
                         showClearCacheAlert = false
+                        com.antigravity.mobile.data.service.GatewayProfileStore.sharedOrNull()
+                            ?.clearActiveLocalCache(context)
+                            ?: run {
+                                com.antigravity.mobile.data.service.CacheManager(context).clearAllSessions()
+                                com.antigravity.mobile.data.service.DocumentCacheManager(context).clearCache()
+                                com.antigravity.mobile.data.service.AIAssistCache.clearStepDetailCache()
+                            }
                         Toast.makeText(context, "本地缓存已清空".loc, Toast.LENGTH_SHORT).show()
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = colors.accentRed)
@@ -684,6 +867,10 @@ fun SettingsSheet(
                 }
             }
         )
+    }
+
+    if (showLicensesDialog) {
+        OpenSourceLicensesDialog(onDismiss = { showLicensesDialog = false })
     }
 }
 
@@ -787,6 +974,7 @@ private fun SettingsPageHeader(
 private fun MainSettingsContent(
     prefs: PreferencesManager,
     connectionManager: ConnectionManager,
+    linkSnapshot: LinkSnapshot?,
     currentThemeMode: String,
     alertPrefs: ApiClient.AlertPreferencesPayload,
     aiAssistStatus: com.antigravity.mobile.data.service.AIAssistStatusPayload,
@@ -794,12 +982,15 @@ private fun MainSettingsContent(
     desktopUpdateStatus: com.antigravity.mobile.data.model.DesktopUpdateStatus?,
     gatewayUpdateStatus: com.antigravity.mobile.data.model.GatewaySelfUpdateStatus?,
     onThemeModeChange: (String) -> Unit,
+    onOpenNetworkDiagnostics: () -> Unit,
     onOpenCompactSettings: () -> Unit,
     onOpenAgentPermissions: () -> Unit,
     onOpenAIAssist: () -> Unit,
     onOpenNotificationAlerts: () -> Unit,
+    onOpenNotificationSounds: () -> Unit,
     onOpenTipsGuide: () -> Unit,
     onOpenHostUpdates: () -> Unit,
+    onOpenLicenses: () -> Unit,
     onPromptUnpair: () -> Unit,
     onPromptClearCache: () -> Unit,
     onOpenMcpSkills: () -> Unit,
@@ -841,7 +1032,7 @@ private fun MainSettingsContent(
         keyboardController?.hide()
         focusManager.clearFocus()
         coroutineScope.launch {
-            connectionManager.probeEndpoints(prefs)
+            connectionManager.probeEndpoints(prefs, forceLanProbe = true)
         }
     }
 
@@ -860,7 +1051,7 @@ private fun MainSettingsContent(
         keyboardController?.hide()
         focusManager.clearFocus()
         coroutineScope.launch {
-            connectionManager.probeEndpoints(prefs)
+            connectionManager.probeEndpoints(prefs, forceLanProbe = true)
         }
     }
 
@@ -885,6 +1076,7 @@ private fun MainSettingsContent(
         }
     }
     val currentPlatform by prefs.gatewayPlatformFlow.collectAsState()
+    val isDemoMode by prefs.isDemoModeFlow.collectAsState()
     val gatewayDesc = when (currentPlatform?.lowercase()) {
         "windows", "win" -> "Windows 网关".loc
         "darwin", "macos", "mac" -> "Mac 网关".loc
@@ -916,10 +1108,10 @@ private fun MainSettingsContent(
         // MARK: - 1. 设备配对与鉴权 (1:1 iOS 对齐)
         SettingsSection(
             title = "设备配对".loc,
-            footer = if (hasMultipleGateways) {
-                "管理当前设备与「%s」的配对状态。".loc(activeHostLabel)
-            } else {
-                "管理当前设备与 %s的配对状态。".loc(gatewayDesc)
+            footer = when {
+                isDemoMode -> "当前为演示模式，数据均为模拟，不会连接任何电脑。".loc
+                hasMultipleGateways -> "管理当前设备与「%s」的配对状态。".loc(activeHostLabel)
+                else -> "管理当前设备与 %s的配对状态。".loc(gatewayDesc)
             }
         ) {
             Column(
@@ -952,7 +1144,11 @@ private fun MainSettingsContent(
                                 modifier = Modifier.size(16.dp)
                             )
                             Text(
-                                text = if (hasMultipleGateways) "已配对 · %s".loc(activeHostLabel) else "已配对".loc,
+                                text = when {
+                                    isDemoMode -> "演示模式".loc
+                                    hasMultipleGateways -> "已配对 · %s".loc(activeHostLabel)
+                                    else -> "已配对".loc
+                                },
                                 color = colors.textSecondary,
                                 fontSize = 14.sp,
                                 maxLines = 1,
@@ -964,7 +1160,7 @@ private fun MainSettingsContent(
                     }
                 }
 
-                if (isPaired && deviceId.isNotBlank()) {
+                if (isPaired && !isDemoMode && deviceId.isNotBlank()) {
                     HorizontalDivider(color = colors.separator.copy(alpha = 0.4f), thickness = 0.5.dp)
                     Row(
                         modifier = Modifier
@@ -992,7 +1188,7 @@ private fun MainSettingsContent(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "解除设备配对".loc,
+                        text = if (isDemoMode) "退出演示模式".loc else "解除设备配对".loc,
                         color = colors.accentRed,
                         fontSize = 15.sp
                     )
@@ -1000,7 +1196,71 @@ private fun MainSettingsContent(
             }
         }
 
-        // MARK: - 2. 网络 (局域网与自定义平铺，主域名后台智能路由，1:1 对齐 iOS)
+        // MARK: - 2. 网络 (实时连接状态 + 局域网与自定义平铺，主域名后台智能路由，1:1 对齐 iOS)
+        val endpointStatuses by connectionManager.endpointStatuses.collectAsState()
+        val isProbingEndpoints by connectionManager.isProbing.collectAsState()
+        val activeGatewayBaseUrl by prefs.gatewayBaseUrlFlow.collectAsState()
+        val nowMs by produceState(System.currentTimeMillis()) {
+            while (true) {
+                delay(1_000L)
+                value = System.currentTimeMillis()
+            }
+        }
+        val activeEndpointUrl = activeGatewayBaseUrl?.takeIf { it.isNotBlank() }
+            ?: prefs.primaryCloudUrl?.takeIf { it.isNotBlank() }
+            ?: prefs.lanServerUrl?.takeIf { it.isNotBlank() }
+        val activeRoute = activeEndpointUrl?.let {
+            ConnectionManager.classifyRoute(
+                urlString = it,
+                lanUrl = prefs.lanServerUrl,
+                customUrl = prefs.customServerUrl,
+                isE2eeReady = E2eeCrypto.isReady(prefs)
+            )
+        }
+        val activeEndpointKey = ConnectionManager.normalizedEndpointKey(activeEndpointUrl)
+        val activeEndpointStatus = activeEndpointKey?.let { key ->
+            endpointStatuses.entries.firstOrNull { ConnectionManager.normalizedEndpointKey(it.key) == key }?.value
+        }
+        val latencySuffix = if (activeEndpointStatus?.isReachable == true && activeEndpointStatus.latencyMs > 0L) {
+            " · ${activeEndpointStatus.latencyMs.coerceAtLeast(1L)}ms"
+        } else {
+            ""
+        }
+        val (statusDotColor, statusSummaryText, statusTextColor) = when {
+            isDemoMode -> Triple(colors.accentGreen, "演示模式".loc, colors.textSecondary)
+            !isPaired -> Triple(colors.textMuted, "未配对".loc, colors.textSecondary)
+            linkSnapshot != null -> {
+                when (LinkHealth.evaluate(linkSnapshot, nowMs)) {
+                    LinkHealthState.CONNECTED -> {
+                        val label = activeRoute?.shortLabel ?: "已连接电脑".loc
+                        Triple(colors.accentGreen, "$label$latencySuffix", colors.textSecondary)
+                    }
+                    LinkHealthState.ATTENTION -> {
+                        val label = when {
+                            linkSnapshot.desktop == "down" -> "电脑端未就绪".loc
+                            !linkSnapshot.connected -> "重连中".loc
+                            else -> "连接不稳".loc
+                        }
+                        Triple(colors.accentOrange, label, colors.accentOrange)
+                    }
+                    LinkHealthState.DISCONNECTED -> Triple(colors.accentRed, "未连接".loc, colors.accentRed)
+                    LinkHealthState.UNKNOWN -> when {
+                        isProbingEndpoints -> Triple(colors.textMuted, "测速中...".loc, colors.textSecondary)
+                        activeEndpointStatus?.isReachable == true && activeRoute != null ->
+                            Triple(colors.accentGreen, "${activeRoute.shortLabel}$latencySuffix", colors.textSecondary)
+                        else -> Triple(colors.textMuted, "连接中".loc, colors.textSecondary)
+                    }
+                }
+            }
+            isProbingEndpoints -> Triple(colors.textMuted, "测速中...".loc, colors.textSecondary)
+            activeEndpointStatus?.isReachable == true -> {
+                val label = activeRoute?.shortLabel ?: "已连接电脑".loc
+                Triple(colors.accentGreen, "$label$latencySuffix", colors.textSecondary)
+            }
+            activeEndpointStatus != null -> Triple(colors.accentRed, "未连接".loc, colors.accentRed)
+            else -> Triple(colors.textMuted, activeRoute?.shortLabel ?: "连接中".loc, colors.textSecondary)
+        }
+
         SettingsSection(
             title = "网络".loc,
             footer = "配置局域网或自定义节点直连地址（如 Tailscale/VPN/DDNS）。点击「保存」即可保存并立即测速探活。".loc
@@ -1012,6 +1272,52 @@ private fun MainSettingsContent(
                     .background(colors.surface)
                     .border(0.5.dp, colors.border, RoundedCornerShape(12.dp))
             ) {
+                // 顶部入口：连接状态（点进二级页查看链路明细与四步链路自检）
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onOpenNetworkDiagnostics() }
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "连接状态".loc,
+                        color = colors.textPrimary,
+                        fontSize = 15.sp,
+                        maxLines = 1
+                    )
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.weight(1f, fill = false)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(8.dp)
+                                .clip(CircleShape)
+                                .background(statusDotColor)
+                        )
+                        Text(
+                            text = statusSummaryText,
+                            color = statusTextColor,
+                            fontSize = 14.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            contentDescription = null,
+                            tint = colors.textMuted,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+
+                HorizontalDivider(color = colors.separator.copy(alpha = 0.4f), thickness = 0.5.dp)
+
                 // 第一行：局域网 (扫码配对默认填写)
                 Column(
                     modifier = Modifier
@@ -1285,55 +1591,71 @@ private fun MainSettingsContent(
                     val chapterOn = showTrans && aiAssistStatus.prefs.chapterTitleTranslateEnabled
                     val liveStatusOn = showTrans && aiAssistStatus.prefs.liveStatusTranslateEnabled
                     val detailOn = showTrans && aiAssistStatus.prefs.stepDetailTranslateEnabled
+                    val swarmOn = showTrans && aiAssistStatus.prefs.swarmTranslateEnabled
                     val nextOn = aiAssistStatus.prefs.nextPromptEnabled
                     val rehydrateOn = aiAssistStatus.prefs.postCompactRehydrateEnabled
-                    val enabledCount = listOf(titleOn, chapterOn, liveStatusOn, detailOn, nextOn, rehydrateOn).count { it }
+                    val enabledCount = listOf(titleOn, chapterOn, liveStatusOn, detailOn, swarmOn, nextOn, rehydrateOn).count { it }
                     when {
                         enabledCount >= 2 -> when (L10n.currentLang) {
                             L10n.AppLang.EN -> "$enabledCount Enabled"
                             L10n.AppLang.JA -> "$enabledCount 件有効"
+                            L10n.AppLang.TR -> "$enabledCount Etkin"
                             L10n.AppLang.ZH_HANT -> "已開啟 $enabledCount 項"
                             L10n.AppLang.ZH -> "已开启 $enabledCount 项"
                         }
                         titleOn -> when (L10n.currentLang) {
                             L10n.AppLang.EN -> "Title Translation"
                             L10n.AppLang.JA -> "タイトル翻訳"
+                            L10n.AppLang.TR -> "Başlık Çevirisi"
                             L10n.AppLang.ZH_HANT -> "標題翻譯"
                             L10n.AppLang.ZH -> "标题翻译"
                         }
                         chapterOn -> when (L10n.currentLang) {
                             L10n.AppLang.EN -> "Outline Translation"
                             L10n.AppLang.JA -> "アウトライン翻訳"
+                            L10n.AppLang.TR -> "Anahat Çevirisi"
                             L10n.AppLang.ZH_HANT -> "大綱翻譯"
                             L10n.AppLang.ZH -> "导轨翻译"
                         }
                         liveStatusOn -> when (L10n.currentLang) {
                             L10n.AppLang.EN -> "Status Translation"
                             L10n.AppLang.JA -> "ステータス翻訳"
+                            L10n.AppLang.TR -> "Durum Çevirisi"
                             L10n.AppLang.ZH_HANT -> "狀態翻譯"
                             L10n.AppLang.ZH -> "状态翻译"
                         }
                         detailOn -> when (L10n.currentLang) {
                             L10n.AppLang.EN -> "Step Translation"
                             L10n.AppLang.JA -> "ステップ翻訳"
+                            L10n.AppLang.TR -> "Adım Çevirisi"
                             L10n.AppLang.ZH_HANT -> "步驟翻譯"
                             L10n.AppLang.ZH -> "步骤翻译"
+                        }
+                        swarmOn -> when (L10n.currentLang) {
+                            L10n.AppLang.EN -> "Swarm Translation"
+                            L10n.AppLang.JA -> "スウォーム翻訳"
+                            L10n.AppLang.TR -> "Swarm Çevirisi"
+                            L10n.AppLang.ZH_HANT -> "蜂群翻譯"
+                            L10n.AppLang.ZH -> "蜂群翻译"
                         }
                         nextOn -> when (L10n.currentLang) {
                             L10n.AppLang.EN -> "Prompt Suggestions"
                             L10n.AppLang.JA -> "プロンプト提案"
+                            L10n.AppLang.TR -> "İstem Önerileri"
                             L10n.AppLang.ZH_HANT -> "提示詞建議"
                             L10n.AppLang.ZH -> "提示词建议"
                         }
                         rehydrateOn -> when (L10n.currentLang) {
                             L10n.AppLang.EN -> "Context Rehydration"
                             L10n.AppLang.JA -> "圧縮後コンテキスト復元"
+                            L10n.AppLang.TR -> "Bağlam Geri Yükleme"
                             L10n.AppLang.ZH_HANT -> "壓縮後回填"
                             L10n.AppLang.ZH -> "压缩后回灌"
                         }
                         aiAssistStatus.usingCustomEngine -> when (L10n.currentLang) {
                             L10n.AppLang.EN -> "Custom API"
                             L10n.AppLang.JA -> "カスタム API"
+                            L10n.AppLang.TR -> "Özel API"
                             L10n.AppLang.ZH_HANT -> "自訂 API"
                             L10n.AppLang.ZH -> "自有 API"
                         }
@@ -1351,6 +1673,7 @@ private fun MainSettingsContent(
                         text = when (L10n.currentLang) {
                             L10n.AppLang.EN -> "AI Assist"
                             L10n.AppLang.JA -> "AI アシスト"
+                            L10n.AppLang.TR -> "AI Yardımcı"
                             L10n.AppLang.ZH_HANT -> "智慧輔助"
                             L10n.AppLang.ZH -> "智能辅助"
                         },
@@ -1411,9 +1734,12 @@ private fun MainSettingsContent(
                         onCheckedChange = {
                             enableLiveNotifications = it
                             prefs.enableLiveNotifications = it
+                            coroutineScope.launch {
+                                ApiClient.defaultInstance?.syncPushPreferencesToAllGateways(prefs)
+                            }
                         },
                         colors = SwitchDefaults.colors(
-                            checkedThumbColor = colors.surface,
+                            checkedThumbColor = Color.White,
                             checkedTrackColor = colors.accentIndigo
                         )
                     )
@@ -1427,18 +1753,21 @@ private fun MainSettingsContent(
                         count == total -> when (L10n.currentLang) {
                             L10n.AppLang.EN -> "All On"
                             L10n.AppLang.JA -> "すべてオン"
+                            L10n.AppLang.TR -> "Tümü Açık"
                             L10n.AppLang.ZH_HANT -> "全部開啟"
                             L10n.AppLang.ZH -> "全部开启"
                         }
                         count == 0 -> when (L10n.currentLang) {
                             L10n.AppLang.EN -> "All Off"
                             L10n.AppLang.JA -> "すべてオフ"
+                            L10n.AppLang.TR -> "Tümü Kapalı"
                             L10n.AppLang.ZH_HANT -> "全部關閉"
                             L10n.AppLang.ZH -> "全部关闭"
                         }
                         else -> when (L10n.currentLang) {
                             L10n.AppLang.EN -> "$count/$total On"
                             L10n.AppLang.JA -> "$count/$total オン"
+                            L10n.AppLang.TR -> "$count/$total Açık"
                             L10n.AppLang.ZH_HANT -> "已開 $count/$total"
                             L10n.AppLang.ZH -> "已开 $count/$total"
                         }
@@ -1456,6 +1785,7 @@ private fun MainSettingsContent(
                         text = when (L10n.currentLang) {
                             L10n.AppLang.EN -> "Alert Types"
                             L10n.AppLang.JA -> "通知項目"
+                            L10n.AppLang.TR -> "Bildirim Türleri"
                             L10n.AppLang.ZH_HANT -> "提醒內容"
                             L10n.AppLang.ZH -> "提醒内容"
                         },
@@ -1473,6 +1803,55 @@ private fun MainSettingsContent(
                             fontSize = 13.sp,
                             maxLines = 1,
                             softWrap = false
+                        )
+                        Icon(
+                            imageVector = Icons.Default.ChevronRight,
+                            contentDescription = null,
+                            tint = colors.textMuted,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+
+                HorizontalDivider(color = colors.border.copy(alpha = 0.5f))
+                val completeSound by prefs.notificationCompleteSoundFlow.collectAsState()
+                val actionSound by prefs.notificationActionSoundFlow.collectAsState()
+                val errorSound by prefs.notificationErrorSoundFlow.collectAsState()
+                val soundSummary = remember(completeSound, actionSound, errorSound, L10n.currentLang) {
+                    val completeName = NotificationSoundOption.displayName(AlertSoundCategory.COMPLETE, completeSound)
+                    val actionName = NotificationSoundOption.displayName(AlertSoundCategory.ACTION, actionSound)
+                    val errorName = NotificationSoundOption.displayName(AlertSoundCategory.ERROR, errorSound)
+                    "$completeName · $actionName · $errorName"
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onOpenNotificationSounds() }
+                        .padding(horizontal = 16.dp, vertical = 13.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "通知提示音".loc,
+                        color = colors.textPrimary,
+                        fontSize = 15.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(end = 8.dp)
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier.weight(1f, fill = false)
+                    ) {
+                        Text(
+                            text = soundSummary,
+                            color = colors.textSecondary,
+                            fontSize = 13.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.End,
+                            modifier = Modifier.weight(1f, fill = false)
                         )
                         Icon(
                             imageVector = Icons.Default.ChevronRight,
@@ -1535,6 +1914,11 @@ private fun MainSettingsContent(
         val newChatLaunchpadEnabled by prefs.newChatLaunchpadEnabledFlow.collectAsState()
         val weeklyPaceCursor by prefs.weeklyPaceCursorFlow.collectAsState()
         val pickerQuotaEnabled by prefs.modelPickerQuotaEnabledFlow.collectAsState()
+        val groupConversationsByWorkspace by prefs.groupConversationsByWorkspaceFlow.collectAsState()
+        val showHomeStatusFilterBar by prefs.showHomeStatusFilterBarFlow.collectAsState()
+        val showConversationBranchBadge by prefs.showConversationBranchBadgeFlow.collectAsState()
+        val useFloatingOverviewHub by prefs.useFloatingOverviewHubFlow.collectAsState()
+        val useGlassAttachmentPopover by prefs.useGlassAttachmentPopoverFlow.collectAsState()
         val currentFontScale by prefs.fontSizeScaleFlow.collectAsState()
         val displaySummary = remember(
             showToolDetails,
@@ -1543,37 +1927,45 @@ private fun MainSettingsContent(
             newChatLaunchpadEnabled,
             weeklyPaceCursor,
             pickerQuotaEnabled,
+            groupConversationsByWorkspace,
+            showHomeStatusFilterBar,
+            showConversationBranchBadge,
+            useFloatingOverviewHub,
+            useGlassAttachmentPopover,
             currentLang
         ) {
-            val activeCount = listOf(
-                showToolDetails,
-                showRunningTasksExpanded,
-                showAlwaysContextMeter,
-                newChatLaunchpadEnabled,
-                weeklyPaceCursor,
-                pickerQuotaEnabled
-            ).count { it }
-            when (activeCount) {
-                6 -> "全部开启".loc
-                0 -> "全部关闭".loc
-                else -> "已开 %d/6".loc(activeCount)
+            val workbenchCustomized = groupConversationsByWorkspace ||
+                showHomeStatusFilterBar ||
+                showConversationBranchBadge ||
+                useFloatingOverviewHub ||
+                useGlassAttachmentPopover
+            if (workbenchCustomized) {
+                "自定义".loc
+            } else {
+                val activeCount = listOf(
+                    showToolDetails,
+                    showRunningTasksExpanded,
+                    showAlwaysContextMeter,
+                    newChatLaunchpadEnabled,
+                    weeklyPaceCursor,
+                    pickerQuotaEnabled
+                ).count { it }
+                when (activeCount) {
+                    6 -> "全部开启".loc
+                    0 -> "全部关闭".loc
+                    else -> "已开 %d/6".loc(activeCount)
+                }
             }
         }
         val currentAppLanguage by prefs.appLanguageFlow.collectAsState()
-        val currentSortOrder by prefs.conversationSortOrderFlow.collectAsState()
         val languageOptions = remember(currentLang) {
             listOf(
                 PickerMenuOption("system", "跟随系统".loc),
                 PickerMenuOption("zh", "简体中文"),
                 PickerMenuOption("zh-Hant", "繁體中文"),
                 PickerMenuOption("en", "English"),
-                PickerMenuOption("ja", "日本語")
-            )
-        }
-        val sortOrderOptions = remember(currentLang) {
-            listOf(
-                PickerMenuOption(PreferencesManager.SORT_ORDER_RECENT, "最近活跃".loc),
-                PickerMenuOption(PreferencesManager.SORT_ORDER_CREATED, "创建时间".loc)
+                PickerMenuOption("ja", "日本語"),
+                PickerMenuOption("tr", "Türkçe")
             )
         }
         val fontScaleOptions = remember(currentLang) {
@@ -1585,7 +1977,7 @@ private fun MainSettingsContent(
         }
         SettingsSection(
             title = "外观与主题".loc,
-            footer = "调整外观模式、字号缩放、语言与会话排序；点进「界面显示」可按需自定义对话详情、启动台与额度指示。".loc
+            footer = "调整外观模式、字号缩放与语言；点进「界面显示」可按需自定义对话详情、启动台与额度指示。".loc
         ) {
             Column(
                 modifier = Modifier
@@ -1614,24 +2006,13 @@ private fun MainSettingsContent(
                     options = languageOptions,
                     onSelect = { selected ->
                         prefs.appLanguage = selected
-                        com.antigravity.mobile.data.service.NotificationChannelManager.createNotificationChannels(localContext)
+                        NotificationChannelManager.syncSoundChannels(localContext, prefs)
                         val cachedFcm = prefs.fcmPushToken
                         if (prefs.isPaired() && !cachedFcm.isNullOrBlank()) {
                             coroutineScope.launch {
                                 ApiClient.defaultInstance?.registerPushToken(cachedFcm)
                             }
                         }
-                    }
-                )
-                HorizontalDivider(color = colors.separator.copy(alpha = 0.4f), thickness = 0.5.dp)
-                SettingsMenuPickerRow(
-                    label = "会话排序".loc,
-                    selectedLabel = sortOrderOptions.firstOrNull { it.id == currentSortOrder }?.label ?: "最近活跃".loc,
-                    selectedId = currentSortOrder,
-                    options = sortOrderOptions,
-                    onSelect = { selected ->
-                        prefs.conversationSortOrder = selected
-                        com.antigravity.mobile.data.service.DiscoveryTooltipManager.markSettingsGearSortTipSeen(localContext)
                     }
                 )
                 HorizontalDivider(color = colors.separator.copy(alpha = 0.4f), thickness = 0.5.dp)
@@ -1702,7 +2083,7 @@ private fun MainSettingsContent(
                         prefs.enableVoiceMode = it
                     },
                     colors = SwitchDefaults.colors(
-                        checkedThumbColor = colors.surface,
+                        checkedThumbColor = Color.White,
                         checkedTrackColor = colors.accentIndigo
                     )
                 )
@@ -1756,6 +2137,12 @@ private fun MainSettingsContent(
                     tint = colors.textMuted,
                     modifier = Modifier.size(18.dp)
                 )
+            }
+        }
+
+        if (isPaired && !isDemoMode) {
+            LaunchedEffect(isPaired, isDemoMode) {
+                prefs.syncUIPreferencesFromGateway()
             }
         }
 
@@ -2142,6 +2529,45 @@ private fun MainSettingsContent(
                         modifier = Modifier.size(15.dp)
                     )
                 }
+                HorizontalDivider(color = colors.separator.copy(alpha = 0.4f), thickness = 0.5.dp)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            updateHaptic.light()
+                            onOpenLicenses()
+                        }
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "开源许可".loc,
+                        color = colors.textPrimary,
+                        fontSize = 15.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false).padding(end = 8.dp)
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = "MIT",
+                            color = colors.textSecondary,
+                            fontSize = 14.sp,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            contentDescription = null,
+                            tint = colors.textMuted,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
             }
         }
 
@@ -2211,7 +2637,8 @@ private fun AppUpdateDialog(
             release.releaseNotes,
             preferChinese = currentLang == L10n.AppLang.ZH,
             preferJapanese = currentLang == L10n.AppLang.JA,
-            preferTraditionalChinese = currentLang == L10n.AppLang.ZH_HANT
+            preferTraditionalChinese = currentLang == L10n.AppLang.ZH_HANT,
+            preferTurkish = currentLang == L10n.AppLang.TR
         )
     }
 
@@ -2414,19 +2841,21 @@ private fun AppUpdateDialog(
 
 @Composable
 private fun SettingsSection(
-    title: String,
+    title: String? = null,
     footer: String? = null,
     content: @Composable () -> Unit
 ) {
     val colors = AntigravityTheme.colors
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text(
-            text = title.uppercase(),
-            color = colors.textSecondary,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.SemiBold,
-            modifier = Modifier.padding(horizontal = 4.dp)
-        )
+        if (!title.isNullOrBlank()) {
+            Text(
+                text = L10n.uppercaseUi(title),
+                color = colors.textSecondary,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.padding(horizontal = 4.dp)
+            )
+        }
         content()
         if (!footer.isNullOrBlank()) {
             Text(
@@ -2444,7 +2873,8 @@ private data class PickerMenuOption(
     val id: String,
     val label: String,
     val accentColor: Color? = null,
-    val isGroupStart: Boolean = false
+    val isGroupStart: Boolean = false,
+    val groupHeader: String? = null
 )
 
 @Composable
@@ -2511,6 +2941,15 @@ private fun SettingsMenuPickerRow(
             options.forEach { option ->
                 if (option.isGroupStart) {
                     HorizontalDivider(color = colors.separator.copy(alpha = 0.4f), thickness = 0.5.dp)
+                }
+                if (!option.groupHeader.isNullOrBlank()) {
+                    Text(
+                        text = option.groupHeader,
+                        color = colors.textMuted,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(start = 14.dp, end = 14.dp, top = 7.dp, bottom = 3.dp)
+                    )
                 }
                 DropdownMenuItem(
                     text = {
@@ -2630,19 +3069,32 @@ private fun FavoriteModelPickerRow(
     onSelect: (String) -> Unit
 ) {
     val colors = AntigravityTheme.colors
+    val currentLang = L10n.currentLang
     val selectedName = ModelDefaults.displayName(selectedId, options)
     val selectedColor = colors.modelProviderAccent(ModelDefaults.providerKind(selectedId))
-    val menuOptions = remember(options, colors) {
+    val menuOptions = remember(options, colors, currentLang) {
         var prevGroup: String? = null
         options.map { opt ->
             val kind = ModelDefaults.providerKind(opt.id)
-            val isStart = prevGroup != null && prevGroup != kind
+            val isNewGroup = prevGroup != kind
+            val isStart = prevGroup != null && isNewGroup
+            val header = if (isNewGroup) {
+                when (kind.lowercase()) {
+                    "gemini" -> "Gemini"
+                    "claude" -> "Claude"
+                    "orchestrator" -> "Orchestrator"
+                    else -> "其他模型".loc
+                }
+            } else {
+                null
+            }
             prevGroup = kind
             PickerMenuOption(
                 id = opt.id,
                 label = ModelDefaults.formatPickerLabel(opt.name, opt.tag),
                 accentColor = colors.modelProviderAccent(kind),
-                isGroupStart = isStart
+                isGroupStart = isStart,
+                groupHeader = header
             )
         }
     }
@@ -2720,6 +3172,7 @@ private fun ThemeModeSegmentedRow(
 
 @Composable
 private fun NotificationAlertsSubpageContent(
+    prefs: PreferencesManager,
     alertPrefs: ApiClient.AlertPreferencesPayload,
     syncError: String?,
     isPaired: Boolean,
@@ -2728,10 +3181,12 @@ private fun NotificationAlertsSubpageContent(
     val colors = AntigravityTheme.colors
     val haptic = rememberHaptic()
     val stallMins = if (alertPrefs.stallMinutes > 0) alertPrefs.stallMinutes else 8
+    val summaryVisibility by prefs.liveActivitySummaryVisibilityFlow.collectAsState()
 
-    fun t4(zh: String, zhHant: String, en: String, ja: String): String = when (L10n.currentLang) {
+    fun t5(zh: String, zhHant: String, en: String, ja: String, tr: String): String = when (L10n.currentLang) {
         L10n.AppLang.EN -> en
         L10n.AppLang.JA -> ja
+        L10n.AppLang.TR -> tr
         L10n.AppLang.ZH_HANT -> zhHant
         L10n.AppLang.ZH -> zh
     }
@@ -2745,12 +3200,13 @@ private fun NotificationAlertsSubpageContent(
         verticalArrangement = Arrangement.spacedBy(20.dp)
     ) {
         SettingsSection(
-            title = t4("任务与会话提醒", "任務與對話提醒", "Tasks & Sessions", "タスクとセッション"),
-            footer = t4(
+            title = t5("任务与会话提醒", "任務與對話提醒", "Tasks & Sessions", "タスクとセッション", "Görevler ve Oturumlar"),
+            footer = t5(
                 "审批请求与 Agent 提问在通知开启时始终提醒，确保离席不漏批。",
                 "審核請求與 Agent 提問在通知開啟時始終提醒，確保離席不漏審。",
                 "Approval requests and agent questions always notify while notifications are enabled.",
-                "承認リクエストと Agent からの質問は、通知がオンの間は常に通知されます。"
+                "承認リクエストと Agent からの質問は、通知がオンの間は常に通知されます。",
+                "Bildirimler açıkken onay istekleri ve agent soruları her zaman bildirilir."
             )
         ) {
             Column(
@@ -2761,12 +3217,13 @@ private fun NotificationAlertsSubpageContent(
                     .border(0.5.dp, colors.border, RoundedCornerShape(12.dp))
             ) {
                 CompactSubpageToggleRow(
-                    title = t4("任务完成与失败", "任務完成與失敗", "Task Completed & Failed", "タスク完了・失敗"),
-                    subtitle = t4(
+                    title = t5("任务完成与失败", "任務完成與失敗", "Task Completed & Failed", "タスク完了・失敗", "Görev Tamamlandı / Başarısız"),
+                    subtitle = t5(
                         "任务执行完毕或异常终止时提醒",
                         "任務執行完畢或異常終止時提醒",
                         "Notify when a run finishes or stops with an error",
-                        "タスク完了またはエラー停止時に通知"
+                        "タスク完了またはエラー停止時に通知",
+                        "Bir çalışma bittiğinde veya hatayla durduğunda bildir"
                     ),
                     checked = alertPrefs.taskCompletion,
                     enabled = true,
@@ -2781,12 +3238,13 @@ private fun NotificationAlertsSubpageContent(
                     modifier = Modifier.padding(start = 16.dp)
                 )
                 CompactSubpageToggleRow(
-                    title = t4("长任务疑似卡死", "長任務疑似卡住", "Stalled Long Task", "長時間タスクの停止検知"),
-                    subtitle = t4(
+                    title = t5("长任务疑似卡死", "長任務疑似卡住", "Stalled Long Task", "長時間タスクの停止検知", "Takılan Uzun Görev"),
+                    subtitle = t5(
                         "连续 $stallMins 分钟无新输出或步骤推进时提醒",
                         "連續 $stallMins 分鐘無新輸出或步驟推進時提醒",
                         "Notify after $stallMins min with no new output or step progress",
-                        "$stallMins 分間新しい出力や進行がない場合に通知"
+                        "$stallMins 分間新しい出力や進行がない場合に通知",
+                        "$stallMins dk boyunca yeni çıktı veya adım ilerlemesi olmazsa bildir"
                     ),
                     checked = alertPrefs.taskStall,
                     enabled = true,
@@ -2802,12 +3260,13 @@ private fun NotificationAlertsSubpageContent(
                         modifier = Modifier.padding(start = 16.dp)
                     )
                     CompactSubpageToggleRow(
-                        title = t4("缓存连续未命中", "快取連續未命中", "Repeated Cache Misses", "キャッシュ連続ミス"),
-                        subtitle = t4(
+                        title = t5("缓存连续未命中", "快取連續未命中", "Repeated Cache Misses", "キャッシュ連続ミス", "Ardışık Önbellek Iskaları"),
+                        subtitle = t5(
                             "长任务连续 3 步大上下文未命中缓存时提醒",
                             "長任務連續 3 步大上下文未命中快取時提醒",
                             "Notify after 3 consecutive large-context cache misses",
-                            "大コンテキストで3ステップ連続キャッシュ未命中時に通知"
+                            "大コンテキストで3ステップ連続キャッシュ未命中時に通知",
+                            "Art arda 3 büyük bağlam önbellek ıskasında bildir"
                         ),
                         checked = alertPrefs.cacheMiss,
                         enabled = true,
@@ -2821,20 +3280,22 @@ private fun NotificationAlertsSubpageContent(
         }
 
         SettingsSection(
-            title = t4("额度与配额提醒", "額度與用量提醒", "Quota & Usage Alerts", "クォータと使用量"),
+            title = t5("额度与配额提醒", "額度與用量提醒", "Quota & Usage Alerts", "クォータと使用量", "Kota ve Kullanım Uyarıları"),
             footer = syncError ?: if (!isPaired) {
-                t4(
+                t5(
                     "配对网关后修改的开关将实时同步并生效。",
                     "配對閘道後修改的開關將即時同步並生效。",
                     "Pair with a gateway to sync alert settings live.",
-                    "ペアリング後に設定がゲートウェイへ即時同期されます。"
+                    "ペアリング後に設定がゲートウェイへ即時同期されます。",
+                    "Uyarı ayarlarını canlı eşitlemek için bir ağ geçidiyle eşleştirin."
                 )
             } else {
-                t4(
+                t5(
                     "开关实时同步至本机网关并跨设备生效。",
                     "開關即時同步至本機閘道並跨裝置生效。",
                     "Toggles sync live to your local gateway across paired devices.",
-                    "設定はローカルゲートウェイへ即時同期され、全端末に反映されます。"
+                    "設定はローカルゲートウェイへ即時同期され、全端末に反映されます。",
+                    "Anahtarlar yerel ağ geçidinize anlık eşitlenir ve tüm cihazlarda geçerli olur."
                 )
             }
         ) {
@@ -2846,12 +3307,13 @@ private fun NotificationAlertsSubpageContent(
                     .border(0.5.dp, colors.border, RoundedCornerShape(12.dp))
             ) {
                 CompactSubpageToggleRow(
-                    title = t4("低额度预警", "低額度預警", "Low Quota Warning", "残量低下アラート"),
-                    subtitle = t4(
+                    title = t5("低额度预警", "低額度預警", "Low Quota Warning", "残量低下アラート", "Düşük Kota Uyarısı"),
+                    subtitle = t5(
                         "任一额度池降至 20% 或 5% 以下时提醒",
                         "任一額度池降至 20% 或 5% 以下時提醒",
                         "Notify when any quota bucket drops below 20% or 5%",
-                        "いずれかのクォータ残量が 20% または 5% 未満で通知"
+                        "いずれかのクォータ残量が 20% または 5% 未満で通知",
+                        "Herhangi bir kota havuzu %20 veya %5 altına düştüğünde bildir"
                     ),
                     checked = alertPrefs.quotaLow,
                     enabled = true,
@@ -2866,12 +3328,13 @@ private fun NotificationAlertsSubpageContent(
                     modifier = Modifier.padding(start = 16.dp)
                 )
                 CompactSubpageToggleRow(
-                    title = t4("额度提前重置提醒", "額度提前重設提醒", "Bonus Quota Reset", "クォータ早期リセット通知"),
-                    subtitle = t4(
+                    title = t5("额度提前重置提醒", "額度提前重設提醒", "Bonus Quota Reset", "クォータ早期リセット通知", "Erken Kota Yenileme"),
+                    subtitle = t5(
                         "检测到官方非周期提前回满额度时提醒",
                         "偵測到官方非週期提前回滿額度時提醒",
                         "Notify when an unexpected early quota refill is detected",
-                        "周期外の公式クォータ回復を検知した際に通知"
+                        "周期外の公式クォータ回復を検知した際に通知",
+                        "Dönem dışı erken kota yenilenmesi algılandığında bildir"
                     ),
                     checked = alertPrefs.quotaBonusReset,
                     enabled = true,
@@ -2886,12 +3349,13 @@ private fun NotificationAlertsSubpageContent(
                     modifier = Modifier.padding(start = 16.dp)
                 )
                 CompactSubpageToggleRow(
-                    title = t4("异常骤降与静默扣额", "異常驟降與靜默扣額", "Rapid Drop & Idle Drain", "急激な減少・アイドル消費"),
-                    subtitle = t4(
+                    title = t5("异常骤降与静默扣额", "異常驟降與靜默扣額", "Rapid Drop & Idle Drain", "急激な減少・アイドル消費", "Ani Düşüş ve Boşta Tüketim"),
+                    subtitle = t5(
                         "短时骤降或无活跃会话却发生扣额时提醒",
                         "短時驟降或無活躍對話卻發生扣額時提醒",
                         "Notify on sudden quota drops or drain while idle",
-                        "短時間の急減やアイドル中の消費を検知した際に通知"
+                        "短時間の急減やアイドル中の消費を検知した際に通知",
+                        "Ani kota düşüşünde veya boşta tüketim algılandığında bildir"
                     ),
                     checked = alertPrefs.quotaAnomaly,
                     enabled = true,
@@ -2902,13 +3366,122 @@ private fun NotificationAlertsSubpageContent(
                 )
             }
         }
+
+        SettingsSection(
+            title = t5(
+                "锁屏与通知摘要隐私",
+                "鎖定畫面與通知摘要隱私",
+                "Lock-Screen & Notification Privacy",
+                "ロック画面と通知のプライバシー",
+                "Kilit Ekranı ve Bildirim Gizliliği"
+            ),
+            footer = t5(
+                "控制实时任务通知与提醒横幅在锁屏及通知栏中是否隐藏会话标题与命令摘要。",
+                "控制即時任務通知與提醒橫幅在鎖定畫面及通知列中是否隱藏對話標題與命令摘要。",
+                "Control whether session titles and command snippets are redacted on the lock screen or in all notifications.",
+                "ロック画面や通知でセッション名・コマンド概要を隠すかどうかを設定します。",
+                "Oturum başlıklarının ve komut özetlerinin kilit ekranında veya tüm bildirimlerde gizlenip gizlenmeyeceğini kontrol edin."
+            )
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(colors.surface)
+                    .border(0.5.dp, colors.border, RoundedCornerShape(12.dp))
+            ) {
+                val privacyOptions = listOf(
+                    Triple(
+                        PreferencesManager.SUMMARY_VISIBILITY_ALWAYS,
+                        t5("始终显示摘要", "始終顯示摘要", "Always Show Summary", "常に概要を表示", "Özeti Her Zaman Göster"),
+                        t5(
+                            "锁屏与解锁状态均展示会话标题与步骤摘要",
+                            "鎖定與解鎖皆顯示對話標題與步驟摘要",
+                            "Show session title and step summary on lock screen",
+                            "ロック画面でもタイトルと進捗を表示",
+                            "Kilit ekranında oturum başlığını ve adım özetini göster"
+                        )
+                    ),
+                    Triple(
+                        PreferencesManager.SUMMARY_VISIBILITY_LOCK_SCREEN_HIDDEN,
+                        t5("仅锁屏隐藏（推荐）", "僅鎖定畫面隱藏（推薦）", "Hide on Lock Screen (Recommended)", "ロック画面のみ非表示（推奨）", "Kilit Ekranında Gizle (Önerilen)"),
+                        t5(
+                            "锁屏仅显示通用进度，解锁后展示完整详情",
+                            "鎖定畫面僅顯示通用進度，解鎖後顯示完整詳情",
+                            "Redact details while locked; reveal after unlocking",
+                            "ロック時は汎用表示、解除後に詳細を表示",
+                            "Kilitliyken ayrıntıları gizle; kilit açılınca tam içeriği göster"
+                        )
+                    ),
+                    Triple(
+                        PreferencesManager.SUMMARY_VISIBILITY_NEVER,
+                        t5("始终隐藏摘要", "始終隱藏摘要", "Always Hide Summary", "常に概要を非表示", "Özeti Her Zaman Gizle"),
+                        t5(
+                            "通知栏始终仅显示「Multigravity」与通用状态",
+                            "通知列始終僅顯示「Multigravity」與通用狀態",
+                            "Always mask title and snippet in notifications",
+                            "通知欄でも常に汎用ステータスのみ表示",
+                            "Bildirimlerde başlık ve özetleri her zaman gizle"
+                        )
+                    )
+                )
+                privacyOptions.forEachIndexed { idx, (value, titleText, descText) ->
+                    val selected = summaryVisibility == value
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                haptic.light()
+                                prefs.liveActivitySummaryVisibility = value
+                            }
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = titleText,
+                                color = colors.textPrimary,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Text(
+                                text = descText,
+                                color = colors.textSecondary,
+                                fontSize = 12.sp,
+                                lineHeight = 16.sp
+                            )
+                        }
+                        if (selected) {
+                            Icon(
+                                imageVector = Icons.Default.Check,
+                                contentDescription = null,
+                                tint = colors.accentBlue,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                    if (idx < privacyOptions.lastIndex) {
+                        HorizontalDivider(
+                            color = colors.separator.copy(alpha = 0.35f),
+                            thickness = 0.5.dp,
+                            modifier = Modifier.padding(start = 16.dp)
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 
 @Composable
-private fun CompactModeSubpageContent(prefs: PreferencesManager) {
+private fun CompactModeSubpageContent(
+    prefs: PreferencesManager,
+    onOpenWorkbenchMode: () -> Unit
+) {
     val colors = AntigravityTheme.colors
     val haptic = rememberHaptic()
+    val currentLang = L10n.currentLang
     val showToolDetails by prefs.showToolDetailsFlow.collectAsState()
     val showRunningTasksExpanded by prefs.showRunningTasksExpandedFlow.collectAsState()
     val showAlwaysContextMeter by prefs.showAlwaysContextMeterFlow.collectAsState()
@@ -2916,6 +3489,34 @@ private fun CompactModeSubpageContent(prefs: PreferencesManager) {
     val weeklyPaceCursor by prefs.weeklyPaceCursorFlow.collectAsState()
     val pickerQuotaEnabled by prefs.modelPickerQuotaEnabledFlow.collectAsState()
     val weekly by com.antigravity.mobile.data.service.ModelPickerQuotaCache.weekly.collectAsState()
+
+    val groupConversationsByWorkspace by prefs.groupConversationsByWorkspaceFlow.collectAsState()
+    val showHomeStatusFilterBar by prefs.showHomeStatusFilterBarFlow.collectAsState()
+    val showConversationBranchBadge by prefs.showConversationBranchBadgeFlow.collectAsState()
+    val useFloatingOverviewHub by prefs.useFloatingOverviewHubFlow.collectAsState()
+    val useGlassAttachmentPopover by prefs.useGlassAttachmentPopoverFlow.collectAsState()
+
+    val workbenchSummary = remember(
+        groupConversationsByWorkspace,
+        showHomeStatusFilterBar,
+        showConversationBranchBadge,
+        useFloatingOverviewHub,
+        useGlassAttachmentPopover,
+        currentLang
+    ) {
+        val count = listOf(
+            groupConversationsByWorkspace,
+            showHomeStatusFilterBar,
+            showConversationBranchBadge,
+            useFloatingOverviewHub,
+            useGlassAttachmentPopover
+        ).count { it }
+        when (count) {
+            0 -> "已关闭".loc
+            5 -> "全部开启".loc
+            else -> "已开 %d/5".loc(count)
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -2925,6 +3526,58 @@ private fun CompactModeSubpageContent(prefs: PreferencesManager) {
             .navigationBarsPadding(),
         verticalArrangement = Arrangement.spacedBy(20.dp)
     ) {
+        SettingsSection(
+            footer = "默认关闭以保持极简移动端布局；点进开启后可一键启用或按需勾选工作区折叠分组、状态筛选、分支标签、概览浮层与气泡附件菜单。".loc
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(colors.surface)
+                    .border(0.5.dp, colors.border, RoundedCornerShape(12.dp))
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            haptic.light()
+                            onOpenWorkbenchMode()
+                        }
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "工作台模式".loc,
+                        color = colors.textPrimary,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false).padding(end = 8.dp)
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = workbenchSummary,
+                            color = colors.textSecondary,
+                            fontSize = 14.sp,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            contentDescription = null,
+                            tint = colors.textMuted,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+            }
+        }
+
         SettingsSection(title = "对话界面".loc) {
             Column(
                 modifier = Modifier
@@ -2933,6 +3586,23 @@ private fun CompactModeSubpageContent(prefs: PreferencesManager) {
                     .background(colors.surface)
                     .border(0.5.dp, colors.border, RoundedCornerShape(12.dp))
             ) {
+                if (!useFloatingOverviewHub) {
+                    CompactSubpageToggleRow(
+                        title = "底部任务辅助栏".loc,
+                        subtitle = "完整展示运行中的任务；关闭后单行折叠并保留终止按钮".loc,
+                        checked = showRunningTasksExpanded,
+                        enabled = true,
+                        onCheckedChange = {
+                            haptic.light()
+                            prefs.showRunningTasksExpanded = it
+                        }
+                    )
+                    HorizontalDivider(
+                        color = colors.separator.copy(alpha = 0.35f),
+                        thickness = 0.5.dp,
+                        modifier = Modifier.padding(start = 16.dp)
+                    )
+                }
                 CompactSubpageToggleRow(
                     title = "工具执行详情".loc,
                     subtitle = "展开检索与命令步骤；关闭后收起为单行摘要".loc,
@@ -2941,21 +3611,6 @@ private fun CompactModeSubpageContent(prefs: PreferencesManager) {
                     onCheckedChange = {
                         haptic.light()
                         prefs.showToolDetails = it
-                    }
-                )
-                HorizontalDivider(
-                    color = colors.separator.copy(alpha = 0.35f),
-                    thickness = 0.5.dp,
-                    modifier = Modifier.padding(start = 16.dp)
-                )
-                CompactSubpageToggleRow(
-                    title = "底部任务辅助栏".loc,
-                    subtitle = "完整展示运行中的任务；关闭后单行折叠并保留终止按钮".loc,
-                    checked = showRunningTasksExpanded,
-                    enabled = true,
-                    onCheckedChange = {
-                        haptic.light()
-                        prefs.showRunningTasksExpanded = it
                     }
                 )
                 HorizontalDivider(
@@ -2973,17 +3628,11 @@ private fun CompactModeSubpageContent(prefs: PreferencesManager) {
                         prefs.showAlwaysContextMeter = it
                     }
                 )
-            }
-        }
-
-        SettingsSection(title = "新建对话".loc) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(colors.surface)
-                    .border(0.5.dp, colors.border, RoundedCornerShape(12.dp))
-            ) {
+                HorizontalDivider(
+                    color = colors.separator.copy(alpha = 0.35f),
+                    thickness = 0.5.dp,
+                    modifier = Modifier.padding(start = 16.dp)
+                )
                 CompactSubpageToggleRow(
                     title = "新建对话启动台".loc,
                     subtitle = "展示快捷指令与常用模板；关闭后切回空白态并自动拉起键盘".loc,
@@ -3057,7 +3706,7 @@ private fun CompactModeSubpageContent(prefs: PreferencesManager) {
                             .padding(2.dp),
                         horizontalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
-                        listOf(false to "5h", true to "每周".loc).forEach { (isWeekly, label) ->
+                        listOf(false to L10n.localizeQuotaTitle("5h"), true to "每周".loc).forEach { (isWeekly, label) ->
                             val selected = weekly == isWeekly
                             Box(
                                 modifier = Modifier
@@ -3088,6 +3737,401 @@ private fun CompactModeSubpageContent(prefs: PreferencesManager) {
 }
 
 @Composable
+private fun WorkbenchModeSubpageContent(prefs: PreferencesManager) {
+    val colors = AntigravityTheme.colors
+    val haptic = rememberHaptic()
+    val groupConversationsByWorkspace by prefs.groupConversationsByWorkspaceFlow.collectAsState()
+    val showHomeStatusFilterBar by prefs.showHomeStatusFilterBarFlow.collectAsState()
+    val showConversationBranchBadge by prefs.showConversationBranchBadgeFlow.collectAsState()
+    val useFloatingOverviewHub by prefs.useFloatingOverviewHubFlow.collectAsState()
+    val useGlassAttachmentPopover by prefs.useGlassAttachmentPopoverFlow.collectAsState()
+
+    val isWorkbenchEnabled = groupConversationsByWorkspace ||
+        showHomeStatusFilterBar ||
+        showConversationBranchBadge ||
+        useFloatingOverviewHub ||
+        useGlassAttachmentPopover
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 14.dp)
+            .navigationBarsPadding(),
+        verticalArrangement = Arrangement.spacedBy(20.dp)
+    ) {
+        SettingsSection(
+            footer = "仅作用于当前设备，默认关闭以维持移动端极简布局；开启后自动勾选下方全部模块，也可按需单独调整。".loc
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(colors.surface)
+                    .border(0.5.dp, colors.border, RoundedCornerShape(12.dp))
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "工作台模式".loc,
+                    color = colors.textPrimary,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.weight(1f).padding(end = 12.dp)
+                )
+                Switch(
+                    checked = isWorkbenchEnabled,
+                    onCheckedChange = { enabled ->
+                        haptic.light()
+                        prefs.setAllWorkbenchModulesEnabled(enabled)
+                    },
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = Color.White,
+                        checkedTrackColor = colors.accentIndigo
+                    )
+                )
+            }
+        }
+
+        SettingsSection(title = "首页列表".loc) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(colors.surface)
+                    .border(0.5.dp, colors.border, RoundedCornerShape(12.dp))
+            ) {
+                CompactSubpageToggleRow(
+                    title = "工作区折叠分组与抽屉".loc,
+                    subtitle = "按工作区折叠分组，启用顶部工具胶囊、左侧工作区抽屉与长按拖动排序".loc,
+                    checked = groupConversationsByWorkspace,
+                    enabled = true,
+                    onCheckedChange = {
+                        haptic.light()
+                        prefs.groupConversationsByWorkspace = it
+                    }
+                )
+                HorizontalDivider(
+                    color = colors.separator.copy(alpha = 0.35f),
+                    thickness = 0.5.dp,
+                    modifier = Modifier.padding(start = 16.dp)
+                )
+                CompactSubpageToggleRow(
+                    title = "状态快捷筛选条".loc,
+                    subtitle = "在首页顶部显示全部、运行中、待处理与草稿快捷筛选胶囊".loc,
+                    checked = showHomeStatusFilterBar,
+                    enabled = true,
+                    onCheckedChange = {
+                        haptic.light()
+                        prefs.showHomeStatusFilterBar = it
+                    }
+                )
+                HorizontalDivider(
+                    color = colors.separator.copy(alpha = 0.35f),
+                    thickness = 0.5.dp,
+                    modifier = Modifier.padding(start = 16.dp)
+                )
+                CompactSubpageToggleRow(
+                    title = "卡片 Git 分支标签".loc,
+                    subtitle = "在首页会话卡片上显示当前所属分支（如 main）".loc,
+                    checked = showConversationBranchBadge,
+                    enabled = true,
+                    onCheckedChange = {
+                        haptic.light()
+                        prefs.showConversationBranchBadge = it
+                    }
+                )
+            }
+        }
+
+        SettingsSection(title = "对话界面".loc) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(colors.surface)
+                    .border(0.5.dp, colors.border, RoundedCornerShape(12.dp))
+            ) {
+                CompactSubpageToggleRow(
+                    title = "右上角「概览」浮层".loc,
+                    subtitle = "将运行中任务、子代理与工具收纳至右上角「概览」浮层，释放底部正文阅读空间".loc,
+                    checked = useFloatingOverviewHub,
+                    enabled = true,
+                    onCheckedChange = {
+                        haptic.light()
+                        prefs.useFloatingOverviewHub = it
+                    }
+                )
+                HorizontalDivider(
+                    color = colors.separator.copy(alpha = 0.35f),
+                    thickness = 0.5.dp,
+                    modifier = Modifier.padding(start = 16.dp)
+                )
+                CompactSubpageToggleRow(
+                    title = "轻量气泡附件菜单".loc,
+                    subtitle = "点 + 弹出轻巧玻璃气泡菜单，通过系统选择器选图，无需完整相册权限".loc,
+                    checked = useGlassAttachmentPopover,
+                    enabled = true,
+                    onCheckedChange = {
+                        haptic.light()
+                        prefs.useGlassAttachmentPopover = it
+                    }
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(16.dp))
+    }
+}
+
+@Composable
+private fun NotificationSoundsSubpageContent(prefs: PreferencesManager) {
+    val colors = AntigravityTheme.colors
+    val context = LocalContext.current
+    val haptic = rememberHaptic()
+    val scope = rememberCoroutineScope()
+    val soundPlayer = remember { NotificationSoundPlayer() }
+
+    DisposableEffect(Unit) {
+        onDispose { soundPlayer.stop() }
+    }
+
+    val completeSound by prefs.notificationCompleteSoundFlow.collectAsState()
+    val actionSound by prefs.notificationActionSoundFlow.collectAsState()
+    val errorSound by prefs.notificationErrorSoundFlow.collectAsState()
+
+    fun selectSound(category: AlertSoundCategory, soundId: String) {
+        haptic.light()
+        when (category) {
+            AlertSoundCategory.COMPLETE -> prefs.notificationCompleteSound = soundId
+            AlertSoundCategory.ACTION -> prefs.notificationActionSound = soundId
+            AlertSoundCategory.ERROR -> prefs.notificationErrorSound = soundId
+        }
+        soundPlayer.preview(context, soundId)
+        NotificationChannelManager.syncSoundChannels(context, prefs)
+        scope.launch {
+            ApiClient.defaultInstance?.syncPushPreferencesToAllGateways(prefs)
+        }
+    }
+
+    val isCustom = completeSound != PreferencesManager.DEFAULT_COMPLETE_SOUND ||
+        actionSound != PreferencesManager.DEFAULT_ACTION_SOUND ||
+        errorSound != PreferencesManager.DEFAULT_ERROR_SOUND
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 14.dp)
+            .navigationBarsPadding(),
+        verticalArrangement = Arrangement.spacedBy(20.dp)
+    ) {
+        NotificationSoundSection(
+            title = "任务完成".loc,
+            footer = "AI 完成全部步骤时播放。点击任意选项可立即试听并自动同步至网关。".loc,
+            options = NotificationSoundOption.completeOptions,
+            selectedId = completeSound,
+            onSelect = { selectSound(AlertSoundCategory.COMPLETE, it) }
+        )
+
+        NotificationSoundSection(
+            title = "需要确认".loc,
+            footer = "命令审批、文件权限或计划待确认时播放，建议使用辨识度较高的提醒音。".loc,
+            options = NotificationSoundOption.actionOptions,
+            selectedId = actionSound,
+            onSelect = { selectSound(AlertSoundCategory.ACTION, it) }
+        )
+
+        NotificationSoundSection(
+            title = "失败与异常".loc,
+            footer = "任务执行失败、长时间卡顿或服务离线异常时播放。".loc,
+            options = NotificationSoundOption.errorOptions,
+            selectedId = errorSound,
+            onSelect = { selectSound(AlertSoundCategory.ERROR, it) }
+        )
+
+        if (isCustom) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(colors.surface)
+                    .border(0.5.dp, colors.border, RoundedCornerShape(12.dp))
+                    .clickable {
+                        haptic.light()
+                        prefs.resetNotificationSoundsToDefault()
+                        soundPlayer.preview(context, PreferencesManager.DEFAULT_COMPLETE_SOUND)
+                        NotificationChannelManager.syncSoundChannels(context, prefs)
+                        scope.launch {
+                            ApiClient.defaultInstance?.syncPushPreferencesToAllGateways(prefs)
+                        }
+                    }
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "恢复默认提示音".loc,
+                    color = colors.accentIndigo,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Medium
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(16.dp))
+    }
+}
+
+@Composable
+private fun NotificationSoundSection(
+    title: String,
+    footer: String,
+    options: List<NotificationSoundOption>,
+    selectedId: String,
+    onSelect: (String) -> Unit
+) {
+    val colors = AntigravityTheme.colors
+    SettingsSection(title = title, footer = footer) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(colors.surface)
+                .border(0.5.dp, colors.border, RoundedCornerShape(12.dp))
+        ) {
+            options.forEachIndexed { idx, option ->
+                val isSelected = selectedId == option.id
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onSelect(option.id) }
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = option.displayName,
+                            color = colors.textPrimary,
+                            fontSize = 15.sp,
+                            fontWeight = if (isSelected) FontWeight.Medium else FontWeight.Normal
+                        )
+                        Text(
+                            text = option.subtitle,
+                            color = colors.textSecondary,
+                            fontSize = 12.sp,
+                            lineHeight = 16.sp
+                        )
+                    }
+
+                    if (!option.isSilent) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.VolumeUp,
+                            contentDescription = null,
+                            tint = if (isSelected) colors.accentIndigo else colors.textMuted.copy(alpha = 0.65f),
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+
+                    Icon(
+                        imageVector = Icons.Default.Check,
+                        contentDescription = null,
+                        tint = colors.accentIndigo,
+                        modifier = Modifier
+                            .size(18.dp)
+                            .alpha(if (isSelected) 1f else 0f)
+                    )
+                }
+                if (idx < options.lastIndex) {
+                    HorizontalDivider(
+                        color = colors.separator.copy(alpha = 0.35f),
+                        thickness = 0.5.dp,
+                        modifier = Modifier.padding(start = 16.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun OpenSourceLicensesDialog(onDismiss: () -> Unit) {
+    val colors = AntigravityTheme.colors
+    val items = remember {
+        listOf(
+            Triple("Multigravity", "MIT License", "Copyright (c) 2026 Multigravity Contributors"),
+            Triple("Mermaid", "MIT License", "Diagram and flowchart rendering engine bundled for offline preview."),
+            Triple("KaTeX", "MIT License", "Fast math typesetting library used for offline LaTeX rendering."),
+            Triple("Bark Sounds", "MIT License", "Notification alert sound effects by Finb/Bark.")
+        )
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = colors.surface,
+        title = {
+            Text(
+                text = "开源许可".loc,
+                color = colors.textPrimary,
+                fontWeight = FontWeight.Bold,
+                fontSize = 17.sp
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                items.forEachIndexed { idx, (name, license, summary) ->
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = name,
+                                color = colors.textPrimary,
+                                fontSize = 14.5.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = license,
+                                color = colors.textSecondary,
+                                fontSize = 11.5.sp,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(colors.surfaceVariant)
+                                    .padding(horizontal = 8.dp, vertical = 2.dp)
+                            )
+                        }
+                        Text(
+                            text = summary,
+                            color = colors.textSecondary,
+                            fontSize = 12.5.sp,
+                            lineHeight = 17.sp
+                        )
+                    }
+                    if (idx < items.lastIndex) {
+                        HorizontalDivider(color = colors.separator.copy(alpha = 0.35f), thickness = 0.5.dp)
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text(text = "关闭".loc, color = colors.accentIndigo)
+            }
+        }
+    )
+}
+
+@Composable
 private fun CompactSubpageToggleRow(
     title: String,
     subtitle: String,
@@ -3111,14 +4155,14 @@ private fun CompactSubpageToggleRow(
             Text(
                 text = title,
                 color = colors.textPrimary,
-                fontSize = 14.5.sp,
+                fontSize = 15.sp,
                 fontWeight = FontWeight.Medium
             )
             Text(
                 text = subtitle,
                 color = colors.textSecondary,
-                fontSize = 11.5.sp,
-                lineHeight = 15.sp
+                fontSize = 12.sp,
+                lineHeight = 16.sp
             )
         }
         Switch(
@@ -3126,7 +4170,7 @@ private fun CompactSubpageToggleRow(
             enabled = enabled,
             onCheckedChange = onCheckedChange,
             colors = SwitchDefaults.colors(
-                checkedThumbColor = colors.surface,
+                checkedThumbColor = Color.White,
                 checkedTrackColor = colors.accentIndigo
             )
         )
@@ -3139,7 +4183,9 @@ private fun AIAssistSubpageContent(
     syncError: String?,
     isPaired: Boolean,
     onSyncError: (String?) -> Unit,
-    onOpenEngineSettings: () -> Unit
+    onOpenEngineSettings: () -> Unit,
+    onOpenNextPromptEngineSettings: () -> Unit = {},
+    onOpenTranslationLogs: () -> Unit = {}
 ) {
     val colors = AntigravityTheme.colors
     val haptic = rememberHaptic()
@@ -3155,60 +4201,84 @@ private fun AIAssistSubpageContent(
         com.antigravity.mobile.data.service.DeviceTitleTargetLanguage.Kind.SIMPLIFIED_CHINESE -> "智能翻译"
         com.antigravity.mobile.data.service.DeviceTitleTargetLanguage.Kind.TRADITIONAL_CHINESE -> "智慧翻譯"
         com.antigravity.mobile.data.service.DeviceTitleTargetLanguage.Kind.JAPANESE -> "スマート翻訳"
+        com.antigravity.mobile.data.service.DeviceTitleTargetLanguage.Kind.TURKISH -> "Akıllı Çeviri"
         else -> "Smart Translation"
     }
     val titleToggleLabel = when (devLang.kind) {
         com.antigravity.mobile.data.service.DeviceTitleTargetLanguage.Kind.SIMPLIFIED_CHINESE -> "会话标题翻译"
         com.antigravity.mobile.data.service.DeviceTitleTargetLanguage.Kind.TRADITIONAL_CHINESE -> "對話標題翻譯"
         com.antigravity.mobile.data.service.DeviceTitleTargetLanguage.Kind.JAPANESE -> "会話タイトルの翻訳"
+        com.antigravity.mobile.data.service.DeviceTitleTargetLanguage.Kind.TURKISH -> "Sohbet Başlığı Çevirisi"
         else -> "Conversation Title Translation"
     }
     val titleToggleSubtitle = when (devLang.kind) {
         com.antigravity.mobile.data.service.DeviceTitleTargetLanguage.Kind.SIMPLIFIED_CHINESE -> "新会话生成英文标题后自动翻译为简体中文并覆盖"
         com.antigravity.mobile.data.service.DeviceTitleTargetLanguage.Kind.TRADITIONAL_CHINESE -> "新對話產生英文標題後自動翻譯為繁體中文並覆寫"
         com.antigravity.mobile.data.service.DeviceTitleTargetLanguage.Kind.JAPANESE -> "新しい会話の英語タイトルを日本語に自動翻訳して上書き"
+        com.antigravity.mobile.data.service.DeviceTitleTargetLanguage.Kind.TURKISH -> "Yeni sohbetlerin İngilizce başlıklarını otomatik olarak Türkçeye çevirir"
         else -> "Auto-translate new English titles into ${devLang.englishDisplayName}"
     }
     val chapterToggleLabel = when (devLang.kind) {
         com.antigravity.mobile.data.service.DeviceTitleTargetLanguage.Kind.SIMPLIFIED_CHINESE -> "导轨标题翻译"
         com.antigravity.mobile.data.service.DeviceTitleTargetLanguage.Kind.TRADITIONAL_CHINESE -> "大綱標題翻譯"
         com.antigravity.mobile.data.service.DeviceTitleTargetLanguage.Kind.JAPANESE -> "アウトライン見出しの翻訳"
+        com.antigravity.mobile.data.service.DeviceTitleTargetLanguage.Kind.TURKISH -> "Anahat Bölüm Çevirisi"
         else -> "Outline Chapter Translation"
     }
     val chapterToggleSubtitle = when (devLang.kind) {
         com.antigravity.mobile.data.service.DeviceTitleTargetLanguage.Kind.SIMPLIFIED_CHINESE -> "打开对话大纲时将英文章节标题翻译为简体中文"
         com.antigravity.mobile.data.service.DeviceTitleTargetLanguage.Kind.TRADITIONAL_CHINESE -> "開啟對話大綱時將英文章節標題翻譯為繁體中文"
         com.antigravity.mobile.data.service.DeviceTitleTargetLanguage.Kind.JAPANESE -> "会話アウトラインを開いた時に英語の見出しを日本語に翻訳"
+        com.antigravity.mobile.data.service.DeviceTitleTargetLanguage.Kind.TURKISH -> "Sohbet anahattı açıldığında İngilizce bölüm başlıklarını Türkçeye çevirir"
         else -> "Translate English chapter titles into ${devLang.englishDisplayName} when opening the outline"
     }
     val liveStatusToggleLabel = when (devLang.kind) {
         com.antigravity.mobile.data.service.DeviceTitleTargetLanguage.Kind.SIMPLIFIED_CHINESE -> "实时状态翻译"
         com.antigravity.mobile.data.service.DeviceTitleTargetLanguage.Kind.TRADITIONAL_CHINESE -> "即時狀態翻譯"
         com.antigravity.mobile.data.service.DeviceTitleTargetLanguage.Kind.JAPANESE -> "リアルタイム状況の翻訳"
+        com.antigravity.mobile.data.service.DeviceTitleTargetLanguage.Kind.TURKISH -> "Canlı Durum Çevirisi"
         else -> "Live Status Translation"
     }
     val liveStatusToggleSubtitle = when (devLang.kind) {
         com.antigravity.mobile.data.service.DeviceTitleTargetLanguage.Kind.SIMPLIFIED_CHINESE -> "将执行中的英文状态摘要与步骤清单翻译为简体中文"
         com.antigravity.mobile.data.service.DeviceTitleTargetLanguage.Kind.TRADITIONAL_CHINESE -> "將執行中的英文狀態摘要與步驟清單翻譯為繁體中文"
         com.antigravity.mobile.data.service.DeviceTitleTargetLanguage.Kind.JAPANESE -> "実行中の英語ステータスとステップ一覧を日本語に翻訳"
+        com.antigravity.mobile.data.service.DeviceTitleTargetLanguage.Kind.TURKISH -> "Çalışan İngilizce durum özetini ve adım listelerini Türkçeye çevirir"
         else -> "Translate live working status and step checklists into ${devLang.englishDisplayName}"
     }
     val stepDetailToggleLabel = when (devLang.kind) {
         com.antigravity.mobile.data.service.DeviceTitleTargetLanguage.Kind.SIMPLIFIED_CHINESE -> "执行步骤翻译"
         com.antigravity.mobile.data.service.DeviceTitleTargetLanguage.Kind.TRADITIONAL_CHINESE -> "執行步驟翻譯"
         com.antigravity.mobile.data.service.DeviceTitleTargetLanguage.Kind.JAPANESE -> "実行ステップの翻訳"
+        com.antigravity.mobile.data.service.DeviceTitleTargetLanguage.Kind.TURKISH -> "Çalıştırma Adımı Çevirisi"
         else -> "Execution Step Translation"
     }
     val stepDetailToggleSubtitle = when (devLang.kind) {
         com.antigravity.mobile.data.service.DeviceTitleTargetLanguage.Kind.SIMPLIFIED_CHINESE -> "展开执行步骤与思考过程时将英文内容翻译为简体中文"
         com.antigravity.mobile.data.service.DeviceTitleTargetLanguage.Kind.TRADITIONAL_CHINESE -> "展開執行步驟與思考過程時將英文內容翻譯為繁體中文"
         com.antigravity.mobile.data.service.DeviceTitleTargetLanguage.Kind.JAPANESE -> "実行ステップや思考プロセスを展開した時に英語内容を日本語に翻訳"
+        com.antigravity.mobile.data.service.DeviceTitleTargetLanguage.Kind.TURKISH -> "Adımlar ve düşünce süreçleri açıldığında İngilizce detayları Türkçeye çevirir"
         else -> "Translate English details into ${devLang.englishDisplayName} when expanding steps and thoughts"
+    }
+    val swarmToggleLabel = when (devLang.kind) {
+        com.antigravity.mobile.data.service.DeviceTitleTargetLanguage.Kind.SIMPLIFIED_CHINESE -> "蜂群界面翻译"
+        com.antigravity.mobile.data.service.DeviceTitleTargetLanguage.Kind.TRADITIONAL_CHINESE -> "蜂群介面翻譯"
+        com.antigravity.mobile.data.service.DeviceTitleTargetLanguage.Kind.JAPANESE -> "スウォーム画面の翻訳"
+        com.antigravity.mobile.data.service.DeviceTitleTargetLanguage.Kind.TURKISH -> "Swarm Arayüzü Çevirisi"
+        else -> "Swarm Board Translation"
+    }
+    val swarmToggleSubtitle = when (devLang.kind) {
+        com.antigravity.mobile.data.service.DeviceTitleTargetLanguage.Kind.SIMPLIFIED_CHINESE -> "打开蜂群看板时将英文标题、目标、工作流主题、状态与协作板消息翻译为简体中文"
+        com.antigravity.mobile.data.service.DeviceTitleTargetLanguage.Kind.TRADITIONAL_CHINESE -> "開啟蜂群看板時將英文標題、目標、工作流主題、狀態與協作板訊息翻譯為繁體中文"
+        com.antigravity.mobile.data.service.DeviceTitleTargetLanguage.Kind.JAPANESE -> "スウォームボードの英語タイトル・目標・スレッド・状況・ボード投稿を日本語に翻訳"
+        com.antigravity.mobile.data.service.DeviceTitleTargetLanguage.Kind.TURKISH -> "Swarm panosundaki İngilizce başlıkları, hedefleri, akışları, durumları ve pano mesajlarını Türkçeye çevirir"
+        else -> "Translate English swarm titles, goals, threads, statuses, and board posts into ${devLang.englishDisplayName}"
     }
     val translationSectionFooter = when (devLang.kind) {
         com.antigravity.mobile.data.service.DeviceTitleTargetLanguage.Kind.SIMPLIFIED_CHINESE -> "会话标题翻译仅覆盖开启后的新会话，不改动已有会话；其余翻译仅在客户端展示译文，不修改桌面端原始记录。"
         com.antigravity.mobile.data.service.DeviceTitleTargetLanguage.Kind.TRADITIONAL_CHINESE -> "對話標題翻譯僅覆寫開啟後的新對話，不改動既有對話；其餘翻譯僅在用戶端顯示譯文，不修改電腦端原始記錄。"
         com.antigravity.mobile.data.service.DeviceTitleTargetLanguage.Kind.JAPANESE -> "会話タイトル翻訳はオン後の新しい会話のみ上書き同期されます（既存会話は変更しません）。その他の翻訳は表示のみで、元の記録は保持されます。"
+        com.antigravity.mobile.data.service.DeviceTitleTargetLanguage.Kind.TURKISH -> "Başlık çevirisi yalnızca açıldıktan sonraki yeni sohbetleri günceller, mevcut sohbetlere dokunmaz. Diğer çeviriler yalnızca görüntüleme amaçlıdır."
         else -> "Title translation overwrites new conversations going forward without modifying existing ones. Other translations are display-only."
     }
 
@@ -3227,6 +4297,7 @@ private fun AIAssistSubpageContent(
                     when (L10n.currentLang) {
                         L10n.AppLang.EN -> "Sync failed. Check gateway connection."
                         L10n.AppLang.JA -> "同期に失敗しました。接続を確認してください。"
+                        L10n.AppLang.TR -> "Eşitleme başarısız. Ağ geçidi bağlantısını kontrol edin."
                         L10n.AppLang.ZH_HANT -> "同步失敗，請檢查閘道連線"
                         L10n.AppLang.ZH -> "同步失败，请检查网关连接"
                     }
@@ -3373,6 +4444,35 @@ private fun AIAssistSubpageContent(
                             applyPatch(next, patch)
                         }
                     )
+
+                    HorizontalDivider(color = colors.separator.copy(alpha = 0.35f), thickness = 0.5.dp, modifier = Modifier.padding(start = 16.dp))
+
+                    CompactSubpageToggleRow(
+                        title = swarmToggleLabel,
+                        subtitle = swarmToggleSubtitle,
+                        checked = prefs.swarmTranslateEnabled,
+                        enabled = isPaired && status.available,
+                        onCheckedChange = { enabled ->
+                            haptic.light()
+                            val next = if (enabled && !devLang.isEnglish) {
+                                prefs.copy(
+                                    swarmTranslateEnabled = true,
+                                    titleTranslateLang = devLang.bcp47Tag,
+                                    titleTranslateLangName = devLang.englishDisplayName
+                                )
+                            } else {
+                                prefs.copy(swarmTranslateEnabled = enabled)
+                            }
+                            val patch = buildJsonObject {
+                                put("swarmTranslateEnabled", enabled)
+                                if (enabled && !devLang.isEnglish) {
+                                    put("titleTranslateLang", devLang.bcp47Tag)
+                                    put("titleTranslateLangName", devLang.englishDisplayName)
+                                }
+                            }
+                            applyPatch(next, patch)
+                        }
+                    )
                 }
             }
         }
@@ -3382,12 +4482,14 @@ private fun AIAssistSubpageContent(
             title = when (L10n.currentLang) {
                 L10n.AppLang.EN -> "Prompt Suggestions"
                 L10n.AppLang.JA -> "プロンプト提案"
+                L10n.AppLang.TR -> "İstem Önerileri"
                 L10n.AppLang.ZH_HANT -> "提示詞建議"
                 L10n.AppLang.ZH -> "提示词建议"
             },
             footer = when (L10n.currentLang) {
                 L10n.AppLang.EN -> "Automatically hidden when approvals, Proceed/Continue buttons, or draft text are present."
                 L10n.AppLang.JA -> "承認カード・続行ボタン表示中や下書き入力中は自動で非表示になります。"
+                L10n.AppLang.TR -> "Onay kartları, Devam Et düğmeleri veya taslak metin varken otomatik olarak gizlenir."
                 L10n.AppLang.ZH_HANT -> "存在審核卡片、Proceed/Continue 按鈕或輸入框已有草稿時自動隱藏，避免打擾。"
                 L10n.AppLang.ZH -> "存在审批卡片、Proceed/Continue 按钮或输入框已有草稿时自动隐藏，避免打扰。"
             }
@@ -3403,12 +4505,14 @@ private fun AIAssistSubpageContent(
                     title = when (L10n.currentLang) {
                         L10n.AppLang.EN -> "Next-Prompt Suggestions"
                         L10n.AppLang.JA -> "次のプロンプト提案"
+                        L10n.AppLang.TR -> "Sonraki İstem Önerileri"
                         L10n.AppLang.ZH_HANT -> "下一步提示詞建議"
                         L10n.AppLang.ZH -> "下一步提示词建议"
                     },
                     subtitle = when (L10n.currentLang) {
                         L10n.AppLang.EN -> "Predict 1 concise follow-up suggestion after each turn"
                         L10n.AppLang.JA -> "各ターンの完了後に次の指示を1件軽量予測します"
+                        L10n.AppLang.TR -> "Her turdan sonra 1 kısa takip önerisi tahmin eder"
                         L10n.AppLang.ZH_HANT -> "每輪回覆完成後輕量預測 1 條建議膠囊"
                         L10n.AppLang.ZH -> "每轮回复完成后轻量预测 1 条建议胶囊"
                     },
@@ -3430,12 +4534,14 @@ private fun AIAssistSubpageContent(
             title = when (L10n.currentLang) {
                 L10n.AppLang.EN -> "Long-Session Continuity"
                 L10n.AppLang.JA -> "長尺セッション保護"
+                L10n.AppLang.TR -> "Uzun Oturum Sürekliliği"
                 L10n.AppLang.ZH_HANT -> "長對話防失憶"
                 L10n.AppLang.ZH -> "长会话防失忆"
             },
             footer = when (L10n.currentLang) {
                 L10n.AppLang.EN -> "Registers a local Antigravity PreInvocation hook in ~/.gemini/config/hooks.json. After /compact or auto-compaction, injects recent user turns and modified files once on the next turn."
                 L10n.AppLang.JA -> "ローカルの ~/.gemini/config/hooks.json に PreInvocation フックを登録します。圧縮後の次ターンで直近の会話と変更ファイル要点を1回だけ自動再注入します。"
+                L10n.AppLang.TR -> "~/.gemini/config/hooks.json içinde yerel bir Antigravity PreInvocation kancası kaydeder. /compact veya otomatik sıkıştırma sonrasında, sonraki turda son kullanıcı mesajlarını ve değişen dosyaları bir kez geri yükler."
                 L10n.AppLang.ZH_HANT -> "在本機 ~/.gemini/config/hooks.json 註冊輕量原生 Hook；觸發 /compact 或自動壓縮後，下一次呼叫前自動回填近期需求、變更檔案與未完成項（僅注入一次，不額外消耗模型呼叫）。"
                 L10n.AppLang.ZH -> "在本机 ~/.gemini/config/hooks.json 注册轻量原生 Hook；触发 /compact 或自动压缩后，下一次调用前自动回灌近期需求、改动文件与未完成项（仅注入一次，不额外消耗模型调用）。"
             }
@@ -3451,6 +4557,7 @@ private fun AIAssistSubpageContent(
                     title = when (L10n.currentLang) {
                         L10n.AppLang.EN -> "Auto-Rehydrate After Compact"
                         L10n.AppLang.JA -> "圧縮後にコンテキストを自動復元"
+                        L10n.AppLang.TR -> "Sıkıştırma Sonrası Otomatik Geri Yükle"
                         L10n.AppLang.ZH_HANT -> "壓縮後自動回填上下文"
                         L10n.AppLang.ZH -> "压缩后自动回灌上下文"
                     },
@@ -3458,12 +4565,14 @@ private fun AIAssistSubpageContent(
                         prefs.postCompactRehydrateEnabled && status.rehydrateHookInstalled -> when (L10n.currentLang) {
                             L10n.AppLang.EN -> "PreInvocation hook installed in hooks.json"
                             L10n.AppLang.JA -> "hooks.json に登録済み"
+                            L10n.AppLang.TR -> "PreInvocation kancası hooks.json'da kurulu"
                             L10n.AppLang.ZH_HANT -> "已在本機 hooks.json 註冊生效"
                             L10n.AppLang.ZH -> "已在本机 hooks.json 注册生效"
                         }
                         else -> when (L10n.currentLang) {
                             L10n.AppLang.EN -> "Preserve recent intent & edited files after compaction"
                             L10n.AppLang.JA -> "圧縮後の文脈欠落を防ぐネイティブフック"
+                            L10n.AppLang.TR -> "Sıkıştırma sonrası son amacı ve düzenlenen dosyaları korur"
                             L10n.AppLang.ZH_HANT -> "壓縮後保留近期上下文與編輯檔案要點"
                             L10n.AppLang.ZH -> "压缩后保留近期上下文与编辑文件要点"
                         }
@@ -3486,6 +4595,7 @@ private fun AIAssistSubpageContent(
             title = when (L10n.currentLang) {
                 L10n.AppLang.EN -> "Inference Channel"
                 L10n.AppLang.JA -> "推論チャネル"
+                L10n.AppLang.TR -> "Çıkarım Kanalı"
                 L10n.AppLang.ZH_HANT -> "推論通道"
                 L10n.AppLang.ZH -> "推理通道"
             },
@@ -3493,63 +4603,152 @@ private fun AIAssistSubpageContent(
                 status.usingCustomEngine -> when (L10n.currentLang) {
                     L10n.AppLang.EN -> "Using your custom API engine (${status.modelName.ifBlank { "Custom" }}). Runs through your local gateway without consuming Antigravity quota."
                     L10n.AppLang.JA -> "独自の API エンジン（${status.modelName.ifBlank { "カスタム" }}）を使用中です。Antigravity のクォータを消費せずにローカルゲートウェイ経由で実行されます。"
+                    L10n.AppLang.TR -> "Özel API motorunuz kullanılıyor (${status.modelName.ifBlank { "Özel" }}). Antigravity kotasını harcamadan yerel ağ geçidiniz üzerinden çalışır."
                     L10n.AppLang.ZH_HANT -> "目前已切換至自訂 API 通道（${status.modelName.ifBlank { "自訂引擎" }}），由本機閘道直連執行，不佔用 Antigravity 額度。"
                     L10n.AppLang.ZH -> "当前已切换至自有 API 通道（${status.modelName.ifBlank { "自定义引擎" }}），由本机网关直连执行，不占用 Antigravity 额度。"
                 }
                 !status.available -> when (L10n.currentLang) {
                     L10n.AppLang.EN -> "This Antigravity version does not support native GetModelResponse. Tap above to configure your own API key."
                     L10n.AppLang.JA -> "現在の Antigravity バージョンでは GetModelResponse に対応していません。上から独自の API キーを設定できます。"
+                    L10n.AppLang.TR -> "Bu Antigravity sürümü yerel GetModelResponse desteklemiyor. Kendi API anahtarınızı yapılandırmak için yukarı dokunun."
                     L10n.AppLang.ZH_HANT -> "目前 Antigravity 版本不支援原生 GetModelResponse，可點進上方切換自訂 API Key。"
                     L10n.AppLang.ZH -> "当前 Antigravity 版本不支持原生 GetModelResponse，可点进上方切换自有 API Key。"
                 }
                 else -> when (L10n.currentLang) {
-                    L10n.AppLang.EN -> "Defaults to local Antigravity native RPC. Tap above to configure a custom Gemini / OpenAI / Anthropic API key."
-                    L10n.AppLang.JA -> "既定ではローカルの Antigravity ネイティブ API を使用します。上から Gemini / OpenAI / Anthropic などの独自 API キーに切り替えられます。"
-                    L10n.AppLang.ZH_HANT -> "預設透過本機 Antigravity 原生介面無狀態執行；如需獨立額度或自訂模型，可點進上方設定自訂 API Key。"
-                    L10n.AppLang.ZH -> "默认通过本机 Antigravity 原生接口无状态执行；如需独立额度或自定义模型，可点进上方配置自有 API Key。"
+                    L10n.AppLang.EN -> "Defaults to a custom OpenAI-compatible API engine (bring your own API key). You can also switch to Gemini, Anthropic, or Antigravity Built-in above."
+                    L10n.AppLang.JA -> "既定では独自の OpenAI 互換 API エンジンを使用します（API キーを設定してください）。上から Gemini / Anthropic / Antigravity 内蔵にも切り替えられます。"
+                    L10n.AppLang.TR -> "Varsayılan olarak özel OpenAI uyumlu API motoru kullanılır (kendi API anahtarınızı girin). Yukarıdan Gemini, Anthropic veya Antigravity Yerleşik seçeneğine de geçebilirsiniz."
+                    L10n.AppLang.ZH_HANT -> "預設使用自訂 OpenAI 相容 API 通道（請設定自有 API Key）；也可點進上方切換 Gemini、Anthropic 或 Antigravity 內建通道。"
+                    L10n.AppLang.ZH -> "默认使用自定义 OpenAI 兼容 API 通道（请配置自有 API Key）；也可点进上方切换 Gemini、Anthropic 或 Antigravity 内置通道。"
                 }
             }
         ) {
-            Row(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(12.dp))
                     .background(colors.surface)
                     .border(0.5.dp, colors.border, RoundedCornerShape(12.dp))
-                    .clickable {
-                        haptic.light()
-                        onOpenEngineSettings()
-                    }
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Text(
-                    text = when (L10n.currentLang) {
-                        L10n.AppLang.EN -> "Engine & API Source"
-                        L10n.AppLang.JA -> "エンジンと API ソース"
-                        L10n.AppLang.ZH_HANT -> "推論引擎與 API 來源"
-                        L10n.AppLang.ZH -> "推理引擎与 API 来源"
-                    },
-                    color = colors.textPrimary,
-                    fontSize = 14.5.sp,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false)
-                )
-                Spacer(modifier = Modifier.width(12.dp))
                 Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            haptic.light()
+                            onOpenEngineSettings()
+                        }
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text(
-                        text = com.antigravity.mobile.data.service.AIAssistCache.engineSummaryLabel(status),
-                        color = if (status.usingCustomEngine) colors.accentIndigo else colors.textSecondary,
-                        fontSize = 13.5.sp,
+                        text = when (L10n.currentLang) {
+                            L10n.AppLang.EN -> "Translation Engine"
+                            L10n.AppLang.JA -> "翻訳エンジン"
+                            L10n.AppLang.TR -> "Çeviri Motoru"
+                            L10n.AppLang.ZH_HANT -> "翻譯推理通道"
+                            L10n.AppLang.ZH -> "翻译推理通道"
+                        },
+                        color = colors.textPrimary,
+                        fontSize = 14.5.sp,
+                        fontWeight = FontWeight.Medium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.widthIn(max = 170.dp)
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = com.antigravity.mobile.data.service.AIAssistCache.engineSummaryLabel(status),
+                            color = if (status.usingCustomEngine) colors.accentIndigo else colors.textSecondary,
+                            fontSize = 13.5.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.widthIn(max = 170.dp)
+                        )
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            contentDescription = null,
+                            tint = colors.textMuted,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+                HorizontalDivider(color = colors.separator.copy(alpha = 0.4f), thickness = 0.5.dp, modifier = Modifier.padding(start = 16.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            haptic.light()
+                            onOpenNextPromptEngineSettings()
+                        }
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = when (L10n.currentLang) {
+                            L10n.AppLang.EN -> "Next-Prompt Engine"
+                            L10n.AppLang.JA -> "プロンプト提案エンジン"
+                            L10n.AppLang.TR -> "İstem Öneri Motoru"
+                            L10n.AppLang.ZH_HANT -> "提示詞建議通道"
+                            L10n.AppLang.ZH -> "提示词建议通道"
+                        },
+                        color = colors.textPrimary,
+                        fontSize = 14.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = com.antigravity.mobile.data.service.AIAssistCache.nextPromptEngineSummaryLabel(status),
+                            color = if (status.prefs.nextPromptEngineMode.isNotBlank() && status.prefs.nextPromptEngineMode != "inherit") colors.accentIndigo else colors.textSecondary,
+                            fontSize = 13.5.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.widthIn(max = 170.dp)
+                        )
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            contentDescription = null,
+                            tint = colors.textMuted,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+                HorizontalDivider(color = colors.separator.copy(alpha = 0.4f), thickness = 0.5.dp, modifier = Modifier.padding(start = 16.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            haptic.light()
+                            onOpenTranslationLogs()
+                        }
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = when (L10n.currentLang) {
+                            L10n.AppLang.EN -> "Translation & Diagnostic Logs"
+                            L10n.AppLang.JA -> "翻訳ログ・モジュール診断"
+                            L10n.AppLang.TR -> "Çeviri ve Tanılama Günlükleri"
+                            L10n.AppLang.ZH_HANT -> "翻譯日誌與模組診斷"
+                            L10n.AppLang.ZH -> "翻译日志与模块诊断"
+                        },
+                        color = colors.textPrimary,
+                        fontSize = 14.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.weight(1f, fill = false)
                     )
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
@@ -3568,29 +4767,50 @@ private fun AIAssistSubpageContent(
 @Composable
 private fun AIAssistEngineSubpageContent(
     status: com.antigravity.mobile.data.service.AIAssistStatusPayload,
-    isPaired: Boolean
+    isPaired: Boolean,
+    isNextPromptTarget: Boolean = false
 ) {
     val colors = AntigravityTheme.colors
     val haptic = rememberHaptic()
     val scope = rememberCoroutineScope()
 
-    fun t4(zh: String, zhHant: String, en: String, ja: String): String = when (L10n.currentLang) {
+    fun t5(zh: String, zhHant: String, en: String, ja: String, tr: String): String = when (L10n.currentLang) {
         L10n.AppLang.EN -> en
         L10n.AppLang.JA -> ja
+        L10n.AppLang.TR -> tr
         L10n.AppLang.ZH_HANT -> zhHant
         L10n.AppLang.ZH -> zh
     }
 
-    val providers = remember(status.providers, L10n.currentLang) {
+    val baseProviders = remember(status.providers, L10n.currentLang) {
         com.antigravity.mobile.data.service.AIAssistCache.availableProviders(status)
     }
-    val savedMode = status.prefs.engineMode.trim().lowercase(java.util.Locale.ROOT).ifEmpty { "builtin" }
+    val providers = remember(baseProviders, isNextPromptTarget, L10n.currentLang) {
+        if (isNextPromptTarget) {
+            listOf(
+                com.antigravity.mobile.data.service.AIAssistProviderSpec(
+                    id = "inherit",
+                    name = t5("跟随翻译通道", "跟隨翻譯通道", "Follow Translation Engine", "翻訳エンジンに追従", "Çeviri Kanalını İzle"),
+                    requiresApiKey = false
+                )
+            ) + baseProviders
+        } else {
+            baseProviders
+        }
+    }
+    val savedMode = if (isNextPromptTarget) {
+        status.prefs.nextPromptEngineMode.trim().lowercase(java.util.Locale.ROOT).ifEmpty { "inherit" }
+    } else {
+        status.prefs.engineMode.trim().lowercase(java.util.Locale.ROOT).ifEmpty { "openai" }
+    }
+    val savedBaseUrl = if (isNextPromptTarget) status.prefs.nextPromptCustomBaseUrl else status.prefs.customBaseUrl
+    val savedModel = if (isNextPromptTarget) status.prefs.nextPromptCustomModel else status.prefs.customModel
 
-    var draftMode by remember { mutableStateOf(savedMode) }
-    var draftBaseUrl by remember { mutableStateOf(status.prefs.customBaseUrl) }
-    var draftModel by remember { mutableStateOf(status.prefs.customModel) }
-    var draftApiKey by remember { mutableStateOf("") }
-    var dirty by remember { mutableStateOf(false) }
+    var draftMode by remember(isNextPromptTarget) { mutableStateOf(savedMode) }
+    var draftBaseUrl by remember(isNextPromptTarget) { mutableStateOf(savedBaseUrl) }
+    var draftModel by remember(isNextPromptTarget) { mutableStateOf(savedModel) }
+    var draftApiKey by remember(isNextPromptTarget) { mutableStateOf("") }
+    var dirty by remember(isNextPromptTarget) { mutableStateOf(false) }
     var showKeyPlaintext by remember { mutableStateOf(false) }
 
     var isBusy by remember { mutableStateOf(false) }
@@ -3613,18 +4833,19 @@ private fun AIAssistEngineSubpageContent(
         }
     }
 
-    LaunchedEffect(status.prefs.engineMode, status.prefs.customBaseUrl, status.prefs.customModel) {
+    LaunchedEffect(savedMode, savedBaseUrl, savedModel, isNextPromptTarget) {
         if (!dirty) {
-            draftMode = status.prefs.engineMode.trim().lowercase(java.util.Locale.ROOT).ifEmpty { "builtin" }
-            draftBaseUrl = status.prefs.customBaseUrl
-            draftModel = status.prefs.customModel
+            draftMode = savedMode
+            draftBaseUrl = savedBaseUrl
+            draftModel = savedModel
         }
     }
 
     val currentProvider = remember(providers, draftMode) {
         providers.firstOrNull { it.id == draftMode }
-            ?: providers.firstOrNull { it.id == "builtin" }
-            ?: com.antigravity.mobile.data.service.AIAssistProviderSpec(id = "builtin", name = "Antigravity", requiresApiKey = false)
+            ?: providers.firstOrNull { it.id == "openai" }
+            ?: providers.firstOrNull()
+            ?: com.antigravity.mobile.data.service.AIAssistProviderSpec(id = "openai", name = "OpenAI-Compatible API", requiresApiKey = true)
     }
     val currentSlotKey = remember(draftMode, draftBaseUrl, providers) {
         com.antigravity.mobile.data.service.AIAssistCache.originSlotKey(draftMode, draftBaseUrl, providers)
@@ -3654,13 +4875,14 @@ private fun AIAssistEngineSubpageContent(
         invalidateRemoteModelsAndFeedback()
         remoteModels = emptyList()
         remoteModelsSlotKey = ""
-        if (newMode == savedMode) {
-            draftBaseUrl = status.prefs.customBaseUrl
-            draftModel = status.prefs.customModel
+        if (newMode == "builtin" || newMode == "inherit") {
+            draftBaseUrl = ""
+            draftModel = ""
         } else {
             val spec = providers.firstOrNull { it.id == newMode }
-            draftBaseUrl = spec?.defaultBaseUrl.orEmpty()
-            draftModel = spec?.defaultModel.orEmpty()
+            val saved = com.antigravity.mobile.data.service.AIAssistCache.savedProfile(status, newMode, isNextPromptTarget)
+            draftBaseUrl = saved?.baseUrl?.trim()?.ifEmpty { null } ?: spec?.defaultBaseUrl.orEmpty()
+            draftModel = saved?.model?.trim()?.ifEmpty { null } ?: spec?.defaultModel.orEmpty()
         }
     }
 
@@ -3678,32 +4900,36 @@ private fun AIAssistEngineSubpageContent(
                 com.antigravity.mobile.data.service.AIAssistCache.update(updated)
                 draftApiKey = ""
                 dirty = false
-                draftMode = updated.prefs.engineMode.trim().lowercase(java.util.Locale.ROOT).ifEmpty { "builtin" }
-                draftBaseUrl = updated.prefs.customBaseUrl
-                draftModel = updated.prefs.customModel
+                draftMode = if (isNextPromptTarget) {
+                    updated.prefs.nextPromptEngineMode.trim().lowercase(java.util.Locale.ROOT).ifEmpty { "inherit" }
+                } else {
+                    updated.prefs.engineMode.trim().lowercase(java.util.Locale.ROOT).ifEmpty { "openai" }
+                }
+                draftBaseUrl = if (isNextPromptTarget) updated.prefs.nextPromptCustomBaseUrl else updated.prefs.customBaseUrl
+                draftModel = if (isNextPromptTarget) updated.prefs.nextPromptCustomModel else updated.prefs.customModel
                 if (isTest && updated.testOk != null) {
                     feedbackOk = updated.testOk
                     feedbackLatencyMs = updated.testLatencyMs
                     feedbackMsg = updated.testMessage.ifBlank {
-                        if (updated.testOk) t4("连接测试成功", "連線測試成功", "Connection verified", "接続テストに成功しました")
-                        else t4("连接测试失败", "連線測試失敗", "Connection test failed", "接続テストに失敗しました")
+                        if (updated.testOk) t5("连接测试成功", "連線測試成功", "Connection verified", "接続テストに成功しました", "Bağlantı doğrulandı")
+                        else t5("连接测试失败", "連線測試失敗", "Connection test failed", "接続テストに失敗しました", "Bağlantı testi başarısız")
                     }
                 } else {
                     feedbackOk = true
                     feedbackLatencyMs = 0L
-                    feedbackMsg = t4("配置已保存到本机网关", "設定已儲存至本機閘道", "Saved to local gateway", "ローカルゲートウェイに保存しました")
+                    feedbackMsg = t5("配置已保存到本机网关", "設定已儲存至本機閘道", "Saved to local gateway", "ローカルゲートウェイに保存しました", "Yerel ağ geçidine kaydedildi")
                 }
             } else {
                 feedbackOk = false
                 feedbackLatencyMs = 0L
                 feedbackMsg = res?.exceptionOrNull()?.message
-                    ?: t4("保存失败，请检查网关连接", "儲存失敗，請檢查閘道連線", "Save failed. Check gateway connection.", "保存に失敗しました。ゲートウェイ接続を確認してください。")
+                    ?: t5("保存失败，请检查网关连接", "儲存失敗，請檢查閘道連線", "Save failed. Check gateway connection.", "保存に失敗しました。ゲートウェイ接続を確認してください。", "Kaydetme başarısız. Ağ geçidi bağlantısını kontrol edin.")
             }
         }
     }
 
     fun triggerFetchRemoteModels(openPickerOnSuccess: Boolean) {
-        if (!isPaired || draftMode == "builtin") return
+        if (!isPaired || draftMode == "builtin" || draftMode == "inherit") return
         val targetSlot = currentSlotKey
         fetchModelsJob?.cancel()
         isFetchingModels = true
@@ -3731,7 +4957,7 @@ private fun AIAssistEngineSubpageContent(
                     if (data.error.isNotBlank()) {
                         remoteModelsError = data.error
                     } else if (data.models.isEmpty()) {
-                        remoteModelsError = t4("未获取到可用模型", "未取得可用模型", "No models returned", "利用可能なモデルが見つかりませんでした")
+                        remoteModelsError = t5("未获取到可用模型", "未取得可用模型", "No models returned", "利用可能なモデルが見つかりませんでした", "Kullanılabilir model döndürülmedi")
                     } else if (openPickerOnSuccess) {
                         remoteModelSearch = ""
                         showRemoteModelsDialog = true
@@ -3739,27 +4965,32 @@ private fun AIAssistEngineSubpageContent(
                 }
             } else {
                 remoteModelsError = res?.exceptionOrNull()?.message
-                    ?: t4("拉取模型列表失败", "取得模型清單失敗", "Failed to fetch models", "モデル一覧の取得に失敗しました")
+                    ?: t5("拉取模型列表失败", "取得模型清單失敗", "Failed to fetch models", "モデル一覧の取得に失敗しました", "Model listesi alınamadı")
             }
         }
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp, vertical = 14.dp)
-            .navigationBarsPadding(),
-        verticalArrangement = Arrangement.spacedBy(18.dp)
-    ) {
+    val isCustomProviderDraft = draftMode != "builtin" && draftMode != "inherit"
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 14.dp)
+                .then(if (!isCustomProviderDraft) Modifier.navigationBarsPadding() else Modifier),
+            verticalArrangement = Arrangement.spacedBy(18.dp)
+        ) {
         // Section 1: Provider protocol selection (draft-only on tap, zero auto-POST)
         SettingsSection(
-            title = t4("服务商协议", "服務商協定", "Provider Protocol", "プロバイダー方式"),
-            footer = t4(
+            title = t5("服务商协议", "服務商協定", "Provider Protocol", "プロバイダー方式", "Sağlayıcı Protokolü"),
+            footer = t5(
                 "切换服务商仅编辑草稿，不会自动覆盖网关配置；确认后点击下方按钮保存生效。",
                 "切換服務商僅編輯草稿，不會自動覆蓋閘道設定；確認後點擊下方按鈕儲存生效。",
                 "Switching providers only edits your local draft and never auto-saves. Tap Save below to apply.",
-                "プロバイダーの切り替えは下書きのみを変更し、自動保存しません。下のボタンで保存してください。"
+                "プロバイダーの切り替えは下書きのみを変更し、自動保存しません。下のボタンで保存してください。",
+                "Sağlayıcı değiştirmek yalnızca yerel taslağı düzenler ve otomatik kaydetmez. Uygulamak için aşağıdan Kaydet'e dokunun."
             )
         ) {
             Column(
@@ -3818,7 +5049,7 @@ private fun AIAssistEngineSubpageContent(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text(
-                        text = t4("当前生效模型", "目前生效模型", "Active Model", "有効なモデル"),
+                        text = t5("当前生效模型", "目前生效模型", "Active Model", "有効なモデル", "Etkin Model"),
                         color = colors.textSecondary,
                         fontSize = 13.sp,
                         maxLines = 1,
@@ -3826,7 +5057,11 @@ private fun AIAssistEngineSubpageContent(
                         modifier = Modifier.weight(1f, fill = false).padding(end = 10.dp)
                     )
                     Text(
-                        text = status.modelName.ifBlank { "Gemini 3.8 Flash" },
+                        text = if (isNextPromptTarget) {
+                            com.antigravity.mobile.data.service.AIAssistCache.nextPromptEngineSummaryLabel(status)
+                        } else {
+                            com.antigravity.mobile.data.service.AIAssistCache.engineSummaryLabel(status)
+                        },
                         color = colors.textPrimary,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Medium,
@@ -3838,12 +5073,61 @@ private fun AIAssistEngineSubpageContent(
             }
         }
 
-        // Explicit switch back to builtin button when draft is builtin while custom is active
-        if (draftMode == "builtin" && status.usingCustomEngine) {
+        // Amber notice explaining GetModelResponse RPC & minor quota usage when Antigravity Built-in is selected
+        if (draftMode == "builtin") {
+            val builtinNotice = currentProvider.notice.trim().ifBlank {
+                t5(
+                    "说明：Antigravity 内置引擎通过本地 language_server 的 GetModelResponse RPC 调用轻量模型执行翻译/推理，会消耗少量 Antigravity 订阅额度。如果您担心额度或账号风控风险，建议选择 OpenAI 兼容、Gemini 或 Anthropic 等自定义推理/翻译引擎。",
+                    "說明：Antigravity 內建引擎透過本機 language_server 的 GetModelResponse RPC 呼叫輕量模型執行翻譯／推論，會消耗少量 Antigravity 訂閱額度。如果您擔心額度或帳號風控風險，建議改選 OpenAI 相容、Gemini 或 Anthropic 等自訂推論／翻譯引擎。",
+                    "Note: Antigravity Built-in calls a lightweight model via the local language_server GetModelResponse RPC and consumes a small amount of your Antigravity subscription quota. If you prefer to avoid quota usage or account risk, choose a custom OpenAI-compatible, Gemini, or Anthropic engine instead.",
+                    "注意：Antigravity 内蔵エンジンはローカル language_server の GetModelResponse RPC を通じて軽量モデルを呼び出し、Antigravity サブスクリプション枠を少量消費します。枠消費やアカウント制限が気になる場合は、OpenAI 互換・Gemini・Anthropic などのカスタムエンジンをご利用ください。",
+                    "Not: Antigravity Yerleşik motoru, çeviri/çıkarım için yerel language_server GetModelResponse RPC üzerinden hafif bir model çağırır ve Antigravity abonelik kotanızdan az miktarda tüketir. Kota veya hesap riskinden kaçınmak isterseniz OpenAI uyumlu, Gemini veya Anthropic gibi özel bir motor seçin."
+                )
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(colors.accentOrange.copy(alpha = if (colors.isDark) 0.14f else 0.10f))
+                    .border(0.7.dp, colors.accentOrange.copy(alpha = 0.38f), RoundedCornerShape(10.dp))
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.Top,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Info,
+                    contentDescription = null,
+                    tint = colors.accentOrange,
+                    modifier = Modifier.padding(top = 1.dp).size(16.dp)
+                )
+                Text(
+                    text = builtinNotice,
+                    color = colors.textPrimary,
+                    fontSize = 12.sp,
+                    lineHeight = 17.sp,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+
+        // Explicit switch button when draft is builtin or inherit while a different mode is active
+        val showSwitchToSimpleMode = if (isNextPromptTarget) {
+            (draftMode == "inherit" || draftMode == "builtin") && draftMode != savedMode
+        } else {
+            draftMode == "builtin" && savedMode != "builtin"
+        }
+        if (showSwitchToSimpleMode) {
             Button(
                 onClick = {
                     haptic.light()
-                    submitEnginePatch(buildJsonObject { put("engineMode", "builtin") }, isTest = false)
+                    val patch = if (isNextPromptTarget) {
+                        buildJsonObject {
+                            put("nextPromptEngineMode", if (draftMode == "inherit") "" else draftMode)
+                        }
+                    } else {
+                        buildJsonObject { put("engineMode", "builtin") }
+                    }
+                    submitEnginePatch(patch, isTest = false)
                 },
                 enabled = isPaired && !isBusy,
                 colors = ButtonDefaults.buttonColors(
@@ -3864,7 +5148,11 @@ private fun AIAssistEngineSubpageContent(
                     Spacer(modifier = Modifier.width(8.dp))
                 }
                 Text(
-                    text = t4("切换回内置通道", "切換回內建通道", "Switch Back to Built-in", "内蔵チャネルに戻す"),
+                    text = if (isNextPromptTarget && draftMode == "inherit") {
+                        t5("恢复跟随翻译通道", "恢復跟隨翻譯通道", "Follow Translation Engine", "翻訳エンジンに追従する", "Çeviri Motorunu İzle")
+                    } else {
+                        t5("切换为 Antigravity 内置通道", "切換為 Antigravity 內建通道", "Use Antigravity Built-in", "Antigravity 内蔵を使用する", "Antigravity Dahili Kullan")
+                    },
                     fontSize = 14.5.sp,
                     fontWeight = FontWeight.SemiBold
                 )
@@ -3872,11 +5160,11 @@ private fun AIAssistEngineSubpageContent(
         }
 
         // Section 2: Custom Engine Configuration
-        if (draftMode != "builtin") {
+        if (draftMode != "builtin" && draftMode != "inherit") {
             if (currentProvider.endpointPresets.isNotEmpty()) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = t4("常用接口预设", "常用端點預設", "Endpoint Presets", "エンドポイントプリセット"),
+                        text = t5("常用接口预设", "常用端點預設", "Endpoint Presets", "エンドポイントプリセット", "Uç Nokta Ön Ayarları"),
                         color = colors.textSecondary,
                         fontSize = 12.5.sp,
                         fontWeight = FontWeight.Medium,
@@ -3905,9 +5193,17 @@ private fun AIAssistEngineSubpageContent(
                                     .clickable {
                                         haptic.light()
                                         dirty = true
-                                        draftBaseUrl = preset.baseUrl
-                                        if (preset.defaultModel.isNotBlank()) {
-                                            draftModel = preset.defaultModel
+                                        val slotSaved = com.antigravity.mobile.data.service.AIAssistCache.savedSlotProfile(
+                                            status,
+                                            draftMode,
+                                            preset.baseUrl,
+                                            isNextPromptTarget
+                                        )
+                                        draftBaseUrl = slotSaved?.baseUrl?.trim()?.ifEmpty { null } ?: preset.baseUrl
+                                        val restoredModel = slotSaved?.model?.trim()?.ifEmpty { null }
+                                            ?: preset.defaultModel.trim().ifEmpty { null }
+                                        if (restoredModel != null) {
+                                            draftModel = restoredModel
                                         }
                                         draftApiKey = ""
                                         invalidateRemoteModelsAndFeedback()
@@ -3927,12 +5223,13 @@ private fun AIAssistEngineSubpageContent(
             }
 
             SettingsSection(
-                title = t4("凭据与接口", "憑證與端點", "Credentials & Endpoint", "認証情報とエンドポイント"),
-                footer = t4(
+                title = t5("凭据与接口", "憑證與端點", "Credentials & Endpoint", "認証情報とエンドポイント", "Kimlik Bilgileri ve Uç Nokta"),
+                footer = t5(
                     "API Key 仅保存在本机网关配置文件（~/.multigravity/ai_assist_prefs.json，权限 0600），按服务商与域名隔离存储且不回传明文；切换服务商或地址后需重新配置对应凭据。",
                     "API Key 僅儲存在本機閘道設定檔（~/.multigravity/ai_assist_prefs.json，權限 0600），依服務商與網域隔離儲存且不回傳明文；切換服務商或位址後需重新設定對應憑證。",
                     "API keys are stored only in your local gateway file (~/.multigravity/ai_assist_prefs.json, chmod 0600), isolated per provider & host, and never echoed in cleartext.",
-                    "API キーはローカルゲートウェイの設定ファイル（~/.multigravity/ai_assist_prefs.json、権限 0600）にプロバイダー・ホスト別に分離保存され、平文では返却されません。"
+                    "API キーはローカルゲートウェイの設定ファイル（~/.multigravity/ai_assist_prefs.json、権限 0600）にプロバイダー・ホスト別に分離保存され、平文では返却されません。",
+                    "API anahtarları yalnızca yerel ağ geçidi dosyanızda (~/.multigravity/ai_assist_prefs.json, chmod 0600) sağlayıcı ve sunucu bazında izole saklanır; düz metin olarak geri döndürülmez."
                 )
             ) {
                 Column(
@@ -3967,7 +5264,7 @@ private fun AIAssistEngineSubpageContent(
                             ) {
                                 if (slotSavedMasked != null) {
                                     Text(
-                                        text = t4("已保存 $slotSavedMasked", "已儲存 $slotSavedMasked", "Saved $slotSavedMasked", "保存済み $slotSavedMasked"),
+                                        text = t5("已保存 $slotSavedMasked", "已儲存 $slotSavedMasked", "Saved $slotSavedMasked", "保存済み $slotSavedMasked", "Kayıtlı $slotSavedMasked"),
                                         color = colors.accentGreen,
                                         fontSize = 11.5.sp,
                                         fontWeight = FontWeight.Medium,
@@ -3976,7 +5273,7 @@ private fun AIAssistEngineSubpageContent(
                                         modifier = Modifier.weight(1f, fill = false)
                                     )
                                     Text(
-                                        text = t4("清除", "清除", "Clear", "消去"),
+                                        text = t5("清除", "清除", "Clear", "消去", "Temizle"),
                                         color = colors.accentRed,
                                         fontSize = 11.5.sp,
                                         fontWeight = FontWeight.SemiBold,
@@ -3988,10 +5285,17 @@ private fun AIAssistEngineSubpageContent(
                                                 haptic.light()
                                                 submitEnginePatch(
                                                     buildJsonObject {
-                                                        put("engineMode", draftMode)
-                                                        put("customBaseUrl", draftBaseUrl.trim())
-                                                        put("customModel", draftModel.trim())
-                                                        put("customApiKey", "")
+                                                        if (isNextPromptTarget) {
+                                                            put("nextPromptEngineMode", draftMode)
+                                                            put("nextPromptCustomBaseUrl", draftBaseUrl.trim())
+                                                            put("nextPromptCustomModel", draftModel.trim())
+                                                            put("nextPromptCustomApiKey", "")
+                                                        } else {
+                                                            put("engineMode", draftMode)
+                                                            put("customBaseUrl", draftBaseUrl.trim())
+                                                            put("customModel", draftModel.trim())
+                                                            put("customApiKey", "")
+                                                        }
                                                     },
                                                     isTest = false
                                                 )
@@ -4001,9 +5305,9 @@ private fun AIAssistEngineSubpageContent(
                                 } else {
                                     Text(
                                         text = if (currentProvider.requiresApiKey) {
-                                            t4("本域未保存", "此網域未儲存", "Not saved for host", "このホストは未保存")
+                                            t5("本域未保存", "此網域未儲存", "Not saved for host", "このホストは未保存", "Bu sunucu için kayıtlı değil")
                                         } else {
-                                            t4("可选", "選填", "Optional", "任意")
+                                            t5("可选", "選填", "Optional", "任意", "İsteğe bağlı")
                                         },
                                         color = colors.textMuted,
                                         fontSize = 11.5.sp,
@@ -4026,17 +5330,19 @@ private fun AIAssistEngineSubpageContent(
                             Box(modifier = Modifier.weight(1f)) {
                                 if (draftApiKey.isEmpty()) {
                                     val keyHint = when {
-                                        slotSavedMasked != null -> t4(
+                                        slotSavedMasked != null -> t5(
                                             "已保存在本机网关，留空仅在同域名复用",
                                             "已儲存在本機閘道，留空僅於同網域沿用",
                                             "Saved locally; leave blank for same host",
-                                            "保存済み（同一ホストは空欄で再利用）"
+                                            "保存済み（同一ホストは空欄で再利用）",
+                                            "Yerel kayıtlı; aynı sunucu için boş bırakın"
                                         )
-                                        !currentProvider.requiresApiKey -> t4(
+                                        !currentProvider.requiresApiKey -> t5(
                                             "可选（本地服务通常无需 Key）",
                                             "選填（本機服務通常無需 Key）",
                                             "Optional for local endpoints",
-                                            "任意（ローカルサービスでは通常不要）"
+                                            "任意（ローカルサービスでは通常不要）",
+                                            "Yerel uç noktalar için isteğe bağlı"
                                         )
                                         else -> currentProvider.keyPlaceholder.ifBlank { "sk-..." }
                                     }
@@ -4073,7 +5379,7 @@ private fun AIAssistEngineSubpageContent(
                             }
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
-                                text = if (showKeyPlaintext) t4("隐藏", "隱藏", "Hide", "隠す") else t4("显示", "顯示", "Show", "表示"),
+                                text = if (showKeyPlaintext) t5("隐藏", "隱藏", "Hide", "隠す", "Gizle") else t5("显示", "顯示", "Show", "表示", "Göster"),
                                 color = colors.accentBlue,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Medium,
@@ -4141,7 +5447,7 @@ private fun AIAssistEngineSubpageContent(
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Text(
-                                text = t4("轻量模型 ID", "輕量模型 ID", "Lightweight Model ID", "軽量モデル ID"),
+                                text = t5("轻量模型 ID", "輕量模型 ID", "Lightweight Model ID", "軽量モデル ID", "Hafif Model ID"),
                                 color = colors.textPrimary,
                                 fontSize = 13.5.sp,
                                 fontWeight = FontWeight.Medium,
@@ -4176,14 +5482,15 @@ private fun AIAssistEngineSubpageContent(
                                     }
                                     Text(
                                         text = when {
-                                            isFetchingModels -> t4("拉取中...", "取得中...", "Fetching...", "取得中...")
-                                            hasCachedModelsForSlot -> t4(
+                                            isFetchingModels -> t5("拉取中...", "取得中...", "Fetching...", "取得中...", "Alınıyor...")
+                                            hasCachedModelsForSlot -> t5(
                                                 "选择模型 (${remoteModels.size})",
                                                 "選擇模型 (${remoteModels.size})",
                                                 "Pick Model (${remoteModels.size})",
-                                                "モデル選択 (${remoteModels.size})"
+                                                "モデル選択 (${remoteModels.size})",
+                                                "Model Seç (${remoteModels.size})"
                                             )
-                                            else -> t4("拉取可用模型", "取得可用模型", "Fetch Models", "モデル一覧を取得")
+                                            else -> t5("拉取可用模型", "取得可用模型", "Fetch Models", "モデル一覧を取得", "Modelleri Getir")
                                         },
                                         color = colors.accentIndigo,
                                         fontSize = 12.sp,
@@ -4285,125 +5592,197 @@ private fun AIAssistEngineSubpageContent(
                 }
             }
 
-            // Action Buttons: Save Only & Save & Test
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                OutlinedButton(
-                    onClick = {
-                        haptic.light()
-                        val patch = buildJsonObject {
-                            put("engineMode", draftMode)
-                            put("customBaseUrl", draftBaseUrl.trim())
-                            put("customModel", draftModel.trim())
-                            val k = draftApiKey.trim()
-                            if (k.isNotEmpty()) put("customApiKey", k)
-                        }
-                        submitEnginePatch(patch, isTest = false)
-                    },
-                    enabled = isPaired && !isBusy,
-                    shape = RoundedCornerShape(12.dp),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+            Spacer(modifier = Modifier.height(8.dp))
+        } else {
+            // Feedback Banner for built-in / inherit draft modes
+            if (!feedbackMsg.isNullOrBlank()) {
+                val isSuccess = feedbackOk == true
+                val accent = if (isSuccess) colors.accentGreen else colors.accentRed
+                Row(
                     modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 46.dp)
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(accent.copy(alpha = 0.12f))
+                        .border(0.5.dp, accent.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.Top,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text(
-                        text = t4("仅保存", "僅儲存", "Save", "保存のみ"),
-                        color = colors.textPrimary,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis
+                    Icon(
+                        imageVector = if (isSuccess) Icons.Default.Check else Icons.Default.Close,
+                        contentDescription = null,
+                        tint = accent,
+                        modifier = Modifier
+                            .padding(top = 1.dp)
+                            .size(16.dp)
                     )
-                }
-                Button(
-                    onClick = {
-                        haptic.light()
-                        val patch = buildJsonObject {
-                            put("engineMode", draftMode)
-                            put("customBaseUrl", draftBaseUrl.trim())
-                            put("customModel", draftModel.trim())
-                            val k = draftApiKey.trim()
-                            if (k.isNotEmpty()) put("customApiKey", k)
-                            put("testConnection", true)
-                        }
-                        submitEnginePatch(patch, isTest = true)
-                    },
-                    enabled = isPaired && !isBusy,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = colors.accentIndigo,
-                        contentColor = Color.White
-                    ),
-                    shape = RoundedCornerShape(12.dp),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
-                    modifier = Modifier
-                        .weight(1.35f)
-                        .heightIn(min = 46.dp)
-                ) {
-                    if (isBusy) {
-                        CircularProgressIndicator(
-                            color = Color.White,
-                            strokeWidth = 2.dp,
-                            modifier = Modifier.size(16.dp)
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = feedbackMsg.orEmpty(),
+                            color = colors.textPrimary,
+                            fontSize = 13.sp,
+                            lineHeight = 18.sp
                         )
-                        Spacer(modifier = Modifier.width(8.dp))
+                        if (isSuccess && feedbackLatencyMs > 0L) {
+                            Text(
+                                text = "${feedbackLatencyMs} ms",
+                                color = colors.textSecondary,
+                                fontSize = 11.5.sp
+                            )
+                        }
                     }
-                    Text(
-                        text = t4("保存并测试", "儲存並測試", "Save & Test", "保存してテスト"),
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis
-                    )
                 }
             }
+            Spacer(modifier = Modifier.height(16.dp))
+        }
         }
 
-        // Feedback Banner
-        if (!feedbackMsg.isNullOrBlank()) {
-            val isSuccess = feedbackOk == true
-            val accent = if (isSuccess) colors.accentGreen else colors.accentRed
-            Row(
+        // Pinned bottom CTA footer for custom API providers: always visible above system gesture/navigation bar
+        if (isCustomProviderDraft) {
+            HorizontalDivider(thickness = 0.5.dp, color = colors.border.copy(alpha = 0.7f))
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(accent.copy(alpha = 0.12f))
-                    .border(0.5.dp, accent.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.Top,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    .background(colors.background)
+                    .navigationBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Icon(
-                    imageVector = if (isSuccess) Icons.Default.Check else Icons.Default.Close,
-                    contentDescription = null,
-                    tint = accent,
-                    modifier = Modifier
-                        .padding(top = 1.dp)
-                        .size(16.dp)
-                )
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
-                        text = feedbackMsg.orEmpty(),
-                        color = colors.textPrimary,
-                        fontSize = 13.sp,
-                        lineHeight = 18.sp
-                    )
-                    if (isSuccess && feedbackLatencyMs > 0L) {
+                if (!feedbackMsg.isNullOrBlank()) {
+                    val isSuccess = feedbackOk == true
+                    val accent = if (isSuccess) colors.accentGreen else colors.accentRed
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(accent.copy(alpha = 0.12f))
+                            .border(0.5.dp, accent.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.Top,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (isSuccess) Icons.Default.Check else Icons.Default.Close,
+                            contentDescription = null,
+                            tint = accent,
+                            modifier = Modifier
+                                .padding(top = 1.dp)
+                                .size(16.dp)
+                        )
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = feedbackMsg.orEmpty(),
+                                color = colors.textPrimary,
+                                fontSize = 13.sp,
+                                lineHeight = 18.sp
+                            )
+                            if (isSuccess && feedbackLatencyMs > 0L) {
+                                Text(
+                                    text = "${feedbackLatencyMs} ms",
+                                    color = colors.textSecondary,
+                                    fontSize = 11.5.sp
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Action Buttons: Save Only & Save & Test
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            haptic.light()
+                            val patch = buildJsonObject {
+                                if (isNextPromptTarget) {
+                                    put("nextPromptEngineMode", if (draftMode == "inherit") "" else draftMode)
+                                    put("nextPromptCustomBaseUrl", draftBaseUrl.trim())
+                                    put("nextPromptCustomModel", draftModel.trim())
+                                    val k = draftApiKey.trim()
+                                    if (k.isNotEmpty()) put("nextPromptCustomApiKey", k)
+                                } else {
+                                    put("engineMode", draftMode)
+                                    put("customBaseUrl", draftBaseUrl.trim())
+                                    put("customModel", draftModel.trim())
+                                    val k = draftApiKey.trim()
+                                    if (k.isNotEmpty()) put("customApiKey", k)
+                                }
+                            }
+                            submitEnginePatch(patch, isTest = false)
+                        },
+                        enabled = isPaired && !isBusy,
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 46.dp)
+                    ) {
                         Text(
-                            text = "${feedbackLatencyMs} ms",
-                            color = colors.textSecondary,
-                            fontSize = 11.5.sp
+                            text = t5("仅保存", "僅儲存", "Save", "保存のみ", "Kaydet"),
+                            color = colors.textPrimary,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Button(
+                        onClick = {
+                            haptic.light()
+                            val patch = buildJsonObject {
+                                if (isNextPromptTarget) {
+                                    put("nextPromptEngineMode", if (draftMode == "inherit") "" else draftMode)
+                                    put("nextPromptCustomBaseUrl", draftBaseUrl.trim())
+                                    put("nextPromptCustomModel", draftModel.trim())
+                                    val k = draftApiKey.trim()
+                                    if (k.isNotEmpty()) put("nextPromptCustomApiKey", k)
+                                    put("testConnection", true)
+                                    put("testTarget", "next_prompt")
+                                } else {
+                                    put("engineMode", draftMode)
+                                    put("customBaseUrl", draftBaseUrl.trim())
+                                    put("customModel", draftModel.trim())
+                                    val k = draftApiKey.trim()
+                                    if (k.isNotEmpty()) put("customApiKey", k)
+                                    put("testConnection", true)
+                                }
+                            }
+                            submitEnginePatch(patch, isTest = true)
+                        },
+                        enabled = isPaired && !isBusy,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = colors.accentIndigo,
+                            contentColor = Color.White
+                        ),
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                        modifier = Modifier
+                            .weight(1.35f)
+                            .heightIn(min = 46.dp)
+                    ) {
+                        if (isBusy) {
+                            CircularProgressIndicator(
+                                color = Color.White,
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                        }
+                        Text(
+                            text = t5("保存并测试", "儲存並測試", "Save & Test", "保存してテスト", "Kaydet ve Test Et"),
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
             }
         }
-
-        Spacer(modifier = Modifier.height(16.dp))
     }
 
     // Searchable Remote /models Picker Dialog
@@ -4426,7 +5805,7 @@ private fun AIAssistEngineSubpageContent(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text(
-                        text = t4("选择可用模型", "選擇可用模型", "Select Model", "モデルを選択"),
+                        text = t5("选择可用模型", "選擇可用模型", "Select Model", "モデルを選択", "Model Seç"),
                         color = colors.textPrimary,
                         fontSize = 16.sp,
                         fontWeight = FontWeight.SemiBold
@@ -4448,7 +5827,7 @@ private fun AIAssistEngineSubpageContent(
                         } else {
                             Icon(
                                 imageVector = Icons.Default.Refresh,
-                                contentDescription = t4("刷新", "重新整理", "Refresh", "更新"),
+                                contentDescription = t5("刷新", "重新整理", "Refresh", "更新", "Yenile"),
                                 tint = colors.accentBlue,
                                 modifier = Modifier.size(18.dp)
                             )
@@ -4477,7 +5856,7 @@ private fun AIAssistEngineSubpageContent(
                         Box(modifier = Modifier.weight(1f)) {
                             if (remoteModelSearch.isEmpty()) {
                                 Text(
-                                    text = t4("搜索模型 ID...", "搜尋模型 ID...", "Search model ID...", "モデル ID を検索..."),
+                                    text = t5("搜索模型 ID...", "搜尋模型 ID...", "Search model ID...", "モデル ID を検索...", "Model ID ara..."),
                                     color = colors.textMuted,
                                     fontSize = 13.sp
                                 )
@@ -4501,7 +5880,7 @@ private fun AIAssistEngineSubpageContent(
                     }
                     if (filtered.isEmpty()) {
                         Text(
-                            text = t4("无匹配模型", "無符合的模型", "No matching models", "一致するモデルがありません"),
+                            text = t5("无匹配模型", "無符合的模型", "No matching models", "一致するモデルがありません", "Eşleşen model yok"),
                             color = colors.textSecondary,
                             fontSize = 13.sp,
                             modifier = Modifier.padding(vertical = 16.dp)
@@ -4567,12 +5946,190 @@ private fun AIAssistEngineSubpageContent(
             confirmButton = {
                 TextButton(onClick = { showRemoteModelsDialog = false }) {
                     Text(
-                        text = t4("关闭", "關閉", "Close", "閉じる"),
+                        text = t5("关闭", "關閉", "Close", "閉じる", "Kapat"),
                         color = colors.accentBlue
                     )
                 }
             }
         )
+    }
+}
+
+@Composable
+private fun AIAssistLogsSubpageContent(
+    isPaired: Boolean
+) {
+    val colors = AntigravityTheme.colors
+    val scope = rememberCoroutineScope()
+    var logsResponse by remember { mutableStateOf<com.antigravity.mobile.data.service.TranslationLogsResponse?>(null) }
+    var isLoading by remember { mutableStateOf(false) }
+    var statusFilter by remember { mutableStateOf("") }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
+
+    fun t5(zh: String, zhHant: String, en: String, ja: String, tr: String): String = when (L10n.currentLang) {
+        L10n.AppLang.EN -> en
+        L10n.AppLang.JA -> ja
+        L10n.AppLang.TR -> tr
+        L10n.AppLang.ZH_HANT -> zhHant
+        L10n.AppLang.ZH -> zh
+    }
+
+    fun reload() {
+        if (!isPaired) return
+        isLoading = true
+        errorMsg = null
+        scope.launch {
+            val res = ApiClient.defaultInstance?.fetchAIAssistLogs(limit = 100, status = statusFilter)
+            isLoading = false
+            if (res != null && res.isSuccess) {
+                logsResponse = res.getOrThrow()
+            } else {
+                errorMsg = res?.exceptionOrNull()?.message ?: t5("加载失败", "載入失敗", "Failed to load", "読み込み失敗", "Yüklenemedi")
+            }
+        }
+    }
+
+    LaunchedEffect(isPaired, statusFilter) { reload() }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 16.dp, vertical = 12.dp)
+            .navigationBarsPadding(),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf(
+                    "" to t5("全部", "全部", "All", "すべて", "Tümü"),
+                    "error" to t5("仅错误", "僅錯誤", "Errors", "エラー", "Hatalar"),
+                    "cache_hit" to t5("缓存命中", "快取命中", "Cache", "キャッシュ", "Önbellek")
+                ).forEach { (key, label) ->
+                    val selected = statusFilter == key
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(if (selected) colors.accentIndigo else colors.surface)
+                            .border(0.5.dp, if (selected) Color.Transparent else colors.border, RoundedCornerShape(999.dp))
+                            .clickable { statusFilter = key }
+                            .padding(horizontal = 10.dp, vertical = 5.dp)
+                    ) {
+                        Text(
+                            text = label,
+                            color = if (selected) Color.White else colors.textSecondary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = t5("刷新", "重新整理", "Refresh", "更新", "Yenile"),
+                    color = colors.accentBlue,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.clickable { reload() }.padding(4.dp)
+                )
+                Text(
+                    text = t5("清空", "清空", "Clear", "消去", "Temizle"),
+                    color = colors.accentRed,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.clickable {
+                        scope.launch {
+                            ApiClient.defaultInstance?.clearAIAssistLogs()
+                            reload()
+                        }
+                    }.padding(4.dp)
+                )
+            }
+        }
+
+        if (isLoading && logsResponse == null) {
+            Box(modifier = Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator(color = colors.accentIndigo, strokeWidth = 2.dp, modifier = Modifier.size(22.dp))
+            }
+        } else if (!errorMsg.isNullOrBlank()) {
+            Text(text = errorMsg.orEmpty(), color = colors.accentRed, fontSize = 13.sp)
+        } else {
+            val entries = logsResponse?.entries.orEmpty()
+            if (entries.isEmpty()) {
+                Box(modifier = Modifier.fillMaxWidth().padding(28.dp), contentAlignment = Alignment.Center) {
+                    Text(
+                        text = t5("暂无翻译日志记录", "暫無翻譯日誌記錄", "No translation logs yet.", "翻訳ログはまだありません。", "Henüz çeviri günlüğü yok."),
+                        color = colors.textSecondary,
+                        fontSize = 13.5.sp
+                    )
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(entries, key = { it.id.ifBlank { "${it.timestamp}-${it.module}-${it.durationMs}" } }) { entry ->
+                        val stColor = when (entry.status) {
+                            "error" -> colors.accentRed
+                            "cache_hit" -> colors.accentBlue
+                            else -> colors.accentGreen
+                        }
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(colors.surface)
+                                .border(0.5.dp, colors.border, RoundedCornerShape(12.dp))
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "${entry.module.ifBlank { entry.category }} · ${entry.client}",
+                                    color = colors.textPrimary,
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Text(
+                                    text = "${entry.status} · ${entry.durationMs}ms",
+                                    color = stColor,
+                                    fontSize = 11.sp,
+                                    fontFamily = FontFamily.Monospace
+                                )
+                            }
+                            Text(
+                                text = "${entry.provider.ifBlank { entry.engineMode }} / ${entry.model} · ${entry.translated}/${entry.requested} (cache ${entry.cacheHits})",
+                                color = colors.textSecondary,
+                                fontSize = 11.5.sp,
+                                fontFamily = FontFamily.Monospace
+                            )
+                            if (entry.error.isNotBlank()) {
+                                Text(text = entry.error, color = colors.accentRed, fontSize = 11.5.sp)
+                            }
+                            entry.samples.take(2).forEach { smp ->
+                                Text(
+                                    text = "${smp.source} → ${smp.translated}",
+                                    color = colors.textMuted,
+                                    fontSize = 11.5.sp,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -4586,11 +6143,13 @@ private fun AgentPermissionsSubpageContent(
     val colors = AntigravityTheme.colors
     val haptic = rememberHaptic()
     val showInputBarChip by prefs.showInputBarPermissionChipFlow.collectAsState()
+    val confirmBeforeStop by prefs.confirmBeforeStopFlow.collectAsState()
     var pendingTurboConfirm by remember { mutableStateOf(false) }
 
-    fun t4Perm(zh: String, zhHant: String, en: String, ja: String): String = when (L10n.currentLang) {
+    fun t5Perm(zh: String, zhHant: String, en: String, ja: String, tr: String): String = when (L10n.currentLang) {
         L10n.AppLang.EN -> en
         L10n.AppLang.JA -> ja
+        L10n.AppLang.TR -> tr
         L10n.AppLang.ZH_HANT -> zhHant
         L10n.AppLang.ZH -> zh
     }
@@ -4607,28 +6166,28 @@ private fun AgentPermissionsSubpageContent(
         PermOpt(
             id = "strict",
             title = "严格审批".loc,
-            subtitle = t4Perm("命令与文件修改前均需确认", "執行指令與修改檔案前均須確認", "Ask before running commands or editing files", "コマンド実行やファイル編集の前に確認する"),
+            subtitle = t5Perm("命令与文件修改前均需确认", "執行指令與修改檔案前均須確認", "Ask before running commands or editing files", "コマンド実行やファイル編集の前に確認する", "Komut çalıştırmadan veya dosya düzenlemeden önce sor"),
             icon = Icons.Default.Lock,
             tint = colors.textSecondary
         ),
         PermOpt(
             id = "default",
             title = "默认沙箱".loc,
-            subtitle = t4Perm("安全命令自动执行，其余需确认", "安全指令自動執行，其餘須確認", "Auto-run safe commands; confirm others", "安全なコマンドは自動実行、その他は確認"),
+            subtitle = t5Perm("安全命令自动执行，其余需确认", "安全指令自動執行，其餘須確認", "Auto-run safe commands; confirm others", "安全なコマンドは自動実行、その他は確認", "Güvenli komutları otomatik çalıştır; diğerlerini sor"),
             icon = Icons.Default.Shield,
             tint = colors.accentBlue
         ),
         PermOpt(
             id = "auto",
             title = "智能自动 (沙箱)".loc,
-            subtitle = t4Perm("在终端沙箱保护下自动推进", "在終端機沙盒保護下自動推進", "Proceed automatically inside terminal sandbox", "ターミナルサンドボックス内で自動進行"),
+            subtitle = t5Perm("在终端沙箱保护下自动推进", "在終端機沙盒保護下自動推進", "Proceed automatically inside terminal sandbox", "ターミナルサンドボックス内で自動進行", "Terminal sanal alanı içinde otomatik ilerle"),
             icon = Icons.Default.AutoAwesome,
             tint = colors.accentIndigo
         ),
         PermOpt(
             id = "turbo",
             title = "全自动 (无沙箱)".loc,
-            subtitle = t4Perm("关闭终端沙箱并自动放行命令与跨区写入", "關閉終端機沙盒並自動放行指令與跨區寫入", "Disable sandbox; auto-run commands & external writes", "サンドボックスを無効化し、コマンドと範囲外書込を自動許可"),
+            subtitle = t5Perm("关闭终端沙箱并自动放行命令与跨区写入", "關閉終端機沙盒並自動放行指令與跨區寫入", "Disable sandbox; auto-run commands & external writes", "サンドボックスを無効化し、コマンドと範囲外書込を自動許可", "Sanal alanı kapat; komutlara ve dış yazmalara izin ver"),
             icon = Icons.Default.Bolt,
             tint = colors.accentOrange
         )
@@ -4643,12 +6202,13 @@ private fun AgentPermissionsSubpageContent(
         verticalArrangement = Arrangement.spacedBy(20.dp)
     ) {
         SettingsSection(
-            title = t4Perm("全局默认权限", "全域預設權限", "Global Default Permission", "グローバル既定権限"),
-            footer = syncError ?: t4Perm(
+            title = t5Perm("全局默认权限", "全域預設權限", "Global Default Permission", "グローバル既定権限", "Genel Varsayılan İzin"),
+            footer = syncError ?: t5Perm(
                 "同步作用于电脑端所有未单独覆盖权限的会话。进入单个对话后，长按右上角工具按钮可按需单独调整该对话权限。",
                 "同步套用於電腦端所有未單獨覆寫權限的對話。進入單一對話後，長按右上角工具按鈕可依需求單獨調整該對話權限。",
                 "Applies to all desktop conversations without a per-chat override. Long-press the top-right tools button inside any chat to adjust that conversation individually.",
-                "個別設定がないデスクトップ上の全会話に適用されます。会話内で右上のツールボタンを長押しすると、その会話だけの権限を個別に変更できます。"
+                "個別設定がないデスクトップ上の全会話に適用されます。会話内で右上のツールボタンを長押しすると、その会話だけの権限を個別に変更できます。",
+                "Özel izin atanmamış tüm masaüstü sohbetlere uygulanır. Tek bir sohbeti ayrı ayarlamak için sohbet içindeki sağ üst araçlar düğmesine uzun basın."
             )
         ) {
             Column(
@@ -4717,12 +6277,13 @@ private fun AgentPermissionsSubpageContent(
         }
 
         SettingsSection(
-            title = t4Perm("会话内快捷入口", "對話內快捷入口", "In-Chat Quick Control", "チャット内クイック切替"),
-            footer = t4Perm(
+            title = t5Perm("会话内快捷入口", "對話內快捷入口", "In-Chat Quick Control", "チャット内クイック切替", "Sohbet İçi Hızlı Kontrol"),
+            footer = t5Perm(
                 "开启后在聊天底边栏模型胶囊旁显示当前对话权限胶囊，轻点循环切换四种权限，长按上滑可快速直选；关闭时保持底边栏简洁，仍可长按右上角工具按钮修改当前会话权限。",
                 "開啟後在聊天底邊欄模型膠囊旁顯示目前對話權限膠囊，輕點循環切換四種權限，長按上滑可快速直選；關閉時保持底邊欄簡潔，仍可長按右上角工具按鈕修改目前對話權限。",
                 "Shows a per-conversation permission chip next to the model selector in the input bar. Tap to cycle the 4 modes, or press and slide up to pick directly. Keep it off for a cleaner bar—you can always long-press the top-right tools button.",
-                "オンにすると入力欄のモデルチップ横に現在の会話の権限チップを表示します。タップで4つの権限を循環切替、長押し上スワイプで直接選択できます。オフでも右上のツールボタン長押しでいつでも変更できます。"
+                "オンにすると入力欄のモデルチップ横に現在の会話の権限チップを表示します。タップで4つの権限を循環切替、長押し上スワイプで直接選択できます。オフでも右上のツールボタン長押しでいつでも変更できます。",
+                "Giriş çubuğundaki model seçicinin yanında sohbete özel izin etiketi gösterir. 4 mod arasında geçmek için dokunun veya doğrudan seçmek için basılı tutup yukarı kaydırın. Daha sade bir çubuk için kapalı tutabilirsiniz; sağ üstteki araçlar düğmesine her zaman uzun basabilirsiniz."
             )
         ) {
             Column(
@@ -4733,18 +6294,55 @@ private fun AgentPermissionsSubpageContent(
                     .border(0.5.dp, colors.border, RoundedCornerShape(12.dp))
             ) {
                 CompactSubpageToggleRow(
-                    title = t4Perm("输入栏显示单会话权限胶囊", "輸入欄顯示單對話權限膠囊", "Show Per-Chat Permission Chip", "入力欄に会話別権限チップを表示"),
-                    subtitle = t4Perm(
+                    title = t5Perm("输入栏显示单会话权限胶囊", "輸入欄顯示單對話權限膠囊", "Show Per-Chat Permission Chip", "入力欄に会話別権限チップを表示", "Sohbet Başına İzin Etiketini Göster"),
+                    subtitle = t5Perm(
                         "在底边栏模型胶囊旁快捷切换当前会话权限",
                         "在底邊欄模型膠囊旁快捷切換目前對話權限",
                         "Quick-switch per-chat permission next to the model chip",
-                        "モデルチップ横で会話ごとの権限を素早く切替"
+                        "モデルチップ横で会話ごとの権限を素早く切替",
+                        "Model etiketinin yanında sohbet iznini hızla değiştirin"
                     ),
                     checked = showInputBarChip,
                     enabled = true,
                     onCheckedChange = {
                         haptic.light()
                         prefs.showInputBarPermissionChip = it
+                    }
+                )
+            }
+        }
+
+        SettingsSection(
+            title = t5Perm("安全确认", "安全確認", "Safety Confirmation", "誤操作防止", "Güvenlik Onayı"),
+            footer = t5Perm(
+                "开启后，点击对话停止、终止工作流、后台任务或子代理等任意停止按钮时，均会先弹窗二次确认，防止误触中断任务。",
+                "開啟後，點擊對話停止、終止工作流、背景任務或子智慧體等任意停止按鈕時，均會先跳出確認視窗，防止誤觸中斷任務。",
+                "When enabled, tapping any stop button (chat, workflow, background task, or subagent) will ask for confirmation first to prevent accidental interrupts.",
+                "オンにすると、会話の停止、ワークフロー、バックグラウンドタスク、サブエージェントなど、すべての停止ボタンで確認ダイアログを表示して誤操作を防ぎます。",
+                "Etkinleştirildiğinde sohbet, iş akışı, arka plan görevi veya alt ajan dahil tüm durdurma düğmelerine dokunulduğunda kazara kesintileri önlemek için önce onay istenir."
+            )
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(colors.surface)
+                    .border(0.5.dp, colors.border, RoundedCornerShape(12.dp))
+            ) {
+                CompactSubpageToggleRow(
+                    title = t5Perm("点击停止时二次确认", "點擊停止時二次確認", "Confirm Before Stopping", "停止時に確認ダイアログを表示", "Durdurmadan Önce Onayla"),
+                    subtitle = t5Perm(
+                        "点击任意停止按钮时先弹窗确认，防止误触中断",
+                        "點擊任意停止按鈕時先跳出確認視窗，防止誤觸中斷",
+                        "Prompt before stopping any running task or subagent",
+                        "すべての停止操作の前に確認ポップアップを表示",
+                        "Her durdurma işleminden önce onay penceresi göster"
+                    ),
+                    checked = confirmBeforeStop,
+                    enabled = true,
+                    onCheckedChange = {
+                        haptic.light()
+                        prefs.confirmBeforeStop = it
                     }
                 )
             }
@@ -4779,6 +6377,642 @@ private fun AgentPermissionsSubpageContent(
                     Text("取消".loc, color = colors.textSecondary)
                 }
             }
+        )
+    }
+}
+
+private data class NetworkCandidateRowItem(
+    val id: String,
+    val title: String,
+    val urlString: String,
+    val hostDisplay: String,
+    val isActive: Boolean,
+    val isLanOnly: Boolean
+)
+
+@Composable
+private fun NetworkDiagnosticsSubpageContent(
+    prefs: PreferencesManager,
+    connectionManager: ConnectionManager,
+    linkSnapshot: LinkSnapshot?,
+    onReconnectEvents: (() -> Unit)?,
+    onRunLinkProbe: (suspend () -> List<DiagnosticHopResult>)?
+) {
+    val colors = AntigravityTheme.colors
+    val context = LocalContext.current
+    val haptic = rememberHaptic()
+    val scope = rememberCoroutineScope()
+
+    val isPaired = prefs.isPaired()
+    val endpointStatuses by connectionManager.endpointStatuses.collectAsState()
+    val isProbing by connectionManager.isProbing.collectAsState()
+    val lastProbeTime by connectionManager.lastProbeTime.collectAsState()
+    val activeGatewayBaseUrl by prefs.gatewayBaseUrlFlow.collectAsState()
+
+    var isReconnecting by remember { mutableStateOf(false) }
+    var isRunningDiagnostic by remember { mutableStateOf(false) }
+    var diagnosticHops by remember { mutableStateOf<List<DiagnosticHopResult>>(emptyList()) }
+    var isCopyingDiagnostic by remember { mutableStateOf(false) }
+    var copiedDiagnostic by remember { mutableStateOf(false) }
+
+    val nowMs by produceState(System.currentTimeMillis()) {
+        while (true) {
+            delay(1_000L)
+            value = System.currentTimeMillis()
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        if (isPaired) {
+            val stale = lastProbeTime == null || (System.currentTimeMillis() - (lastProbeTime ?: 0L)) > 15_000L
+            if (stale) {
+                connectionManager.probeEndpoints(prefs)
+            }
+        }
+    }
+
+    val activeUrl = activeGatewayBaseUrl?.takeIf { it.isNotBlank() }
+        ?: prefs.primaryCloudUrl?.takeIf { it.isNotBlank() }
+        ?: prefs.lanServerUrl?.takeIf { it.isNotBlank() }
+    val e2eeReady = E2eeCrypto.isReady(prefs)
+    val route = activeUrl?.let {
+        ConnectionManager.classifyRoute(
+            urlString = it,
+            lanUrl = prefs.lanServerUrl,
+            customUrl = prefs.customServerUrl,
+            isE2eeReady = e2eeReady
+        )
+    }
+    val activeKey = ConnectionManager.normalizedEndpointKey(activeUrl)
+    val activeStatus = activeKey?.let { key ->
+        endpointStatuses.entries.firstOrNull { ConnectionManager.normalizedEndpointKey(it.key) == key }?.value
+    }
+
+    val isConnectedToNet = connectionManager.isConnectedToNetwork
+    val isWifiNow = connectionManager.isWifi
+    val isVpnNow = connectionManager.isVpnActive
+    val strictlyAvoidLanNow = connectionManager.strictlyAvoidLan
+    val deviceNetworkText = when {
+        !isConnectedToNet -> "无网络连接".loc
+        isWifiNow -> if (isVpnNow) "Wi-Fi (VPN)" else "Wi-Fi"
+        connectionManager.isCellular -> if (isVpnNow) "蜂窝网络 (VPN)".loc else "蜂窝网络".loc
+        isVpnNow -> "VPN"
+        else -> "已联网".loc
+    }
+
+    val linkState = when {
+        linkSnapshot != null -> LinkHealth.evaluate(linkSnapshot, nowMs)
+        activeStatus?.isReachable == true -> LinkHealthState.CONNECTED
+        activeStatus != null -> LinkHealthState.DISCONNECTED
+        else -> LinkHealthState.UNKNOWN
+    }
+    val linkColor = when (linkState) {
+        LinkHealthState.CONNECTED -> colors.accentGreen
+        LinkHealthState.ATTENTION -> colors.accentOrange
+        LinkHealthState.DISCONNECTED -> colors.accentRed
+        LinkHealthState.UNKNOWN -> colors.textMuted
+    }
+    val linkTitle = when (linkState) {
+        LinkHealthState.UNKNOWN -> "连接中".loc
+        LinkHealthState.CONNECTED -> "已连接电脑".loc
+        LinkHealthState.ATTENTION -> "连接不稳或电脑端未就绪".loc
+        LinkHealthState.DISCONNECTED -> "未连接".loc
+    }
+    val beatAgeSec = linkSnapshot?.lastBeatAtMs?.let { ((nowMs - it) / 1000L).coerceAtLeast(0L) }
+    val beatText = when {
+        beatAgeSec == null -> "—"
+        beatAgeSec < 2L -> "刚刚".loc
+        else -> "${beatAgeSec} 秒前".loc
+    }
+    val (desktopText, desktopColor) = when (linkSnapshot?.desktop) {
+        "ok" -> "已就绪".loc to colors.accentGreen
+        "down" -> "未就绪（请确认桌面端已打开）".loc to colors.accentOrange
+        else -> "未知".loc to colors.textSecondary
+    }
+
+    val candidates = remember(
+        activeUrl,
+        prefs.lanServerUrl,
+        prefs.customServerUrl,
+        prefs.primaryCloudUrl,
+        prefs.relayServerUrl,
+        e2eeReady,
+        lastProbeTime
+    ) {
+        val seen = mutableSetOf<String>()
+        val list = mutableListOf<NetworkCandidateRowItem>()
+        fun addCand(idPrefix: String, title: String, raw: String?) {
+            val clean = raw?.trim()?.trimEnd('/')?.takeIf { it.isNotBlank() } ?: return
+            val normalized = PreferencesManager.normalizeUrl(clean) ?: clean
+            val key = ConnectionManager.normalizedEndpointKey(normalized) ?: return
+            if (!seen.add(key)) return
+            val desc = ConnectionManager.classifyRoute(
+                urlString = normalized,
+                lanUrl = prefs.lanServerUrl,
+                customUrl = prefs.customServerUrl,
+                isE2eeReady = e2eeReady
+            )
+            list.add(
+                NetworkCandidateRowItem(
+                    id = "$idPrefix:$key",
+                    title = title,
+                    urlString = normalized,
+                    hostDisplay = desc.hostDisplay,
+                    isActive = activeKey != null && activeKey == key,
+                    isLanOnly = ConnectionManager.isLanHost(ConnectionManager.extractHost(normalized))
+                )
+            )
+        }
+        addCand("lan", "局域网".loc, prefs.lanServerUrl)
+        addCand("custom", "自定义".loc, prefs.customServerUrl)
+        addCand("cloud", "云端中继".loc, prefs.primaryCloudUrl ?: prefs.relayServerUrl)
+        if (!activeUrl.isNullOrBlank()) {
+            addCand("active", "当前网关".loc, activeUrl)
+        }
+        list
+    }
+    val activeIsReachableLan = route?.kind == GatewayRouteKind.LAN && activeStatus?.isReachable == true
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 14.dp)
+            .navigationBarsPadding(),
+        verticalArrangement = Arrangement.spacedBy(20.dp)
+    ) {
+        if (!isPaired) {
+            SettingsSection(
+                title = "当前连接".loc,
+                footer = "请先完成与电脑端网关的扫码或手动配对。".loc
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(colors.surface)
+                        .border(0.5.dp, colors.border, RoundedCornerShape(12.dp))
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(9.dp)
+                                .clip(CircleShape)
+                                .background(colors.textMuted)
+                        )
+                        Text(
+                            text = "未配对".loc,
+                            color = colors.textPrimary,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+            }
+            return
+        }
+
+        // Section 1: 当前连接（实时心跳与生效链路）
+        SettingsSection(
+            title = "当前连接".loc,
+            footer = "每 5 秒同步一次网关心跳；切换 Wi-Fi 与蜂窝网络时会自动重新选举最优链路。".loc
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(colors.surface)
+                    .border(0.5.dp, colors.border, RoundedCornerShape(12.dp))
+            ) {
+                // Header status
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(9.dp)
+                                .clip(CircleShape)
+                                .background(linkColor)
+                        )
+                        Text(
+                            text = linkTitle,
+                            color = colors.textPrimary,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    if (isReconnecting || isProbing) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = colors.accentIndigo
+                        )
+                    }
+                }
+
+                if (route != null) {
+                    HorizontalDivider(color = colors.separator.copy(alpha = 0.4f), thickness = 0.5.dp)
+                    NetworkDiagKeyValueRow(
+                        label = "当前链路".loc,
+                        value = route.shortLabel
+                    )
+                    HorizontalDivider(color = colors.separator.copy(alpha = 0.4f), thickness = 0.5.dp)
+                    NetworkDiagKeyValueRow(
+                        label = "目标地址".loc,
+                        value = route.hostDisplay,
+                        monospaced = true
+                    )
+                    HorizontalDivider(color = colors.separator.copy(alpha = 0.4f), thickness = 0.5.dp)
+                    NetworkDiagKeyValueRow(
+                        label = "传输安全".loc,
+                        value = route.securityLabel,
+                        valueColor = if (route.isE2eeActive) colors.accentGreen else colors.textSecondary
+                    )
+                }
+
+                HorizontalDivider(color = colors.separator.copy(alpha = 0.4f), thickness = 0.5.dp)
+                NetworkDiagKeyValueRow(
+                    label = "本机网络".loc,
+                    value = deviceNetworkText,
+                    valueColor = if (isConnectedToNet) colors.textSecondary else colors.accentRed
+                )
+
+                if (linkSnapshot != null) {
+                    HorizontalDivider(color = colors.separator.copy(alpha = 0.4f), thickness = 0.5.dp)
+                    NetworkDiagKeyValueRow(
+                        label = "最近心跳".loc,
+                        value = beatText
+                    )
+                    HorizontalDivider(color = colors.separator.copy(alpha = 0.4f), thickness = 0.5.dp)
+                    NetworkDiagKeyValueRow(
+                        label = "电脑端状态".loc,
+                        value = desktopText,
+                        valueColor = desktopColor,
+                        maxValueLines = 2
+                    )
+                }
+
+                if (activeStatus?.isReachable == true && activeStatus.latencyMs > 0L) {
+                    HorizontalDivider(color = colors.separator.copy(alpha = 0.4f), thickness = 0.5.dp)
+                    NetworkDiagKeyValueRow(
+                        label = "探活延迟".loc,
+                        value = "${activeStatus.latencyMs.coerceAtLeast(1L)} ms",
+                        monospaced = true
+                    )
+                }
+
+                HorizontalDivider(color = colors.separator.copy(alpha = 0.4f), thickness = 0.5.dp)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(enabled = !isReconnecting) {
+                            haptic.light()
+                            isReconnecting = true
+                            scope.launch {
+                                try {
+                                    connectionManager.probeEndpoints(prefs, forceLanProbe = true)
+                                    onReconnectEvents?.invoke()
+                                } finally {
+                                    isReconnecting = false
+                                }
+                            }
+                        }
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center
+                ) {
+                    if (isReconnecting) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(15.dp),
+                            strokeWidth = 2.dp,
+                            color = colors.accentIndigo
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "测速重连中...".loc,
+                            color = colors.textSecondary,
+                            fontSize = 14.5.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Default.Refresh,
+                            contentDescription = null,
+                            tint = colors.accentIndigo,
+                            modifier = Modifier.size(17.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "重新测速并重连".loc,
+                            color = colors.accentIndigo,
+                            fontSize = 14.5.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                }
+            }
+        }
+
+        // Section 2: 候选路由
+        if (candidates.isNotEmpty()) {
+            SettingsSection(
+                title = "候选路由".loc,
+                footer = "优先级顺序：局域网（Wi-Fi / VPN）→ 自定义 → 云端中继。命中局域网时会跳过公网测速以节省耗时。".loc
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(colors.surface)
+                        .border(0.5.dp, colors.border, RoundedCornerShape(12.dp))
+                ) {
+                    candidates.forEachIndexed { idx, item ->
+                        if (idx > 0) {
+                            HorizontalDivider(color = colors.separator.copy(alpha = 0.4f), thickness = 0.5.dp)
+                        }
+                        val itemKey = ConnectionManager.normalizedEndpointKey(item.urlString)
+                        val itemStatus = itemKey?.let { key ->
+                            endpointStatuses.entries.firstOrNull { ConnectionManager.normalizedEndpointKey(it.key) == key }?.value
+                        }
+                        val (badgeText, badgeColor) = when {
+                            strictlyAvoidLanNow && item.isLanOnly -> "蜂窝已跳过".loc to colors.textSecondary
+                            itemStatus != null -> {
+                                if (itemStatus.isReachable) {
+                                    val ms = itemStatus.latencyMs.coerceAtLeast(1L)
+                                    if (item.isActive) {
+                                        "$ms ms" to colors.accentGreen
+                                    } else {
+                                        "备用 · %d ms".loc(ms) to colors.textSecondary
+                                    }
+                                } else {
+                                    val detail = itemStatus.errorMessage?.takeIf { it.startsWith("HTTP ") } ?: "不可达".loc
+                                    detail to (if (item.isActive) colors.accentRed else colors.accentOrange)
+                                }
+                            }
+                            isProbing -> "测速中...".loc to colors.textSecondary
+                            !item.isActive && activeIsReachableLan -> "待命".loc to colors.textSecondary
+                            item.isActive -> "待测速".loc to colors.textSecondary
+                            else -> "备用".loc to colors.textSecondary
+                        }
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        text = item.title,
+                                        color = colors.textPrimary,
+                                        fontSize = 15.sp
+                                    )
+                                    if (item.isActive) {
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(CircleShape)
+                                                .background(colors.accentIndigo.copy(alpha = 0.12f))
+                                                .padding(horizontal = 7.dp, vertical = 2.dp)
+                                        ) {
+                                            Text(
+                                                text = "当前生效".loc,
+                                                color = colors.accentIndigo,
+                                                fontSize = 10.5.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1
+                                            )
+                                        }
+                                    }
+                                }
+                                Text(
+                                    text = item.hostDisplay,
+                                    color = colors.textSecondary,
+                                    fontSize = 12.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Text(
+                                text = badgeText,
+                                color = badgeColor,
+                                fontSize = 12.5.sp,
+                                fontWeight = if (item.isActive) FontWeight.SemiBold else FontWeight.Normal,
+                                fontFamily = FontFamily.Monospace,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Section 3: 四步链路自检
+        SettingsSection(
+            title = "四步链路自检".loc,
+            footer = "依次检测本机网络、网关连通性、加密凭证与电脑端 Antigravity 上游服务状态。".loc
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(colors.surface)
+                    .border(0.5.dp, colors.border, RoundedCornerShape(12.dp))
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(enabled = !isRunningDiagnostic) {
+                            haptic.light()
+                            isRunningDiagnostic = true
+                            scope.launch {
+                                try {
+                                    diagnosticHops = onRunLinkProbe?.invoke()
+                                        ?: ApiClient.defaultInstance?.runLinkDiagnosticProbe()
+                                        ?: emptyList()
+                                } finally {
+                                    isRunningDiagnostic = false
+                                }
+                            }
+                        }
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.NetworkCheck,
+                            contentDescription = null,
+                            tint = colors.accentIndigo,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = when {
+                                isRunningDiagnostic -> "检测中...".loc
+                                diagnosticHops.isEmpty() -> "开始链路自检".loc
+                                else -> "重新自检".loc
+                            },
+                            color = colors.accentIndigo,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                    if (isRunningDiagnostic) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = colors.accentIndigo
+                        )
+                    }
+                }
+
+                if (diagnosticHops.isNotEmpty() || isRunningDiagnostic) {
+                    HorizontalDivider(color = colors.separator.copy(alpha = 0.4f), thickness = 0.5.dp)
+                    Box(modifier = Modifier.padding(12.dp)) {
+                        DiagnosticProbeCard(
+                            hops = diagnosticHops,
+                            isProbing = isRunningDiagnostic
+                        )
+                    }
+                }
+
+                if (diagnosticHops.isNotEmpty() && !isRunningDiagnostic) {
+                    HorizontalDivider(color = colors.separator.copy(alpha = 0.4f), thickness = 0.5.dp)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(enabled = !isCopyingDiagnostic) {
+                                haptic.light()
+                                val routeSummary = route?.let { "${it.shortLabel} (${it.hostDisplay}) · ${it.securityLabel}" }.orEmpty()
+                                val probeReport = ErrorDiagnostics.formatProbeReport(routeSummary, diagnosticHops)
+                                isCopyingDiagnostic = true
+                                copiedDiagnostic = false
+                                scope.launch {
+                                    var didCopy = false
+                                    try {
+                                        val fieldRes = com.antigravity.mobile.data.service.DiagnosticLogStore.buildFieldDiagnosticReport(
+                                            context = context,
+                                            prefs = prefs,
+                                            connectionManager = connectionManager,
+                                            apiClient = com.antigravity.mobile.data.service.ApiClient.defaultInstance
+                                        )
+                                        val combined = "$probeReport\n\n${fieldRes.report}"
+                                        val clipboard = context.applicationContext.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                        clipboard?.setPrimaryClip(ClipData.newPlainText("Multigravity Diagnostic", combined))
+                                        didCopy = true
+                                    } finally {
+                                        isCopyingDiagnostic = false
+                                    }
+                                    if (didCopy) {
+                                        haptic.success()
+                                        copiedDiagnostic = true
+                                        delay(1800L)
+                                        copiedDiagnostic = false
+                                    }
+                                }
+                            }
+                            .padding(horizontal = 16.dp, vertical = 13.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (isCopyingDiagnostic) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(15.dp),
+                                strokeWidth = 2.dp,
+                                color = colors.accentIndigo
+                            )
+                        } else {
+                            Icon(
+                                imageVector = if (copiedDiagnostic) Icons.Default.Check else Icons.Default.ContentCopy,
+                                contentDescription = null,
+                                tint = if (copiedDiagnostic) colors.accentGreen else colors.accentIndigo,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                        Text(
+                            text = when {
+                                isCopyingDiagnostic -> "正在收集诊断报告...".loc
+                                copiedDiagnostic -> "已复制诊断报告".loc
+                                else -> "复制诊断报告".loc
+                            },
+                            color = when {
+                                isCopyingDiagnostic -> colors.textSecondary
+                                copiedDiagnostic -> colors.accentGreen
+                                else -> colors.accentIndigo
+                            },
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(16.dp))
+    }
+}
+
+@Composable
+private fun NetworkDiagKeyValueRow(
+    label: String,
+    value: String,
+    valueColor: Color = AntigravityTheme.colors.textSecondary,
+    monospaced: Boolean = false,
+    maxValueLines: Int = 1
+) {
+    val colors = AntigravityTheme.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 13.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text(
+            text = label,
+            color = colors.textPrimary,
+            fontSize = 15.sp,
+            maxLines = 1
+        )
+        Spacer(modifier = Modifier.width(12.dp))
+        Text(
+            text = value,
+            color = valueColor,
+            fontSize = if (monospaced) 13.sp else 14.sp,
+            fontFamily = if (monospaced) FontFamily.Monospace else FontFamily.Default,
+            textAlign = TextAlign.End,
+            maxLines = maxValueLines,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false)
         )
     }
 }

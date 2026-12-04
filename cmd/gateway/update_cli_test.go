@@ -2,6 +2,9 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"errors"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -154,6 +157,7 @@ func TestFormatUpdateStarHint_FourLocalesSingleCleanURL(t *testing.T) {
 		{lang: i18n.LangZhHant, wantSnippet: "覺得 Multigravity 好用？歡迎點個 Star 支持開源與免費中繼"},
 		{lang: i18n.LangEn, wantSnippet: "Finding Multigravity useful? A GitHub star helps keep this MIT project & free relays going"},
 		{lang: i18n.LangJa, wantSnippet: "Multigravity が役立っていますか？GitHub のスターが開発と無料リレー維持の励みになります"},
+		{lang: i18n.LangTr, wantSnippet: "Multigravity işinize yarıyor mu? GitHub yıldızı bu MIT projesini ve ücretsiz Relay'leri destekler"},
 	}
 
 	for _, tc := range cases {
@@ -191,6 +195,7 @@ func TestHomebrewUpdateMessages_FourLocales(t *testing.T) {
 		{lang: i18n.LangZhHant, wantNotice: "由 Homebrew 管理", wantBrew: "brew upgrade mgy", wantSelf: "mgy update"},
 		{lang: i18n.LangEn, wantNotice: "Homebrew-managed", wantBrew: "brew upgrade mgy", wantSelf: "mgy update"},
 		{lang: i18n.LangJa, wantNotice: "Homebrew で管理", wantBrew: "brew upgrade mgy", wantSelf: "mgy update"},
+		{lang: i18n.LangTr, wantNotice: "Homebrew tarafından yönetilen", wantBrew: "brew upgrade mgy", wantSelf: "mgy update"},
 	}
 
 	for _, tc := range cases {
@@ -226,6 +231,7 @@ func TestWinGetUpdateMessages_FourLocales(t *testing.T) {
 		{lang: i18n.LangZhHant, wantNotice: "由 WinGet 管理"},
 		{lang: i18n.LangEn, wantNotice: "WinGet-managed"},
 		{lang: i18n.LangJa, wantNotice: "WinGet で管理"},
+		{lang: i18n.LangTr, wantNotice: "WinGet tarafından yönetilen"},
 	}
 
 	for _, tc := range cases {
@@ -240,5 +246,146 @@ func TestWinGetUpdateMessages_FourLocales(t *testing.T) {
 		if !strings.Contains(hintWG, "winget upgrade GHSaiMo.Multigravity") {
 			t.Fatalf("lang=%s: expected winget upgrade hint, got %q", tc.lang, hintWG)
 		}
+	}
+}
+
+func TestMaybePrintFirstPairCommunityHint_OnceAndGates(t *testing.T) {
+	origLang := i18n.GetLang()
+	t.Cleanup(func() { i18n.SetLang(origLang) })
+	i18n.SetLang(i18n.LangEn)
+
+	baseNow := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+
+	t.Run("skips custom repo, non-TTY, CI, and opt-out env vars", func(t *testing.T) {
+		cases := []struct {
+			name  string
+			repo  string
+			isTTY bool
+			env   map[string]string
+		}{
+			{name: "custom repo", repo: "someone/fork", isTTY: true},
+			{name: "non-TTY stdout", repo: updater.DefaultRepo, isTTY: false},
+			{name: "CI=true", repo: updater.DefaultRepo, isTTY: true, env: map[string]string{"CI": "true"}},
+			{name: "MGY_NO_TIPS=1", repo: updater.DefaultRepo, isTTY: true, env: map[string]string{"MGY_NO_TIPS": "1"}},
+			{name: "MULTIGRAVITY_NO_TIPS=1", repo: updater.DefaultRepo, isTTY: true, env: map[string]string{"MULTIGRAVITY_NO_TIPS": "1"}},
+		}
+		for _, tc := range cases {
+			var buf bytes.Buffer
+			statePath := filepath.Join(t.TempDir(), cliHintsStateFilename)
+			if printed := maybePrintFirstPairCommunityHint(&buf, tc.repo, tc.isTTY, baseNow, statePath, mapGetenv(tc.env)); printed {
+				t.Fatalf("%s: expected printed=false, got true (%q)", tc.name, buf.String())
+			}
+			if buf.Len() != 0 {
+				t.Fatalf("%s: expected empty output, got %q", tc.name, buf.String())
+			}
+		}
+	})
+
+	t.Run("prints strictly once and preserves existing update hint state", func(t *testing.T) {
+		statePath := filepath.Join(t.TempDir(), cliHintsStateFilename)
+		prevUpdateAt := baseNow.Add(-48 * time.Hour)
+		if err := saveCLIHintsState(statePath, cliHintsState{
+			UpdateStarHintAt:      prevUpdateAt,
+			UpdateStarHintVersion: "1.3.0",
+		}); err != nil {
+			t.Fatalf("seed state: %v", err)
+		}
+
+		var first bytes.Buffer
+		if printed := maybePrintFirstPairCommunityHint(&first, updater.DefaultRepo, true, baseNow, statePath, mapGetenv(nil)); !printed {
+			t.Fatalf("expected first pair to print hint")
+		}
+		if !strings.Contains(first.String(), updateStarRepoURL) || !strings.Contains(first.String(), firstPairTelegramURL) {
+			t.Fatalf("expected GitHub and Telegram URLs in output, got %q", first.String())
+		}
+
+		st := loadCLIHintsState(statePath)
+		if !st.FirstPairHintAt.Equal(baseNow) {
+			t.Fatalf("expected FirstPairHintAt=%v, got %v", baseNow, st.FirstPairHintAt)
+		}
+		if !st.UpdateStarHintAt.Equal(prevUpdateAt) || st.UpdateStarHintVersion != "1.3.0" {
+			t.Fatalf("expected UpdateStarHint fields preserved, got %+v", st)
+		}
+
+		var second bytes.Buffer
+		if printed := maybePrintFirstPairCommunityHint(&second, updater.DefaultRepo, true, baseNow.Add(365*24*time.Hour), statePath, mapGetenv(nil)); printed {
+			t.Fatalf("expected subsequent pair hint to be suppressed forever, got %q", second.String())
+		}
+		if second.Len() != 0 {
+			t.Fatalf("expected empty second output, got %q", second.String())
+		}
+	})
+}
+
+func TestFormatFirstPairCommunityHint_FourLocales(t *testing.T) {
+	origLang := i18n.GetLang()
+	t.Cleanup(func() { i18n.SetLang(origLang) })
+
+	cases := []struct {
+		lang       string
+		wantText   string
+		wantSecond string
+	}{
+		{lang: i18n.LangZh, wantText: "首次配对成功", wantSecond: firstPairWeChatURL},
+		{lang: i18n.LangZhHant, wantText: "首次配對成功", wantSecond: firstPairTelegramURL},
+		{lang: i18n.LangEn, wantText: "First device paired", wantSecond: firstPairTelegramURL},
+		{lang: i18n.LangJa, wantText: "初回ペアリング完了", wantSecond: firstPairTelegramURL},
+		{lang: i18n.LangTr, wantText: "İlk cihaz eşleştirildi", wantSecond: firstPairTelegramURL},
+	}
+
+	for _, tc := range cases {
+		i18n.SetLang(tc.lang)
+		got := formatFirstPairCommunityHint()
+		if !strings.Contains(got, tc.wantText) || !strings.Contains(got, updateStarRepoURL) || !strings.Contains(got, tc.wantSecond) {
+			t.Fatalf("lang=%s: unexpected hint %q", tc.lang, got)
+		}
+		if strings.Contains(got, "utm_") {
+			t.Fatalf("lang=%s: unexpected UTM params in %q", tc.lang, got)
+		}
+	}
+}
+
+func TestFormatUpdateNetworkHint_FourLocalesAndProxyRedaction(t *testing.T) {
+	origLang := i18n.GetLang()
+	t.Cleanup(func() { i18n.SetLang(origLang) })
+
+	// Non-network error must not print proxy/TUN hint.
+	i18n.SetLang(i18n.LangZh)
+	if got := formatUpdateNetworkHint(errors.New("local permission error"), "windows", nil); got != "" {
+		t.Fatalf("expected empty hint for non-network error, got %q", got)
+	}
+
+	// Detected proxy with embedded credentials must redact user/password and mention TUN/Global mode across all 4 locales.
+	proxyWithCreds, _ := url.Parse("http://alice:topsecret@127.0.0.1:7890")
+	withProxyCases := []struct {
+		lang       string
+		wantSubstr string
+	}{
+		{lang: i18n.LangZh, wantSubstr: "全局模式"},
+		{lang: i18n.LangZhHant, wantSubstr: "全域模式"},
+		{lang: i18n.LangEn, wantSubstr: "Global mode"},
+		{lang: i18n.LangJa, wantSubstr: "グローバルモード"},
+		{lang: i18n.LangTr, wantSubstr: "Global modu"},
+	}
+	for _, tc := range withProxyCases {
+		i18n.SetLang(tc.lang)
+		got := formatUpdateNetworkHint(context.DeadlineExceeded, "windows", proxyWithCreds)
+		if !strings.Contains(got, "http://127.0.0.1:7890") || !strings.Contains(got, "TUN") || !strings.Contains(got, tc.wantSubstr) {
+			t.Fatalf("lang=%s: unexpected proxy hint %q", tc.lang, got)
+		}
+		if strings.Contains(got, "topsecret") || strings.Contains(got, "alice") {
+			t.Fatalf("lang=%s: proxy credentials leaked in %q", tc.lang, got)
+		}
+	}
+
+	// Without detected proxy: Windows uses PowerShell syntax; Unix uses POSIX env prefix.
+	i18n.SetLang(i18n.LangZh)
+	winHint := formatUpdateNetworkHint(context.DeadlineExceeded, "windows", nil)
+	if !strings.Contains(winHint, `$env:HTTPS_PROXY="http://127.0.0.1:7890"`) || !strings.Contains(winHint, "TUN") {
+		t.Fatalf("unexpected Windows no-proxy hint: %q", winHint)
+	}
+	unixHint := formatUpdateNetworkHint(context.DeadlineExceeded, "darwin", nil)
+	if !strings.Contains(unixHint, `HTTPS_PROXY=http://127.0.0.1:7890 mgy update`) || !strings.Contains(unixHint, "TUN") {
+		t.Fatalf("unexpected Unix no-proxy hint: %q", unixHint)
 	}
 }

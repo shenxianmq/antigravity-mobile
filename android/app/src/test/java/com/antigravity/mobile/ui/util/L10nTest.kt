@@ -479,4 +479,297 @@ class L10nTest {
             L10n.setLanguagePreference("system")
         }
     }
+
+    @Test
+    fun testTurkishDetectionNormalizationParityAndSafety() {
+        val prevLocale = Locale.getDefault()
+        try {
+            // 1. System locale detection for tr / tr-TR / tr-CY
+            L10n.setLanguagePreference("system")
+            Locale.setDefault(Locale.forLanguageTag("tr-TR"))
+            assertEquals(L10n.AppLang.TR, L10n.currentLang)
+            assertTrue(L10n.isTurkish)
+            assertTrue(L10n.isTr())
+            assertFalse(L10n.isEnglish)
+            assertFalse(L10n.isJapanese)
+            assertFalse(L10n.isChinese)
+
+            Locale.setDefault(Locale.forLanguageTag("tr-CY"))
+            assertEquals(L10n.AppLang.TR, L10n.currentLang)
+            assertTrue(L10n.isTr())
+
+            // 2. Normalization under Turkish default locale (dotted-I / dotless-I safety)
+            L10n.setLanguagePreference("TR")
+            assertEquals("tr", L10n.getLanguagePreference())
+            L10n.setLanguagePreference("tr_TR")
+            assertEquals("tr", L10n.getLanguagePreference())
+            L10n.setLanguagePreference("tr-CY")
+            assertEquals("tr", L10n.getLanguagePreference())
+            L10n.setLanguagePreference("EN")
+            assertEquals("en", L10n.getLanguagePreference())
+            assertEquals(L10n.AppLang.EN, L10n.currentLang)
+            L10n.setLanguagePreference("JA")
+            assertEquals("ja", L10n.getLanguagePreference())
+
+            // 3. Explicit "tr" preference on en-US OS
+            Locale.setDefault(Locale.US)
+            L10n.setLanguagePreference("tr")
+            assertEquals(L10n.AppLang.TR, L10n.currentLang)
+            assertTrue(L10n.isTr())
+            assertEquals("Ayarlar", "设置".loc)
+            assertEquals("Cihaz Eşleştirme", "设备配对".loc)
+            assertEquals("Sohbetler", "会话列表".loc)
+            assertEquals("Gönder", "发送".loc)
+            assertEquals("Durdur", "停止".loc)
+            assertEquals("Sistem", "跟随系统".loc)
+            assertEquals("Çevrimdışı", "未连接".loc)
+            assertEquals("Eşleştirmeyi Kaldır", "解除配对".loc)
+            assertEquals("Terminal Komutu Çalıştır", "运行终端命令".loc)
+            assertFalse("No iOS mention in TR album permission text", "未获得相册权限，请在系统设置中开启".loc.contains("iOS"))
+            assertFalse("No iOS mention in TR alert sound text", "跟随 iOS 系统提示音".loc.contains("iOS"))
+            assertFalse("No iOS mention in TR photos permission prompt", "请在系统“设置”中允许 Multigravity 访问相册以保存图片。".loc.contains("iOS"))
+
+            // 4. 100% DICT_TR vs DICT_EN key & placeholder parity + zero CJK leakage
+            val dictEn = L10n.dictEnForTest()
+            val dictTr = L10n.dictTrForTest()
+            assertEquals("dictTr must have 100% key parity with dictEn", dictEn.keys, dictTr.keys)
+            assertEquals(
+                "patternRulesTr must match patternRulesEn count",
+                L10n.patternRuleCountForTest(L10n.AppLang.EN),
+                L10n.patternRuleCountForTest(L10n.AppLang.TR)
+            )
+            val phRegex = Regex("""%(?:\d+\$)?[+#0\- ,.(]*(?:\d+)?(?:\.\d+)?(?:ll|l|h)?[sdfxXeEgGc@%]""")
+            val cjkRegex = Regex("""[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff]""")
+            for ((k, enVal) in dictEn) {
+                val trVal = dictTr[k]
+                assertNotNull("Missing TR translation for key: $k", trVal)
+                if (enVal.isNotBlank()) {
+                    assertTrue("Blank TR translation for key: $k", trVal!!.isNotBlank())
+                }
+                assertFalse("CJK leaked in TR translation for key=$k -> $trVal", cjkRegex.containsMatchIn(trVal!!))
+                val enPh = phRegex.findAll(enVal).map { it.value }.sorted().toList()
+                val trPh = phRegex.findAll(trVal).map { it.value }.sorted().toList()
+                assertEquals("Placeholder mismatch for key=$k (EN=$enVal vs TR=$trVal)", enPh, trPh)
+            }
+
+            // 5. Pattern rules in Turkish
+            assertEquals("3/5 adım", "3/5 步".loc)
+            assertEquals("2 başarısız", "2 失败".loc)
+            assertEquals("1 atlandı", "1 跳过".loc)
+            assertEquals("5 sn önce", "5 秒前".loc)
+            assertEquals("10 dk önce", "10 分钟前".loc)
+            assertEquals("2 sa önce", "2 小时前".loc)
+            assertEquals("3 gün önce", "3 天前".loc)
+            assertEquals("12 dosya", "12 个文件".loc)
+            assertEquals("4 çalışma alanı", "4 个工作区".loc)
+            assertEquals("3 Subagent çalışıyor", "3 个子代理运行中".loc)
+            assertEquals("5 arka plan görevi çalışıyor (2 kalıcı)", "5 个后台任务运行中（2 个常驻）".loc)
+            assertEquals("7 araç çağrısı", "7 次工具调用".loc)
+            assertEquals("#42 Panosu", "#42 看板".loc)
+            assertEquals("Canlı · 15 mesaj", "Live · 共 15 条消息".loc)
+            assertEquals("5 Saat Eşit Tempo Kalanı", "5 Saat匀速应剩 (游标位)".loc)
+            assertEquals("5 Saat Eşit Tempo Referansı", "5 Saat匀速应耗基准".loc)
+            assertEquals("Anlık görüntü v3 görüntüleniyor", "正在查看历史快照 v3".loc)
+            assertTrue(
+                "当前额度已消耗 0.3%，低于或符合 5 Saat时间匀速基准线 (14.3%)。剩余额度充足，无需担心断粮。".loc
+                    .contains("5 Saat eşit tempo referansının (14.3%) altında")
+            )
+
+            // 6. English-first fallback when a Turkish key/pattern is missing
+            assertEquals(
+                "Settings",
+                L10n.translateWithFallback(
+                    chinese = "设置",
+                    lang = L10n.AppLang.TR,
+                    trDict = emptyMap(),
+                    trRules = emptyList()
+                )
+            )
+            assertEquals(
+                "3m ago",
+                L10n.translateWithFallback(
+                    chinese = "3 分钟前",
+                    lang = L10n.AppLang.TR,
+                    trDict = emptyMap(),
+                    trRules = emptyList()
+                )
+            )
+
+            // 7. DeviceTitleTargetLanguage for Turkish
+            val trDevLang = com.antigravity.mobile.data.service.DeviceTitleTargetLanguage.current()
+            assertEquals(com.antigravity.mobile.data.service.DeviceTitleTargetLanguage.Kind.TURKISH, trDevLang.kind)
+            assertEquals("tr", trDevLang.bcp47Tag)
+            assertEquals("Turkish", trDevLang.englishDisplayName)
+            assertTrue(trDevLang.shouldShowSmartTranslation)
+
+            // 8. Voice troubleshoot localization & prompt
+            val networkChecklistKey = "**检查网络与代理**：确保 `*.googleapis.com` 长连接（HTTP/2、gRPC）未被拦截（使用代理时请开启 TUN 模式）"
+            assertFalse("TR network hint must not mention TUN", networkChecklistKey.loc.contains("TUN"))
+            val trPrompt = VoiceCallManager.troubleshootPrompt(L10n.AppLang.TR)
+            assertTrue(trPrompt.contains("[Görev]"))
+            assertFalse(trPrompt.contains("Clash"))
+            assertFalse(trPrompt.contains("TUN"))
+
+            // 9. AutomationCronHelper, DesktopToolFormatter, TokenBookEquivalent
+            assertEquals(
+                "Pzt, Çar, Cum 09:05",
+                com.antigravity.mobile.ui.components.AutomationCronHelper.humanSummary("5 9 * * 1,3,5")
+            )
+            assertEquals("Okundu", com.antigravity.mobile.ui.components.DesktopToolFormatter.localizedPrefix("Read", L10n.AppLang.TR))
+            assertEquals("Oluşturuldu", com.antigravity.mobile.ui.components.DesktopToolFormatter.localizedPrefix("Created", L10n.AppLang.TR))
+            assertEquals("3 sonuç", com.antigravity.mobile.ui.components.DesktopToolFormatter.resultsBadge(3, L10n.AppLang.TR))
+
+            val history = com.antigravity.mobile.data.model.TokenHistoryResponse(
+                summary = com.antigravity.mobile.data.model.TokenHistorySummary(
+                    last7dTokens = 500_000L,
+                    totalTokens = 500_000L
+                )
+            )
+            val bookEq = com.antigravity.mobile.data.model.TokenBookEquivalent.resolve(history, nowMs = 0L)
+            assertNotNull(bookEq)
+            assertEquals("Hayvan Çiftliği", bookEq!!.bookTitle)
+            assertTrue(bookEq.sentence.contains("Son 7 gün token"))
+
+            // 10. Turkish UI uppercase & Locale("tr") protocol dotted-I safety
+            assertEquals("GİZLİLİK", L10n.uppercaseUi("Gizlilik"))
+            assertEquals("İPTAL", L10n.uppercaseUi("İptal"))
+            Locale.setDefault(Locale.forLanguageTag("tr-TR"))
+            assertEquals(
+                "openai|https://api.openai.com",
+                com.antigravity.mobile.data.service.AIAssistCache.originSlotKey(
+                    "OPENAI",
+                    "HTTPS://API.OPENAI.COM/v1",
+                    emptyList()
+                )
+            )
+            assertEquals(
+                "ebc7975d168a5927b05392f8970dd54d46334cc8d4cbafc6d4887ec71cd479df",
+                com.antigravity.mobile.data.service.AppUpdateParser.parseGitHubAssetDigest(
+                    "SHA256:EBC7975D168A5927B05392F8970DD54D46334CC8D4CBAFC6D4887EC71CD479DF"
+                )
+            )
+            assertEquals("Hazır", com.antigravity.mobile.data.model.CockpitQuotaBucket(resetFriendly = "已就绪", resetTime = "2026-11-28T00:00:00Z").resetCountdownDisplay)
+            assertEquals("Hazır", com.antigravity.mobile.data.model.CockpitQuotaBucket(resetFriendly = "Ready", resetTime = "2026-11-28T00:00:00Z").resetCountdownDisplay)
+            assertEquals("3sa 42dk", L10n.localizeResetFriendly("3h 42m"))
+            assertEquals("4g 16sa", L10n.localizeResetFriendly("4d 16h"))
+            assertEquals("<1dk", L10n.localizeResetFriendly("<1m"))
+            assertEquals("Gemini · 5 sa", L10n.localizeQuotaTitle("Gemini · 5h"))
+            assertEquals("Gemini · Haftalık", L10n.localizeQuotaTitle("Gemini · Weekly"))
+            assertEquals("%76", L10n.formatPercent(76.0, decimals = 0))
+            assertEquals("%86.0", L10n.formatPercent(86.0, decimals = 1))
+            assertEquals("İş Akışı", "工作流".loc)
+            assertEquals("Giriş", "输入".loc)
+            assertEquals("Çıkış", "输出".loc)
+            assertEquals("Düşünme", "思考".loc)
+            assertEquals("Önbellek", "缓存命中".loc)
+            assertEquals("Komut, sohbet veya çalışma alanı ara", "搜索命令、会话标题或工作区".loc)
+        } finally {
+            Locale.setDefault(prevLocale)
+            L10n.setLanguagePreference("system")
+        }
+    }
+
+    @Test
+    fun testWorkbenchAndNotificationSoundsLocalization() {
+        val prevLocale = Locale.getDefault()
+        try {
+            // English
+            L10n.setLanguagePreference("en")
+            assertEquals("Workbench Mode", "工作台模式".loc)
+            assertEquals("3/5 On", "已开 %d/5".loc(3))
+            assertEquals("Failure & Errors", "失败与异常".loc)
+            assertEquals("Suspense", "悬疑低音".loc)
+            assertEquals("Restore Default Sounds", "恢复默认提示音".loc)
+            assertEquals("Follow system default alert sound", "跟随系统默认提示音".loc)
+            assertEquals("No Running chats in \"Demo\"", "「%s」暂无%s会话".loc("Demo", "Running"))
+            assertEquals("Show 4 More", "展开其余 %d 个会话".loc(4))
+            assertEquals("Tasks 2 · Agents 1", "终端 %1\$d · 子智能体 %2\$d".loc(2, 1))
+            assertEquals("Show Original", "查看原文".loc)
+
+            // Japanese
+            L10n.setLanguagePreference("ja")
+            assertEquals("ワークベンチモード", "工作台模式".loc)
+            assertEquals("3/5 オン", "已开 %d/5".loc(3))
+            assertEquals("失敗と異常", "失败与异常".loc)
+            assertEquals("システム標準の通知音を使用", "跟随系统默认提示音".loc)
+            assertEquals("「Demo」に実行中の会話はありません", "「%s」暂无%s会话".loc("Demo", "実行中"))
+            assertEquals("ターミナル 2 · サブAgent 1", "终端 %1\$d · 子智能体 %2\$d".loc(2, 1))
+
+            // Traditional Chinese
+            L10n.setLanguagePreference("zh-Hant")
+            assertEquals("工作台模式", "工作台模式".loc)
+            assertEquals("已開 3/5", "已开 %d/5".loc(3))
+            assertEquals("失敗與異常", "失败与异常".loc)
+            assertEquals("跟隨系統預設提示音", "跟随系统默认提示音".loc)
+            assertEquals("「Demo」暫無執行中對話", "「%s」暂无%s会话".loc("Demo", "執行中"))
+            assertEquals("終端 2 · 子智慧體 1", "终端 %1\$d · 子智能体 %2\$d".loc(2, 1))
+
+            // Turkish
+            L10n.setLanguagePreference("tr")
+            assertEquals("Çalışma Tezgahı Modu", "工作台模式".loc)
+            assertEquals("3/5 Açık", "已开 %d/5".loc(3))
+            assertEquals("Başarısızlık ve Hatalar", "失败与异常".loc)
+            assertEquals("Sistem varsayılan bildirim sesini kullan", "跟随系统默认提示音".loc)
+            assertEquals("\"Demo\" içinde Çalışıyor sohbet yok", "「%s」暂无%s会话".loc("Demo", "Çalışıyor"))
+            assertEquals("Görev 2 · Ajan 1", "终端 %1\$d · 子智能体 %2\$d".loc(2, 1))
+
+            // Key-set parity & zero-duplicate check across all 4 localized dictionaries
+            val enKeys = L10n.dictEnForTest().keys
+            assertEquals(enKeys, L10n.dictJaForTest().keys)
+            assertEquals(enKeys, L10n.dictZhHantForTest().keys)
+            assertEquals(enKeys, L10n.dictTrForTest().keys)
+            assertEquals(emptyList<String>(), L10n.duplicateKeysForTest(L10n.AppLang.EN))
+            assertEquals(emptyList<String>(), L10n.duplicateKeysForTest(L10n.AppLang.JA))
+            assertEquals(emptyList<String>(), L10n.duplicateKeysForTest(L10n.AppLang.ZH_HANT))
+            assertEquals(emptyList<String>(), L10n.duplicateKeysForTest(L10n.AppLang.TR))
+
+            // Deduplicated canonical translations & banked quota reset partial scope pills across all 5 languages
+            val partialReset = com.antigravity.mobile.data.model.BankedQuotaReset(
+                bucketIds = listOf("gemini-5h", "claude-weekly")
+            )
+            L10n.setLanguagePreference("zh")
+            assertEquals(listOf("Gemini · 5小时", "Claude · 每周"), partialReset.scopePills)
+
+            L10n.setLanguagePreference("zh-Hant")
+            assertEquals("新增對話", "新建对话".loc)
+            assertEquals("首頁清單", "首页列表".loc)
+            assertEquals("釘選工作區", "置顶工作区".loc)
+            assertEquals("在此工作區新增對話", "在此工作区新建会话".loc)
+            assertEquals(listOf("Gemini · 5小時", "Claude · 每週"), partialReset.scopePills)
+
+            L10n.setLanguagePreference("en")
+            assertEquals("New Chat", "新建对话".loc)
+            assertEquals("Standby", "待命".loc)
+            assertEquals("Git Branch", "Git 分支".loc)
+            assertEquals("1 background task running across workspaces", "工作区共有 %d 个后台任务运行中".loc(1))
+            assertEquals("3 background tasks running across workspaces", "工作区共有 %d 个后台任务运行中".loc(3))
+            assertEquals("1 conversation turn", "共 %d 轮问答步骤".loc(1))
+            assertEquals("4 conversation turns", "共 %d 轮问答步骤".loc(4))
+            assertEquals("1 workspace", "%d 个工作区".loc(1))
+            assertEquals("3 workspaces", "%d 个工作区".loc(3))
+            assertEquals(listOf("Gemini · 5h", "Claude · Weekly"), partialReset.scopePills)
+
+            L10n.setLanguagePreference("ja")
+            assertEquals("新規チャット", "新建对话".loc)
+            assertEquals(listOf("Gemini · 5時間", "Claude · 週間"), partialReset.scopePills)
+
+            L10n.setLanguagePreference("tr")
+            assertEquals("Yeni Sohbet", "新建对话".loc)
+            assertEquals("Hazır değil", "暂不可用".loc)
+            assertEquals("İncele", "审核".loc)
+            assertEquals("İstem Öneri Kapsülü", "提示词建议胶囊".loc)
+            assertEquals("Gerilim", "悬疑低音".loc)
+            assertEquals("Git Dalı", "Git 分支".loc)
+            assertEquals("Bağlantı Kontrolü", "链路自检".loc)
+            assertTrue("TR step-3 copy should align with Bağlantı Kontrolü button", "可使用下方「一键链路自检」快速定位具体中断环节".loc.contains("Bağlantı Kontrolü'nü"))
+            assertTrue("TR tap copy should align with Bağlantı Kontrolü button", "点击下方「一键链路自检」查看断在哪一跳".loc.contains("Bağlantı Kontrolü'ne"))
+            assertEquals("Onayla", "安全确认".loc)
+            assertEquals("Sabitlemeyi Kaldır", "取消置顶工作区".loc)
+            assertEquals("Taslak Mac üzerinde güncellendi", "检测到来自 %s 的草稿更新".loc("Mac"))
+            assertEquals(listOf("Gemini · 5 sa", "Claude · Haftalık"), partialReset.scopePills)
+        } finally {
+            Locale.setDefault(prevLocale)
+            L10n.setLanguagePreference("system")
+        }
+    }
 }

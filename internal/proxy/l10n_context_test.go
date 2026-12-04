@@ -28,6 +28,12 @@ func TestTranslateLiteralContexts(t *testing.T) {
 		{"enum reverse map untouched", `X[X.Running=1]="Running"`, `"Running"`},
 		{"non-ui property key untouched", `{kind:"Cancel"}`, `"Cancel"`},
 		{"call arg word untouched", `track("Cancel")`, `"Cancel"`},
+		{"object property key untouched (T2-014)", `const t={"Default Dark":"#111","Add Folder":"foo"};`, `"Add Folder":"foo"`},
+		{"theme preset untouched everywhere (T2-014)", `switch(x){case"Default Dark":return"Default Light"}`, `"Default Dark"`},
+		{"ternary branch still translated (T2-014)", `const x=cond?"Add Folder":"Cancel";`, `"添加目录"`},
+		{"switch case legacy anywhere still translated", `switch(x){case"Add Folder":break}`, `"添加目录"`},
+		{"System Prompt identifier untouched in array (T2-014)", `hideBreakdownForGroups:f=["System Prompt"]`, `["System Prompt"]`},
+		{"System Prompt UI label translated (T2-014)", `{label:"System Prompt"}`, `{label:"系统提示词"}`},
 	}
 	for _, c := range cases {
 		out := string(translateStringLiterals([]byte(c.in)))
@@ -71,6 +77,8 @@ func TestL10nPatches(t *testing.T) {
 		{"toolGroupCollapsible stable key", `n=TP(r[0]?.metadata);a.push({type:"toolGroupCollapsible",key:` + "`tools-${n>=0?n:`pos${q}`}`" + `,steps:r,debugMode:c,isActive:p,isRunning:m,focus:l.focus})`, `n=TP(r[r.length-1]?.metadata);a.push({type:"toolGroupCollapsible",key:m?"tools-active":` + "`tools-end-${n>=0?n:`pos${q}`}`" + `,steps:r,debugMode:c,isActive:p,isRunning:m,focus:l.focus})`},
 		{"j4 initial expanded & opacity", `var [v,w]=(0,F.useState)(d);a=typeof a==="function"?a(v):a;var x=b??(typeof a==="string"?a:void 0);b=(0,F.useRef)(d);v&&(b.current=!0);var [y,z]=(0,F.useState)(!1);f!==void 0&&f!==y&&(z(f),w(f));var [L,M]=(0,F.useState)(d);(0,F.useEffect)(()=>{v?requestAnimationFrame(()=>M(!0)):M(!1)},[v]);`, `var [L,M]=(0,F.useState)(v);`},
 		{"started subagents l10n", "d=`${c?\"Starting\":\"Started\"} ${b.length} subagents`", "d=`${c?\"正在启动\":\"已启动\"} ${b.length} 个子智能体`"},
+		{"pin conversation & workspace menu labels", `ca={id:"pin",label:` + "`${D?\"Unpin\":\"Pin\"}${L?\" This Conversation\":\"\"}`" + `},ea={id:"pin-workspace",label:M?` + "`Unpin ${I.capitalized}`" + `:` + "`Pin Entire ${I.capitalized}`" + `}`, `label:` + "`${D?\"取消置顶\":\"置顶\"}${L?\"此会话\":\"\"}`" + `},ea={id:"pin-workspace",label:M?` + "`取消置顶${I.capitalized}`" + `:` + "`置顶整个${I.capitalized}`" + `}`},
+		{"toggle sidebar tooltip", `F.createElement(XK,{id:w,place:"bottom-end"},"Toggle sidebar"),F.createElement(DY,{"aria-label":"Toggle sidebar"})`, `"切换侧边栏"`},
 	}
 	for _, c := range cases {
 		out := string(LocalizeMainJS([]byte(c.in)))
@@ -87,6 +95,9 @@ func TestL10nDictionariesAreSpliceSafe(t *testing.T) {
 	for name, m := range map[string]map[string]string{
 		"l10nAnywhere": l10nAnywhere, "l10nUIProp": l10nUIProp, "l10nHeaderProp": l10nHeaderProp,
 		"l10nSafe": l10nSafe, "l10nTern": l10nTern, "l10nStrict": l10nStrict,
+		"l10nAnywhereTr": l10nAnywhereTr, "l10nUIPropTr": l10nUIPropTr, "l10nHeaderPropTr": l10nHeaderPropTr,
+		"l10nAnywhereZhHant": l10nAnywhereZhHant, "l10nUIPropZhHant": l10nUIPropZhHant, "l10nSafeZhHant": l10nSafeZhHant,
+		"l10nAnywhereJa": l10nAnywhereJa, "l10nUIPropJa": l10nUIPropJa, "l10nSafeJa": l10nSafeJa,
 	} {
 		for k, v := range m {
 			if k == "" || v == "" {
@@ -97,9 +108,34 @@ func TestL10nDictionariesAreSpliceSafe(t *testing.T) {
 			}
 		}
 	}
-	for _, p := range l10nPatches {
+	for name, exactList := range map[string][]staticReplacement{
+		"l10nExactPatches":       l10nExactPatches,
+		"l10nExactPatchesZhHant": l10nExactPatchesZhHant,
+		"l10nExactPatchesJa":     l10nExactPatchesJa,
+	} {
+		for _, r := range exactList {
+			if bytes.Count(r.old, []byte("{")) != bytes.Count(r.new, []byte("{")) ||
+				bytes.Count(r.old, []byte("}")) != bytes.Count(r.new, []byte("}")) ||
+				bytes.Count(r.old, []byte("[")) != bytes.Count(r.new, []byte("[")) ||
+				bytes.Count(r.old, []byte("]")) != bytes.Count(r.new, []byte("]")) {
+				t.Errorf("%s unbalanced delimiter in replacement %q -> %q", name, string(r.old), string(r.new))
+			}
+		}
+	}
+	for name, patches := range map[string][]l10nPatch{
+		"l10nPatches":       l10nPatches,
+		"l10nPatchesZhHant": l10nPatchesZhHant,
+		"l10nPatchesJa":     l10nPatchesJa,
+	} {
+		for _, p := range patches {
+			if strings.ContainsAny(p.repl, "\n\r") {
+				t.Errorf("%s patch %q replacement contains a line break", name, p.anchor)
+			}
+		}
+	}
+	for _, p := range l10nPatchesTr {
 		if strings.ContainsAny(p.repl, "\n\r") {
-			t.Errorf("patch %q replacement contains a line break", p.anchor)
+			t.Errorf("tr patch %q replacement contains a line break", p.anchor)
 		}
 	}
 }
@@ -128,21 +164,105 @@ func TestLocalizeRealBundle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	start := time.Now()
-	out := LocalizeMainJS(data)
-	t.Logf("localized %d -> %d bytes in %v", len(data), len(out), time.Since(start))
-	if bytes.Equal(out, data) {
-		t.Fatal("no rule matched the bundle; upstream may have changed")
+
+	// 1. Check onboarding regexes against real bundle
+	if !reOnboardingNeedCheck.Match(data) {
+		t.Errorf("reOnboardingNeedCheck did not match real bundle")
 	}
-	for _, want := range []string{"已思考 ", `"后"`, "新建会话"} {
-		if !bytes.Contains(out, []byte(want)) {
-			t.Errorf("expected translated bundle to contain %q", want)
+	if !reHasOnboardingScreens.Match(data) {
+		t.Errorf("reHasOnboardingScreens did not match real bundle")
+	}
+
+	// 2. Run L10n desktop pipeline across all 4 languages
+	for _, lang := range []string{"zh", "zh-Hant", "ja", "en"} {
+		start := time.Now()
+		out := LocalizeMainJSForLang(data, lang)
+		t.Logf("[%s] l10n pipeline %d -> %d bytes in %v", lang, len(data), len(out), time.Since(start))
+		if lang == "zh" {
+			for _, want := range []string{
+				"已思考 ", `"后"`, "新建会话",
+				`Object.hasOwn(l$b,k)?l$b[k]:void 0)||r.thinkingDisplayName`,
+				`xhigh:"极高"`,
+				"`步骤计划，已完成 ${",
+				"今天想一起做点什么？",
+				"选择项目，当前：",
+				"分支，当前：",
+			} {
+				if !bytes.Contains(out, []byte(want)) {
+					t.Errorf("[zh] expected translated bundle to contain %q", want)
+				}
+			}
+			// T2-014: canonical theme keys & System Prompt must NOT be corrupted in maps/arrays
+			for _, keep := range []string{
+				`"Default Dark":`,
+				`"Default Light":`,
+				`["System Prompt"]`,
+			} {
+				if !bytes.Contains(out, []byte(keep)) {
+					t.Errorf("[zh] T2-014 regression: expected %q preserved in bundle", keep)
+				}
+			}
+		}
+		if lang == "zh-Hant" {
+			for _, want := range []string{
+				"新增對話",
+				"今天想一起打造什麼？",
+				"選擇專案，目前：",
+				"步驟計畫，已完成 ",
+				`xhigh:"極高"`,
+				`Object.hasOwn(l$b,k)?l$b[k]:void 0)||r.thinkingDisplayName`,
+				"外觀",
+				"一般",
+			} {
+				if !bytes.Contains(out, []byte(want)) {
+					t.Errorf("[zh-Hant] expected translated bundle to contain %q", want)
+				}
+			}
+		}
+		if lang == "ja" {
+			for _, want := range []string{
+				"新しい会話",
+				"今日は何を作りましょうか？",
+				"プロジェクトを選択、現在：",
+				"プラン、${",
+				`xhigh:"極高"`,
+				`Object.hasOwn(l$b,k)?l$b[k]:void 0)||r.thinkingDisplayName`,
+				"外観",
+				"一般",
+			} {
+				if !bytes.Contains(out, []byte(want)) {
+					t.Errorf("[ja] expected translated bundle to contain %q", want)
+				}
+			}
+		}
+		if o := os.Getenv("L10N_OUT"); o != "" {
+			outPath := o + "." + lang + ".js"
+			if err := os.WriteFile(outPath, out, 0o644); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
-	if o := os.Getenv("L10N_OUT"); o != "" {
-		if err := os.WriteFile(o, out, 0o644); err != nil {
-			t.Fatal(err)
+
+	// Diagnostic count of l10nPatches matches on real bundle
+	zhHits, zhMiss := 0, 0
+	var missedAnchors []string
+	for _, p := range l10nPatches {
+		hit := false
+		if p.re != nil {
+			hit = p.re.Match(data)
+		} else if p.anchor != "" {
+			hit = bytes.Contains(data, []byte(p.anchor))
 		}
+		if hit {
+			zhHits++
+		} else {
+			zhMiss++
+			missedAnchors = append(missedAnchors, p.anchor)
+		}
+	}
+	t.Logf("l10nPatches match rate on real bundle: %d/%d matched (%d missed)", zhHits, len(l10nPatches), zhMiss)
+	if len(missedAnchors) > 0 {
+		t.Logf("missed l10nPatches anchors: %q", missedAnchors)
 	}
 }
 
@@ -246,5 +366,46 @@ func TestLocalizeConnectEnvelopes(t *testing.T) {
 	}
 	if got := localizeConnectEnvelopes("/x/RetrieveUserQuotaSummary", payload); string(got) != string(payload) {
 		t.Fatal("malformed envelope must be returned untouched")
+	}
+}
+
+func TestL10nPatchesAndRPCTr(t *testing.T) {
+	cases := []struct{ name, in, want string }{
+		{"thought for", "`Thought for ${Math.max(1,Number(b.seconds))}s`", "`${Math.max(1,Number(b.seconds))} sn düşünüldü`"},
+		{"worked for", "`Worked for ${HK(a)}`", "`${HK(a)} çalışıldı`"},
+		{"see all", "`See all (${c})`", "`Tümünü gör (${c})`"},
+		{"relative time suffix", `c.comparison>0?"in "+b:b+" ago"`, `c.comparison>0?b+" içinde":b+" önce"`},
+		{"date-fns minutes", `xMinutes:{one:"1 minute",other:"{{count}} minutes"}`, `{one:"1 dakika",other:"{{count}} dakika"}`},
+		{"thinking for", `z.createElement(z.Fragment,null,"Thinking for ",Math.max(1,b),"s")`, `"Düşünülüyor: ",Math.max(1,b)," sn"`},
+		{"running/ran", `f=c?g?"Running":"running":g?"Ran":"ran"`, `f=c?g?"Çalışıyor":"çalışıyor":g?"Çalıştırıldı":"çalıştırıldı"`},
+		{"files changed", "`${u} ${u===1?\"file\":\"files\"} changed`", "`${u} dosya değişti`"},
+		{"settings nav", `const r6a=new Map(i6a.filter(a=>a.label!==void 0).map(a=>[a.screen,a.label]));function s6a(a){return r6a.get(a)??a};x=` + "`Resets in ${e}d`", `{Account:"Hesap"`},
+		{"ui prop cancel", `z.createElement(Btn,{onClick:f},"Cancel")`, `"İptal"`},
+		{"anywhere new conv", `const a="New Conversation";`, `"Yeni Sohbet"`},
+		{"header prop workspaces", `{header:"Workspaces"}`, `"Çalışma Alanları"`},
+	}
+	for _, c := range cases {
+		out := string(LocalizeMainJSForLang([]byte(c.in), "tr"))
+		if !strings.Contains(out, c.want) {
+			t.Errorf("%s: want %q in %q", c.name, c.want, out)
+		}
+	}
+
+	rpcIn := []byte(`{"response":{"groups":[{"displayName":"Gemini Models", "description":"Models within this group: Gemini Flash, Gemini Pro", "buckets":[{"displayName":"Weekly Limit Remaining", "description":"You have used some of your weekly limit, it will fully refresh in 3 days, 17 hours.", "window":"weekly"},{"displayName":"Five Hour Limit Remaining","description":"You have used all of your 5-hour limit, it will fully refresh in 4 hours."}]}]},"label":"Gemini 3.1 Pro (High)","tagTitle":"Notice","tagDescription":"Sonnet 5.5 is now available on paid Pro and Ultra plans. Third-party model access will no longer be available on your current plan starting on November 2, 2026.","name":"Recommended"}`)
+	rpcOut := string(LocalizeRPCResponseForLang("/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary", rpcIn, "tr"))
+	for _, want := range []string{
+		`"displayName":"Gemini Modelleri"`,
+		`"Kalan Haftalık Limit"`,
+		`"Kalan 5 Saatlik Limit"`,
+		`Haftalık limitinizin bir kısmını kullandınız, 3 gün 17 saat içinde tamamen yenilenecek.`,
+		`5 saatlik limitinizin tamamını kullandınız, 4 saat içinde tamamen yenilenecek.`,
+		`Bu gruptaki modeller: Gemini Flash, Gemini Pro`,
+		`2 Kasım 2026 tarihinden itibaren mevcut planınızda üçüncü taraf model erişimi sona erecektir.`,
+		`"label":"Gemini 3.1 Pro (High)"`,
+		`"name":"Recommended"`,
+	} {
+		if !strings.Contains(rpcOut, want) {
+			t.Errorf("tr rpc: want %q in %s", want, rpcOut)
+		}
 	}
 }

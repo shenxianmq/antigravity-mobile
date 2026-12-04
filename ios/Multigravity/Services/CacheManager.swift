@@ -68,6 +68,38 @@ public nonisolated struct CachedChatSession: Codable, Sendable {
         self.sideQuestions = sideQuestions
         self.savedAt = savedAt
     }
+
+    public func healingMisclassifiedTools() -> CachedChatSession {
+        var didChange = false
+        let repaired = messages.map { msg -> ChatMessage in
+            let fixed = msg.repairedFromLegacyToolMisclassification()
+            if fixed.sender != msg.sender { didChange = true }
+            return fixed
+        }
+        guard didChange else { return self }
+        return CachedChatSession(
+            cascadeId: cascadeId,
+            status: status,
+            duration: duration,
+            stepCount: stepCount,
+            totalTools: totalTools,
+            hasMore: hasMore,
+            nextOffset: nextOffset,
+            messages: repaired,
+            turnOutline: turnOutline,
+            title: title,
+            cascadeConfigRaw: cascadeConfigRaw,
+            canProceed: canProceed,
+            proceedArtifactUri: proceedArtifactUri,
+            pendingInteraction: pendingInteraction,
+            queuedMessages: queuedMessages,
+            runningTasks: runningTasks,
+            workspaceName: workspaceName,
+            branchOrigin: branchOrigin,
+            sideQuestions: sideQuestions,
+            savedAt: savedAt
+        )
+    }
 }
 
 public extension Notification.Name {
@@ -122,10 +154,12 @@ public final class CacheManager: @unchecked Sendable {
         memLastViewDates.removeAll()
         memDrafts.removeAll()
         memDraftImages.removeAll()
+        draftImagesExistingDirs = nil
         memLocalDraftSessions = nil
         memTouchDates.removeAll()
         memDraftDates.removeAll()
         memDeletedConversations.removeAll()
+        hasLoadedDeletedConversations = false
         memPinnedConversations = nil
         let targetDir = directory(forNamespace: namespace)
         lock.unlock()
@@ -149,10 +183,12 @@ public final class CacheManager: @unchecked Sendable {
             memLastViewDates.removeAll()
             memDrafts.removeAll()
             memDraftImages.removeAll()
+            draftImagesExistingDirs = nil
             memLocalDraftSessions = nil
             memTouchDates.removeAll()
             memDraftDates.removeAll()
             memDeletedConversations.removeAll()
+            hasLoadedDeletedConversations = false
             memPinnedConversations = nil
         }
         lock.unlock()
@@ -281,13 +317,27 @@ public final class CacheManager: @unchecked Sendable {
     /// second while an agent runs); disk writes are coalesced to one per `sessionWriteInterval`.
     private var pendingSessionWrites: [String: CachedChatSession] = [:]
     private static let sessionWriteInterval: TimeInterval = 1.5
-    private var memLastViewDates: [String: Date] = [:]
+    private enum CachedDateEntry {
+        case missing
+        case present(Date)
+
+        var date: Date? {
+            switch self {
+            case .missing: return nil
+            case .present(let d): return d
+            }
+        }
+    }
+
+    private var memLastViewDates: [String: CachedDateEntry] = [:]
     private var memDrafts: [String: String] = [:]
     private var memDraftImages: [String: [Data]] = [:]
+    private var draftImagesExistingDirs: Set<String>? = nil
     private var memLocalDraftSessions: [String: LocalDraftSession]?
-    private var memTouchDates: [String: Date] = [:]
-    private var memDraftDates: [String: Date] = [:]
+    private var memTouchDates: [String: CachedDateEntry] = [:]
+    private var memDraftDates: [String: CachedDateEntry] = [:]
     private var memDeletedConversations: [String: Date] = [:]
+    private var hasLoadedDeletedConversations: Bool = false
     private let deletedTombstoneTTL: TimeInterval = 600.0 // 10 minutes
     private var memPinnedConversations: Set<String>?
 
@@ -312,6 +362,10 @@ public final class CacheManager: @unchecked Sendable {
         guard !cascadeId.isEmpty else { return }
         lock.lock()
         var set = getPinnedConversationIDs()
+        if set.contains(cascadeId) == pinned {
+            lock.unlock()
+            return
+        }
         if pinned {
             set.insert(cascadeId)
         } else {
@@ -342,7 +396,7 @@ public final class CacheManager: @unchecked Sendable {
     public func recordConversationTouch(cascadeId: String, at date: Date = Date()) {
         guard !cascadeId.isEmpty else { return }
         lock.lock()
-        memTouchDates[cascadeId] = date
+        memTouchDates[cascadeId] = .present(date)
         UserDefaults.standard.set(date, forKey: defaultsKey("ag_touch_\(cascadeId)"))
         
         if var items = memConversations, !items.isEmpty {
@@ -354,6 +408,10 @@ public final class CacheManager: @unchecked Sendable {
                     status: old.status,
                     stepCount: old.stepCount,
                     workspaceName: old.workspaceName,
+                    projectID: old.projectID,
+                    workspaceURI: old.workspaceURI,
+                    isScheduledTask: old.isScheduledTask,
+                    createdAt: old.createdAt,
                     lastModified: date,
                     isSubagent: old.isSubagent,
                     isUnread: false,
@@ -362,6 +420,7 @@ public final class CacheManager: @unchecked Sendable {
                     nestingDepth: old.nestingDepth,
                     isPinned: old.isPinned,
                     isArchived: old.isArchived,
+                    isStarred: old.isStarred,
                     hasRunningTasks: old.hasRunningTasks,
                     hasRunningSubagents: old.hasRunningSubagents,
                     hasSwarm: old.hasSwarm,
@@ -403,6 +462,10 @@ public final class CacheManager: @unchecked Sendable {
                     status: old.status,
                     stepCount: old.stepCount,
                     workspaceName: old.workspaceName,
+                    projectID: old.projectID,
+                    workspaceURI: old.workspaceURI,
+                    isScheduledTask: old.isScheduledTask,
+                    createdAt: old.createdAt,
                     lastModified: date,
                     isSubagent: old.isSubagent,
                     isUnread: false,
@@ -411,6 +474,7 @@ public final class CacheManager: @unchecked Sendable {
                     nestingDepth: old.nestingDepth,
                     isPinned: old.isPinned,
                     isArchived: old.isArchived,
+                    isStarred: old.isStarred,
                     hasRunningTasks: old.hasRunningTasks,
                     hasRunningSubagents: old.hasRunningSubagents,
                     hasSwarm: old.hasSwarm,
@@ -437,20 +501,21 @@ public final class CacheManager: @unchecked Sendable {
     public func getTouchDate(for cascadeId: String) -> Date? {
         lock.lock()
         defer { lock.unlock() }
-        if let d = memTouchDates[cascadeId] {
-            return d
+        if let cached = memTouchDates[cascadeId] {
+            return cached.date
         }
         if let ts = UserDefaults.standard.object(forKey: defaultsKey("ag_touch_\(cascadeId)")) as? Date {
-            memTouchDates[cascadeId] = ts
+            memTouchDates[cascadeId] = .present(ts)
             return ts
         }
+        memTouchDates[cascadeId] = .missing
         return nil
     }
     
     public func recordDraftDate(key: String, date: Date = Date()) {
         guard !key.isEmpty else { return }
         lock.lock()
-        memDraftDates[key] = date
+        memDraftDates[key] = .present(date)
         UserDefaults.standard.set(date, forKey: defaultsKey("ag_draft_date_\(key)"))
         lock.unlock()
     }
@@ -458,32 +523,52 @@ public final class CacheManager: @unchecked Sendable {
     public func getDraftDate(for key: String) -> Date? {
         lock.lock()
         defer { lock.unlock() }
-        if let d = memDraftDates[key] {
-            return d
+        if let cached = memDraftDates[key] {
+            return cached.date
         }
         if let ts = UserDefaults.standard.object(forKey: defaultsKey("ag_draft_date_\(key)")) as? Date {
-            memDraftDates[key] = ts
+            memDraftDates[key] = .present(ts)
             return ts
         }
+        memDraftDates[key] = .missing
         return nil
+    }
+
+    private func ensureDeletedConversationsLoadedLocked() {
+        guard !hasLoadedDeletedConversations else { return }
+        hasLoadedDeletedConversations = true
+        let now = Date().timeIntervalSince1970
+        if let dict = UserDefaults.standard.dictionary(forKey: defaultsKey("ag_deleted_conversations")) as? [String: Double] {
+            for (cid, ts) in dict where now - ts < deletedTombstoneTTL {
+                memDeletedConversations[cid] = Date(timeIntervalSince1970: ts)
+            }
+        }
     }
 
     public func recordDeletedConversation(cascadeId: String) {
         guard !cascadeId.isEmpty else { return }
         lock.lock()
-        memDeletedConversations[cascadeId] = Date()
+        ensureDeletedConversationsLoadedLocked()
+        let nowDate = Date()
+        memDeletedConversations[cascadeId] = nowDate
         if var set = memPinnedConversations, set.contains(cascadeId) {
             set.remove(cascadeId)
             memPinnedConversations = set
             UserDefaults.standard.set(Array(set), forKey: defaultsKey("ag_pinned_conversations"))
         }
         let deletedKey = defaultsKey("ag_deleted_conversations")
+        let nowTs = nowDate.timeIntervalSince1970
+        var dict: [String: Double] = [:]
+        for (cid, date) in memDeletedConversations {
+            let ts = date.timeIntervalSince1970
+            if nowTs - ts < deletedTombstoneTTL {
+                dict[cid] = ts
+            } else {
+                memDeletedConversations.removeValue(forKey: cid)
+            }
+        }
         lock.unlock()
 
-        var dict = UserDefaults.standard.dictionary(forKey: deletedKey) as? [String: Double] ?? [:]
-        let now = Date().timeIntervalSince1970
-        dict[cascadeId] = now
-        dict = dict.filter { now - $0.value < deletedTombstoneTTL }
         UserDefaults.standard.set(dict, forKey: deletedKey)
     }
 
@@ -492,41 +577,35 @@ public final class CacheManager: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
 
-        let now = Date()
-        if let deletedAt = memDeletedConversations[cascadeId] {
-            if now.timeIntervalSince(deletedAt) < deletedTombstoneTTL {
-                return true
-            }
-            memDeletedConversations.removeValue(forKey: cascadeId)
+        ensureDeletedConversationsLoadedLocked()
+        guard let deletedAt = memDeletedConversations[cascadeId] else {
+            return false
         }
-
-        if let dict = UserDefaults.standard.dictionary(forKey: defaultsKey("ag_deleted_conversations")) as? [String: Double],
-           let timestamp = dict[cascadeId] {
-            if now.timeIntervalSince1970 - timestamp < deletedTombstoneTTL {
-                memDeletedConversations[cascadeId] = Date(timeIntervalSince1970: timestamp)
-                return true
-            }
+        if Date().timeIntervalSince(deletedAt) < deletedTombstoneTTL {
+            return true
         }
+        memDeletedConversations.removeValue(forKey: cascadeId)
         return false
     }
     
     public func getLastViewDate(for cascadeId: String) -> Date? {
         lock.lock()
         defer { lock.unlock() }
-        if let d = memLastViewDates[cascadeId] {
-            return d
+        if let cached = memLastViewDates[cascadeId] {
+            return cached.date
         }
         if let ts = UserDefaults.standard.object(forKey: defaultsKey("ag_last_view_\(cascadeId)")) as? Date {
-            memLastViewDates[cascadeId] = ts
+            memLastViewDates[cascadeId] = .present(ts)
             return ts
         }
+        memLastViewDates[cascadeId] = .missing
         return nil
     }
     
     public func markConversationAsRead(cascadeId: String) {
         lock.lock()
         let now = Date()
-        memLastViewDates[cascadeId] = now
+        memLastViewDates[cascadeId] = .present(now)
         UserDefaults.standard.set(now, forKey: defaultsKey("ag_last_view_\(cascadeId)"))
         
         if var items = memConversations, let idx = items.firstIndex(where: { $0.id == cascadeId }) {
@@ -537,6 +616,10 @@ public final class CacheManager: @unchecked Sendable {
                 status: old.status,
                 stepCount: old.stepCount,
                 workspaceName: old.workspaceName,
+                projectID: old.projectID,
+                workspaceURI: old.workspaceURI,
+                isScheduledTask: old.isScheduledTask,
+                createdAt: old.createdAt,
                 lastModified: old.lastModified,
                 isSubagent: old.isSubagent,
                 isUnread: false,
@@ -544,6 +627,8 @@ public final class CacheManager: @unchecked Sendable {
                 parentConversationId: old.parentConversationId,
                 nestingDepth: old.nestingDepth,
                 isPinned: old.isPinned,
+                isArchived: old.isArchived,
+                isStarred: old.isStarred,
                 hasRunningTasks: old.hasRunningTasks,
                 hasRunningSubagents: old.hasRunningSubagents,
                 hasSwarm: old.hasSwarm,
@@ -717,9 +802,9 @@ public final class CacheManager: @unchecked Sendable {
         memConversations = protected
         lock.unlock()
         
-        guard let data = try? Self.encoder.encode(protected) else { return }
         let fileURL = cacheDir.appendingPathComponent("conversations.json")
         ioQueue.async {
+            guard let data = try? Self.encoder.encode(protected) else { return }
             try? data.write(to: fileURL, options: .atomic)
         }
     }
@@ -839,6 +924,10 @@ public final class CacheManager: @unchecked Sendable {
                     status: status,
                     stepCount: old.stepCount,
                     workspaceName: old.workspaceName,
+                    projectID: old.projectID,
+                    workspaceURI: old.workspaceURI,
+                    isScheduledTask: old.isScheduledTask,
+                    createdAt: old.createdAt,
                     lastModified: old.lastModified,
                     isSubagent: old.isSubagent,
                     isUnread: old.isUnread,
@@ -847,6 +936,7 @@ public final class CacheManager: @unchecked Sendable {
                     nestingDepth: old.nestingDepth,
                     isPinned: old.isPinned,
                     isArchived: old.isArchived,
+                    isStarred: old.isStarred,
                     hasRunningTasks: old.hasRunningTasks,
                     hasRunningSubagents: old.hasRunningSubagents,
                     hasSwarm: old.hasSwarm,
@@ -923,7 +1013,7 @@ public final class CacheManager: @unchecked Sendable {
         memSessionOrder.removeAll { $0 == cascadeId }
         memSessionTitles.removeValue(forKey: cascadeId)
         pendingSessionWrites.removeValue(forKey: cascadeId)
-        memLastViewDates.removeValue(forKey: cascadeId)
+        memLastViewDates[cascadeId] = .missing
         UserDefaults.standard.removeObject(forKey: defaultsKey("ag_last_view_\(cascadeId)"))
         clearDraft(key: cascadeId)
         
@@ -1077,9 +1167,10 @@ public final class CacheManager: @unchecked Sendable {
         
         let fileURL = cacheDir.appendingPathComponent("sessions/\(cascadeId).json")
         guard let data = try? Data(contentsOf: fileURL),
-              let session = try? Self.decoder.decode(CachedChatSession.self, from: data) else {
+              let decoded = try? Self.decoder.decode(CachedChatSession.self, from: data) else {
             return nil
         }
+        let session = decoded.healingMisclassifiedTools()
         
         lock.lock()
         insertMemSessionLocked(session)
@@ -1121,7 +1212,8 @@ public final class CacheManager: @unchecked Sendable {
                 
                 let fileURL = self.cacheDir.appendingPathComponent("sessions/\(cid).json")
                 if let data = try? Data(contentsOf: fileURL),
-                   let session = try? Self.decoder.decode(CachedChatSession.self, from: data) {
+                   let decoded = try? Self.decoder.decode(CachedChatSession.self, from: data) {
+                    let session = decoded.healingMisclassifiedTools()
                     self.lock.lock()
                     self.insertMemSessionLocked(session)
                     self.lock.unlock()
@@ -1175,7 +1267,7 @@ public final class CacheManager: @unchecked Sendable {
         memDrafts[key] = text
         UserDefaults.standard.set(text, forKey: defaultsKey("ag_draft_\(key)"))
         let now = Date()
-        memDraftDates[key] = now
+        memDraftDates[key] = .present(now)
         UserDefaults.standard.set(now, forKey: defaultsKey("ag_draft_date_\(key)"))
         
         if key.hasPrefix("local_draft_") {
@@ -1205,11 +1297,12 @@ public final class CacheManager: @unchecked Sendable {
         let hadValue = (memDrafts[key] != nil) || (UserDefaults.standard.object(forKey: draftK) != nil)
         memDrafts.removeValue(forKey: key)
         UserDefaults.standard.removeObject(forKey: draftK)
-        memDraftDates.removeValue(forKey: key)
+        memDraftDates[key] = .missing
         UserDefaults.standard.removeObject(forKey: dateK)
         if key.hasPrefix("local_draft_") {
             ensureLocalDraftSessionsLoaded()
-            if !hasDraftImages(for: key) && !DraftFileStore.shared.hasFiles(for: key) {
+            let hasSlashCommands = !(memLocalDraftSessions?[key]?.draftSlashCommands.isEmpty ?? true)
+            if !hasDraftImages(for: key) && !DraftFileStore.shared.hasFiles(for: key) && !hasSlashCommands {
                 memLocalDraftSessions?.removeValue(forKey: key)
                 persistDraftSessionsToDisk()
             } else if var session = memLocalDraftSessions?[key] {
@@ -1240,7 +1333,7 @@ public final class CacheManager: @unchecked Sendable {
             || hadFiles
         memDrafts.removeValue(forKey: key)
         UserDefaults.standard.removeObject(forKey: draftK)
-        memDraftDates.removeValue(forKey: key)
+        memDraftDates[key] = .missing
         UserDefaults.standard.removeObject(forKey: dateK)
         if key.hasPrefix("local_draft_") {
             ensureLocalDraftSessionsLoaded()
@@ -1261,16 +1354,39 @@ public final class CacheManager: @unchecked Sendable {
     
     // MARK: - Draft Images Cache
     
+    private func safeDraftImageKey(_ key: String) -> String {
+        key.replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: ":", with: "_")
+    }
+
     private func draftImagesDir(for key: String) -> URL {
-        let safeKey = key.replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: ":", with: "_")
-        return cacheDir.appendingPathComponent("draft_images/\(safeKey)", isDirectory: true)
+        cacheDir.appendingPathComponent("draft_images/\(safeDraftImageKey(key))", isDirectory: true)
+    }
+
+    /// 一次性扫描当前命名空间下的 `draft_images/` 目录索引，避免列表首帧对每个会话逐一触发磁盘系统调用。
+    private func ensureDraftImagesDirIndexLoadedLocked() -> Set<String> {
+        if let existing = draftImagesExistingDirs {
+            return existing
+        }
+        let root = directory(forNamespace: storageNamespace).appendingPathComponent("draft_images", isDirectory: true)
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: root.path)) ?? []
+        let set = Set(names)
+        draftImagesExistingDirs = set
+        return set
     }
     
     public func saveDraftImages(key: String, images: [Data]) {
         guard !key.isEmpty else { return }
+        let safeKey = safeDraftImageKey(key)
         lock.lock()
         let oldImages = memDraftImages[key] ?? []
         memDraftImages[key] = images
+        if draftImagesExistingDirs != nil {
+            if images.isEmpty {
+                draftImagesExistingDirs?.remove(safeKey)
+            } else {
+                draftImagesExistingDirs?.insert(safeKey)
+            }
+        }
         if key.hasPrefix("local_draft_") {
             ensureLocalDraftSessionsLoaded()
             if var session = memLocalDraftSessions?[key] {
@@ -1410,6 +1526,13 @@ public final class CacheManager: @unchecked Sendable {
                 return true
             }
         }
+        let safeKey = safeDraftImageKey(key)
+        let existingDirs = ensureDraftImagesDirIndexLoadedLocked()
+        if !existingDirs.contains(safeKey) {
+            memDraftImages[key] = []
+            lock.unlock()
+            return false
+        }
         lock.unlock()
         
         let dir = draftImagesDir(for: key)
@@ -1435,9 +1558,11 @@ public final class CacheManager: @unchecked Sendable {
     
     public func clearDraftImages(key: String) {
         guard !key.isEmpty else { return }
+        let safeKey = safeDraftImageKey(key)
         lock.lock()
         let hadImages = !(memDraftImages[key]?.isEmpty ?? true)
         memDraftImages[key] = []
+        draftImagesExistingDirs?.remove(safeKey)
         if key.hasPrefix("local_draft_") {
             ensureLocalDraftSessionsLoaded()
             if var session = memLocalDraftSessions?[key] {
@@ -1518,8 +1643,9 @@ public final class CacheManager: @unchecked Sendable {
         let trimmed = session.draftText.trimmingCharacters(in: .whitespacesAndNewlines)
         let hasImages = !session.draftImages.isEmpty || hasDraftImages(for: session.id)
         let hasFiles = DraftFileStore.shared.hasFiles(for: session.id)
+        let hasSlashCommands = !session.draftSlashCommands.isEmpty
         let isRecording = AudioRecorderManager.shared.isRecording && AudioRecorderManager.shared.currentCascadeId == session.id
-        if trimmed.isEmpty && !hasImages && !hasFiles && !isRecording {
+        if trimmed.isEmpty && !hasImages && !hasFiles && !hasSlashCommands && !isRecording {
             memLocalDraftSessions?.removeValue(forKey: session.id)
         } else {
             var toSave = session
@@ -1555,8 +1681,9 @@ public final class CacheManager: @unchecked Sendable {
             let text = memDrafts[session.id] ?? UserDefaults.standard.string(forKey: defaultsKey("ag_draft_\(session.id)")) ?? session.draftText
             let hasImages = !session.draftImages.isEmpty || hasDraftImages(for: session.id)
             let hasFiles = DraftFileStore.shared.hasFiles(for: session.id)
+            let hasSlashCommands = !session.draftSlashCommands.isEmpty
             let isRecording = AudioRecorderManager.shared.isRecording && AudioRecorderManager.shared.currentCascadeId == session.id
-            return !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || hasImages || hasFiles || isRecording
+            return !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || hasImages || hasFiles || hasSlashCommands || isRecording
         }.sorted { $0.updatedAt > $1.updatedAt }
     }
     

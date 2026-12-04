@@ -280,7 +280,9 @@ public final class PushNotificationManager: NSObject {
 
     public func refreshAuthorizationStatus() async {
         let settings = await UNUserNotificationCenter.current().notificationSettings()
-        self.authorizationStatus = settings.authorizationStatus
+        if self.authorizationStatus != settings.authorizationStatus {
+            self.authorizationStatus = settings.authorizationStatus
+        }
         // If already authorized and paired (outside Demo Mode), ensure APNs token is fresh.
         if (settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional),
            AppSettings.shared.isPaired,
@@ -375,6 +377,7 @@ public final class PushNotificationManager: NSObject {
                         "live_activities_enabled": settings.enableLiveActivities,
                         "sound_complete": settings.notificationCompleteSound,
                         "sound_action": settings.notificationActionSound,
+                        "sound_error": settings.notificationErrorSound,
                         "lang": Self.currentLanguageCode,
                         "device_id": ctx.deviceID ?? "",
                         "show_gateway_label": showLabel,
@@ -637,7 +640,7 @@ public final class PushNotificationManager: NSObject {
     ) async {
         let settings = AppSettings.shared
         let langCode = Self.currentLanguageCode
-        let signature = "\(context.profileId)|\(tokenType)|\(token)|\(Self.apnsEnvironment)|\(settings.enablePushNotifications)|\(settings.enableLiveActivities)|\(settings.notificationCompleteSound)|\(settings.notificationActionSound)|\(langCode)|\(showGatewayLabel)|\(context.displayName)"
+        let signature = "\(context.profileId)|\(tokenType)|\(token)|\(Self.apnsEnvironment)|\(settings.enablePushNotifications)|\(settings.enableLiveActivities)|\(settings.notificationCompleteSound)|\(settings.notificationActionSound)|\(settings.notificationErrorSound)|\(langCode)|\(showGatewayLabel)|\(context.displayName)"
 
         if !force {
             switch tokenType {
@@ -666,6 +669,7 @@ public final class PushNotificationManager: NSObject {
         if tokenType == "alert" {
             body["sound_complete"] = settings.notificationCompleteSound
             body["sound_action"] = settings.notificationActionSound
+            body["sound_error"] = settings.notificationErrorSound
         }
         if let cid = cascadeId, !cid.isEmpty {
             body["cascade_id"] = cid
@@ -694,8 +698,9 @@ public final class PushNotificationManager: NSObject {
     @discardableResult
     private func sendPushTokenRequest(context: GatewayRequestContext, body: [String: Any]) async -> Bool {
         guard let data = try? JSONSerialization.data(withJSONObject: body) else { return false }
-        let isCell = NetworkStatus.shared.isCellular || !NetworkStatus.shared.isWifi
-        for baseURL in context.candidateURLs(isCellular: isCell) {
+        let isCell = !NetworkStatus.shared.isDirectWifi
+        let allowVpnLan = NetworkStatus.shared.isVpnActive
+        for baseURL in context.candidateURLs(isCellular: isCell, allowVpnLan: allowVpnLan) {
             let endpoint = baseURL.appendingPathComponent("api/v1/device/push-token")
             var request = URLRequest(url: endpoint)
             request.httpMethod = "POST"
@@ -723,8 +728,9 @@ public final class PushNotificationManager: NSObject {
         tokenType: String?,
         cascadeId: String?
     ) async {
-        let isCell = NetworkStatus.shared.isCellular || !NetworkStatus.shared.isWifi
-        for baseURL in context.candidateURLs(isCellular: isCell) {
+        let isCell = !NetworkStatus.shared.isDirectWifi
+        let allowVpnLan = NetworkStatus.shared.isVpnActive
+        for baseURL in context.candidateURLs(isCellular: isCell, allowVpnLan: allowVpnLan) {
             var comps = URLComponents(url: baseURL.appendingPathComponent("api/v1/device/push-token"), resolvingAgainstBaseURL: false)
             var queryItems: [URLQueryItem] = []
             if let tokenType, !tokenType.isEmpty {
@@ -775,7 +781,9 @@ public final class PushNotificationManager: NSObject {
             let (data, response) = try await NetworkTransport.shared.send(request: request)
             if let httpResp = response as? HTTPURLResponse, (200...299).contains(httpResp.statusCode) {
                 let decoded = try JSONDecoder().decode(GatewayAlertPreferences.self, from: data)
-                self.alertPreferences = decoded
+                if self.alertPreferences != decoded {
+                    self.alertPreferences = decoded
+                }
             }
         } catch {
             // Older gateways without /api/v1/push/preferences keep local defaults silently.

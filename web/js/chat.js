@@ -17,6 +17,237 @@ let currentProceedArtifactUri = null;
 let pendingRenderRaf = null;
 let pendingRenderData = null;
 const scheduledTaskCascadeMap = new Map();
+/**
+ * 内存级会话阅读位置书签（仅在当前页面生命周期有效；刷新页面或清理缓存后清空）。
+ * 仅在用户主动离开底部停留时存储；处于底部、回底或发送消息后直接移除（无书签即默认落底）。
+ * @type {Map<string, {anchorMessageId: string, offsetFromTop: number}>}
+ */
+const chatScrollBookmarks = new Map();
+let chatEntryScrollContext = null;
+let chatBookmarkSaveDebounceTimer = null;
+
+function clearChatScrollBookmarks() {
+  chatScrollBookmarks.clear();
+  chatEntryScrollContext = null;
+  if (chatBookmarkSaveDebounceTimer) {
+    clearTimeout(chatBookmarkSaveDebounceTimer);
+    chatBookmarkSaveDebounceTimer = null;
+  }
+}
+
+function markChatScrollBookmarkAtBottom(cascadeId) {
+  if (!cascadeId) return;
+  chatScrollBookmarks.delete(cascadeId);
+}
+
+function saveCurrentChatScrollBookmark(cascadeId) {
+  if (!cascadeId || !hasInitiallyAligned) return;
+  const streamEl = document.getElementById("messages-stream");
+  if (!streamEl || streamEl.__currentCascadeId !== cascadeId) return;
+  if (streamEl.clientHeight <= 0) return;
+  const rows = Array.from(streamEl.querySelectorAll(".message-row[id]")).filter(
+    (r) => r.id && r.id !== "agent-thinking-indicator" && !r.id.startsWith("temp-user-") && r.offsetParent !== null
+  );
+  if (rows.length === 0) return;
+
+  const dist = Math.max(0, streamEl.scrollHeight - streamEl.scrollTop - streamEl.clientHeight);
+  const isAtBottomNow = dist <= 48;
+
+  if (!prevWasRunning && typeof markConversationAsRead === "function") {
+    markConversationAsRead(cascadeId);
+  }
+
+  // 铁律：仅在用户本次亲手手动滑动/跳轮打断跟底时才写入书签；
+  // 自动跟底态绝不因异步 Mermaid/KaTeX/图片撑高产生幽灵书签。
+  const ctx = chatEntryScrollContext && chatEntryScrollContext.cascadeId === cascadeId
+    ? chatEntryScrollContext
+    : null;
+  if (autoFollowStream || !ctx?.hasUserManuallyScrolled) {
+    if (isAtBottomNow && autoFollowStream) {
+      chatScrollBookmarks.delete(cascadeId);
+    }
+    return;
+  }
+
+  if (isAtBottomNow) {
+    chatScrollBookmarks.delete(cascadeId);
+    return;
+  }
+
+  const streamRect = streamEl.getBoundingClientRect();
+  let topRow = null;
+  let topRowRect = null;
+  for (const r of rows) {
+    const rect = r.getBoundingClientRect();
+    if (rect.height <= 0) continue;
+    if (rect.bottom > streamRect.top + 8) {
+      topRow = r;
+      topRowRect = rect;
+      break;
+    }
+  }
+  if (!topRow) {
+    topRow = rows[0];
+    topRowRect = topRow.getBoundingClientRect();
+  }
+  if (topRow && topRowRect) {
+    const rawOffset = topRowRect.top - streamRect.top;
+    const clampedOffset = Math.min(Math.max(rawOffset, -Math.max(topRowRect.height, 40)), streamEl.clientHeight || 600);
+    chatScrollBookmarks.set(cascadeId, {
+      anchorMessageId: topRow.id,
+      offsetFromTop: clampedOffset,
+    });
+  }
+}
+
+function scheduleLiveChatBookmarkCapture(cascadeId) {
+  if (chatBookmarkSaveDebounceTimer) {
+    clearTimeout(chatBookmarkSaveDebounceTimer);
+  }
+  chatBookmarkSaveDebounceTimer = setTimeout(() => {
+    chatBookmarkSaveDebounceTimer = null;
+    if (cascadeId && cascadeId === activeCascadeId && hasInitiallyAligned && !isProgrammaticScroll) {
+      saveCurrentChatScrollBookmark(cascadeId);
+    }
+  }, 140);
+}
+
+function prepareChatEntryScrollContext(cascadeId, summary) {
+  if (chatBookmarkSaveDebounceTimer) {
+    clearTimeout(chatBookmarkSaveDebounceTimer);
+    chatBookmarkSaveDebounceTimer = null;
+  }
+  if (!cascadeId) {
+    chatEntryScrollContext = null;
+    return;
+  }
+  const isRunningSummary = summary?.status === "CASCADE_RUN_STATUS_RUNNING" || Boolean(summary?.hasRunningTasks);
+  const isUnreadOnEntry = Boolean(
+    summary &&
+    !isRunningSummary &&
+    typeof isConversationUnread === "function" &&
+    isConversationUnread(summary)
+  );
+  chatEntryScrollContext = {
+    cascadeId,
+    bookmark: chatScrollBookmarks.get(cascadeId) || null,
+    isUnreadOnEntry,
+    hasUserManuallyScrolled: false,
+    hasAppliedAnchor: false,
+    lastAppliedAnchorId: null,
+    appliedServerUpgrade: false,
+  };
+}
+
+/**
+ * 统一进场目标解析（三档极简确定性规则，与 iOS / Android 完全对齐）：
+ * 0. 运行中 / 流式输出 → 最底部；
+ * 1. 有新未读对话且第一次点进来 → 最新一轮 Agent 回复开头（优先于旧书签）；
+ * 2. 上次手动滑动停留在非底部位置（书签）且锚点仍在当前 DOM 内 → 恢复该书签高度；
+ * 3. 默认兜底 → 最底部。
+ */
+function resolveWebEntryScrollTarget(streamEl, items, isRunning = false) {
+  if (!Array.isArray(items) || items.length === 0) return { type: "bottom" };
+  const ctx = chatEntryScrollContext;
+  if (!ctx || ctx.cascadeId !== activeCascadeId) return { type: "bottom" };
+  if (isRunning) return { type: "bottom" };
+
+  if (ctx.isUnreadOnEntry && items[items.length - 1]?.type !== "user") {
+    let lastUserIdx = -1;
+    for (let i = items.length - 1; i >= 0; i--) {
+      if (items[i]?.type === "user") {
+        lastUserIdx = i;
+        break;
+      }
+    }
+    let agentItem = null;
+    if (lastUserIdx >= 0) {
+      for (let i = lastUserIdx + 1; i < items.length; i++) {
+        if (items[i]?.type === "agent" && items[i]?.id) {
+          agentItem = items[i];
+          break;
+        }
+      }
+    } else {
+      for (let i = items.length - 1; i >= 0; i--) {
+        if (items[i]?.type === "agent" && items[i]?.id) {
+          agentItem = items[i];
+          break;
+        }
+      }
+    }
+    if (agentItem?.id) {
+      const agentEl = document.getElementById(agentItem.id);
+      if (agentEl && streamEl.contains(agentEl) && agentEl.offsetParent !== null) {
+        return { type: "unreadAgentStart", messageId: agentItem.id, offsetFromTop: 8 };
+      }
+    }
+  }
+
+  const bm = ctx.bookmark;
+  if (bm && bm.anchorMessageId) {
+    const anchorEl = document.getElementById(bm.anchorMessageId);
+    if (anchorEl && streamEl.contains(anchorEl) && anchorEl.offsetParent !== null) {
+      return { type: "bookmark", messageId: bm.anchorMessageId, offsetFromTop: bm.offsetFromTop || 0 };
+    }
+  }
+  return { type: "bottom" };
+}
+
+function applyWebEntryScrollTarget(streamEl, target) {
+  if (!streamEl || !target) return;
+  const maxScrollTop = Math.max(0, streamEl.scrollHeight - streamEl.clientHeight);
+
+  if (target.type === "bottom") {
+    autoFollowStream = true;
+    userIsNearBottom = true;
+    markProgrammaticStreamScroll(220);
+    streamEl.scrollTop = streamEl.scrollHeight;
+    pjsLastScrollTop = streamEl.scrollTop;
+    pjsLastScrollHeight = streamEl.scrollHeight;
+    hidePromptJumpStepperImmediately();
+    return;
+  }
+
+  const row = target.messageId ? document.getElementById(target.messageId) : null;
+  if (!row || !streamEl.contains(row)) {
+    autoFollowStream = true;
+    userIsNearBottom = true;
+    markProgrammaticStreamScroll(220);
+    streamEl.scrollTop = streamEl.scrollHeight;
+    pjsLastScrollTop = streamEl.scrollTop;
+    pjsLastScrollHeight = streamEl.scrollHeight;
+    return;
+  }
+
+  if (target.type === "unreadAgentStart" && activeCascadeId) {
+    // 新未读回复优先生效，清理过时旧书签
+    chatScrollBookmarks.delete(activeCascadeId);
+  }
+
+  markProgrammaticStreamScroll(240);
+  const streamRect = streamEl.getBoundingClientRect();
+  const rowRect = row.getBoundingClientRect();
+  const desiredOffsetFromTop = target.offsetFromTop || 0;
+  const desiredTop = streamEl.scrollTop + (rowRect.top - streamRect.top) - desiredOffsetFromTop;
+  streamEl.scrollTop = Math.min(Math.max(0, desiredTop), maxScrollTop);
+  pjsLastScrollTop = streamEl.scrollTop;
+  pjsLastScrollHeight = streamEl.scrollHeight;
+
+  const remainingDist = Math.max(0, streamEl.scrollHeight - streamEl.scrollTop - streamEl.clientHeight);
+  if (target.type === "unreadAgentStart" && remainingDist <= 24) {
+    // 未读 Agent 回复较短、对齐后已自然触底：保持自动跟底态且不弹出回底按钮
+    autoFollowStream = true;
+    userIsNearBottom = true;
+    hidePromptJumpStepperImmediately();
+  } else {
+    autoFollowStream = false;
+    userIsNearBottom = remainingDist <= 48;
+    if (userIsNearBottom) {
+      hidePromptJumpStepperImmediately();
+    }
+  }
+}
 
 function isCascadeScheduledTask(cascadeId = activeCascadeId) {
   if (!cascadeId) return false;
@@ -52,7 +283,11 @@ function cleanInternalSystemMessage(text) {
 }
 
 function updateProceedButton(canProceed) {
+  const proceedGroup = document.getElementById("proceed-chip-group");
   const proceedBtn = document.getElementById("btn-proceed");
+  if (proceedGroup) {
+    proceedGroup.classList.toggle("hidden", !canProceed);
+  }
   if (proceedBtn) {
     if (canProceed) {
       proceedBtn.classList.remove("hidden");
@@ -96,6 +331,7 @@ let selectedInteractionOptionId = null;
 let isSubmittingInteraction = false;
 let isInteractionCardExpanded = false;
 let isInteractionDiffExpanded = false;
+let currentPendingInteractionSig = "";
 
 function updatePendingInteraction(interaction, isRunning) {
   const container = document.getElementById("interaction-card-container");
@@ -106,6 +342,7 @@ function updatePendingInteraction(interaction, isRunning) {
     (interaction?.questions && interaction.questions.length > 0);
   if (!isRunning || !interaction || !hasOptionsOrQuestions) {
     currentPendingInteraction = null;
+    currentPendingInteractionSig = "";
     selectedInteractionOptionId = null;
     singleMultiSelections = [];
     singleWriteInActive = false;
@@ -122,13 +359,27 @@ function updatePendingInteraction(interaction, isRunning) {
     return;
   }
 
-  const isDifferent = !currentPendingInteraction ||
+  let payloadSig = "";
+  try {
+    payloadSig = JSON.stringify(interaction);
+  } catch (_) {
+    payloadSig = `${interaction.stepIndex}|${interaction.type}|${interaction.title}`;
+  }
+
+  const isIdentityChanged = !currentPendingInteraction ||
     currentPendingInteraction.stepIndex !== interaction.stepIndex ||
     currentPendingInteraction.type !== interaction.type ||
     currentPendingInteraction.title !== interaction.title;
 
+  const isDifferent = isIdentityChanged ||
+    payloadSig !== currentPendingInteractionSig ||
+    container.classList.contains("hidden") ||
+    !container.firstElementChild;
+
   currentPendingInteraction = interaction;
-  if (isDifferent) {
+  currentPendingInteractionSig = payloadSig;
+
+  if (isIdentityChanged) {
     selectedInteractionOptionId = interaction.defaultOptionId || interaction.options?.[0]?.id || (interaction.hasWriteIn ? "__write_in__" : "");
     singleMultiSelections = [];
     singleWriteInActive = false;
@@ -143,7 +394,11 @@ function updatePendingInteraction(interaction, isRunning) {
     selectedInteractionOptionId = interaction.defaultOptionId || interaction.options?.[0]?.id || (interaction.hasWriteIn ? "__write_in__" : "");
   }
 
-  renderInteractionCard(isDifferent);
+  if (!isDifferent) {
+    return;
+  }
+
+  renderInteractionCard(isIdentityChanged);
   window.Phase3?.closeExpandedComposer?.();
   window.Phase3?.renderSuggestedResponses?.();
 }
@@ -891,7 +1146,13 @@ async function handleInteractionSubmit(isSkip) {
       loadChat(activeCascadeId, true);
     }
   } catch (err) {
-    alert(typeof t === "function" ? t("提交失败: " + err.message) : "提交失败: " + err.message);
+    if (window.ErrorDiagnostics?.showChatErrorBanner) {
+      window.ErrorDiagnostics.showChatErrorBanner(err, { action: "submitInteraction" });
+    } else if (window.MgyDialog?.alert) {
+      window.MgyDialog.alert(typeof t === "function" ? t("提交失败: " + err.message) : "提交失败: " + err.message);
+    } else {
+      alert(typeof t === "function" ? t("提交失败: " + err.message) : "提交失败: " + err.message);
+    }
   } finally {
     isSubmittingInteraction = false;
     if (currentPendingInteraction) {
@@ -938,7 +1199,13 @@ async function handleInteractionSubmitDirect(optionId, writeInText) {
       loadChat(activeCascadeId, true);
     }
   } catch (err) {
-    alert(typeof t === "function" ? t("审批提交失败: " + err.message) : "审批提交失败: " + err.message);
+    if (window.ErrorDiagnostics?.showChatErrorBanner) {
+      window.ErrorDiagnostics.showChatErrorBanner(err, { action: "submitApproval" });
+    } else if (window.MgyDialog?.alert) {
+      window.MgyDialog.alert(typeof t === "function" ? t("审批提交失败: " + err.message) : "审批提交失败: " + err.message);
+    } else {
+      alert(typeof t === "function" ? t("审批提交失败: " + err.message) : "审批提交失败: " + err.message);
+    }
   } finally {
     isSubmittingInteraction = false;
     if (currentPendingInteraction) {
@@ -950,6 +1217,7 @@ async function handleInteractionSubmitDirect(optionId, writeInText) {
 let pjsDimTimer = null;
 let pjsHideTimer = null;
 let pjsLastScrollTop = 0;
+let pjsLastScrollHeight = 0;
 
 function wakePromptJumpStepper() {
   const stepperEl = document.getElementById("prompt-jump-stepper");
@@ -1004,6 +1272,7 @@ function markProgrammaticStreamScroll(durationMs = 280) {
 function interruptAutoFollow(streamEl) {
   const wasFollowing = autoFollowStream;
   autoFollowStream = false;
+  if (chatEntryScrollContext) chatEntryScrollContext.hasUserManuallyScrolled = true;
   if (wasFollowing && streamEl) {
     const dist = streamEl.scrollHeight - streamEl.scrollTop - streamEl.clientHeight;
     if (dist > 24) {
@@ -1025,6 +1294,7 @@ function initPromptJumpStepper() {
   if (btnUp) {
     btnUp.addEventListener("click", () => {
       autoFollowStream = false;
+      if (chatEntryScrollContext) chatEntryScrollContext.hasUserManuallyScrolled = true;
       wakePromptJumpStepper();
       const userRows = Array.from(streamEl.querySelectorAll(".message-row.user"));
       if (userRows.length < 2) return;
@@ -1032,7 +1302,10 @@ function initPromptJumpStepper() {
       const targetIdx = Math.max(0, currentIdx - 1);
       markProgrammaticStreamScroll(450);
       userRows[targetIdx]?.scrollIntoView({ behavior: "smooth", block: "start" });
-      setTimeout(() => updatePromptJumpStepperStateOnly(), 350);
+      setTimeout(() => {
+        updatePromptJumpStepperStateOnly();
+        if (activeCascadeId) scheduleLiveChatBookmarkCapture(activeCascadeId);
+      }, 480);
     });
   }
 
@@ -1043,6 +1316,8 @@ function initPromptJumpStepper() {
     const scrollSmoothToBottom = () => {
       autoFollowStream = true;
       userIsNearBottom = true;
+      if (chatEntryScrollContext) chatEntryScrollContext.hasUserManuallyScrolled = true;
+      markChatScrollBookmarkAtBottom(activeCascadeId);
       markProgrammaticStreamScroll(450);
       streamEl.scrollTo({ top: streamEl.scrollHeight, behavior: "smooth" });
       setTimeout(() => updatePromptJumpStepper(), 380);
@@ -1058,10 +1333,14 @@ function initPromptJumpStepper() {
       const currentIdx = getVisibleTurnIndex(userRows, streamEl);
       if (currentIdx < userRows.length - 1) {
         autoFollowStream = false;
+        if (chatEntryScrollContext) chatEntryScrollContext.hasUserManuallyScrolled = true;
         const targetIdx = currentIdx + 1;
         markProgrammaticStreamScroll(450);
         userRows[targetIdx]?.scrollIntoView({ behavior: "smooth", block: "start" });
-        setTimeout(() => updatePromptJumpStepperStateOnly(), 350);
+        setTimeout(() => {
+          updatePromptJumpStepperStateOnly();
+          if (activeCascadeId) scheduleLiveChatBookmarkCapture(activeCascadeId);
+        }, 480);
       } else {
         scrollSmoothToBottom();
       }
@@ -1187,9 +1466,18 @@ function initScrollListener() {
     const dist = streamEl.scrollHeight - streamEl.scrollTop - streamEl.clientHeight;
     const isAtBottom = dist <= 24;
     userIsNearBottom = isAtBottom;
+    const ctx = chatEntryScrollContext && chatEntryScrollContext.cascadeId === activeCascadeId
+      ? chatEntryScrollContext
+      : null;
     if (isAtBottom) {
-      autoFollowStream = true;
+      if (ctx?.hasUserManuallyScrolled) {
+        autoFollowStream = true;
+        markChatScrollBookmarkAtBottom(activeCascadeId);
+      }
       hidePromptJumpStepperImmediately();
+    } else if (hasInitiallyAligned && activeCascadeId && ctx?.hasUserManuallyScrolled) {
+      autoFollowStream = false;
+      scheduleLiveChatBookmarkCapture(activeCascadeId);
     }
   };
 
@@ -1201,7 +1489,8 @@ function initScrollListener() {
       scrollRafPending = false;
       // Phase 1: Batch all layout/geometry reads together (zero interleaved DOM writes)
       const currentScrollTop = streamEl.scrollTop;
-      const dist = streamEl.scrollHeight - currentScrollTop - streamEl.clientHeight;
+      const currentScrollHeight = streamEl.scrollHeight;
+      const dist = currentScrollHeight - currentScrollTop - streamEl.clientHeight;
       const streamOffsetTop = streamEl.offsetTop;
       const userRows = streamEl.querySelectorAll(".message-row.user");
       const totalTurns = userRows.length;
@@ -1212,15 +1501,35 @@ function initScrollListener() {
         : 0;
 
       const deltaY = currentScrollTop - pjsLastScrollTop;
+      const deltaH = currentScrollHeight - pjsLastScrollHeight;
       pjsLastScrollTop = currentScrollTop;
+      pjsLastScrollHeight = currentScrollHeight;
 
       if (!isProgrammaticScroll) {
-        if (deltaY < -3) {
-          // 用户向上滚动（查看前文）：立即中断自动跟底
-          autoFollowStream = false;
-        } else if (deltaY > 3 && isAtBottom) {
-          // 用户主动下滑回到真正底部边缘：恢复自动跟底
-          autoFollowStream = true;
+        const ctx = chatEntryScrollContext && chatEntryScrollContext.cascadeId === activeCascadeId
+          ? chatEntryScrollContext
+          : null;
+        if (Math.abs(deltaY) > 3) {
+          if (ctx) ctx.hasUserManuallyScrolled = true;
+          if (deltaY < -3) {
+            // 用户主动向上滚动：立即中断自动跟底
+            autoFollowStream = false;
+          } else if (deltaY > 3 && isAtBottom) {
+            // 用户主动下滑回到真正底部边缘：恢复自动跟底并清除历史阅读锚点
+            autoFollowStream = true;
+            markChatScrollBookmarkAtBottom(activeCascadeId);
+          }
+          if (hasInitiallyAligned && activeCascadeId) {
+            scheduleLiveChatBookmarkCapture(activeCascadeId);
+          }
+        } else if (autoFollowStream && !isUserTouching && !ctx?.hasUserManuallyScrolled && deltaH > 2 && dist > 2) {
+          // 异步图片/Mermaid/KaTeX 渲染增高内容但用户从未手动滚动：保持贴底而非误判离底
+          markProgrammaticStreamScroll(180);
+          streamEl.scrollTop = streamEl.scrollHeight;
+          pjsLastScrollTop = streamEl.scrollTop;
+          userIsNearBottom = true;
+          hidePromptJumpStepperImmediately();
+          return;
         }
       }
       userIsNearBottom = isAtBottom;
@@ -1245,6 +1554,9 @@ function initScrollListener() {
 
   // 桌面端滚轮上滚：毫秒级中断自动跟底（即便距底不足 120px）
   streamEl.addEventListener("wheel", (e) => {
+    if (Math.abs(e.deltaY) > 2 && chatEntryScrollContext) {
+      chatEntryScrollContext.hasUserManuallyScrolled = true;
+    }
     if (e.deltaY < -2) {
       interruptAutoFollow(streamEl);
     }
@@ -1257,6 +1569,9 @@ function initScrollListener() {
   streamEl.addEventListener("touchmove", (e) => {
     if (lastTouchClientY !== null && e.touches && e.touches.length > 0) {
       const dy = e.touches[0].clientY - lastTouchClientY;
+      if (Math.abs(dy) > 6 && chatEntryScrollContext) {
+        chatEntryScrollContext.hasUserManuallyScrolled = true;
+      }
       // 手指向下拖动内容 = 页面向上翻阅前文：立即中断自动跟底
       if (dy > 6) {
         interruptAutoFollow(streamEl);
@@ -1389,11 +1704,60 @@ function updateChatControls(isRunning, wsUri, hasAction = false) {
   }
 }
 
+const streamStepsWindowMap = new Map();
+
+function getStepsWindowState(cascadeId) {
+  if (!cascadeId) return null;
+  return streamStepsWindowMap.get(cascadeId) || null;
+}
+
+function setStepsWindowState(cascadeId, patch) {
+  if (!cascadeId) return null;
+  const cur = streamStepsWindowMap.get(cascadeId) || {
+    serverOffset: 0,
+    loadedOffset: 0,
+    totalSteps: 0,
+    hasMore: false,
+    loading: false,
+  };
+  const next = Object.assign({}, cur, patch);
+  streamStepsWindowMap.set(cascadeId, next);
+  if (streamStepsWindowMap.size > MAX_STREAM_RESUME_CACHE * 2) {
+    const oldest = streamStepsWindowMap.keys().next().value;
+    if (oldest && oldest !== cascadeId) streamStepsWindowMap.delete(oldest);
+  }
+  return next;
+}
+
 // Rebuilds a full stream payload from a delta frame (server sends delta=1 frames as changes
 // against what this connection already received). The baseline lives on the socket, so every
 // new connection starts clean from a complete "init" frame. Returns false when the baseline
 // does not line up, in which case the caller reconnects to resync.
 function applyStreamDelta(ws, data) {
+  if (!data.delta) {
+    const serverOff = typeof data.stepsOffset === "number" && data.stepsOffset > 0 ? data.stepsOffset : 0;
+    const hasMore = Boolean(data.hasMoreSteps) || serverOff > 0;
+    const total = typeof data.totalSteps === "number"
+      ? data.totalSteps
+      : (Array.isArray(data.steps) ? serverOff + data.steps.length : 0);
+    ws.__serverStepsOffset = serverOff;
+    ws.__loadedStepsOffset = serverOff;
+    ws.__totalSteps = total;
+    ws.__hasMoreSteps = hasMore;
+    if (ws.__cascadeId) {
+      setStepsWindowState(ws.__cascadeId, {
+        serverOffset: serverOff,
+        loadedOffset: serverOff,
+        totalSteps: total,
+        hasMore,
+        loading: false,
+      });
+    }
+    ws.__steps = data.steps || ws.__steps || null;
+    ws.__messages = data.messages || ws.__messages || null;
+    return true;
+  }
+
   if (data.delta) {
     const prevSteps = ws.__steps;
     const prevMsgs = ws.__messages;
@@ -1413,9 +1777,30 @@ function applyStreamDelta(ws, data) {
     }
 
     if (typeof data.stepsFrom === "number") {
-      if (!prevSteps || data.stepsFrom > prevSteps.length) return false;
-      const rebuilt = prevSteps.slice(0, data.stepsFrom).concat(data.steps || []);
-      data.steps = typeof data.totalSteps === "number" ? rebuilt.slice(0, data.totalSteps) : rebuilt;
+      if (!prevSteps) return false;
+      const serverOff = typeof data.stepsOffset === "number" ? data.stepsOffset : (ws.__serverStepsOffset || 0);
+      const loadedOff = ws.__loadedStepsOffset || 0;
+      let localFrom = (serverOff - loadedOff) + data.stepsFrom;
+      if (
+        localFrom > prevSteps.length &&
+        serverOff > 0 &&
+        data.stepsFrom >= loadedOff &&
+        (data.stepsFrom - loadedOff) <= prevSteps.length
+      ) {
+        localFrom = data.stepsFrom - loadedOff;
+      }
+      if (localFrom < 0 || localFrom > prevSteps.length) return false;
+      const rebuilt = prevSteps.slice(0, localFrom).concat(data.steps || []);
+      if (typeof data.totalSteps === "number") {
+        const expectedLen = Math.max(0, data.totalSteps - loadedOff);
+        data.steps = rebuilt.slice(0, expectedLen);
+        ws.__totalSteps = data.totalSteps;
+        if (ws.__cascadeId) {
+          setStepsWindowState(ws.__cascadeId, { totalSteps: data.totalSteps });
+        }
+      } else {
+        data.steps = rebuilt;
+      }
     }
   }
   ws.__steps = data.steps || ws.__steps || null;
@@ -1445,18 +1830,143 @@ function resolveLiveTranslatedText(raw) {
   return (typeof translated === "string" && translated.trim()) ? translated.trim() : raw;
 }
 
-function saveStreamResumeState(cascadeId, rev, steps, messages) {
+function saveStreamResumeState(cascadeId, rev, steps, messages, windowMeta) {
   if (!cascadeId || typeof rev !== "number" || rev <= 0) return;
   if (streamResumeCache.has(cascadeId)) streamResumeCache.delete(cascadeId);
-  streamResumeCache.set(cascadeId, { rev, steps, messages });
+  const meta = windowMeta || getStepsWindowState(cascadeId) || {};
+  streamResumeCache.set(cascadeId, {
+    rev,
+    steps,
+    messages,
+    serverOffset: Number(meta.serverOffset) || 0,
+    loadedOffset: Number(meta.loadedOffset) || 0,
+    totalSteps: Number(meta.totalSteps) || 0,
+    hasMore: Boolean(meta.hasMore),
+  });
   if (streamResumeCache.size > MAX_STREAM_RESUME_CACHE) {
     const oldestKey = streamResumeCache.keys().next().value;
     if (oldestKey) streamResumeCache.delete(oldestKey);
   }
 }
 
-async function connectStreamWs(cascadeId) {
-  if (activeWs && activeWs.__cascadeId === cascadeId && (activeWs.readyState === WebSocket.OPEN || activeWs.readyState === WebSocket.CONNECTING)) {
+async function loadEarlierSteps(cascadeId) {
+  if (!cascadeId || cascadeId !== activeCascadeId) return;
+  const win = getStepsWindowState(cascadeId);
+  if (!win || win.loading || !win.hasMore || win.loadedOffset <= 0) return;
+  const streamEl = document.getElementById("messages-stream");
+  if (!streamEl) return;
+
+  const pageSize = 120;
+  const nextOffset = Math.max(0, win.loadedOffset - pageSize);
+  const reqLimit = win.loadedOffset - nextOffset;
+  if (reqLimit <= 0) return;
+
+  setStepsWindowState(cascadeId, { loading: true });
+  updateLoadEarlierStepsBanner(streamEl, cascadeId);
+
+  try {
+    const resp = await fetch(
+      `/gateway/cascade/steps?cascadeId=${encodeURIComponent(cascadeId)}&offset=${nextOffset}&limit=${reqLimit}`,
+      { credentials: "same-origin" }
+    );
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    const payload = await resp.json();
+    if (activeCascadeId !== cascadeId) return;
+    const earlierSteps = Array.isArray(payload.steps) ? payload.steps : [];
+    const curSteps = (activeWs && activeWs.__cascadeId === cascadeId && Array.isArray(activeWs.__steps))
+      ? activeWs.__steps
+      : (getSessionStepsCache(cascadeId)?.steps || []);
+    const mergedSteps = earlierSteps.concat(curSteps);
+    const resolvedOffset = typeof payload.offset === "number" ? payload.offset : nextOffset;
+    const resolvedHasMore = typeof payload.hasMore === "boolean" ? payload.hasMore : resolvedOffset > 0;
+    const resolvedTotal = typeof payload.totalSteps === "number" ? payload.totalSteps : Math.max(win.totalSteps || 0, resolvedOffset + mergedSteps.length);
+
+    const updatedWin = setStepsWindowState(cascadeId, {
+      loadedOffset: resolvedOffset,
+      hasMore: resolvedHasMore,
+      totalSteps: resolvedTotal,
+      loading: false,
+    });
+    if (activeWs && activeWs.__cascadeId === cascadeId) {
+      activeWs.__steps = mergedSteps;
+      activeWs.__loadedStepsOffset = resolvedOffset;
+      activeWs.__hasMoreSteps = resolvedHasMore;
+      activeWs.__totalSteps = resolvedTotal;
+    }
+    const cachedResume = streamResumeCache.get(cascadeId);
+    if (cachedResume) {
+      saveStreamResumeState(cascadeId, cachedResume.rev, mergedSteps, cachedResume.messages, updatedWin);
+    }
+
+    const prevScrollHeight = streamEl.scrollHeight;
+    const prevScrollTop = streamEl.scrollTop;
+    const isRunning = isCascadeRunning(cascadeId);
+    renderMessages(mergedSteps, isRunning, { preserveScrollOnPrepend: true });
+    const deltaH = streamEl.scrollHeight - prevScrollHeight;
+    if (deltaH > 0) {
+      markProgrammaticStreamScroll(240);
+      streamEl.scrollTop = prevScrollTop + deltaH;
+    }
+  } catch (err) {
+    setStepsWindowState(cascadeId, { loading: false });
+    updateLoadEarlierStepsBanner(streamEl, cascadeId);
+    if (typeof showToast === "function") {
+      const msg = typeof t === "function" ? t("加载更早步骤失败") : "加载更早步骤失败";
+      showToast(`${msg}: ${err?.message || ""}`, 2800);
+    }
+  }
+}
+
+function buildLoadEarlierStepsBannerEl(cascadeId) {
+  const win = getStepsWindowState(cascadeId);
+  if (!win || !win.hasMore || win.loadedOffset <= 0) return null;
+  const remaining = win.loadedOffset;
+  const label = win.loading
+    ? (typeof t === "function" ? t("正在加载更早的步骤…") : "正在加载更早的步骤…")
+    : (typeof t === "function" ? t(`加载更早的 ${remaining} 步`) : `加载更早的 ${remaining} 步`);
+  const wrap = document.createElement("div");
+  wrap.id = "load-earlier-steps-banner";
+  wrap.className = "load-earlier-steps-banner";
+  wrap.innerHTML = `<button type="button" class="load-earlier-steps-btn"${win.loading ? " disabled" : ""}>${escapeHtml(label)}</button>`;
+  const btn = wrap.querySelector("button");
+  if (btn) {
+    btn.addEventListener("click", () => loadEarlierSteps(cascadeId));
+  }
+  return wrap;
+}
+
+function updateLoadEarlierStepsBanner(streamEl, cascadeId) {
+  if (!streamEl) return;
+  const existing = streamEl.querySelector("#load-earlier-steps-banner");
+  const win = getStepsWindowState(cascadeId);
+  if (!win || !win.hasMore || win.loadedOffset <= 0) {
+    if (existing) existing.remove();
+    return;
+  }
+  const remaining = win.loadedOffset;
+  const label = win.loading
+    ? (typeof t === "function" ? t("正在加载更早的步骤…") : "正在加载更早的步骤…")
+    : (typeof t === "function" ? t(`加载更早的 ${remaining} 步`) : `加载更早的 ${remaining} 步`);
+  if (existing) {
+    const btn = existing.querySelector("button");
+    if (btn) {
+      btn.disabled = Boolean(win.loading);
+      btn.textContent = label;
+    }
+    if (streamEl.firstElementChild !== existing) {
+      streamEl.prepend(existing);
+    }
+  } else {
+    const el = buildLoadEarlierStepsBannerEl(cascadeId);
+    if (el) streamEl.prepend(el);
+  }
+}
+
+async function connectStreamWs(cascadeId, opts = {}) {
+  const forceFresh = Boolean(opts && opts.forceFresh);
+  if (forceFresh) {
+    streamResumeCache.delete(cascadeId);
+  } else if (activeWs && activeWs.__cascadeId === cascadeId && (activeWs.readyState === WebSocket.OPEN || activeWs.readyState === WebSocket.CONNECTING)) {
     return;
   }
   const mySeq = ++streamWsSeq;
@@ -1464,7 +1974,7 @@ async function connectStreamWs(cascadeId) {
 
   const proto = location.protocol === "https:" ? "wss:" : "ws:";
   const webLangTag = window.AIAssist?.getTargetLangTag?.() || navigator.language || "";
-  let wsUrl = `${proto}//${location.host}/gateway/cascade/stream?cascadeId=${encodeURIComponent(cascadeId)}&delta=1&messages=0`;
+  let wsUrl = `${proto}//${location.host}/gateway/cascade/stream?cascadeId=${encodeURIComponent(cascadeId)}&delta=1&messages=0&paged=1`;
   if (webLangTag) {
     wsUrl += `&lang=${encodeURIComponent(webLangTag)}`;
   }
@@ -1494,6 +2004,17 @@ async function connectStreamWs(cascadeId) {
     if (resumeState && resumeState.rev > 0) {
       ws.__steps = resumeState.steps || null;
       ws.__messages = resumeState.messages || null;
+      ws.__serverStepsOffset = Number(resumeState.serverOffset) || 0;
+      ws.__loadedStepsOffset = Number(resumeState.loadedOffset) || 0;
+      ws.__totalSteps = Number(resumeState.totalSteps) || 0;
+      ws.__hasMoreSteps = Boolean(resumeState.hasMore);
+      setStepsWindowState(cascadeId, {
+        serverOffset: ws.__serverStepsOffset,
+        loadedOffset: ws.__loadedStepsOffset,
+        totalSteps: ws.__totalSteps,
+        hasMore: ws.__hasMoreSteps,
+        loading: false,
+      });
     }
     activeWs = ws;
 
@@ -1542,6 +2063,9 @@ async function connectStreamWs(cascadeId) {
         if (data.contextMeter && typeof updateContextMeterUI === "function") {
           updateContextMeterUI(data.contextMeter, isRunning, hasPending);
         }
+        if (data.turnOutline && typeof window.MgyTurnOutline?.update === "function") {
+          window.MgyTurnOutline.update(cascadeId, data.turnOutline);
+        }
 
         if (typeof data.canProceed === "boolean") {
           currentCanProceed = data.canProceed && !isRunning;
@@ -1564,8 +2088,10 @@ async function connectStreamWs(cascadeId) {
           window.V233?.checkWorkspaceTrust?.(cascadeId, data.workspaceUri);
         }
 
-        if (data.title && document.getElementById("header-title")) {
-          document.getElementById("header-title").textContent = data.title;
+        const chatTitleEl = document.getElementById("chat-title-text");
+        if (data.title && chatTitleEl) {
+          chatTitleEl.setAttribute("data-i18n-skip", "1");
+          chatTitleEl.textContent = data.title;
         }
 
         if (data.isScheduledTask) {
@@ -1657,7 +2183,7 @@ async function loadChat(cascadeId, isBackgroundPoll = false) {
   if (!isBackgroundPoll && (!streamEl.children.length || streamEl.querySelector(".loading-state"))) {
     streamEl.innerHTML = `
       <div class="loading-state">
-        <div class="spinner"></div>
+        <div class="ios-spinner"></div>
         <p>正在同步会话历史与步骤...</p>
       </div>
     `;
@@ -1667,6 +2193,13 @@ async function loadChat(cascadeId, isBackgroundPoll = false) {
     const data = await rpc("GetCascadeTrajectory", { cascadeId });
     const traj = data.trajectory || {};
     const steps = traj.steps || [];
+    setStepsWindowState(cascadeId, {
+      serverOffset: 0,
+      loadedOffset: 0,
+      totalSteps: steps.length,
+      hasMore: false,
+      loading: false,
+    });
 
     const trajSidecar = traj.metadata?.sourceMetadata?.sidecar;
     if (trajSidecar && !traj.metadata?.parentConversationId) {
@@ -1688,8 +2221,10 @@ async function loadChat(cascadeId, isBackgroundPoll = false) {
     const wsUri = traj.workspaceUris?.[0] || "";
 
     const dynamicTitle = formatConversationTitle(traj.annotations, traj.summary, "");
-    if (dynamicTitle && document.getElementById("header-title")) {
-      document.getElementById("header-title").textContent = dynamicTitle;
+    const chatTitleEl = document.getElementById("chat-title-text");
+    if (dynamicTitle && chatTitleEl) {
+      chatTitleEl.setAttribute("data-i18n-skip", "1");
+      chatTitleEl.textContent = dynamicTitle;
     }
 
     updateChatControls(isRunning, wsUri);
@@ -1742,6 +2277,9 @@ async function loadChat(cascadeId, isBackgroundPoll = false) {
             if (info.contextMeter && typeof updateContextMeterUI === "function") {
               updateContextMeterUI(info.contextMeter, liveRunning, liveHasPending);
             }
+            if (info.turnOutline && typeof window.MgyTurnOutline?.update === "function") {
+              window.MgyTurnOutline.update(cascadeId, info.turnOutline);
+            }
             currentCanProceed = !!info.canProceed && !liveRunning;
             currentProceedArtifactUri = info.proceedArtifactUri || null;
             updateProceedButton(currentCanProceed);
@@ -1764,11 +2302,19 @@ async function loadChat(cascadeId, isBackgroundPoll = false) {
     }
   } catch (err) {
     if (!isBackgroundPoll && (!streamEl.children.length || streamEl.querySelector(".loading-state"))) {
-      streamEl.innerHTML = `
-        <div class="loading-state">
-          <p style="color: var(--status-error);">加载会话失败: ${escapeHtml(err.message)}</p>
-        </div>
-      `;
+      if (window.ErrorDiagnostics?.renderErrorStateHtml) {
+        streamEl.innerHTML = window.ErrorDiagnostics.renderErrorStateHtml(err, {
+          action: "loadChat",
+          retryFn: "loadChat(activeCascadeId, false)",
+          showNewSession: true
+        });
+      } else {
+        streamEl.innerHTML = `
+          <div class="loading-state">
+            <p style="color: var(--status-error);">加载会话失败: ${escapeHtml(err.message)}</p>
+          </div>
+        `;
+      }
     }
   }
 }
@@ -1937,6 +2483,7 @@ function getDesktopUiLangWeb() {
   if (window.I18n?.isZhHant?.()) return "zh-Hant";
   if (window.I18n?.isZhHans?.()) return "zh";
   if (window.I18n?.isJa?.()) return "ja";
+  if (window.I18n?.isTr?.()) return "tr";
   return "en";
 }
 
@@ -1961,17 +2508,20 @@ function shortThinkingDurationWeb(raw) {
 function formatThinkingTitleWeb(duration, isRunning) {
   const lang = getDesktopUiLangWeb();
   if (isRunning) {
+    if (lang === "tr") return "Düşünüyor...";
     return lang === "en" ? "Thinking..." : "思考中...";
   }
   const dur = shortThinkingDurationWeb(duration);
   if (dur) {
     if (lang === "zh" || lang === "zh-Hant") return `已思考 ${dur}`;
     if (lang === "ja") return `${dur} 思考`;
+    if (lang === "tr") return `${dur} düşündü`;
     return `Thought for ${dur}`;
   }
   if (lang === "zh-Hant") return "思考過程";
   if (lang === "zh") return "思考过程";
   if (lang === "ja") return "思考プロセス";
+  if (lang === "tr") return "Düşünce Süreci";
   return "Thought Process";
 }
 
@@ -1981,31 +2531,32 @@ function localizeDesktopPrefixWeb(raw) {
   if (!p || lang === "en") return p;
   const hant = lang === "zh-Hant";
   const zh = lang === "zh";
+  const tr = lang === "tr";
   switch (p.toLowerCase()) {
-    case "analyzed": return hant ? "已分析" : (zh ? "已分析" : "分析済み");
-    case "analyzing": return hant ? "正在分析" : (zh ? "正在分析" : "分析中");
-    case "read": return hant ? "已讀取" : (zh ? "已读取" : "読み取り済み");
-    case "reading": return hant ? "正在讀取" : (zh ? "正在读取" : "読み取り中");
-    case "edited": return hant ? "已編輯" : (zh ? "已编辑" : "編集済み");
-    case "editing": return hant ? "正在編輯" : (zh ? "正在编辑" : "編集中");
-    case "created": return hant ? "已建立" : (zh ? "已创建" : "作成済み");
-    case "creating": return hant ? "正在建立" : (zh ? "正在创建" : "作成中");
-    case "deleted": return hant ? "已刪除" : (zh ? "已删除" : "削除済み");
-    case "deleting": return hant ? "正在刪除" : (zh ? "正在删除" : "削除中");
-    case "ran": return hant ? "已執行" : (zh ? "已运行" : "実行済み");
-    case "running": return hant ? "正在執行" : (zh ? "正在运行" : "実行中");
-    case "run": return hant ? "執行" : (zh ? "运行" : "実行");
-    case "searched": return hant ? "已搜尋" : (zh ? "已搜索" : "検索済み");
-    case "searching": return hant ? "正在搜尋" : (zh ? "正在搜索" : "検索中");
-    case "listed": return hant ? "已瀏覽" : (zh ? "已浏览" : "一覧取得済み");
-    case "listing": return hant ? "正在瀏覽" : (zh ? "正在浏览" : "一覧取得中");
-    case "rejected": return hant ? "已拒絕" : (zh ? "已拒绝" : "拒否済み");
-    case "canceled": return hant ? "已取消" : (zh ? "已取消" : "キャンセル済み");
-    case "interrupted": return hant ? "已中斷" : (zh ? "已中断" : "中断");
-    case "errored": return hant ? "執行出錯" : (zh ? "执行出错" : "エラー");
-    case "canceled edit to": return hant ? "已取消編輯" : (zh ? "已取消编辑" : "編集キャンセル");
-    case "canceled creation of": return hant ? "已取消建立" : (zh ? "已取消创建" : "作成キャンセル");
-    case "canceled deletion of": return hant ? "已取消刪除" : (zh ? "已取消删除" : "削除キャンセル");
+    case "analyzed": return hant ? "已分析" : (zh ? "已分析" : (tr ? "İncelendi" : "分析済み"));
+    case "analyzing": return hant ? "正在分析" : (zh ? "正在分析" : (tr ? "İnceleniyor" : "分析中"));
+    case "read": return hant ? "已讀取" : (zh ? "已读取" : (tr ? "Okundu" : "読み取り済み"));
+    case "reading": return hant ? "正在讀取" : (zh ? "正在读取" : (tr ? "Okunuyor" : "読み取り中"));
+    case "edited": return hant ? "已編輯" : (zh ? "已编辑" : (tr ? "Düzenlendi" : "編集済み"));
+    case "editing": return hant ? "正在編輯" : (zh ? "正在编辑" : (tr ? "Düzenleniyor" : "編集中"));
+    case "created": return hant ? "已建立" : (zh ? "已创建" : (tr ? "Oluşturuldu" : "作成済み"));
+    case "creating": return hant ? "正在建立" : (zh ? "正在创建" : (tr ? "Oluşturuluyor" : "作成中"));
+    case "deleted": return hant ? "已刪除" : (zh ? "已删除" : (tr ? "Silindi" : "削除済み"));
+    case "deleting": return hant ? "正在刪除" : (zh ? "正在删除" : (tr ? "Siliniyor" : "削除中"));
+    case "ran": return hant ? "已執行" : (zh ? "已运行" : (tr ? "Çalıştırıldı" : "実行済み"));
+    case "running": return hant ? "正在執行" : (zh ? "正在运行" : (tr ? "Çalıştırılıyor" : "実行中"));
+    case "run": return hant ? "執行" : (zh ? "运行" : (tr ? "Çalıştır" : "実行"));
+    case "searched": return hant ? "已搜尋" : (zh ? "已搜索" : (tr ? "Arandı" : "検索済み"));
+    case "searching": return hant ? "正在搜尋" : (zh ? "正在搜索" : (tr ? "Aranıyor" : "検索中"));
+    case "listed": return hant ? "已瀏覽" : (zh ? "已浏览" : (tr ? "Listelendi" : "一覧取得済み"));
+    case "listing": return hant ? "正在瀏覽" : (zh ? "正在浏览" : (tr ? "Listeleniyor" : "一覧取得中"));
+    case "rejected": return hant ? "已拒絕" : (zh ? "已拒绝" : (tr ? "Reddedildi" : "拒否済み"));
+    case "canceled": return hant ? "已取消" : (zh ? "已取消" : (tr ? "İptal edildi" : "キャンセル済み"));
+    case "interrupted": return hant ? "已中斷" : (zh ? "已中断" : (tr ? "Kesildi" : "中断"));
+    case "errored": return hant ? "執行出錯" : (zh ? "执行出错" : (tr ? "Hata" : "エラー"));
+    case "canceled edit to": return hant ? "已取消編輯" : (zh ? "已取消编辑" : (tr ? "Düzenleme iptal" : "編集キャンセル"));
+    case "canceled creation of": return hant ? "已取消建立" : (zh ? "已取消创建" : (tr ? "Oluşturma iptal" : "作成キャンセル"));
+    case "canceled deletion of": return hant ? "已取消刪除" : (zh ? "已取消删除" : (tr ? "Silme iptal" : "削除キャンセル"));
     default: return p;
   }
 }
@@ -2382,7 +2933,7 @@ function formatDesktopCompletedSummaryWeb(item) {
     if (thinkSteps.length > 0 || (item?.thinking || "").trim()) {
       return formatThinkingTitleWeb(lastDur, false);
     }
-    return (lang === "zh" || lang === "zh-Hant") ? "已完成" : (lang === "ja" ? "完了" : "Done");
+    return (lang === "zh" || lang === "zh-Hant") ? "已完成" : (lang === "ja" ? "完了" : (lang === "tr" ? "Tamamlandı" : "Done"));
   }
 
   let exploredCount = 0;
@@ -2426,6 +2977,7 @@ function formatDesktopCompletedSummaryWeb(item) {
     if (lang === "zh-Hant") return files > 0 ? "檔案" : (arts > 0 ? "文件" : "");
     if (lang === "zh") return files > 0 ? "文件" : (arts > 0 ? "文档" : "");
     if (lang === "ja") return files > 0 ? "ファイル" : (arts > 0 ? "ドキュメント" : "");
+    if (lang === "tr") return files > 0 ? "dosya" : (arts > 0 ? "artifact" : "");
     if (files > 0) return (files + arts) === 1 ? "file" : "files";
     if (arts > 0) return arts === 1 ? "artifact" : "artifacts";
     return "";
@@ -2437,12 +2989,14 @@ function formatDesktopCompletedSummaryWeb(item) {
     if (lang === "zh-Hant") parts.push(n ? `已瀏覽${n}` : "已探索");
     else if (lang === "zh") parts.push(n ? `已浏览${n}` : "已探索");
     else if (lang === "ja") parts.push(n ? `${n}を調査` : "調査済み");
+    else if (lang === "tr") parts.push(n ? (n === "dosya" ? "Dosya incelendi" : "Artifact incelendi") : "İncelendi");
     else parts.push(n ? `Explored ${n}` : "Explored");
   }
   if (terminalCount > 0) {
     if (lang === "zh-Hant") parts.push(parts.length === 0 ? "已執行命令" : "執行命令");
     else if (lang === "zh") parts.push(parts.length === 0 ? "已运行命令" : "运行命令");
     else if (lang === "ja") parts.push("コマンドを実行");
+    else if (lang === "tr") parts.push(parts.length === 0 ? "Komut çalıştırıldı" : "komut çalıştırıldı");
     else parts.push(`${parts.length === 0 ? "Ran" : "ran"} ${terminalCount === 1 ? "command" : "commands"}`);
   }
   if (editCount > 0) {
@@ -2455,6 +3009,9 @@ function formatDesktopCompletedSummaryWeb(item) {
       parts.push(n ? `${v}${n}` : `${v}文件`);
     } else if (lang === "ja") {
       parts.push(n ? `${n}を編集` : "ファイルを編集");
+    } else if (lang === "tr") {
+      const cap = parts.length === 0;
+      parts.push(n ? `${cap ? (n === "dosya" ? "Dosya" : "Artifact") : n} düzenlendi` : (cap ? "Dosya düzenlendi" : "dosya düzenlendi"));
     } else {
       const v = parts.length === 0 ? "Edited" : "edited";
       parts.push(n ? `${v} ${n}` : `${v} files`);
@@ -2467,6 +3024,7 @@ function formatDesktopCompletedSummaryWeb(item) {
   if (lang === "zh-Hant") return `已完成 ${toolSteps.length} 項操作`;
   if (lang === "zh") return `已完成 ${toolSteps.length} 项操作`;
   if (lang === "ja") return `${toolSteps.length} 件の操作を完了`;
+  if (lang === "tr") return `${toolSteps.length} işlem tamamlandı`;
   return toolSteps.length === 1 ? "Completed 1 action" : `Completed ${toolSteps.length} actions`;
 }
 
@@ -2542,7 +3100,7 @@ function buildDesktopTimelineHtml(item) {
         ? `${s.numResults} 筆結果`
         : (lang === "zh"
             ? `${s.numResults} 条结果`
-            : (lang === "ja" ? `${s.numResults} 件` : (s.numResults === 1 ? "1 result" : `${s.numResults} results`)));
+            : (lang === "ja" ? `${s.numResults} 件` : (lang === "tr" ? `${s.numResults} sonuç` : (s.numResults === 1 ? "1 result" : `${s.numResults} results`))));
       bodyParts += `<span class="desktop-results-pill">${escapeHtml(badge)}</span>`;
     }
     if (isError) {
@@ -2562,6 +3120,7 @@ function buildDesktopTimelineHtml(item) {
         ? `<div class="desktop-terminal-hidden">${escapeHtml(
             (lang === "zh" || lang === "zh-Hant") ? `…（上方已省略 ${s.numLinesAbove} 行）`
               : lang === "ja" ? `…（上部の ${s.numLinesAbove} 行を省略）`
+              : lang === "tr" ? `… (yukarıdaki ${s.numLinesAbove} satır gizlendi)`
               : `… (${s.numLinesAbove} ${s.numLinesAbove === 1 ? "line" : "lines"} above hidden)`
           )}</div>`
         : "";
@@ -2612,7 +3171,7 @@ function buildDesktopTimelineHtml(item) {
   return `<div class="desktop-step-timeline">${rows}</div>`;
 }
 
-function groupSteps(steps) {
+function groupSteps(steps, baseOffset = 0) {
   if (!steps || !steps.length) return [];
 
   const items = [];
@@ -2659,14 +3218,15 @@ function groupSteps(steps) {
   }
 
   for (let i = 0; i < steps.length; i++) {
+    const absIdx = baseOffset + i;
     const s = steps[i];
     const type = s.type || "";
     const toolName = extractToolNameFromRawStep(s);
 
     if (toolName === "update_steps") {
-      const parsedPlan = extractStepPlanFromRawStep(s, i);
+      const parsedPlan = extractStepPlanFromRawStep(s, absIdx);
       if (parsedPlan) {
-        if (turnPlanAnchorIdx < 0) turnPlanAnchorIdx = i;
+        if (turnPlanAnchorIdx < 0) turnPlanAnchorIdx = absIdx;
         parsedPlan.anchorStepIndex = turnPlanAnchorIdx;
         turnPlan = parsedPlan;
       }
@@ -2722,8 +3282,8 @@ function groupSteps(steps) {
         if (isScheduledPrompt) markedScheduledPrompt = true;
         items.push({
           type: "user",
-          id: `item-user-${i}`,
-          index: i,
+          id: `item-user-${absIdx}`,
+          index: absIdx,
           text: userText,
           slashCommands: slashCommands,
           media: mediaList,
@@ -2746,9 +3306,9 @@ function groupSteps(steps) {
         if (!currentBatch) {
           currentBatch = {
             type: "tools",
-            id: `item-tools-${i}`,
-            index: i,
-            startIndex: i,
+            id: `item-tools-${absIdx}`,
+            index: absIdx,
+            startIndex: absIdx,
             steps: [],
             toolNames: [],
             thinking: "",
@@ -2757,13 +3317,13 @@ function groupSteps(steps) {
             startedAt: ""
           };
         } else {
-          currentBatch.index = i;
+          currentBatch.index = absIdx;
         }
         currentBatch.thinking = currentBatch.thinking ? `${currentBatch.thinking}\n\n${thinking}` : thinking;
         if (p.thinkingDuration) currentBatch.thinkingDuration = p.thinkingDuration;
         currentBatch.steps.push({
           kind: "thinking",
-          stepIndex: i,
+          stepIndex: absIdx,
           name: "thinking",
           text: thinking,
           duration: p.thinkingDuration || "",
@@ -2780,8 +3340,8 @@ function groupSteps(steps) {
         const artList = s.artifacts ? [...s.artifacts] : [];
         items.push({
           type: "agent",
-          id: `item-agent-${i}`,
-          index: i,
+          id: `item-agent-${absIdx}`,
+          index: absIdx,
           text: resp,
           thinking: "",
           artifacts: artList,
@@ -2817,7 +3377,7 @@ function groupSteps(steps) {
             items.push({
               type: "subagent",
               id: `item-subagent-${sub.conversationId}`,
-              index: i,
+              index: absIdx,
               sub,
               step: s
             });
@@ -2839,8 +3399,8 @@ function groupSteps(steps) {
       }
       items.push({
         type: "workflow",
-        id: `item-workflow-${i}`,
-        index: i,
+        id: `item-workflow-${absIdx}`,
+        index: absIdx,
         workflow: wfData || {},
         step: s
       });
@@ -2886,8 +3446,8 @@ function groupSteps(steps) {
         errLower.includes("context_overflow");
       items.push({
         type: "error",
-        id: `item-error-${i}`,
-        index: i,
+        id: `item-error-${absIdx}`,
+        index: absIdx,
         text: errText,
         isOverflow: isOverflow,
         step: s
@@ -2903,16 +3463,16 @@ function groupSteps(steps) {
       }
       continue;
     } else if (type.startsWith("CORTEX_STEP_TYPE_") && type !== "CORTEX_STEP_TYPE_SYSTEM_MESSAGE") {
-      const parsed = parseDesktopToolStepWeb(s, i);
+      const parsed = parseDesktopToolStepWeb(s, absIdx);
       if (!parsed) continue;
 
       if (!currentBatch) {
         if (!pendingToolsStartedAt) pendingToolsStartedAt = stepCreatedTimestampWeb(s);
         currentBatch = {
           type: "tools",
-          id: `item-tools-${i}`,
-          index: i,
-          startIndex: i,
+          id: `item-tools-${absIdx}`,
+          index: absIdx,
+          startIndex: absIdx,
           steps: [],
           toolNames: [],
           thinking: "",
@@ -2921,7 +3481,7 @@ function groupSteps(steps) {
           startedAt: ""
         };
       } else {
-        currentBatch.index = i;
+        currentBatch.index = absIdx;
       }
 
       currentBatch.steps.push(parsed);
@@ -3186,14 +3746,15 @@ function buildStepPlanCardHtml(plan, isActivePlan) {
   const isZhHantLang = window.I18n?.isZhHant?.();
   const isZhHansLang = window.I18n?.isZhHans?.();
   const isJapanese = typeof isJa === "function" && isJa();
+  const isTurkish = window.I18n?.isTr?.();
   if (total > 0) {
-    parts.push((isZhHantLang || isZhHansLang) ? `${done}/${total} 步` : (isJapanese ? `${done}/${total} ステップ` : `${done}/${total} steps`));
+    parts.push((isZhHantLang || isZhHansLang) ? `${done}/${total} 步` : (isJapanese ? `${done}/${total} ステップ` : (isTurkish ? `${done}/${total} adım` : `${done}/${total} steps`)));
   }
   if (failed > 0) {
-    parts.push(isZhHantLang ? `${failed} 失敗` : (isZhHansLang ? `${failed} 失败` : (isJapanese ? `${failed} 失敗` : `${failed} failed`)));
+    parts.push(isZhHantLang ? `${failed} 失敗` : (isZhHansLang ? `${failed} 失败` : (isJapanese ? `${failed} 失敗` : (isTurkish ? `${failed} başarısız` : `${failed} failed`))));
   }
   if (skipped > 0) {
-    parts.push(isZhHantLang ? `${skipped} 略過` : (isZhHansLang ? `${skipped} 跳过` : (isJapanese ? `${skipped} スキップ` : `${skipped} skipped`)));
+    parts.push(isZhHantLang ? `${skipped} 略過` : (isZhHansLang ? `${skipped} 跳过` : (isJapanese ? `${skipped} スキップ` : (isTurkish ? `${skipped} atlandı` : `${skipped} skipped`))));
   }
   const label = parts.join(" · ");
   return `
@@ -3271,6 +3832,10 @@ function generateItemHtml(item, isRunning, isLastItem, isActivePlan = false) {
     const badgeText = (attemptCount && maxAttempts)
       ? `ERROR · 尝试 ${attemptCount}/${maxAttempts}`
       : (attemptCount > 1 ? `ERROR · 重试 ${attemptCount} 次` : "error");
+    const guidedErr = window.ErrorDiagnostics?.diagnoseChatBubbleError?.(item.errorKind, item.text);
+    if (guidedErr && window.ErrorDiagnostics?.renderGuidedBubbleCardHtml) {
+      return window.ErrorDiagnostics.renderGuidedBubbleCardHtml(guidedErr, badgeText, item.text);
+    }
     const titleText = (attemptCount > 1)
       ? `执行遇到错误 (已重试 ${attemptCount} 次)`
       : "执行遇到错误";
@@ -3387,24 +3952,7 @@ function generateItemHtml(item, isRunning, isLastItem, isActivePlan = false) {
     }
     const runningLabel = typeof t === "function" ? t("执行中...") : "执行中...";
     const bodyHtml = item.text ? getCachedMarkdown(item.text, { streaming: !!(isRunning && isLastItem) }) : `<span style="color:var(--text-muted);">${escapeHtml(runningLabel)}</span>`;
-    let artifactsHtml = "";
-    if (Array.isArray(item.artifacts) && item.artifacts.length > 0) {
-      artifactsHtml = `<div class="message-artifact-cards">` +
-        item.artifacts.map(art => {
-          const title = escapeHtml(art.title || (typeof t === "function" ? t("文档详情") : "文档详情"));
-          const summary = art.summary ? `<div class="artifact-card-summary" data-i18n-skip="1">${escapeHtml(art.summary)}</div>` : "";
-          const uriAttr = escapeHtml(art.uri || "");
-          return `
-            <div class="artifact-preview-card" data-uri="${uriAttr}" data-title="${title}">
-              <div class="artifact-card-header">
-                <span class="artifact-card-icon">📄</span>
-                <span class="artifact-card-title" data-i18n-skip="1">${title}</span>
-              </div>
-              ${summary}
-            </div>
-          `;
-        }).join("") + `</div>`;
-    }
+    const artifactsHtml = buildAgentArtifactsHtml(item.artifacts);
     return `
       <div class="bubble-col">
         <div class="bubble markdown-body">
@@ -3450,6 +3998,31 @@ function generateItemHtml(item, isRunning, isLastItem, isActivePlan = false) {
   }
 
   return "";
+}
+
+function buildAgentArtifactsSig(artifacts) {
+  if (!Array.isArray(artifacts) || artifacts.length === 0) return "";
+  return artifacts.map(a => `${a.uri || ""}|${a.title || ""}|${a.summary || ""}`).join("\n");
+}
+
+function buildAgentArtifactsHtml(artifacts) {
+  if (!Array.isArray(artifacts) || artifacts.length === 0) return "";
+  const sigAttr = escapeHtml(buildAgentArtifactsSig(artifacts));
+  return `<div class="message-artifact-cards" data-art-sig="${sigAttr}">` +
+    artifacts.map(art => {
+      const title = escapeHtml(art.title || (typeof t === "function" ? t("文档详情") : "文档详情"));
+      const summary = art.summary ? `<div class="artifact-card-summary" data-i18n-skip="1">${escapeHtml(art.summary)}</div>` : "";
+      const uriAttr = escapeHtml(art.uri || "");
+      return `
+        <div class="artifact-preview-card" data-uri="${uriAttr}" data-title="${title}">
+          <div class="artifact-card-header">
+            <span class="artifact-card-icon">📄</span>
+            <span class="artifact-card-title" data-i18n-skip="1">${title}</span>
+          </div>
+          ${summary}
+        </div>
+      `;
+    }).join("") + `</div>`;
 }
 
 function patchAgentBodyHtml(bodyEl, bodyHtml) {
@@ -3520,7 +4093,94 @@ function scheduleRenderMessages(steps, isRunning = false) {
   }
 }
 
-function renderMessages(steps, isRunning = false) {
+const LATEX_TRIGGER_RE = /\$\$|\\\[|\\\(|(?:^|[^\\$])\$(?!\s)(?=[^$\n]*[\\^_{}=<>+\-*/a-zA-Z])(?![\d,.]+(?:\s|$))[^$\n]{1,180}(?<!\s)\$/;
+let katexLazyLoadPromise = null;
+
+function textLikelyContainsLatex(text) {
+  return typeof text === "string" && text.length >= 3 && LATEX_TRIGGER_RE.test(text);
+}
+
+function ensureKatexLoaded() {
+  if (typeof window === "undefined" || typeof document === "undefined") return Promise.resolve(false);
+  if (window.katex && typeof window.katex.renderToString === "function") return Promise.resolve(true);
+  if (katexLazyLoadPromise) return katexLazyLoadPromise;
+
+  katexLazyLoadPromise = new Promise((resolve) => {
+    if (!document.querySelector('link[data-mgy-katex-css="1"], link[href*="katex.min.css"]')) {
+      const link = document.createElement("link");
+      link.rel = "stylesheet";
+      link.href = "/js/vendor/katex/katex.min.css?v=1";
+      link.setAttribute("data-mgy-katex-css", "1");
+      document.head.appendChild(link);
+    }
+    const loadScript = (src) => new Promise((res) => {
+      const s = document.createElement("script");
+      s.src = src;
+      s.async = true;
+      s.onload = () => res(true);
+      s.onerror = () => res(false);
+      document.head.appendChild(s);
+    });
+    loadScript("/js/vendor/katex/katex.min.js?v=1").then(async (ok) => {
+      if (!ok || !window.katex) {
+        katexLazyLoadPromise = null;
+        resolve(false);
+        return;
+      }
+      await loadScript("/js/vendor/katex/mhchem.min.js?v=1");
+      resolve(true);
+    });
+  }).then((loaded) => {
+    if (loaded) {
+      try {
+        if (typeof markdownCache !== "undefined" && markdownCache && typeof markdownCache.clear === "function") {
+          markdownCache.clear();
+        }
+        if (typeof streamingMdMemo !== "undefined" && streamingMdMemo) {
+          streamingMdMemo.fullPrefix = "";
+          streamingMdMemo.prefixHtml = "";
+        }
+      } catch (_) {}
+      const streamEl = document.getElementById("messages-stream");
+      if (streamEl) {
+        streamEl.querySelectorAll(".message-row").forEach((row) => {
+          if (row.querySelector(".math-display-block:not(.katex-rendered), .math-inline:not(.katex-inline)")) {
+            row.removeAttribute("data-fp");
+          }
+        });
+      }
+      if (activeCascadeId && typeof getSessionStepsCache === "function") {
+        const cached = getSessionStepsCache(activeCascadeId);
+        if (cached && Array.isArray(cached.steps)) {
+          renderMessages(cached.steps, Boolean(cached.isRunning), { preserveScrollOnPrepend: true });
+        }
+      }
+    }
+    return loaded;
+  });
+  return katexLazyLoadPromise;
+}
+window.ensureKatexLoaded = ensureKatexLoaded;
+
+function maybeTriggerKatexLazyLoad(items, streamEl) {
+  if (typeof window === "undefined" || (window.katex && typeof window.katex.renderToString === "function")) return;
+  if (katexLazyLoadPromise) return;
+  if (streamEl && streamEl.querySelector(".math-display-block:not(.katex-rendered), .math-inline:not(.katex-inline)")) {
+    ensureKatexLoaded();
+    return;
+  }
+  for (let i = 0; i < items.length; i++) {
+    const it = items[i];
+    if (it && (textLikelyContainsLatex(it.text) || textLikelyContainsLatex(it.thinking))) {
+      ensureKatexLoaded();
+      return;
+    }
+  }
+}
+
+function renderMessages(steps, isRunning = false, options = null) {
+  const isFromCache = Boolean(options && options.isFromCache);
+  const preserveScrollOnPrepend = Boolean(options && options.preserveScrollOnPrepend);
   const streamEl = document.getElementById("messages-stream");
   if (!streamEl) return;
   initScrollListener();
@@ -3536,11 +4196,15 @@ function renderMessages(steps, isRunning = false) {
     return;
   }
 
+  const winState = getStepsWindowState(activeCascadeId);
+  const baseStepsOffset = winState && winState.loadedOffset > 0 ? winState.loadedOffset : 0;
+  const hasEarlierBanner = Boolean(winState && winState.hasMore && winState.loadedOffset > 0);
+
   if (activeCascadeId) {
-    setSessionStepsCache(activeCascadeId, { steps, isRunning });
+    setSessionStepsCache(activeCascadeId, { steps, isRunning, stepsOffset: baseStepsOffset });
   }
 
-  const items = groupSteps(steps);
+  const items = groupSteps(steps, baseStepsOffset);
   const isLastError = checkLatestMessageIsError(items, isRunning, true);
   updateContinueButton(isLastError);
 
@@ -3579,6 +4243,10 @@ function renderMessages(steps, isRunning = false) {
     // atomic DOM layout operation via DocumentFragment + replaceChildren to eliminate
     // tens of layout reflows and eliminate stuttering.
     const fragment = document.createDocumentFragment();
+    if (hasEarlierBanner) {
+      const bannerEl = buildLoadEarlierStepsBannerEl(activeCascadeId);
+      if (bannerEl) fragment.appendChild(bannerEl);
+    }
     for (let i = 0; i < items.length; i++) {
       const item = items[i];
       const isLastItem = (i === items.length - 1);
@@ -3626,6 +4294,7 @@ function renderMessages(steps, isRunning = false) {
     // Incremental diffing for live streaming updates within the same active session
     const currentChildIds = new Set(items.map(it => it.id));
     currentChildIds.add("agent-thinking-indicator");
+    if (hasEarlierBanner) currentChildIds.add("load-earlier-steps-banner");
 
     // Remove nodes that no longer exist
     Array.from(streamEl.children).forEach(child => {
@@ -3634,6 +4303,11 @@ function renderMessages(steps, isRunning = false) {
         hasDOMChanges = true;
       }
     });
+
+    if (hasEarlierBanner) {
+      updateLoadEarlierStepsBanner(streamEl, activeCascadeId);
+    }
+    const childIdxOffset = hasEarlierBanner && streamEl.firstElementChild?.id === "load-earlier-steps-banner" ? 1 : 0;
 
     for (let i = 0; i < items.length; i++) {
       const item = items[i];
@@ -3661,7 +4335,7 @@ function renderMessages(steps, isRunning = false) {
       let existingEl = document.getElementById(item.id);
       if (existingEl) {
         // Keep DOM child order aligned if step_plan moved above a newer active tools batch
-        const expectedAtI = streamEl.children[i];
+        const expectedAtI = streamEl.children[i + childIdxOffset];
         if (expectedAtI !== existingEl) {
           streamEl.insertBefore(existingEl, expectedAtI || null);
           hasDOMChanges = true;
@@ -3698,6 +4372,22 @@ function renderMessages(steps, isRunning = false) {
 
             const bodyHtml = item.text ? getCachedMarkdown(item.text, { streaming: !!(isRunning && isLastItem) }) : '<span style="color:var(--text-muted);">执行中...</span>';
             patchAgentBodyHtml(bodyEl, bodyHtml);
+
+            const nextArtSig = buildAgentArtifactsSig(item.artifacts);
+            const existingArtifactsEl = bubble.querySelector(".message-artifact-cards");
+            if (nextArtSig) {
+              if (!existingArtifactsEl || existingArtifactsEl.getAttribute("data-art-sig") !== nextArtSig) {
+                const tempArt = document.createElement("div");
+                tempArt.innerHTML = buildAgentArtifactsHtml(item.artifacts);
+                const nextNode = tempArt.firstElementChild;
+                if (nextNode) {
+                  if (existingArtifactsEl) existingArtifactsEl.replaceWith(nextNode);
+                  else bubble.appendChild(nextNode);
+                }
+              }
+            } else if (existingArtifactsEl) {
+              existingArtifactsEl.remove();
+            }
           } else {
             const wasOpen = existingEl.querySelector(":scope > details")?.open ?? existingEl.querySelector("details")?.open;
             const wasScheduledExpanded = existingEl.querySelector(".scheduled-task-bubble")?.classList.contains("expanded") === true;
@@ -3735,7 +4425,7 @@ function renderMessages(steps, isRunning = false) {
         if (item.index !== undefined) newEl.setAttribute("data-step-index", String(item.index));
         newEl.innerHTML = generateItemHtml(item, isRunning, isLastItem, isActivePlan);
 
-        const expectedAtI = streamEl.children[i];
+        const expectedAtI = streamEl.children[i + childIdxOffset];
         const indicator = document.getElementById("agent-thinking-indicator");
         const refNode = expectedAtI || indicator || null;
         streamEl.insertBefore(newEl, refNode);
@@ -3770,6 +4460,7 @@ function renderMessages(steps, isRunning = false) {
 
   // Hydrate Mermaid, <agent-embed> & PR pills only within changed nodes (not the whole streamEl)
   if (hasDOMChanges) {
+    maybeTriggerKatexLazyLoad(items, streamEl);
     window.AIAssist?.hydrateOpenStepDetails?.(streamEl, false);
     const hydrateRoots = isSessionSwitch ? [streamEl] : changedEls;
     for (const root of hydrateRoots) {
@@ -3782,15 +4473,78 @@ function renderMessages(steps, isRunning = false) {
   }
   window.V233?.applyBranchDecorations?.(streamEl, activeCascadeId);
 
-  // 1. First-time render on entering a conversation: align cleanly to bottom without whole-page jump
+  // Skip auto-scroll adjustments when prepending earlier history steps so scrollTop stays anchored
+  if (preserveScrollOnPrepend) {
+    prevWasRunning = isRunning;
+    clearTimeout(renderMessages._stepperTimer);
+    renderMessages._stepperTimer = setTimeout(() => updatePromptJumpStepper(), 50);
+    return;
+  }
+
+  // 1. First-time render on entering a conversation: running -> bottom; unread -> Agent reply start; bookmark -> saved height; else bottom
   if (!hasInitiallyAligned) {
     hasInitiallyAligned = true;
     prevWasRunning = isRunning;
-    autoFollowStream = true;
-    userIsNearBottom = true;
-    markProgrammaticStreamScroll(220);
-    streamEl.scrollTop = streamEl.scrollHeight;
+    const target = resolveWebEntryScrollTarget(streamEl, items, isRunning);
+    if (chatEntryScrollContext && chatEntryScrollContext.cascadeId === activeCascadeId) {
+      const isAnchored = target.type === "bookmark" || target.type === "unreadAgentStart";
+      chatEntryScrollContext.hasAppliedAnchor = isAnchored;
+      chatEntryScrollContext.lastAppliedAnchorId = isAnchored ? (target.messageId || null) : null;
+      if (!isFromCache) {
+        chatEntryScrollContext.appliedServerUpgrade = true;
+      }
+    }
+    applyWebEntryScrollTarget(streamEl, target);
+    clearTimeout(renderMessages._stepperTimer);
+    renderMessages._stepperTimer = setTimeout(() => updatePromptJumpStepper(), 50);
     return;
+  }
+
+  // 1b. First fresh server snapshot after stale cache:
+  //     Upgrade unread Agent reply start if server delivered a newer reply; restore missed bookmark; or pin bottom on real content change.
+  if (
+    !isFromCache &&
+    chatEntryScrollContext &&
+    chatEntryScrollContext.cascadeId === activeCascadeId &&
+    !chatEntryScrollContext.hasUserManuallyScrolled &&
+    !chatEntryScrollContext.appliedServerUpgrade
+  ) {
+    chatEntryScrollContext.appliedServerUpgrade = true;
+    const upgradedTarget = resolveWebEntryScrollTarget(streamEl, items, isRunning);
+    if (
+      upgradedTarget.type === "unreadAgentStart" &&
+      upgradedTarget.messageId !== chatEntryScrollContext.lastAppliedAnchorId
+    ) {
+      chatEntryScrollContext.hasAppliedAnchor = true;
+      chatEntryScrollContext.lastAppliedAnchorId = upgradedTarget.messageId;
+      prevWasRunning = isRunning;
+      applyWebEntryScrollTarget(streamEl, upgradedTarget);
+      clearTimeout(renderMessages._stepperTimer);
+      renderMessages._stepperTimer = setTimeout(() => updatePromptJumpStepper(), 50);
+      return;
+    }
+    if (!chatEntryScrollContext.hasAppliedAnchor) {
+      if (upgradedTarget.type === "bookmark") {
+        chatEntryScrollContext.hasAppliedAnchor = true;
+        chatEntryScrollContext.lastAppliedAnchorId = upgradedTarget.messageId;
+        prevWasRunning = isRunning;
+        applyWebEntryScrollTarget(streamEl, upgradedTarget);
+        clearTimeout(renderMessages._stepperTimer);
+        renderMessages._stepperTimer = setTimeout(() => updatePromptJumpStepper(), 50);
+        return;
+      }
+      if (chatEntryScrollContext.bookmark) {
+        // 服务端最新快照中仍无旧书签锚点：清理失效书签
+        chatScrollBookmarks.delete(activeCascadeId);
+      }
+      if (hasDOMChanges && autoFollowStream) {
+        prevWasRunning = isRunning;
+        applyWebEntryScrollTarget(streamEl, { type: "bottom" });
+        clearTimeout(renderMessages._stepperTimer);
+        renderMessages._stepperTimer = setTimeout(() => updatePromptJumpStepper(), 50);
+        return;
+      }
+    }
   }
 
   // 2. Active task finished: preserve position stably without upward jumping
@@ -3823,6 +4577,7 @@ const RunningTasksManager = {
   cascadeId: null,
   tasks: [],
   isExpanded: true,
+  _lastRenderSig: "",
 
   init(cascadeId) {
     if (!cascadeId) {
@@ -3869,7 +4624,28 @@ const RunningTasksManager = {
 
   async stopTask(stepIndex, taskId, skipConfirm = false) {
     if (!activeCascadeId) return;
-    if (!skipConfirm && !confirm(typeof t === "function" ? t("确定要终止此后台任务吗？") : "确定要终止此后台任务吗？")) return;
+    if (!skipConfirm) {
+      const targetTask = (this.tasks || []).find((item) => item.stepIndex === stepIndex || (taskId && item.id === taskId));
+      const isDaemon = Boolean(targetTask?.isDaemon);
+      let userConfirmEnabled = false;
+      if (typeof window.Phase3?.shouldConfirmBeforeStop === "function") {
+        userConfirmEnabled = window.Phase3.shouldConfirmBeforeStop();
+      } else {
+        try { userConfirmEnabled = localStorage.getItem("agy_confirm_before_stop") === "1"; } catch (_) {}
+      }
+      if (isDaemon || userConfirmEnabled) {
+        const title = typeof t === "function"
+          ? t(isDaemon ? "停止常驻服务？" : "停止后台任务？")
+          : (isDaemon ? "停止常驻服务？" : "停止后台任务？");
+        const msg = typeof t === "function"
+          ? t(isDaemon ? "此任务为常驻服务，终止后对应本地端口或开发服务将下线。确定要停止吗？" : "确定要终止此后台任务吗？")
+          : (isDaemon ? "此任务为常驻服务，终止后对应本地端口或开发服务将下线。确定要停止吗？" : "确定要终止此后台任务吗？");
+        const confirmText = typeof t === "function"
+          ? t(isDaemon ? "停止服务" : "确认停止")
+          : (isDaemon ? "停止服务" : "确认停止");
+        if (!(await window.MgyDialog.confirm(msg, { title, confirmText, destructive: true }))) return;
+      }
+    }
 
     try {
       const resp = await fetch("/gateway/cascade/task/stop", {
@@ -3889,7 +4665,13 @@ const RunningTasksManager = {
       this.tasks = this.tasks.filter(t => t.stepIndex !== stepIndex && t.id !== taskId);
       this.render();
     } catch (err) {
-      alert(typeof t === "function" ? t("终止任务失败: " + err.message) : "终止任务失败: " + err.message);
+      if (window.ErrorDiagnostics?.showChatErrorBanner) {
+        window.ErrorDiagnostics.showChatErrorBanner(err, { action: "stopTask" });
+      } else if (window.MgyDialog?.alert) {
+        window.MgyDialog.alert(typeof t === "function" ? t("终止任务失败: " + err.message) : "终止任务失败: " + err.message);
+      } else {
+        alert(typeof t === "function" ? t("终止任务失败: " + err.message) : "终止任务失败: " + err.message);
+      }
     }
   },
 
@@ -3902,10 +4684,31 @@ const RunningTasksManager = {
     const listEl = document.getElementById("tasks-items-list");
     if (!cardEl || !countEl || !wrapperEl || !listEl) return;
 
+    const quickStopEl = document.getElementById("tasks-header-quick-stop");
     if (this.tasks.length === 0) {
+      if (this._lastRenderSig === "empty" && cardEl.classList.contains("hidden")) return;
       cardEl.classList.add("hidden");
+      listEl.innerHTML = "";
+      if (quickStopEl) quickStopEl.innerHTML = "";
+      this._lastRenderSig = "empty";
       return;
     }
+
+    const renderSig = JSON.stringify({
+      exp: this.isExpanded,
+      tasks: this.tasks.map(t => [
+        t.id || "",
+        t.stepIndex ?? 0,
+        t.toolSummary || "",
+        t.toolAction || "",
+        t.toolName || "",
+        t.commandLine || "",
+      ]),
+    });
+    if (renderSig === this._lastRenderSig && !cardEl.classList.contains("hidden")) {
+      return;
+    }
+    this._lastRenderSig = renderSig;
 
     cardEl.classList.remove("hidden");
     countEl.textContent = this.tasks.length;
@@ -3921,7 +4724,6 @@ const RunningTasksManager = {
       arrowEl?.classList.add("collapsed");
     }
 
-    const quickStopEl = document.getElementById("tasks-header-quick-stop");
     if (quickStopEl) {
       if (!this.isExpanded && this.tasks.length === 1) {
         const t = this.tasks[0];
@@ -3953,10 +4755,11 @@ const RunningTasksManager = {
             <button type="button" class="p3-mini-btn" onclick="window.Phase3?.sendTaskToBackground?.(${task.stepIndex})" title="转入后台">转后台</button>
             <button type="button" class="p3-mini-btn" onclick="window.Phase3?.openToolsBoard?.('tasks')" title="交互终端">终端</button>
             <button class="task-stop-btn" data-action="stop-task" data-step="${task.stepIndex}" data-id="${idEsc}" title="终止任务" aria-label="终止任务">
-            <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 -960 960 960" fill="currentColor">
-              <path d="M330-330H630V-630H330v300ZM480.07-100q-78.84,0-148.2-29.92T211.18-211.13T129.93-331.76T100-479.93t29.92-148.2t81.21-120.68t120.63-81.25T479.93-860t148.2,29.92t120.68,81.21t81.25,120.63T860-480.07t-29.92,148.2T748.87-211.18T628.24-129.93T480.07-100ZM480-160q134,0 227-93t93-227T707-707T480-800T253-707T160-480t93,227t227,93Zm0-320Z"></path>
-            </svg>
-          </button>
+              <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 -960 960 960" fill="currentColor">
+                <path d="M330-330H630V-630H330v300ZM480.07-100q-78.84,0-148.2-29.92T211.18-211.13T129.93-331.76T100-479.93t29.92-148.2t81.21-120.68t120.63-81.25T479.93-860t148.2,29.92t120.68,81.21t81.25,120.63T860-480.07t-29.92,148.2T748.87-211.18T628.24-129.93T480.07-100ZM480-160q134,0 227-93t93-227T707-707T480-800T253-707T160-480t93,227t227,93Zm0-320Z"></path>
+              </svg>
+            </button>
+          </div>
         </div>
       `;
     }).join("");
@@ -3983,6 +4786,8 @@ const LocalQueueManager = {
   queue: [],
   isExpanded: true,
   deletedTombstones: [],
+  _lastRenderSig: "",
+  _lastListSig: "",
 
   init(cascadeId) {
     this.deletedTombstones = [];
@@ -4379,7 +5184,13 @@ const LocalQueueManager = {
       if (tempEl) tempEl.remove();
       this.queue = originalQueue;
       this.save();
-      alert(typeof t === "function" ? t("发送失败: " + err.message) : "发送失败: " + err.message);
+      if (window.ErrorDiagnostics?.showChatErrorBanner) {
+        window.ErrorDiagnostics.showChatErrorBanner(err, { action: "sendQueuedNow" });
+      } else if (window.MgyDialog?.alert) {
+        window.MgyDialog.alert(typeof t === "function" ? t("发送失败: " + err.message) : "发送失败: " + err.message);
+      } else {
+        alert(typeof t === "function" ? t("发送失败: " + err.message) : "发送失败: " + err.message);
+      }
     } finally {
       this._inFlightSendNow.delete(id);
     }
@@ -4432,41 +5243,59 @@ const LocalQueueManager = {
     if (!cardEl || !countEl || !wrapperEl || !listEl) return;
 
     if (this.queue.length === 0) {
+      if (this._lastRenderSig === "empty" && cardEl.classList.contains("hidden")) return;
       cardEl.classList.add("hidden");
+      listEl.innerHTML = "";
+      this._lastRenderSig = "empty";
+      this._lastListSig = "";
       return;
     }
+
+    const blockers = [];
+    if (typeof SubagentManager !== "undefined" && Array.isArray(SubagentManager.list)) {
+      for (const sa of SubagentManager.list) {
+        if (sa && sa.status === "running") {
+          const name = (sa.role || sa.typeName || "").trim();
+          if (name) blockers.push(name);
+        }
+      }
+    }
+    const rTasks = (typeof RunningTasksManager !== "undefined" && Array.isArray(RunningTasksManager.tasks))
+      ? RunningTasksManager.tasks : [];
+    const nonDaemon = rTasks.filter((t) => !t.isDaemon);
+    for (const t of (nonDaemon.length > 0 ? nonDaemon : rTasks)) {
+      const raw = (t.toolSummary || t.commandLine || t.toolName || "").trim();
+      if (raw) blockers.push(raw.length > 18 ? raw.slice(0, 18) + "…" : raw);
+    }
+    let subText = "当前任务完成后自动发送";
+    let subColor = "";
+    if (blockers.length > 0) {
+      const head = blockers.slice(0, 2).join("、");
+      subText = blockers.length > 2
+        ? `等待 ${head} 等${blockers.length}项完成后出列`
+        : `等待 ${head} 完成后出列`;
+      subColor = "#f59e0b";
+    }
+
+    const listSig = JSON.stringify(this.queue.map(it => [
+      String(it.id ?? ""),
+      it.text || "",
+      it.media && it.media.length > 0 ? `${it.media.length}:${String(it.media[0]).slice(0, 32)}` : "",
+      it.imageUrls && it.imageUrls.length > 0 ? it.imageUrls[0] : "",
+    ]));
+    const fullSig = `${this.isExpanded ? 1 : 0}|${this.queue.length}|${subText}|${listSig}`;
+    if (fullSig === this._lastRenderSig && !cardEl.classList.contains("hidden")) {
+      return;
+    }
+    this._lastRenderSig = fullSig;
 
     cardEl.classList.remove("hidden");
     countEl.textContent = this.queue.length;
 
     const subEl = cardEl.querySelector(".queued-subtitle");
     if (subEl) {
-      const blockers = [];
-      if (typeof SubagentManager !== "undefined" && Array.isArray(SubagentManager.items)) {
-        for (const sa of SubagentManager.items) {
-          if (sa && sa.status === "running") {
-            const name = (sa.role || sa.typeName || "").trim();
-            if (name) blockers.push(name);
-          }
-        }
-      }
-      const rTasks = (typeof RunningTasksManager !== "undefined" && Array.isArray(RunningTasksManager.tasks))
-        ? RunningTasksManager.tasks : [];
-      const nonDaemon = rTasks.filter((t) => !t.isDaemon);
-      for (const t of (nonDaemon.length > 0 ? nonDaemon : rTasks)) {
-        const raw = (t.toolSummary || t.commandLine || t.toolName || "").trim();
-        if (raw) blockers.push(raw.length > 18 ? raw.slice(0, 18) + "…" : raw);
-      }
-      if (blockers.length > 0) {
-        const head = blockers.slice(0, 2).join("、");
-        subEl.textContent = blockers.length > 2
-          ? `等待 ${head} 等${blockers.length}项完成后出列`
-          : `等待 ${head} 完成后出列`;
-        subEl.style.color = "#f59e0b";
-      } else {
-        subEl.textContent = "当前任务完成后自动发送";
-        subEl.style.color = "";
-      }
+      subEl.textContent = subText;
+      subEl.style.color = subColor;
     }
 
     if (this.isExpanded) {
@@ -4476,6 +5305,11 @@ const LocalQueueManager = {
       wrapperEl.classList.add("collapsed");
       arrowEl?.classList.add("collapsed");
     }
+
+    if (listSig === this._lastListSig && listEl.children.length === this.queue.length) {
+      return;
+    }
+    this._lastListSig = listSig;
 
     listEl.innerHTML = this.queue.map(item => {
       let thumbHtml = "";
@@ -4600,6 +5434,33 @@ function getVoiceTroubleshootPrompt() {
       "- まず原因の特定結果と根拠（ログやコマンド出力）を示し、その後に修復手順を提示してください。",
       "- 安全に自動修復できる項目はそのまま対応し、設定変更・サービス再起動・再ログインが必要な場合は事前に説明してから実行してください。",
       "- 修復後、音声機能が正常に復旧したか確認してください。"
+    ].join("\n");
+  }
+  if (lang === "tr") {
+    return [
+      "[Görev] Bu bilgisayarda gerçek zamanlı ses (Gemini Live) bağlantısının neden kurulamadığını veya beklenmedik şekilde kesildiğini teşhis et.",
+      "",
+      "[Belirtiler]",
+      "- Sesli arama bağlanamıyor veya beklenmedik biçimde kesiliyor (örn. \"Couldn't connect / Try again\").",
+      "",
+      "[Sorun Giderme Adımları (sırayla)]",
+      "1. Oturum Açma ve OAuth Scope:",
+      "   - Mevcut OAuth token'ının gerekli tüm ses izin kapsamlarını (scope) içerip içermediğini kontrol et; eski oturumlarda ses izinleri eksik olabilir.",
+      "   - Yeniden yetkilendirme gerekiyorsa Antigravity'yi tamamen kapat, `jetski-standalone-oauth-token` dosyasını yeniden adlandır veya taşı, ardından tekrar başlatıp giriş yaparak tam kapsamları al.",
+      "2. Ağ, Güvenlik Duvarı, VPN ve gRPC Akışı:",
+      "   - Gerçek zamanlı ses, `*.googleapis.com` adresine çift yönlü kalıcı HTTP/2 / gRPC akışı gerektirir.",
+      "   - Ağ, VPN, kurumsal güvenlik duvarı veya proxy'nin HTTP/2 / gRPC bağlantılarını engelleyip engellemediğini kontrol et.",
+      "   - Günlüklerde `context canceled while waiting for connections` gibi zaman aşımı veya akış hataları ara.",
+      "3. Sistem Mikrofonu:",
+      "   - Masaüstü istemcisine sistem mikrofon izninin verildiğini ve varsayılan giriş aygıtının etkin olup başka bir uygulama tarafından kilitlenmediğini doğrula.",
+      "4. Yerel Ağ Geçidi Bağlantısı:",
+      "   - Yerel ağ geçidi `/voice/ws` WebSocket rölesini ve yukarı akış hataları için `mgy` günlüklerini incele.",
+      "   - Yukarı akış `/voice/ws` HTTP 404 döndürüyorsa bu arka uçta (örn. `agy remote-control serve`) gerçek zamanlı ses rölesi devre dışıdır.",
+      "",
+      "[Çıktı Gereksinimleri]",
+      "- Önce somut kanıtlarla (günlükler veya komut çıktıları) kök nedeni bildir, ardından düzeltme adımlarını paylaş.",
+      "- Güvenli düzeltmeleri otomatik uygula; yapılandırma değişikliği, servis yeniden başlatma veya yeniden giriş gerekiyorsa önce açıkla.",
+      "- Düzeltme sonrasında ses bağlantısının geri geldiğini doğrula."
     ].join("\n");
   }
   return [
@@ -4756,6 +5617,12 @@ const WebVoiceCallManager = {
           if (draftPermMode && window.Phase3?.applyDraftPermissionToCascade) {
             await window.Phase3.applyDraftPermissionToCascade(targetCascadeId, draftPermMode);
             window.Phase3.localDraftPermissionMode = null;
+          }
+          if (draft && draft.draftScopeKey && window.MgyDraftsSync) {
+            window.MgyDraftsSync.deleteDraft(draft.draftScopeKey, { reason: "sent", force: true });
+          }
+          if (typeof activeDraftSession !== "undefined") {
+            activeDraftSession = null;
           }
           activeCascadeId = targetCascadeId;
           window.history.replaceState({}, document.title, `#c=${targetCascadeId}`);
@@ -5290,13 +6157,16 @@ function getContextCacheDiagnostics(meter, isRunning = false, hasPendingInteract
 }
 
 function formatCacheNoticeWeb(diag, meter) {
-  const lang = window.I18n?.isZhHant?.() ? "zh-Hant" : (window.I18n?.isZhHans?.() ? "zh" : (window.I18n?.isJa?.() ? "ja" : "en"));
+  const lang = window.I18n?.isZhHant?.() ? "zh-Hant" : (window.I18n?.isZhHans?.() ? "zh" : (window.I18n?.isJa?.() ? "ja" : (window.I18n?.isTr?.() ? "tr" : "en")));
 
   if (diag.isMissStreak) {
     const streak = Math.max(Number(meter.cacheMissStreak) || 2, 2);
     const uncached = formatCompactTokensWeb(Number(meter.cacheMissTokens) > 0 ? meter.cacheMissTokens : meter.inputTokens);
     if (lang === "en") {
       return `⚠ ${streak} consecutive cache misses (${uncached} uncached input) may drain weekly quota faster. Consider compacting or starting a new session.`;
+    }
+    if (lang === "tr") {
+      return `⚠ Art arda ${streak} cache isabetsizliği (${uncached} önbelleksiz girdi) haftalık kotayı daha hızlı tüketebilir. Sıkıştırmayı veya yeni sohbet açmayı düşünün.`;
     }
     if (lang === "ja") {
       return `⚠ 直近 ${streak} ステップ連続でキャッシュ未命中（再計算 ${uncached}）。週間クォータを急消費する恐れがあります。圧縮または新規チャットをおすすめします。`;
@@ -5314,14 +6184,19 @@ function formatCacheNoticeWeb(diag, meter) {
     const idleText =
       lang === "en"
         ? mins < 60 ? `${mins} min` : rem === 0 ? `${h}h` : `${h}h ${rem}m`
-        : lang === "ja"
-          ? mins < 60 ? `${mins} 分` : rem === 0 ? `${h} 時間` : `${h} 時間 ${rem} 分`
-          : lang === "zh-Hant"
-            ? mins < 60 ? `${mins} 分鐘` : rem === 0 ? `${h} 小時` : `${h} 小時 ${rem} 分鐘`
-            : mins < 60 ? `${mins} 分钟` : rem === 0 ? `${h} 小时` : `${h} 小时 ${rem} 分钟`;
+        : lang === "tr"
+          ? mins < 60 ? `${mins} dk` : rem === 0 ? `${h} sa` : `${h} sa ${rem} dk`
+          : lang === "ja"
+            ? mins < 60 ? `${mins} 分` : rem === 0 ? `${h} 時間` : `${h} 時間 ${rem} 分`
+            : lang === "zh-Hant"
+              ? mins < 60 ? `${mins} 分鐘` : rem === 0 ? `${h} 小時` : `${h} 小時 ${rem} 分鐘`
+              : mins < 60 ? `${mins} 分钟` : rem === 0 ? `${h} 小时` : `${h} 小时 ${rem} 分钟`;
     const usedText = formatCompactTokensWeb(meter.usedTokens);
     if (lang === "en") {
       return `❄ Idle for ${idleText} — prompt cache for ~${usedText} context may have expired. Continuing may recompute full input; consider compacting or starting a new session.`;
+    }
+    if (lang === "tr") {
+      return `❄ ${idleText} süredir boşta — yaklaşık ${usedText} bağlam için prompt cache süresi dolmuş olabilir. Devam etmek tüm girdiyi yeniden hesaplayabilir; sıkıştırmayı veya yeni sohbet başlatmayı düşünün.`;
     }
     if (lang === "ja") {
       return `❄ ${idleText} 間アイドル状態です。約 ${usedText} のキャッシュが失効している可能性があります。このまま続行すると入力を再計算するため、圧縮または新規チャットをおすすめします。`;
@@ -5338,6 +6213,9 @@ function formatCacheNoticeWeb(diag, meter) {
     if (lang === "en") {
       return `⚠ Context window is nearly full (${pctInt}%) — auto-compaction or truncation may trigger at any time. Consider compacting now or starting a new session.`;
     }
+    if (lang === "tr") {
+      return `⚠ Bağlam penceresi neredeyse dolu (%${pctInt}) — otomatik sıkıştırma veya kırpma her an tetiklenebilir. Şimdi sıkıştırmayı veya yeni sohbet açmayı düşünün.`;
+    }
     if (lang === "ja") {
       return `⚠ コンテキスト上限間近（${pctInt}%）です。自動圧縮や切り詰めが発生する恐れがあるため、今すぐ圧縮するか新規チャットをおすすめします。`;
     }
@@ -5349,6 +6227,9 @@ function formatCacheNoticeWeb(diag, meter) {
   if (pct >= 75) {
     if (lang === "en") {
       return `ℹ Context is at ${pctInt}%, approaching auto-compaction. Compacting before the next long step helps avoid redundant input cost.`;
+    }
+    if (lang === "tr") {
+      return `ℹ Bağlam %${pctInt} dolu ve otomatik sıkıştırmaya yaklaşıyor. Bir sonraki uzun adımdan önce sıkıştırmak gereksiz girdi maliyetini azaltır.`;
     }
     if (lang === "ja") {
       return `ℹ コンテキスト使用率が ${pctInt}% に達し、自動圧縮のしきい値に近づいています。長い作業の前に圧縮すると再入力コストを抑えられます。`;
@@ -5362,9 +6243,12 @@ function formatCacheNoticeWeb(diag, meter) {
 }
 
 function formatSessionTotalsHeaderWeb(steps) {
-  const lang = window.I18n?.isZhHant?.() ? "zh-Hant" : (window.I18n?.isZhHans?.() ? "zh" : (window.I18n?.isJa?.() ? "ja" : "en"));
+  const lang = window.I18n?.isZhHant?.() ? "zh-Hant" : (window.I18n?.isZhHans?.() ? "zh" : (window.I18n?.isJa?.() ? "ja" : (window.I18n?.isTr?.() ? "tr" : "en")));
   if (lang === "en") {
     return steps > 0 ? `Session Total · ${steps} steps` : "Session Total";
+  }
+  if (lang === "tr") {
+    return steps > 0 ? `Oturum Toplamı · ${steps} adım` : "Oturum Toplamı";
   }
   if (lang === "ja") {
     return steps > 0 ? `セッション累計 · ${steps} ステップ` : "セッション累計";
@@ -5527,7 +6411,15 @@ function renderAuditSheetContent(meter) {
         const subTok = Number(meter.subagentTotalTokens) || 0;
         if (subCount > 0 || subTok > 0) {
           splitWrap.classList.remove("hidden");
-          const lang = window.I18n?.isZhHant?.() ? "zh-Hant" : (window.I18n?.isZhHans?.() ? "zh" : (window.I18n?.isJa?.() ? "ja" : "en"));
+          const lang = window.I18n?.isTr?.()
+            ? "tr"
+            : window.I18n?.isZhHant?.()
+              ? "zh-Hant"
+              : window.I18n?.isZhHans?.()
+                ? "zh"
+                : window.I18n?.isJa?.()
+                  ? "ja"
+                  : "en";
           const mainSteps = Number(meter.mainSessionSteps) || 0;
           const subSteps = Number(meter.subagentSteps) || 0;
           const mainTok = meter.mainSessionTotalTokens != null
@@ -5543,20 +6435,24 @@ function renderAuditSheetContent(meter) {
           if (mainLblEl) {
             mainLblEl.textContent = lang === "en"
               ? (mainSteps > 0 ? `Main Chat (${mainSteps} steps)` : "Main Chat")
-              : lang === "ja"
-                ? (mainSteps > 0 ? `メイン会話 (${mainSteps} ステップ)` : "メイン会話")
-                : lang === "zh-Hant"
-                  ? (mainSteps > 0 ? `主對話（${mainSteps} 步）` : "主對話")
-                  : (mainSteps > 0 ? `主对话（${mainSteps} 步）` : "主对话");
+              : lang === "tr"
+                ? (mainSteps > 0 ? `Ana Sohbet (${mainSteps} adım)` : "Ana Sohbet")
+                : lang === "ja"
+                  ? (mainSteps > 0 ? `メイン会話 (${mainSteps} ステップ)` : "メイン会話")
+                  : lang === "zh-Hant"
+                    ? (mainSteps > 0 ? `主對話（${mainSteps} 步）` : "主對話")
+                    : (mainSteps > 0 ? `主对话（${mainSteps} 步）` : "主对话");
           }
           if (subLblEl) {
             subLblEl.textContent = lang === "en"
               ? (subSteps > 0 ? `Subagents ×${nSub} (${subSteps} steps)` : `Subagents ×${nSub}`)
-              : lang === "ja"
-                ? (subSteps > 0 ? `サブエージェント ×${nSub} (${subSteps} ステップ)` : `サブエージェント ×${nSub}`)
-                : lang === "zh-Hant"
-                  ? (subSteps > 0 ? `子智慧體 ×${nSub}（${subSteps} 步）` : `子智慧體 ×${nSub}`)
-                  : (subSteps > 0 ? `子智能体 ×${nSub}（${subSteps} 步）` : `子智能体 ×${nSub}`);
+              : lang === "tr"
+                ? (subSteps > 0 ? `Alt Ajanlar ×${nSub} (${subSteps} adım)` : `Alt Ajanlar ×${nSub}`)
+                : lang === "ja"
+                  ? (subSteps > 0 ? `サブエージェント ×${nSub} (${subSteps} ステップ)` : `サブエージェント ×${nSub}`)
+                  : lang === "zh-Hant"
+                    ? (subSteps > 0 ? `子代理 ×${nSub}（${subSteps} 步）` : `子代理 ×${nSub}`)
+                    : (subSteps > 0 ? `子智能体 ×${nSub}（${subSteps} 步）` : `子智能体 ×${nSub}`);
           }
           if (mainValEl) {
             mainValEl.textContent = mainCost >= 0.01 ? `${mainTok.toLocaleString()} (≈ $${mainCost.toFixed(2)})` : mainTok.toLocaleString();
@@ -5586,14 +6482,14 @@ function renderAuditSheetContent(meter) {
     const tops = bd && Array.isArray(bd.topConsumers) ? bd.topConsumers : [];
     if (cats.length > 0) {
       breakdownDetails.classList.remove("hidden");
-      const p4 = (zhHans, zhHant, en, ja) => window.I18n?.pick
-        ? window.I18n.pick(zhHans, zhHant, en, ja)
-        : (window.I18n?.isZhHant?.() ? zhHant : (window.I18n?.isZhHans?.() ? zhHans : (window.I18n?.isJa?.() ? ja : en)));
+      const p4 = (zhHans, zhHant, en, ja, tr) => window.I18n?.pick
+        ? window.I18n.pick(zhHans, zhHant, en, ja, tr)
+        : (window.I18n?.isZhHant?.() ? zhHant : (window.I18n?.isZhHans?.() ? zhHans : (window.I18n?.isJa?.() ? ja : (window.I18n?.isTr?.() ? (tr || en) : en))));
       const catMeta = {
-        tools: { color: "#ff9500", label: p4("工具与命令", "工具與命令", "Tools & Output", "ツール出力") },
-        conversation: { color: "#007aff", label: p4("对话正文", "對話正文", "Conversation", "会話履歴") },
-        thinking: { color: "#6366f1", label: p4("深度思考", "深度思考", "Thinking", "思考プロセス") },
-        system_attachments: { color: "#0ea5e9", label: p4("系统与附件", "系統與附件", "System & Files", "システム・添付") }
+        tools: { color: "#ff9500", label: p4("工具与命令", "工具與命令", "Tools & Output", "ツール出力", "Araçlar ve Çıktı") },
+        conversation: { color: "#007aff", label: p4("对话正文", "對話正文", "Conversation", "会話履歴", "Sohbet") },
+        thinking: { color: "#6366f1", label: p4("深度思考", "深度思考", "Thinking", "思考プロセス", "Düşünme") },
+        system_attachments: { color: "#0ea5e9", label: p4("系统与附件", "系統與附件", "System & Files", "システム・添付", "Sistem ve Dosyalar") }
       };
       const fmtTok = (n) => (typeof formatTokensCompact === "function" ? formatTokensCompact(n) : String(n || 0));
       const barSegs = cats
@@ -5618,7 +6514,7 @@ function renderAuditSheetContent(meter) {
         .join("");
       let topHtml = "";
       if (tops.length > 0) {
-        const topTitle = p4("占用最高 Top 3", "佔用最高 Top 3", "Top 3 Heaviest Steps", "消費量 Top 3 ステップ");
+        const topTitle = p4("占用最高 Top 3", "佔用最高 Top 3", "Top 3 Heaviest Steps", "消費量 Top 3 ステップ", "En Yoğun 3 Adım");
         const topRows = tops.slice(0, 3).map((item, idx) => {
           const stepAttr = Number.isFinite(Number(item.stepIndex)) ? ` data-step-index="${Number(item.stepIndex)}"` : "";
           const msgAttr = item.messageId ? ` data-msg-id="${escapeHtml(item.messageId)}"` : "";

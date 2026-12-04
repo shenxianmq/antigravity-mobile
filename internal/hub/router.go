@@ -16,8 +16,10 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	"antigravity-mobile/internal/auth"
 	"antigravity-mobile/internal/i18n"
 	"antigravity-mobile/internal/notifier"
 	"antigravity-mobile/internal/proxy"
@@ -64,6 +66,7 @@ type Hub struct {
 
 	verifyMu       sync.Mutex
 	verifyCooldown map[string]time.Time
+	registerRL     *auth.RateLimiter
 
 	indexMu        sync.RWMutex
 	cascadeIndex   map[string]string            // cascadeID -> nodeID ("local" or remote node ID)
@@ -120,16 +123,17 @@ func NewHub(opts Options) (*Hub, error) {
 		rootCtx:        rootCtx,
 		rootCancel:     rootCancel,
 		transport:      tr,
-		probeClient:    &http.Client{Transport: tr, Timeout: probeTimeout + 200*time.Millisecond},
-		listClient:     &http.Client{Transport: tr, Timeout: listTimeout + 300*time.Millisecond},
-		rpcClient:      &http.Client{Transport: tr, Timeout: 30 * time.Second},
-		streamClient:   &http.Client{Transport: tr, Timeout: 0},
+		probeClient:    &http.Client{Transport: tr, Timeout: probeTimeout + 200*time.Millisecond, CheckRedirect: rejectAllRedirects},
+		listClient:     &http.Client{Transport: tr, Timeout: listTimeout + 300*time.Millisecond, CheckRedirect: rejectAllRedirects},
+		rpcClient:      &http.Client{Transport: tr, Timeout: 30 * time.Second, CheckRedirect: rejectAllRedirects},
+		streamClient:   &http.Client{Transport: tr, Timeout: 0, CheckRedirect: rejectAllRedirects},
 		probeTimeout:   probeTimeout,
 		listTimeout:    listTimeout,
 		nodeStates:     make(map[string]NodeStatus),
 		discovered:     make(map[string]DiscoveredNode),
 		probeTrigger:   make(chan struct{}, 1),
 		verifyCooldown: make(map[string]time.Time),
+		registerRL:     auth.NewRateLimiter(),
 		cascadeIndex:   make(map[string]string),
 		workspaceIndex: make(map[string]map[string]bool),
 		projectIDIndex: make(map[string]string),
@@ -221,6 +225,9 @@ func (h *Hub) Start(ctx context.Context) {
 // Stop shuts down background discovery, health probes, event watchers, and open bridged WebSockets.
 func (h *Hub) Stop() {
 	h.rootCancel()
+	if h.registerRL != nil {
+		h.registerRL.Close()
+	}
 
 	h.watchMu.Lock()
 	for id, entry := range h.nodeWatchers {
@@ -371,8 +378,41 @@ func (h *Hub) ValidateHubAuthToken(token string) (string, bool) {
 	return "", false
 }
 
-// indexCascade records cascadeId -> nodeID.
-func (h *Hub) indexCascade(cascadeID, nodeID string) {
+// isOwnerNodeActive reports whether ownerID refers to an active local or enabled remote node.
+func (h *Hub) isOwnerNodeActive(ownerID string) bool {
+	if ownerID == "" {
+		return false
+	}
+	if ownerID == LocalNodeID {
+		return !h.opts.Headless
+	}
+	n, ok := h.store.GetNode(ownerID)
+	return ok && n.Enabled
+}
+
+// indexCascade records cascadeId -> nodeID only when unowned, owned by the same node,
+// or when the previous owner node is no longer active (removed/disabled).
+// Returns true if cascadeID is now owned by nodeID.
+func (h *Hub) indexCascade(cascadeID, nodeID string) bool {
+	cid := strings.TrimSpace(cascadeID)
+	nid := strings.TrimSpace(nodeID)
+	if cid == "" || nid == "" {
+		return false
+	}
+	h.indexMu.Lock()
+	if existing, ok := h.cascadeIndex[cid]; ok && existing != nid && h.isOwnerNodeActive(existing) {
+		h.indexMu.Unlock()
+		slog.Warn("[Hub] Blocked cascade routing overwrite by non-owner node",
+			"cascade_id", cid, "existing_owner", existing, "claimed_by", nid)
+		return false
+	}
+	h.cascadeIndex[cid] = nid
+	h.indexMu.Unlock()
+	return true
+}
+
+// reassignCascade updates cascade ownership after the Hub has verified the prior owner no longer holds it.
+func (h *Hub) reassignCascade(cascadeID, nodeID string) {
 	cid := strings.TrimSpace(cascadeID)
 	nid := strings.TrimSpace(nodeID)
 	if cid == "" || nid == "" {
@@ -380,6 +420,100 @@ func (h *Hub) indexCascade(cascadeID, nodeID string) {
 	}
 	h.indexMu.Lock()
 	h.cascadeIndex[cid] = nid
+	h.indexMu.Unlock()
+}
+
+// verifyCascadeStillOwnedBy actively queries ownerNodeID to check whether it still owns cascadeID.
+// Fails closed (returns true) on transient transport/5xx errors so an unreachable node's cascades
+// cannot be hijacked by another node.
+func (h *Hub) verifyCascadeStillOwnedBy(ctx context.Context, cascadeID, ownerNodeID string, local http.Handler) bool {
+	cid := strings.TrimSpace(cascadeID)
+	if cid == "" || ownerNodeID == "" || !h.isOwnerNodeActive(ownerNodeID) {
+		return false
+	}
+	probeBody, err := json.Marshal(map[string]string{"cascadeId": cid})
+	if err != nil {
+		return true
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, h.listTimeout)
+	defer cancel()
+
+	var (
+		code int
+		body []byte
+	)
+	if ownerNodeID == LocalNodeID {
+		if local == nil {
+			return true
+		}
+		req, rErr := http.NewRequestWithContext(probeCtx, http.MethodPost, "/api/exa.language_server_pb.LanguageServerService/GetCascadeTrajectory", bytes.NewReader(probeBody))
+		if rErr != nil {
+			return true
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Connect-Protocol-Version", "1")
+		req.Header.Set(HeaderHubForwarded, "1")
+		rec := httptest.NewRecorder()
+		local.ServeHTTP(rec, req)
+		code = rec.Code
+		body = rec.Body.Bytes()
+	} else {
+		ownerNode, ok := h.store.GetNode(ownerNodeID)
+		if !ok || !ownerNode.Enabled {
+			return false
+		}
+		var reqErr error
+		code, _, body, reqErr = h.doNodeRequest(
+			probeCtx, h.listClient, ownerNode, http.MethodPost,
+			"/api/exa.language_server_pb.LanguageServerService/GetCascadeTrajectory",
+			"", probeBody, "application/json",
+		)
+		if reqErr != nil {
+			return true
+		}
+	}
+
+	if code == http.StatusOK && looksLikeOwnedTrajectoryResponse(body) {
+		return true
+	}
+	if code == http.StatusNotFound {
+		return false
+	}
+	lower := strings.ToLower(string(body))
+	if strings.Contains(lower, "not found") || strings.Contains(lower, "not_found") || strings.Contains(lower, "does not exist") {
+		return false
+	}
+	// Fail closed on 5xx or ambiguous upstream errors.
+	return true
+}
+
+func (h *Hub) purgeNodeIndices(nodeID string) {
+	nid := strings.TrimSpace(nodeID)
+	if nid == "" {
+		return
+	}
+	h.indexMu.Lock()
+	for cid, owner := range h.cascadeIndex {
+		if owner == nid {
+			delete(h.cascadeIndex, cid)
+		}
+	}
+	for tid, owner := range h.taskIndex {
+		if owner == nid {
+			delete(h.taskIndex, tid)
+		}
+	}
+	for pid, owner := range h.projectIDIndex {
+		if owner == nid {
+			delete(h.projectIDIndex, pid)
+		}
+	}
+	for ws, set := range h.workspaceIndex {
+		delete(set, nid)
+		if len(set) == 0 {
+			delete(h.workspaceIndex, ws)
+		}
+	}
 	h.indexMu.Unlock()
 }
 
@@ -460,14 +594,20 @@ func (h *Hub) lookupUniqueWorkspaceNode(rawURI string) (string, bool) {
 	return "", false
 }
 
-func (h *Hub) indexProjectID(projectID, nodeID string) {
+func (h *Hub) indexProjectID(projectID, nodeID string) bool {
 	pid := strings.TrimSpace(projectID)
-	if pid == "" || nodeID == "" {
-		return
+	nid := strings.TrimSpace(nodeID)
+	if pid == "" || nid == "" {
+		return false
 	}
 	h.indexMu.Lock()
-	h.projectIDIndex[pid] = nodeID
+	if existing, ok := h.projectIDIndex[pid]; ok && existing != nid && h.isOwnerNodeActive(existing) {
+		h.indexMu.Unlock()
+		return false
+	}
+	h.projectIDIndex[pid] = nid
 	h.indexMu.Unlock()
+	return true
 }
 
 func (h *Hub) lookupProjectIDNode(projectID string) (string, bool) {
@@ -481,14 +621,22 @@ func (h *Hub) lookupProjectIDNode(projectID string) (string, bool) {
 	return nid, ok
 }
 
-func (h *Hub) indexTask(key, nodeID string) {
+func (h *Hub) indexTask(key, nodeID string) bool {
 	key = strings.TrimSpace(key)
-	if key == "" || nodeID == "" {
-		return
+	nid := strings.TrimSpace(nodeID)
+	if key == "" || nid == "" {
+		return false
 	}
 	h.indexMu.Lock()
-	h.taskIndex[key] = nodeID
+	if existing, ok := h.taskIndex[key]; ok && existing != nid && h.isOwnerNodeActive(existing) {
+		h.indexMu.Unlock()
+		slog.Warn("[Hub] Blocked task routing overwrite by non-owner node",
+			"task_key", key, "existing_owner", existing, "claimed_by", nid)
+		return false
+	}
+	h.taskIndex[key] = nid
 	h.indexMu.Unlock()
+	return true
 }
 
 func (h *Hub) lookupTaskNode(key string) (string, bool) {
@@ -528,6 +676,19 @@ func (h *Hub) activeFilterMatches(nodeID, nodeName string) bool {
 		return true
 	}
 	return strings.EqualFold(f, nodeID) || strings.EqualFold(f, nodeName)
+}
+
+func (h *Hub) enabledRemoteNodes() []NodeConfig {
+	all := h.store.ListNodes()
+	var out []NodeConfig
+	for _, n := range all {
+		if !n.Enabled {
+			continue
+		}
+		out = append(out, n)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
 }
 
 func (h *Hub) filteredRemoteNodes() []NodeConfig {
@@ -590,13 +751,24 @@ func (h *Hub) pickDefaultTarget() (NodeConfig, bool) {
 // Requests with X-Mgy-Hub-Forwarded: 1 bypass Hub logic to prevent forwarding loops.
 func (h *Hub) WrapHandler(local http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path := r.URL.Path
+
+		// Defense in depth: subordinate node identities ("hub-node:*") are strictly restricted
+		// to POST /api/v1/hub/internal/event even if a caller sets X-Mgy-Hub-Forwarded.
+		if dev, ok := auth.DeviceFromContext(r.Context()); ok && dev != nil && strings.HasPrefix(dev.DeviceID, "hub-node:") {
+			if r.Method != http.MethodPost || path != "/api/v1/hub/internal/event" {
+				writeJSONError(w, http.StatusForbidden, "forbidden: hub node token is restricted to /api/v1/hub/internal/event")
+				return
+			}
+			h.handleInternalNodeEvent(w, r, local)
+			return
+		}
+
 		// Strict loop prevention: requests forwarded from a Hub are served strictly locally.
 		if r.Header.Get(HeaderHubForwarded) == "1" {
 			local.ServeHTTP(w, r)
 			return
 		}
-
-		path := r.URL.Path
 
 		// 1. Hub cluster management & internal node-to-hub endpoints
 		switch {
@@ -604,7 +776,7 @@ func (h *Hub) WrapHandler(local http.Handler) http.Handler {
 			h.handleNodeRegister(w, r)
 			return
 		case path == "/api/v1/hub/internal/event":
-			h.handleInternalNodeEvent(w, r)
+			h.handleInternalNodeEvent(w, r, local)
 			return
 		case path == "/gateway/hub/status":
 			h.handleHubStatus(w, r)
@@ -623,6 +795,18 @@ func (h *Hub) WrapHandler(local http.Handler) http.Handler {
 			return
 		case strings.HasPrefix(path, "/gateway/self/"):
 			local.ServeHTTP(w, r)
+			return
+		case path == "/gateway/drafts":
+			local.ServeHTTP(w, r)
+			return
+		case path == "/gateway/desktop-bundle.js":
+			local.ServeHTTP(w, r)
+			return
+		case strings.HasPrefix(path, "/api/v1/attachments/") && (r.Method == http.MethodGet || r.Method == http.MethodHead):
+			local.ServeHTTP(w, r)
+			return
+		case path == "/gateway/diagnostics/logs":
+			h.handleHubDiagnosticsLogs(w, r, local)
 			return
 		}
 
@@ -707,6 +891,10 @@ func (h *Hub) WrapHandler(local http.Handler) http.Handler {
 			}
 			return
 		}
+		if path == "/gateway/slash-commands" {
+			h.handleHubSlashCommands(w, r, local)
+			return
+		}
 
 		// 10. Phase 2: Attachments upload (Hub inbox staging + direct routing if cascadeId/node known)
 		if path == "/api/v1/attachments" && r.Method == http.MethodPost {
@@ -764,8 +952,7 @@ func isHubRoutablePath(path string) bool {
 		strings.HasPrefix(path, "/exa.remoting.") ||
 		strings.HasPrefix(path, "/product.v1.") ||
 		path == "/connect-websocket" ||
-		path == "/voice/ws" ||
-		path == "/voice/health" {
+		strings.HasPrefix(path, "/voice/") {
 		return true
 	}
 	if strings.HasPrefix(path, "/api/exa.") || strings.HasPrefix(path, "/api/product.") {
@@ -775,6 +962,24 @@ func isHubRoutablePath(path string) bool {
 		return true
 	}
 	return false
+}
+
+// handleHubDiagnosticsLogs keeps /gateway/diagnostics/logs pinned to the local Hub gateway by
+// default (including in headless mode or when the local LS is unhealthy) so field-log export
+// captures Hub/relay/E2EE diagnostics rather than an arbitrary remote node. Callers may still
+// explicitly target a remote node via ?node=<id> (or ?mgy_node=<id>).
+func (h *Hub) handleHubDiagnosticsLogs(w http.ResponseWriter, r *http.Request, local http.Handler) {
+	targetNodeID := firstNonEmpty(r.URL.Query().Get("node"), r.URL.Query().Get(nodeURIQueryParam))
+	if targetNodeID != "" && !strings.EqualFold(targetNodeID, LocalNodeID) {
+		node, ok := h.store.GetNode(targetNodeID)
+		if !ok || !node.Enabled {
+			writeJSONError(w, http.StatusServiceUnavailable, fmt.Sprintf("node %s unavailable", targetNodeID))
+			return
+		}
+		h.forwardHTTPToNode(w, r, node, "", nil, nil, nil)
+		return
+	}
+	local.ServeHTTP(w, r)
 }
 
 // =========================================================================
@@ -868,7 +1073,7 @@ func (h *Hub) handleHubStatus(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Query().Get("probe") == "1" {
 		h.ProbeAllNodes(r.Context())
 	}
-	writeJSON(w, http.StatusOK, h.BuildStatusResponse(true))
+	writeJSON(w, http.StatusOK, h.BuildStatusResponse(isLocalAdminCaller(r)))
 }
 
 func (h *Hub) handleHubNodes(w http.ResponseWriter, r *http.Request) {
@@ -880,10 +1085,14 @@ func (h *Hub) handleHubNodes(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Query().Get("probe") == "1" {
 			h.ProbeAllNodes(r.Context())
 		}
-		writeJSON(w, http.StatusOK, h.BuildStatusResponse(true))
+		writeJSON(w, http.StatusOK, h.BuildStatusResponse(isLocalAdminCaller(r)))
 		return
 
 	case http.MethodPost:
+		if !isLocalAdminCaller(r) {
+			writeJSONError(w, http.StatusForbidden, "forbidden: local admin required")
+			return
+		}
 		var req struct {
 			ID      string `json:"id"`
 			Name    string `json:"name"`
@@ -911,6 +1120,10 @@ func (h *Hub) handleHubNodes(w http.ResponseWriter, r *http.Request) {
 			}
 			h.discMu.RUnlock()
 		}
+		if err := validateLANTargetURL(NormalizeBaseURL(baseURL)); err != nil {
+			writeJSONError(w, http.StatusBadRequest, err.Error())
+			return
+		}
 		enabled := true
 		if req.Enabled != nil {
 			enabled = *req.Enabled
@@ -928,13 +1141,19 @@ func (h *Hub) handleHubNodes(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		h.probeNodeAndRefresh(cfg)
+		respNode := cfg
+		respNode.Token = ""
 		writeJSON(w, http.StatusOK, map[string]any{
 			"status": "ok",
-			"node":   cfg,
+			"node":   respNode,
 		})
 		return
 
 	case http.MethodDelete:
+		if !isLocalAdminCaller(r) {
+			writeJSONError(w, http.StatusForbidden, "forbidden: local admin required")
+			return
+		}
 		id := strings.TrimPrefix(r.URL.Path, "/gateway/hub/nodes/")
 		id = strings.TrimSpace(id)
 		if id == "" {
@@ -944,16 +1163,23 @@ func (h *Hub) handleHubNodes(w http.ResponseWriter, r *http.Request) {
 			writeJSONError(w, http.StatusBadRequest, "node id is required")
 			return
 		}
-		if !h.store.RemoveNode(id) {
+		node, ok := h.store.GetNode(id)
+		if !ok {
 			writeJSONError(w, http.StatusNotFound, "node not found")
 			return
 		}
-		h.stopRemoteEventWatcher(id)
+		canonicalID := node.ID
+		if !h.store.RemoveNode(canonicalID) {
+			writeJSONError(w, http.StatusNotFound, "node not found")
+			return
+		}
+		h.stopRemoteEventWatcher(canonicalID)
 		h.stateMu.Lock()
-		delete(h.nodeStates, id)
+		delete(h.nodeStates, canonicalID)
 		h.stateMu.Unlock()
+		h.purgeNodeIndices(canonicalID)
 		h.BumpEvents()
-		writeJSON(w, http.StatusOK, map[string]string{"status": "ok", "removed": id})
+		writeJSON(w, http.StatusOK, map[string]string{"status": "ok", "removed": canonicalID})
 		return
 
 	default:
@@ -1011,14 +1237,17 @@ func (h *Hub) handleNodeRegister(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
+	if !isDirectLANOrLoopback(r) {
+		writeJSONError(w, http.StatusForbidden, "forbidden: hub node registration is restricted to direct LAN callers")
+		return
+	}
+	if h.registerRL != nil && !h.registerRL.Allow("hub_reg:"+auth.ExtractClientIP(r), 20, time.Minute) {
+		writeJSONError(w, http.StatusTooManyRequests, "too many registration attempts")
+		return
+	}
 	var req RegisterNodeRequest
 	if err := json.NewDecoder(io.LimitReader(r.Body, 32*1024)).Decode(&req); err != nil {
 		writeJSONError(w, http.StatusBadRequest, "invalid json")
-		return
-	}
-	if !h.store.AuthorizeJoin(req.Secret, req.JoinCode) {
-		slog.Warn("[Hub] Rejected unauthorized node registration attempt", "remote", r.RemoteAddr, "name", req.Name)
-		writeJSONError(w, http.StatusUnauthorized, "unauthorized: invalid hub secret or join code")
 		return
 	}
 
@@ -1037,6 +1266,10 @@ func (h *Hub) handleNodeRegister(w http.ResponseWriter, r *http.Request) {
 		}
 		baseURL = fmt.Sprintf("http://%s:%d", host, req.Port)
 	}
+	if err := validateLANTargetURL(baseURL); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 
 	nodeID := SanitizeNodeID(req.NodeID)
 	name := strings.TrimSpace(req.Name)
@@ -1050,23 +1283,20 @@ func (h *Hub) handleNodeRegister(w http.ResponseWriter, r *http.Request) {
 		nodeID = "node-" + randomHex(4)
 	}
 
-	token := strings.TrimSpace(req.NodeToken)
-	if token == "" {
-		token = DeriveNodeToken(h.store.Secret(), nodeID)
-	}
-
-	cfg, err := h.store.UpsertNode(NodeConfig{
+	cfg, statusCode, err := h.store.RegisterNode(req.Secret, req.JoinCode, req.NodeToken, NodeConfig{
 		ID:      nodeID,
 		Name:    name,
 		BaseURL: baseURL,
-		Token:   token,
 		OS:      strings.TrimSpace(req.OS),
 		Version: strings.TrimSpace(req.Version),
 		Static:  false,
 		Enabled: true,
 	})
 	if err != nil {
-		writeJSONError(w, http.StatusBadRequest, err.Error())
+		if statusCode == http.StatusUnauthorized || statusCode == http.StatusForbidden {
+			slog.Warn("[Hub] Rejected node registration attempt", "remote", r.RemoteAddr, "node_id", nodeID, "name", req.Name, "status", statusCode, "err", err)
+		}
+		writeJSONError(w, statusCode, err.Error())
 		return
 	}
 
@@ -1084,7 +1314,7 @@ func (h *Hub) handleNodeRegister(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleInternalNodeEvent handles POST /api/v1/hub/internal/event pushed by registered remote nodes.
-func (h *Hub) handleInternalNodeEvent(w http.ResponseWriter, r *http.Request) {
+func (h *Hub) handleInternalNodeEvent(w http.ResponseWriter, r *http.Request, local http.Handler) {
 	if r.Method != http.MethodPost {
 		writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
@@ -1107,12 +1337,46 @@ func (h *Hub) handleInternalNodeEvent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if evNodeID := strings.TrimSpace(ev.NodeID); evNodeID != "" && !strings.EqualFold(evNodeID, node.ID) {
+		slog.Warn("[Hub] Rejected internal node event with mismatched node_id",
+			"token_node_id", node.ID, "payload_node_id", evNodeID)
+		writeJSONError(w, http.StatusForbidden, "forbidden: event node_id does not match authenticated node token")
+		return
+	}
+
+	// Guard cascade routing ownership before indexing or dispatching notifications.
+	// If another active node owns any cascade referenced by this event, verify ownership
+	// with the current owner and reject unauthorized takeover with 409 Conflict.
+	claimEventCascade := func(rawCID string) bool {
+		cid := strings.TrimSpace(rawCID)
+		if cid == "" {
+			return true
+		}
+		if existingOwner, hasOwner := h.lookupCascadeNode(cid); hasOwner && existingOwner != node.ID && h.isOwnerNodeActive(existingOwner) {
+			if h.verifyCascadeStillOwnedBy(r.Context(), cid, existingOwner, local) {
+				slog.Warn("[Hub] Rejected conflicting internal node event for cascade owned by another node",
+					"cascade_id", cid, "existing_owner", existingOwner, "claimed_by", node.ID, "event_type", ev.Type)
+				return false
+			}
+			h.reassignCascade(cid, node.ID)
+			return true
+		}
+		return h.indexCascade(cid, node.ID)
+	}
+	if !claimEventCascade(ev.CascadeID) {
+		writeJSONError(w, http.StatusConflict, "conflict: cascade is owned by another node")
+		return
+	}
+	if ev.Details != nil && strings.TrimSpace(ev.Details.CascadeID) != "" && strings.TrimSpace(ev.Details.CascadeID) != strings.TrimSpace(ev.CascadeID) {
+		if !claimEventCascade(ev.Details.CascadeID) {
+			writeJSONError(w, http.StatusConflict, "conflict: cascade is owned by another node")
+			return
+		}
+	}
+
 	nodeName := node.Name
 	if strings.TrimSpace(ev.NodeName) != "" && nodeName == "" {
 		nodeName = strings.TrimSpace(ev.NodeName)
-	}
-	if ev.CascadeID != "" {
-		h.indexCascade(ev.CascadeID, node.ID)
 	}
 
 	switch ev.Type {
@@ -1334,8 +1598,16 @@ func (h *Hub) handleAggregatedStatus(w http.ResponseWriter, r *http.Request, loc
 
 	if anyConnected {
 		out.Status = "connected"
+		out.CanLaunchUpstream = false
+		out.LaunchTarget = ""
+		out.LaunchState = ""
 	} else {
 		out.Status = "disconnected"
+		if h.opts.Headless {
+			out.CanLaunchUpstream = false
+			out.LaunchTarget = ""
+			out.LaunchState = ""
+		}
 	}
 	if hasSummary || wantSummary {
 		out.Summary = aggSummary
@@ -1371,6 +1643,7 @@ func (h *Hub) handleAggregatedTrajectories(w http.ResponseWriter, r *http.Reques
 		totalSources++
 	}
 	results := make([]trajSourceResult, 0, totalSources)
+	var failedNodes []string
 	var mu sync.Mutex
 	var wg sync.WaitGroup
 
@@ -1380,7 +1653,12 @@ func (h *Hub) handleAggregatedTrajectories(w http.ResponseWriter, r *http.Reques
 		go func() {
 			defer wg.Done()
 			rec := httptest.NewRecorder()
-			local.ServeHTTP(rec, cloneLocalRequest(r, bodyBytes))
+			localReq := cloneLocalRequest(r, bodyBytes)
+			// Strip conditional validators so local never returns 304 Not Modified and drops
+			// local conversations from the multi-node aggregated response.
+			localReq.Header.Del("If-None-Match")
+			localReq.Header.Del("If-Modified-Since")
+			local.ServeHTTP(rec, localReq)
 			if rec.Code != http.StatusOK {
 				return
 			}
@@ -1414,15 +1692,24 @@ func (h *Hub) handleAggregatedTrajectories(w http.ResponseWriter, r *http.Reques
 			)
 			if reqErr != nil {
 				h.markNodeError(node.ID, reqErr)
+				mu.Lock()
+				failedNodes = append(failedNodes, node.ID)
+				mu.Unlock()
 				return
 			}
 			if code != http.StatusOK {
+				mu.Lock()
+				failedNodes = append(failedNodes, node.ID)
+				mu.Unlock()
 				return
 			}
 			var env struct {
 				TrajectorySummaries map[string]map[string]any `json:"trajectorySummaries"`
 			}
 			if json.Unmarshal(respBody, &env) != nil || env.TrajectorySummaries == nil {
+				mu.Lock()
+				failedNodes = append(failedNodes, node.ID)
+				mu.Unlock()
 				return
 			}
 			h.stateMu.Lock()
@@ -1461,6 +1748,18 @@ func (h *Hub) handleAggregatedTrajectories(w http.ResponseWriter, r *http.Reques
 				continue
 			}
 			h.indexCascade(cid, res.nodeID)
+			if bp, _ := summary["branchParentId"].(string); bp != "" {
+				h.indexCascade(bp, res.nodeID)
+			}
+			if ann, ok := summary["annotations"].(map[string]any); ok {
+				if rawIDs, ok := ann["sideQuestionCascadeIds"].([]any); ok {
+					for _, rawID := range rawIDs {
+						if sid, _ := rawID.(string); sid != "" {
+							h.indexCascade(sid, res.nodeID)
+						}
+					}
+				}
+			}
 			// Also index parent/root cascade IDs and workspaces for Phase 2 routing
 			if meta, ok := summary["trajectoryMetadata"].(map[string]any); ok {
 				if p, _ := meta["parentConversationId"].(string); p != "" {
@@ -1504,6 +1803,10 @@ func (h *Hub) handleAggregatedTrajectories(w http.ResponseWriter, r *http.Reques
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, err.Error())
 		return
+	}
+	if len(failedNodes) > 0 {
+		sort.Strings(failedNodes)
+		w.Header().Set(HeaderHubPartialNodes, strings.Join(failedNodes, ","))
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Connect-Protocol-Version", "1")
@@ -1583,28 +1886,146 @@ func (h *Hub) handleCascadeRoutedRequest(w http.ResponseWriter, r *http.Request,
 		}
 	}
 
-	// If cascadeId is still unknown and we have remote nodes, do a single quick trajectory index refresh
-	if !found && cascadeID != "" && len(h.filteredRemoteNodes()) > 0 {
-		h.refreshCascadeIndexQuick(r.Context())
+	// If cascadeId is still unknown and we have remote nodes, refresh trajectory indices and
+	// fall back to a bounded concurrent read-only owner probe (catches hidden subagents, Swarm
+	// workers, and newly created side questions that GetAllCascadeTrajectories omits).
+	enabledRemotes := h.enabledRemoteNodes()
+	var hadProbeFailure bool
+	if !found && cascadeID != "" && len(enabledRemotes) > 0 {
+		h.refreshCascadeIndexQuick(r.Context(), local)
 		targetNodeID, found = h.lookupCascadeNode(cascadeID)
+		if !found {
+			targetNodeID, found, hadProbeFailure = h.probeCascadeOwner(r.Context(), cascadeID, local)
+		}
 	}
 
 	var remoteNode NodeConfig
 	useRemote := false
 	if found {
 		if targetNodeID != LocalNodeID {
-			if n, ok := h.store.GetNode(targetNodeID); ok && n.Enabled {
-				remoteNode = n
-				useRemote = true
+			n, ok := h.store.GetNode(targetNodeID)
+			if !ok || !n.Enabled {
+				writeJSONError(w, http.StatusServiceUnavailable, fmt.Sprintf("target node %s is disabled or unavailable", targetNodeID))
+				return
 			}
+			remoteNode = n
+			useRemote = true
+		} else if h.opts.Headless {
+			writeJSONError(w, http.StatusServiceUnavailable, "local node is disabled in headless hub mode")
+			return
 		}
+	} else if cascadeID != "" && (len(enabledRemotes) > 0 || h.opts.Headless) {
+		// Explicit cascade-scoped request could not be matched to any node: never silently misroute
+		// it to the default node (which would execute against the wrong machine).
+		if hadProbeFailure {
+			writeJSONError(w, http.StatusBadGateway, fmt.Sprintf("cascade %s could not be located (one or more Hub nodes are unreachable)", cascadeID))
+		} else {
+			writeJSONError(w, http.StatusNotFound, fmt.Sprintf("cascade %s not found on any Hub node", cascadeID))
+		}
+		return
 	} else {
-		// Unscoped gateway endpoint (e.g. /gateway/models, /gateway/slash-commands, /connect-websocket without cascadeId):
-		// route locally when local LS is healthy, else fall back to default remote node (critical for headless Hub!).
+		// Unscoped gateway endpoint (e.g. /gateway/models, /connect-websocket without cascadeId),
+		// or single-node non-headless Hub with no remote nodes: route locally or to default remote node.
 		remoteNode, useRemote = h.pickDefaultTarget()
 	}
 
+	ownerNodeID := LocalNodeID
+	if useRemote {
+		ownerNodeID = remoteNode.ID
+	}
+
+	var remoteDraftScopeKey string
+	if useRemote && rawMap != nil && (isRPCMethod(r.URL.Path, "SendUserCascadeMessage") ||
+		r.URL.Path == "/gateway/btw/start" ||
+		r.URL.Path == "/gateway/btw/reply") {
+		if dsk, ok := rawMap["draftScopeKey"].(string); ok {
+			remoteDraftScopeKey = strings.TrimSpace(dsk)
+			delete(rawMap, "draftScopeKey")
+			if stripped, err := json.Marshal(rawMap); err == nil {
+				bodyBytes = stripped
+			}
+		}
+	}
+
+	// Build response hooks for creation/fork/btw/subagent/swarm/delete so cascadeIndex & events
+	// stay immediately up to date for BOTH local and remote nodes.
+	// Status-only hooks (onStatus) never buffer response bodies so streaming ConnectRPC POSTs
+	// (e.g. StreamTerminalOutput, StreamAgentStateUpdates) stream immediately with per-chunk Flush().
+	var hooks *forwardHooks
+	if !isWebSocketUpgrade(r) {
+		switch {
+		case useRemote && isRPCMethod(r.URL.Path, "SendUserCascadeMessage"):
+			hooks = &forwardHooks{
+				onStatus: func(statusCode int) {
+					if statusCode >= 200 && statusCode < 300 {
+						if cascadeID != "" || remoteDraftScopeKey != "" {
+							proxy.MarkDraftSent(cascadeID, remoteDraftScopeKey)
+						}
+						h.BumpEvents()
+					}
+				},
+			}
+		case isRPCMethod(r.URL.Path, "DeleteCascadeTrajectory"):
+			hooks = &forwardHooks{
+				onStatus: func(statusCode int) {
+					if statusCode >= 200 && statusCode < 300 && cascadeID != "" {
+						h.removeCascade(cascadeID)
+						h.BumpEvents()
+					}
+				},
+			}
+		case r.URL.Path == "/gateway/cascade/fork" || r.URL.Path == "/gateway/btw/start":
+			hooks = &forwardHooks{
+				inspectBody: func(statusCode int, respBody []byte) {
+					if statusCode >= 200 && statusCode < 300 {
+						h.indexRelatedCascadesFromResponse(r.URL.Path, respBody, ownerNodeID)
+						h.BumpEvents()
+					}
+				},
+			}
+		case r.URL.Path == "/gateway/btw/list" ||
+			r.URL.Path == "/gateway/btw/status" ||
+			r.URL.Path == "/gateway/cascade/messages" ||
+			r.URL.Path == "/gateway/swarm":
+			hooks = &forwardHooks{
+				inspectBody: func(statusCode int, respBody []byte) {
+					if statusCode >= 200 && statusCode < 300 {
+						h.indexRelatedCascadesFromResponse(r.URL.Path, respBody, ownerNodeID)
+					}
+				},
+			}
+		case useRemote && r.Method == http.MethodPost && !isReadOnlyHubRPC(r.URL.Path):
+			hooks = &forwardHooks{
+				onStatus: func(statusCode int) {
+					if statusCode >= 200 && statusCode < 300 {
+						h.BumpEvents()
+					}
+				},
+			}
+		}
+	}
+
 	if !useRemote {
+		if hooks != nil && hooks.inspectBody != nil {
+			rec := httptest.NewRecorder()
+			local.ServeHTTP(rec, cloneLocalRequest(r, bodyBytes))
+			respBytes := rec.Body.Bytes()
+			hooks.inspectBody(rec.Code, respBytes)
+			if hooks.onStatus != nil {
+				hooks.onStatus(rec.Code)
+			}
+			copyResponseHeaders(w.Header(), rec.Header(), true)
+			w.Header().Set("Content-Length", strconv.Itoa(len(respBytes)))
+			w.WriteHeader(rec.Code)
+			_, _ = w.Write(respBytes)
+			return
+		}
+		if hooks != nil && hooks.onStatus != nil {
+			cw := &statusCaptureResponseWriter{ResponseWriter: w, statusCode: http.StatusOK}
+			local.ServeHTTP(cw, r)
+			hooks.onStatus(cw.statusCode)
+			return
+		}
 		local.ServeHTTP(w, r)
 		return
 	}
@@ -1615,9 +2036,11 @@ func (h *Hub) handleCascadeRoutedRequest(w http.ResponseWriter, r *http.Request,
 		return
 	}
 
-	// Phase 2: Before forwarding SendUserCascadeMessage or /gateway/btw/start to a remote node,
+	// Phase 2: Before forwarding SendUserCascadeMessage or /gateway/btw/{start,reply} to a remote node,
 	// lazily replicate any Hub-staged file attachments onto that remote node!
-	if rawMap != nil && (isRPCMethod(r.URL.Path, "SendUserCascadeMessage") || r.URL.Path == "/gateway/btw/start") {
+	if rawMap != nil && (isRPCMethod(r.URL.Path, "SendUserCascadeMessage") ||
+		r.URL.Path == "/gateway/btw/start" ||
+		r.URL.Path == "/gateway/btw/reply") {
 		if rewritten, changed, repErr := h.replicateAttachmentsForRemoteNode(r.Context(), remoteNode, rawMap); repErr != nil {
 			slog.Warn("[Hub] Failed to replicate attachments to remote node", "node", remoteNode.ID, "err", repErr)
 			writeJSONError(w, http.StatusBadGateway, fmt.Sprintf("failed to transfer attachment to node %s: %v", remoteNode.Name, repErr))
@@ -1627,67 +2050,361 @@ func (h *Hub) handleCascadeRoutedRequest(w http.ResponseWriter, r *http.Request,
 		}
 	}
 
-	// Inspect responses for creation/fork/btw/delete so cascadeIndex & events stay immediately up to date.
-	var inspect func(statusCode int, respBody []byte)
-	switch {
-	case isRPCMethod(r.URL.Path, "DeleteCascadeTrajectory"):
-		inspect = func(statusCode int, _ []byte) {
-			if statusCode >= 200 && statusCode < 300 && cascadeID != "" {
-				h.removeCascade(cascadeID)
-				h.BumpEvents()
-			}
+	h.forwardHTTPToNode(w, r, remoteNode, "", nil, bodyBytes, hooks)
+}
+
+type statusCaptureResponseWriter struct {
+	http.ResponseWriter
+	statusCode  int
+	wroteHeader bool
+}
+
+func (w *statusCaptureResponseWriter) WriteHeader(code int) {
+	if !w.wroteHeader {
+		w.statusCode = code
+		w.wroteHeader = true
+	}
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w *statusCaptureResponseWriter) Write(p []byte) (int, error) {
+	if !w.wroteHeader {
+		w.statusCode = http.StatusOK
+		w.wroteHeader = true
+	}
+	return w.ResponseWriter.Write(p)
+}
+
+func (w *statusCaptureResponseWriter) Flush() {
+	if f, ok := w.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
+func (w *statusCaptureResponseWriter) Unwrap() http.ResponseWriter {
+	return w.ResponseWriter
+}
+
+func (h *Hub) indexTrajectorySummariesJSON(body []byte, nodeID string) {
+	var env struct {
+		TrajectorySummaries map[string]map[string]any `json:"trajectorySummaries"`
+	}
+	if json.Unmarshal(body, &env) != nil {
+		return
+	}
+	for cid, summary := range env.TrajectorySummaries {
+		h.indexCascade(cid, nodeID)
+		if summary == nil {
+			continue
 		}
-	case r.URL.Path == "/gateway/cascade/fork" || r.URL.Path == "/gateway/btw/start":
-		inspect = func(statusCode int, respBody []byte) {
-			if statusCode >= 200 && statusCode < 300 {
-				if newCID := extractNewCascadeIDFromResponse(respBody); newCID != "" {
-					h.indexCascade(newCID, remoteNode.ID)
+		if bp, _ := summary["branchParentId"].(string); bp != "" {
+			h.indexCascade(bp, nodeID)
+		}
+		if ann, ok := summary["annotations"].(map[string]any); ok {
+			if rawIDs, ok := ann["sideQuestionCascadeIds"].([]any); ok {
+				for _, rawID := range rawIDs {
+					if sid, _ := rawID.(string); sid != "" {
+						h.indexCascade(sid, nodeID)
+					}
 				}
-				h.BumpEvents()
-			}
-		}
-	case r.Method == http.MethodPost && !isReadOnlyHubRPC(r.URL.Path):
-		inspect = func(statusCode int, _ []byte) {
-			if statusCode >= 200 && statusCode < 300 {
-				h.BumpEvents()
 			}
 		}
 	}
-
-	h.forwardHTTPToNode(w, r, remoteNode, "", nil, bodyBytes, inspect)
 }
 
-func (h *Hub) refreshCascadeIndexQuick(ctx context.Context) {
-	nodes := h.store.ListNodes()
-	var wg sync.WaitGroup
-	for _, n := range nodes {
-		if !n.Enabled {
-			continue
+func (h *Hub) indexRelatedCascadesFromResponse(path string, respBody []byte, ownerNodeID string) {
+	if len(respBody) == 0 || ownerNodeID == "" {
+		return
+	}
+	switch path {
+	case "/gateway/cascade/fork", "/gateway/btw/start":
+		if newCID := extractNewCascadeIDFromResponse(respBody); newCID != "" {
+			h.indexCascade(newCID, ownerNodeID)
 		}
+	case "/gateway/btw/list":
+		var env struct {
+			ParentCascadeID string `json:"parentCascadeId"`
+			Items           []struct {
+				CascadeID string `json:"cascadeId"`
+			} `json:"items"`
+		}
+		if json.Unmarshal(respBody, &env) == nil {
+			if env.ParentCascadeID != "" {
+				h.indexCascade(env.ParentCascadeID, ownerNodeID)
+			}
+			for _, it := range env.Items {
+				if it.CascadeID != "" {
+					h.indexCascade(it.CascadeID, ownerNodeID)
+				}
+			}
+		}
+	case "/gateway/btw/status":
+		var env struct {
+			CascadeID       string `json:"cascadeId"`
+			ParentCascadeID string `json:"parentCascadeId"`
+		}
+		if json.Unmarshal(respBody, &env) == nil {
+			if env.CascadeID != "" {
+				h.indexCascade(env.CascadeID, ownerNodeID)
+			}
+			if env.ParentCascadeID != "" {
+				h.indexCascade(env.ParentCascadeID, ownerNodeID)
+			}
+		}
+	case "/gateway/cascade/messages":
+		var env struct {
+			CascadeID          string `json:"cascadeId"`
+			ParentConversation string `json:"parentConversationId"`
+			BranchOrigin       *struct {
+				ParentCascadeID string `json:"parentCascadeId"`
+			} `json:"branchOrigin"`
+			Swarm *struct {
+				CoordinatorID string `json:"coordinatorId"`
+			} `json:"swarm"`
+			Subagents []struct {
+				ConversationID string `json:"conversationId"`
+			} `json:"subagents"`
+			SideQuestions []struct {
+				CascadeID string `json:"cascadeId"`
+			} `json:"sideQuestions"`
+			Messages []struct {
+				Subagent *struct {
+					ConversationID string `json:"conversationId"`
+				} `json:"subagent"`
+				Workflow *struct {
+					Phases []struct {
+						Subagents []struct {
+							ConversationID string `json:"conversationId"`
+						} `json:"subagents"`
+					} `json:"phases"`
+				} `json:"workflow"`
+			} `json:"messages"`
+		}
+		if json.Unmarshal(respBody, &env) == nil {
+			if env.CascadeID != "" {
+				h.indexCascade(env.CascadeID, ownerNodeID)
+			}
+			if env.ParentConversation != "" {
+				h.indexCascade(env.ParentConversation, ownerNodeID)
+			}
+			if env.BranchOrigin != nil && env.BranchOrigin.ParentCascadeID != "" {
+				h.indexCascade(env.BranchOrigin.ParentCascadeID, ownerNodeID)
+			}
+			if env.Swarm != nil && env.Swarm.CoordinatorID != "" {
+				h.indexCascade(env.Swarm.CoordinatorID, ownerNodeID)
+			}
+			for _, sa := range env.Subagents {
+				if sa.ConversationID != "" {
+					h.indexCascade(sa.ConversationID, ownerNodeID)
+				}
+			}
+			for _, sq := range env.SideQuestions {
+				if sq.CascadeID != "" {
+					h.indexCascade(sq.CascadeID, ownerNodeID)
+				}
+			}
+			for _, m := range env.Messages {
+				if m.Subagent != nil && m.Subagent.ConversationID != "" {
+					h.indexCascade(m.Subagent.ConversationID, ownerNodeID)
+				}
+				if m.Workflow != nil {
+					for _, ph := range m.Workflow.Phases {
+						for _, sa := range ph.Subagents {
+							if sa.ConversationID != "" {
+								h.indexCascade(sa.ConversationID, ownerNodeID)
+							}
+						}
+					}
+				}
+			}
+		}
+	case "/gateway/swarm":
+		var env struct {
+			CascadeID     string `json:"cascadeId"`
+			CoordinatorID string `json:"coordinatorId"`
+			Members       []struct {
+				ConversationID string `json:"conversationId"`
+			} `json:"members"`
+		}
+		if json.Unmarshal(respBody, &env) == nil {
+			if env.CascadeID != "" {
+				h.indexCascade(env.CascadeID, ownerNodeID)
+			}
+			if env.CoordinatorID != "" {
+				h.indexCascade(env.CoordinatorID, ownerNodeID)
+			}
+			for _, m := range env.Members {
+				if m.ConversationID != "" {
+					h.indexCascade(m.ConversationID, ownerNodeID)
+				}
+			}
+		}
+	}
+}
+
+func (h *Hub) refreshCascadeIndexQuick(ctx context.Context, local http.Handler) {
+	nodes := h.enabledRemoteNodes()
+	var wg sync.WaitGroup
+	if !h.opts.Headless && local != nil {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			lctx, cancel := context.WithTimeout(ctx, h.listTimeout)
+			defer cancel()
+			req, err := http.NewRequestWithContext(lctx, http.MethodPost, "/api/exa.language_server_pb.LanguageServerService/GetAllCascadeTrajectories", bytes.NewReader([]byte("{}")))
+			if err != nil {
+				return
+			}
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Connect-Protocol-Version", "1")
+			req.Header.Set(HeaderHubForwarded, "1")
+			rec := httptest.NewRecorder()
+			local.ServeHTTP(rec, req)
+			if rec.Code == http.StatusOK {
+				h.indexTrajectorySummariesJSON(rec.Body.Bytes(), LocalNodeID)
+			}
+		}()
+	}
+	for _, n := range nodes {
 		wg.Add(1)
 		go func(node NodeConfig) {
 			defer wg.Done()
-			pctx, cancel := context.WithTimeout(ctx, h.probeTimeout)
+			pctx, cancel := context.WithTimeout(ctx, h.listTimeout)
 			defer cancel()
 			code, _, body, err := h.doNodeRequest(
-				pctx, h.probeClient, node, http.MethodPost,
+				pctx, h.listClient, node, http.MethodPost,
 				"/api/exa.language_server_pb.LanguageServerService/GetAllCascadeTrajectories",
 				"", []byte("{}"), "application/json",
 			)
 			if err != nil || code != http.StatusOK {
 				return
 			}
-			var env struct {
-				TrajectorySummaries map[string]json.RawMessage `json:"trajectorySummaries"`
+			h.indexTrajectorySummariesJSON(body, node.ID)
+		}(n)
+	}
+	wg.Wait()
+}
+
+func looksLikeOwnedTrajectoryResponse(body []byte) bool {
+	trimmed := bytes.TrimSpace(body)
+	if len(trimmed) < 2 {
+		return false
+	}
+	var m map[string]any
+	if json.Unmarshal(trimmed, &m) != nil || len(m) == 0 {
+		return false
+	}
+	if _, hasErr := m["error"]; hasErr {
+		return false
+	}
+	if codeStr, ok := m["code"].(string); ok && strings.TrimSpace(codeStr) != "" {
+		return false
+	}
+	return true
+}
+
+// probeCascadeOwner performs a bounded, read-only concurrent GetCascadeTrajectory probe across
+// local and enabled remote nodes to locate cascades absent from GetAllCascadeTrajectories
+// (e.g. hidden subagents, Swarm workers, or cascades on nodes whose list refresh timed out).
+func (h *Hub) probeCascadeOwner(ctx context.Context, cascadeID string, local http.Handler) (nodeID string, found bool, hadNodeFailure bool) {
+	cascadeID = strings.TrimSpace(cascadeID)
+	if cascadeID == "" {
+		return "", false, false
+	}
+	probeBody, err := json.Marshal(map[string]string{"cascadeId": cascadeID})
+	if err != nil {
+		return "", false, false
+	}
+
+	probeCtx, cancel := context.WithTimeout(ctx, h.listTimeout)
+	defer cancel()
+
+	hitCh := make(chan string, 1)
+	var hitFound atomic.Bool
+	var failMu sync.Mutex
+	recordHit := func(nid string) {
+		if hitFound.CompareAndSwap(false, true) {
+			hitCh <- nid
+			cancel()
+		}
+	}
+
+	var wg sync.WaitGroup
+	if !h.opts.Headless && local != nil {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			req, rErr := http.NewRequestWithContext(probeCtx, http.MethodPost, "/api/exa.language_server_pb.LanguageServerService/GetCascadeTrajectory", bytes.NewReader(probeBody))
+			if rErr != nil {
+				return
 			}
-			if json.Unmarshal(body, &env) == nil {
-				for cid := range env.TrajectorySummaries {
-					h.indexCascade(cid, node.ID)
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Connect-Protocol-Version", "1")
+			req.Header.Set(HeaderHubForwarded, "1")
+			rec := httptest.NewRecorder()
+			local.ServeHTTP(rec, req)
+			if rec.Code == http.StatusOK && looksLikeOwnedTrajectoryResponse(rec.Body.Bytes()) {
+				recordHit(LocalNodeID)
+			}
+		}()
+	}
+
+	for _, n := range h.enabledRemoteNodes() {
+		wg.Add(1)
+		go func(node NodeConfig) {
+			defer wg.Done()
+			code, _, body, reqErr := h.doNodeRequest(
+				probeCtx, h.listClient, node, http.MethodPost,
+				"/api/exa.language_server_pb.LanguageServerService/GetCascadeTrajectory",
+				"", probeBody, "application/json",
+			)
+			if reqErr != nil {
+				if !hitFound.Load() && ctx.Err() == nil {
+					failMu.Lock()
+					hadNodeFailure = true
+					failMu.Unlock()
+				}
+				return
+			}
+			if code == http.StatusOK && looksLikeOwnedTrajectoryResponse(body) {
+				recordHit(node.ID)
+				return
+			}
+			if code >= 500 && code != http.StatusNotFound {
+				// 502/503/504 from node proxy usually indicates upstream LS offline/error
+				// (note: ConnectRPC NotFound can occasionally surface as 404 or 500 with not_found text).
+				lower := strings.ToLower(string(body))
+				if !strings.Contains(lower, "not found") && !strings.Contains(lower, "not_found") && !strings.Contains(lower, "does not exist") {
+					failMu.Lock()
+					hadNodeFailure = true
+					failMu.Unlock()
 				}
 			}
 		}(n)
 	}
-	wg.Wait()
+
+	doneCh := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(doneCh)
+	}()
+
+	select {
+	case nid := <-hitCh:
+		h.indexCascade(cascadeID, nid)
+		return nid, true, false
+	case <-doneCh:
+		select {
+		case nid := <-hitCh:
+			h.indexCascade(cascadeID, nid)
+			return nid, true, false
+		default:
+			failMu.Lock()
+			failed := hadNodeFailure
+			failMu.Unlock()
+			return "", false, failed
+		}
+	}
 }
 
 func isReadOnlyHubRPC(path string) bool {
@@ -1695,11 +2412,20 @@ func isReadOnlyHubRPC(path string) bool {
 		"/GetAllCascadeTrajectories", "/GetCascadeTrajectory", "/GetCascadeTrajectorySteps", "/GetCascadeNuxes",
 		"/GetAuthStatus", "/ReadProjects", "/SearchConversations",
 		"/ListBackgroundTasks",
+		"/StreamTerminalOutput", "/StreamAgentStateUpdates",
 		"/gateway/status", "/gateway/projects", "/gateway/models",
 		"/gateway/cascade/messages", "/gateway/cascade/changes", "/gateway/cascade/chapters",
 		"/gateway/swarm", "/gateway/btw/list", "/gateway/btw/status",
 	} {
 		if strings.HasSuffix(path, suffix) {
+			return true
+		}
+	}
+	// Treat read-only streaming ConnectRPC subscriptions (e.g. *ReactiveUpdates / StreamSearch*)
+	// as read-only without hardcoding non-capability method names.
+	if idx := strings.LastIndex(path, "/"); idx >= 0 {
+		method := path[idx+1:]
+		if strings.HasPrefix(method, "Stream") && (strings.HasSuffix(method, "Updates") || strings.HasSuffix(method, "Output") || strings.HasPrefix(method, "StreamSearch")) {
 			return true
 		}
 	}

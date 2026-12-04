@@ -22,8 +22,14 @@ import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
+import com.antigravity.mobile.data.model.DraftChangeEvent
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
@@ -31,7 +37,20 @@ import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 import kotlin.random.Random
 
-/** One frame of the gateway's `/gateway/events` channel. Frames carry a revision, never list data. */
+data class SummariesDeltaEvent(
+    val baseRev: Long = 0L,
+    val upserted: Map<String, JsonObject> = emptyMap(),
+    val removed: List<String> = emptyList(),
+    val etag: String? = null
+)
+
+data class AccountSwitchEvent(
+    val email: String? = null,
+    val epoch: Long = 0L,
+    val reason: String? = null
+)
+
+/** One frame of the gateway's `/gateway/events` channel. */
 internal data class ConversationEventFrame(
     val type: String,
     val rev: Long,
@@ -39,19 +58,64 @@ internal data class ConversationEventFrame(
     /** Desktop language_server state from the gateway: ok / down / unknown. */
     val desktop: String? = null,
     /** Set on `hello` when `?sinceRev=` matches the gateway's current revision. */
-    val unchanged: Boolean = false
-)
+    val unchanged: Boolean = false,
+    /** Present when `type == "drafts_changed"` for cross-device roaming drafts. */
+    val draft: DraftChangeEvent? = null,
+    /** Present when `type == "summaries_delta"` for incremental conversation list patches. */
+    val summariesDelta: SummariesDeltaEvent? = null,
+    /** Present when `type == "account_switched"` or `type == "quota_changed"`. */
+    val account: AccountSwitchEvent? = null
+) {
+    /** True for every valid frame type that proves the gateway link is alive. */
+    val isHeartbeat: Boolean
+        get() = type.isNotBlank()
+}
 
 internal fun parseConversationEventFrame(text: String): ConversationEventFrame? = try {
     val obj = Json.parseToJsonElement(text).jsonObject
-    val type = obj["type"]?.jsonPrimitive?.content
-    if (type == null) null else ConversationEventFrame(
-        type,
-        obj["rev"]?.jsonPrimitive?.longOrNull ?: 0L,
-        obj["ts"]?.jsonPrimitive?.longOrNull,
-        obj["desktop"]?.jsonPrimitive?.content,
-        obj["unchanged"]?.jsonPrimitive?.booleanOrNull ?: false
-    )
+    val type = (obj["type"] as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull
+    if (type.isNullOrBlank()) null else {
+        val draftEvent = (obj["draft"] as? JsonObject)?.let { draftObj ->
+            runCatching { JsonConfig.instance.decodeFromJsonElement<DraftChangeEvent>(draftObj) }.getOrNull()
+        }
+        val deltaEvent = (obj["summariesDelta"] as? JsonObject)?.let { deltaObj ->
+            val baseRev = (deltaObj["baseRev"] as? JsonPrimitive)?.longOrNull ?: 0L
+            val removed = (deltaObj["removed"] as? JsonArray)
+                ?.mapNotNull { el -> (el as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotEmpty() } }
+                ?: emptyList()
+            val upserted = LinkedHashMap<String, JsonObject>()
+            (deltaObj["upserted"] as? JsonObject)?.forEach { (cid, rawEl) ->
+                if (rawEl is JsonObject) {
+                    upserted[cid] = rawEl
+                }
+            }
+            val etag = (deltaObj["etag"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+                ?: (obj["etag"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+            SummariesDeltaEvent(
+                baseRev = baseRev,
+                upserted = upserted,
+                removed = removed,
+                etag = etag
+            )
+        }
+        val accountEvent = (obj["account"] as? JsonObject)?.let { accObj ->
+            AccountSwitchEvent(
+                email = (accObj["email"] as? JsonPrimitive)?.contentOrNull,
+                epoch = (accObj["epoch"] as? JsonPrimitive)?.longOrNull ?: 0L,
+                reason = (accObj["reason"] as? JsonPrimitive)?.contentOrNull
+            )
+        }
+        ConversationEventFrame(
+            type = type,
+            rev = (obj["rev"] as? JsonPrimitive)?.longOrNull ?: 0L,
+            ts = (obj["ts"] as? JsonPrimitive)?.longOrNull,
+            desktop = (obj["desktop"] as? JsonPrimitive)?.contentOrNull,
+            unchanged = (obj["unchanged"] as? JsonPrimitive)?.booleanOrNull ?: false,
+            draft = draftEvent,
+            summariesDelta = deltaEvent,
+            account = accountEvent
+        )
+    }
 } catch (_: Exception) {
     null
 }
@@ -68,7 +132,15 @@ internal fun parseConversationEventFrame(text: String): ConversationEventFrame? 
 class ConversationEventsClient(
     private val prefs: PreferencesManager,
     private val baseUrlProvider: () -> String?,
-    private val onRelayUnavailable: (() -> Unit)? = null
+    private val onRelayUnavailable: (() -> Unit)? = null,
+    internal val handshakeTimeoutMs: Long = DEFAULT_HANDSHAKE_TIMEOUT_MS,
+    internal val initialHelloTimeoutMs: Long = DEFAULT_INITIAL_HELLO_TIMEOUT_MS,
+    internal val heartbeatSilenceTimeoutMs: Long = DEFAULT_HEARTBEAT_SILENCE_TIMEOUT_MS,
+    internal val watchdogCheckIntervalMs: Long = DEFAULT_WATCHDOG_CHECK_INTERVAL_MS,
+    internal val healthyReconnectDelayMs: Long = 1_000L,
+    internal val failureReconnectBaseDelayMs: Long = 2_500L,
+    internal val clockMs: () -> Long = { System.currentTimeMillis() },
+    internal val socketOpener: ((OkHttpClient, Request, PreferencesManager, WebSocketListener) -> WebSocket)? = null
 ) {
     private val connectionPool = okhttp3.ConnectionPool()
     private val client = OkHttpClient.Builder()
@@ -92,14 +164,56 @@ class ConversationEventsClient(
     private val _changes = MutableSharedFlow<Unit>(extraBufferCapacity = 1, onBufferOverflow = kotlinx.coroutines.channels.BufferOverflow.DROP_OLDEST)
     val changes: SharedFlow<Unit> = _changes.asSharedFlow()
 
+    private val _draftChanges = MutableSharedFlow<DraftChangeEvent>(
+        extraBufferCapacity = 32,
+        onBufferOverflow = kotlinx.coroutines.channels.BufferOverflow.DROP_OLDEST
+    )
+    val draftChanges: SharedFlow<DraftChangeEvent> = _draftChanges.asSharedFlow()
+
+    private val _uiPreferencesChanges = MutableSharedFlow<Unit>(
+        extraBufferCapacity = 1,
+        onBufferOverflow = kotlinx.coroutines.channels.BufferOverflow.DROP_OLDEST
+    )
+    val uiPreferencesChanges: SharedFlow<Unit> = _uiPreferencesChanges.asSharedFlow()
+
+    private val _conversationOrderChanges = MutableSharedFlow<Unit>(
+        extraBufferCapacity = 1,
+        onBufferOverflow = kotlinx.coroutines.channels.BufferOverflow.DROP_OLDEST
+    )
+    val conversationOrderChanges: SharedFlow<Unit> = _conversationOrderChanges.asSharedFlow()
+
+    private val _summariesDeltas = MutableSharedFlow<SummariesDeltaEvent>(
+        extraBufferCapacity = 32,
+        onBufferOverflow = kotlinx.coroutines.channels.BufferOverflow.DROP_OLDEST
+    )
+    val summariesDeltas: SharedFlow<SummariesDeltaEvent> = _summariesDeltas.asSharedFlow()
+
+    private val _accountSwitches = MutableSharedFlow<AccountSwitchEvent>(
+        extraBufferCapacity = 8,
+        onBufferOverflow = kotlinx.coroutines.channels.BufferOverflow.DROP_OLDEST
+    )
+    val accountSwitches: SharedFlow<AccountSwitchEvent> = _accountSwitches.asSharedFlow()
+
+    private val _quotaChanges = MutableSharedFlow<AccountSwitchEvent>(
+        extraBufferCapacity = 8,
+        onBufferOverflow = kotlinx.coroutines.channels.BufferOverflow.DROP_OLDEST
+    )
+    val quotaChanges: SharedFlow<AccountSwitchEvent> = _quotaChanges.asSharedFlow()
+
     private val _snapshot = MutableStateFlow(LinkSnapshot())
     /** Heartbeat facts for the connection dot in the home quota bar. */
     val snapshot: StateFlow<LinkSnapshot> = _snapshot.asStateFlow()
 
+    private val demoListListener: () -> Unit = {
+        if (DemoGateway.isEnabled) {
+            _changes.tryEmit(Unit)
+        }
+    }
+
     /** Drops the current socket (if any) and reconnects immediately. */
     fun reconnect() {
         if (!_snapshot.value.started) return
-        stop()
+        stop(forceCancel = true)
         start()
     }
 
@@ -108,7 +222,7 @@ class ConversationEventsClient(
         val s = _snapshot.value
         if (!s.started) return
         val last = s.lastBeatAtMs
-        if (!s.connected || (s.supportsBeat && last != null && System.currentTimeMillis() - last > maxAgeMs)) reconnect()
+        if (!s.connected || (s.supportsBeat && last != null && clockMs() - last > maxAgeMs)) reconnect()
     }
 
     private enum class SessionOutcome {
@@ -119,25 +233,52 @@ class ConversationEventsClient(
 
     @Synchronized
     fun start() {
+        if (prefs.isDemoMode || DemoGateway.isEnabled) {
+            runJob?.cancel()
+            runJob = null
+            val now = clockMs()
+            _connected.value = true
+            _snapshot.value = LinkSnapshot(
+                started = true,
+                connected = true,
+                hasEverConnected = true,
+                supportsBeat = false,
+                lastBeatAtMs = now,
+                startedAtMs = now,
+                desktop = "ok"
+            )
+            DemoGateway.addListListener(demoListListener)
+            scope.launch {
+                delay(50L)
+                if (DemoGateway.isEnabled) {
+                    _changes.tryEmit(Unit)
+                }
+            }
+            return
+        }
         if (runJob?.isActive == true) return
-        _snapshot.update { it.copy(started = true, startedAtMs = System.currentTimeMillis()) }
+        _snapshot.update { it.copy(started = true, startedAtMs = clockMs()) }
         runJob = scope.launch {
             var attempt = 0
             while (isActive) {
-                when (connectOnce()) {
+                val attemptNotifiedRouteProbe = java.util.concurrent.atomic.AtomicBoolean(false)
+                when (connectOnce(attemptNotifiedRouteProbe)) {
                     SessionOutcome.AUTH_REJECTED -> {
                         stop()
                         break
                     }
                     SessionOutcome.HEALTHY_CLOSED -> {
                         attempt = 0
-                        val jitter = (1_000L * (0.75 + Random.nextDouble() * 0.50)).toLong()
+                        val jitter = (healthyReconnectDelayMs * (0.75 + Random.nextDouble() * 0.50)).toLong().coerceAtLeast(10L)
                         delay(jitter)
                     }
                     SessionOutcome.FAILED_OR_PREMATURE -> {
                         attempt = (attempt + 1).coerceAtMost(6)
-                        val baseMs = (2_500L * (1 shl (attempt - 1).coerceAtLeast(0))).coerceAtMost(60_000L)
-                        val delayMs = (baseMs * (0.75 + Random.nextDouble() * 0.50)).toLong()
+                        if (!attemptNotifiedRouteProbe.get() && (attempt == 1 || attempt % 2 == 1)) {
+                            onRelayUnavailable?.invoke()
+                        }
+                        val baseMs = (failureReconnectBaseDelayMs * (1 shl (attempt - 1).coerceAtLeast(0))).coerceAtMost(60_000L)
+                        val delayMs = (baseMs * (0.75 + Random.nextDouble() * 0.50)).toLong().coerceAtLeast(10L)
                         delay(delayMs)
                     }
                 }
@@ -146,22 +287,29 @@ class ConversationEventsClient(
     }
 
     @Synchronized
-    fun stop() {
+    fun stop(forceCancel: Boolean = false) {
+        DemoGateway.removeListListener(demoListListener)
         runJob?.cancel()
         runJob = null
-        try { webSocket?.close(1000, "stop") } catch (_: Exception) {}
+        try {
+            if (forceCancel) {
+                webSocket?.cancel()
+            } else {
+                webSocket?.close(1000, "stop")
+            }
+        } catch (_: Exception) {}
         webSocket = null
         _connected.value = false
         _snapshot.update { it.copy(started = false, connected = false) }
     }
 
     fun close() {
-        stop()
+        stop(forceCancel = true)
         scope.cancel()
     }
 
-    /** Runs one socket until it closes. */
-    private suspend fun connectOnce(): SessionOutcome {
+    /** Runs one socket until it closes or a foreground watchdog aborts a half-open zombie link. */
+    private suspend fun connectOnce(attemptNotifiedRouteProbe: java.util.concurrent.atomic.AtomicBoolean): SessionOutcome {
         val base = baseUrlProvider()?.trimEnd('/') ?: return SessionOutcome.FAILED_OR_PREMATURE
         val scheme = if (base.startsWith("https://", ignoreCase = true)) "wss" else "ws"
         val hostPart = base.substringAfter("://")
@@ -171,7 +319,7 @@ class ConversationEventsClient(
         lastHost = hostPart
         val langTag = DeviceTitleTargetLanguage.current().bcp47Tag
         val encodedLang = URLEncoder.encode(langTag, "UTF-8")
-        val query = if (lastRev > 0L) "?sinceRev=$lastRev&lang=$encodedLang" else "?lang=$encodedLang"
+        val query = if (lastRev > 0L) "?sinceRev=$lastRev&lang=$encodedLang&delta=1" else "?lang=$encodedLang&delta=1"
         val url = "$scheme://$hostPart/gateway/events$query"
 
         val builder = Request.Builder()
@@ -182,36 +330,60 @@ class ConversationEventsClient(
             builder.header("x-device-token", token)
         }
 
+        val startedAttemptAtMs = clockMs()
         val done = CompletableDeferred<SessionOutcome>()
         val opened = java.util.concurrent.atomic.AtomicBoolean(false)
         val openedAtMs = java.util.concurrent.atomic.AtomicLong(0L)
+        val lastSessionFrameAtMs = java.util.concurrent.atomic.AtomicLong(0L)
         val receivedValidFrame = java.util.concurrent.atomic.AtomicBoolean(false)
-        val ws = E2eeWebSocketHelper.openWebSocket(client, builder.build(), prefs, object : WebSocketListener() {
+        val listener = object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
+                val now = clockMs()
                 opened.set(true)
-                openedAtMs.set(System.currentTimeMillis())
+                openedAtMs.set(now)
+                lastSessionFrameAtMs.compareAndSet(0L, now)
                 _connected.value = true
                 _snapshot.update { it.copy(connected = true, hasEverConnected = true) }
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
                 val frame = parseConversationEventFrame(text) ?: return
+                val now = clockMs()
                 receivedValidFrame.set(true)
+                lastSessionFrameAtMs.set(now)
                 if (frame.rev > 0L) {
                     lastRev = frame.rev
                 }
-                if (frame.type == "hello" || frame.type == "beat" || frame.type == "changed") {
+                if (frame.isHeartbeat) {
                     _snapshot.update {
                         it.copy(
-                            lastBeatAtMs = System.currentTimeMillis(),
+                            lastBeatAtMs = now,
                             beatCount = it.beatCount + 1,
-                            supportsBeat = it.supportsBeat || frame.desktop != null,
+                            supportsBeat = it.supportsBeat || frame.desktop != null || frame.type == "beat",
                             desktop = frame.desktop ?: it.desktop
                         )
                     }
                 }
                 if (frame.type == "changed" || (frame.type == "hello" && !frame.unchanged)) {
                     _changes.tryEmit(Unit)
+                }
+                if (frame.type == "summaries_delta" && frame.summariesDelta != null) {
+                    _summariesDeltas.tryEmit(frame.summariesDelta)
+                }
+                if (frame.type == "account_switched") {
+                    _accountSwitches.tryEmit(frame.account ?: AccountSwitchEvent())
+                }
+                if (frame.type == "quota_changed") {
+                    _quotaChanges.tryEmit(frame.account ?: AccountSwitchEvent())
+                }
+                if (frame.type == "drafts_changed" && frame.draft != null) {
+                    _draftChanges.tryEmit(frame.draft)
+                }
+                if (frame.type == "ui_preferences_changed") {
+                    _uiPreferencesChanges.tryEmit(Unit)
+                }
+                if (frame.type == "conversation_order_changed") {
+                    _conversationOrderChanges.tryEmit(Unit)
                 }
             }
 
@@ -226,7 +398,7 @@ class ConversationEventsClient(
                 }
                 val isOpen = opened.get()
                 val tOpen = openedAtMs.get()
-                val livedLongEnough = isOpen && tOpen > 0L && (System.currentTimeMillis() - tOpen) >= 15_000L
+                val livedLongEnough = isOpen && tOpen > 0L && (clockMs() - tOpen) >= 15_000L
                 val outcome = if (isOpen && (receivedValidFrame.get() || livedLongEnough)) {
                     SessionOutcome.HEALTHY_CLOSED
                 } else {
@@ -260,12 +432,13 @@ class ConversationEventsClient(
                     done.complete(SessionOutcome.HEALTHY_CLOSED)
                     return
                 }
-                if (httpCode == 502 || httpCode == 503) {
+                if (httpCode == 502 || httpCode == 503 || httpCode == 530) {
+                    attemptNotifiedRouteProbe.set(true)
                     onRelayUnavailable?.invoke()
                 }
                 val isOpen = opened.get()
                 val tOpen = openedAtMs.get()
-                val livedLongEnough = isOpen && tOpen > 0L && (System.currentTimeMillis() - tOpen) >= 15_000L
+                val livedLongEnough = isOpen && tOpen > 0L && (clockMs() - tOpen) >= 15_000L
                 val outcome = if (isOpen && (receivedValidFrame.get() || livedLongEnough)) {
                     SessionOutcome.HEALTHY_CLOSED
                 } else {
@@ -273,14 +446,101 @@ class ConversationEventsClient(
                 }
                 done.complete(outcome)
             }
-        })
+        }
+        val opener = socketOpener ?: E2eeWebSocketHelper::openWebSocket
+        val ws = opener(client, builder.build(), prefs, listener)
         synchronized(this) { webSocket = ws }
+
+        // Active foreground watchdog: aborts stalled handshakes, missing initial `hello`, and
+        // half-open zombie sockets (e.g. Tailscale/VPN/relay tunnels where frames stop arriving).
+        val watchdogJob = scope.launch {
+            while (isActive && !done.isCompleted) {
+                delay(watchdogCheckIntervalMs)
+                if (!isActive || done.isCompleted) break
+                val now = clockMs()
+                if (!opened.get()) {
+                    val waitMs = now - startedAttemptAtMs
+                    if (waitMs >= handshakeTimeoutMs) {
+                        Log.w("ConvEvents", "Handshake watchdog timed out (${waitMs}ms), aborting attempt")
+                        DiagnosticLogStore.record(
+                            "EventsWS",
+                            "Handshake watchdog timed out (${waitMs / 1000}s), forcing reconnect",
+                            level = "WARN"
+                        )
+                        if (done.complete(SessionOutcome.FAILED_OR_PREMATURE)) {
+                            runCatching { ws.cancel() }
+                        }
+                        break
+                    }
+                    continue
+                }
+
+                val tOpen = openedAtMs.get()
+                if (tOpen <= 0L) continue
+
+                if (!receivedValidFrame.get()) {
+                    val elapsed = now - tOpen
+                    if (elapsed >= initialHelloTimeoutMs) {
+                        Log.w("ConvEvents", "No initial hello frame after ${elapsed}ms, forcing reconnect")
+                        DiagnosticLogStore.record(
+                            "EventsWS",
+                            "No initial hello frame after ${elapsed / 1000}s, forcing reconnect",
+                            level = "WARN"
+                        )
+                        attemptNotifiedRouteProbe.set(true)
+                        onRelayUnavailable?.invoke()
+                        if (done.complete(SessionOutcome.FAILED_OR_PREMATURE)) {
+                            runCatching { ws.cancel() }
+                        }
+                        break
+                    }
+                    continue
+                }
+
+                if (_snapshot.value.supportsBeat) {
+                    val refMs = maxOf(tOpen, lastSessionFrameAtMs.get())
+                    val silentMs = now - refMs
+                    if (silentMs >= heartbeatSilenceTimeoutMs) {
+                        Log.w("ConvEvents", "Heartbeat silence watchdog triggered (${silentMs}ms without frames), forcing reconnect")
+                        DiagnosticLogStore.record(
+                            "EventsWS",
+                            "Heartbeat silence (${silentMs / 1000}s without frames), forcing reconnect",
+                            level = "WARN"
+                        )
+                        attemptNotifiedRouteProbe.set(true)
+                        onRelayUnavailable?.invoke()
+                        if (done.complete(SessionOutcome.HEALTHY_CLOSED)) {
+                            runCatching { ws.cancel() }
+                        }
+                        break
+                    }
+                }
+            }
+        }
+
         return try {
             done.await()
         } finally {
-            _connected.value = false
-            _snapshot.update { it.copy(connected = false) }
-            synchronized(this) { if (webSocket === ws) webSocket = null }
+            watchdogJob.cancel()
+            val wasCurrent = synchronized(this) {
+                if (webSocket === ws) {
+                    webSocket = null
+                    true
+                } else {
+                    false
+                }
+            }
+            if (wasCurrent) {
+                _connected.value = false
+                _snapshot.update { it.copy(connected = false) }
+            }
         }
+    }
+
+    companion object {
+        internal const val DEFAULT_HANDSHAKE_TIMEOUT_MS = 12_000L
+        internal const val DEFAULT_INITIAL_HELLO_TIMEOUT_MS = 12_000L
+        internal const val DEFAULT_HEARTBEAT_SILENCE_TIMEOUT_MS = 20_000L
+        internal const val DEFAULT_WATCHDOG_CHECK_INTERVAL_MS = 5_000L
     }
 }

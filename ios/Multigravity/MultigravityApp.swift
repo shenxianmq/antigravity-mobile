@@ -7,6 +7,7 @@ struct MultigravityApp: App {
     @State private var settings: AppSettings
 
     init() {
+        DiagnosticLogStore.shared.installCrashHandler()
         // Bootstrap multi-gateway profile store FIRST so KeychainHelper.activeProfileId and
         // isolated cache namespaces are aligned BEFORE AppSettings.shared initializes.
         let store = GatewayProfileStore.shared
@@ -16,6 +17,7 @@ struct MultigravityApp: App {
             DocumentCacheManager.shared.switchStorageNamespace(active.storageNamespace)
             WeChatArchiveCacheManager.shared.switchStorageNamespace(active.storageNamespace)
             DraftFileStore.shared.switchStorageNamespace(active.storageNamespace)
+            RoamingDraftSyncManager.shared.switchStorageNamespace(active.storageNamespace)
             E2EECrypto.shared.resetForGatewaySwitch(requiredHosts: active.e2eeRequiredHosts)
         }
         let appSettings = AppSettings.shared
@@ -31,6 +33,7 @@ struct MultigravityApp: App {
             diskCapacity: diskCapacity,
             diskPath: "multigravity_url_cache"
         )
+        ShareInbox.shared.cleanupStale()
     }
 
     var body: some Scene {
@@ -40,6 +43,7 @@ struct MultigravityApp: App {
                 .onAppear {
                     settings.applyAppearance()
                     ConnectionManager.shared.ensureStarted()
+                    ConnectionManager.shared.setAppForeground(true)
                     ActivityManager.shared.startRemoteTokenObservers()
                     AppReviewManager.shared.recordActiveDayIfEligible()
                     Task { await AIAssistManager.shared.fetchStatus() }
@@ -47,8 +51,15 @@ struct MultigravityApp: App {
                 .onChange(of: scenePhase) { _, newPhase in
                     if newPhase == .active {
                         settings.applyAppearance()
+                        ConnectionManager.shared.ensureStarted()
+                        ConnectionManager.shared.noteForegroundResume()
+                        ConnectionManager.shared.setAppForeground(true)
                         AppReviewManager.shared.recordActiveDayIfEligible()
                         Task { await AIAssistManager.shared.fetchStatus() }
+                        Task { await RoamingDraftSyncManager.shared.pullIncrementalIfPaired() }
+                    } else if newPhase == .background {
+                        ConnectionManager.shared.setAppForeground(false)
+                        RoamingDraftSyncManager.shared.flushAllDirtyDraftsForBackground()
                     }
                 }
         }

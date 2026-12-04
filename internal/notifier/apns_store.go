@@ -37,6 +37,7 @@ type PushDeviceRecord struct {
 	LiveActivitiesEnabled bool              `json:"live_activities_enabled"`
 	SoundComplete         string            `json:"sound_complete,omitempty"`
 	SoundAction           string            `json:"sound_action,omitempty"`
+	SoundError            string            `json:"sound_error,omitempty"`
 	Lang                  string            `json:"lang,omitempty"`
 	RawLocale             string            `json:"raw_locale,omitempty"`
 	ShowGatewayLabel      bool              `json:"show_gateway_label,omitempty"`
@@ -51,6 +52,7 @@ type APNsAlertTarget struct {
 	Env              string
 	SoundComplete    string
 	SoundAction      string
+	SoundError       string
 	Lang             string
 	RawLocale        string
 	ShowGatewayLabel bool
@@ -61,6 +63,9 @@ type APNsAlertTarget struct {
 type FCMAlertTarget struct {
 	DeviceID         string
 	Token            string
+	SoundComplete    string
+	SoundAction      string
+	SoundError       string
 	Lang             string
 	RawLocale        string
 	ShowGatewayLabel bool
@@ -304,6 +309,7 @@ func pruneActivityTokensLocked(rec *PushDeviceRecord) {
 func normalizeSoundPreference(raw string) string {
 	clean := strings.ToLower(strings.TrimSpace(raw))
 	clean = strings.TrimSuffix(clean, ".caf")
+	clean = strings.TrimSuffix(clean, ".ogg")
 	if clean == "" {
 		return ""
 	}
@@ -339,14 +345,15 @@ func (s *PushDeviceStore) UpdatePreferences(deviceID string, notifEnabled, liveE
 }
 
 // UpdateSoundPreferences updates per-device custom notification sound preferences.
-func (s *PushDeviceStore) UpdateSoundPreferences(deviceID, soundComplete, soundAction string) error {
+func (s *PushDeviceStore) UpdateSoundPreferences(deviceID, soundComplete, soundAction, soundError string) error {
 	deviceID = strings.TrimSpace(deviceID)
 	if deviceID == "" {
 		return nil
 	}
 	sc := normalizeSoundPreference(soundComplete)
 	sa := normalizeSoundPreference(soundAction)
-	if sc == "" && sa == "" {
+	se := normalizeSoundPreference(soundError)
+	if sc == "" && sa == "" && se == "" {
 		return nil
 	}
 	s.mu.Lock()
@@ -364,6 +371,10 @@ func (s *PushDeviceStore) UpdateSoundPreferences(deviceID, soundComplete, soundA
 		rec.SoundAction = sa
 		changed = true
 	}
+	if se != "" && rec.SoundError != se {
+		rec.SoundError = se
+		changed = true
+	}
 	if !changed {
 		return nil
 	}
@@ -371,9 +382,9 @@ func (s *PushDeviceStore) UpdateSoundPreferences(deviceID, soundComplete, soundA
 	return s.saveLocked()
 }
 
-// UpdateLanguage records the preferred notification language ("zh", "en", or "ja") and raw BCP-47 locale
-// (e.g. "fr-FR", "ko-KR", "zh-Hant") for a paired mobile device.
-// Any explicit non-empty locale other than Chinese or Japanese is stored as "en" in Lang for UI chrome
+// UpdateLanguage records the preferred notification language ("zh", "zh-Hant", "en", "ja", or "tr") and raw BCP-47 locale
+// (e.g. "fr-FR", "ko-KR", "zh-Hant", "tr-TR") for a paired mobile device.
+// Any explicit non-empty locale other than supported UI languages is stored as "en" in Lang for UI chrome
 // while preserving RawLocale for AI Assist Live Activity translation.
 func (s *PushDeviceStore) UpdateLanguage(deviceID, lang string) error {
 	deviceID = strings.TrimSpace(deviceID)
@@ -504,6 +515,9 @@ func (s *PushDeviceStore) ListFCMTargets() []FCMAlertTarget {
 			out = append(out, FCMAlertTarget{
 				DeviceID:         rec.DeviceID,
 				Token:            rec.FCMDeviceToken,
+				SoundComplete:    rec.SoundComplete,
+				SoundAction:      rec.SoundAction,
+				SoundError:       rec.SoundError,
 				Lang:             i18n.NormalizeLang(rec.Lang),
 				RawLocale:        rec.RawLocale,
 				ShowGatewayLabel: rec.ShowGatewayLabel,
@@ -520,6 +534,18 @@ func (s *PushDeviceStore) HasFCMTargets() bool {
 	defer s.mu.RUnlock()
 	for _, rec := range s.devices {
 		if rec.NotificationsEnabled && rec.FCMDeviceToken != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// HasAnyFCMDevice reports whether at least one device record holds an FCM token regardless of opt-in toggle.
+func (s *PushDeviceStore) HasAnyFCMDevice() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, rec := range s.devices {
+		if rec.FCMDeviceToken != "" {
 			return true
 		}
 	}
@@ -676,6 +702,7 @@ func (s *PushDeviceStore) ListAlertTargets() []APNsAlertTarget {
 				Env:              normalizeAPNSEnv(rec.APNSEnv),
 				SoundComplete:    rec.SoundComplete,
 				SoundAction:      rec.SoundAction,
+				SoundError:       rec.SoundError,
 				Lang:             i18n.NormalizeLang(rec.Lang),
 				RawLocale:        rec.RawLocale,
 				ShowGatewayLabel: rec.ShowGatewayLabel,

@@ -107,6 +107,7 @@ public final class ChatViewModel {
     @ObservationIgnored private var draftSaveTask: Task<Void, Never>? = nil
     @ObservationIgnored private var draftRestoreTask: Task<Void, Never>? = nil
     @ObservationIgnored private var draftMutationGeneration: UInt64 = 0
+    @ObservationIgnored var isApplyingRemoteOrRestoringDraft: Bool = false
     @ObservationIgnored var lastLocalSendAt: Date = .distantPast
     @ObservationIgnored var preSendMaxStepIndex: Int = -1
 
@@ -126,7 +127,7 @@ public final class ChatViewModel {
     }
     
     /// 当前会话按问答轮次自动聚合的结构列表（融合服务端全量目录索引与本地已加载消息）
-    public func isScheduledTaskPromptMessage(_ msg: ChatMessage) -> Bool {
+    public func isScheduledTaskPromptMessage(_ msg: ChatMessage, firstUserMessageId: String? = nil) -> Bool {
         guard msg.isUser else { return false }
         if msg.isScheduledTask == true { return true }
         guard isScheduledTask, !hasMore, !isSubagentSession else { return false }
@@ -135,7 +136,8 @@ public final class ChatViewModel {
             return false
         }
         guard msg.clientMessageId == nil else { return false }
-        return messages.first(where: { $0.isUser })?.id == msg.id
+        let resolvedFirstId = firstUserMessageId ?? messages.first(where: { $0.isUser })?.id
+        return resolvedFirstId == msg.id
     }
 
     public var turns: [ConversationTurn] {
@@ -176,9 +178,13 @@ public final class ChatViewModel {
     public var selectedFiles: [DraftFile] = []
     /// One-shot message about rejected / failed attachments, shown as an alert by the view.
     public var attachmentNotice: String?
+    /// Oversized videos awaiting user confirmation to hardware-compress into MP4 before uploading.
+    public var pendingOversizedVideos: [PendingOversizedVideo] = []
     @ObservationIgnored var fileUploadTasks: [String: Task<Void, Never>] = [:]
     /// One-shot flag to select the first `[placeholder]` after inserting a workflow template.
     public var pendingSelectFirstPlaceholder: Bool = false
+    /// UTF-16 lower bound for searching `[placeholder]` so appended templates don't jump back to pre-existing brackets.
+    public var pendingPlaceholderSearchStartUTF16: Int = 0
     /// Current UTF-16 selection range in the chat text input (only observed by child input/slash views).
     public var inputSelectionUTF16: NSRange = NSRange(location: 0, length: 0)
     /// True while an IME composition (marked text) is active in the chat text input.
@@ -187,9 +193,13 @@ public final class ChatViewModel {
     public var pendingCursorUTF16Offset: Int? = nil
     public var inputText: String = "" {
         didSet {
-            guard !isInitializing else { return }
+            guard !isInitializing, !isApplyingRemoteOrRestoringDraft else { return }
             markDraftMutated()
             scheduleDebouncedDraftSave()
+            let key = draftKey
+            if !key.isEmpty {
+                RoamingDraftSyncManager.shared.noteLocalTextChanged(localKey: key, text: inputText)
+            }
         }
     }
     
@@ -252,6 +262,10 @@ public final class ChatViewModel {
             cacheManager.saveLocalDraftSession(updated)
         }
         saveCurrentDraft()
+        let key = draftKey
+        if !key.isEmpty && !isApplyingRemoteOrRestoringDraft {
+            RoamingDraftSyncManager.shared.noteLocalImagesChanged(localKey: key, images: selectedImageData)
+        }
     }
     
     public static let maxDraftImages = 10
@@ -272,6 +286,10 @@ public final class ChatViewModel {
             cacheManager.saveLocalDraftSession(updated)
         }
         saveCurrentDraft()
+        let key = draftKey
+        if !key.isEmpty && !isApplyingRemoteOrRestoringDraft {
+            RoamingDraftSyncManager.shared.noteLocalImagesChanged(localKey: key, images: selectedImageData)
+        }
     }
     
     public func removeDraftImage(at index: Int) {
@@ -285,6 +303,10 @@ public final class ChatViewModel {
             cacheManager.saveLocalDraftSession(updated)
         }
         saveCurrentDraft()
+        let key = draftKey
+        if !key.isEmpty && !isApplyingRemoteOrRestoringDraft {
+            RoamingDraftSyncManager.shared.noteLocalImagesChanged(localKey: key, images: selectedImageData)
+        }
     }
     
     private func scheduleDebouncedDraftSave() {
@@ -318,6 +340,7 @@ public final class ChatViewModel {
             var updated = draftSession
             updated.draftText = inputText
             updated.draftImages = selectedImageData
+            updated.draftSlashCommands = selectedSlashCommands
             updated.updatedAt = Date()
             self.draftSession = updated
             cacheManager.saveLocalDraftSession(updated)
@@ -333,7 +356,7 @@ public final class ChatViewModel {
         let capturedGen = self.draftMutationGeneration
         draftRestoreTask?.cancel()
         draftRestoreTask = Task { [weak self, key, currentDraftSession, capturedGen] in
-            let restored = await Task.detached(priority: .userInitiated) { () -> (images: [Data], draft: String, files: [DraftFile]) in
+            let restored = await Task.detached(priority: .userInitiated) { () -> (images: [Data], draft: String, files: [DraftFile], slashCommands: [SlashCommandOption]) in
                 var cachedImages = await CacheManager.shared.getDraftImagesAsync(for: key)
                 if cachedImages.isEmpty, let dSession = currentDraftSession, !dSession.draftImages.isEmpty {
                     cachedImages = dSession.draftImages
@@ -342,10 +365,18 @@ public final class ChatViewModel {
                 let cachedDraft = CacheManager.shared.getDraft(for: key)
                 let resolvedDraft = !cachedDraft.isEmpty ? cachedDraft : (currentDraftSession?.draftText ?? "")
                 let savedFiles = DraftFileStore.shared.load(key: key)
-                return (cachedImages, resolvedDraft, savedFiles)
+                let savedSlashes: [SlashCommandOption] = {
+                    if let dSession = currentDraftSession, !dSession.draftSlashCommands.isEmpty {
+                        return dSession.draftSlashCommands
+                    }
+                    return CacheManager.shared.getLocalDraftSession(id: key)?.draftSlashCommands ?? []
+                }()
+                return (cachedImages, resolvedDraft, savedFiles, savedSlashes)
             }.value
             guard !Task.isCancelled, let self else { return }
             guard !self.isSending, self.draftKey == key, self.draftMutationGeneration == capturedGen else { return }
+            self.isApplyingRemoteOrRestoringDraft = true
+            defer { self.isApplyingRemoteOrRestoringDraft = false }
             if !restored.images.isEmpty && self.selectedImageData.isEmpty {
                 self.selectedImageData = restored.images
             }
@@ -354,6 +385,83 @@ public final class ChatViewModel {
             }
             if !restored.draft.isEmpty && self.inputText.isEmpty {
                 self.inputText = restored.draft
+            }
+            if !restored.slashCommands.isEmpty && self.selectedSlashCommands.isEmpty {
+                self.selectedSlashCommands = restored.slashCommands
+            }
+        }
+    }
+
+    /// Seamlessly adopts a remote roaming draft update without echoing a local dirty edit back to the server.
+    @MainActor
+    public func applyRemoteDraft(
+        text: String,
+        images: [Data],
+        files: [DraftFile],
+        workspaceUri: String,
+        workspaceName: String
+    ) {
+        guard !isSending else { return }
+        draftSaveTask?.cancel()
+        draftSaveTask = nil
+        draftRestoreTask?.cancel()
+        draftRestoreTask = nil
+        isApplyingRemoteOrRestoringDraft = true
+        defer { isApplyingRemoteOrRestoringDraft = false }
+
+        if self.inputText != text {
+            self.inputText = text
+        }
+        if self.selectedImageData != images {
+            self.selectedImageData = images
+        }
+        if self.selectedFiles != files {
+            self.selectedFiles = files
+        }
+        if isDraftConversation {
+            let key = draftKey
+            if !key.isEmpty, let updatedSession = cacheManager.getLocalDraftSession(id: key) {
+                self.draftSession = updatedSession
+                self.draftProject = updatedSession.project
+                let isPure = updatedSession.project.isPureChat
+                self.workspaceName = isPure ? "Chat" : updatedSession.project.name
+                self.currentTitle = isPure ? String(localized: "新对话") : updatedSession.project.displayName
+            } else if !workspaceName.isEmpty && workspaceName != "Chat" {
+                self.workspaceName = workspaceName
+            }
+        }
+    }
+
+    /// Clears composer state immediately when an authoritative remote tombstone (`sent` / `deleted` / `cleared`) arrives.
+    /// Non-authoritative `"cleared"` tombstones only clear gateway-synced content (text/images/files) and preserve local-only composer chips.
+    @MainActor
+    public func clearFromRemoteTombstone(clearComposerTokens: Bool = true) {
+        draftSaveTask?.cancel()
+        draftSaveTask = nil
+        draftRestoreTask?.cancel()
+        draftRestoreTask = nil
+        for task in fileUploadTasks.values {
+            task.cancel()
+        }
+        fileUploadTasks.removeAll()
+
+        isApplyingRemoteOrRestoringDraft = true
+        defer { isApplyingRemoteOrRestoringDraft = false }
+        if !self.inputText.isEmpty {
+            self.inputText = ""
+        }
+        if !self.selectedImageData.isEmpty {
+            self.selectedImageData = []
+        }
+        if !self.selectedFiles.isEmpty {
+            self.selectedFiles = []
+        }
+        if clearComposerTokens {
+            if !self.selectedSlashCommands.isEmpty {
+                self.selectedSlashCommands = []
+            }
+            if !self.selectedContextItems.isEmpty {
+                self.selectedContextItems = []
             }
         }
     }
@@ -405,6 +513,7 @@ public final class ChatViewModel {
     public var downloadBytesWritten: Int64 = 0
     public var downloadBytesTotal: Int64 = 0
     var documentDownloadTask: Task<Void, Never>? = nil
+    var activeDocumentDownloadID: UUID? = nil
     public var quickLookURL: URL? = nil
     public var quickLookTitle: String = ""
     public var htmlPreviewURL: URL? = nil
@@ -506,8 +615,9 @@ public final class ChatViewModel {
     public var focusInputTrigger: Int = 0
 
     // 本会话改动 / Git 提交 / Markdown 导出
-    /// 进程内按网关地址缓存的斜杠命令列表：新建草稿首帧即可复用，避免推入后异步回包引起启动台卡片重排。
+    /// 进程内按网关与作用域缓存的斜杠命令列表：新建草稿首帧即可复用，切会话后按目标节点作用域刷新。
     static var cachedSlashCommandsByServer: [String: [SlashCommandOption]] = [:]
+    @ObservationIgnored var slashCommandsLoadedScopeKey: String = ""
     /// 斜杠命令菜单（首次键入 "/" 时懒加载）与输入框里已选中的命令标签列表（有序去重）。
     public var slashCommands: [SlashCommandOption] = []
     public var isLoadingSlashCommands: Bool = false
@@ -525,6 +635,7 @@ public final class ChatViewModel {
         case .zhHans, .zhHant: return "提交"
         case .ja: return "コミット"
         case .en: return "Commit"
+        case .tr: return "Commit"
         }
     }()
     public var hasSessionChanges: Bool = false
@@ -590,22 +701,56 @@ public final class ChatViewModel {
     public var shouldScrollToTurnStartOnEntry: Bool {
         guard !isActivelyRunning else { return false }
         if messages.last?.sender == .user { return false }
-        if latestAgentMessageId == nil { return false }
+        if turnStartAnchorMessageId(in: messages) == nil { return false }
         return isUnreadOnEntry || hasErrorState || hasActionState
     }
-    
-    /// ID of the latest agent response message (the actual text bubble from the agent, not tool batches).
-    /// If there are user messages in the chat, this strictly checks for an agent message AFTER the latest user message.
-    /// It NEVER falls back to an agent message from an earlier turn before the latest user message.
-    public var latestAgentMessageId: String? {
-        if let lastUserIdx = messages.lastIndex(where: { $0.sender == .user }) {
-            let subsequent = messages.suffix(from: lastUserIdx + 1)
-            if let agentMsg = subsequent.first(where: { $0.sender == .agent }) {
-                return agentMsg.id
+
+    /// 后台新回复进入时的阅读起点锚点（规则 3 + 边界 3）：
+    /// 1. 若最新一轮中存在用户刚刚发送的消息且其后已有新回复/结果，定位到该用户消息顶部；
+    /// 2. 若最新一轮消息超过默认尾窗（15 条）导致用户消息不在当前列表，绝不回退到窗口第一条，
+    ///    改为降级定位到本轮最后一条 Agent 文本结论开头；若仍无则返回 nil（由调用方安全落最底部）。
+    public func turnStartAnchorMessageId(in visibleMessages: [ChatMessage]) -> String? {
+        guard !visibleMessages.isEmpty else { return nil }
+        guard visibleMessages.last?.sender != .user else { return nil }
+        if let lastUserIdx = visibleMessages.lastIndex(where: { $0.sender == .user }) {
+            if lastUserIdx < visibleMessages.count - 1 {
+                return visibleMessages[lastUserIdx].id
             }
             return nil
         }
-        return messages.first(where: { $0.sender == .agent })?.id
+        return visibleMessages.last(where: { $0.sender == .agent })?.id
+    }
+
+    /// 当前会话已确认服务端消息中的最大步骤号（排除本地乐观气泡）。
+    public var confirmedMaxStepIndex: Int {
+        messages
+            .filter { $0.id != pendingOptimisticMessageId && !$0.id.hasPrefix("optimistic-") }
+            .compactMap { extractStepIndex(from: $0) }
+            .max() ?? -1
+    }
+
+    /// 当前会话最后一条已确认服务端消息的 ID（排除本地乐观气泡）。
+    public var lastConfirmedMessageId: String? {
+        messages
+            .last(where: { $0.id != pendingOptimisticMessageId && !$0.id.hasPrefix("optimistic-") })?
+            .id
+    }
+
+    /// ID of the latest agent response message (the actual text bubble from the agent, not tool batches).
+    /// Strictly checks AFTER the latest user message, or falls back to the latest agent bubble (never the oldest).
+    public var latestAgentMessageId: String? {
+        latestAgentMessageId(in: messages)
+    }
+
+    /// 返回指定渲染切片内最新一轮 Agent 回复的起始消息 ID（最后一条用户消息之后的首条 Agent 气泡）。
+    /// 若最后一条本身就是用户消息（Agent 尚未产出回复），返回 nil；若最后一条用户消息已滚出尾窗，退回尾窗内最后一条 Agent 气泡。
+    public func latestAgentMessageId(in rendered: [ChatMessage]) -> String? {
+        guard !rendered.isEmpty, rendered.last?.sender != .user else { return nil }
+        if let lastUserIdx = rendered.lastIndex(where: { $0.sender == .user }) {
+            let subsequent = rendered.suffix(from: lastUserIdx + 1)
+            return subsequent.first(where: { $0.sender == .agent })?.id
+        }
+        return rendered.last(where: { $0.sender == .agent })?.id
     }
     
     public var activeModel: String {
@@ -709,6 +854,7 @@ public final class ChatViewModel {
     let activityManager: ActivityManager
     let cacheManager: CacheManager
     var lastResumeTime: Date = .distantPast
+    @ObservationIgnored var lastConnectedRouteURL: String? = nil
     @ObservationIgnored var backgroundTaskId: UIBackgroundTaskIdentifier = .invalid
     @ObservationIgnored var backgroundDisconnectTask: Task<Void, Never>? = nil
     @ObservationIgnored var decodedStreamMediaCache: [String: (rawMedia: [String], decoded: [Data])] = [:]
@@ -818,12 +964,15 @@ public final class ChatViewModel {
         }
         self.inputText = resolvedCacheManager.getDraft(for: cascadeId)
         self.isInitializing = false
+        RoamingDraftSyncManager.shared.register(viewModel: self)
         self.restoreDraftsIfNeeded()
         
         // Instant restore from memory cache if warm; otherwise hydrate off-main-thread
         if let cached = memCachedSession {
             self.applyCachedSessionSnapshot(cached, cascadeId: cascadeId, resolvedCacheManager: resolvedCacheManager)
         } else if !cascadeId.isEmpty && !isDraftCascade && !isNewConversation {
+            // 首帧即进入加载态，避免无内存缓存时先闪出空 ScrollView 消耗掉 .defaultScrollAnchor(.bottom)
+            self.isLoading = true
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 guard let coldCached = await resolvedCacheManager.loadSessionAsync(for: cascadeId) else { return }
@@ -847,6 +996,9 @@ public final class ChatViewModel {
         }
         let healed = self.sanitizeMessageOrder(cached.messages)
         self.messages = healed
+        if !healed.isEmpty {
+            self.isLoading = false
+        }
         if let outline = cached.turnOutline, !outline.isEmpty {
             self.turnOutline = outline
         }
@@ -946,6 +1098,7 @@ public final class ChatViewModel {
         
         self.setupStreamClient()
         self.isInitializing = false
+        RoamingDraftSyncManager.shared.register(viewModel: self)
         self.restoreDraftsIfNeeded()
     }
     
@@ -993,6 +1146,7 @@ public final class ChatViewModel {
         
         self.setupStreamClient()
         self.isInitializing = false
+        RoamingDraftSyncManager.shared.register(viewModel: self)
         let isBrandNewEmptyDraft = draftSession.draftText.isEmpty
             && sessionImages.isEmpty
             && draftSession.draftSlashCommands.isEmpty
@@ -1102,6 +1256,7 @@ public final class ChatViewModel {
         }
         
         guard let url = settings.serverURL else {
+            self.isLoading = false
             if messages.isEmpty {
                 errorMessage = String(localized: "未配置服务器地址")
             }

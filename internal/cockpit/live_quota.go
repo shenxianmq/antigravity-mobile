@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"antigravity-mobile/internal/localtls"
 )
 
 // CockpitInstallHint is shown to clients when Cockpit Tools is not configured.
@@ -195,8 +197,32 @@ func FetchLiveQuota(client *http.Client, baseURL, token string) (*AccountQuota, 
 	return acc, nil
 }
 
-// LiveQuotaClient returns the shared local-TLS HTTP client for language server calls.
-func LiveQuotaClient() *http.Client { return liveUserHTTPClient }
+var liveQuotaHTTPClient = &http.Client{
+	Timeout: 5 * time.Second,
+	Transport: &http.Transport{
+		TLSClientConfig:     localtls.ClientConfig(),
+		DialContext:         localtls.DialContext,
+		ForceAttemptHTTP2:   true,
+		MaxIdleConns:        10,
+		MaxIdleConnsPerHost: 5,
+		IdleConnTimeout:     30 * time.Second,
+	},
+}
+
+// LiveQuotaClient returns the shared local-TLS HTTP client for language server quota calls.
+// Uses a 5s timeout (wider than the 2s account-switch probe) so RetrieveUserQuotaSummary
+// upstream cache-miss refreshes do not spuriously time out on proxy jitter.
+func LiveQuotaClient() *http.Client { return liveQuotaHTTPClient }
+
+func markCachedFallback(m *QuotaMetric) *QuotaMetric {
+	if m == nil {
+		return nil
+	}
+	cp := *m
+	cp.IsCachedFallback = true
+	cp.IsStale = true
+	return &cp
+}
 
 // IsCockpitInstalled reports whether Cockpit Tools data exists.
 //
@@ -237,6 +263,7 @@ func BuildQuotaResponse(live *AccountQuota, liveEmail string) (*CockpitQuotaResp
 		out.Accounts = append([]AccountQuota(nil), resp.Accounts...) // don't mutate the shared cache
 		out.Source = "cockpit"
 		out.CockpitInstalled = true
+		out.AccountEpoch = CurrentAccountEpoch()
 		liveMerged := false
 		if live != nil && out.CurrentAccount != nil &&
 			strings.EqualFold(out.CurrentAccount.Email, live.Email) {
@@ -249,22 +276,34 @@ func BuildQuotaResponse(live *AccountQuota, liveEmail string) (*CockpitQuotaResp
 				merged.Gemini5h = nil
 				if live.ClaudeWeekly != nil {
 					merged.ClaudeWeekly = live.ClaudeWeekly
+				} else {
+					merged.ClaudeWeekly = markCachedFallback(merged.ClaudeWeekly)
 				}
 				if live.GeminiWeekly != nil {
 					merged.GeminiWeekly = live.GeminiWeekly
+				} else {
+					merged.GeminiWeekly = markCachedFallback(merged.GeminiWeekly)
 				}
 			} else {
 				if live.Claude5h != nil {
 					merged.Claude5h = live.Claude5h
+				} else {
+					merged.Claude5h = markCachedFallback(merged.Claude5h)
 				}
 				if live.ClaudeWeekly != nil {
 					merged.ClaudeWeekly = live.ClaudeWeekly
+				} else {
+					merged.ClaudeWeekly = markCachedFallback(merged.ClaudeWeekly)
 				}
 				if live.Gemini5h != nil {
 					merged.Gemini5h = live.Gemini5h
+				} else {
+					merged.Gemini5h = markCachedFallback(merged.Gemini5h)
 				}
 				if live.GeminiWeekly != nil {
 					merged.GeminiWeekly = live.GeminiWeekly
+				} else {
+					merged.GeminiWeekly = markCachedFallback(merged.GeminiWeekly)
 				}
 			}
 			if live.Gemini4Argon != nil {
@@ -273,6 +312,8 @@ func BuildQuotaResponse(live *AccountQuota, liveEmail string) (*CockpitQuotaResp
 				// Live quota confirmed no separate Argon bucket (e.g. merged into main Gemini pool);
 				// clear any stale cached Argon so it does not trigger duplicate alerts.
 				merged.Gemini4Argon = nil
+			} else {
+				merged.Gemini4Argon = markCachedFallback(merged.Gemini4Argon)
 			}
 			if isArgonMergedIntoGemini(&merged, false, false) {
 				merged.Gemini4Argon = nil
@@ -313,6 +354,7 @@ func BuildQuotaResponse(live *AccountQuota, liveEmail string) (*CockpitQuotaResp
 		Source:           "live",
 		CockpitInstalled: false,
 		CockpitHint:      CockpitInstallHint,
+		AccountEpoch:     CurrentAccountEpoch(),
 	}
 	if live != nil {
 		ApplyQuotaTokenEstimates(res, time.Now())

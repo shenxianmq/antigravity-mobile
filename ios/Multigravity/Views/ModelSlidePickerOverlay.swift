@@ -32,7 +32,6 @@ public final class ModelSlidePickerState {
 
     public enum Layout {
         static let defaultRowHeight: CGFloat = 34
-        static let rightRowHeight: CGFloat = 38
         static let compactRowHeight: CGFloat = 30
         static let minRowHeight: CGFloat = 24
         static let defaultRowSpacing: CGFloat = 3
@@ -162,7 +161,7 @@ public final class ModelSlidePickerState {
         return min(preferred, max(Layout.minRowHeight, floor(maxRow)))
     }
 
-    public var rightRowHeight: CGFloat { Layout.rightRowHeight }
+    public var rightRowHeight: CGFloat { Layout.defaultRowHeight }
     public var rightRowSpacing: CGFloat { Layout.defaultRowSpacing }
 
     public var leftContentNeedsScroll: Bool {
@@ -234,7 +233,6 @@ public final class ModelSlidePickerState {
         if isInRightColumn, let rowIdx = hoveredRowIndex, let rightRect = rightCardRect(for: rowIdx) {
             if point.x < leftRect.maxX - Layout.columnLockHysteresis {
                 isInRightColumn = false
-                hoveredVariantIndex = nil
                 // Fall through to left column evaluation
             } else if point.x > rightRect.maxX + 64 || point.y < rightRect.minY - 56 || point.y > rightRect.maxY + 56 {
                 clearHover()
@@ -283,13 +281,15 @@ public final class ModelSlidePickerState {
         if leftHitRect.contains(point) {
             hasEnteredMenu = true
             isInRightColumn = false
-            hoveredVariantIndex = nil
             let localY = point.y - (leftRect.minY + Layout.cardPadding)
             let step = leftRowHeight + leftRowSpacing
             let idx = min(max(0, Int(floor(localY / step))), rows.count - 1)
             if hoveredRowIndex != idx {
                 hoveredRowIndex = idx
+                hoveredVariantIndex = rows[idx].defaultVariantIndex
                 selectionHaptic.selectionChanged()
+            } else if hoveredVariantIndex != rows[idx].defaultVariantIndex {
+                hoveredVariantIndex = rows[idx].defaultVariantIndex
             }
             return
         }
@@ -305,26 +305,15 @@ public final class ModelSlidePickerState {
         clearHover()
     }
 
-    public func preferredVariantIndex(for row: ModelPickerRow) -> Int {
-        if let activeIdx = row.variantsTopToBottom.firstIndex(where: {
-            $0.id.caseInsensitiveCompare(activeModelID) == .orderedSame
-        }) {
-            return activeIdx
-        }
-        return min(max(0, row.defaultVariantIndex), max(0, row.variantsTopToBottom.count - 1))
-    }
-
     public func endDrag(onSelect: (String) -> Void) {
         guard isPresented else { return }
         if let rowIdx = hoveredRowIndex, rows.indices.contains(rowIdx) {
             let row = rows[rowIdx]
             let variantIdx: Int
-            if isInRightColumn,
-               let vIdx = hoveredVariantIndex,
-               row.variantsTopToBottom.indices.contains(vIdx) {
+            if let vIdx = hoveredVariantIndex, row.variantsTopToBottom.indices.contains(vIdx) {
                 variantIdx = vIdx
             } else {
-                variantIdx = preferredVariantIndex(for: row)
+                variantIdx = min(max(0, row.defaultVariantIndex), row.variantsTopToBottom.count - 1)
             }
             if row.variantsTopToBottom.indices.contains(variantIdx) {
                 let chosen = row.variantsTopToBottom[variantIdx]
@@ -416,6 +405,35 @@ public final class ModelPickerQuotaCache {
         guard let pct = bucket?.remainingPercent, pct.isFinite else { return nil }
         return min(100, max(0, pct))
     }
+
+    /// 返回当前已选模型 ID 对应额度池的剩余百分比（用于输入栏折叠态模型胶囊 ≤20% 低配额微点）。
+    public func remainingPercent(forModelID modelID: String, providerKind: ModelProviderKind, weekly: Bool) -> Double? {
+        guard let acc = account else { return nil }
+        let lower = modelID.lowercased()
+        let bucket: CockpitQuotaBucket?
+        switch providerKind {
+        case .claude:
+            bucket = weekly ? acc.claudeWeekly : (acc.claude5h ?? acc.claudeWeekly)
+        case .gemini:
+            if lower.contains("argon"), let argon = acc.gemini4Argon {
+                bucket = argon
+            } else {
+                bucket = weekly ? acc.geminiWeekly : (acc.gemini5h ?? acc.geminiWeekly)
+            }
+        case .orchestrator:
+            if Self.claudeOrchestratorTokens.contains(where: { lower.contains($0) }) {
+                bucket = weekly ? acc.claudeWeekly : (acc.claude5h ?? acc.claudeWeekly)
+            } else if lower.contains("argon"), let argon = acc.gemini4Argon {
+                bucket = argon
+            } else {
+                bucket = weekly ? acc.geminiWeekly : (acc.gemini5h ?? acc.geminiWeekly)
+            }
+        case .other:
+            bucket = nil
+        }
+        guard let pct = bucket?.remainingPercent, pct.isFinite else { return nil }
+        return min(100, max(0, pct))
+    }
 }
 
 public extension ModelProviderKind {
@@ -487,13 +505,13 @@ public struct ModelSlidePickerOverlay: View {
                     .transition(.opacity)
                 }
                 leftColumnCard(size: leftRect.size)
+                    .position(x: leftRect.midX, y: leftRect.midY)
                     .transition(
                         .asymmetric(
                             insertion: .opacity.combined(with: .scale(scale: 0.94, anchor: .bottomLeading)),
                             removal: .opacity
                         )
                     )
-                    .position(x: leftRect.midX, y: leftRect.midY)
 
                 // Right column: Thinking intensity Low -> Medium -> High -> Extra (top to bottom), Medium aligned to hovered row
                 if let hoveredIdx = state.hoveredRowIndex,
@@ -501,8 +519,8 @@ public struct ModelSlidePickerOverlay: View {
                    let rightRect = state.rightCardRect(for: hoveredIdx) {
                     let row = state.rows[hoveredIdx]
                     rightColumnCard(for: row, rowIndex: hoveredIdx, width: rightRect.width)
-                        .transition(.opacity.combined(with: .scale(scale: 0.95, anchor: .leading)))
                         .position(x: rightRect.midX, y: rightRect.midY)
+                        .transition(.opacity.combined(with: .scale(scale: 0.95, anchor: .leading)))
                 }
             }
             .zIndex(500)
@@ -525,18 +543,17 @@ public struct ModelSlidePickerOverlay: View {
                         onSelectModel(only.id)
                         state.dismiss()
                     } else if state.hoveredRowIndex == index {
-                        // Second tap on same family keeps current active variant if present, otherwise picks default
-                        let targetIdx = state.preferredVariantIndex(for: row)
-                        if row.variantsTopToBottom.indices.contains(targetIdx) {
+                        // Second tap on same family picks default (Medium)
+                        let defIdx = min(max(0, row.defaultVariantIndex), row.variantsTopToBottom.count - 1)
+                        if row.variantsTopToBottom.indices.contains(defIdx) {
                             UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                            onSelectModel(row.variantsTopToBottom[targetIdx].id)
+                            onSelectModel(row.variantsTopToBottom[defIdx].id)
                             state.dismiss()
                         }
                     } else {
                         UISelectionFeedbackGenerator().selectionChanged()
                         state.hoveredRowIndex = index
-                        state.hoveredVariantIndex = nil
-                        state.isInRightColumn = false
+                        state.hoveredVariantIndex = row.defaultVariantIndex
                     }
                 } label: {
                     HStack(spacing: 6) {
@@ -553,7 +570,7 @@ public struct ModelSlidePickerOverlay: View {
                             .minimumScaleFactor(0.8)
                         Spacer(minLength: 4)
                         if let pct = quotaPercent(for: row) {
-                            let pctColor = pct < 20 ? Color.red : rowColor
+                            let pctColor = pct <= 20 ? Color.red : rowColor
                             Text("\(Int(pct.rounded()))%")
                                 .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
                                 .foregroundColor(pctColor.opacity(isHovered || isCurrentActive ? 1.0 : 0.85))
@@ -578,10 +595,8 @@ public struct ModelSlidePickerOverlay: View {
                         RoundedRectangle(cornerRadius: 8, style: .continuous)
                             .stroke(rowBorderColor(color: rowColor, isHovered: isHovered, isCurrentActive: isCurrentActive), lineWidth: isHovered ? 1.25 : 1)
                     )
-                    .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                 }
-                .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                .buttonStyle(SlidePickerRowButtonStyle())
+                .buttonStyle(.plain)
                 .overlay(alignment: .top) {
                     if row.isGroupStart {
                         Rectangle()
@@ -617,12 +632,10 @@ public struct ModelSlidePickerOverlay: View {
     @ViewBuilder
     private func rightColumnCard(for row: ModelPickerRow, rowIndex: Int, width: CGFloat) -> some View {
         let rowColor = accentColor(for: row.providerKind)
-        let isRightColumnHovering = !state.isInteractiveTapMode && state.isInRightColumn && state.hoveredRowIndex == rowIndex
         VStack(alignment: .leading, spacing: state.rightRowSpacing) {
             ForEach(Array(row.variantsTopToBottom.enumerated()), id: \.element.id) { vIdx, variant in
-                let isHovered = isRightColumnHovering && state.hoveredVariantIndex == vIdx
+                let isHovered = state.hoveredRowIndex == rowIndex && state.hoveredVariantIndex == vIdx
                 let isCurrentActive = variant.id.caseInsensitiveCompare(state.activeModelID) == .orderedSame
-                let showActiveHighlight = isCurrentActive && !isRightColumnHovering
                 let label = row.usesEffortLabels ? variant.effortDisplayLabel : variant.label
 
                 Button {
@@ -645,16 +658,14 @@ public struct ModelSlidePickerOverlay: View {
                     .padding(.horizontal, 10)
                     .frame(maxWidth: .infinity)
                     .frame(height: state.rightRowHeight)
-                    .background(rowBackground(color: rowColor, isHovered: isHovered, isCurrentActive: showActiveHighlight))
+                    .background(rowBackground(color: rowColor, isHovered: isHovered, isCurrentActive: isCurrentActive))
                     .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                     .overlay(
                         RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .stroke(rowBorderColor(color: rowColor, isHovered: isHovered, isCurrentActive: showActiveHighlight), lineWidth: isHovered ? 1.25 : 1)
+                            .stroke(rowBorderColor(color: rowColor, isHovered: isHovered, isCurrentActive: isCurrentActive), lineWidth: isHovered ? 1.25 : 1)
                     )
-                    .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                 }
-                .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                .buttonStyle(SlidePickerRowButtonStyle())
+                .buttonStyle(.plain)
             }
         }
         .padding(ModelSlidePickerState.Layout.cardPadding)
@@ -697,18 +708,6 @@ public struct ModelSlidePickerOverlay: View {
             return color.opacity(0.42)
         }
         return Color.clear
-    }
-}
-
-private struct SlidePickerRowButtonStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .overlay(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(Color.primary.opacity(configuration.isPressed ? 0.08 : 0))
-                    .allowsHitTesting(false)
-            )
-            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
     }
 }
 
@@ -772,12 +771,12 @@ public struct ModelSwitchChipButton: View {
     @Bindable var pickerState: ModelSlidePickerState
     let onToggle: () -> Void
     let onSelectModel: (String) -> Void
-    var onLongPressTipShown: (() -> Void)? = nil
+    var onChipInteracted: (() -> Void)? = nil
+    var onLongPressUsed: (() -> Void)? = nil
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isPressing: Bool = false
-    @State private var showLongPressTip: Bool = false
 
     public init(
         displayName: String,
@@ -789,7 +788,8 @@ public struct ModelSwitchChipButton: View {
         pickerState: ModelSlidePickerState,
         onToggle: @escaping () -> Void,
         onSelectModel: @escaping (String) -> Void,
-        onLongPressTipShown: (() -> Void)? = nil
+        onChipInteracted: (() -> Void)? = nil,
+        onLongPressUsed: (() -> Void)? = nil
     ) {
         self.displayName = displayName
         self.foregroundColor = foregroundColor
@@ -800,17 +800,30 @@ public struct ModelSwitchChipButton: View {
         self.pickerState = pickerState
         self.onToggle = onToggle
         self.onSelectModel = onSelectModel
-        self.onLongPressTipShown = onLongPressTipShown
+        self.onChipInteracted = onChipInteracted
+        self.onLongPressUsed = onLongPressUsed
     }
 
     private var isXHighActive: Bool {
         ModelDefaultsLogic.effortRank(forID: activeModelID) == .extra
     }
 
+    private var isActiveQuotaLow: Bool {
+        let settings = AppSettings.shared
+        guard settings.shouldShowModelPickerQuota else { return false }
+        guard let pct = ModelPickerQuotaCache.shared.remainingPercent(
+            forModelID: activeModelID,
+            providerKind: providerKind,
+            weekly: settings.modelPickerQuotaWeekly
+        ) else { return false }
+        return pct <= 20.0
+    }
+
     public var body: some View {
         let isDark = colorScheme == .dark
         let xhighStyle = XHighChipBorderStyle.forProvider(providerKind)
         let isXHigh = isXHighActive
+        let isQuotaLow = isActiveQuotaLow
 
         Text(displayName)
             .font(.system(size: 13, weight: isXHigh ? .semibold : .medium))
@@ -821,16 +834,23 @@ public struct ModelSwitchChipButton: View {
             .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
             .overlay {
                 if isXHigh {
-                    xhighChipShimmerBorder(style: xhighStyle)
-                        .shadow(
-                            color: xhighStyle.glowColor.opacity(isDark ? 0.36 : 0.26),
-                            radius: 4.5,
-                            x: 0,
-                            y: 0
-                        )
+                    xhighChipShimmerBorder(style: xhighStyle, isDark: isDark)
                 } else {
                     RoundedRectangle(cornerRadius: 10, style: .continuous)
                         .stroke(borderColor, lineWidth: 1)
+                }
+            }
+            .overlay(alignment: .topTrailing) {
+                if isQuotaLow {
+                    Circle()
+                        .fill(Color(red: 229.0 / 255.0, green: 72.0 / 255.0, blue: 77.0 / 255.0))
+                        .frame(width: 5.5, height: 5.5)
+                        .overlay(
+                            Circle()
+                                .stroke(Color(uiColor: .systemBackground), lineWidth: 1)
+                        )
+                        .offset(x: -3, y: 3)
+                        .allowsHitTesting(false)
                 }
             }
             .scaleEffect(isPressing ? 0.96 : 1.0)
@@ -849,11 +869,11 @@ public struct ModelSwitchChipButton: View {
                     onPressingChanged: { pressing in
                         isPressing = pressing
                         if pressing {
-                            dismissLongPressTip()
+                            onChipInteracted?()
                         }
                     },
                     onTap: {
-                        dismissLongPressTip()
+                        onChipInteracted?()
                         if pickerState.isPresented {
                             pickerState.dismiss()
                         } else {
@@ -861,7 +881,7 @@ public struct ModelSwitchChipButton: View {
                         }
                     },
                     onLongPressBegan: { point in
-                        dismissLongPressTip()
+                        onLongPressUsed?()
                         if !pickerState.isPresented {
                             pickerState.open(activeModel: activeModelID)
                         }
@@ -878,66 +898,11 @@ public struct ModelSwitchChipButton: View {
                     }
                 )
             }
-            .overlay(alignment: .topLeading) {
-                if showLongPressTip {
-                    VStack(alignment: .leading, spacing: 0) {
-                        HStack(spacing: 5) {
-                            Image(systemName: "hand.tap.fill")
-                                .font(.system(size: 10, weight: .semibold))
-                            Text(String(localized: "长按上滑可切换更多模型"))
-                                .font(.system(size: 11, weight: .medium))
-                        }
-                        .foregroundColor(.white)
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 6)
-                        .background(
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .fill(Color(uiColor: .darkGray).opacity(0.92))
-                                .shadow(color: .black.opacity(0.18), radius: 6, x: 0, y: 3)
-                        )
-
-                        Image(systemName: "arrowtriangle.down.fill")
-                            .font(.system(size: 7))
-                            .foregroundColor(Color(uiColor: .darkGray).opacity(0.92))
-                            .offset(x: 14, y: -1)
-                    }
-                    .offset(y: -36)
-                    .fixedSize()
-                    .contentShape(Rectangle())
-                    .onTapGesture {
-                        dismissLongPressTip()
-                    }
-                    .transition(.asymmetric(
-                        insertion: .scale(scale: 0.85, anchor: .bottomLeading).combined(with: .opacity),
-                        removal: .opacity
-                    ))
-                    .zIndex(200)
-                }
-            }
-            .onAppear {
-                let hasSeen = UserDefaults.standard.bool(forKey: "has_seen_model_long_press_tooltip")
-                if !hasSeen {
-                    onLongPressTipShown?()
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
-                        withAnimation(.spring(response: 0.38, dampingFraction: 0.75)) {
-                            showLongPressTip = true
-                        }
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 5.0) {
-                            dismissLongPressTip()
-                        }
-                    }
-                }
-            }
-            .onChange(of: pickerState.isPresented) { _, presented in
-                if presented {
-                    dismissLongPressTip()
-                }
-            }
             .accessibilityLabel("切换模型，当前 \(displayName)，长按上滑选择模型与思考强度")
     }
 
     @ViewBuilder
-    private func xhighChipShimmerBorder(style: XHighChipBorderStyle) -> some View {
+    private func xhighChipShimmerBorder(style: XHighChipBorderStyle, isDark: Bool) -> some View {
         if reduceMotion {
             RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .stroke(
@@ -949,27 +914,121 @@ public struct ModelSwitchChipButton: View {
                     lineWidth: 1.35
                 )
         } else {
-            TimelineView(.animation(minimumInterval: 1.0 / 24.0)) { timeline in
-                let t = timeline.date.timeIntervalSinceReferenceDate
-                let angle = Angle.degrees((t * 48.0).truncatingRemainder(dividingBy: 360.0))
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .stroke(
-                        AngularGradient(
-                            gradient: Gradient(colors: style.rimColors),
-                            center: .center,
-                            angle: angle
-                        ),
-                        lineWidth: 1.35
-                    )
-            }
+            XHighShimmerBorderView(
+                providerKind: providerKind,
+                rimColors: style.rimColors,
+                glowColor: style.glowColor,
+                isDark: isDark
+            )
+            .allowsHitTesting(false)
         }
     }
+}
 
-    private func dismissLongPressTip() {
-        guard showLongPressTip else { return }
-        withAnimation(.easeOut(duration: 0.18)) {
-            showLongPressTip = false
+/// 零主线程刷新的 GPU 级锥形渐变流光边框（替代 24fps TimelineView + 离屏 shadow），
+/// 旋转完全由 CoreAnimation render server 的 CABasicAnimation 驱动。
+private struct XHighShimmerBorderView: UIViewRepresentable {
+    let providerKind: ModelProviderKind
+    let rimColors: [Color]
+    let glowColor: Color
+    let isDark: Bool
+
+    func makeUIView(context: Context) -> ShimmerUIView {
+        let view = ShimmerUIView()
+        view.apply(providerKind: providerKind, rimColors: rimColors, glowColor: glowColor, isDark: isDark)
+        return view
+    }
+
+    func updateUIView(_ uiView: ShimmerUIView, context: Context) {
+        uiView.apply(providerKind: providerKind, rimColors: rimColors, glowColor: glowColor, isDark: isDark)
+    }
+
+    final class ShimmerUIView: UIView {
+        private let haloLayer = CAShapeLayer()
+        private let shimmerHostLayer = CALayer()
+        private let conicLayer = CAGradientLayer()
+        private let rimMaskLayer = CAShapeLayer()
+        private var lastProviderKind: ModelProviderKind?
+        private var lastIsDark: Bool?
+        private var lastLaidOutBounds: CGRect = .zero
+
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            isUserInteractionEnabled = false
+            backgroundColor = .clear
+            clipsToBounds = false
+
+            haloLayer.fillColor = nil
+            haloLayer.lineWidth = 2.8
+            layer.addSublayer(haloLayer)
+
+            conicLayer.type = .conic
+            conicLayer.startPoint = CGPoint(x: 0.5, y: 0.5)
+            conicLayer.endPoint = CGPoint(x: 1.0, y: 0.5)
+            shimmerHostLayer.addSublayer(conicLayer)
+
+            rimMaskLayer.fillColor = nil
+            rimMaskLayer.strokeColor = UIColor.white.cgColor
+            rimMaskLayer.lineWidth = 1.35
+            shimmerHostLayer.mask = rimMaskLayer
+            layer.addSublayer(shimmerHostLayer)
         }
-        UserDefaults.standard.set(true, forKey: "has_seen_model_long_press_tooltip")
+
+        required init?(coder: NSCoder) {
+            fatalError("init(coder:) has not been implemented")
+        }
+
+        func apply(providerKind: ModelProviderKind, rimColors: [Color], glowColor: Color, isDark: Bool) {
+            guard lastProviderKind != providerKind || lastIsDark != isDark else { return }
+            lastProviderKind = providerKind
+            lastIsDark = isDark
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            conicLayer.colors = rimColors.map { UIColor($0).cgColor }
+            haloLayer.strokeColor = UIColor(glowColor).withAlphaComponent(isDark ? 0.24 : 0.16).cgColor
+            CATransaction.commit()
+        }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            guard bounds.width > 1, bounds.height > 1 else { return }
+            guard bounds != lastLaidOutBounds else { return }
+            lastLaidOutBounds = bounds
+
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            let insetRect = bounds.insetBy(dx: 0.675, dy: 0.675)
+            let path = UIBezierPath(roundedRect: insetRect, cornerRadius: 10).cgPath
+            haloLayer.frame = bounds
+            haloLayer.path = path
+            shimmerHostLayer.frame = bounds
+            rimMaskLayer.frame = bounds
+            rimMaskLayer.path = path
+
+            let diameter = ceil(hypot(bounds.width, bounds.height)) + 4
+            conicLayer.bounds = CGRect(x: 0, y: 0, width: diameter, height: diameter)
+            conicLayer.position = CGPoint(x: bounds.midX, y: bounds.midY)
+            CATransaction.commit()
+        }
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            if window != nil {
+                startRotationIfNeeded()
+            } else {
+                conicLayer.removeAnimation(forKey: "xhighRimSpin")
+            }
+        }
+
+        private func startRotationIfNeeded() {
+            guard conicLayer.animation(forKey: "xhighRimSpin") == nil else { return }
+            let spin = CABasicAnimation(keyPath: "transform.rotation.z")
+            spin.fromValue = 0.0
+            spin.toValue = Double.pi * 2.0
+            spin.duration = 7.5
+            spin.repeatCount = .infinity
+            spin.isRemovedOnCompletion = false
+            conicLayer.add(spin, forKey: "xhighRimSpin")
+        }
     }
 }

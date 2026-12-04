@@ -16,6 +16,8 @@ struct AIAssistSettingsView: View {
             return "智慧翻譯"
         case .japanese:
             return "スマート翻訳"
+        case .turkish:
+            return "Akıllı Çeviri"
         default:
             return "Smart Translation"
         }
@@ -29,6 +31,8 @@ struct AIAssistSettingsView: View {
             return "對話標題翻譯"
         case .japanese:
             return "会話タイトルの翻訳"
+        case .turkish:
+            return "Sohbet Başlığı Çevirisi"
         default:
             return "Conversation Title Translation"
         }
@@ -42,6 +46,8 @@ struct AIAssistSettingsView: View {
             return "新對話產生英文標題後自動翻譯為繁體中文並覆寫"
         case .japanese:
             return "新しい会話の英語タイトルを日本語に自動翻訳して上書き"
+        case .turkish:
+            return "Yeni sohbetlerin İngilizce başlıklarını otomatik olarak Türkçeye çevirip günceller"
         default:
             return "Auto-translate new English titles into \(devLang.englishDisplayName)"
         }
@@ -55,6 +61,8 @@ struct AIAssistSettingsView: View {
             return "大綱標題翻譯"
         case .japanese:
             return "アウトライン見出しの翻訳"
+        case .turkish:
+            return "Anahat Başlık Çevirisi"
         default:
             return "Outline Chapter Translation"
         }
@@ -68,6 +76,8 @@ struct AIAssistSettingsView: View {
             return "開啟對話大綱時將英文章節標題翻譯為繁體中文"
         case .japanese:
             return "会話アウトラインを開いた時に英語の見出しを日本語に翻訳"
+        case .turkish:
+            return "Sohbet anahattı açıldığında İngilizce bölüm başlıklarını Türkçeye çevirir"
         default:
             return "Translate English chapter titles into \(devLang.englishDisplayName) when opening the outline"
         }
@@ -81,6 +91,8 @@ struct AIAssistSettingsView: View {
             return "即時狀態翻譯"
         case .japanese:
             return "リアルタイム状況の翻訳"
+        case .turkish:
+            return "Canlı Durum Çevirisi"
         default:
             return "Live Status Translation"
         }
@@ -94,6 +106,8 @@ struct AIAssistSettingsView: View {
             return "將執行中的英文狀態摘要與步驟清單翻譯為繁體中文（含動態島）"
         case .japanese:
             return "実行中の英語ステータスとステップ一覧を日本語に翻訳（Dynamic Island 含む）"
+        case .turkish:
+            return "Çalışan durum özetini ve adım listesini Türkçeye çevirir (Dynamic Island dahil)"
         default:
             return "Translate live working status and step checklists into \(devLang.englishDisplayName) (incl. Live Activity)"
         }
@@ -107,6 +121,8 @@ struct AIAssistSettingsView: View {
             return "執行步驟翻譯"
         case .japanese:
             return "実行ステップの翻訳"
+        case .turkish:
+            return "Çalışma Adımı Çevirisi"
         default:
             return "Execution Step Translation"
         }
@@ -120,8 +136,40 @@ struct AIAssistSettingsView: View {
             return "展開執行步驟與思考過程時將英文內容翻譯為繁體中文"
         case .japanese:
             return "実行ステップや思考プロセスを展開した時に英語内容を日本語に翻訳"
+        case .turkish:
+            return "Adımları ve düşünme sürecini genişletirken İngilizce detayları Türkçeye çevirir"
         default:
             return "Translate English details into \(devLang.englishDisplayName) when expanding steps and thoughts"
+        }
+    }
+
+    private var swarmToggleLabel: String {
+        switch devLang.kind {
+        case .simplifiedChinese:
+            return "蜂群界面翻译"
+        case .traditionalChinese:
+            return "蜂群介面翻譯"
+        case .japanese:
+            return "スウォーム画面の翻訳"
+        case .turkish:
+            return "Swarm Arayüzü Çevirisi"
+        default:
+            return "Swarm Board Translation"
+        }
+    }
+
+    private var swarmToggleSubtitle: String {
+        switch devLang.kind {
+        case .simplifiedChinese:
+            return "打开蜂群看板时将英文标题、目标、工作流主题、状态与协作板消息翻译为简体中文"
+        case .traditionalChinese:
+            return "開啟蜂群看板時將英文標題、目標、工作流主題、狀態與協作板訊息翻譯為繁體中文"
+        case .japanese:
+            return "スウォームボードの英語タイトル・目標・スレッド・状況・ボード投稿を日本語に翻訳"
+        case .turkish:
+            return "Swarm panosundaki İngilizce başlıkları, hedefleri, akışları, durumları ve pano mesajlarını Türkçeye çevirir"
+        default:
+            return "Translate English swarm titles, goals, threads, statuses, and board posts into \(devLang.englishDisplayName)"
         }
     }
 
@@ -133,6 +181,8 @@ struct AIAssistSettingsView: View {
             return "對話標題翻譯僅覆寫開啟後的新對話，不改動既有對話；其餘翻譯僅在用戶端與動態島顯示譯文，不修改電腦端原始記錄。"
         case .japanese:
             return "会話タイトル翻訳はオン後の新しい会話のみ上書き同期されます（既存会話は変更しません）。その他の翻訳は表示のみで、元の記録は保持されます。"
+        case .turkish:
+            return "Başlık çevirisi yalnızca açıldıktan sonraki yeni sohbetleri günceller, mevcut sohbetlere dokunmaz. Diğer çeviriler yalnızca bu cihazda ve Dynamic Island'da gösterilir, masaüstü kayıtlarını değiştirmez."
         default:
             return "Title translation overwrites new conversations going forward without modifying existing ones. Other translations are display-only."
         }
@@ -204,6 +254,22 @@ struct AIAssistSettingsView: View {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(stepDetailToggleLabel)
                             Text(stepDetailToggleSubtitle)
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                        }
+                    }
+                    .disabled(settings.isDemoMode || !manager.isAvailable)
+
+                    Toggle(isOn: Binding(
+                        get: { manager.prefs.swarmTranslateEnabled },
+                        set: { newVal in
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            Task { await manager.setSwarmTranslateEnabled(newVal) }
+                        }
+                    )) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(swarmToggleLabel)
+                            Text(swarmToggleSubtitle)
                                 .font(.caption)
                                 .foregroundColor(.secondary)
                         }
@@ -369,7 +435,6 @@ struct AIAssistEngineSettingsView: View {
     @State private var draftBaseURL: String = ""
     @State private var draftModel: String = ""
     @State private var revealApiKey: Bool = false
-    @State private var hasSyncedDraftFromServer: Bool = false
     @State private var showRemoteModelSheet: Bool = false
 
     private var isNextPromptTarget: Bool {
@@ -445,7 +510,7 @@ struct AIAssistEngineSettingsView: View {
                         if isNextPromptTarget {
                             let inheritTitle = String(localized: "跟随翻译通道")
                             Button {
-                                followTranslationChannel = true
+                                selectFollowTranslation()
                             } label: {
                                 if followTranslationChannel {
                                     Label(inheritTitle, systemImage: "checkmark")
@@ -458,8 +523,7 @@ struct AIAssistEngineSettingsView: View {
                             let mode = AIAssistEngineMode.from(spec.id)
                             let title = localizedProviderTitle(for: spec)
                             Button {
-                                followTranslationChannel = false
-                                selectedEngineMode = mode
+                                selectEngineMode(mode)
                             } label: {
                                 if !followTranslationChannel && selectedEngineMode == mode {
                                     Label(title, systemImage: "checkmark")
@@ -482,40 +546,6 @@ struct AIAssistEngineSettingsView: View {
                     }
                     .disabled(settings.isDemoMode)
                 }
-                .onChange(of: selectedEngineMode) { oldMode, newMode in
-                    guard hasSyncedDraftFromServer, oldMode != newMode else { return }
-                    // 安全红线：切换下拉框仅修改本地草稿，绝不自动 POST 网关，防止跨厂商复用/泄露 Key。
-                    manager.clearTestFeedback()
-                    manager.clearRemoteModels()
-                    draftApiKey = ""
-                    if newMode == .builtin {
-                        return
-                    }
-                    let newSpec = manager.providerSpec(for: newMode)
-                    if isNextPromptTarget {
-                        if !manager.prefs.nextPromptFollowsTranslation && manager.prefs.resolvedNextPromptEngineMode == newMode {
-                            draftBaseURL = manager.prefs.nextPromptCustomBaseUrl ?? (newSpec?.defaultBaseUrl ?? newMode.defaultBaseURLPlaceholder)
-                            draftModel = manager.prefs.nextPromptCustomModel ?? (newSpec?.defaultModel ?? newMode.defaultModelPlaceholder)
-                        } else {
-                            draftBaseURL = newSpec?.defaultBaseUrl ?? newMode.defaultBaseURLPlaceholder
-                            draftModel = newSpec?.defaultModel ?? newMode.defaultModelPlaceholder
-                        }
-                    } else {
-                        if manager.prefs.resolvedEngineMode == newMode {
-                            draftBaseURL = manager.prefs.customBaseUrl ?? (newSpec?.defaultBaseUrl ?? newMode.defaultBaseURLPlaceholder)
-                            draftModel = manager.prefs.customModel ?? (newSpec?.defaultModel ?? newMode.defaultModelPlaceholder)
-                        } else {
-                            draftBaseURL = newSpec?.defaultBaseUrl ?? newMode.defaultBaseURLPlaceholder
-                            draftModel = newSpec?.defaultModel ?? newMode.defaultModelPlaceholder
-                        }
-                    }
-                }
-                .onChange(of: followTranslationChannel) { _, _ in
-                    guard hasSyncedDraftFromServer else { return }
-                    manager.clearTestFeedback()
-                    manager.clearRemoteModels()
-                    draftApiKey = ""
-                }
 
                 HStack(spacing: 8) {
                     Text(String(localized: "当前生效模型"))
@@ -528,6 +558,31 @@ struct AIAssistEngineSettingsView: View {
                         .lineLimit(1)
                         .minimumScaleFactor(0.82)
                         .multilineTextAlignment(.trailing)
+                }
+
+                if !followTranslationChannel && selectedEngineMode == .builtin {
+                    let serverNotice = (manager.providerSpec(for: .builtin)?.notice ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    let noticeText = serverNotice.isEmpty
+                        ? String(localized: "说明：Antigravity 内置引擎通过本地 language_server 的 GetModelResponse RPC 调用轻量模型执行翻译/推理，会消耗少量 Antigravity 订阅额度。如果您担心额度或账号风控风险，建议选择 OpenAI 兼容、Gemini 或 Anthropic 等自定义推理/翻译引擎。")
+                        : serverNotice
+                    HStack(alignment: .top, spacing: 8) {
+                        Image(systemName: "info.circle.fill")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundColor(.orange)
+                            .padding(.top, 1)
+                        Text(noticeText)
+                            .font(.system(size: 12.5))
+                            .foregroundColor(.primary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color.orange.opacity(0.11), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .stroke(Color.orange.opacity(0.35), lineWidth: 0.7)
+                    )
+                    .listRowInsets(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12))
                 }
 
                 if isNextPromptTarget && followTranslationChannel && !manager.prefs.nextPromptFollowsTranslation {
@@ -585,11 +640,19 @@ struct AIAssistEngineSettingsView: View {
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 6) {
                                 ForEach(gatewayEndpointPresets) { preset in
-                                    let isSelected = draftBaseURL.trimmingCharacters(in: .whitespacesAndNewlines) == preset.baseUrl
+                                    let isSelected = draftBaseURL.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                                        == preset.baseUrl.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
                                     Button {
                                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                                        draftBaseURL = preset.baseUrl
-                                        draftModel = preset.defaultModel
+                                        let slotSaved = manager.savedSlotProfile(
+                                            for: selectedEngineMode,
+                                            baseURL: preset.baseUrl,
+                                            target: target
+                                        )
+                                        let savedURL = (slotSaved?.baseUrl ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                                        let savedModel = (slotSaved?.model ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                                        draftBaseURL = savedURL.isEmpty ? preset.baseUrl : savedURL
+                                        draftModel = savedModel.isEmpty ? preset.defaultModel : savedModel
                                         draftApiKey = ""
                                         manager.clearTestFeedback()
                                         manager.clearRemoteModels()
@@ -926,13 +989,42 @@ struct AIAssistEngineSettingsView: View {
         return String(localized: "当前已手动选择 Antigravity 内置通道执行；建议优先配置自有 API Key 独立计费。")
     }
 
+    private func selectFollowTranslation() {
+        guard !followTranslationChannel else { return }
+        followTranslationChannel = true
+        manager.clearTestFeedback()
+        manager.clearRemoteModels()
+        draftApiKey = ""
+    }
+
+    private func selectEngineMode(_ newMode: AIAssistEngineMode) {
+        let wasFollowing = followTranslationChannel
+        guard wasFollowing || selectedEngineMode != newMode else { return }
+        followTranslationChannel = false
+        selectedEngineMode = newMode
+        // 安全红线：切换下拉框仅修改本地草稿，绝不自动 POST 网关，防止跨厂商复用/泄露 Key。
+        manager.clearTestFeedback()
+        manager.clearRemoteModels()
+        draftApiKey = ""
+        if newMode == .builtin {
+            return
+        }
+        let newSpec = manager.providerSpec(for: newMode)
+        let saved = manager.savedProfile(for: newMode, target: target)
+        let savedURL = (saved?.baseUrl ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let savedModel = (saved?.model ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        draftBaseURL = savedURL.isEmpty ? (newSpec?.defaultBaseUrl ?? newMode.defaultBaseURLPlaceholder) : savedURL
+        draftModel = savedModel.isEmpty ? (newSpec?.defaultModel ?? newMode.defaultModelPlaceholder) : savedModel
+    }
+
     private func syncDraftFieldsFromManager() {
         if isNextPromptTarget {
             followTranslationChannel = manager.prefs.nextPromptFollowsTranslation
             selectedEngineMode = followTranslationChannel ? .openai : manager.prefs.resolvedNextPromptEngineMode
             let spec = manager.providerSpec(for: selectedEngineMode)
-            draftBaseURL = manager.prefs.nextPromptCustomBaseUrl ?? ""
-            draftModel = manager.prefs.nextPromptCustomModel ?? ""
+            let saved = manager.savedProfile(for: selectedEngineMode, target: .nextPrompt)
+            draftBaseURL = (saved?.baseUrl ?? manager.prefs.nextPromptCustomBaseUrl ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            draftModel = (saved?.model ?? manager.prefs.nextPromptCustomModel ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             if !followTranslationChannel && selectedEngineMode != .builtin {
                 if draftBaseURL.isEmpty {
                     draftBaseURL = spec?.defaultBaseUrl ?? selectedEngineMode.defaultBaseURLPlaceholder
@@ -945,8 +1037,9 @@ struct AIAssistEngineSettingsView: View {
             followTranslationChannel = false
             selectedEngineMode = manager.prefs.resolvedEngineMode
             let spec = manager.providerSpec(for: selectedEngineMode)
-            draftBaseURL = manager.prefs.customBaseUrl ?? ""
-            draftModel = manager.prefs.customModel ?? ""
+            let saved = manager.savedProfile(for: selectedEngineMode, target: .translation)
+            draftBaseURL = (saved?.baseUrl ?? manager.prefs.customBaseUrl ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            draftModel = (saved?.model ?? manager.prefs.customModel ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             if selectedEngineMode != .builtin {
                 if draftBaseURL.isEmpty {
                     draftBaseURL = spec?.defaultBaseUrl ?? selectedEngineMode.defaultBaseURLPlaceholder
@@ -956,7 +1049,6 @@ struct AIAssistEngineSettingsView: View {
                 }
             }
         }
-        hasSyncedDraftFromServer = true
     }
 
     private func saveCustomConfig(testAfterSave: Bool) {
@@ -1138,7 +1230,7 @@ private struct AIAssistTranslationLogsSheet: View {
                                     entry.model ?? "",
                                     entry.targetLang ?? "",
                                     "\(entry.durationMs)ms",
-                                    "\(entry.translated)/\(entry.requested)" + (entry.cacheHits > 0 ? " (cache \(entry.cacheHits))" : ""),
+                                    "\(entry.translated)/\(entry.requested)" + (entry.cacheHits > 0 ? " (\(String(localized: "缓存")) \(entry.cacheHits))" : ""),
                                     shortTime(entry.timestamp)
                                 ].filter { !$0.isEmpty }.joined(separator: " · ")
 

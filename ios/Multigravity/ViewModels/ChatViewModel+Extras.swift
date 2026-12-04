@@ -94,6 +94,7 @@ extension ChatViewModel {
             case .zhHans, .zhHant: return "提交"
             case .ja: return "コミット"
             case .en: return "Commit"
+            case .tr: return "Commit"
             }
         }()
         if let firstPR = prs.first, firstPR.number > 0 {
@@ -140,6 +141,11 @@ extension ChatViewModel {
             )
             self.draftSession = created
             cacheManager.saveLocalDraftSession(created)
+        }
+
+        let currentDraftKey = draftKey
+        if !currentDraftKey.isEmpty {
+            RoamingDraftSyncManager.shared.noteDraftMetadataChanged(localKey: currentDraftKey)
         }
 
         Task { @MainActor [weak self] in
@@ -312,25 +318,61 @@ extension ChatViewModel {
 
     // MARK: - 斜杠命令
 
-    /// 首次键入 "/" 时懒加载命令列表；已加载或正在加载时什么都不做。失败后下次键入 "/" 会重试。
+    private var slashCommandFetchScope: (scopeKey: String, cascadeId: String?, workspaceUri: String?, projectId: String?) {
+        if !isDraftConversation && !cascadeId.isEmpty {
+            return ("c:\(cascadeId)", cascadeId, nil, nil)
+        }
+        let proj = draftProject ?? draftSession?.project
+        if let proj, !proj.isPureChat {
+            let pid = (proj.rawId?.isEmpty == false) ? proj.rawId : nil
+            let uri = proj.uri.isEmpty ? nil : proj.uri
+            if pid != nil || uri != nil {
+                return ("d:\(pid ?? uri ?? "")", nil, uri, pid)
+            }
+        }
+        return ("global", nil, nil, nil)
+    }
+
+    /// 首次键入 "/" 时按当前会话/工作区作用域懒加载命令列表；多机 Hub 下自动命中目标节点技能。
     public func ensureSlashCommands() {
         guard let url = settings.serverURL else { return }
-        if slashCommands.isEmpty,
-           let cached = Self.cachedSlashCommandsByServer[url.absoluteString],
-           !cached.isEmpty {
-            slashCommands = cached
+        let scope = slashCommandFetchScope
+        let scopedCacheKey = "\(url.absoluteString)|\(scope.scopeKey)"
+        if slashCommandsLoadedScopeKey == scopedCacheKey && !slashCommands.isEmpty {
             return
         }
-        guard slashCommands.isEmpty, !isLoadingSlashCommands else { return }
+        if let scopedCached = Self.cachedSlashCommandsByServer[scopedCacheKey], !scopedCached.isEmpty {
+            slashCommands = scopedCached
+            slashCommandsLoadedScopeKey = scopedCacheKey
+            return
+        }
+        // 首帧先用同服务器缓存占位防抖动，同时仍继续向当前作用域节点拉取权威列表
+        if slashCommands.isEmpty,
+           let fallbackCached = Self.cachedSlashCommandsByServer[url.absoluteString],
+           !fallbackCached.isEmpty {
+            slashCommands = fallbackCached
+        }
+        guard !isLoadingSlashCommands else { return }
         isLoadingSlashCommands = true
         Task { @MainActor [weak self] in
             guard let self else { return }
             defer { self.isLoadingSlashCommands = false }
-            if let list = try? await self.apiClient.fetchSlashCommands(baseURL: url) {
+            if let list = try? await self.apiClient.fetchSlashCommands(
+                baseURL: url,
+                cascadeId: scope.cascadeId,
+                workspaceUri: scope.workspaceUri,
+                projectId: scope.projectId
+            ) {
                 if !list.isEmpty {
-                    Self.cachedSlashCommandsByServer[url.absoluteString] = list
+                    Self.cachedSlashCommandsByServer[scopedCacheKey] = list
+                    if Self.cachedSlashCommandsByServer[url.absoluteString] == nil || scope.scopeKey == "global" {
+                        Self.cachedSlashCommandsByServer[url.absoluteString] = list
+                    }
                 }
-                self.slashCommands = list
+                if self.slashCommandFetchScope.scopeKey == scope.scopeKey {
+                    self.slashCommands = list
+                    self.slashCommandsLoadedScopeKey = scopedCacheKey
+                }
             }
         }
     }
@@ -343,14 +385,24 @@ extension ChatViewModel {
         inputSelectionUTF16 = NSRange(location: stripped.newCursorUTF16Offset, length: 0)
     }
 
+    /// 追加 Workflow 模板到当前输入文本（已有正文时自动先加入换行符再追加），并仅在本次追加的模板范围内高亮首个 `[占位符]`；
+    /// 若追加的模板不含 `[占位符]`，光标自动落在文本末尾。
+    public func applyWorkflowTemplate(_ templatePrompt: String) {
+        let merged = WorkflowTemplateDefaults.appendToInput(existing: inputText, templatePrompt: templatePrompt)
+        inputText = merged.text
+        let endUTF16 = (merged.text as NSString).length
+        pendingCursorUTF16Offset = endUTF16
+        inputSelectionUTF16 = NSRange(location: endUTF16, length: 0)
+        pendingPlaceholderSearchStartUTF16 = merged.insertedUTF16Offset
+        pendingSelectFirstPlaceholder = true
+    }
+
     /// 选中/反选命令：精准剥离光标处触发菜单的 "/xx"，保留前后已输入的正文；支持叠加多个有序命令。
     /// `/btw` 与主会话命令互斥，选中时独立占位，选中其他命令时自动清掉 `/btw`。
     public func selectSlashCommand(_ command: SlashCommandOption, cursorUTF16Offset: Int? = nil) {
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        markDraftMutated()
         let stripped = SlashCommandFilter.stripQuery(from: inputText, cursorUTF16Offset: cursorUTF16Offset)
-        inputText = stripped.text
-        pendingCursorUTF16Offset = stripped.newCursorUTF16Offset
-        inputSelectionUTF16 = NSRange(location: stripped.newCursorUTF16Offset, length: 0)
         let isBtw = command.name.lowercased() == "btw"
         if isBtw {
             if selectedSlashCommands.count == 1 && selectedSlashCommands[0].name.lowercased() == "btw" {
@@ -367,15 +419,29 @@ extension ChatViewModel {
                 SlashUsageLocalStore.record(command.name)
             }
         }
+        if inputText != stripped.text {
+            inputText = stripped.text
+        }
+        pendingCursorUTF16Offset = stripped.newCursorUTF16Offset
+        inputSelectionUTF16 = NSRange(location: stripped.newCursorUTF16Offset, length: 0)
+        saveCurrentDraft(includeImages: false)
+        let key = draftKey
+        if !key.isEmpty && !selectedSlashCommands.isEmpty {
+            RoamingDraftSyncManager.shared.noteLocalComposerTokensChanged(localKey: key)
+        }
         focusInputTrigger += 1
     }
 
     public func removeSlashCommand(_ command: SlashCommandOption) {
+        markDraftMutated()
         selectedSlashCommands.removeAll { $0.name == command.name }
+        saveCurrentDraft(includeImages: false)
     }
 
     public func clearSlashCommands() {
+        markDraftMutated()
         selectedSlashCommands = []
+        saveCurrentDraft(includeImages: false)
     }
 
     // MARK: - 导出 Markdown

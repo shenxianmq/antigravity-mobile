@@ -51,10 +51,21 @@ type parsedOAuth struct {
 	Email        string
 	Expiry       time.Time
 	ExpiresIn    int64
+	IsGCPToS     *bool
 }
 
 // applyLanguageServerOAuth is the post-Cockpit hook. Tests replace it.
 var applyLanguageServerOAuth = applyJetskiOAuthAndRelaunch
+
+// Test seams for applyJetskiOAuthAndRelaunch.
+var (
+	fetchAccountOAuthFn   = fetchAccountOAuth
+	writeGeminiKeychainFn = writeGeminiKeychainOAuth
+	quitBeforeRelaunchFn  = quitRunningAntigravity
+	relaunchSettleDelay   = 800 * time.Millisecond
+	launchAntigravityFn   = launchAntigravityWithCockpitProxy
+	waitLiveUserEmailFn   = waitLiveUserEmail
+)
 
 func jetskiOAuthPath() string {
 	home, err := os.UserHomeDir()
@@ -73,7 +84,7 @@ func googleAccountsPath() string {
 }
 
 func applyJetskiOAuthAndRelaunch(accountID string) error {
-	tok, err := fetchAccountOAuth(accountID)
+	tok, err := fetchAccountOAuthFn(accountID)
 	if err != nil {
 		slog.Warn(fmt.Sprintf("[Cockpit] cockpit token fetch failed (%v); falling back to vscdb", err))
 		tok, err = loadOAuthFromVscdb()
@@ -85,8 +96,13 @@ func applyJetskiOAuthAndRelaunch(accountID string) error {
 	if strings.TrimSpace(tok.Email) == "" && want != "" {
 		tok.Email = want
 	}
+	if strings.TrimSpace(tok.Email) == "" && tok.IDToken != "" {
+		if jwtEmail, _ := jwtEmailAndExp(tok.IDToken); jwtEmail != "" {
+			tok.Email = jwtEmail
+		}
+	}
 	if want == "" {
-		want = tok.Email
+		want = strings.ToLower(strings.TrimSpace(tok.Email))
 	}
 	if err := writeJetskiOAuthFile(tok); err != nil {
 		slog.Warn("[Cockpit] jetski oauth write failed", "err", err)
@@ -94,22 +110,28 @@ func applyJetskiOAuthAndRelaunch(accountID string) error {
 	if tok.Email != "" {
 		syncGeminiGoogleAccounts(tok.Email)
 	}
-	if err := writeGeminiKeychainOAuth(tok); err != nil {
+	if err := writeGeminiKeychainFn(tok); err != nil {
 		return fmt.Errorf("write gemini keychain oauth: %w", err)
 	}
 
 	slog.Info(fmt.Sprintf("[Cockpit] wrote language-server oauth for %s; relaunching Antigravity.app with proxy", want))
-	if err := quitRunningAntigravity(); err != nil {
+	if err := quitBeforeRelaunchFn(); err != nil {
 		slog.Info("[Cockpit] quit before proxy relaunch", "err", err)
 	}
-	time.Sleep(800 * time.Millisecond)
-	if err := launchAntigravityWithCockpitProxy(); err != nil {
+	if relaunchSettleDelay > 0 {
+		time.Sleep(relaunchSettleDelay)
+	}
+	if want != "" {
+		syncAntigravityAppStorageOnboarding(want, tok.IsGCPToS)
+	}
+	if err := launchAntigravityFn(); err != nil {
 		return err
 	}
 	invalidateLanguageServerCache()
-	live, err := waitLiveUserEmail(30 * time.Second)
+	live, err := waitLiveUserEmailFn(30 * time.Second)
 	if err != nil {
-		slog.Info("[Cockpit] GetUserStatus after keychain relaunch", "err", err)
+		slog.Warn("[Cockpit] GetUserStatus timed out after keychain relaunch; live account verification pending", "want", want, "err", err)
+		invalidateLanguageServerCache()
 		return nil
 	}
 	if want != "" && !strings.EqualFold(strings.TrimSpace(live), want) {
@@ -191,87 +213,41 @@ func redactProxyURL(raw string) string {
 	return raw
 }
 
-func launchAntigravityWithCockpitProxy() error {
-	var proxy, noProxy string
-	hasProxy := false
-	if cfg, err := getCockpitConfig(); err == nil && cfg.GlobalProxyEnabled && strings.TrimSpace(cfg.GlobalProxyURL) != "" {
+// LoadDesktopLaunchOptions returns host-configured Cockpit proxy options (when enabled and safe)
+// for launching the local Antigravity Desktop app.
+func LoadDesktopLaunchOptions() inspector.DesktopLaunchOptions {
+	opts := inspector.DesktopLaunchOptions{
+		Background: true,
+	}
+	if cfg, err := getCockpitConfig(); err == nil && cfg != nil && cfg.GlobalProxyEnabled && strings.TrimSpace(cfg.GlobalProxyURL) != "" {
 		p := strings.TrimSpace(cfg.GlobalProxyURL)
 		if !isSafeProxyURL(p) {
 			slog.Warn(fmt.Sprintf("[Cockpit] ⚠️ rejected unsafe GlobalProxyURL %q; launching without proxy", redactProxyURL(p)))
 		} else {
-			proxy = p
-			noProxy = strings.TrimSpace(cfg.GlobalProxyNoProxy)
+			noProxy := strings.TrimSpace(cfg.GlobalProxyNoProxy)
 			if noProxy == "" || strings.ContainsAny(noProxy, "\r\n\x00") {
 				noProxy = "127.0.0.1,localhost,::1"
 			}
-			hasProxy = true
+			opts.ProxyURL = p
+			opts.NoProxy = noProxy
 		}
 	}
+	return opts
+}
 
-	if runtime.GOOS == "windows" {
-		var candidatePaths []string
-		if localApp := os.Getenv("LOCALAPPDATA"); localApp != "" {
-			candidatePaths = append(candidatePaths, filepath.Join(localApp, "Programs", "antigravity", "Antigravity.exe"))
-		}
-		if progFiles := os.Getenv("ProgramFiles"); progFiles != "" {
-			candidatePaths = append(candidatePaths, filepath.Join(progFiles, "Antigravity", "Antigravity.exe"))
-		}
-		if progFilesX86 := os.Getenv("ProgramFiles(x86)"); progFilesX86 != "" {
-			candidatePaths = append(candidatePaths, filepath.Join(progFilesX86, "Antigravity", "Antigravity.exe"))
-		}
-		if home, err := os.UserHomeDir(); err == nil {
-			candidatePaths = append(candidatePaths, filepath.Join(home, "AppData", "Local", "Programs", "antigravity", "Antigravity.exe"))
-		}
-
-		var exePath string
-		for _, p := range candidatePaths {
-			if _, err := os.Stat(p); err == nil {
-				exePath = p
-				break
-			}
-		}
-		if exePath == "" {
-			if looked, err := exec.LookPath("Antigravity.exe"); err == nil {
-				exePath = looked
-			}
-		}
-		if exePath == "" {
-			return fmt.Errorf("Antigravity.exe executable not found on Windows")
-		}
-
-		cmd := exec.Command(exePath)
-		if hasProxy {
-			cmd.Env = os.Environ()
-			for _, key := range []string{"http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY", "all_proxy", "ALL_PROXY"} {
-				cmd.Env = append(cmd.Env, key+"="+proxy)
-			}
-			cmd.Env = append(cmd.Env, "no_proxy="+noProxy, "NO_PROXY="+noProxy)
-			slog.Info(fmt.Sprintf("[Cockpit] launching Antigravity.exe with proxy %s", redactProxyURL(proxy)))
-		} else {
-			slog.Info("[Cockpit] launching Antigravity.exe without global proxy")
-		}
-		return cmd.Start()
-	}
-
+func launchAntigravityWithCockpitProxy() error {
 	if runtime.GOOS == "linux" {
 		return launchLinuxAntigravity()
 	}
 
-	args := []string{"-a", "Antigravity"}
-	if hasProxy {
-		for _, key := range []string{"http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY", "all_proxy", "ALL_PROXY"} {
-			args = append(args, "--env", key+"="+proxy)
-		}
-		args = append(args, "--env", "no_proxy="+noProxy, "--env", "NO_PROXY="+noProxy)
-		slog.Info(fmt.Sprintf("[Cockpit] launching Antigravity.app with proxy %s", redactProxyURL(proxy)))
+	opts := LoadDesktopLaunchOptions()
+	opts.Background = false
+	if opts.ProxyURL != "" {
+		slog.Info(fmt.Sprintf("[Cockpit] launching Antigravity with proxy %s", redactProxyURL(opts.ProxyURL)))
 	} else {
-		slog.Info("[Cockpit] launching Antigravity.app without global proxy")
+		slog.Info("[Cockpit] launching Antigravity without global proxy")
 	}
-	out, err := runCmdCombinedTimeout(5*time.Second, "open", args...)
-	if err != nil {
-		return fmt.Errorf("open Antigravity.app: %w (%s)", err, strings.TrimSpace(string(out)))
-	}
-	return nil
+	return inspector.LaunchDesktopApp(opts)
 }
 
 func resolveAccountEmail(accountID string) string {
@@ -605,6 +581,75 @@ func syncGeminiGoogleAccounts(email string) {
 		return
 	}
 	_ = writeFileAtomic0600(path, append(raw, '\n'))
+}
+
+const (
+	appStorageOnboardingUsernameKey = "agy.onboarding.lastLoginUsername"
+	appStorageOnboardingGCPToSKey   = "agy.onboarding.lastLoginIsGcpTos"
+)
+
+// syncAntigravityAppStorageOnboarding updates Antigravity 2.0's onboarding login keys
+// in any existing <userData>/app_storage.json file so switching between already-onboarded
+// accounts from mobile does not re-trigger the blocking desktop onboarding modal
+// ("One last thing before getting started...", reason: "account_changed").
+func syncAntigravityAppStorageOnboarding(email string, isGCPToS *bool) {
+	email = strings.ToLower(strings.TrimSpace(email))
+	if email == "" {
+		return
+	}
+
+	for _, path := range antigravityAppStoragePaths() {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			slog.Warn("[Cockpit] failed to read app_storage.json for onboarding sync", "path", path, "err", err)
+			continue
+		}
+		trimmed := bytes.TrimPrefix(raw, []byte{0xEF, 0xBB, 0xBF})
+		var doc map[string]any
+		dec := json.NewDecoder(bytes.NewReader(trimmed))
+		dec.UseNumber()
+		if err := dec.Decode(&doc); err != nil || doc == nil {
+			slog.Warn("[Cockpit] skipping invalid app_storage.json during onboarding sync", "path", path, "err", err)
+			continue
+		}
+		var trailing any
+		if err := dec.Decode(&trailing); err != io.EOF {
+			slog.Warn("[Cockpit] skipping app_storage.json with trailing data during onboarding sync", "path", path, "err", err)
+			continue
+		}
+
+		wantGCP := "false"
+		if isGCPToS != nil {
+			if *isGCPToS {
+				wantGCP = "true"
+			}
+		} else if existingGCP, ok := doc[appStorageOnboardingGCPToSKey].(string); ok && (existingGCP == "true" || existingGCP == "false") {
+			wantGCP = existingGCP
+		}
+
+		curUser, userOK := doc[appStorageOnboardingUsernameKey].(string)
+		curGCP, gcpOK := doc[appStorageOnboardingGCPToSKey].(string)
+		if userOK && gcpOK && curUser == email && curGCP == wantGCP {
+			continue
+		}
+
+		doc[appStorageOnboardingUsernameKey] = email
+		doc[appStorageOnboardingGCPToSKey] = wantGCP
+
+		var buf bytes.Buffer
+		enc := json.NewEncoder(&buf)
+		enc.SetEscapeHTML(false)
+		enc.SetIndent("", "  ")
+		if err := enc.Encode(doc); err != nil {
+			slog.Warn("[Cockpit] failed to encode app_storage.json for onboarding sync", "path", path, "err", err)
+			continue
+		}
+		if err := writeFileAtomic0600(path, buf.Bytes()); err != nil {
+			slog.Warn("[Cockpit] failed to write app_storage.json for onboarding sync", "path", path, "err", err)
+			continue
+		}
+		slog.Info(fmt.Sprintf("[Cockpit] synced app_storage.json onboarding keys (%s, is_gcp_tos=%s) at %s", email, wantGCP, path))
+	}
 }
 
 func waitLiveUserEmail(d time.Duration) (string, error) {

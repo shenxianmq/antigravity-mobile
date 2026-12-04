@@ -147,13 +147,13 @@ func (p *Proxy) lookupCascadeTitle(cascadeID string, port int, token string) str
 				if defaultTrajCache.cascadeTitleFallback == nil {
 					defaultTrajCache.cascadeTitleFallback = make(map[string]bool)
 				}
-				if len(defaultTrajCache.cascadeTitles) > maxMetadataMapSize {
+				if len(defaultTrajCache.cascadeTitles) > maxCascadeTitlesSize {
 					count := 0
 					for k := range defaultTrajCache.cascadeTitles {
 						delete(defaultTrajCache.cascadeTitles, k)
 						delete(defaultTrajCache.cascadeTitleFallback, k)
 						count++
-						if count >= maxMetadataMapSize/2 {
+						if count >= maxCascadeTitlesSize/4 {
 							break
 						}
 					}
@@ -319,6 +319,14 @@ func (p *Proxy) SyncHistoricalTrajectories(port int, token string) error {
 			continue
 		}
 
+		// Skip archived sessions so high-volume archived workspaces never consume the eager preload
+		// budget and starve active conversations in other workspaces. Archived sessions still appear
+		// via JetboxSubscribeToSummaries and load on demand via LoadTrajectory when opened.
+		if archived, found := readAnnotationArchived(cascadeID); found && archived {
+			defaultTrajCache.loadedCascades[cascadeID] = true
+			continue
+		}
+
 		info, err := entry.Info()
 		if err != nil {
 			continue
@@ -424,6 +432,65 @@ func (p *Proxy) SyncHistoricalTrajectories(port int, token string) error {
 		slog.Info("[Proxy] Finished syncing historical trajectories")
 	}
 	return nil
+}
+
+type recentConversationSummary struct {
+	ID           string
+	Title        string
+	LastModified time.Time
+}
+
+func (p *Proxy) fetchRecentConversationSummaries(port int, token string) ([]recentConversationSummary, error) {
+	raw, err := p.fetchAllTrajectoriesRaw(context.Background(), port, token)
+	if err != nil {
+		return nil, err
+	}
+
+	var data struct {
+		TrajectorySummaries map[string]struct {
+			Summary          string `json:"summary"`
+			LastModifiedTime string `json:"lastModifiedTime"`
+			CreatedTime      string `json:"createdTime"`
+			Annotations      *struct {
+				Title string `json:"title"`
+			} `json:"annotations"`
+		} `json:"trajectorySummaries"`
+	}
+	if err := json.Unmarshal(raw, &data); err != nil {
+		return nil, err
+	}
+
+	items := make([]recentConversationSummary, 0, len(data.TrajectorySummaries))
+	for id, sum := range data.TrajectorySummaries {
+		t := ""
+		if sum.Annotations != nil && sum.Annotations.Title != "" {
+			t = sum.Annotations.Title
+		} else if sum.Summary != "" {
+			t = sum.Summary
+		}
+		if t == "" {
+			continue
+		}
+		var lm time.Time
+		if sum.LastModifiedTime != "" {
+			lm, _ = parseTime(sum.LastModifiedTime)
+		}
+		if lm.IsZero() && sum.CreatedTime != "" {
+			lm, _ = parseTime(sum.CreatedTime)
+		}
+		items = append(items, recentConversationSummary{
+			ID:           id,
+			Title:        t,
+			LastModified: lm,
+		})
+	}
+	sort.Slice(items, func(i, j int) bool {
+		if !items[i].LastModified.Equal(items[j].LastModified) {
+			return items[i].LastModified.After(items[j].LastModified)
+		}
+		return items[i].ID < items[j].ID
+	})
+	return items, nil
 }
 
 func (p *Proxy) fetchTrajectoriesSummaryWithTitles(port int, token string) (map[string]string, error) {
@@ -1167,6 +1234,13 @@ func (p *Proxy) ParseTrajectoryDetailsCached(rawResp *upstreamTrajectoryResp) Tr
 			cached.parsed = &stored
 		}
 		defaultTrajCache.trajCacheMu.Unlock()
+		if rawResp.NumTotalSteps > 0 || len(rawResp.Trajectory.Steps) > 0 || details.HasError || details.PendingInteraction != nil {
+			stepCount := rawResp.NumTotalSteps
+			if stepCount <= 0 {
+				stepCount = len(rawResp.Trajectory.Steps)
+			}
+			defaultSummaryEnrichment.RecordFromDetails(cid, stepCount, "", rawResp.Status, details, false)
+		}
 	}
 	return details
 }
@@ -1222,20 +1296,12 @@ func (p *Proxy) FetchRawCascadeSummariesWithMaxAge(maxAge time.Duration) (map[st
 
 	filterDeletedZombieSummaries(summaries)
 
-	rawStatuses := make(map[string]string, len(summaries))
-	rawTerminationReasons := make(map[string]string, len(summaries))
 	subagentIDs := make(map[string]bool)
 	subagentParents := make(map[string]string)
 	subagentRoots := make(map[string]string)
 	for id, s := range summaries {
 		if s == nil || IsDeletedCascade(id) {
 			continue
-		}
-		if st, ok := s["status"].(string); ok {
-			rawStatuses[id] = st
-		}
-		if reason, ok := s["latestExecutorTerminationReason"].(string); ok {
-			rawTerminationReasons[id] = reason
 		}
 		if isSubagentTrajectoryMap(s, id) {
 			subagentIDs[id] = true
@@ -1275,7 +1341,6 @@ func (p *Proxy) FetchRawCascadeSummariesWithMaxAge(maxAge time.Duration) (map[st
 	}
 
 	runningSubagents := make(map[string]bool)
-	ancestorsWithSubagents := make(map[string]bool)
 	// Filter out internal subagent sessions while tracking parents of actively running subagents
 	for id, s := range summaries {
 		if IsDeletedCascade(id) {
@@ -1283,33 +1348,15 @@ func (p *Proxy) FetchRawCascadeSummariesWithMaxAge(maxAge time.Duration) (map[st
 			continue
 		}
 		if isSubagentTrajectoryMap(s, id) {
-			ancestor := resolveVisibleAncestor(id)
-			if ancestor != "" {
-				ancestorsWithSubagents[ancestor] = true
-				status, _ := s["status"].(string)
-				if status == "CASCADE_RUN_STATUS_RUNNING" {
+			status, _ := s["status"].(string)
+			if status == "CASCADE_RUN_STATUS_RUNNING" {
+				if ancestor := resolveVisibleAncestor(id); ancestor != "" {
 					runningSubagents[ancestor] = true
 				}
 			}
 			delete(summaries, id)
 		} else if isSideQuestionTrajectoryMap(s, id) {
 			delete(summaries, id)
-		}
-	}
-
-	// Keep active /teamwork root conversations marked as having running subagents even when
-	// every trajectory momentarily reports IDLE (e.g. orchestrators parked on schedule timers
-	// or leaf workers waiting on background commands).
-	for id := range ancestorsWithSubagents {
-		if runningSubagents[id] {
-			continue
-		}
-		s := summaries[id]
-		if s == nil || IsCascadeArchived(id, s) {
-			continue
-		}
-		if HasActiveTeamworkExecution(id, rawStatuses, rawTerminationReasons) {
-			runningSubagents[id] = true
 		}
 	}
 

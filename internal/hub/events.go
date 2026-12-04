@@ -10,6 +10,8 @@ import (
 	"sync"
 	"time"
 
+	"antigravity-mobile/internal/proxy"
+
 	"github.com/gorilla/websocket"
 )
 
@@ -22,24 +24,30 @@ const (
 )
 
 type hubAlertPayload struct {
-	Kind      string `json:"kind"`
-	CascadeID string `json:"cascadeId,omitempty"`
-	Title     string `json:"title,omitempty"`
-	Body      string `json:"body,omitempty"`
+	Kind              string `json:"kind"`
+	CascadeID         string `json:"cascadeId,omitempty"`
+	Title             string `json:"title,omitempty"`
+	Body              string `json:"body,omitempty"`
+	ConversationTitle string `json:"conversationTitle,omitempty"`
+	WorkspaceName     string `json:"workspaceName,omitempty"`
+	Summary           string `json:"summary,omitempty"`
+	StepCount         int    `json:"stepCount,omitempty"`
 }
 
 type hubEventsFrame struct {
-	Type      string           `json:"type"`
-	Rev       uint64           `json:"rev"`
-	TS        int64            `json:"ts,omitempty"`
-	Desktop   string           `json:"desktop,omitempty"`
-	Unchanged bool             `json:"unchanged,omitempty"`
-	Alert     *hubAlertPayload `json:"alert,omitempty"`
+	Type      string                  `json:"type"`
+	Rev       uint64                  `json:"rev"`
+	TS        int64                   `json:"ts,omitempty"`
+	Desktop   string                  `json:"desktop,omitempty"`
+	Unchanged bool                    `json:"unchanged,omitempty"`
+	Alert     *hubAlertPayload        `json:"alert,omitempty"`
+	Draft     *proxy.DraftChangeEvent `json:"draft,omitempty"`
 }
 
 type hubEventSub struct {
 	wake   chan struct{}
 	alerts chan hubAlertPayload
+	drafts chan proxy.DraftChangeEvent
 }
 
 // hubEventsBroadcaster fans out unified cluster revision updates to Hub /gateway/events clients.
@@ -73,6 +81,7 @@ func (b *hubEventsBroadcaster) subscribe() (*hubEventSub, func()) {
 	s := &hubEventSub{
 		wake:   make(chan struct{}, 1),
 		alerts: make(chan hubAlertPayload, 16),
+		drafts: make(chan proxy.DraftChangeEvent, 32),
 	}
 	b.mu.Lock()
 	if b.subs == nil {
@@ -89,14 +98,43 @@ func (b *hubEventsBroadcaster) subscribe() (*hubEventSub, func()) {
 
 // BroadcastAlertEvent fans a verified task alert out to all connected Hub /gateway/events WebSocket clients.
 func (h *Hub) BroadcastAlertEvent(kind, cascadeID, title, body string) {
+	h.BroadcastAlertEventWithMeta(kind, cascadeID, title, body, "", "", "", 0)
+}
+
+// BroadcastAlertEventWithMeta fans an enriched task alert (with title/workspace/summary) out to Hub Web clients.
+func (h *Hub) BroadcastAlertEventWithMeta(kind, cascadeID, title, body, convTitle, workspaceName, summary string, stepCount int) {
 	if h == nil || kind == "" {
 		return
 	}
-	al := hubAlertPayload{Kind: kind, CascadeID: cascadeID, Title: title, Body: body}
+	al := hubAlertPayload{
+		Kind:              kind,
+		CascadeID:         cascadeID,
+		Title:             title,
+		Body:              body,
+		ConversationTitle: convTitle,
+		WorkspaceName:     workspaceName,
+		Summary:           summary,
+		StepCount:         stepCount,
+	}
 	h.events.mu.Lock()
 	for s := range h.events.subs {
 		select {
 		case s.alerts <- al:
+		default:
+		}
+	}
+	h.events.mu.Unlock()
+}
+
+// BroadcastDraftEvent fans a roaming draft change out to all connected Hub /gateway/events WebSocket clients.
+func (h *Hub) BroadcastDraftEvent(ev proxy.DraftChangeEvent) {
+	if h == nil || ev.ScopeKey == "" {
+		return
+	}
+	h.events.mu.Lock()
+	for s := range h.events.subs {
+		select {
+		case s.drafts <- ev:
 		default:
 		}
 	}
@@ -199,6 +237,11 @@ func (h *Hub) HandleEvents(w http.ResponseWriter, r *http.Request) {
 		case al := <-sub.alerts:
 			alCopy := al
 			if err := writeFrame(hubEventsFrame{Type: "alert", Rev: h.events.currentRev(), TS: time.Now().UnixMilli(), Alert: &alCopy}); err != nil {
+				return
+			}
+		case ev := <-sub.drafts:
+			evCopy := ev
+			if err := writeFrame(hubEventsFrame{Type: "drafts_changed", Rev: h.events.currentRev(), TS: time.Now().UnixMilli(), Draft: &evCopy}); err != nil {
 				return
 			}
 		case <-beatTick.C:

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"net"
@@ -265,6 +266,174 @@ func TestDetermineViewMode(t *testing.T) {
 	}
 }
 
+type stubMatrixDiscoverer struct {
+	info      *inspector.InstanceInfo
+	listeners []func(inspector.InstanceInfo)
+}
+
+func (s *stubMatrixDiscoverer) Current() *inspector.InstanceInfo {
+	if s.info == nil {
+		return nil
+	}
+	cp := *s.info
+	return &cp
+}
+func (s *stubMatrixDiscoverer) Scan() *inspector.InstanceInfo { return s.Current() }
+func (s *stubMatrixDiscoverer) Start()                        {}
+func (s *stubMatrixDiscoverer) Stop()                         {}
+func (s *stubMatrixDiscoverer) OnUpdate(fn func(inspector.InstanceInfo)) {
+	s.listeners = append(s.listeners, fn)
+}
+func (s *stubMatrixDiscoverer) emit(info inspector.InstanceInfo) {
+	cp := info
+	s.info = &cp
+	for _, fn := range s.listeners {
+		fn(cp)
+	}
+}
+
+// TestRootRouteThreeModeMatrix verifies end-to-end `/` adaptive view routing across Desktop,
+// IDE, and agy CLI upstreams (including fb:wechat:20261203-desktop-web-cli-history: PC browsers
+// opening `/` on agy CLI default to PWA so CLI-originated history conversations stay visible).
+func TestRootRouteThreeModeMatrix(t *testing.T) {
+	proxy.ClearDesktopStaticCache()
+	t.Cleanup(proxy.ClearDesktopStaticCache)
+
+	var indexStatus int = http.StatusOK
+	mockLS := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/" {
+			if indexStatus != http.StatusOK {
+				http.Error(w, "not found", indexStatus)
+				return
+			}
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			_, _ = w.Write([]byte(`<!doctype html><html lang="en"><head><title>Antigravity</title><link rel="icon" href="/icon.png" /><script>window.__APP_CONFIG__={"csrfToken":"old","productName":"antigravity"};</script></head><body><script src="/main.js"></script></body></html>`))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer mockLS.Close()
+
+	lsPort := mockLS.Listener.Addr().(*net.TCPAddr).Port
+	tmpDir := t.TempDir()
+	authStore, err := auth.NewAuthStore(filepath.Join(tmpDir, "auth.json"))
+	if err != nil {
+		t.Fatalf("new auth store: %v", err)
+	}
+	t.Cleanup(authStore.Close)
+	pm := auth.NewPairingManager()
+	authHandler := auth.NewAuthHandler(authStore, pm, "127.0.0.1", 58900, false)
+	t.Cleanup(authHandler.Close)
+
+	disc := &stubMatrixDiscoverer{}
+	p := proxy.NewProxy(disc)
+	t.Cleanup(p.Shutdown)
+	router := buildRouter(authStore, authHandler, p, disc, time.Now(), web.Handler(), auth.AuthPolicy{TrustLAN: true})
+
+	const pcUA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+	const mobileUA = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Safari/604.1"
+
+	modes := []struct {
+		name           string
+		info           inspector.InstanceInfo
+		upstreamCode   int
+		wantDefaultPWA bool
+	}{
+		{
+			name: "Desktop",
+			info: inspector.InstanceInfo{
+				PID: 9101, Port: lsPort, CSRFToken: "tok-desktop", IsHealthy: true,
+				Version: "2.36.0", AppDataDir: filepath.Join(tmpDir, ".gemini", "antigravity"), IsCLI: false,
+			},
+			upstreamCode:   http.StatusOK,
+			wantDefaultPWA: false,
+		},
+		{
+			name: "IDE",
+			info: inspector.InstanceInfo{
+				PID: 9102, Port: lsPort, CSRFToken: "tok-ide", IsHealthy: true,
+				Version: "2.36.0", AppDataDir: filepath.Join(tmpDir, ".gemini", "antigravity"), IsCLI: false,
+			},
+			upstreamCode:   http.StatusOK,
+			wantDefaultPWA: false,
+		},
+		{
+			name: "agy CLI",
+			info: inspector.InstanceInfo{
+				PID: 9103, Port: lsPort, CSRFToken: "tok-cli", IsHealthy: true,
+				Version: "1.5.22", AppDataDir: filepath.Join(tmpDir, ".gemini", "antigravity-cli"), IsCLI: true,
+			},
+			upstreamCode:   http.StatusOK,
+			wantDefaultPWA: true,
+		},
+	}
+
+	for _, tc := range modes {
+		t.Run(tc.name, func(t *testing.T) {
+			proxy.ClearDesktopStaticCache()
+			indexStatus = tc.upstreamCode
+			disc.emit(tc.info)
+
+			// 1. PC browser hitting GET / without explicit view override
+			reqPC := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:58900/", nil)
+			reqPC.RemoteAddr = "127.0.0.1:50001"
+			reqPC.Header.Set("User-Agent", pcUA)
+			rrPC := httptest.NewRecorder()
+			router.ServeHTTP(rrPC, reqPC)
+			if rrPC.Code != http.StatusOK {
+				t.Fatalf("PC GET / status = %d body=%s", rrPC.Code, rrPC.Body.String())
+			}
+			body := rrPC.Body.String()
+			isDesktopWorkbench := strings.Contains(body, "/gateway/desktop-bundle.js")
+			isPWA := strings.Contains(body, "/js/init.js")
+			if tc.wantDefaultPWA {
+				if !isPWA || isDesktopWorkbench {
+					t.Fatalf("expected agy CLI default PC GET / to serve PWA, got desktop=%v pwa=%v", isDesktopWorkbench, isPWA)
+				}
+			} else {
+				if !isDesktopWorkbench {
+					t.Fatalf("expected %s default PC GET / to serve Desktop Workbench, got pwa=%v", tc.name, isPWA)
+				}
+			}
+
+			// 2. Mobile browser hitting GET / always receives PWA
+			reqMob := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:58900/", nil)
+			reqMob.RemoteAddr = "127.0.0.1:50002"
+			reqMob.Header.Set("User-Agent", mobileUA)
+			rrMob := httptest.NewRecorder()
+			router.ServeHTTP(rrMob, reqMob)
+			if rrMob.Code != http.StatusOK || !strings.Contains(rrMob.Body.String(), "/js/init.js") {
+				t.Fatalf("expected mobile GET / to serve PWA, status=%d", rrMob.Code)
+			}
+
+			// 3. Explicit ?view=desktop under agy CLI honors override when upstream serves 200,
+			//    and cleanly redirects 302 -> /?view=pwa when upstream returns 404.
+			if tc.info.IsCLI {
+				reqForceDesk := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:58900/?view=desktop", nil)
+				reqForceDesk.RemoteAddr = "127.0.0.1:50003"
+				reqForceDesk.Header.Set("User-Agent", pcUA)
+				rrForceDesk := httptest.NewRecorder()
+				router.ServeHTTP(rrForceDesk, reqForceDesk)
+				if rrForceDesk.Code != http.StatusOK || !strings.Contains(rrForceDesk.Body.String(), "/gateway/desktop-bundle.js") {
+					t.Fatalf("explicit ?view=desktop on CLI with 200 upstream should serve Workbench, status=%d", rrForceDesk.Code)
+				}
+
+				proxy.ClearDesktopStaticCache()
+				indexStatus = http.StatusNotFound
+				reqMissingWB := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:58900/?view=desktop", nil)
+				reqMissingWB.RemoteAddr = "127.0.0.1:50004"
+				reqMissingWB.Header.Set("User-Agent", pcUA)
+				rrMissingWB := httptest.NewRecorder()
+				router.ServeHTTP(rrMissingWB, reqMissingWB)
+				if rrMissingWB.Code != http.StatusFound || rrMissingWB.Header().Get("Location") != "/?view=pwa" {
+					t.Fatalf("explicit ?view=desktop on CLI with 404 upstream should redirect to /?view=pwa, got %d loc=%q", rrMissingWB.Code, rrMissingWB.Header().Get("Location"))
+				}
+			}
+		})
+	}
+}
+
 func TestOnboardingRedirect(t *testing.T) {
 	router := setupTestRouter(t)
 
@@ -388,6 +557,12 @@ func TestExtractLangFlag(t *testing.T) {
 			args:         []string{"-lang=en", "help"},
 			expectedLang: "en",
 			expectedArgs: []string{"help"},
+		},
+		{
+			name:         "turkish separated flag",
+			args:         []string{"--lang", "tr", "pair"},
+			expectedLang: "tr",
+			expectedArgs: []string{"pair"},
 		},
 	}
 
@@ -782,13 +957,188 @@ func TestRenderDesktopPairingHTML_FourLanguages(t *testing.T) {
 		i18n.LangZh: `<html lang="zh-CN">`,
 		i18n.LangEn: `<html lang="en">`,
 		i18n.LangJa: `<html lang="ja">`,
+		i18n.LangTr: `<html lang="tr">`,
 	} {
 		got := renderDesktopPairingHTML(lang)
 		if !strings.Contains(got, wantHTML) {
 			t.Errorf("pairing HTML for %q missing %q", lang, wantHTML)
 		}
+		if !strings.Contains(got, `data-lang="tr">Türkçe</button>`) {
+			t.Errorf("pairing HTML for %q missing Turkish language switcher button", lang)
+		}
+	}
+
+	trHTML := renderDesktopPairingHTML("tr-TR")
+	for _, want := range []string{
+		`<html lang="tr">`,
+		`data-lang="tr">Türkçe</button>`,
+		`Bu Cihazı Eşleştir`,
+		`Eşleştir ve Devam Et`,
+		`var curLang = "tr";`,
+	} {
+		if !strings.Contains(trHTML, want) {
+			t.Errorf("tr-TR pairing HTML missing %q", want)
+		}
+	}
+
+	trShell := renderDesktopRelayShellHTML("tr")
+	for _, want := range []string{
+		`<html lang="tr">`,
+		`data-lang="tr">Türkçe</button>`,
+		`Çalışma Alanına Bağlanılıyor…`,
+		`Tarayıcıyı Yeniden Eşleştir`,
+		`var curLang = "tr";`,
+	} {
+		if !strings.Contains(trShell, want) {
+			t.Errorf("tr relay shell HTML missing %q", want)
+		}
+	}
+
+	// Verify Accept-Language: tr-TR resolves to Turkish desktop pairing page.
+	req := httptest.NewRequest(http.MethodGet, "/desktop", nil)
+	req.Header.Set("Accept-Language", "tr-TR,tr;q=0.9,en;q=0.8")
+	rec := httptest.NewRecorder()
+	serveDesktopPairingPage(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `<html lang="tr">`) || !strings.Contains(rec.Body.String(), `Bu Cihazı Eşleştir`) {
+		t.Errorf("serveDesktopPairingPage with Accept-Language tr-TR returned status=%d without Turkish HTML", rec.Code)
 	}
 }
+
+func TestResolvePairedStreamDeviceID_TrustLANAndLocalhost(t *testing.T) {
+	tmpDir := t.TempDir()
+	authStore, err := auth.NewAuthStore(filepath.Join(tmpDir, "auth.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(authStore.Close)
+
+	tokIOS := "tok_lan_ios_secret"
+	if err := authStore.AddDevice(auth.PairedDevice{
+		DeviceID:   "dev_ios_real",
+		DeviceName: "iPhone",
+		Platform:   "ios",
+		TokenHash:  auth.HashToken(tokIOS),
+		CreatedAt:  time.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. TrustLAN synthetic context ("lan-...") with explicit Bearer token -> resolves real paired device ID.
+	lanReq := httptest.NewRequest(http.MethodGet, "/gateway/cascade/stream?cascadeId=c1", nil)
+	lanReq.Header.Set("Authorization", "Bearer "+tokIOS)
+	lanReq = lanReq.WithContext(context.WithValue(lanReq.Context(), auth.DeviceContextKey, &auth.PairedDevice{DeviceID: "lan-192.168.1.42"}))
+	if got := resolvePairedStreamDeviceID(lanReq, authStore); got != "dev_ios_real" {
+		t.Fatalf("TrustLAN Bearer resolved %q, want dev_ios_real", got)
+	}
+
+	// 2. Localhost synthetic context ("admin-local") with WS ticket -> resolves real paired device ID.
+	ticket, err := authStore.IssueWSTicket("dev_ios_real")
+	if err != nil {
+		t.Fatalf("IssueWSTicket: %v", err)
+	}
+	localTicketReq := httptest.NewRequest(http.MethodGet, "/gateway/cascade/stream?cascadeId=c1&ticket="+ticket, nil)
+	localTicketReq = localTicketReq.WithContext(context.WithValue(localTicketReq.Context(), auth.DeviceContextKey, &auth.PairedDevice{DeviceID: "admin-local"}))
+	if got := resolvePairedStreamDeviceID(localTicketReq, authStore); got != "dev_ios_real" {
+		t.Fatalf("Localhost WS ticket resolved %q, want dev_ios_real", got)
+	}
+
+	// 3. Real paired device already in context (e.g. via E2EE relay) -> returned directly without touching store.
+	relayReq := httptest.NewRequest(http.MethodGet, "/gateway/cascade/stream?cascadeId=c1", nil)
+	relayReq = relayReq.WithContext(context.WithValue(relayReq.Context(), auth.DeviceContextKey, &auth.PairedDevice{DeviceID: "dev_ios_real"}))
+	if got := resolvePairedStreamDeviceID(relayReq, authStore); got != "dev_ios_real" {
+		t.Fatalf("Relay context resolved %q, want dev_ios_real", got)
+	}
+
+	// 4. Unpaired LAN browser without token -> falls back to synthetic LAN ID.
+	anonLanReq := httptest.NewRequest(http.MethodGet, "/gateway/cascade/stream?cascadeId=c1", nil)
+	anonLanReq = anonLanReq.WithContext(context.WithValue(anonLanReq.Context(), auth.DeviceContextKey, &auth.PairedDevice{DeviceID: "lan-192.168.1.99"}))
+	if got := resolvePairedStreamDeviceID(anonLanReq, authStore); got != "lan-192.168.1.99" {
+		t.Fatalf("Anonymous LAN fallback resolved %q, want lan-192.168.1.99", got)
+	}
+}
+
+func TestFormatUpstreamBannerDesc(t *testing.T) {
+	if got := formatUpstreamBannerDesc(true, nil, "", nil); !strings.Contains(got, "Hub") {
+		t.Fatalf("headless banner = %q, want Hub mention", got)
+	}
+	managedCur := &inspector.InstanceInfo{PID: 4321, Port: 54321, IsHealthy: true}
+	managedSt := &inspector.CLISupervisorStatus{State: inspector.CLISupervisorRunning, PID: 4321}
+	if got := formatUpstreamBannerDesc(false, managedCur, "", managedSt); !strings.Contains(got, "4321") || !strings.Contains(got, "CLI") {
+		t.Fatalf("managed CLI connected banner = %q, want PID and CLI tag", got)
+	}
+	missSt := &inspector.CLISupervisorStatus{State: inspector.CLISupervisorBinaryMissing}
+	if got := formatUpstreamBannerDesc(false, nil, "", missSt); !strings.Contains(got, "MGY_CLI_BINARY") {
+		t.Fatalf("missing binary banner = %q, want MGY_CLI_BINARY hint", got)
+	}
+	if got := formatUpstreamBannerDesc(false, nil, inspector.ReasonCLIMissingCSRF, nil); !strings.Contains(got, "csrf_token") || !strings.Contains(got, "MGY_AUTO_START_CLI") {
+		t.Fatalf("cli_missing_csrf banner = %q, want csrf_token and MGY_AUTO_START_CLI hint", got)
+	}
+}
+
+func TestStandaloneHubStatusAndVoiceAndStepsRouting(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+
+	authStore, err := auth.NewAuthStore(filepath.Join(tmp, "devices.json"))
+	if err != nil {
+		t.Fatalf("NewAuthStore: %v", err)
+	}
+	defer authStore.Close()
+
+	const testTok = "tok-standalone-route-test"
+	if err := authStore.AddDevice(auth.PairedDevice{
+		DeviceID:   "dev-route-test",
+		DeviceName: "TestMac",
+		Platform:   "web",
+		TokenHash:  auth.HashToken(testTok),
+		CreatedAt:  time.Now(),
+	}); err != nil {
+		t.Fatalf("AddDevice: %v", err)
+	}
+
+	insp := noopInspector{}
+	p := proxy.NewProxy(insp)
+	pairingMgr := auth.NewPairingManager()
+	authHandler := auth.NewAuthHandler(authStore, pairingMgr, "127.0.0.1", 58900, false)
+	defer authHandler.Close()
+
+	policy := auth.AuthPolicy{TrustLAN: true, ListenLoopback: true}
+	router := buildRouterWithHub(authStore, authHandler, p, insp, time.Now(), web.Handler(), policy, nil, nil)
+
+	// 1. Standalone /gateway/hub/status returns 200 JSON (not 404)
+	hubReq := httptest.NewRequest(http.MethodGet, "/gateway/hub/status", nil)
+	hubReq.RemoteAddr = "127.0.0.1:50000"
+	hubReq.Header.Set("Authorization", "Bearer "+testTok)
+	hubRec := httptest.NewRecorder()
+	router.ServeHTTP(hubRec, hubReq)
+	if hubRec.Code != http.StatusOK {
+		t.Fatalf("standalone /gateway/hub/status code=%d body=%s", hubRec.Code, hubRec.Body.String())
+	}
+	if !strings.Contains(hubRec.Body.String(), `"mode":"standalone"`) || !strings.Contains(hubRec.Body.String(), `"enabled":false`) {
+		t.Fatalf("unexpected standalone hub status body: %s", hubRec.Body.String())
+	}
+
+	// 2. /voice/chats routes to proxy (NOT SPA index.html)
+	voiceReq := httptest.NewRequest(http.MethodGet, "/voice/chats", nil)
+	voiceReq.RemoteAddr = "127.0.0.1:50000"
+	voiceReq.Header.Set("Authorization", "Bearer "+testTok)
+	voiceRec := httptest.NewRecorder()
+	router.ServeHTTP(voiceRec, voiceReq)
+	if strings.Contains(strings.ToLower(voiceRec.Header().Get("Content-Type")), "text/html") || strings.Contains(voiceRec.Body.String(), "<!DOCTYPE html") {
+		t.Fatalf("/voice/chats must NOT fall through to SPA index.html; got status=%d ct=%q", voiceRec.Code, voiceRec.Header().Get("Content-Type"))
+	}
+
+	// 3. /gateway/cascade/steps routes to HandleCascadeSteps (400 missing cascadeId, NOT 404)
+	stepsReq := httptest.NewRequest(http.MethodGet, "/gateway/cascade/steps", nil)
+	stepsReq.RemoteAddr = "127.0.0.1:50000"
+	stepsReq.Header.Set("Authorization", "Bearer "+testTok)
+	stepsRec := httptest.NewRecorder()
+	router.ServeHTTP(stepsRec, stepsReq)
+	if stepsRec.Code != http.StatusBadRequest {
+		t.Fatalf("/gateway/cascade/steps missing cascadeId expected 400, got %d: %s", stepsRec.Code, stepsRec.Body.String())
+	}
+}
+
 
 
 

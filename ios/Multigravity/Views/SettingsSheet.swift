@@ -26,8 +26,11 @@ public struct SettingsSheet: View {
     @State private var showAutoPermissionConfirm: Bool = false
     @State private var permissionErrorMessage: String? = nil
     @State private var probeTask: Task<Void, Never>? = nil
+    public let linkMonitor: ConversationEventsClient?
     
-    public init() {}
+    public init(linkMonitor: ConversationEventsClient? = nil) {
+        self.linkMonitor = linkMonitor
+    }
     
     public var body: some View {
         NavigationStack {
@@ -86,11 +89,21 @@ public struct SettingsSheet: View {
                     }
                 }
                 
-                // MARK: - 2. 网络 (局域网与自定义平铺，主域名后台智能路由)
+                // MARK: - 2. 网络 (实时连接状态 + 局域网与自定义平铺，主域名后台智能路由)
                 Section(
                     header: Text("网络"),
                     footer: Text("配置局域网或自定义节点直连地址（如 Tailscale/VPN/DDNS）。点击「保存」即可保存并立即测速探活。")
                 ) {
+                    NavigationLink {
+                        NetworkDiagnosticsSettingsView(linkMonitor: linkMonitor)
+                    } label: {
+                        NetworkStatusEntryRow(
+                            settings: settings,
+                            connectionManager: connectionManager,
+                            linkMonitor: linkMonitor
+                        )
+                    }
+
                     // 局域网 (扫码配对默认填写)
                     VStack(alignment: .leading, spacing: 6) {
                         HStack {
@@ -261,9 +274,6 @@ public struct SettingsSheet: View {
                         }
                     }
                 }
-                .task {
-                    await aiAssist.fetchStatus()
-                }
                 
                 // MARK: - 4b. 通知与实时活动
                 Section(
@@ -349,26 +359,26 @@ public struct SettingsSheet: View {
                     NavigationLink {
                         NotificationSoundSettingsView()
                     } label: {
-                        HStack {
+                        HStack(spacing: 8) {
                             Text("通知提示音")
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.88)
                                 .layoutPriority(1)
-                            Spacer(minLength: 8)
+                            Spacer(minLength: 6)
                             Text(notificationSoundSummary)
                                 .font(.subheadline)
                                 .foregroundColor(.secondary)
                                 .lineLimit(1)
-                                .minimumScaleFactor(0.8)
+                                .minimumScaleFactor(0.68)
+                                .allowsTightening(true)
                         }
                     }
-                }
-                .task {
-                    await pushManager.fetchAlertPreferences()
                 }
                 
                 // MARK: - 5. 外观与主题
                 Section(
                     header: Text("外观与主题"),
-                    footer: Text("调整外观模式、字号缩放与会话排序；点进「界面显示」可按需自定义对话详情、启动台与额度指示。")
+                    footer: Text("调整外观模式与字号缩放；点进「界面显示」可按需自定义对话详情、启动台与额度指示。")
                 ) {
                     Picker("外观模式", selection: $settings.themeMode) {
                         Text("跟随系统").tag("system")
@@ -378,6 +388,7 @@ public struct SettingsSheet: View {
                     .pickerStyle(.segmented)
                     .onChange(of: settings.themeMode) { _, _ in
                         settings.applyAppearance()
+                        ActivityManager.shared.refreshActiveActivitiesForDisplayPreference()
                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
                     }
 
@@ -390,22 +401,6 @@ public struct SettingsSheet: View {
                     .onChange(of: settings.fontSizeScale) { _, _ in
                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
                     }
-
-                    Picker("会话排序", selection: $settings.conversationSortOrder) {
-                        ForEach(AppSettings.ConversationSortOrder.allCases) { order in
-                            Text(order.displayName).tag(order)
-                        }
-                    }
-                    .pickerStyle(.menu)
-                    .onChange(of: settings.conversationSortOrder) { _, _ in
-                        DiscoveryTooltipStore.shared.markSettingsGearSortUsed()
-                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    }
-
-                    Toggle("按工作区折叠分组", isOn: $settings.groupConversationsByWorkspace)
-                        .onChange(of: settings.groupConversationsByWorkspace) { _, _ in
-                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        }
 
                     NavigationLink {
                         InterfaceDisplaySettingsView()
@@ -659,34 +654,45 @@ public struct SettingsSheet: View {
             }
         }
         .task {
-            await pushManager.refreshAuthorizationStatus()
-            await connectionManager.probeEndpoints()
-        }
-        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
-            Task {
-                await pushManager.refreshAuthorizationStatus()
-            }
-        }
-        .task {
+            DiagnosticLogStore.shared.setCurrentScreen("Settings")
+            async let authRefresh: Void = pushManager.refreshAuthorizationStatus()
+            async let aiAssistRefresh: Void = aiAssist.fetchStatus()
+            async let alertPrefsRefresh: Void = pushManager.fetchAlertPreferences()
+            _ = await connectionManager.probeEndpoints()
+            _ = await (authRefresh, aiAssistRefresh, alertPrefsRefresh)
+
+            guard !Task.isCancelled else { return }
             if let url = settings.serverURL {
                 await modelCatalog.refresh(settings: settings, baseURL: url, force: true)
             }
             if let gwUrl = settings.gatewayURL {
                 if let state = try? await APIClient.shared.fetchPermissionSettings(baseURL: gwUrl) {
-                    settings.cachedPermissionPreset = state.effectiveMode
-                    confirmedPermissionPreset = state.effectiveMode
-                    permissionPreset = state.effectiveMode
+                    if settings.cachedPermissionPreset != state.effectiveMode {
+                        settings.cachedPermissionPreset = state.effectiveMode
+                    }
+                    if confirmedPermissionPreset != state.effectiveMode {
+                        confirmedPermissionPreset = state.effectiveMode
+                    }
+                    if permissionPreset != state.effectiveMode {
+                        permissionPreset = state.effectiveMode
+                    }
                 }
                 if !settings.isDemoMode {
                     async let desktopUpd = try? APIClient.shared.fetchDesktopUpdateStatus(baseURL: gwUrl)
                     async let gwUpd = try? APIClient.shared.fetchGatewaySelfUpdateStatus(baseURL: gwUrl, refresh: false)
-                    if let upd = await desktopUpd {
+                    await settings.syncUIPreferencesFromGateway(baseURL: gwUrl)
+                    if let upd = await desktopUpd, desktopUpdateStatus != upd {
                         desktopUpdateStatus = upd
                     }
-                    if let gUpd = await gwUpd {
+                    if let gUpd = await gwUpd, gatewayUpdateStatus != gUpd {
                         gatewayUpdateStatus = gUpd
                     }
                 }
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+            Task {
+                await pushManager.refreshAuthorizationStatus()
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .permissionPresetDidChange)) { notif in
@@ -800,7 +806,7 @@ public struct SettingsSheet: View {
         probeTask = Task {
             try? await Task.sleep(nanoseconds: 500_000_000)
             guard !Task.isCancelled else { return }
-            await connectionManager.probeEndpoints()
+            await connectionManager.probeEndpoints(forceLanProbe: true)
         }
     }
 
@@ -824,6 +830,14 @@ public struct SettingsSheet: View {
     }
 
     private var interfaceDisplaySummary: String {
+        let workbenchCustomized = settings.groupConversationsByWorkspace
+            || settings.showHomeStatusFilterBar
+            || settings.showConversationBranchBadge
+            || settings.useFloatingOverviewHub
+            || settings.useGlassAttachmentPopover
+        if workbenchCustomized {
+            return String(localized: "自定义")
+        }
         let states = [
             settings.showToolExecutionDetails,
             settings.showRunningTasksExpanded,
@@ -838,7 +852,7 @@ public struct SettingsSheet: View {
         } else if count == 0 {
             return String(localized: "全部关闭")
         }
-        return String(localized: "已开 \(count)/6")
+        return String(localized: "已开 \(count)/\(states.count)")
     }
 
     private var notificationSoundSummary: String {
@@ -850,7 +864,11 @@ public struct SettingsSheet: View {
             for: settings.notificationActionSound,
             in: NotificationSoundOption.actionOptions
         )
-        return "\(completeName) · \(actionName)"
+        let errorName = NotificationSoundOption.displayName(
+            for: settings.notificationErrorSound,
+            in: NotificationSoundOption.errorOptions
+        )
+        return "\(completeName) · \(actionName) · \(errorName)"
     }
 
     private var appShareURL: URL? {
@@ -861,13 +879,618 @@ public struct SettingsSheet: View {
             return URL(string: "https://multigravity.app/zh-hant.html")
         case .ja:
             return URL(string: "https://multigravity.app/ja.html")
-        case .en:
+        case .en, .tr:
             return URL(string: "https://multigravity.app/")
         }
     }
 
     private var appShareMessage: String {
         String(localized: "推荐 Multigravity —— Google Antigravity 原生移动客户端，支持实时审批、任务进度与额度监控")
+    }
+}
+
+// MARK: - 网络连接与诊断二级页
+
+private struct NetworkStatusSummary: Equatable {
+    let dotColor: Color
+    let text: String
+    let textColor: Color
+}
+
+private struct NetworkStatusSummaryRowContent: View, Equatable {
+    let summary: NetworkStatusSummary
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Text("连接状态")
+                .lineLimit(1)
+                .layoutPriority(1)
+            Spacer(minLength: 8)
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(summary.dotColor)
+                    .frame(width: 8, height: 8)
+                Text(summary.text)
+                    .font(.subheadline)
+                    .foregroundColor(summary.textColor)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+            }
+        }
+    }
+}
+
+private struct NetworkStatusEntryRow: View {
+    let settings: AppSettings
+    let connectionManager: ConnectionManager
+    let linkMonitor: ConversationEventsClient?
+
+    var body: some View {
+        let dates = nextTransitionDates()
+        TimelineView(.explicit(dates)) { context in
+            NetworkStatusSummaryRowContent(summary: resolvedSummary(at: context.date))
+                .equatable()
+        }
+    }
+
+    /// 仅在连接状态可能发生离散跃迁的时间点唤醒刷新（10s 连接宽限 / 12s 不稳 / 30s 断连），
+    /// 避免 Form 内每 1 秒无效刷新连带重置打开中的菜单滚动位置。
+    /// 注意：必须以当前时间 `now` 作为首项锚点，否则 `TimelineView(.explicit)` 在所有日期
+    /// 均晚于当前时间时会直接拿第一个未来阈值（如 `lastBeatAt + 12.1s`）作为 `context.date`
+    /// 渲染当下画面，导致正常连接被误判为「连接不稳」。
+    private func nextTransitionDates() -> [Date] {
+        guard !settings.isDemoMode, settings.isPaired,
+              let monitor = linkMonitor, monitor.isStarted else {
+            return []
+        }
+        let now = Date()
+        var dates: [Date] = [now]
+        if !monitor.isConnected {
+            if let started = monitor.startedAt {
+                let deadline = started.addingTimeInterval(LinkHealthState.connectingGrace + 0.1)
+                if deadline > now {
+                    dates.append(deadline)
+                }
+            }
+        } else if monitor.supportsBeat, let last = monitor.lastBeatAt {
+            let warn = last.addingTimeInterval(LinkHealthState.attentionAfter + 0.1)
+            let drop = last.addingTimeInterval(LinkHealthState.disconnectedAfter + 0.1)
+            if warn > now { dates.append(warn) }
+            if drop > now { dates.append(drop) }
+        }
+        return dates
+    }
+
+    private func resolvedSummary(at now: Date) -> NetworkStatusSummary {
+        if settings.isDemoMode {
+            return NetworkStatusSummary(dotColor: .green, text: String(localized: "演示模式"), textColor: .secondary)
+        }
+        guard settings.isPaired else {
+            return NetworkStatusSummary(dotColor: .gray, text: String(localized: "未配对"), textColor: .secondary)
+        }
+
+        let activeURL = settings.serverURL
+        let route = activeURL.map {
+            AppSettings.classifyRoute(
+                url: $0,
+                lanURL: settings.lanServerURL,
+                customURL: settings.customServerURL
+            )
+        }
+        let activeStatus = connectionManager.endpointStatus(for: activeURL?.absoluteString)
+        let latencySuffix: String = {
+            guard let st = activeStatus, st.isReachable, st.latencyMs > 0 else { return "" }
+            return " · \(max(1, Int(st.latencyMs.rounded())))ms"
+        }()
+
+        if let monitor = linkMonitor {
+            let state = monitor.linkState(at: now)
+            switch state {
+            case .connected:
+                let base = route?.shortLabel ?? String(localized: "已连接电脑")
+                return NetworkStatusSummary(dotColor: .green, text: "\(base)\(latencySuffix)", textColor: .secondary)
+            case .attention:
+                if monitor.desktopState == "down" {
+                    return NetworkStatusSummary(dotColor: .orange, text: String(localized: "电脑端未就绪"), textColor: .orange)
+                }
+                if !monitor.isConnected {
+                    return NetworkStatusSummary(dotColor: .orange, text: String(localized: "重连中"), textColor: .orange)
+                }
+                return NetworkStatusSummary(dotColor: .orange, text: String(localized: "连接不稳"), textColor: .orange)
+            case .disconnected:
+                return NetworkStatusSummary(dotColor: .red, text: String(localized: "未连接"), textColor: .red)
+            case .unknown:
+                if connectionManager.isProbing {
+                    return NetworkStatusSummary(dotColor: .gray, text: String(localized: "测速中..."), textColor: .secondary)
+                }
+                if let st = activeStatus, st.isReachable, let route {
+                    return NetworkStatusSummary(dotColor: .green, text: "\(route.shortLabel)\(latencySuffix)", textColor: .secondary)
+                }
+                return NetworkStatusSummary(dotColor: .gray, text: String(localized: "连接中"), textColor: .secondary)
+            }
+        }
+
+        if connectionManager.isProbing {
+            return NetworkStatusSummary(dotColor: .gray, text: String(localized: "测速中..."), textColor: .secondary)
+        }
+        if let st = activeStatus {
+            if st.isReachable {
+                let base = route?.shortLabel ?? String(localized: "已连接电脑")
+                return NetworkStatusSummary(dotColor: .green, text: "\(base)\(latencySuffix)", textColor: .secondary)
+            }
+            return NetworkStatusSummary(dotColor: .red, text: String(localized: "未连接"), textColor: .red)
+        }
+        return NetworkStatusSummary(dotColor: .gray, text: route?.shortLabel ?? String(localized: "连接中"), textColor: .secondary)
+    }
+}
+
+private struct NetworkCandidateRowModel: Identifiable {
+    let id: String
+    let title: String
+    let urlString: String
+    let hostDisplay: String
+    let isActive: Bool
+    let isLanOnly: Bool
+}
+
+private struct NetworkDiagnosticsSettingsView: View {
+    @State private var settings = AppSettings.shared
+    @State private var connectionManager = ConnectionManager.shared
+    let linkMonitor: ConversationEventsClient?
+
+    @State private var isReconnecting = false
+    @State private var isRunningDiagnostic = false
+    @State private var isCopyingDiagnostic = false
+    @State private var diagnosticHops: [DiagnosticHopResult] = []
+    @State private var copiedDiagnostic = false
+    @State private var nowDate = Date()
+
+    private static func normalizedKey(_ raw: String?) -> String? {
+        guard let trimmed = raw?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            .lowercased(),
+              !trimmed.isEmpty else {
+            return nil
+        }
+        return trimmed
+    }
+
+    private func beatAgeText(_ date: Date?, now: Date) -> String {
+        guard let date else { return "—" }
+        let seconds = max(0, Int(now.timeIntervalSince(date)))
+        return seconds < 2 ? String(localized: "刚刚") : String(localized: "\(seconds) 秒前")
+    }
+
+    private var deviceNetworkText: String {
+        if !connectionManager.isConnectedToNetwork {
+            return String(localized: "无网络连接")
+        }
+        if connectionManager.isWifi {
+            return connectionManager.isVpnActive ? "Wi-Fi (VPN)" : "Wi-Fi"
+        }
+        if connectionManager.isCellular {
+            return connectionManager.isVpnActive
+                ? String(localized: "蜂窝网络 (VPN)")
+                : String(localized: "蜂窝网络")
+        }
+        if connectionManager.isVpnActive {
+            return "VPN"
+        }
+        return String(localized: "已联网")
+    }
+
+    private func desktopStatusPresentation(desktopState: String?) -> (text: String, color: Color) {
+        switch desktopState {
+        case "ok":
+            return (String(localized: "已就绪"), .green)
+        case "down":
+            return (String(localized: "未就绪（请确认桌面端已打开）"), .orange)
+        default:
+            return (String(localized: "未知"), .secondary)
+        }
+    }
+
+    private func candidateRoutes(activeURL: URL?) -> [NetworkCandidateRowModel] {
+        let activeKey = Self.normalizedKey(activeURL?.absoluteString)
+        var seen = Set<String>()
+        var items: [NetworkCandidateRowModel] = []
+
+        func appendCandidate(idPrefix: String, title: String, raw: String?) {
+            guard let rawTrimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !rawTrimmed.isEmpty,
+                  let normalizedURL = AppSettings.normalize(raw: rawTrimmed) else {
+                return
+            }
+            let normalizedStr = normalizedURL.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            guard let key = Self.normalizedKey(normalizedStr), seen.insert(key).inserted else {
+                return
+            }
+            let desc = AppSettings.classifyRoute(
+                url: normalizedURL,
+                lanURL: settings.lanServerURL,
+                customURL: settings.customServerURL
+            )
+            items.append(
+                NetworkCandidateRowModel(
+                    id: "\(idPrefix):\(key)",
+                    title: title,
+                    urlString: normalizedStr,
+                    hostDisplay: desc.hostDisplay,
+                    isActive: activeKey != nil && activeKey == key,
+                    isLanOnly: NetworkTransport.isLanOnlyHost(normalizedStr)
+                )
+            )
+        }
+
+        appendCandidate(idPrefix: "lan", title: String(localized: "局域网"), raw: settings.lanServerURL)
+        appendCandidate(idPrefix: "custom", title: String(localized: "自定义"), raw: settings.customServerURL)
+        let cloudRaw = settings.primaryCloudURL ?? settings.relayServerURL
+        appendCandidate(idPrefix: "cloud", title: String(localized: "云端中继"), raw: cloudRaw)
+        if let activeURL {
+            appendCandidate(idPrefix: "active", title: String(localized: "当前网关"), raw: activeURL.absoluteString)
+        } else if items.isEmpty {
+            appendCandidate(idPrefix: "raw", title: String(localized: "默认网关"), raw: settings.rawServerURL)
+        }
+        return items
+    }
+
+    private func candidateStatusBadge(
+        for item: NetworkCandidateRowModel,
+        strictlyAvoidLan: Bool,
+        activeIsReachableLan: Bool
+    ) -> (text: String, color: Color) {
+        if strictlyAvoidLan && item.isLanOnly {
+            return (String(localized: "蜂窝已跳过"), .secondary)
+        }
+        if let status = connectionManager.endpointStatus(for: item.urlString) {
+            if status.isReachable {
+                let ms = max(1, Int(status.latencyMs.rounded()))
+                if item.isActive {
+                    return ("\(ms) ms", .green)
+                }
+                return (String(localized: "备用 · \(ms) ms"), .secondary)
+            }
+            let detail: String
+            if let err = status.errorMessage, err.hasPrefix("HTTP ") {
+                detail = err
+            } else {
+                detail = String(localized: "不可达")
+            }
+            return (detail, item.isActive ? .red : .orange)
+        }
+        if connectionManager.isProbing {
+            return (String(localized: "测速中..."), .secondary)
+        }
+        if !item.isActive && activeIsReachableLan {
+            return (String(localized: "待命"), .secondary)
+        }
+        return (item.isActive ? String(localized: "待测速") : String(localized: "备用"), .secondary)
+    }
+
+    var body: some View {
+        Form {
+            if settings.isDemoMode {
+                Section(
+                    header: Text("当前连接"),
+                    footer: Text("当前为演示模式，所有会话与心跳状态均为本地模拟，未连接真实电脑网关。")
+                ) {
+                    HStack(spacing: 8) {
+                        Circle().fill(Color.green).frame(width: 9, height: 9)
+                        Text("演示模式")
+                            .font(.system(size: 15, weight: .semibold))
+                        Spacer()
+                        Text("本地模拟")
+                            .font(.subheadline)
+                            .foregroundColor(.secondary)
+                    }
+                }
+            } else if !settings.isPaired {
+                Section(
+                    header: Text("当前连接"),
+                    footer: Text("请先完成与电脑端网关的扫码或手动配对。")
+                ) {
+                    HStack(spacing: 8) {
+                        Circle().fill(Color.gray).frame(width: 9, height: 9)
+                        Text("未配对")
+                            .font(.system(size: 15, weight: .semibold))
+                    }
+                }
+            } else {
+                let activeURL = settings.serverURL
+                let route = activeURL.map {
+                    AppSettings.classifyRoute(
+                        url: $0,
+                        lanURL: settings.lanServerURL,
+                        customURL: settings.customServerURL
+                    )
+                }
+                let activeStatus = connectionManager.endpointStatus(for: activeURL?.absoluteString)
+                let strictlyAvoidLanNow = connectionManager.strictlyAvoidLan
+                let activeIsReachableLan = (route?.kind == .lan) && (activeStatus?.isReachable == true)
+                let linkState: LinkHealthState = {
+                    if let monitor = linkMonitor {
+                        return monitor.linkState(at: nowDate)
+                    }
+                    if let st = activeStatus {
+                        return st.isReachable ? .connected : .disconnected
+                    }
+                    return .unknown
+                }()
+                let desktop = desktopStatusPresentation(desktopState: linkMonitor?.desktopState)
+
+                Section(
+                    header: Text("当前连接"),
+                    footer: Text("每 5 秒同步一次网关心跳；切换 Wi-Fi 与蜂窝网络时会自动重新选举最优链路。")
+                ) {
+                    HStack(spacing: 8) {
+                        Circle()
+                            .fill(linkState.dotColor)
+                            .frame(width: 9, height: 9)
+                        Text(linkState.title)
+                            .font(.system(size: 15, weight: .semibold))
+                        Spacer()
+                        if isReconnecting || connectionManager.isProbing {
+                            ProgressView()
+                                .controlSize(.small)
+                        }
+                    }
+
+                    if let route {
+                        HStack(spacing: 8) {
+                            Text("当前链路")
+                                .layoutPriority(1)
+                            Spacer(minLength: 8)
+                            Text(route.shortLabel)
+                                .font(.subheadline)
+                                .foregroundColor(.secondary)
+                                .lineLimit(1)
+                        }
+
+                        HStack(spacing: 8) {
+                            Text("目标地址")
+                                .layoutPriority(1)
+                            Spacer(minLength: 8)
+                            Text(route.hostDisplay)
+                                .font(.system(size: 13, design: .monospaced))
+                                .foregroundColor(.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                        }
+
+                        HStack(spacing: 8) {
+                            Text("传输安全")
+                                .layoutPriority(1)
+                            Spacer(minLength: 8)
+                            Text(route.securityLabel)
+                                .font(.subheadline)
+                                .foregroundColor(route.isE2EEActive ? .green : .secondary)
+                                .lineLimit(1)
+                        }
+                    }
+
+                    HStack(spacing: 8) {
+                        Text("本机网络")
+                            .layoutPriority(1)
+                        Spacer(minLength: 8)
+                        Text(deviceNetworkText)
+                            .font(.subheadline)
+                            .foregroundColor(connectionManager.isConnectedToNetwork ? .secondary : .red)
+                    }
+
+                    if let monitor = linkMonitor {
+                        HStack(spacing: 8) {
+                            Text("最近心跳")
+                                .layoutPriority(1)
+                            Spacer(minLength: 8)
+                            Text(beatAgeText(monitor.lastBeatAt, now: nowDate))
+                                .font(.subheadline)
+                                .monospacedDigit()
+                                .foregroundColor(.secondary)
+                        }
+
+                        HStack(spacing: 8) {
+                            Text("电脑端状态")
+                                .layoutPriority(1)
+                            Spacer(minLength: 8)
+                            Text(desktop.text)
+                                .font(.subheadline)
+                                .foregroundColor(desktop.color)
+                                .multilineTextAlignment(.trailing)
+                        }
+                    }
+
+                    if let st = activeStatus, st.isReachable, st.latencyMs > 0 {
+                        HStack(spacing: 8) {
+                            Text("探活延迟")
+                                .layoutPriority(1)
+                            Spacer(minLength: 8)
+                            Text("\(max(1, Int(st.latencyMs.rounded()))) ms")
+                                .font(.system(size: 13, design: .monospaced))
+                                .monospacedDigit()
+                                .foregroundColor(.secondary)
+                        }
+                    }
+
+                    Button {
+                        triggerReconnectAndProbe()
+                    } label: {
+                        HStack(spacing: 6) {
+                            Spacer()
+                            if isReconnecting {
+                                ProgressView()
+                                    .controlSize(.small)
+                                Text("测速重连中...")
+                                    .foregroundColor(.secondary)
+                            } else {
+                                Image(systemName: "arrow.clockwise")
+                                    .font(.system(size: 13.5, weight: .semibold))
+                                Text("重新测速并重连")
+                                    .fontWeight(.medium)
+                            }
+                            Spacer()
+                        }
+                        .foregroundColor(.indigo)
+                    }
+                    .disabled(isReconnecting)
+                }
+
+                let candidates = candidateRoutes(activeURL: activeURL)
+                if !candidates.isEmpty {
+                    Section(
+                        header: Text("候选路由"),
+                        footer: Text("优先级顺序：局域网（Wi-Fi / VPN）→ 自定义 → 云端中继。命中局域网时会跳过公网测速以节省耗时。")
+                    ) {
+                        ForEach(candidates) { item in
+                            let badge = candidateStatusBadge(
+                                for: item,
+                                strictlyAvoidLan: strictlyAvoidLanNow,
+                                activeIsReachableLan: activeIsReachableLan
+                            )
+                            HStack(alignment: .center, spacing: 10) {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    HStack(spacing: 6) {
+                                        Text(item.title)
+                                            .font(.system(size: 15))
+                                        if item.isActive {
+                                            Text("当前生效")
+                                                .font(.system(size: 10.5, weight: .semibold))
+                                                .foregroundColor(.indigo)
+                                                .padding(.horizontal, 6)
+                                                .padding(.vertical, 2)
+                                                .background(Color.indigo.opacity(0.12))
+                                                .clipShape(Capsule())
+                                        }
+                                    }
+                                    Text(item.hostDisplay)
+                                        .font(.system(size: 12, design: .monospaced))
+                                        .foregroundColor(.secondary)
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+                                }
+                                Spacer(minLength: 8)
+                                Text(badge.text)
+                                    .font(.system(size: 12.5, weight: item.isActive ? .semibold : .regular, design: .monospaced))
+                                    .foregroundColor(badge.color)
+                                    .lineLimit(1)
+                            }
+                            .padding(.vertical, 2)
+                        }
+                    }
+                }
+
+                Section(
+                    header: Text("四步链路自检"),
+                    footer: Text("依次检测本机网络、网关连通性、加密凭证与电脑端 Antigravity 上游服务状态。")
+                ) {
+                    Button {
+                        runFullDiagnostic()
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "stethoscope")
+                                .font(.system(size: 14, weight: .semibold))
+                            Text(
+                                isRunningDiagnostic
+                                    ? String(localized: "检测中...")
+                                    : (diagnosticHops.isEmpty
+                                       ? String(localized: "开始链路自检")
+                                       : String(localized: "重新自检"))
+                            )
+                            .fontWeight(.medium)
+                            Spacer()
+                            if isRunningDiagnostic {
+                                ProgressView()
+                                    .controlSize(.small)
+                            }
+                        }
+                        .foregroundColor(.indigo)
+                    }
+                    .disabled(isRunningDiagnostic)
+
+                    if !diagnosticHops.isEmpty || isRunningDiagnostic {
+                        DiagnosticProbeCard(hops: diagnosticHops, isProbing: isRunningDiagnostic)
+                            .listRowInsets(EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12))
+                    }
+
+                    if !diagnosticHops.isEmpty && !isRunningDiagnostic {
+                        Button {
+                            copyDiagnosticReport(route: route)
+                        } label: {
+                            HStack(spacing: 6) {
+                                if isCopyingDiagnostic {
+                                    ProgressView()
+                                        .controlSize(.small)
+                                } else {
+                                    Image(systemName: copiedDiagnostic ? "checkmark" : "doc.on.doc")
+                                        .font(.system(size: 13.5, weight: .medium))
+                                }
+                                Text(copiedDiagnostic ? String(localized: "已复制诊断报告") : String(localized: "复制诊断报告"))
+                                Spacer()
+                            }
+                            .foregroundColor(copiedDiagnostic ? .green : (isCopyingDiagnostic ? .secondary : .indigo))
+                        }
+                        .disabled(isCopyingDiagnostic)
+                    }
+                }
+            }
+        }
+        .navigationTitle("网络连接与诊断")
+        .navigationBarTitleDisplayMode(.inline)
+        .onAppear {
+            DiagnosticLogStore.shared.setCurrentScreen("NetworkDiagnostics")
+        }
+        .task {
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                guard !Task.isCancelled else { break }
+                nowDate = Date()
+            }
+        }
+        .task {
+            guard settings.isPaired, !settings.isDemoMode else { return }
+            let stale = connectionManager.lastProbeDate.map { Date().timeIntervalSince($0) > 15 } ?? true
+            if stale {
+                _ = await connectionManager.probeEndpoints()
+            }
+        }
+    }
+
+    private func triggerReconnectAndProbe() {
+        guard !isReconnecting else { return }
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        isReconnecting = true
+        Task {
+            _ = await connectionManager.probeEndpoints(forceLanProbe: true)
+            linkMonitor?.reconnect()
+            isReconnecting = false
+        }
+    }
+
+    private func runFullDiagnostic() {
+        guard !isRunningDiagnostic else { return }
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        isRunningDiagnostic = true
+        Task {
+            diagnosticHops = await LinkDiagnosticRunner.runFullProbe()
+            isRunningDiagnostic = false
+        }
+    }
+
+    private func copyDiagnosticReport(route: GatewayRouteDescriptor?) {
+        guard !isCopyingDiagnostic else { return }
+        let routeSummary = route.map { "\($0.shortLabel) (\($0.hostDisplay)) · \($0.securityLabel)" } ?? ""
+        isCopyingDiagnostic = true
+        Task { @MainActor in
+            _ = await DiagnosticLogStore.shared.copyFieldLogsToClipboard(
+                routeSummaryOverride: routeSummary,
+                probeHops: diagnosticHops
+            )
+            isCopyingDiagnostic = false
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            copiedDiagnostic = true
+            try? await Task.sleep(nanoseconds: 1_800_000_000)
+            copiedDiagnostic = false
+        }
     }
 }
 
@@ -1060,15 +1683,32 @@ private struct NotificationSoundSettingsView: View {
                 }
             }
 
-            if settings.notificationCompleteSound != "glass" || settings.notificationActionSound != "alarm" {
+            Section(
+                header: Text("失败与异常"),
+                footer: Text("任务执行失败、长时间卡顿或服务离线异常时播放。")
+            ) {
+                ForEach(NotificationSoundOption.errorOptions) { option in
+                    soundRow(
+                        option: option,
+                        isSelected: settings.notificationErrorSound == option.id
+                    ) {
+                        selectErrorSound(option.id)
+                    }
+                }
+            }
+
+            if settings.notificationCompleteSound != "glass"
+                || settings.notificationActionSound != "alarm"
+                || settings.notificationErrorSound != "suspense" {
                 Section {
                     Button {
                         settings.notificationActionSound = "alarm"
+                        settings.notificationErrorSound = "suspense"
                         selectCompleteSound("glass")
                     } label: {
                         HStack {
                             Spacer()
-                            Text("恢复默认提示音（叮叮 / 滴嘟）")
+                            Text("恢复默认提示音")
                                 .foregroundColor(.indigo)
                             Spacer()
                         }
@@ -1128,35 +1768,101 @@ private struct NotificationSoundSettingsView: View {
         pushManager.previewNotificationSound(soundId)
         pushManager.syncPreferencesWithGateway()
     }
+
+    private func selectErrorSound(_ soundId: String) {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        settings.notificationErrorSound = soundId
+        pushManager.previewNotificationSound(soundId)
+        pushManager.syncPreferencesWithGateway()
+    }
 }
 
 // MARK: - 界面显示二级页
 
+@ViewBuilder
+private func settingsDisplayToggle(
+    title: LocalizedStringKey,
+    subtitle: LocalizedStringKey,
+    isOn: Binding<Bool>
+) -> some View {
+    Toggle(isOn: Binding(
+        get: { isOn.wrappedValue },
+        set: { newValue in
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            isOn.wrappedValue = newValue
+        }
+    )) {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title)
+            Text(subtitle)
+                .font(.caption)
+                .foregroundColor(.secondary)
+        }
+    }
+}
+
 private struct InterfaceDisplaySettingsView: View {
     @State private var settings = AppSettings.shared
 
+    private var workbenchSummary: String {
+        let states = [
+            settings.groupConversationsByWorkspace,
+            settings.showHomeStatusFilterBar,
+            settings.showConversationBranchBadge,
+            settings.useFloatingOverviewHub,
+            settings.useGlassAttachmentPopover
+        ]
+        let count = states.filter { $0 }.count
+        if count == 0 {
+            return String(localized: "已关闭")
+        } else if count == states.count {
+            return String(localized: "全部开启")
+        }
+        return String(localized: "已开 \(count)/\(states.count)")
+    }
+
     var body: some View {
         Form {
+            Section(
+                footer: Text("默认关闭以保持极简移动端布局；点进开启后可一键启用或按需勾选工作区折叠分组、状态筛选、分支标签、概览浮层与气泡附件菜单。")
+            ) {
+                NavigationLink {
+                    WorkbenchModeSettingsView()
+                } label: {
+                    HStack(spacing: 8) {
+                        Text("工作台模式")
+                            .lineLimit(1)
+                            .layoutPriority(1)
+                        Spacer(minLength: 8)
+                        Text(workbenchSummary)
+                            .font(.subheadline)
+                            .foregroundColor(.secondary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                    }
+                }
+            }
+
             Section("对话界面") {
-                displayToggle(
+                if !settings.useFloatingOverviewHub {
+                    settingsDisplayToggle(
+                        title: "底部任务辅助栏",
+                        subtitle: "完整展示运行中的任务；关闭后单行折叠并保留终止按钮",
+                        isOn: $settings.showRunningTasksExpanded
+                    )
+                }
+
+                settingsDisplayToggle(
                     title: "工具执行详情",
                     subtitle: "展开检索与命令步骤；关闭后收起为单行摘要",
                     isOn: $settings.showToolExecutionDetails
                 )
-                displayToggle(
-                    title: "底部任务辅助栏",
-                    subtitle: "完整展示运行中的任务；关闭后单行折叠并保留终止按钮",
-                    isOn: $settings.showRunningTasksExpanded
-                )
-                displayToggle(
+                settingsDisplayToggle(
                     title: "常驻上下文胶囊",
                     subtitle: "顶栏始终显示占用比例；关闭后仅在 ≥ 70% 或预警时显示",
                     isOn: $settings.showAlwaysContextMeter
                 )
-            }
-
-            Section("新建对话") {
-                displayToggle(
+                settingsDisplayToggle(
                     title: "新建对话启动台",
                     subtitle: "展示快捷指令与常用模板；关闭后切回空白态并自动拉起键盘",
                     isOn: $settings.newChatLaunchpadEnabled
@@ -1164,21 +1870,22 @@ private struct InterfaceDisplaySettingsView: View {
             }
 
             Section("额度显示") {
-                displayToggle(
+                settingsDisplayToggle(
                     title: "配额条匀速刻度针",
                     subtitle: "在首页与配额条上显示时间均速基准刻度针",
                     isOn: $settings.weeklyPaceCursorEnabled
                 )
-                displayToggle(
+                settingsDisplayToggle(
                     title: "模型选择器余量",
                     subtitle: "长按模型胶囊上滑时，在各模型右侧显示剩余百分比（低于 20% 标红）",
                     isOn: $settings.modelPickerQuotaEnabled
                 )
 
-                HStack {
+                HStack(spacing: 8) {
                     Text("余量窗口")
-                        .font(.system(size: 14.5))
-                    Spacer()
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                    Spacer(minLength: 8)
                     Picker("余量窗口", selection: $settings.modelPickerQuotaWeekly) {
                         Text("5h").tag(false)
                         Text("每周").tag(true)
@@ -1197,76 +1904,120 @@ private struct InterfaceDisplaySettingsView: View {
         .navigationTitle("界面显示")
         .navigationBarTitleDisplayMode(.inline)
     }
+}
 
-    @ViewBuilder
-    private func displayToggle(
-        title: LocalizedStringKey,
-        subtitle: LocalizedStringKey,
-        isOn: Binding<Bool>
-    ) -> some View {
-        Toggle(isOn: isOn) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                    .font(.system(size: 14.5))
-                Text(subtitle)
-                    .font(.system(size: 11.5))
-                    .foregroundColor(.secondary)
+// MARK: - 工作台模式三级页
+
+private struct WorkbenchModeSettingsView: View {
+    @State private var settings = AppSettings.shared
+
+    private var isWorkbenchEnabled: Binding<Bool> {
+        Binding(
+            get: {
+                settings.groupConversationsByWorkspace
+                    || settings.showHomeStatusFilterBar
+                    || settings.showConversationBranchBadge
+                    || settings.useFloatingOverviewHub
+                    || settings.useGlassAttachmentPopover
+            },
+            set: { enabled in
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                withAnimation(.snappy(duration: 0.22, extraBounce: 0)) {
+                    settings.groupConversationsByWorkspace = enabled
+                    settings.showHomeStatusFilterBar = enabled
+                    settings.showConversationBranchBadge = enabled
+                    settings.useFloatingOverviewHub = enabled
+                    settings.useGlassAttachmentPopover = enabled
+                }
+            }
+        )
+    }
+
+    var body: some View {
+        Form {
+            Section(
+                footer: Text("仅作用于当前设备，默认关闭以维持移动端极简布局；开启后自动勾选下方全部模块，也可按需单独调整。")
+            ) {
+                Toggle("工作台模式", isOn: isWorkbenchEnabled)
+            }
+
+            Section("首页列表") {
+                settingsDisplayToggle(
+                    title: "工作区折叠分组与抽屉",
+                    subtitle: "按工作区折叠分组，启用顶部工具胶囊、左侧工作区抽屉与长按拖动排序",
+                    isOn: $settings.groupConversationsByWorkspace
+                )
+                settingsDisplayToggle(
+                    title: "状态快捷筛选条",
+                    subtitle: "在首页顶部显示全部、运行中、待处理与草稿快捷筛选胶囊",
+                    isOn: $settings.showHomeStatusFilterBar
+                )
+                settingsDisplayToggle(
+                    title: "卡片 Git 分支标签",
+                    subtitle: "在首页会话卡片上显示当前所属分支（如 main）",
+                    isOn: $settings.showConversationBranchBadge
+                )
+            }
+
+            Section("对话界面") {
+                settingsDisplayToggle(
+                    title: "右上角「概览」浮层",
+                    subtitle: "将运行中任务、子代理与工具收纳至右上角「概览」浮层，释放底部正文阅读空间",
+                    isOn: $settings.useFloatingOverviewHub
+                )
+                settingsDisplayToggle(
+                    title: "轻量气泡附件菜单",
+                    subtitle: "点 + 弹出轻巧玻璃气泡菜单，通过系统选择器选图，无需完整相册权限",
+                    isOn: $settings.useGlassAttachmentPopover
+                )
             }
         }
-        .onChange(of: isOn.wrappedValue) { _, _ in
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        }
+        .navigationTitle("工作台模式")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
 
 
 // MARK: - 模型
 
-extension SettingsSheet {
-    fileprivate var favoriteModelFooter: String {
-        if modelCatalog.isLoading && modelCatalog.catalog == nil { return String(localized: "正在读取可用模型...") }
-        if modelCatalog.loadFailed && modelCatalog.catalog == nil {
-            return String(localized: "暂时无法读取实时模型列表，可先从内置列表中选择模型；新会话默认使用首选模型，已有会话自动同步电脑端最新模型；短按模型胶囊切换首选与次选，长按可任选模型。")
-        }
-        return String(localized: "新会话默认使用首选模型，已有会话自动同步电脑端最新模型；短按模型胶囊切换首选与次选，长按可任选模型。")
+private struct FavoriteModelMenuItem: Equatable, Identifiable {
+    let id: String
+    let label: String
+}
+
+private struct FavoriteModelMenuSection: Equatable, Identifiable {
+    let id: String
+    let title: String
+    let items: [FavoriteModelMenuItem]
+}
+
+private struct FavoriteModelMenuSnapshot: Equatable {
+    let selectedID: String
+    let missingSelectedLabel: String?
+    let sections: [FavoriteModelMenuSection]
+}
+
+/// 隔离于 SettingsSheet.body 的模型选择行：
+/// 1. `Equatable` 拦截与菜单内容无关的父视图刷新；
+/// 2. 底层使用原生 `UIButton(showsMenuAsPrimaryAction = true)` 并固定 `preferredMenuElementOrder = .fixed`；
+/// 3. 在 `UIMenu` 展开期间严格冻结 `button.menu` 重建（延后至关闭后再应用），彻底杜绝滚动中跳回顶部。
+private struct FavoriteModelPickerRow: View, Equatable {
+    let title: String
+    let subtitle: String?
+    let selectedDisplayLabel: String
+    let snapshot: FavoriteModelMenuSnapshot
+    let isDisabled: Bool
+    let onSelect: (String) -> Void
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.title == rhs.title
+            && lhs.subtitle == rhs.subtitle
+            && lhs.selectedDisplayLabel == rhs.selectedDisplayLabel
+            && lhs.snapshot == rhs.snapshot
+            && lhs.isDisabled == rhs.isDisabled
     }
 
-    private func providerSectionTitle(_ key: String) -> String {
-        switch key {
-        case "gemini": return "Gemini"
-        case "claude": return "Claude"
-        case "orchestrator": return "Orchestrator"
-        default: return String(localized: "其他模型")
-        }
-    }
-
-    /// 列表来自网关实时取到的全部可用模型（离线回退到内置列表），按厂商分组并保留全部思考强度。
-    @ViewBuilder
-    fileprivate func favoriteModelPicker(
-        title: String,
-        subtitle: String? = nil,
-        selection: Binding<String>,
-        onSelect: ((String) -> Void)? = nil
-    ) -> some View {
-        let all = modelCatalog.allOptions
-        let groups: [(key: String, items: [ModelOption])] = ["gemini", "claude", "orchestrator", "other"].compactMap { key in
-            let items = all.filter { opt in
-                let kind = ModelDefaultsLogic.providerKind(forID: opt.id).rawValue
-                let resolved = (kind == "orchestrator" || opt.provider.isEmpty) ? kind : opt.provider.lowercased()
-                if key == "other" {
-                    return !["gemini", "claude", "orchestrator"].contains(resolved)
-                }
-                return resolved == key
-            }
-            return items.isEmpty ? nil : (key, items)
-        }
-        let selectedDisplayLabel: String = {
-            if let opt = all.first(where: { $0.id == selection.wrappedValue }) {
-                return ModelDefaultsLogic.formatPickerLabel(name: opt.name, tag: opt.tag)
-            }
-            return modelCatalog.resolvedDisplayName(forID: selection.wrappedValue)
-        }()
-
+    var body: some View {
         HStack(spacing: 8) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
@@ -1282,52 +2033,273 @@ extension SettingsSheet {
 
             Spacer(minLength: 8)
 
-            Menu {
-                if !all.contains(where: { $0.id == selection.wrappedValue }) {
-                    Button {
-                        if let onSelect {
-                            onSelect(selection.wrappedValue)
-                        } else {
-                            selection.wrappedValue = selection.wrappedValue
-                        }
-                    } label: {
-                        Label(modelCatalog.resolvedDisplayName(forID: selection.wrappedValue), systemImage: "checkmark")
-                    }
-                }
-                ForEach(groups, id: \.key) { group in
-                    Section(providerSectionTitle(group.key)) {
-                        ForEach(group.items) { option in
-                            let label = ModelDefaultsLogic.formatPickerLabel(name: option.name, tag: option.tag)
-                            Button {
-                                if let onSelect {
-                                    onSelect(option.id)
-                                } else {
-                                    selection.wrappedValue = option.id
-                                }
-                            } label: {
-                                if selection.wrappedValue == option.id {
-                                    Label(label, systemImage: "checkmark")
-                                } else {
-                                    Text(label)
-                                }
-                            }
-                        }
-                    }
-                }
-            } label: {
-                HStack(spacing: 4) {
-                    Text(selectedDisplayLabel)
-                        .foregroundColor(.secondary)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.8)
-                    Image(systemName: "chevron.up.chevron.down")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundColor(.secondary.opacity(0.75))
-                }
-                .contentShape(Rectangle())
-            }
-            .disabled(all.isEmpty)
+            StableModelMenuButton(
+                accessibilityRowTitle: title,
+                selectedDisplayLabel: selectedDisplayLabel,
+                snapshot: snapshot,
+                isDisabled: isDisabled,
+                onSelect: onSelect
+            )
         }
+    }
+}
+
+private final class StableMenuUIButton: UIButton {
+    private(set) var isMenuPresented: Bool = false
+    private var presentationGeneration: UInt64 = 0
+    private var appliedTitle: String?
+    private var appliedSnapshot: FavoriteModelMenuSnapshot?
+    private var pendingSnapshot: FavoriteModelMenuSnapshot?
+    var onSelect: ((String) -> Void)?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        showsMenuAsPrimaryAction = true
+        changesSelectionAsPrimaryAction = false
+        preferredMenuElementOrder = .fixed
+        contentHorizontalAlignment = .trailing
+        setContentHuggingPriority(.required, for: .horizontal)
+        setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        setContentHuggingPriority(.required, for: .vertical)
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        let expanded = bounds.inset(by: UIEdgeInsets(top: -10, left: -16, bottom: -10, right: -8))
+        return expanded.contains(point)
+    }
+
+    func applyTitle(_ title: String, accessibilityRowTitle: String, isDisabled: Bool) {
+        isEnabled = !isDisabled
+        alpha = isDisabled ? 0.5 : 1.0
+        accessibilityLabel = "\(accessibilityRowTitle), \(title)"
+        guard appliedTitle != title else { return }
+        appliedTitle = title
+
+        var config = UIButton.Configuration.plain()
+        config.contentInsets = .zero
+        config.imagePlacement = .trailing
+        config.imagePadding = 4
+        config.titleLineBreakMode = .byTruncatingTail
+        config.baseForegroundColor = .secondaryLabel
+        config.title = title
+        config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+            var out = incoming
+            out.font = UIFont.preferredFont(forTextStyle: .body)
+            out.foregroundColor = UIColor.secondaryLabel
+            return out
+        }
+        let symbolConfig = UIImage.SymbolConfiguration(pointSize: 11, weight: .semibold)
+        config.image = UIImage(systemName: "chevron.up.chevron.down", withConfiguration: symbolConfig)
+        config.imageColorTransformer = UIConfigurationColorTransformer { _ in
+            UIColor.secondaryLabel.withAlphaComponent(0.75)
+        }
+        configuration = config
+
+        titleLabel?.numberOfLines = 1
+        titleLabel?.adjustsFontForContentSizeCategory = true
+        titleLabel?.adjustsFontSizeToFitWidth = true
+        titleLabel?.minimumScaleFactor = 0.8
+        titleLabel?.lineBreakMode = .byTruncatingTail
+        invalidateIntrinsicContentSize()
+    }
+
+    func applyMenuSnapshot(_ snapshot: FavoriteModelMenuSnapshot) {
+        guard snapshot != appliedSnapshot else {
+            pendingSnapshot = nil
+            return
+        }
+        if isMenuPresented {
+            // 菜单展开期间绝不替换 `self.menu`，防止 UIKit 触发 updateVisibleMenu 导致列表跳回顶部。
+            pendingSnapshot = snapshot
+            return
+        }
+        commitMenuSnapshot(snapshot)
+    }
+
+    private func commitMenuSnapshot(_ snapshot: FavoriteModelMenuSnapshot) {
+        appliedSnapshot = snapshot
+        pendingSnapshot = nil
+        menu = buildMenu(from: snapshot)
+    }
+
+    private func flushPendingMenuIfNeeded() {
+        guard !isMenuPresented, let pending = pendingSnapshot else { return }
+        pendingSnapshot = nil
+        if pending != appliedSnapshot {
+            commitMenuSnapshot(pending)
+        }
+    }
+
+    private func buildMenu(from snapshot: FavoriteModelMenuSnapshot) -> UIMenu {
+        var topChildren: [UIMenuElement] = []
+        if let missingLabel = snapshot.missingSelectedLabel {
+            let selectedID = snapshot.selectedID
+            topChildren.append(
+                UIAction(title: missingLabel, state: .on) { [weak self] _ in
+                    self?.onSelect?(selectedID)
+                }
+            )
+        }
+        for section in snapshot.sections {
+            let actions: [UIAction] = section.items.map { item in
+                let itemID = item.id
+                let isSelected = (itemID == snapshot.selectedID)
+                return UIAction(title: item.label, state: isSelected ? .on : .off) { [weak self] _ in
+                    self?.onSelect?(itemID)
+                }
+            }
+            topChildren.append(
+                UIMenu(title: section.title, options: .displayInline, children: actions)
+            )
+        }
+        return UIMenu(title: "", children: topChildren)
+    }
+
+    override func contextMenuInteraction(
+        _ interaction: UIContextMenuInteraction,
+        willDisplayMenuFor configuration: UIContextMenuConfiguration,
+        animator: (any UIContextMenuInteractionAnimating)?
+    ) {
+        super.contextMenuInteraction(interaction, willDisplayMenuFor: configuration, animator: animator)
+        presentationGeneration &+= 1
+        isMenuPresented = true
+    }
+
+    override func contextMenuInteraction(
+        _ interaction: UIContextMenuInteraction,
+        willEndFor configuration: UIContextMenuConfiguration,
+        animator: (any UIContextMenuInteractionAnimating)?
+    ) {
+        super.contextMenuInteraction(interaction, willEndFor: configuration, animator: animator)
+        let endGen = presentationGeneration
+        let finishDismissal: @MainActor () -> Void = { [weak self] in
+            guard let self, self.presentationGeneration == endGen else { return }
+            self.isMenuPresented = false
+            self.flushPendingMenuIfNeeded()
+        }
+        if let animator {
+            animator.addCompletion {
+                Task { @MainActor in
+                    finishDismissal()
+                }
+            }
+        } else {
+            DispatchQueue.main.async {
+                finishDismissal()
+            }
+        }
+    }
+}
+
+private struct StableModelMenuButton: UIViewRepresentable {
+    let accessibilityRowTitle: String
+    let selectedDisplayLabel: String
+    let snapshot: FavoriteModelMenuSnapshot
+    let isDisabled: Bool
+    let onSelect: (String) -> Void
+
+    func makeUIView(context: Context) -> StableMenuUIButton {
+        let button = StableMenuUIButton(frame: .zero)
+        button.onSelect = onSelect
+        button.applyTitle(selectedDisplayLabel, accessibilityRowTitle: accessibilityRowTitle, isDisabled: isDisabled)
+        button.applyMenuSnapshot(snapshot)
+        return button
+    }
+
+    func updateUIView(_ uiView: StableMenuUIButton, context: Context) {
+        uiView.onSelect = onSelect
+        uiView.applyTitle(selectedDisplayLabel, accessibilityRowTitle: accessibilityRowTitle, isDisabled: isDisabled)
+        uiView.applyMenuSnapshot(snapshot)
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: StableMenuUIButton, context: Context) -> CGSize? {
+        let maxW = proposal.width ?? .greatestFiniteMagnitude
+        let maxH = proposal.height ?? .greatestFiniteMagnitude
+        let fitting = uiView.sizeThatFits(CGSize(width: maxW, height: maxH))
+        let width = proposal.width.map { min(fitting.width, $0) } ?? fitting.width
+        return CGSize(width: max(0, width), height: max(22, fitting.height))
+    }
+}
+
+extension SettingsSheet {
+    fileprivate var favoriteModelFooter: String {
+        if modelCatalog.catalog == nil {
+            if modelCatalog.isLoading { return String(localized: "正在读取可用模型...") }
+            if modelCatalog.loadFailed {
+                return String(localized: "暂时无法读取实时模型列表，可先从内置列表中选择模型；新会话默认使用首选模型，已有会话自动同步电脑端最新模型；短按模型胶囊切换首选与次选，长按可任选模型。")
+            }
+        }
+        return String(localized: "新会话默认使用首选模型，已有会话自动同步电脑端最新模型；短按模型胶囊切换首选与次选，长按可任选模型。")
+    }
+
+    private func providerSectionTitle(_ key: String) -> String {
+        switch key {
+        case "gemini": return "Gemini"
+        case "claude": return "Claude"
+        case "orchestrator": return "Orchestrator"
+        default: return String(localized: "其他模型")
+        }
+    }
+
+    /// 列表来自网关实时取到的全部可用模型（离线回退到内置列表），
+    /// 顺序严格对齐模型胶囊上拉菜单：厂商分组 Gemini -> Claude -> Orchestrator -> Other，
+    /// 同模型家族内按 低 -> 中 -> 高 -> 极高 从上到下排列。
+    @ViewBuilder
+    fileprivate func favoriteModelPicker(
+        title: String,
+        subtitle: String? = nil,
+        selection: Binding<String>,
+        onSelect: ((String) -> Void)? = nil
+    ) -> some View {
+        let grouped = modelCatalog.groupedPickerOptions
+        let all = grouped.flatMap(\.items)
+        let selectedID = selection.wrappedValue
+        let selectedDisplayLabel: String = {
+            if let opt = all.first(where: { $0.id == selectedID }) {
+                return ModelDefaultsLogic.formatPickerLabel(name: opt.name, tag: opt.tag)
+            }
+            return modelCatalog.resolvedDisplayName(forID: selectedID)
+        }()
+        let missingSelectedLabel: String? = all.contains(where: { $0.id == selectedID })
+            ? nil
+            : modelCatalog.resolvedDisplayName(forID: selectedID)
+        let sections: [FavoriteModelMenuSection] = grouped.map { group in
+            FavoriteModelMenuSection(
+                id: group.provider,
+                title: providerSectionTitle(group.provider),
+                items: group.items.map { option in
+                    FavoriteModelMenuItem(
+                        id: option.id,
+                        label: ModelDefaultsLogic.formatPickerLabel(name: option.name, tag: option.tag)
+                    )
+                }
+            )
+        }
+        let snapshot = FavoriteModelMenuSnapshot(
+            selectedID: selectedID,
+            missingSelectedLabel: missingSelectedLabel,
+            sections: sections
+        )
+
+        FavoriteModelPickerRow(
+            title: title,
+            subtitle: subtitle,
+            selectedDisplayLabel: selectedDisplayLabel,
+            snapshot: snapshot,
+            isDisabled: all.isEmpty,
+            onSelect: { chosenID in
+                if let onSelect {
+                    onSelect(chosenID)
+                } else {
+                    selection.wrappedValue = chosenID
+                }
+            }
+        )
+        .equatable()
     }
 }
 
@@ -1526,6 +2498,16 @@ private struct AgentPermissionSettingsView: View {
             ) {
                 Toggle("输入栏显示单会话权限胶囊", isOn: $settings.showInputBarPermissionChip)
                     .onChange(of: settings.showInputBarPermissionChip) { _, _ in
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    }
+            }
+
+            Section(
+                header: Text("停止安全确认"),
+                footer: Text("开启后，点击对话停止、终止工作流、后台任务或子代理等任意停止按钮时，均会先弹窗二次确认，防止误触中断任务。")
+            ) {
+                Toggle("点击停止时二次确认", isOn: $settings.confirmBeforeStop)
+                    .onChange(of: settings.confirmBeforeStop) { _, _ in
                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
                     }
             }

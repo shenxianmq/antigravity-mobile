@@ -366,6 +366,91 @@ func TestBtwSideQuestionLifecycleAndHiddenFromMainList(t *testing.T) {
 	}
 }
 
+func TestBtwStartAndReplyContextItemsAndImageValidation(t *testing.T) {
+	var startCalls atomic.Int32
+	var lastItems []interface{}
+	p := newFakeLSProxy(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/StartCascade"):
+			startCalls.Add(1)
+			_, _ = w.Write([]byte(`{"cascadeId":"side-ctx-1"}`))
+		case strings.HasSuffix(r.URL.Path, "/SendUserCascadeMessage"):
+			var body map[string]interface{}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			lastItems, _ = body["items"].([]interface{})
+			_, _ = w.Write([]byte(`{}`))
+		default:
+			_, _ = w.Write([]byte(`{}`))
+		}
+	})
+	defer defaultBtwTracker.remove("side-ctx-1")
+
+	// 1. Corrupt inline image in /gateway/btw/start must fail fast BEFORE calling StartCascade.
+	badRec := httptest.NewRecorder()
+	p.ServeHTTP(badRec, httptest.NewRequest(http.MethodPost, "/gateway/btw/start", strings.NewReader(`{
+		"parentCascadeId":"main-1",
+		"question":"check image",
+		"media":[{"mimeType":"image/png","inlineData":"not-valid-base64!!!"}]
+	}`)))
+	if badRec.Code != http.StatusBadRequest {
+		t.Fatalf("corrupt media should return 400, got %d %s", badRec.Code, badRec.Body.String())
+	}
+	if startCalls.Load() != 0 {
+		t.Fatalf("StartCascade must not be called for invalid media, calls=%d", startCalls.Load())
+	}
+
+	// 2. /gateway/btw/start with contextItems (even with empty question) succeeds and normalizes TextOrScopeItem.
+	okRec := httptest.NewRecorder()
+	p.ServeHTTP(okRec, httptest.NewRequest(http.MethodPost, "/gateway/btw/start", strings.NewReader(`{
+		"parentCascadeId":"main-1",
+		"question":"",
+		"contextItems":[{"type":"file","label":"router.go","uri":"file:///tmp/router.go"}]
+	}`)))
+	if okRec.Code != http.StatusOK {
+		t.Fatalf("btw/start with contextItems failed: %d %s", okRec.Code, okRec.Body.String())
+	}
+	if !strings.Contains(okRec.Body.String(), `"title":"@router.go"`) {
+		t.Fatalf("expected fallback title @router.go, got %s", okRec.Body.String())
+	}
+	foundFileScope := false
+	for _, it := range lastItems {
+		m, _ := it.(map[string]interface{})
+		inner, _ := m["item"].(map[string]interface{})
+		fileObj, _ := inner["file"].(map[string]interface{})
+		if fileObj != nil && fileObj["absoluteUri"] == "file:///tmp/router.go" {
+			foundFileScope = true
+		}
+	}
+	if !foundFileScope {
+		t.Fatalf("expected normalized file scope item in SendUserCascadeMessage, got %+v", lastItems)
+	}
+
+	// 3. /gateway/btw/reply also normalizes contextItems.
+	lastItems = nil
+	repRec := httptest.NewRecorder()
+	p.ServeHTTP(repRec, httptest.NewRequest(http.MethodPost, "/gateway/btw/reply", strings.NewReader(`{
+		"cascadeId":"side-ctx-1",
+		"message":"inspect dir",
+		"contextItems":[{"type":"directory","label":"hub","uri":"file:///tmp/hub"}]
+	}`)))
+	if repRec.Code != http.StatusOK {
+		t.Fatalf("btw/reply with contextItems failed: %d %s", repRec.Code, repRec.Body.String())
+	}
+	foundDirScope := false
+	for _, it := range lastItems {
+		m, _ := it.(map[string]interface{})
+		inner, _ := m["item"].(map[string]interface{})
+		dirObj, _ := inner["directory"].(map[string]interface{})
+		if dirObj != nil && dirObj["absoluteUri"] == "file:///tmp/hub" {
+			foundDirScope = true
+		}
+	}
+	if !foundDirScope {
+		t.Fatalf("expected normalized directory scope item in btw/reply, got %+v", lastItems)
+	}
+}
+
 func TestLargeMedia200MBLimitsAndAMR(t *testing.T) {
 	setupInbox(t)
 	// Without explicit MGY_MAX_UPLOAD_MB override, audio/video allows 200 MB while docs stay 50 MB.
@@ -552,5 +637,144 @@ func TestCompactSidePreviewMarkdownCleanup(t *testing.T) {
 				t.Fatalf("compactSidePreview(%q, %d) = %q, want %q", tc.input, tc.maxRunes, got, tc.want)
 			}
 		})
+	}
+}
+
+func TestBtwAttachmentValidationSchemaAndErrorHeaders(t *testing.T) {
+	setupInbox(t)
+	att := decodeAttachment(t, upload(t, "notes.md", []byte("# side note")))
+
+	var startCalls atomic.Int32
+	var sendMode atomic.Int32 // 0=ok, 1=429 rate_limited
+	var startMode atomic.Int32 // 0=ok, 1=503 upstream_proxy_error
+	var lastSendBody map[string]interface{}
+
+	p := newFakeLSProxy(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/StartCascade"):
+			startCalls.Add(1)
+			if startMode.Load() == 1 {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_, _ = w.Write([]byte(`{"code":"unavailable","message":"ls unavailable"}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"cascadeId":"side-att-1"}`))
+		case strings.HasSuffix(r.URL.Path, "/SendUserCascadeMessage"):
+			var body map[string]interface{}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			lastSendBody = body
+			if sendMode.Load() == 1 {
+				w.WriteHeader(http.StatusTooManyRequests)
+				_, _ = w.Write([]byte(`{"code":"resource_exhausted","message":"rate limit exceeded"}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{}`))
+		default:
+			_, _ = w.Write([]byte(`{}`))
+		}
+	})
+	defer defaultBtwTracker.remove("side-att-1")
+
+	// 1. Invalid attachment ID in /gateway/btw/start MUST fail BEFORE StartCascade and set X-Mgy-Error.
+	badStart := httptest.NewRecorder()
+	p.ServeHTTP(badStart, httptest.NewRequest(http.MethodPost, "/gateway/btw/start", strings.NewReader(`{
+		"parentCascadeId":"main-1",
+		"question":"check attachment",
+		"attachments":[{"id":"0123456789abcdef"}]
+	}`)))
+	if badStart.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid attachment, got %d %s", badStart.Code, badStart.Body.String())
+	}
+	if startCalls.Load() != 0 {
+		t.Fatalf("StartCascade must NOT be called when attachments are invalid (calls=%d)", startCalls.Load())
+	}
+	if gotErr := badStart.Header().Get(HeaderMgyError); gotErr != ErrCodeInvalidAttachments {
+		t.Fatalf("expected X-Mgy-Error=%q, got %q", ErrCodeInvalidAttachments, gotErr)
+	}
+
+	// 2. Attachment-only /gateway/btw/start (empty question/quote) must populate items & media WITHOUT injecting top-level "text".
+	lastSendBody = nil
+	okStart := httptest.NewRecorder()
+	p.ServeHTTP(okStart, httptest.NewRequest(http.MethodPost, "/gateway/btw/start", strings.NewReader(`{
+		"parentCascadeId":"main-1",
+		"question":"",
+		"attachments":[{"id":"`+att.ID+`"}]
+	}`)))
+	if okStart.Code != http.StatusOK {
+		t.Fatalf("attachment-only btw/start failed: %d %s", okStart.Code, okStart.Body.String())
+	}
+	if startCalls.Load() != 1 {
+		t.Fatalf("expected exactly 1 StartCascade call, got %d", startCalls.Load())
+	}
+	if _, hasTopText := lastSendBody["text"]; hasTopText {
+		t.Fatalf("attachment-only /btw must NOT inject non-protobuf top-level 'text' field: %+v", lastSendBody)
+	}
+	if _, hasAtts := lastSendBody["attachments"]; hasAtts {
+		t.Fatalf("attachments field must be stripped before upstream RPC: %+v", lastSendBody)
+	}
+	items, _ := lastSendBody["items"].([]interface{})
+	if len(items) != 1 {
+		t.Fatalf("expected 1 synthesized text item for attachment block, got %+v", lastSendBody["items"])
+	}
+	if media, _ := lastSendBody["media"].([]interface{}); len(media) != 1 {
+		t.Fatalf("expected 1 staged native media entry, got %+v", lastSendBody["media"])
+	}
+
+	// 3. Invalid attachment ID in /gateway/btw/reply sets X-Mgy-Error=invalid_attachments.
+	badReply := httptest.NewRecorder()
+	p.ServeHTTP(badReply, httptest.NewRequest(http.MethodPost, "/gateway/btw/reply", strings.NewReader(`{
+		"cascadeId":"side-att-1",
+		"message":"check",
+		"attachments":[{"id":"0123456789abcdef"}]
+	}`)))
+	if badReply.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid reply attachment, got %d %s", badReply.Code, badReply.Body.String())
+	}
+	if gotErr := badReply.Header().Get(HeaderMgyError); gotErr != ErrCodeInvalidAttachments {
+		t.Fatalf("expected reply X-Mgy-Error=%q, got %q", ErrCodeInvalidAttachments, gotErr)
+	}
+
+	// 4. Attachment-only /gateway/btw/reply also avoids injecting top-level "text".
+	lastSendBody = nil
+	okReply := httptest.NewRecorder()
+	p.ServeHTTP(okReply, httptest.NewRequest(http.MethodPost, "/gateway/btw/reply", strings.NewReader(`{
+		"cascadeId":"side-att-1",
+		"message":"",
+		"attachments":[{"id":"`+att.ID+`"}]
+	}`)))
+	if okReply.Code != http.StatusOK {
+		t.Fatalf("attachment-only btw/reply failed: %d %s", okReply.Code, okReply.Body.String())
+	}
+	if _, hasTopText := lastSendBody["text"]; hasTopText {
+		t.Fatalf("attachment-only btw/reply must NOT inject top-level 'text' field: %+v", lastSendBody)
+	}
+
+	// 5. Upstream errors on /btw/start and /btw/reply annotate X-Mgy-Error header.
+	sendMode.Store(1)
+	rateRec := httptest.NewRecorder()
+	p.ServeHTTP(rateRec, httptest.NewRequest(http.MethodPost, "/gateway/btw/reply", strings.NewReader(`{
+		"cascadeId":"side-att-1",
+		"message":"hello"
+	}`)))
+	if rateRec.Code != http.StatusTooManyRequests {
+		t.Fatalf("expected 429, got %d", rateRec.Code)
+	}
+	if gotErr := rateRec.Header().Get(HeaderMgyError); gotErr != ErrCodeUpstreamRateLimited {
+		t.Fatalf("expected X-Mgy-Error=%q on 429 reply, got %q", ErrCodeUpstreamRateLimited, gotErr)
+	}
+
+	sendMode.Store(0)
+	startMode.Store(1)
+	unavailRec := httptest.NewRecorder()
+	p.ServeHTTP(unavailRec, httptest.NewRequest(http.MethodPost, "/gateway/btw/start", strings.NewReader(`{
+		"parentCascadeId":"main-1",
+		"question":"hello"
+	}`)))
+	if unavailRec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503, got %d", unavailRec.Code)
+	}
+	if gotErr := unavailRec.Header().Get(HeaderMgyError); gotErr != ErrCodeUpstreamProxyError {
+		t.Fatalf("expected X-Mgy-Error=%q on 503 StartCascade, got %q", ErrCodeUpstreamProxyError, gotErr)
 	}
 }

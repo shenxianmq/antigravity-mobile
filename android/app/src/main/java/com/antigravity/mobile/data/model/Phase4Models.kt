@@ -197,7 +197,9 @@ data class MarketplaceSearchResponse(
     val ok: Boolean = false,
     val items: List<MarketplaceItem> = emptyList(),
     val nextPageToken: String? = null,
-    val error: String? = null
+    val error: String? = null,
+    val code: String? = null,
+    val marketplaceDisabled: Boolean = false
 )
 
 @Serializable
@@ -224,7 +226,9 @@ data class OAuthStartResponse(
     val accountId: String? = null,
     val mode: String? = null,
     val isLoopbackCallback: Boolean = false,
-    val error: String? = null
+    val error: String? = null,
+    val code: String? = null,
+    val retryable: Boolean = false
 )
 
 @Serializable
@@ -387,6 +391,43 @@ data class StarCascadeResponse(
     val cascadeId: String? = null,
     val starred: Boolean = false,
     val error: String? = null
+)
+
+@Serializable
+data class FileTransferLimits(
+    val maxPreviewMB: Int = 50,
+    val maxDownloadMB: Int = 0,
+    val updatedAtMs: Long = 0L
+)
+
+@Serializable
+data class ConversationOrderPrefs(
+    val orderMode: String = "activity",
+    val folderOrderAnchored: Boolean = false,
+    val pinnedFolderIds: List<String> = emptyList(),
+    val customFolderOrder: List<String> = emptyList(),
+    val customConversationOrder: Map<String, List<String>> = emptyMap(),
+    val pinnedConversationOrder: List<String> = emptyList(),
+    val updatedAtMs: Long = 0L
+)
+
+@Serializable
+data class RoamingUIPreferences(
+    val showToolDetails: Boolean = true,
+    val showRunningTasksExpanded: Boolean = true,
+    val showAlwaysContextMeter: Boolean = true,
+    val newChatLaunchpadEnabled: Boolean = true,
+    val weeklyPaceCursor: Boolean = true,
+    val modelPickerQuotaEnabled: Boolean = true,
+    val modelPickerQuotaWindow: String = "5h",
+    val showInputBarPermissionChip: Boolean = false,
+    val confirmBeforeStop: Boolean? = null,
+    val groupByWorkspace: Boolean = true,
+    val selectedQuotaBucket: String = "gemini_5h",
+    val cockpitEmailMasked: Boolean = false,
+    val shareCardSkinId: String = "auto",
+    val appLanguage: String = "system",
+    val updatedAtMs: Long = 0L
 )
 
 // endregion

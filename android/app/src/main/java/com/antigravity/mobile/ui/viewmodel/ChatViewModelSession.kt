@@ -4,10 +4,13 @@ import com.antigravity.mobile.ui.util.loc
 import android.net.Uri
 import androidx.lifecycle.viewModelScope
 import com.antigravity.mobile.data.model.*
+import com.antigravity.mobile.data.service.ConnectionManager
 import com.antigravity.mobile.data.service.ConnectionStatus
+import com.antigravity.mobile.data.service.DemoGateway
 import com.antigravity.mobile.data.service.LiveActivityStatusHelper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -58,13 +61,17 @@ internal fun ChatViewModel.currentConversationItem(): ConversationItem? {
     if (state.cascadeId.startsWith("local_draft_")) {
         val draft = prefs?.getLocalDraftSession(state.cascadeId)
         val draftText = prefs?.getDraftText(state.cascadeId).orEmpty().ifBlank { _inputText.value }
-        val hasImages = prefs?.hasDraftImages(state.cascadeId) == true || state.selectedImages.isNotEmpty() ||
-            prefs?.hasDraftFiles(state.cascadeId) == true || state.selectedFiles.isNotEmpty()
-        if (draftText.isBlank() && !hasImages) return null
+        val hasImages = prefs?.hasDraftImages(state.cascadeId) == true || state.selectedImages.isNotEmpty()
+        val hasFiles = prefs?.hasDraftFiles(state.cascadeId) == true || state.selectedFiles.isNotEmpty()
+        if (draftText.isBlank() && !hasImages && !hasFiles) return null
         val sessionToUse = draft ?: currentDraftProject?.let {
             LocalDraftSession(id = state.cascadeId, project = it, draftText = draftText)
         }
-        return sessionToUse?.copy(draftText = draftText)?.toConversationItem(hasImages)
+        return sessionToUse?.copy(draftText = draftText)?.toConversationItem(
+            hasImages = hasImages,
+            isPinned = prefs?.isPinned(state.cascadeId) == true,
+            hasFiles = hasFiles
+        )
     }
     val status = when {
         state.pendingInteraction != null || state.canProceed -> ConversationStatus.ACTION
@@ -114,6 +121,7 @@ internal fun ChatViewModel.resetSession() {
     wsJob?.cancel()
     wsJob = null
     wsClient.disconnect()
+    wsClient.lastConnectedRouteKey = null
     pendingOptimisticMessageId = null
     knownServerMessageIds = emptySet()
     preSendMaxStepIndex = -1
@@ -127,8 +135,32 @@ internal fun ChatViewModel.resetSession() {
     currentDraftProject = null
     currentLastModifiedTime = null
     hasUserManuallySelectedModel = false
+    draftSyncManager?.setActiveComposer(null)
     _inputText.value = ""
     _uiState.value = ChatUiState(activeModel = favoriteModel1)
+    refreshActiveDraftConflict()
+}
+
+private fun buildRestoredDraftImages(
+    bytesList: List<ByteArray>,
+    metas: List<PersistedDraftImageMeta>
+): List<AttachmentImage> = bytesList.mapIndexed { idx, bytes ->
+    val meta = metas.getOrNull(idx)
+    val attId = meta?.attachmentId?.trim()?.takeIf { it.isNotEmpty() }
+    AttachmentImage(
+        id = attId?.let { "remote_$it" } ?: java.util.UUID.randomUUID().toString(),
+        uri = Uri.EMPTY,
+        bitmap = null,
+        byteArray = bytes,
+        mimeType = meta?.mimeType?.takeIf { it.isNotBlank() } ?: "image/jpeg",
+        attachmentId = attId,
+        sha256 = meta?.sha256.orEmpty(),
+        filename = meta?.filename.orEmpty(),
+        gatewayPath = meta?.gatewayPath.orEmpty(),
+        sizeBytes = meta?.sizeBytes?.takeIf { it > 0L } ?: bytes.size.toLong(),
+        estimatedTokens = meta?.estimatedTokens ?: 0,
+        isThumbOnly = meta?.isThumbOnly ?: false
+    )
 }
 
 private fun ChatViewModel.buildStateFromCachedSession(
@@ -212,6 +244,11 @@ internal fun ChatViewModel.prepareSession(
     this.currentLastModifiedTime = lastModifiedTime
     this.isUnreadOnEntry = isUnread
     this.initialConversationStatus = conversationStatus
+    val isDraftEntry = cascadeId.isBlank() || cascadeId.startsWith("local_draft_") || cascadeId.startsWith("draft_")
+    val localViewed = if (!isDraftEntry) (prefs?.getLastViewTime(cascadeId) ?: 0L) else 0L
+    this.localViewTimeOnEntry = localViewed
+    this.hasVisitedLocallyOnEntry = localViewed > 0L
+    this.initialBookmarkOnEntry = if (!isDraftEntry) ChatScrollBookmarkStore.get(cascadeId) else null
 
     fetchJob?.cancel()
     fetchJob = null
@@ -220,6 +257,7 @@ internal fun ChatViewModel.prepareSession(
     wsJob?.cancel()
     wsJob = null
     wsClient.disconnect()
+    wsClient.lastConnectedRouteKey = null
     pendingOptimisticMessageId = null
     knownServerMessageIds = emptySet()
     preSendMaxStepIndex = -1
@@ -236,6 +274,8 @@ internal fun ChatViewModel.prepareSession(
     val localDraftSession = if (isDraft) prefs?.getLocalDraftSession(cascadeId) else null
     val resolvedDraftProject = draftProject ?: localDraftSession?.project
     this.currentDraftProject = resolvedDraftProject
+    this.slashCommandsLoadedScopeKey = ""
+    this.slashCommandsInFlightScopeKey = ""
 
     val resolvedWs = workspaceName?.takeIf { it.isNotBlank() }
         ?: (if (resolvedDraftProject?.isPureChat == true) "Chat" else resolvedDraftProject?.name.orEmpty())
@@ -247,14 +287,9 @@ internal fun ChatViewModel.prepareSession(
     val initialSlashCommands = localDraftSession?.draftSlashCommands.orEmpty()
 
     val memDraftImages = prefs?.getMemoryDraftImages(cascadeId)
+    val savedImageMetas = prefs?.loadDraftImageMetas(cascadeId).orEmpty()
     val attachments = if (!memDraftImages.isNullOrEmpty()) {
-        memDraftImages.map { bytes ->
-            AttachmentImage(
-                uri = Uri.EMPTY,
-                bitmap = null,
-                byteArray = bytes
-            )
-        }
+        buildRestoredDraftImages(memDraftImages, savedImageMetas)
     } else emptyList()
 
     // Restore instant memory cache if warm; hydrate cold disk session/images on Dispatchers.IO
@@ -305,6 +340,8 @@ internal fun ChatViewModel.prepareSession(
 
     val needsColdSessionLoad = !isDraft && !isNewConversation && memCached == null
     val needsColdDraftImages = memDraftImages == null && cascadeId.isNotBlank()
+    draftSyncManager?.setActiveComposer(cascadeId)
+    refreshActiveDraftConflict()
     if (needsColdSessionLoad || needsColdDraftImages) {
         viewModelScope.launch {
             val (coldSession, coldDraftImgs) = withContext(Dispatchers.IO) {
@@ -314,15 +351,12 @@ internal fun ChatViewModel.prepareSession(
             }
             if (_uiState.value.cascadeId != cascadeId) return@launch
             val resolvedAttachments = if (coldDraftImgs.isNotEmpty() && _uiState.value.selectedImages.isEmpty()) {
-                coldDraftImgs.map { bytes ->
-                    AttachmentImage(uri = Uri.EMPTY, bitmap = null, byteArray = bytes)
-                }
+                buildRestoredDraftImages(coldDraftImgs, prefs?.loadDraftImageMetas(cascadeId).orEmpty())
             } else {
                 _uiState.value.selectedImages
             }
             if (coldSession != null && _uiState.value.messages.isEmpty()) {
-                val prevPerm = _uiState.value.permissionState
-                val prevDraftPerm = _uiState.value.localDraftPermissionMode
+                val cur = _uiState.value
                 _uiState.value = buildStateFromCachedSession(
                     cascadeId = cascadeId,
                     cached = coldSession,
@@ -330,13 +364,19 @@ internal fun ChatViewModel.prepareSession(
                     defaultTitle = defaultTitle,
                     resolvedWs = resolvedWs,
                     isDraft = isDraft,
-                    attachments = resolvedAttachments
+                    attachments = resolvedAttachments,
+                    isScheduledTask = isScheduledTask
                 ).copy(
-                    permissionState = prevPerm,
-                    localDraftPermissionMode = if (isDraft) prevDraftPerm else null
+                    selectedFiles = cur.selectedFiles,
+                    selectedSlashCommands = cur.selectedSlashCommands,
+                    selectedContextItems = cur.selectedContextItems,
+                    pendingOversizedVideos = cur.pendingOversizedVideos,
+                    attachmentNotice = cur.attachmentNotice,
+                    permissionState = cur.permissionState,
+                    localDraftPermissionMode = if (isDraft) cur.localDraftPermissionMode else null
                 )
             } else if (resolvedAttachments !== _uiState.value.selectedImages) {
-                _uiState.value = _uiState.value.copy(selectedImages = resolvedAttachments)
+                _uiState.update { it.copy(selectedImages = resolvedAttachments) }
             }
         }
     }
@@ -352,13 +392,17 @@ internal fun ChatViewModel.initSession(
     draftProject: ProjectItem? = null
 ) {
     val isDifferentSession = _uiState.value.cascadeId != cascadeId
+    val isDraft = cascadeId.isBlank() || cascadeId.startsWith("local_draft_") || cascadeId.startsWith("draft_")
     if (isDifferentSession) {
         this.isUnreadOnEntry = isUnread
         this.initialConversationStatus = conversationStatus
+        val localViewed = if (!isDraft) (prefs?.getLastViewTime(cascadeId) ?: 0L) else 0L
+        this.localViewTimeOnEntry = localViewed
+        this.hasVisitedLocallyOnEntry = localViewed > 0L
+        this.initialBookmarkOnEntry = if (!isDraft) ChatScrollBookmarkStore.get(cascadeId) else null
     } else if (isUnread) {
         this.isUnreadOnEntry = true
     }
-    val isDraft = cascadeId.isBlank() || cascadeId.startsWith("local_draft_") || cascadeId.startsWith("draft_")
     if (!isDraft) {
         liveActivityManager?.dismissAlert(cascadeId)
     }
@@ -374,6 +418,7 @@ internal fun ChatViewModel.initSession(
         fetchJob?.cancel()
         fetchJob = null
         wsClient.disconnect()
+    wsClient.lastConnectedRouteKey = null
         pendingOptimisticQueueItems.clear()
         deletedQueueTombstones.clear()
         inFlightDeletingQueueIds.clear()
@@ -384,14 +429,9 @@ internal fun ChatViewModel.initSession(
         _inputText.value = savedDraftText
 
         val memDraftImages = prefs?.getMemoryDraftImages(cascadeId)
+        val savedImageMetas = prefs?.loadDraftImageMetas(cascadeId).orEmpty()
         val attachments = if (!memDraftImages.isNullOrEmpty()) {
-            memDraftImages.map { bytes ->
-                AttachmentImage(
-                    uri = Uri.EMPTY,
-                    bitmap = null,
-                    byteArray = bytes
-                )
-            }
+            buildRestoredDraftImages(memDraftImages, savedImageMetas)
         } else emptyList()
 
         val memCached = if (!isDraft) cacheManager?.getMemoryCachedSession(cascadeId) else null
@@ -458,6 +498,8 @@ internal fun ChatViewModel.initSession(
     }
 
     restoreDraftFiles(cascadeId)
+    draftSyncManager?.setActiveComposer(cascadeId)
+    refreshActiveDraftConflict()
 
     // Restore draft text synchronously (SharedPreferences memory map) and draft images off Main thread
     prefs?.let { p ->
@@ -469,19 +511,16 @@ internal fun ChatViewModel.initSession(
         if (memDraftImgs != null) {
             if (memDraftImgs.isNotEmpty() && _uiState.value.selectedImages.isEmpty()) {
                 _uiState.value = _uiState.value.copy(
-                    selectedImages = memDraftImgs.map { bytes ->
-                        AttachmentImage(uri = Uri.EMPTY, bitmap = null, byteArray = bytes)
-                    }
+                    selectedImages = buildRestoredDraftImages(memDraftImgs, p.loadDraftImageMetas(cascadeId))
                 )
             }
         } else if (cascadeId.isNotBlank()) {
             viewModelScope.launch {
                 val diskImgs = withContext(Dispatchers.IO) { p.loadDraftImages(cascadeId) }
+                val diskMetas = withContext(Dispatchers.IO) { p.loadDraftImageMetas(cascadeId) }
                 if (_uiState.value.cascadeId == cascadeId && diskImgs.isNotEmpty() && _uiState.value.selectedImages.isEmpty()) {
                     _uiState.value = _uiState.value.copy(
-                        selectedImages = diskImgs.map { bytes ->
-                            AttachmentImage(uri = Uri.EMPTY, bitmap = null, byteArray = bytes)
-                        }
+                        selectedImages = buildRestoredDraftImages(diskImgs, diskMetas)
                     )
                 }
             }
@@ -632,12 +671,23 @@ internal fun ChatViewModel.initSession(
                         val finalStatus = LiveActivityStatusHelper.resolveFinalStatus(isError, payload.canProceed)
                         liveActivityManager?.endActivity(cascadeId = cascadeId, finalStatus = finalStatus, title = resolvedTitle)
                         stopRunningFallbackPolling()
+                        if (isError) {
+                            com.antigravity.mobile.data.service.AppReviewManager.recordFriction()
+                        } else if (wasRunning && lastMsg != null && !lastMsg.isUser) {
+                            com.antigravity.mobile.data.service.AppReviewManager.recordTurnCompleted(
+                                cascadeId = cascadeId,
+                                anchorMessageId = lastMsg.id,
+                                usedTools = payload.totalTools > 0 || lastMsg.toolCalls?.isNotEmpty() == true,
+                                isQuietCheck = { !_uiState.value.isRunning && _uiState.value.pendingInteraction == null && _inputText.value.isBlank() }
+                            )
+                        }
                     } else {
                         stopRunningFallbackPolling()
                     }
 
                     notifyConversationUpdated()
                     saveSessionToCache()
+                    _entryLoadCompletedTick.value++
                 }
             }
             .onFailure { error ->
@@ -650,6 +700,7 @@ internal fun ChatViewModel.initSession(
             }
     }
 
+    wsClient.lastConnectedRouteKey = wsClient.currentEffectiveRouteKey()
     wsClient.connect(cascadeId)
     ensureWebSocketObserving()
 }
@@ -722,13 +773,58 @@ internal fun ChatViewModel.handleAppBackgrounded() {
 }
 
 internal fun ChatViewModel.handleAppForegrounded() {
+    val hadActiveGraceWindow = backgroundDisconnectJob?.isActive == true
     isAppInBackground = false
     backgroundDisconnectJob?.cancel()
     backgroundDisconnectJob = null
+
+    val nowMs = System.currentTimeMillis()
+    if (nowMs - wsClient.lastResumeAtMs <= 1_000L) return
+    wsClient.lastResumeAtMs = nowMs
+
+    draftSyncManager?.pullAllOrIncremental()
     val activeCid = _uiState.value.cascadeId
-    if (activeCid.isNotBlank() && !activeCid.startsWith("local_draft_") && !activeCid.startsWith("draft_")) {
+    val isDraftCid = activeCid.isBlank() || activeCid.startsWith("local_draft_") || activeCid.startsWith("draft_")
+    if (!isDraftCid) {
         liveActivityManager?.dismissAlert(activeCid)
-        reconnectWebSocketIfDisconnected()
+    }
+
+    viewModelScope.launch {
+        val cm = wsClient.connectionManager
+        val p = prefs
+        cm?.noteForegroundResume()
+        var switchedToLan = false
+        if (cm != null && p != null && p.isPaired() && !p.isDemoMode && !DemoGateway.isEnabled) {
+            switchedToLan = cm.probeLanFastIfNeeded(p, force = false)
+            if (!switchedToLan) {
+                val lastProbe = cm.lastProbeTime.value
+                val probeStale = lastProbe == null || (System.currentTimeMillis() - lastProbe) > 15_000L
+                val lanKey = ConnectionManager.normalizedEndpointKey(p.lanServerUrl)
+                val activeKey = ConnectionManager.normalizedEndpointKey(p.gatewayBaseUrl)
+                val needsVpnLanCheck = cm.isVpnActive && !cm.isDirectWifi && lanKey != null && activeKey != lanKey
+                val streamNotConnected = !isDraftCid && wsClient.connectionStatus.value != ConnectionStatus.CONNECTED
+                if (probeStale || needsVpnLanCheck || streamNotConnected) {
+                    launch(Dispatchers.IO) {
+                        cm.probeEndpoints(p)
+                    }
+                }
+            }
+        }
+
+        if (isDraftCid || _uiState.value.cascadeId != activeCid || isAppInBackground) return@launch
+
+        val currentRouteKey = wsClient.currentEffectiveRouteKey()
+        val routeChanged = currentRouteKey != null && currentRouteKey != wsClient.lastConnectedRouteKey
+        wsClient.lastConnectedRouteKey = currentRouteKey
+
+        val healthy = hadActiveGraceWindow && wsClient.connectionStatus.value == ConnectionStatus.CONNECTED
+        val shouldForceReconnect = switchedToLan || routeChanged || !healthy
+        if (shouldForceReconnect) {
+            wsClient.connect(activeCid, force = true)
+        } else {
+            reconnectWebSocketIfDisconnected()
+        }
+        ensureWebSocketObserving()
         ensureRunningFallbackPolling()
         refresh()
     }
@@ -918,6 +1014,16 @@ internal fun ChatViewModel.ensureWebSocketObserving() {
                         title = _uiState.value.title
                     )
                     stopRunningFallbackPolling()
+                    if (isError) {
+                        com.antigravity.mobile.data.service.AppReviewManager.recordFriction()
+                    } else if (wasRunning && lastMsg != null && !lastMsg.isUser) {
+                        com.antigravity.mobile.data.service.AppReviewManager.recordTurnCompleted(
+                            cascadeId = _uiState.value.cascadeId,
+                            anchorMessageId = lastMsg.id,
+                            usedTools = payload.totalTools > 0 || lastMsg.toolCalls?.isNotEmpty() == true,
+                            isQuietCheck = { !_uiState.value.isRunning && _uiState.value.pendingInteraction == null && _inputText.value.isBlank() }
+                        )
+                    }
                 } else {
                     stopRunningFallbackPolling()
                 }
@@ -1033,6 +1139,16 @@ internal fun ChatViewModel.refresh(onComplete: (() -> Unit)? = null) {
                             val finalStatus = LiveActivityStatusHelper.resolveFinalStatus(isError, payload.canProceed)
                             liveActivityManager?.endActivity(cascadeId = cid, finalStatus = finalStatus, title = resolvedTitle)
                             stopRunningFallbackPolling()
+                            if (isError) {
+                                com.antigravity.mobile.data.service.AppReviewManager.recordFriction()
+                            } else if (wasRunning && lastMsg != null && !lastMsg.isUser) {
+                                com.antigravity.mobile.data.service.AppReviewManager.recordTurnCompleted(
+                                    cascadeId = cid,
+                                    anchorMessageId = lastMsg.id,
+                                    usedTools = payload.totalTools > 0 || lastMsg.toolCalls?.isNotEmpty() == true,
+                                    isQuietCheck = { !_uiState.value.isRunning && _uiState.value.pendingInteraction == null && _inputText.value.isBlank() }
+                                )
+                            }
                         } else {
                             stopRunningFallbackPolling()
                         }

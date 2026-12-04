@@ -2,6 +2,9 @@ package proxy
 
 import (
 	"bytes"
+	"compress/gzip"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -41,6 +44,27 @@ func TestResolveDesktopLangPrecedence(t *testing.T) {
 	reqZhHK := httptest.NewRequest(http.MethodGet, "/?lang=zh-HK", nil)
 	if got := ResolveDesktopLang(reqZhHK); got != i18n.LangZhHant {
 		t.Fatalf("?lang=zh-HK: got %q, want zh-Hant", got)
+	}
+
+	reqTr := httptest.NewRequest(http.MethodGet, "/", nil)
+	reqTr.Header.Set("Accept-Language", "en-US;q=0.7, tr-TR;q=0.95, zh-CN;q=0.5")
+	if got := ResolveDesktopLang(reqTr); got != i18n.LangTr {
+		t.Fatalf("Accept-Language tr-TR highest weight: got %q, want tr", got)
+	}
+
+	reqTrQuery := httptest.NewRequest(http.MethodGet, "/?lang=tr-TR", nil)
+	if got := ResolveDesktopLang(reqTrQuery); got != i18n.LangTr {
+		t.Fatalf("?lang=tr-TR: got %q, want tr", got)
+	}
+	if got := ResolveDesktopLangPref(reqTrQuery); got != i18n.LangTr {
+		t.Fatalf("ResolveDesktopLangPref(?lang=tr-TR): got %q, want tr", got)
+	}
+
+	reqTrCookie := httptest.NewRequest(http.MethodGet, "/", nil)
+	reqTrCookie.Header.Set("Accept-Language", "en-US,en;q=0.9")
+	reqTrCookie.AddCookie(&http.Cookie{Name: DesktopLangCookieName, Value: "tr"})
+	if got := ResolveDesktopLang(reqTrCookie); got != i18n.LangTr {
+		t.Fatalf("cookie tr should override Accept-Language en, got %q", got)
 	}
 
 	reqFr := httptest.NewRequest(http.MethodGet, "/", nil)
@@ -115,6 +139,18 @@ func TestLocalizeMainJSForLang_Trilingual(t *testing.T) {
 		t.Fatalf("ZH-HANT bundle leaked Simplified Chinese strings: %s", string(zhHantOut))
 	}
 
+	// Turkish: Turkish strings applied, patches applied, zero Chinese/Japanese leakage
+	trOut := LocalizeMainJSForLang(sample, i18n.LangTr)
+	if containsHan(trOut) {
+		t.Fatalf("TR bundle must contain zero Han chars, got: %s", string(trOut))
+	}
+	if !bytes.Contains(trOut, []byte(`"Yeni Sohbet"`)) || !bytes.Contains(trOut, []byte(`text: "Ayarlar"`)) || !bytes.Contains(trOut, []byte(`"Bu Bilgisayar"`)) {
+		t.Fatalf("TR bundle missing expected Turkish translations: %s", string(trOut))
+	}
+	if bytes.Contains(trOut, []byte(`fonts.googleapis.com`)) || !bytes.Contains(trOut, []byte(`this._disposeEntry(a)},0)`)) {
+		t.Fatalf("TR bundle must still apply runtime patches, got: %s", string(trOut))
+	}
+
 	// Chinese: existing behavior preserved
 	zhOut := LocalizeMainJSForLang(sample, i18n.LangZh)
 	if !bytes.Contains(zhOut, []byte(`"新建会话"`)) || !bytes.Contains(zhOut, []byte(`text: "系统设置"`)) {
@@ -152,23 +188,211 @@ func TestLocalizeRPCResponseForLang(t *testing.T) {
 		t.Fatalf("ZH-HANT RPC response leaked Simplified Chinese: %s", string(zhHantOut))
 	}
 
+	trOut := LocalizeRPCResponseForLang(path, body, i18n.LangTr)
+	if !strings.Contains(string(trOut), "Gemini Modelleri") || !strings.Contains(string(trOut), "2 gün 4 saat içinde tamamen yenilenecek.") {
+		t.Fatalf("TR RPC response mismatch: %s", string(trOut))
+	}
+	if containsHan(trOut) {
+		t.Fatalf("TR RPC response leaked Han chars: %s", string(trOut))
+	}
+
 	zhOut := LocalizeRPCResponseForLang(path, body, i18n.LangZh)
 	if !strings.Contains(string(zhOut), "Gemini 模型群") {
 		t.Fatalf("ZH RPC response mismatch: %s", string(zhOut))
 	}
 }
 
-func TestDesktopPowerToolsScriptIframeClipboardBridge(t *testing.T) {
-	for _, lang := range []string{i18n.LangZh, i18n.LangZhHant, i18n.LangEn, i18n.LangJa} {
-		script := desktopPowerToolsScript(lang)
-		if !strings.Contains(script, "installSandboxedIframeClipboardBridge") {
-			t.Fatalf("desktopPowerToolsScript(%q) missing sandboxed iframe clipboard bridge", lang)
+func TestDesktopStaticTurkishHelpers(t *testing.T) {
+	splash := string(desktopConnectingSplashHTML(i18n.LangTr))
+	if !strings.Contains(splash, `<html lang="tr">`) || !strings.Contains(splash, "Multigravity Başlatılıyor...") {
+		t.Fatalf("TR splash mismatch: %s", splash)
+	}
+	inter := desktopTextInterceptorJS(i18n.LangTr)
+	if !strings.Contains(inter, `"Yeni Sohbet"`) || !strings.Contains(inter, `"Düşünüyor..."`) {
+		t.Fatalf("TR text interceptor mismatch: %s", inter)
+	}
+	switcher := desktopLangSwitcherJS(i18n.LangTr, i18n.LangTr)
+	for _, want := range []string{`["tr", "Türkçe"]`, `"Otomatik"`, `"Dil"`, `Ayarlar`} {
+		if !strings.Contains(switcher, want) {
+			t.Fatalf("TR desktop switcher missing %q: %s", want, switcher)
 		}
-		if !strings.Contains(script, "mgy:clipboard-write") {
-			t.Fatalf("desktopPowerToolsScript(%q) missing mgy:clipboard-write postMessage handler", lang)
+	}
+}
+
+func TestDesktopTextInterceptorSafetyAndThemePresetFix(t *testing.T) {
+	// T2-001: No createTextNode hijack, full ancestor closest() guard, no bare programming keywords in DOM interceptor dict
+	for _, lang := range []string{i18n.LangZh, i18n.LangZhHant, i18n.LangJa, i18n.LangTr} {
+		js := desktopTextInterceptorJS(lang)
+		if strings.Contains(js, "Document.prototype.createTextNode") {
+			t.Fatalf("desktopTextInterceptorJS(%q) must NOT hijack Document.prototype.createTextNode (T2-001)", lang)
 		}
-		if strings.Contains(strings.ToLower(script), "</script") {
-			t.Fatalf("desktopPowerToolsScript(%q) must never contain literal </script when inlined into HTML", lang)
+		if !strings.Contains(js, "el.closest(") || !strings.Contains(js, "[contenteditable='true']") || !strings.Contains(js, ".monaco-editor") {
+			t.Fatalf("desktopTextInterceptorJS(%q) missing full ancestor closest() safety guard (T2-001)", lang)
 		}
+		for _, forbiddenKey := range []string{`"None":`, `"Delete":`, `"Status":`, `"Read":`, `"Pin":`, `"Running":`, `"Created":`, `"Updated":`, `"Repo":`, `"Environment":`, `"Folders":`, `"Skills":`, `"Rules":`} {
+			if strings.Contains(js, forbiddenKey) {
+				t.Fatalf("desktopTextInterceptorJS(%q) must NOT include bare programming keyword %s in global DOM interceptor dict (T2-001)", lang, forbiddenKey)
+			}
+		}
+	}
+	if enJS := desktopTextInterceptorJS(i18n.LangEn); enJS != "" {
+		t.Fatalf("desktopTextInterceptorJS(en) must be empty, got %d bytes", len(enJS))
+	}
+
+	// T2-003: desktopThemePresetFixJS only maps known legacy zh names and NEVER resets unknown/plugin presets to null
+	if strings.Contains(desktopThemePresetFixJS, "return null") {
+		t.Fatal("desktopThemePresetFixJS must NOT overwrite unknown/plugin theme presets to null (T2-003)")
+	}
+	if !strings.Contains(desktopThemePresetFixJS, `"深邃炭黑": "Default Dark"`) || !strings.Contains(desktopThemePresetFixJS, `return v;`) {
+		t.Fatal("desktopThemePresetFixJS must reverse-map legacy zh names and pass unknown presets through")
+	}
+
+	// T2-011: desktopLangSwitcherJS syncs language selection to /gateway/ui-preferences
+	sw := desktopLangSwitcherJS(i18n.LangZh, "zh")
+	if !strings.Contains(sw, "/gateway/ui-preferences") || !strings.Contains(sw, "appLanguage") {
+		t.Fatal("desktopLangSwitcherJS must sync selected language to /gateway/ui-preferences (T2-011)")
+	}
+}
+
+func TestHandleDesktopBundleAndIndexContracts(t *testing.T) {
+	p := &Proxy{}
+
+	// 1. T4-003 / OPT-02: HandleDesktopBundle serves gzipped JS with immutable cache headers & 304 support
+	reqGz := httptest.NewRequest(http.MethodGet, "/gateway/desktop-bundle.js", nil)
+	reqGz.Header.Set("Accept-Encoding", "gzip")
+	recGz := httptest.NewRecorder()
+	p.HandleDesktopBundle(recGz, reqGz)
+	if recGz.Code != http.StatusOK {
+		t.Fatalf("HandleDesktopBundle status = %d", recGz.Code)
+	}
+	if ct := recGz.Header().Get("Content-Type"); !strings.Contains(ct, "application/javascript") {
+		t.Fatalf("unexpected Content-Type: %q", ct)
+	}
+	if cc := recGz.Header().Get("Cache-Control"); !strings.Contains(cc, "immutable") || !strings.Contains(cc, "max-age=31536000") {
+		t.Fatalf("unexpected Cache-Control: %q", cc)
+	}
+	if recGz.Header().Get("Content-Encoding") != "gzip" {
+		t.Fatalf("expected Content-Encoding: gzip, got %q", recGz.Header().Get("Content-Encoding"))
+	}
+	etag := recGz.Header().Get("ETag")
+	if etag == "" {
+		t.Fatal("expected non-empty ETag")
+	}
+	gr, err := gzip.NewReader(bytes.NewReader(recGz.Body.Bytes()))
+	if err != nil {
+		t.Fatalf("invalid gzip body: %v", err)
+	}
+	unzipped, err := io.ReadAll(gr)
+	_ = gr.Close()
+	if err != nil {
+		t.Fatalf("read gzip body: %v", err)
+	}
+	bundleStr := string(unzipped)
+	for _, marker := range []string{"__MGY_DESKTOP_AI_ASSIST_INIT__", "__MGY_DESKTOP_POWER_TOOLS_LOADED__", "__MGY_DESKTOP_DRAFTS_SYNC_LOADED__"} {
+		if !strings.Contains(bundleStr, marker) {
+			t.Fatalf("HandleDesktopBundle missing combined script marker %q", marker)
+		}
+	}
+
+	// Conditional 304 Not Modified
+	req304 := httptest.NewRequest(http.MethodGet, "/gateway/desktop-bundle.js", nil)
+	req304.Header.Set("If-None-Match", etag)
+	rec304 := httptest.NewRecorder()
+	p.HandleDesktopBundle(rec304, req304)
+	if rec304.Code != http.StatusNotModified {
+		t.Fatalf("expected 304 Not Modified on matching ETag, got %d", rec304.Code)
+	}
+
+	// 2. Verify HandleDesktopIndex externalizes the 3 big scripts, injects Google Fonts blocker (T4-010),
+	// and restricts desktopThemePresetFixJS to zh ONLY (T2-003).
+	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte(`<!doctype html><html><head><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter"><script src="/main.js"></script></head><body><div id="root"></div></body></html>`))
+	}))
+	defer upstream.Close()
+	p.shortClient = upstream.Client()
+	p.mu.Lock()
+	p.activePort = upstream.Listener.Addr().(*net.TCPAddr).Port
+	p.activeToken = "tok"
+	p.mu.Unlock()
+
+	for _, tc := range []struct {
+		lang         string
+		wantThemeFix bool
+	}{
+		{i18n.LangZh, true},
+		{i18n.LangEn, false},
+		{i18n.LangZhHant, false},
+		{i18n.LangJa, false},
+		{i18n.LangTr, false},
+	} {
+		req := httptest.NewRequest(http.MethodGet, "/?lang="+tc.lang, nil)
+		rec := httptest.NewRecorder()
+		p.HandleDesktopIndex(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("HandleDesktopIndex(%s) status = %d", tc.lang, rec.Code)
+		}
+		html := rec.Body.String()
+		if !strings.Contains(html, `<script defer src="/gateway/desktop-bundle.js?v=`) {
+			t.Fatalf("HandleDesktopIndex(%s) must reference external /gateway/desktop-bundle.js?v=", tc.lang)
+		}
+		if strings.Contains(html, "__MGY_DESKTOP_AI_ASSIST_INIT__") || strings.Contains(html, "__MGY_DESKTOP_POWER_TOOLS_LOADED__") {
+			t.Fatalf("HandleDesktopIndex(%s) must NOT inline raw 576KB scripts into HTML (T4-003)", tc.lang)
+		}
+		if !strings.Contains(html, "mgy-system-fonts-css") || !strings.Contains(html, "isBlockedFontLink") {
+			t.Fatalf("HandleDesktopIndex(%s) missing T4-010 system fonts CSS or runtime Google Fonts DOM blocker", tc.lang)
+		}
+		if strings.Contains(html, `href="https://fonts.googleapis.com/css2?family=Inter"`) {
+			t.Fatalf("HandleDesktopIndex(%s) failed to strip static Google Fonts stylesheet", tc.lang)
+		}
+		hasThemeFix := strings.Contains(html, "LEGACY_ZH_TO_EN")
+		if hasThemeFix != tc.wantThemeFix {
+			t.Fatalf("HandleDesktopIndex(%s) hasThemeFix=%v, want %v (T2-003)", tc.lang, hasThemeFix, tc.wantThemeFix)
+		}
+	}
+}
+
+func TestDesktopAIAssistScriptContracts(t *testing.T) {
+	js := desktopAIAssistScriptRaw
+	for _, want := range []string{
+		// T5-014: no flash before prefs resolve + opt-in false defaults
+		"if (!state.loaded)",
+		"stepPlanTranslateEnabled: false",
+		"focusTranslateEnabled: false",
+		"chapterTitleTranslateEnabled: false",
+		"nextPromptEnabled: false",
+		// T2-007: live 2.37.0 completed-turn + overview selectors
+		`[data-testid="agent-response"]`,
+		`[data-testid="system-message-row"]`,
+		`[data-testid="artifact-row"]`,
+		`[data-testid="side-question-row"]`,
+		// T2-008: inline placeholder serialization & rehydration
+		"function queueProseBlock(",
+		"function applyTranslatedProseBlock(",
+		`"[[MGY_"`,
+		// T2-012: instant toggle-OFF restore
+		"function restoreDisabledTranslations(",
+		"translatedTextNodes: new Set()",
+		"translatedBlocks: new Set()",
+		"thoughtPanels: new Set()",
+		// T1-004: scoped high-contrast dark/light dock tokens
+		"body.dark #mgy-desktop-sidebar-extras",
+		"--mgy-dock-ink: #f4f4f5;",
+		"--mgy-dock-hover-ink: #ffffff;",
+		// OPT-07: conditional root MutationObserver
+		"syncTranslationObserver",
+		"translationObs.disconnect()",
+		"bootMountObs.disconnect()",
+		// 5-language Turkish support & Antigravity Built-in GetModelResponse quota notice
+		"const IS_TR = UI_LANG === \"tr\"",
+		"mgy-ai-builtin-notice",
+		"GetModelResponse",
+	} {
+		if !strings.Contains(js, want) {
+			t.Fatalf("desktop_ai_assist.js missing expected contract %q", want)
+		}
+	}
+	if strings.Contains(js, "opacity: 0.72;") {
+		t.Fatal("desktop_ai_assist.js must NOT keep low-contrast opacity: 0.72 on .mgy-dock-qcd (T1-004)")
 	}
 }

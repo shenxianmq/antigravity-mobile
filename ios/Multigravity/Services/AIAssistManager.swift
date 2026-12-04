@@ -76,6 +76,7 @@ public struct AIAssistPrefsPayload: Codable, Equatable, Sendable {
     public var stepPlanTranslateEnabled: Bool
     public var focusTranslateEnabled: Bool
     public var stepDetailTranslateEnabled: Bool
+    public var swarmTranslateEnabled: Bool
     public var nextPromptEnabled: Bool
     public var postCompactRehydrateEnabled: Bool
     public var engineMode: String?
@@ -93,6 +94,7 @@ public struct AIAssistPrefsPayload: Codable, Equatable, Sendable {
         stepPlanTranslateEnabled: false,
         focusTranslateEnabled: false,
         stepDetailTranslateEnabled: false,
+        swarmTranslateEnabled: false,
         nextPromptEnabled: false,
         postCompactRehydrateEnabled: false,
         engineMode: nil,
@@ -111,6 +113,7 @@ public struct AIAssistPrefsPayload: Codable, Equatable, Sendable {
         stepPlanTranslateEnabled: Bool = false,
         focusTranslateEnabled: Bool = false,
         stepDetailTranslateEnabled: Bool = false,
+        swarmTranslateEnabled: Bool = false,
         nextPromptEnabled: Bool = false,
         postCompactRehydrateEnabled: Bool = false,
         engineMode: String? = nil,
@@ -127,6 +130,7 @@ public struct AIAssistPrefsPayload: Codable, Equatable, Sendable {
         self.stepPlanTranslateEnabled = stepPlanTranslateEnabled
         self.focusTranslateEnabled = focusTranslateEnabled
         self.stepDetailTranslateEnabled = stepDetailTranslateEnabled
+        self.swarmTranslateEnabled = swarmTranslateEnabled
         self.nextPromptEnabled = nextPromptEnabled
         self.postCompactRehydrateEnabled = postCompactRehydrateEnabled
         self.engineMode = engineMode
@@ -140,7 +144,7 @@ public struct AIAssistPrefsPayload: Codable, Equatable, Sendable {
     enum CodingKeys: String, CodingKey {
         case titleTranslateEnabled, titleTranslateLang, titleTranslateLangName
         case chapterTitleTranslateEnabled
-        case stepPlanTranslateEnabled, focusTranslateEnabled, stepDetailTranslateEnabled
+        case stepPlanTranslateEnabled, focusTranslateEnabled, stepDetailTranslateEnabled, swarmTranslateEnabled
         case nextPromptEnabled, postCompactRehydrateEnabled
         case engineMode, customBaseUrl, customModel
         case nextPromptEngineMode, nextPromptCustomBaseUrl, nextPromptCustomModel
@@ -155,6 +159,7 @@ public struct AIAssistPrefsPayload: Codable, Equatable, Sendable {
         self.stepPlanTranslateEnabled = try c.decodeIfPresent(Bool.self, forKey: .stepPlanTranslateEnabled) ?? false
         self.focusTranslateEnabled = try c.decodeIfPresent(Bool.self, forKey: .focusTranslateEnabled) ?? false
         self.stepDetailTranslateEnabled = try c.decodeIfPresent(Bool.self, forKey: .stepDetailTranslateEnabled) ?? false
+        self.swarmTranslateEnabled = try c.decodeIfPresent(Bool.self, forKey: .swarmTranslateEnabled) ?? false
         self.nextPromptEnabled = try c.decodeIfPresent(Bool.self, forKey: .nextPromptEnabled) ?? false
         self.postCompactRehydrateEnabled = try c.decodeIfPresent(Bool.self, forKey: .postCompactRehydrateEnabled) ?? false
         self.engineMode = try c.decodeIfPresent(String.self, forKey: .engineMode)
@@ -205,6 +210,31 @@ public struct AIAssistProviderSpec: Codable, Equatable, Identifiable, Sendable {
     public let endpointPresets: [AIAssistEndpointPreset]?
     public let supportsModelFetch: Bool?
     public let requiresApiKey: Bool?
+    public let notice: String?
+
+    public init(
+        id: String,
+        name: String,
+        defaultBaseUrl: String?,
+        defaultModel: String?,
+        keyPlaceholder: String?,
+        recommendedModels: [String]?,
+        endpointPresets: [AIAssistEndpointPreset]?,
+        supportsModelFetch: Bool?,
+        requiresApiKey: Bool?,
+        notice: String? = nil
+    ) {
+        self.id = id
+        self.name = name
+        self.defaultBaseUrl = defaultBaseUrl
+        self.defaultModel = defaultModel
+        self.keyPlaceholder = keyPlaceholder
+        self.recommendedModels = recommendedModels
+        self.endpointPresets = endpointPresets
+        self.supportsModelFetch = supportsModelFetch
+        self.requiresApiKey = requiresApiKey
+        self.notice = notice
+    }
 }
 
 public struct AIAssistRemoteModelItem: Codable, Equatable, Identifiable, Sendable {
@@ -214,6 +244,22 @@ public struct AIAssistRemoteModelItem: Codable, Equatable, Identifiable, Sendabl
     public var displayName: String {
         let trimmed = (name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? id : trimmed
+    }
+}
+
+public struct AIAssistEngineProfile: Codable, Equatable, Sendable {
+    public let baseUrl: String?
+    public let model: String?
+
+    public init(baseUrl: String? = nil, model: String? = nil) {
+        self.baseUrl = baseUrl
+        self.model = model
+    }
+
+    public var hasAnyValue: Bool {
+        let u = (baseUrl ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let m = (model ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return !u.isEmpty || !m.isEmpty
     }
 }
 
@@ -228,6 +274,9 @@ public struct AIAssistStatusPayload: Codable, Equatable, Sendable {
     public let hasCustomApiKey: Bool?
     public let maskedApiKey: String?
     public let savedKeySlots: [String: String]?
+    public let providerProfiles: [String: AIAssistEngineProfile]?
+    public let nextPromptProviderProfiles: [String: AIAssistEngineProfile]?
+    public let slotProfiles: [String: AIAssistEngineProfile]?
     public let usingCustomEngine: Bool?
     public let providers: [AIAssistProviderSpec]?
     public let nextPromptModelId: String?
@@ -243,7 +292,7 @@ public struct AIAssistStatusPayload: Codable, Equatable, Sendable {
 
 /// Resolves the device's true preferred OS/app language for adaptive Smart Translation UX:
 /// - English (`en*`): Smart Translation module is hidden.
-/// - Chinese (`zh-Hans` / `zh-Hant`) & Japanese (`ja`): native localized menu.
+/// - Chinese (`zh-Hans` / `zh-Hant`), Japanese (`ja`) & Turkish (`tr`): native localized menu.
 /// - All other non-English languages (e.g. `pt-BR`, `ko`, `es`, `fr`): English menu dynamically naming the user's language.
 public struct DeviceTitleTargetLanguage: Equatable, Sendable {
     public enum Kind: Equatable, Sendable {
@@ -251,6 +300,7 @@ public struct DeviceTitleTargetLanguage: Equatable, Sendable {
         case simplifiedChinese
         case traditionalChinese
         case japanese
+        case turkish
         case otherNonEnglish
     }
 
@@ -279,6 +329,9 @@ public struct DeviceTitleTargetLanguage: Equatable, Sendable {
         if lower == "ja" || lower.hasPrefix("ja-") {
             return DeviceTitleTargetLanguage(kind: .japanese, bcp47Tag: "ja", englishDisplayName: "Japanese")
         }
+        if lower == "tr" || lower.hasPrefix("tr-") {
+            return DeviceTitleTargetLanguage(kind: .turkish, bcp47Tag: "tr", englishDisplayName: "Turkish")
+        }
 
         let baseCode = lower.split(separator: "-").first.map(String.init) ?? lower
         let englishLocale = Locale(identifier: "en")
@@ -290,16 +343,18 @@ public struct DeviceTitleTargetLanguage: Equatable, Sendable {
     }
 }
 
-/// Canonical 4-language UI locale resolver aligned with the cross-platform wire contract:
+/// Canonical 5-language UI locale resolver aligned with the cross-platform wire contract:
 /// - `zh-Hant` / `zh-TW` / `zh-HK` / `zh-MO` -> `.zhHant`
 /// - `zh-Hans` / `zh-CN` / `zh-SG` / bare `zh` -> `.zhHans`
 /// - `ja*` -> `.ja`
+/// - `tr*` -> `.tr`
 /// - others -> `.en`
 public enum AppUILanguage: String, Equatable, Sendable {
     case zhHans = "zh-Hans"
     case zhHant = "zh-Hant"
     case en = "en"
     case ja = "ja"
+    case tr = "tr"
 
     public static func resolve(from rawCode: String) -> AppUILanguage {
         let lower = rawCode
@@ -319,6 +374,9 @@ public enum AppUILanguage: String, Equatable, Sendable {
         if lower == "ja" || lower.hasPrefix("ja-") {
             return .ja
         }
+        if lower == "tr" || lower.hasPrefix("tr-") {
+            return .tr
+        }
         return .en
     }
 
@@ -335,6 +393,11 @@ public enum AppUILanguage: String, Equatable, Sendable {
 
     public var usesIdeographicComma: Bool {
         self == .zhHans || self == .zhHant || self == .ja
+    }
+
+    public static func formatPercent(_ value: Double, decimals: Int = 0) -> String {
+        let num = String(format: "%.\(decimals)f", value)
+        return current == .tr ? "%\(num)" : "\(num)%"
     }
 }
 
@@ -390,6 +453,9 @@ public final class AIAssistManager {
     public private(set) var hasCustomApiKey: Bool = false
     public private(set) var maskedApiKey: String = ""
     public private(set) var savedKeySlots: [String: String] = [:]
+    public private(set) var providerProfiles: [String: AIAssistEngineProfile] = [:]
+    public private(set) var nextPromptProviderProfiles: [String: AIAssistEngineProfile] = [:]
+    public private(set) var slotProfiles: [String: AIAssistEngineProfile] = [:]
     public private(set) var usingCustomEngine: Bool = false
     public private(set) var nextPromptUsingCustomEngine: Bool = false
     public private(set) var providers: [AIAssistProviderSpec] = []
@@ -471,6 +537,56 @@ public final class AIAssistManager {
         return nil
     }
 
+    /// Returns the gateway-persisted endpoint & model profile for a given provider on the requested channel,
+    /// so switching engines and switching back restores previous records without losing URL/model.
+    public func savedProfile(for mode: AIAssistEngineMode, target: AIAssistChannelTarget) -> AIAssistEngineProfile? {
+        guard mode != .builtin else { return nil }
+        if target == .nextPrompt {
+            if !prefs.nextPromptFollowsTranslation && prefs.resolvedNextPromptEngineMode == mode {
+                let u = (prefs.nextPromptCustomBaseUrl ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let m = (prefs.nextPromptCustomModel ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                if !u.isEmpty || !m.isEmpty {
+                    return AIAssistEngineProfile(baseUrl: u.isEmpty ? nil : u, model: m.isEmpty ? nil : m)
+                }
+            }
+            if let prof = nextPromptProviderProfiles[mode.rawValue], prof.hasAnyValue {
+                return prof
+            }
+            if let prof = providerProfiles[mode.rawValue], prof.hasAnyValue {
+                return prof
+            }
+            return nil
+        }
+        if prefs.resolvedEngineMode == mode {
+            let u = (prefs.customBaseUrl ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let m = (prefs.customModel ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !u.isEmpty || !m.isEmpty {
+                return AIAssistEngineProfile(baseUrl: u.isEmpty ? nil : u, model: m.isEmpty ? nil : m)
+            }
+        }
+        if let prof = providerProfiles[mode.rawValue], prof.hasAnyValue {
+            return prof
+        }
+        return nil
+    }
+
+    /// Returns the gateway-persisted endpoint & model profile for a specific (provider, origin) host slot.
+    public func savedSlotProfile(for mode: AIAssistEngineMode, baseURL: String, target: AIAssistChannelTarget) -> AIAssistEngineProfile? {
+        guard mode != .builtin else { return nil }
+        let slot = originSlotKey(mode: mode, baseURL: baseURL)
+        guard !slot.isEmpty else { return nil }
+        if let channelProf = savedProfile(for: mode, target: target) {
+            let channelSlot = originSlotKey(mode: mode, baseURL: channelProf.baseUrl ?? "")
+            if channelSlot == slot {
+                return channelProf
+            }
+        }
+        if let prof = slotProfiles[slot], prof.hasAnyValue {
+            return prof
+        }
+        return nil
+    }
+
     public var engineSummaryLabel: String {
         if usingCustomEngine {
             return modelName
@@ -528,6 +644,17 @@ public final class AIAssistManager {
             && prefs.stepDetailTranslateEnabled
     }
 
+    /// Strict single gate for Swarm dashboard & collaboration board translation:
+    /// when disabled (default OFF), demo mode, unpaired, unavailable, or English device -> zero UI chrome & zero calls.
+    public var isSwarmTranslateActive: Bool {
+        let settings = AppSettings.shared
+        return !settings.isDemoMode
+            && settings.isPaired
+            && shouldShowSmartTranslation
+            && isAvailable
+            && prefs.swarmTranslateEnabled
+    }
+
     /// Gate for seamless prose auto-translation across agent replies, inline thoughts, and Markdown artifact viewers.
     public var isAnyContentTranslateActive: Bool {
         let settings = AppSettings.shared
@@ -547,6 +674,9 @@ public final class AIAssistManager {
         hasCustomApiKey = false
         maskedApiKey = ""
         savedKeySlots = [:]
+        providerProfiles = [:]
+        nextPromptProviderProfiles = [:]
+        slotProfiles = [:]
         usingCustomEngine = false
         nextPromptUsingCustomEngine = false
         providers = []
@@ -563,9 +693,10 @@ public final class AIAssistManager {
         let chapterOn = showTrans && prefs.chapterTitleTranslateEnabled
         let liveStatusOn = showTrans && prefs.liveStatusTranslateEnabled
         let detailOn = showTrans && prefs.stepDetailTranslateEnabled
+        let swarmOn = showTrans && prefs.swarmTranslateEnabled
         let nextOn = prefs.nextPromptEnabled
         let rehydrateOn = prefs.postCompactRehydrateEnabled
-        let count = [titleOn, chapterOn, liveStatusOn, detailOn, nextOn, rehydrateOn].filter { $0 }.count
+        let count = [titleOn, chapterOn, liveStatusOn, detailOn, swarmOn, nextOn, rehydrateOn].filter { $0 }.count
         if count >= 2 {
             return String(localized: "已开启 \(count) 项")
         }
@@ -580,6 +711,9 @@ public final class AIAssistManager {
         }
         if detailOn {
             return String(localized: "步骤翻译")
+        }
+        if swarmOn {
+            return String(localized: "蜂群翻译")
         }
         if nextOn {
             return String(localized: "提示词建议")
@@ -607,7 +741,9 @@ public final class AIAssistManager {
     }
 
     private func applyStatus(_ status: AIAssistStatusPayload) {
-        self.prefs = status.prefs
+        if self.prefs != status.prefs {
+            self.prefs = status.prefs
+        }
         if let name = status.modelName, !name.isEmpty {
             self.modelName = name
         }
@@ -627,6 +763,9 @@ public final class AIAssistManager {
         } else if !self.hasCustomApiKey {
             self.savedKeySlots = [:]
         }
+        self.providerProfiles = status.providerProfiles ?? [:]
+        self.nextPromptProviderProfiles = status.nextPromptProviderProfiles ?? [:]
+        self.slotProfiles = status.slotProfiles ?? [:]
         self.usingCustomEngine = status.usingCustomEngine ?? false
         self.nextPromptUsingCustomEngine = status.nextPromptUsingCustomEngine ?? (status.prefs.nextPromptFollowsTranslation ? self.usingCustomEngine : false)
         if let dispatchedProviders = status.providers, !dispatchedProviders.isEmpty {
@@ -833,6 +972,21 @@ public final class AIAssistManager {
         await patchPrefs(optimistic: next, previous: prev, body: body)
     }
 
+    public func setSwarmTranslateEnabled(_ enabled: Bool) async {
+        let prev = prefs
+        let dev = deviceLanguage
+        var body: [String: Any] = ["swarmTranslateEnabled": enabled]
+        var next = prefs
+        next.swarmTranslateEnabled = enabled
+        if enabled && !dev.isEnglish {
+            body["titleTranslateLang"] = dev.bcp47Tag
+            body["titleTranslateLangName"] = dev.englishDisplayName
+            next.titleTranslateLang = dev.bcp47Tag
+            next.titleTranslateLangName = dev.englishDisplayName
+        }
+        await patchPrefs(optimistic: next, previous: prev, body: body)
+    }
+
     private static func looksLikeBareCodeToken(_ t: String) -> Bool {
         if t.contains(where: { $0.isWhitespace }) { return false }
         let lower = t.lowercased()
@@ -864,6 +1018,7 @@ public final class AIAssistManager {
         try? NSRegularExpression(pattern: #"(?:https?|file|agy|ws|wss)://[^\s)\]>"]+"#, options: [.caseInsensitive]),
         try? NSRegularExpression(pattern: #"(?:~|\.{1,2})?(?:/[\w.@+\-]+){2,}"#),
         try? NSRegularExpression(pattern: #"\b[\w.\-]+\.(?:go|swift|ts|tsx|js|jsx|mjs|cjs|py|rs|java|kt|c|cc|cpp|h|hpp|m|mm|json|jsonl|yaml|yml|toml|md|html|css|scss|sql|sh|zsh|pb|proto|plist|xcstrings|xcodeproj)\b"#, options: [.caseInsensitive]),
+        try? NSRegularExpression(pattern: #"@[a-zA-Z0-9_\-]+"#),
         try? NSRegularExpression(pattern: #"\b(?:[a-z]+(?:[A-Z][a-z0-9]+)+|[A-Z][a-z0-9]+(?:[A-Z][a-z0-9]+)+|[a-zA-Z0-9]+_[a-zA-Z0-9_]+)\b"#)
     ].compactMap { $0 }
 
@@ -945,7 +1100,7 @@ public final class AIAssistManager {
                 return false
             }
             return latinCount >= 4 || hanCount >= 2
-        case .otherNonEnglish:
+        case .turkish, .otherNonEnglish:
             return latinCount >= 4 || hanCount >= 2 || kanaCount >= 2 || hangulCount >= 2 || otherForeignCount >= 3
         }
     }
@@ -1027,9 +1182,13 @@ public final class AIAssistManager {
         force: Bool = false,
         sourceModule: String? = nil,
         cascadeId: String? = nil,
-        allowAnyContentGate: Bool = false
+        allowAnyContentGate: Bool = false,
+        allowSwarmGate: Bool = false
     ) async -> [String: String] {
-        let gateOpen = allowAnyContentGate ? isAnyContentTranslateActive : isStepDetailTranslateActive
+        let gateOpen: Bool = {
+            if allowSwarmGate { return isSwarmTranslateActive }
+            return allowAnyContentGate ? isAnyContentTranslateActive : isStepDetailTranslateActive
+        }()
         guard gateOpen else { return [:] }
 
         var resolved: [String: String] = [:]
@@ -1071,7 +1230,10 @@ public final class AIAssistManager {
         }
 
         for chunk in chunks {
-            let stillOpen = allowAnyContentGate ? isAnyContentTranslateActive : isStepDetailTranslateActive
+            let stillOpen: Bool = {
+                if allowSwarmGate { return isSwarmTranslateActive }
+                return allowAnyContentGate ? isAnyContentTranslateActive : isStepDetailTranslateActive
+            }()
             guard !Task.isCancelled, stillOpen else { break }
             guard var req = makeRequest(path: "gateway/ai-assist/translate", method: "POST", timeout: 24.0) else {
                 break
@@ -1350,6 +1512,65 @@ public final class AIAssistManager {
         return Self.assembleMarkdownPlans(plans, resolved: resolved)
     }
 
+    /// Synchronous 0ms cache lookup for Swarm board Markdown posts gated strictly by `swarmTranslateEnabled`.
+    public func cachedSwarmMarkdownTranslation(_ markdown: String, kind: String = "swarm_board") -> String? {
+        guard isSwarmTranslateActive else { return nil }
+        let (plans, items) = Self.buildMarkdownLinePlans(markdown)
+        guard !items.isEmpty else { return nil }
+        var resolved: [String: String] = [:]
+        for item in items {
+            if let hit = cachedStepDetailTranslation(kind: kind, text: item.text) {
+                resolved[item.id] = hit
+            }
+        }
+        guard !resolved.isEmpty else { return nil }
+        return Self.assembleMarkdownPlans(plans, resolved: resolved)
+    }
+
+    /// Translates Swarm board Markdown posts on demand while preserving fenced code blocks, tables, lists, and @mentions.
+    public func translateSwarmMarkdownOnDemand(
+        _ markdown: String,
+        kind: String = "swarm_board",
+        sourceModule: String = "ios.swarm_board",
+        cascadeId: String? = nil,
+        force: Bool = false
+    ) async -> String? {
+        guard isSwarmTranslateActive else { return nil }
+        let (plans, items) = Self.buildMarkdownLinePlans(markdown)
+        guard !items.isEmpty else { return nil }
+        let reqItems = items.map { (id: $0.id, kind: kind, text: $0.text) }
+        let resolved = await translateStepDetailsOnDemand(
+            items: reqItems,
+            force: force,
+            sourceModule: sourceModule,
+            cascadeId: cascadeId,
+            allowSwarmGate: true
+        )
+        guard !resolved.isEmpty else { return nil }
+        return Self.assembleMarkdownPlans(plans, resolved: resolved)
+    }
+
+    /// Translates a short single Swarm text snippet (e.g. fallback member preview or stall banner) on demand.
+    public func translateSwarmTextOnDemand(
+        _ text: String,
+        kind: String = "swarm",
+        sourceModule: String = "ios.swarm_member",
+        cascadeId: String? = nil,
+        force: Bool = false
+    ) async -> String? {
+        guard isSwarmTranslateActive else { return nil }
+        let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard Self.needsStepDetailTranslation(clean) else { return nil }
+        let resolved = await translateStepDetailsOnDemand(
+            items: [(id: "s0", kind: kind, text: clean)],
+            force: force,
+            sourceModule: sourceModule,
+            cascadeId: cascadeId,
+            allowSwarmGate: true
+        )
+        return resolved["s0"]
+    }
+
     public func setNextPromptEnabled(_ enabled: Bool) async {
         let prev = prefs
         var next = prefs
@@ -1382,15 +1603,14 @@ public final class AIAssistManager {
         if target == .nextPrompt {
             if followTranslation {
                 next.nextPromptEngineMode = nil
-                next.nextPromptCustomBaseUrl = ""
-                next.nextPromptCustomModel = ""
                 body["nextPromptEngineMode"] = "inherit"
-                body["nextPromptCustomBaseUrl"] = ""
-                body["nextPromptCustomModel"] = ""
+            } else if mode == .builtin {
+                next.nextPromptEngineMode = mode.rawValue
+                body["nextPromptEngineMode"] = mode.rawValue
             } else {
                 next.nextPromptEngineMode = mode.rawValue
-                next.nextPromptCustomBaseUrl = mode == .builtin ? "" : baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
-                next.nextPromptCustomModel = mode == .builtin ? "" : model.trimmingCharacters(in: .whitespacesAndNewlines)
+                next.nextPromptCustomBaseUrl = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+                next.nextPromptCustomModel = model.trimmingCharacters(in: .whitespacesAndNewlines)
                 body["nextPromptEngineMode"] = mode.rawValue
                 body["nextPromptCustomBaseUrl"] = next.nextPromptCustomBaseUrl ?? ""
                 body["nextPromptCustomModel"] = next.nextPromptCustomModel ?? ""
@@ -1402,14 +1622,19 @@ public final class AIAssistManager {
                 body["testTarget"] = "next_prompt"
             }
         } else {
-            next.engineMode = mode.rawValue
-            next.customBaseUrl = mode == .builtin ? "" : baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
-            next.customModel = mode == .builtin ? "" : model.trimmingCharacters(in: .whitespacesAndNewlines)
-            body["engineMode"] = mode.rawValue
-            body["customBaseUrl"] = next.customBaseUrl ?? ""
-            body["customModel"] = next.customModel ?? ""
-            if let key = newApiKey {
-                body["customApiKey"] = key.trimmingCharacters(in: .whitespacesAndNewlines)
+            if mode == .builtin {
+                next.engineMode = mode.rawValue
+                body["engineMode"] = mode.rawValue
+            } else {
+                next.engineMode = mode.rawValue
+                next.customBaseUrl = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+                next.customModel = model.trimmingCharacters(in: .whitespacesAndNewlines)
+                body["engineMode"] = mode.rawValue
+                body["customBaseUrl"] = next.customBaseUrl ?? ""
+                body["customModel"] = next.customModel ?? ""
+                if let key = newApiKey {
+                    body["customApiKey"] = key.trimmingCharacters(in: .whitespacesAndNewlines)
+                }
             }
         }
 
