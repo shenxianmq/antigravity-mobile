@@ -579,13 +579,20 @@ func (p *Proxy) handleGetAllCascadeTrajectories(w http.ResponseWriter, r *http.R
 
 	var (
 		rawMap       map[string]json.RawMessage
+		rawEntries   map[string]json.RawMessage
+		rawIdx       *allTrajectoriesParsed
 		cacheKey     enrichedListCacheKey
 		canUseCache  bool
 		usedFallback bool
 	)
 	if trimmed := bytes.TrimSpace(bodyBytes); len(trimmed) == 0 || string(trimmed) == "{}" {
-		// Unfiltered list: share one upstream call with the Watcher and other clients.
-		snap, idx, err := p.fetchAllTrajectoriesMaxAge(listCtx, port, token, allTrajectoriesTTL)
+		// Unfiltered list: reuse shared in-memory per-ID map directly without marshaling
+		// a multi-MB combined envelope only to immediately unmarshal it again.
+		maxAge := allTrajectoriesTTL
+		if p.IsReactiveSummariesLive() {
+			maxAge = 10 * time.Second
+		}
+		entries, idx, err := p.fetchAllTrajectoriesEntriesMaxAge(listCtx, port, token, maxAge)
 		if err != nil {
 			// Zero-RPC Fallback to Antigravity 2.26 local SQLite store
 			if localSummaries, lerr := FetchLocalConversationSummaries(listCtx); lerr == nil && len(localSummaries) > 0 {
@@ -626,10 +633,9 @@ func (p *Proxy) handleGetAllCascadeTrajectories(w http.ResponseWriter, r *http.R
 					return
 				}
 			}
-			if err := json.Unmarshal(snap, &rawMap); err != nil {
-				http.Error(w, err.Error(), http.StatusInternalServerError)
-				return
-			}
+			rawEntries = entries
+			rawIdx = idx
+			rawMap = make(map[string]json.RawMessage, 2)
 		}
 	} else {
 		url := fmt.Sprintf("https://127.0.0.1:%d/exa.language_server_pb.LanguageServerService/GetAllCascadeTrajectories", port)
@@ -672,7 +678,17 @@ func (p *Proxy) handleGetAllCascadeTrajectories(w http.ResponseWriter, r *http.R
 		}
 	}
 
-	respBytes, perID, archivedCount, err := p.enrichRawTrajectoriesMap(listCtx, rawMap, port, token, isApiClient, isWidgetLite, excludeArchived, true)
+	var (
+		respBytes     []byte
+		perID         map[string]json.RawMessage
+		archivedCount int
+		err           error
+	)
+	if rawEntries != nil {
+		respBytes, perID, archivedCount, err = p.enrichTrajectoryEntries(listCtx, rawEntries, rawIdx, rawMap, port, token, isApiClient, isWidgetLite, excludeArchived, true, true)
+	} else {
+		respBytes, perID, archivedCount, err = p.enrichRawTrajectoriesMap(listCtx, rawMap, port, token, isApiClient, isWidgetLite, excludeArchived, true)
+	}
 	if err != nil {
 		slog.Warn("[Proxy] GetAllCascadeTrajectories: failed to encode response", "err", err)
 		http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -728,6 +744,90 @@ func (p *Proxy) enrichRawTrajectoriesMap(
 		respBytes, merr := json.Marshal(rawMap)
 		return respBytes, nil, 0, merr
 	}
+	return p.enrichDecodedSummariesMap(listCtx, summaries, rawMap, port, token, isApiClient, isWidgetLite, excludeArchived, allowFastPathWait, true, 0)
+}
+
+// enrichTrajectoryEntries enriches a per-ID raw summary map directly from p.allTrajectories.entries.
+// When excludeArchived is true and idx is available, already-archived non-subagent root sessions are
+// counted and skipped BEFORE json.Unmarshal, eliminating >90% of JSON decoding work on large histories.
+func (p *Proxy) enrichTrajectoryEntries(
+	listCtx context.Context,
+	entries map[string]json.RawMessage,
+	idx *allTrajectoriesParsed,
+	rawMap map[string]json.RawMessage,
+	port int,
+	token string,
+	isApiClient bool,
+	isWidgetLite bool,
+	excludeArchived bool,
+	allowFastPathWait bool,
+	needRespBytes bool,
+) ([]byte, map[string]json.RawMessage, int, error) {
+	if rawMap == nil {
+		rawMap = make(map[string]json.RawMessage, 2)
+	}
+	var (
+		diskConvIDs   map[string]struct{}
+		hasDiskConvs  bool
+		matchedOnDisk bool
+		agDir         string
+		now           time.Time
+	)
+	if excludeArchived && idx != nil && len(idx.metaByID) > 0 {
+		if convDir := resolveAntigravitySubPath("conversations"); convDir != "" {
+			if ids, ok := loadCachedDiskConvIDs(convDir); ok {
+				diskConvIDs = ids
+				hasDiskConvs = true
+				agDir = filepath.Dir(convDir)
+				now = time.Now()
+				for id := range entries {
+					if _, ok := diskConvIDs[id]; ok {
+						matchedOnDisk = true
+						break
+					}
+				}
+			}
+		}
+	}
+
+	summaries := make(map[string]map[string]interface{}, len(entries))
+	skippedArchived := 0
+	for id, raw := range entries {
+		if IsDeletedCascade(id) {
+			continue
+		}
+		if excludeArchived && idx != nil {
+			if meta, ok := idx.metaByID[id]; ok && meta.Archived && !meta.IsSubagent && !meta.IsSideQuestion && !meta.HasSideQuestions && !defaultBtwTracker.isSideQuestion(id) {
+				if hasDiskConvs && isDeletedZombieSummaryEntry(id, meta.Status, meta.StepCount, meta.LastModifiedTime, meta.CreatedTime, diskConvIDs, matchedOnDisk, agDir, now) {
+					continue
+				}
+				skippedArchived++
+				continue
+			}
+		}
+		var m map[string]interface{}
+		if err := json.Unmarshal(raw, &m); err != nil || m == nil {
+			continue
+		}
+		summaries[id] = m
+	}
+
+	return p.enrichDecodedSummariesMap(listCtx, summaries, rawMap, port, token, isApiClient, isWidgetLite, excludeArchived, allowFastPathWait, needRespBytes, skippedArchived)
+}
+
+func (p *Proxy) enrichDecodedSummariesMap(
+	listCtx context.Context,
+	summaries map[string]map[string]interface{},
+	rawMap map[string]json.RawMessage,
+	port int,
+	token string,
+	isApiClient bool,
+	isWidgetLite bool,
+	excludeArchived bool,
+	allowFastPathWait bool,
+	needRespBytes bool,
+	preSkippedArchived int,
+) ([]byte, map[string]json.RawMessage, int, error) {
 
 	// Enrich hierarchy metadata (parent-child relationship) with zero-subprocess memory cache + sqlite3 fast path
 	EnrichSummariesHierarchy(listCtx, summaries)
@@ -891,7 +991,7 @@ func (p *Proxy) enrichRawTrajectoriesMap(
 	}
 
 	var keptSideQuestionIDs []string
-	archivedCount := 0
+	archivedCount := preSkippedArchived
 	untitledIDs := make(map[string]bool)
 	rawTitlesForTranslate := make(map[string]rawSummaryTitles, len(summaries))
 	// Enrich missing titles, filter out subagent sessions, deleted sessions, and stale abandoned drafts
@@ -1580,6 +1680,18 @@ func (p *Proxy) enrichRawTrajectoriesMap(
 	if isWidgetLite {
 		summaries = compactSummariesForWidget(summaries)
 		rawMap = map[string]json.RawMessage{}
+	}
+
+	if !needRespBytes {
+		perID := make(map[string]json.RawMessage, len(summaries))
+		for id, s := range summaries {
+			b, err := json.Marshal(s)
+			if err != nil {
+				return nil, nil, 0, err
+			}
+			perID[id] = json.RawMessage(b)
+		}
+		return nil, perID, archivedCount, nil
 	}
 
 	perID, summariesJSON, err := marshalSummariesByID(summaries)

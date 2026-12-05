@@ -19,6 +19,8 @@ const (
 	maxSummariesDeltaBytes = 256 * 1024
 )
 
+var deltaPublishCoalesceInterval = 350 * time.Millisecond
+
 type enrichedListCacheKey struct {
 	variant         string
 	port            int
@@ -49,6 +51,17 @@ type enrichedListCache struct {
 	lastActiveDeltaItems   map[string]json.RawMessage
 	lastActiveArchivedCnt  int
 	hasActiveArchivedCount bool
+
+	// Single-flight coalescer for computeAndPublishSummariesDelta so rapid reactive
+	// summary frames never spawn overlapping full-list enrichment goroutines.
+	deltaMu         sync.Mutex
+	deltaRunning    bool
+	deltaPending    bool
+	deltaPrevRev    uint64
+	deltaNewRev     uint64
+	deltaNeedFull   bool
+	deltaNeedActive bool
+	deltaLastRunAt  time.Time
 }
 
 func (c *enrichedListCache) currentGen() uint64 {
@@ -281,7 +294,7 @@ func (p *Proxy) observeListSignature(ctx context.Context, sig uint64) {
 	if !changed || (!needFullDelta && !needActiveDelta) {
 		return
 	}
-	go p.computeAndPublishSummariesDelta(context.Background(), prevRev, newRev, needFullDelta, needActiveDelta)
+	p.scheduleSummariesDeltaPublish(prevRev, newRev, needFullDelta, needActiveDelta)
 }
 
 // notifyEnrichedListChanged invalidates the enriched list cache, advances rev, and either pushes
@@ -295,7 +308,71 @@ func (p *Proxy) notifyEnrichedListChanged() {
 	if !needFullDelta && !needActiveDelta {
 		return
 	}
-	go p.computeAndPublishSummariesDelta(context.Background(), prevRev, newRev, needFullDelta, needActiveDelta)
+	p.scheduleSummariesDeltaPublish(prevRev, newRev, needFullDelta, needActiveDelta)
+}
+
+func (p *Proxy) scheduleSummariesDeltaPublish(prevRev, newRev uint64, needFullDelta, needActiveDelta bool) {
+	c := &p.enrichedList
+	c.deltaMu.Lock()
+	if !c.deltaPending {
+		c.deltaPrevRev = prevRev
+	}
+	if newRev > c.deltaNewRev {
+		c.deltaNewRev = newRev
+	}
+	c.deltaNeedFull = c.deltaNeedFull || needFullDelta
+	c.deltaNeedActive = c.deltaNeedActive || needActiveDelta
+	c.deltaPending = true
+	if c.deltaRunning {
+		c.deltaMu.Unlock()
+		return
+	}
+	c.deltaRunning = true
+	c.deltaMu.Unlock()
+
+	go p.runSummariesDeltaPublishLoop()
+}
+
+func (p *Proxy) runSummariesDeltaPublishLoop() {
+	c := &p.enrichedList
+	for {
+		c.deltaMu.Lock()
+		if !c.deltaPending {
+			c.deltaRunning = false
+			c.deltaMu.Unlock()
+			return
+		}
+		wait := time.Duration(0)
+		if gap := deltaPublishCoalesceInterval; gap > 0 && !c.deltaLastRunAt.IsZero() {
+			if rem := gap - time.Since(c.deltaLastRunAt); rem > 0 {
+				wait = rem
+			}
+		}
+		if wait > 0 {
+			c.deltaMu.Unlock()
+			time.Sleep(wait)
+			continue
+		}
+		prevRev := c.deltaPrevRev
+		newRev := c.deltaNewRev
+		needFull := c.deltaNeedFull
+		needActive := c.deltaNeedActive
+		c.deltaPending = false
+		c.deltaNeedFull = false
+		c.deltaNeedActive = false
+		c.deltaLastRunAt = time.Now()
+		c.deltaMu.Unlock()
+
+		p.computeAndPublishSummariesDelta(context.Background(), prevRev, newRev, needFull, needActive)
+
+		// If newer revisions arrived while we were running, chain their prevRev cleanly from newRev
+		// so the next delta diff matches lastDeltaRev without falling back to a full reload.
+		c.deltaMu.Lock()
+		if c.deltaPending && c.deltaPrevRev < newRev {
+			c.deltaPrevRev = newRev
+		}
+		c.deltaMu.Unlock()
+	}
 }
 
 func (p *Proxy) computeAndPublishSummariesDelta(ctx context.Context, prevRev, newRev uint64, needFullDelta, needActiveDelta bool) {
@@ -307,23 +384,31 @@ func (p *Proxy) computeAndPublishSummariesDelta(ctx context.Context, prevRev, ne
 	cctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
 
-	snap, _, err := p.fetchAllTrajectoriesMaxAge(cctx, port, token, allTrajectoriesTTL)
-	if err != nil || len(snap) == 0 {
+	maxAge := allTrajectoriesTTL
+	if p.IsReactiveSummariesLive() {
+		maxAge = 15 * time.Second
+	}
+	entries, idx, err := p.fetchAllTrajectoriesEntriesMaxAge(cctx, port, token, maxAge)
+	if err != nil || len(entries) == 0 {
 		p.events.wakeDeltaSubs()
 		return
 	}
 
 	var fullDelta, activeDelta *SummariesDeltaPayload
 	var prewarmSource map[string]json.RawMessage
-	var rawMap map[string]json.RawMessage
-	if err := json.Unmarshal(snap, &rawMap); err == nil {
-		if needFullDelta {
-			_, fullPerID, archivedCount, err := p.enrichRawTrajectoriesMap(cctx, rawMap, port, token, true, false, false, false)
-			if err == nil && fullPerID != nil {
-				fullDelta = p.enrichedList.computeDelta(prevRev, newRev, fullPerID)
-				if needActiveDelta {
-					activePerID := make(map[string]json.RawMessage, len(fullPerID))
-					for id, rawEntry := range fullPerID {
+	if needFullDelta {
+		_, fullPerID, archivedCount, err := p.enrichTrajectoryEntries(cctx, entries, idx, nil, port, token, true, false, false, false, false)
+		if err == nil && fullPerID != nil {
+			fullDelta = p.enrichedList.computeDelta(prevRev, newRev, fullPerID)
+			if needActiveDelta {
+				activePerID := make(map[string]json.RawMessage, len(fullPerID))
+				for id, rawEntry := range fullPerID {
+					if idx != nil {
+						if meta, ok := idx.metaByID[id]; ok && meta.Archived {
+							continue
+						}
+					}
+					if bytes.Contains(rawEntry, []byte(`"archived":true`)) {
 						var probe struct {
 							Archived    bool `json:"archived"`
 							Annotations *struct {
@@ -333,20 +418,20 @@ func (p *Proxy) computeAndPublishSummariesDelta(ctx context.Context, prevRev, ne
 						if json.Unmarshal(rawEntry, &probe) == nil && (probe.Archived || (probe.Annotations != nil && probe.Annotations.Archived)) {
 							continue
 						}
-						activePerID[id] = rawEntry
 					}
-					activeDelta = p.enrichedList.computeActiveDelta(prevRev, newRev, activePerID, archivedCount)
-					prewarmSource = activePerID
-				} else {
-					prewarmSource = fullPerID
+					activePerID[id] = rawEntry
 				}
-			}
-		} else if needActiveDelta {
-			_, activePerID, archivedCount, err := p.enrichRawTrajectoriesMap(cctx, rawMap, port, token, true, false, true, false)
-			if err == nil && activePerID != nil {
 				activeDelta = p.enrichedList.computeActiveDelta(prevRev, newRev, activePerID, archivedCount)
 				prewarmSource = activePerID
+			} else {
+				prewarmSource = fullPerID
 			}
+		}
+	} else if needActiveDelta {
+		_, activePerID, archivedCount, err := p.enrichTrajectoryEntries(cctx, entries, idx, nil, port, token, true, false, true, false, false)
+		if err == nil && activePerID != nil {
+			activeDelta = p.enrichedList.computeActiveDelta(prevRev, newRev, activePerID, archivedCount)
+			prewarmSource = activePerID
 		}
 	}
 	p.events.publishSummariesDeltas(newRev, fullDelta, activeDelta)

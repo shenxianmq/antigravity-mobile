@@ -40,6 +40,7 @@ type WatcherSummary struct {
 	RootConversationID              string
 	IsSubagent                      bool
 	IsSideQuestion                  bool
+	HasSideQuestions                bool
 	NotFullyIdle                    bool
 	BackgroundTaskCount             int
 	HasRunningTasks                 bool
@@ -106,8 +107,9 @@ func parseSingleSummaryEntry(entry json.RawMessage) (uint64, subagentLive, Watch
 		RunningTaskCount                int               `json:"runningTaskCount"`
 		HasRunningSubagents             bool              `json:"hasRunningSubagents"`
 		Annotations                     struct {
-			Title    string `json:"title"`
-			Archived bool   `json:"archived"`
+			Title                  string            `json:"title"`
+			Archived               bool              `json:"archived"`
+			SideQuestionCascadeIDs []json.RawMessage `json:"sideQuestionCascadeIds"`
 		} `json:"annotations"`
 		TrajectoryMetadata struct {
 			ParentConversationID string          `json:"parentConversationId"`
@@ -158,6 +160,7 @@ func parseSingleSummaryEntry(entry json.RawMessage) (uint64, subagentLive, Watch
 			RootConversationID:              rootID,
 			IsSubagent:                      isSubagent,
 			IsSideQuestion:                  isSideQ,
+			HasSideQuestions:                len(s.Annotations.SideQuestionCascadeIDs) > 0,
 			NotFullyIdle:                    s.NotFullyIdle,
 			BackgroundTaskCount:             s.BackgroundTaskCount,
 			HasRunningTasks:                 s.HasRunningTasks,

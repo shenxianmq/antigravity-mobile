@@ -12,8 +12,7 @@ import (
 )
 
 func TestFetchWatcherSummariesUsesParsedIndexWithoutMarshalingBody(t *testing.T) {
-	p := &Proxy{}
-	p.SetTestUpstream(59123, "tok-watcher")
+	p := &Proxy{activePort: 59123, activeToken: "tok-watcher"}
 
 	p.applyReactiveSummaryUpdates(59123, "tok-watcher", map[string]json.RawMessage{
 		"parent-1": json.RawMessage(`{"status":"CASCADE_RUN_STATUS_IDLE","stepCount":12,"summary":"Fallback Summary","annotations":{"title":"Main Task","archived":false}}`),
@@ -178,5 +177,50 @@ func TestCustomAIAssistCircuitBreakerOn503AndBypassRecovery(t *testing.T) {
 	}
 	if got := hits.Load(); got != 4 {
 		t.Fatalf("expected 4 upstream hits after recovery, got %d", got)
+	}
+}
+
+func TestEnrichTrajectoryEntriesSkipsArchivedWithoutEnvelopeMarshal(t *testing.T) {
+	p := &Proxy{activePort: 59124, activeToken: "tok-delta"}
+
+	p.applyReactiveSummaryUpdates(59124, "tok-delta", map[string]json.RawMessage{
+		"active-1":   json.RawMessage(`{"status":"CASCADE_RUN_STATUS_RUNNING","stepCount":10,"summary":"Active Task","lastModifiedTime":"2026-12-05T10:00:00Z","annotations":{"archived":false}}`),
+		"archived-1": json.RawMessage(`{"status":"CASCADE_RUN_STATUS_IDLE","stepCount":8,"summary":"Archived One","lastModifiedTime":"2026-11-01T10:00:00Z","annotations":{"archived":true}}`),
+		"archived-2": json.RawMessage(`{"status":"CASCADE_RUN_STATUS_IDLE","stepCount":12,"summary":"Archived Two","lastModifiedTime":"2026-11-02T10:00:00Z","annotations":{"archived":true}}`),
+	}, true)
+
+	entries, idx, err := p.fetchAllTrajectoriesEntriesMaxAge(context.Background(), 59124, "tok-delta", 15*time.Second)
+	if err != nil {
+		t.Fatalf("fetchAllTrajectoriesEntriesMaxAge failed: %v", err)
+	}
+	respBytes, perID, archivedCount, err := p.enrichTrajectoryEntries(context.Background(), entries, idx, nil, 59124, "tok-delta", true, false, true, false, false)
+	if err != nil {
+		t.Fatalf("enrichTrajectoryEntries failed: %v", err)
+	}
+	if respBytes != nil {
+		t.Fatalf("expected nil respBytes when needRespBytes=false, got %d bytes", len(respBytes))
+	}
+	if archivedCount != 2 {
+		t.Fatalf("expected archivedCount=2, got %d", archivedCount)
+	}
+	if len(perID) != 1 || perID["active-1"] == nil {
+		t.Fatalf("expected only active-1 in perID, got %d entries", len(perID))
+	}
+
+	// Ensure full envelope body was never serialized.
+	p.allTrajectories.mu.Lock()
+	bodyAfter := p.allTrajectories.body
+	p.allTrajectories.mu.Unlock()
+	if bodyAfter != nil {
+		t.Fatalf("expected allTrajectories.body to remain nil, got %d bytes", len(bodyAfter))
+	}
+
+	// Fast-path prewarm classification on stamped activeTier JSON.
+	if cand, ok := classifyPrewarmCandidate("active-1", perID["active-1"]); !ok || cand.priority != 4 {
+		t.Fatalf("expected enriched running entry to classify as priority 4, got ok=%v cand=%+v", ok, cand)
+	}
+	inactiveStamped := json.RawMessage(`{"status":"CASCADE_RUN_STATUS_IDLE","resolvedStatus":"IDLE","activeTier":-1,"stepCount":5}`)
+	if _, ok := classifyPrewarmCandidate("idle-old", inactiveStamped); ok {
+		t.Fatalf("expected activeTier:-1 entry to be rejected on fast path")
 	}
 }
