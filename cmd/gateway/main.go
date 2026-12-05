@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"runtime/debug"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -44,7 +45,7 @@ import (
 )
 
 // Version represents the Multigravity Gateway release version.
-var Version = "1.3.1"
+var Version = "1.3.2"
 
 // envDisabled reports whether an opt-out switch is explicitly turned off ("0", "false", "off", "no").
 func envDisabled(name string) bool {
@@ -340,12 +341,15 @@ func runGatewayServerOnce(mode gatewayMode, args []string) string {
 		"アクティブな Antigravity セッション実行中のみホストのスリープを防止（既定: true、MGY_PREVENT_SLEEP=0 で無効化）",
 		"Yalnızca aktif Antigravity oturumları çalışırken bilgisayarın uyku moduna geçmesini engelle (varsayılan: true, kapatmak için MGY_PREVENT_SLEEP=0)",
 	))
-	langFlag := fs.String("lang", "", i18n.T5(
-		"界面与终端语言 (zh/zh-Hant/en/ja/tr，默认自适应系统)",
-		"介面與終端機語言 (zh/zh-Hant/en/ja/tr，預設自動偵測系統)",
-		"Interface and terminal language (zh/zh-Hant/en/ja/tr, defaults to system locale)",
-		"表示およびターミナル言語 (zh/zh-Hant/en/ja/tr、既定はシステムロケール自動検出)",
-		"Arayüz ve terminal dili (zh/zh-Hant/en/ja/tr, varsayılan olarak sistem dilini kullanır)",
+	langFlag := fs.String("lang", "", i18n.T8(
+		"界面与终端语言 (zh/zh-Hant/en/ja/tr/vi/ko/pt-BR，默认自适应系统)",
+		"介面與終端機語言 (zh/zh-Hant/en/ja/tr/vi/ko/pt-BR，預設自動偵測系統)",
+		"Interface and terminal language (zh/zh-Hant/en/ja/tr/vi/ko/pt-BR, defaults to system locale)",
+		"表示およびターミナル言語 (zh/zh-Hant/en/ja/tr/vi/ko/pt-BR、既定はシステムロケール自動検出)",
+		"Arayüz ve terminal dili (zh/zh-Hant/en/ja/tr/vi/ko/pt-BR, varsayılan olarak sistem dilini kullanır)",
+		"Ngôn ngữ giao diện và terminal (zh/zh-Hant/en/ja/tr/vi/ko/pt-BR, mặc định theo hệ thống)",
+		"인터페이스 및 터미널 언어 (zh/zh-Hant/en/ja/tr/vi/ko/pt-BR, 기본값: 시스템 로케일)",
+		"Idioma da interface e do terminal (zh/zh-Hant/en/ja/tr/vi/ko/pt-BR, padrão: idioma do sistema)",
 	))
 	logFileFlag := fs.String("log-file", firstNonEmptyEnv("MULTIGRAVITY_LOG_FILE", "MGY_LOG_FILE"), i18n.T5(
 		"将运行日志追加写入指定文件（自动按 10MB 轮转，适合后台服务模式）",
@@ -591,6 +595,11 @@ func runGatewayServerOnce(mode gatewayMode, args []string) string {
 	authHandler := auth.NewAuthHandler(authStore, pairingMgr, qrHost, *port, false)
 	defer authHandler.Close()
 	authHandler.SetEndpoints(netAddrs.LANIPv4, *ddnsHost)
+	nativeTLSPort := 0
+	if rawTLSListener != nil && *tlsPortFlag > 0 {
+		nativeTLSPort = *tlsPortFlag
+		authHandler.SetNativeTLSPort(nativeTLSPort)
+	}
 	authHandler.SetOnDevicePaired(func(_ auth.PairedDevice, _ int) {
 		maybePrintFirstPairCommunityHint(
 			os.Stdout,
@@ -627,6 +636,9 @@ func runGatewayServerOnce(mode gatewayMode, args []string) string {
 	p.SetGatewayIdentity(gatewayID, gatewayName)
 
 	qrPort := *port
+	qrSSL := false
+	qrLANHost := netAddrs.LANIPv4
+	qrDDNSParam := ""
 
 	// 3.5. Prepare public tunnel configuration (fast disk cache read now; dispatch & transport init run async after port bind)
 	tunnel.SetClientVersion(Version)
@@ -684,39 +696,87 @@ func runGatewayServerOnce(mode gatewayMode, args []string) string {
 		cfDomainMode = tunnel.ModeRelayV1
 		qrHost = customRelayRes.Subdomain
 		qrPort = 443
+		qrSSL = true
 		extraHosts = nil
 		if netAddrs.LANIPv4 != "" {
 			extraHosts = append(extraHosts, netAddrs.LANIPv4)
 		}
 	} else if cfCfg.Enabled {
 		if cfCfg.Token != "" {
+			customCFInput := strings.TrimSpace(cfCfg.Domain)
+			if customCFInput == "" {
+				customCFInput = strings.TrimSpace(*ddnsHost)
+			}
+			customCFSub := ""
+			customCFURL := ""
+			customCFPort := 443
+			if dHost, dPort, dSSL, dURL, ok := auth.ResolveCustomDomainEndpoint(customCFInput, 443, true, 0); ok && dSSL {
+				customCFSub = dHost
+				customCFURL = dURL
+				customCFPort = dPort
+			}
 			cachedCFRes = &tunnel.CFTunnelResult{
 				Success:   true,
 				Mode:      tunnel.ModeCloudflare,
 				Token:     cfCfg.Token,
-				Subdomain: "custom.mgy",
-				URL:       "https://custom.mgy",
+				Subdomain: customCFSub,
+				URL:       customCFURL,
+			}
+			if customCFSub != "" && customCFURL != "" {
+				authHandler.SetCloudEndpoint(customCFURL, tunnel.ModeCloudflare)
+				authHandler.SetPrimary(customCFSub, customCFPort, true)
+				cfDomain = customCFURL
+				cfDomainMode = tunnel.ModeCloudflare
+				qrHost = customCFSub
+				qrPort = customCFPort
+				qrSSL = true
+				extraHosts = nil
+				if netAddrs.LANIPv4 != "" {
+					extraHosts = append(extraHosts, netAddrs.LANIPv4)
+				}
 			}
 		} else {
 			cachedCFRes = tunnel.LoadCachedTunnelResult()
-		}
-		if cachedCFRes != nil {
-			// If legacy non-E2EE devices exist, ignore a relay_v1 cache entry for the primary slot
-			// so legacy clients keep their Cloudflare URL during dual-track migration.
-			if cachedCFRes.EffectiveMode() == tunnel.ModeRelayV1 && authStore.HasLegacyNonE2EEDevices() {
-				cachedCFRes = nil
+			if cachedCFRes != nil {
+				// If legacy non-E2EE devices exist, ignore a relay_v1 cache entry for the primary slot
+				// so legacy clients keep their Cloudflare URL during dual-track migration.
+				if cachedCFRes.EffectiveMode() == tunnel.ModeRelayV1 && authStore.HasLegacyNonE2EEDevices() {
+					cachedCFRes = nil
+				}
+			}
+			if cachedCFRes != nil && strings.TrimSpace(cachedCFRes.Subdomain) != "" && strings.TrimSpace(cachedCFRes.URL) != "" {
+				authHandler.SetCloudEndpoint(cachedCFRes.URL, cachedCFRes.EffectiveMode())
+				authHandler.SetPrimary(cachedCFRes.Subdomain, 443, true)
+				cfDomain = cachedCFRes.URL
+				cfDomainMode = cachedCFRes.EffectiveMode()
+				qrHost = cachedCFRes.Subdomain
+				qrPort = 443
+				qrSSL = true
+				extraHosts = nil
+				if netAddrs.LANIPv4 != "" {
+					extraHosts = append(extraHosts, netAddrs.LANIPv4)
+				}
 			}
 		}
-		if cachedCFRes != nil {
-			authHandler.SetCloudEndpoint(cachedCFRes.URL, cachedCFRes.EffectiveMode())
-			authHandler.SetPrimary(cachedCFRes.Subdomain, 443, true)
-			cfDomain = cachedCFRes.URL
-			cfDomainMode = cachedCFRes.EffectiveMode()
-			qrHost = cachedCFRes.Subdomain
-			qrPort = 443
-			extraHosts = nil
-			if netAddrs.LANIPv4 != "" {
-				extraHosts = append(extraHosts, netAddrs.LANIPv4)
+	}
+	if strings.TrimSpace(*ddnsHost) != "" {
+		if dHost, dPort, dSSL, _, ok := auth.ResolveCustomDomainEndpoint(*ddnsHost, *port, false, nativeTLSPort); ok && dSSL {
+			if cfDomain == "" && customRelayRes == nil {
+				// Promote configured custom HTTPS domain (reverse proxy 443 or native TLS) to startup QR primary
+				// while retaining LAN IPv4 so both same-Wi-Fi and cellular pairing succeed out of the box.
+				qrHost = dHost
+				qrPort = dPort
+				qrSSL = true
+				extraHosts = nil
+				if netAddrs.LANIPv4 != "" && netAddrs.LANIPv4 != qrHost {
+					extraHosts = append(extraHosts, netAddrs.LANIPv4)
+				}
+			} else if !strings.EqualFold(dHost, qrHost) {
+				if dPort != 443 {
+					qrDDNSParam = fmt.Sprintf("%s:%d", dHost, dPort)
+				} else {
+					qrDDNSParam = dHost
+				}
 			}
 		}
 	}
@@ -1230,7 +1290,9 @@ func runGatewayServerOnce(mode gatewayMode, args []string) string {
 		st := cliSup.Status()
 		cliStatus = &st
 	}
+	externalCLIConflictPIDs := insp.ExternalCLIMissingCSRFPIDs()
 	upstreamDesc := formatUpstreamBannerDesc(hubCfg.Headless, insp.Current(), insp.LastFailureReason(), cliStatus)
+	cliConflictNotice := formatCLIConflictBanner(hubCfg.Headless, insp.Current(), insp.LastFailureReason(), cliStatus, externalCLIConflictPIDs)
 
 	lanDisplay := netAddrs.LANIPv4
 	if lanDisplay == "" && qrHost != "127.0.0.1" && !strings.Contains(qrHost, ":") {
@@ -1352,6 +1414,14 @@ func runGatewayServerOnce(mode gatewayMode, args []string) string {
 				"  ➜  Bulut Tüneli: Cloudflare özel HTTPS alan adı etkin (Eşleştirme zorunlu)\n",
 			))
 		}
+	} else if cfCfg.Enabled && cfCfg.Token != "" {
+		fmt.Print(i18n.T5(
+			"  ➜  云端穿透:   自定义 Cloudflare Tunnel Token 已启用（建议同时配置 DDNS_HOST=<你的域名> 或 CF_TUNNEL_DOMAIN 以自动写入配对二维码）\n",
+			"  ➜  雲端穿透:   自訂 Cloudflare Tunnel Token 已啟用（建議同時設定 DDNS_HOST=<你的網域> 或 CF_TUNNEL_DOMAIN 以自動寫入配對 QR Code）\n",
+			"  ➜  Cloud Tunnel: Custom Cloudflare Tunnel token active (set DDNS_HOST or CF_TUNNEL_DOMAIN so pairing QR includes your public domain)\n",
+			"  ➜  クラウドトンネル: カスタム Cloudflare Tunnel Token 稼働中（ペアリング QR に公開ドメインを含めるには DDNS_HOST または CF_TUNNEL_DOMAIN を設定してください）\n",
+			"  ➜  Bulut Tüneli: Özel Cloudflare Tunnel Token etkin (eşleştirme QR koduna genel alan adınızı eklemek için DDNS_HOST veya CF_TUNNEL_DOMAIN ayarlayın)\n",
+		))
 	} else if cfCfg.Enabled {
 		fmt.Print(i18n.T5(
 			"  ➜  云端穿透:   云端专属隧道后台连接中... (强制配对)\n",
@@ -1361,13 +1431,25 @@ func runGatewayServerOnce(mode gatewayMode, args []string) string {
 			"  ➜  Bulut Tüneli: Özel HTTPS bulut tüneli arka planda bağlanıyor... (Eşleştirme zorunlu)\n",
 		))
 	} else if *ddnsHost != "" {
-		fmt.Print(i18n.T5(
-			"  ➜  云端穿透:   DDNS 专属域名已配置 (强制配对)\n",
-			"  ➜  雲端穿透:   DDNS 專屬網域已設定 (強制配對)\n",
-			"  ➜  Cloud Tunnel: DDNS domain configured (Pairing required)\n",
-			"  ➜  クラウドトンネル: DDNS ドメイン設定済み (ペアリング必須)\n",
-			"  ➜  Bulut Tüneli: DDNS alan adı yapılandırıldı (Eşleştirme zorunlu)\n",
-		))
+		_, _, _, resolvedDDNSURL, ok := auth.ResolveCustomDomainEndpoint(*ddnsHost, *port, false, nativeTLSPort)
+		if ok && resolvedDDNSURL != "" {
+			fmt.Print(i18n.Sprintf5(
+				"  ➜  自定义域名: %s (已写入配对二维码，强制配对)\n",
+				"  ➜  自訂網域:   %s (已寫入配對 QR Code，強制配對)\n",
+				"  ➜  Custom URL:   %s (Included in pairing QR, pairing required)\n",
+				"  ➜  カスタムURL:  %s (ペアリング QR に反映済み・ペアリング必須)\n",
+				"  ➜  Özel URL:     %s (Eşleştirme QR koduna eklendi, eşleştirme zorunlu)\n",
+				resolvedDDNSURL,
+			))
+		} else {
+			fmt.Print(i18n.T5(
+				"  ➜  云端穿透:   DDNS 专属域名已配置 (强制配对)\n",
+				"  ➜  雲端穿透:   DDNS 專屬網域已設定 (強制配對)\n",
+				"  ➜  Cloud Tunnel: DDNS domain configured (Pairing required)\n",
+				"  ➜  クラウドトンネル: DDNS ドメイン設定済み (ペアリング必須)\n",
+				"  ➜  Bulut Tüneli: DDNS alan adı yapılandırıldı (Eşleştirme zorunlu)\n",
+			))
+		}
 	}
 	var secFlags []string
 	if forceE2EE {
@@ -1501,6 +1583,9 @@ func runGatewayServerOnce(mode gatewayMode, args []string) string {
 		))
 	}
 	fmt.Println("  --------------------------------------------------")
+	if cliConflictNotice != "" {
+		fmt.Print(cliConflictNotice)
+	}
 
 	shouldPrintQR := false
 	if qrExplicitlySet {
@@ -1517,7 +1602,20 @@ func runGatewayServerOnce(mode gatewayMode, args []string) string {
 	printedInitialQR := false
 	if shouldPrintQR {
 		if initialSession, err := pairingMgr.GenerateSession(5 * time.Minute); err == nil {
-			auth.PrintPairingQRCode(qrHost, qrPort, initialSession.Code, cfDomain != "", extraHosts...)
+			if qrSSL && (*port != 58900 || qrDDNSParam != "") {
+				uri := auth.GenerateMultiHostPairingURI(auth.MultiHostPairingParams{
+					PrimaryHost: qrHost,
+					Port:        qrPort,
+					Code:        initialSession.Code,
+					SSL:         qrSSL,
+					LANHost:     qrLANHost,
+					LANPort:     *port,
+					DDNSHost:    qrDDNSParam,
+				})
+				auth.PrintRawPairingQRCode(initialSession.Code, uri)
+			} else {
+				auth.PrintPairingQRCode(qrHost, qrPort, initialSession.Code, qrSSL, extraHosts...)
+			}
 			printedInitialQR = true
 		} else {
 			slog.Warn(i18n.T5(
@@ -1874,8 +1972,18 @@ func runGatewayServerOnce(mode gatewayMode, args []string) string {
 			activeTunnel = prov
 			cfMu.Unlock()
 
-			authHandler.SetCloudEndpoint(prov.PublicURL(), prov.Mode())
-			authHandler.SetPrimary(prov.Subdomain(), 443, true)
+			if pubURL := strings.TrimSpace(prov.PublicURL()); pubURL != "" {
+				if sub := strings.TrimSpace(prov.Subdomain()); sub != "" {
+					pubPort := 443
+					if parsedPub, pErr := url.Parse(pubURL); pErr == nil && parsedPub.Port() != "" {
+						if pNum, convErr := strconv.Atoi(parsedPub.Port()); convErr == nil && pNum > 0 {
+							pubPort = pNum
+						}
+					}
+					authHandler.SetCloudEndpoint(pubURL, prov.Mode())
+					authHandler.SetPrimary(sub, pubPort, true)
+				}
+			}
 			if poolProv, ok := prov.(*relay.PoolProvider); ok && cfgCopy.Token == "" {
 				activeNode := poolProv.ActiveNode()
 				_ = tunnel.UpdateCachedRelayPool(&activeNode, cfRes.RelayNodes, cfRes)
@@ -2128,6 +2236,52 @@ func runGatewayServerOnce(mode gatewayMode, args []string) string {
 	return restartBinaryPath
 }
 
+func formatPIDList(pids []int) string {
+	if len(pids) == 0 {
+		return ""
+	}
+	parts := make([]string, 0, len(pids))
+	for _, pid := range pids {
+		if pid > 0 {
+			parts = append(parts, strconv.Itoa(pid))
+		}
+	}
+	return strings.Join(parts, ", ")
+}
+
+func mergeExternalConflictPIDs(cur *inspector.InstanceInfo, cliStatus *inspector.CLISupervisorStatus, extra []int) []int {
+	seen := make(map[int]struct{})
+	excludePID := 0
+	if cur != nil && cur.IsHealthy && cur.PID > 0 {
+		excludePID = cur.PID
+	}
+	managedPID := 0
+	if cliStatus != nil && cliStatus.PID > 0 {
+		managedPID = cliStatus.PID
+	}
+	addAll := func(in []int) {
+		for _, pid := range in {
+			if pid <= 0 || pid == excludePID || pid == managedPID {
+				continue
+			}
+			seen[pid] = struct{}{}
+		}
+	}
+	if cliStatus != nil {
+		addAll(cliStatus.ExternalConflictPIDs)
+	}
+	addAll(extra)
+	if len(seen) == 0 {
+		return nil
+	}
+	out := make([]int, 0, len(seen))
+	for pid := range seen {
+		out = append(out, pid)
+	}
+	sort.Ints(out)
+	return out
+}
+
 func formatUpstreamBannerDesc(headless bool, cur *inspector.InstanceInfo, reason string, cliStatus *inspector.CLISupervisorStatus) string {
 	if headless {
 		return i18n.T5(
@@ -2140,6 +2294,16 @@ func formatUpstreamBannerDesc(headless bool, cur *inspector.InstanceInfo, reason
 	}
 	if cur != nil && cur.IsHealthy {
 		if cliStatus != nil && cliStatus.PID > 0 && cur.PID == cliStatus.PID {
+			if conflictPIDs := mergeExternalConflictPIDs(cur, cliStatus, nil); len(conflictPIDs) > 0 {
+				return i18n.Sprintf5(
+					"已连接 (PID %d, 端口 %d, 托管 CLI | ⚠️ 外部存在无 Token agy PID %s，双进程可能分脑)",
+					"已連線 (PID %d, 連接埠 %d, 託管 CLI | ⚠️ 外部存在無 Token agy PID %s，雙行程可能分腦)",
+					"Connected (PID %d, Port %d, Managed CLI | ⚠️ external agy PID %s missing --csrf_token; split-brain risk)",
+					"接続済み (PID %d, ポート %d, 管理 CLI | ⚠️ 外部に Token なし agy PID %s が存在・二重起動の競合リスク)",
+					"Bağlandı (PID %d, Port %d, Yönetilen CLI | ⚠️ harici --csrf_token'siz agy PID %s var; çift süreç riski)",
+					cur.PID, cur.Port, formatPIDList(conflictPIDs),
+				)
+			}
 			return i18n.Sprintf5(
 				"已连接 (PID %d, 端口 %d, 托管 CLI)",
 				"已連線 (PID %d, 連接埠 %d, 託管 CLI)",
@@ -2169,6 +2333,16 @@ func formatUpstreamBannerDesc(headless bool, cur *inspector.InstanceInfo, reason
 				"agy CLI bulunamadı (agy'yi kurun veya .env içinde MGY_CLI_BINARY ayarlayın)",
 			)
 		case inspector.CLISupervisorStarting, inspector.CLISupervisorRunning:
+			if conflictPIDs := mergeExternalConflictPIDs(cur, cliStatus, nil); len(conflictPIDs) > 0 {
+				return i18n.Sprintf5(
+					"托管 Antigravity CLI (agy) 启动连接中... (⚠️ 检测到外部无 Token agy PID %s，双进程可能分脑)",
+					"託管 Antigravity CLI (agy) 啟動連線中... (⚠️ 偵測到外部無 Token agy PID %s，雙行程可能分腦)",
+					"Managed Antigravity CLI (agy) starting... (⚠️ external agy PID %s missing --csrf_token; split-brain risk)",
+					"管理 Antigravity CLI (agy) を起動中... (⚠️ 外部に Token なし agy PID %s を検出・二重起動リスク)",
+					"Yönetilen Antigravity CLI (agy) başlatılıyor... (⚠️ harici --csrf_token'siz agy PID %s algılandı; çift süreç riski)",
+					formatPIDList(conflictPIDs),
+				)
+			}
 			return i18n.T5(
 				"托管 Antigravity CLI (agy) 启动连接中...",
 				"託管 Antigravity CLI (agy) 啟動連線中...",
@@ -2181,11 +2355,11 @@ func formatUpstreamBannerDesc(headless bool, cur *inspector.InstanceInfo, reason
 	switch reason {
 	case inspector.ReasonCLIMissingCSRF:
 		return i18n.T5(
-			"检测到 agy 未生成 daemon 文件且缺少 --csrf_token（建议运行 mgy -cli 或在 .env 配置 MGY_AUTO_START_CLI=1）",
-			"偵測到 agy 未產生 daemon 檔案且缺少 --csrf_token（建議執行 mgy -cli 或在 .env 設定 MGY_AUTO_START_CLI=1）",
-			"agy running without daemon files or --csrf_token (use `mgy -cli` or set MGY_AUTO_START_CLI=1 in .env)",
-			"agy が daemon ファイルや --csrf_token なしで実行中です（`mgy -cli` または .env の MGY_AUTO_START_CLI=1 を推奨）",
-			"agy daemon dosyaları veya --csrf_token olmadan çalışıyor (`mgy -cli` kullanın veya .env içinde MGY_AUTO_START_CLI=1 ayarlayın)",
+			"检测到外部 agy 未生成 daemon 文件且缺少 --csrf_token（请二选一避免双开：先停旧 agy 再用 mgy -cli / MGY_AUTO_START_CLI=1，或外部带随机 --csrf_token 启动）",
+			"偵測到外部 agy 未產生 daemon 檔案且缺少 --csrf_token（請二選一避免雙開：先停舊 agy 再用 mgy -cli / MGY_AUTO_START_CLI=1，或外部帶隨機 --csrf_token 啟動）",
+			"External agy running without daemon files or --csrf_token (pick one: stop old agy before `mgy -cli` / MGY_AUTO_START_CLI=1, or start external agy with a random --csrf_token)",
+			"外部 agy が daemon ファイルや --csrf_token なしで実行中です（旧 agy を停止後に `mgy -cli` / MGY_AUTO_START_CLI=1、または外部 agy をランダム --csrf_token 付きで起動）",
+			"Harici agy daemon dosyaları veya --csrf_token olmadan çalışıyor (eski agy'yi durdurup `mgy -cli` / MGY_AUTO_START_CLI=1 kullanın veya rastgele --csrf_token ile başlatın)",
 		)
 	case inspector.ReasonLSAccessDenied:
 		return i18n.T5(
@@ -2203,6 +2377,96 @@ func formatUpstreamBannerDesc(headless bool, cur *inspector.InstanceInfo, reason
 		"Antigravity の起動を待機中...",
 		"Antigravity bekleniyor...",
 	)
+}
+
+func formatCLIConflictBanner(headless bool, cur *inspector.InstanceInfo, reason string, cliStatus *inspector.CLISupervisorStatus, externalConflictPIDs []int) string {
+	if headless {
+		return ""
+	}
+	conflictPIDs := mergeExternalConflictPIDs(cur, cliStatus, externalConflictPIDs)
+	isManagedActive := cliStatus != nil && (cliStatus.State == inspector.CLISupervisorRunning || cliStatus.State == inspector.CLISupervisorStarting)
+
+	if isManagedActive && len(conflictPIDs) > 0 {
+		extStr := formatPIDList(conflictPIDs)
+		managedPIDStr := strconv.Itoa(cliStatus.PID)
+		if cliStatus.PID <= 0 {
+			managedPIDStr = "starting"
+		}
+		return i18n.Sprintf5(
+			"  ⚠️  [双进程分脑警告] 检测到外部无 --csrf_token 的 agy (PID %s) 与 mgy 托管 agy (PID %s) 同时运行！\n"+
+				"      两个进程共用 ~/.gemini/antigravity-cli/ 但内存状态隔离，可能导致手机端与官方 Remote Control 网页端会话不同步，并额外占用内存。\n"+
+				"      请按需二选一（详见 docs/agy_cli_guide.md）：\n"+
+				"        • 方案 A（mgy 唯一托管，最省事）：停掉外部旧 agy 服务（如 systemctl --user disable --now <service> 或 agy remote-control stop），仅保留 mgy 托管进程\n"+
+				"        • 方案 B（外部独立托管，升级/重启 mgy 不断连）：由 systemd 等外部服务传入随机 --csrf_token 运行唯一 agy，并在 ~/.multigravity/.env 设为 MGY_PREFER_TARGET=cli 与 MGY_AUTO_START_CLI=0\n"+
+				"  --------------------------------------------------\n",
+			"  ⚠️  [雙行程分腦警告] 偵測到外部無 --csrf_token 的 agy (PID %s) 與 mgy 託管 agy (PID %s) 同時執行！\n"+
+				"      兩個行程共用 ~/.gemini/antigravity-cli/ 但記憶體狀態隔離，可能導致手機端與官方 Remote Control 網頁端對話不同步，並額外佔用記憶體。\n"+
+				"      請按需二選一（詳見 docs/agy_cli_guide_zh_hant.md）：\n"+
+				"        • 方案 A（mgy 唯一託管，最省事）：停掉外部舊 agy 服務（如 systemctl --user disable --now <service> 或 agy remote-control stop），僅保留 mgy 託管行程\n"+
+				"        • 方案 B（外部獨立託管，升級/重啟 mgy 不斷線）：由 systemd 等外部服務傳入隨機 --csrf_token 執行唯一 agy，並在 ~/.multigravity/.env 設為 MGY_PREFER_TARGET=cli 與 MGY_AUTO_START_CLI=0\n"+
+				"  --------------------------------------------------\n",
+			"  ⚠️  [Split-Brain Warning] External agy without --csrf_token (PID %s) and mgy-managed agy (PID %s) are both running!\n"+
+				"      Both processes share ~/.gemini/antigravity-cli/ on disk with separate in-memory state, causing mobile vs. official Remote Control web desync and extra RAM usage.\n"+
+				"      Choose one ownership model (see docs/agy_cli_guide_en.md):\n"+
+				"        • Option A (mgy-managed, simplest): stop the old external agy service (e.g. systemctl --user disable --now <service> or agy remote-control stop) and keep only mgy's managed process\n"+
+				"        • Option B (externally managed, survives mgy upgrades/restarts): run a single agy with a random --csrf_token via systemd/service, and set MGY_PREFER_TARGET=cli + MGY_AUTO_START_CLI=0 in ~/.multigravity/.env\n"+
+				"  --------------------------------------------------\n",
+			"  ⚠️  [二重起動・状態競合の警告] --csrf_token なしの外部 agy (PID %s) と mgy 管理の agy (PID %s) が同時に稼働しています！\n"+
+				"      2 つのプロセスが ~/.gemini/antigravity-cli/ を共有しつつメモリ状態が分離するため、モバイルと公式 Remote Control Web 間で同期ズレや余分なメモリ消費が発生します。\n"+
+				"      運用方式をどちらか 1 つに統一してください（詳細: docs/agy_cli_guide_ja.md）：\n"+
+				"        • 方式 A（mgy 単独管理・最も手軽）: 外部の旧 agy サービスを停止（例: systemctl --user disable --now <service> / agy remote-control stop）し、mgy 管理プロセスのみを残す\n"+
+				"        • 方式 B（外部サービス単独管理・mgy 更新/再起動でも切断されない）: systemd 等からランダムな --csrf_token 付きで単一の agy を起動し、~/.multigravity/.env に MGY_PREFER_TARGET=cli と MGY_AUTO_START_CLI=0 を設定\n"+
+				"  --------------------------------------------------\n",
+			"  ⚠️  [Çift Süreç Ayrışma Uyarısı] --csrf_token içermeyen harici agy (PID %s) ile mgy yönetimli agy (PID %s) aynı anda çalışıyor!\n"+
+				"      İki süreç diskte ~/.gemini/antigravity-cli/ dizinini paylaşıp bellekte ayrı durum tutar; mobil ve resmi Remote Control web arasında senkronizasyon bozulabilir ve ek RAM tüketilir.\n"+
+				"      Lütfen tek bir yönetim stratejisi seçin (bkz. docs/agy_cli_guide_tr.md):\n"+
+				"        • Seçenek A (yalnızca mgy yönetimi, en kolay): eski harici agy servisini durdurun (örn. systemctl --user disable --now <service> veya agy remote-control stop) ve sadece mgy yönetimli süreci bırakın\n"+
+				"        • Seçenek B (harici servis yönetimi, mgy güncelleme/yeniden başlatmada oturum kesilmez): systemd vb. ile rastgele --csrf_token vererek tek bir agy çalıştırın ve ~/.multigravity/.env içine MGY_PREFER_TARGET=cli ile MGY_AUTO_START_CLI=0 yazın\n"+
+				"  --------------------------------------------------\n",
+			extStr, managedPIDStr,
+		)
+	}
+
+	if reason == inspector.ReasonCLIMissingCSRF {
+		pidTag := ""
+		if len(conflictPIDs) > 0 {
+			pidTag = " (PID " + formatPIDList(conflictPIDs) + ")"
+		}
+		return i18n.Sprintf5(
+			"  ⚠️  [Antigravity CLI 防双进程分脑引导] 检测到外部 agy%s 未传入 --csrf_token，mgy 无法直接复用。\n"+
+				"      注意：若未停掉旧进程就直接开启 MGY_AUTO_START_CLI=1，mgy 会再拉起第 2 个 agy，导致手机端与官方网页端会话不同步。\n"+
+				"      请按需二选一（详见 docs/agy_cli_guide.md）：\n"+
+				"        • 方案 A（mgy 唯一托管，最省事）：先停掉外部旧 agy 服务，再配置 MGY_AUTO_START_CLI=1（或运行 mgy -cli）\n"+
+				"        • 方案 B（外部独立托管，重启/升级 mgy 不断连）：由 systemd 等传入随机 --csrf_token 启动唯一 agy，并配置 MGY_PREFER_TARGET=cli 与 MGY_AUTO_START_CLI=0\n"+
+				"  --------------------------------------------------\n",
+			"  ⚠️  [Antigravity CLI 防雙行程分腦引導] 偵測到外部 agy%s 未傳入 --csrf_token，mgy 無法直接複用。\n"+
+				"      注意：若未停掉舊行程就直接開啟 MGY_AUTO_START_CLI=1，mgy 會再拉起第 2 個 agy，導致手機端與官方網頁端對話不同步。\n"+
+				"      請按需二選一（詳見 docs/agy_cli_guide_zh_hant.md）：\n"+
+				"        • 方案 A（mgy 唯一託管，最省事）：先停掉外部舊 agy 服務，再設定 MGY_AUTO_START_CLI=1（或執行 mgy -cli）\n"+
+				"        • 方案 B（外部獨立託管，重啟/升級 mgy 不斷線）：由 systemd 等傳入隨機 --csrf_token 啟動唯一 agy，並設定 MGY_PREFER_TARGET=cli 與 MGY_AUTO_START_CLI=0\n"+
+				"  --------------------------------------------------\n",
+			"  ⚠️  [Antigravity CLI Split-Brain Prevention] External agy%s is running without --csrf_token, so mgy cannot reuse it.\n"+
+				"      Note: enabling MGY_AUTO_START_CLI=1 without stopping the old process will launch a 2nd agy and desync mobile vs. official web sessions.\n"+
+				"      Choose one ownership model (see docs/agy_cli_guide_en.md):\n"+
+				"        • Option A (mgy-managed, simplest): stop the old external agy service first, then enable MGY_AUTO_START_CLI=1 (or run `mgy -cli`)\n"+
+				"        • Option B (externally managed, survives mgy upgrades/restarts): start a single external agy with a random --csrf_token (e.g. systemd) and set MGY_PREFER_TARGET=cli + MGY_AUTO_START_CLI=0\n"+
+				"  --------------------------------------------------\n",
+			"  ⚠️  [Antigravity CLI 二重起動防止ガイド] 外部 agy%s が --csrf_token なしで稼働しており、mgy から直接再利用できません。\n"+
+				"      注意: 旧プロセスを止めずに MGY_AUTO_START_CLI=1 を有効にすると 2 つ目の agy が起動し、モバイルと公式 Web 間で同期ズレが発生します。\n"+
+				"      運用方式をどちらか 1 つ選択してください（詳細: docs/agy_cli_guide_ja.md）：\n"+
+				"        • 方式 A（mgy 単独管理・最も手軽）: まず外部の旧 agy サービスを停止してから MGY_AUTO_START_CLI=1（または `mgy -cli`）を使用\n"+
+				"        • 方式 B（外部サービス単独管理・mgy 更新/再起動でも切断されない）: systemd 等でランダムな --csrf_token 付き単一 agy を起動し、MGY_PREFER_TARGET=cli と MGY_AUTO_START_CLI=0 を設定\n"+
+				"  --------------------------------------------------\n",
+			"  ⚠️  [Antigravity CLI Çift Süreç Önleme Rehberi] Harici agy%s --csrf_token olmadan çalışıyor; mgy bunu doğrudan yeniden kullanamaz.\n"+
+				"      Dikkat: eski süreci durdurmadan MGY_AUTO_START_CLI=1 açarsanız 2. bir agy başlatılır ve mobil ile resmi web oturumları senkronize olmaz.\n"+
+				"      Lütfen bir yönetim modeli seçin (bkz. docs/agy_cli_guide_tr.md):\n"+
+				"        • Seçenek A (yalnızca mgy yönetimi, en kolay): önce eski harici agy servisini durdurun, ardından MGY_AUTO_START_CLI=1 ayarlayın (veya `mgy -cli` çalıştırın)\n"+
+				"        • Seçenek B (harici servis yönetimi, mgy güncelleme/yeniden başlatmada kesinti olmaz): systemd vb. ile rastgele --csrf_token vererek tek bir agy çalıştırın ve MGY_PREFER_TARGET=cli + MGY_AUTO_START_CLI=0 ayarlayın\n"+
+				"  --------------------------------------------------\n",
+			pidTag,
+		)
+	}
+	return ""
 }
 
 func runVersionCmd() {
@@ -2243,7 +2507,7 @@ func runHelpCmd() {
   -ddns <域名/IP>         公网 DDNS 域名或固定 IP 地址
   -trust-lan=<true|false> 是否信任局域网免配对访问 (默认: false, 环境变量: MULTIGRAVITY_TRUST_LAN)
   -prevent-sleep=<bool>   仅在活跃任务期阻止宿主机空闲休眠 (默认: true, 环境变量: MGY_PREVENT_SLEEP)
-  -lang <zh|zh-Hant|en|ja|tr> 界面与终端语言 (默认: 自适应系统语言, 环境变量: MGY_LANG)
+  -lang <zh|zh-Hant|en|ja|tr|vi|ko|pt-BR> 界面与终端语言 (默认: 自适应系统语言, 环境变量: MGY_LANG)
   -log-file <文件路径>    追加写入运行日志并自动按 10MB 轮转 (环境变量: MULTIGRAVITY_LOG_FILE)
   -cli                    自动托管启动 Antigravity CLI (agy --csrf_token=<随机UUID> remote-control serve, 环境变量: MGY_AUTO_START_CLI=1)
 `, Version)
@@ -2280,7 +2544,7 @@ func runHelpCmd() {
   -ddns <網域/IP>             公網 DDNS 網域或固定 IP 位址
   -trust-lan=<true|false>     是否信任區域網路免配對存取 (預設: false, 環境變數: MULTIGRAVITY_TRUST_LAN)
   -prevent-sleep=<bool>       僅在活躍任務期間防止主機閒置休眠 (預設: true, 環境變數: MGY_PREVENT_SLEEP)
-  -lang <zh|zh-Hant|en|ja|tr> 介面與終端機語言 (預設: 自動偵測系統語言, 環境變數: MGY_LANG)
+  -lang <zh|zh-Hant|en|ja|tr|vi|ko|pt-BR> 介面與終端機語言 (預設: 自動偵測系統語言, 環境變數: MGY_LANG)
   -log-file <檔案路徑>        附加寫入執行日誌並自動按 10MB 輪替 (環境變數: MULTIGRAVITY_LOG_FILE)
   -cli                        自動託管啟動 Antigravity CLI (agy --csrf_token=<隨機UUID> remote-control serve, 環境變數: MGY_AUTO_START_CLI=1)
 `, Version)
@@ -2317,7 +2581,7 @@ func runHelpCmd() {
   -ddns <ドメイン/IP>         公開 DDNS ドメインまたは固定 IP
   -trust-lan=<true|false>     LAN アクセスをペアリング不要で信頼 (既定: false, 環境変数: MULTIGRAVITY_TRUST_LAN)
   -prevent-sleep=<bool>       タスク実行中のみホストのスリープを防止 (既定: true, 環境変数: MGY_PREVENT_SLEEP)
-  -lang <zh|zh-Hant|en|ja|tr> 表示およびターミナル言語 (既定: システムロケール自動検出, 環境変数: MGY_LANG)
+  -lang <zh|zh-Hant|en|ja|tr|vi|ko|pt-BR> 表示およびターミナル言語 (既定: システムロケール自動検出, 環境変数: MGY_LANG)
   -log-file <ファイルパス>    実行ログを追記出力し 10MB ごとに自動ローテーション (環境変数: MULTIGRAVITY_LOG_FILE)
   -cli                        Antigravity CLI (agy --csrf_token=<ランダムUUID> remote-control serve) を自動起動・管理 (環境変数: MGY_AUTO_START_CLI=1)
 `, Version)
@@ -2354,7 +2618,7 @@ Gateway Başlatma Bayrakları (mgy veya mgy run için):
   -ddns <alan-adı/IP>         Genel DDNS alan adı veya sabit IP adresi
   -trust-lan=<true|false>     Eşleştirme kodu olmadan yerel ağ erişimine güven (varsayılan: false, ortam: MULTIGRAVITY_TRUST_LAN)
   -prevent-sleep=<bool>       Yalnızca görevler çalışırken bilgisayarın uyku moduna geçmesini engelle (varsayılan: true, ortam: MGY_PREVENT_SLEEP)
-  -lang <zh|zh-Hant|en|ja|tr> Arayüz ve terminal dili (varsayılan: sistem dilini otomatik algıla, ortam: MGY_LANG)
+  -lang <zh|zh-Hant|en|ja|tr|vi|ko|pt-BR> Arayüz ve terminal dili (varsayılan: sistem dilini otomatik algıla, ortam: MGY_LANG)
   -log-file <dosya-yolu>      Çalışma günlüklerini otomatik 10MB döndürme ile dosyaya ekle (ortam: MULTIGRAVITY_LOG_FILE)
   -cli                        Antigravity CLI'yi otomatik başlat ve yönet (agy --csrf_token=<rastgele-uuid> remote-control serve, ortam: MGY_AUTO_START_CLI=1)
 `, Version)
@@ -2391,7 +2655,7 @@ Gateway Startup Flags (for mgy or mgy run):
   -ddns <domain/IP>           Public DDNS domain or fixed IP address
   -trust-lan=<true|false>     Trust LAN access without pairing code (default: false, env: MULTIGRAVITY_TRUST_LAN)
   -prevent-sleep=<bool>       Prevent host idle sleep only while tasks run (default: true, env: MGY_PREVENT_SLEEP)
-  -lang <zh|zh-Hant|en|ja|tr> Interface and terminal language (default: auto-detect system locale, env: MGY_LANG)
+  -lang <zh|zh-Hant|en|ja|tr|vi|ko|pt-BR> Interface and terminal language (default: auto-detect system locale, env: MGY_LANG)
   -log-file <file-path>       Append runtime logs with automatic 10MB rotation (env: MULTIGRAVITY_LOG_FILE)
   -cli                        Auto-launch & supervise Antigravity CLI (agy --csrf_token=<random-uuid> remote-control serve, env: MGY_AUTO_START_CLI=1)
 `, Version)
@@ -3620,8 +3884,8 @@ func buildRouterWithOptions(
 		}
 
 		// Embedded web files for mobile PWA
-		if path == "/style.css" || strings.HasPrefix(path, "/js/") || path == "/mermaid.min.js" ||
-			path == "/manifest.json" || path == "/manifest-en.json" || path == "/manifest-ja.json" || path == "/manifest-zh-hant.json" || path == "/manifest-tr.json" || path == "/sw.js" || path == "/favicon.ico" || strings.HasPrefix(path, "/icons/") {
+		if path == "/style.css" || strings.HasPrefix(path, "/js/") || strings.HasPrefix(path, "/i18n/") || path == "/mermaid.min.js" ||
+			path == "/manifest.json" || path == "/manifest-en.json" || path == "/manifest-ja.json" || path == "/manifest-zh-hant.json" || path == "/manifest-tr.json" || path == "/manifest-vi.json" || path == "/manifest-ko.json" || path == "/manifest-pt-br.json" || path == "/sw.js" || path == "/favicon.ico" || strings.HasPrefix(path, "/icons/") {
 			webHandler.ServeHTTP(w, r)
 			return
 		}

@@ -245,6 +245,10 @@ public final class AppSettings {
     private let showConversationBranchBadgeKey = "antigravity.show_conversation_branch_badge"
     private let useFloatingOverviewHubKey = "antigravity.use_floating_overview_hub"
     private let useGlassAttachmentPopoverKey = "antigravity.use_glass_attachment_popover"
+    private let useFloatingComposerKey = "antigravity.use_floating_composer"
+    private let managedQueueMergeEnabledKey = "antigravity.managed_queue_merge_enabled"
+    private let cacheRetentionDaysKey = "antigravity.cache_retention_days"
+    private let mediaCacheMaxMBKey = "antigravity.media_cache_max_mb"
 
     /// 首页工作区工作台模式（工作区折叠分组 + 顶部工具胶囊 + 左侧工作区抽屉 + 长按拖动排序；本机偏好，默认开启）
     public var groupConversationsByWorkspace: Bool {
@@ -278,6 +282,44 @@ public final class AppSettings {
     public var useGlassAttachmentPopover: Bool {
         didSet {
             UserDefaults.standard.set(useGlassAttachmentPopover, forKey: useGlassAttachmentPopoverKey)
+        }
+    }
+
+    /// 工作台子选项：底部 24pt 圆角悬浮输入框（默认关闭，仅由用户手动开启，开启后在待确认/异常态提供「忽略」按钮）
+    public var useFloatingComposer: Bool {
+        didSet {
+            UserDefaults.standard.set(useFloatingComposer, forKey: useFloatingComposerKey)
+        }
+    }
+
+    /// 界面显示子选项：队列合并发送（默认关闭保持经典上游直通队列，开启后与网关 /gateway/queue-mode 同步）
+    public var managedQueueMergeEnabled: Bool {
+        didSet {
+            UserDefaults.standard.set(managedQueueMergeEnabled, forKey: managedQueueMergeEnabledKey)
+        }
+    }
+
+    /// 本地历史消息与发送媒体滚动缓存保留天数（默认 2 天，可设 1/2/3/7/14/30 天）
+    public var cacheRetentionDays: Int {
+        didSet {
+            let clamped = max(1, min(30, cacheRetentionDays))
+            if clamped != cacheRetentionDays {
+                cacheRetentionDays = clamped
+                return
+            }
+            UserDefaults.standard.set(clamped, forKey: cacheRetentionDaysKey)
+        }
+    }
+
+    /// 本地图片与视频缓存空间上限（MB，默认 1024 MB = 1 GB，按最久未访问滚动清理）
+    public var mediaCacheMaxMB: Int {
+        didSet {
+            let clamped = max(100, min(4096, mediaCacheMaxMB))
+            if clamped != mediaCacheMaxMB {
+                mediaCacheMaxMB = clamped
+                return
+            }
+            UserDefaults.standard.set(clamped, forKey: mediaCacheMaxMBKey)
         }
     }
 
@@ -549,10 +591,19 @@ public final class AppSettings {
         if low == "tr" || low.hasPrefix("tr-") {
             return "tr"
         }
+        if low == "vi" || low.hasPrefix("vi-") {
+            return "vi"
+        }
+        if low == "ko" || low.hasPrefix("ko-") {
+            return "ko"
+        }
+        if low == "pt" || low.hasPrefix("pt-") {
+            return "pt-BR"
+        }
         return "system"
     }
 
-    /// 跨端漫游应用语言偏好："system" | "zh-CN" | "zh-Hant" | "en" | "ja" | "tr"（与 Gateway / Web / Android 对齐）
+    /// 跨端漫游应用语言偏好："system" | "zh-CN" | "zh-Hant" | "en" | "ja" | "tr" | "vi" | "ko" | "pt-BR"（与 Gateway / Web / Android 对齐）
     public var appLanguage: String {
         didSet {
             let normalized = Self.normalizeAppLanguage(appLanguage)
@@ -1079,20 +1130,19 @@ public final class AppSettings {
     public var serverURL: URL? {
         if isDemoMode { return DemoGateway.baseURL }
         let isDirectWifi = NetworkStatus.shared.isDirectWifi
-        let isVpnActive = NetworkStatus.shared.isVpnActive
         
         if !isDirectWifi {
             // Cellular / non-direct-Wi-Fi mode:
-            // - Plain cellular (no VPN): strictly avoid LAN-only addresses (RFC1918 / .local) to prevent timeouts.
-            // - Cellular + active VPN (e.g. Tailscale Subnet Router / WireGuard): allow LAN-only addresses ONLY
-            //   after `/healthz` has verified reachability under the current VPN path, so ordinary proxy VPNs
-            //   (Clash/Shadowrocket) never stall on unreachable LAN IPs.
+            // - Plain cellular (no VPN): strictly avoid unverified LAN-only addresses (RFC1918 / .local).
+            // - Cellular + active VPN (e.g. Tailscale Subnet Router / WireGuard) or explicitly verified LAN
+            //   (e.g. travel router running Tailscale): allow LAN-only addresses ONLY after `/healthz` +
+            //   `gateway_id` verified reachability under the current path (cleared on any network change).
             // - Tailscale virtual IPs (100.64/10, *.ts.net) and public hosts are always allowed in any slot.
             func canUseOnCellular(_ raw: String, url: URL) -> Bool {
                 if !NetworkTransport.isLanOnlyHost(url.host ?? "") {
                     return true
                 }
-                return isVpnActive && NetworkStatus.shared.isVerifiedLanEndpoint(raw)
+                return NetworkStatus.shared.isVerifiedLanEndpoint(raw)
             }
 
             // Priority 1: Dynamic activeServerURL (if non-LAN or VPN-verified LAN)
@@ -1628,6 +1678,12 @@ public final class AppSettings {
         self.useGlassAttachmentPopover = defaults.object(forKey: useGlassAttachmentPopoverKey) == nil
             ? true
             : defaults.bool(forKey: useGlassAttachmentPopoverKey)
+        self.useFloatingComposer = defaults.bool(forKey: useFloatingComposerKey)
+        self.managedQueueMergeEnabled = defaults.bool(forKey: managedQueueMergeEnabledKey)
+        let savedRetention = defaults.integer(forKey: cacheRetentionDaysKey)
+        self.cacheRetentionDays = (savedRetention >= 1 && savedRetention <= 30) ? savedRetention : 2
+        let savedMediaCap = defaults.integer(forKey: mediaCacheMaxMBKey)
+        self.mediaCacheMaxMB = (savedMediaCap >= 100 && savedMediaCap <= 4096) ? savedMediaCap : 1024
         syncWidgetConfiguration(reloadWidget: false)
     }
 }

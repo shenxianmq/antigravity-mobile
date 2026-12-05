@@ -14,6 +14,7 @@ public struct ChatView: View {
     /// 进入子代理等子页面再返回时，保持原滚动位置，不重新对齐到底部。
     @State var preserveScrollOnReturn = false
     @State var scrollHUD: ChatScrollHUDState
+    @State var stickyCollapseTracker = ChatStickyCollapseTracker()
     @State var currentViewportHeight: CGFloat = 0
     /// 锁定当前会话列表容器类型（VStack vs LazyVStack），避免流式跨过阈值瞬间整棵子树与 WKWebView 被销毁重建。
     @State var useLazyMessagesStack = false
@@ -27,12 +28,15 @@ public struct ChatView: View {
     @State var showOtherSessionRecordingAlert = false
     @State var showSendQueuedNowConfirmAlert = false
     @State var queuedItemToSendNow: QueuedMessageItem? = nil
+    @State var pendingSendAllMergedConfirm = false
     @ObservedObject var audioRecorder = AudioRecorderManager.shared
     @ObservedObject var voiceCall = VoiceCallManager.shared
     @State var dictationManager = AudioDictationManager()
     @State var narrationPlayer = NarrationAudioPlayer()
     @State var showVoiceTroubleshootBubble = false
     @State var previewDraftGallery: ImageGalleryData? = nil
+    @State var previewVideoItem: DraftVideoPreviewItem? = nil
+    @State var settledMessageIds: Set<String>? = nil
     @State var showAttachmentSheet = false
     @State var showNavigatorSheet = false
     @State var isOverviewHubExpanded = false
@@ -282,6 +286,13 @@ public struct ChatView: View {
         )
     }
 
+    var showsCollapsedFloatingActivityPill: Bool {
+        AppSettings.shared.useFloatingOverviewHub
+            && !isInputExpanded
+            && !(showVoiceTroubleshootBubble && !voiceCall.isInCall)
+            && (!viewModel.runningTasks.isEmpty || viewModel.subagents.contains(where: \.isRunning))
+    }
+
     @ViewBuilder
     private var rootChatLayout: some View {
         ZStack(alignment: .top) {
@@ -307,6 +318,7 @@ public struct ChatView: View {
                             .zIndex(2)
                         }
                         contentArea
+                            .environment(\.stepPlanCascadeId, viewModel.cascadeId)
                             .clipped()
                         errorBanner
                         floatingCards
@@ -325,6 +337,13 @@ public struct ChatView: View {
                 .overlay(alignment: .topTrailing) {
                     if AppSettings.shared.useFloatingOverviewHub {
                         floatingActivityHub
+                            .padding(.top, viewModel.swarmBrief?.active == true ? 46 : 0)
+                            .zIndex(isOverviewHubExpanded ? 60 : 45)
+                    }
+                }
+                .onChange(of: isInputExpanded) { _, expanded in
+                    if expanded {
+                        isOverviewHubExpanded = false
                     }
                 }
                 .onGeometryChange(for: CGFloat.self) { proxy in
@@ -347,6 +366,7 @@ public struct ChatView: View {
                     )
                 } else {
                     inputBar
+                        .layoutPriority(1)
                         .zIndex(20)
                 }
             }
@@ -458,9 +478,19 @@ public struct ChatView: View {
             }
 
             if showAttachmentSheet && AppSettings.shared.useGlassAttachmentPopover {
+                let attachmentPopoverBottomOffset: CGFloat = {
+                    if isInputExpanded {
+                        return max(chatBottomPadding + 56, 72)
+                    }
+                    if AppSettings.shared.useFloatingComposer {
+                        return max(chatBottomPadding + 58, 66)
+                    }
+                    let safeInset = isDockedKeyboardVisible ? 0 : outerBottomSafeArea
+                    return max((chatBottomPadding + 96) - safeInset + 4, 84)
+                }()
                 ChatAttachmentGlassPopover(
                     isPresented: $showAttachmentSheet,
-                    bottomOffset: isInputExpanded ? max(chatBottomPadding + 56, 72) : max(chatBottomPadding + 58, 66),
+                    bottomOffset: attachmentPopoverBottomOffset,
                     remainingImageSlots: max(0, ChatViewModel.maxDraftImages - viewModel.selectedImageData.count),
                     remainingFileSlots: max(0, AttachmentRules.maxFilesPerMessage - viewModel.selectedFiles.count),
                     onPhotosPicked: { images in handlePickedImages(images) },
@@ -643,7 +673,7 @@ public struct ChatView: View {
                     markChatToolsPermissionTipSeen()
                     btwSheetPresentation = BtwSheetPresentation()
                 } label: {
-                    Label("旁路快问", systemImage: "questionmark.bubble")
+                    Label("旁路提问", systemImage: "questionmark.bubble")
                 }
                 if !viewModel.isDraftConversation && !viewModel.cascadeId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     Button {
@@ -735,6 +765,9 @@ public struct ChatView: View {
         guard !hasMountedScrollSession else { return }
         hasMountedScrollSession = true
         scrollHUD.prepareForFreshVisit(bookmark: entryBookmark, preferUnreadReplyStart: entryIsUnread)
+        if entryBookmark == nil && !entryIsUnread && !viewModel.messages.isEmpty {
+            scrollHUD.beginBottomEntrySettle(maxDuration: 0.45)
+        }
     }
 
     private func runInitialChatTask() async {
@@ -777,6 +810,11 @@ public struct ChatView: View {
         Task {
             await viewModel.refreshPermissionSettings()
             await viewModel.refreshProjectTrust()
+        }
+        // Connect WS stream BEFORE/IN PARALLEL with HTTP loadMessages so real-time `progress`
+        // frames drive the entry progress bar immediately and WS `init` paints as soon as ready.
+        if !viewModel.isDraftConversation {
+            viewModel.connectStream()
         }
         await viewModel.loadMessages()
         if !viewModel.isDraftConversation && !viewModel.messages.isEmpty {
@@ -897,6 +935,9 @@ public struct ChatView: View {
             }
             .onReceive(NotificationCenter.default.publisher(for: .audioRecordingDidFinishFromLiveActivity)) { notif in
                 handleLiveActivityRecordingFinished(notif)
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .draftFileUploadDidUpdate)) { notif in
+                viewModel.handleBackgroundUploadUpdate(notification: notif)
             }
             .onDisappear {
                 handleViewDisappear()
@@ -1086,7 +1127,6 @@ public struct ChatView: View {
                 SafariWebViewSheet(url: item.url) {
                     viewModel.closeInAppBrowser()
                 }
-                .ignoresSafeArea()
             }
             .sheet(item: $selectedGitHubPRItem) { item in
                 GitHubPRDetailSheet(url: item.url) { browserURL in
@@ -1246,14 +1286,21 @@ public struct ChatView: View {
             .alert("后台任务正在执行", isPresented: $showSendQueuedNowConfirmAlert) {
                 Button("取消", role: .cancel) {
                     queuedItemToSendNow = nil
+                    pendingSendAllMergedConfirm = false
                 }
                 Button("仍要立即发送", role: .destructive) {
-                    if let item = queuedItemToSendNow {
+                    if pendingSendAllMergedConfirm {
+                        pendingSendAllMergedConfirm = false
+                        queuedItemToSendNow = nil
+                        Task {
+                            await viewModel.sendAllQueuedMergedNow()
+                        }
+                    } else if let item = queuedItemToSendNow {
+                        queuedItemToSendNow = nil
                         Task {
                             await viewModel.sendQueuedMessageNow(item: item)
                         }
                     }
-                    queuedItemToSendNow = nil
                 }
             } message: {
                 Text("当前有正在运行的后台命令或子代理。立即发送将提前触发下一轮对话，可能会导致后台任务被中断或产生冲突。确定仍要立即发送吗？")
@@ -1302,12 +1349,15 @@ public struct ChatView: View {
         selectedSubagentDetail = nil
         selectedGitHubPRItem = nil
         previewDraftGallery = nil
+        previewVideoItem = nil
+        settledMessageIds = nil
         showCameraUnavailableAlert = false
         showCameraPermissionAlert = false
         showMicrophonePermissionAlert = false
         showOtherSessionRecordingAlert = false
         showSendQueuedNowConfirmAlert = false
         queuedItemToSendNow = nil
+        pendingSendAllMergedConfirm = false
         showAutoPermissionConfirm = false
         showStopTaskConfirmAlert = false
         if modelPickerState.isPresented { modelPickerState.dismiss() }
@@ -1713,7 +1763,8 @@ public struct ChatView: View {
         let activeVM = viewModel
         let activeHUD = scrollHUD
         let voice = voiceCall
-        sessionStore.markUnmounted(sessionKey: sessionKey, viewModel: activeVM) {
+        let graceNs: UInt64 = activeVM.hasPendingOrInFlightSend ? 4_000_000_000 : 250_000_000
+        sessionStore.markUnmounted(sessionKey: sessionKey, viewModel: activeVM, graceNanoseconds: graceNs) {
             if !keepScrollOnSubpage {
                 activeHUD.resetForUnmount()
             }
@@ -2514,13 +2565,20 @@ private struct ChatToolbarPrincipalView: View {
                             NotificationCenter.default.post(name: .openConversationById, object: origin.parentCascadeId)
                         }
                     } label: {
+                        let parentLabel: String = {
+                            if let pTitle = origin.parentTitle?.trimmingCharacters(in: .whitespacesAndNewlines), !pTitle.isEmpty {
+                                return String(localized: "主对话 · \(pTitle)")
+                            }
+                            return String(localized: "旁路提问 · 回主会话")
+                        }()
                         HStack(spacing: 3) {
-                            Image(systemName: "questionmark.bubble")
-                                .font(.system(size: 9.5, weight: .semibold))
-                            Text("旁路快问 · 回主会话")
+                            Image(systemName: "arrow.uturn.backward")
+                                .font(.system(size: 9, weight: .semibold))
+                            Text(parentLabel)
                                 .font(.system(size: 10, weight: .semibold))
                                 .lineLimit(1)
-                                .minimumScaleFactor(0.82)
+                                .truncationMode(.tail)
+                                .minimumScaleFactor(0.85)
                         }
                         .foregroundColor(.indigo)
                         .padding(.horizontal, 7)

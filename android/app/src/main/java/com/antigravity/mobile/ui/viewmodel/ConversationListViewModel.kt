@@ -23,12 +23,14 @@ import com.antigravity.mobile.data.service.ConversationEventsClient
 import com.antigravity.mobile.data.service.PreferencesManager
 import com.antigravity.mobile.data.service.SummariesDeltaEvent
 import com.antigravity.mobile.data.service.fetchConversationOrder
+import com.antigravity.mobile.data.service.setCascadeMuted
 import com.antigravity.mobile.data.service.setCascadeStarred
 import com.antigravity.mobile.data.service.updateConversationOrder
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.encodeToString
@@ -104,24 +106,24 @@ enum class StatusQuickFilter(val rawKey: String) {
     ALL("all"),
     RUNNING("running"),
     NEEDS_ACTION("needsAction"),
-    COMPLETED("completed"),
-    DRAFT("draft");
+    ERROR("error"),
+    COMPLETED("completed");
 
     val title: String
         get() = when (this) {
             ALL -> "全部".loc
             RUNNING -> "运行中".loc
             NEEDS_ACTION -> "待处理".loc
+            ERROR -> "异常".loc
             COMPLETED -> "已完成".loc
-            DRAFT -> "草稿".loc
         }
 
-    fun matches(item: ConversationItem, hasLocalDraft: Boolean): Boolean = when (this) {
+    fun matches(item: ConversationItem, @Suppress("UNUSED_PARAMETER") hasLocalDraft: Boolean = false): Boolean = when (this) {
         ALL -> true
-        RUNNING -> item.isWorking
-        NEEDS_ACTION -> item.status.needsAction || item.status.isError
-        DRAFT -> item.isDraft || hasLocalDraft
-        COMPLETED -> !item.isDraft && !hasLocalDraft && !item.isWorking && !item.status.needsAction && !item.status.isError
+        RUNNING -> !item.status.needsAction && item.isWorking
+        NEEDS_ACTION -> item.status.needsAction || (!item.isWorking && !item.status.isError && item.isUnread)
+        ERROR -> !item.status.needsAction && !item.isWorking && item.status.isError
+        COMPLETED -> !item.status.needsAction && !item.isWorking && !item.status.isError && !item.isUnread
     }
 }
 
@@ -129,15 +131,15 @@ data class StatusFilterCounts(
     val all: Int = 0,
     val running: Int = 0,
     val needsAction: Int = 0,
-    val completed: Int = 0,
-    val draft: Int = 0
+    val error: Int = 0,
+    val completed: Int = 0
 ) {
     fun countFor(filter: StatusQuickFilter): Int = when (filter) {
         StatusQuickFilter.ALL -> all
         StatusQuickFilter.RUNNING -> running
         StatusQuickFilter.NEEDS_ACTION -> needsAction
+        StatusQuickFilter.ERROR -> error
         StatusQuickFilter.COMPLETED -> completed
-        StatusQuickFilter.DRAFT -> draft
     }
 }
 
@@ -297,27 +299,27 @@ object WorkbenchGroupingEngine {
 
     fun computeStatusFilterCounts(
         items: List<ConversationItem>,
-        hasLocalDraft: (String) -> Boolean
+        @Suppress("UNUSED_PARAMETER") hasLocalDraft: (String) -> Boolean
     ): StatusFilterCounts {
         var running = 0
         var needsAction = 0
+        var error = 0
         var completed = 0
-        var draft = 0
         for (item in items) {
-            val isDraftItem = item.isDraft || hasLocalDraft(item.id)
-            if (item.isWorking) running++
-            if (item.status.needsAction || item.status.isError) needsAction++
-            if (isDraftItem) draft++
-            if (!isDraftItem && !item.isWorking && !item.status.needsAction && !item.status.isError) {
-                completed++
+            when {
+                item.status.needsAction -> needsAction++
+                item.isWorking -> running++
+                item.status.isError -> error++
+                item.isUnread -> needsAction++
+                else -> completed++
             }
         }
         return StatusFilterCounts(
             all = items.size,
             running = running,
             needsAction = needsAction,
-            completed = completed,
-            draft = draft
+            error = error,
+            completed = completed
         )
     }
 
@@ -388,7 +390,10 @@ object WorkbenchGroupingEngine {
             } else {
                 root.workspaceName.trim().ifEmpty { "工作区".loc }
             }
-            val activityMs = root.lastModifiedEpochMs
+            val activityMs = maxOf(
+                root.lastModifiedEpochMs,
+                group.branches.maxOfOrNull { it.lastModifiedEpochMs } ?: 0L
+            )
             val createdMs = root.createdAtEpochMs
             val existing = buckets[folderId]
             if (existing != null) {
@@ -567,6 +572,20 @@ class ConversationListViewModel(
     private val _isGroupedByWorkspace = MutableStateFlow(false)
     val isGroupedByWorkspace: StateFlow<Boolean> = _isGroupedByWorkspace.asStateFlow()
 
+    private val _lastReturnedConversationId = MutableStateFlow<String?>(null)
+    val lastReturnedConversationId: StateFlow<String?> = _lastReturnedConversationId.asStateFlow()
+
+    fun markReturnedFromConversation(cascadeId: String?) {
+        val trimmed = cascadeId?.trim().orEmpty()
+        _lastReturnedConversationId.value = if (trimmed.isNotEmpty() && !_isGroupedByWorkspace.value) trimmed else null
+    }
+
+    fun clearReturnedConversation(matchingId: String? = null) {
+        if (matchingId == null || _lastReturnedConversationId.value == matchingId) {
+            _lastReturnedConversationId.value = null
+        }
+    }
+
     private val _workspaceSections = MutableStateFlow<List<WorkspaceSection>>(emptyList())
     val workspaceSections: StateFlow<List<WorkspaceSection>> = _workspaceSections.asStateFlow()
 
@@ -595,6 +614,21 @@ class ConversationListViewModel(
     private val _archivedCount = MutableStateFlow(0)
     val archivedCount: StateFlow<Int> = _archivedCount.asStateFlow()
 
+    private val _archivedConversations = MutableStateFlow<List<ConversationItem>>(emptyList())
+    val archivedConversations: StateFlow<List<ConversationItem>> = _archivedConversations.asStateFlow()
+
+    private val _archivedHasMore = MutableStateFlow(false)
+    val archivedHasMore: StateFlow<Boolean> = _archivedHasMore.asStateFlow()
+
+    private val _isLoadingArchivedPage = MutableStateFlow(false)
+    val isLoadingArchivedPage: StateFlow<Boolean> = _isLoadingArchivedPage.asStateFlow()
+
+    private var serverArchivedCount: Int? = null
+    private var archivedPageItems: List<ConversationItem> = emptyList()
+    private var archivedNextOffset: Int = 0
+    private var archivedLoadedQuery: String = ""
+    private var archivedFetchJob: kotlinx.coroutines.Job? = null
+
     private val _workspaceTotalCount = MutableStateFlow(0)
     val workspaceTotalCount: StateFlow<Int> = _workspaceTotalCount.asStateFlow()
 
@@ -609,6 +643,7 @@ class ConversationListViewModel(
     val isSearchingContent: StateFlow<Boolean> = _isSearchingContent.asStateFlow()
 
     private var contentSearchJob: kotlinx.coroutines.Job? = null
+    private var contentSearchSeq: Long = 0L
 
     private val _quotaData = MutableStateFlow<CockpitQuotaResponse?>(null)
     val quotaData: StateFlow<CockpitQuotaResponse?> = _quotaData.asStateFlow()
@@ -655,6 +690,10 @@ class ConversationListViewModel(
     private var pollJob: kotlinx.coroutines.Job? = null
     private var eventsJob: kotlinx.coroutines.Job? = null
     private var summariesDeltaJob: kotlinx.coroutines.Job? = null
+    private val activeTasksPrefetchJobs = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.Job>()
+    private val activeTasksPrefetchSem = kotlinx.coroutines.sync.Semaphore(permits = 2)
+    private val lastActivePrefetchAtMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val lastActivePrefetchSig = java.util.concurrent.ConcurrentHashMap<String, String>()
     private var accountSwitchJob: kotlinx.coroutines.Job? = null
     private var quotaChangedJob: kotlinx.coroutines.Job? = null
     private var draftEventsJob: kotlinx.coroutines.Job? = null
@@ -1222,29 +1261,12 @@ class ConversationListViewModel(
         items: List<ConversationItem>,
         sortOrder: String = prefs.conversationSortOrder
     ): List<ConversationItem> {
-        val pinnedRankMap = gatewayPinnedConvOrder.withIndex().associate { (i, id) -> id to i }
-        val comparator = if (sortOrder == PreferencesManager.SORT_ORDER_CREATED) {
-            compareByDescending<ConversationItem> { it.isPinned }
-                .thenBy { if (it.isPinned) (pinnedRankMap[it.id] ?: -1) else 0 }
-                .thenByDescending { it.isDraft }
-                .thenByDescending { it.createdAtEpochMs }
-                .thenByDescending { it.lastModifiedEpochMs }
-                .thenBy { it.id }
-        } else {
-            compareByDescending<ConversationItem> { it.isPinned }
-                .thenBy { if (it.isPinned) (pinnedRankMap[it.id] ?: -1) else 0 }
-                .thenByDescending { it.status == ConversationStatus.ACTION }
-                .thenByDescending { it.status == ConversationStatus.RUNNING }
-                .thenByDescending { it.lastModifiedEpochMs }
-                .thenBy { it.id }
-        }
-        val flat = items.sortedWith(comparator)
-        val ordered = if (sortOrder == PreferencesManager.SORT_ORDER_CREATED && gatewayCustomConvOrder.isNotEmpty()) {
-            WorkbenchGroupingEngine.applyingManualConversationOrder(gatewayCustomConvOrder, flat)
-        } else {
-            flat
-        }
-        return arrangeBranchTree(ordered)
+        return sortConversationsWithBranches(
+            items = items,
+            sortOrder = sortOrder,
+            pinnedOrder = gatewayPinnedConvOrder,
+            manualRanks = if (sortOrder == PreferencesManager.SORT_ORDER_CREATED) gatewayCustomConvOrder else emptyMap()
+        )
     }
 
     /** 将旁路快问分支稳定挂载到父会话正下方，若父会话不在当前筛选集合内仍作为独立行保留。 */
@@ -1286,33 +1308,19 @@ class ConversationListViewModel(
         sorted: List<ConversationItem>,
         forceReorder: Boolean
     ): List<ConversationItem> {
-        val now = android.os.SystemClock.elapsedRealtime()
         val isCreatedSort = prefs.conversationSortOrder == PreferencesManager.SORT_ORDER_CREATED
-        val prevActionIds = rawConversations.filter { it.status == ConversationStatus.ACTION }.mapTo(HashSet()) { it.id }
-        val hasNewPendingAction = sorted.any { it.status == ConversationStatus.ACTION && !prevActionIds.contains(it.id) }
-        val prevRunningIds = if (isCreatedSort) emptySet() else rawConversations.filter { it.status == ConversationStatus.RUNNING }.mapTo(HashSet()) { it.id }
-        val hasNewRunning = !isCreatedSort && sorted.any { it.status == ConversationStatus.RUNNING && !prevRunningIds.contains(it.id) }
-        if (forceReorder || hasNewPendingAction || hasNewRunning || rawConversations.isEmpty() || lastReorderAtMs == 0L || (now - lastReorderAtMs) >= REORDER_COOLDOWN_MS) {
+        if (isCreatedSort) {
+            markReorderedNow()
+            return sorted
+        }
+        val now = android.os.SystemClock.elapsedRealtime()
+        val hasNewUrgent = hasNewUrgentConversationOrGroup(rawConversations, sorted)
+        if (forceReorder || hasNewUrgent || rawConversations.isEmpty() || lastReorderAtMs == 0L || (now - lastReorderAtMs) >= REORDER_COOLDOWN_MS) {
             markReorderedNow()
             return sorted
         }
 
-        val newById = sorted.associateBy { it.id }
-        val prevIds = rawConversations.map { it.id }
-        val prevIdSet = prevIds.toHashSet()
-        val preserved = prevIds.mapNotNull { newById[it] }
-        val added = sorted.filter { !prevIdSet.contains(it.id) }
-
-        val buffered = if (isCreatedSort) {
-            (added.filter { it.status == ConversationStatus.ACTION } + preserved.filter { it.status == ConversationStatus.ACTION }) +
-                (added.filter { it.status != ConversationStatus.ACTION && it.isPinned } + preserved.filter { it.status != ConversationStatus.ACTION && it.isPinned }) +
-                (added.filter { it.status != ConversationStatus.ACTION && !it.isPinned } + preserved.filter { it.status != ConversationStatus.ACTION && !it.isPinned })
-        } else {
-            (added.filter { it.status == ConversationStatus.ACTION } + preserved.filter { it.status == ConversationStatus.ACTION }) +
-                (added.filter { it.status != ConversationStatus.ACTION && it.isPinned } + preserved.filter { it.status != ConversationStatus.ACTION && it.isPinned }) +
-                (added.filter { it.status != ConversationStatus.ACTION && !it.isPinned && it.status == ConversationStatus.RUNNING } + preserved.filter { it.status != ConversationStatus.ACTION && !it.isPinned && it.status == ConversationStatus.RUNNING }) +
-                (added.filter { it.status != ConversationStatus.ACTION && !it.isPinned && it.status != ConversationStatus.RUNNING } + preserved.filter { it.status != ConversationStatus.ACTION && !it.isPinned && it.status != ConversationStatus.RUNNING })
-        }
+        val buffered = bufferGroupReorderDuringCooldown(rawConversations, sorted)
 
         val orderChanged = buffered.size == sorted.size &&
             buffered.indices.any { buffered[it].id != sorted[it].id }
@@ -1500,10 +1508,18 @@ class ConversationListViewModel(
     ) {
         if (res.notModified) {
             if (res.etag != null) conversationsListETag = res.etag
+            res.archivedCount?.let {
+                serverArchivedCount = it
+                _archivedCount.value = it
+            }
             _syncWarningMessage.value = null
             return
         }
         conversationsListETag = res.etag
+        res.archivedCount?.let {
+            serverArchivedCount = it
+            _archivedCount.value = it
+        }
         _syncWarningMessage.value = if (res.partialNodes.isNotEmpty()) {
             "部分节点响应超时（%s），列表可能不完整".loc(res.partialNodes.joinToString(", "))
         } else {
@@ -1515,9 +1531,17 @@ class ConversationListViewModel(
         com.antigravity.mobile.data.service.GatewayProfileStore.sharedOrNull()?.updateActiveSummary(rawConversations)
         cacheManager?.prewarmSessions(rawConversations.take(15).map { it.id })
         liveActivityManager?.syncWithConversations(rawConversations)
+        scheduleActiveTasksAutoPrefetch(rawConversations)
+        if (_selectedWorkspaceFilter.value == WorkspaceFilter.Archived && serverArchivedCount != null) {
+            loadArchivedConversationsPage(reset = true)
+        }
     }
 
     private fun applySummariesDelta(delta: SummariesDeltaEvent) {
+        delta.archivedCount?.let {
+            serverArchivedCount = it
+            _archivedCount.value = it
+        }
         if (rawConversations.isEmpty()) {
             viewModelScope.launch { refreshConversationsFromServer() }
             return
@@ -1599,6 +1623,161 @@ class ConversationListViewModel(
         applyFilter()
         com.antigravity.mobile.data.service.GatewayProfileStore.sharedOrNull()?.updateActiveSummary(rawConversations)
         liveActivityManager?.syncWithConversations(rawConversations)
+        scheduleActiveTasksAutoPrefetch(rawConversations)
+    }
+
+    /**
+     * Event-driven, rate-limited Top-10 active conversation background prefetch.
+     * Pre-warms CacheManager (RAM + disk) via ETag-aware fetchMessages so tapping any active/unread
+     * task opens immediately with fresh messages, while strictly skipping archived/draft/open chats.
+     */
+    private fun scheduleActiveTasksAutoPrefetch(items: List<ConversationItem>) {
+        if (prefs.isDemoMode || !prefs.isPaired() || cacheManager == null) return
+        val openCid = ChatViewModel.activeOpenCascadeId
+        val candidates = items
+            .asSequence()
+            .filter { item ->
+                !item.isArchived &&
+                    !item.isDraft &&
+                    !item.isSubagent &&
+                    item.activeTier >= 0 &&
+                    item.id != openCid &&
+                    com.antigravity.mobile.data.service.CacheManager.isValidCascadeId(item.id)
+            }
+            .sortedWith(
+                compareBy<ConversationItem>(
+                    { it.activeTier },
+                    { -it.lastModifiedEpochMs }
+                )
+            )
+            .take(10)
+            .toList()
+
+        val now = System.currentTimeMillis()
+        val toFetch = candidates.filter { item ->
+            if (activeTasksPrefetchJobs.containsKey(item.id)) return@filter false
+            val isHot = item.status.needsAction || item.isWorking
+            val sig = "${item.status.name}|${item.stepCount}|${item.lastModifiedTime.orEmpty()}|${item.isUnread}|${item.queuedCount}"
+            val lastAt = lastActivePrefetchAtMs[item.id] ?: 0L
+            val lastSig = lastActivePrefetchSig[item.id]
+            val cooldownMs = if (isHot) 3_500L else 5_000L
+            // Only re-fetch when unchanged if actively running/waiting; never loop-fetch unchanged idle/unread chats.
+            if (lastSig == sig) {
+                if (!isHot) return@filter false
+                if ((now - lastAt) < 25_000L) return@filter false
+            }
+            (now - lastAt) >= cooldownMs
+        }
+        if (toFetch.isEmpty()) return
+
+        // Launch per-cascade independent prefetch jobs guarded by a 2-slot semaphore so high-frequency
+        // events on one running chat NEVER cancel in-flight prefetches of the other Top-10 active chats.
+        val startEpoch = com.antigravity.mobile.data.model.GatewayRuntimeState.epoch
+        for (item in toFetch) {
+            if (activeTasksPrefetchJobs.containsKey(item.id)) continue
+            val sig = "${item.status.name}|${item.stepCount}|${item.lastModifiedTime.orEmpty()}|${item.isUnread}|${item.queuedCount}"
+            val job = viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                try {
+                    activeTasksPrefetchSem.acquire()
+                    try {
+                        if (!kotlinx.coroutines.currentCoroutineContext().isActive) return@launch
+                        if (com.antigravity.mobile.data.model.GatewayRuntimeState.epoch != startEpoch) return@launch
+                        if (ChatViewModel.activeOpenCascadeId == item.id) return@launch
+
+                        val existingCached = cacheManager.getMemoryCachedSession(item.id)
+                        val useIncremental = existingCached != null &&
+                            !existingCached.hasMore &&
+                            existingCached.messages.isNotEmpty() &&
+                            !existingCached.historyEpoch.isNullOrBlank()
+
+                        lastActivePrefetchAtMs[item.id] = System.currentTimeMillis()
+                        lastActivePrefetchSig[item.id] = sig
+                        apiClient.fetchMessages(
+                            cascadeId = item.id,
+                            limit = 15,
+                            afterOffset = if (useIncremental) existingCached?.messages?.size else null,
+                            knownEpoch = if (useIncremental) existingCached?.historyEpoch else null
+                        ).onSuccess { payload ->
+                            if (com.antigravity.mobile.data.model.GatewayRuntimeState.epoch != startEpoch) return@onSuccess
+                            val incoming = payload.messages.orEmpty()
+                            val mergedMsgs = when {
+                                payload.incremental && !payload.truncated && existingCached != null && existingCached.messages.isNotEmpty() -> {
+                                    val combined = existingCached.messages.toMutableList()
+                                    val idxById = HashMap<String, Int>(combined.size)
+                                    combined.forEachIndexed { idx, m -> idxById[m.id] = idx }
+                                    for (m in incoming) {
+                                        val existingIdx = idxById[m.id]
+                                        if (existingIdx != null) combined[existingIdx] = m else {
+                                            idxById[m.id] = combined.size
+                                            combined.add(m)
+                                        }
+                                    }
+                                    combined
+                                }
+                                existingCached != null && !payload.truncated && existingCached.messages.size > incoming.size && incoming.isNotEmpty() -> {
+                                    val combined = existingCached.messages.toMutableList()
+                                    val idxById = HashMap<String, Int>(combined.size)
+                                    combined.forEachIndexed { idx, m -> idxById[m.id] = idx }
+                                    for (m in incoming) {
+                                        val existingIdx = idxById[m.id]
+                                        if (existingIdx != null) combined[existingIdx] = m else {
+                                            idxById[m.id] = combined.size
+                                            combined.add(m)
+                                        }
+                                    }
+                                    combined
+                                }
+                                else -> incoming
+                            }
+                            if (mergedMsgs.isEmpty()) return@onSuccess
+                            val keepPrefixMeta = existingCached != null && !payload.truncated && mergedMsgs.size > incoming.size
+                            cacheManager.saveSession(
+                                com.antigravity.mobile.data.model.CachedChatSession(
+                                    cascadeId = item.id,
+                                    status = payload.status.ifBlank { item.status.name },
+                                    duration = payload.duration.orEmpty(),
+                                    stepCount = payload.totalSteps.takeIf { it > 0 } ?: item.stepCount,
+                                    totalTools = payload.totalTools,
+                                    hasMore = if (keepPrefixMeta) existingCached!!.hasMore else payload.hasMore,
+                                    nextOffset = if (keepPrefixMeta) existingCached!!.nextOffset else payload.nextOffset,
+                                    messages = mergedMsgs,
+                                    turnOutline = payload.turnOutline ?: existingCached?.turnOutline,
+                                    title = item.title,
+                                    workspaceName = item.workspaceName,
+                                    cascadeConfigRaw = payload.cascadeConfigRaw ?: existingCached?.cascadeConfigRaw,
+                                    canProceed = payload.canProceed,
+                                    proceedArtifactUri = payload.proceedArtifactUri,
+                                    pendingInteraction = payload.pendingInteraction,
+                                    queuedMessages = payload.queuedMessages,
+                                    runningTasks = payload.runningTasks,
+                                    subagents = payload.subagents ?: existingCached?.subagents,
+                                    contextMeter = payload.contextMeter ?: existingCached?.contextMeter,
+                                    activeFocus = payload.activeFocus,
+                                    activeFocusStartedAt = payload.activeFocusStartedAt,
+                                    activePlan = payload.activePlan,
+                                    swarmBrief = payload.swarm,
+                                    hasGitChanges = existingCached?.hasGitChanges,
+                                    hasUncommittedFiles = existingCached?.hasUncommittedFiles,
+                                    gitChipLabel = existingCached?.gitChipLabel,
+                                    hasSessionChanges = existingCached?.hasSessionChanges,
+                                    activeModel = payload.activeModel ?: existingCached?.activeModel,
+                                    activeModelName = payload.activeModelName ?: existingCached?.activeModelName,
+                                    startedAt = payload.startedAt ?: existingCached?.startedAt,
+                                    branchOrigin = payload.branchOrigin ?: existingCached?.branchOrigin,
+                                    sideQuestions = payload.sideQuestions ?: existingCached?.sideQuestions,
+                                    historyEpoch = payload.historyEpoch ?: existingCached?.historyEpoch
+                                )
+                            )
+                        }
+                    } finally {
+                        activeTasksPrefetchSem.release()
+                    }
+                } finally {
+                    activeTasksPrefetchJobs.remove(item.id)
+                }
+            }
+            activeTasksPrefetchJobs[item.id] = job
+        }
     }
 
     private suspend fun refreshConversationsFromServer() {
@@ -1659,8 +1838,22 @@ class ConversationListViewModel(
 
     fun resetForGatewaySwitch() {
         stopAutoRefresh()
+        contentSearchSeq++
         contentSearchJob?.cancel()
         contentSearchJob = null
+        activeTasksPrefetchJobs.values.forEach { it.cancel() }
+        activeTasksPrefetchJobs.clear()
+        lastActivePrefetchAtMs.clear()
+        lastActivePrefetchSig.clear()
+        archivedFetchJob?.cancel()
+        archivedFetchJob = null
+        serverArchivedCount = null
+        archivedPageItems = emptyList()
+        _archivedConversations.value = emptyList()
+        archivedNextOffset = 0
+        archivedLoadedQuery = ""
+        _archivedHasMore.value = false
+        _isLoadingArchivedPage.value = false
 
         deletedCascadeIds.clear()
         rawConversations = emptyList()
@@ -1676,6 +1869,7 @@ class ConversationListViewModel(
         _selectedStatusFilter.value = StatusQuickFilter.ALL
         _statusFilterCounts.value = StatusFilterCounts()
         _isGroupedByWorkspace.value = false
+        _lastReturnedConversationId.value = null
         _workspaceSections.value = emptyList()
         _allWorkspaceSections.value = emptyList()
         _collapsedFolderIds.value = emptySet()
@@ -2188,7 +2382,11 @@ class ConversationListViewModel(
                 isUnread = item.isUnread,
                 hasSwarm = item.hasSwarm || old.hasSwarm,
                 swarmWorkingCount = if (item.hasSwarm) item.swarmWorkingCount else old.swarmWorkingCount,
-                swarmTotalMembers = if (item.hasSwarm) item.swarmTotalMembers else old.swarmTotalMembers
+                swarmTotalMembers = if (item.hasSwarm) item.swarmTotalMembers else old.swarmTotalMembers,
+                isSideQuestion = old.isSideQuestion || item.isSideQuestion,
+                branchParentId = old.branchParentId?.takeIf { it.isNotBlank() } ?: item.branchParentId,
+                branchParentTitle = old.branchParentTitle?.takeIf { it.isNotBlank() } ?: item.branchParentTitle,
+                forkStepIndex = old.forkStepIndex ?: item.forkStepIndex
             )
             val list = rawConversations.toMutableList()
             list[existingIndex] = merged
@@ -2196,8 +2394,10 @@ class ConversationListViewModel(
         } else {
             listOf(item) + rawConversations
         }
-        rawConversations = updatedList
-        persistConversationsToCache(updatedList)
+        val sorted = sortConversations(updatedList)
+        rawConversations = sorted
+        markReorderedNow()
+        persistConversationsToCache(sorted)
         applyFilter()
     }
 
@@ -2232,7 +2432,25 @@ class ConversationListViewModel(
         }
     }
 
+    fun setConversationUnread(cascadeId: String, unread: Boolean) {
+        if (cascadeId.startsWith("local_draft_")) return
+        if (!unread) {
+            markConversationAsRead(cascadeId)
+            return
+        }
+        prefs.clearLastViewTime(cascadeId)
+        rawConversations = rawConversations.map { item ->
+            if (item.id == cascadeId) item.copy(isUnread = true) else item
+        }
+        persistConversationsToCache(rawConversations)
+        applyFilter()
+        viewModelScope.launch {
+            apiClient.setConversationUnread(cascadeId, true)
+        }
+    }
+
     fun deleteConversation(cascadeId: String) {
+        clearReturnedConversation(cascadeId)
         liveActivityManager?.cancelActivity(cascadeId)
         deletedCascadeIds.add(cascadeId)
         prefs.recordDeletedConversation(cascadeId)
@@ -2281,6 +2499,28 @@ class ConversationListViewModel(
         }
     }
 
+    fun toggleMuteConversation(cascadeId: String) {
+        val current = rawConversations.find { it.id == cascadeId } ?: return
+        if (current.isDraft || current.isSideQuestion) return
+        val willMute = !current.isMuted
+        rawConversations = rawConversations.map { item ->
+            if (item.id == cascadeId) item.copy(isMuted = willMute) else item
+        }
+        persistConversationsToCache(rawConversations)
+        applyFilter()
+
+        if (!prefs.isPaired()) return
+        viewModelScope.launch {
+            apiClient.setCascadeMuted(cascadeId, willMute).onFailure {
+                rawConversations = rawConversations.map { item ->
+                    if (item.id == cascadeId) item.copy(isMuted = !willMute) else item
+                }
+                persistConversationsToCache(rawConversations)
+                applyFilter()
+            }
+        }
+    }
+
     fun toggleStarConversation(cascadeId: String) {
         val current = rawConversations.find { it.id == cascadeId } ?: return
         if (current.isDraft) return
@@ -2306,13 +2546,40 @@ class ConversationListViewModel(
     }
 
     fun toggleArchiveConversation(cascadeId: String) {
-        val current = rawConversations.find { it.id == cascadeId } ?: return
+        val inRaw = rawConversations.find { it.id == cascadeId }
+        val inArchived = if (inRaw == null) archivedPageItems.find { it.id == cascadeId } else null
+        val current = inRaw ?: inArchived ?: return
         if (current.isDraft || current.isSideQuestion) return
+        clearReturnedConversation(cascadeId)
         val willArchive = !current.isArchived
-        rawConversations = rawConversations.map { item ->
-            if (item.id == cascadeId) item.copy(isArchived = willArchive, isUnread = if (willArchive) false else item.isUnread) else item
+        val prevRaw = rawConversations
+        val prevArchivedPage = archivedPageItems
+        val prevServerArchivedCount = serverArchivedCount
+
+        if (inRaw != null) {
+            rawConversations = rawConversations.map { item ->
+                if (item.id == cascadeId) item.copy(isArchived = willArchive, isUnread = if (willArchive) false else item.isUnread) else item
+            }
+        } else if (!willArchive && inArchived != null) {
+            rawConversations = listOf(inArchived.copy(isArchived = false)) + rawConversations
         }
-        if (!willArchive && _selectedWorkspaceFilter.value == WorkspaceFilter.Archived && rawConversations.none { !it.isSubagent && it.isArchived }) {
+
+        if (willArchive) {
+            serverArchivedCount?.let {
+                serverArchivedCount = it + 1
+                _archivedCount.value = it + 1
+            }
+        } else {
+            archivedPageItems = archivedPageItems.filterNot { it.id == cascadeId }
+            _archivedConversations.value = archivedPageItems
+            serverArchivedCount?.let {
+                val nextCnt = maxOf(0, it - 1)
+                serverArchivedCount = nextCnt
+                _archivedCount.value = nextCnt
+            }
+        }
+
+        if (!willArchive && _selectedWorkspaceFilter.value == WorkspaceFilter.Archived && archivedPageItems.isEmpty() && rawConversations.none { !it.isSubagent && it.isArchived }) {
             _selectedWorkspaceFilter.value = null
         }
         rawConversations = sortConversations(rawConversations)
@@ -2322,9 +2589,11 @@ class ConversationListViewModel(
 
         viewModelScope.launch {
             apiClient.setConversationArchived(cascadeId, willArchive).onFailure {
-                rawConversations = rawConversations.map { item ->
-                    if (item.id == cascadeId) item.copy(isArchived = !willArchive) else item
-                }
+                rawConversations = prevRaw
+                archivedPageItems = prevArchivedPage
+                _archivedConversations.value = archivedPageItems
+                serverArchivedCount = prevServerArchivedCount
+                prevServerArchivedCount?.let { _archivedCount.value = it }
                 rawConversations = sortConversations(rawConversations)
                 persistConversationsToCache(rawConversations)
                 applyFilter()
@@ -2521,15 +2790,240 @@ class ConversationListViewModel(
     }
 
     companion object {
+        internal fun isActivelyWorking(item: ConversationItem): Boolean =
+            !item.status.needsAction && !item.status.isError && item.isWorking
+
+        private fun groupForSorting(items: List<ConversationItem>): List<BranchGroup> {
+            if (items.isEmpty()) return emptyList()
+            val byId = HashMap<String, ConversationItem>(items.size)
+            val uniqueItems = ArrayList<ConversationItem>(items.size)
+            for (item in items) {
+                if (item.id.isBlank()) continue
+                if (!byId.containsKey(item.id)) {
+                    byId[item.id] = item
+                    uniqueItems.add(item)
+                }
+            }
+            if (uniqueItems.isEmpty()) return emptyList()
+            val branchesByRoot = LinkedHashMap<String, MutableList<ConversationItem>>()
+            val roots = ArrayList<ConversationItem>(uniqueItems.size)
+
+            fun resolveSortingRootId(item: ConversationItem): String? {
+                if (!item.isSideQuestion) return null
+                var currentParentId = item.branchParentId?.trim()
+                var highestVisibleAncestor: String? = null
+                val visited = HashSet<String>()
+                visited.add(item.id)
+                while (!currentParentId.isNullOrEmpty() && visited.add(currentParentId)) {
+                    val parent = byId[currentParentId] ?: break
+                    // Do not attach a non-archived side branch onto an archived parent during global sort.
+                    if (!item.isArchived && parent.isArchived) break
+                    highestVisibleAncestor = parent.id
+                    if (!parent.isSideQuestion) break
+                    currentParentId = parent.branchParentId?.trim()
+                }
+                return highestVisibleAncestor
+            }
+
+            for (item in uniqueItems) {
+                val rootId = resolveSortingRootId(item)
+                if (rootId != null) {
+                    branchesByRoot.getOrPut(rootId) { mutableListOf() }.add(item)
+                } else {
+                    roots.add(item)
+                }
+            }
+            val groups = roots.mapTo(ArrayList(roots.size)) { root ->
+                BranchGroup(root = root, branches = branchesByRoot[root.id].orEmpty())
+            }
+            val emitted = HashSet<String>(uniqueItems.size)
+            for (group in groups) {
+                emitted.add(group.root.id)
+                for (b in group.branches) emitted.add(b.id)
+            }
+            if (emitted.size < uniqueItems.size) {
+                for (item in uniqueItems) {
+                    if (emitted.add(item.id)) {
+                        groups.add(BranchGroup(root = item, branches = emptyList()))
+                    }
+                }
+            }
+            return groups
+        }
+
+        /**
+         * Group-aware conversation sorting:
+         * - In Recent Activity mode, a parent conversation inherits pending-action (`ACTION`),
+         *   actively-working (`RUNNING` / `hasRunningTasks`), and latest activity timestamp
+         *   from its attached `/btw` side-question branches (including nested branches) so active
+         *   side branches bubble their parent group to the top instead of staying buried below.
+         * - Within each parent group, attached branches are ordered with ACTION/working first so
+         *   the collapsed drawer preview highlights the active branch.
+         * - In Creation Time mode, preserves stable creation + manual ordering without status bubbling.
+         */
+        internal fun sortConversationsWithBranches(
+            items: List<ConversationItem>,
+            sortOrder: String,
+            pinnedOrder: List<String> = emptyList(),
+            manualRanks: Map<String, List<String>> = emptyMap()
+        ): List<ConversationItem> {
+            if (items.size <= 1) return items
+            val groups = groupForSorting(items)
+            val isCreatedSort = sortOrder == PreferencesManager.SORT_ORDER_CREATED
+            val pinnedRankMap = pinnedOrder.withIndex().associate { (i, id) -> id to i }
+
+            val branchComparator = if (isCreatedSort) {
+                compareByDescending<ConversationItem> { it.createdAtEpochMs }
+                    .thenByDescending { it.lastModifiedEpochMs }
+                    .thenBy { it.id }
+            } else {
+                compareByDescending<ConversationItem> { it.status.needsAction }
+                    .thenByDescending { isActivelyWorking(it) }
+                    .thenByDescending { it.lastModifiedEpochMs }
+                    .thenBy { it.id }
+            }
+
+            class SortableGroup(
+                val root: ConversationItem,
+                val branches: List<ConversationItem>,
+                val hasAction: Boolean,
+                val isWorking: Boolean,
+                val latestActivityMs: Long
+            )
+
+            val sortableGroups = groups.map { g ->
+                val sortedBranches = if (g.branches.size > 1) {
+                    g.branches.sortedWith(branchComparator)
+                } else {
+                    g.branches
+                }
+                val hasAction = g.root.status.needsAction || sortedBranches.any { it.status.needsAction }
+                val isWorking = isActivelyWorking(g.root) || sortedBranches.any { isActivelyWorking(it) }
+                var latestMs = g.root.lastModifiedEpochMs
+                for (b in sortedBranches) {
+                    if (b.lastModifiedEpochMs > latestMs) latestMs = b.lastModifiedEpochMs
+                }
+                SortableGroup(
+                    root = g.root,
+                    branches = sortedBranches,
+                    hasAction = hasAction,
+                    isWorking = isWorking,
+                    latestActivityMs = latestMs
+                )
+            }
+
+            val orderedGroups = if (isCreatedSort) {
+                val base = sortableGroups.sortedWith(
+                    compareByDescending<SortableGroup> { it.root.isPinned }
+                        .thenBy { if (it.root.isPinned) (pinnedRankMap[it.root.id] ?: -1) else 0 }
+                        .thenByDescending { it.root.isDraft }
+                        .thenByDescending { it.root.createdAtEpochMs }
+                        .thenByDescending { it.root.lastModifiedEpochMs }
+                        .thenBy { it.root.id }
+                )
+                if (manualRanks.isNotEmpty()) {
+                    val byRootId = base.associateBy { it.root.id }
+                    val orderedRoots = WorkbenchGroupingEngine.applyingManualConversationOrder(
+                        manualRanks,
+                        base.map { it.root }
+                    )
+                    orderedRoots.mapNotNull { byRootId[it.id] }
+                } else {
+                    base
+                }
+            } else {
+                sortableGroups.sortedWith(
+                    compareByDescending<SortableGroup> { it.root.isPinned }
+                        .thenBy { if (it.root.isPinned) (pinnedRankMap[it.root.id] ?: -1) else 0 }
+                        .thenByDescending { it.hasAction }
+                        .thenByDescending { it.isWorking }
+                        .thenByDescending { it.latestActivityMs }
+                        .thenBy { it.root.id }
+                )
+            }
+
+            val result = ArrayList<ConversationItem>(items.size)
+            for (g in orderedGroups) {
+                result.add(g.root)
+                result.addAll(g.branches)
+            }
+            return result
+        }
+
+        internal fun hasNewUrgentConversationOrGroup(
+            previous: List<ConversationItem>,
+            sorted: List<ConversationItem>
+        ): Boolean {
+            val prevActionIds = previous.filter { it.status.needsAction }.mapTo(HashSet()) { it.id }
+            if (sorted.any { it.status.needsAction && !prevActionIds.contains(it.id) }) return true
+
+            val prevWorkingIds = previous.filter { isActivelyWorking(it) }.mapTo(HashSet()) { it.id }
+            if (sorted.any { isActivelyWorking(it) && !prevWorkingIds.contains(it.id) }) return true
+
+            val prevGroups = groupForSorting(previous)
+            val prevActionRoots = prevGroups
+                .filter { g -> g.root.status.needsAction || g.branches.any { it.status.needsAction } }
+                .mapTo(HashSet()) { it.root.id }
+            val prevWorkingRoots = prevGroups
+                .filter { g -> isActivelyWorking(g.root) || g.branches.any { isActivelyWorking(it) } }
+                .mapTo(HashSet()) { it.root.id }
+
+            val sortedGroups = groupForSorting(sorted)
+            return sortedGroups.any { g ->
+                val hasAction = g.root.status.needsAction || g.branches.any { it.status.needsAction }
+                val isWorking = isActivelyWorking(g.root) || g.branches.any { isActivelyWorking(it) }
+                (hasAction && !prevActionRoots.contains(g.root.id)) ||
+                    (isWorking && !prevWorkingRoots.contains(g.root.id))
+            }
+        }
+
+        internal fun bufferGroupReorderDuringCooldown(
+            previous: List<ConversationItem>,
+            sorted: List<ConversationItem>
+        ): List<ConversationItem> {
+            val sortedGroups = groupForSorting(sorted)
+            val sortedByRootId = sortedGroups.associateBy { it.root.id }
+            val prevRootIds = groupForSorting(previous).map { it.root.id }
+            val prevRootIdSet = prevRootIds.toHashSet()
+            val preserved = prevRootIds.mapNotNull { sortedByRootId[it] }
+            val added = sortedGroups.filter { !prevRootIdSet.contains(it.root.id) }
+
+            fun groupHasAction(g: BranchGroup): Boolean =
+                g.root.status.needsAction || g.branches.any { it.status.needsAction }
+
+            fun groupIsWorking(g: BranchGroup): Boolean =
+                !groupHasAction(g) && (isActivelyWorking(g.root) || g.branches.any { isActivelyWorking(it) })
+
+            val orderedGroups =
+                (added.filter { it.root.isPinned } + preserved.filter { it.root.isPinned }) +
+                (added.filter { !it.root.isPinned && groupHasAction(it) } + preserved.filter { !it.root.isPinned && groupHasAction(it) }) +
+                (added.filter { !it.root.isPinned && groupIsWorking(it) } + preserved.filter { !it.root.isPinned && groupIsWorking(it) }) +
+                (added.filter { !it.root.isPinned && !groupHasAction(it) && !groupIsWorking(it) } +
+                    preserved.filter { !it.root.isPinned && !groupHasAction(it) && !groupIsWorking(it) })
+
+            val result = ArrayList<ConversationItem>(sorted.size)
+            for (g in orderedGroups) {
+                result.add(g.root)
+                result.addAll(g.branches)
+            }
+            return result
+        }
+
         /** 将有序会话列表归组为顶层节点及其拍平后的附属旁路列表（支持多层旁路拍平，避免套娃折叠）。 */
         fun groupConversationsWithBranches(items: List<ConversationItem>): List<BranchGroup> {
             if (items.isEmpty()) return emptyList()
             val byId = HashMap<String, ConversationItem>(items.size)
+            val uniqueItems = ArrayList<ConversationItem>(items.size)
             for (item in items) {
-                if (!byId.containsKey(item.id)) byId[item.id] = item
+                if (item.id.isBlank()) continue
+                if (!byId.containsKey(item.id)) {
+                    byId[item.id] = item
+                    uniqueItems.add(item)
+                }
             }
+            if (uniqueItems.isEmpty()) return emptyList()
             val branchesByRoot = LinkedHashMap<String, MutableList<ConversationItem>>()
-            val roots = ArrayList<ConversationItem>(items.size)
+            val roots = ArrayList<ConversationItem>(uniqueItems.size)
 
             fun resolveVisibleRootId(item: ConversationItem): String? {
                 if (!item.isSideQuestion) return null
@@ -2546,7 +3040,7 @@ class ConversationListViewModel(
                 return highestVisibleAncestor
             }
 
-            for (item in items) {
+            for (item in uniqueItems) {
                 val rootId = resolveVisibleRootId(item)
                 if (rootId != null) {
                     branchesByRoot.getOrPut(rootId) { mutableListOf() }.add(item)
@@ -2558,19 +3052,64 @@ class ConversationListViewModel(
                 BranchGroup(root = root, branches = branchesByRoot[root.id].orEmpty())
             }
             // 防御性兜底：极端环引用情况下不丢失任何会话
-            val emitted = HashSet<String>(items.size)
+            val emitted = HashSet<String>(uniqueItems.size)
             for (group in groups) {
                 emitted.add(group.root.id)
                 for (b in group.branches) emitted.add(b.id)
             }
-            if (emitted.size < items.size) {
-                for (item in items) {
+            if (emitted.size < uniqueItems.size) {
+                for (item in uniqueItems) {
                     if (emitted.add(item.id)) {
                         groups.add(BranchGroup(root = item, branches = emptyList()))
                     }
                 }
             }
             return groups
+        }
+
+        /**
+         * 清洗并去重 SearchConversations 返回的全文命中：
+         * - SQLite FTS5 按 chunk 索引，同一会话的多个分段命中会返回重复的 cascadeId；
+         *   必须在进入 LazyColumn 前按 cascadeId 去重并过滤空 ID，防止 `hit_<cascadeId>` 键冲突闪退。
+         * - 保留服务端排序最靠前的命中，若首条摘要为空则用后续同会话命中补全 snippet。
+         * - 排除子代理会话，并遵守当前工作区筛选（含父会话在作用域内的 `/btw` 旁路会话）。
+         */
+        internal fun sanitizeContentSearchResults(
+            results: List<ConversationSearchResult>,
+            rawConversations: List<ConversationItem>,
+            activeFilter: WorkspaceFilter?
+        ): List<ConversationSearchResult> {
+            if (results.isEmpty()) return emptyList()
+            val scopedIds = rawConversations
+                .asSequence()
+                .filter { !it.isSubagent && (activeFilter?.matches(it) ?: true) }
+                .map { it.id }
+                .toHashSet()
+
+            val deduped = LinkedHashMap<String, ConversationSearchResult>(results.size)
+            for (hit in results) {
+                val cid = hit.cascadeId.trim()
+                if (cid.isEmpty()) continue
+                val parentId = hit.parentConversationId?.trim().orEmpty()
+                val allowed = if (activeFilter != null) {
+                    cid in scopedIds || (hit.isSideQuestion && parentId.isNotEmpty() && parentId in scopedIds)
+                } else {
+                    scopedIds.isEmpty() || cid in scopedIds || (hit.isSideQuestion && parentId.isNotEmpty() && parentId in scopedIds)
+                }
+                if (!allowed) continue
+
+                val normalized = if (cid == hit.cascadeId) hit else hit.copy(cascadeId = cid)
+                val existing = deduped[cid]
+                if (existing == null) {
+                    deduped[cid] = normalized
+                } else if (existing.snippet.isBlank() && normalized.snippet.isNotBlank()) {
+                    deduped[cid] = existing.copy(
+                        snippet = normalized.snippet,
+                        snippetMatchRanges = normalized.snippetMatchRanges
+                    )
+                }
+            }
+            return deduped.values.toList()
         }
     }
 
@@ -2583,9 +3122,49 @@ class ConversationListViewModel(
         }
     }
 
+    fun loadArchivedConversationsPage(reset: Boolean = false, queryOverride: String? = null) {
+        if (!prefs.isPaired()) return
+        val query = (queryOverride ?: _searchQuery.value).trim()
+        val sortParam = if (prefs.conversationSortOrder == PreferencesManager.SORT_ORDER_CREATED) "created" else "activity"
+        val shouldReset = reset || query != archivedLoadedQuery
+        if (!shouldReset && (_isLoadingArchivedPage.value || !_archivedHasMore.value)) return
+        archivedFetchJob?.cancel()
+        val startEpoch = com.antigravity.mobile.data.model.GatewayRuntimeState.epoch
+        val offset = if (shouldReset) 0 else archivedNextOffset
+        _isLoadingArchivedPage.value = true
+        if (shouldReset) {
+            archivedLoadedQuery = query
+            archivedNextOffset = 0
+        }
+        archivedFetchJob = viewModelScope.launch {
+            try {
+                apiClient.fetchArchivedConversations(limit = 50, offset = offset, query = query, sort = sortParam)
+                    .onSuccess { page ->
+                        if (com.antigravity.mobile.data.model.GatewayRuntimeState.epoch != startEpoch) return@onSuccess
+                        archivedPageItems = if (shouldReset) page.items else (archivedPageItems + page.items).distinctBy { it.id }
+                        _archivedConversations.value = archivedPageItems
+                        archivedNextOffset = page.nextOffset
+                        _archivedHasMore.value = page.hasMore
+                        if (query.isEmpty()) {
+                            serverArchivedCount = page.total
+                            _archivedCount.value = page.total
+                        }
+                        applyFilter()
+                    }
+            } finally {
+                if (com.antigravity.mobile.data.model.GatewayRuntimeState.epoch == startEpoch) {
+                    _isLoadingArchivedPage.value = false
+                }
+            }
+        }
+    }
+
     fun selectWorkspaceFilter(filter: WorkspaceFilter) {
         if (_selectedWorkspaceFilter.value == filter) return
         _selectedWorkspaceFilter.value = filter
+        if (filter == WorkspaceFilter.Archived && serverArchivedCount != null) {
+            loadArchivedConversationsPage(reset = true)
+        }
         applyFilter()
         if (_searchQuery.value.isNotBlank()) {
             searchContent(_searchQuery.value.trim())
@@ -2621,7 +3200,12 @@ class ConversationListViewModel(
         val visible = source.filter { !it.isSubagent && !it.isArchived }
         val archived = source.filter { !it.isSubagent && it.isArchived }
         _totalVisibleCount.value = visible.size
-        _archivedCount.value = archived.size
+        _archivedCount.value = serverArchivedCount ?: archived.size
+        if (serverArchivedCount == null) {
+            _archivedConversations.value = archived
+        } else if (archivedPageItems.isNotEmpty()) {
+            _archivedConversations.value = archivedPageItems
+        }
 
         var chatCount = 0
         var chatLatest = 0L
@@ -2685,7 +3269,9 @@ class ConversationListViewModel(
 
     /** 输入停顿 350ms 后再查；少于 2 个字符不查（单字命中太泛）。 */
     private fun searchContent(query: String) {
+        val seq = ++contentSearchSeq
         contentSearchJob?.cancel()
+        contentSearchJob = null
         // 当前 Antigravity 没有 SearchConversations 时只保留按标题过滤，不再发必然失败的请求
         if (!GatewayCompatStore.isAvailable(GatewayFeature.SEARCH) || query.codePointCount(0, query.length) < 2) {
             _contentResults.value = emptyList()
@@ -2695,25 +3281,24 @@ class ConversationListViewModel(
         _isSearchingContent.value = true
         contentSearchJob = viewModelScope.launch {
             kotlinx.coroutines.delay(350)
-            apiClient.searchConversations(query)
+            if (seq != contentSearchSeq) return@launch
+            val result = apiClient.searchConversations(query)
+            if (seq != contentSearchSeq) return@launch
+            result
                 .onSuccess { results ->
-                    // 子代理会话不在列表里展示，也不作为搜索结果；同时遵守当前项目筛选
-                    val activeFilter = _selectedWorkspaceFilter.value
-                    val scopedIds = rawConversations
-                        .filter { !it.isSubagent && (activeFilter?.matches(it) ?: true) }
-                        .map { it.id }
-                        .toSet()
-                    _contentResults.value = if (activeFilter != null) {
-                        results.filter { it.cascadeId in scopedIds }
-                    } else {
-                        results.filter { scopedIds.isEmpty() || it.cascadeId in scopedIds }
-                    }
+                    _contentResults.value = sanitizeContentSearchResults(
+                        results = results,
+                        rawConversations = rawConversations,
+                        activeFilter = _selectedWorkspaceFilter.value
+                    )
                 }
                 .onFailure {
                     Log.w("ConvListVM", "Content search failed: ${it.message}")
                     _contentResults.value = emptyList()
                 }
-            _isSearchingContent.value = false
+            if (seq == contentSearchSeq) {
+                _isSearchingContent.value = false
+            }
         }
     }
 
@@ -2729,6 +3314,9 @@ class ConversationListViewModel(
 
         val grouped = activeFilter == null && prefs.groupConversationsByWorkspace && query.isEmpty()
         _isGroupedByWorkspace.value = grouped
+        if (grouped) {
+            _lastReturnedConversationId.value = null
+        }
 
         val isArchivedScope = activeFilter == WorkspaceFilter.Archived
         val statusFilterActive = _selectedStatusFilter.value != StatusQuickFilter.ALL
@@ -2795,6 +3383,8 @@ class ConversationListViewModel(
         val activeFilter = _selectedWorkspaceFilter.value
         val scoped = if (activeFilter == null) {
             rawConversations.filter { !it.isArchived }
+        } else if (activeFilter == WorkspaceFilter.Archived && serverArchivedCount != null) {
+            archivedPageItems
         } else {
             rawConversations.filter { activeFilter.matches(it) }
         }
@@ -2828,6 +3418,7 @@ class ConversationListViewModel(
 
     fun getConversation(cascadeId: String): ConversationItem? {
         return rawConversations.find { it.id == cascadeId }
+            ?: archivedPageItems.find { it.id == cascadeId }
     }
 
     fun getWorkspaceName(cascadeId: String): String? {
@@ -2847,6 +3438,12 @@ class ConversationListViewModel(
     fun unpairActiveGateway(onAllRemoved: () -> Unit = {}) {
         if (prefs.isDemoMode) {
             stopAutoRefresh()
+            contentSearchSeq++
+            contentSearchJob?.cancel()
+            contentSearchJob = null
+            _searchQuery.value = ""
+            _contentResults.value = emptyList()
+            _isSearchingContent.value = false
             prefs.exitDemoMode()
             cacheManager?.clearAllSessions()
             _uiState.value = ConversationListUiState.Success(emptyList())
@@ -2896,6 +3493,12 @@ class ConversationListViewModel(
                 return
             }
             stopAutoRefresh()
+            contentSearchSeq++
+            contentSearchJob?.cancel()
+            contentSearchJob = null
+            _searchQuery.value = ""
+            _contentResults.value = emptyList()
+            _isSearchingContent.value = false
             prefs.clearActiveGatewayEndpointsOnly()
             cacheManager?.clearAllSessions()
             _uiState.value = ConversationListUiState.Success(emptyList())
@@ -2947,6 +3550,12 @@ class ConversationListViewModel(
             }
         }
         stopAutoRefresh()
+        contentSearchSeq++
+        contentSearchJob?.cancel()
+        contentSearchJob = null
+        _searchQuery.value = ""
+        _contentResults.value = emptyList()
+        _isSearchingContent.value = false
         cacheManager?.clearAllSessions()
         prefs.clear()
         _uiState.value = ConversationListUiState.Success(emptyList())
@@ -2956,6 +3565,7 @@ class ConversationListViewModel(
         _selectedStatusFilter.value = StatusQuickFilter.ALL
         _statusFilterCounts.value = StatusFilterCounts()
         _isGroupedByWorkspace.value = false
+        _lastReturnedConversationId.value = null
         _workspaceSections.value = emptyList()
         _allWorkspaceSections.value = emptyList()
         _collapsedFolderIds.value = emptySet()
@@ -3016,6 +3626,9 @@ class ConversationListViewModel(
 
     override fun onCleared() {
         connectionManager?.removeOnRouteChangedListener(routeChangeListener)
+        contentSearchSeq++
+        contentSearchJob?.cancel()
+        contentSearchJob = null
         stopAutoRefresh()
         eventsClient.close()
         super.onCleared()

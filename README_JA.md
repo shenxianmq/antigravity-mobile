@@ -4,6 +4,10 @@
   <a href="README.md">简体中文</a> &nbsp;|&nbsp; <a href="README_ZH_HANT.md">繁體中文</a> &nbsp;|&nbsp; <a href="README_EN.md">English</a> &nbsp;|&nbsp; <b>日本語</b> &nbsp;|&nbsp; <a href="README_TR.md">Türkçe</a>
 </p>
 
+> [!TIP]
+> 🤖 **Android Google Play クローズドテスト募集中（一般公開にご協力ください！）**  
+> Google Play の規約により、一般公開には **12 名以上のテスターによる 14 日間連続の参加** が必要です。公式サイトから Google Play 用メールアドレス（最大 5 件・管理者のみ閲覧可・同一ブラウザでいつでも編集可；Play 版 `com.ghsaimo.multigravity` は GitHub APK `com.antigravity.mobile` と完全共存）を 30 秒でご登録いただけます 👉 **[公式サイトから Google Play ベータに参加する](https://multigravity.app/play-beta?lang=ja)**
+
 > **Google Antigravity AI Agent のためのフルスタック・モバイル＆リモートコンパニオン。**  
 > いつでもどこでも、iPhone・iPhone Duo・iPad・Android・モバイルブラウザからリアルタイム対話、承認・意思決定、マルチエージェントワークフローの実行、コンテキスト使用率やクォータ消費の監視までシームレスに行えます。  
 > 🔒 **純正ローカル ConnectRPC 直結・認証情報抽出ゼロ**：ローカル Go ゲートウェイが PC 上の純正 Antigravity とローカル **ConnectRPC** で直接通信します。**Google OAuth トークンを一切抽出せず、サードパーティ API プロキシでもありません**。リレー経路は `mgy-e2ee-v1` ゼロ知識 E2EE を強制し、オプションのサブアカウント残量もバックグラウンド巡回なしのオンデマンド遅延取得です。  
@@ -29,13 +33,13 @@
 </p>
 
 <p align="center">
-  🌐 <b>公式サイト</b>：<a href="https://multigravity.app/ja.html">multigravity.app/ja.html</a> &nbsp;·&nbsp; 🍎 <b>App Store</b>：<a href="https://apps.apple.com/app/id6835508934">iOS 正式版をダウンロード</a> &nbsp;·&nbsp; 🧪 <b>TestFlight</b>：<a href="https://testflight.apple.com/join/YM7f4aSK">パブリックベータ</a> &nbsp;·&nbsp; 📦 <a href="https://github.com/GHSaiMo/antigravity-mobile/releases/latest">最新リリース v1.3.1</a> &nbsp;·&nbsp; 𝕏 <a href="https://x.com/MultigravityApp">@MultigravityApp</a> &nbsp;·&nbsp; ✈️ <a href="https://t.me/mgyapp">Telegram</a> &nbsp;·&nbsp; 💬 <a href="#wechat-group">WeChat ユーザーグループ</a> &nbsp;·&nbsp; ☕ <a href="#sponsor">スポンサー</a>
+  🌐 <b>公式サイト</b>：<a href="https://multigravity.app/ja.html">multigravity.app/ja.html</a> &nbsp;·&nbsp; 🍎 <b>App Store</b>：<a href="https://apps.apple.com/app/id6835508934">iOS 正式版をダウンロード</a> &nbsp;·&nbsp; 🧪 <b>TestFlight</b>：<a href="https://testflight.apple.com/join/YM7f4aSK">パブリックベータ</a> &nbsp;·&nbsp; 📦 <a href="https://github.com/GHSaiMo/antigravity-mobile/releases/latest">最新リリース v1.3.2</a> &nbsp;·&nbsp; 𝕏 <a href="https://x.com/MultigravityApp">@MultigravityApp</a> &nbsp;·&nbsp; ✈️ <a href="https://t.me/mgyapp">Telegram</a> &nbsp;·&nbsp; 💬 <a href="#wechat-group">WeChat ユーザーグループ</a> &nbsp;·&nbsp; ☕ <a href="#sponsor">スポンサー</a>
 </p>
 
 > 🎉 **Multigravity for iOS が Apple App Store にて正式公開されました！**  
 > 手動ビルドや自己署名は不要です。**[App Store から Multigravity をダウンロード](https://apps.apple.com/app/id6835508934)** してすぐに使い始められます（日本・米国を含む世界 174 の国と地域で配信中。設定不要ですぐ試せる**オフラインデモモード**を内蔵）。最新の先行ビルドを試したい方は **[TestFlight パブリックベータ](https://testflight.apple.com/join/YM7f4aSK)** にも参加できます。
 
-https://github.com/user-attachments/assets/37360cde-3875-45bf-947e-7774e800094c
+https://github.com/user-attachments/assets/649c924d-a0c7-4b40-a6a9-6a8e907acc8e
 
 ---
 
@@ -81,8 +85,8 @@ irm https://ghfast.top/https://raw.githubusercontent.com/GHSaiMo/antigravity-mob
 </details>
 
 ### 2. モバイル／Web クライアントのインストール・起動
-- **iOS**：🎉 Apple App Store にて正式配信中。**[App Store](https://apps.apple.com/app/id6835508934)** からワンタップでインストールできるほか（**日本語 / English / 简体中文 / 繁體中文 / Türkçe** 5 言語ネイティブ対応）、**[TestFlight パブリックベータ](https://testflight.apple.com/join/YM7f4aSK)** や [GitHub Releases](https://github.com/GHSaiMo/antigravity-mobile/releases/latest) の `Multigravity-v1.3.1-unsigned.ipa`（サイドロード向け）も利用できます（ソースビルドは [iOS ローカルビルド＆実機デバッグガイド](docs/ios_build_guide_ja.md) を参照）。
-- **Android**：[GitHub Releases](https://github.com/GHSaiMo/antigravity-mobile/releases/latest) から `Multigravity-v1.3.1.apk` を直接ダウンロードしてインストールしてください（独立プライベート署名＆SHA-256 検証付きアプリ内更新に対応し、「設定 → バージョン情報」や [Obtainium](https://github.com/ImranR98/Obtainium) で自動追従可能。`v1.2.7`〜`v1.3.0` からはそのまま上書き更新でき、`v1.2.6` 以前の旧版のみ初回アンインストールが必要です）。
+- **iOS**：🎉 Apple App Store にて正式配信中。**[App Store](https://apps.apple.com/app/id6835508934)** からワンタップでインストールできるほか（**日本語 / English / 简体中文 / 繁體中文 / Türkçe** 5 言語ネイティブ対応）、**[TestFlight パブリックベータ](https://testflight.apple.com/join/YM7f4aSK)** や [GitHub Releases](https://github.com/GHSaiMo/antigravity-mobile/releases/latest) の `Multigravity-v1.3.2-unsigned.ipa`（サイドロード向け）も利用できます（ソースビルドは [iOS ローカルビルド＆実機デバッグガイド](docs/ios_build_guide_ja.md) を参照）。
+- **Android**：[GitHub Releases](https://github.com/GHSaiMo/antigravity-mobile/releases/latest) から `Multigravity-v1.3.2.apk` を直接ダウンロードしてインストールしてください（独立プライベート署名＆SHA-256 検証付きアプリ内更新に対応し、「設定 → バージョン情報」や [Obtainium](https://github.com/ImranR98/Obtainium) で自動追従可能。`v1.2.7`〜`v1.3.1` からはそのまま上書き更新でき、`v1.2.6` 以前の旧版のみ初回アンインストールが必要です）。
 - **PC デスクトップ Web / モバイル PWA**：アプリをインストールせず、コンソールに表示される固定専用サブドメイン（`https://<8桁ID>.multigravity.app`）を開くだけで、PC ブラウザでフル機能の**デスクトップワークベンチ（非 PWA）**を E2EE 利用したり、スマホブラウザからホーム画面へ追加（`/?view=pwa`）できます。
 
 ### 3. 起動して QR コードでペアリング
@@ -194,7 +198,7 @@ mgy
 mgy                  # ゲートウェイをフォアグラウンド起動し、ペアリング用 QR コードを表示
 mgy service install  # OS ネイティブ自動起動サービスを登録（Windows タスク スケジューラ / macOS launchd / Linux systemd）
 mgy service status   # 自動起動サービス状態・ログを確認（start / stop / restart / logs -f / uninstall 対応）
-mgy update           # mgy ゲートウェイを確認・ワンタップ自己更新（バージョン指定可: mgy update v1.3.1）
+mgy update           # mgy ゲートウェイを確認・ワンタップ自己更新（バージョン指定可: mgy update v1.3.2）
 mgy pair             # 新しいペアリング用 QR コードを発行（-copy / -uri / -hub 6 桁 Hub コード対応）
 mgy hub              # マルチホスト集約 Hub を起動（LAN 内の mgy を自動スキャン、-headless 対応）
 mgy hub pair <name>  # 検出された LAN 内 mgy を 6 桁確認コードでペアリング接続
@@ -247,7 +251,7 @@ make test           # Go のユニットテストおよび結合テストを実�
 | **5時間 / 週間クォータ & キャッシュ監査** | 基本ステータスのみ | PC 画面のみ | Antigravity クォータ同期が非対応な場合あり | **全 5 プール 5h/7d ゲージ・iOS ウィジェット・20 週ヒートマップ・キャッシュ低下警告** |
 | **macOS / Linux / 企業 / GCP 環境対応** | 段階ロールアウト・組織ポリシー依存 | 画面共有ホスト常時稼働が必要 | 外部 API / ACP 対応に依存 | **全面対応 — LAN / Tailscale / Cloudflare / E2EE リレーでセルフホスト直結** |
 | **ゼロ知識暗号化 & テレメトリ** | クラウド中継 | リモートデスクトップ中継に依存 | ベンダーのバックエンドに依存 | **エンドツーエンド暗号化（`mgy-e2ee-v1`）・追跡ゼロ・MIT オープンソース** |
-| **料金 & 事前お試し** | 無料（Google AI プラン付帯） | 無料 / 有料 | 無料 / サブスクリプション | **完全無料・MIT・アプリ内課金なし・オフライン Demo モード内蔵** |
+| **料金 & 事前お試し** | 無料（Google AI プラン付帯） | 無料 / 有料 | 無料 / サブスクリプション | **完全無料・MIT・機能課金なし（任意チップのみ）・オフライン Demo モード内蔵** |
 
 ## ❓ よくある質問（FAQ）
 
@@ -283,22 +287,26 @@ make test           # Go のユニットテストおよび結合テストを実�
 <a id="sponsor"></a>
 ## ☕ スポンサー・支援
 
-**Multigravity** は完全無料・オープンソース・広告なしで、主要機能にペイウォールを設けていません。日々の開発効率向上に役立っていれば、**Afdian（爱发电）**（WeChat Pay / Alipay・任意金額の一回支援または月額支援に対応）からご支援いただけると嬉しいです。いただいたご支援は以下の継続的な運用コストに優先的に充当します：
+**Multigravity** は完全無料・オープンソース・広告なしで、主要機能にペイウォールを設けていません。日々の開発効率向上に役立っていれば、**Ko-fi**（PayPal / Visa / Mastercard 対応・プラットフォーム手数料 0%）または **Afdian（爱发电）**（WeChat Pay / Alipay 対応）からご支援いただけると嬉しいです。いただいたご支援は以下の継続的な運用コストに優先的に充当します：
 
-- 🌐 **グローバル 9 リージョン・ゼロ知識リレープール (`mgy-relay`)** およびサーバー帯域費
+- 🌐 **グローバル・マルチリージョン・ゼロ知識リレープール (`mgy-relay`)** およびサーバー帯域費
 - 🔔 **APNs / プッシュ通知リレー**・Cloudflare インフラおよび公式サイト運用費
 - 🍎 **Apple Developer Program 年間メンバーシップ費**（iOS App Store 正式配信・TestFlight パブリックベータ維持のため）
 
 <p align="center">
-  <img src="images/wechat_sponsor.jpg" alt="WeChat スポンサー QR コード" width="240" />
-</p>
-
-<p align="center">
+  <a href="https://ko-fi.com/multigravity">
+    <img src="https://img.shields.io/badge/Ko--fi-Support_Multigravity-0D9488?style=for-the-badge&logo=ko-fi&logoColor=white" alt="Ko-fi で Multigravity を支援" />
+  </a>
+  &nbsp;
   <a href="https://afdian.com/a/multigravity">
     <img src="https://img.shields.io/badge/Afdian-Sponsor_Multigravity-5E5CE6?style=for-the-badge" alt="Afdian で Multigravity を支援" />
   </a>
   <br />
-  <a href="https://afdian.com/a/multigravity">https://afdian.com/a/multigravity</a>
+  <a href="https://ko-fi.com/multigravity">https://ko-fi.com/multigravity</a> &nbsp;·&nbsp; <a href="https://afdian.com/a/multigravity">https://afdian.com/a/multigravity</a>
+</p>
+
+<p align="center">
+  <img src="images/wechat_sponsor.jpg" alt="WeChat スポンサー QR コード" width="240" />
 </p>
 
 ---

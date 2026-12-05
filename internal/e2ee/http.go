@@ -347,12 +347,12 @@ func isRelayStaticWebPath(method, path string) bool {
 	if method == http.MethodGet || method == http.MethodHead {
 		switch path {
 		case "/", "/index.html", "/desktop", "/pwa", "/style.css", "/sw.js", "/favicon.ico",
-			"/manifest.json", "/manifest-en.json", "/manifest-ja.json", "/manifest-zh-hant.json", "/manifest-tr.json", "/mermaid.min.js",
+			"/manifest.json", "/manifest-en.json", "/manifest-ja.json", "/manifest-zh-hant.json", "/manifest-tr.json", "/manifest-vi.json", "/manifest-ko.json", "/manifest-pt-br.json", "/mermaid.min.js",
 			"/main.js", "/jetbox.css", "/compiled_tailwind.css", "/prism_bundle.js",
 			"/diff_worker.js", "/audio_processor.js", "/icon.png":
 			return true
 		}
-		if strings.HasPrefix(path, "/js/") || strings.HasPrefix(path, "/icons/") || strings.HasPrefix(path, "/symbols-icons/") {
+		if strings.HasPrefix(path, "/js/") || strings.HasPrefix(path, "/i18n/") || strings.HasPrefix(path, "/icons/") || strings.HasPrefix(path, "/symbols-icons/") {
 			return true
 		}
 	}
@@ -501,7 +501,7 @@ func (h *Handler) HandleRPC(w http.ResponseWriter, r *http.Request) {
 			"Cache-Control": "no-store",
 			"X-Mgy-Error":   "relay_response_too_large",
 		}
-		respBody = []byte(`{"error":"relay_response_too_large","message":"文件超过中继 64MB 传输上限，请切换局域网直连后预览或下载"}`)
+		respBody = []byte(`{"error":"relay_response_too_large","message":"文件超过中继 64MB 限制：免费中继带宽由大家共享，为避免大文件占满通道影响消息响应，请切换局域网或 VPN 直连后预览或下载，感谢理解。"}`)
 	} else {
 		respStatus = rec.statusCode
 		respHeaders = make(map[string]string, len(rec.header))

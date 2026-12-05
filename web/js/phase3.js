@@ -720,33 +720,113 @@
 
       try {
         if (this.toolsTab === "mcp") {
+          const tr = (s) => (typeof t === "function" ? t(s) : s);
           if (forceRefresh) {
             await fetch("/gateway/mcp/refresh", { method: "POST" }).catch(() => {});
           }
           const res = await fetch("/gateway/mcp/states");
-          const data = await res.json();
-          const servers = Array.isArray(data.servers) ? data.servers : (Array.isArray(data) ? data : []);
-          if (servers.length === 0) {
-            body.innerHTML = `<div class="sheet-state"><p>暂无已配置的 MCP 服务器</p></div>`;
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            body.innerHTML = `<div class="sheet-state"><p>${escapeHtml(data.error || tr("加载失败"))}</p></div>`;
             return;
           }
-          body.innerHTML = `<div class="p3-list">` + servers.map((sv) => {
-            const name = sv.serverName || sv.name || "";
-            const status = sv.status || "";
-            const enabled = sv.enabled !== false && status !== "MCP_SERVER_STATUS_DISABLED";
+          const rawList = Array.isArray(data.states) ? data.states : (Array.isArray(data.servers) ? data.servers : (Array.isArray(data) ? data : []));
+          if (rawList.length === 0) {
+            body.innerHTML = `<div class="sheet-state"><p>${escapeHtml(tr("暂无已配置的 MCP 服务器"))}</p></div>`;
+            return;
+          }
+          const formatEndpoint = (spec) => {
+            const cmd = (spec?.command || "").trim();
+            if (cmd) return cmd.split("/").pop() || cmd;
+            const rawUrl = (spec?.serverUrl || "").trim();
+            if (!rawUrl) return "";
+            try {
+              const u = new URL(rawUrl);
+              return `${u.host}${u.pathname === "/" ? "" : u.pathname}`;
+            } catch (_) {
+              return rawUrl.replace(/^https?:\/\//i, "");
+            }
+          };
+          const normalizeServer = (sv) => {
+            const spec = sv.spec && typeof sv.spec === "object" ? sv.spec : sv;
+            const name = spec.serverName || sv.serverName || sv.name || "";
+            const status = String(sv.status || "");
+            const upper = status.toUpperCase();
+            const pluginName = (spec.pluginName || sv.pluginName || "").trim();
+            const isDisabledByAdmin = upper.includes("DISABLED_BY_ADMIN");
+            const isDisabled = spec.disabled === true || sv.disabled === true || sv.enabled === false || upper.includes("STOPPED") || upper === "MCP_SERVER_STATUS_DISABLED";
+            const isReady = !isDisabledByAdmin && !isDisabled && (upper.includes("READY") || upper.includes("CONNECTED"));
+            const isPending = !isDisabledByAdmin && !isDisabled && (upper.includes("PENDING") || upper.includes("STARTING"));
+            const needsPluginSignIn = sv.needsPluginSignIn === true;
+            const authUrl = typeof sv.authUrl === "string" ? sv.authUrl.trim() : "";
+            const needsAuth = !isDisabledByAdmin && !isDisabled && !isReady && (needsPluginSignIn || !!authUrl);
+            const primaryError = (typeof sv.error === "string" && sv.error.trim())
+              || (Array.isArray(sv.toolErrors) ? (sv.toolErrors.find((e) => typeof e === "string" && e.trim()) || "").trim() : "");
+            const isError = !isDisabledByAdmin && !isDisabled && !isReady && !isPending && !needsAuth && (upper.includes("ERROR") || !!primaryError);
             const toolsCount = Array.isArray(sv.tools) ? sv.tools.length : (sv.toolCount || 0);
-            return `<div class="p3-row">
-              <div class="p3-row-main">
-                <div class="p3-row-title">${escapeHtml(name)}</div>
-                <div class="p3-row-sub">${escapeHtml(status || (enabled ? "已启用" : "已停用"))}${toolsCount ? ` · ${toolsCount} 个工具` : ""}</div>
-              </div>
-              <div class="p3-row-actions">
-                <button type="button" class="p3-mini-btn" data-mcp-oauth="${escapeHtml(name)}">OAuth</button>
-                <button type="button" class="p3-mini-btn danger" data-mcp-oauth-disconnect="${escapeHtml(name)}" title="断开 MCP OAuth 授权">断开</button>
-                <label class="wf-switch"><input type="checkbox" data-mcp-toggle="${escapeHtml(name)}" ${enabled ? "checked" : ""}><span class="wf-switch-slider"></span></label>
+            const canToggle = !pluginName && !isDisabledByAdmin;
+            let statusLabel = tr("连接中");
+            let badgeClass = "";
+            if (isDisabledByAdmin) { statusLabel = tr("管理员已禁用"); }
+            else if (isDisabled) { statusLabel = tr("已停用"); }
+            else if (isReady) { statusLabel = tr("就绪"); badgeClass = "ok"; }
+            else if (isPending) { statusLabel = tr("连接中"); }
+            else if (needsAuth) { statusLabel = tr("待登录"); badgeClass = "warn"; }
+            else if (isError) { statusLabel = tr("异常"); badgeClass = "warn"; }
+            return {
+              name,
+              pluginName,
+              endpoint: formatEndpoint(spec),
+              isDisabledByAdmin,
+              isDisabled,
+              isReady,
+              isPending,
+              needsPluginSignIn,
+              authUrl,
+              needsAuth,
+              primaryError,
+              toolsCount,
+              canToggle,
+              statusLabel,
+              badgeClass,
+            };
+          };
+          body.innerHTML = `<div class="p3-list">` + rawList.map((raw) => {
+            const sv = normalizeServer(raw);
+            const metaParts = [];
+            if (sv.toolsCount) metaParts.push(tr(`${sv.toolsCount} 个工具`));
+            if (sv.pluginName) metaParts.push(`${tr("插件")}: ${sv.pluginName}`);
+            else if (sv.endpoint) metaParts.push(sv.endpoint);
+            const metaLine = metaParts.join(" · ");
+            const errLine = (!sv.isDisabled && !sv.isDisabledByAdmin && (sv.primaryError || sv.needsAuth))
+              ? `<div class="p3-sub" style="color:#d97706;margin-top:4px;">${escapeHtml(sv.primaryError || (sv.needsPluginSignIn ? tr("需要插件账号登录后才能加载工具") : tr("需要完成 OAuth 授权后才能加载工具")))}</div>`
+              : "";
+            const authAction = sv.needsPluginSignIn
+              ? `<button type="button" class="p3-mini-btn primary" data-mcp-open-plugins="1">${escapeHtml(tr("前往插件登录"))}</button>`
+              : `<button type="button" class="p3-mini-btn${sv.authUrl ? " primary" : ""}" data-mcp-oauth="${escapeHtml(sv.name)}">${escapeHtml(sv.authUrl ? tr("OAuth 授权") : "OAuth")}</button>`;
+            return `<div class="p3-row" style="flex-direction:column;align-items:stretch;gap:6px;">
+              <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:8px;">
+                <div class="p3-row-main" style="min-width:0;flex:1;">
+                  <div class="p3-row-title" style="word-break:break-word;display:flex;align-items:center;flex-wrap:wrap;gap:6px;">
+                    <span>${escapeHtml(sv.name)}</span>
+                    <span class="p3-badge ${sv.badgeClass}">${escapeHtml(sv.statusLabel)}</span>
+                  </div>
+                  ${metaLine ? `<div class="p3-row-sub">${escapeHtml(metaLine)}</div>` : ""}
+                  ${errLine}
+                </div>
+                <div class="p3-row-actions" style="flex-shrink:0;display:flex;align-items:center;gap:6px;">
+                  ${authAction}
+                  ${!sv.needsPluginSignIn ? `<button type="button" class="p3-mini-btn danger" data-mcp-oauth-disconnect="${escapeHtml(sv.name)}" title="${escapeHtml(tr("断开 MCP OAuth 授权"))}">${escapeHtml(tr("断开"))}</button>` : ""}
+                  ${sv.canToggle ? `<label class="wf-switch"><input type="checkbox" data-mcp-toggle="${escapeHtml(sv.name)}" ${!sv.isDisabled ? "checked" : ""}><span class="wf-switch-slider"></span></label>` : ""}
+                </div>
               </div>
             </div>`;
           }).join("") + `</div>`;
+          body.querySelectorAll("[data-mcp-open-plugins]").forEach((btn) => {
+            btn.addEventListener("click", () => {
+              this.openToolsBoard("plugins");
+            });
+          });
           body.querySelectorAll("[data-mcp-oauth]").forEach((btn) => {
             btn.addEventListener("click", async () => {
               const serverName = btn.getAttribute("data-mcp-oauth");
@@ -766,13 +846,12 @@
                   onCompleted: () => this.renderToolsTab(true),
                 });
               } else {
-                showToast?.(d.error || "服务器未返回授权链接，请稍后重试", 2800);
+                showToast?.(d.error || tr("服务器未返回授权链接，请稍后重试"), 2800);
               }
             });
           });
           body.querySelectorAll("[data-mcp-oauth-disconnect]").forEach((btn) => {
             btn.addEventListener("click", async () => {
-              const tr = (s) => (typeof t === "function" ? t(s) : s);
               const serverName = btn.getAttribute("data-mcp-oauth-disconnect");
               if (!serverName) return;
               const ok = window.MgyDialog
@@ -807,11 +886,13 @@
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({ serverName, enabled }),
               });
-              if (!r.ok) {
+              const d = await r.json().catch(() => ({}));
+              if (!r.ok || d.ok === false) {
                 e.target.checked = !enabled;
-                showToast?.("切换 MCP 失败");
+                showToast?.(d.error || tr("切换 MCP 失败"), 2800);
               } else {
-                showToast?.(`MCP「${serverName}」已${enabled ? "启用" : "停用"}`);
+                showToast?.(tr(`MCP「${serverName}」已${enabled ? "启用" : "停用"}`));
+                this.renderToolsTab(false);
               }
             });
           });
@@ -3216,7 +3297,15 @@
             ? "zh-TW"
             : (window.I18n?.isZhHans?.()
                 ? "zh-CN"
-                : (window.I18n?.isJa?.() ? "ja-JP" : (window.I18n?.isTr?.() ? "tr-TR" : "en-US")));
+                : (window.I18n?.isJa?.()
+                    ? "ja-JP"
+                    : (window.I18n?.isTr?.()
+                        ? "tr-TR"
+                        : (window.I18n?.isVi?.()
+                            ? "vi-VN"
+                            : (window.I18n?.isKo?.()
+                                ? "ko-KR"
+                                : (window.I18n?.isPtBR?.() ? "pt-BR" : "en-US"))))));
           if (title) title.textContent = typeof t === "function" ? t("🔊 系统朗读中") : "🔊 系统朗读中";
           u.onend = () => this.stopNarration();
           speechSynthesis.speak(u);
@@ -3610,6 +3699,9 @@
       const isZhHansLang = window.I18n?.isZhHans?.();
       const isJapanese = window.I18n?.isJa?.();
       const isTurkish = window.I18n?.isTr?.();
+      const isVietnamese = window.I18n?.isVi?.();
+      const isKorean = window.I18n?.isKo?.();
+      const isPtBR = window.I18n?.isPtBR?.();
       const dayNames = isZhHantLang
         ? ["週日", "週一", "週二", "週三", "週四", "週五", "週六"]
         : (isZhHansLang
@@ -3618,26 +3710,33 @@
             ? ["日曜", "月曜", "火曜", "水曜", "木曜", "金曜", "土曜"]
             : (isTurkish
               ? ["Paz", "Pzt", "Sal", "Çar", "Per", "Cum", "Cmt"]
-              : ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"])));
+              : (isVietnamese
+                ? ["CN", "T2", "T3", "T4", "T5", "T6", "T7"]
+                : (isKorean
+                  ? ["일", "월", "화", "수", "목", "금", "토"]
+                  : (isPtBR
+                    ? ["Dom", "Seg", "Ter", "Qua", "Qui", "Sex", "Sáb"]
+                    : ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]))))));
       let label = expr;
       if (d.preset === "hourly") {
-        label = isZhHantLang ? "每小時" : (isZhHansLang ? "每小时" : (isJapanese ? "毎時" : (isTurkish ? "Saatlik" : "Hourly")));
+        label = isZhHantLang ? "每小時" : (isZhHansLang ? "每小时" : (isJapanese ? "毎時" : (isTurkish ? "Saatlik" : (isVietnamese ? "Mỗi giờ" : (isKorean ? "매시간" : (isPtBR ? "A cada hora" : "Hourly"))))));
       } else if (d.preset === "daily") {
-        label = (isZhHantLang || isZhHansLang) ? `每天 ${timeStr}` : (isJapanese ? `毎日 ${timeStr}` : (isTurkish ? `Her gün ${timeStr}` : `Daily ${timeStr}`));
+        label = (isZhHantLang || isZhHansLang) ? `每天 ${timeStr}` : (isJapanese ? `毎日 ${timeStr}` : (isTurkish ? `Her gün ${timeStr}` : (isVietnamese ? `Hằng ngày ${timeStr}` : (isKorean ? `매일 ${timeStr}` : (isPtBR ? `Diariamente ${timeStr}` : `Daily ${timeStr}`)))));
       } else if (d.preset === "weekdays") {
-        label = (isZhHantLang || isZhHansLang) ? `工作日 ${timeStr}` : (isJapanese ? `平日 ${timeStr}` : (isTurkish ? `Hafta içi ${timeStr}` : `Weekdays ${timeStr}`));
+        label = (isZhHantLang || isZhHansLang) ? `工作日 ${timeStr}` : (isJapanese ? `平日 ${timeStr}` : (isTurkish ? `Hafta içi ${timeStr}` : (isVietnamese ? `Ngày làm việc ${timeStr}` : (isKorean ? `평일 ${timeStr}` : (isPtBR ? `Dias úteis ${timeStr}` : `Weekdays ${timeStr}`)))));
       } else if (d.preset === "weekly") {
+        const wDay = d.weekday % 7;
         label = (isZhHantLang || isZhHansLang)
-          ? `每${dayNames[d.weekday % 7]} ${timeStr}`
-          : (isJapanese ? `毎週${dayNames[d.weekday % 7]} ${timeStr}` : (isTurkish ? `Her ${dayNames[d.weekday % 7]} ${timeStr}` : `Every ${dayNames[d.weekday % 7]} ${timeStr}`));
+          ? `每${dayNames[wDay]} ${timeStr}`
+          : (isJapanese ? `毎週${dayNames[wDay]} ${timeStr}` : (isTurkish ? `Her ${dayNames[wDay]} ${timeStr}` : (isVietnamese ? `Mỗi ${dayNames[wDay]} ${timeStr}` : (isKorean ? `매주 ${dayNames[wDay]} ${timeStr}` : (isPtBR ? `${(wDay === 0 || wDay === 6) ? "Todo" : "Toda"} ${dayNames[wDay]} ${timeStr}` : `Every ${dayNames[wDay]} ${timeStr}`)))));
       } else if (d.customKind === "every_hours") {
-        label = isZhHantLang ? `每 ${d.everyHours} 小時` : (isZhHansLang ? `每 ${d.everyHours} 小时` : (isJapanese ? `${d.everyHours} 時間ごと` : (isTurkish ? `Her ${d.everyHours} sa` : `Every ${d.everyHours}h`)));
+        label = isZhHantLang ? `每 ${d.everyHours} 小時` : (isZhHansLang ? `每 ${d.everyHours} 小时` : (isJapanese ? `${d.everyHours} 時間ごと` : (isTurkish ? `Her ${d.everyHours} sa` : (isVietnamese ? `Mỗi ${d.everyHours} giờ` : (isKorean ? `${d.everyHours}시간마다` : (isPtBR ? `A cada ${d.everyHours}h` : `Every ${d.everyHours}h`))))));
       } else if (d.customKind === "multi_days") {
         const sep = (isZhHantLang || isZhHansLang) ? "、" : (isJapanese ? "・" : ", ");
         const days = d.weekdays.map((x) => dayNames[x % 7]).join(sep);
-        label = (isZhHantLang || isZhHansLang) ? `每${days} ${timeStr}` : (isJapanese ? `毎週${days} ${timeStr}` : `${days} ${timeStr}`);
+        label = (isZhHantLang || isZhHansLang) ? `每${days} ${timeStr}` : (isJapanese ? `毎週${days} ${timeStr}` : (isKorean ? `매주 ${days} ${timeStr}` : `${days} ${timeStr}`));
       } else if (d.customKind === "monthly") {
-        label = (isZhHantLang || isZhHansLang) ? `每月 ${d.dayOfMonth} 日 ${timeStr}` : (isJapanese ? `毎月 ${d.dayOfMonth} 日 ${timeStr}` : (isTurkish ? `Her ayın ${d.dayOfMonth}. günü ${timeStr}` : `Monthly day ${d.dayOfMonth} ${timeStr}`));
+        label = (isZhHantLang || isZhHansLang) ? `每月 ${d.dayOfMonth} 日 ${timeStr}` : (isJapanese ? `毎月 ${d.dayOfMonth} 日 ${timeStr}` : (isTurkish ? `Her ayın ${d.dayOfMonth}. günü ${timeStr}` : (isVietnamese ? `Ngày ${d.dayOfMonth} hằng tháng ${timeStr}` : (isKorean ? `매월 ${d.dayOfMonth}일 ${timeStr}` : (isPtBR ? `Todo dia ${d.dayOfMonth} ${timeStr}` : `Monthly day ${d.dayOfMonth} ${timeStr}`)))));
       } else {
         label = d.rawCron || expr;
       }
@@ -3658,13 +3757,22 @@
       const isChinese = window.I18n?.isZh?.();
       const isJapanese = window.I18n?.isJa?.();
       const isTurkish = window.I18n?.isTr?.();
+      const isVietnamese = window.I18n?.isVi?.();
+      const isKorean = window.I18n?.isKo?.();
+      const isPtBR = window.I18n?.isPtBR?.();
       const dayLabels = isChinese
         ? ["日", "一", "二", "三", "四", "五", "六"]
         : (isJapanese
           ? ["日", "月", "火", "水", "木", "金", "土"]
           : (isTurkish
             ? ["Pz", "Pt", "Sa", "Ça", "Pe", "Cu", "Ct"]
-            : ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"]));
+            : (isVietnamese
+              ? ["CN", "T2", "T3", "T4", "T5", "T6", "T7"]
+              : (isKorean
+                ? ["일", "월", "화", "수", "목", "금", "토"]
+                : (isPtBR
+                  ? ["Do", "Se", "Te", "Qa", "Qi", "Sx", "Sá"]
+                  : ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"])))));
       const rawCronPh = typeof t === "function" ? t("如 0 9 * * 1-5") : "如 0 9 * * 1-5";
       const tzPh = typeof t === "function" ? t("如 Asia/Shanghai") : "如 Asia/Shanghai";
       const needTime = draft.preset === "daily" || draft.preset === "weekdays" || draft.preset === "weekly" || (draft.preset === "custom" && (draft.customKind === "multi_days" || draft.customKind === "monthly"));
@@ -3864,6 +3972,11 @@
           <textarea id="p3-create-auto-prompt" class="p3-textarea" rows="6" placeholder="描述任务触发时 Agent 需要完成的具体工作与输出格式…"></textarea>
 
           <div class="p3-row" style="margin-top:10px;">
+            <span style="font-size:12.5px;opacity:.85;">每次运行复用同一会话</span>
+            <label class="wf-switch"><input type="checkbox" id="p3-create-auto-reuse"><span class="wf-switch-slider"></span></label>
+          </div>
+
+          <div class="p3-row" style="margin-top:8px;">
             <span style="font-size:12.5px;opacity:.85;">创建后立即启用</span>
             <label class="wf-switch"><input type="checkbox" id="p3-create-auto-enabled" checked><span class="wf-switch-slider"></span></label>
           </div>
@@ -3907,6 +4020,7 @@
         const projectId = document.getElementById("p3-create-auto-project")?.value || "";
         const prompt = document.getElementById("p3-create-auto-prompt")?.value.trim() || "";
         const enabled = !!document.getElementById("p3-create-auto-enabled")?.checked;
+        const reuseConversation = !!document.getElementById("p3-create-auto-reuse")?.checked;
         if (!name || !cron || !prompt) {
           showToast?.("请填写任务名称、触发计划和执行指令");
           return;
@@ -3920,7 +4034,7 @@
         const r = await fetch("/gateway/automations/create", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ name, cron, model, projectId, prompt, enabled }),
+          body: JSON.stringify({ name, cron, model, projectId, prompt, enabled, reuseConversation }),
         });
         const d = await r.json().catch(() => ({}));
         if (!r.ok || d.ok === false) {
@@ -4017,6 +4131,7 @@
                 <span class="p3-auto-chip">⏱ ${escapeHtml(scheduleLabel)}</span>
                 <span class="p3-auto-chip">🤖 ${escapeHtml(modelLabel)}</span>
                 <span class="p3-auto-chip">📁 ${escapeHtml(wsName)}</span>
+                ${sc.reuseConversation ? `<span class="p3-auto-chip">🔁 ${escapeHtml(typeof t === "function" ? t("复用同一会话") : "复用同一会话")}</span>` : ""}
               </div>
             </div>
             <span id="p3-auto-config-chevron" style="opacity:.55;font-size:13px;">✎</span>
@@ -4033,6 +4148,10 @@
                 <label class="p3-auto-field-label">所属项目</label>
                 <select id="p3-edit-auto-project" class="p3-input">${projectOptionsHtml}</select>
               </div>
+            </div>
+            <div class="p3-row" style="margin-top:10px;">
+              <span style="font-size:12.5px;opacity:.85;">每次运行复用同一会话</span>
+              <label class="wf-switch"><input type="checkbox" id="p3-edit-auto-reuse" ${sc.reuseConversation ? "checked" : ""}><span class="wf-switch-slider"></span></label>
             </div>
             <div class="p3-form-actions" style="margin-top:10px;">
               <button type="button" class="p3-mini-btn" id="btn-auto-config-cancel">取消</button>
@@ -4180,6 +4299,7 @@
         const cron = this._buildAutoCron(schedDraft).trim();
         const model = document.getElementById("p3-edit-auto-model")?.value || "";
         const projectId = document.getElementById("p3-edit-auto-project")?.value || "";
+        const reuseConversation = !!document.getElementById("p3-edit-auto-reuse")?.checked;
         if (!cron) {
           showToast?.("请填写有效的 Cron 表达式");
           return;
@@ -4187,7 +4307,7 @@
         const r = await fetch("/gateway/automations/update", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ sidecarId: sc.id, cron, model, projectId }),
+          body: JSON.stringify({ sidecarId: sc.id, cron, model, projectId, reuseConversation }),
         });
         const d = await r.json().catch(() => ({}));
         if (!r.ok || d.ok === false) {

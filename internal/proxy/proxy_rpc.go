@@ -415,6 +415,11 @@ func (p *Proxy) handleCancelCascadeInvocation(w http.ResponseWriter, r *http.Req
 		}
 	}
 
+	if targetID != "" {
+		// Pause auto-dispatch briefly after manual Stop so users can review/edit queued prompts.
+		p.PauseManagedQueueDispatch(targetID, 5*time.Second)
+	}
+
 	fwdReq := r.Clone(r.Context())
 	fwdReq.URL.Path = reqPath
 	fwdReq.Body = io.NopCloser(bytes.NewReader(bodyBytes))
@@ -435,9 +440,10 @@ func (p *Proxy) handleCancelCascadeInvocation(w http.ResponseWriter, r *http.Req
 }
 
 type bufferedResponseWriter struct {
-	header     http.Header
-	body       *bytes.Buffer
-	statusCode int
+	header      http.Header
+	body        *bytes.Buffer
+	statusCode  int
+	wroteHeader bool
 }
 
 func newBufferedResponseWriter() *bufferedResponseWriter {
@@ -460,10 +466,16 @@ func (b *bufferedResponseWriter) Header() http.Header {
 }
 
 func (b *bufferedResponseWriter) WriteHeader(code int) {
-	b.statusCode = code
+	if !b.wroteHeader {
+		b.statusCode = code
+		b.wroteHeader = true
+	}
 }
 
 func (b *bufferedResponseWriter) Write(p []byte) (int, error) {
+	if !b.wroteHeader {
+		b.wroteHeader = true
+	}
 	return b.body.Write(p)
 }
 
@@ -554,9 +566,12 @@ func (p *Proxy) handleGetAllCascadeTrajectories(w http.ResponseWriter, r *http.R
 
 	isApiClient := strings.HasPrefix(r.URL.Path, "/api/")
 	isWidgetLite := r.Header.Get("X-Widget-Lite") == "1"
+	excludeArchived := isApiClient && !isWidgetLite && (r.Header.Get("X-Exclude-Archived") == "1" || r.URL.Query().Get("excludeArchived") == "1" || r.URL.Query().Get("includeArchived") == "0")
 	variant := "desktop"
 	if isWidgetLite {
 		variant = "widget"
+	} else if excludeArchived {
+		variant = "api-active"
 	} else if isApiClient {
 		variant = "api"
 	}
@@ -593,9 +608,12 @@ func (p *Proxy) handleGetAllCascadeTrajectories(w http.ResponseWriter, r *http.R
 					invalidationGen: p.enrichedList.currentGen(),
 				}
 				canUseCache = true
-				if cachedResp, cachedETag, hit := p.enrichedList.get(cacheKey); hit {
+				if cachedResp, cachedETag, cachedArchivedCount, hit := p.enrichedList.get(cacheKey); hit {
 					w.Header().Set("ETag", cachedETag)
 					w.Header().Set("Cache-Control", "no-cache")
+					if isApiClient && !isWidgetLite {
+						w.Header().Set("X-Archived-Count", strconv.Itoa(cachedArchivedCount))
+					}
 					if etagMatches(ifNoneMatch, cachedETag) {
 						w.WriteHeader(http.StatusNotModified)
 						return
@@ -654,7 +672,7 @@ func (p *Proxy) handleGetAllCascadeTrajectories(w http.ResponseWriter, r *http.R
 		}
 	}
 
-	respBytes, perID, err := p.enrichRawTrajectoriesMap(listCtx, rawMap, port, token, isApiClient, isWidgetLite, true)
+	respBytes, perID, archivedCount, err := p.enrichRawTrajectoriesMap(listCtx, rawMap, port, token, isApiClient, isWidgetLite, excludeArchived, true)
 	if err != nil {
 		slog.Warn("[Proxy] GetAllCascadeTrajectories: failed to encode response", "err", err)
 		http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -665,13 +683,20 @@ func (p *Proxy) handleGetAllCascadeTrajectories(w http.ResponseWriter, r *http.R
 	if canUseCache && !usedFallback {
 		// Refresh enrichmentVer in case fast-path inline probe updated SummaryEnrichmentStore.
 		cacheKey.enrichmentVer = defaultSummaryEnrichment.Version()
-		p.enrichedList.put(cacheKey, respBytes, etag)
+		p.enrichedList.put(cacheKey, respBytes, etag, archivedCount)
 		if isApiClient && !isWidgetLite && perID != nil {
-			p.enrichedList.seedDeltaBaseline(p.events.currentRev(), perID)
+			if excludeArchived {
+				p.enrichedList.seedActiveDeltaBaseline(p.events.currentRev(), perID, archivedCount)
+			} else {
+				p.enrichedList.seedDeltaBaseline(p.events.currentRev(), perID)
+			}
 		}
 	}
 	w.Header().Set("ETag", etag)
 	w.Header().Set("Cache-Control", "no-cache")
+	if isApiClient && !isWidgetLite {
+		w.Header().Set("X-Archived-Count", strconv.Itoa(archivedCount))
+	}
 	if etagMatches(ifNoneMatch, etag) {
 		w.WriteHeader(http.StatusNotModified)
 		return
@@ -689,18 +714,19 @@ func (p *Proxy) enrichRawTrajectoriesMap(
 	token string,
 	isApiClient bool,
 	isWidgetLite bool,
+	excludeArchived bool,
 	allowFastPathWait bool,
-) ([]byte, map[string]json.RawMessage, error) {
+) ([]byte, map[string]json.RawMessage, int, error) {
 	summariesRaw, ok := rawMap["trajectorySummaries"]
 	if !ok {
 		respBytes, err := json.Marshal(rawMap)
-		return respBytes, nil, err
+		return respBytes, nil, 0, err
 	}
 
 	var summaries map[string]map[string]interface{}
 	if err := json.Unmarshal(summariesRaw, &summaries); err != nil {
 		respBytes, merr := json.Marshal(rawMap)
-		return respBytes, nil, merr
+		return respBytes, nil, 0, merr
 	}
 
 	// Enrich hierarchy metadata (parent-child relationship) with zero-subprocess memory cache + sqlite3 fast path
@@ -748,13 +774,27 @@ func (p *Proxy) enrichRawTrajectoriesMap(
 			}
 		}
 	}
+	// Merge in-memory subagent parent links so newly spawned nested subagents (subagent-of-subagent)
+	// whose SQLite metadata has not yet flushed still propagate running state up to the root conversation.
+	for pid, children := range snapshotSubagentLinks() {
+		for _, cid := range children {
+			if subagentParents[cid] == "" {
+				subagentParents[cid] = pid
+			}
+			if _, exists := summaries[cid]; exists {
+				subagentIDs[cid] = true
+			}
+		}
+	}
 	resolveVisibleAncestor := func(id string) string {
 		cur := id
-		for depth := 0; depth < 8; depth++ {
+		visited := map[string]bool{id: true}
+		for depth := 0; depth < 16; depth++ {
 			next := subagentParents[cur]
-			if next == "" || next == cur {
+			if next == "" || visited[next] {
 				break
 			}
+			visited[next] = true
 			if !subagentIDs[next] {
 				if _, exists := summaries[next]; exists && !IsDeletedCascade(next) {
 					return next
@@ -851,6 +891,7 @@ func (p *Proxy) enrichRawTrajectoriesMap(
 	}
 
 	var keptSideQuestionIDs []string
+	archivedCount := 0
 	untitledIDs := make(map[string]bool)
 	rawTitlesForTranslate := make(map[string]rawSummaryTitles, len(summaries))
 	// Enrich missing titles, filter out subagent sessions, deleted sessions, and stale abandoned drafts
@@ -868,7 +909,8 @@ func (p *Proxy) enrichRawTrajectoriesMap(
 			if ancestor != "" {
 				subagentAncestors[ancestor] = true
 				status, _ := s["status"].(string)
-				if status == "CASCADE_RUN_STATUS_RUNNING" {
+				waitingSteps, _ := s["waitingSteps"].([]interface{})
+				if status == "CASCADE_RUN_STATUS_RUNNING" || len(waitingSteps) > 0 {
 					runningSubagentParents[ancestor] = true
 				}
 				if modT, ok := rawModTimes[id]; ok && !modT.IsZero() {
@@ -924,15 +966,37 @@ func (p *Proxy) enrichRawTrajectoriesMap(
 			}
 		}
 
-		// Backfill starred state from disk .pbtxt when upstream omits the field.
-		if ann, ok := s["annotations"].(map[string]interface{}); !ok || ann == nil || ann["starred"] == nil {
-			if diskStarred, found := readAnnotationStarred(id); found && diskStarred {
-				if ann == nil {
-					ann = make(map[string]interface{})
-				}
-				ann["starred"] = true
-				s["annotations"] = ann
+		if isSummaryArchived(s) {
+			if !isSideQ {
+				archivedCount++
 			}
+			if excludeArchived {
+				delete(summaries, id)
+				continue
+			}
+		}
+
+		// Backfill starred state from disk .pbtxt when upstream omits the field (skip archived sessions).
+		if !isSummaryArchived(s) {
+			if ann, ok := s["annotations"].(map[string]interface{}); !ok || ann == nil || ann["starred"] == nil {
+				if diskStarred, found := readAnnotationStarred(id); found && diskStarred {
+					if ann == nil {
+						ann = make(map[string]interface{})
+					}
+					ann["starred"] = true
+					s["annotations"] = ann
+				}
+			}
+		}
+
+		// Overlay gateway-persisted per-session push mute state.
+		if IsCascadeMuted(id) {
+			ann, _ := s["annotations"].(map[string]interface{})
+			if ann == nil {
+				ann = make(map[string]interface{})
+			}
+			ann["muted"] = true
+			s["annotations"] = ann
 		}
 
 		// Capture raw upstream title fields before SanitizeTitle truncates them to 36 runes for mobile UI,
@@ -1200,12 +1264,21 @@ func (p *Proxy) enrichRawTrajectoriesMap(
 		if s == nil || isSummaryArchived(s) {
 			continue
 		}
+		stepCount := summaryStepCount(s["stepCount"])
 		if rawStatuses[cid] != "CASCADE_RUN_STATUS_RUNNING" && isSummaryExecutorError(s) {
-			s["hasError"] = true
-			s["status"] = "CASCADE_RUN_STATUS_ERROR"
+			if IsErrorDismissed(cid, stepCount) {
+				s["hasError"] = false
+				s["errorDismissed"] = true
+				s["attentionDismissed"] = true
+				if s["status"] == "CASCADE_RUN_STATUS_ERROR" {
+					s["status"] = "CASCADE_RUN_STATUS_IDLE"
+				}
+			} else {
+				s["hasError"] = true
+				s["status"] = "CASCADE_RUN_STATUS_ERROR"
+			}
 		}
 		modStr, _ := s["lastModifiedTime"].(string)
-		stepCount := summaryStepCount(s["stepCount"])
 		if entry, ok := defaultSummaryEnrichment.GetFresh(cid, stepCount, modStr, rawStatuses[cid]); ok {
 			ApplySummaryEnrichmentToMap(s, entry, untitledIDs)
 			inspectedFresh[cid] = true
@@ -1494,6 +1567,16 @@ func (p *Proxy) enrichRawTrajectoriesMap(
 		}
 	}
 
+	// Stamp canonical single-source-of-truth status, unread (14d cold-start window),
+	// mutually exclusive triageBucket, activeTier, and queuedCount onto every summary entry.
+	canonicalNow := time.Now()
+	for cid, s := range summaries {
+		if s == nil {
+			continue
+		}
+		ApplyCanonicalStateToSummaryMap(s, p.GetSummaryQueuedCount(cid), canonicalNow)
+	}
+
 	if isWidgetLite {
 		summaries = compactSummariesForWidget(summaries)
 		rawMap = map[string]json.RawMessage{}
@@ -1501,14 +1584,17 @@ func (p *Proxy) enrichRawTrajectoriesMap(
 
 	perID, summariesJSON, err := marshalSummariesByID(summaries)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, 0, err
 	}
 	rawMap["trajectorySummaries"] = summariesJSON
+	if isApiClient && !isWidgetLite {
+		rawMap["archivedCount"] = json.RawMessage(strconv.Itoa(archivedCount))
+	}
 	respBytes, err := json.Marshal(rawMap)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, 0, err
 	}
-	return respBytes, perID, nil
+	return respBytes, perID, archivedCount, nil
 }
 
 func applyTrajectoryDetailsToSummary(s map[string]interface{}, cid string, details TrajectoryDetails, untitledIDs map[string]bool) {
@@ -1518,13 +1604,36 @@ func applyTrajectoryDetailsToSummary(s map[string]interface{}, cid string, detai
 	if untitledIDs[cid] && applyFallbackSummaryTitle(s, details.Title) {
 		delete(untitledIDs, cid)
 	}
-	if !isSummaryArchived(s) && (details.PendingInteraction != nil || (details.CanProceed && !details.ProceedDismissed)) {
+	effectiveNeedsInput := (details.PendingInteraction != nil && !details.InteractionDismissed) || (details.CanProceed && !details.ProceedDismissed)
+	if !isSummaryArchived(s) && effectiveNeedsInput {
 		s["needsInput"] = true
+		if ak := resolveActionKindFromDetails(details); ak != "" {
+			s["actionKind"] = ak
+		}
+	} else if details.InteractionDismissed || details.ProceedDismissed {
+		s["needsInput"] = false
+		delete(s, "actionKind")
+	}
+	if details.ProceedDismissed {
+		s["proceedDismissed"] = true
+		s["attentionDismissed"] = true
+	}
+	if details.InteractionDismissed {
+		s["interactionDismissed"] = true
+		s["attentionDismissed"] = true
 	}
 	if details.HasError {
-		s["hasError"] = true
-		s["status"] = "CASCADE_RUN_STATUS_ERROR"
-		s["errorMessage"] = details.ErrorMessage
+		if details.ErrorDismissed {
+			s["hasError"] = false
+			s["errorDismissed"] = true
+			s["attentionDismissed"] = true
+			s["status"] = "CASCADE_RUN_STATUS_IDLE"
+			s["errorMessage"] = details.ErrorMessage
+		} else {
+			s["hasError"] = true
+			s["status"] = "CASCADE_RUN_STATUS_ERROR"
+			s["errorMessage"] = details.ErrorMessage
+		}
 	} else if s["status"] == "CASCADE_RUN_STATUS_ERROR" && !isSummaryExecutorError(s) {
 		s["hasError"] = false
 		s["status"] = details.Status
@@ -1790,6 +1899,10 @@ func compactSummariesForWidget(summaries map[string]map[string]interface{}) map[
 		"workspaces",
 		"needsInput",
 		"hasError",
+		"attentionDismissed",
+		"errorDismissed",
+		"interactionDismissed",
+		"proceedDismissed",
 		"hasRunningTasks",
 		"runningTaskCount",
 		"hasRunningSubagents",
@@ -1798,6 +1911,13 @@ func compactSummariesForWidget(summaries map[string]map[string]interface{}) map[
 		"swarmTotalMembers",
 		"notFullyIdle",
 		"backgroundTaskCount",
+		"resolvedStatus",
+		"actionKind",
+		"isWorking",
+		"isUnread",
+		"triageBucket",
+		"activeTier",
+		"queuedCount",
 	}
 	for id, s := range summaries {
 		if s == nil {
@@ -1815,8 +1935,8 @@ func compactSummariesForWidget(summaries map[string]map[string]interface{}) map[
 			}
 		}
 		if ann, ok := s["annotations"].(map[string]interface{}); ok {
-			liteAnn := make(map[string]interface{}, 3)
-			for _, ak := range [...]string{"title", "markedAsUnread", "pinned"} {
+			liteAnn := make(map[string]interface{}, 4)
+			for _, ak := range [...]string{"title", "markedAsUnread", "pinned", "muted"} {
 				if av, exists := ann[ak]; exists {
 					liteAnn[ak] = av
 				}

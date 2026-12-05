@@ -65,6 +65,15 @@ public enum QuotaBucketKind: String, CaseIterable, Codable, Sendable {
         case .claudeWeekly: return String(localized: "Claude · Weekly")
         }
     }
+
+    public var paceWindowHours: Double {
+        switch self {
+        case .gemini5h, .claude5h:
+            return 5.0
+        case .geminiWeekly, .claudeWeekly, .auto:
+            return 168.0
+        }
+    }
 }
 
 public struct BankedQuotaReset: Codable, Identifiable, Sendable, Equatable {
@@ -244,6 +253,9 @@ public struct BankedQuotaReset: Codable, Identifiable, Sendable, Equatable {
         if reason.contains("USAGE_BELOW_THRESHOLD") {
             return String(localized: "未达阈值")
         }
+        if reason.contains("PLAN_MANAGER_ONLY") {
+            return String(localized: "仅方案管理员")
+        }
         return String(localized: "暂不可用")
     }
 
@@ -275,6 +287,8 @@ public struct CockpitAccountQuota: Codable, Identifiable, Sendable {
     public let email: String
     public let name: String
     public let subscriptionTier: String?
+    public let organizationName: String?
+    public let licenseType: String?
     public let isCurrent: Bool
     public let claude5h: CockpitQuotaBucket?
     public let claudeWeekly: CockpitQuotaBucket?
@@ -287,6 +301,8 @@ public struct CockpitAccountQuota: Codable, Identifiable, Sendable {
     enum CodingKeys: String, CodingKey {
         case id, email, name
         case subscriptionTier = "subscription_tier"
+        case organizationName = "organization_name"
+        case licenseType = "license_type"
         case isCurrent = "is_current"
         case claude5h = "claude_5h"
         case claudeWeekly = "claude_weekly"
@@ -422,6 +438,12 @@ public struct CockpitQuotaBucket: Codable, Sendable {
             case (.ja, "d"): localizedUnit = "日"
             case (.ja, "h"): localizedUnit = "時間"
             case (.ja, "m"): localizedUnit = "分"
+            case (.vi, "d"): localizedUnit = " ngày"
+            case (.vi, "h"): localizedUnit = "g"
+            case (.vi, "m"): localizedUnit = "p"
+            case (.ko, "d"): localizedUnit = "일"
+            case (.ko, "h"): localizedUnit = "시간"
+            case (.ko, "m"): localizedUnit = "분"
             default: localizedUnit = unit
             }
             let replacement = "\(isLessThan ? "<" : "")\(num)\(localizedUnit)"
@@ -448,6 +470,10 @@ public struct CockpitQuotaBucket: Codable, Sendable {
             return evaluatePace(date: fallbackDate, totalWindowHours: totalWindowHours)
         }
         return nil
+    }
+
+    public func calculatePace(for kind: QuotaBucketKind) -> WeeklyPaceInfo? {
+        return calculateWeeklyPace(totalWindowHours: kind.paceWindowHours)
     }
 
     public func calculatePaceForTitle(_ title: String, tier: String? = nil) -> WeeklyPaceInfo? {

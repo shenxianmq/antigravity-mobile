@@ -440,7 +440,7 @@ class PreferencesManager(context: Context) {
     private val _groupByWorkspaceFlow = MutableStateFlow(groupByWorkspace)
     val groupByWorkspaceFlow: StateFlow<Boolean> = _groupByWorkspaceFlow.asStateFlow()
 
-    // MARK: - Workbench Mode (工作台模式，严格仅作用于当前设备，默认全部开启，不受远端 ui-prefs 覆盖)
+    // MARK: - Workbench Mode (工作台模式，设备本地独立可控，核心五项默认开启)
 
     /** 首页：工作区折叠分组与抽屉（设备本地，默认开启） */
     var groupConversationsByWorkspace: Boolean
@@ -463,6 +463,30 @@ class PreferencesManager(context: Context) {
 
     private val _showHomeStatusFilterBarFlow = MutableStateFlow(showHomeStatusFilterBar)
     val showHomeStatusFilterBarFlow: StateFlow<Boolean> = _showHomeStatusFilterBarFlow.asStateFlow()
+
+    /** 本地历史对话与媒体缓存保留天数（默认 2 天，按时间自动滚动清理） */
+    var cacheRetentionDays: Int
+        get() = prefs.getInt(KEY_CACHE_RETENTION_DAYS, 2).coerceIn(1, 30)
+        set(value) {
+            val clamped = value.coerceIn(1, 30)
+            prefs.edit().putInt(KEY_CACHE_RETENTION_DAYS, clamped).apply()
+            _cacheRetentionDaysFlow.value = clamped
+        }
+
+    private val _cacheRetentionDaysFlow = MutableStateFlow(cacheRetentionDays)
+    val cacheRetentionDaysFlow: StateFlow<Int> = _cacheRetentionDaysFlow.asStateFlow()
+
+    /** 本地发送/查看媒体缓存上限 MB（默认 1024 MB = 1 GB） */
+    var mediaCacheMaxMB: Int
+        get() = prefs.getInt(KEY_MEDIA_CACHE_MAX_MB, 1024).coerceIn(100, 4096)
+        set(value) {
+            val clamped = value.coerceIn(100, 4096)
+            prefs.edit().putInt(KEY_MEDIA_CACHE_MAX_MB, clamped).apply()
+            _mediaCacheMaxMBFlow.value = clamped
+        }
+
+    private val _mediaCacheMaxMBFlow = MutableStateFlow(mediaCacheMaxMB)
+    val mediaCacheMaxMBFlow: StateFlow<Int> = _mediaCacheMaxMBFlow.asStateFlow()
 
     /** 首页：会话卡片 Git 分支标签（设备本地，默认开启） */
     var showConversationBranchBadge: Boolean
@@ -497,38 +521,68 @@ class PreferencesManager(context: Context) {
     private val _useGlassAttachmentPopoverFlow = MutableStateFlow(useGlassAttachmentPopover)
     val useGlassAttachmentPopoverFlow: StateFlow<Boolean> = _useGlassAttachmentPopoverFlow.asStateFlow()
 
+    /** 对话界面：底部 24pt 悬浮输入框与快捷「忽略」操作（工作台子选项，默认关闭，须手动单独开启） */
+    var useFloatingComposer: Boolean
+        get() = prefs.getBoolean(KEY_USE_FLOATING_COMPOSER, false)
+        set(value) {
+            prefs.edit().putBoolean(KEY_USE_FLOATING_COMPOSER, value).apply()
+            _useFloatingComposerFlow.value = value
+        }
+
+    private val _useFloatingComposerFlow = MutableStateFlow(useFloatingComposer)
+    val useFloatingComposerFlow: StateFlow<Boolean> = _useFloatingComposerFlow.asStateFlow()
+
+    /** 显示设置：队列合并发送（默认关闭，关闭保持经典上游队列直通；开启同步至网关 /gateway/queue-mode） */
+    var managedQueueMergeEnabled: Boolean
+        get() = prefs.getBoolean(KEY_MANAGED_QUEUE_MERGE_ENABLED, false)
+        set(value) {
+            prefs.edit().putBoolean(KEY_MANAGED_QUEUE_MERGE_ENABLED, value).apply()
+            _managedQueueMergeEnabledFlow.value = value
+        }
+
+    private val _managedQueueMergeEnabledFlow = MutableStateFlow(managedQueueMergeEnabled)
+    val managedQueueMergeEnabledFlow: StateFlow<Boolean> = _managedQueueMergeEnabledFlow.asStateFlow()
+
     /** 是否有任意工作台模块开启 */
     val isWorkbenchModeActive: Boolean
         get() = groupConversationsByWorkspace ||
             showHomeStatusFilterBar ||
             showConversationBranchBadge ||
             useFloatingOverviewHub ||
-            useGlassAttachmentPopover
+            useGlassAttachmentPopover ||
+            useFloatingComposer
 
-    /** 当前开启的工作台模块数量（0..5） */
+    /** 当前开启的工作台模块数量（0..6） */
     val enabledWorkbenchModuleCount: Int
         get() = listOf(
             groupConversationsByWorkspace,
             showHomeStatusFilterBar,
             showConversationBranchBadge,
             useFloatingOverviewHub,
-            useGlassAttachmentPopover
+            useGlassAttachmentPopover,
+            useFloatingComposer
         ).count { it }
 
-    /** 一键开启或关闭全部 5 个工作台模块（设备本地） */
+    /** 一键开启基础 5 个工作台模块（底部悬浮输入框保持手动开启）；关闭时一并关闭全部 6 个模块 */
     fun setAllWorkbenchModulesEnabled(enabled: Boolean) {
-        prefs.edit()
+        val editor = prefs.edit()
             .putBoolean(KEY_GROUP_CONVERSATIONS_BY_WORKSPACE, enabled)
             .putBoolean(KEY_SHOW_HOME_STATUS_FILTER_BAR, enabled)
             .putBoolean(KEY_SHOW_CONVERSATION_BRANCH_BADGE, enabled)
             .putBoolean(KEY_USE_FLOATING_OVERVIEW_HUB, enabled)
             .putBoolean(KEY_USE_GLASS_ATTACHMENT_POPOVER, enabled)
-            .apply()
+        if (!enabled) {
+            editor.putBoolean(KEY_USE_FLOATING_COMPOSER, false)
+        }
+        editor.apply()
         _groupConversationsByWorkspaceFlow.value = enabled
         _showHomeStatusFilterBarFlow.value = enabled
         _showConversationBranchBadgeFlow.value = enabled
         _useFloatingOverviewHubFlow.value = enabled
         _useGlassAttachmentPopoverFlow.value = enabled
+        if (!enabled) {
+            _useFloatingComposerFlow.value = false
+        }
     }
 
     var cockpitEmailMasked: Boolean
@@ -715,6 +769,9 @@ class PreferencesManager(context: Context) {
             clean == "en" || clean.startsWith("en-") -> "en"
             clean == "ja" || clean.startsWith("ja-") -> "ja"
             clean == "tr" || clean.startsWith("tr-") -> "tr"
+            clean == "vi" || clean == "vn" || clean.startsWith("vi-") -> "vi"
+            clean == "ko" || clean == "kr" || clean.startsWith("ko-") -> "ko"
+            clean == "pt" || clean.startsWith("pt-") -> "pt-BR"
             clean == "zh-hant" || clean.startsWith("zh-hant-") || clean == "zh-tw" || clean == "zh-hk" || clean == "zh-mo" || clean == "hant" || clean == "traditional" -> "zh-Hant"
             clean == "zh" || clean == "zh-cn" || clean.startsWith("zh-hans") || clean == "zh-sg" -> "zh"
             else -> "system"
@@ -1299,20 +1356,19 @@ class PreferencesManager(context: Context) {
         val cloud = primaryCloudUrl?.trim()?.trimEnd('/')?.takeIf { it.isNotBlank() }
 
         val isDirectWifi = if (connectionManager != null) connectionManager.isDirectWifi else !isCellular
-        val isVpnActive = connectionManager?.isVpnActive == true
 
         if (!isDirectWifi) {
             // Cellular / non-direct-Wi-Fi mode:
-            // - Plain cellular (no VPN): never use RFC1918 LAN IPs to avoid connection timeouts.
-            // - Cellular + active VPN (e.g. Tailscale Subnet Router / WireGuard): allow LAN IPs ONLY
-            //   after `/healthz` verified reachability under the active VPN session, so ordinary proxy
-            //   VPNs (Clash/v2rayNG) never stall on unreachable LAN addresses.
+            // - Plain cellular (no VPN): skip unverified RFC1918 LAN IPs to avoid connection timeouts.
+            // - Cellular + active VPN (e.g. Tailscale Subnet Router / WireGuard) or explicitly verified LAN
+            //   (e.g. travel router running Tailscale): allow LAN IPs ONLY after `/healthz` + `gateway_id`
+            //   confirmed reachability under the current path (cleared on any network change).
             // - Tailscale virtual IPs (100.64/10, *.ts.net) and public hosts are allowed in any slot.
             fun canUseOnCellular(url: String): Boolean {
                 if (!ConnectionManager.isLanHost(ConnectionManager.extractHost(url))) {
                     return true
                 }
-                return isVpnActive && connectionManager?.isVerifiedLanEndpoint(url) == true
+                return connectionManager?.isVerifiedLanEndpoint(url) == true
             }
 
             if (!active.isNullOrBlank() && canUseOnCellular(active)) {
@@ -1372,6 +1428,10 @@ class PreferencesManager(context: Context) {
 
     fun setLastViewTime(cascadeId: String, time: Long = System.currentTimeMillis()) {
         prefs.edit().putLong(scopedKey(KEY_LAST_VIEW_PREFIX + cascadeId), time).apply()
+    }
+
+    fun clearLastViewTime(cascadeId: String) {
+        prefs.edit().remove(scopedKey(KEY_LAST_VIEW_PREFIX + cascadeId)).apply()
     }
 
     // MARK: - Draft Persistence
@@ -1902,6 +1962,8 @@ class PreferencesManager(context: Context) {
         _showConversationBranchBadgeFlow.value = true
         _useFloatingOverviewHubFlow.value = true
         _useGlassAttachmentPopoverFlow.value = true
+        _useFloatingComposerFlow.value = false
+        _managedQueueMergeEnabledFlow.value = false
         _notificationCompleteSoundFlow.value = DEFAULT_COMPLETE_SOUND
         _notificationActionSoundFlow.value = DEFAULT_ACTION_SOUND
         _notificationErrorSoundFlow.value = DEFAULT_ERROR_SOUND
@@ -1992,6 +2054,8 @@ class PreferencesManager(context: Context) {
         const val KEY_SHOW_CONVERSATION_BRANCH_BADGE = "show_conversation_branch_badge"
         const val KEY_USE_FLOATING_OVERVIEW_HUB = "use_floating_overview_hub"
         const val KEY_USE_GLASS_ATTACHMENT_POPOVER = "use_glass_attachment_popover"
+        const val KEY_USE_FLOATING_COMPOSER = "use_floating_composer"
+        const val KEY_MANAGED_QUEUE_MERGE_ENABLED = "managed_queue_merge_enabled"
         private const val KEY_FAVORITE_MODEL_1 = "favorite_model_1"
         private const val KEY_FAVORITE_MODEL_2 = "favorite_model_2"
         private const val KEY_DEFAULT_GEMINI_MODEL = "default_gemini_model"
@@ -2045,5 +2109,7 @@ class PreferencesManager(context: Context) {
         private const val KEY_GATEWAY_PROFILES_V1 = "antigravity_gateway_profiles_v1"
         private const val KEY_ACTIVE_GATEWAY_PROFILE_ID_V1 = "antigravity_active_gateway_profile_id_v1"
         private const val KEY_IS_DEMO_MODE = "is_demo_mode"
+        private const val KEY_CACHE_RETENTION_DAYS = "cache_retention_days_v1"
+        private const val KEY_MEDIA_CACHE_MAX_MB = "media_cache_max_mb_v1"
     }
 }

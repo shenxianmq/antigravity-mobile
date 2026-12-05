@@ -24,6 +24,7 @@ import (
 // escapes (\n, \", …) must be written with the same escapes.
 
 var reDisposeGC = regexp.MustCompile(`(this\._disposeEntry\([a-zA-Z0-9_$]+\)\s*\}\s*,\s*)(?:3E4|30000)(\s*\))`)
+var reDisposeGCV2 = regexp.MustCompile(`(\b[a-zA-Z0-9_$]+\.gcTimer=setTimeout\(\(\)=>\{[a-zA-Z0-9_$]+\.[a-zA-Z0-9_$]+\.get\([a-zA-Z0-9_$]+\)===[a-zA-Z0-9_$]+&&[a-zA-Z0-9_$]+\.holds<=0&&[a-zA-Z0-9_$]+\([a-zA-Z0-9_$]+,[a-zA-Z0-9_$]+\)\},)(?:3E4|30000)(\))`)
 var reOnboardingFeature = regexp.MustCompile(`onboarding:\{feature:\{enabled:!0,screens:\[[^\]]*\]\}`)
 var reOnboardingNeedCheck = regexp.MustCompile(`\b([a-zA-Z0-9_$]+)=![a-zA-Z0-9_$]+\?\.length\|\|[a-zA-Z0-9_$]+\.includes\(2\)`)
 var reHasOnboardingScreens = regexp.MustCompile(`hasOnboardingScreens:[a-zA-Z0-9_$]+`)
@@ -324,6 +325,11 @@ func PatchMainJS(data []byte) []byte {
 	} else if reDisposeGC.Match(data) {
 		data = reDisposeGC.ReplaceAll(data, []byte("${1}0${2}"))
 	}
+	// Antigravity 2.38.0+: devirtualized TrajectoriesContextProvider _scheduleGc helper
+	// (`c.gcTimer=setTimeout(()=>{a.JSC$...__states.get(b)===c&&c.holds<=0&&cub(a,b)},3E4)`).
+	if bytes.Contains(data, []byte(".gcTimer=setTimeout(")) && reDisposeGCV2.Match(data) {
+		data = reDisposeGCV2.ReplaceAll(data, []byte("${1}0${2}"))
+	}
 
 	// Completely disable web onboarding / login redirect trap in main.js.
 	// When accessed via browser, upstream main.js enables onboarding screens [2, 7, 1, 8] or [7]
@@ -346,7 +352,7 @@ func PatchMainJS(data []byte) []byte {
 	return data
 }
 
-// LocalizeMainJSForLang applies PatchMainJS and optional static UI localization for lang ("zh" | "zh-Hant" | "en" | "ja" | "tr").
+// LocalizeMainJSForLang applies PatchMainJS and optional static UI localization for lang ("zh" | "zh-Hant" | "en" | "ja" | "tr" | "vi" | "ko" | "pt-BR").
 // English ("en") returns patched native upstream English without text rewriting.
 func LocalizeMainJSForLang(data []byte, lang string) []byte {
 	data = PatchMainJS(data)
@@ -367,9 +373,103 @@ func LocalizeMainJSForLang(data []byte, lang string) []byte {
 	case i18n.LangTr:
 		data = applyL10nPatchesTr(data)
 		return translateStringLiteralsTr(data)
+	case i18n.LangVi:
+		data = applyL10nPatchesVi(data)
+		return translateStringLiteralsVi(data)
+	case i18n.LangKo:
+		data = applyL10nPatchesKo(data)
+		return translateStringLiteralsKo(data)
+	case i18n.LangPtBR:
+		data = applyL10nPatchesPtBR(data)
+		return translateStringLiteralsPtBR(data)
 	default:
 		return data
 	}
+}
+
+func translateLiteralWithMaps(data []byte, start, end int, anywhere, uiProp, headerProp, safe map[string]string) (string, bool) {
+	content := data[start+1 : end]
+	if len(content) < 2 {
+		return "", false
+	}
+	key := string(content)
+	trAny, inAny := anywhere[key]
+	trProp, inProp := uiProp[key]
+	trHdr, inHdr := headerProp[key]
+	trSafe, inSafe := safe[key]
+	if !inAny && !inProp && !inHdr && !inSafe {
+		return "", false
+	}
+	ctx := literalContext(data, start, end)
+	if ctx.call {
+		return "", false
+	}
+	if inAny && !isObjectPropertyKey(data, start, end) {
+		return trAny, true
+	}
+	if ctx.compare {
+		return "", false
+	}
+	uiKey := ctx.key != "" && isUIKey(ctx.key)
+	if inProp && (uiKey || ctx.child || ctx.tern) {
+		return trProp, true
+	}
+	if inHdr && ctx.key == "header" {
+		return trHdr, true
+	}
+	if inSafe && (ctx.key == "" || uiKey) && !isObjectPropertyKey(data, start, end) {
+		return trSafe, true
+	}
+	return "", false
+}
+
+func translateStringLiteralsWithMaps(data []byte, anywhere, uiProp, headerProp, safe map[string]string) []byte {
+	var out []byte
+	last := 0
+	i := 0
+	for i < len(data) {
+		q := bytes.IndexByte(data[i:], '"')
+		if q < 0 {
+			break
+		}
+		start := i + q
+		end := -1
+		limit := start + l10nMaxLiteral
+		if limit > len(data) {
+			limit = len(data)
+		}
+		for j := start + 1; j < limit; j++ {
+			c := data[j]
+			if c == '\\' {
+				j++
+				continue
+			}
+			if c == '\n' {
+				break
+			}
+			if c == '"' {
+				end = j
+				break
+			}
+		}
+		if end > 0 {
+			if tr, ok := translateLiteralWithMaps(data, start, end, anywhere, uiProp, headerProp, safe); ok {
+				if out == nil {
+					out = make([]byte, 0, len(data)+len(data)/32)
+				}
+				out = append(out, data[last:start+1]...)
+				out = append(out, tr...)
+				last = end
+				i = end + 1
+				continue
+			}
+		}
+		i = start + 1
+	}
+	if out == nil {
+		return data
+	}
+	return append(out, data[last:]...)
 }
 
 // LocalizeMainJS performs zero-runtime-overhead static Chinese localization on main.js.

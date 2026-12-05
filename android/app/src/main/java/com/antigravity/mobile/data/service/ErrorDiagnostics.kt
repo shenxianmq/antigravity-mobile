@@ -20,6 +20,7 @@ enum class ErrorCategory(val code: String) {
     REQUEST_REJECTED("request_rejected"),
     ATTACHMENT_INVALID("attachment_invalid"),
     PROTOCOL_MISMATCH("protocol_mismatch"),
+    FILE_ACCESS_RESTRICTED("file_access_restricted"),
     AUTH_EXPIRED("auth_expired"),
     NOT_FOUND("not_found"),
     PAYLOAD_TOO_LARGE("payload_too_large"),
@@ -157,7 +158,8 @@ object ErrorDiagnostics {
         "unknown_host",
         "marketplace_disabled_by_admin",
         "marketplace_disabled",
-        "admin_policy_blocked"
+        "admin_policy_blocked",
+        "file_access_restricted"
     )
 
     /**
@@ -211,7 +213,11 @@ object ErrorDiagnostics {
             rawMessage = detail,
             action = actionPrefix
         )
-        val codeTag = if (!mgyCode.isNullOrEmpty()) " [$mgyCode]" else ""
+        val codeTag = when {
+            !mgyCode.isNullOrEmpty() -> " [$mgyCode]"
+            guide.category == ErrorCategory.FILE_ACCESS_RESTRICTED -> " [file_access_restricted]"
+            else -> ""
+        }
         return when {
             guide.category == ErrorCategory.UPSTREAM_NOT_CONNECTED ||
                 guide.category == ErrorCategory.TUNNEL_OFFLINE -> {
@@ -553,6 +559,34 @@ object ErrorDiagnostics {
             )
         }
 
+        // 7.6. File / directory access restricted (HTTP 403) — classify before bare 403 -> AUTH_EXPIRED
+        if (code == "file_access_restricted" ||
+            lower.contains("access to file is restricted") ||
+            lower.contains("forbidden log path") ||
+            (statusCode == 403 && (
+                lower.contains("file_access_restricted") ||
+                lower.contains("不在允许访问的目录") ||
+                lower.contains("不在允許存取的目錄") ||
+                lower.contains("path escapes allowlisted")
+            ))
+        ) {
+            return FriendlyErrorGuide(
+                category = ErrorCategory.FILE_ACCESS_RESTRICTED,
+                severity = ErrorSeverity.WARNING,
+                title = "文件访问受限".loc,
+                summary = "电脑端网关基于安全目录限制拒绝访问该文件（并非设备配对失效）。".loc,
+                checks = listOf(
+                    "确认该文件位于当前项目工作区、用户主目录或临时目录内，且不属于敏感密钥/配置文件".loc,
+                    "若电脑为 Windows 且文件路径含盘符（如 D:\\），请在电脑终端运行 mgy update 升级网关并重启".loc,
+                    "如在环境变量中配置了 ALLOWED_WORKSPACE_ROOTS，请确认目标目录已加入白名单".loc
+                ),
+                primaryAction = ErrorSuggestedAction.DISMISS,
+                secondaryAction = ErrorSuggestedAction.RETRY,
+                technicalDetail = techDetail,
+                showsLinkDiagnostics = false
+            )
+        }
+
         // 8. Auth / permission expired (401 / 403)
         if (statusCode == 401 || statusCode == 403 ||
             code == "upstream_auth_expired" ||
@@ -611,9 +645,35 @@ object ErrorDiagnostics {
         }
 
         // 10. Payload too large (413)
+        val isRelay64Limit = code == "relay_response_too_large" ||
+            lower.contains("relay_response_too_large") ||
+            lower.contains("超过中继 64mb") ||
+            lower.contains("超过中继 64 mb") ||
+            lower.contains("超過中繼 64mb") ||
+            lower.contains("超過中繼 64 mb") ||
+            lower.contains("64mb relay") ||
+            lower.contains("64 mb relay") ||
+            lower.contains("当前通过中继连接，单文件上限 64mb")
+        if (isRelay64Limit) {
+            return FriendlyErrorGuide(
+                category = ErrorCategory.PAYLOAD_TOO_LARGE,
+                severity = ErrorSeverity.WARNING,
+                title = "文件超过中继 64MB 限制".loc,
+                summary = "Multigravity 的免费中继节点带宽资源有限，由全体用户共同使用。为了避免大视频或大压缩包把中继通道打满、拖慢其他用户的消息响应，中继单文件上限设为 64 MB，感谢理解。".loc,
+                checks = listOf(
+                    "免费中继带宽由大家共享，超 64MB 文件请走局域网直连".loc,
+                    "外出需频繁传大文件时，可通过 Tailscale / ZeroTier 等方式直连电脑网关".loc,
+                    "也可直接在电脑端本地查看该文件，或让 Agent 压缩后再下载".loc
+                ),
+                primaryAction = ErrorSuggestedAction.DISMISS,
+                secondaryAction = null,
+                technicalDetail = techDetail,
+                showsLinkDiagnostics = false
+            )
+        }
+
         if (statusCode == 413 ||
             code == "payload_too_large" ||
-            code == "relay_response_too_large" ||
             code == "preview_limit_exceeded" ||
             code == "download_limit_exceeded" ||
             lower.contains("too large")
@@ -987,6 +1047,10 @@ object ErrorDiagnostics {
         ErrorCategory.ATTACHMENT_INVALID, ErrorCategory.PAYLOAD_TOO_LARGE, ErrorCategory.NOT_FOUND -> listOf(
             "Check `mgy version` and `mgy service logs` to confirm whether this error came from upstream Antigravity or a local payload/size limit.",
             "If it is a conversation/payload issue (e.g. context overflow, stale session, or oversized/corrupted attachment), explain the cause and recommend starting a new conversation or resending a smaller attachment."
+        )
+        ErrorCategory.FILE_ACCESS_RESTRICTED -> listOf(
+            "Device pairing is valid (do NOT re-pair or run `mgy clear`). Check `mgy version` and update via `mgy update` (fixes Windows `file:///X:/` drive path handling).",
+            "Inspect `mgy service logs` for `[Files] denied` to see the exact blocked path, and confirm it sits inside `\$HOME`, a registered workspace, temp dir, or `ALLOWED_WORKSPACE_ROOTS` (and is not a sensitive secret/config path)."
         )
         ErrorCategory.RATE_LIMITED, ErrorCategory.UPSTREAM_OVERLOADED -> listOf(
             "Inspect `mgy service logs` to distinguish upstream model quota/rate-limit, enterprise policy block, or relay anti-abuse throttling.",

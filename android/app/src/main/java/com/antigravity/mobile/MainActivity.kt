@@ -104,6 +104,7 @@ class MainActivity : ComponentActivity() {
     private val pendingDeepLinkPairFlow = MutableStateFlow<PairingInfo?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        com.antigravity.mobile.ui.util.L10n.init(applicationContext)
         com.antigravity.mobile.data.service.DiagnosticLogStore.installCrashHandler(applicationContext)
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
@@ -120,7 +121,8 @@ class MainActivity : ComponentActivity() {
         apiClient = ApiClient(applicationContext, prefs, connectionManager)
         wsClient = StreamWebSocketClient(prefs, connectionManager)
         draftSyncManager = DraftSyncManager(apiClient, prefs)
-        cacheManager = CacheManager(applicationContext)
+        cacheManager = CacheManager.shared(applicationContext)
+        cacheManager.pruneRollingCaches(prefs.cacheRetentionDays, prefs.mediaCacheMaxMB)
         val documentCacheManager = com.antigravity.mobile.data.service.DocumentCacheManager(applicationContext)
         gatewayProfileStore.attachRuntimeDependencies(
             cacheManager = cacheManager,
@@ -412,6 +414,7 @@ class MainActivity : ComponentActivity() {
                         ConversationListScreen(
                             viewModel = conversationListViewModel,
                             onSelectConversation = { cascadeId, title, isNew, isUnread, status, lastModifiedTime ->
+                                conversationListViewModel.clearReturnedConversation()
                                 conversationListViewModel.notifySessionFocus(cascadeId)
                                 val wsName = conversationListViewModel.getWorkspaceName(cascadeId)
                                 val draftProject = conversationListViewModel.getDraftProject(cascadeId)
@@ -445,6 +448,7 @@ class MainActivity : ComponentActivity() {
                             openQuotaRequested = openQuotaRequested,
                             onConsumeOpenQuota = { openQuotaRequestedFlow.value = false },
                             onSelectSideQuestionFromSearch = { parentId, sideId, sideTitle, lastModifiedTime ->
+                                conversationListViewModel.clearReturnedConversation()
                                 val parentConv = conversationListViewModel.getConversation(parentId)
                                 val parentTitle = parentConv?.displayTitle ?: "会话详情".loc
                                 val parentStatus = parentConv?.status ?: ConversationStatus.IDLE
@@ -511,6 +515,10 @@ class MainActivity : ComponentActivity() {
                             viewModel = chatViewModel,
                             onNavigateBack = {
                                 if (navController.currentDestination?.route?.startsWith("chat/") == true) {
+                                    if (navController.previousBackStackEntry?.destination?.route == "conversations") {
+                                        val exitedId = chatViewModel.uiState.value.cascadeId.ifBlank { cascadeId }
+                                        conversationListViewModel.markReturnedFromConversation(exitedId)
+                                    }
                                     suppressRootBackAfterChatPop = true
                                     navController.popBackStack()
                                 }
@@ -1162,20 +1170,19 @@ class MainActivity : ComponentActivity() {
             val hasUnselectedLan = !prefs.lanServerUrl.isNullOrBlank() &&
                 !ConnectionManager.isSameEndpoint(prefs.gatewayBaseUrl, prefs.lanServerUrl)
             val needsLanCheck = connectionManager.isDirectWifi && hasUnselectedLan
-            val needsVpnLanCheck = connectionManager.isVpnActive && !connectionManager.isDirectWifi && hasUnselectedLan
             val needsRecovery = ::conversationListViewModel.isInitialized && (
                 conversationListViewModel.quotaData.value == null ||
                     !conversationListViewModel.linkSnapshot.value.connected
                 )
-            if (needsLanCheck || needsVpnLanCheck || probeStale || needsRecovery) {
-                lifecycleScope.launch(Dispatchers.IO) {
-                    if (needsLanCheck) {
-                        val switched = connectionManager.probeLanFastIfNeeded(prefs, force = true)
-                        if (switched) return@launch
-                    }
-                    if (needsVpnLanCheck || probeStale || needsRecovery) {
-                        connectionManager.probeEndpoints(prefs)
-                    }
+            lifecycleScope.launch(Dispatchers.IO) {
+                val vpnChanged = connectionManager.refreshVpnStateIfChanged()
+                val needsVpnLanCheck = connectionManager.isVpnActive && !connectionManager.isDirectWifi && hasUnselectedLan
+                if (needsLanCheck) {
+                    val switched = connectionManager.probeLanFastIfNeeded(prefs, force = true)
+                    if (switched) return@launch
+                }
+                if (vpnChanged || needsVpnLanCheck || probeStale || needsRecovery) {
+                    connectionManager.probeEndpoints(prefs)
                 }
             }
         }

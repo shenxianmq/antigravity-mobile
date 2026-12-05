@@ -285,6 +285,7 @@ function cleanInternalSystemMessage(text) {
 function updateProceedButton(canProceed) {
   const proceedGroup = document.getElementById("proceed-chip-group");
   const proceedBtn = document.getElementById("btn-proceed");
+  const proceedDismissBtn = document.getElementById("btn-proceed-dismiss");
   if (proceedGroup) {
     proceedGroup.classList.toggle("hidden", !canProceed);
   }
@@ -294,6 +295,10 @@ function updateProceedButton(canProceed) {
     } else {
       proceedBtn.classList.add("hidden");
     }
+  }
+  if (proceedDismissBtn) {
+    const showDismiss = Boolean(canProceed && window.WorkbenchPrefs?.isFloatingComposerEnabled?.());
+    proceedDismissBtn.classList.toggle("hidden", !showDismiss);
   }
   window.Phase3?.renderSuggestedResponses?.();
 }
@@ -815,7 +820,8 @@ function renderInteractionCard(resetScroll = false) {
         ${contentHtml}
       </div>
 
-      <div class="interaction-card-actions" style="display: flex; align-items: center; gap: 10px; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--border-color, rgba(255,255,255,0.08)); flex-shrink: 0;">
+      <div class="interaction-card-actions" style="display: flex; align-items: center; gap: 8px; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--border-color, rgba(255,255,255,0.08)); flex-shrink: 0;">
+        ${window.WorkbenchPrefs?.isFloatingComposerEnabled?.() ? `<button type="button" id="btn-interaction-ignore" class="btn-interaction-skip" ${isSubmittingInteraction ? 'disabled' : ''} style="padding: 8px 12px; border-radius: 8px; border: 1px solid var(--border-color); background: transparent; color: var(--text-secondary); cursor: pointer; font-size: 12.5px;">${escapeHtml(tr("忽略"))}</button>` : ''}
         <button type="button" id="btn-interaction-skip" class="btn-interaction-skip" ${isSubmittingInteraction ? 'disabled' : ''} style="flex: 1; text-align: center; padding: 8px 14px; border-radius: 8px; border: 1px solid var(--border-color); background: transparent; color: var(--text-secondary); cursor: pointer;">跳过</button>
         <button type="button" id="btn-interaction-submit" class="btn-interaction-submit" ${(isSubmittingInteraction || !canSubmit) ? 'disabled' : ''} style="flex: 1; text-align: center; padding: 8px 16px; border-radius: 8px; border: none; background: #2563eb; color: white; font-weight: 600; cursor: ${(isSubmittingInteraction || !canSubmit) ? 'not-allowed' : 'pointer'}; opacity: ${(isSubmittingInteraction || !canSubmit) ? '0.45' : '1'};">
           <span>${escapeHtml(submitLabelText)}</span>
@@ -840,6 +846,17 @@ function renderInteractionCard(resetScroll = false) {
     expandBtn.addEventListener("click", () => {
       isInteractionCardExpanded = !isInteractionCardExpanded;
       renderInteractionCard(false);
+    });
+  }
+  const ignoreInterBtn = container.querySelector("#btn-interaction-ignore");
+  if (ignoreInterBtn) {
+    ignoreInterBtn.addEventListener("click", () => {
+      if (!activeCascadeId) return;
+      const totalSteps = (activeWs && activeWs.__totalSteps) || (currentTrajectories?.[activeCascadeId]?.stepCount) || 0;
+      if (typeof window.dismissConversationAttention === "function") {
+        window.dismissConversationAttention(activeCascadeId, "interaction", totalSteps, false);
+      }
+      updatePendingInteraction(null, false);
     });
   }
   const diffToggleBtn = container.querySelector("#btn-interaction-diff-toggle");
@@ -1222,34 +1239,42 @@ let pjsLastScrollHeight = 0;
 function wakePromptJumpStepper() {
   const stepperEl = document.getElementById("prompt-jump-stepper");
   if (!stepperEl) return;
+  const chatInput = document.getElementById("chat-input");
+  const isInputFocused = Boolean(chatInput && document.activeElement === chatInput);
   stepperEl.classList.remove("hidden");
   stepperEl.classList.remove("dimmed");
 
   if (pjsDimTimer) clearTimeout(pjsDimTimer);
   if (pjsHideTimer) clearTimeout(pjsHideTimer);
 
-  // 停止滑动 3s 后，渐隐至 30%
+  // 停止滑动 3s 后，柔和渐隐（输入态保持轻量回底可见）
   pjsDimTimer = setTimeout(() => {
     stepperEl.classList.add("dimmed");
   }, 3000);
 
-  // 停止滑动 10s 后，完全隐藏
-  pjsHideTimer = setTimeout(() => {
-    stepperEl.classList.add("hidden");
-  }, 10000);
+  if (!isInputFocused) {
+    // 停止滑动 10s 后，完全隐藏
+    pjsHideTimer = setTimeout(() => {
+      stepperEl.classList.add("hidden");
+    }, 10000);
+  }
 }
 
 function dimPromptJumpStepperOnScrollDown() {
   const stepperEl = document.getElementById("prompt-jump-stepper");
   if (!stepperEl) return;
+  const chatInput = document.getElementById("chat-input");
+  const isInputFocused = Boolean(chatInput && document.activeElement === chatInput);
   stepperEl.classList.add("dimmed");
 
   if (pjsDimTimer) clearTimeout(pjsDimTimer);
   if (pjsHideTimer) clearTimeout(pjsHideTimer);
 
-  pjsHideTimer = setTimeout(() => {
-    stepperEl.classList.add("hidden");
-  }, 10000);
+  if (!isInputFocused) {
+    pjsHideTimer = setTimeout(() => {
+      stepperEl.classList.add("hidden");
+    }, 10000);
+  }
 }
 
 function hidePromptJumpStepperImmediately() {
@@ -1289,7 +1314,19 @@ function initPromptJumpStepper() {
 
   const btnUp = document.getElementById("pjs-btn-up");
   const btnDown = document.getElementById("pjs-btn-down");
+  const btnBottom = document.getElementById("pjs-btn-bottom");
   const streamEl = document.getElementById("messages-stream");
+
+  const scrollSmoothToBottom = () => {
+    autoFollowStream = true;
+    userIsNearBottom = true;
+    if (chatEntryScrollContext) chatEntryScrollContext.hasUserManuallyScrolled = true;
+    markChatScrollBookmarkAtBottom(activeCascadeId);
+    markProgrammaticStreamScroll(450);
+    streamEl.scrollTo({ top: streamEl.scrollHeight, behavior: "smooth" });
+    hidePromptJumpStepperImmediately();
+    setTimeout(() => updatePromptJumpStepper(), 380);
+  };
 
   if (btnUp) {
     btnUp.addEventListener("click", () => {
@@ -1310,20 +1347,7 @@ function initPromptJumpStepper() {
   }
 
   if (btnDown) {
-    let longPressTimer = null;
-    let isLongPress = false;
-
-    const scrollSmoothToBottom = () => {
-      autoFollowStream = true;
-      userIsNearBottom = true;
-      if (chatEntryScrollContext) chatEntryScrollContext.hasUserManuallyScrolled = true;
-      markChatScrollBookmarkAtBottom(activeCascadeId);
-      markProgrammaticStreamScroll(450);
-      streamEl.scrollTo({ top: streamEl.scrollHeight, behavior: "smooth" });
-      setTimeout(() => updatePromptJumpStepper(), 380);
-    };
-
-    const handleDownAction = () => {
+    btnDown.addEventListener("click", () => {
       wakePromptJumpStepper();
       const userRows = Array.from(streamEl.querySelectorAll(".message-row.user"));
       if (userRows.length < 2) {
@@ -1344,35 +1368,15 @@ function initPromptJumpStepper() {
       } else {
         scrollSmoothToBottom();
       }
-    };
-
-    btnDown.addEventListener("click", () => {
-      if (isLongPress) return;
-      handleDownAction();
     });
+  }
 
-    const startLongPress = () => {
-      isLongPress = false;
-      longPressTimer = setTimeout(() => {
-        isLongPress = true;
-        wakePromptJumpStepper();
-        scrollSmoothToBottom();
-      }, 450);
-    };
-
-    const cancelLongPress = () => {
-      if (longPressTimer) {
-        clearTimeout(longPressTimer);
-        longPressTimer = null;
-      }
-    };
-
-    btnDown.addEventListener("touchstart", startLongPress, { passive: true });
-    btnDown.addEventListener("touchend", cancelLongPress, { passive: true });
-    btnDown.addEventListener("touchcancel", cancelLongPress, { passive: true });
-    btnDown.addEventListener("mousedown", startLongPress);
-    btnDown.addEventListener("mouseup", cancelLongPress);
-    btnDown.addEventListener("mouseleave", cancelLongPress);
+  if (btnBottom) {
+    // Prevent stealing focus from chat-input while typing so the virtual keyboard stays open
+    btnBottom.addEventListener("mousedown", (e) => e.preventDefault());
+    btnBottom.addEventListener("click", () => {
+      scrollSmoothToBottom();
+    });
   }
 }
 
@@ -1392,41 +1396,46 @@ function getVisibleTurnIndex(userRows, streamEl, preReadScrollTop, preReadStream
   return bestIdx;
 }
 
-function applyPromptJumpStepperButtons(currentIdx, totalTurns) {
+function applyPromptJumpStepperButtons(currentIdx, totalTurns, compactBottomOnly = false) {
   const isSingleTurn = totalTurns < 2;
   const isAtTop = currentIdx <= 0;
   const isAtLastTurn = isSingleTurn || currentIdx >= totalTurns - 1;
 
+  const stepperEl = document.getElementById("prompt-jump-stepper");
   const btnUp = document.getElementById("pjs-btn-up");
-  const iconDown = document.getElementById("pjs-icon-down");
-  const iconBottom = document.getElementById("pjs-icon-bottom");
+  const btnDown = document.getElementById("pjs-btn-down");
+  const btnBottom = document.getElementById("pjs-btn-bottom");
+
+  if (stepperEl) {
+    stepperEl.classList.toggle("is-compact-bottom", Boolean(compactBottomOnly));
+  }
 
   if (btnUp) {
-    btnUp.classList.toggle("hidden", isSingleTurn);
+    btnUp.classList.toggle("hidden", compactBottomOnly || isSingleTurn);
     btnUp.disabled = isAtTop;
     btnUp.classList.toggle("disabled", isAtTop);
   }
 
-  if (iconDown && iconBottom) {
-    if (isAtLastTurn) {
-      iconDown.classList.add("hidden");
-      iconBottom.classList.remove("hidden");
-    } else {
-      iconDown.classList.remove("hidden");
-      iconBottom.classList.add("hidden");
-    }
+  if (btnDown) {
+    btnDown.classList.toggle("hidden", compactBottomOnly || isAtLastTurn);
+  }
+
+  if (btnBottom) {
+    btnBottom.classList.remove("hidden");
   }
 }
 
 function updatePromptJumpStepperStateOnly() {
   const stepperEl = document.getElementById("prompt-jump-stepper");
   const streamEl = document.getElementById("messages-stream");
+  const chatInput = document.getElementById("chat-input");
   if (!stepperEl || !streamEl) return;
 
+  const isInputFocused = Boolean(chatInput && document.activeElement === chatInput);
   const userRows = streamEl.querySelectorAll(".message-row.user");
   const totalTurns = userRows.length;
   const currentIdx = totalTurns >= 2 ? getVisibleTurnIndex(userRows, streamEl) : 0;
-  applyPromptJumpStepperButtons(currentIdx, totalTurns);
+  applyPromptJumpStepperButtons(currentIdx, totalTurns, isInputFocused);
 }
 
 function updatePromptJumpStepper() {
@@ -1441,18 +1450,21 @@ function updatePromptJumpStepper() {
   const userRows = streamEl.querySelectorAll(".message-row.user");
   const totalTurns = userRows.length;
   const hasAnyMessages = streamEl.querySelector(".message-row") !== null;
-  const isInputFocused = chatInput && document.activeElement === chatInput;
+  const isInputFocused = Boolean(chatInput && document.activeElement === chatInput);
   const scrollTop = streamEl.scrollTop;
   const dist = streamEl.scrollHeight - scrollTop - streamEl.clientHeight;
   const isAtBottom = dist <= 24;
 
-  if (!hasAnyMessages || isAtBottom || isInputFocused) {
+  if (!hasAnyMessages || isAtBottom) {
     hidePromptJumpStepperImmediately();
     return;
   }
 
   const currentIdx = totalTurns >= 2 ? getVisibleTurnIndex(userRows, streamEl, scrollTop, streamEl.offsetTop) : 0;
-  applyPromptJumpStepperButtons(currentIdx, totalTurns);
+  applyPromptJumpStepperButtons(currentIdx, totalTurns, isInputFocused);
+  if (isInputFocused) {
+    wakePromptJumpStepper();
+  }
 }
 
 function initScrollListener() {
@@ -1534,6 +1546,13 @@ function initScrollListener() {
       }
       userIsNearBottom = isAtBottom;
 
+      if (!isProgrammaticScroll && hasAnyMessages && activeCascadeId && currentScrollTop <= 180) {
+        const win = getStepsWindowState(activeCascadeId);
+        if (win && win.hasMore && !win.loading && win.loadedOffset > 0) {
+          loadEarlierSteps(activeCascadeId);
+        }
+      }
+
       // Phase 2: Perform all DOM class/attribute writes after reads complete
       if (!hasAnyMessages || isAtBottom) {
         hidePromptJumpStepperImmediately();
@@ -1592,8 +1611,29 @@ function initScrollListener() {
   const chatInput = document.getElementById("chat-input");
   if (chatInput && !chatInput.dataset.hasStepperFocusListener) {
     chatInput.dataset.hasStepperFocusListener = "true";
-    chatInput.addEventListener("focus", () => hidePromptJumpStepperImmediately());
+    chatInput.addEventListener("focus", () => updatePromptJumpStepper());
     chatInput.addEventListener("blur", () => updatePromptJumpStepper());
+  }
+
+  if (typeof window !== "undefined" && window.visualViewport && !window.__mgyViewportPinBound) {
+    window.__mgyViewportPinBound = true;
+    let lastVpHeight = window.visualViewport.height;
+    window.visualViewport.addEventListener("resize", () => {
+      const nextHeight = window.visualViewport.height;
+      const heightDelta = lastVpHeight - nextHeight;
+      lastVpHeight = nextHeight;
+      if (heightDelta <= 2) return;
+      const liveStream = document.getElementById("messages-stream");
+      if (!liveStream) return;
+      const dist = liveStream.scrollHeight - liveStream.scrollTop - liveStream.clientHeight;
+      if (autoFollowStream || userIsNearBottom || dist <= heightDelta + 96) {
+        isProgrammaticScroll = true;
+        liveStream.scrollTop = Math.max(0, liveStream.scrollHeight - liveStream.clientHeight);
+        requestAnimationFrame(() => {
+          isProgrammaticScroll = false;
+        });
+      }
+    });
   }
 }
 
@@ -1898,15 +1938,44 @@ async function loadEarlierSteps(cascadeId) {
       saveStreamResumeState(cascadeId, cachedResume.rev, mergedSteps, cachedResume.messages, updatedWin);
     }
 
+    // Capture the exact visual anchor element currently near top of viewport before prepending
+    const streamRect = streamEl.getBoundingClientRect();
+    let anchorSelector = "";
+    let anchorPrevTop = 0;
+    const candidateRows = streamEl.querySelectorAll(".message-row[data-step-idx], .message-row[data-msg-id], .message-row");
+    for (let i = 0; i < candidateRows.length; i++) {
+      const r = candidateRows[i].getBoundingClientRect();
+      if (r.bottom > streamRect.top + 8) {
+        const stepAttr = candidateRows[i].getAttribute("data-step-idx");
+        const idAttr = candidateRows[i].getAttribute("data-msg-id");
+        if (stepAttr) anchorSelector = `.message-row[data-step-idx="${CSS.escape(stepAttr)}"]`;
+        else if (idAttr) anchorSelector = `.message-row[data-msg-id="${CSS.escape(idAttr)}"]`;
+        anchorPrevTop = r.top;
+        break;
+      }
+    }
     const prevScrollHeight = streamEl.scrollHeight;
     const prevScrollTop = streamEl.scrollTop;
     const isRunning = isCascadeRunning(cascadeId);
     renderMessages(mergedSteps, isRunning, { preserveScrollOnPrepend: true });
-    const deltaH = streamEl.scrollHeight - prevScrollHeight;
-    if (deltaH > 0) {
-      markProgrammaticStreamScroll(240);
-      streamEl.scrollTop = prevScrollTop + deltaH;
-    }
+    const restoreAnchor = () => {
+      const anchoredEl = anchorSelector ? streamEl.querySelector(anchorSelector) : null;
+      if (anchoredEl) {
+        const diff = anchoredEl.getBoundingClientRect().top - anchorPrevTop;
+        if (Math.abs(diff) > 0.5) {
+          markProgrammaticStreamScroll(240);
+          streamEl.scrollTop += diff;
+        }
+      } else {
+        const deltaH = streamEl.scrollHeight - prevScrollHeight;
+        if (deltaH > 0) {
+          markProgrammaticStreamScroll(240);
+          streamEl.scrollTop = prevScrollTop + deltaH;
+        }
+      }
+    };
+    restoreAnchor();
+    requestAnimationFrame(restoreAnchor);
   } catch (err) {
     setStepsWindowState(cascadeId, { loading: false });
     updateLoadEarlierStepsBanner(streamEl, cascadeId);
@@ -1962,6 +2031,134 @@ function updateLoadEarlierStepsBanner(streamEl, cascadeId) {
   }
 }
 
+let chatSyncState = "live"; // "live" | "syncing" | "error" | "retrying"
+let chatJustSyncedTimer = null;
+function setChatSyncPillState(state) {
+  const prevState = chatSyncState;
+  const activeSend = Boolean(
+    typeof window !== "undefined" &&
+    typeof window.hasActiveSendDelivery === "function" &&
+    activeCascadeId &&
+    window.hasActiveSendDelivery(activeCascadeId)
+  );
+  if (activeSend && (state === "syncing" || state === "retrying")) {
+    state = "live";
+  }
+  chatSyncState = state;
+  const pill = document.getElementById("chat-sync-pill");
+  const streamEl = document.getElementById("messages-stream");
+  if (streamEl) {
+    const dimCached = !activeSend && (state === "syncing" || state === "retrying") && Boolean(streamEl.querySelector(".message-row"));
+    streamEl.classList.toggle("is-syncing-cached", dimCached);
+  }
+  if (state === "live" && (prevState === "syncing" || prevState === "retrying") && streamEl && streamEl.querySelector(".message-row")) {
+    const ctx = chatEntryScrollContext;
+    if (!ctx?.hasUserManuallyScrolled && !ctx?.bookmark) {
+      autoFollowStream = true;
+      userIsNearBottom = true;
+      requestAnimationFrame(() => {
+        if (!chatEntryScrollContext?.hasUserManuallyScrolled) {
+          markProgrammaticStreamScroll(220);
+          streamEl.scrollTop = streamEl.scrollHeight;
+        }
+      });
+    }
+  }
+  if (!pill) return;
+  if (chatJustSyncedTimer) {
+    clearTimeout(chatJustSyncedTimer);
+    chatJustSyncedTimer = null;
+  }
+  const _t = (s) => (typeof t === "function" ? t(s) : s);
+  if (state === "live") {
+    const hadVisiblePill = (prevState === "syncing" || prevState === "retrying" || prevState === "error");
+    if (!activeSend && hadVisiblePill && streamEl && streamEl.querySelector(".message-row")) {
+      pill.classList.remove("hidden", "is-error", "is-exiting");
+      pill.classList.add("is-synced", "is-icon-only");
+      pill.setAttribute("aria-label", _t("已同步"));
+      pill.innerHTML = `<svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-1.2 14.4L6.8 12.4l1.41-1.41 2.59 2.58 5.79-5.79L18 9.2l-7.2 7.2z"/></svg>`;
+      chatJustSyncedTimer = setTimeout(() => {
+        if (chatSyncState === "live") {
+          pill.classList.add("is-exiting");
+          chatJustSyncedTimer = setTimeout(() => {
+            if (chatSyncState === "live") {
+              pill.classList.add("hidden");
+              pill.classList.remove("is-synced", "is-icon-only", "is-exiting");
+              pill.innerHTML = "";
+            }
+            chatJustSyncedTimer = null;
+          }, 230);
+          return;
+        }
+        chatJustSyncedTimer = null;
+      }, 520);
+      return;
+    }
+    pill.classList.add("hidden");
+    pill.classList.remove("is-error", "is-synced", "is-icon-only", "is-exiting");
+    pill.innerHTML = "";
+    return;
+  }
+  pill.classList.remove("hidden", "is-synced", "is-exiting");
+  if (state === "syncing" || state === "retrying") {
+    pill.classList.remove("is-error");
+    pill.classList.add("is-icon-only");
+    pill.setAttribute("aria-label", _t(state === "retrying" ? "更新中…" : "同步中"));
+    pill.innerHTML = `<span class="msg-delivery-spinner mgy-sync-spinner" aria-hidden="true"></span>`;
+  } else if (state === "error") {
+    pill.classList.remove("is-icon-only");
+    pill.classList.add("is-error");
+    pill.innerHTML = `<span>${escapeHtml(_t("已显示缓存"))}</span><button type="button" class="mgy-sync-retry-btn" data-chat-sync-retry="1">${escapeHtml(_t("刷新"))}</button>`;
+    pill.querySelector("[data-chat-sync-retry]")?.addEventListener("click", (e) => {
+      e.stopPropagation();
+      if (!activeCascadeId) return;
+      setChatSyncPillState("retrying");
+      connectStreamWs(activeCascadeId, { forceFresh: true });
+      loadChat(activeCascadeId, false);
+    });
+  }
+}
+window.setChatSyncPillState = setChatSyncPillState;
+
+function renderChatLoadingProgress(streamEl, pg = {}) {
+  if (!streamEl) return;
+  if (streamEl.querySelector(".message-row")) return;
+  const _t = (s) => (typeof t === "function" ? t(s) : s);
+  const stageMap = {
+    connecting: _t("正在连接网关…"),
+    loading_trajectory: _t("正在读取会话历史…"),
+    paging_steps: _t("正在加载会话步骤…"),
+    parsing: _t("正在解析对话内容…"),
+    syncing_meta: _t("正在同步上下文信息…"),
+  };
+  const label = stageMap[pg.stage] || _t("正在同步会话历史与步骤...");
+  const pct = Math.max(5, Math.min(99, Number(pg.percent || 10)));
+  const stepMeta = (pg.loadedSteps > 0 && pg.expectedSteps > 0)
+    ? `${pg.loadedSteps} / ${pg.expectedSteps} · ${pct}%`
+    : `${pct}%`;
+  const existing = streamEl.querySelector(".chat-load-progress");
+  if (existing) {
+    const pEl = streamEl.querySelector(".loading-state p");
+    const fillEl = existing.querySelector(".chat-load-progress-fill");
+    const metaEl = existing.querySelector(".chat-load-progress-meta");
+    if (pEl) pEl.textContent = label;
+    if (fillEl) fillEl.style.width = `${pct}%`;
+    if (metaEl) metaEl.textContent = stepMeta;
+    return;
+  }
+  streamEl.innerHTML = `
+    <div class="loading-state">
+      <div class="ios-spinner"></div>
+      <p>${escapeHtml(label)}</p>
+      <div class="chat-load-progress">
+        <div class="chat-load-progress-track"><div class="chat-load-progress-fill" style="width:${pct}%"></div></div>
+        <div class="chat-load-progress-meta">${escapeHtml(stepMeta)}</div>
+      </div>
+    </div>
+  `;
+}
+window.renderChatLoadingProgress = renderChatLoadingProgress;
+
 async function connectStreamWs(cascadeId, opts = {}) {
   const forceFresh = Boolean(opts && opts.forceFresh);
   if (forceFresh) {
@@ -1974,7 +2171,7 @@ async function connectStreamWs(cascadeId, opts = {}) {
 
   const proto = location.protocol === "https:" ? "wss:" : "ws:";
   const webLangTag = window.AIAssist?.getTargetLangTag?.() || navigator.language || "";
-  let wsUrl = `${proto}//${location.host}/gateway/cascade/stream?cascadeId=${encodeURIComponent(cascadeId)}&delta=1&messages=0&paged=1`;
+  let wsUrl = `${proto}//${location.host}/gateway/cascade/stream?cascadeId=${encodeURIComponent(cascadeId)}&delta=1&messages=0&paged=1&progress=1`;
   if (webLangTag) {
     wsUrl += `&lang=${encodeURIComponent(webLangTag)}`;
   }
@@ -2033,12 +2230,25 @@ async function connectStreamWs(cascadeId, opts = {}) {
         const data = JSON.parse(event.data);
         if (data.cascadeId !== cascadeId) return;
 
+        if (data.type === "progress") {
+          const streamEl = document.getElementById("messages-stream");
+          renderChatLoadingProgress(streamEl, {
+            stage: data.progressStage,
+            percent: data.progressPercent,
+            loadedSteps: data.loadedSteps,
+            expectedSteps: data.expectedSteps,
+          });
+          return;
+        }
+
         if (data.type === "noop") {
+          setChatSyncPillState("live");
           if (typeof data.rev === "number" && data.rev > 0) {
             saveStreamResumeState(cascadeId, data.rev, ws.__steps, ws.__messages);
           }
           return;
         }
+        setChatSyncPillState("live");
 
         if (!applyStreamDelta(ws, data)) {
           // Baseline mismatch: clear cached rev, drop this connection, and let onclose reconnect for a fresh "init".
@@ -2058,7 +2268,7 @@ async function connectStreamWs(cascadeId, opts = {}) {
         }
 
         const isRunning = data.status === "CASCADE_RUN_STATUS_RUNNING" || hasActiveRunningTasks(data.runningTasks);
-        const hasPending = Boolean(data.pendingInteraction || (data.canProceed && !isRunning));
+        const hasPending = Boolean((data.pendingInteraction && !data.interactionDismissed) || (data.canProceed && !data.proceedDismissed && !isRunning));
 
         if (data.contextMeter && typeof updateContextMeterUI === "function") {
           updateContextMeterUI(data.contextMeter, isRunning, hasPending);
@@ -2068,7 +2278,7 @@ async function connectStreamWs(cascadeId, opts = {}) {
         }
 
         if (typeof data.canProceed === "boolean") {
-          currentCanProceed = data.canProceed && !isRunning;
+          currentCanProceed = data.canProceed && !data.proceedDismissed && !isRunning;
           currentProceedArtifactUri = data.proceedArtifactUri || null;
           updateProceedButton(currentCanProceed);
         } else if (isRunning) {
@@ -2076,7 +2286,7 @@ async function connectStreamWs(cascadeId, opts = {}) {
           updateProceedButton(false);
         }
 
-        if (data.pendingInteraction) {
+        if (data.pendingInteraction && !data.interactionDismissed) {
           updatePendingInteraction(data.pendingInteraction, isRunning);
         } else {
           updatePendingInteraction(null, isRunning);
@@ -2107,6 +2317,13 @@ async function connectStreamWs(cascadeId, opts = {}) {
           currentTrajectories[cascadeId].needsInput = hasAction;
         }
 
+        if (typeof data.managedQueueEnabled === "boolean") {
+          LocalQueueManager.setManagedQueueEnabled(data.managedQueueEnabled);
+          window.CompactModePrefs?.setManagedQueueEnabledLocal?.(data.managedQueueEnabled);
+        }
+        if (data.queueMode) {
+          LocalQueueManager.setQueueMode(data.queueMode);
+        }
         if (data.queuedMessages !== undefined) {
           LocalQueueManager.syncFromServer(data.queuedMessages, data.steps || data.messages);
         } else if (data.steps) {
@@ -2156,6 +2373,9 @@ function fallbackToHttpPolling(cascadeId) {
     // was rendered for this session, load it over HTTP right away instead of after the first tick.
     const streamEl = document.getElementById("messages-stream");
     if (streamEl && (streamEl.__currentCascadeId !== cascadeId || streamEl.querySelector(".loading-state"))) {
+      loadChat(cascadeId, false);
+    } else if (streamEl && streamEl.querySelector(".message-row")) {
+      setChatSyncPillState("syncing");
       loadChat(cascadeId, true);
     }
     startFallbackPoll(cascadeId);
@@ -2180,17 +2400,15 @@ async function loadChat(cascadeId, isBackgroundPoll = false) {
   const streamEl = document.getElementById("messages-stream");
   initScrollListener();
 
-  if (!isBackgroundPoll && (!streamEl.children.length || streamEl.querySelector(".loading-state"))) {
-    streamEl.innerHTML = `
-      <div class="loading-state">
-        <div class="ios-spinner"></div>
-        <p>正在同步会话历史与步骤...</p>
-      </div>
-    `;
+  if (!isBackgroundPoll && (!streamEl.children.length || streamEl.querySelector(".loading-state, .err-diag-state"))) {
+    renderChatLoadingProgress(streamEl, { stage: "loading_trajectory", percent: 25 });
+  } else if (!isBackgroundPoll && streamEl.querySelector(".message-row")) {
+    setChatSyncPillState("retrying");
   }
 
   try {
     const data = await rpc("GetCascadeTrajectory", { cascadeId });
+    setChatSyncPillState("live");
     const traj = data.trajectory || {};
     const steps = traj.steps || [];
     setStepsWindowState(cascadeId, {
@@ -2259,6 +2477,13 @@ async function loadChat(cascadeId, isBackgroundPoll = false) {
             if (alignedModel) {
               syncActiveModel(alignedModel);
             }
+            if (typeof info.managedQueueEnabled === "boolean") {
+              LocalQueueManager.setManagedQueueEnabled(info.managedQueueEnabled);
+              window.CompactModePrefs?.setManagedQueueEnabledLocal?.(info.managedQueueEnabled);
+            }
+            if (info.queueMode) {
+              LocalQueueManager.setQueueMode(info.queueMode);
+            }
             if (info.queuedMessages !== undefined) {
               LocalQueueManager.syncFromServer(info.queuedMessages, info.messages || info.steps);
             } else if (info.messages) {
@@ -2301,7 +2526,19 @@ async function loadChat(cascadeId, isBackgroundPoll = false) {
       pollTimer = null;
     }
   } catch (err) {
-    if (!isBackgroundPoll && (!streamEl.children.length || streamEl.querySelector(".loading-state"))) {
+    if (err?.name === "AbortError" || activeCascadeId !== cascadeId) {
+      return;
+    }
+    if (streamEl.querySelector(".message-row")) {
+      if (activeWs && activeWs.readyState === WebSocket.OPEN) {
+        setChatSyncPillState("live");
+        return;
+      }
+      setChatSyncPillState("error");
+      return;
+    }
+    setChatSyncPillState("live");
+    if (!isBackgroundPoll && (!streamEl.children.length || streamEl.querySelector(".loading-state, .err-diag-state"))) {
       if (window.ErrorDiagnostics?.renderErrorStateHtml) {
         streamEl.innerHTML = window.ErrorDiagnostics.renderErrorStateHtml(err, {
           action: "loadChat",
@@ -2484,6 +2721,9 @@ function getDesktopUiLangWeb() {
   if (window.I18n?.isZhHans?.()) return "zh";
   if (window.I18n?.isJa?.()) return "ja";
   if (window.I18n?.isTr?.()) return "tr";
+  if (window.I18n?.isVi?.()) return "vi";
+  if (window.I18n?.isKo?.()) return "ko";
+  if (window.I18n?.isPtBR?.()) return "pt-BR";
   return "en";
 }
 
@@ -2509,6 +2749,9 @@ function formatThinkingTitleWeb(duration, isRunning) {
   const lang = getDesktopUiLangWeb();
   if (isRunning) {
     if (lang === "tr") return "Düşünüyor...";
+    if (lang === "vi") return "Đang suy luận...";
+    if (lang === "ko") return "생각 중...";
+    if (lang === "pt-BR") return "Pensando...";
     return lang === "en" ? "Thinking..." : "思考中...";
   }
   const dur = shortThinkingDurationWeb(duration);
@@ -2516,12 +2759,18 @@ function formatThinkingTitleWeb(duration, isRunning) {
     if (lang === "zh" || lang === "zh-Hant") return `已思考 ${dur}`;
     if (lang === "ja") return `${dur} 思考`;
     if (lang === "tr") return `${dur} düşündü`;
+    if (lang === "vi") return `Đã suy luận ${dur}`;
+    if (lang === "ko") return `${dur} 동안 생각함`;
+    if (lang === "pt-BR") return `Pensou por ${dur}`;
     return `Thought for ${dur}`;
   }
   if (lang === "zh-Hant") return "思考過程";
   if (lang === "zh") return "思考过程";
   if (lang === "ja") return "思考プロセス";
   if (lang === "tr") return "Düşünce Süreci";
+  if (lang === "vi") return "Quá trình suy luận";
+  if (lang === "ko") return "사고 과정";
+  if (lang === "pt-BR") return "Processo de raciocínio";
   return "Thought Process";
 }
 
@@ -2529,34 +2778,41 @@ function localizeDesktopPrefixWeb(raw) {
   const p = String(raw || "").trim();
   const lang = getDesktopUiLangWeb();
   if (!p || lang === "en") return p;
-  const hant = lang === "zh-Hant";
-  const zh = lang === "zh";
-  const tr = lang === "tr";
+  const sel = (zhHans, zhHant, ja, tr, vi, ko, ptBR) => {
+    if (lang === "zh-Hant") return zhHant;
+    if (lang === "zh") return zhHans;
+    if (lang === "ja") return ja;
+    if (lang === "tr") return tr;
+    if (lang === "vi") return vi;
+    if (lang === "ko") return ko;
+    if (lang === "pt-BR") return ptBR;
+    return p;
+  };
   switch (p.toLowerCase()) {
-    case "analyzed": return hant ? "已分析" : (zh ? "已分析" : (tr ? "İncelendi" : "分析済み"));
-    case "analyzing": return hant ? "正在分析" : (zh ? "正在分析" : (tr ? "İnceleniyor" : "分析中"));
-    case "read": return hant ? "已讀取" : (zh ? "已读取" : (tr ? "Okundu" : "読み取り済み"));
-    case "reading": return hant ? "正在讀取" : (zh ? "正在读取" : (tr ? "Okunuyor" : "読み取り中"));
-    case "edited": return hant ? "已編輯" : (zh ? "已编辑" : (tr ? "Düzenlendi" : "編集済み"));
-    case "editing": return hant ? "正在編輯" : (zh ? "正在编辑" : (tr ? "Düzenleniyor" : "編集中"));
-    case "created": return hant ? "已建立" : (zh ? "已创建" : (tr ? "Oluşturuldu" : "作成済み"));
-    case "creating": return hant ? "正在建立" : (zh ? "正在创建" : (tr ? "Oluşturuluyor" : "作成中"));
-    case "deleted": return hant ? "已刪除" : (zh ? "已删除" : (tr ? "Silindi" : "削除済み"));
-    case "deleting": return hant ? "正在刪除" : (zh ? "正在删除" : (tr ? "Siliniyor" : "削除中"));
-    case "ran": return hant ? "已執行" : (zh ? "已运行" : (tr ? "Çalıştırıldı" : "実行済み"));
-    case "running": return hant ? "正在執行" : (zh ? "正在运行" : (tr ? "Çalıştırılıyor" : "実行中"));
-    case "run": return hant ? "執行" : (zh ? "运行" : (tr ? "Çalıştır" : "実行"));
-    case "searched": return hant ? "已搜尋" : (zh ? "已搜索" : (tr ? "Arandı" : "検索済み"));
-    case "searching": return hant ? "正在搜尋" : (zh ? "正在搜索" : (tr ? "Aranıyor" : "検索中"));
-    case "listed": return hant ? "已瀏覽" : (zh ? "已浏览" : (tr ? "Listelendi" : "一覧取得済み"));
-    case "listing": return hant ? "正在瀏覽" : (zh ? "正在浏览" : (tr ? "Listeleniyor" : "一覧取得中"));
-    case "rejected": return hant ? "已拒絕" : (zh ? "已拒绝" : (tr ? "Reddedildi" : "拒否済み"));
-    case "canceled": return hant ? "已取消" : (zh ? "已取消" : (tr ? "İptal edildi" : "キャンセル済み"));
-    case "interrupted": return hant ? "已中斷" : (zh ? "已中断" : (tr ? "Kesildi" : "中断"));
-    case "errored": return hant ? "執行出錯" : (zh ? "执行出错" : (tr ? "Hata" : "エラー"));
-    case "canceled edit to": return hant ? "已取消編輯" : (zh ? "已取消编辑" : (tr ? "Düzenleme iptal" : "編集キャンセル"));
-    case "canceled creation of": return hant ? "已取消建立" : (zh ? "已取消创建" : (tr ? "Oluşturma iptal" : "作成キャンセル"));
-    case "canceled deletion of": return hant ? "已取消刪除" : (zh ? "已取消删除" : (tr ? "Silme iptal" : "削除キャンセル"));
+    case "analyzed": return sel("已分析", "已分析", "分析済み", "İncelendi", "Đã phân tích", "분석 완료", "Analisado");
+    case "analyzing": return sel("正在分析", "正在分析", "分析中", "İnceleniyor", "Đang phân tích", "분석 중", "Analisando");
+    case "read": return sel("已读取", "已讀取", "読み取り済み", "Okundu", "Đã đọc", "읽기 완료", "Lido");
+    case "reading": return sel("正在读取", "正在讀取", "読み取り中", "Okunuyor", "Đang đọc", "읽는 중", "Lendo");
+    case "edited": return sel("已编辑", "已編輯", "編集済み", "Düzenlendi", "Đã chỉnh sửa", "편집 완료", "Editado");
+    case "editing": return sel("正在编辑", "正在編輯", "編集中", "Düzenleniyor", "Đang chỉnh sửa", "편집 중", "Editando");
+    case "created": return sel("已创建", "已建立", "作成済み", "Oluşturuldu", "Đã tạo", "생성 완료", "Criado");
+    case "creating": return sel("正在创建", "正在建立", "作成中", "Oluşturuluyor", "Đang tạo", "생성 중", "Criando");
+    case "deleted": return sel("已删除", "已刪除", "削除済み", "Silindi", "Đã xóa", "삭제 완료", "Excluído");
+    case "deleting": return sel("正在删除", "正在刪除", "削除中", "Siliniyor", "Đang xóa", "삭제 중", "Excluindo");
+    case "ran": return sel("已运行", "已執行", "実行済み", "Çalıştırıldı", "Đã chạy", "실행 완료", "Executado");
+    case "running": return sel("正在运行", "正在執行", "実行中", "Çalıştırılıyor", "Đang chạy", "실행 중", "Executando");
+    case "run": return sel("运行", "執行", "実行", "Çalıştır", "Chạy", "실행", "Executar");
+    case "searched": return sel("已搜索", "已搜尋", "検索済み", "Arandı", "Đã tìm kiếm", "검색 완료", "Pesquisado");
+    case "searching": return sel("正在搜索", "正在搜尋", "検索中", "Aranıyor", "Đang tìm kiếm", "검색 중", "Pesquisando");
+    case "listed": return sel("已浏览", "已瀏覽", "一覧取得済み", "Listelendi", "Đã liệt kê", "목록 조회 완료", "Listado");
+    case "listing": return sel("正在浏览", "正在瀏覽", "一覧取得中", "Listeleniyor", "Đang liệt kê", "목록 조회 중", "Listando");
+    case "rejected": return sel("已拒绝", "已拒絕", "拒否済み", "Reddedildi", "Đã từ chối", "거부됨", "Rejeitado");
+    case "canceled": return sel("已取消", "已取消", "キャンセル済み", "İptal edildi", "Đã hủy", "취소됨", "Cancelado");
+    case "interrupted": return sel("已中断", "已中斷", "中断", "Kesildi", "Đã gián đoạn", "중단됨", "Interrompido");
+    case "errored": return sel("执行出错", "執行出錯", "エラー", "Hata", "Lỗi", "오류", "Erro");
+    case "canceled edit to": return sel("已取消编辑", "已取消編輯", "編集キャンセル", "Düzenleme iptal", "Đã hủy chỉnh sửa", "편집 취소됨", "Edição cancelada de");
+    case "canceled creation of": return sel("已取消创建", "已取消建立", "作成キャンセル", "Oluşturma iptal", "Đã hủy tạo", "생성 취소됨", "Criação cancelada de");
+    case "canceled deletion of": return sel("已取消删除", "已取消刪除", "削除キャンセル", "Silme iptal", "Đã hủy xóa", "삭제 취소됨", "Exclusão cancelada de");
     default: return p;
   }
 }
@@ -2933,7 +3189,12 @@ function formatDesktopCompletedSummaryWeb(item) {
     if (thinkSteps.length > 0 || (item?.thinking || "").trim()) {
       return formatThinkingTitleWeb(lastDur, false);
     }
-    return (lang === "zh" || lang === "zh-Hant") ? "已完成" : (lang === "ja" ? "完了" : (lang === "tr" ? "Tamamlandı" : "Done"));
+    return (lang === "zh" || lang === "zh-Hant") ? "已完成"
+      : (lang === "ja" ? "完了"
+        : (lang === "tr" ? "Tamamlandı"
+          : (lang === "vi" ? "Xong"
+            : (lang === "ko" ? "완료"
+              : (lang === "pt-BR" ? "Concluído" : "Done")))));
   }
 
   let exploredCount = 0;
@@ -2978,6 +3239,13 @@ function formatDesktopCompletedSummaryWeb(item) {
     if (lang === "zh") return files > 0 ? "文件" : (arts > 0 ? "文档" : "");
     if (lang === "ja") return files > 0 ? "ファイル" : (arts > 0 ? "ドキュメント" : "");
     if (lang === "tr") return files > 0 ? "dosya" : (arts > 0 ? "artifact" : "");
+    if (lang === "vi") return files > 0 ? "tệp" : (arts > 0 ? "tài liệu" : "");
+    if (lang === "ko") return files > 0 ? "파일" : (arts > 0 ? "문서" : "");
+    if (lang === "pt-BR") {
+      if (files > 0) return (files + arts) === 1 ? "arquivo" : "arquivos";
+      if (arts > 0) return arts === 1 ? "artefato" : "artefatos";
+      return "";
+    }
     if (files > 0) return (files + arts) === 1 ? "file" : "files";
     if (arts > 0) return arts === 1 ? "artifact" : "artifacts";
     return "";
@@ -2990,6 +3258,9 @@ function formatDesktopCompletedSummaryWeb(item) {
     else if (lang === "zh") parts.push(n ? `已浏览${n}` : "已探索");
     else if (lang === "ja") parts.push(n ? `${n}を調査` : "調査済み");
     else if (lang === "tr") parts.push(n ? (n === "dosya" ? "Dosya incelendi" : "Artifact incelendi") : "İncelendi");
+    else if (lang === "vi") parts.push(n ? `Đã duyệt ${n}` : "Đã khám phá");
+    else if (lang === "ko") parts.push(n ? `${n} 탐색` : "탐색 완료");
+    else if (lang === "pt-BR") parts.push(n ? `Explorou ${n}` : "Explorado");
     else parts.push(n ? `Explored ${n}` : "Explored");
   }
   if (terminalCount > 0) {
@@ -2997,6 +3268,9 @@ function formatDesktopCompletedSummaryWeb(item) {
     else if (lang === "zh") parts.push(parts.length === 0 ? "已运行命令" : "运行命令");
     else if (lang === "ja") parts.push("コマンドを実行");
     else if (lang === "tr") parts.push(parts.length === 0 ? "Komut çalıştırıldı" : "komut çalıştırıldı");
+    else if (lang === "vi") parts.push(parts.length === 0 ? "Đã chạy lệnh" : "chạy lệnh");
+    else if (lang === "ko") parts.push("명령 실행");
+    else if (lang === "pt-BR") parts.push(`${parts.length === 0 ? "Executou" : "executou"} ${terminalCount === 1 ? "comando" : "comandos"}`);
     else parts.push(`${parts.length === 0 ? "Ran" : "ran"} ${terminalCount === 1 ? "command" : "commands"}`);
   }
   if (editCount > 0) {
@@ -3012,6 +3286,14 @@ function formatDesktopCompletedSummaryWeb(item) {
     } else if (lang === "tr") {
       const cap = parts.length === 0;
       parts.push(n ? `${cap ? (n === "dosya" ? "Dosya" : "Artifact") : n} düzenlendi` : (cap ? "Dosya düzenlendi" : "dosya düzenlendi"));
+    } else if (lang === "vi") {
+      const v = parts.length === 0 ? "Đã sửa" : "sửa";
+      parts.push(n ? `${v} ${n}` : `${v} tệp`);
+    } else if (lang === "ko") {
+      parts.push(n ? `${n} 편집` : "파일 편집");
+    } else if (lang === "pt-BR") {
+      const v = parts.length === 0 ? "Editou" : "editou";
+      parts.push(n ? `${v} ${n}` : `${v} arquivos`);
     } else {
       const v = parts.length === 0 ? "Edited" : "edited";
       parts.push(n ? `${v} ${n}` : `${v} files`);
@@ -3025,6 +3307,9 @@ function formatDesktopCompletedSummaryWeb(item) {
   if (lang === "zh") return `已完成 ${toolSteps.length} 项操作`;
   if (lang === "ja") return `${toolSteps.length} 件の操作を完了`;
   if (lang === "tr") return `${toolSteps.length} işlem tamamlandı`;
+  if (lang === "vi") return `Đã hoàn thành ${toolSteps.length} thao tác`;
+  if (lang === "ko") return `${toolSteps.length}개 작업 완료`;
+  if (lang === "pt-BR") return toolSteps.length === 1 ? "1 ação concluída" : `${toolSteps.length} ações concluídas`;
   return toolSteps.length === 1 ? "Completed 1 action" : `Completed ${toolSteps.length} actions`;
 }
 
@@ -3100,7 +3385,17 @@ function buildDesktopTimelineHtml(item) {
         ? `${s.numResults} 筆結果`
         : (lang === "zh"
             ? `${s.numResults} 条结果`
-            : (lang === "ja" ? `${s.numResults} 件` : (lang === "tr" ? `${s.numResults} sonuç` : (s.numResults === 1 ? "1 result" : `${s.numResults} results`))));
+            : (lang === "ja"
+                ? `${s.numResults} 件`
+                : (lang === "tr"
+                    ? `${s.numResults} sonuç`
+                    : (lang === "vi"
+                        ? `${s.numResults} kết quả`
+                        : (lang === "ko"
+                            ? `${s.numResults}개 결과`
+                            : (lang === "pt-BR"
+                                ? (s.numResults === 1 ? "1 resultado" : `${s.numResults} resultados`)
+                                : (s.numResults === 1 ? "1 result" : `${s.numResults} results`)))))));
       bodyParts += `<span class="desktop-results-pill">${escapeHtml(badge)}</span>`;
     }
     if (isError) {
@@ -3121,6 +3416,9 @@ function buildDesktopTimelineHtml(item) {
             (lang === "zh" || lang === "zh-Hant") ? `…（上方已省略 ${s.numLinesAbove} 行）`
               : lang === "ja" ? `…（上部の ${s.numLinesAbove} 行を省略）`
               : lang === "tr" ? `… (yukarıdaki ${s.numLinesAbove} satır gizlendi)`
+              : lang === "vi" ? `… (đã ẩn ${s.numLinesAbove} dòng phía trên)`
+              : lang === "ko" ? `… (상단 ${s.numLinesAbove}줄 숨김)`
+              : lang === "pt-BR" ? `… (${s.numLinesAbove} ${s.numLinesAbove === 1 ? "linha oculta" : "linhas ocultas"} acima)`
               : `… (${s.numLinesAbove} ${s.numLinesAbove === 1 ? "line" : "lines"} above hidden)`
           )}</div>`
         : "";
@@ -3452,6 +3750,19 @@ function groupSteps(steps, baseOffset = 0) {
         isOverflow: isOverflow,
         step: s
       });
+    } else if (type === "CORTEX_STEP_TYPE_ASK_QUESTION" || s.askQuestion) {
+      const qaCard = extractAnsweredQuestionFromRawStep(s, absIdx);
+      if (qaCard && qaCard.items.length > 0) {
+        flushBatch();
+        items.push({
+          type: "ask_question",
+          id: `item-ask-question-${absIdx}`,
+          index: absIdx,
+          answeredQuestion: qaCard,
+          step: s
+        });
+      }
+      continue;
     } else if (type === "CORTEX_STEP_TYPE_SYSTEM_MESSAGE") {
       const sysMsg = String(s.systemMessage?.message || s.systemMessage?.content || "").trim().toLowerCase();
       if (sysMsg.startsWith("above is the conversation history from the parent conversation")) {
@@ -3506,10 +3817,15 @@ function getItemFingerprint(item, isRunning, isLastItem, isActivePlan = false) {
     const statusSig = (sp.items || []).map(it => `${it.key}:${it.status}:${it.title || ""}`).join("|");
     return `sp:${sp.anchorStepIndex || 0}:${isActivePlan ? 1 : 0}:${statusSig}`;
   }
+  if (item.type === "ask_question") {
+    const qa = item.answeredQuestion || {};
+    const sig = (qa.items || []).map(it => `${it.question || ""}:${(it.answers || []).join(",")}:${it.writeIn || ""}`).join("|");
+    return `aq:${qa.stepIndex || 0}:${sig}`;
+  }
   if (item.type === "user") {
     const mediaLen = (item.media || []).length;
     const scKey = (item.slashCommands || []).map(c => c.name).join(",");
-    return `u:${item.text.length}:${item.text.slice(-10)}:m${mediaLen}:sc${scKey}:st${item.isScheduledTask ? 1 : 0}`;
+    return `u:${item.text.length}:${item.text.slice(-10)}:m${mediaLen}:sc${scKey}:st${item.isScheduledTask ? 1 : 0}:ds${item.deliveryStatus || ""}`;
   }
   if (item.type === "agent") {
     const thinkLen = (item.thinking || "").length;
@@ -3715,8 +4031,135 @@ function buildStepPlanStatusIconHtml(status, isRunning) {
   return `<span class="step-plan-icon pending" aria-hidden="true"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9.5"></circle></svg></span>`;
 }
 
-function buildStepPlanCardHtml(plan, isActivePlan) {
+function extractAnsweredQuestionFromRawStep(s, absIdx) {
+  if (!s) return null;
+  if (s.status === "CORTEX_STEP_STATUS_WAITING" || s.status === "CORTEX_STEP_STATUS_PENDING") {
+    return null;
+  }
+  const entries = [];
+  let hasAnyAnswer = false;
+  const resolveList = (questions, getSelected, getWriteIn) => {
+    questions.forEach((q, idx) => {
+      const optMap = new Map();
+      (Array.isArray(q.options) ? q.options : []).forEach((opt) => {
+        const id = String(opt?.id || "").trim();
+        if (id) optMap.set(id, String(opt?.text || "").trim());
+      });
+      const answers = [];
+      const seen = new Set();
+      (getSelected(q, idx) || []).forEach((rawId) => {
+        const id = String(rawId || "").trim();
+        if (!id) return;
+        const label = optMap.get(id) || id;
+        if (!seen.has(label)) {
+          seen.add(label);
+          answers.push(label);
+        }
+      });
+      const writeIn = String(getWriteIn(q, idx) || "").trim();
+      if (answers.length > 0 || writeIn) hasAnyAnswer = true;
+      const qText = String(q?.question || "").trim();
+      if (qText || answers.length > 0 || writeIn) {
+        entries.push({ question: qText, answers, writeIn });
+      }
+    });
+  };
+  if (s.askQuestion && Array.isArray(s.askQuestion.questions) && s.askQuestion.questions.length > 0) {
+    resolveList(
+      s.askQuestion.questions,
+      (q) => Array.isArray(q.selectedOptionIds) ? q.selectedOptionIds : [],
+      (q) => q.writeInResponse || ""
+    );
+  }
+  if (!hasAnyAnswer && Array.isArray(s.completedInteractions) && s.completedInteractions.length > 0) {
+    entries.length = 0;
+    s.completedInteractions.forEach((ci) => {
+      const qs = ci?.request?.askQuestion?.questions;
+      const rs = ci?.response?.askQuestion?.responses;
+      if (!Array.isArray(qs) || !Array.isArray(rs)) return;
+      resolveList(
+        qs,
+        (_, idx) => Array.isArray(rs[idx]?.selectedOptionIds) ? rs[idx].selectedOptionIds : [],
+        (_, idx) => rs[idx]?.writeInResponse || ""
+      );
+    });
+  }
+  if (!hasAnyAnswer || entries.length === 0) return null;
+  return { stepIndex: absIdx, items: entries };
+}
+
+function buildAnsweredQuestionCardHtml(qa) {
+  if (!qa || !Array.isArray(qa.items) || qa.items.length === 0) return "";
+  const count = qa.items.length;
+  const _t = (s) => (typeof t === "function" ? t(s) : s);
+  const headerLabel = count === 1 ? _t("1 个问题") : _t("{count} 个问题").replace("{count}", String(count));
+  const bodyHtml = qa.items.map((entry, idx) => {
+    const qHtml = entry.question ? `<div class="answered-qa-question" data-i18n-skip="1">${escapeHtml(entry.question)}</div>` : "";
+    const ansHtml = (Array.isArray(entry.answers) ? entry.answers : [])
+      .filter(Boolean)
+      .map((a) => `<div class="answered-qa-answer" data-i18n-skip="1">${escapeHtml(a)}</div>`)
+      .join("");
+    const writeInHtml = entry.writeIn
+      ? `<div class="answered-qa-answer" data-i18n-skip="1">${escapeHtml(entry.writeIn)}</div>`
+      : "";
+    return `<div class="answered-qa-entry${idx > 0 ? " has-divider" : ""}">${qHtml}${ansHtml}${writeInHtml}</div>`;
+  }).join("");
+  return `
+    <div class="answered-qa-card">
+      <div class="answered-qa-header">
+        <svg class="answered-qa-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="4"></rect><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"></path><line x1="12" y1="17" x2="12.01" y2="17"></line></svg>
+        <span>${escapeHtml(headerLabel)}</span>
+      </div>
+      <div class="answered-qa-body">${bodyHtml}</div>
+    </div>
+  `;
+}
+
+const STEP_PLAN_COLLAPSE_STORAGE_KEY = "mgy_collapsed_step_plans_v1";
+const STEP_PLAN_COLLAPSE_MAX_KEYS = 200;
+let _collapsedStepPlanKeys = null;
+
+function _loadCollapsedStepPlans() {
+  if (_collapsedStepPlanKeys) return _collapsedStepPlanKeys;
+  try {
+    const raw = JSON.parse(localStorage.getItem(STEP_PLAN_COLLAPSE_STORAGE_KEY) || "[]");
+    _collapsedStepPlanKeys = Array.isArray(raw) ? raw.filter((x) => typeof x === "string") : [];
+  } catch (_) {
+    _collapsedStepPlanKeys = [];
+  }
+  return _collapsedStepPlanKeys;
+}
+
+function getStepPlanMemoryKey(cascadeId, anchorStepIndex) {
+  const cid = String(cascadeId || "").trim();
+  return cid ? `${cid}#${anchorStepIndex || 0}` : `plan#${anchorStepIndex || 0}`;
+}
+
+function isStepPlanCollapsedByUser(key) {
+  return _loadCollapsedStepPlans().includes(key);
+}
+
+function setStepPlanCollapsedByUser(key, collapsed) {
+  const list = _loadCollapsedStepPlans();
+  const idx = list.indexOf(key);
+  let changed = false;
+  if (collapsed && idx < 0) {
+    list.push(key);
+    while (list.length > STEP_PLAN_COLLAPSE_MAX_KEYS) list.shift();
+    changed = true;
+  } else if (!collapsed && idx >= 0) {
+    list.splice(idx, 1);
+    changed = true;
+  }
+  if (changed) {
+    try { localStorage.setItem(STEP_PLAN_COLLAPSE_STORAGE_KEY, JSON.stringify(list)); } catch (_) {}
+  }
+}
+
+function buildStepPlanCardHtml(plan, isActivePlan, isRunningNow = false) {
   if (!plan || !Array.isArray(plan.items) || plan.items.length === 0) return "";
+  const hasInProgress = plan.items.some((it) => it.status === "in_progress");
+  const showSpinner = Boolean(isActivePlan && isRunningNow && hasInProgress);
   const listHtml = `
     <div class="step-plan-card">
       <ol class="step-plan-list">
@@ -3724,7 +4167,7 @@ function buildStepPlanCardHtml(plan, isActivePlan) {
           const st = it.status || "pending";
           return `
             <li class="step-plan-item status-${escapeHtml(st)}">
-              ${buildStepPlanStatusIconHtml(st, isActivePlan)}
+              ${buildStepPlanStatusIconHtml(st, showSpinner)}
               <span class="step-plan-title" data-i18n-skip="1">${escapeHtml(it.title || "")}</span>
             </li>
           `;
@@ -3732,9 +4175,6 @@ function buildStepPlanCardHtml(plan, isActivePlan) {
       </ol>
     </div>
   `;
-  if (isActivePlan) {
-    return listHtml;
-  }
   const done = Number(plan.doneCount) || 0;
   const total = Number(plan.totalCount) || 0;
   const failed = Number(plan.failedCount) || 0;
@@ -3747,23 +4187,31 @@ function buildStepPlanCardHtml(plan, isActivePlan) {
   const isZhHansLang = window.I18n?.isZhHans?.();
   const isJapanese = typeof isJa === "function" && isJa();
   const isTurkish = window.I18n?.isTr?.();
+  const isVietnamese = window.I18n?.isVi?.();
+  const isKorean = window.I18n?.isKo?.();
+  const isPtBR = window.I18n?.isPtBR?.();
   if (total > 0) {
-    parts.push((isZhHantLang || isZhHansLang) ? `${done}/${total} 步` : (isJapanese ? `${done}/${total} ステップ` : (isTurkish ? `${done}/${total} adım` : `${done}/${total} steps`)));
+    parts.push((isZhHantLang || isZhHansLang) ? `${done}/${total} 步` : (isJapanese ? `${done}/${total} ステップ` : (isTurkish ? `${done}/${total} adım` : (isVietnamese ? `${done}/${total} bước` : (isKorean ? `${done}/${total}단계` : (isPtBR ? `${done}/${total} etapas` : `${done}/${total} steps`))))));
   }
   if (failed > 0) {
-    parts.push(isZhHantLang ? `${failed} 失敗` : (isZhHansLang ? `${failed} 失败` : (isJapanese ? `${failed} 失敗` : (isTurkish ? `${failed} başarısız` : `${failed} failed`))));
+    parts.push(isZhHantLang ? `${failed} 失敗` : (isZhHansLang ? `${failed} 失败` : (isJapanese ? `${failed} 失敗` : (isTurkish ? `${failed} başarısız` : (isVietnamese ? `${failed} thất bại` : (isKorean ? `${failed} 실패` : (isPtBR ? `${failed} com falha` : `${failed} failed`)))))));
   }
   if (skipped > 0) {
-    parts.push(isZhHantLang ? `${skipped} 略過` : (isZhHansLang ? `${skipped} 跳过` : (isJapanese ? `${skipped} スキップ` : (isTurkish ? `${skipped} atlandı` : `${skipped} skipped`))));
+    parts.push(isZhHantLang ? `${skipped} 略過` : (isZhHansLang ? `${skipped} 跳过` : (isJapanese ? `${skipped} スキップ` : (isTurkish ? `${skipped} atlandı` : (isVietnamese ? `${skipped} đã bỏ qua` : (isKorean ? `${skipped} 건너뜀` : (isPtBR ? `${skipped} puladas` : `${skipped} skipped`)))))));
   }
   const label = parts.join(" · ");
-  return `
-    <details class="step-plan-collapsible">
-      <summary class="step-plan-chip">
-        <svg class="step-plan-ring" width="13" height="13" viewBox="0 0 14 14" aria-hidden="true">
+  const memKey = getStepPlanMemoryKey(typeof activeCascadeId !== "undefined" ? activeCascadeId : "", plan.anchorStepIndex);
+  const shouldOpenByDefault = Boolean(isActivePlan && !isStepPlanCollapsedByUser(memKey));
+  const chipIconHtml = showSpinner
+    ? `<span class="step-plan-dot-spinner"><span></span><span></span><span></span><span></span></span>`
+    : `<svg class="step-plan-ring" width="13" height="13" viewBox="0 0 14 14" aria-hidden="true">
           <circle cx="7" cy="7" r="4.5" fill="none" stroke="currentColor" stroke-opacity="0.25" stroke-width="2"></circle>
           <circle cx="7" cy="7" r="4.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-dasharray="${(ratio * circ).toFixed(2)} ${circ.toFixed(2)}" transform="rotate(-90 7 7)"></circle>
-        </svg>
+        </svg>`;
+  return `
+    <details class="step-plan-collapsible" data-step-plan-key="${escapeHtml(memKey)}" data-is-latest-plan="${isActivePlan ? "1" : "0"}"${shouldOpenByDefault ? " open" : ""}>
+      <summary class="step-plan-chip">
+        ${chipIconHtml}
         <span class="step-plan-chip-label">${escapeHtml(label)}</span>
         <svg class="step-plan-chip-chevron" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 6 15 12 9 18"></polyline></svg>
       </summary>
@@ -3803,7 +4251,10 @@ function buildActiveFocusRowHtml(focusText, startedAt, thinkingHtml, stepItemsHt
 
 function generateItemHtml(item, isRunning, isLastItem, isActivePlan = false) {
   if (item.type === "step_plan") {
-    return buildStepPlanCardHtml(item.stepPlan, isActivePlan);
+    return buildStepPlanCardHtml(item.stepPlan, isActivePlan, isRunning);
+  }
+  if (item.type === "ask_question") {
+    return buildAnsweredQuestionCardHtml(item.answeredQuestion);
   }
   if (item.type === "error") {
     if (item.isOverflow || item.errorKind === "context_overflow") {
@@ -3878,7 +4329,7 @@ function generateItemHtml(item, isRunning, isLastItem, isActivePlan = false) {
       ? '<div class="ios-spinner subagent-icon-spin"></div>'
       : '<span class="subagent-icon done">✓</span>';
     return `
-      <details class="subagent-group-card">
+      <details class="subagent-group-card"${running > 0 ? " open" : ""}>
         <summary class="subagent-card" style="list-style:none;cursor:pointer;">
           ${iconHtml}
           <span class="subagent-main">
@@ -3923,21 +4374,22 @@ function generateItemHtml(item, isRunning, isLastItem, isActivePlan = false) {
           ? renderUserTextWithSlashPills(parsedUser.body, item.slashCommands)
           : escapeHtml(parsedUser.body))
       : "";
+    const deliveryHtml = buildUserDeliveryStatusHtml(item.deliveryStatus);
     if (item.isScheduledTask && parsedUser.body) {
       const schedLabel = typeof t === "function" ? t("定时任务") : "定时任务";
       const alarmSvg = '<svg class="scheduled-task-alarm-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="13" r="8"></circle><path d="M12 9v4l2 2"></path><path d="M5 3 2 6"></path><path d="m22 6-3-3"></path><path d="M6.38 18.7 4 21"></path><path d="M17.64 18.67 20 21"></path></svg>';
       const schedBubbleHtml = `<div class="bubble scheduled-task-bubble" data-action="toggle-scheduled-prompt" role="button" tabindex="0" aria-expanded="false">${imagesHtml}<div class="scheduled-task-header">${alarmSvg}<span>${escapeHtml(schedLabel)}</span></div><div class="user-message-text scheduled-task-body" data-i18n-skip="1">${renderedUserText}</div></div>`;
       if (!filesHtml) {
-        return `<div class="bubble-col">${schedBubbleHtml}${buildMessageActionsHtml("user")}</div>`;
+        return `<div class="bubble-col"><div class="user-bubble-row">${deliveryHtml}${schedBubbleHtml}</div>${buildMessageActionsHtml("user")}</div>`;
       }
-      return `<div class="bubble-col user-bubble-stack">${filesHtml}${schedBubbleHtml}${buildMessageActionsHtml("user")}</div>`;
+      return `<div class="bubble-col user-bubble-stack">${filesHtml}<div class="user-bubble-row">${deliveryHtml}${schedBubbleHtml}</div>${buildMessageActionsHtml("user")}</div>`;
     }
     const bubbleInner = `${imagesHtml}${renderedUserText ? `<div class="user-message-text" data-i18n-skip="1">${renderedUserText}</div>` : ""}`;
     if (!filesHtml) {
-      return `<div class="bubble-col"><div class="bubble">${bubbleInner}</div>${buildMessageActionsHtml("user")}</div>`;
+      return `<div class="bubble-col"><div class="user-bubble-row">${deliveryHtml}<div class="bubble">${bubbleInner}</div></div>${buildMessageActionsHtml("user")}</div>`;
     }
     const bubbleHtml = bubbleInner ? `<div class="bubble">${bubbleInner}</div>` : "";
-    return `<div class="bubble-col user-bubble-stack">${filesHtml}${bubbleHtml}${buildMessageActionsHtml("user")}</div>`;
+    return `<div class="bubble-col user-bubble-stack"><div class="user-bubble-row">${deliveryHtml}<div class="user-bubble-stack-inner">${filesHtml}${bubbleHtml}</div></div>${buildMessageActionsHtml("user")}</div>`;
   }
 
   if (item.type === "agent") {
@@ -4178,6 +4630,110 @@ function maybeTriggerKatexLazyLoad(items, streamEl) {
   }
 }
 
+function buildUserDeliveryStatusHtml(status, compact = false) {
+  if (!status) return "";
+  const _t = (s) => (typeof t === "function" ? t(s) : s);
+  const cls = compact ? "msg-delivery-status is-compact" : "msg-delivery-status";
+  if (status === "sending") {
+    return `<div class="${cls} is-sending" data-delivery-status="sending" aria-label="${escapeHtml(_t("发送中"))}" title="${escapeHtml(_t("发送中"))}"><span class="msg-delivery-spinner" aria-hidden="true"></span></div>`;
+  }
+  if (status === "delivered") {
+    return `<div class="${cls} is-delivered" data-delivery-status="delivered" aria-label="${escapeHtml(_t("已送达"))}" title="${escapeHtml(_t("已送达"))}"><svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-1.2 14.4L6.8 12.4l1.41-1.41 2.59 2.58 5.79-5.79L18 9.2l-7.2 7.2z"/></svg></div>`;
+  }
+  if (status === "confirming") {
+    return `<div class="${cls} is-confirming" data-delivery-status="confirming" aria-label="${escapeHtml(_t("等待服务端确认"))}" title="${escapeHtml(_t("等待服务端确认"))}"><svg width="11.5" height="11.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"></circle><polyline points="12 7 12 12 15 14"></polyline></svg></div>`;
+  }
+  return "";
+}
+window.buildUserDeliveryStatusHtml = buildUserDeliveryStatusHtml;
+
+const pendingOptimisticSendsByCascade = new Map();
+const recentlyDeliveredUserMsgByCascade = new Map();
+const PENDING_OPTIMISTIC_TTL_MS = 35000;
+
+window.hasActiveSendDelivery = function hasActiveSendDelivery(cascadeId) {
+  if (!cascadeId) return false;
+  if (pendingOptimisticSendsByCascade.has(cascadeId)) return true;
+  const recent = recentlyDeliveredUserMsgByCascade.get(cascadeId);
+  if (recent && recent.expiresAt > Date.now()) return true;
+  if (typeof LocalQueueManager !== "undefined" && typeof LocalQueueManager.hasActiveDeliveryStatus === "function" && LocalQueueManager.hasActiveDeliveryStatus()) {
+    return true;
+  }
+  return false;
+};
+
+window.recordPendingOptimisticSend = function recordPendingOptimisticSend(cascadeId, entry) {
+  if (!cascadeId || !entry) return;
+  const normalized = {
+    ...entry,
+    deliveryStatus: entry.deliveryStatus || "sending",
+    deliveredAt: entry.deliveredAt || null,
+  };
+  pendingOptimisticSendsByCascade.set(cascadeId, normalized);
+  if (cascadeId === activeCascadeId && (chatSyncState === "syncing" || chatSyncState === "retrying")) {
+    setChatSyncPillState("live");
+  }
+};
+
+window.updatePendingOptimisticDeliveryStatus = function updatePendingOptimisticDeliveryStatus(cascadeId, id, status) {
+  if (!cascadeId) return;
+  const cur = pendingOptimisticSendsByCascade.get(cascadeId);
+  if (cur && (!id || cur.id === id)) {
+    cur.deliveryStatus = status;
+    if (status === "delivered" && !cur.deliveredAt) {
+      cur.deliveredAt = Date.now();
+    }
+    pendingOptimisticSendsByCascade.set(cascadeId, cur);
+  }
+  if (id) {
+    const rowEl = document.getElementById(id);
+    if (rowEl) {
+      const targetRow = rowEl.querySelector(".user-bubble-row") || rowEl.querySelector(".bubble-col") || rowEl;
+      const existingBadge = targetRow.querySelector(".msg-delivery-status");
+      const nextHtml = buildUserDeliveryStatusHtml(status);
+      if (existingBadge) {
+        if (nextHtml) {
+          existingBadge.outerHTML = nextHtml;
+        } else {
+          existingBadge.remove();
+        }
+      } else if (nextHtml) {
+        targetRow.insertAdjacentHTML("afterbegin", nextHtml);
+      }
+    }
+  }
+};
+
+function scheduleRecentlyDeliveredUserMessage(cascadeId, itemId, holdMs) {
+  if (!cascadeId || !itemId) return;
+  const prev = recentlyDeliveredUserMsgByCascade.get(cascadeId);
+  if (prev?.timer) clearTimeout(prev.timer);
+  const clampedMs = Math.max(1800, Math.min(4000, holdMs || 3500));
+  const timer = setTimeout(() => {
+    const cur = recentlyDeliveredUserMsgByCascade.get(cascadeId);
+    if (cur && cur.itemId === itemId) {
+      recentlyDeliveredUserMsgByCascade.delete(cascadeId);
+      const el = document.getElementById(itemId);
+      if (el) {
+        el.querySelector(".msg-delivery-status")?.remove();
+      }
+    }
+  }, clampedMs);
+  recentlyDeliveredUserMsgByCascade.set(cascadeId, {
+    itemId,
+    expiresAt: Date.now() + clampedMs,
+    timer,
+  });
+}
+
+window.clearPendingOptimisticSend = function clearPendingOptimisticSend(cascadeId, id = null) {
+  if (!cascadeId) return;
+  const cur = pendingOptimisticSendsByCascade.get(cascadeId);
+  if (!cur) return;
+  if (id && cur.id !== id) return;
+  pendingOptimisticSendsByCascade.delete(cascadeId);
+};
+
 function renderMessages(steps, isRunning = false, options = null) {
   const isFromCache = Boolean(options && options.isFromCache);
   const preserveScrollOnPrepend = Boolean(options && options.preserveScrollOnPrepend);
@@ -4205,6 +4761,46 @@ function renderMessages(steps, isRunning = false, options = null) {
   }
 
   const items = groupSteps(steps, baseStepsOffset);
+  if (activeCascadeId && pendingOptimisticSendsByCascade.has(activeCascadeId)) {
+    const pending = pendingOptimisticSendsByCascade.get(activeCascadeId);
+    const expired = !pending || (Date.now() - (pending.sentAt || 0) > PENDING_OPTIMISTIC_TTL_MS);
+    const serverUserCount = Array.isArray(steps)
+      ? steps.filter((st) => st && st.type === "CORTEX_STEP_TYPE_USER_INPUT").length
+      : items.filter((it) => it && it.type === "user").length;
+    if (expired || serverUserCount > (pending.preSendUserCount || 0)) {
+      if (!expired) {
+        for (let idx = items.length - 1; idx >= 0; idx--) {
+          if (items[idx] && items[idx].type === "user") {
+            const elapsed = pending.deliveredAt ? (Date.now() - pending.deliveredAt) : 0;
+            scheduleRecentlyDeliveredUserMessage(activeCascadeId, items[idx].id, 3500 - elapsed);
+            break;
+          }
+        }
+      }
+      pendingOptimisticSendsByCascade.delete(activeCascadeId);
+    } else if (!items.some((it) => it && it.id === pending.id)) {
+      items.push({
+        id: pending.id,
+        type: "user",
+        text: pending.text || "",
+        images: Array.isArray(pending.images) ? pending.images : [],
+        slashCommands: Array.isArray(pending.slashes) ? pending.slashes : [],
+        deliveryStatus: pending.deliveryStatus || "sending",
+        isOptimistic: true,
+      });
+    }
+  }
+  if (activeCascadeId && recentlyDeliveredUserMsgByCascade.has(activeCascadeId)) {
+    const recent = recentlyDeliveredUserMsgByCascade.get(activeCascadeId);
+    if (recent && recent.expiresAt > Date.now()) {
+      const targetItem = items.find((it) => it && it.type === "user" && it.id === recent.itemId);
+      if (targetItem) {
+        targetItem.deliveryStatus = "delivered";
+      }
+    } else {
+      recentlyDeliveredUserMsgByCascade.delete(activeCascadeId);
+    }
+  }
   const isLastError = checkLatestMessageIsError(items, isRunning, true);
   updateContinueButton(isLastError);
 
@@ -4213,19 +4809,25 @@ function renderMessages(steps, isRunning = false, options = null) {
 
   const lastItem = items[items.length - 1];
   const isAwaiting = isRunning && lastItem?.type !== "tools";
+  // Default-expand the LAST step_plan on entry (running or completed) unless explicitly collapsed.
   let activePlanId = null;
-  if (isRunning) {
-    let lastUserIdx = -1;
-    for (let i = items.length - 1; i >= 0; i--) {
-      if (items[i].type === "user") { lastUserIdx = i; break; }
+  for (let i = items.length - 1; i >= 0; i--) {
+    if (items[i].type === "step_plan") {
+      activePlanId = items[i].id;
+      break;
     }
-    for (let i = items.length - 1; i > lastUserIdx; i--) {
-      if (items[i].type === "agent") break;
-      if (items[i].type === "step_plan") {
-        activePlanId = items[i].id;
-        break;
+  }
+  if (!streamEl.__stepPlanToggleBound) {
+    streamEl.__stepPlanToggleBound = true;
+    streamEl.addEventListener("toggle", (e) => {
+      const det = e.target;
+      if (!det || !det.matches?.("details.step-plan-collapsible")) return;
+      if (det.getAttribute("data-is-latest-plan") !== "1") return;
+      const key = det.getAttribute("data-step-plan-key");
+      if (key) {
+        setStepPlanCollapsedByUser(key, !det.open);
       }
-    }
+    }, true);
   }
   const activeFocusText = (items._activeFocus || "").trim();
   const activeFocusStartedAt = items._activeFocusStartedAt || "";
@@ -4268,6 +4870,8 @@ function renderMessages(steps, isRunning = false, options = null) {
         rowClass = "message-row workflow-row";
       } else if (item.type === "step_plan") {
         rowClass = "message-row step-plan-row";
+      } else if (item.type === "ask_question") {
+        rowClass = "message-row answered-qa-row";
       }
 
       const newEl = document.createElement("div");
@@ -4330,6 +4934,8 @@ function renderMessages(steps, isRunning = false, options = null) {
         rowClass = "message-row workflow-row";
       } else if (item.type === "step_plan") {
         rowClass = "message-row step-plan-row";
+      } else if (item.type === "ask_question") {
+        rowClass = "message-row answered-qa-row";
       }
 
       let existingEl = document.getElementById(item.id);
@@ -4392,10 +4998,21 @@ function renderMessages(steps, isRunning = false, options = null) {
             const wasOpen = existingEl.querySelector(":scope > details")?.open ?? existingEl.querySelector("details")?.open;
             const wasScheduledExpanded = existingEl.querySelector(".scheduled-task-bubble")?.classList.contains("expanded") === true;
             const openKeys = new Set();
-            existingEl.querySelectorAll("details[data-step-key]").forEach(d => {
-              if (d.open) openKeys.add(d.getAttribute("data-step-key"));
+            const prevStepKeys = new Set();
+            existingEl.querySelectorAll("details[data-step-key], [data-step-key]").forEach(d => {
+              const sk = d.getAttribute("data-step-key");
+              if (sk) prevStepKeys.add(sk);
+              if (d.tagName === "DETAILS" && d.open) openKeys.add(sk);
             });
             existingEl.innerHTML = generateItemHtml(item, isRunning, isLastItem, isActivePlan);
+            if (item.type === "tools" && isRunning && prevStepKeys.size > 0) {
+              existingEl.querySelectorAll("[data-step-key]").forEach(node => {
+                const sk = node.getAttribute("data-step-key");
+                if (sk && !prevStepKeys.has(sk)) {
+                  node.classList.add("is-live-entering");
+                }
+              });
+            }
             if (wasScheduledExpanded) {
               const newSched = existingEl.querySelector(".scheduled-task-bubble");
               if (newSched) {
@@ -4419,8 +5036,8 @@ function renderMessages(steps, isRunning = false, options = null) {
       } else {
         const newEl = document.createElement("div");
         newEl.id = item.id;
-        // Antigravity 2.33.0: avoid flashing/re-animating user messages or active turns on immediate send
-        newEl.className = (item.type === "user" || (isRunning && item.type === "agent")) ? rowClass : (rowClass + " message-entering");
+        // Smooth entrance for newly arriving live messages (skip during prepend of older history)
+        newEl.className = preserveScrollOnPrepend ? rowClass : (rowClass + " message-entering");
         newEl.setAttribute("data-fp", fp);
         if (item.index !== undefined) newEl.setAttribute("data-step-index", String(item.index));
         newEl.innerHTML = generateItemHtml(item, isRunning, isLastItem, isActivePlan);
@@ -4830,11 +5447,55 @@ const LocalQueueManager = {
     if (!clientMessageId) return;
     this._inFlightUploads = this._inFlightUploads || new Map();
     this._inFlightUploads.set(clientMessageId, abortController || null);
+    this.render();
   },
 
   clearInFlight(clientMessageId) {
     if (!clientMessageId || !this._inFlightUploads) return;
-    this._inFlightUploads.delete(clientMessageId);
+    const had = this._inFlightUploads.delete(clientMessageId);
+    if (had) this.render();
+  },
+
+  markConfirming(clientMessageId) {
+    if (!clientMessageId) return;
+    this._inFlightUploads?.delete(clientMessageId);
+    this._confirmingUploads = this._confirmingUploads || new Set();
+    this._confirmingUploads.add(clientMessageId);
+    this.render();
+  },
+
+  markDelivered(clientMessageId, holdMs = 3500) {
+    if (!clientMessageId) return;
+    this._inFlightUploads?.delete(clientMessageId);
+    this._confirmingUploads?.delete(clientMessageId);
+    this._deliveredUploads = this._deliveredUploads || new Map();
+    const prevTimer = this._deliveredUploads.get(clientMessageId);
+    if (prevTimer) clearTimeout(prevTimer);
+    const timer = setTimeout(() => {
+      if (this._deliveredUploads?.has(clientMessageId)) {
+        this._deliveredUploads.delete(clientMessageId);
+        this.render();
+      }
+    }, holdMs);
+    this._deliveredUploads.set(clientMessageId, timer);
+    this.render();
+  },
+
+  getDeliveryStatus(item) {
+    const cid = (item?.clientMessageId || "").trim();
+    if (!cid) return "";
+    if (this._inFlightUploads?.has(cid)) return "sending";
+    if (this._confirmingUploads?.has(cid)) return "confirming";
+    if (this._deliveredUploads?.has(cid)) return "delivered";
+    return "";
+  },
+
+  hasActiveDeliveryStatus() {
+    return Boolean(
+      (this._inFlightUploads && this._inFlightUploads.size > 0) ||
+      (this._confirmingUploads && this._confirmingUploads.size > 0) ||
+      (this._deliveredUploads && this._deliveredUploads.size > 0)
+    );
   },
 
   cancelInFlight(clientMessageId) {
@@ -4847,6 +5508,12 @@ const LocalQueueManager = {
       this._inFlightUploads.delete(clientMessageId);
       try { ctrl?.abort(); } catch (_) {}
     }
+    this._confirmingUploads?.delete(clientMessageId);
+    if (this._deliveredUploads && this._deliveredUploads.has(clientMessageId)) {
+      clearTimeout(this._deliveredUploads.get(clientMessageId));
+      this._deliveredUploads.delete(clientMessageId);
+    }
+    this.render();
   },
 
   isCancelled(clientMessageId) {
@@ -4873,18 +5540,28 @@ const LocalQueueManager = {
     return serverQueue.find(s => (s.text || '').trim() === targetText) || null;
   },
 
+  _stripAttachmentBlockBody(raw) {
+    const s = String(raw || "");
+    const header = "📎 附件（已上传到本机，可直接读取）：";
+    const idx = s.indexOf(header);
+    return (idx >= 0 ? s.slice(0, idx) : s).trim();
+  },
+
   isQueuedItemInMessages(item, userItems) {
     const cleanCid = (item.clientMessageId || '').trim();
     if (cleanCid && userItems.some(u => (u.clientMessageId || '').trim() === cleanCid)) {
       return true;
     }
-    const normText = this.normalizeForComparison(item.text);
+    const bodyOnly = this._stripAttachmentBlockBody(item.text);
+    const normText = this.normalizeForComparison(bodyOnly || item.text);
     const hasAttachments = (item.media && item.media.length > 0) || (item.imageUrls && item.imageUrls.length > 0);
     
     for (let i = userItems.length - 1; i >= 0; i--) {
       const u = userItems[i];
+      const trimmedU = String(u.text || '').trim();
+      const isMergedTurn = trimmedU.startsWith('[1] ') && trimmedU.includes('\n\n[2] ');
       const uCid = (u.clientMessageId || '').trim();
-      if (cleanCid && uCid && cleanCid !== uCid) {
+      if (cleanCid && uCid && cleanCid !== uCid && !isMergedTurn) {
         continue;
       }
       const normMsg = this.normalizeForComparison(u.text);
@@ -4892,6 +5569,9 @@ const LocalQueueManager = {
       
       if (normText) {
         if (normText === normMsg) return true;
+        if (isMergedTurn && normText.length >= 4 && normMsg.includes(normText)) {
+          return true;
+        }
         if (normText.length >= 6 && normMsg.length >= 6 && (normText.includes(normMsg) || normMsg.includes(normText))) {
           return true;
         }
@@ -4950,7 +5630,12 @@ const LocalQueueManager = {
           this.deletedTombstones.push({ id: it.id, text: it.text, deletedAt: now });
           return false;
         }
-        if (serverQueue.some(s => (it.clientMessageId && s.clientMessageId === it.clientMessageId) || (norm && this.normalizeForComparison(s.text) === norm))) return false;
+        if (serverQueue.some(s => (it.clientMessageId && s.clientMessageId === it.clientMessageId) || (norm && this.normalizeForComparison(s.text) === norm))) {
+          if (it.clientMessageId && this._confirmingUploads?.has(it.clientMessageId)) {
+            this.markDelivered(it.clientMessageId);
+          }
+          return false;
+        }
         return true;
       });
 
@@ -5080,6 +5765,21 @@ const LocalQueueManager = {
     }
   },
 
+  _filterImageUrls(urls) {
+    if (!Array.isArray(urls)) return [];
+    const videoRe = /\.(mp4|mov|m4v|webm|mkv|avi|3gp|ts|flv|wmv)(\?|#|$)/i;
+    const imgRe = /\.(png|jpe?g|gif|webp|heic|heif|bmp|svg|avif)(\?|#|$)/i;
+    return urls.filter((raw) => {
+      const s = String(raw || "").trim();
+      if (!s) return false;
+      if (videoRe.test(s)) return false;
+      if (/^data:image\//i.test(s)) return true;
+      if (/^data:/i.test(s)) return false;
+      if (imgRe.test(s)) return true;
+      return !/\.[a-z0-9]{2,5}(\?|#|$)/i.test(s);
+    });
+  },
+
   async sendNow(id) {
     const item = this.queue.find(it => it.id === id);
     const targetCascadeId = activeCascadeId;
@@ -5127,50 +5827,82 @@ const LocalQueueManager = {
       }
       updateChatControls(true, null, false);
       const clientMsgId = "web-" + Date.now() + "-" + Math.random().toString(36).slice(2);
-      const sendItems = (splitQueueSlash.commands.length > 0 && typeof buildSendItems === "function")
-        ? buildSendItems(splitQueueSlash.rest, splitQueueSlash.commands)
-        : [{ text: item.text }];
-      const payload = {
-        cascadeId: targetCascadeId,
-        model: activeModel,
-        items: sendItems,
-        deliveryStrategy: 1 // NEXT_INVOCATION
-      };
-      if (Array.isArray(item.media) && item.media.length > 0) {
-        payload.media = item.media.map(raw => {
-          const cleaned = raw.includes(",") ? raw.split(",").slice(1).join(",") : raw;
-          return { inlineData: cleaned, mimeType: "image/jpeg" };
-        });
-      }
-      const sendHeaders = { "X-Client-Message-Id": clientMsgId };
-      if (item.clientMessageId) {
-        sendHeaders["X-Supersedes-Client-Message-Id"] = item.clientMessageId;
-      }
-      if (id && !id.startsWith("queue-")) {
-        sendHeaders["X-Supersedes-Message-Id"] = id;
-      }
-      await rpc("SendUserCascadeMessage", payload, sendHeaders);
+      const knownServerId = id && !String(id).startsWith("queue-") ? String(id) : "";
 
-      // Backward-compatibility cleanup for older gateways that do not handle X-Supersedes-* headers.
-      const supersedeHeaders = item.clientMessageId
-        ? { "X-Supersedes-Client-Message-Id": item.clientMessageId }
-        : {};
-      if (id && !id.startsWith("queue-")) {
-        rpc("DeleteAgentMessage", { messageId: id, recipient: targetCascadeId }, supersedeHeaders).catch(() => {});
-      } else {
-        (async () => {
-          for (const waitMs of [350, 1000]) {
-            await new Promise(resolve => setTimeout(resolve, waitMs));
-            try {
-              const serverQueue = await this._fetchServerQueuedMessages(targetCascadeId);
-              const match = this._findServerQueueItem(serverQueue, item);
-              if (match && match.id && !match.id.startsWith("queue-")) {
-                rpc("DeleteAgentMessage", { messageId: match.id, recipient: targetCascadeId }, supersedeHeaders).catch(() => {});
-                return;
-              }
-            } catch (_) {}
+      // Fast non-blocking gateway managed-queue dispatch (only when managed merge queue is enabled)
+      let dispatchedFast = false;
+      if (this.isManagedQueueEnabled()) {
+        try {
+          const dispatchRes = await fetch("/gateway/queue-mode/dispatch", {
+            method: "POST",
+            credentials: "same-origin",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              cascadeId: targetCascadeId,
+              scope: "item",
+              itemId: knownServerId || undefined,
+              clientMessageId: item.clientMessageId || undefined,
+              dispatchClientMessageId: clientMsgId,
+            }),
+          });
+          if (dispatchRes.ok) {
+            dispatchedFast = true;
+          } else if (dispatchRes.status !== 404) {
+            const errText = await dispatchRes.text().catch(() => "");
+            throw new Error(errText || `HTTP ${dispatchRes.status}`);
           }
-        })();
+        } catch (fastErr) {
+          if (fastErr && !/404/.test(String(fastErr.message || ""))) {
+            throw fastErr;
+          }
+        }
+      }
+
+      if (!dispatchedFast) {
+        const sendItems = (splitQueueSlash.commands.length > 0 && typeof buildSendItems === "function")
+          ? buildSendItems(splitQueueSlash.rest, splitQueueSlash.commands)
+          : [{ text: item.text }];
+        const payload = {
+          cascadeId: targetCascadeId,
+          model: activeModel,
+          items: sendItems,
+          deliveryStrategy: 1 // NEXT_INVOCATION
+        };
+        if (Array.isArray(item.media) && item.media.length > 0) {
+          payload.media = item.media.map(raw => {
+            const cleaned = raw.includes(",") ? raw.split(",").slice(1).join(",") : raw;
+            return { inlineData: cleaned, mimeType: "image/jpeg" };
+          });
+        }
+        const sendHeaders = { "X-Client-Message-Id": clientMsgId };
+        if (item.clientMessageId) {
+          sendHeaders["X-Supersedes-Client-Message-Id"] = item.clientMessageId;
+        }
+        if (knownServerId) {
+          sendHeaders["X-Supersedes-Message-Id"] = knownServerId;
+        }
+        await rpc("SendUserCascadeMessage", payload, sendHeaders);
+
+        const supersedeHeaders = item.clientMessageId
+          ? { "X-Supersedes-Client-Message-Id": item.clientMessageId }
+          : {};
+        if (knownServerId) {
+          rpc("DeleteAgentMessage", { messageId: knownServerId, recipient: targetCascadeId }, supersedeHeaders).catch(() => {});
+        } else {
+          (async () => {
+            for (const waitMs of [350, 1000]) {
+              await new Promise(resolve => setTimeout(resolve, waitMs));
+              try {
+                const serverQueue = await this._fetchServerQueuedMessages(targetCascadeId);
+                const match = this._findServerQueueItem(serverQueue, item);
+                if (match && match.id && !match.id.startsWith("queue-")) {
+                  rpc("DeleteAgentMessage", { messageId: match.id, recipient: targetCascadeId }, supersedeHeaders).catch(() => {});
+                  return;
+                }
+              } catch (_) {}
+            }
+          })();
+        }
       }
 
       if (!activeWs || activeWs.readyState !== WebSocket.OPEN) {
@@ -5193,6 +5925,155 @@ const LocalQueueManager = {
       }
     } finally {
       this._inFlightSendNow.delete(id);
+    }
+  },
+
+  async sendAllMergedNow() {
+    const targetCascadeId = activeCascadeId;
+    if (!targetCascadeId || !Array.isArray(this.queue) || this.queue.length === 0) return;
+    if (this.queue.length === 1) {
+      return this.sendNow(this.queue[0].id);
+    }
+    if (this._isDispatchingMerged) return;
+    this._isDispatchingMerged = true;
+
+    const originalQueue = [...this.queue];
+    const items = [...this.queue];
+    for (const it of items) {
+      this.cancelInFlight(it.clientMessageId);
+    }
+    this.queue = [];
+    this.save();
+
+    const headerMarker = "📎 附件（已上传到本机，可直接读取）：";
+    const consolidatedAttLines = [];
+    const seenAttLines = new Set();
+    let imgCursor = 1;
+    let vidCursor = 1;
+    let audCursor = 1;
+    let docCursor = 1;
+
+    const mergedLines = items.map((it, idx) => {
+      const num = idx + 1;
+      const rawText = String(it.text || "");
+      const hIdx = rawText.indexOf(headerMarker);
+      const body = (hIdx >= 0 ? rawText.slice(0, hIdx) : rawText).trim();
+      const attLines = hIdx >= 0
+        ? rawText.slice(hIdx + headerMarker.length).split("\n").map((l) => l.trim()).filter((l) => l.startsWith("- "))
+        : [];
+      const badgeParts = [];
+
+      const mLen = Array.isArray(it.media) ? it.media.length : 0;
+      const uLen = this._filterImageUrls(it.imageUrls).length;
+      const imgCount = Math.max(mLen, uLen);
+      if (imgCount > 0) {
+        const s = imgCursor;
+        const e = imgCursor + imgCount - 1;
+        imgCursor += imgCount;
+        badgeParts.push(imgCount === 1 ? `图片${s}` : (imgCount === 2 ? `图片${s}、图片${e}` : `图片${s}-${e}`));
+      }
+
+      for (const line of attLines) {
+        if (!seenAttLines.has(line)) {
+          seenAttLines.add(line);
+          consolidatedAttLines.push(line);
+        }
+        const rawPath = line.replace(/^-\s*/, "").replace(/\s+\([^)]*\)\s*$/, "").trim();
+        const base = rawPath.split(/[\\/]/).pop() || rawPath;
+        const dispName = base.replace(/^[0-9a-f]{16}-/i, "");
+        const ext = (dispName.split(".").pop() || "").toLowerCase();
+        if (["mp4", "mov", "mkv", "webm", "avi", "m4v", "3gp"].includes(ext)) {
+          badgeParts.push(`视频${vidCursor++}: ${dispName}`);
+        } else if (["mp3", "m4a", "wav", "aac", "flac", "ogg", "opus", "caf"].includes(ext)) {
+          badgeParts.push(`音频${audCursor++}: ${dispName}`);
+        } else {
+          badgeParts.push(`文档${docCursor++}: ${dispName}`);
+        }
+      }
+
+      const assetTag = badgeParts.length > 0 ? `(${badgeParts.join("、")})` : "";
+      if (assetTag && body) return `[${num}] ${assetTag} ${body}`;
+      if (assetTag) return `[${num}] ${assetTag}`;
+      if (body) return `[${num}] ${body}`;
+      return "";
+    }).filter(Boolean);
+    const mergedText = consolidatedAttLines.length > 0
+      ? `${mergedLines.join("\n\n")}\n\n${headerMarker}\n${consolidatedAttLines.join("\n")}`
+      : mergedLines.join("\n\n");
+
+    const streamEl = document.getElementById("messages-stream");
+    const tempId = `temp-user-merged-${Date.now()}`;
+    if (streamEl && mergedText) {
+      streamEl.insertAdjacentHTML("beforeend", `
+        <div id="${tempId}" class="message-row user">
+          <div class="bubble"><div>${escapeHtml(mergedText).replace(/\n/g, "<br>")}</div></div>
+        </div>
+      `);
+      autoFollowStream = true;
+      userIsNearBottom = true;
+      markProgrammaticStreamScroll(220);
+      streamEl.scrollTop = streamEl.scrollHeight;
+    }
+
+    try {
+      if (currentTrajectories[targetCascadeId]) {
+        currentTrajectories[targetCascadeId].status = "CASCADE_RUN_STATUS_RUNNING";
+        currentTrajectories[targetCascadeId].needsInput = false;
+      }
+      updateChatControls(true, null, false);
+      const dispatchClientMsgId = "web-merge-" + Date.now() + "-" + Math.random().toString(36).slice(2);
+      const res = await fetch("/gateway/queue-mode/dispatch", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          cascadeId: targetCascadeId,
+          scope: "all",
+          dispatchClientMessageId: dispatchClientMsgId,
+        }),
+      });
+      if (!res.ok) {
+        if (res.status === 404) {
+          const mergedMedia = [];
+          for (const it of items) {
+            if (Array.isArray(it.media)) {
+              for (const raw of it.media) {
+                const cleaned = raw.includes(",") ? raw.split(",").slice(1).join(",") : raw;
+                mergedMedia.push({ inlineData: cleaned, mimeType: "image/jpeg" });
+              }
+            }
+          }
+          const payload = {
+            cascadeId: targetCascadeId,
+            model: activeModel,
+            items: [{ text: mergedText }],
+            deliveryStrategy: 1,
+          };
+          if (mergedMedia.length > 0) payload.media = mergedMedia;
+          await rpc("SendUserCascadeMessage", payload, { "X-Client-Message-Id": dispatchClientMsgId });
+          for (const it of items) {
+            if (it.id && !String(it.id).startsWith("queue-")) {
+              rpc("DeleteAgentMessage", { messageId: it.id, recipient: targetCascadeId }, {}).catch(() => {});
+            }
+          }
+        } else {
+          const errText = await res.text().catch(() => "");
+          throw new Error(errText || `HTTP ${res.status}`);
+        }
+      }
+      if (!activeWs || activeWs.readyState !== WebSocket.OPEN) {
+        connectStreamWs(targetCascadeId);
+      }
+    } catch (err) {
+      const tempEl = document.getElementById(tempId);
+      if (tempEl) tempEl.remove();
+      this.queue = originalQueue;
+      this.save();
+      if (window.ErrorDiagnostics?.showChatErrorBanner) {
+        window.ErrorDiagnostics.showChatErrorBanner(err, { action: "sendAllMergedNow" });
+      }
+    } finally {
+      this._isDispatchingMerged = false;
     }
   },
 
@@ -5221,12 +6102,179 @@ const LocalQueueManager = {
     }
   },
 
+  managedQueueEnabled: false,
+  queueMode: "merge",
+
+  isManagedQueueEnabled() {
+    return Boolean(this.managedQueueEnabled);
+  },
+
+  setManagedQueueEnabled(enabled) {
+    const next = Boolean(enabled);
+    if (this.managedQueueEnabled !== next) {
+      this.managedQueueEnabled = next;
+      this.render();
+    }
+  },
+
+  setQueueMode(mode) {
+    const norm = mode === "sequential" ? "sequential" : "merge";
+    if (this.queueMode !== norm) {
+      this.queueMode = norm;
+      this.render();
+    }
+  },
+
+  async selectQueueMode(mode) {
+    const next = mode === "sequential" ? "sequential" : "merge";
+    if (this.queueMode === next) return;
+    this.queueMode = next;
+    this.render();
+    if (!activeCascadeId) return;
+    try {
+      const res = await fetch("/gateway/queue-mode", {
+        method: "PUT",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ cascadeId: activeCascadeId, mode: next }),
+      });
+      if (res.ok) {
+        const d = await res.json().catch(() => null);
+        if (d && d.mode) this.setQueueMode(d.mode);
+      }
+    } catch (_) {}
+  },
+
+  async toggleQueueMode() {
+    const next = this.queueMode === "sequential" ? "merge" : "sequential";
+    return this.selectQueueMode(next);
+  },
+
+  getAggregateDeliveryStatus() {
+    let sawConfirming = false;
+    let sawDelivered = false;
+    for (const it of this.queue) {
+      const st = this.getDeliveryStatus(it);
+      if (st === "sending") return "sending";
+      if (st === "confirming") sawConfirming = true;
+      if (st === "delivered") sawDelivered = true;
+    }
+    if (sawConfirming) return "confirming";
+    if (sawDelivered) return "delivered";
+    return "";
+  },
+
+  openPreview(id) {
+    const idx = this.queue.findIndex((it) => String(it.id) === String(id));
+    if (idx < 0) return;
+    const item = this.queue[idx];
+    const total = this.queue.length;
+    const hasPrev = idx > 0;
+    const hasNext = idx < total - 1;
+    const isMerge = this.isManagedQueueEnabled() && this.queueMode !== "sequential";
+    const tr = (s) => (typeof t === "function" ? t(s) : s);
+    let modal = document.getElementById("mgy-queued-preview-modal");
+    if (modal) modal.remove();
+    modal = document.createElement("div");
+    modal.id = "mgy-queued-preview-modal";
+    modal.className = "mgy-queued-preview-modal";
+
+    const mediaImgs = [];
+    if (Array.isArray(item.media) && item.media.length > 0) {
+      for (const raw of item.media) {
+        if (!raw) continue;
+        mediaImgs.push(raw.startsWith("data:") ? raw : `data:image/jpeg;base64,${raw}`);
+      }
+    } else {
+      const cleanUrls = this._filterImageUrls(item.imageUrls);
+      for (const u of cleanUrls) {
+        mediaImgs.push(typeof resolveMediaRawUrl === "function" ? resolveMediaRawUrl(u) : u);
+      }
+    }
+    const mediaHtml = mediaImgs.length > 0
+      ? `<div class="mgy-queued-preview-media">${mediaImgs.map((src) => `<img src="${escapeHtml(src)}" data-action="preview-image" data-src="${escapeHtml(src)}" alt="attachment" />`).join("")}</div>`
+      : "";
+    const rawId = item.id;
+    const navHtml = total > 1
+      ? `<div class="mgy-queued-preview-nav">
+          <button type="button" class="queued-mode-pill" data-preview-nav="prev" ${hasPrev ? "" : "disabled"}>‹ ${escapeHtml(tr("上一条"))}</button>
+          <span class="mgy-queued-preview-pos">${idx + 1} / ${total}</span>
+          <button type="button" class="queued-mode-pill" data-preview-nav="next" ${hasNext ? "" : "disabled"}>${escapeHtml(tr("下一条"))} ›</button>
+        </div>`
+      : "";
+    const sendBtnHtml = isMerge
+      ? ""
+      : `<button type="button" class="queued-mode-pill" data-preview-act="send" style="background:var(--ios-blue);color:#fff">${escapeHtml(tr("立即发送"))}</button>`;
+    modal.innerHTML = `
+      <div class="mgy-queued-preview-card" role="dialog" aria-modal="true">
+        <div class="mgy-queued-preview-head">
+          <span>${escapeHtml(tr("队列消息预览"))}</span>
+          <button type="button" class="queued-icon-btn" data-close-preview="1" aria-label="${escapeHtml(tr("关闭"))}">✕</button>
+        </div>
+        ${navHtml}
+        <div class="mgy-queued-preview-body">
+          ${mediaHtml}
+          <div class="mgy-queued-preview-text">${escapeHtml(item.text || "")}</div>
+        </div>
+        <div class="mgy-queued-preview-actions">
+          <button type="button" class="queued-mode-pill" data-preview-act="delete" style="color:var(--ios-red)">${escapeHtml(tr("删除"))}</button>
+          <button type="button" class="queued-mode-pill" data-preview-act="edit">${escapeHtml(tr("编辑"))}</button>
+          ${sendBtnHtml}
+        </div>
+      </div>
+    `;
+    modal.addEventListener("click", (e) => {
+      if (e.target === modal || e.target.closest("[data-close-preview]")) {
+        modal.remove();
+        return;
+      }
+      const navBtn = e.target.closest("[data-preview-nav]");
+      if (navBtn) {
+        const dir = navBtn.getAttribute("data-preview-nav");
+        const nextIdx = dir === "prev" ? idx - 1 : idx + 1;
+        if (nextIdx >= 0 && nextIdx < this.queue.length) {
+          this.openPreview(this.queue[nextIdx].id);
+        }
+        return;
+      }
+      const img = e.target.closest("img[data-src]");
+      if (img && typeof window.openImagePreview === "function") {
+        window.openImagePreview(img.getAttribute("data-src"));
+        return;
+      }
+      const actBtn = e.target.closest("[data-preview-act]");
+      if (actBtn) {
+        const act = actBtn.getAttribute("data-preview-act");
+        modal.remove();
+        if (act === "send") this.sendNow(rawId);
+        else if (act === "edit") this.edit(rawId);
+        else if (act === "delete") this.remove(rawId);
+      }
+    });
+    document.body.appendChild(modal);
+  },
+
   toggleExpand() {
     this.isExpanded = !this.isExpanded;
     if (activeCascadeId) {
       localStorage.setItem(`queued-messages-card-expanded-${activeCascadeId}`, String(this.isExpanded));
     }
+    const streamEl = document.getElementById("messages-stream");
+    const shouldPin = Boolean(streamEl && (autoFollowStream || userIsNearBottom));
     this.render();
+    if (shouldPin && streamEl) {
+      const startedAt = performance.now();
+      const pinFrame = () => {
+        isProgrammaticScroll = true;
+        streamEl.scrollTop = Math.max(0, streamEl.scrollHeight - streamEl.clientHeight);
+        if (performance.now() - startedAt < 340) {
+          requestAnimationFrame(pinFrame);
+        } else {
+          requestAnimationFrame(() => { isProgrammaticScroll = false; });
+        }
+      };
+      requestAnimationFrame(pinFrame);
+    }
   },
 
   onAgentCompleted() {
@@ -5263,8 +6311,18 @@ const LocalQueueManager = {
     const rTasks = (typeof RunningTasksManager !== "undefined" && Array.isArray(RunningTasksManager.tasks))
       ? RunningTasksManager.tasks : [];
     const nonDaemon = rTasks.filter((t) => !t.isDaemon);
-    for (const t of (nonDaemon.length > 0 ? nonDaemon : rTasks)) {
-      const raw = (t.toolSummary || t.commandLine || t.toolName || "").trim();
+    const localizeToolFallback = (name) => {
+      const tr = (s) => (typeof t === "function" ? t(s) : s);
+      switch (String(name || "").toLowerCase()) {
+        case "run_command": return tr("运行命令");
+        case "browser": return tr("浏览器任务");
+        case "research": return tr("代码检索");
+        case "search_web": return tr("网页搜索");
+        default: return String(name || "");
+      }
+    };
+    for (const task of (nonDaemon.length > 0 ? nonDaemon : rTasks)) {
+      const raw = (task.toolSummary || task.commandLine || localizeToolFallback(task.toolName) || "").trim();
       if (raw) blockers.push(raw.length > 18 ? raw.slice(0, 18) + "…" : raw);
     }
     let subText = "当前任务完成后自动发送";
@@ -5277,13 +6335,17 @@ const LocalQueueManager = {
       subColor = "#f59e0b";
     }
 
+    const aggDelivery = this.getAggregateDeliveryStatus();
     const listSig = JSON.stringify(this.queue.map(it => [
       String(it.id ?? ""),
       it.text || "",
       it.media && it.media.length > 0 ? `${it.media.length}:${String(it.media[0]).slice(0, 32)}` : "",
       it.imageUrls && it.imageUrls.length > 0 ? it.imageUrls[0] : "",
+      this.getDeliveryStatus(it),
     ]));
-    const fullSig = `${this.isExpanded ? 1 : 0}|${this.queue.length}|${subText}|${listSig}`;
+    const managedOn = this.isManagedQueueEnabled();
+    const isMerge = managedOn && this.queueMode !== "sequential";
+    const fullSig = `${this.isExpanded ? 1 : 0}|${managedOn ? 1 : 0}|${this.queueMode}|${aggDelivery}|${this.queue.length}|${subText}|${listSig}`;
     if (fullSig === this._lastRenderSig && !cardEl.classList.contains("hidden")) {
       return;
     }
@@ -5292,10 +6354,73 @@ const LocalQueueManager = {
     cardEl.classList.remove("hidden");
     countEl.textContent = this.queue.length;
 
-    const subEl = cardEl.querySelector(".queued-subtitle");
-    if (subEl) {
-      subEl.textContent = subText;
-      subEl.style.color = subColor;
+    const headerDelivEl = document.getElementById("queued-header-delivery");
+    if (headerDelivEl) {
+      if (!this.isExpanded && aggDelivery) {
+        headerDelivEl.innerHTML = buildUserDeliveryStatusHtml(aggDelivery, true);
+        headerDelivEl.classList.remove("hidden");
+      } else {
+        headerDelivEl.innerHTML = "";
+        headerDelivEl.classList.add("hidden");
+      }
+    }
+
+    const tr = (s) => (typeof t === "function" ? t(s) : s);
+
+    const modeBadgeEl = document.getElementById("queued-mode-badge");
+    if (modeBadgeEl) {
+      modeBadgeEl.classList.toggle("hidden", !managedOn);
+      if (managedOn) {
+        modeBadgeEl.textContent = tr(isMerge ? "合并模式" : "逐个模式");
+        modeBadgeEl.classList.toggle("is-merge", isMerge);
+      }
+    }
+
+    const compactSendBtnEl = document.getElementById("btn-queued-compact-send");
+    if (compactSendBtnEl) {
+      compactSendBtnEl.textContent = tr("立即发送");
+      compactSendBtnEl.classList.toggle("hidden", !(isMerge && this.isExpanded && this.queue.length > 0));
+    }
+
+    const expandLabelEl = document.getElementById("queued-expand-label");
+    if (expandLabelEl) {
+      expandLabelEl.textContent = tr(this.isExpanded ? "收起" : "展开");
+    }
+
+    const topStatusEl = document.getElementById("queued-top-status");
+    if (topStatusEl) {
+      topStatusEl.classList.toggle("is-blocking", Boolean(subColor));
+      topStatusEl.innerHTML = `${subColor ? '<span class="queued-blocking-dot"></span>' : ""}<span>${escapeHtml(tr(subText))}</span>`;
+    }
+
+    const modeBarEl = document.getElementById("queued-mode-bar");
+    if (modeBarEl) {
+      if (managedOn) {
+        modeBarEl.classList.remove("hidden");
+        modeBarEl.innerHTML = `
+          <div class="queued-mode-segmented" role="tablist">
+            <button type="button" class="queued-mode-seg ${isMerge ? "active" : ""}" data-action="queue-select-mode" data-mode="merge">${escapeHtml(tr("合并发送"))}</button>
+            <button type="button" class="queued-mode-seg ${!isMerge ? "active" : ""}" data-action="queue-select-mode" data-mode="sequential">${escapeHtml(tr("逐个发送"))}</button>
+          </div>
+        `;
+      } else {
+        modeBarEl.innerHTML = "";
+        modeBarEl.classList.add("hidden");
+      }
+    }
+
+    const mergeFooterEl = document.getElementById("queued-merge-footer");
+    if (mergeFooterEl) {
+      if (isMerge && this.queue.length > 0) {
+        const btnLabel = this.queue.length > 1
+          ? `${tr("合并并立即发送")} (${this.queue.length})`
+          : tr("立即发送");
+        mergeFooterEl.innerHTML = `<button type="button" class="queued-merge-send-btn" data-action="queue-send-all-merged">${escapeHtml(btnLabel)}</button>`;
+        mergeFooterEl.classList.remove("hidden");
+      } else {
+        mergeFooterEl.innerHTML = "";
+        mergeFooterEl.classList.add("hidden");
+      }
     }
 
     if (this.isExpanded) {
@@ -5306,38 +6431,52 @@ const LocalQueueManager = {
       arrowEl?.classList.add("collapsed");
     }
 
-    if (listSig === this._lastListSig && listEl.children.length === this.queue.length) {
+    listEl.classList.toggle("is-merge-group", isMerge);
+    const renderKey = `${managedOn ? (isMerge ? "M" : "S") : "C"}|${listSig}`;
+    if (renderKey === this._lastListSig && listEl.children.length === this.queue.length) {
       return;
     }
-    this._lastListSig = listSig;
+    this._lastListSig = renderKey;
 
-    listEl.innerHTML = this.queue.map(item => {
+    listEl.innerHTML = this.queue.map((item, idx) => {
       let thumbHtml = "";
+      const cleanImgUrls = this._filterImageUrls(item.imageUrls);
       if (item.media && item.media.length > 0) {
         const raw = item.media[0];
         const src = raw.startsWith("data:") ? raw : `data:image/jpeg;base64,${raw}`;
         thumbHtml = `<img class="queued-item-thumb" src="${escapeHtml(src)}" alt="attachment" />`;
-      } else if (item.imageUrls && item.imageUrls.length > 0) {
-        const thumbSrc = typeof resolveThumbnailRawUrl === "function" ? resolveThumbnailRawUrl(item.imageUrls[0]) : item.imageUrls[0];
+      } else if (cleanImgUrls.length > 0) {
+        const thumbSrc = typeof resolveThumbnailRawUrl === "function" ? resolveThumbnailRawUrl(cleanImgUrls[0]) : cleanImgUrls[0];
         thumbHtml = `<img class="queued-item-thumb" src="${escapeHtml(thumbSrc)}" alt="attachment" />`;
       }
       const safeId = escapeHtml(String(item.id ?? ""));
-      return `
-      <div class="queued-item-row" data-id="${safeId}">
-        ${thumbHtml}
-        <span class="queued-item-text">${escapeHtml(item.text || (thumbHtml ? "图片" : ""))}</span>
-        <div class="queued-actions" data-testid="queued-decorators">
-          <button class="queued-icon-btn btn-send-now" data-action="queue-send" data-id="${safeId}" title="立即发送" aria-label="立即发送">
+      const qDeliveryStatus = this.getDeliveryStatus(item);
+      const qDeliveryHtml = qDeliveryStatus ? buildUserDeliveryStatusHtml(qDeliveryStatus, true) : "";
+      const indexBadge = isMerge
+        ? `<span class="queued-idx-tag is-merge">[${idx + 1}]</span>`
+        : `<span class="queued-idx-tag">#${idx + 1}</span>${idx === 0 ? `<span class="queued-next-pill">${escapeHtml(tr("下一条"))}</span>` : ""}`;
+      const sendNowBtnHtml = isMerge
+        ? ""
+        : `<button class="queued-icon-btn btn-send-now" data-action="queue-send" data-id="${safeId}" title="${escapeHtml(tr("立即发送"))}" aria-label="${escapeHtml(tr("立即发送"))}">
             <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 -960 960 960" fill="currentColor">
               <path d="M665.08-450H180v-60H665.08L437.23-737.85L480-780L780-480L480-180l-42.77-42.15L665.08-450Z"></path>
             </svg>
-          </button>
-          <button class="queued-icon-btn btn-edit" data-action="queue-edit" data-id="${safeId}" title="编辑" aria-label="编辑">
+          </button>`;
+      return `
+      <div class="queued-item-row" data-id="${safeId}">
+        ${thumbHtml}
+        <div class="queued-item-main" data-action="queue-preview" data-id="${safeId}">
+          <div class="queued-item-line">${indexBadge}<span class="queued-item-text">${escapeHtml(item.text || (thumbHtml ? tr("图片") : ""))}</span></div>
+          ${qDeliveryHtml}
+        </div>
+        <div class="queued-actions" data-testid="queued-decorators">
+          ${sendNowBtnHtml}
+          <button class="queued-icon-btn btn-edit" data-action="queue-edit" data-id="${safeId}" title="${escapeHtml(tr("编辑"))}" aria-label="${escapeHtml(tr("编辑"))}">
             <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 -960 960 960" fill="currentColor">
               <path d="M200-200h50.46L659.92-609.46l-50.46-50.46L200-250.46V-200Zm-60,60V-275.38L667.62-802.77q9.07-8.24 20.04-12.74T710.65-820t23.31,4.27t19.97,13.58l48.85,49.46q9.31,8.69 13.27,20T820-710.07q0,12.07-4.12,23.03T802.77-667L275.38-140H140ZM760.38-710.15l-50.23-50.23l50.23,50.23Zm-126.13,75.9l-24.79-25.67l50.46,50.46l-25.67-24.79Z"></path>
             </svg>
           </button>
-          <button class="queued-icon-btn btn-delete" data-action="queue-remove" data-id="${safeId}" title="删除" aria-label="删除">
+          <button class="queued-icon-btn btn-delete" data-action="queue-remove" data-id="${safeId}" title="${escapeHtml(tr("删除"))}" aria-label="${escapeHtml(tr("删除"))}">
             <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 -960 960 960" fill="currentColor">
               <path d="M292.31-140q-29.92,0-51.11-21.19T220-212.31V-720H180v-60H360v-35.38H600V-780H780v60H740v507.69Q740-182 719-161t-51.31,21H292.31ZM680-720H280v507.69q0,5.39 3.46,8.85t8.85,3.46H667.69q4.62,0 8.46-3.85t3.85-8.46V-720ZM376.16-280h60V-640h-60v360Zm147.69,0h60V-640h-60v360ZM280-720v507.69q0,5.39 0,8.85t0,3.46q0,0 0-3.46t0-8.85V-720Z"></path>
             </svg>
@@ -5461,6 +6600,87 @@ function getVoiceTroubleshootPrompt() {
       "- Önce somut kanıtlarla (günlükler veya komut çıktıları) kök nedeni bildir, ardından düzeltme adımlarını paylaş.",
       "- Güvenli düzeltmeleri otomatik uygula; yapılandırma değişikliği, servis yeniden başlatma veya yeniden giriş gerekiyorsa önce açıkla.",
       "- Düzeltme sonrasında ses bağlantısının geri geldiğini doğrula."
+    ].join("\n");
+  }
+  if (lang === "vi") {
+    return [
+      "[Nhiệm vụ] Chẩn đoán nguyên nhân giọng nói thời gian thực (Gemini Live) không thể kết nối hoặc bị ngắt đột ngột trên máy tính này.",
+      "",
+      "[Triệu chứng]",
+      "- Cuộc gọi thoại không thể kết nối hoặc bị ngắt bất ngờ (ví dụ: \"Couldn't connect / Try again\").",
+      "",
+      "[Các bước kiểm tra (theo thứ tự)]",
+      "1. Đăng nhập & OAuth Scope:",
+      "   - Kiểm tra xem OAuth token hiện tại đã có đủ các quyền (scope) thoại cần thiết chưa; phiên cũ có thể thiếu quyền thoại.",
+      "   - Nếu cần cấp quyền lại, hãy thoát hoàn toàn Antigravity, đổi tên hoặc di chuyển tệp `jetski-standalone-oauth-token`, sau đó mở lại và đăng nhập để lấy đầy đủ scope.",
+      "2. Mạng, Tường lửa, VPN & Luồng gRPC:",
+      "   - Giọng nói thời gian thực cần kết nối truyền phát hai chiều HTTP/2 / gRPC liên tục tới `*.googleapis.com`.",
+      "   - Kiểm tra xem mạng, VPN, tường lửa hoặc proxy có chặn hay làm rớt kết nối HTTP/2 / gRPC không.",
+      "   - Kiểm tra nhật ký xem có lỗi quá thời gian hoặc lỗi luồng như `context canceled while waiting for connections` không.",
+      "3. Micro hệ thống:",
+      "   - Xác nhận đã cấp quyền micro hệ thống cho ứng dụng máy tính và thiết bị đầu vào mặc định hoạt động bình thường, không bị ứng dụng khác chiếm dụng.",
+      "4. Liên kết cổng kết nối cục bộ:",
+      "   - Kiểm tra đường truyền WebSocket `/voice/ws` của cổng kết nối cục bộ và nhật ký `mgy` để tìm lỗi upstream.",
+      "   - Nếu `/voice/ws` phía upstream trả về HTTP 404, backend hiện tại (ví dụ: `agy remote-control serve`) chưa bật chuyển tiếp giọng nói thời gian thực.",
+      "",
+      "[Yêu cầu đầu ra]",
+      "- Nêu nguyên nhân gốc kèm bằng chứng cụ thể (nhật ký hoặc đầu ra lệnh) trước, rồi đưa ra các bước khắc phục.",
+      "- Tự động sửa các mục an toàn; giải thích trước khi thay đổi cài đặt, khởi động lại dịch vụ hoặc đăng nhập lại.",
+      "- Xác nhận tính năng giọng nói đã hoạt động trở lại sau khi sửa."
+    ].join("\n");
+  }
+  if (lang === "ko") {
+    return [
+      "[작업] 이 컴퓨터에서 실시간 음성(Gemini Live) 연결이 실패하거나 예기치 않게 끊기는 원인을 진단하세요.",
+      "",
+      "[증상]",
+      "- 음성 통화 연결이 되지 않거나 갑자기 중단됨 (예: \"Couldn't connect / Try again\").",
+      "",
+      "[점검 순서]",
+      "1. 로그인 및 OAuth Scope:",
+      "   - 현재 OAuth 토큰에 음성에 필요한 모든 권한(scope)이 포함되어 있는지 확인하세요. 이전 세션에는 음성 권한이 누락되었을 수 있습니다.",
+      "   - 재인증이 필요하면 Antigravity를 완전히 종료하고 `jetski-standalone-oauth-token` 파일의 이름을 바꾸거나 이동한 뒤, 다시 실행하여 로그인해 전체 권한을 받으세요.",
+      "2. 네트워크, 방화벽, VPN 및 gRPC 스트리밍:",
+      "   - 실시간 음성은 `*.googleapis.com`과의 양방향 지속 HTTP/2 / gRPC 스트림 연결이 필요합니다.",
+      "   - 네트워크, VPN, 방화벽 또는 프록시가 HTTP/2 / gRPC 연결을 차단하거나 끊는지 확인하세요.",
+      "   - 로그에 `context canceled while waiting for connections` 같은 타임아웃 또는 스트림 오류가 있는지 확인하세요.",
+      "3. 시스템 마이크:",
+      "   - 데스크톱 앱에 시스템 마이크 권한이 허용되어 있고 기본 입력 장치가 정상이며 다른 앱이 점유하고 있지 않은지 확인하세요.",
+      "4. 로컬 게이트웨이 경로:",
+      "   - 로컬 게이트웨이의 `/voice/ws` WebSocket 릴레이와 `mgy` 로그에서 업스트림 오류를 확인하세요.",
+      "   - 업스트림 `/voice/ws`가 HTTP 404를 반환하면 현재 백엔드(예: `agy remote-control serve`)에서 실시간 음성 릴레이가 비활성화되어 있습니다.",
+      "",
+      "[출력 요구사항]",
+      "- 먼저 로그나 명령 출력 등 구체적 근거와 함께 근본 원인을 제시하고, 그다음 해결 단계를 안내하세요.",
+      "- 안전한 수정은 바로 적용하되, 설정 변경·서비스 재시작·재로그인이 필요한 경우 먼저 설명한 뒤 진행하세요.",
+      "- 수정 후 음성 연결이 정상 복구되었는지 확인하세요."
+    ].join("\n");
+  }
+  if (lang === "pt-BR") {
+    return [
+      "[Tarefa] Diagnosticar por que a voz em tempo real (Gemini Live) não conecta ou é interrompida inesperadamente neste computador.",
+      "",
+      "[Sintomas]",
+      "- Chamadas de voz falham ao conectar ou caem de forma inesperada (ex.: \"Couldn't connect / Try again\").",
+      "",
+      "[Etapas de verificação (em ordem)]",
+      "1. Login e OAuth Scope:",
+      "   - Verifique se o token OAuth atual inclui todos os escopos necessários para voz; sessões antigas podem não ter permissões de voz.",
+      "   - Se for preciso reautorizar, encerre totalmente o Antigravity, renomeie ou mova o arquivo `jetski-standalone-oauth-token`, depois reabra e faça login novamente para renovar os escopos.",
+      "2. Rede, Firewall, VPN e Streaming gRPC:",
+      "   - A voz em tempo real exige streaming bidirecional persistente HTTP/2 / gRPC para `*.googleapis.com`.",
+      "   - Verifique se a rede, VPN, firewall corporativo ou proxy está bloqueando ou derrubando conexões HTTP/2 / gRPC.",
+      "   - Procure nos logs erros de tempo limite ou stream como `context canceled while waiting for connections`.",
+      "3. Microfone do sistema:",
+      "   - Confirme se a permissão de microfone do sistema foi concedida ao cliente desktop e se o dispositivo de entrada padrão está ativo e livre de outros apps.",
+      "4. Rota do gateway local:",
+      "   - Verifique o relay WebSocket `/voice/ws` do gateway local e os logs do `mgy` em busca de erros upstream.",
+      "   - Se o `/voice/ws` upstream retornar HTTP 404, o relay de voz em tempo real está desativado neste backend (ex.: `agy remote-control serve`).",
+      "",
+      "[Requisitos de saída]",
+      "- Informe primeiro a causa raiz com evidências concretas (logs ou saída de comandos) e depois os passos de correção.",
+      "- Aplique correções seguras automaticamente; explique antes se precisar alterar configurações, reiniciar serviços ou refazer login.",
+      "- Verifique se a voz voltou a funcionar após a correção."
     ].join("\n");
   }
   return [
@@ -6157,7 +7377,7 @@ function getContextCacheDiagnostics(meter, isRunning = false, hasPendingInteract
 }
 
 function formatCacheNoticeWeb(diag, meter) {
-  const lang = window.I18n?.isZhHant?.() ? "zh-Hant" : (window.I18n?.isZhHans?.() ? "zh" : (window.I18n?.isJa?.() ? "ja" : (window.I18n?.isTr?.() ? "tr" : "en")));
+  const lang = getDesktopUiLangWeb();
 
   if (diag.isMissStreak) {
     const streak = Math.max(Number(meter.cacheMissStreak) || 2, 2);
@@ -6167,6 +7387,15 @@ function formatCacheNoticeWeb(diag, meter) {
     }
     if (lang === "tr") {
       return `⚠ Art arda ${streak} cache isabetsizliği (${uncached} önbelleksiz girdi) haftalık kotayı daha hızlı tüketebilir. Sıkıştırmayı veya yeni sohbet açmayı düşünün.`;
+    }
+    if (lang === "vi") {
+      return `⚠ ${streak} lần trượt bộ nhớ đệm liên tiếp (${uncached} đầu vào chưa đệm) có thể làm cạn hạn mức tuần nhanh hơn. Nên nén ngữ cảnh hoặc tạo cuộc trò chuyện mới.`;
+    }
+    if (lang === "ko") {
+      return `⚠ 연속 ${streak}회 캐시 미스(캐시 미적용 입력 ${uncached})로 주간 할당량이 빠르게 소모될 수 있습니다. 압축하거나 새 대화를 시작하세요.`;
+    }
+    if (lang === "pt-BR") {
+      return `⚠ ${streak} falhas de cache consecutivas (${uncached} de entrada sem cache) podem consumir a cota semanal mais rápido. Considere compactar ou iniciar uma nova conversa.`;
     }
     if (lang === "ja") {
       return `⚠ 直近 ${streak} ステップ連続でキャッシュ未命中（再計算 ${uncached}）。週間クォータを急消費する恐れがあります。圧縮または新規チャットをおすすめします。`;
@@ -6186,17 +7415,32 @@ function formatCacheNoticeWeb(diag, meter) {
         ? mins < 60 ? `${mins} min` : rem === 0 ? `${h}h` : `${h}h ${rem}m`
         : lang === "tr"
           ? mins < 60 ? `${mins} dk` : rem === 0 ? `${h} sa` : `${h} sa ${rem} dk`
-          : lang === "ja"
-            ? mins < 60 ? `${mins} 分` : rem === 0 ? `${h} 時間` : `${h} 時間 ${rem} 分`
-            : lang === "zh-Hant"
-              ? mins < 60 ? `${mins} 分鐘` : rem === 0 ? `${h} 小時` : `${h} 小時 ${rem} 分鐘`
-              : mins < 60 ? `${mins} 分钟` : rem === 0 ? `${h} 小时` : `${h} 小时 ${rem} 分钟`;
+          : lang === "vi"
+            ? mins < 60 ? `${mins} phút` : rem === 0 ? `${h} giờ` : `${h} giờ ${rem} phút`
+            : lang === "ko"
+              ? mins < 60 ? `${mins}분` : rem === 0 ? `${h}시간` : `${h}시간 ${rem}분`
+              : lang === "pt-BR"
+                ? mins < 60 ? `${mins} min` : rem === 0 ? `${h}h` : `${h}h ${rem}min`
+                : lang === "ja"
+                  ? mins < 60 ? `${mins} 分` : rem === 0 ? `${h} 時間` : `${h} 時間 ${rem} 分`
+                  : lang === "zh-Hant"
+                    ? mins < 60 ? `${mins} 分鐘` : rem === 0 ? `${h} 小時` : `${h} 小時 ${rem} 分鐘`
+                    : mins < 60 ? `${mins} 分钟` : rem === 0 ? `${h} 小时` : `${h} 小时 ${rem} 分钟`;
     const usedText = formatCompactTokensWeb(meter.usedTokens);
     if (lang === "en") {
       return `❄ Idle for ${idleText} — prompt cache for ~${usedText} context may have expired. Continuing may recompute full input; consider compacting or starting a new session.`;
     }
     if (lang === "tr") {
       return `❄ ${idleText} süredir boşta — yaklaşık ${usedText} bağlam için prompt cache süresi dolmuş olabilir. Devam etmek tüm girdiyi yeniden hesaplayabilir; sıkıştırmayı veya yeni sohbet başlatmayı düşünün.`;
+    }
+    if (lang === "vi") {
+      return `❄ Đã nhàn rỗi ${idleText} — bộ nhớ đệm cho khoảng ${usedText} ngữ cảnh có thể đã hết hạn. Tiếp tục có thể tính lại toàn bộ đầu vào; nên nén hoặc mở cuộc trò chuyện mới.`;
+    }
+    if (lang === "ko") {
+      return `❄ ${idleText} 동안 유휴 상태입니다 — 약 ${usedText} 컨텍스트의 프롬프트 캐시가 만료되었을 수 있습니다. 계속하면 전체 입력을 다시 계산할 수 있으므로 압축하거나 새 대화를 시작하세요.`;
+    }
+    if (lang === "pt-BR") {
+      return `❄ Inativo há ${idleText} — o cache de prompt para ~${usedText} de contexto pode ter expirado. Continuar pode recalcular toda a entrada; considere compactar ou iniciar uma nova conversa.`;
     }
     if (lang === "ja") {
       return `❄ ${idleText} 間アイドル状態です。約 ${usedText} のキャッシュが失効している可能性があります。このまま続行すると入力を再計算するため、圧縮または新規チャットをおすすめします。`;
@@ -6216,6 +7460,15 @@ function formatCacheNoticeWeb(diag, meter) {
     if (lang === "tr") {
       return `⚠ Bağlam penceresi neredeyse dolu (%${pctInt}) — otomatik sıkıştırma veya kırpma her an tetiklenebilir. Şimdi sıkıştırmayı veya yeni sohbet açmayı düşünün.`;
     }
+    if (lang === "vi") {
+      return `⚠ Cửa sổ ngữ cảnh gần đầy (${pctInt}%) — tự động nén hoặc cắt bớt có thể kích hoạt bất cứ lúc nào. Nên nén ngay hoặc mở cuộc trò chuyện mới.`;
+    }
+    if (lang === "ko") {
+      return `⚠ 컨텍스트 창이 거의 가득 찼습니다(${pctInt}%) — 언제든 자동 압축이나 잘림이 발생할 수 있습니다. 지금 압축하거나 새 대화를 시작하세요.`;
+    }
+    if (lang === "pt-BR") {
+      return `⚠ A janela de contexto está quase cheia (${pctInt}%) — a compactação automática ou o corte pode ocorrer a qualquer momento. Considere compactar agora ou iniciar uma nova conversa.`;
+    }
     if (lang === "ja") {
       return `⚠ コンテキスト上限間近（${pctInt}%）です。自動圧縮や切り詰めが発生する恐れがあるため、今すぐ圧縮するか新規チャットをおすすめします。`;
     }
@@ -6231,6 +7484,15 @@ function formatCacheNoticeWeb(diag, meter) {
     if (lang === "tr") {
       return `ℹ Bağlam %${pctInt} dolu ve otomatik sıkıştırmaya yaklaşıyor. Bir sonraki uzun adımdan önce sıkıştırmak gereksiz girdi maliyetini azaltır.`;
     }
+    if (lang === "vi") {
+      return `ℹ Ngữ cảnh đã dùng ${pctInt}%, sắp chạm ngưỡng tự động nén. Nén trước bước dài tiếp theo giúp tránh chi phí đầu vào lặp lại.`;
+    }
+    if (lang === "ko") {
+      return `ℹ 컨텍스트 사용량이 ${pctInt}%에 도달해 자동 압축 임계값에 근접했습니다. 다음 긴 작업 전에 압축하면 중복 입력 비용을 줄일 수 있습니다.`;
+    }
+    if (lang === "pt-BR") {
+      return `ℹ O contexto está em ${pctInt}%, aproximando-se da compactação automática. Compactar antes da próxima etapa longa ajuda a evitar custo redundante de entrada.`;
+    }
     if (lang === "ja") {
       return `ℹ コンテキスト使用率が ${pctInt}% に達し、自動圧縮のしきい値に近づいています。長い作業の前に圧縮すると再入力コストを抑えられます。`;
     }
@@ -6243,12 +7505,21 @@ function formatCacheNoticeWeb(diag, meter) {
 }
 
 function formatSessionTotalsHeaderWeb(steps) {
-  const lang = window.I18n?.isZhHant?.() ? "zh-Hant" : (window.I18n?.isZhHans?.() ? "zh" : (window.I18n?.isJa?.() ? "ja" : (window.I18n?.isTr?.() ? "tr" : "en")));
+  const lang = getDesktopUiLangWeb();
   if (lang === "en") {
     return steps > 0 ? `Session Total · ${steps} steps` : "Session Total";
   }
   if (lang === "tr") {
     return steps > 0 ? `Oturum Toplamı · ${steps} adım` : "Oturum Toplamı";
+  }
+  if (lang === "vi") {
+    return steps > 0 ? `Tổng phiên · ${steps} bước` : "Tổng phiên";
+  }
+  if (lang === "ko") {
+    return steps > 0 ? `세션 누적 · ${steps}단계` : "세션 누적";
+  }
+  if (lang === "pt-BR") {
+    return steps > 0 ? `Total da sessão · ${steps} etapas` : "Total da sessão";
   }
   if (lang === "ja") {
     return steps > 0 ? `セッション累計 · ${steps} ステップ` : "セッション累計";
@@ -6411,15 +7682,7 @@ function renderAuditSheetContent(meter) {
         const subTok = Number(meter.subagentTotalTokens) || 0;
         if (subCount > 0 || subTok > 0) {
           splitWrap.classList.remove("hidden");
-          const lang = window.I18n?.isTr?.()
-            ? "tr"
-            : window.I18n?.isZhHant?.()
-              ? "zh-Hant"
-              : window.I18n?.isZhHans?.()
-                ? "zh"
-                : window.I18n?.isJa?.()
-                  ? "ja"
-                  : "en";
+          const lang = getDesktopUiLangWeb();
           const mainSteps = Number(meter.mainSessionSteps) || 0;
           const subSteps = Number(meter.subagentSteps) || 0;
           const mainTok = meter.mainSessionTotalTokens != null
@@ -6437,22 +7700,34 @@ function renderAuditSheetContent(meter) {
               ? (mainSteps > 0 ? `Main Chat (${mainSteps} steps)` : "Main Chat")
               : lang === "tr"
                 ? (mainSteps > 0 ? `Ana Sohbet (${mainSteps} adım)` : "Ana Sohbet")
-                : lang === "ja"
-                  ? (mainSteps > 0 ? `メイン会話 (${mainSteps} ステップ)` : "メイン会話")
-                  : lang === "zh-Hant"
-                    ? (mainSteps > 0 ? `主對話（${mainSteps} 步）` : "主對話")
-                    : (mainSteps > 0 ? `主对话（${mainSteps} 步）` : "主对话");
+                : lang === "vi"
+                  ? (mainSteps > 0 ? `Cuộc trò chuyện chính (${mainSteps} bước)` : "Cuộc trò chuyện chính")
+                  : lang === "ko"
+                    ? (mainSteps > 0 ? `메인 대화 (${mainSteps}단계)` : "메인 대화")
+                    : lang === "pt-BR"
+                      ? (mainSteps > 0 ? `Conversa principal (${mainSteps} etapas)` : "Conversa principal")
+                      : lang === "ja"
+                        ? (mainSteps > 0 ? `メイン会話 (${mainSteps} ステップ)` : "メイン会話")
+                        : lang === "zh-Hant"
+                          ? (mainSteps > 0 ? `主對話（${mainSteps} 步）` : "主對話")
+                          : (mainSteps > 0 ? `主对话（${mainSteps} 步）` : "主对话");
           }
           if (subLblEl) {
             subLblEl.textContent = lang === "en"
               ? (subSteps > 0 ? `Subagents ×${nSub} (${subSteps} steps)` : `Subagents ×${nSub}`)
               : lang === "tr"
                 ? (subSteps > 0 ? `Alt Ajanlar ×${nSub} (${subSteps} adım)` : `Alt Ajanlar ×${nSub}`)
-                : lang === "ja"
-                  ? (subSteps > 0 ? `サブエージェント ×${nSub} (${subSteps} ステップ)` : `サブエージェント ×${nSub}`)
-                  : lang === "zh-Hant"
-                    ? (subSteps > 0 ? `子代理 ×${nSub}（${subSteps} 步）` : `子代理 ×${nSub}`)
-                    : (subSteps > 0 ? `子智能体 ×${nSub}（${subSteps} 步）` : `子智能体 ×${nSub}`);
+                : lang === "vi"
+                  ? (subSteps > 0 ? `Tác nhân con ×${nSub} (${subSteps} bước)` : `Tác nhân con ×${nSub}`)
+                  : lang === "ko"
+                    ? (subSteps > 0 ? `서브에이전트 ×${nSub} (${subSteps}단계)` : `서브에이전트 ×${nSub}`)
+                    : lang === "pt-BR"
+                      ? (subSteps > 0 ? `Subagentes ×${nSub} (${subSteps} etapas)` : `Subagentes ×${nSub}`)
+                      : lang === "ja"
+                        ? (subSteps > 0 ? `サブエージェント ×${nSub} (${subSteps} ステップ)` : `サブエージェント ×${nSub}`)
+                        : lang === "zh-Hant"
+                          ? (subSteps > 0 ? `子代理 ×${nSub}（${subSteps} 步）` : `子代理 ×${nSub}`)
+                          : (subSteps > 0 ? `子智能体 ×${nSub}（${subSteps} 步）` : `子智能体 ×${nSub}`);
           }
           if (mainValEl) {
             mainValEl.textContent = mainCost >= 0.01 ? `${mainTok.toLocaleString()} (≈ $${mainCost.toFixed(2)})` : mainTok.toLocaleString();
@@ -6482,14 +7757,14 @@ function renderAuditSheetContent(meter) {
     const tops = bd && Array.isArray(bd.topConsumers) ? bd.topConsumers : [];
     if (cats.length > 0) {
       breakdownDetails.classList.remove("hidden");
-      const p4 = (zhHans, zhHant, en, ja, tr) => window.I18n?.pick
-        ? window.I18n.pick(zhHans, zhHant, en, ja, tr)
-        : (window.I18n?.isZhHant?.() ? zhHant : (window.I18n?.isZhHans?.() ? zhHans : (window.I18n?.isJa?.() ? ja : (window.I18n?.isTr?.() ? (tr || en) : en))));
+      const p4 = (zhHans, zhHant, en, ja, tr, vi, ko, ptBR) => window.I18n?.pick
+        ? window.I18n.pick(zhHans, zhHant, en, ja, tr, vi, ko, ptBR)
+        : (window.I18n?.isZhHant?.() ? zhHant : (window.I18n?.isZhHans?.() ? zhHans : (window.I18n?.isJa?.() ? ja : (window.I18n?.isTr?.() ? (tr || en) : (window.I18n?.isVi?.() ? (vi || en) : (window.I18n?.isKo?.() ? (ko || en) : (window.I18n?.isPtBR?.() ? (ptBR || en) : en)))))));
       const catMeta = {
-        tools: { color: "#ff9500", label: p4("工具与命令", "工具與命令", "Tools & Output", "ツール出力", "Araçlar ve Çıktı") },
-        conversation: { color: "#007aff", label: p4("对话正文", "對話正文", "Conversation", "会話履歴", "Sohbet") },
-        thinking: { color: "#6366f1", label: p4("深度思考", "深度思考", "Thinking", "思考プロセス", "Düşünme") },
-        system_attachments: { color: "#0ea5e9", label: p4("系统与附件", "系統與附件", "System & Files", "システム・添付", "Sistem ve Dosyalar") }
+        tools: { color: "#ff9500", label: p4("工具与命令", "工具與命令", "Tools & Output", "ツール出力", "Araçlar ve Çıktı", "Công cụ & Đầu ra", "도구 및 출력", "Ferramentas e saída") },
+        conversation: { color: "#007aff", label: p4("对话正文", "對話正文", "Conversation", "会話履歴", "Sohbet", "Cuộc trò chuyện", "대화", "Conversa") },
+        thinking: { color: "#6366f1", label: p4("深度思考", "深度思考", "Thinking", "思考プロセス", "Düşünme", "Suy luận", "사고 과정", "Raciocínio") },
+        system_attachments: { color: "#0ea5e9", label: p4("系统与附件", "系統與附件", "System & Files", "システム・添付", "Sistem ve Dosyalar", "Hệ thống & Tệp", "시스템 및 파일", "Sistema e arquivos") }
       };
       const fmtTok = (n) => (typeof formatTokensCompact === "function" ? formatTokensCompact(n) : String(n || 0));
       const barSegs = cats
@@ -6514,7 +7789,7 @@ function renderAuditSheetContent(meter) {
         .join("");
       let topHtml = "";
       if (tops.length > 0) {
-        const topTitle = p4("占用最高 Top 3", "佔用最高 Top 3", "Top 3 Heaviest Steps", "消費量 Top 3 ステップ", "En Yoğun 3 Adım");
+        const topTitle = p4("占用最高 Top 3", "佔用最高 Top 3", "Top 3 Heaviest Steps", "消費量 Top 3 ステップ", "En Yoğun 3 Adım", "Top 3 bước tốn nhiều nhất", "상위 3개 최대 소비 단계", "Top 3 etapas mais pesadas");
         const topRows = tops.slice(0, 3).map((item, idx) => {
           const stepAttr = Number.isFinite(Number(item.stepIndex)) ? ` data-step-index="${Number(item.stepIndex)}"` : "";
           const msgAttr = item.messageId ? ` data-msg-id="${escapeHtml(item.messageId)}"` : "";

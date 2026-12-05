@@ -36,8 +36,8 @@ func normalizeURI(uri string) string {
 		}
 	}
 
-	if strings.HasPrefix(uri, "file://") {
-		clean := strings.TrimPrefix(uri, "file://")
+	if len(uri) >= len("file://") && strings.EqualFold(uri[:len("file://")], "file://") {
+		clean := stripFileSchemePrefix(uri)
 		clean = filepath.ToSlash(clean)
 		if runtime.GOOS == "windows" {
 			if len(clean) > 2 && clean[0] == '/' && isWindowsDriveLetter(clean[1]) && clean[2] == ':' {
@@ -51,7 +51,8 @@ func normalizeURI(uri string) string {
 		return strings.TrimSuffix("file://"+clean, "/")
 	}
 
-	// Direct Windows drive path like D:\Projects...
+	// Direct Windows drive path like D:\Projects... or /D:/Projects... (when file:// was stripped)
+	uri = stripWindowsLeadingSlashForOS(runtime.GOOS, uri)
 	if runtime.GOOS == "windows" && len(uri) >= 2 && isWindowsDriveLetter(uri[0]) && uri[1] == ':' {
 		uri = strings.ToLower(string(uri[0])) + uri[1:]
 		return "file:///" + filepath.ToSlash(strings.TrimSuffix(uri, "\\/"))
@@ -106,6 +107,7 @@ func uriToPath(rawURI string) string {
 				rawURI = unescaped
 			}
 		}
+		rawURI = stripWindowsLeadingSlashForOS(runtime.GOOS, rawURI)
 		return filepath.Clean(rawURI)
 	}
 

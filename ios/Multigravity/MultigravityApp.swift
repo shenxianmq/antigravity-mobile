@@ -34,6 +34,9 @@ struct MultigravityApp: App {
             diskPath: "multigravity_url_cache"
         )
         ShareInbox.shared.cleanupStale()
+        DispatchQueue.global(qos: .utility).async {
+            CacheManager.shared.pruneRollingCaches()
+        }
     }
 
     var body: some Scene {
@@ -45,8 +48,10 @@ struct MultigravityApp: App {
                     ConnectionManager.shared.ensureStarted()
                     ConnectionManager.shared.setAppForeground(true)
                     ActivityManager.shared.startRemoteTokenObservers()
+                    TipJarManager.shared.startObservingTransactions()
                     AppReviewManager.shared.recordActiveDayIfEligible()
                     Task { await AIAssistManager.shared.fetchStatus() }
+                    Task { await TipJarManager.shared.loadProductsIfNeeded() }
                 }
                 .onChange(of: scenePhase) { _, newPhase in
                     if newPhase == .active {

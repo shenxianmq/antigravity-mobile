@@ -8,6 +8,7 @@ internal enum class SettingsSubpage {
     NETWORK_DIAGNOSTICS,
     COMPACT,
     WORKBENCH_MODE,
+    FILES_AND_STORAGE,
     AGENT_PERMISSIONS,
     NOTIFICATION_ALERTS,
     NOTIFICATION_SOUNDS,
@@ -24,11 +25,15 @@ internal enum class SettingsSubpage {
             NETWORK_DIAGNOSTICS -> "网络连接与诊断".loc
             COMPACT -> "界面显示".loc
             WORKBENCH_MODE -> "工作台模式".loc
+            FILES_AND_STORAGE -> "文件与存储".loc
             AGENT_PERMISSIONS -> "Agent 权限模式".loc
             NOTIFICATION_ALERTS -> when (L10n.currentLang) {
                 L10n.AppLang.EN -> "Alert Types"
                 L10n.AppLang.JA -> "通知項目"
                 L10n.AppLang.TR -> "Bildirim Türleri"
+                L10n.AppLang.VI -> "Loại cảnh báo"
+                L10n.AppLang.KO -> "알림 유형"
+                L10n.AppLang.PT_BR -> "Tipos de Alerta"
                 L10n.AppLang.ZH_HANT -> "提醒內容"
                 L10n.AppLang.ZH -> "提醒内容"
             }
@@ -37,6 +42,9 @@ internal enum class SettingsSubpage {
                 L10n.AppLang.EN -> "AI Assist"
                 L10n.AppLang.JA -> "AI アシスト"
                 L10n.AppLang.TR -> "AI Yardımcı"
+                L10n.AppLang.VI -> "Trợ lý AI"
+                L10n.AppLang.KO -> "AI 어시스트"
+                L10n.AppLang.PT_BR -> "Assistente de IA"
                 L10n.AppLang.ZH_HANT -> "智慧輔助"
                 L10n.AppLang.ZH -> "智能辅助"
             }
@@ -44,6 +52,9 @@ internal enum class SettingsSubpage {
                 L10n.AppLang.EN -> "Translation Engine"
                 L10n.AppLang.JA -> "翻訳推論チャネル"
                 L10n.AppLang.TR -> "Çeviri Motoru"
+                L10n.AppLang.VI -> "Công cụ dịch"
+                L10n.AppLang.KO -> "번역 엔진"
+                L10n.AppLang.PT_BR -> "Motor de Tradução"
                 L10n.AppLang.ZH_HANT -> "翻譯推論通道"
                 L10n.AppLang.ZH -> "翻译推理通道"
             }
@@ -51,6 +62,9 @@ internal enum class SettingsSubpage {
                 L10n.AppLang.EN -> "Next-Prompt Engine"
                 L10n.AppLang.JA -> "プロンプト提案チャネル"
                 L10n.AppLang.TR -> "İstem Öneri Motoru"
+                L10n.AppLang.VI -> "Công cụ gợi ý lệnh"
+                L10n.AppLang.KO -> "다음 프롬프트 엔진"
+                L10n.AppLang.PT_BR -> "Motor de Sugestões"
                 L10n.AppLang.ZH_HANT -> "提示詞建議通道"
                 L10n.AppLang.ZH -> "提示词建议通道"
             }
@@ -58,6 +72,9 @@ internal enum class SettingsSubpage {
                 L10n.AppLang.EN -> "Translation Logs"
                 L10n.AppLang.JA -> "翻訳ログ"
                 L10n.AppLang.TR -> "Çeviri Günlükleri"
+                L10n.AppLang.VI -> "Nhật ký dịch thuật"
+                L10n.AppLang.KO -> "번역 로그"
+                L10n.AppLang.PT_BR -> "Logs de Tradução"
                 L10n.AppLang.ZH_HANT -> "翻譯診斷日誌"
                 L10n.AppLang.ZH -> "翻译诊断日志"
             }

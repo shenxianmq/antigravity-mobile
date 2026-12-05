@@ -259,12 +259,13 @@ public struct GatewayProfile: Codable, Identifiable, Equatable, Sendable {
                 continue
             }
             let isLanOnly = NetworkTransport.isLanOnlyHost(url.host ?? "")
-            if isCellular && isLanOnly && !allowVpnLan {
+            let isVerifiedLan = isLanOnly && NetworkStatus.shared.isVerifiedLanEndpoint(url.absoluteString)
+            if isCellular && isLanOnly && !allowVpnLan && !isVerifiedLan {
                 continue
             }
             let key = url.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/")).lowercased()
             guard seen.insert(key).inserted else { continue }
-            if isCellular && isLanOnly && !NetworkStatus.shared.isVerifiedLanEndpoint(r) {
+            if isCellular && isLanOnly && !isVerifiedLan {
                 deferredLanOut.append(url)
             } else {
                 primaryOut.append(url)
@@ -326,12 +327,13 @@ public struct GatewayRequestContext: Sendable {
         for u in ordered {
             guard let url = u else { continue }
             let isLanOnly = NetworkTransport.isLanOnlyHost(url.host ?? "")
-            if isCellular && isLanOnly && !allowVpnLan {
+            let isVerifiedLan = isLanOnly && NetworkStatus.shared.isVerifiedLanEndpoint(url.absoluteString)
+            if isCellular && isLanOnly && !allowVpnLan && !isVerifiedLan {
                 continue
             }
             let key = url.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/")).lowercased()
             guard seen.insert(key).inserted else { continue }
-            if isCellular && isLanOnly && !NetworkStatus.shared.isVerifiedLanEndpoint(url.absoluteString) {
+            if isCellular && isLanOnly && !isVerifiedLan {
                 deferredLanOut.append(url)
             } else {
                 primaryOut.append(url)
@@ -1103,11 +1105,11 @@ public final class GatewayProfileStore {
         for (_, s) in summaries {
             if s.isSubagent || s.annotations?.archived == true { continue }
             total += 1
-            if s.needsInput == true {
+            if s.resolvedStatus?.uppercased() == "ACTION" || s.needsInput == true {
                 action += 1
-            } else if s.status == "CASCADE_RUN_STATUS_RUNNING" || s.hasRunningSubagents == true || (s.swarmWorkingCount ?? 0) > 0 {
+            } else if s.resolvedStatus?.uppercased() == "RUNNING" || s.isWorking == true || s.status == "CASCADE_RUN_STATUS_RUNNING" || s.hasRunningTasks == true || s.hasRunningSubagents == true || (s.swarmWorkingCount ?? 0) > 0 {
                 running += 1
-            } else if s.annotations?.markedAsUnread == true {
+            } else if s.isUnread == true || s.annotations?.markedAsUnread == true {
                 unread += 1
             }
         }

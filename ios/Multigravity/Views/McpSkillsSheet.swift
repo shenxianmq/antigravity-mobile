@@ -20,6 +20,7 @@ public struct McpSkillsSheet: View {
     @State private var backgroundTasks: [GlobalBackgroundTaskItem] = []
     
     @State private var expandedServerNames: Set<String> = []
+    @State private var expandedErrorServerNames: Set<String> = []
     @State private var expandedToolIds: Set<String> = []
     @State private var viewingSkill: SkillInfo? = nil
     @State private var installingPluginIds: Set<String> = []
@@ -152,6 +153,9 @@ public struct McpSkillsSheet: View {
                     .listStyle(.insetGrouped)
                     .searchable(text: $searchText, prompt: searchPrompt)
                     .refreshable {
+                        if selectedTab == .mcp, !settings.isDemoMode, let url = settings.gatewayURL {
+                            try? await APIClient.shared.refreshMcpServers(baseURL: url)
+                        }
                         await loadData()
                     }
                 }
@@ -358,6 +362,9 @@ public struct McpSkillsSheet: View {
         if q.isEmpty { return mcpServers }
         return mcpServers.filter { server in
             server.spec.serverName.lowercased().contains(q) ||
+            (server.spec.pluginName?.lowercased().contains(q) == true) ||
+            (server.spec.serverUrl?.lowercased().contains(q) == true) ||
+            (server.primaryErrorText?.lowercased().contains(q) == true) ||
             (server.serverInfo?.name?.lowercased().contains(q) == true) ||
             (server.instructions?.lowercased().contains(q) == true) ||
             (server.tools?.contains { tool in
@@ -365,7 +372,16 @@ public struct McpSkillsSheet: View {
             } == true)
         }
     }
-    
+
+    private func mcpBadgeColor(for kind: McpServerState.HealthKind) -> Color {
+        switch kind {
+        case .ready: return .green
+        case .pending: return .indigo
+        case .needsAuth, .error: return .orange
+        case .disabled, .disabledByAdmin: return .secondary
+        }
+    }
+
     @ViewBuilder
     private var mcpServersSection: some View {
         if filteredMcpServers.isEmpty {
@@ -383,6 +399,8 @@ public struct McpSkillsSheet: View {
             }
         } else {
             ForEach(filteredMcpServers) { server in
+                let badgeColor = mcpBadgeColor(for: server.healthKind)
+                let isErrExpanded = expandedErrorServerNames.contains(server.spec.serverName)
                 Section {
                     // Server summary row
                     VStack(alignment: .leading, spacing: 6) {
@@ -390,7 +408,8 @@ public struct McpSkillsSheet: View {
                             Text(server.spec.serverName)
                                 .font(.system(size: 16, weight: .bold))
                                 .foregroundColor(.primary)
-                                .lineLimit(1)
+                                .lineLimit(2)
+                                .fixedSize(horizontal: false, vertical: true)
                             
                             if let ver = server.serverInfo?.version, !ver.isEmpty {
                                 Text("v\(ver)")
@@ -408,29 +427,31 @@ public struct McpSkillsSheet: View {
                             
                             HStack(spacing: 4) {
                                 Circle()
-                                    .fill(server.isReady ? Color.green : Color.orange)
+                                    .fill(badgeColor)
                                     .frame(width: 7, height: 7)
                                 Text(server.statusTitle)
                                     .font(.system(size: 11.5, weight: .medium))
                                     .lineLimit(1)
-                                    .foregroundColor(server.isReady ? .green : .orange)
+                                    .foregroundColor(badgeColor)
                             }
                             .fixedSize(horizontal: true, vertical: false)
                             .layoutPriority(1)
                             .padding(.horizontal, 7)
                             .padding(.vertical, 3)
-                            .background(server.isReady ? Color.green.opacity(0.1) : Color.orange.opacity(0.1))
+                            .background(badgeColor.opacity(0.12))
                             .clipShape(Capsule())
 
-                            Toggle("", isOn: Binding(
-                                get: { server.spec.disabled != true },
-                                set: { nextEnabled in
-                                    toggleMcp(server.spec.serverName, enabled: nextEnabled)
-                                }
-                            ))
-                            .labelsHidden()
-                            .scaleEffect(0.85)
-                            .disabled(togglingMcpNames.contains(server.spec.serverName))
+                            if server.canToggle {
+                                Toggle("", isOn: Binding(
+                                    get: { !server.isDisabled },
+                                    set: { nextEnabled in
+                                        toggleMcp(server.spec.serverName, enabled: nextEnabled)
+                                    }
+                                ))
+                                .labelsHidden()
+                                .scaleEffect(0.85)
+                                .disabled(togglingMcpNames.contains(server.spec.serverName))
+                            }
                         }
                         
                         if let instructions = server.instructions, !instructions.isEmpty {
@@ -439,17 +460,47 @@ public struct McpSkillsSheet: View {
                                 .foregroundColor(.secondary)
                                 .lineLimit(2)
                         }
-                        
-                        if let cmd = server.spec.command, !cmd.isEmpty {
-                            Text(cmd.split(separator: "/").last.map(String.init) ?? cmd)
+
+                        if let plugin = server.spec.pluginName?.trimmingCharacters(in: .whitespacesAndNewlines), !plugin.isEmpty {
+                            let endpointSuffix = server.spec.displayEndpoint.map { " · \($0)" } ?? ""
+                            Text("\(String(localized: "插件")) · \(plugin)\(endpointSuffix)")
+                                .font(.system(size: 11, design: .monospaced))
+                                .foregroundColor(Color(.tertiaryLabel))
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                        } else if let endpoint = server.spec.displayEndpoint, !endpoint.isEmpty {
+                            Text(endpoint)
                                 .font(.system(size: 11, design: .monospaced))
                                 .foregroundColor(Color(.tertiaryLabel))
                                 .lineLimit(1)
                                 .truncationMode(.middle)
                         }
+
+                        if let tools = server.tools, !tools.isEmpty,
+                           !server.isDisabled, !server.isDisabledByAdmin,
+                           let err = server.primaryErrorText, !err.isEmpty {
+                            Text(err)
+                                .font(.system(size: 12))
+                                .foregroundColor(.orange)
+                                .lineLimit(isErrExpanded ? nil : 2)
+                                .onTapGesture {
+                                    if isErrExpanded {
+                                        expandedErrorServerNames.remove(server.spec.serverName)
+                                    } else {
+                                        expandedErrorServerNames.insert(server.spec.serverName)
+                                    }
+                                }
+                        }
                     }
                     .padding(.vertical, 4)
                     .contextMenu {
+                        if server.needsPluginSignIn == true || server.spec.isPluginManaged {
+                            Button {
+                                selectedTab = .plugins
+                            } label: {
+                                Label(server.needsPluginSignIn == true ? String(localized: "前往插件登录") : String(localized: "前往插件管理"), systemImage: "puzzlepiece.extension")
+                            }
+                        }
                         Button {
                             startMcpOAuthFlow(serverName: server.spec.serverName)
                         } label: {
@@ -462,7 +513,7 @@ public struct McpSkillsSheet: View {
                         }
                     }
                     
-                    // Tools list
+                    // Tools list or status / diagnostic row
                     if let tools = server.tools, !tools.isEmpty {
                         DisclosureGroup(
                             isExpanded: Binding(
@@ -490,6 +541,65 @@ public struct McpSkillsSheet: View {
                             }
                             .padding(.vertical, 2)
                         }
+                    } else if server.isDisabledByAdmin {
+                        Text("管理员策略已禁用此 MCP 服务")
+                            .font(.system(size: 13))
+                            .foregroundColor(.secondary)
+                    } else if server.isDisabled {
+                        Text("服务已停用")
+                            .font(.system(size: 13))
+                            .foregroundColor(.secondary)
+                    } else if server.healthKind == .pending {
+                        Text("正在连接服务并加载工具…")
+                            .font(.system(size: 13))
+                            .foregroundColor(.secondary)
+                    } else if server.healthKind == .needsAuth || server.primaryErrorText != nil {
+                        VStack(alignment: .leading, spacing: 8) {
+                            let detailText: String = {
+                                if let err = server.primaryErrorText, !err.isEmpty {
+                                    return err
+                                }
+                                if server.needsPluginSignIn == true {
+                                    return String(localized: "需要插件账号登录后才能加载工具")
+                                }
+                                return String(localized: "需要完成 OAuth 授权后才能加载工具")
+                            }()
+                            Text(detailText)
+                                .font(.system(size: 12.5))
+                                .foregroundColor(.orange)
+                                .lineLimit(isErrExpanded ? nil : 3)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .onTapGesture {
+                                    if isErrExpanded {
+                                        expandedErrorServerNames.remove(server.spec.serverName)
+                                    } else {
+                                        expandedErrorServerNames.insert(server.spec.serverName)
+                                    }
+                                }
+
+                            if server.needsPluginSignIn == true {
+                                Button {
+                                    selectedTab = .plugins
+                                } label: {
+                                    Label("前往插件登录", systemImage: "person.badge.key.fill")
+                                        .font(.system(size: 12.5, weight: .medium))
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                                .tint(.indigo)
+                            } else if let auth = server.authUrl?.trimmingCharacters(in: .whitespacesAndNewlines), !auth.isEmpty {
+                                Button {
+                                    startMcpOAuthFlow(serverName: server.spec.serverName)
+                                } label: {
+                                    Label("OAuth 授权", systemImage: "key.fill")
+                                        .font(.system(size: 12.5, weight: .medium))
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                                .tint(.indigo)
+                            }
+                        }
+                        .padding(.vertical, 2)
                     } else {
                         Text("暂无注册工具")
                             .font(.system(size: 13))
@@ -2161,12 +2271,24 @@ public struct McpSkillsSheet: View {
         isLoading = false
     }
     
-    private static func demoT(_ zh: String, _ zhHant: String, _ en: String, _ ja: String, _ tr: String) -> String {
+    private static func demoT(
+        _ zh: String,
+        _ zhHant: String,
+        _ en: String,
+        _ ja: String,
+        _ tr: String,
+        _ vi: String,
+        _ ko: String,
+        _ ptBR: String
+    ) -> String {
         switch AppUILanguage.current {
         case .zhHans: return zh
         case .zhHant: return zhHant
         case .ja: return ja
         case .tr: return tr
+        case .vi: return vi
+        case .ko: return ko
+        case .ptBR: return ptBR
         case .en: return en
         }
     }
@@ -2184,7 +2306,10 @@ public struct McpSkillsSheet: View {
                             "檢索 GitHub 開源儲存庫、Issue 與 Pull Request 上下文",
                             "Search GitHub repositories, issues, and pull requests",
                             "GitHub リポジトリ・Issue・Pull Request のコンテキストを検索",
-                            "GitHub depolarında, Issue ve PR bağlamında arama yapar"
+                            "GitHub depolarında, Issue ve PR bağlamında arama yapar",
+                            "Tìm kiếm kho lưu trữ, Issue và Pull Request trên GitHub",
+                            "GitHub 저장소, 이슈 및 Pull Request 컨텍스트 검색",
+                            "Pesquisar repositórios, issues e pull requests no GitHub"
                         ),
                         serverName: "github",
                         jsonSchemaString: "{\"properties\":{\"query\":{\"type\":\"string\",\"description\":\"Search query\"}},\"required\":[\"query\"]}"
@@ -2196,7 +2321,10 @@ public struct McpSkillsSheet: View {
                             "依分支與路徑讀取儲存庫原始碼檔案內容",
                             "Read file contents by branch and path from a repository",
                             "ブランチとパスを指定してリポジトリのソースファイルを読み取り",
-                            "Depodaki kaynak dosya içeriğini branch ve yola göre okur"
+                            "Depodaki kaynak dosya içeriğini branch ve yola göre okur",
+                            "Đọc nội dung tệp mã nguồn theo nhánh và đường dẫn trong kho lưu trữ",
+                            "브랜치와 경로를 지정해 저장소 소스 파일 내용 읽기",
+                            "Ler conteúdo de arquivos por branch e caminho em um repositório"
                         ),
                         serverName: "github",
                         jsonSchemaString: "{\"properties\":{\"owner\":{\"type\":\"string\"},\"repo\":{\"type\":\"string\"},\"path\":{\"type\":\"string\"}},\"required\":[\"owner\",\"repo\",\"path\"]}"
@@ -2208,7 +2336,10 @@ public struct McpSkillsSheet: View {
                     "GitHub 儲存庫檢索與 PR 協作工具組",
                     "GitHub repository search and pull request integration",
                     "GitHub リポジトリ検索および PR 連携ツールセット",
-                    "GitHub depo arama ve PR entegrasyon araç seti"
+                    "GitHub depo arama ve PR entegrasyon araç seti",
+                    "Bộ công cụ tìm kiếm kho lưu trữ và tích hợp PR trên GitHub",
+                    "GitHub 저장소 검색 및 PR 연동 도구 모음",
+                    "Conjunto de ferramentas de busca e integração de PR no GitHub"
                 )
             ),
             McpServerState(
@@ -2222,7 +2353,10 @@ public struct McpSkillsSheet: View {
                             "取得指定城市的目前即時天氣狀況",
                             "Fetch current weather conditions for a city",
                             "指定した都市の現在の天気情報を取得",
-                            "Belirtilen şehir için anlık hava durumunu getirir"
+                            "Belirtilen şehir için anlık hava durumunu getirir",
+                            "Lấy thông tin thời tiết hiện tại của thành phố được chỉ định",
+                            "지정한 도시의 현재 실시간 날씨 정보 조회",
+                            "Obter as condições climáticas atuais de uma cidade"
                         ),
                         serverName: "weather",
                         jsonSchemaString: "{\"properties\":{\"city\":{\"type\":\"string\",\"description\":\"City name\"}},\"required\":[\"city\"]}"
@@ -2234,7 +2368,10 @@ public struct McpSkillsSheet: View {
                     "全球即時與未來天氣查詢",
                     "Global real-time and forecast weather service",
                     "世界のリアルタイム天気・予報検索サービス",
-                    "Küresel anlık hava durumu ve tahmin servisi"
+                    "Küresel anlık hava durumu ve tahmin servisi",
+                    "Dịch vụ tra cứu thời tiết trực tiếp và dự báo toàn cầu",
+                    "글로벌 실시간 날씨 및 예보 조회 서비스",
+                    "Serviço global de clima em tempo real e previsão"
                 )
             ),
             McpServerState(
@@ -2248,7 +2385,10 @@ public struct McpSkillsSheet: View {
                             "執行唯讀 EXPLAIN ANALYZE 查詢計畫診斷",
                             "Run read-only EXPLAIN ANALYZE query plan diagnostics",
                             "読み取り専用の EXPLAIN ANALYZE 実行計画診断を実行",
-                            "Salt okunur EXPLAIN ANALYZE sorgu planı tanılama çalıştırır"
+                            "Salt okunur EXPLAIN ANALYZE sorgu planı tanılama çalıştırır",
+                            "Chạy chẩn đoán kế hoạch truy vấn EXPLAIN ANALYZE chỉ đọc",
+                            "읽기 전용 EXPLAIN ANALYZE 쿼리 실행 계획 진단 실행",
+                            "Executar diagnóstico somente leitura de plano de consulta EXPLAIN ANALYZE"
                         ),
                         serverName: "postgres",
                         jsonSchemaString: "{\"properties\":{\"sql\":{\"type\":\"string\"}},\"required\":[\"sql\"]}"
@@ -2260,7 +2400,10 @@ public struct McpSkillsSheet: View {
                     "PostgreSQL 唯讀 Schema 與執行計畫排查",
                     "Read-only PostgreSQL schema and query-plan inspector",
                     "PostgreSQL 読み取り専用スキーマ＆実行計画インスペクター",
-                    "Salt okunur PostgreSQL şema ve sorgu planı inceleyici"
+                    "Salt okunur PostgreSQL şema ve sorgu planı inceleyici",
+                    "Trình kiểm tra schema và kế hoạch truy vấn PostgreSQL chỉ đọc",
+                    "읽기 전용 PostgreSQL 스키마 및 실행 계획 점검기",
+                    "Inspetor somente leitura de schema e plano de consulta PostgreSQL"
                 )
             )
         ]
@@ -2272,7 +2415,10 @@ public struct McpSkillsSheet: View {
                     "自動化圖表產生與多維度視覺化分析",
                     "Automated data visualization and chart rendering",
                     "自動グラフ生成と多次元データ可視化",
-                    "Otomatik veri görselleştirme ve grafik oluşturma"
+                    "Otomatik veri görselleştirme ve grafik oluşturma",
+                    "Trực quan hóa dữ liệu và tạo biểu đồ tự động",
+                    "자동 데이터 시각화 및 차트 생성",
+                    "Visualização automatizada de dados e geração de gráficos"
                 ),
                 path: "builtin/skills/chart-generator/SKILL.md",
                 content: Self.demoT(
@@ -2280,7 +2426,10 @@ public struct McpSkillsSheet: View {
                     "# Chart Generator\n自動根據輸入資料繪製互動圖表",
                     "# Chart Generator\nRender interactive charts directly from structured datasets.",
                     "# Chart Generator\n構造化データからインタラクティブなグラフを自動描画します。",
-                    "# Chart Generator\nYapılandırılmış veri kümelerinden doğrudan etkileşimli grafikler oluşturur."
+                    "# Chart Generator\nYapılandırılmış veri kümelerinden doğrudan etkileşimli grafikler oluşturur.",
+                    "# Chart Generator\nTự động kết xuất biểu đồ tương tác trực tiếp từ tập dữ liệu có cấu trúc.",
+                    "# Chart Generator\n구조화된 데이터셋에서 인터랙티브 차트를 직접 렌더링합니다.",
+                    "# Chart Generator\nRenderiza gráficos interativos diretamente a partir de dados estruturados."
                 )
             ),
             SkillInfo(
@@ -2290,7 +2439,10 @@ public struct McpSkillsSheet: View {
                     "SQL 查詢調校與執行計畫診斷",
                     "SQL query tuning and execution plan diagnostics",
                     "SQL クエリチューニングと実行計画診断",
-                    "SQL sorgu optimizasyonu ve yürütme planı tanılama"
+                    "SQL sorgu optimizasyonu ve yürütme planı tanılama",
+                    "Tối ưu hóa truy vấn SQL và chẩn đoán kế hoạch thực thi",
+                    "SQL 쿼리 튜닝 및 실행 계획 진단",
+                    "Otimização de consultas SQL e diagnóstico de planos de execução"
                 ),
                 path: "builtin/skills/sql-inspector/SKILL.md",
                 content: Self.demoT(
@@ -2298,7 +2450,10 @@ public struct McpSkillsSheet: View {
                     "# SQL Inspector\n分析 SQL 慢查詢並提出索引最佳化方案",
                     "# SQL Inspector\nAnalyze slow SQL queries and recommend safe indexing strategies.",
                     "# SQL Inspector\nスロークエリを解析し、安全なインデックス最適化案を提案します。",
-                    "# SQL Inspector\nYavaş SQL sorgularını analiz eder ve güvenli indeks stratejileri önerir."
+                    "# SQL Inspector\nYavaş SQL sorgularını analiz eder ve güvenli indeks stratejileri önerir.",
+                    "# SQL Inspector\nPhân tích truy vấn SQL chậm và đề xuất chiến lược đánh chỉ mục an toàn.",
+                    "# SQL Inspector\n느린 SQL 쿼리를 분석하고 안전한 인덱스 전략을 제안합니다.",
+                    "# SQL Inspector\nAnalisa consultas SQL lentas e recomenda estratégias seguras de indexação."
                 )
             ),
             SkillInfo(
@@ -2308,7 +2463,10 @@ public struct McpSkillsSheet: View {
                     "Swift 6 並行模型與 Actor 隔離靜態審查",
                     "Swift 6 concurrency and actor-isolation audit workflow",
                     "Swift 6 並行処理モデルと Actor 分離の静的監査",
-                    "Swift 6 eşzamanlılık ve Actor izolasyon denetimi"
+                    "Swift 6 eşzamanlılık ve Actor izolasyon denetimi",
+                    "Kiểm tra tĩnh đồng thời Swift 6 và cô lập Actor",
+                    "Swift 6 동시성 모델 및 Actor 격리 정적 감사",
+                    "Auditoria estática de concorrência Swift 6 e isolamento de Actors"
                 ),
                 path: "config/skills/swift-concurrency-audit/SKILL.md",
                 content: Self.demoT(
@@ -2316,7 +2474,10 @@ public struct McpSkillsSheet: View {
                     "# Swift Concurrency Audit\n檢查 @MainActor 隔離、Sendable 合規性與取消傳遞",
                     "# Swift Concurrency Audit\nVerify @MainActor isolation, Sendable conformance, and task cancellation.",
                     "# Swift Concurrency Audit\n@MainActor 分離・Sendable 準拠・キャンセル伝播を検証します。",
-                    "# Swift Concurrency Audit\n@MainActor izolasyonunu, Sendable uyumluluğunu ve görev iptalini doğrular."
+                    "# Swift Concurrency Audit\n@MainActor izolasyonunu, Sendable uyumluluğunu ve görev iptalini doğrular.",
+                    "# Swift Concurrency Audit\nKiểm tra cô lập @MainActor, tuân thủ Sendable và lan truyền hủy tác vụ.",
+                    "# Swift Concurrency Audit\n@MainActor 격리, Sendable 준수 및 작업 취소 전파를 검증합니다.",
+                    "# Swift Concurrency Audit\nVerifica isolamento @MainActor, conformidade Sendable e cancelamento de tarefas."
                 )
             )
         ]

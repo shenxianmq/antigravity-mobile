@@ -954,17 +954,27 @@ func TestRenderDesktopPairingHTML_FourLanguages(t *testing.T) {
 	}
 
 	for lang, wantHTML := range map[string]string{
-		i18n.LangZh: `<html lang="zh-CN">`,
-		i18n.LangEn: `<html lang="en">`,
-		i18n.LangJa: `<html lang="ja">`,
-		i18n.LangTr: `<html lang="tr">`,
+		i18n.LangZh:   `<html lang="zh-CN">`,
+		i18n.LangEn:   `<html lang="en">`,
+		i18n.LangJa:   `<html lang="ja">`,
+		i18n.LangTr:   `<html lang="tr">`,
+		i18n.LangVi:   `<html lang="vi">`,
+		i18n.LangKo:   `<html lang="ko">`,
+		i18n.LangPtBR: `<html lang="pt-BR">`,
 	} {
 		got := renderDesktopPairingHTML(lang)
 		if !strings.Contains(got, wantHTML) {
 			t.Errorf("pairing HTML for %q missing %q", lang, wantHTML)
 		}
-		if !strings.Contains(got, `data-lang="tr">Türkçe</button>`) {
-			t.Errorf("pairing HTML for %q missing Turkish language switcher button", lang)
+		for _, btn := range []string{
+			`data-lang="tr">Türkçe</button>`,
+			`data-lang="vi">Tiếng Việt</button>`,
+			`data-lang="ko">한국어</button>`,
+			`data-lang="pt-BR">Português (BR)</button>`,
+		} {
+			if !strings.Contains(got, btn) {
+				t.Errorf("pairing HTML for %q missing switcher button %q", lang, btn)
+			}
 		}
 	}
 
@@ -1001,6 +1011,29 @@ func TestRenderDesktopPairingHTML_FourLanguages(t *testing.T) {
 	serveDesktopPairingPage(rec, req)
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `<html lang="tr">`) || !strings.Contains(rec.Body.String(), `Bu Cihazı Eşleştir`) {
 		t.Errorf("serveDesktopPairingPage with Accept-Language tr-TR returned status=%d without Turkish HTML", rec.Code)
+	}
+
+	for _, tc := range []struct {
+		accept  string
+		lang    string
+		heading string
+		shell   string
+	}{
+		{"vi-VN,vi;q=0.9", "vi", "Ghép đôi thiết bị này", "Đang kết nối tới Workbench…"},
+		{"ko-KR,ko;q=0.9", "ko", "이 기기 페어링", "워크벤치에 연결 중…"},
+		{"pt-BR,pt;q=0.9", "pt-BR", "Parear este dispositivo", "Conectando ao Workbench…"},
+	} {
+		r := httptest.NewRequest(http.MethodGet, "/desktop", nil)
+		r.Header.Set("Accept-Language", tc.accept)
+		w := httptest.NewRecorder()
+		serveDesktopPairingPage(w, r)
+		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `<html lang="`+tc.lang+`">`) || !strings.Contains(w.Body.String(), tc.heading) {
+			t.Errorf("serveDesktopPairingPage(%s) missing localized HTML: status=%d", tc.accept, w.Code)
+		}
+		sh := renderDesktopRelayShellHTML(tc.lang)
+		if !strings.Contains(sh, `<html lang="`+tc.lang+`">`) || !strings.Contains(sh, tc.shell) {
+			t.Errorf("renderDesktopRelayShellHTML(%s) missing localized shell copy", tc.lang)
+		}
 	}
 }
 
@@ -1066,12 +1099,78 @@ func TestFormatUpstreamBannerDesc(t *testing.T) {
 	if got := formatUpstreamBannerDesc(false, managedCur, "", managedSt); !strings.Contains(got, "4321") || !strings.Contains(got, "CLI") {
 		t.Fatalf("managed CLI connected banner = %q, want PID and CLI tag", got)
 	}
+	conflictSt := &inspector.CLISupervisorStatus{
+		State:                inspector.CLISupervisorRunning,
+		PID:                  4321,
+		ExternalConflictPIDs: []int{12345},
+	}
+	if got := formatUpstreamBannerDesc(false, managedCur, "", conflictSt); !strings.Contains(got, "4321") || !strings.Contains(got, "12345") {
+		t.Fatalf("managed CLI conflict banner = %q, want both managed PID 4321 and external PID 12345", got)
+	}
+	startingConflictSt := &inspector.CLISupervisorStatus{
+		State:                inspector.CLISupervisorStarting,
+		ExternalConflictPIDs: []int{12345},
+	}
+	if got := formatUpstreamBannerDesc(false, nil, "", startingConflictSt); !strings.Contains(got, "12345") {
+		t.Fatalf("starting managed CLI conflict banner = %q, want external PID 12345", got)
+	}
 	missSt := &inspector.CLISupervisorStatus{State: inspector.CLISupervisorBinaryMissing}
 	if got := formatUpstreamBannerDesc(false, nil, "", missSt); !strings.Contains(got, "MGY_CLI_BINARY") {
 		t.Fatalf("missing binary banner = %q, want MGY_CLI_BINARY hint", got)
 	}
 	if got := formatUpstreamBannerDesc(false, nil, inspector.ReasonCLIMissingCSRF, nil); !strings.Contains(got, "csrf_token") || !strings.Contains(got, "MGY_AUTO_START_CLI") {
 		t.Fatalf("cli_missing_csrf banner = %q, want csrf_token and MGY_AUTO_START_CLI hint", got)
+	}
+}
+
+func TestFormatCLIConflictBanner(t *testing.T) {
+	managedCur := &inspector.InstanceInfo{PID: 4321, Port: 54321, IsHealthy: true}
+	cleanSt := &inspector.CLISupervisorStatus{State: inspector.CLISupervisorRunning, PID: 4321}
+
+	// 1. Clean single-process managed CLI or headless mode produces no warning noise.
+	if got := formatCLIConflictBanner(false, managedCur, "", cleanSt, nil); got != "" {
+		t.Fatalf("expected empty conflict banner for clean managed CLI, got %q", got)
+	}
+	if got := formatCLIConflictBanner(true, nil, inspector.ReasonCLIMissingCSRF, nil, []int{12345}); got != "" {
+		t.Fatalf("expected empty conflict banner for headless mode, got %q", got)
+	}
+
+	// 2 & 3. Verify all 5 supported languages render dual-process & prevention notices cleanly.
+	prevLang := i18n.GetLang()
+	defer i18n.SetLang(prevLang)
+
+	conflictSt := &inspector.CLISupervisorStatus{
+		State:                inspector.CLISupervisorRunning,
+		PID:                  4321,
+		ExternalConflictPIDs: []int{12345},
+	}
+	for _, lang := range []string{"zh", "zh-Hant", "en", "ja", "tr", "vi", "ko", "pt-BR"} {
+		i18n.SetLang(lang)
+
+		desc := formatUpstreamBannerDesc(false, managedCur, "", conflictSt)
+		if !strings.Contains(desc, "4321") || !strings.Contains(desc, "12345") || strings.Contains(desc, "%!") {
+			t.Fatalf("[%s] conflict upstream banner invalid: %q", lang, desc)
+		}
+
+		dualNotice := formatCLIConflictBanner(false, managedCur, "", conflictSt, []int{12345})
+		for _, want := range []string{"12345", "4321", "MGY_PREFER_TARGET=cli", "MGY_AUTO_START_CLI=0", "agy_cli_guide"} {
+			if !strings.Contains(dualNotice, want) {
+				t.Fatalf("[%s] dual-process conflict banner missing %q:\n%s", lang, want, dualNotice)
+			}
+		}
+		if strings.Contains(dualNotice, "%!") {
+			t.Fatalf("[%s] dual-process conflict banner has fmt formatting artifact:\n%s", lang, dualNotice)
+		}
+
+		preventNotice := formatCLIConflictBanner(false, nil, inspector.ReasonCLIMissingCSRF, nil, []int{24680})
+		for _, want := range []string{"24680", "MGY_AUTO_START_CLI=1", "MGY_AUTO_START_CLI=0", "MGY_PREFER_TARGET=cli", "agy_cli_guide"} {
+			if !strings.Contains(preventNotice, want) {
+				t.Fatalf("[%s] split-brain prevention banner missing %q:\n%s", lang, want, preventNotice)
+			}
+		}
+		if strings.Contains(preventNotice, "%!") {
+			t.Fatalf("[%s] split-brain prevention banner has fmt formatting artifact:\n%s", lang, preventNotice)
+		}
 	}
 }
 

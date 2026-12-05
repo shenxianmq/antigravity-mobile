@@ -7,7 +7,10 @@ import kotlinx.serialization.Serializable
 @Serializable
 data class CascadeChangesRequest(
     val cascadeId: String = "",
-    val fromStepIndex: Int? = null
+    val fromStepIndex: Int? = null,
+    val summaryOnly: Boolean? = null,
+    val offset: Int? = null,
+    val limit: Int? = null
 )
 
 @Serializable
@@ -16,8 +19,14 @@ data class CascadeChangesResponse(
     val files: List<RevertPreviewFile> = emptyList(),
     val additions: Int = 0,
     val deletions: Int = 0,
-    val hasChanges: Boolean = false
-)
+    val hasChanges: Boolean = false,
+    val totalFileCount: Int? = null,
+    val offset: Int? = null,
+    val hasMore: Boolean? = null
+) {
+    val effectiveTotalFileCount: Int get() = totalFileCount ?: files.size
+    val effectiveHasMore: Boolean get() = hasMore == true
+}
 
 /** Git 工作区状态与提交。 */
 @Serializable
@@ -106,7 +115,7 @@ data class SideQuestionCardItem(
     val displayTitle: String
         get() = title?.trim()?.takeIf { it.isNotEmpty() }
             ?: question?.trim()?.takeIf { it.isNotEmpty() }
-            ?: "旁路快问".loc
+            ?: "旁路提问".loc
 }
 
 @Serializable
@@ -227,9 +236,12 @@ data class GitCascadeRequest(
 )
 
 /** 会话内容搜索（language_server SearchConversations）。偏移量按 Unicode 码点计，不是 UTF-16 单元。 */
+@OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
 @Serializable
 data class SearchMatchRange(
+    @kotlinx.serialization.json.JsonNames("start")
     val startOffset: Int = 0,
+    @kotlinx.serialization.json.JsonNames("end")
     val endOffsetExclusive: Int = 0
 )
 
@@ -1713,6 +1725,7 @@ data class AutomationSidecarItem(
     val lastError: String? = null,
     val startTimeMs: String? = null,
     val enabled: Boolean = false,
+    val reuseConversation: Boolean = false,
     val workspaceUri: String? = null,
     val workspaceUris: List<String> = emptyList(),
     val projectId: String? = null,

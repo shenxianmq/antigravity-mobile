@@ -115,8 +115,10 @@ fun QuickActionChips(
     onOpenWorkflowSetup: () -> Unit = {},
     showContinue: Boolean,
     onContinue: () -> Unit,
+    onDismissContinue: (() -> Unit)? = null,
     showProceed: Boolean,
     onProceed: () -> Unit,
+    onDismissProceed: (() -> Unit)? = null,
     allowModelLongPressTip: Boolean = true,
     onLongPressTipShown: () -> Unit = {},
     showPermissionChip: Boolean = false,
@@ -258,6 +260,28 @@ fun QuickActionChips(
                     fontWeight = FontWeight.SemiBold
                 )
             }
+            if (onDismissContinue != null) {
+                Box(
+                    modifier = Modifier
+                        .height(32.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(colors.surface)
+                        .border(1.dp, colors.border, RoundedCornerShape(10.dp))
+                        .clickable {
+                            haptic.light()
+                            onDismissContinue()
+                        }
+                        .padding(horizontal = 10.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "忽略".loc,
+                        color = colors.textSecondary,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+            }
         }
 
         if (showProceed) {
@@ -286,6 +310,28 @@ fun QuickActionChips(
                     fontSize = 13.sp,
                     fontWeight = FontWeight.SemiBold
                 )
+            }
+            if (onDismissProceed != null) {
+                Box(
+                    modifier = Modifier
+                        .height(32.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(colors.surface)
+                        .border(1.dp, colors.border, RoundedCornerShape(10.dp))
+                        .clickable {
+                            haptic.light()
+                            onDismissProceed()
+                        }
+                        .padding(horizontal = 10.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "忽略".loc,
+                        color = colors.textSecondary,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
             }
         }
 
@@ -924,6 +970,9 @@ private fun SuggestedReplyChip(
                             com.antigravity.mobile.ui.util.L10n.AppLang.EN -> "Dismiss suggestion"
                             com.antigravity.mobile.ui.util.L10n.AppLang.JA -> "提案を閉じる"
                             com.antigravity.mobile.ui.util.L10n.AppLang.TR -> "Öneriyi kapat"
+                            com.antigravity.mobile.ui.util.L10n.AppLang.VI -> "Đóng gợi ý"
+                            com.antigravity.mobile.ui.util.L10n.AppLang.KO -> "제안 닫기"
+                            com.antigravity.mobile.ui.util.L10n.AppLang.PT_BR -> "Dispensar sugestão"
                             com.antigravity.mobile.ui.util.L10n.AppLang.ZH_HANT -> "關閉建議"
                             com.antigravity.mobile.ui.util.L10n.AppLang.ZH -> "关闭建议"
                         },

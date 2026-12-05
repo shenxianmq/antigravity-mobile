@@ -45,9 +45,12 @@ function isWeChatChatArchiveName(pathOrName) {
   if (!pathOrName) return false;
   let s = String(pathOrName).trim().replace(/^[`'"]+|[`'"]+$/g, "");
   if (!s) return false;
-  if (s.startsWith("file://")) s = s.slice(7);
+  if (s.startsWith("file://")) {
+    s = s.slice(7);
+    if (/^[/\\][A-Za-z](?::|%3[Aa])/.test(s)) s = s.slice(1);
+  }
   s = s.split("#")[0].split("?")[0];
-  const rawBase = s.split("/").pop() || "";
+  const rawBase = s.split(/[/\\]/).pop() || "";
   const base = stripGatewayHexPrefix(rawBase);
   const lower = base.toLowerCase();
   if (!lower.endsWith(".zip")) return false;
@@ -101,23 +104,42 @@ function buildWeChatBadgeSvg() {
 
 function buildUserAttachmentCardsHtml(files) {
   if (!Array.isArray(files) || files.length === 0) return "";
-  return `<div class="user-attachment-cards">` + files.map(f => {
-    const extBadge = escapeHtml((f.ext || "FILE").toUpperCase().slice(0, 4));
-    const badgeHtml = f.isWeChat
-      ? `<div class="user-file-badge wechat">${buildWeChatBadgeSvg()}</div>`
-      : `<div class="user-file-badge">${extBadge}</div>`;
-    const typeLabel = f.isWeChat ? "微信聊天记录" : (f.ext || "FILE").toUpperCase();
-    const sub = `${typeLabel} · ${f.sizeLabel}`;
-    return `
-      <button type="button" class="user-file-card" data-action="open-attachment-file" data-uri="${escapeHtml(f.path)}" data-name="${escapeHtml(f.name)}">
-        ${badgeHtml}
-        <div class="user-file-meta">
-          <div class="user-file-name">${escapeHtml(f.name)}</div>
-          <div class="user-file-sub">${escapeHtml(sub)}</div>
+  const isVidFile = (f) => /\.(mp4|mov|webm|mkv|m4v|avi|3gp)$/i.test(String(f?.name || ""));
+  const videos = files.filter(isVidFile);
+  const docs = files.filter((f) => !isVidFile(f));
+  let html = "";
+  if (videos.length > 0) {
+    html += `<div class="user-message-images">` + videos.map((f) => {
+      const rawUrl = typeof resolveMediaRawUrl === "function" ? resolveMediaRawUrl(f.path) : f.path;
+      return `
+        <div class="user-video-card" data-action="preview-video" data-url="${escapeHtml(rawUrl)}" data-name="${escapeHtml(f.name)}">
+          <video class="video-thumb-media" src="${escapeHtml(rawUrl)}#t=0.1" muted playsinline preload="metadata"></video>
+          <div class="video-thumb-play is-large" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"></polygon></svg></div>
+          <div class="video-thumb-badge"><svg width="10" height="10" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M17 10.5V7c0-.55-.45-1-1-1H4c-.55 0-1 .45-1 1v10c0 .55.45 1 1 1h12c.55 0 1-.45 1-1v-3.5l4 4v-11l-4 4z"/></svg><span>${escapeHtml(f.sizeLabel || (f.ext || "MP4").toUpperCase())}</span></div>
         </div>
-      </button>
-    `;
-  }).join("") + `</div>`;
+      `;
+    }).join("") + `</div>`;
+  }
+  if (docs.length > 0) {
+    html += `<div class="user-attachment-cards">` + docs.map(f => {
+      const extBadge = escapeHtml((f.ext || "FILE").toUpperCase().slice(0, 4));
+      const badgeHtml = f.isWeChat
+        ? `<div class="user-file-badge wechat">${buildWeChatBadgeSvg()}</div>`
+        : `<div class="user-file-badge">${extBadge}</div>`;
+      const typeLabel = f.isWeChat ? "微信聊天记录" : (f.ext || "FILE").toUpperCase();
+      const sub = `${typeLabel} · ${f.sizeLabel}`;
+      return `
+        <button type="button" class="user-file-card" data-action="open-attachment-file" data-uri="${escapeHtml(f.path)}" data-name="${escapeHtml(f.name)}">
+          ${badgeHtml}
+          <div class="user-file-meta">
+            <div class="user-file-name">${escapeHtml(f.name)}</div>
+            <div class="user-file-sub">${escapeHtml(sub)}</div>
+          </div>
+        </button>
+      `;
+    }).join("") + `</div>`;
+  }
+  return html;
 }
 
 function buildZipEntryUrl(uri, entry, thumb = false) {
@@ -376,7 +398,14 @@ const WeChatArchiveModal = (() => {
         params.set("cascade_id", activeCascadeId);
       }
       const resp = await fetch(`/api/v1/files/wechat-chat?${params.toString()}`);
-      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      if (!resp.ok) {
+        let errObj = null;
+        try { errObj = await resp.json(); } catch (_) {}
+        if (window.ErrorDiagnostics && typeof window.ErrorDiagnostics.buildHttpError === "function") {
+          throw window.ErrorDiagnostics.buildHttpError(resp, errObj || {}, "/api/v1/files/wechat-chat");
+        }
+        throw new Error((errObj && (errObj.message || errObj.error)) || `HTTP ${resp.status}`);
+      }
       const data = await resp.json();
       if (!data.is_wechat_archive) {
         close();
