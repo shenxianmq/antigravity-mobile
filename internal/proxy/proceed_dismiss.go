@@ -186,7 +186,13 @@ func isSummaryArchived(s map[string]interface{}) bool {
 // IsCascadeArchived reports whether cascadeID is marked archived in summary annotations
 // or in the local annotation .pbtxt file on disk.
 func IsCascadeArchived(cascadeID string, summary map[string]interface{}) bool {
-	if isSummaryArchived(summary) {
+	return IsCascadeArchivedFlag(cascadeID, isSummaryArchived(summary))
+}
+
+// IsCascadeArchivedFlag reports whether cascadeID is archived based on a pre-decoded
+// summary archived flag or the cached local annotation .pbtxt file on disk.
+func IsCascadeArchivedFlag(cascadeID string, summaryArchived bool) bool {
+	if summaryArchived {
 		return true
 	}
 	if cascadeID != "" {

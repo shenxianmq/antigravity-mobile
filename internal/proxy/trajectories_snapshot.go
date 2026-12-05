@@ -24,39 +24,111 @@ const allTrajectoriesTTL = time.Second
 // maxAllTrajectoriesBody caps the upstream list response we are willing to buffer.
 var maxAllTrajectoriesBody int64 = 128 * 1024 * 1024
 
+// WatcherSummary holds the pre-decoded lightweight fields needed by the background
+// session watcher so periodic scans never re-marshal and json.Unmarshal megabytes
+// of GetAllCascadeTrajectories JSON into dynamic maps.
+type WatcherSummary struct {
+	Status                          string
+	StepCount                       int
+	Title                           string
+	Summary                         string
+	Archived                        bool
+	LatestExecutorTerminationReason string
+	LastModifiedTime                string
+	CreatedTime                     string
+	ParentConversationID            string
+	RootConversationID              string
+	IsSubagent                      bool
+	IsSideQuestion                  bool
+}
+
 // allTrajectoriesParsed holds pre-decoded lightweight indices over a GetAllCascadeTrajectories
-// response so stream change detection, subagent live lookups, and events list hashing never
-// repeatedly json.Unmarshal megabytes of raw list JSON on hot paths.
+// response so stream change detection, subagent live lookups, watcher scans, and events list
+// hashing never repeatedly json.Unmarshal megabytes of raw list JSON on hot paths.
 type allTrajectoriesParsed struct {
 	sortedIDs []string
 	sigByID   map[string]uint64
 	liveByID  map[string]subagentLive
+	metaByID  map[string]WatcherSummary
 }
 
-func parseSingleSummaryEntry(entry json.RawMessage) (uint64, subagentLive, bool) {
+func rawJSONNonNull(raw json.RawMessage) bool {
+	trimmed := bytes.TrimSpace(raw)
+	return len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null"))
+}
+
+func parseSingleSummaryEntry(entry json.RawMessage) (uint64, subagentLive, WatcherSummary, bool) {
 	h := fnv.New64a()
 	_, _ = h.Write(entry)
 	sig := h.Sum64()
 
 	var s struct {
-		Status             string            `json:"status"`
-		StepCount          int               `json:"stepCount"`
-		WaitingSteps       []json.RawMessage `json:"waitingSteps"`
-		Summary            string            `json:"summary"`
+		Status                          string            `json:"status"`
+		StepCount                       int               `json:"stepCount"`
+		WaitingSteps                    []json.RawMessage `json:"waitingSteps"`
+		Summary                         string            `json:"summary"`
+		LatestExecutorTerminationReason string            `json:"latestExecutorTerminationReason"`
+		LastModifiedTime                string            `json:"lastModifiedTime"`
+		CreatedTime                     string            `json:"createdTime"`
+		TrajectoryType                  string            `json:"trajectoryType"`
+		ParentConversationID            string            `json:"parentConversationId"`
+		RootConversationID              string            `json:"rootConversationId"`
+		Annotations                     struct {
+			Title    string `json:"title"`
+			Archived bool   `json:"archived"`
+		} `json:"annotations"`
 		TrajectoryMetadata struct {
-			ParentConversationID string `json:"parentConversationId"`
+			ParentConversationID string          `json:"parentConversationId"`
+			RootConversationID   string          `json:"rootConversationId"`
+			TrajectoryType       string          `json:"trajectoryType"`
+			IsBattleModeFork     bool            `json:"isBattleModeFork"`
+			SubagentSpec         json.RawMessage `json:"subagentSpec"`
+			AgentScript          json.RawMessage `json:"agentScript"`
+			NestingDepth         float64         `json:"nestingDepth"`
 		} `json:"trajectoryMetadata"`
 	}
 	if json.Unmarshal(entry, &s) == nil {
-		return sig, subagentLive{
+		metaParent := strings.TrimSpace(s.TrajectoryMetadata.ParentConversationID)
+		parentID := strings.TrimSpace(s.ParentConversationID)
+		if parentID == "" {
+			parentID = metaParent
+		}
+		rootID := strings.TrimSpace(s.RootConversationID)
+		if rootID == "" {
+			rootID = strings.TrimSpace(s.TrajectoryMetadata.RootConversationID)
+		}
+		isSubagent := metaParent != "" ||
+			s.TrajectoryMetadata.IsBattleModeFork ||
+			rawJSONNonNull(s.TrajectoryMetadata.SubagentSpec) ||
+			rawJSONNonNull(s.TrajectoryMetadata.AgentScript) ||
+			s.TrajectoryMetadata.NestingDepth > 0
+		isSideQ := s.TrajectoryType == "CORTEX_TRAJECTORY_TYPE_SIDE_QUESTION" ||
+			s.TrajectoryMetadata.TrajectoryType == "CORTEX_TRAJECTORY_TYPE_SIDE_QUESTION"
+
+		live := subagentLive{
 			Status:       s.Status,
 			StepCount:    s.StepCount,
 			WaitingSteps: len(s.WaitingSteps),
 			Title:        s.Summary,
-			Parent:       strings.TrimSpace(s.TrajectoryMetadata.ParentConversationID),
-		}, true
+			Parent:       metaParent,
+		}
+		meta := WatcherSummary{
+			Status:                          s.Status,
+			StepCount:                       s.StepCount,
+			Title:                           strings.TrimSpace(s.Annotations.Title),
+			Summary:                         strings.TrimSpace(s.Summary),
+			Archived:                        s.Annotations.Archived,
+			LatestExecutorTerminationReason: s.LatestExecutorTerminationReason,
+			LastModifiedTime:                s.LastModifiedTime,
+			CreatedTime:                     s.CreatedTime,
+			ParentConversationID:            parentID,
+			RootConversationID:              rootID,
+			IsSubagent:                      isSubagent,
+			IsSideQuestion:                  isSideQ,
+		}
+		return sig, live, meta, true
 	}
-	return sig, subagentLive{}, false
+	return sig, subagentLive{}, WatcherSummary{}, false
 }
 
 func parseAllTrajectoriesWithEntries(raw []byte) (map[string]json.RawMessage, *allTrajectoriesParsed) {
@@ -83,6 +155,7 @@ func parseAllTrajectoriesIndex(raw []byte) *allTrajectoriesParsed {
 func (idx *allTrajectoriesParsed) cloneWithDelta(
 	deltaSigs map[string]uint64,
 	deltaLive map[string]subagentLive,
+	deltaMeta map[string]WatcherSummary,
 	hasLive map[string]bool,
 	removed []string,
 ) *allTrajectoriesParsed {
@@ -91,6 +164,7 @@ func (idx *allTrajectoriesParsed) cloneWithDelta(
 			sortedIDs: []string{},
 			sigByID:   make(map[string]uint64),
 			liveByID:  make(map[string]subagentLive),
+			metaByID:  make(map[string]WatcherSummary),
 		}
 	}
 	newCap := len(idx.sigByID) + len(deltaSigs)
@@ -102,12 +176,17 @@ func (idx *allTrajectoriesParsed) cloneWithDelta(
 	for k, v := range idx.liveByID {
 		liveByID[k] = v
 	}
+	metaByID := make(map[string]WatcherSummary, len(idx.metaByID)+len(deltaMeta))
+	for k, v := range idx.metaByID {
+		metaByID[k] = v
+	}
 
 	idsChanged := false
 	for _, id := range removed {
 		if _, existed := sigByID[id]; existed {
 			delete(sigByID, id)
 			delete(liveByID, id)
+			delete(metaByID, id)
 			idsChanged = true
 		}
 	}
@@ -118,8 +197,10 @@ func (idx *allTrajectoriesParsed) cloneWithDelta(
 		sigByID[id] = sig
 		if hasLive[id] {
 			liveByID[id] = deltaLive[id]
+			metaByID[id] = deltaMeta[id]
 		} else {
 			delete(liveByID, id)
+			delete(metaByID, id)
 		}
 	}
 
@@ -137,6 +218,7 @@ func (idx *allTrajectoriesParsed) cloneWithDelta(
 		sortedIDs: sortedIDs,
 		sigByID:   sigByID,
 		liveByID:  liveByID,
+		metaByID:  metaByID,
 	}
 }
 
@@ -239,7 +321,11 @@ func (p *Proxy) fetchAllTrajectoriesRaw(ctx context.Context, port int, token str
 }
 
 func (p *Proxy) fetchAllTrajectoriesIndex(ctx context.Context, port int, token string) (*allTrajectoriesParsed, error) {
-	_, idx, err := p.fetchAllTrajectoriesMaxAgeOpts(ctx, port, token, allTrajectoriesTTL, false)
+	return p.fetchAllTrajectoriesIndexWithMaxAge(ctx, port, token, allTrajectoriesTTL)
+}
+
+func (p *Proxy) fetchAllTrajectoriesIndexWithMaxAge(ctx context.Context, port int, token string, maxAge time.Duration) (*allTrajectoriesParsed, error) {
+	_, idx, err := p.fetchAllTrajectoriesMaxAgeOpts(ctx, port, token, maxAge, false)
 	return idx, err
 }
 

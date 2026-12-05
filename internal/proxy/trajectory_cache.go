@@ -21,7 +21,10 @@ type trajectoryCacheEntry struct {
 	parsed    *TrajectoryDetails
 }
 
-const maxTrajCacheSize = 50 // Maximum number of cached trajectory entries to prevent unbounded memory growth
+var (
+	maxTrajCacheSize        = 24               // Maximum number of cached trajectory entries to prevent unbounded memory growth
+	maxTrajRawJSONTotalBytes = 24 * 1024 * 1024 // Total rawJSON byte budget across trajCache; oldest rawJSON evicted first
+)
 
 // metadataCacheEntry caches the result of reading a .metadata.json file.
 type metadataCacheEntry struct {
@@ -351,28 +354,62 @@ func HasSyncedHistoricalTrajectories(port int) bool {
 	return port > 0 && port == defaultTrajCache.lastSyncedPort
 }
 
-// evictTrajCacheLocked removes the oldest entries when cache exceeds maxTrajCacheSize.
+// evictTrajCacheLocked removes the oldest entries when cache exceeds maxTrajCacheSize
+// and drops oldest rawJSON blobs when total retained rawJSON exceeds maxTrajRawJSONTotalBytes.
 // MUST be called while holding tc.trajCacheMu.
 // Uses sort-based batch removal: O(n log n) instead of O(n²).
 func (tc *TrajectoryCache) evictTrajCacheLocked() {
-	if len(tc.trajCache) <= maxTrajCacheSize {
+	if len(tc.trajCache) > maxTrajCacheSize {
+		type keyTime struct {
+			key string
+			t   time.Time
+		}
+		items := make([]keyTime, 0, len(tc.trajCache))
+		for k, v := range tc.trajCache {
+			items = append(items, keyTime{key: k, t: v.fetchedAt})
+		}
+		sort.Slice(items, func(i, j int) bool {
+			return items[i].t.Before(items[j].t)
+		})
+		removeCount := len(tc.trajCache) - maxTrajCacheSize
+		for i := 0; i < removeCount; i++ {
+			delete(tc.trajCache, items[i].key)
+		}
+	}
+
+	rawBudget := maxTrajRawJSONTotalBytes
+	if rawBudget <= 0 {
 		return
 	}
-	type keyTime struct {
-		key string
-		t   time.Time
+	totalRaw := 0
+	for _, v := range tc.trajCache {
+		if v != nil {
+			totalRaw += len(v.rawJSON)
+		}
 	}
-	items := make([]keyTime, 0, len(tc.trajCache))
-	for k, v := range tc.trajCache {
-		items = append(items, keyTime{key: k, t: v.fetchedAt})
+	if totalRaw <= rawBudget {
+		return
 	}
-	sort.Slice(items, func(i, j int) bool {
-		return items[i].t.Before(items[j].t)
+
+	type rawItem struct {
+		entry *trajectoryCacheEntry
+		t     time.Time
+	}
+	rawItems := make([]rawItem, 0, len(tc.trajCache))
+	for _, v := range tc.trajCache {
+		if v != nil && len(v.rawJSON) > 0 {
+			rawItems = append(rawItems, rawItem{entry: v, t: v.fetchedAt})
+		}
+	}
+	sort.Slice(rawItems, func(i, j int) bool {
+		return rawItems[i].t.Before(rawItems[j].t)
 	})
-	// Remove oldest entries until we're at the limit
-	removeCount := len(tc.trajCache) - maxTrajCacheSize
-	for i := 0; i < removeCount; i++ {
-		delete(tc.trajCache, items[i].key)
+	for _, item := range rawItems {
+		if totalRaw <= rawBudget {
+			break
+		}
+		totalRaw -= len(item.entry.rawJSON)
+		item.entry.rawJSON = nil
 	}
 }
 

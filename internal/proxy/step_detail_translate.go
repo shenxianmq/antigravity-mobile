@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -1041,6 +1042,9 @@ func (p *Proxy) HandleAIAssistTranslate(w http.ResponseWriter, r *http.Request) 
 				}
 			} else {
 				lastErr = primaryErr
+				if errors.Is(primaryErr, errCustomAIAssistCircuitOpen) {
+					break
+				}
 			}
 		}
 
@@ -1126,25 +1130,27 @@ func (p *Proxy) HandleAIAssistTranslate(w http.ResponseWriter, r *http.Request) 
 		if len(samples) == 0 && len(cacheSamples) > 0 {
 			samples = cacheSamples
 		}
-		p.recordTranslationLog(TranslationLogEntry{
-			Client:     clientTag,
-			Module:     sourceModule,
-			Category:   logCategory,
-			Kind:       kindSummary,
-			CascadeID:  req.CascadeID,
-			TargetLang: targetLang,
-			EngineMode: engMode,
-			Provider:   prov,
-			Model:      mdl,
-			Status:     status,
-			Requested:  limit,
-			CacheHits:  cacheHits,
-			Translated: translatedNow + cacheHits,
-			DurationMs: time.Since(startedAt).Milliseconds(),
-			Force:      req.Force,
-			Error:      errStr,
-			Samples:    samples,
-		})
+		if !(translatedNow == 0 && errors.Is(lastErr, errCustomAIAssistCircuitOpen)) {
+			p.recordTranslationLog(TranslationLogEntry{
+				Client:     clientTag,
+				Module:     sourceModule,
+				Category:   logCategory,
+				Kind:       kindSummary,
+				CascadeID:  req.CascadeID,
+				TargetLang: targetLang,
+				EngineMode: engMode,
+				Provider:   prov,
+				Model:      mdl,
+				Status:     status,
+				Requested:  limit,
+				CacheHits:  cacheHits,
+				Translated: translatedNow + cacheHits,
+				DurationMs: time.Since(startedAt).Milliseconds(),
+				Force:      req.Force,
+				Error:      errStr,
+				Samples:    samples,
+			})
+		}
 
 		doneCh <- batchOutcome{translations: batchTranslations}
 	}()

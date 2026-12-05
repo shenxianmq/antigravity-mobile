@@ -931,6 +931,7 @@ func (p *Proxy) applyReactiveSummaryUpdates(port int, token string, updates map[
 	deltaRaw := make(map[string]json.RawMessage, len(updates))
 	deltaSigs := make(map[string]uint64, len(updates))
 	deltaLive := make(map[string]subagentLive, len(updates))
+	deltaMeta := make(map[string]WatcherSummary, len(updates))
 	hasLive := make(map[string]bool, len(updates))
 	var removed []string
 
@@ -943,10 +944,11 @@ func (p *Proxy) applyReactiveSummaryUpdates(port int, token string, updates map[
 		cp := make(json.RawMessage, len(trimmed))
 		copy(cp, trimmed)
 		deltaRaw[id] = cp
-		sig, live, ok := parseSingleSummaryEntry(cp)
+		sig, live, meta, ok := parseSingleSummaryEntry(cp)
 		deltaSigs[id] = sig
 		if ok {
 			deltaLive[id] = live
+			deltaMeta[id] = meta
 			hasLive[id] = true
 		}
 	}
@@ -987,7 +989,7 @@ func (p *Proxy) applyReactiveSummaryUpdates(port int, token string, updates map[
 			for id, cp := range deltaRaw {
 				s.entries[id] = cp
 			}
-			s.parsed = s.parsed.cloneWithDelta(deltaSigs, deltaLive, hasLive, removed)
+			s.parsed = s.parsed.cloneWithDelta(deltaSigs, deltaLive, deltaMeta, hasLive, removed)
 			s.body = nil // lazily serialized on next fetchAllTrajectoriesRaw
 			s.fetchedAt = time.Now()
 			s.gen++
@@ -1032,13 +1034,15 @@ func buildTrajectoriesIndexFromMap(summaries map[string]json.RawMessage) *allTra
 		sortedIDs: make([]string, 0, n),
 		sigByID:   make(map[string]uint64, n),
 		liveByID:  make(map[string]subagentLive, n),
+		metaByID:  make(map[string]WatcherSummary, n),
 	}
 	for id, entry := range summaries {
 		idx.sortedIDs = append(idx.sortedIDs, id)
-		sig, live, ok := parseSingleSummaryEntry(entry)
+		sig, live, meta, ok := parseSingleSummaryEntry(entry)
 		idx.sigByID[id] = sig
 		if ok {
 			idx.liveByID[id] = live
+			idx.metaByID[id] = meta
 		}
 	}
 	sort.Strings(idx.sortedIDs)

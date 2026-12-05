@@ -657,8 +657,13 @@ func (p *Proxy) checkEventsOnce(ctx context.Context) {
 	}
 	cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	// The snapshot's own TTL keeps this from adding upstream load beyond what list polls already cause.
-	idx, err := p.fetchAllTrajectoriesIndex(cctx, port, token)
+	// When JetboxSubscribeToSummaries is live, reactive deltas update p.allTrajectories in-place;
+	// relax maxAge so the 4s fallback ticker does not trigger full GetAllCascadeTrajectories RPCs.
+	maxAge := allTrajectoriesTTL
+	if p.IsReactiveSummariesLive() {
+		maxAge = 15 * time.Second
+	}
+	idx, err := p.fetchAllTrajectoriesIndexWithMaxAge(cctx, port, token, maxAge)
 	if err != nil || idx == nil {
 		return
 	}

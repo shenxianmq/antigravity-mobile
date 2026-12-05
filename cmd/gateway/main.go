@@ -16,6 +16,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
@@ -232,7 +233,19 @@ func runGatewayServerWithMode(mode gatewayMode, args []string) {
 	}
 }
 
+const defaultGatewayMemoryLimitBytes int64 = 256 << 20 // 256 MiB soft Go runtime memory limit
+
+// applyDefaultMemoryLimit configures a soft Go GC memory limit for long-running gateway daemons
+// unless the caller explicitly overrides GOMEMLIMIT in the environment.
+func applyDefaultMemoryLimit() {
+	if strings.TrimSpace(os.Getenv("GOMEMLIMIT")) != "" {
+		return
+	}
+	debug.SetMemoryLimit(defaultGatewayMemoryLimitBytes)
+}
+
 func runGatewayServerOnce(mode gatewayMode, args []string) string {
+	applyDefaultMemoryLimit()
 	// ==============================================================================
 	// 启动项配置参数定义与中文说明
 	// 1. host: 监听主机/IP 地址。默认 "" 监听本机所有 IPv4 接口；设为 127.0.0.1 则仅限本机访问

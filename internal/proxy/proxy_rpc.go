@@ -2004,6 +2004,57 @@ func loadCachedDiskConvIDs(convDir string) (map[string]struct{}, bool) {
 	return ids, true
 }
 
+func isDeletedZombieSummaryEntry(
+	id string,
+	status string,
+	stepCount int,
+	lastModifiedTime string,
+	createdTime string,
+	diskConvIDs map[string]struct{},
+	matchedOnDisk bool,
+	agDir string,
+	now time.Time,
+) bool {
+	if _, ok := diskConvIDs[id]; ok {
+		return false
+	}
+	if !cascadeIDRe.MatchString(id) {
+		return false
+	}
+	if stepCount <= 0 {
+		return false
+	}
+	if status == "CASCADE_RUN_STATUS_RUNNING" {
+		return false
+	}
+
+	tsStr := lastModifiedTime
+	if tsStr == "" {
+		tsStr = createdTime
+	}
+	if tsStr == "" {
+		return false
+	}
+	ts, err := parseTime(tsStr)
+	if err != nil || now.Sub(ts) < deletedZombieGracePeriod {
+		return false
+	}
+
+	if !matchedOnDisk {
+		hasResidue := false
+		if _, serr := os.Stat(filepath.Join(agDir, "brain", id)); serr == nil {
+			hasResidue = true
+		} else if _, serr := os.Stat(filepath.Join(agDir, "annotations", id+".pbtxt")); serr == nil {
+			hasResidue = true
+		}
+		if !hasResidue {
+			return false
+		}
+	}
+
+	return true
+}
+
 func filterDeletedZombieSummaries(summaries map[string]map[string]interface{}) {
 	if len(summaries) == 0 {
 		return
@@ -2028,44 +2079,15 @@ func filterDeletedZombieSummaries(summaries map[string]map[string]interface{}) {
 
 	now := time.Now()
 	for id, s := range summaries {
-		if _, ok := diskConvIDs[id]; ok {
+		if s == nil {
 			continue
 		}
-		if !cascadeIDRe.MatchString(id) || s == nil {
-			continue
+		status, _ := s["status"].(string)
+		lastMod, _ := s["lastModifiedTime"].(string)
+		created, _ := s["createdTime"].(string)
+		if isDeletedZombieSummaryEntry(id, status, summaryStepCount(s["stepCount"]), lastMod, created, diskConvIDs, matchedOnDisk, agDir, now) {
+			delete(summaries, id)
 		}
-		if summaryStepCount(s["stepCount"]) <= 0 {
-			continue
-		}
-		if status, _ := s["status"].(string); status == "CASCADE_RUN_STATUS_RUNNING" {
-			continue
-		}
-
-		tsStr, _ := s["lastModifiedTime"].(string)
-		if tsStr == "" {
-			tsStr, _ = s["createdTime"].(string)
-		}
-		if tsStr == "" {
-			continue
-		}
-		ts, err := parseTime(tsStr)
-		if err != nil || now.Sub(ts) < deletedZombieGracePeriod {
-			continue
-		}
-
-		if !matchedOnDisk {
-			hasResidue := false
-			if _, serr := os.Stat(filepath.Join(agDir, "brain", id)); serr == nil {
-				hasResidue = true
-			} else if _, serr := os.Stat(filepath.Join(agDir, "annotations", id+".pbtxt")); serr == nil {
-				hasResidue = true
-			}
-			if !hasResidue {
-				continue
-			}
-		}
-
-		delete(summaries, id)
 	}
 }
 
