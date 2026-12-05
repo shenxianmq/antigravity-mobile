@@ -11,6 +11,7 @@ import (
 	"math"
 	"net/http"
 	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -1380,6 +1381,141 @@ func (p *Proxy) FetchRawCascadeSummariesWithMaxAge(maxAge time.Duration) (map[st
 		}
 		s := summaries[id]
 		if s == nil || IsCascadeArchived(id, s) {
+			continue
+		}
+		if HasActiveTeamworkExecution(id, rawStatuses, rawTerminationReasons) {
+			runningSubagents[id] = true
+		}
+	}
+
+	return summaries, runningSubagents, nil
+}
+
+// FetchWatcherSummariesWithMaxAge returns lightweight pre-decoded summaries for the background
+// session watcher directly from the shared allTrajectoriesParsed index without serializing or
+// re-unmarshaling megabytes of GetAllCascadeTrajectories JSON into dynamic maps.
+func (p *Proxy) FetchWatcherSummariesWithMaxAge(maxAge time.Duration) (map[string]WatcherSummary, map[string]bool, error) {
+	port, token := p.ActiveUpstream()
+	if port == 0 {
+		return nil, nil, fmt.Errorf("antigravity upstream not connected")
+	}
+
+	idx, err := p.fetchAllTrajectoriesIndexWithMaxAge(context.Background(), port, token, maxAge)
+	if err != nil {
+		return nil, nil, err
+	}
+	if idx == nil || len(idx.metaByID) == 0 {
+		return make(map[string]WatcherSummary), make(map[string]bool), nil
+	}
+
+	var (
+		diskConvIDs   map[string]struct{}
+		hasDiskConvs  bool
+		matchedOnDisk bool
+		agDir         string
+		now           time.Time
+	)
+	if convDir := resolveAntigravitySubPath("conversations"); convDir != "" {
+		if ids, ok := loadCachedDiskConvIDs(convDir); ok {
+			diskConvIDs = ids
+			hasDiskConvs = true
+			agDir = filepath.Dir(convDir)
+			now = time.Now()
+			for id := range idx.metaByID {
+				if _, ok := diskConvIDs[id]; ok {
+					matchedOnDisk = true
+					break
+				}
+			}
+		}
+	}
+
+	liveMeta := make(map[string]WatcherSummary, len(idx.metaByID))
+	rawStatuses := make(map[string]string, len(idx.metaByID))
+	rawTerminationReasons := make(map[string]string, len(idx.metaByID))
+	subagentIDs := make(map[string]bool)
+	subagentParents := make(map[string]string)
+	subagentRoots := make(map[string]string)
+
+	for id, m := range idx.metaByID {
+		if IsDeletedCascade(id) {
+			continue
+		}
+		if hasDiskConvs && isDeletedZombieSummaryEntry(id, m.Status, m.StepCount, m.LastModifiedTime, m.CreatedTime, diskConvIDs, matchedOnDisk, agDir, now) {
+			continue
+		}
+		liveMeta[id] = m
+		if m.Status != "" {
+			rawStatuses[id] = m.Status
+		}
+		if m.LatestExecutorTerminationReason != "" {
+			rawTerminationReasons[id] = m.LatestExecutorTerminationReason
+		}
+		if m.IsSubagent {
+			subagentIDs[id] = true
+			if m.ParentConversationID != "" {
+				subagentParents[id] = m.ParentConversationID
+				registerSubagentLink(m.ParentConversationID, id)
+			}
+			if m.Status != "" {
+				noteSubagentRunStatus(id, m.Status)
+			}
+			if m.RootConversationID != "" {
+				subagentRoots[id] = m.RootConversationID
+			}
+		}
+	}
+
+	resolveVisibleAncestor := func(id string) string {
+		cur := id
+		for depth := 0; depth < 8; depth++ {
+			next := subagentParents[cur]
+			if next == "" || next == cur {
+				break
+			}
+			if !subagentIDs[next] {
+				if _, exists := liveMeta[next]; exists && !IsDeletedCascade(next) {
+					return next
+				}
+				break
+			}
+			cur = next
+		}
+		if root := subagentRoots[id]; root != "" && !subagentIDs[root] {
+			if _, exists := liveMeta[root]; exists && !IsDeletedCascade(root) {
+				return root
+			}
+		}
+		return ""
+	}
+
+	summaries := make(map[string]WatcherSummary, len(liveMeta))
+	runningSubagents := make(map[string]bool)
+	ancestorsWithSubagents := make(map[string]bool)
+
+	for id, m := range liveMeta {
+		if m.IsSubagent {
+			ancestor := resolveVisibleAncestor(id)
+			if ancestor != "" {
+				ancestorsWithSubagents[ancestor] = true
+				if m.Status == "CASCADE_RUN_STATUS_RUNNING" {
+					runningSubagents[ancestor] = true
+				}
+			}
+			continue
+		}
+		if m.IsSideQuestion || defaultBtwTracker.isSideQuestion(id) {
+			continue
+		}
+		summaries[id] = m
+	}
+
+	for id := range ancestorsWithSubagents {
+		if runningSubagents[id] {
+			continue
+		}
+		m, ok := summaries[id]
+		if !ok || IsCascadeArchivedFlag(id, m.Archived) {
 			continue
 		}
 		if HasActiveTeamworkExecution(id, rawStatuses, rawTerminationReasons) {

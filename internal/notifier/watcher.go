@@ -307,15 +307,23 @@ func (w *Watcher) run(ctx context.Context) {
 	maxAge := 1500 * time.Millisecond
 	lastReactiveScan := time.Time{}
 	adjustScanCadence := func(runningCount int) {
+		reactiveLive := w.proxy.IsReactiveSummariesLive()
 		if runningCount > 0 {
-			maxAge = 400 * time.Millisecond
-			if w.proxy.IsReactiveSummariesLive() {
+			if reactiveLive {
+				// JetboxSubscribeToSummaries updates allTrajectories in-place on every frame;
+				// keep a generous fallback resync window instead of forcing full RPCs every 2.5s.
+				maxAge = 15 * time.Second
 				scanTicker.Reset(2500 * time.Millisecond)
 			} else {
+				maxAge = 400 * time.Millisecond
 				scanTicker.Reset(1500 * time.Millisecond)
 			}
 		} else {
-			maxAge = 1500 * time.Millisecond
+			if reactiveLive {
+				maxAge = 30 * time.Second
+			} else {
+				maxAge = 1500 * time.Millisecond
+			}
 			scanTicker.Reset(5000 * time.Millisecond)
 		}
 	}
@@ -343,7 +351,11 @@ func (w *Watcher) run(ctx context.Context) {
 			}
 			lastReactiveScan = time.Now()
 			// Reactive summary stream already updated allTrajectories in-place; read cached snapshot without forcing extra RPC.
-			adjustScanCadence(w.scanOnceWithMaxAge(1500 * time.Millisecond))
+			reactiveMaxAge := 1500 * time.Millisecond
+			if w.proxy.IsReactiveSummariesLive() {
+				reactiveMaxAge = 15 * time.Second
+			}
+			adjustScanCadence(w.scanOnceWithMaxAge(reactiveMaxAge))
 		case <-scanTicker.C:
 			adjustScanCadence(w.scanOnceWithMaxAge(maxAge))
 		}
@@ -401,7 +413,7 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 		return 0
 	}
 
-	summaries, runningSubagents, err := w.proxy.FetchRawCascadeSummariesWithMaxAge(summaryMaxAge)
+	summaries, runningSubagents, err := w.proxy.FetchWatcherSummariesWithMaxAge(summaryMaxAge)
 	if err != nil {
 		return 0
 	}
@@ -418,9 +430,10 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 	if !w.hasInitialSync {
 		var deferred []func()
 		for id, s := range summaries {
-			status, _ := s["status"].(string)
-			steps := extractStepCount(s["stepCount"])
-			title := extractTitle(s)
+			status := s.Status
+			steps := s.StepCount
+			title := extractWatcherTitle(s)
+			archived := proxy.IsCascadeArchivedFlag(id, s.Archived)
 
 			w.knownSessions[id] = &sessionTrackingState{
 				lastStatus:  status,
@@ -430,10 +443,10 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 			}
 
 			// Pre-mark completed sessions in dedup cache
-			if status != "CASCADE_RUN_STATUS_RUNNING" || proxy.IsCascadeArchived(id, s) {
+			if status != "CASCADE_RUN_STATUS_RUNNING" || archived {
 				w.notifier.Dedup().Record(fmt.Sprintf("done:%s:%d", id, steps))
 				// If a session finished or was archived while the gateway was restarting, reconcile any leftover Live Activity state.
-				if proxy.IsCascadeArchived(id, s) {
+				if archived {
 					if la := w.notifier.LiveActivity(); la != nil && la.HasStateForCascade(id) {
 						cid, dTitle, st := id, title, steps
 						deferred = append(deferred, func() {
@@ -496,12 +509,12 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 
 	// 2. Pass 1: fast state scan & collect active/transitioning sessions requiring detail fetch
 	for id, s := range summaries {
-		status, _ := s["status"].(string)
-		steps := extractStepCount(s["stepCount"])
-		title := extractTitle(s)
+		status := s.Status
+		steps := s.StepCount
+		title := extractWatcherTitle(s)
 		hasSubagent := runningSubagents[id]
 
-		if proxy.IsCascadeArchived(id, s) {
+		if proxy.IsCascadeArchivedFlag(id, s.Archived) {
 			w.mu.Lock()
 			prev, exists := w.knownSessions[id]
 			if !exists {
@@ -1121,32 +1134,14 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 	return runningCount
 }
 
-func extractStepCount(v interface{}) int {
-	if v == nil {
-		return 0
-	}
-	switch n := v.(type) {
-	case int:
-		return n
-	case float64:
-		return int(n)
-	case int64:
-		return int(n)
-	default:
-		return 0
-	}
-}
-
-func extractTitle(s map[string]interface{}) string {
-	if ann, ok := s["annotations"].(map[string]interface{}); ok {
-		if t, ok := ann["title"].(string); ok && strings.TrimSpace(t) != "" {
-			if clean := proxy.SanitizeTitle(t); clean != "" {
-				return clean
-			}
+func extractWatcherTitle(s proxy.WatcherSummary) string {
+	if s.Title != "" {
+		if clean := proxy.SanitizeTitle(s.Title); clean != "" {
+			return clean
 		}
 	}
-	if sm, ok := s["summary"].(string); ok && strings.TrimSpace(sm) != "" {
-		if clean := proxy.SanitizeTitle(sm); clean != "" {
+	if s.Summary != "" {
+		if clean := proxy.SanitizeTitle(s.Summary); clean != "" {
 			return clean
 		}
 	}

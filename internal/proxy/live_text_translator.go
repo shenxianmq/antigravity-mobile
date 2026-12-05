@@ -874,6 +874,9 @@ func (p *Proxy) scheduleStepPlanTranslationBatch(cascadeID string, items []strin
 			}
 			if err != nil {
 				lastCallErr = err
+				if errors.Is(err, errCustomAIAssistCircuitOpen) {
+					break
+				}
 				continue
 			}
 			extractBatch(rawResp, chunkIdx)
@@ -881,27 +884,29 @@ func (p *Proxy) scheduleStepPlanTranslationBatch(cascadeID string, items []strin
 
 		if len(accepted) == 0 && lastCallErr != nil {
 			slog.Debug("[LiveTextTranslate] step batch failed", "cascade_id", shortCascadeID(cascadeID), "count", len(toTranslate), "err", lastCallErr)
-			engMode, prov, mdl := p.activeAIAssistEngineLogMeta(usedModel)
-			var errSamples []TranslationLogSample
-			for i := 0; i < len(toTranslate) && i < translationLogMaxSamples; i++ {
-				errSamples = append(errSamples, TranslationLogSample{Source: toTranslate[i]})
+			if !errors.Is(lastCallErr, errCustomAIAssistCircuitOpen) {
+				engMode, prov, mdl := p.activeAIAssistEngineLogMeta(usedModel)
+				var errSamples []TranslationLogSample
+				for i := 0; i < len(toTranslate) && i < translationLogMaxSamples; i++ {
+					errSamples = append(errSamples, TranslationLogSample{Source: toTranslate[i]})
+				}
+				p.recordTranslationLog(TranslationLogEntry{
+					Client:     "gateway",
+					Module:     "gateway.step_plan_live",
+					Category:   "step_plan",
+					Kind:       liveTextKindStep,
+					CascadeID:  cascadeID,
+					TargetLang: targetLang,
+					EngineMode: engMode,
+					Provider:   prov,
+					Model:      mdl,
+					Status:     "error",
+					Requested:  len(toTranslate),
+					DurationMs: time.Since(startedAt).Milliseconds(),
+					Error:      lastCallErr.Error(),
+					Samples:    errSamples,
+				})
 			}
-			p.recordTranslationLog(TranslationLogEntry{
-				Client:     "gateway",
-				Module:     "gateway.step_plan_live",
-				Category:   "step_plan",
-				Kind:       liveTextKindStep,
-				CascadeID:  cascadeID,
-				TargetLang: targetLang,
-				EngineMode: engMode,
-				Provider:   prov,
-				Model:      mdl,
-				Status:     "error",
-				Requested:  len(toTranslate),
-				DurationMs: time.Since(startedAt).Milliseconds(),
-				Error:      lastCallErr.Error(),
-				Samples:    errSamples,
-			})
 			lt.mu.Lock()
 			backoffUntil := time.Now().Add(liveTextFailBackoff)
 			for _, k := range toKeys {

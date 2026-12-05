@@ -4,14 +4,18 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
+	"syscall"
 	"time"
 
 	"antigravity-mobile/internal/i18n"
@@ -435,7 +439,7 @@ func (p *Proxy) TestAIAssistConnectionForLang(ctx context.Context, reqHost strin
 			return "", AIAssistModelInfo{Name: displayName}, fmt.Errorf("%s", i18n.T5For(lang, "该域名尚未保存 API Key，请先填写有效的 API Key", "此網域尚未儲存 API Key，請先填寫有效的 API Key", "No saved API key for this host. Please enter a valid API key", "このホストの API Key が未保存です。有効な API Key を入力してください", "Bu ana bilgisayar için kayıtlı API Key yok. Lütfen geçerli bir API Key girin"))
 		}
 	}
-	return p.CallLSModelResponse(ctx, "Reply with the single word OK.", nil)
+	return p.CallLSModelResponse(withBypassCustomAIAssistCircuit(ctx), "Reply with the single word OK.", nil)
 }
 
 func (p *Proxy) TestNextPromptConnectionForLang(ctx context.Context, reqHost string, lang string) (string, AIAssistModelInfo, error) {
@@ -457,7 +461,7 @@ func (p *Proxy) TestNextPromptConnectionForLang(ctx context.Context, reqHost str
 			return "", AIAssistModelInfo{Name: displayName}, fmt.Errorf("%s", i18n.T5For(lang, "该域名尚未保存 API Key，请先填写有效的 API Key", "此網域尚未儲存 API Key，請先填寫有效的 API Key", "No saved API key for this host. Please enter a valid API key", "このホストの API Key が未保存です。有効な API Key を入力してください", "Bu alan adı için kayıtlı API anahtarı yok. Lütfen geçerli bir API anahtarı girin"))
 		}
 	}
-	return p.CallNextPromptModelResponse(ctx, "Reply with the single word OK.")
+	return p.CallNextPromptModelResponse(withBypassCustomAIAssistCircuit(ctx), "Reply with the single word OK.")
 }
 
 func (p *Proxy) callBuiltinLSModelResponse(ctx context.Context, prompt string, modelOverride *AIAssistModelInfo) (string, AIAssistModelInfo, error) {
@@ -538,6 +542,9 @@ func (p *Proxy) CallLSModelResponse(ctx context.Context, prompt string, modelOve
 			}
 			reply, err := callCustomAIAssistEndpoint(ctx, mode, apiKey, baseURL, modelID, prompt)
 			if err != nil {
+				if errors.Is(err, errCustomAIAssistCircuitOpen) {
+					return "", customInfo, err
+				}
 				return "", customInfo, fmt.Errorf("%s", redactCustomAIAssistError(err, apiKey))
 			}
 			return strings.TrimSpace(reply), customInfo, nil
@@ -584,6 +591,9 @@ func (p *Proxy) CallNextPromptModelResponse(ctx context.Context, prompt string) 
 	}
 	reply, err := callCustomAIAssistEndpoint(ctx, mode, apiKey, baseURL, modelID, prompt)
 	if err != nil {
+		if errors.Is(err, errCustomAIAssistCircuitOpen) {
+			return "", customInfo, err
+		}
 		return "", customInfo, fmt.Errorf("%s", redactCustomAIAssistError(err, apiKey))
 	}
 	return strings.TrimSpace(reply), customInfo, nil
@@ -712,7 +722,136 @@ func extractOpenAIMessageText(raw json.RawMessage) string {
 	return ""
 }
 
+type customAIAssistCircuitBypassKey struct{}
+
+func withBypassCustomAIAssistCircuit(ctx context.Context) context.Context {
+	return context.WithValue(ctx, customAIAssistCircuitBypassKey{}, true)
+}
+
+func bypassCustomAIAssistCircuit(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	v, _ := ctx.Value(customAIAssistCircuitBypassKey{}).(bool)
+	return v
+}
+
+type customEndpointCircuitState struct {
+	consecutiveFailures int
+	openUntil           time.Time
+}
+
+var (
+	errCustomAIAssistCircuitOpen   = errors.New("custom AI Assist endpoint in temporary cooldown")
+	customAIAssistCircuitCooldown  = 45 * time.Second
+	customAIAssistCircuitThreshold = 2
+
+	customAIAssistCircuitMu     sync.Mutex
+	customAIAssistCircuitStates = make(map[string]*customEndpointCircuitState)
+)
+
+func resetCustomAIAssistCircuitBreaker() {
+	customAIAssistCircuitMu.Lock()
+	clear(customAIAssistCircuitStates)
+	customAIAssistCircuitMu.Unlock()
+}
+
+func customAIAssistCircuitKey(mode, baseURL, modelID string) string {
+	return strings.TrimSpace(mode) + "|" + strings.TrimRight(strings.TrimSpace(baseURL), "/") + "|" + strings.TrimSpace(modelID)
+}
+
+func checkCustomAIAssistCircuit(key string) (time.Duration, bool) {
+	now := time.Now()
+	customAIAssistCircuitMu.Lock()
+	defer customAIAssistCircuitMu.Unlock()
+	st := customAIAssistCircuitStates[key]
+	if st == nil || !now.Before(st.openUntil) {
+		return 0, false
+	}
+	return time.Until(st.openUntil), true
+}
+
+func recordCustomAIAssistSuccess(key string) {
+	customAIAssistCircuitMu.Lock()
+	delete(customAIAssistCircuitStates, key)
+	customAIAssistCircuitMu.Unlock()
+}
+
+func recordCustomAIAssistUnavailable(key, baseURL, modelID string, err error) {
+	now := time.Now()
+	customAIAssistCircuitMu.Lock()
+	st := customAIAssistCircuitStates[key]
+	if st == nil {
+		st = &customEndpointCircuitState{}
+		customAIAssistCircuitStates[key] = st
+	}
+	if !st.openUntil.IsZero() && !now.Before(st.openUntil) {
+		st.openUntil = time.Time{}
+	}
+	st.consecutiveFailures++
+	enteredCooldown := false
+	if st.consecutiveFailures >= customAIAssistCircuitThreshold {
+		st.openUntil = now.Add(customAIAssistCircuitCooldown)
+		enteredCooldown = true
+	}
+	fails := st.consecutiveFailures
+	cooldown := customAIAssistCircuitCooldown
+	customAIAssistCircuitMu.Unlock()
+
+	if enteredCooldown {
+		slog.Warn("[AIAssist] Custom endpoint entered temporary cooldown after repeated unavailable responses",
+			"baseURL", strings.TrimSpace(baseURL),
+			"model", strings.TrimSpace(modelID),
+			"failures", fails,
+			"cooldown", cooldown.String(),
+			"err", err,
+		)
+	}
+}
+
+func isCustomEndpointUnavailableErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, syscall.ECONNREFUSED) {
+		return true
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		return true
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "HTTP 502:") ||
+		strings.Contains(msg, "HTTP 503:") ||
+		strings.Contains(msg, "HTTP 504:") ||
+		strings.Contains(strings.ToLower(msg), "connection refused")
+}
+
 func callCustomAIAssistEndpoint(ctx context.Context, mode, apiKey, baseURL, modelID, prompt string) (string, error) {
+	circuitKey := customAIAssistCircuitKey(mode, baseURL, modelID)
+	bypass := bypassCustomAIAssistCircuit(ctx)
+	if !bypass {
+		if remaining, open := checkCustomAIAssistCircuit(circuitKey); open {
+			secs := int((remaining + time.Second - 1) / time.Second)
+			if secs < 1 {
+				secs = 1
+			}
+			return "", fmt.Errorf("%w (retry in %ds)", errCustomAIAssistCircuitOpen, secs)
+		}
+	}
+
+	reply, err := callCustomAIAssistEndpointRaw(ctx, mode, apiKey, baseURL, modelID, prompt)
+	if err == nil {
+		recordCustomAIAssistSuccess(circuitKey)
+		return reply, nil
+	}
+	if !bypass && (ctx == nil || ctx.Err() == nil) && isCustomEndpointUnavailableErr(err) {
+		recordCustomAIAssistUnavailable(circuitKey, baseURL, modelID, err)
+	}
+	return "", err
+}
+
+func callCustomAIAssistEndpointRaw(ctx context.Context, mode, apiKey, baseURL, modelID, prompt string) (string, error) {
 	maxTokens := desiredAIAssistMaxTokens(prompt)
 
 	switch mode {
