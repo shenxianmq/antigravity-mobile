@@ -4,6 +4,10 @@
   <a href="README.md">简体中文</a> &nbsp;|&nbsp; <a href="README_ZH_HANT.md">繁體中文</a> &nbsp;|&nbsp; <a href="README_EN.md">English</a> &nbsp;|&nbsp; <a href="README_JA.md">日本語</a> &nbsp;|&nbsp; <b>Türkçe</b>
 </p>
 
+> [!TIP]
+> 🤖 **Android Google Play Kapalı Test Başvuruları Açık — Resmi Yayına Destek Olun!**  
+> Google Play politikası gereği herkese açık yayın için en az **12 test kullanıcısının 14 gün kesintisiz testte kalması** gerekiyor. Resmi sitemizden 30 saniyede 1–5 Google Play e-posta adresinizi gizlice iletin (yalnızca yönetici görür, aynı tarayıcıdan düzenlenebilir; Play paketi `com.ghsaimo.multigravity`, GitHub APK `com.antigravity.mobile` ile yan yana çalışır) 👉 **[multigravity.app Üzerinden Google Play Beta’ya Katıl](https://multigravity.app/play-beta?lang=tr)**
+
 > **Google Antigravity AI Agent için Uçtan Uca Mobil ve Uzak Yardımcı Uygulama.**  
 > iPhone, iPhone Duo, iPad, Android veya mobil tarayıcınızdan her zaman, her yerde gerçek zamanlı sohbetler, karar onayları, çoklu ajan (multi-agent) iş akışları, bağlam doluluk göstergeleri ve kota takibi.  
 > 🔒 **Resmi Yerel ConnectRPC Köprüsü · Sıfır Kimlik Bilgisi Çıkarımı**: Yerel Go gateway'i, kendi makinenizde çalışan resmi Antigravity çalışma zamanıyla doğrudan yerel **ConnectRPC** üzerinden haberleşir — **Google OAuth token'larını asla çıkarmaz ve API proxy'si olarak çalışmaz**. Relay hatları `mgy-e2ee-v1` sıfır bilgi (zero-knowledge) E2EE şifrelemesini zorunlu kılar; isteğe bağlı yedek hesap kota kontrolleri ise arka plan yoklaması olmadan yalnızca talep üzerine tembel yükleme (lazy-load) ile çalışır.  
@@ -29,13 +33,13 @@
 </p>
 
 <p align="center">
-  🌐 <b>Web Sitesi</b>: <a href="https://multigravity.app/">multigravity.app</a> &nbsp;·&nbsp; 🍎 <b>App Store</b>: <a href="https://apps.apple.com/app/id6835508934">iOS için İndir</a> &nbsp;·&nbsp; 🧪 <b>TestFlight</b>: <a href="https://testflight.apple.com/join/YM7f4aSK">Herkese Açık Beta</a> &nbsp;·&nbsp; 📦 <a href="https://github.com/GHSaiMo/antigravity-mobile/releases/latest">Son Sürüm v1.3.1</a> &nbsp;·&nbsp; 𝕏 <a href="https://x.com/MultigravityApp">@MultigravityApp</a> &nbsp;·&nbsp; ✈️ <a href="https://t.me/mgyapp">Telegram</a> &nbsp;·&nbsp; 💬 <a href="#wechat-group">WeChat Grubu</a> &nbsp;·&nbsp; ☕ <a href="#sponsor">Destek Ol</a>
+  🌐 <b>Web Sitesi</b>: <a href="https://multigravity.app/">multigravity.app</a> &nbsp;·&nbsp; 🍎 <b>App Store</b>: <a href="https://apps.apple.com/app/id6835508934">iOS için İndir</a> &nbsp;·&nbsp; 🧪 <b>TestFlight</b>: <a href="https://testflight.apple.com/join/YM7f4aSK">Herkese Açık Beta</a> &nbsp;·&nbsp; 📦 <a href="https://github.com/GHSaiMo/antigravity-mobile/releases/latest">Son Sürüm v1.3.2</a> &nbsp;·&nbsp; 𝕏 <a href="https://x.com/MultigravityApp">@MultigravityApp</a> &nbsp;·&nbsp; ✈️ <a href="https://t.me/mgyapp">Telegram</a> &nbsp;·&nbsp; 💬 <a href="#wechat-group">WeChat Grubu</a> &nbsp;·&nbsp; ☕ <a href="#sponsor">Destek Ol</a>
 </p>
 
 > 🎉 **iOS için Multigravity artık Apple App Store'da resmi olarak yayında!**  
 > Manuel derleme veya kendi kendine imzalama gerektirmez. Doğrudan **[App Store](https://apps.apple.com/app/id6835508934)** üzerinden indirin (ABD dahil 174 ülke ve bölgede kullanılabilir; kurulum gerektirmeyen dahili **çevrimdışı Demo Modu** içerir) veya en yeni önizleme sürümleri için **[TestFlight Herkese Açık Beta](https://testflight.apple.com/join/YM7f4aSK)** programına katılın.
 
-https://github.com/user-attachments/assets/37360cde-3875-45bf-947e-7774e800094c
+https://github.com/user-attachments/assets/7d85bf25-4ec9-4f4e-896e-d8b48c816ea6
 
 ---
 
@@ -81,8 +85,8 @@ irm https://ghfast.top/https://raw.githubusercontent.com/GHSaiMo/antigravity-mob
 </details>
 
 ### 2. Mobil / Web İstemcisini Kurun veya Açın
-- **iOS**: 🎉 Apple App Store'da resmi olarak yayında! Tek dokunuşla **[App Store](https://apps.apple.com/app/id6835508934)** üzerinden yükleyin (yerel **Türkçe / English / 简体中文 / 繁體中文 / 日本語** arayüz), **[TestFlight Herkese Açık Beta](https://testflight.apple.com/join/YM7f4aSK)** programına katılın ya da [GitHub Releases](https://github.com/GHSaiMo/antigravity-mobile/releases/latest) sayfasından `Multigravity-v1.3.1-unsigned.ipa` dosyasını sideload edin (kaynak koddan derlemek için bkz. [iOS Yerel Derleme ve Cihaz Hata Ayıklama Rehberi](docs/ios_build_guide_tr.md)).
-- **Android**: [GitHub Releases](https://github.com/GHSaiMo/antigravity-mobile/releases/latest) sayfasından `Multigravity-v1.3.1.apk` dosyasını doğrudan indirin (özel release anahtar depomuzla imzalıdır; **Ayarlar → Hakkında → Sürüm** altında SHA-256 doğrulamalı uygulama içi güncellemeleri ve [Obtainium](https://github.com/ImranR98/Obtainium) takibini destekler; mevcut `v1.2.7`–`v1.3.0` kullanıcıları doğrudan üzerine kurabilir, `v1.2.6` ve öncesi kullanıcıların tek seferlik eski sürümü kaldırması gerekir).
+- **iOS**: 🎉 Apple App Store'da resmi olarak yayında! Tek dokunuşla **[App Store](https://apps.apple.com/app/id6835508934)** üzerinden yükleyin (yerel **Türkçe / English / 简体中文 / 繁體中文 / 日本語** arayüz), **[TestFlight Herkese Açık Beta](https://testflight.apple.com/join/YM7f4aSK)** programına katılın ya da [GitHub Releases](https://github.com/GHSaiMo/antigravity-mobile/releases/latest) sayfasından `Multigravity-v1.3.2-unsigned.ipa` dosyasını sideload edin (kaynak koddan derlemek için bkz. [iOS Yerel Derleme ve Cihaz Hata Ayıklama Rehberi](docs/ios_build_guide_tr.md)).
+- **Android**: [GitHub Releases](https://github.com/GHSaiMo/antigravity-mobile/releases/latest) sayfasından `Multigravity-v1.3.2.apk` dosyasını doğrudan indirin (özel release anahtar depomuzla imzalıdır; **Ayarlar → Hakkında → Sürüm** altında SHA-256 doğrulamalı uygulama içi güncellemeleri ve [Obtainium](https://github.com/ImranR98/Obtainium) takibini destekler; mevcut `v1.2.7`–`v1.3.1` kullanıcıları doğrudan üzerine kurabilir, `v1.2.6` ve öncesi kullanıcıların tek seferlik eski sürümü kaldırması gerekir).
 - **PC Masaüstü Web / Mobil PWA**: Uygulama kurulumu gerekmez. `mgy` konsolunda gösterilen kalıcı özel alt alan adınızı (`https://<8hex>.multigravity.app`) açarak PC'de tam **Masaüstü Çalışma Alanını (PWA olmayan)** kullanabilir veya mobil PWA'yı (`/?view=pwa`) Ana Ekranınıza ekleyebilirsiniz — tamamen E2EE korumalıdır ve yeniden eşleştirme gerekmeden düğüm değişikliklerini otomatik izler.
 
 ### 3. Başlatın ve QR Kodu Tarayarak Eşleştirin
@@ -194,7 +198,7 @@ Mobil İstemciler (iOS / Android / PWA) ──[LAN / Tailscale / Sıfır Bilgi E
 mgy                  # Gateway'i ön planda başlatır ve eşleştirme QR kodunu yazdırır (Türkçe için: mgy --lang tr)
 mgy service install  # Yerel otomatik başlayan arka plan servisini kaydeder (Windows Task Scheduler / macOS launchd / Linux systemd)
 mgy service status   # Servis durumunu ve günlükleri inceler (start / stop / restart / logs -f / uninstall destekler)
-mgy update           # mgy gateway güncellemelerini denetler ve uygular (belirli sürüm destekler, örn. mgy update v1.3.1)
+mgy update           # mgy gateway güncellemelerini denetler ve uygular (belirli sürüm destekler, örn. mgy update v1.3.2)
 mgy pair             # Yeni eşleştirme QR kodu üretir (-copy / -uri / 6 karakterli Hub kodu için -hub destekler)
 mgy hub              # Çoklu makine Hub'ını başlatır (LAN üzerindeki mgy makinelerini otomatik tarar; -headless destekler)
 mgy hub pair <ad>    # Keşfedilen bir LAN mgy makinesini 6 karakterli onay koduyla eşleştirir
@@ -283,22 +287,26 @@ Hata bildirimleri, özellik istekleri, tartışmalar ve sürüm duyuruları içi
 <a id="sponsor"></a>
 ## ☕ Destek ve Sponsorluk
 
-**Multigravity** tamamen ücretsiz, açık kaynaklı, reklamsızdır ve temel özelliklerde hiçbir ödeme duvarı yoktur. Günlük iş akışınızda size zaman kazandırıyorsa **Afdian** üzerinden projeye destek olabilirsiniz (WeChat Pay, Alipay ve tek seferlik/aylık özel tutarları destekler) — tüm destekler doğrudan süregelen altyapı giderlerini karşılamak için kullanılır:
+**Multigravity** tamamen ücretsiz, açık kaynaklı, reklamsızdır ve temel özelliklerde hiçbir ödeme duvarı yoktur. Günlük iş akışınızda size zaman kazandırıyorsa **Ko-fi** (PayPal / Visa / Mastercard, %0 platform komisyonu) veya **Afdian** (WeChat Pay / Alipay) üzerinden projeye destek olabilirsiniz — tüm destekler doğrudan süregelen altyapı giderlerini karşılamak için kullanılır:
 
-- 🌐 **9 bölgeli sıfır bilgi relay havuzu (`mgy-relay`)** ve VPS bant genişliği
+- 🌐 **Küresel çok bölgeli sıfır bilgi relay havuzu (`mgy-relay`)** ve VPS bant genişliği
 - 🔔 **APNs / anlık bildirim relay'i**, Cloudflare altyapısı ve web sitesi alan adı barındırması
 - 🍎 **Apple Developer Program yıllık üyeliği** (resmi iOS App Store ve TestFlight dağıtımı için)
 
 <p align="center">
-  <img src="images/wechat_sponsor.jpg" alt="WeChat Sponsorluk QR Kodu" width="240" />
-</p>
-
-<p align="center">
+  <a href="https://ko-fi.com/multigravity">
+    <img src="https://img.shields.io/badge/Ko--fi-Support_Multigravity-0D9488?style=for-the-badge&logo=ko-fi&logoColor=white" alt="Ko-fi üzerinden Multigravity'ye destek ol" />
+  </a>
+  &nbsp;
   <a href="https://afdian.com/a/multigravity">
     <img src="https://img.shields.io/badge/Afdian-Sponsor_Multigravity-5E5CE6?style=for-the-badge" alt="Afdian üzerinden Multigravity'ye destek ol" />
   </a>
   <br />
-  <a href="https://afdian.com/a/multigravity">https://afdian.com/a/multigravity</a>
+  <a href="https://ko-fi.com/multigravity">https://ko-fi.com/multigravity</a> &nbsp;·&nbsp; <a href="https://afdian.com/a/multigravity">https://afdian.com/a/multigravity</a>
+</p>
+
+<p align="center">
+  <img src="images/wechat_sponsor.jpg" alt="WeChat Sponsorluk QR Kodu" width="240" />
 </p>
 
 ---

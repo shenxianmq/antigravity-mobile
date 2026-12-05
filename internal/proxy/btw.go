@@ -663,9 +663,9 @@ func formatBtwPromptForLang(question, quote, lang string) string {
 	}
 	quoted := strings.Join(lines, "\n")
 	if q == "" {
-		return i18n.T5For(l, "请解释以下内容：\n", "請解釋以下內容：\n", "Please explain the following:\n", "以下の内容を説明してください：\n", "Lütfen aşağıdakini açıklayın:\n") + quoted
+		return i18n.T8For(l, "请解释以下内容：\n", "請解釋以下內容：\n", "Please explain the following:\n", "以下の内容を説明してください：\n", "Lütfen aşağıdakini açıklayın:\n", "Vui lòng giải thích nội dung sau:\n", "다음 내용을 설명해 주세요:\n", "Por favor, explique o seguinte:\n") + quoted
 	}
-	return i18n.T5For(l, "关于以下内容：\n", "關於以下內容：\n", "Regarding the following:\n", "以下の内容について：\n", "Aşağıdaki hakkında:\n") + quoted + "\n\n" + q
+	return i18n.T8For(l, "关于以下内容：\n", "關於以下內容：\n", "Regarding the following:\n", "以下の内容について：\n", "Aşağıdaki hakkında:\n", "Về nội dung sau:\n", "다음 내용에 대해:\n", "Sobre o seguinte:\n") + quoted + "\n\n" + q
 }
 
 func formatBtwInsertText(cascadeID, title, question, answer string) string {
@@ -808,11 +808,13 @@ func (p *Proxy) handleBtwStart(w http.ResponseWriter, r *http.Request) {
 
 	startRaw, code, err := p.callUpstreamRPC(r.Context(), "StartCascade", startPayload)
 	if err != nil {
+		cleanupStagedMediaPaths(msgMap)
 		annotateUpstreamErrorHeader(w.Header(), code, []byte(err.Error()))
 		writeRPCError(w, code, err.Error())
 		return
 	}
 	if code != http.StatusOK {
+		cleanupStagedMediaPaths(msgMap)
 		annotateUpstreamErrorHeader(w.Header(), code, startRaw)
 		writeRPCError(w, code, strings.TrimSpace(string(startRaw)))
 		return
@@ -821,6 +823,7 @@ func (p *Proxy) handleBtwStart(w http.ResponseWriter, r *http.Request) {
 		CascadeID string `json:"cascadeId"`
 	}
 	if err := json.Unmarshal(startRaw, &startRes); err != nil || strings.TrimSpace(startRes.CascadeID) == "" {
+		cleanupStagedMediaPaths(msgMap)
 		annotateUpstreamErrorHeader(w.Header(), http.StatusBadGateway, nil)
 		writeRPCError(w, http.StatusBadGateway, "upstream StartCascade returned empty cascadeId")
 		return
@@ -871,7 +874,13 @@ func (p *Proxy) handleBtwStart(w http.ResponseWriter, r *http.Request) {
 		applyOrchestratorAgentSpec(msgMap, cfgObj)
 	}
 
-	sendRaw, sendCode, sendErr := p.callUpstreamRPC(r.Context(), "SendUserCascadeMessage", msgMap)
+	if r.Context().Err() != nil {
+		cleanupStagedMediaPaths(msgMap)
+		return
+	}
+	sendCtx, sendCancel := context.WithTimeout(context.WithoutCancel(r.Context()), sendUserCascadeUpstreamTimeout)
+	defer sendCancel()
+	sendRaw, sendCode, sendErr := p.callUpstreamRPCLong(sendCtx, "SendUserCascadeMessage", msgMap)
 	if sendErr != nil {
 		annotateUpstreamErrorHeader(w.Header(), sendCode, []byte(sendErr.Error()))
 		writeRPCError(w, sendCode, sendErr.Error())
@@ -1064,7 +1073,13 @@ func (p *Proxy) handleBtwReply(w http.ResponseWriter, r *http.Request) {
 		applyOrchestratorAgentSpec(msgMap, cfgObj)
 	}
 
-	sendRaw, sendCode, sendErr := p.callUpstreamRPC(r.Context(), "SendUserCascadeMessage", msgMap)
+	if r.Context().Err() != nil {
+		cleanupStagedMediaPaths(msgMap)
+		return
+	}
+	replySendCtx, replySendCancel := context.WithTimeout(context.WithoutCancel(r.Context()), sendUserCascadeUpstreamTimeout)
+	defer replySendCancel()
+	sendRaw, sendCode, sendErr := p.callUpstreamRPCLong(replySendCtx, "SendUserCascadeMessage", msgMap)
 	if sendErr != nil {
 		annotateUpstreamErrorHeader(w.Header(), sendCode, []byte(sendErr.Error()))
 		writeRPCError(w, sendCode, sendErr.Error())
@@ -1312,16 +1327,43 @@ func (p *Proxy) buildSideQuestionCards(ctx context.Context, parentID string, all
 }
 
 func (p *Proxy) buildSideQuestionCardsForLang(ctx context.Context, parentID string, allMessages []CascadeMessageItem, port int, token string, lang string) []SideQuestionCardItem {
+	return p.buildSideQuestionCardsForLangWithHydrate(ctx, parentID, allMessages, port, token, lang, true)
+}
+
+func (p *Proxy) buildSideQuestionCardsForLangFast(parentID string, allMessages []CascadeMessageItem, lang string) ([]SideQuestionCardItem, bool) {
+	if parentID == "" {
+		return nil, false
+	}
+	tracked := defaultBtwTracker.listForParent(parentID)
+	if len(tracked) == 0 {
+		return nil, true
+	}
+	return formatSideQuestionCards(parentID, tracked, allMessages, lang), true
+}
+
+func (p *Proxy) buildSideQuestionCardsForLangWithHydrate(ctx context.Context, parentID string, allMessages []CascadeMessageItem, port int, token string, lang string, hydrate bool) []SideQuestionCardItem {
 	if parentID == "" {
 		return nil
 	}
-	entries := p.collectSideQuestionEntries(ctx, parentID, port, token)
+	var entries []BtwSideQuestionEntry
+	if hydrate {
+		entries = p.collectSideQuestionEntries(ctx, parentID, port, token)
+	} else {
+		entries = defaultBtwTracker.listForParent(parentID)
+	}
+	return formatSideQuestionCards(parentID, entries, allMessages, lang)
+}
+
+func formatSideQuestionCards(parentID string, entries []BtwSideQuestionEntry, allMessages []CascadeMessageItem, lang string) []SideQuestionCardItem {
 	if len(entries) == 0 {
 		return nil
 	}
 	defaultTitle := defaultSideQuestionTitleForLang(lang)
 	out := make([]SideQuestionCardItem, 0, len(entries))
 	for _, e := range entries {
+		if IsDeletedCascade(e.CascadeID) {
+			continue
+		}
 		forkIdx := -1
 		if e.ForkStepIndex != nil {
 			forkIdx = *e.ForkStepIndex
@@ -1358,11 +1400,11 @@ func (p *Proxy) buildSideQuestionCardsForLang(ctx context.Context, parentID stri
 
 func isDefaultSideQuestionTitle(title string) bool {
 	t := strings.TrimSpace(title)
-	return t == "" || t == "旁路快问" || t == "旁路快問" || t == "サイド質問" || t == "Yan soru" || t == "Yan Soru" || strings.EqualFold(t, "Side question")
+	return t == "" || t == "旁路提问" || t == "旁路提問" || t == "旁路快问" || t == "旁路快問" || t == "サイド質問" || t == "Yan soru" || t == "Yan Soru" || t == "Hỏi nhanh nhánh phụ" || t == "사이드 질문" || t == "Pergunta paralela" || strings.EqualFold(t, "Side question")
 }
 
 func defaultSideQuestionTitleForLang(lang string) string {
-	return i18n.T5For(i18n.ResolveLang(lang), "旁路快问", "旁路快問", "Side question", "サイド質問", "Yan soru")
+	return i18n.T8For(i18n.ResolveLang(lang), "旁路提问", "旁路提問", "Side question", "サイド質問", "Yan soru", "Hỏi nhanh nhánh phụ", "사이드 질문", "Pergunta paralela")
 }
 func resolveSideQuestionAnchorMessageID(allMessages []CascadeMessageItem, forkStepIndex int) string {
 	if len(allMessages) == 0 {

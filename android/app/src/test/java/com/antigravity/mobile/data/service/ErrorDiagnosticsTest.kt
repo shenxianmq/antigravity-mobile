@@ -104,6 +104,26 @@ class ErrorDiagnosticsTest {
     fun `413 maps to PAYLOAD_TOO_LARGE`() {
         val guide = ErrorDiagnostics.diagnose(413, "payload_too_large", "request body too large")
         assertEquals(ErrorCategory.PAYLOAD_TOO_LARGE, guide.category)
+        assertEquals("文件或请求体积超出上限", guide.title)
+    }
+
+    @Test
+    fun `413 relay_response_too_large shows dedicated shared-bandwidth relay limit guide`() {
+        val resp = fakeResponse(
+            413,
+            """{"error":"relay_response_too_large","message":"File exceeds the 64 MB relay limit."}""",
+            "relay_response_too_large"
+        )
+        val formatted = ErrorDiagnostics.formatHttpResponseError(resp)
+        val guide = ErrorDiagnostics.diagnose("下载文档失败: $formatted")
+        assertEquals(ErrorCategory.PAYLOAD_TOO_LARGE, guide.category)
+        assertEquals(ErrorSeverity.WARNING, guide.severity)
+        assertEquals("文件超过中继 64MB 限制", guide.title)
+        assertTrue(guide.summary.contains("免费中继节点带宽资源有限"))
+        assertEquals(3, guide.checks.size)
+        assertTrue(guide.checks[0].contains("局域网直连"))
+        assertTrue(guide.checks[1].contains("Tailscale"))
+        assertFalse(guide.checks[0].contains("图片数量"))
     }
 
     @Test
@@ -152,6 +172,26 @@ class ErrorDiagnosticsTest {
         val guide2 = ErrorDiagnostics.diagnose(403, "admin_policy_blocked", "Blocked by enterprise policy")
         assertEquals(ErrorCategory.REQUEST_REJECTED, guide2.category)
         assertEquals(ErrorSeverity.WARNING, guide2.severity)
+    }
+
+    @Test
+    fun `403 file access restricted does not map to AUTH_EXPIRED even on legacy gateway`() {
+        val legacyResp = fakeResponse(403, "access to file is restricted", null)
+        val formattedLegacy = ErrorDiagnostics.formatHttpResponseError(legacyResp)
+        val guideLegacy = ErrorDiagnostics.diagnose("下载文档失败: $formattedLegacy")
+        assertEquals(ErrorCategory.FILE_ACCESS_RESTRICTED, guideLegacy.category)
+        assertEquals(ErrorSeverity.WARNING, guideLegacy.severity)
+        assertFalse(guideLegacy.showsLinkDiagnostics)
+
+        val structuredResp = fakeResponse(403, "access to file is restricted", "file_access_restricted")
+        val formattedStructured = ErrorDiagnostics.formatHttpResponseError(structuredResp)
+        val guideStructured = ErrorDiagnostics.diagnose(formattedStructured)
+        assertEquals(ErrorCategory.FILE_ACCESS_RESTRICTED, guideStructured.category)
+
+        val report = ErrorDiagnostics.formatReport(guideStructured, emptyList())
+        assertTrue(report.contains("Category: file_access_restricted"))
+        assertTrue(report.contains("do NOT re-pair"))
+        assertFalse(report.contains("mgy pair"))
     }
 
     @Test

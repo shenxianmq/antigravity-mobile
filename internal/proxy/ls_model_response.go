@@ -3,6 +3,7 @@ package proxy
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -23,9 +24,10 @@ import (
 
 // AIAssistModelInfo describes the lightweight model used for stateless GetModelResponse calls.
 type AIAssistModelInfo struct {
-	ID   string `json:"id"`
-	Enum string `json:"enum"`
-	Name string `json:"name"`
+	ID          string `json:"id"`
+	Enum        string `json:"enum"`
+	Name        string `json:"name"`
+	ServedModel string `json:"servedModel,omitempty"`
 }
 
 // preferredAIAssistModels orders candidate lightweight models from fastest/cheapest to heavier fallback.
@@ -104,32 +106,32 @@ func (p *Proxy) validateAIAssistBaseURL(rawURL, reqHost string, lang string) err
 	}
 	u, err := url.Parse(trimmed)
 	if err != nil {
-		return fmt.Errorf("%s", i18n.T5For(lang, "Base URL 格式无效", "Base URL 格式無效", "Invalid Base URL format", "Base URL の形式が無効です", "Geçersiz Base URL biçimi"))
+		return fmt.Errorf("%s", i18n.T8For(lang, "Base URL 格式无效", "Base URL 格式無效", "Invalid Base URL format", "Base URL の形式が無効です", "Geçersiz Base URL biçimi", "Định dạng Base URL không hợp lệ", "유효하지 않은 Base URL 형식입니다", "Formato de Base URL inválido"))
 	}
 	scheme := strings.ToLower(u.Scheme)
 	if scheme != "http" && scheme != "https" {
-		return fmt.Errorf("%s", i18n.T5For(lang, "Base URL 仅支持 http 或 https 协议", "Base URL 僅支援 http 或 https 協定", "Base URL must use http or https", "Base URL は http または https のみ対応しています", "Base URL yalnızca http veya https kullanmalıdır"))
+		return fmt.Errorf("%s", i18n.T8For(lang, "Base URL 仅支持 http 或 https 协议", "Base URL 僅支援 http 或 https 協定", "Base URL must use http or https", "Base URL は http または https のみ対応しています", "Base URL yalnızca http veya https kullanmalıdır", "Base URL chỉ hỗ trợ giao thức http hoặc https", "Base URL은 http 또는 https 프로토콜만 지원합니다", "A Base URL deve usar o protocolo http ou https"))
 	}
 	if u.User != nil {
-		return fmt.Errorf("%s", i18n.T5For(lang, "Base URL 不允许内嵌用户名或密码", "Base URL 不允許內嵌使用者名稱或密碼", "Credentials must not be embedded in Base URL", "Base URL に認証情報を埋め込むことはできません", "Base URL içine kimlik bilgisi gömülemez"))
+		return fmt.Errorf("%s", i18n.T8For(lang, "Base URL 不允许内嵌用户名或密码", "Base URL 不允許內嵌使用者名稱或密碼", "Credentials must not be embedded in Base URL", "Base URL に認証情報を埋め込むことはできません", "Base URL içine kimlik bilgisi gömülemez", "Base URL không được chứa thông tin đăng nhập", "Base URL에는 사용자 이름이나 비밀번호를 포함할 수 없습니다", "Credenciais não podem ser incorporadas na Base URL"))
 	}
 	host := strings.ToLower(strings.TrimSpace(u.Hostname()))
 	if host == "" {
-		return fmt.Errorf("%s", i18n.T5For(lang, "Base URL 缺少主机名", "Base URL 缺少主機名稱", "Base URL is missing a host", "Base URL にホスト名がありません", "Base URL ana bilgisayar adı içermiyor"))
+		return fmt.Errorf("%s", i18n.T8For(lang, "Base URL 缺少主机名", "Base URL 缺少主機名稱", "Base URL is missing a host", "Base URL にホスト名がありません", "Base URL ana bilgisayar adı içermiyor", "Base URL thiếu tên máy chủ", "Base URL에 호스트 이름이 없습니다", "A Base URL não contém um nome de host"))
 	}
 	if strings.Contains(u.Path, "..") || strings.Contains(trimmed, ":generateContent") {
-		return fmt.Errorf("%s", i18n.T5For(lang, "Base URL 包含不受支持的路径片段", "Base URL 包含不受支援的路徑片段", "Base URL contains an unsupported path segment", "Base URL に無効なパスが含まれています", "Base URL desteklenmeyen bir yol parçası içeriyor"))
+		return fmt.Errorf("%s", i18n.T8For(lang, "Base URL 包含不受支持的路径片段", "Base URL 包含不受支援的路徑片段", "Base URL contains an unsupported path segment", "Base URL に無効なパスが含まれています", "Base URL desteklenmeyen bir yol parçası içeriyor", "Base URL chứa phân đoạn đường dẫn không được hỗ trợ", "Base URL에 지원되지 않는 경로 세그먼트가 포함되어 있습니다", "A Base URL contém um segmento de caminho não suportado"))
 	}
 	switch host {
 	case "metadata.google.internal", "metadata.goog", "metadata", "instance-data":
-		return fmt.Errorf("%s", i18n.T5For(lang, "出于安全限制，禁止访问云元数据地址", "出於安全限制，禁止存取雲端中繼資料位址", "Access to cloud metadata hosts is forbidden", "セキュリティ上の理由によりメタデータアドレスへのアクセスは禁止されています", "Bulut meta veri adreslerine erişim yasaktır"))
+		return fmt.Errorf("%s", i18n.T8For(lang, "出于安全限制，禁止访问云元数据地址", "出於安全限制，禁止存取雲端中繼資料位址", "Access to cloud metadata hosts is forbidden", "セキュリティ上の理由によりメタデータアドレスへのアクセスは禁止されています", "Bulut meta veri adreslerine erişim yasaktır", "Cấm truy cập máy chủ siêu dữ liệu đám mây", "보안상 클라우드 메타데이터 호스트 접근이 금지되어 있습니다", "O acesso a hosts de metadados de nuvem é proibido"))
 	}
 	if ip := net.ParseIP(host); ip != nil {
 		if ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() || ip.IsMulticast() {
-			return fmt.Errorf("%s", i18n.T5For(lang, "出于安全限制，禁止访问链路本地或保留 IP 地址", "出於安全限制，禁止存取連結本地或保留 IP 位址", "Access to link-local or reserved IP addresses is forbidden", "リンクローカルまたは予約済み IP へのアクセスは禁止されています", "Bağlantı yerel veya ayrılmış IP adreslerine erişim yasaktır"))
+			return fmt.Errorf("%s", i18n.T8For(lang, "出于安全限制，禁止访问链路本地或保留 IP 地址", "出於安全限制，禁止存取連結本地或保留 IP 位址", "Access to link-local or reserved IP addresses is forbidden", "リンクローカルまたは予約済み IP へのアクセスは禁止されています", "Bağlantı yerel veya ayrılmış IP adreslerine erişim yasaktır", "Cấm truy cập địa chỉ IP link-local hoặc địa chỉ dành riêng", "보안상 링크-로컬 또는 예약된 IP 주소 접근이 금지되어 있습니다", "O acesso a endereços IP link-local ou reservados é proibido"))
 		}
 		if ip4 := ip.To4(); ip4 != nil && ip4[0] == 169 && ip4[1] == 254 {
-			return fmt.Errorf("%s", i18n.T5For(lang, "出于安全限制，禁止访问云元数据地址 (169.254.x.x)", "出於安全限制，禁止存取雲端中繼資料位址 (169.254.x.x)", "Access to cloud metadata range (169.254.x.x) is forbidden", "クラウドメタデータ範囲 (169.254.x.x) へのアクセスは禁止されています", "Bulut meta veri aralığına (169.254.x.x) erişim yasaktır"))
+			return fmt.Errorf("%s", i18n.T8For(lang, "出于安全限制，禁止访问云元数据地址 (169.254.x.x)", "出於安全限制，禁止存取雲端中繼資料位址 (169.254.x.x)", "Access to cloud metadata range (169.254.x.x) is forbidden", "クラウドメタデータ範囲 (169.254.x.x) へのアクセスは禁止されています", "Bulut meta veri aralığına (169.254.x.x) erişim yasaktır", "Cấm truy cập dải địa chỉ siêu dữ liệu đám mây (169.254.x.x)", "보안상 클라우드 메타데이터 대역(169.254.x.x) 접근이 금지되어 있습니다", "O acesso à faixa de metadados de nuvem (169.254.x.x) é proibido"))
 		}
 	}
 
@@ -142,20 +144,20 @@ func (p *Proxy) validateAIAssistBaseURL(rawURL, reqHost string, lang string) err
 		if portStr := u.Port(); portStr != "" {
 			pn, perr := strconv.Atoi(portStr)
 			if perr != nil || pn <= 0 || pn > 65535 {
-				return fmt.Errorf("%s", i18n.T5For(lang, "Base URL 端口号无效", "Base URL 連接埠號無效", "Invalid port in Base URL", "Base URL のポート番号が無効です", "Base URL içinde geçersiz port"))
+				return fmt.Errorf("%s", i18n.T8For(lang, "Base URL 端口号无效", "Base URL 連接埠號無效", "Invalid port in Base URL", "Base URL のポート番号が無効です", "Base URL içinde geçersiz port", "Số cổng trong Base URL không hợp lệ", "Base URL의 포트 번호가 올바르지 않습니다", "Porta inválida na Base URL"))
 			}
 			portNum = pn
 		}
 		// Block Multigravity gateway's own listening port (prevents loopback admin-local SSRF bypass).
 		if _, reqPortStr, splitErr := net.SplitHostPort(reqHost); splitErr == nil {
 			if gwPort, perr := strconv.Atoi(reqPortStr); perr == nil && gwPort > 0 && portNum == gwPort {
-				return fmt.Errorf("%s", i18n.T5For(lang, "出于安全限制，禁止指向网关自身端口", "出於安全限制，禁止指向閘道自身連接埠", "Pointing Base URL to the gateway's own port is forbidden", "ゲートウェイ自身のポートを Base URL に指定することはできません", "Base URL'nin ağ geçidinin kendi portuna yönlendirilmesi yasaktır"))
+				return fmt.Errorf("%s", i18n.T8For(lang, "出于安全限制，禁止指向网关自身端口", "出於安全限制，禁止指向閘道自身連接埠", "Pointing Base URL to the gateway's own port is forbidden", "ゲートウェイ自身のポートを Base URL に指定することはできません", "Base URL'nin ağ geçidinin kendi portuna yönlendirilmesi yasaktır", "Cấm trỏ Base URL tới chính cổng của gateway", "보안상 게이트웨이 자체 포트로 Base URL을 지정할 수 없습니다", "Não é permitido apontar a Base URL para a própria porta do gateway"))
 			}
 		}
 		// Block Antigravity language_server port(s).
 		if p != nil {
 			if lsPort, _ := p.ActiveUpstream(); lsPort > 0 && portNum == lsPort {
-				return fmt.Errorf("%s", i18n.T5For(lang, "出于安全限制，禁止指向受保护的内部服务端口", "出於安全限制，禁止指向受保護的內部服務連接埠", "Pointing Base URL to a protected internal service port is forbidden", "保護された内部サービスポートを Base URL に指定することはできません", "Base URL'nin korunan bir dahili hizmet portuna yönlendirilmesi yasaktır"))
+				return fmt.Errorf("%s", i18n.T8For(lang, "出于安全限制，禁止指向受保护的内部服务端口", "出於安全限制，禁止指向受保護的內部服務連接埠", "Pointing Base URL to a protected internal service port is forbidden", "保護された内部サービスポートを Base URL に指定することはできません", "Base URL'nin korunan bir dahili hizmet portuna yönlendirilmesi yasaktır", "Cấm trỏ Base URL tới cổng dịch vụ nội bộ được bảo vệ", "보안상 보호된 내부 서비스 포트로 Base URL을 지정할 수 없습니다", "Não é permitido apontar a Base URL para uma porta de serviço interno protegida"))
 			}
 		}
 	}
@@ -436,7 +438,7 @@ func (p *Proxy) TestAIAssistConnectionForLang(ctx context.Context, reqHost strin
 			return "", AIAssistModelInfo{Name: displayName}, err
 		}
 		if !active {
-			return "", AIAssistModelInfo{Name: displayName}, fmt.Errorf("%s", i18n.T5For(lang, "该域名尚未保存 API Key，请先填写有效的 API Key", "此網域尚未儲存 API Key，請先填寫有效的 API Key", "No saved API key for this host. Please enter a valid API key", "このホストの API Key が未保存です。有効な API Key を入力してください", "Bu ana bilgisayar için kayıtlı API Key yok. Lütfen geçerli bir API Key girin"))
+			return "", AIAssistModelInfo{Name: displayName}, fmt.Errorf("%s", i18n.T8For(lang, "该域名尚未保存 API Key，请先填写有效的 API Key", "此網域尚未儲存 API Key，請先填寫有效的 API Key", "No saved API key for this host. Please enter a valid API key", "このホストの API Key が未保存です。有効な API Key を入力してください", "Bu ana bilgisayar için kayıtlı API Key yok. Lütfen geçerli bir API Key girin", "Chưa lưu API Key cho máy chủ này. Vui lòng nhập API Key hợp lệ", "이 호스트에 저장된 API 키가 없습니다. 유효한 API 키를 입력하세요", "Nenhuma chave de API salva para este host. Informe uma chave de API válida"))
 		}
 	}
 	return p.CallLSModelResponse(withBypassCustomAIAssistCircuit(ctx), "Reply with the single word OK.", nil)
@@ -458,7 +460,7 @@ func (p *Proxy) TestNextPromptConnectionForLang(ctx context.Context, reqHost str
 			return "", AIAssistModelInfo{Name: displayName}, err
 		}
 		if !active {
-			return "", AIAssistModelInfo{Name: displayName}, fmt.Errorf("%s", i18n.T5For(lang, "该域名尚未保存 API Key，请先填写有效的 API Key", "此網域尚未儲存 API Key，請先填寫有效的 API Key", "No saved API key for this host. Please enter a valid API key", "このホストの API Key が未保存です。有効な API Key を入力してください", "Bu alan adı için kayıtlı API anahtarı yok. Lütfen geçerli bir API anahtarı girin"))
+			return "", AIAssistModelInfo{Name: displayName}, fmt.Errorf("%s", i18n.T8For(lang, "该域名尚未保存 API Key，请先填写有效的 API Key", "此網域尚未儲存 API Key，請先填寫有效的 API Key", "No saved API key for this host. Please enter a valid API key", "このホストの API Key が未保存です。有効な API Key を入力してください", "Bu alan adı için kayıtlı API anahtarı yok. Lütfen geçerli bir API anahtarı girin", "Chưa lưu API Key cho máy chủ này. Vui lòng nhập API Key hợp lệ", "이 호스트에 저장된 API 키가 없습니다. 유효한 API 키를 입력하세요", "Nenhuma chave de API salva para este host. Informe uma chave de API válida"))
 		}
 	}
 	return p.CallNextPromptModelResponse(withBypassCustomAIAssistCircuit(ctx), "Reply with the single word OK.")
@@ -496,7 +498,17 @@ func (p *Proxy) callBuiltinLSModelResponse(ctx context.Context, prompt string, m
 		"prompt": prompt,
 		"model":  model.Enum,
 	}
+	// Antigravity 2.38.0+ added thinkingLevel (MINIMAL) alongside StreamModelResponse;
+	// request MINIMAL thinking for lightweight stateless AI Assist calls to cut latency & quota.
+	_, supportsV238ModelResp := p.hasUpstreamLSRPC("StreamModelResponse")
+	if supportsV238ModelResp {
+		reqBody["thinkingLevel"] = "GET_MODEL_RESPONSE_THINKING_LEVEL_MINIMAL"
+	}
 	rawResp, status, err := p.callUpstreamRPCLong(ctx, "GetModelResponse", reqBody)
+	if err == nil && status == http.StatusBadRequest && supportsV238ModelResp {
+		delete(reqBody, "thinkingLevel")
+		rawResp, status, err = p.callUpstreamRPCLong(ctx, "GetModelResponse", reqBody)
+	}
 	if err != nil {
 		return "", model, err
 	}
@@ -505,12 +517,180 @@ func (p *Proxy) callBuiltinLSModelResponse(ctx context.Context, prompt string, m
 	}
 
 	var parsed struct {
-		Response string `json:"response"`
+		Response    string `json:"response"`
+		ServedModel string `json:"servedModel"`
 	}
 	if err := json.Unmarshal(rawResp, &parsed); err != nil {
 		return "", model, fmt.Errorf("parse GetModelResponse: %w", err)
 	}
+	if sm := strings.TrimSpace(parsed.ServedModel); sm != "" {
+		model.ServedModel = sm
+	}
 	return strings.TrimSpace(parsed.Response), model, nil
+}
+
+// CallLSModelResponseStream streams deltas via Antigravity 2.38.0+ StreamModelResponse when available,
+// falling back seamlessly to CallLSModelResponse on older versions or custom API Assist engines.
+func (p *Proxy) CallLSModelResponseStream(
+	ctx context.Context,
+	prompt string,
+	modelOverride *AIAssistModelInfo,
+	onDelta func(textDelta, thinkingDelta string),
+) (string, AIAssistModelInfo, error) {
+	prompt = strings.TrimSpace(prompt)
+	if prompt == "" {
+		return "", preferredAIAssistModels[0], fmt.Errorf("empty prompt")
+	}
+
+	// Custom API engines and test hooks use the non-streaming path and emit one delta.
+	if p == nil || p.lsModelResponseHook != nil {
+		text, info, err := p.CallLSModelResponse(ctx, prompt, modelOverride)
+		if err == nil && text != "" && onDelta != nil {
+			onDelta(text, "")
+		}
+		return text, info, err
+	}
+	if mode, _, _, _, _, _ := p.activeCustomAIAssistConfig(); mode != "" && mode != AIAssistEngineBuiltin {
+		text, info, err := p.CallLSModelResponse(ctx, prompt, modelOverride)
+		if err == nil && text != "" && onDelta != nil {
+			onDelta(text, "")
+		}
+		return text, info, err
+	}
+	if known, present := p.hasUpstreamLSRPC("StreamModelResponse"); known && !present {
+		text, info, err := p.CallLSModelResponse(ctx, prompt, modelOverride)
+		if err == nil && text != "" && onDelta != nil {
+			onDelta(text, "")
+		}
+		return text, info, err
+	}
+
+	port, token := p.ActiveUpstream()
+	if port <= 0 {
+		return "", preferredAIAssistModels[0], fmt.Errorf("no active Antigravity upstream")
+	}
+	model := preferredAIAssistModels[0]
+	if modelOverride != nil && strings.TrimSpace(modelOverride.Enum) != "" {
+		model = *modelOverride
+	} else {
+		model = p.resolveBuiltinAIAssistModel(ctx)
+	}
+
+	var (
+		fullText        strings.Builder
+		fallbackToUnary bool
+	)
+	streamErr := func() error {
+		select {
+		case lsModelResponseSem <- struct{}{}:
+			defer func() { <-lsModelResponseSem }()
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+
+		payloadBytes, err := json.Marshal(map[string]interface{}{
+			"prompt":        prompt,
+			"model":         model.Enum,
+			"thinkingLevel": "GET_MODEL_RESPONSE_THINKING_LEVEL_MINIMAL",
+		})
+		if err != nil {
+			return err
+		}
+
+		// Frame as a Connect streaming request envelope (1-byte flags + 4-byte big-endian length + JSON).
+		framed := make([]byte, 5+len(payloadBytes))
+		framed[0] = 0
+		binary.BigEndian.PutUint32(framed[1:5], uint32(len(payloadBytes)))
+		copy(framed[5:], payloadBytes)
+
+		streamURL := fmt.Sprintf("https://127.0.0.1:%d/exa.language_server_pb.LanguageServerService/StreamModelResponse", port)
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, streamURL, bytes.NewReader(framed))
+		if err != nil {
+			return err
+		}
+		req.Header.Set("Content-Type", "application/connect+json")
+		req.Header.Set("Connect-Protocol-Version", "1")
+		if token != "" {
+			req.Header.Set("x-codeium-csrf-token", token)
+			req.Header.Set("x-antigravity-csrf-token", token)
+		}
+
+		client := p.longClient
+		if client == nil {
+			client = p.upstreamClient()
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			return err
+		}
+		defer resp.Body.Close()
+
+		if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusNotImplemented {
+			fallbackToUnary = true
+			return nil
+		}
+		if resp.StatusCode != http.StatusOK {
+			errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+			return fmt.Errorf("StreamModelResponse HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(errBody)))
+		}
+
+		var hdr [5]byte
+		for {
+			_, rerr := io.ReadFull(resp.Body, hdr[:])
+			if rerr == io.EOF {
+				break
+			}
+			if rerr != nil {
+				return fmt.Errorf("read StreamModelResponse header: %w", rerr)
+			}
+			flags := hdr[0]
+			frameLen := binary.BigEndian.Uint32(hdr[1:5])
+			if frameLen > 16*1024*1024 {
+				return fmt.Errorf("StreamModelResponse frame too large: %d", frameLen)
+			}
+			frame := make([]byte, frameLen)
+			if frameLen > 0 {
+				if _, rerr := io.ReadFull(resp.Body, frame); rerr != nil {
+					return fmt.Errorf("read StreamModelResponse frame: %w", rerr)
+				}
+			}
+			if flags&0x02 != 0 {
+				// End-of-stream envelope; surface Connect error if present.
+				var eos struct {
+					Error *struct {
+						Code    string `json:"code"`
+						Message string `json:"message"`
+					} `json:"error"`
+				}
+				if json.Unmarshal(frame, &eos) == nil && eos.Error != nil && (eos.Error.Message != "" || eos.Error.Code != "") {
+					return fmt.Errorf("StreamModelResponse error (%s): %s", eos.Error.Code, eos.Error.Message)
+				}
+				break
+			}
+			var chunk struct {
+				DeltaText     string `json:"deltaText"`
+				DeltaThinking string `json:"deltaThinking"`
+			}
+			if json.Unmarshal(frame, &chunk) == nil {
+				if chunk.DeltaText != "" {
+					fullText.WriteString(chunk.DeltaText)
+				}
+				if (chunk.DeltaText != "" || chunk.DeltaThinking != "") && onDelta != nil {
+					onDelta(chunk.DeltaText, chunk.DeltaThinking)
+				}
+			}
+		}
+		return nil
+	}()
+	if fallbackToUnary {
+		// Older language_server without StreamModelResponse: fall back transparently after releasing semaphore.
+		text, info, ferr := p.callBuiltinLSModelResponse(ctx, prompt, &model)
+		if ferr == nil && text != "" && onDelta != nil {
+			onDelta(text, "")
+		}
+		return text, info, ferr
+	}
+	return strings.TrimSpace(fullText.String()), model, streamErr
 }
 
 // CallLSModelResponse invokes either the configured custom AI Assist API (Gemini / OpenAI-compatible /

@@ -279,20 +279,16 @@ func resolveLocalFilePathExactWithWorkspaces(rawURI, cascadeID string, workspace
 		return p, nil
 	}
 
-	// 2. file:// protocol
-	if strings.HasPrefix(clean, "file://") {
-		clean = strings.TrimPrefix(clean, "file://")
-		if runtime.GOOS == "windows" {
-			if len(clean) > 2 && (clean[0] == '/' || clean[0] == '\\') && isWindowsDriveLetter(clean[1]) && clean[2] == ':' {
-				clean = clean[1:]
-			}
-		}
-	}
+	// 2. file:// protocol (including optional RFC 8089 localhost authority)
+	clean = stripFileSchemePrefix(clean)
 	if strings.Contains(clean, "%") {
 		if unescaped, err := url.PathUnescape(clean); err == nil {
 			clean = unescaped
 		}
 	}
+	// Strip a single leading "/" or "\" before a Windows drive letter (e.g. "/D:/Projects/shot.png" -> "D:/Projects/shot.png"),
+	// regardless of whether the client already stripped "file://" or percent-encoded the colon.
+	clean = stripWindowsLeadingSlashForOS(runtime.GOOS, clean)
 
 	// Expand leading "~/" or "~\" before brain/absolute path checks.
 	if strings.HasPrefix(clean, "~/") || strings.HasPrefix(clean, "~\\") {
@@ -443,31 +439,36 @@ func shouldTryCascadeWorkspaceLookup(rawURI string, fastErr error) bool {
 	if strings.HasPrefix(clean, "/static/artifacts/") {
 		return false
 	}
-	if strings.HasPrefix(clean, "file://") {
-		clean = strings.TrimPrefix(clean, "file://")
-		if runtime.GOOS == "windows" {
-			if len(clean) > 2 && (clean[0] == '/' || clean[0] == '\\') && isWindowsDriveLetter(clean[1]) && clean[2] == ':' {
-				clean = clean[1:]
-			}
-		}
-	}
+	clean = stripFileSchemePrefix(clean)
 	if strings.Contains(clean, "%") {
 		if unescaped, err := url.PathUnescape(clean); err == nil {
 			clean = unescaped
 		}
 	}
+	clean = stripWindowsLeadingSlashForOS(runtime.GOOS, clean)
 	if home, err := os.UserHomeDir(); err == nil {
 		if _, _, isBrain := extractAntigravityBrainSubPath(home, clean); isBrain {
 			return false
 		}
 	}
 	if strings.HasPrefix(clean, "~/") || strings.HasPrefix(clean, `~\`) {
-		return false
+		if !errors.Is(fastErr, errAccessRestricted) || hasSensitiveDirComponent(clean) {
+			return false
+		}
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			expanded := filepath.Join(home, clean[2:])
+			if hasSensitiveDirComponent(expanded) || hasSensitiveDirComponent(evalSymlinksExistingPrefix(expanded)) {
+				return false
+			}
+		}
+		return true
 	}
 	if !filepath.IsAbs(clean) {
 		return true
 	}
-	return errors.Is(fastErr, errAccessRestricted) && !hasSensitiveDirComponent(clean)
+	return errors.Is(fastErr, errAccessRestricted) &&
+		!hasSensitiveDirComponent(clean) &&
+		!hasSensitiveDirComponent(evalSymlinksExistingPrefix(clean))
 }
 
 func hasSlashPathPrefix(path, prefix string) bool {
@@ -613,27 +614,28 @@ func (p *Proxy) resolveCascadeWorkspaceDirs(ctx context.Context, cascadeID strin
 	dirs := make([]string, 0, len(rawURIs))
 	seenDirs := make(map[string]struct{}, len(rawURIs))
 	for _, raw := range rawURIs {
-		localDir := uriToPath(raw)
-		if localDir == "" || !filepath.IsAbs(localDir) || isDriveRoot(localDir) {
-			continue
+		for _, localDir := range expandWorkspaceRootCandidates(raw) {
+			if localDir == "" || !filepath.IsAbs(localDir) || isDriveRoot(localDir) {
+				continue
+			}
+			resolvedDir := evalSymlinksExistingPrefix(filepath.Clean(localDir))
+			if !IsSafeFilePath(resolvedDir) {
+				continue
+			}
+			fi, err := os.Stat(resolvedDir)
+			if err != nil || !fi.IsDir() {
+				continue
+			}
+			key := resolvedDir
+			if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
+				key = strings.ToLower(key)
+			}
+			if _, dup := seenDirs[key]; dup {
+				continue
+			}
+			seenDirs[key] = struct{}{}
+			dirs = append(dirs, resolvedDir)
 		}
-		resolvedDir := evalSymlinksExistingPrefix(filepath.Clean(localDir))
-		if !IsSafeFilePath(resolvedDir) {
-			continue
-		}
-		fi, err := os.Stat(resolvedDir)
-		if err != nil || !fi.IsDir() {
-			continue
-		}
-		key := resolvedDir
-		if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
-			key = strings.ToLower(key)
-		}
-		if _, dup := seenDirs[key]; dup {
-			continue
-		}
-		seenDirs[key] = struct{}{}
-		dirs = append(dirs, resolvedDir)
 	}
 	return dirs
 }
@@ -655,6 +657,36 @@ func (p *Proxy) resolveFilePathForRequest(ctx context.Context, rawURI, cascadeID
 
 func isWindowsDriveLetter(b byte) bool {
 	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+}
+
+// stripFileSchemePrefix removes a leading "file://" scheme (case-insensitive) and, per RFC 8089,
+// strips an optional "localhost" authority when immediately followed by a path separator
+// (e.g. "file://localhost/Users/a/b.mp4" -> "/Users/a/b.mp4",
+// "file://localhost/D:/a.mp4" -> "/D:/a.mp4").
+func stripFileSchemePrefix(p string) string {
+	const scheme = "file://"
+	if len(p) < len(scheme) || !strings.EqualFold(p[:len(scheme)], scheme) {
+		return p
+	}
+	rest := p[len(scheme):]
+	const host = "localhost"
+	if len(rest) > len(host) &&
+		strings.EqualFold(rest[:len(host)], host) &&
+		(rest[len(host)] == '/' || rest[len(host)] == '\\') {
+		rest = rest[len(host):]
+	}
+	return rest
+}
+
+// stripWindowsLeadingSlashForOS removes a single leading "/" or "\" before a Windows drive
+// letter (e.g. "/D:/Projects/shot.png" -> "D:/Projects/shot.png") on Windows.
+// Mobile/Web clients frequently strip "file://" from RFC 8089 "file:///D:/..." URIs before
+// calling /api/v1/files/raw, leaving a leading slash that Go's filepath.IsAbs rejects on Windows.
+func stripWindowsLeadingSlashForOS(goos, p string) string {
+	if goos == "windows" && len(p) > 2 && (p[0] == '/' || p[0] == '\\') && isWindowsDriveLetter(p[1]) && p[2] == ':' {
+		return p[1:]
+	}
+	return p
 }
 
 // resolveMovedInboxAttachment locates an Inbox attachment that Antigravity moved into
@@ -887,8 +919,10 @@ func syncDiscoveredWorkspaceRoots(rawPaths []string) {
 
 	var valid []string
 	for _, raw := range rawPaths {
-		if resolved := normalizeAutoWorkspaceRoot(raw); resolved != "" {
-			valid = append(valid, resolved)
+		for _, cand := range expandWorkspaceRootCandidates(raw) {
+			if resolved := normalizeAutoWorkspaceRoot(cand); resolved != "" {
+				valid = append(valid, resolved)
+			}
 		}
 	}
 	if len(valid) == 0 {
@@ -1541,6 +1575,7 @@ func (p *Proxy) HandleFileContent(w http.ResponseWriter, r *http.Request) {
 		status := http.StatusNotFound
 		if errors.Is(err, errAccessRestricted) {
 			status = http.StatusForbidden
+			w.Header().Set(HeaderMgyError, ErrCodeFileAccessRestricted)
 		}
 		errBytes, _ := json.Marshal(map[string]string{"error": err.Error()})
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
@@ -1587,6 +1622,7 @@ func (p *Proxy) HandleFileRaw(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		if errors.Is(err, errAccessRestricted) {
 			slog.Info("[Files] denied raw download", "uri", uri)
+			w.Header().Set(HeaderMgyError, ErrCodeFileAccessRestricted)
 			http.Error(w, "access to file is restricted", http.StatusForbidden)
 			return
 		}
@@ -1599,6 +1635,7 @@ func (p *Proxy) HandleFileRaw(w http.ResponseWriter, r *http.Request) {
 	}
 	if !IsSafeReadableFilePath(filePath) {
 		slog.Info("[Files] denied raw download", "path", filePath, "uri", uri)
+		w.Header().Set(HeaderMgyError, ErrCodeFileAccessRestricted)
 		http.Error(w, "access to file is restricted", http.StatusForbidden)
 		return
 	}
@@ -1611,6 +1648,7 @@ func (p *Proxy) HandleFileRaw(w http.ResponseWriter, r *http.Request) {
 	defer f.Close()
 	if strings.HasSuffix(strings.ToLower(filePath), ".key") && isPrivateKeyFileHeader(f) {
 		slog.Info(fmt.Sprintf("[Files] denied raw download of private key header in %s", filePath))
+		w.Header().Set(HeaderMgyError, ErrCodeFileAccessRestricted)
 		http.Error(w, "access to file is restricted", http.StatusForbidden)
 		return
 	}
@@ -1769,7 +1807,14 @@ func (p *Proxy) HandleFileRaw(w http.ResponseWriter, r *http.Request) {
 
 	etag := buildFileRawETag(filePath, fi, imagePreviewNone)
 	w.Header().Set("ETag", etag)
-	w.Header().Set("Cache-Control", "private, no-cache")
+	// Uploaded media inside the content-addressed Inbox is immutable; allow 2-day client caching
+	// so sent images and videos never re-download from the gateway on every open.
+	if inboxDir, err := AttachmentInboxDir(); err == nil && inboxDir != "" &&
+		strings.HasPrefix(filepath.Clean(filePath), filepath.Clean(inboxDir)+string(os.PathSeparator)) {
+		w.Header().Set("Cache-Control", "private, max-age=172800, immutable")
+	} else {
+		w.Header().Set("Cache-Control", "private, no-cache")
+	}
 
 	http.ServeContent(w, r, fileName, fi.ModTime(), f)
 }
@@ -1784,13 +1829,16 @@ func writeRelayResponseTooLarge(w http.ResponseWriter, r *http.Request, fileSize
 		"error":      "relay_response_too_large",
 		"sizeBytes":  fileSize,
 		"relayMaxMB": int(e2ee.MaxRelayResponseBytes / (1024 * 1024)),
-		"message": i18n.T5For(
+		"message": i18n.T8For(
 			uiLang,
-			"文件超过中继 64MB 传输上限，请切换局域网直连后预览或下载。",
-			"檔案超過中繼 64MB 傳輸上限，請切換區域網路直連後預覽或下載。",
-			"File exceeds the 64MB relay transfer limit. Please switch to a direct LAN connection to preview or download.",
-			"ファイルがリレー転送上限（64MB）を超えています。LAN 直接接続に切り替えてプレビューまたはダウンロードしてください。",
-			"Dosya 64 MB aktarım sınırını aşıyor. Önizlemek veya indirmek için lütfen doğrudan LAN bağlantısına geçin.",
+			"文件超过中继 64MB 限制：免费中继带宽由大家共享，为避免大文件占满通道影响消息响应，请切换局域网或 VPN 直连后预览或下载，感谢理解。",
+			"檔案超過中繼 64MB 限制：免費中繼頻寬由大家共享，為避免大檔案佔滿通道影響訊息回應，請切換區域網路或 VPN 直連後預覽或下載，感謝理解。",
+			"File exceeds the 64 MB relay limit. Free relay bandwidth is shared across users—to keep chats responsive, please switch to direct LAN or a personal VPN (e.g. Tailscale) to preview or download. Thanks for understanding.",
+			"ファイルがリレー 64MB 制限を超えています。無料リレーは全ユーザーで帯域を共有しているため、応答速度を保つために LAN 直結または VPN 経由でプレビュー・ダウンロードしてください。ご理解ありがとうございます。",
+			"Dosya 64 MB aktarım sınırını aşıyor. Ücretsiz aktarım bant genişliği tüm kullanıcılarla paylaşıldığından, yanıt hızını korumak için lütfen doğrudan LAN veya kişisel VPN (örn. Tailscale) üzerinden önizleyin ya da indirin. Anlayışınız için teşekkürler.",
+			"Tệp vượt giới hạn 64 MB của Relay. Băng thông Relay miễn phí được chia sẻ chung cho mọi người dùng—để giữ phản hồi mượt mà, vui lòng chuyển sang LAN trực tiếp hoặc VPN cá nhân (như Tailscale) để xem trước hoặc tải xuống. Cảm ơn bạn đã thông cảm.",
+			"파일이 릴레이 64MB 제한을 초과합니다. 무료 릴레이 대역폭은 모든 사용자가 함께 사용하므로 쾌적한 응답을 위해 직접 LAN 또는 개인 VPN(예: Tailscale)으로 전환하여 미리보기하거나 다운로드해 주세요. 양해 부탁드립니다.",
+			"O arquivo excede o limite de 64 MB do Relay. A largura de banda do Relay gratuito é compartilhada entre todos os usuários—para manter as respostas rápidas, mude para LAN direta ou VPN pessoal (ex.: Tailscale) para visualizar ou baixar. Obrigado pela compreensão.",
 		),
 	})
 }
@@ -1819,14 +1867,18 @@ func enforceRawFileTransferLimits(w http.ResponseWriter, r *http.Request, fileSi
 					"error":        "preview_limit_exceeded",
 					"sizeBytes":    fileSize,
 					"maxPreviewMB": limits.MaxPreviewMB,
-					"message": i18n.Sprintf5For(
+					"message": i18n.Sprintf8For(
 						uiLang,
 						"文件大小 (%d MB) 超过当前在线预览上限 (%d MB)，已禁止预览，请直接下载查看。",
 						"檔案大小 (%d MB) 超過目前線上預覽上限 (%d MB)，已禁止預覽，請直接下載查看。",
 						"File size (%d MB) exceeds the current inline preview limit (%d MB). Inline preview is disabled; please download to view.",
 						"ファイルサイズ (%d MB) が現在のオンラインプレビュー上限 (%d MB) を超えているためプレビューできません。ダウンロードしてご確認ください。",
 						"Dosya boyutu (%d MB) mevcut çevrimiçi önizleme sınırını (%d MB) aşıyor. Önizleme devre dışı bırakıldı; görüntülemek için lütfen indirin.",
-						sizeMB, limits.MaxPreviewMB,
+						"Kích thước tệp (%d MB) vượt giới hạn xem trước trực tuyến (%d MB). Vui lòng tải xuống để xem.",
+						"파일 크기(%d MB)가 현재 인라인 미리보기 한도(%d MB)를 초과합니다. 다운로드하여 확인해 주세요.",
+						"O tamanho do arquivo (%d MB) excede o limite de pré-visualização inline (%d MB). Baixe o arquivo para visualizar.",
+						sizeMB,
+						limits.MaxPreviewMB,
 					),
 				})
 				return true
@@ -1844,14 +1896,18 @@ func enforceRawFileTransferLimits(w http.ResponseWriter, r *http.Request, fileSi
 				"error":        "preview_limit_exceeded",
 				"sizeBytes":    fileSize,
 				"maxPreviewMB": limits.MaxPreviewMB,
-				"message": i18n.Sprintf5For(
+				"message": i18n.Sprintf8For(
 					uiLang,
 					"文件大小 (%d MB) 超过当前在线预览上限 (%d MB)，已禁止预览，请直接下载查看。",
 					"檔案大小 (%d MB) 超過目前線上預覽上限 (%d MB)，已禁止預覽，請直接下載查看。",
 					"File size (%d MB) exceeds the current inline preview limit (%d MB). Inline preview is disabled; please download to view.",
 					"ファイルサイズ (%d MB) が現在のオンラインプレビュー上限 (%d MB) を超えているためプレビューできません。ダウンロードしてご確認ください。",
 					"Dosya boyutu (%d MB) mevcut çevrimiçi önizleme sınırını (%d MB) aşıyor. Önizleme devre dışı bırakıldı; görüntülemek için lütfen indirin.",
-					sizeMB, limits.MaxPreviewMB,
+					"Kích thước tệp (%d MB) vượt giới hạn xem trước trực tuyến (%d MB). Vui lòng tải xuống để xem.",
+					"파일 크기(%d MB)가 현재 인라인 미리보기 한도(%d MB)를 초과합니다. 다운로드하여 확인해 주세요.",
+					"O tamanho do arquivo (%d MB) excede o limite de pré-visualização inline (%d MB). Baixe o arquivo para visualizar.",
+					sizeMB,
+					limits.MaxPreviewMB,
 				),
 			})
 			return true
@@ -1870,14 +1926,18 @@ func enforceRawFileTransferLimits(w http.ResponseWriter, r *http.Request, fileSi
 					"error":         "download_limit_exceeded",
 					"sizeBytes":     fileSize,
 					"maxDownloadMB": limits.MaxDownloadMB,
-					"message": i18n.Sprintf5For(
+					"message": i18n.Sprintf8For(
 						uiLang,
 						"文件大小 (%d MB) 超过当前设置的单文件下载上限 (%d MB)，可在桌面端设置中心调高或设为不限制。",
 						"檔案大小 (%d MB) 超過目前設定的單檔下載上限 (%d MB)，可在桌面端設定中心調高或設為不限制。",
 						"File size (%d MB) exceeds the configured single-file download limit (%d MB). You can raise it or set it to unlimited in Desktop Settings Center.",
 						"ファイルサイズ (%d MB) が設定された単一ファイルダウンロード上限 (%d MB) を超えています。デスクトップ設定センターで上限を引き上げるか無制限に変更できます。",
 						"Dosya boyutu (%d MB) yapılandırılan tek dosya indirme sınırını (%d MB) aşıyor. Masaüstü Ayar Merkezi'nden sınırı yükseltebilir veya sınırsız yapabilirsiniz.",
-						sizeMB, limits.MaxDownloadMB,
+						"Kích thước tệp (%d MB) vượt giới hạn tải mỗi tệp (%d MB). Bạn có thể tăng lên hoặc chọn không giới hạn trong Trung tâm Cài đặt Desktop.",
+						"파일 크기(%d MB)가 설정된 단일 파일 다운로드 한도(%d MB)를 초과합니다. 데스크톱 제어 센터에서 상향하거나 무제한으로 설정할 수 있습니다.",
+						"O tamanho do arquivo (%d MB) excede o limite de download configurado (%d MB). Você pode aumentá-lo ou definir como ilimitado na Central de Controle do Desktop.",
+						sizeMB,
+						limits.MaxDownloadMB,
 					),
 				})
 				return true
@@ -1892,14 +1952,18 @@ func enforceRawFileTransferLimits(w http.ResponseWriter, r *http.Request, fileSi
 					"error":         "download_limit_exceeded",
 					"sizeBytes":     fileSize,
 					"maxDownloadMB": limits.MaxDownloadMB,
-					"message": i18n.Sprintf5For(
+					"message": i18n.Sprintf8For(
 						uiLang,
 						"文件大小 (%d MB) 超过当前设置的单文件下载上限 (%d MB)，可在桌面端设置中心调高（中继最高 64 MB）。",
 						"檔案大小 (%d MB) 超過目前設定的單檔下載上限 (%d MB)，可在桌面端設定中心調高（中繼最高 64 MB）。",
 						"File size (%d MB) exceeds the configured single-file download limit (%d MB). You can raise it in Desktop Settings Center (up to 64 MB over relay).",
 						"ファイルサイズ (%d MB) が設定された単一ファイルダウンロード上限 (%d MB) を超えています。デスクトップ設定センターで引き上げられます（リレー時は最大 64 MB）。",
 						"Dosya boyutu (%d MB) yapılandırılan tek dosya indirme sınırını (%d MB) aşıyor. Masaüstü Ayar Merkezi'nden yükseltebilirsiniz (Relay üzerinden en fazla 64 MB).",
-						sizeMB, limits.MaxDownloadMB,
+						"Kích thước tệp (%d MB) vượt giới hạn tải mỗi tệp (%d MB). Bạn có thể tăng lên trong Trung tâm Cài đặt Desktop (tối đa 64 MB qua relay).",
+						"파일 크기(%d MB)가 설정된 단일 파일 다운로드 한도(%d MB)를 초과합니다. 데스크톱 제어 센터에서 상향할 수 있습니다(릴레이 최대 64 MB).",
+						"O tamanho do arquivo (%d MB) excede o limite de download configurado (%d MB). Você pode aumentá-lo na Central de Controle do Desktop (até 64 MB via relay).",
+						sizeMB,
+						limits.MaxDownloadMB,
 					),
 				})
 				return true
@@ -1921,6 +1985,7 @@ func enforceRawFileTransferLimits(w http.ResponseWriter, r *http.Request, fileSi
 func exceedsRelayRawDownloadLimit(fileSize int64, _ string, limit int64) bool {
 	return limit > 0 && fileSize > limit
 }
+
 // buildFileRawETag derives a strong ETag from the canonical resolved path, modification time,
 // file size, and optional preview tier so in-place overwrites and symlink/directory retargets
 // always invalidate stale client caches.

@@ -7,7 +7,8 @@ public struct SubagentsCardView: View {
     public let onStop: @MainActor @Sendable (SubagentItem) -> Void
     public let onToggleExpand: (@MainActor @Sendable (Bool) -> Void)?
 
-    @State private var isExpanded: Bool = true
+    @State private var isExpanded: Bool
+    @State private var userToggledExpand: Bool = false
     @State private var pendingStop: SubagentItem? = nil
     @State private var translatedTexts: [String: String] = [:]
 
@@ -21,6 +22,7 @@ public struct SubagentsCardView: View {
         self.canStop = canStop
         self.onStop = onStop
         self.onToggleExpand = onToggleExpand
+        self._isExpanded = State(initialValue: items.contains(where: \.isRunning))
     }
 
     private var runningCount: Int { items.filter(\.isRunning).count }
@@ -75,6 +77,7 @@ public struct SubagentsCardView: View {
                     Spacer()
                 }
                 Button(action: {
+                    userToggledExpand = true
                     withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) { isExpanded.toggle() }
                     onToggleExpand?(isExpanded)
                 }) {
@@ -109,6 +112,11 @@ public struct SubagentsCardView: View {
         .shadow(color: Color.black.opacity(0.12), radius: 10, x: 0, y: 4)
         .padding(.horizontal, 12)
         .padding(.bottom, 6)
+        .onChange(of: runningCount > 0) { _, hasRunning in
+            if !userToggledExpand {
+                isExpanded = hasRunning
+            }
+        }
         .confirmationDialog(
             "关停子代理？",
             isPresented: Binding(get: { pendingStop != nil }, set: { if !$0 { pendingStop = nil } }),
@@ -164,31 +172,47 @@ public struct SubagentsCardView: View {
         switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
         case "browser":
             switch AppUILanguage.current {
+            case .zhHans: return "浏览器"
             case .zhHant: return "瀏覽器"
             case .ja: return "ブラウザ"
             case .tr: return "Tarayıcı"
-            default: return "浏览器"
+            case .vi: return "Trình duyệt"
+            case .ko: return "브라우저"
+            case .ptBR: return "Navegador"
+            case .en: return raw
             }
         case "research":
             switch AppUILanguage.current {
+            case .zhHans: return "调研"
             case .zhHant: return "調研"
             case .ja: return "調査"
             case .tr: return "Araştırma"
-            default: return "调研"
+            case .vi: return "Nghiên cứu"
+            case .ko: return "리서치"
+            case .ptBR: return "Pesquisa"
+            case .en: return raw
             }
         case "self":
             switch AppUILanguage.current {
+            case .zhHans: return "通用"
             case .zhHant: return "通用"
             case .ja: return "汎用"
             case .tr: return "Genel"
-            default: return "通用"
+            case .vi: return "Chung"
+            case .ko: return "일반"
+            case .ptBR: return "Geral"
+            case .en: return raw
             }
         case "image-generator", "image_generator":
             switch AppUILanguage.current {
+            case .zhHans: return "图像"
             case .zhHant: return "圖像"
             case .ja: return "画像生成"
             case .tr: return "Görsel"
-            default: return "图像"
+            case .vi: return "Hình ảnh"
+            case .ko: return "이미지"
+            case .ptBR: return "Imagem"
+            case .en: return raw
             }
         default: return raw
         }

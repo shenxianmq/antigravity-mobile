@@ -11,6 +11,7 @@ public struct FriendlyErrorGuide: Identifiable, Sendable, Equatable {
         case attachmentInvalid = "attachment_invalid"
         case protocolMismatch = "protocol_mismatch"
         case policyBlocked = "policy_blocked"
+        case fileAccessRestricted = "file_access_restricted"
         case authExpired = "auth_expired"
         case notFound = "not_found"
         case payloadTooLarge = "payload_too_large"
@@ -232,10 +233,11 @@ public enum ErrorDiagnostics {
         } else {
             result = "\(guide.title)（HTTP \(statusCode)）"
         }
+        let recordedCode = resolvedCode ?? (guide.category == .fileAccessRestricted ? "file_access_restricted" : nil)
         recordStructuredContext(
             StructuredErrorContext(
                 statusCode: statusCode,
-                mgyError: resolvedCode,
+                mgyError: recordedCode,
                 upstreamReason: nil,
                 isNetworkError: false,
                 rawDetail: cleanRaw.isEmpty ? "HTTP \(statusCode)" : cleanRaw
@@ -311,27 +313,39 @@ public enum ErrorDiagnostics {
             lower.contains("antigravity is not open") ||
             lower.contains("antigravity が起動") ||
             lower.contains("antigravity açık değil") ||
+            lower.contains("antigravity chưa mở") ||
+            lower.contains("antigravity chưa được mở") ||
+            lower.contains("antigravity가 열려 있지") ||
+            lower.contains("antigravity não está aberto") ||
             lower.contains("权限隔离") ||
             lower.contains("權限隔離") ||
             lower.contains("privilege") ||
             lower.contains("権限") ||
             lower.contains("yetki izolasyonu") ||
+            lower.contains("cách ly quyền") ||
+            lower.contains("권한 격리") ||
+            lower.contains("isolamento de privilégio") ||
+            lower.contains("privilégio") ||
             lower.contains("等待服务就绪") ||
             lower.contains("等待服務就緒") ||
             lower.contains("servisin hazır olması bekleniyor") ||
+            lower.contains("chờ dịch vụ") ||
+            lower.contains("서비스 준비 대기") ||
+            lower.contains("aguardando o serviço") ||
+            lower.contains("aguardando serviço") ||
             lower.contains("antigravity upstream not connected") ||
             lower.contains("language_server is not connected") ||
             lower.contains("language_server not connected") {
             let checks: [String]
             let resolvedReason: String
-            if reason == "ls_access_denied" || lower.contains("ls_access_denied") || lower.contains("权限隔离") || lower.contains("權限隔離") || lower.contains("privilege") || lower.contains("権限") || lower.contains("yetki izolasyonu") {
+            if reason == "ls_access_denied" || lower.contains("ls_access_denied") || lower.contains("权限隔离") || lower.contains("權限隔離") || lower.contains("privilege") || lower.contains("権限") || lower.contains("yetki izolasyonu") || lower.contains("cách ly quyền") || lower.contains("권한 격리") || lower.contains("isolamento de privilégio") || lower.contains("privilégio") {
                 resolvedReason = "ls_access_denied"
                 checks = [
                     String(localized: "检测到电脑端 Antigravity 与 mgy 运行权限不一致（如管理员权限启动）"),
                     String(localized: "请用普通权限重启 Antigravity，或以相同权限重新启动 mgy 网关"),
                     String(localized: "重启完成后点击下方「重试」即可恢复")
                 ]
-            } else if reason == "ls_not_ready" || lower.contains("ls_not_ready") || lower.contains("等待服务就绪") || lower.contains("等待服務就緒") || lower.contains("warming up") || lower.contains("waiting for service") || lower.contains("起動処理") || lower.contains("servisin hazır olması") {
+            } else if reason == "ls_not_ready" || lower.contains("ls_not_ready") || lower.contains("等待服务就绪") || lower.contains("等待服務就緒") || lower.contains("warming up") || lower.contains("waiting for service") || lower.contains("起動処理") || lower.contains("servisin hazır olması") || lower.contains("chờ dịch vụ") || lower.contains("서비스 준비 대기") || lower.contains("aguardando o serviço") || lower.contains("aguardando serviço") {
                 resolvedReason = "ls_not_ready"
                 checks = [
                     String(localized: "已检测到电脑端 Antigravity 进程，服务仍在初始化中"),
@@ -525,6 +539,33 @@ public enum ErrorDiagnostics {
             )
         }
 
+        // 7c. File / directory access restricted (HTTP 403) — classify BEFORE bare 403 -> authExpired
+        if code == "file_access_restricted" ||
+            lower.contains("access to file is restricted") ||
+            lower.contains("forbidden log path") ||
+            (statusCode == 403 && (
+                lower.contains("file_access_restricted") ||
+                lower.contains("不在允许访问的目录") ||
+                lower.contains("不在允許存取的目錄") ||
+                lower.contains("path escapes allowlisted")
+            )) {
+            return FriendlyErrorGuide(
+                category: .fileAccessRestricted,
+                severity: .warning,
+                title: String(localized: "文件访问受限"),
+                summary: String(localized: "电脑端网关基于安全目录限制拒绝访问该文件（并非设备配对失效）。"),
+                checks: [
+                    String(localized: "确认该文件位于当前项目工作区、用户主目录或临时目录内，且不属于敏感密钥/配置文件"),
+                    String(localized: "若电脑为 Windows 且文件路径含盘符（如 D:\\），请在电脑终端运行 mgy update 升级网关并重启"),
+                    String(localized: "如在环境变量中配置了 ALLOWED_WORKSPACE_ROOTS，请确认目标目录已加入白名单")
+                ],
+                primaryAction: .dismiss,
+                secondaryAction: .retry,
+                technicalDetail: techDetail,
+                showsLinkDiagnostics: false
+            )
+        }
+
         // 8. Auth / permission expired (HTTP 401 / 403)
         if statusCode == 401 || statusCode == 403 ||
             code == "upstream_auth_expired" ||
@@ -576,7 +617,34 @@ public enum ErrorDiagnostics {
         }
 
         // 10. Payload too large (HTTP 413)
-        if statusCode == 413 || code == "payload_too_large" || code == "too_large" || code == "relay_response_too_large" || code == "preview_limit_exceeded" || code == "download_limit_exceeded" || lower.contains("too large") {
+        let isRelay64Limit = code == "relay_response_too_large" ||
+            lower.contains("relay_response_too_large") ||
+            lower.contains("超过中继 64mb") ||
+            lower.contains("超过中继 64 mb") ||
+            lower.contains("超過中繼 64mb") ||
+            lower.contains("超過中繼 64 mb") ||
+            lower.contains("64mb relay") ||
+            lower.contains("64 mb relay") ||
+            lower.contains("当前通过中继连接，单文件上限 64mb")
+        if isRelay64Limit {
+            return FriendlyErrorGuide(
+                category: .payloadTooLarge,
+                severity: .warning,
+                title: String(localized: "文件超过中继 64MB 限制"),
+                summary: String(localized: "Multigravity 的免费中继节点带宽资源有限，由全体用户共同使用。为了避免大视频或大压缩包把中继通道打满、拖慢其他用户的消息响应，中继单文件上限设为 64 MB，感谢理解。"),
+                checks: [
+                    String(localized: "免费中继带宽由大家共享，超 64MB 文件请走局域网直连"),
+                    String(localized: "外出需频繁传大文件时，可通过 Tailscale / ZeroTier 等方式直连电脑网关"),
+                    String(localized: "也可直接在电脑端本地查看该文件，或让 Agent 压缩后再下载")
+                ],
+                primaryAction: .dismiss,
+                secondaryAction: nil,
+                technicalDetail: techDetail,
+                showsLinkDiagnostics: false
+            )
+        }
+
+        if statusCode == 413 || code == "payload_too_large" || code == "too_large" || code == "preview_limit_exceeded" || code == "download_limit_exceeded" || lower.contains("too large") {
             let customSummary: String? = {
                 guard code == "preview_limit_exceeded" || code == "download_limit_exceeded" else { return nil }
                 if cleanRaw.hasPrefix("{"),
@@ -586,8 +654,9 @@ public enum ErrorDiagnostics {
                     let t = msg.trimmingCharacters(in: .whitespacesAndNewlines)
                     if !t.isEmpty { return t }
                 }
-                if !cleanRaw.isEmpty, cleanRaw.lowercased() != code {
-                    return cleanRaw
+                let stripped = stripLeadingErrorCodeTag(cleanRaw)
+                if !stripped.isEmpty, stripped.lowercased() != code {
+                    return stripped
                 }
                 return nil
             }()
@@ -663,10 +732,16 @@ public enum ErrorDiagnostics {
             lower.contains("交握失敗") ||
             lower.contains("ハンドシェイク") ||
             lower.contains("el sıkışma") ||
+            lower.contains("bắt tay") ||
+            lower.contains("핸드셰이크") ||
+            lower.contains("handshake") ||
             lower.contains("证书") ||
             lower.contains("憑證") ||
             lower.contains("証明書") ||
-            lower.contains("sertifika") {
+            lower.contains("sertifika") ||
+            lower.contains("chứng chỉ") ||
+            lower.contains("인증서") ||
+            lower.contains("certificado") {
             return FriendlyErrorGuide(
                 category: .networkUnavailable,
                 severity: .critical,
@@ -706,7 +781,20 @@ public enum ErrorDiagnostics {
             lower.contains("接続できません") ||
             lower.contains("zaman aşımı") ||
             lower.contains("çevrimdışı") ||
-            lower.contains("bağlanılamadı") {
+            lower.contains("bağlanılamadı") ||
+            lower.contains("hết thời gian") ||
+            lower.contains("quá thời gian") ||
+            lower.contains("ngoại tuyến") ||
+            lower.contains("không thể kết nối") ||
+            lower.contains("kết nối mạng") ||
+            lower.contains("시간 초과") ||
+            lower.contains("오프라인") ||
+            lower.contains("연결할 수 없") ||
+            lower.contains("네트워크") ||
+            lower.contains("tempo esgotado") ||
+            lower.contains("tempo limite") ||
+            lower.contains("sem conexão") ||
+            lower.contains("não foi possível conectar") {
             return FriendlyErrorGuide(
                 category: .networkUnavailable,
                 severity: .critical,
@@ -913,6 +1001,7 @@ public enum ErrorDiagnostics {
             "e2ee_required",
             "marketplace_disabled",
             "admin_policy_blocked",
+            "file_access_restricted",
             "payload_too_large",
             "too_large",
             "relay_response_too_large",
@@ -1214,6 +1303,11 @@ public enum LinkDiagnosticRunner {
             return [
                 "Check `mgy version` and `mgy service logs` to confirm whether this error came from upstream Antigravity or a local payload/size limit.",
                 "If it is a conversation/payload issue (e.g. context overflow, stale session, or oversized/corrupted attachment), explain the cause and recommend starting a new conversation or resending a smaller attachment."
+            ]
+        case .fileAccessRestricted:
+            return [
+                "Device pairing is valid (do NOT re-pair or run `mgy clear`). Check `mgy version` and update via `mgy update` (fixes Windows `file:///X:/` drive path handling).",
+                "Inspect `mgy service logs` for `[Files] denied` to see the exact blocked path, and confirm it sits inside `$HOME`, a registered workspace, temp dir, or `ALLOWED_WORKSPACE_ROOTS` (and is not a sensitive secret/config path)."
             ]
         case .rateLimited, .upstreamOverloaded, .policyBlocked:
             return [

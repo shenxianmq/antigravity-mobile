@@ -711,3 +711,77 @@ test("PWA HTML artifact & <agent-embed> inject clipboard-write permission and no
   assert.equal(sandboxPosted[0].text, "sandbox fallback payload");
   assert.equal(sandboxPosted[0].syncCopied, false);
 });
+
+test("bare http(s) URLs, standalone URL code spans, local IPs, and angle autolinks become clickable _blank links while preserving code snippets", () => {
+  const md = [
+    "Visit https://multigravity.app/guide-mobile.html, or <https://github.com/GHSaiMo/antigravity-mobile>.",
+    "Local addresses: http://10.0.0.152, `http://10.0.0.152:3000/dashboard`, Http://10.0.0.152:8080, http://[::1], and [`http://10.0.0.152`](http://10.0.0.152).",
+    "中文紧贴https://multigravity.app/zh.html，以及（https://en.wikipedia.org/wiki/Swift_(programming_language)）！",
+    "Inline code `curl https://code.example.com/keep_raw` and `http://10.0.0.152:PORT` and `https://api.example.com/{id}` must stay literal.",
+    "External markdown [README](https://github.com/GHSaiMo/antigravity-mobile/blob/main/README.md) and code [main.go](https://github.com/GHSaiMo/antigravity-mobile/blob/main/main.go)."
+  ].join("\n\n");
+  const html = media.renderMarkdown(md);
+
+  assert.match(html, /<a href="https:\/\/multigravity\.app\/guide-mobile\.html" class="text-link" target="_blank" rel="noopener noreferrer"><span>https:\/\/multigravity\.app\/guide-mobile\.html<\/span><\/a>,/);
+  assert.match(html, /<a href="https:\/\/github\.com\/GHSaiMo\/antigravity-mobile" class="text-link" target="_blank" rel="noopener noreferrer"><span>https:\/\/github\.com\/GHSaiMo\/antigravity-mobile<\/span><\/a>\./);
+  assert.match(html, /<a href="http:\/\/10\.0\.0\.152" class="text-link" target="_blank" rel="noopener noreferrer"><span>http:\/\/10\.0\.0\.152<\/span><\/a>,/);
+  assert.match(html, /<a href="http:\/\/10\.0\.0\.152:3000\/dashboard" class="text-link" target="_blank" rel="noopener noreferrer"><span>http:\/\/10\.0\.0\.152:3000\/dashboard<\/span><\/a>,/);
+  assert.match(html, /<a href="http:\/\/10\.0\.0\.152:8080" class="text-link" target="_blank" rel="noopener noreferrer"><span>Http:\/\/10\.0\.0\.152:8080<\/span><\/a>,/);
+  assert.match(html, /<a href="http:\/\/\[::1\]" class="text-link" target="_blank" rel="noopener noreferrer"><span>http:\/\/\[::1\]<\/span><\/a>,/);
+  assert.match(html, /<a href="http:\/\/10\.0\.0\.152" class="text-link" target="_blank" rel="noopener noreferrer"><span><code class="inline-code">http:\/\/10\.0\.0\.152<\/code><\/span><\/a>\./);
+  assert.match(html, /中文紧贴<a href="https:\/\/multigravity\.app\/zh\.html" class="text-link" target="_blank" rel="noopener noreferrer"><span>https:\/\/multigravity\.app\/zh\.html<\/span><\/a>，/);
+  assert.match(html, /（<a href="https:\/\/en\.wikipedia\.org\/wiki\/Swift_\(programming_language\)" class="text-link" target="_blank" rel="noopener noreferrer"><span>https:\/\/en\.wikipedia\.org\/wiki\/Swift_\(programming_language\)<\/span><\/a>）！/);
+  assert.match(html, /<code class="inline-code">curl https:\/\/code\.example\.com\/keep_raw<\/code>/);
+  assert.match(html, /<code class="inline-code">http:\/\/10\.0\.0\.152:PORT<\/code>/);
+  assert.match(html, /<code class="inline-code">https:\/\/api\.example\.com\/\{id\}<\/code>/);
+  assert.doesNotMatch(html, /href="https:\/\/code\.example\.com\/keep_raw"/);
+
+  // External .md / .go links must NOT be hijacked into local markdown viewer or show local file icons
+  assert.match(html, /<a href="https:\/\/github\.com\/GHSaiMo\/antigravity-mobile\/blob\/main\/README\.md" class="text-link" target="_blank" rel="noopener noreferrer"><span>README<\/span><\/a>/);
+  assert.doesNotMatch(html, /data-md-url="https:\/\/github\.com\/GHSaiMo\/antigravity-mobile\/blob\/main\/README\.md"/);
+  assert.match(html, /<a href="https:\/\/github\.com\/GHSaiMo\/antigravity-mobile\/blob\/main\/main\.go" class="text-link" target="_blank" rel="noopener noreferrer"><span>main\.go<\/span><\/a>/);
+});
+
+test("renderUserTextWithSlashPills turns bare URLs including uppercase-scheme local IPs in user bubbles into clickable _blank links", () => {
+  const slashSource = fs.readFileSync(path.join(__dirname, "js", "slash.js"), "utf8");
+  const ctx = {
+    escapeHtml: (s) =>
+      String(s || "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;"),
+    window: {},
+    Map,
+    Set,
+    Object,
+    Array,
+    String,
+    RegExp,
+    Boolean,
+  };
+  vm.runInNewContext(slashSource, ctx, { filename: "web/js/slash.js" });
+  const out = ctx.renderUserTextWithSlashPills("请看 https://multigravity.app/guide-mobile.html 和 Http://10.0.0.152，谢谢", []);
+  assert.match(out, /请看 <a href="https:\/\/multigravity\.app\/guide-mobile\.html" class="user-inline-link" target="_blank" rel="noopener noreferrer">https:\/\/multigravity\.app\/guide-mobile\.html<\/a> 和 <a href="http:\/\/10\.0\.0\.152" class="user-inline-link" target="_blank" rel="noopener noreferrer">Http:\/\/10\.0\.0\.152<\/a>，谢谢/);
+});
+
+test("resolveMediaRawUrl strips file:// without leaving a leading slash before Windows drive letters", () => {
+  const winUrl = media.resolveMediaRawUrl("file:///D:/Projects/SillyFaceMirror/Saved/shot.png");
+  assert.equal(new URL(winUrl, "https://example.invalid").searchParams.get("uri"), "D:/Projects/SillyFaceMirror/Saved/shot.png");
+
+  const encodedColonUrl = media.resolveMediaRawUrl("file:///c%3A/Users/Eano/capture.jpg");
+  assert.equal(new URL(encodedColonUrl, "https://example.invalid").searchParams.get("uri"), "c%3A/Users/Eano/capture.jpg");
+
+  const unixUrl = media.resolveMediaRawUrl("file:///Users/alice/shot.png");
+  assert.equal(new URL(unixUrl, "https://example.invalid").searchParams.get("uri"), "/Users/alice/shot.png");
+
+  const localhostUnix = media.resolveMediaRawUrl("file://localhost/Users/alice/shot.png");
+  assert.equal(new URL(localhostUnix, "https://example.invalid").searchParams.get("uri"), "/Users/alice/shot.png");
+
+  const localhostWin = media.resolveMediaRawUrl("FILE://LOCALHOST/D:/Projects/shot.png");
+  assert.equal(new URL(localhostWin, "https://example.invalid").searchParams.get("uri"), "D:/Projects/shot.png");
+
+  const relativeLocalhost = media.resolveMediaRawUrl("localhost/shot.png");
+  assert.equal(new URL(relativeLocalhost, "https://example.invalid").searchParams.get("uri"), "localhost/shot.png");
+});

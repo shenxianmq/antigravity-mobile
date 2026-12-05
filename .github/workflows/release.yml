@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release Tag (e.g. v1.3.1 or v1.3.1-beta.1)'
+        description: 'Release Tag (e.g. v1.3.2 or v1.3.2-beta.1)'
         required: false
-        default: 'v1.3.1'
+        default: 'v1.3.2'
       prerelease:
         description: 'Mark as Pre-release (auto-enabled when tag contains "-")'
         type: boolean
@@ -105,7 +105,7 @@ jobs:
           if [ "$REF_TYPE" = "tag" ] && [ -n "$REF_NAME" ]; then
             TAG_NAME="$REF_NAME"
           else
-            TAG_NAME="${INPUT_TAG:-v1.3.1}"
+            TAG_NAME="${INPUT_TAG:-v1.3.2}"
           fi
           APK_PATH=$(find android/app/build/outputs/apk/direct/release -name "*.apk" | head -n 1)
           if [ -z "$APK_PATH" ]; then
@@ -156,7 +156,7 @@ jobs:
           if [ "$REF_TYPE" = "tag" ] && [ -n "$REF_NAME" ]; then
             TAG_NAME="$REF_NAME"
           else
-            TAG_NAME="${INPUT_TAG:-v1.3.1}"
+            TAG_NAME="${INPUT_TAG:-v1.3.2}"
           fi
 
           APP_SRC="$RUNNER_TEMP/Multigravity.xcarchive/Products/Applications/Multigravity.app"
@@ -192,6 +192,9 @@ jobs:
           file "$STAGE_DIR/Payload/Multigravity.app/Multigravity"
           if [ -d "$STAGE_DIR/Payload/Multigravity.app/PlugIns/ActivityExtension.appex" ]; then
             file "$STAGE_DIR/Payload/Multigravity.app/PlugIns/ActivityExtension.appex/ActivityExtension"
+          fi
+          if [ -d "$STAGE_DIR/Payload/Multigravity.app/PlugIns/ShareExtension.appex" ]; then
+            file "$STAGE_DIR/Payload/Multigravity.app/PlugIns/ShareExtension.appex/ShareExtension"
           fi
           echo "✅ 成功生成 iOS 未签名 IPA 资产: dist/Multigravity-${TAG_NAME}-unsigned.ipa"
 
@@ -236,7 +239,7 @@ jobs:
           if [ "$REF_TYPE" = "tag" ] && [ -n "$REF_NAME" ]; then
             TAG_NAME="$REF_NAME"
           else
-            TAG_NAME="${INPUT_TAG:-v1.3.1}"
+            TAG_NAME="${INPUT_TAG:-v1.3.2}"
           fi
           VERSION_NUM="${TAG_NAME#v}"
 
@@ -289,7 +292,7 @@ jobs:
           if [ "$REF_TYPE" = "tag" ] && [ -n "$REF_NAME" ]; then
             TAG_NAME="$REF_NAME"
           else
-            TAG_NAME="${INPUT_TAG:-v1.3.1}"
+            TAG_NAME="${INPUT_TAG:-v1.3.2}"
           fi
           VERSION_NUM="${TAG_NAME#v}"
 
@@ -328,7 +331,7 @@ jobs:
           if [ "$REF_TYPE" = "tag" ] && [ -n "$REF_NAME" ]; then
             TAG_NAME="$REF_NAME"
           else
-            TAG_NAME="${INPUT_TAG:-v1.3.1}"
+            TAG_NAME="${INPUT_TAG:-v1.3.2}"
           fi
           VERSION_NUM="${TAG_NAME#v}"
 
@@ -406,7 +409,7 @@ jobs:
           if [ "$REF_TYPE" = "tag" ] && [ -n "$REF_NAME" ]; then
             TAG_NAME="$REF_NAME"
           else
-            TAG_NAME="${INPUT_TAG:-v1.3.1}"
+            TAG_NAME="${INPUT_TAG:-v1.3.2}"
           fi
 
           # Any tag containing "-" (e.g. v1.2.8-beta.1, v1.2.8-rc.1, v1.2.8-alpha.1)

@@ -20,6 +20,13 @@ function renderScheduledAlarmIconHtml() {
 }
 window.renderScheduledAlarmIconHtml = renderScheduledAlarmIconHtml;
 
+function renderMutedBellIconHtml() {
+  const label = typeof t === "function" ? t("已静音") : "已静音";
+  const labelEsc = escapeHtml(label);
+  return `<span class="conv-mute-icon" role="img" aria-label="${labelEsc}" title="${labelEsc}"><svg width="11.5" height="11.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M13.73 21a2 2 0 0 1-3.46 0"></path><path d="M18.63 13A17.89 17.89 0 0 1 18 8"></path><path d="M6.26 6.26A5.86 5.86 0 0 0 6 8c0 7-3 9-3 9h14"></path><path d="M18 8a6 6 0 0 0-9.33-5"></path><line x1="2" y1="2" x2="22" y2="22"></line></svg></span>`;
+}
+window.renderMutedBellIconHtml = renderMutedBellIconHtml;
+
 function renderSideQuestionIconHtml(size = 12, extraClass = "") {
   const cls = extraClass ? ` class="${extraClass}"` : "";
   return `<svg${cls} width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 16a2 2 0 0 1-2 2H7.5L3 21.5V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path><path d="M9.75 8.2a2.3 2.3 0 0 1 4.45.8c0 1.4-2.2 1.7-2.2 2.75"></path><circle cx="12" cy="15" r="1.05" fill="currentColor" stroke="none"></circle></svg>`;
@@ -37,10 +44,29 @@ window.selectCascadeConversation = function (cascadeId) {
 };
 
 let lastRenderedScopeKey = "";
+let lastReturnedCascadeId = "";
 
 function isDraftHash(hash) {
   return hash === "#draft" || hash.startsWith("#draft=");
 }
+
+function syncReturnedConversationCard(useFoldersOverride = null) {
+  document.querySelectorAll("#conversations-list .conv-card.is-returned").forEach((el) => {
+    el.classList.remove("is-returned");
+  });
+  if (!lastReturnedCascadeId || activeCascadeId || activeDraftSession) return;
+  if (typeof window !== "undefined" && window.innerWidth >= 900) return;
+  const inFolders = typeof useFoldersOverride === "boolean"
+    ? useFoldersOverride
+    : Boolean(document.querySelector("#conversations-list .conv-ws-folder"));
+  if (inFolders) return;
+  document.querySelectorAll("#conversations-list .conv-card[data-id]").forEach((el) => {
+    if (el.getAttribute("data-id") === lastReturnedCascadeId) {
+      el.classList.add("is-returned");
+    }
+  });
+}
+window.syncReturnedConversationCard = syncReturnedConversationCard;
 
 function syncSplitSelectedCard(cascadeId, draftScopeKey = "") {
   document.querySelectorAll("#conversations-list .conv-card.is-selected").forEach((el) => {
@@ -102,6 +128,7 @@ function renderRoute() {
   }
 
   // Persist & immediately flush current composer draft (text + attachments), capture reading bookmark & flush deferred steps cache before leaving the scope
+  const previousCascadeId = activeCascadeId;
   const chatInput = document.getElementById("chat-input");
   const leavingCascade = activeCascadeId && (!hash.startsWith("#c=") || hash.slice(3) !== activeCascadeId);
   if (leavingCascade && typeof saveCurrentChatScrollBookmark === "function") {
@@ -152,7 +179,9 @@ function renderRoute() {
     // View toggling with iOS NavigationStack slide
     convView.classList.add("pushed-left");
     chatView.classList.add("active");
+    lastReturnedCascadeId = "";
     syncSplitSelectedCard(activeCascadeId);
+    syncReturnedConversationCard();
 
     // Nav Bar configuration for Chat View
     if (settingsBtn) settingsBtn.classList.add("hidden");
@@ -229,19 +258,25 @@ function renderRoute() {
       const cached = sessionStepsCache[activeCascadeId];
       if (cached && cached.steps && cached.steps.length > 0) {
         renderMessages(cached.steps, cached.isRunning, { isFromCache: true });
+        if (typeof setChatSyncPillState === "function") setChatSyncPillState("syncing");
       } else {
         // P1 / B-3: Query IndexedDB persistent cache first to eliminate loading spinner on cold visits
         PersistentStepsCache.get(activeCascadeId).then(persisted => {
           if (persisted && persisted.steps && persisted.steps.length > 0 && activeCascadeId === newCascadeId) {
             setSessionStepsCache(newCascadeId, persisted);
             renderMessages(persisted.steps, persisted.isRunning, { isFromCache: true });
+            if (typeof setChatSyncPillState === "function") setChatSyncPillState("syncing");
           } else if (streamEl && activeCascadeId === newCascadeId && (!streamEl.children.length || streamEl.querySelector(".loading-state"))) {
-            streamEl.innerHTML = `
-              <div class="loading-state">
-                <div class="ios-spinner"></div>
-                <p>正在同步会话历史与步骤...</p>
-              </div>
-            `;
+            if (typeof renderChatLoadingProgress === "function") {
+              renderChatLoadingProgress(streamEl, { stage: "connecting", percent: 10 });
+            } else {
+              streamEl.innerHTML = `
+                <div class="loading-state">
+                  <div class="ios-spinner"></div>
+                  <p>正在同步会话历史与步骤...</p>
+                </div>
+              `;
+            }
           }
         });
       }
@@ -291,7 +326,9 @@ function renderRoute() {
     closeActiveWs(true);
     SubagentManager.reset();
     window.MgyTurnOutline?.reset?.();
+    lastReturnedCascadeId = "";
     syncSplitSelectedCard(null, targetScopeKey);
+    syncReturnedConversationCard();
     RunningTasksManager.init(null);
     LocalQueueManager.init(null);
     currentCanProceed = false;
@@ -410,7 +447,10 @@ function renderRoute() {
     closeActiveWs(true);
     SubagentManager.reset();
     window.MgyTurnOutline?.reset?.();
+    const isInWorkspaceFolders = Boolean(document.querySelector("#conversations-list .conv-ws-folder"));
+    lastReturnedCascadeId = (previousCascadeId && !isSplitDesktop && !isInWorkspaceFolders) ? previousCascadeId : "";
     syncSplitSelectedCard(null);
+    syncReturnedConversationCard(isInWorkspaceFolders);
     RunningTasksManager.init(null);
     LocalQueueManager.init(null);
     currentCanProceed = false;
@@ -475,8 +515,8 @@ let listEventsSeq = 0;
 
 // ---- Connection heartbeat (gateway "beat" frames every 5s) -> dot in the home quota bar ----
 // 2 missed beats = attention, 6 missed = disconnected; old gateways never send "beat" -> plain connected.
-const LINK_ATTENTION_MS = 12000;
-const LINK_DISCONNECTED_MS = 30000;
+const LINK_ATTENTION_MS = 34000;
+const LINK_DISCONNECTED_MS = 65000;
 const LINK_CONNECTING_GRACE_MS = 10000;
 const linkHealth = {
   started: false, connected: false, hadConnection: false, supportsBeat: false,
@@ -806,7 +846,7 @@ async function openLeaderListEventsSocket() {
   const mySeq = listEventsSeq;
 
   const proto = location.protocol === "https:" ? "wss:" : "ws:";
-  let wsUrl = `${proto}//${location.host}/gateway/events?delta=1`;
+  let wsUrl = `${proto}//${location.host}/gateway/events?delta=1&excludeArchived=1&beatSec=15`;
   if (listEventsLastRev !== null) {
     wsUrl += `&sinceRev=${encodeURIComponent(String(listEventsLastRev))}`;
   }
@@ -888,12 +928,19 @@ document.addEventListener("visibilitychange", () => {
 const REORDER_COOLDOWN_MS = 8000;
 let lastConvReorderAt = 0;
 let lastConvOrderIds = [];
+let lastConvRootOrderIds = [];
 let lastConvActionIds = new Set();
 let lastConvRunningIds = new Set();
+let lastConvActionRootIds = new Set();
+let lastConvRunningRootIds = new Set();
 let pendingConvReorderTimer = null;
+
+const UNREAD_COLD_START_WINDOW_MS = 14 * 24 * 3600 * 1000;
 
 function isConversationNeedsAction(item) {
   if (!item) return false;
+  const resolved = String(item.resolvedStatus || "").toUpperCase();
+  if (resolved) return resolved === "ACTION";
   if (item.needsInput) return true;
   const st = String(item.status || "").toUpperCase();
   return st.includes("WAITING");
@@ -901,9 +948,193 @@ function isConversationNeedsAction(item) {
 
 function isConversationRunning(item) {
   if (!item) return false;
-  if (item.hasError || item.status === "CASCADE_RUN_STATUS_ERROR") return false;
   if (isConversationNeedsAction(item)) return false;
-  return item.status === "CASCADE_RUN_STATUS_RUNNING" || Boolean(item.hasRunningSubagents) || Number(item.swarmWorkingCount || 0) > 0;
+  const resolved = String(item.resolvedStatus || "").toUpperCase();
+  if (resolved) return resolved === "RUNNING";
+  if (typeof item.isWorking === "boolean") return item.isWorking;
+  if (item.hasError || item.status === "CASCADE_RUN_STATUS_ERROR") return false;
+  const st = String(item.status || "").toUpperCase();
+  return (
+    st === "CASCADE_RUN_STATUS_RUNNING" ||
+    st === "RUNNING" ||
+    Boolean(item.hasRunningTasks) ||
+    Number(item.runningTaskCount || 0) > 0 ||
+    Number(item.backgroundTaskCount || 0) > 0 ||
+    Boolean(item.notFullyIdle) ||
+    Boolean(item.hasRunningSubagents) ||
+    Number(item.swarmWorkingCount || 0) > 0
+  );
+}
+
+function isConversationError(item) {
+  if (!item) return false;
+  if (isConversationNeedsAction(item) || isConversationRunning(item)) return false;
+  const resolved = String(item.resolvedStatus || "").toUpperCase();
+  if (resolved) return resolved === "ERROR";
+  if (item.errorDismissed) return false;
+  const st = String(item.status || "").toUpperCase();
+  const term = String(item.latestExecutorTerminationReason || "").toUpperCase();
+  return Boolean(item.hasError) || st === "CASCADE_RUN_STATUS_ERROR" || st === "ERROR" || st === "CASCADE_RUN_STATUS_FAILED" || term === "EXECUTOR_TERMINATION_REASON_ERROR";
+}
+
+function isConversationCancelled(item) {
+  if (!item) return false;
+  if (isConversationNeedsAction(item) || isConversationRunning(item) || isConversationError(item)) return false;
+  const resolved = String(item.resolvedStatus || "").toUpperCase();
+  if (resolved) return resolved === "CANCELLED";
+  const st = String(item.status || "").toUpperCase();
+  return st === "CASCADE_RUN_STATUS_CANCELED" || st === "CASCADE_RUN_STATUS_CANCELLED" || st === "CANCELED" || st === "CANCELLED";
+}
+
+function getConversationActiveTier(item) {
+  if (!item || item.isSubagent || (!item.isSideQuestion && item.annotations?.archived)) return -1;
+  if (typeof item.activeTier === "number") return item.activeTier;
+  if (isConversationNeedsAction(item)) return 0;
+  if (isConversationRunning(item)) return 1;
+  if (isConversationError(item)) return 2;
+  if (isConversationUnread(item)) return 3;
+  if (Number(item.queuedCount || 0) > 0) return 4;
+  return -1;
+}
+
+function getConversationLastModifiedMs(item) {
+  const raw = item?.lastModifiedTime || 0;
+  const ms = raw ? new Date(raw).getTime() : 0;
+  return Number.isFinite(ms) ? ms : 0;
+}
+
+function groupConversationsForSorting(items) {
+  if (!Array.isArray(items) || items.length === 0) return [];
+  const byId = new Map();
+  const uniqueItems = [];
+  for (const item of items) {
+    if (item && item.id && !byId.has(item.id)) {
+      byId.set(item.id, item);
+      uniqueItems.push(item);
+    }
+  }
+  const branchesByRoot = new Map();
+  const roots = [];
+
+  const isArchivedItem = (it) => !it.isSideQuestion && Boolean(it.annotations?.archived);
+
+  const resolveSortingRootId = (item) => {
+    if (!item || !item.isSideQuestion) return null;
+    let currentParentId = typeof item.branchParentId === "string" ? item.branchParentId.trim() : "";
+    let highestVisibleAncestor = null;
+    const visited = new Set([item.id]);
+    const itemArchived = isArchivedItem(item);
+    while (currentParentId && !visited.has(currentParentId)) {
+      visited.add(currentParentId);
+      const parent = byId.get(currentParentId);
+      if (!parent) break;
+      if (!itemArchived && isArchivedItem(parent)) break;
+      highestVisibleAncestor = parent.id;
+      if (!parent.isSideQuestion) break;
+      currentParentId = typeof parent.branchParentId === "string" ? parent.branchParentId.trim() : "";
+    }
+    return highestVisibleAncestor;
+  };
+
+  for (const item of uniqueItems) {
+    const rootId = resolveSortingRootId(item);
+    if (rootId) {
+      if (!branchesByRoot.has(rootId)) branchesByRoot.set(rootId, []);
+      branchesByRoot.get(rootId).push(item);
+    } else {
+      roots.push(item);
+    }
+  }
+  const groups = roots.map((root) => ({
+    root,
+    branches: branchesByRoot.get(root.id) || [],
+  }));
+  const emitted = new Set();
+  for (const g of groups) {
+    emitted.add(g.root.id);
+    for (const b of g.branches) emitted.add(b.id);
+  }
+  if (emitted.size < uniqueItems.length) {
+    for (const item of uniqueItems) {
+      if (!emitted.has(item.id)) {
+        emitted.add(item.id);
+        groups.push({ root: item, branches: [] });
+      }
+    }
+  }
+  return groups;
+}
+
+function sortConversationsWithBranches(items, { sortOrder = "recent", pinnedConvRank = new Map() } = {}) {
+  if (!Array.isArray(items) || items.length <= 1) return Array.isArray(items) ? items.slice() : [];
+  const groups = groupConversationsForSorting(items);
+  const isCreated = sortOrder === "created";
+  const isPinnedRoot = (it) => !it.isSideQuestion && Boolean(it.annotations?.pinned);
+
+  const compareBranches = (a, b) => {
+    if (isCreated) {
+      const diffCreated = getConversationCreatedMs(b) - getConversationCreatedMs(a);
+      if (diffCreated !== 0) return diffCreated;
+    } else {
+      const aAction = isConversationNeedsAction(a);
+      const bAction = isConversationNeedsAction(b);
+      if (aAction !== bAction) return aAction ? -1 : 1;
+      const aRunning = isConversationRunning(a);
+      const bRunning = isConversationRunning(b);
+      if (aRunning !== bRunning) return aRunning ? -1 : 1;
+    }
+    const diffMod = getConversationLastModifiedMs(b) - getConversationLastModifiedMs(a);
+    if (diffMod !== 0) return diffMod;
+    return String(a.id).localeCompare(String(b.id));
+  };
+
+  const sortableGroups = groups.map((g) => {
+    const sortedBranches = g.branches.length > 1 ? g.branches.slice().sort(compareBranches) : g.branches.slice();
+    const hasAction = isConversationNeedsAction(g.root) || sortedBranches.some(isConversationNeedsAction);
+    const isWorking = isConversationRunning(g.root) || sortedBranches.some(isConversationRunning);
+    let latestActivityMs = getConversationLastModifiedMs(g.root);
+    for (const b of sortedBranches) {
+      const bms = getConversationLastModifiedMs(b);
+      if (bms > latestActivityMs) latestActivityMs = bms;
+    }
+    return {
+      root: g.root,
+      branches: sortedBranches,
+      hasAction,
+      isWorking,
+      latestActivityMs,
+    };
+  });
+
+  sortableGroups.sort((a, b) => {
+    const aPinned = isPinnedRoot(a.root);
+    const bPinned = isPinnedRoot(b.root);
+    if (aPinned !== bPinned) return aPinned ? -1 : 1;
+    if (aPinned && bPinned && pinnedConvRank.size > 0) {
+      const ra = pinnedConvRank.has(a.root.id) ? pinnedConvRank.get(a.root.id) : -1;
+      const rb = pinnedConvRank.has(b.root.id) ? pinnedConvRank.get(b.root.id) : -1;
+      if (ra !== rb) return ra - rb;
+    }
+    if (isCreated) {
+      const diffCreated = getConversationCreatedMs(b.root) - getConversationCreatedMs(a.root);
+      if (diffCreated !== 0) return diffCreated;
+      const diffMod = getConversationLastModifiedMs(b.root) - getConversationLastModifiedMs(a.root);
+      if (diffMod !== 0) return diffMod;
+    } else {
+      if (a.hasAction !== b.hasAction) return a.hasAction ? -1 : 1;
+      if (a.isWorking !== b.isWorking) return a.isWorking ? -1 : 1;
+      const diffMod = b.latestActivityMs - a.latestActivityMs;
+      if (diffMod !== 0) return diffMod;
+    }
+    return String(a.root.id).localeCompare(String(b.root.id));
+  });
+
+  const flattened = [];
+  for (const g of sortableGroups) {
+    flattened.push(g.root);
+    for (const b of g.branches) flattened.push(b);
+  }
+  return flattened;
 }
 
 const CONV_SORT_STORAGE_KEY = "mgy_conversation_sort_order";
@@ -939,11 +1170,16 @@ const gatewayOrderState = {
   orderMode: "activity",
   folderOrderAnchored: false,
   pinnedFolderIds: [],
+  expandedFolderIds: [],
+  collapsedFolderIds: [],
   customFolderOrder: [],
   customConversationOrder: {},
   pinnedConversationOrder: [],
 };
 window.gatewayOrderState = gatewayOrderState;
+const expandedOverflowWsFolders = new Set();
+const WS_FOLDER_OVERFLOW_THRESHOLD = 6;
+const WS_FOLDER_PREVIEW_LIMIT = 5;
 
 function getCanonicalFolderKey(item) {
   const pid = String(item?.trajectoryMetadata?.projectId || item?.projectId || "").trim();
@@ -1007,6 +1243,7 @@ function getGroupByWorkspace() {
   }
 }
 function setGroupByWorkspace(enabled, opts = {}) {
+  if (enabled) lastReturnedCascadeId = "";
   try {
     localStorage.setItem(CONV_GROUP_STORAGE_KEY, enabled ? "1" : "0");
   } catch (_) {}
@@ -1022,9 +1259,61 @@ function setGroupByWorkspace(enabled, opts = {}) {
 window.getGroupByWorkspace = getGroupByWorkspace;
 window.setGroupByWorkspace = setGroupByWorkspace;
 
+function isWsFolderCollapsed(folderKey) {
+  if (!folderKey) return false;
+  if (showArchivedOnly || activeStatusFilter !== "all") return false;
+  const colSet = new Set(gatewayOrderState.collapsedFolderIds || []);
+  const expSet = new Set(gatewayOrderState.expandedFolderIds || []);
+  const pinSet = new Set(gatewayOrderState.pinnedFolderIds || []);
+  if (colSet.has(folderKey)) return true;
+  if (expSet.has(folderKey)) return false;
+  if (pinSet.has(folderKey)) return false;
+  // Classic mode keeps non-pinned folders expanded unless user enabled Workbench folder-collapse.
+  return Boolean(window.WorkbenchPrefs?.folderCollapse?.());
+}
+
+function setWsFolderCollapsed(folderKey, collapsed) {
+  if (!folderKey) return;
+  const expSet = new Set(gatewayOrderState.expandedFolderIds || []);
+  const colSet = new Set(gatewayOrderState.collapsedFolderIds || []);
+  if (collapsed) {
+    expSet.delete(folderKey);
+    colSet.add(folderKey);
+    expandedOverflowWsFolders.delete(folderKey);
+  } else {
+    colSet.delete(folderKey);
+    expSet.add(folderKey);
+  }
+  gatewayOrderState.expandedFolderIds = Array.from(expSet);
+  gatewayOrderState.collapsedFolderIds = Array.from(colSet);
+  pushGatewayOrderPatch({
+    expandedFolderIds: gatewayOrderState.expandedFolderIds,
+    collapsedFolderIds: gatewayOrderState.collapsedFolderIds,
+  });
+}
+
+function setAllWsFoldersCollapsed(allFolderKeys, collapsed) {
+  const keys = Array.from(new Set((allFolderKeys || []).filter(Boolean)));
+  if (collapsed) {
+    gatewayOrderState.expandedFolderIds = [];
+    gatewayOrderState.collapsedFolderIds = Array.from(new Set([
+      ...(gatewayOrderState.pinnedFolderIds || []),
+      ...keys,
+    ]));
+    expandedOverflowWsFolders.clear();
+  } else {
+    gatewayOrderState.expandedFolderIds = keys;
+    gatewayOrderState.collapsedFolderIds = [];
+  }
+  pushGatewayOrderPatch({
+    expandedFolderIds: gatewayOrderState.expandedFolderIds,
+    collapsedFolderIds: gatewayOrderState.collapsedFolderIds,
+  });
+}
+
 function persistCollapsedWsFolders() {
   try {
-    localStorage.setItem(CONV_COLLAPSED_FOLDERS_KEY, JSON.stringify(Array.from(collapsedWsFolders)));
+    localStorage.setItem(CONV_COLLAPSED_FOLDERS_KEY, JSON.stringify(gatewayOrderState.collapsedFolderIds || []));
   } catch (_) {}
 }
 
@@ -1090,6 +1379,14 @@ function syncMobileWebOrderModeFromGateway() {
       }
       if (Array.isArray(d.pinnedFolderIds) && !arrEq(gatewayOrderState.pinnedFolderIds, d.pinnedFolderIds)) {
         gatewayOrderState.pinnedFolderIds = d.pinnedFolderIds;
+        changed = true;
+      }
+      if (Array.isArray(d.expandedFolderIds) && !arrEq(gatewayOrderState.expandedFolderIds, d.expandedFolderIds)) {
+        gatewayOrderState.expandedFolderIds = d.expandedFolderIds;
+        changed = true;
+      }
+      if (Array.isArray(d.collapsedFolderIds) && !arrEq(gatewayOrderState.collapsedFolderIds, d.collapsedFolderIds)) {
+        gatewayOrderState.collapsedFolderIds = d.collapsedFolderIds;
         changed = true;
       }
       if (Array.isArray(d.customFolderOrder) && !arrEq(gatewayOrderState.customFolderOrder, d.customFolderOrder)) {
@@ -1244,8 +1541,17 @@ window.MgyDiscoveryTips = (function () {
 function applyConversationReorderBuffer(sortedItems, forceReorder = false) {
   const now = Date.now();
   const isCreatedSort = getConversationSortOrder() === "created";
+  const sortedGroups = groupConversationsForSorting(sortedItems);
+  const groupHasAction = (g) => isConversationNeedsAction(g.root) || g.branches.some(isConversationNeedsAction);
+  const groupIsWorking = (g) => !groupHasAction(g) && (isConversationRunning(g.root) || g.branches.some(isConversationRunning));
+
   const currentActionIds = new Set(sortedItems.filter(isConversationNeedsAction).map((item) => item.id));
   const currentRunningIds = isCreatedSort ? new Set() : new Set(sortedItems.filter(isConversationRunning).map((item) => item.id));
+  const currentActionRootIds = new Set(sortedGroups.filter(groupHasAction).map((g) => g.root.id));
+  const currentRunningRootIds = isCreatedSort
+    ? new Set()
+    : new Set(sortedGroups.filter((g) => isConversationRunning(g.root) || g.branches.some(isConversationRunning)).map((g) => g.root.id));
+
   let hasNewPendingAction = false;
   for (const id of currentActionIds) {
     if (!lastConvActionIds.has(id)) {
@@ -1253,6 +1559,15 @@ function applyConversationReorderBuffer(sortedItems, forceReorder = false) {
       break;
     }
   }
+  if (!hasNewPendingAction) {
+    for (const rid of currentActionRootIds) {
+      if (!lastConvActionRootIds.has(rid)) {
+        hasNewPendingAction = true;
+        break;
+      }
+    }
+  }
+
   let hasNewRunning = false;
   if (!isCreatedSort) {
     for (const id of currentRunningIds) {
@@ -1261,8 +1576,18 @@ function applyConversationReorderBuffer(sortedItems, forceReorder = false) {
         break;
       }
     }
+    if (!hasNewRunning) {
+      for (const rid of currentRunningRootIds) {
+        if (!lastConvRunningRootIds.has(rid)) {
+          hasNewRunning = true;
+          break;
+        }
+      }
+    }
   }
+
   if (
+    isCreatedSort ||
     forceReorder ||
     hasNewPendingAction ||
     hasNewRunning ||
@@ -1272,8 +1597,11 @@ function applyConversationReorderBuffer(sortedItems, forceReorder = false) {
   ) {
     lastConvReorderAt = now;
     lastConvOrderIds = sortedItems.map((item) => item.id);
+    lastConvRootOrderIds = sortedGroups.map((g) => g.root.id);
     lastConvActionIds = currentActionIds;
     lastConvRunningIds = currentRunningIds;
+    lastConvActionRootIds = currentActionRootIds;
+    lastConvRunningRootIds = currentRunningRootIds;
     if (pendingConvReorderTimer) {
       clearTimeout(pendingConvReorderTimer);
       pendingConvReorderTimer = null;
@@ -1281,38 +1609,40 @@ function applyConversationReorderBuffer(sortedItems, forceReorder = false) {
     return sortedItems;
   }
 
-  const newById = new Map(sortedItems.map((item) => [item.id, item]));
-  const prevIdSet = new Set(lastConvOrderIds);
-  const preserved = [];
-  for (const id of lastConvOrderIds) {
-    const item = newById.get(id);
-    if (item) preserved.push(item);
+  const sortedByRootId = new Map(sortedGroups.map((g) => [g.root.id, g]));
+  const prevRootIds = lastConvRootOrderIds.length > 0 ? lastConvRootOrderIds : lastConvOrderIds;
+  const prevRootIdSet = new Set(prevRootIds);
+  const preservedGroups = [];
+  for (const rid of prevRootIds) {
+    const g = sortedByRootId.get(rid);
+    if (g) preservedGroups.push(g);
   }
-  const added = sortedItems.filter((item) => !prevIdSet.has(item.id));
-  const isPinned = (item) => !item.isSideQuestion && Boolean(item.annotations?.pinned);
-  const buffered = isCreatedSort
-    ? [
-        ...added.filter(isConversationNeedsAction),
-        ...preserved.filter(isConversationNeedsAction),
-        ...added.filter((item) => !isConversationNeedsAction(item) && isPinned(item)),
-        ...preserved.filter((item) => !isConversationNeedsAction(item) && isPinned(item)),
-        ...added.filter((item) => !isConversationNeedsAction(item) && !isPinned(item)),
-        ...preserved.filter((item) => !isConversationNeedsAction(item) && !isPinned(item)),
-      ]
-    : [
-        ...added.filter(isConversationNeedsAction),
-        ...preserved.filter(isConversationNeedsAction),
-        ...added.filter((item) => !isConversationNeedsAction(item) && isPinned(item)),
-        ...preserved.filter((item) => !isConversationNeedsAction(item) && isPinned(item)),
-        ...added.filter((item) => !isConversationNeedsAction(item) && !isPinned(item) && isConversationRunning(item)),
-        ...preserved.filter((item) => !isConversationNeedsAction(item) && !isPinned(item) && isConversationRunning(item)),
-        ...added.filter((item) => !isConversationNeedsAction(item) && !isPinned(item) && !isConversationRunning(item)),
-        ...preserved.filter((item) => !isConversationNeedsAction(item) && !isPinned(item) && !isConversationRunning(item)),
-      ];
+  const addedGroups = sortedGroups.filter((g) => !prevRootIdSet.has(g.root.id));
+  const isPinnedGroup = (g) => !g.root.isSideQuestion && Boolean(g.root.annotations?.pinned);
+
+  const bufferedGroups = [
+    ...addedGroups.filter(isPinnedGroup),
+    ...preservedGroups.filter(isPinnedGroup),
+    ...addedGroups.filter((g) => !isPinnedGroup(g) && groupHasAction(g)),
+    ...preservedGroups.filter((g) => !isPinnedGroup(g) && groupHasAction(g)),
+    ...addedGroups.filter((g) => !isPinnedGroup(g) && groupIsWorking(g)),
+    ...preservedGroups.filter((g) => !isPinnedGroup(g) && groupIsWorking(g)),
+    ...addedGroups.filter((g) => !isPinnedGroup(g) && !groupHasAction(g) && !groupIsWorking(g)),
+    ...preservedGroups.filter((g) => !isPinnedGroup(g) && !groupHasAction(g) && !groupIsWorking(g)),
+  ];
+
+  const buffered = [];
+  for (const g of bufferedGroups) {
+    buffered.push(g.root);
+    for (const b of g.branches) buffered.push(b);
+  }
 
   lastConvOrderIds = buffered.map((item) => item.id);
+  lastConvRootOrderIds = bufferedGroups.map((g) => g.root.id);
   lastConvActionIds = currentActionIds;
   lastConvRunningIds = currentRunningIds;
+  lastConvActionRootIds = currentActionRootIds;
+  lastConvRunningRootIds = currentRunningRootIds;
 
   const orderChanged =
     buffered.length === sortedItems.length &&
@@ -1336,12 +1666,96 @@ function applyConversationReorderBuffer(sortedItems, forceReorder = false) {
 }
 
 let conversationsListEtag = "";
+let serverArchivedCount = null;
+const archivedPageState = {
+  items: [],
+  total: 0,
+  hasMore: false,
+  nextOffset: 0,
+  loading: false,
+  query: "",
+  timer: null,
+};
+
+async function loadArchivedConversationsPage(reset = false) {
+  const searchInput = document.getElementById("conv-search");
+  const query = (searchInput?.value || "").trim();
+  const shouldReset = reset || query !== archivedPageState.query;
+  if (!shouldReset && (archivedPageState.loading || !archivedPageState.hasMore)) return;
+
+  archivedPageState.loading = true;
+  if (shouldReset) {
+    archivedPageState.query = query;
+    archivedPageState.nextOffset = 0;
+  }
+  const offset = shouldReset ? 0 : archivedPageState.nextOffset;
+  if (showArchivedOnly) {
+    renderConversationList(currentTrajectories || {}, { forceReorder: true });
+  }
+  try {
+    const sortParam = getConversationSortOrder() === "created" ? "created" : "activity";
+    const params = new URLSearchParams({
+      limit: "50",
+      offset: String(offset),
+      sort: sortParam,
+    });
+    if (query) params.set("q", query);
+    const resp = await fetch(`/gateway/conversations/archived?${params.toString()}`);
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    const page = await resp.json();
+    const summaries = page.trajectorySummaries || {};
+    const ordered = Array.isArray(page.orderedIds) ? page.orderedIds : Object.keys(summaries);
+    const pageList = ordered
+      .filter((id) => summaries[id] && !isSubagentSummary(summaries[id]))
+      .map((id) => ({ id, ...summaries[id] }));
+
+    if (shouldReset) {
+      archivedPageState.items = pageList;
+    } else {
+      const seen = new Set(archivedPageState.items.map((x) => x.id));
+      for (const item of pageList) {
+        if (!seen.has(item.id)) {
+          seen.add(item.id);
+          archivedPageState.items.push(item);
+        }
+      }
+    }
+    archivedPageState.total = Number(page.total || archivedPageState.items.length);
+    archivedPageState.hasMore = Boolean(page.hasMore);
+    archivedPageState.nextOffset = Number(page.nextOffset ?? (offset + pageList.length));
+    if (!query) {
+      serverArchivedCount = archivedPageState.total;
+    }
+  } catch (err) {
+    console.warn("[Archived] Failed to load archived page:", err);
+  } finally {
+    archivedPageState.loading = false;
+    if (showArchivedOnly) {
+      renderConversationList(currentTrajectories || {}, { forceReorder: true });
+    }
+  }
+}
+
+function scheduleArchivedSearchReload() {
+  if (!showArchivedOnly || serverArchivedCount === null) return;
+  clearTimeout(archivedPageState.timer);
+  archivedPageState.timer = setTimeout(() => {
+    loadArchivedConversationsPage(true);
+  }, 240);
+}
+window.scheduleArchivedSearchReload = scheduleArchivedSearchReload;
 
 function applyConversationSummariesDelta(delta) {
   if (!delta || typeof delta !== "object" || !currentTrajectories || typeof currentTrajectories !== "object") {
     return false;
   }
   let mutated = false;
+  if (typeof delta.archivedCount === "number" && Number.isFinite(delta.archivedCount)) {
+    if (serverArchivedCount !== delta.archivedCount) {
+      serverArchivedCount = delta.archivedCount;
+      mutated = true;
+    }
+  }
   if (Array.isArray(delta.removed)) {
     for (const cid of delta.removed) {
       if (Object.prototype.hasOwnProperty.call(currentTrajectories, cid)) {
@@ -1360,20 +1774,213 @@ function applyConversationSummariesDelta(delta) {
   }
   if (mutated) {
     conversationsListEtag = "";
+    setListSyncPillState("live");
     if (document.visibilityState !== "visible") {
       pendingRefreshWhenVisible = true;
     } else if (isConversationListActive()) {
       renderConversationList(currentTrajectories, { forceReorder: false });
     }
+    scheduleWebActiveTasksPrefetch(currentTrajectories);
   }
   return true;
 }
 
+// Event-driven rate-limited Top-10 active conversation prewarm into sessionStepsCache.
+// Uses per-cascade deduplicated tasks + 2-slot concurrency so high-frequency events on one
+// running chat never cancel in-flight prefetches of the other Top-10 active conversations.
+const webActivePrefetchMeta = new Map();
+const webActivePrefetchInFlight = new Set();
+let webActivePrefetchQueue = [];
+const WEB_ACTIVE_PREFETCH_MAX_CONCURRENCY = 2;
+
+function pumpWebActiveTasksPrefetch() {
+  if (document.visibilityState !== "visible") return;
+  while (webActivePrefetchInFlight.size < WEB_ACTIVE_PREFETCH_MAX_CONCURRENCY && webActivePrefetchQueue.length > 0) {
+    const c = webActivePrefetchQueue.shift();
+    if (!c || !c.cid || webActivePrefetchInFlight.has(c.cid)) continue;
+    if (typeof activeCascadeId === "string" && activeCascadeId === c.cid) continue;
+    webActivePrefetchInFlight.add(c.cid);
+    webActivePrefetchMeta.set(c.cid, { at: Date.now(), sig: c.sig });
+    (async () => {
+      try {
+        const url = `/gateway/cascade/steps?cascadeId=${encodeURIComponent(c.cid)}&limit=120`;
+        const res = await fetch(url, { credentials: "same-origin" });
+        if (!res.ok) return;
+        const data = await res.json().catch(() => null);
+        if (!data || typeof data !== "object" || !Array.isArray(data.steps)) return;
+        const existing = (typeof getSessionStepsCache === "function" ? getSessionStepsCache(c.cid) : (typeof sessionStepsCache === "object" && sessionStepsCache ? sessionStepsCache[c.cid] : null)) || null;
+        const fetchedOffset = typeof data.offset === "number" ? data.offset : 0;
+        let nextSteps = data.steps;
+        let nextOffset = fetchedOffset;
+        if (existing && Array.isArray(existing.steps) && existing.steps.length > 0) {
+          const prevOffset = typeof existing.stepsOffset === "number" ? existing.stepsOffset : 0;
+          if (fetchedOffset > prevOffset && fetchedOffset <= prevOffset + existing.steps.length) {
+            const prefixLen = fetchedOffset - prevOffset;
+            nextSteps = existing.steps.slice(0, prefixLen).concat(data.steps);
+            nextOffset = prevOffset;
+          }
+        }
+        const entry = {
+          steps: nextSteps,
+          isRunning: typeof isCascadeRunning === "function" ? isCascadeRunning(c.cid) : false,
+          stepsOffset: nextOffset,
+          totalSteps: Number(data.totalSteps || (nextOffset + nextSteps.length)),
+          hasMore: nextOffset > 0,
+        };
+        if (typeof setSessionStepsCache === "function") {
+          setSessionStepsCache(c.cid, entry);
+        } else if (typeof sessionStepsCache === "object" && sessionStepsCache) {
+          sessionStepsCache[c.cid] = entry;
+        }
+      } catch (_) {
+      } finally {
+        webActivePrefetchInFlight.delete(c.cid);
+        pumpWebActiveTasksPrefetch();
+      }
+    })();
+  }
+}
+
+function scheduleWebActiveTasksPrefetch(trajectories) {
+  if (!trajectories || typeof trajectories !== "object" || document.visibilityState !== "visible") return;
+  const openCid = typeof activeCascadeId === "string" ? activeCascadeId : "";
+  const candidates = [];
+  for (const [cid, summary] of Object.entries(trajectories)) {
+    if (!cid || !summary || typeof summary !== "object") continue;
+    if (cid === openCid || summary.isSubagent || (!summary.isSideQuestion && summary.annotations?.archived)) continue;
+    const item = { id: cid, ...summary };
+    const tier = getConversationActiveTier(item);
+    if (tier < 0) continue;
+    const isHot = tier === 0 || tier === 1;
+    const modMs = Date.parse(summary.lastModifiedTime || "") || 0;
+    const sig = `${summary.resolvedStatus || summary.status || ""}|${summary.stepCount || 0}|${summary.lastModifiedTime || ""}|${isConversationUnread(item) ? 1 : 0}|${summary.queuedCount || 0}`;
+    candidates.push({ cid, rank: tier, modMs, isHot, sig });
+  }
+  candidates.sort((a, b) => (a.rank !== b.rank ? a.rank - b.rank : b.modMs - a.modMs));
+  const now = Date.now();
+  const top10 = candidates.slice(0, 10);
+  const rankMap = new Map(top10.map((c, idx) => [c.cid, idx]));
+  const toFetch = top10.filter((c) => {
+    if (webActivePrefetchInFlight.has(c.cid)) return false;
+    const prev = webActivePrefetchMeta.get(c.cid);
+    const cooldown = c.isHot ? 3500 : 5000;
+    if (prev && prev.sig === c.sig) {
+      if (!c.isHot) return false;
+      if (now - prev.at < 25000) return false;
+    }
+    return !prev || (now - prev.at) >= cooldown;
+  });
+  if (toFetch.length === 0) return;
+
+  for (const c of toFetch) {
+    const idx = webActivePrefetchQueue.findIndex((q) => q.cid === c.cid);
+    if (idx >= 0) {
+      webActivePrefetchQueue[idx] = c;
+    } else {
+      webActivePrefetchQueue.push(c);
+    }
+  }
+  webActivePrefetchQueue.sort((a, b) => (rankMap.get(a.cid) ?? 99) - (rankMap.get(b.cid) ?? 99));
+  if (webActivePrefetchQueue.length > 10) {
+    webActivePrefetchQueue = webActivePrefetchQueue.slice(0, 10);
+  }
+  pumpWebActiveTasksPrefetch();
+}
+
+let listSyncState = "live"; // "live" | "syncing" | "error" | "retrying"
+let listJustSyncedTimer = null;
+function setListSyncPillState(state, errMsg = "") {
+  const prevState = listSyncState;
+  listSyncState = state;
+  const pill = document.getElementById("list-sync-pill");
+  if (!pill) return;
+  if (listJustSyncedTimer) {
+    clearTimeout(listJustSyncedTimer);
+    listJustSyncedTimer = null;
+  }
+  const _t = (s) => (typeof t === "function" ? t(s) : s);
+  if (state === "live") {
+    const hadVisiblePill = (prevState === "syncing" || prevState === "retrying" || prevState === "error");
+    const hasRows = Boolean(currentTrajectories && Object.keys(currentTrajectories).length > 0);
+    if (hadVisiblePill && hasRows) {
+      pill.classList.remove("hidden", "is-error", "is-exiting");
+      pill.classList.add("is-synced", "is-icon-only");
+      pill.setAttribute("aria-label", _t("已同步"));
+      pill.innerHTML = `<svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-1.2 14.4L6.8 12.4l1.41-1.41 2.59 2.58 5.79-5.79L18 9.2l-7.2 7.2z"/></svg>`;
+      listJustSyncedTimer = setTimeout(() => {
+        if (listSyncState === "live") {
+          pill.classList.add("is-exiting");
+          listJustSyncedTimer = setTimeout(() => {
+            if (listSyncState === "live") {
+              pill.classList.add("hidden");
+              pill.classList.remove("is-synced", "is-icon-only", "is-exiting");
+              pill.innerHTML = "";
+            }
+            listJustSyncedTimer = null;
+          }, 230);
+          return;
+        }
+        listJustSyncedTimer = null;
+      }, 520);
+      return;
+    }
+    pill.classList.add("hidden");
+    pill.classList.remove("is-error", "is-synced", "is-icon-only", "is-exiting");
+    pill.innerHTML = "";
+    return;
+  }
+  pill.classList.remove("hidden", "is-synced", "is-exiting");
+  if (state === "syncing" || state === "retrying") {
+    pill.classList.remove("is-error");
+    pill.classList.add("is-icon-only");
+    pill.setAttribute("aria-label", _t(state === "retrying" ? "更新中…" : "同步中"));
+    pill.innerHTML = `<span class="msg-delivery-spinner mgy-sync-spinner" aria-hidden="true"></span>`;
+  } else if (state === "error") {
+    pill.classList.remove("is-icon-only");
+    pill.classList.add("is-error");
+    pill.innerHTML = `<span>${escapeHtml(_t("已显示缓存"))}</span><button type="button" class="mgy-sync-retry-btn" data-list-sync-retry="1">${escapeHtml(_t("刷新"))}</button>`;
+    pill.querySelector("[data-list-sync-retry]")?.addEventListener("click", (e) => {
+      e.stopPropagation();
+      setListSyncPillState("retrying");
+      loadConversations(false);
+    });
+  }
+}
+
+async function dismissConversationAttention(cascadeId, kind, stepCount, restore = false) {
+  if (!cascadeId) return;
+  try {
+    const resp = await fetch("/gateway/cascade/attention/dismiss", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        cascadeId,
+        kind: kind || "all",
+        totalSteps: Number(stepCount || 0) || 0,
+        restore: Boolean(restore),
+      }),
+    });
+    if (resp.ok) {
+      conversationsListEtag = "";
+      await loadConversations(true);
+    }
+  } catch (_) {}
+}
+window.dismissConversationAttention = dismissConversationAttention;
+
 async function loadConversations(quiet = false) {
   const listEl = document.getElementById("conversations-list");
+  const hasExistingList = Boolean(currentTrajectories && Object.keys(currentTrajectories).length > 0);
+  if (hasExistingList) {
+    setListSyncPillState(listSyncState === "retrying" ? "retrying" : "syncing");
+  } else if (!quiet && listEl && listEl.querySelector(".err-diag-state, .loading-state")) {
+    const _t = (s) => (typeof t === "function" ? t(s) : s);
+    listEl.innerHTML = `<div class="loading-state"><div class="ios-spinner"></div><p>${escapeHtml(_t("重试中…"))}</p></div>`;
+  }
   refreshGatewayCompat();
   try {
-    const extraHeaders = {};
+    const extraHeaders = { "X-Exclude-Archived": "1" };
     if (conversationsListEtag && currentTrajectories) {
       extraHeaders["If-None-Match"] = conversationsListEtag;
     }
@@ -1381,32 +1988,51 @@ async function loadConversations(quiet = false) {
       allowNotModified: Boolean(conversationsListEtag && currentTrajectories),
       captureETag: true,
     });
+    setListSyncPillState("live");
     if (data && data._notModified) {
+      if (typeof data._archivedCount === "number") {
+        serverArchivedCount = data._archivedCount;
+      }
       return;
     }
     if (data && data._etag) {
       conversationsListEtag = data._etag;
     }
+    if (typeof data?.archivedCount === "number") {
+      serverArchivedCount = data.archivedCount;
+    } else if (typeof data?._archivedCount === "number") {
+      serverArchivedCount = data._archivedCount;
+    }
     const summaries = data.trajectorySummaries || {};
     currentTrajectories = summaries;
 
     renderConversationList(summaries, { forceReorder: !quiet });
+    if (showArchivedOnly && serverArchivedCount !== null && !quiet) {
+      loadArchivedConversationsPage(true);
+    }
   } catch (err) {
+    if (err?.name === "AbortError") {
+      return;
+    }
+    if (hasExistingList) {
+      setListSyncPillState("error", err?.message || "");
+      return;
+    }
+    setListSyncPillState("live");
     if (quiet) {
-      // Background refresh: keep showing the last good list instead of replacing it with an error.
       console.warn("[ListEvents] refresh failed:", err);
       return;
     }
     if (window.ErrorDiagnostics?.renderErrorStateHtml) {
       listEl.innerHTML = window.ErrorDiagnostics.renderErrorStateHtml(err, {
         action: "fetchConversations",
-        retryFn: "loadConversations()"
+        retryFn: "loadConversations(false)"
       });
     } else {
       listEl.innerHTML = `
         <div class="loading-state">
           <p style="color: var(--ios-red);">加载失败: ${escapeHtml(err.message)}</p>
-          <button class="btn-ios-secondary" onclick="loadConversations()" style="margin-top:10px;">点击重试</button>
+          <button class="btn-ios-secondary" onclick="loadConversations(false)" style="margin-top:10px;">点击重试</button>
         </div>
       `;
     }
@@ -1452,6 +2078,32 @@ function isSubagentSummary(info) {
   return false;
 }
 
+function includeConversationBranchAncestors(matched, pool) {
+  if (!Array.isArray(matched) || matched.length === 0 || !Array.isArray(pool) || pool.length === 0) {
+    return matched || [];
+  }
+  const byId = new Map();
+  for (const it of pool) byId.set(it.id, it);
+  const included = new Set();
+  for (const it of matched) {
+    included.add(it.id);
+    if (!it.isSideQuestion) continue;
+    let cursor = typeof it.branchParentId === "string" ? it.branchParentId.trim() : "";
+    let depth = 0;
+    while (cursor && depth < 6) {
+      depth += 1;
+      if (included.has(cursor)) break;
+      const parent = byId.get(cursor);
+      if (!parent) break;
+      included.add(cursor);
+      if (!parent.isSideQuestion) break;
+      cursor = typeof parent.branchParentId === "string" ? parent.branchParentId.trim() : "";
+    }
+  }
+  if (included.size === matched.length) return matched;
+  return pool.filter((it) => included.has(it.id));
+}
+
 function arrangeConversationBranchTree(items) {
   if (!Array.isArray(items) || items.length <= 1) return items || [];
   const allIds = new Set(items.map((it) => it.id));
@@ -1489,27 +2141,61 @@ function arrangeConversationBranchTree(items) {
 
 function isConversationUnread(item) {
   if (!item) return false;
-  // 运行中或等待操作时不显示未读蓝点，优先展示状态标签
-  if (item.status === "CASCADE_RUN_STATUS_RUNNING") return false;
-  if (item.needsInput) return false;
+  if (isConversationNeedsAction(item) || isConversationRunning(item) || isConversationError(item)) return false;
   if (!item.isSideQuestion && item.annotations?.archived) return false;
+  if (item.isSubagent) return false;
   if (item.annotations?.markedAsUnread) return true;
 
   const lastMod = item.lastModifiedTime ? new Date(item.lastModifiedTime).getTime() : 0;
-  if (!lastMod) return false;
-
-  const serverView = item.annotations?.lastUserViewTime
-    ? new Date(item.annotations.lastUserViewTime).getTime()
-    : 0;
-
   let localView = 0;
   try {
     const stored = localStorage.getItem(`ag_last_view_${item.id}`);
     if (stored) localView = Number(stored);
   } catch (e) {}
+  if (localView > 0 && lastMod > 0 && localView >= lastMod) return false;
+  if (typeof item.isUnread === "boolean") return item.isUnread;
+  if (!lastMod) return false;
 
+  const serverView = item.annotations?.lastUserViewTime
+    ? new Date(item.annotations.lastUserViewTime).getTime()
+    : 0;
   const effectiveView = Math.max(serverView, localView);
-  return lastMod > effectiveView;
+  if (effectiveView > 0) return lastMod > effectiveView;
+  if ((item.stepCount || 0) <= 0) return false;
+  return (Date.now() - lastMod) <= UNREAD_COLD_START_WINDOW_MS;
+}
+
+async function setConversationUnread(cascadeId, unread) {
+  if (!cascadeId) return;
+  if (!unread) {
+    await markConversationAsRead(cascadeId);
+    renderConversationList(currentTrajectories || {}, { forceReorder: false });
+    return;
+  }
+  try { localStorage.removeItem(`ag_last_view_${cascadeId}`); } catch (_) {}
+  const traj = currentTrajectories && currentTrajectories[cascadeId];
+  if (traj) {
+    if (!traj.annotations) traj.annotations = {};
+    traj.annotations.markedAsUnread = true;
+    traj.isUnread = true;
+  }
+  renderConversationList(currentTrajectories || {}, { forceReorder: false });
+  try {
+    await fetch("/api/exa.language_server_pb.LanguageServerService/UpdateConversationAnnotations", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "Connect-Protocol-Version": "1",
+      },
+      body: JSON.stringify({
+        cascadeIds: [cascadeId],
+        annotations: { markedAsUnread: true },
+        mergeAnnotations: true,
+      }),
+    });
+  } catch (e) {
+    console.warn("[Unread] Failed to mark unread:", e);
+  }
 }
 
 const lastReadReportedByCascade = new Map();
@@ -1574,6 +2260,8 @@ async function markConversationAsRead(cascadeId) {
 let showArchivedOnly = false;
 let showStarredOnly = false;
 let showDraftsOnly = false;
+let activeStatusFilter = "all"; // "all" | "running" | "pending" | "completed" | "other" | "starred"
+let currentVisibleFolderKeys = [];
 const expandedBranchParentIds = new Set();
 const searchCollapsedBranchParentIds = new Set();
 const manuallyCollapsedActionBranchParentIds = new Set();
@@ -1670,9 +2358,11 @@ function toggleBranchGroup(parentId, hasAction, isSearching) {
 }
 
 function renderConversationCardHtml(item, { isAttachedBranchChild = false, isLastBranchChild = false, hasAttachedBranches = false } = {}) {
-  const hasError = !!item.hasError || item.status === "CASCADE_RUN_STATUS_ERROR";
-  const hasAction = !hasError && !!item.needsInput;
-  const isRunning = !hasError && !hasAction && isConversationRunning(item);
+  const _tr = (s) => (typeof t === "function" ? t(s) : s);
+  const hasAction = isConversationNeedsAction(item);
+  const isRunning = isConversationRunning(item);
+  const hasError = isConversationError(item);
+  const isCancelled = isConversationCancelled(item);
   const hasSwarm = Boolean(item.hasSwarm);
   const isSwarmWorking = hasSwarm && (Number(item.swarmWorkingCount || 0) > 0 || isRunning);
   const swarmBeeHtml =
@@ -1680,26 +2370,45 @@ function renderConversationCardHtml(item, { isAttachedBranchChild = false, isLas
       ? SwarmManager.renderListBeeBadge(isSwarmWorking)
       : "";
   const hasDraftAnywhere = DraftManager.has(item.id);
-  const hasDraft = !hasError && !hasAction && !isRunning && hasDraftAnywhere;
-  const isUnread = !hasError && !isRunning && !hasAction && !hasDraft && isConversationUnread(item);
+  const isUnread = !hasError && !isRunning && !hasAction && !isCancelled && isConversationUnread(item);
   const unreadDotHtml = isUnread
-    ? `<div class="status-unread-dot" title="${escapeHtml(typeof t === "function" ? t("未读新消息") : "未读新消息")}" data-testid="status-unread-dot"><div class="dot-halo"></div><div class="dot-core"></div></div>`
+    ? `<div class="status-unread-dot" title="${escapeHtml(_tr("未读新消息"))}" data-testid="status-unread-dot"><div class="dot-halo"></div><div class="dot-core"></div></div>`
     : "";
-  const extraDraftPill = showDraftsOnly && hasDraftAnywhere && !hasDraft
-    ? `<span class="badge badge-draft">DRAFT</span>`
+  const isIgnored = Boolean(item.attentionDismissed || item.errorDismissed || item.interactionDismissed || item.proceedDismissed);
+  const actionKindLabel = item.actionKind === "approval"
+    ? _tr("待审批")
+    : (item.actionKind === "question" ? _tr("待回答") : (item.actionKind === "proceed" ? _tr("待确认计划") : _tr("待确认")));
+  const hasPrimarySlot = hasAction || isRunning || hasError || isCancelled || isUnread;
+  const extraDraftPill = hasDraftAnywhere && hasPrimarySlot
+    ? `<span class="badge badge-draft">${escapeHtml(_tr("草稿"))}</span>`
     : "";
-  const primaryBadgeHtml = hasError
-    ? `<span class="badge badge-error">error</span>`
-    : (hasAction
-      ? `<span class="badge badge-action">ACTION</span>`
-      : (isRunning
-        ? `<span class="badge badge-running">${escapeHtml(typeof t === "function" ? t("运行中") : "运行中")}</span>`
-        : (hasDraft
-          ? `<span class="badge badge-draft">DRAFT</span>`
-          : unreadDotHtml)));
-  const badgeHtml = extraDraftPill
-    ? `<span class="conv-badge-group">${primaryBadgeHtml}${extraDraftPill}</span>`
+  const ignoredPill = isIgnored && !hasError && !hasAction && !isRunning
+    ? `<span class="badge" style="background:rgba(148,163,184,0.18);color:var(--ios-secondary-label);font-size:10px;">${escapeHtml(_tr("已忽略"))}</span>`
+    : "";
+  const primaryBadgeHtml = hasAction
+    ? `<span class="badge badge-action">${escapeHtml(actionKindLabel)}</span>`
+    : (isRunning
+      ? `<span class="badge badge-running">${escapeHtml(_tr(item.hasRunningTasks ? "运行命令" : "运行中"))}</span>`
+      : (hasError
+        ? `<span class="badge badge-error">${escapeHtml(_tr("异常"))}</span>`
+        : (isCancelled
+          ? `<span class="badge" style="background:rgba(148,163,184,0.18);color:var(--ios-secondary-label);font-size:10px;">${escapeHtml(_tr("已中止"))}</span>`
+          : (unreadDotHtml || (hasDraftAnywhere ? `<span class="badge badge-draft">${escapeHtml(_tr("草稿"))}</span>` : ignoredPill)))));
+  const allowDismissUi = Boolean(window.WorkbenchPrefs?.isFloatingComposerEnabled?.());
+  const ignoreActionBtn = !allowDismissUi
+    ? ""
+    : ((hasError || hasAction)
+      ? `<button type="button" class="conv-card-ignore-btn" data-conv-ignore="${escapeHtml(item.id || "")}" data-conv-ignore-kind="${hasError ? "error" : "all"}" data-conv-ignore-steps="${item.stepCount || 0}">${escapeHtml(_tr("忽略"))}</button>`
+      : (isIgnored
+        ? `<button type="button" class="conv-card-ignore-btn" data-conv-restore="${escapeHtml(item.id || "")}">${escapeHtml(_tr("恢复"))}</button>`
+        : ""));
+  const badgeHtml = (extraDraftPill || ignoreActionBtn)
+    ? `<span class="conv-badge-group">${extraDraftPill}${primaryBadgeHtml}${ignoreActionBtn}</span>`
     : primaryBadgeHtml;
+  const queuedCount = Number(item.queuedCount || 0);
+  const queuedPillHtml = queuedCount > 0
+    ? `<span class="conv-draft-att-pill" title="${escapeHtml(_tr("队列"))}">${escapeHtml(`${_tr("队列")} ${queuedCount}`)}</span>`
+    : "";
   const convDraftObj = hasDraftAnywhere && DraftManager.getDraft ? DraftManager.getDraft(item.id) : null;
   const convDraftAttCount = Array.isArray(convDraftObj?.attachments) ? convDraftObj.attachments.length : 0;
   const convDraftAttBadge = convDraftAttCount > 0
@@ -1729,7 +2438,13 @@ function renderConversationCardHtml(item, { isAttachedBranchChild = false, isLas
             ? "ステップ"
             : ((window.I18n && window.I18n.isTr && window.I18n.isTr())
                 ? "adım"
-                : (stepCount === 1 ? "step" : "steps"))));
+                : ((window.I18n && window.I18n.isVi && window.I18n.isVi())
+                    ? "bước"
+                    : ((window.I18n && window.I18n.isKo && window.I18n.isKo())
+                        ? "단계"
+                        : ((window.I18n && window.I18n.isPtBR && window.I18n.isPtBR())
+                            ? (stepCount === 1 ? "etapa" : "etapas")
+                            : (stepCount === 1 ? "step" : "steps")))))));
 
   const idEsc = escapeHtml(item.id || "");
   const isArchived = !isSideQuestion && Boolean(item.annotations?.archived);
@@ -1747,8 +2462,20 @@ function renderConversationCardHtml(item, { isAttachedBranchChild = false, isLas
         </svg>
       </button>`;
 
+  const canToggleUnread = !isSideQuestion && !isArchived && !hasAction && !isRunning && !hasError;
+  const unreadActionLabel = isUnread ? _tr("标为已读") : _tr("标为未读");
+  const unreadBtnHtml = canToggleUnread
+    ? `<button class="conv-card-unread-btn" type="button" aria-label="${escapeHtml(unreadActionLabel)}" title="${escapeHtml(unreadActionLabel)}" data-id="${idEsc}" data-unread="${isUnread ? "1" : "0"}">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z"></path>
+          <polyline points="22,6 12,13 2,6"></polyline>
+        </svg>
+      </button>`
+    : "";
+
   const actionsHtml = `
     <div class="conv-card-actions">
+      ${unreadBtnHtml}
       ${archiveBtnHtml}
       <button class="conv-card-delete-btn" type="button" aria-label="${typeof t === "function" ? t("删除会话") : "删除会话"}" data-id="${idEsc}">
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
@@ -1798,7 +2525,8 @@ function renderConversationCardHtml(item, { isAttachedBranchChild = false, isLas
         : `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>
           </svg>`}
-      <span class="ws-name"${isChatWs ? "" : ' data-i18n-skip="1"'}>${escapeHtml(wsName)}</span>${scheduledIconHtml}${formatConvPrBadge(item)}${convDraftAttBadge}`;
+      <span class="ws-name"${isChatWs ? "" : ' data-i18n-skip="1"'}>${escapeHtml(wsName)}</span>${scheduledIconHtml}${formatConvPrBadge(item)}${convDraftAttBadge}${queuedPillHtml}`;
+  const muteIconHtml = !isSideQuestion && Boolean(item.annotations?.muted) ? renderMutedBellIconHtml() : "";
   const rightMetaHtml = isSideQuestion ? escapeHtml(timeStr) : `${stepCount} ${stepLabel} • ${timeStr}`;
 
   return `
@@ -1813,7 +2541,7 @@ function renderConversationCardHtml(item, { isAttachedBranchChild = false, isLas
           <div class="conv-meta">
             ${subMetaHtml}
           </div>
-          <span class="conv-steps-time">${rightMetaHtml}</span>
+          <span class="conv-steps-time">${muteIconHtml}${rightMetaHtml}</span>
         </div>
       </div>
     </div>
@@ -1991,6 +2719,9 @@ function buildConversationListSignature({
     String(archivedCount),
     String(starredCount),
     String(totalDraftCount),
+    window.WorkbenchPrefs?.folderCollapse?.() ? "1" : "0",
+    window.WorkbenchPrefs?.filterOverflow?.() ? "1" : "0",
+    window.WorkbenchPrefs?.isFloatingComposerEnabled?.() ? "1" : "0",
     Array.from(collapsedWsFolders).sort().join(","),
     Array.from(expandedBranchParentIds).sort().join(","),
     Array.from(searchCollapsedBranchParentIds).sort().join(","),
@@ -2032,6 +2763,12 @@ function buildConversationListSignature({
       it.annotations?.pinned ? "1" : "0",
       it.annotations?.starred ? "1" : "0",
       it.annotations?.archived ? "1" : "0",
+      it.annotations?.muted ? "1" : "0",
+      it.attentionDismissed ? "1" : "0",
+      activeStatusFilter,
+      (gatewayOrderState.expandedFolderIds || []).join(","),
+      (gatewayOrderState.collapsedFolderIds || []).join(","),
+      Array.from(expandedOverflowWsFolders).join(","),
       it.isScheduledTask ? "1" : "0",
       it.hasRunningSubagents ? "1" : "0",
       it.swarmWorkingCount || 0,
@@ -2064,68 +2801,70 @@ function renderConversationList(summaries, { forceReorder = false } = {}) {
     .filter(([, info]) => !isSubagentSummary(info))
     .map(([id, info]) => ({ id, ...info }));
 
-  const archivedCount = allNonSubagents.filter((it) => !it.isSideQuestion && Boolean(it.annotations?.archived)).length;
-  const starredCount = allNonSubagents.filter((it) => !it.isSideQuestion && !it.annotations?.archived && Boolean(it.annotations?.starred)).length;
+  const activeItems = allNonSubagents.filter((it) => !it.isSideQuestion && !it.annotations?.archived);
+  const localArchivedItems = allNonSubagents.filter((it) => !it.isSideQuestion && Boolean(it.annotations?.archived));
+  const archivedCount = serverArchivedCount !== null ? Math.max(0, serverArchivedCount) : localArchivedItems.length;
+  const starredCount = activeItems.filter((it) => Boolean(it.annotations?.starred)).length;
   const allRoamingSessionDrafts = window.MgyDraftsSync ? window.MgyDraftsSync.listSessionDrafts() : [];
-  const existingConvDraftCount = allNonSubagents.filter((it) => !it.annotations?.archived && DraftManager.has(it.id)).length;
-  const totalDraftCount = existingConvDraftCount + allRoamingSessionDrafts.length;
+  const isItemError = (it) => isConversationError(it);
+  const isItemPending = (it) => isConversationNeedsAction(it) || (!isConversationRunning(it) && !isItemError(it) && isConversationUnread(it));
+  const runningCount = activeItems.filter((it) => isConversationRunning(it)).length;
+  const pendingCount = activeItems.filter(isItemPending).length;
+  const errorCount = activeItems.filter(isItemError).length;
+  const completedCount = activeItems.filter((it) => !isConversationRunning(it) && !isItemPending(it) && !isItemError(it)).length;
+  const totalDraftCount = activeItems.filter((it) => DraftManager.has(it.id)).length + allRoamingSessionDrafts.length;
 
   if (showArchivedOnly && archivedCount === 0) {
     showArchivedOnly = false;
   }
-  if (showStarredOnly && starredCount === 0) {
+  if (activeStatusFilter === "other" || activeStatusFilter === "drafts") {
+    activeStatusFilter = "all";
+  }
+  if (activeStatusFilter === "starred" && starredCount === 0) {
+    activeStatusFilter = "all";
     showStarredOnly = false;
   }
-  if (showDraftsOnly && totalDraftCount === 0) {
-    showDraftsOnly = false;
-  }
+  showStarredOnly = activeStatusFilter === "starred";
+  showDraftsOnly = false;
 
   const sortOrder = getConversationSortOrder();
   const pinnedConvRank = new Map((gatewayOrderState.pinnedConversationOrder || []).map((id, idx) => [id, idx]));
-  const sortedAll = allNonSubagents
-    .filter((it) => {
-      if (showArchivedOnly) return !it.isSideQuestion && Boolean(it.annotations?.archived);
-      if (showStarredOnly) return !it.isSideQuestion && !it.annotations?.archived && Boolean(it.annotations?.starred);
-      if (showDraftsOnly) return !it.annotations?.archived && DraftManager.has(it.id);
-      return Boolean(it.isSideQuestion) || !it.annotations?.archived;
-    })
-    .sort((a, b) => {
-      const aPinned = !a.isSideQuestion && Boolean(a.annotations?.pinned);
-      const bPinned = !b.isSideQuestion && Boolean(b.annotations?.pinned);
-      if (aPinned !== bPinned) return aPinned ? -1 : 1;
-      if (aPinned && bPinned && pinnedConvRank.size > 0) {
-        const ra = pinnedConvRank.has(a.id) ? pinnedConvRank.get(a.id) : -1;
-        const rb = pinnedConvRank.has(b.id) ? pinnedConvRank.get(b.id) : -1;
-        if (ra !== rb) return ra - rb;
-      }
-      if (sortOrder === "created") {
-        const diffCreated = getConversationCreatedMs(b) - getConversationCreatedMs(a);
-        if (diffCreated !== 0) return diffCreated;
-      } else {
-        const aAction = isConversationNeedsAction(a);
-        const bAction = isConversationNeedsAction(b);
-        if (aAction !== bAction) return aAction ? -1 : 1;
-        const aRunning = isConversationRunning(a);
-        const bRunning = isConversationRunning(b);
-        if (aRunning !== bRunning) return aRunning ? -1 : 1;
-      }
-      const diffMod = new Date(b.lastModifiedTime || 0) - new Date(a.lastModifiedTime || 0);
-      if (diffMod !== 0) return diffMod;
-      return String(a.id).localeCompare(String(b.id));
-    });
+  const usingServerArchivedPages = showArchivedOnly && serverArchivedCount !== null;
+  const activePool = usingServerArchivedPages
+    ? archivedPageState.items.slice()
+    : allNonSubagents.filter((it) =>
+        showArchivedOnly ? (!it.isSideQuestion && Boolean(it.annotations?.archived)) : (Boolean(it.isSideQuestion) || !it.annotations?.archived)
+      );
+  const statusMatched = usingServerArchivedPages
+    ? activePool
+    : activePool.filter((it) => {
+        if (activeStatusFilter === "starred") return !it.isSideQuestion && Boolean(it.annotations?.starred);
+        if (activeStatusFilter === "running") return isConversationRunning(it);
+        if (activeStatusFilter === "pending") return isItemPending(it);
+        if (activeStatusFilter === "error") return isItemError(it);
+        if (activeStatusFilter === "completed") return !isConversationRunning(it) && !isItemPending(it) && !isItemError(it);
+        return true;
+      });
+  const branchScoped = usingServerArchivedPages || activeStatusFilter === "all"
+    ? statusMatched
+    : includeConversationBranchAncestors(statusMatched, activePool);
+  const sortedAll = sortConversationsWithBranches(branchScoped, { sortOrder, pinnedConvRank });
 
-  const items = arrangeConversationBranchTree(
-    applyConversationReorderBuffer(sortedAll, forceReorder)
-      .filter((item) => {
-        if (!query) return true;
-        const title = formatConversationTitle(item.annotations, item.summary, "").toLowerCase();
-        const ws = (item.workspaceUris?.[0] || item.workspaceName || "").toLowerCase();
-        const parentTitle = (item.branchParentTitle || "").toLowerCase();
-        return title.includes(query) || ws.includes(query) || parentTitle.includes(query) || item.id.includes(query);
-      })
-  );
+  const orderedAll = applyConversationReorderBuffer(sortedAll, forceReorder);
+  const queryFiltered = !query || (usingServerArchivedPages && archivedPageState.query.toLowerCase() === query)
+    ? orderedAll
+    : includeConversationBranchAncestors(
+        orderedAll.filter((item) => {
+          const title = formatConversationTitle(item.annotations, item.summary, "").toLowerCase();
+          const ws = (item.workspaceUris?.[0] || item.workspaceName || "").toLowerCase();
+          const parentTitle = (item.branchParentTitle || "").toLowerCase();
+          return title.includes(query) || ws.includes(query) || parentTitle.includes(query) || item.id.includes(query);
+        }),
+        orderedAll
+      );
+  const items = arrangeConversationBranchTree(queryFiltered);
 
-  const visibleRoamingDrafts = (!showArchivedOnly && !showStarredOnly)
+  const visibleRoamingDrafts = (!showArchivedOnly && activeStatusFilter === "all")
     ? allRoamingSessionDrafts.filter((d) => {
         if (!query) return true;
         const hay = [
@@ -2139,20 +2878,48 @@ function renderConversationList(summaries, { forceReorder = false } = {}) {
       })
     : [];
 
-  const quickFilterBarHtml = !showArchivedOnly && !query && (starredCount > 0 || totalDraftCount > 0)
-    ? `<div class="conv-quick-filter-bar" style="display:flex;align-items:center;gap:6px;margin:0 0 8px;flex-wrap:wrap;">
-        <button type="button" class="conv-filter-pill${!showStarredOnly && !showDraftsOnly ? " active" : ""}" data-conv-filter="all">${escapeHtml(typeof t === "function" ? t("全部") : "全部")}</button>
-        ${starredCount > 0 ? `<button type="button" class="conv-filter-pill${showStarredOnly ? " active" : ""}" data-conv-filter="starred">★ ${escapeHtml(typeof t === "function" ? t("已星标") : "已星标")} (${starredCount})</button>` : ""}
-        ${totalDraftCount > 0 ? `<button type="button" class="conv-filter-pill conv-filter-pill-drafts${showDraftsOnly ? " active" : ""}" data-conv-filter="drafts"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"></path><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"></path></svg> ${escapeHtml(typeof t === "function" ? t("草稿") : "草稿")} (${totalDraftCount})</button>` : ""}
-      </div>`
+  const _tr = (s) => (typeof t === "function" ? t(s) : s);
+  const wbFilterOverflowOn = Boolean(window.WorkbenchPrefs?.filterOverflow?.());
+  const wbFolderCollapseOn = Boolean(window.WorkbenchPrefs?.folderCollapse?.());
+  if (!wbFilterOverflowOn && activeStatusFilter !== "all" && activeStatusFilter !== "starred") {
+    activeStatusFilter = "all";
+  }
+  const stickyHeaderEl = document.getElementById("conversations-sticky-header");
+  const useWorkspaceGrouping = !showArchivedOnly && !query && activeStatusFilter === "all" && getGroupByWorkspace();
+  const folderKeySet = new Set(activeItems.map((it) => getCanonicalFolderKey(it)));
+  currentVisibleFolderKeys = Array.from(folderKeySet);
+  const anyFolderExpanded = currentVisibleFolderKeys.some((k) => !isWsFolderCollapsed(k));
+  const showFoldToolbar = !showArchivedOnly && !query && (wbFolderCollapseOn || wbFilterOverflowOn) && useWorkspaceGrouping && currentVisibleFolderKeys.length > 0;
+  const quickFilterBarHtml = !showArchivedOnly && !query && (wbFilterOverflowOn || showFoldToolbar)
+    ? `${(wbFilterOverflowOn || showFoldToolbar) ? `<div class="conv-ws-toolbar-row">
+         <span class="conv-ws-toolbar-label">${useWorkspaceGrouping ? `${currentVisibleFolderKeys.length} ${escapeHtml(_tr("工作区"))}` : `${activeItems.length} ${escapeHtml(_tr("会话"))}`}</span>
+         ${useWorkspaceGrouping && currentVisibleFolderKeys.length > 0 ? `<button type="button" class="conv-ws-fold-btn" data-ws-fold-all="${anyFolderExpanded ? "collapse" : "expand"}">${escapeHtml(_tr(anyFolderExpanded ? "收起全部" : "展开全部"))}</button>` : ""}
+       </div>` : ""}
+       ${wbFilterOverflowOn ? `<div class="conv-quick-filter-bar">
+         <button type="button" class="conv-filter-pill${activeStatusFilter === "all" ? " active" : ""}" data-conv-filter="all">${escapeHtml(_tr("全部"))} (${activeItems.length})</button>
+         <button type="button" class="conv-filter-pill${activeStatusFilter === "running" ? " active" : ""}" data-conv-filter="running">${runningCount > 0 ? '<span class="conv-filter-dot is-running"></span>' : ""}${escapeHtml(_tr("运行中"))}${runningCount > 0 ? ` (${runningCount})` : ""}</button>
+         <button type="button" class="conv-filter-pill${activeStatusFilter === "pending" ? " active" : ""}" data-conv-filter="pending">${pendingCount > 0 ? '<span class="conv-filter-dot is-pending"></span>' : ""}${escapeHtml(_tr("待处理"))}${pendingCount > 0 ? ` (${pendingCount})` : ""}</button>
+         <button type="button" class="conv-filter-pill${activeStatusFilter === "error" ? " active" : ""}" data-conv-filter="error">${errorCount > 0 ? '<span class="conv-filter-dot is-error"></span>' : ""}${escapeHtml(_tr("异常"))}${errorCount > 0 ? ` (${errorCount})` : ""}</button>
+         <button type="button" class="conv-filter-pill${activeStatusFilter === "completed" ? " active" : ""}" data-conv-filter="completed">${escapeHtml(_tr("已完成"))}${completedCount > 0 ? ` (${completedCount})` : ""}</button>
+       </div>` : ""}`
     : "";
+
+  if (stickyHeaderEl) {
+    if (quickFilterBarHtml) {
+      stickyHeaderEl.innerHTML = quickFilterBarHtml;
+      stickyHeaderEl.classList.remove("hidden");
+    } else {
+      stickyHeaderEl.innerHTML = "";
+      stickyHeaderEl.classList.add("hidden");
+    }
+  }
 
   const archivedBannerHtml = (showArchivedOnly
     ? `<div class="conv-archived-banner" style="display:flex;align-items:center;justify-content:space-between;padding:8px 12px;margin:0 0 8px;border-radius:12px;background:var(--surface-secondary,rgba(128,128,128,0.12));font-size:12.5px;">
         <span style="font-weight:600;">已归档会话 (${archivedCount})</span>
         <button type="button" class="conv-exit-archived-btn" style="border:none;background:none;color:var(--accent,#6366f1);font-weight:600;cursor:pointer;font-size:12.5px;">返回全部</button>
       </div>`
-    : "") + quickFilterBarHtml;
+    : "") + (stickyHeaderEl ? "" : quickFilterBarHtml);
 
   const roamingDraftsHtml = visibleRoamingDrafts.length > 0
     ? `<div class="roaming-drafts-section${showDraftsOnly ? " is-drafts-filter" : ""}">
@@ -2161,13 +2928,23 @@ function renderConversationList(summaries, { forceReorder = false } = {}) {
       </div>`
     : "";
 
-  const archivedFooterHtml = !showArchivedOnly && !showDraftsOnly && !query && archivedCount > 0
-    ? `<button type="button" class="conv-open-archived-btn" style="display:flex;align-items:center;justify-content:center;gap:6px;width:100%;padding:10px 12px;margin-top:2px;border:none;background:transparent;color:var(--text-secondary,#8e8e93);font-size:12.5px;font-weight:500;cursor:pointer;">
-        已归档会话 (${archivedCount}) ›
-      </button>`
-    : "";
+  const archivedFooterHtml = showArchivedOnly && serverArchivedCount !== null && (archivedPageState.loading || archivedPageState.hasMore)
+    ? (archivedPageState.loading
+      ? `<div class="loading-state" style="padding:14px 12px;"><div class="ios-spinner"></div><p>${escapeHtml(_tr("正在加载归档会话…"))}</p></div>`
+      : `<button type="button" class="conv-load-more-archived-btn" style="display:flex;align-items:center;justify-content:center;gap:6px;width:100%;padding:12px;margin-top:4px;border:none;background:transparent;color:var(--text-secondary,#8e8e93);font-size:12.5px;font-weight:500;cursor:pointer;">${escapeHtml(_tr(`加载更多已归档会话 (${archivedPageState.items.length}/${archivedPageState.total})`))}</button>`)
+    : (!showArchivedOnly && !showDraftsOnly && !query && archivedCount > 0
+      ? `<button type="button" class="conv-open-archived-btn" style="display:flex;align-items:center;justify-content:center;gap:6px;width:100%;padding:10px 12px;margin-top:2px;border:none;background:transparent;color:var(--text-secondary,#8e8e93);font-size:12.5px;font-weight:500;cursor:pointer;">
+          已归档会话 (${archivedCount}) ›
+        </button>`
+      : "");
 
   if (items.length === 0 && visibleRoamingDrafts.length === 0) {
+    if (showArchivedOnly && archivedPageState.loading) {
+      lastListRenderSig = `arch-loading|${query}`;
+      listEl.innerHTML = archivedBannerHtml + `<div class="loading-state"><div class="ios-spinner"></div><p>${escapeHtml(_tr("正在加载归档会话…"))}</p></div>`;
+      attachConversationCardInteractions();
+      return;
+    }
     // 有内容命中（或正在搜索）时不显示「暂无匹配」，由下面的内容命中区承接
     const contentBusy = !!query && contentSearch.query === (searchInput?.value || "").trim() && (contentSearch.loading || contentSearch.results.length > 0);
     const emptySig = buildConversationListSignature({
@@ -2214,7 +2991,9 @@ function renderConversationList(summaries, { forceReorder = false } = {}) {
     contentBusy: false,
   });
   if (!forceReorder && nextListSig === lastListRenderSig && listEl.childElementCount > 0) {
+    if (useFoldersPreview) lastReturnedCascadeId = "";
     syncSplitSelectedCard(activeCascadeId, !activeCascadeId && activeDraftSession?.draftScopeKey ? activeDraftSession.draftScopeKey : "");
+    syncReturnedConversationCard(useFoldersPreview);
     updateAppBadgeFromList(items);
     return;
   }
@@ -2229,8 +3008,9 @@ function renderConversationList(summaries, { forceReorder = false } = {}) {
       isLastBranchChild: false,
       hasAttachedBranches: hasBranches,
     });
+    const autoExpandBranch = isSearching || activeStatusFilter !== "all";
     const inner = hasBranches
-      ? `<div class="conv-branch-group">${rootHtml}${renderBranchDrawerHtml(group.root.id, group.branches, isBranchGroupExpanded(group.root.id, getBranchAggregateStatus(group.branches) === "action", isSearching), getBranchAggregateStatus(group.branches))}</div>`
+      ? `<div class="conv-branch-group">${rootHtml}${renderBranchDrawerHtml(group.root.id, group.branches, isBranchGroupExpanded(group.root.id, getBranchAggregateStatus(group.branches) === "action", autoExpandBranch), getBranchAggregateStatus(group.branches))}</div>`
       : rootHtml;
     return `<div class="conv-draggable-slot"${dragAttr} data-drag-conv-id="${escapeHtml(group.root.id)}" data-drag-folder-key="${escapeHtml(folderKey || "__flat__")}">${inner}</div>`;
   };
@@ -2291,7 +3071,11 @@ function renderConversationList(summaries, { forceReorder = false } = {}) {
       const f = folderMap.get(key);
       f.groups.push(g);
       if (isConversationNeedsAction(g.root) || g.branches.some(isConversationNeedsAction)) f.hasAction = true;
-      const ms = new Date(g.root.lastModifiedTime || 0).getTime() || 0;
+      let ms = getConversationLastModifiedMs(g.root);
+      for (const b of g.branches) {
+        const bms = getConversationLastModifiedMs(b);
+        if (bms > ms) ms = bms;
+      }
       if (ms > f.latestMs) f.latestMs = ms;
       const createdMs = getConversationCreatedMs(g.root);
       if (createdMs > 0 && createdMs < f.earliestCreatedMs) f.earliestCreatedMs = createdMs;
@@ -2327,15 +3111,28 @@ function renderConversationList(summaries, { forceReorder = false } = {}) {
     const folders = [...pinnedFolders, ...applySavedFolderOrder(unpinnedRegular), ...chatBottom];
 
     bodyHtml = folders.map((f) => {
-      const collapsed = collapsedWsFolders.has(f.key);
+      const collapsed = isWsFolderCollapsed(f.key);
       const isPinned = pinnedSet.has(f.key);
       const orderedGroups = applyManualGroupOrder(f.groups, f.key);
+      const hasOverflow = wbFilterOverflowOn && orderedGroups.length >= WS_FOLDER_OVERFLOW_THRESHOLD;
+      const isOverflowExpanded = hasOverflow && expandedOverflowWsFolders.has(f.key);
+      const visibleGroups = (hasOverflow && !isOverflowExpanded) ? orderedGroups.slice(0, WS_FOLDER_PREVIEW_LIMIT) : orderedGroups;
+      const hiddenCount = orderedGroups.length - visibleGroups.length;
       const keyEsc = escapeHtml(f.key);
       const iconSvg = f.isChat
         ? `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path></svg>`
         : `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg>`;
+      const overflowRowHtml = (!collapsed && hiddenCount > 0)
+        ? `<div class="conv-ws-overflow-stack">
+             <button type="button" class="conv-ws-overflow-btn" data-ws-overflow-toggle="${keyEsc}">
+               <span class="conv-ws-overflow-label">${escapeHtml(_tr(`展开其余 ${hiddenCount} 个会话`))}</span>
+               <span class="conv-ws-overflow-chev" aria-hidden="true">▾</span>
+             </button>
+             ${hiddenCount >= 2 ? `<div class="conv-ws-overflow-peek" aria-hidden="true"></div>` : ""}
+           </div>`
+        : "";
       return `
-        <section class="conv-ws-folder${collapsed ? " is-collapsed" : ""}" data-ws-folder-key="${keyEsc}">
+        <section class="conv-ws-folder${collapsed ? " is-collapsed" : ""}" data-ws-folder-key="${keyEsc}" data-ws-folder-name="${escapeHtml(f.name)}" data-ws-overflow-expanded="${isOverflowExpanded ? "1" : "0"}">
           <div class="conv-ws-folder-head"${dragAttr} data-ws-folder-toggle="${keyEsc}" data-ws-folder-name="${escapeHtml(f.name)}">
             <span class="conv-ws-folder-chevron" aria-hidden="true">
               <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"></polyline></svg>
@@ -2349,7 +3146,7 @@ function renderConversationList(summaries, { forceReorder = false } = {}) {
               <svg width="12" height="12" viewBox="0 0 24 24" fill="${isPinned ? "currentColor" : "none"}" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 17v5"></path><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"></path></svg>
             </button>
           </div>
-          ${collapsed ? "" : `<div class="conv-ws-folder-body" data-ws-folder-body="${keyEsc}">${orderedGroups.map((g) => renderGroupItemHtml(g, f.key)).join("")}</div>`}
+          ${collapsed ? "" : `<div class="conv-ws-folder-body" data-ws-folder-body="${keyEsc}">${visibleGroups.map((g) => renderGroupItemHtml(g, f.key)).join("")}${overflowRowHtml}</div>`}
         </section>`;
     }).join("");
   } else {
@@ -2359,10 +3156,147 @@ function renderConversationList(summaries, { forceReorder = false } = {}) {
 
   listEl.innerHTML = archivedBannerHtml + roamingDraftsHtml + bodyHtml + archivedFooterHtml;
   bindConversationDragAndFolderControls(listEl);
+  updateWsStickyCollapseBar();
+  updateListEdgeJumpButton();
+  scheduleWebActiveTasksPrefetch(trajectories);
 
   attachConversationCardInteractions();
+  if (useFolders) lastReturnedCascadeId = "";
   syncSplitSelectedCard(activeCascadeId, !activeCascadeId && activeDraftSession?.draftScopeKey ? activeDraftSession.draftScopeKey : "");
+  syncReturnedConversationCard(useFolders);
   updateAppBadgeFromList(items);
+}
+
+let listEdgeJumpMode = "bottom"; // "top" | "bottom" (strictly mutually exclusive)
+let listEdgePrevScrollTop = 0;
+let listEdgeJumpClickBound = false;
+function updateListEdgeJumpButton() {
+  const btn = document.getElementById("list-edge-jump-btn");
+  const icon = document.getElementById("list-edge-jump-icon");
+  const scrollWrap = document.getElementById("conversations-scroll-wrap");
+  if (!btn || !icon || !scrollWrap) return;
+
+  if (!listEdgeJumpClickBound) {
+    listEdgeJumpClickBound = true;
+    btn.addEventListener("click", () => {
+      const targetTop = listEdgeJumpMode === "top"
+        ? 0
+        : Math.max(0, scrollWrap.scrollHeight - scrollWrap.clientHeight);
+      scrollWrap.scrollTo({ top: targetTop, behavior: "smooth" });
+    });
+  }
+
+  const searchVal = (document.getElementById("conv-search")?.value || "").trim();
+  const maxScroll = Math.max(0, scrollWrap.scrollHeight - scrollWrap.clientHeight);
+  if (!window.WorkbenchPrefs?.filterOverflow?.() || maxScroll < 140 || searchVal.length > 0) {
+    btn.classList.add("hidden");
+    btn.style.opacity = "0";
+    return;
+  }
+
+  const st = Math.max(0, scrollWrap.scrollTop);
+  const distTop = st;
+  const distBottom = Math.max(0, maxScroll - st);
+  if (distTop <= 24) {
+    listEdgeJumpMode = "bottom";
+  } else if (distBottom <= 24) {
+    listEdgeJumpMode = "top";
+  } else if (st > listEdgePrevScrollTop + 4) {
+    listEdgeJumpMode = "bottom";
+  } else if (st < listEdgePrevScrollTop - 4) {
+    listEdgeJumpMode = "top";
+  }
+  listEdgePrevScrollTop = st;
+
+  const distToTarget = listEdgeJumpMode === "top" ? distTop : distBottom;
+  const alpha = Math.max(0, Math.min(1, (distToTarget - 24) / 260));
+  if (alpha <= 0.02) {
+    btn.classList.add("hidden");
+    btn.style.opacity = "0";
+    return;
+  }
+  const _tr = (s) => (typeof t === "function" ? t(s) : s);
+  const label = _tr(listEdgeJumpMode === "top" ? "回到顶部" : "直达底部");
+  btn.classList.remove("hidden");
+  btn.style.opacity = alpha.toFixed(3);
+  btn.style.pointerEvents = alpha > 0.12 ? "auto" : "none";
+  btn.title = label;
+  btn.setAttribute("aria-label", label);
+  icon.innerHTML = listEdgeJumpMode === "top"
+    ? `<polyline points="17 18 12 13 7 18"></polyline><polyline points="17 11 12 6 7 11"></polyline>`
+    : `<polyline points="7 6 12 11 17 6"></polyline><polyline points="7 13 12 18 17 13"></polyline>`;
+}
+
+let wsStickyCollapseBound = false;
+function updateWsStickyCollapseBar() {
+  const bar = document.getElementById("ws-sticky-collapse-bar");
+  const scrollWrap = document.getElementById("conversations-scroll-wrap");
+  if (!bar || !scrollWrap) return;
+  if (!wsStickyCollapseBound) {
+    wsStickyCollapseBound = true;
+    scrollWrap.addEventListener("scroll", () => {
+      updateWsStickyCollapseBar();
+      updateListEdgeJumpButton();
+    }, { passive: true });
+    document.getElementById("conversations-sticky-header")?.addEventListener("click", (e) => {
+      const foldBtn = e.target.closest("[data-ws-fold-all]");
+      if (foldBtn) {
+        e.stopPropagation();
+        const collapse = foldBtn.getAttribute("data-ws-fold-all") === "collapse";
+        setAllWsFoldersCollapsed(currentVisibleFolderKeys, collapse);
+        renderConversationList(currentTrajectories || {}, { forceReorder: true });
+        return;
+      }
+      const pillBtn = e.target.closest(".conv-filter-pill");
+      if (pillBtn) {
+        e.stopPropagation();
+        const mode = pillBtn.getAttribute("data-conv-filter") || "all";
+        activeStatusFilter = (activeStatusFilter === mode && mode !== "all") ? "all" : mode;
+        showStarredOnly = activeStatusFilter === "starred";
+        showDraftsOnly = false;
+        showArchivedOnly = false;
+        renderConversationList(currentTrajectories || {}, { forceReorder: true });
+      }
+    });
+  }
+  const expandedSections = Array.from(document.querySelectorAll('#conversations-list .conv-ws-folder:not(.is-collapsed)[data-ws-overflow-expanded="1"]'));
+  if (!expandedSections.length || activeStatusFilter !== "all" || showArchivedOnly) {
+    bar.classList.add("hidden");
+    bar.innerHTML = "";
+    bar.dataset.stickySig = "";
+    return;
+  }
+  const wrapRect = scrollWrap.getBoundingClientRect();
+  let activeSec = null;
+  for (const sec of expandedSections) {
+    const r = sec.getBoundingClientRect();
+    if (r.top < wrapRect.bottom - 20 && r.bottom > wrapRect.top + 60) {
+      activeSec = sec;
+      break;
+    }
+  }
+  if (!activeSec) {
+    bar.classList.add("hidden");
+    bar.innerHTML = "";
+    bar.dataset.stickySig = "";
+    return;
+  }
+  const key = activeSec.getAttribute("data-ws-folder-key") || "";
+  const _tr = (s) => (typeof t === "function" ? t(s) : s);
+  const sig = `overflow|${key}`;
+  if (bar.dataset.stickySig !== sig) {
+    bar.dataset.stickySig = sig;
+    bar.innerHTML = `
+      <button type="button" class="ws-sticky-collapse-btn primary" data-sticky-collapse-overflow="${escapeHtml(key)}">▴ ${escapeHtml(_tr("收起较早会话"))}</button>
+    `;
+    bar.querySelector("[data-sticky-collapse-overflow]")?.addEventListener("click", () => {
+      expandedOverflowWsFolders.delete(key);
+      renderConversationList(currentTrajectories || {}, { forceReorder: false });
+      const hdr = document.querySelector(`.conv-ws-folder[data-ws-folder-key="${CSS.escape(key)}"]`);
+      hdr?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    });
+  }
+  bar.classList.remove("hidden");
 }
 
 // --- iOS Conversation List Card Interactions (Swipe-to-Delete & Long-Press Rename via Event Delegation) ---
@@ -2395,7 +3329,7 @@ function initConversationCardDelegation() {
 
   listEl.addEventListener("touchstart", (e) => {
     if (e.touches.length > 1) return;
-    if (e.target.closest(".conv-card-delete-btn") || e.target.closest(".conv-card-archive-btn") || e.target.closest(".roaming-draft-delete-btn") || e.target.closest(".roaming-draft-card")) return;
+    if (e.target.closest(".conv-card-delete-btn") || e.target.closest(".conv-card-archive-btn") || e.target.closest(".conv-card-unread-btn") || e.target.closest(".roaming-draft-delete-btn") || e.target.closest(".roaming-draft-card")) return;
     const card = e.target.closest(".conv-card");
     if (!card) return;
     const wrapper = card.closest(".conv-card-wrapper");
@@ -2567,7 +3501,7 @@ function initConversationCardDelegation() {
       const parentId = branchToggleBtn.getAttribute("data-branch-parent");
       const hasAction = branchToggleBtn.getAttribute("data-has-action") === "1";
       const q = (document.getElementById("conv-search")?.value || "").toLowerCase().trim();
-      const isSearching = Boolean(q);
+      const isSearching = Boolean(q) || activeStatusFilter !== "all";
       if (parentId) {
         toggleBranchGroup(parentId, hasAction, isSearching);
         const drawer = branchToggleBtn.closest(".conv-branch-drawer");
@@ -2585,12 +3519,42 @@ function initConversationCardDelegation() {
       }
       return;
     }
+    const ignoreBtn = e.target.closest("[data-conv-ignore]");
+    if (ignoreBtn) {
+      e.stopPropagation();
+      triggerHaptic("light");
+      const cid = ignoreBtn.getAttribute("data-conv-ignore");
+      const kind = ignoreBtn.getAttribute("data-conv-ignore-kind") || "all";
+      const steps = Number(ignoreBtn.getAttribute("data-conv-ignore-steps") || 0) || 0;
+      dismissConversationAttention(cid, kind, steps, false);
+      return;
+    }
+    const restoreBtn = e.target.closest("[data-conv-restore]");
+    if (restoreBtn) {
+      e.stopPropagation();
+      triggerHaptic("light");
+      const cid = restoreBtn.getAttribute("data-conv-restore");
+      dismissConversationAttention(cid, "all", 0, true);
+      return;
+    }
+    const overflowBtn = e.target.closest("[data-ws-overflow-toggle]");
+    if (overflowBtn) {
+      e.stopPropagation();
+      const fk = overflowBtn.getAttribute("data-ws-overflow-toggle");
+      if (fk) {
+        if (expandedOverflowWsFolders.has(fk)) expandedOverflowWsFolders.delete(fk);
+        else expandedOverflowWsFolders.add(fk);
+        renderConversationList(currentTrajectories || {}, { forceReorder: false });
+      }
+      return;
+    }
     const filterPillBtn = e.target.closest(".conv-filter-pill");
     if (filterPillBtn) {
       e.stopPropagation();
-      const mode = filterPillBtn.getAttribute("data-conv-filter");
-      showStarredOnly = mode === "starred";
-      showDraftsOnly = mode === "drafts";
+      const mode = filterPillBtn.getAttribute("data-conv-filter") || "all";
+      activeStatusFilter = (activeStatusFilter === mode && mode !== "all") ? "all" : mode;
+      showStarredOnly = activeStatusFilter === "starred";
+      showDraftsOnly = false;
       showArchivedOnly = false;
       renderConversationList(currentTrajectories || {}, { forceReorder: true });
       return;
@@ -2598,10 +3562,13 @@ function initConversationCardDelegation() {
     const openArchBtn = e.target.closest(".conv-open-archived-btn");
     if (openArchBtn) {
       e.stopPropagation();
-      showArchivedOnly = true;
-      showStarredOnly = false;
-      showDraftsOnly = false;
-      renderConversationList(currentTrajectories || {}, { forceReorder: true });
+      openArchivedConversationsModal();
+      return;
+    }
+    const loadMoreArchBtn = e.target.closest(".conv-load-more-archived-btn");
+    if (loadMoreArchBtn) {
+      e.stopPropagation();
+      loadArchivedConversationsPage(false);
       return;
     }
     const exitArchBtn = e.target.closest(".conv-exit-archived-btn");
@@ -2635,6 +3602,15 @@ function initConversationCardDelegation() {
       if (scopeKey && typeof openRoamingDraft === "function") {
         openRoamingDraft(scopeKey);
       }
+      return;
+    }
+    const unreadBtn = e.target.closest(".conv-card-unread-btn");
+    if (unreadBtn) {
+      e.stopPropagation();
+      triggerHaptic("light");
+      const id = unreadBtn.getAttribute("data-id") || unreadBtn.closest(".conv-card-wrapper")?.getAttribute("data-id");
+      const isCurrentlyUnread = unreadBtn.getAttribute("data-unread") === "1";
+      if (id) setConversationUnread(id, !isCurrentlyUnread);
       return;
     }
     const archiveBtn = e.target.closest(".conv-card-archive-btn");
@@ -2692,8 +3668,25 @@ function initConversationCardDelegation() {
   });
 }
 
+function scrollAndHighlightMovedFolder(listEl, folderKey) {
+  if (!listEl || !folderKey) return;
+  const escaped = typeof CSS !== "undefined" && typeof CSS.escape === "function"
+    ? CSS.escape(folderKey)
+    : folderKey.replace(/"/g, '\\"');
+  requestAnimationFrame(() => {
+    requestAnimationFrame(() => {
+      const target = listEl.querySelector(`.conv-ws-folder[data-ws-folder-key="${escaped}"]`);
+      if (!target) return;
+      target.scrollIntoView({ behavior: "smooth", block: "center" });
+      target.classList.add("is-reorder-highlight");
+      setTimeout(() => target.classList.remove("is-reorder-highlight"), 1150);
+    });
+  });
+}
+
 function reorderWorkspaceFolderKeys(listEl, fromKey, toKeyOrDelta) {
   if (!listEl || !fromKey) return false;
+  listEl.classList.remove("is-folder-drag-collapsing");
   const pinnedSet = new Set(gatewayOrderState.pinnedFolderIds || []);
   const isPinned = pinnedSet.has(fromKey);
   const peerKeys = Array.from(listEl.querySelectorAll(".conv-ws-folder[data-ws-folder-key]"))
@@ -2718,6 +3711,7 @@ function reorderWorkspaceFolderKeys(listEl, fromKey, toKeyOrDelta) {
   dragPayload = null;
   pendingListRenderAfterDrag = null;
   renderConversationList(currentTrajectories || {}, { forceReorder: true });
+  scrollAndHighlightMovedFolder(listEl, fromKey);
   return true;
 }
 
@@ -2817,8 +3811,8 @@ function bindConversationDragAndFolderControls(listEl) {
       if (e.target.closest("[data-ws-folder-pin]")) return;
       const key = head.getAttribute("data-ws-folder-toggle");
       if (!key) return;
-      if (collapsedWsFolders.has(key)) collapsedWsFolders.delete(key);
-      else collapsedWsFolders.add(key);
+      const currentlyCollapsed = isWsFolderCollapsed(key);
+      setWsFolderCollapsed(key, !currentlyCollapsed);
       persistCollapsedWsFolders();
       renderConversationList(currentTrajectories || {}, { forceReorder: false });
     });
@@ -2840,11 +3834,22 @@ function bindConversationDragAndFolderControls(listEl) {
           e.dataTransfer.effectAllowed = "move";
           e.dataTransfer.setData("text/plain", folderKey || "");
         }
+        // Visually collapse all folder bodies on next frame (after browser snapshots drag ghost) without mutating roaming state
+        requestAnimationFrame(() => {
+          if (dragPayload && dragPayload.type === "folder") {
+            listEl.classList.add("is-folder-drag-collapsing");
+          }
+        });
       });
       head.addEventListener("dragend", () => {
+        const hadDragCollapse = listEl.classList.contains("is-folder-drag-collapsing");
+        listEl.classList.remove("is-folder-drag-collapsing");
         sec.classList.remove("is-dragging");
         listEl.querySelectorAll(".is-drop-target").forEach((el) => el.classList.remove("is-drop-target"));
         flushPendingListRenderAfterDrag();
+        if (hadDragCollapse && folderKey) {
+          scrollAndHighlightMovedFolder(listEl, folderKey);
+        }
       });
     }
     sec.addEventListener("dragover", (e) => {
@@ -2970,6 +3975,123 @@ function bindConversationDragAndFolderControls(listEl) {
   });
 }
 
+function openArchivedConversationsModal() {
+  const _tr = (s) => (typeof t === "function" ? t(s) : s);
+  let modal = document.getElementById("mgy-archived-modal");
+  if (!modal) {
+    modal = document.createElement("div");
+    modal.id = "mgy-archived-modal";
+    modal.className = "mgy-archived-modal hidden";
+    modal.innerHTML = `
+      <div class="mgy-archived-dialog" role="dialog" aria-modal="true">
+        <div class="mgy-archived-header">
+          <h3 class="mgy-archived-title"></h3>
+          <button type="button" class="mgy-archived-close" aria-label="${escapeHtml(_tr("关闭"))}">✕</button>
+        </div>
+        <div class="mgy-archived-search-wrap">
+          <input type="search" class="mgy-archived-search" placeholder="${escapeHtml(_tr("搜索归档会话"))}" />
+        </div>
+        <div class="mgy-archived-list"></div>
+      </div>
+    `;
+    document.body.appendChild(modal);
+    const closeModal = () => modal.classList.add("hidden");
+    modal.querySelector(".mgy-archived-close")?.addEventListener("click", closeModal);
+    modal.addEventListener("click", (ev) => {
+      if (ev.target === modal) closeModal();
+    });
+    modal.querySelector(".mgy-archived-search")?.addEventListener("input", () => {
+      renderArchivedConversationsModalBody();
+    });
+  }
+  const searchInp = modal.querySelector(".mgy-archived-search");
+  if (searchInp) searchInp.value = "";
+  modal.classList.remove("hidden");
+  renderArchivedConversationsModalBody();
+  if (serverArchivedCount !== null) {
+    loadArchivedConversationsPage(true).then(() => renderArchivedConversationsModalBody()).catch(() => {});
+  }
+}
+
+function renderArchivedConversationsModalBody() {
+  const modal = document.getElementById("mgy-archived-modal");
+  if (!modal || modal.classList.contains("hidden")) return;
+  const _tr = (s) => (typeof t === "function" ? t(s) : s);
+  const q = String(modal.querySelector(".mgy-archived-search")?.value || "").trim().toLowerCase();
+  const localArchived = Object.entries(currentTrajectories || {})
+    .filter(([, info]) => !isSubagentSummary(info) && !info?.isSideQuestion && Boolean(info?.annotations?.archived))
+    .map(([id, info]) => ({ id, ...info }));
+  const source = (serverArchivedCount !== null && archivedPageState.items.length > 0) ? archivedPageState.items : localArchived;
+  const filtered = q
+    ? source.filter((it) => {
+        const title = formatConversationTitle(it.annotations, it.summary, "").toLowerCase();
+        const ws = String(it.workspaceName || it.workspaceUris?.[0] || "").toLowerCase();
+        return title.includes(q) || ws.includes(q) || String(it.id || "").toLowerCase().includes(q);
+      })
+    : source;
+  const totalCount = Math.max(serverArchivedCount ?? 0, source.length);
+  const titleEl = modal.querySelector(".mgy-archived-title");
+  if (titleEl) titleEl.textContent = `${_tr("已归档会话")} (${totalCount})`;
+  const listEl = modal.querySelector(".mgy-archived-list");
+  if (!listEl) return;
+  if (archivedPageState.loading && source.length === 0) {
+    listEl.innerHTML = `<div class="loading-state" style="padding:28px 12px;"><div class="ios-spinner"></div><p>${escapeHtml(_tr("正在加载归档会话…"))}</p></div>`;
+    return;
+  }
+  if (filtered.length === 0) {
+    listEl.innerHTML = `<div class="empty-state" style="padding:28px 12px;"><p>${escapeHtml(_tr(q ? "未找到匹配的归档会话" : "暂无已归档会话"))}</p></div>`;
+    return;
+  }
+  const rowsHtml = filtered.map((it) => {
+    const idEsc = escapeHtml(it.id || "");
+    const title = formatConversationTitle(it.annotations, it.summary, _tr("未命名会话"));
+    const rawWs = it.workspaceName || it.workspaceUris?.[0]?.split("/").filter(Boolean).pop() || "";
+    const wsLabel = (!rawWs || rawWs === "Chat") ? _tr("对话") : rawWs;
+    const rel = formatRelativeTime(it.lastModifiedTime);
+    return `
+      <div class="mgy-archived-row" data-arch-open="${idEsc}" data-arch-title="${escapeHtml(title)}">
+        <div class="mgy-archived-row-main">
+          <div class="mgy-archived-row-title" data-i18n-skip="1">${escapeHtml(title)}</div>
+          <div class="mgy-archived-row-meta">${escapeHtml(rel ? `${wsLabel} · ${rel}` : wsLabel)}</div>
+        </div>
+        <button type="button" class="mgy-archived-unarchive-btn" data-arch-unarchive="${idEsc}">${escapeHtml(_tr("取消归档"))}</button>
+      </div>
+    `;
+  }).join("");
+  const loadMoreHtml = (serverArchivedCount !== null && archivedPageState.hasMore)
+    ? `<button type="button" class="mgy-archived-more-btn">${escapeHtml(_tr(`加载更多已归档会话 (${archivedPageState.items.length}/${archivedPageState.total})`))}</button>`
+    : "";
+  listEl.innerHTML = rowsHtml + loadMoreHtml;
+  listEl.querySelectorAll("[data-arch-open]").forEach((row) => {
+    row.addEventListener("click", (ev) => {
+      if (ev.target.closest("[data-arch-unarchive]")) return;
+      const cid = row.getAttribute("data-arch-open");
+      const title = row.getAttribute("data-arch-title") || "";
+      modal.classList.add("hidden");
+      if (cid) navigateTo(`#chat/${encodeURIComponent(cid)}`, title);
+    });
+  });
+  listEl.querySelectorAll("[data-arch-unarchive]").forEach((btn) => {
+    btn.addEventListener("click", async (ev) => {
+      ev.stopPropagation();
+      const cid = btn.getAttribute("data-arch-unarchive");
+      if (!cid) return;
+      await toggleArchiveConversation(cid, false);
+      archivedPageState.items = archivedPageState.items.filter((x) => x.id !== cid);
+      if (typeof archivedPageState.total === "number" && archivedPageState.total > 0) {
+        archivedPageState.total -= 1;
+      }
+      if (typeof serverArchivedCount === "number" && serverArchivedCount > 0) {
+        serverArchivedCount -= 1;
+      }
+      renderArchivedConversationsModalBody();
+    });
+  });
+  listEl.querySelector(".mgy-archived-more-btn")?.addEventListener("click", () => {
+    loadArchivedConversationsPage(false).then(() => renderArchivedConversationsModalBody()).catch(() => {});
+  });
+}
+
 function attachConversationCardInteractions() {
   initConversationCardDelegation();
 }
@@ -3039,13 +4161,35 @@ async function confirmArchiveConversation() {
 
 async function toggleArchiveConversation(id, archived) {
   if (!id || currentTrajectories?.[id]?.isSideQuestion) return;
+  if (lastReturnedCascadeId === id) {
+    lastReturnedCascadeId = "";
+    syncReturnedConversationCard();
+  }
   closeOtherCards();
   const prev = currentTrajectories?.[id]?.annotations?.archived;
-  if (currentTrajectories && currentTrajectories[id]) {
-    if (!currentTrajectories[id].annotations) currentTrajectories[id].annotations = {};
-    currentTrajectories[id].annotations.archived = archived;
-    renderConversationList(currentTrajectories, { forceReorder: true });
+  if (serverArchivedCount !== null) {
+    serverArchivedCount = Math.max(0, serverArchivedCount + (archived ? 1 : -1));
   }
+  if (archived) {
+    const existing = currentTrajectories?.[id];
+    if (existing) {
+      if (!existing.annotations) existing.annotations = {};
+      existing.annotations.archived = true;
+      if (serverArchivedCount !== null) {
+        archivedPageState.items = [{ id, ...existing }, ...archivedPageState.items.filter((x) => x.id !== id)];
+        delete currentTrajectories[id];
+      }
+    }
+  } else {
+    const restored = archivedPageState.items.find((x) => x.id === id) || currentTrajectories?.[id];
+    archivedPageState.items = archivedPageState.items.filter((x) => x.id !== id);
+    if (restored && currentTrajectories) {
+      const copy = { ...restored, annotations: { ...(restored.annotations || {}), archived: false } };
+      delete copy.id;
+      currentTrajectories[id] = copy;
+    }
+  }
+  renderConversationList(currentTrajectories || {}, { forceReorder: true });
   try {
     await rpc("UpdateConversationAnnotations", {
       cascadeIds: [id],
@@ -3073,6 +4217,10 @@ async function confirmDeleteConversation() {
   const id = pendingDeleteCascadeId;
   closeDeleteActionSheet();
   if (!id) return;
+  if (lastReturnedCascadeId === id) {
+    lastReturnedCascadeId = "";
+    syncReturnedConversationCard();
+  }
 
   const safeIdSel = typeof CSS !== "undefined" && CSS.escape ? CSS.escape(id) : escapeHtml(id);
   const wrapper = document.querySelector(`.conv-card-wrapper[data-id="${safeIdSel}"]`);
@@ -3157,7 +4305,7 @@ async function submitRenameConversation() {
 // --- iOS Pull-to-Refresh Gesture ---
 
 function initPullToRefresh() {
-  const listEl = document.getElementById("conversations-list");
+  const listEl = document.getElementById("conversations-scroll-wrap") || document.getElementById("conversations-list");
   const refreshBar = document.getElementById("pull-refresh-bar");
   if (!listEl || !refreshBar) return;
 
@@ -3234,15 +4382,27 @@ function initEdgeSwipeBack() {
   let isSwiping = false;
   let isHorizontal = null;
   let startTime = 0;
+  let rafId = 0;
+  let pendingDx = 0;
+
+  const applyFrame = () => {
+    rafId = 0;
+    const clampedX = Math.max(0, pendingDx);
+    chatView.style.transform = `translate3d(${clampedX}px, 0, 0)`;
+    const progress = Math.min(1, clampedX / Math.max(1, window.innerWidth));
+    const convOffset = -28 + progress * 28;
+    convView.style.transform = `translate3d(${convOffset}%, 0, 0)`;
+  };
 
   window.addEventListener("touchstart", (e) => {
+    if (window.innerWidth >= 900) return;
     if ((!activeCascadeId && !activeDraftSession) || e.touches.length > 1) return;
     if (e.target && typeof e.target.closest === "function" && e.target.closest("textarea, input, select, [contenteditable], .textfield-wrapper, .quick-actions-chips")) {
       return;
     }
     const touchX = e.touches[0].clientX;
-    // Edge trigger zone: within left 32px of the screen
-    if (touchX <= 32) {
+    // Widen edge trigger zone slightly (44px) for effortless thumb reach
+    if (touchX <= 44) {
       startX = touchX;
       startY = e.touches[0].clientY;
       currentX = startX;
@@ -3259,11 +4419,13 @@ function initEdgeSwipeBack() {
     const dx = currentX - startX;
     const dy = currentY - startY;
 
-    if (isHorizontal === null && (Math.abs(dx) > 5 || Math.abs(dy) > 5)) {
+    if (isHorizontal === null && (Math.abs(dx) > 4 || Math.abs(dy) > 4)) {
       isHorizontal = Math.abs(dx) > Math.abs(dy) && dx > 0;
       if (isHorizontal) {
         chatView.classList.add("is-swiping");
         convView.classList.add("is-swiping");
+        chatView.style.willChange = "transform";
+        convView.style.willChange = "transform";
       } else {
         isSwiping = false;
         return;
@@ -3271,18 +4433,18 @@ function initEdgeSwipeBack() {
     }
 
     if (isHorizontal) {
-      const clampedX = Math.max(0, dx);
-      chatView.style.transform = `translateX(${clampedX}px)`;
-
-      const progress = Math.min(1, clampedX / window.innerWidth);
-      const convOffset = -28 + progress * 28;
-
-      convView.style.transform = `translateX(${convOffset}%)`;
+      if (e.cancelable) e.preventDefault();
+      pendingDx = dx;
+      if (!rafId) rafId = requestAnimationFrame(applyFrame);
     }
-  }, { passive: true });
+  }, { passive: false });
 
   const finishEdgeSwipe = () => {
     if (!isSwiping) return;
+    if (rafId) {
+      cancelAnimationFrame(rafId);
+      rafId = 0;
+    }
     const didSwipeHorizontally = isHorizontal === true;
     isSwiping = false;
     isHorizontal = null;
@@ -3292,36 +4454,43 @@ function initEdgeSwipeBack() {
     convView.classList.remove("is-swiping");
 
     const dx = currentX - startX;
-    const elapsed = Date.now() - startTime;
-    const velocity = dx / (elapsed || 1);
+    const elapsed = Math.max(16, Date.now() - startTime);
+    const velocity = dx / elapsed;
 
-    if (dx > window.innerWidth * 0.33 || (velocity > 0.38 && dx > 40)) {
-      chatView.style.transition = "transform 0.25s cubic-bezier(0.32, 0.72, 0, 1)";
-      convView.style.transition = "transform 0.25s cubic-bezier(0.32, 0.72, 0, 1)";
-      chatView.style.transform = "translateX(100%)";
-      convView.style.transform = "translateX(0)";
+    if (dx > window.innerWidth * 0.3 || (velocity > 0.32 && dx > 34)) {
+      chatView.style.transition = "transform 0.22s cubic-bezier(0.22, 1, 0.36, 1)";
+      convView.style.transition = "transform 0.22s cubic-bezier(0.22, 1, 0.36, 1)";
+      chatView.style.transform = "translate3d(100%, 0, 0)";
+      convView.style.transform = "translate3d(0, 0, 0)";
 
       triggerHaptic("light");
 
       setTimeout(() => {
-        chatView.style.transition = "";
-        convView.style.transition = "";
-        chatView.style.transform = "";
-        convView.style.transform = "";
+        // Navigate FIRST before clearing inline transform to eliminate 1-frame snap-back flash
         navigateTo(SubagentManager.backHash());
-      }, 250);
+        requestAnimationFrame(() => {
+          chatView.style.transition = "";
+          convView.style.transition = "";
+          chatView.style.transform = "";
+          convView.style.transform = "";
+          chatView.style.willChange = "";
+          convView.style.willChange = "";
+        });
+      }, 220);
     } else {
-      chatView.style.transition = "transform 0.22s cubic-bezier(0.32, 0.72, 0, 1)";
-      convView.style.transition = "transform 0.22s cubic-bezier(0.32, 0.72, 0, 1)";
-      chatView.style.transform = "translateX(0)";
-      convView.style.transform = "translateX(-28%)";
+      chatView.style.transition = "transform 0.2s cubic-bezier(0.22, 1, 0.36, 1)";
+      convView.style.transition = "transform 0.2s cubic-bezier(0.22, 1, 0.36, 1)";
+      chatView.style.transform = "translate3d(0, 0, 0)";
+      convView.style.transform = "translate3d(-28%, 0, 0)";
 
       setTimeout(() => {
         chatView.style.transition = "";
         convView.style.transition = "";
         chatView.style.transform = "";
         convView.style.transform = "";
-      }, 220);
+        chatView.style.willChange = "";
+        convView.style.willChange = "";
+      }, 200);
     }
   };
 
@@ -3878,37 +5047,37 @@ function _renderLaunchpadSvg(key, size = 14) {
 }
 
 const _LP_CORE_SLASH_POOL = [
-  { name: "plan", svg: "slash_plan", tintName: "blue", tint: "#3b82f6", zh: "/plan 方案规划", zhHant: "/plan 方案規劃", en: "/plan Architect", ja: "/plan 実装計画", tr: "/plan Mimar", sZh: "先出步骤与风险，确认再动手", sZhHant: "先列出步驟與風險，確認後再動手", sEn: "Align steps & risks before editing", sJa: "手順とリスクを固めてから着手", sTr: "Düzenlemeden önce adımları ve riskleri netleştir", fallbackIcon: "ballot" },
-  { name: "grill-me", svg: "slash_grill", tintName: "indigo", tint: "#6366f1", zh: "/grill-me 追问对齐", zhHant: "/grill-me 追問對齊", en: "/grill-me Clarify", ja: "/grill-me 深掘り", tr: "/grill-me Netleştir", sZh: "逐轮反向提问，拆清模糊想法", sZhHant: "逐輪反向提問，釐清模糊想法", sEn: "Interactive Q&A to sharpen ideas", sJa: "逆質問で曖昧な要件を明確化", sTr: "Etkileşimli soru-cevapla fikirleri keskinleştir", fallbackIcon: "forum" },
-  { name: "boost", svg: "slash_boost", tintName: "amber", tint: "#f59e0b", zh: "/boost 深度攻坚", zhHant: "/boost 深度攻堅", en: "/boost Deep Think", ja: "/boost 徹底推論", tr: "/boost Derin Analiz", sZh: "多视角深度推理与严格验证", sZhHant: "多視角深度推理與嚴格驗證", sEn: "Deep multi-angle reasoning & checks", sJa: "多角的な深い推論と厳格検証", sTr: "Çok açılı derin akıl yürütme ve doğrulama", fallbackIcon: "bolt" },
-  { name: "goal", svg: "slash_goal", tintName: "emerald", tint: "#22c55e", zh: "/goal 自律闭环", zhHant: "/goal 自律閉環", en: "/goal Autonomous", ja: "/goal 自律達成", tr: "/goal Otonom", sZh: "持续迭代自检，达标才收工", sZhHant: "持續迭代自檢，達標才收工", sEn: "Iterate & self-verify until done", sJa: "目標達成まで自律検証を継続", sTr: "Bitene kadar yinele ve kendi kendini doğrula", fallbackIcon: "timer" },
-  { name: "teamwork", svg: "slash_teamwork", tintName: "cyan", tint: "#06b6d4", zh: "/teamwork 团队协作", zhHant: "/teamwork 團隊協作", en: "/teamwork Agents", ja: "/teamwork 連携", tr: "/teamwork Ekip", sZh: "多角色子 Agent 分工推进大任务", sZhHant: "多角色子 Agent 分工推進大任務", sEn: "Coordinate specialist subagents", sJa: "複数エージェントで分担推進", sTr: "Uzman subagent'ları koordine et", fallbackIcon: "graph_2" },
-  { name: "swarm", svg: "slash_swarm", tintName: "amber", tint: "#f59e0b", zh: "/swarm 蜂群并发", zhHant: "/swarm 蜂群併發", en: "/swarm Parallel", ja: "/swarm 並列群", tr: "/swarm Paralel", sZh: "共享消息板多 Agent 协同攻坚", sZhHant: "共享訊息板多 Agent 協同攻堅", sEn: "Shared board for parallel workers", sJa: "共有ボードで並列エージェント実行", sTr: "Paralel çalışanlar için ortak mesaj panosu", fallbackIcon: "hub" },
-  { name: "workflow", svg: "slash_workflow", tintName: "teal", tint: "#14b8a6", zh: "/workflow 编排流程", zhHant: "/workflow 編排流程", en: "/workflow Pipeline", ja: "/workflow 編成", tr: "/workflow Akış", sZh: "并行或流水线批量执行多阶段任务", sZhHant: "並行或流水線批次執行多階段任務", sEn: "Orchestrate staged agent pipelines", sJa: "多段階ワークフローを一括編成", sTr: "Çok aşamalı agent boru hatlarını yönet", fallbackIcon: "graph_2" },
-  { name: "learn", svg: "slash_learn", tintName: "amber", tint: "#f59e0b", zh: "/learn 沉淀经验", zhHant: "/learn 沉澱經驗", en: "/learn Persist", ja: "/learn 知見定着", tr: "/learn Kaydet", sZh: "将踩坑与规范固化，后续自动生效", sZhHant: "將踩坑與規範固化，後續自動生效", sEn: "Save lessons & rules for future chats", sJa: "学びやルールを今後の会話に定着", sTr: "Dersleri ve kuralları gelecek sohbetlere kaydet", fallbackIcon: "lightbulb_2" },
-  { name: "automation", svg: "slash_automation", tintName: "blue", tint: "#3b82f6", zh: "/automation 定时任务", zhHant: "/automation 排程任務", en: "/automation Cron", ja: "/automation 定期", tr: "/automation Zamanla", sZh: "创建周期巡检或定时提醒任务", sZhHant: "建立週期巡檢或定時提醒任務", sEn: "Create recurring background schedules", sJa: "定期巡回やリマインドを自動化", sTr: "Yinelenen arka plan zamanlamaları oluştur", fallbackIcon: "schedule" }
+  { name: "plan", svg: "slash_plan", tintName: "blue", tint: "#3b82f6", zh: "/plan 方案规划", zhHant: "/plan 方案規劃", en: "/plan Architect", ja: "/plan 実装計画", tr: "/plan Mimar", vi: "/plan Lập kế hoạch", ko: "/plan 아키텍트", ptBR: "/plan Planejar", sZh: "先出步骤与风险，确认再动手", sZhHant: "先列出步驟與風險，確認後再動手", sEn: "Align steps & risks before editing", sJa: "手順とリスクを固めてから着手", sTr: "Düzenlemeden önce adımları ve riskleri netleştir", sVi: "Thống nhất bước làm & rủi ro trước khi sửa", sKo: "편집 전 단계와 리스크를 먼저 합의", sPtBR: "Alinhe etapas e riscos antes de editar", fallbackIcon: "ballot" },
+  { name: "grill-me", svg: "slash_grill", tintName: "indigo", tint: "#6366f1", zh: "/grill-me 追问对齐", zhHant: "/grill-me 追問對齊", en: "/grill-me Clarify", ja: "/grill-me 深掘り", tr: "/grill-me Netleştir", vi: "/grill-me Làm rõ", ko: "/grill-me 요건 정리", ptBR: "/grill-me Esclarecer", sZh: "逐轮反向提问，拆清模糊想法", sZhHant: "逐輪反向提問，釐清模糊想法", sEn: "Interactive Q&A to sharpen ideas", sJa: "逆質問で曖昧な要件を明確化", sTr: "Etkileşimli soru-cevapla fikirleri keskinleştir", sVi: "Hỏi đáp tương tác để làm rõ ý tưởng", sKo: "질문과 답변으로 모호한 아이디어 구체화", sPtBR: "Perguntas e respostas para refinar ideias", fallbackIcon: "forum" },
+  { name: "boost", svg: "slash_boost", tintName: "amber", tint: "#f59e0b", zh: "/boost 深度攻坚", zhHant: "/boost 深度攻堅", en: "/boost Deep Think", ja: "/boost 徹底推論", tr: "/boost Derin Analiz", vi: "/boost Phân tích sâu", ko: "/boost 심층 추론", ptBR: "/boost Raciocínio", sZh: "多视角深度推理与严格验证", sZhHant: "多視角深度推理與嚴格驗證", sEn: "Deep multi-angle reasoning & checks", sJa: "多角的な深い推論と厳格検証", sTr: "Çok açılı derin akıl yürütme ve doğrulama", sVi: "Suy luận đa chiều và kiểm chứng chặt chẽ", sKo: "다각도 심층 추론 및 엄격한 검증", sPtBR: "Raciocínio profundo e verificação rigorosa", fallbackIcon: "bolt" },
+  { name: "goal", svg: "slash_goal", tintName: "emerald", tint: "#22c55e", zh: "/goal 自律闭环", zhHant: "/goal 自律閉環", en: "/goal Autonomous", ja: "/goal 自律達成", tr: "/goal Otonom", vi: "/goal Tự chủ", ko: "/goal 자율 달성", ptBR: "/goal Autônomo", sZh: "持续迭代自检，达标才收工", sZhHant: "持續迭代自檢，達標才收工", sEn: "Iterate & self-verify until done", sJa: "目標達成まで自律検証を継続", sTr: "Bitene kadar yinele ve kendi kendini doğrula", sVi: "Lặp lại và tự kiểm chứng đến khi đạt mục tiêu", sKo: "목표 달성까지 반복 및 자체 검증", sPtBR: "Iterar e autoverificar até concluir", fallbackIcon: "timer" },
+  { name: "teamwork", svg: "slash_teamwork", tintName: "cyan", tint: "#06b6d4", zh: "/teamwork 团队协作", zhHant: "/teamwork 團隊協作", en: "/teamwork Agents", ja: "/teamwork 連携", tr: "/teamwork Ekip", vi: "/teamwork Nhóm tác nhân", ko: "/teamwork 협업", ptBR: "/teamwork Equipe", sZh: "多角色子 Agent 分工推进大任务", sZhHant: "多角色子 Agent 分工推進大任務", sEn: "Coordinate specialist subagents", sJa: "複数エージェントで分担推進", sTr: "Uzman subagent'ları koordine et", sVi: "Điều phối nhiều tác nhân chuyên trách", sKo: "전문 서브에이전트 협업 조율", sPtBR: "Coordene subagentes especialistas", fallbackIcon: "graph_2" },
+  { name: "swarm", svg: "slash_swarm", tintName: "amber", tint: "#f59e0b", zh: "/swarm 蜂群并发", zhHant: "/swarm 蜂群併發", en: "/swarm Parallel", ja: "/swarm 並列群", tr: "/swarm Paralel", vi: "/swarm Song song", ko: "/swarm 병렬 협업", ptBR: "/swarm Paralelo", sZh: "共享消息板多 Agent 协同攻坚", sZhHant: "共享訊息板多 Agent 協同攻堅", sEn: "Shared board for parallel workers", sJa: "共有ボードで並列エージェント実行", sTr: "Paralel çalışanlar için ortak mesaj panosu", sVi: "Bảng tin chung cho nhiều tác nhân chạy song song", sKo: "공유 보드 기반 병렬 에이전트 협업", sPtBR: "Quadro compartilhado para agentes em paralelo", fallbackIcon: "hub" },
+  { name: "workflow", svg: "slash_workflow", tintName: "teal", tint: "#14b8a6", zh: "/workflow 编排流程", zhHant: "/workflow 編排流程", en: "/workflow Pipeline", ja: "/workflow 編成", tr: "/workflow Akış", vi: "/workflow Quy trình", ko: "/workflow 파이프라인", ptBR: "/workflow Fluxo", sZh: "并行或流水线批量执行多阶段任务", sZhHant: "並行或流水線批次執行多階段任務", sEn: "Orchestrate staged agent pipelines", sJa: "多段階ワークフローを一括編成", sTr: "Çok aşamalı agent boru hatlarını yönet", sVi: "Điều phối chuỗi tác vụ nhiều giai đoạn", sKo: "다단계 에이전트 파이프라인 오케스트레이션", sPtBR: "Orquestre pipelines de agentes em etapas", fallbackIcon: "graph_2" },
+  { name: "learn", svg: "slash_learn", tintName: "amber", tint: "#f59e0b", zh: "/learn 沉淀经验", zhHant: "/learn 沉澱經驗", en: "/learn Persist", ja: "/learn 知見定着", tr: "/learn Kaydet", vi: "/learn Ghi nhớ", ko: "/learn 지식 저장", ptBR: "/learn Salvar", sZh: "将踩坑与规范固化，后续自动生效", sZhHant: "將踩坑與規範固化，後續自動生效", sEn: "Save lessons & rules for future chats", sJa: "学びやルールを今後の会話に定着", sTr: "Dersleri ve kuralları gelecek sohbetlere kaydet", sVi: "Lưu kinh nghiệm & quy tắc cho các lần sau", sKo: "교훈과 규칙을 향후 대화에 자동 적용", sPtBR: "Salve lições e regras para futuras conversas", fallbackIcon: "lightbulb_2" },
+  { name: "automation", svg: "slash_automation", tintName: "blue", tint: "#3b82f6", zh: "/automation 定时任务", zhHant: "/automation 排程任務", en: "/automation Cron", ja: "/automation 定期", tr: "/automation Zamanla", vi: "/automation Định kỳ", ko: "/automation 자동화", ptBR: "/automation Cron", sZh: "创建周期巡检或定时提醒任务", sZhHant: "建立週期巡檢或定時提醒任務", sEn: "Create recurring background schedules", sJa: "定期巡回やリマインドを自動化", sTr: "Yinelenen arka plan zamanlamaları oluştur", sVi: "Tạo lịch kiểm tra hoặc nhắc việc định kỳ", sKo: "반복 백그라운드 예약 작업 생성", sPtBR: "Crie tarefas recorrentes em segundo plano", fallbackIcon: "schedule" }
 ];
 
 const _LP_PURE_PROMPT_POOL = [
-  { id: "pure_fact_check", svg: "prompt_fact_check", tintName: "blue", tint: "#3b82f6", zh: "联网核查资讯", zhHant: "連網核查資訊", en: "Web Fact-Check", ja: "最新情報を検証", tr: "Web Doğrulama", sZh: "交叉验证最新进展与来源", sZhHant: "交叉驗證最新進展與來源", sEn: "Verify latest updates & sources", sJa: "信頼できる情報源で事実確認", sTr: "Son gelişmeleri ve kaynakları çapraz doğrula", pZh: "请帮我联网核查以下消息的最新进展，并附上权威来源交叉印证：", pZhHant: "請幫我連網核查以下消息的最新進展，並附上權威來源交叉印證：", pEn: "Please verify the latest updates and cross-check reliable sources for: ", pJa: "以下の件の最新状況と信頼できる情報源を突き合わせて確認してください：", pTr: "Lütfen şu konuyla ilgili en güncel gelişmeleri web'den doğrula ve güvenilir kaynaklarla çapraz kontrol et: " },
-  { id: "pure_draft", svg: "prompt_draft", tintName: "teal", tint: "#14b8a6", zh: "起草与润色", zhHant: "起草與潤飾", en: "Draft & Polish", ja: "下書き・推敲", tr: "Taslak ve Düzenle", sZh: "文章 / 公告 / 邮件 / 提纲", sZhHant: "文章 / 公告 / 郵件 / 大綱", sEn: "Articles, notes, emails & outlines", sJa: "記事・お知らせ・メール・構成案", sTr: "Makale, duyuru, e-posta ve taslak", pZh: "帮我起草并润色一段清晰自然的内容，主题是：", pZhHant: "幫我起草並潤飾一段清晰自然的內容，主題是：", pEn: "Help me draft and polish a clear, natural piece about: ", pJa: "次のテーマについて自然で分かりやすい文章を作成・推敲してください：", pTr: "Şu konuda net ve akıcı bir metin taslağı hazırlayıp düzenlememe yardım et: " },
-  { id: "pure_compare", svg: "prompt_compare", tintName: "amber", tint: "#f59e0b", zh: "多维方案对比", zhHant: "多維方案對比", en: "Compare Options", ja: "多角的に比較", tr: "Seçenek Karşılaştır", sZh: "权衡利弊、成本与风险", sZhHant: "權衡利弊、成本與風險", sEn: "Weigh pros, cons, cost & risk", sJa: "利点・コスト・リスクを比較整理", sTr: "Artı, eksi, maliyet ve riskleri tart", pZh: "请从利弊、成本与风险角度对比以下方案，并给出建议：", pZhHant: "請從利弊、成本與風險角度對比以下方案，並給出建議：", pEn: "Please compare these options across pros, cons, cost, and risk, then recommend one: ", pJa: "以下の案をメリット・コスト・リスクの観点で比較し、推奨案を示してください：", pTr: "Lütfen şu seçenekleri artı, eksi, maliyet ve risk açısından karşılaştırıp bir öneri sun: " },
-  { id: "pure_digest", svg: "prompt_digest", tintName: "indigo", tint: "#6366f1", zh: "长文精读提炼", zhHant: "長文精讀提煉", en: "Distill Long Text", ja: "長文の要点抽出", tr: "Uzun Metin Özeti", sZh: "抓核心结论与关键数据", sZhHant: "抓核心結論與關鍵數據", sEn: "Extract key takeaways & figures", sJa: "核心結論と重要データを整理", sTr: "Ana çıkarımları ve verileri ayıkla", pZh: "请帮我精读下面内容，提炼核心结论、关键数据与潜在漏洞：", pZhHant: "請幫我精讀下面內容，提煉核心結論、關鍵數據與潛在漏洞：", pEn: "Please read the following closely and extract key conclusions, data, and blind spots: ", pJa: "以下の内容を精読し、核心結論・主要データ・見落としを抽出してください：", pTr: "Lütfen aşağıdaki metni dikkatle okuyup ana sonuçları, önemli verileri ve kör noktaları çıkar: " },
-  { id: "pure_research", svg: "prompt_research", tintName: "cyan", tint: "#06b6d4", zh: "深度专题调研", zhHant: "深度專題調研", en: "Topic Deep Dive", ja: "テーマ徹底調査", tr: "Derinlemesine Araştır", sZh: "梳理来龙去脉与现状趋势", sZhHant: "梳理來龍去脈與現狀趨勢", sEn: "Map background, status & trends", sJa: "背景・現状・今後の動向を整理", sTr: "Arka plan, mevcut durum ve trendler", pZh: "请帮我做一次系统的专题调研，梳理背景、现状与关键趋势：", pZhHant: "請幫我做一次系統性的專題調研，梳理背景、現狀與關鍵趨勢：", pEn: "Please run a structured deep dive covering background, current state, and key trends on: ", pJa: "次のテーマについて背景・現状・主要トレンドを体系的に調査してください：", pTr: "Lütfen şu konuda arka plan, mevcut durum ve temel trendleri kapsayan yapılandırılmış bir araştırma yap: " },
-  { id: "pure_brainstorm", svg: "prompt_brainstorm", tintName: "emerald", tint: "#22c55e", zh: "拆解模糊想法", zhHant: "拆解模糊想法", en: "Shape Rough Ideas", ja: "アイデア具体化", tr: "Fikri Netleştir", sZh: "把灵感变成可执行清单", sZhHant: "把靈感變成可執行清單", sEn: "Turn sparks into action checklists", sJa: "着想を実行可能な手順へ分解", sTr: "Fikirleri eylem listesine dönüştür", pZh: "我有一个初步想法，请帮我拆解关键问题并整理成行动清单：", pZhHant: "我有一個初步想法，請幫我拆解關鍵問題並整理成行動清單：", pEn: "I have a rough idea—help me break down the key questions into an actionable checklist: ", pJa: "まだ曖昧なアイデアがあります。論点を分解し実行リストに整理してください：", pTr: "Kabataslak bir fikrim var; temel soruları ayrıştırıp uygulanabilir bir kontrol listesine dönüştürmeme yardım et: " },
-  { id: "pure_translate", svg: "prompt_translate", tintName: "blue", tint: "#3b82f6", zh: "地道翻译润色", zhHant: "道地翻譯潤飾", en: "Natural Translation", ja: "自然な翻訳推敲", tr: "Doğal Çeviri", sZh: "保留原意与语境的自然表达", sZhHant: "保留原意與語境的自然表達", sEn: "Idiomatic phrasing with exact nuance", sJa: "ニュアンスを保った自然な表現", sTr: "Anlamı ve tonu koruyan akıcı çeviri", pZh: "请将下面内容地道地翻译并润色，保持自然专业语气：", pZhHant: "請將下面內容道地地翻譯並潤飾，保持自然專業語氣：", pEn: "Please translate and polish the following naturally while preserving nuance and tone: ", pJa: "以下の内容を元の意図と専門的なトーンを保って自然に翻訳・推敲してください：", pTr: "Lütfen aşağıdaki metni anlam inceliğini ve doğal profesyonel tonunu koruyarak çevirip düzenle: " },
-  { id: "pure_notes", svg: "prompt_notes", tintName: "teal", tint: "#14b8a6", zh: "零散记录整理", zhHant: "零散紀錄整理", en: "Organize Notes", ja: "メモを構造化", tr: "Notları Düzenle", sZh: "转成结构化纪要与待办", sZhHant: "轉成結構化紀要與待辦", sEn: "Structure minutes, decisions & TODOs", sJa: "議事録・決定事項・TODO化", sTr: "Özet, kararlar ve yapılacaklara dönüştür", pZh: "请把以下零散记录整理成结构化纪要，列出结论与下一步待办：", pZhHant: "請把以下零散紀錄整理成結構化紀要，列出結論與下一步待辦：", pEn: "Please turn these rough notes into structured minutes with decisions and next actions: ", pJa: "以下の断片メモを構造化し、結論と次のアクション一覧にまとめてください：", pTr: "Lütfen bu dağınık notları kararları ve sonraki adımları içeren yapılandırılmış bir özete dönüştür: " }
+  { id: "pure_fact_check", svg: "prompt_fact_check", tintName: "blue", tint: "#3b82f6", zh: "联网核查资讯", zhHant: "連網核查資訊", en: "Web Fact-Check", ja: "最新情報を検証", tr: "Web Doğrulama", vi: "Kiểm chứng tin tức", ko: "웹 팩트체크", ptBR: "Checar fatos na web", sZh: "交叉验证最新进展与来源", sZhHant: "交叉驗證最新進展與來源", sEn: "Verify latest updates & sources", sJa: "信頼できる情報源で事実確認", sTr: "Son gelişmeleri ve kaynakları çapraz doğrula", sVi: "Đối chiếu diễn biến mới nhất và nguồn uy tín", sKo: "최신 동향 및 신뢰 출처 교차 검증", sPtBR: "Verifique novidades e fontes confiáveis", pZh: "请帮我联网核查以下消息的最新进展，并附上权威来源交叉印证：", pZhHant: "請幫我連網核查以下消息的最新進展，並附上權威來源交叉印證：", pEn: "Please verify the latest updates and cross-check reliable sources for: ", pJa: "以下の件の最新状況と信頼できる情報源を突き合わせて確認してください：", pTr: "Lütfen şu konuyla ilgili en güncel gelişmeleri web'den doğrula ve güvenilir kaynaklarla çapraz kontrol et: ", pVi: "Hãy kiểm chứng trên web diễn biến mới nhất và đối chiếu nguồn đáng tin cậy cho: ", pKo: "다음 내용의 최신 진행 상황을 웹에서 확인하고 신뢰할 수 있는 출처로 교차 검증해 주세요: ", pPtBR: "Por favor, verifique na web as atualizações mais recentes e cruze fontes confiáveis sobre: " },
+  { id: "pure_draft", svg: "prompt_draft", tintName: "teal", tint: "#14b8a6", zh: "起草与润色", zhHant: "起草與潤飾", en: "Draft & Polish", ja: "下書き・推敲", tr: "Taslak ve Düzenle", vi: "Soạn & trau chuốt", ko: "초안 작성 및 다듬기", ptBR: "Redigir e revisar", sZh: "文章 / 公告 / 邮件 / 提纲", sZhHant: "文章 / 公告 / 郵件 / 大綱", sEn: "Articles, notes, emails & outlines", sJa: "記事・お知らせ・メール・構成案", sTr: "Makale, duyuru, e-posta ve taslak", sVi: "Bài viết, thông báo, email và dàn ý", sKo: "글, 공지, 이메일 및 개요 작성", sPtBR: "Artigos, avisos, e-mails e tópicos", pZh: "帮我起草并润色一段清晰自然的内容，主题是：", pZhHant: "幫我起草並潤飾一段清晰自然的內容，主題是：", pEn: "Help me draft and polish a clear, natural piece about: ", pJa: "次のテーマについて自然で分かりやすい文章を作成・推敲してください：", pTr: "Şu konuda net ve akıcı bir metin taslağı hazırlayıp düzenlememe yardım et: ", pVi: "Hãy giúp tôi soạn và trau chuốt một nội dung rõ ràng, tự nhiên về chủ đề: ", pKo: "다음 주제로 자연스럽고 명확한 글 초안을 작성하고 다듬어 주세요: ", pPtBR: "Ajude-me a redigir e polir um texto claro e natural sobre: " },
+  { id: "pure_compare", svg: "prompt_compare", tintName: "amber", tint: "#f59e0b", zh: "多维方案对比", zhHant: "多維方案對比", en: "Compare Options", ja: "多角的に比較", tr: "Seçenek Karşılaştır", vi: "So sánh phương án", ko: "옵션 비교 분석", ptBR: "Comparar opções", sZh: "权衡利弊、成本与风险", sZhHant: "權衡利弊、成本與風險", sEn: "Weigh pros, cons, cost & risk", sJa: "利点・コスト・リスクを比較整理", sTr: "Artı, eksi, maliyet ve riskleri tart", sVi: "Cân nhắc ưu nhược, chi phí và rủi ro", sKo: "장단점·비용·리스크 비교 검토", sPtBR: "Avalie prós, contras, custo e risco", pZh: "请从利弊、成本与风险角度对比以下方案，并给出建议：", pZhHant: "請從利弊、成本與風險角度對比以下方案，並給出建議：", pEn: "Please compare these options across pros, cons, cost, and risk, then recommend one: ", pJa: "以下の案をメリット・コスト・リスクの観点で比較し、推奨案を示してください：", pTr: "Lütfen şu seçenekleri artı, eksi, maliyet ve risk açısından karşılaştırıp bir öneri sun: ", pVi: "Hãy so sánh các phương án sau về ưu nhược điểm, chi phí và rủi ro, rồi đưa ra đề xuất: ", pKo: "다음 옵션들을 장단점, 비용, 리스크 관점에서 비교하고 추천안을 제시해 주세요: ", pPtBR: "Por favor, compare estas opções quanto a prós, contras, custo e risco e recomende uma: " },
+  { id: "pure_digest", svg: "prompt_digest", tintName: "indigo", tint: "#6366f1", zh: "长文精读提炼", zhHant: "長文精讀提煉", en: "Distill Long Text", ja: "長文の要点抽出", tr: "Uzun Metin Özeti", vi: "Chắt lọc bài dài", ko: "장문 핵심 요약", ptBR: "Resumir texto longo", sZh: "抓核心结论与关键数据", sZhHant: "抓核心結論與關鍵數據", sEn: "Extract key takeaways & figures", sJa: "核心結論と重要データを整理", sTr: "Ana çıkarımları ve verileri ayıkla", sVi: "Rút ra kết luận chính và số liệu quan trọng", sKo: "핵심 결론 및 주요 수치 추출", sPtBR: "Extraia conclusões e dados principais", pZh: "请帮我精读下面内容，提炼核心结论、关键数据与潜在漏洞：", pZhHant: "請幫我精讀下面內容，提煉核心結論、關鍵數據與潛在漏洞：", pEn: "Please read the following closely and extract key conclusions, data, and blind spots: ", pJa: "以下の内容を精読し、核心結論・主要データ・見落としを抽出してください：", pTr: "Lütfen aşağıdaki metni dikkatle okuyup ana sonuçları, önemli verileri ve kör noktaları çıkar: ", pVi: "Hãy đọc kỹ nội dung sau và rút ra kết luận chính, số liệu quan trọng và điểm còn thiếu sót: ", pKo: "아래 내용을 꼼꼼히 읽고 핵심 결론, 주요 데이터, 잠재적 맹점을 추출해 주세요: ", pPtBR: "Por favor, leia atentamente o texto abaixo e extraia conclusões, dados e pontos cegos: " },
+  { id: "pure_research", svg: "prompt_research", tintName: "cyan", tint: "#06b6d4", zh: "深度专题调研", zhHant: "深度專題調研", en: "Topic Deep Dive", ja: "テーマ徹底調査", tr: "Derinlemesine Araştır", vi: "Nghiên cứu chuyên sâu", ko: "주제 심층 조사", ptBR: "Pesquisa aprofundada", sZh: "梳理来龙去脉与现状趋势", sZhHant: "梳理來龍去脈與現狀趨勢", sEn: "Map background, status & trends", sJa: "背景・現状・今後の動向を整理", sTr: "Arka plan, mevcut durum ve trendler", sVi: "Tổng hợp bối cảnh, hiện trạng và xu hướng", sKo: "배경, 현황 및 주요 트렌드 정리", sPtBR: "Mapeie contexto, situação e tendências", pZh: "请帮我做一次系统的专题调研，梳理背景、现状与关键趋势：", pZhHant: "請幫我做一次系統性的專題調研，梳理背景、現狀與關鍵趨勢：", pEn: "Please run a structured deep dive covering background, current state, and key trends on: ", pJa: "次のテーマについて背景・現状・主要トレンドを体系的に調査してください：", pTr: "Lütfen şu konuda arka plan, mevcut durum ve temel trendleri kapsayan yapılandırılmış bir araştırma yap: ", pVi: "Hãy thực hiện một phân tích chuyên sâu có hệ thống về bối cảnh, hiện trạng và xu hướng chính của: ", pKo: "다음 주제에 대해 배경, 현황, 핵심 트렌드를 체계적으로 심층 조사해 주세요: ", pPtBR: "Por favor, faça uma análise estruturada cobrindo contexto, estado atual e tendências sobre: " },
+  { id: "pure_brainstorm", svg: "prompt_brainstorm", tintName: "emerald", tint: "#22c55e", zh: "拆解模糊想法", zhHant: "拆解模糊想法", en: "Shape Rough Ideas", ja: "アイデア具体化", tr: "Fikri Netleştir", vi: "Cụ thể hóa ý tưởng", ko: "아이디어 구체화", ptBR: "Estruturar ideias", sZh: "把灵感变成可执行清单", sZhHant: "把靈感變成可執行清單", sEn: "Turn sparks into action checklists", sJa: "着想を実行可能な手順へ分解", sTr: "Fikirleri eylem listesine dönüştür", sVi: "Biến ý tưởng sơ bộ thành danh sách hành động", sKo: "막연한 생각을 실행 체크리스트로 변환", sPtBR: "Transforme ideias em listas de ação", pZh: "我有一个初步想法，请帮我拆解关键问题并整理成行动清单：", pZhHant: "我有一個初步想法，請幫我拆解關鍵問題並整理成行動清單：", pEn: "I have a rough idea—help me break down the key questions into an actionable checklist: ", pJa: "まだ曖昧なアイデアがあります。論点を分解し実行リストに整理してください：", pTr: "Kabataslak bir fikrim var; temel soruları ayrıştırıp uygulanabilir bir kontrol listesine dönüştürmeme yardım et: ", pVi: "Tôi có một ý tưởng sơ bộ — hãy giúp tôi tách các vấn đề chính thành danh sách việc cần làm: ", pKo: "초기 아이디어가 있습니다. 핵심 쟁점을 나누어 실행 가능한 체크리스트로 정리해 주세요: ", pPtBR: "Tenho uma ideia inicial — ajude-me a destrinchar os pontos-chave em um checklist acionável: " },
+  { id: "pure_translate", svg: "prompt_translate", tintName: "blue", tint: "#3b82f6", zh: "地道翻译润色", zhHant: "道地翻譯潤飾", en: "Natural Translation", ja: "自然な翻訳推敲", tr: "Doğal Çeviri", vi: "Dịch tự nhiên", ko: "자연스러운 번역", ptBR: "Tradução natural", sZh: "保留原意与语境的自然表达", sZhHant: "保留原意與語境的自然表達", sEn: "Idiomatic phrasing with exact nuance", sJa: "ニュアンスを保った自然な表現", sTr: "Anlamı ve tonu koruyan akıcı çeviri", sVi: "Diễn đạt tự nhiên, giữ đúng sắc thái gốc", sKo: "뉘앙스와 맥락을 살린 자연스러운 번역", sPtBR: "Fraseado natural preservando nuances", pZh: "请将下面内容地道地翻译并润色，保持自然专业语气：", pZhHant: "請將下面內容道地地翻譯並潤飾，保持自然專業語氣：", pEn: "Please translate and polish the following naturally while preserving nuance and tone: ", pJa: "以下の内容を元の意図と専門的なトーンを保って自然に翻訳・推敲してください：", pTr: "Lütfen aşağıdaki metni anlam inceliğini ve doğal profesyonel tonunu koruyarak çevirip düzenle: ", pVi: "Hãy dịch và trau chuốt tự nhiên nội dung dưới đây, giữ đúng sắc thái và giọng văn chuyên nghiệp: ", pKo: "아래 내용을 원래의 뉘앙스와 전문적인 어조를 살려 자연스럽게 번역하고 다듬어 주세요: ", pPtBR: "Por favor, traduza e refine naturalmente o texto abaixo mantendo a nuance e o tom profissional: " },
+  { id: "pure_notes", svg: "prompt_notes", tintName: "teal", tint: "#14b8a6", zh: "零散记录整理", zhHant: "零散紀錄整理", en: "Organize Notes", ja: "メモを構造化", tr: "Notları Düzenle", vi: "Sắp xếp ghi chú", ko: "메모 구조화", ptBR: "Organizar notas", sZh: "转成结构化纪要与待办", sZhHant: "轉成結構化紀要與待辦", sEn: "Structure minutes, decisions & TODOs", sJa: "議事録・決定事項・TODO化", sTr: "Özet, kararlar ve yapılacaklara dönüştür", sVi: "Chuyển thành biên bản, quyết định & việc cần làm", sKo: "회의록, 결정 사항 및 할 일 목록으로 정리", sPtBR: "Estruture atas, decisões e pendências", pZh: "请把以下零散记录整理成结构化纪要，列出结论与下一步待办：", pZhHant: "請把以下零散紀錄整理成結構化紀要，列出結論與下一步待辦：", pEn: "Please turn these rough notes into structured minutes with decisions and next actions: ", pJa: "以下の断片メモを構造化し、結論と次のアクション一覧にまとめてください：", pTr: "Lütfen bu dağınık notları kararları ve sonraki adımları içeren yapılandırılmış bir özete dönüştür: ", pVi: "Hãy sắp xếp các ghi chú rời rạc dưới đây thành biên bản có cấu trúc gồm kết luận và việc cần làm tiếp theo: ", pKo: "아래 흩어진 메모를 결론과 다음 할 일이 정리된 구조화된 회의록으로 만들어 주세요: ", pPtBR: "Por favor, organize estas anotações soltas em uma ata estruturada com decisões e próximas ações: " }
 ];
 
 const _LP_WS_PROMPT_POOL = [
-  { id: "ws_git_diff", svg: "prompt_git_diff", tintName: "amber", tint: "#f59e0b", requiresDirty: true, zh: "审查未提交改动", zhHant: "審查未提交改動", en: "Review Dirty Diff", ja: "未コミット変更確認", tr: "Diff İncele", sZh: "检查 git diff 风险与优化", sZhHant: "檢查 git diff 風險與最佳化", sEn: "Inspect git diff risks & fixes", sJa: "git diff のリスクと改善確認", sTr: "git diff risklerini ve iyileştirmeleri incele", pZh: "请先检查当前未提交的改动，指出潜在风险并给出优化建议", pZhHant: "請先檢查目前未提交的改動，指出潛在風險並給出最佳化建議", pEn: "Please review the current uncommitted changes, highlight potential risks, and suggest improvements", pJa: "現在の未コミット変更を確認し、潜在リスクと改善案を教えてください", pTr: "Lütfen mevcut commit edilmemiş değişiklikleri incele, olası riskleri belirt ve iyileştirme önerileri sun" },
-  { id: "ws_arch", svg: "prompt_arch", tintName: "indigo", tint: "#6366f1", zh: "梳理项目架构", zhHant: "梳理專案架構", en: "Map Architecture", ja: "構成を把握", tr: "Mimariyi Çıkar", sZh: "快速定位核心模块与入口", sZhHant: "快速定位核心模組與入口", sEn: "Find core modules & entry points", sJa: "主要モジュールと入口を整理", sTr: "Temel modülleri ve giriş noktalarını bul", pZh: "请先梳理这个工作区的整体架构、核心模块分工与关键入口文件", pZhHant: "請先梳理這個工作區的整體架構、核心模組分工與關鍵入口檔案", pEn: "Please map out the overall architecture, core modules, and key entry points of this workspace", pJa: "このワークスペースの全体構造、主要モジュール、エントリポイントを整理してください", pTr: "Lütfen bu çalışma alanının genel mimarisini, temel modüllerini ve ana giriş noktalarını özetle" },
-  { id: "ws_bug", svg: "prompt_bug", tintName: "coral", tint: "#ef4444", zh: "定位排查 Bug", zhHant: "定位排查 Bug", en: "Debug Root Cause", ja: "バグ原因調査", tr: "Bug Kök Nedeni", sZh: "结合代码与日志追查根因", sZhHant: "結合程式碼與日誌追查根因", sEn: "Trace root cause from code & logs", sJa: "コードとログから根本原因特定", sTr: "Kod ve günlüklerden kök nedeni izle", pZh: "请帮我排查并定位以下问题的根因，先分析再给修复方案：", pZhHant: "請幫我排查並定位以下問題的根因，先分析再給修復方案：", pEn: "Please investigate and find the root cause of this issue before proposing a fix: ", pJa: "以下の問題の根本原因を分析し、修正案を提示してください：", pTr: "Lütfen çözüm önermeden önce şu sorunun kök nedenini araştırıp analiz et: " },
-  { id: "ws_refactor", svg: "prompt_refactor", tintName: "teal", tint: "#14b8a6", zh: "代码优化重构", zhHant: "程式碼最佳化重構", en: "Refactor & Polish", ja: "最適化・改善", tr: "Refaktör ve İyileştir", sZh: "提升可读性、性能与稳定性", sZhHant: "提升可讀性、效能與穩定性", sEn: "Improve clarity, speed & stability", sJa: "可読性・性能・安定性を改善", sTr: "Okunabilirlik, hız ve kararlılığı artır", pZh: "请分析当前模块可优化的设计点，给出轻量低侵入的重构方案：", pZhHant: "請分析目前模組可最佳化的設計點，給出輕量低侵入的重構方案：", pEn: "Please identify improvements in the current module and propose a low-impact refactor: ", pJa: "現在のモジュールの改善点を分析し、低侵襲なリファクタ案を提案してください：", pTr: "Lütfen mevcut modüldeki iyileştirme noktalarını belirle ve düşük riskli bir refaktör planı öner: " },
-  { id: "ws_tests", svg: "prompt_tests", tintName: "emerald", tint: "#22c55e", zh: "补全单元测试", zhHant: "補全單元測試", en: "Add Unit Tests", ja: "単体テスト追加", tr: "Birim Test Ekle", sZh: "覆盖核心路径与边界条件", sZhHant: "涵蓋核心路徑與邊界條件", sEn: "Cover core flows & edge cases", sJa: "主要経路と境界ケースを網羅", sTr: "Ana akışları ve uç durumları kapsa", pZh: "请为以下模块补充单元测试，重点覆盖异常分支与边界情况：", pZhHant: "請為以下模組補充單元測試，重點涵蓋異常分支與邊界情況：", pEn: "Please add high-value unit tests focusing on edge cases and error paths for: ", pJa: "以下のモジュールに異常系・境界条件を重視した単体テストを追加してください：", pTr: "Lütfen şu modül için uç durumlara ve hata yollarına odaklanan yüksek değerli birim testler ekle: " },
-  { id: "ws_git_log", svg: "prompt_git_log", tintName: "cyan", tint: "#06b6d4", zh: "速览近期提交", zhHant: "速覽近期提交", en: "Summarize Commits", ja: "直近コミット要約", tr: "Commit Özeti", sZh: "总结最近变更与影响范围", sZhHant: "總結最近變更與影響範圍", sEn: "Recap recent git log & blast radius", sJa: "最近の変更点と影響範囲を把握", sTr: "Son git log ve etki alanını özetle", pZh: "请结合最近的 git log 梳理近期核心改动，并评估影响范围：", pZhHant: "請結合最近的 git log 梳理近期核心改動，並評估影響範圍：", pEn: "Please summarize recent key commits from git log and assess their impact area: ", pJa: "最近の git log から主な変更点を要約し、影響範囲を評価してください：", pTr: "Lütfen son git log kayıtlarından öne çıkan commit'leri özetle ve etki alanını değerlendir: " },
-  { id: "ws_security", svg: "prompt_security", tintName: "amber", tint: "#f59e0b", zh: "安全隐患体检", zhHant: "安全隱患體檢", en: "Security Checkup", ja: "セキュリティ点検", tr: "Güvenlik Kontrolü", sZh: "排查权限、输入与异常兜底", sZhHant: "排查權限、輸入與異常兜底", sEn: "Audit auth, inputs & error handling", sJa: "権限・入力検証・例外処理を確認", sTr: "Yetki, girdi ve hata yönetimini denetle", pZh: "请对当前工作区关键链路做一次轻量安全与健壮性检查：", pZhHant: "請對目前工作區關鍵鏈路做一次輕量安全與健壯性檢查：", pEn: "Please perform a lightweight security and resilience audit on the critical paths here: ", pJa: "このワークスペースの重要経路について軽量なセキュリティ・堅牢性チェックを行ってください：", pTr: "Lütfen bu çalışma alanındaki kritik akışlar üzerinde hafif bir güvenlik ve dayanıklılık denetimi yap: " },
-  { id: "ws_changelog", svg: "prompt_changelog", tintName: "blue", tint: "#3b82f6", zh: "生成变更说明", zhHant: "產生變更說明", en: "Draft Changelog", ja: "変更履歴を作成", tr: "Değişiklik Notu", sZh: "整理发版日志或 PR 描述", sZhHant: "整理發版日誌或 PR 描述", sEn: "Write release notes or PR summary", sJa: "リリースノートや PR 概要を整形", sTr: "Sürüm notları veya PR özeti hazırla", pZh: "请基于当前分支近期改动，整理一份简洁清晰的变更说明：", pZhHant: "請基於目前分支近期改動，整理一份簡潔清晰的變更說明：", pEn: "Please draft clear, concise release notes or a PR summary from recent branch changes: ", pJa: "現在のブランチの直近変更から簡潔な変更履歴・PR説明を作成してください：", pTr: "Lütfen mevcut branch'teki son değişikliklerden net ve özlü sürüm notları veya bir PR özeti hazırla: " }
+  { id: "ws_git_diff", svg: "prompt_git_diff", tintName: "amber", tint: "#f59e0b", requiresDirty: true, zh: "审查未提交改动", zhHant: "審查未提交改動", en: "Review Dirty Diff", ja: "未コミット変更確認", tr: "Diff İncele", vi: "Xem thay đổi chưa commit", ko: "미커밋 변경 검토", ptBR: "Revisar diff pendente", sZh: "检查 git diff 风险与优化", sZhHant: "檢查 git diff 風險與最佳化", sEn: "Inspect git diff risks & fixes", sJa: "git diff のリスクと改善確認", sTr: "git diff risklerini ve iyileştirmeleri incele", sVi: "Kiểm tra rủi ro và tối ưu trong git diff", sKo: "git diff 리스크 및 개선점 점검", sPtBR: "Inspecione riscos e melhorias no git diff", pZh: "请先检查当前未提交的改动，指出潜在风险并给出优化建议", pZhHant: "請先檢查目前未提交的改動，指出潛在風險並給出最佳化建議", pEn: "Please review the current uncommitted changes, highlight potential risks, and suggest improvements", pJa: "現在の未コミット変更を確認し、潜在リスクと改善案を教えてください", pTr: "Lütfen mevcut commit edilmemiş değişiklikleri incele, olası riskleri belirt ve iyileştirme önerileri sun", pVi: "Hãy kiểm tra các thay đổi chưa commit hiện tại, chỉ ra rủi ro tiềm ẩn và đề xuất cải thiện", pKo: "현재 커밋되지 않은 변경 사항을 검토하고 잠재적 리스크와 개선 방안을 알려주세요", pPtBR: "Por favor, revise as alterações ainda não commitadas, destaque possíveis riscos e sugira melhorias" },
+  { id: "ws_arch", svg: "prompt_arch", tintName: "indigo", tint: "#6366f1", zh: "梳理项目架构", zhHant: "梳理專案架構", en: "Map Architecture", ja: "構成を把握", tr: "Mimariyi Çıkar", vi: "Sơ đồ kiến trúc", ko: "아키텍처 파악", ptBR: "Mapear arquitetura", sZh: "快速定位核心模块与入口", sZhHant: "快速定位核心模組與入口", sEn: "Find core modules & entry points", sJa: "主要モジュールと入口を整理", sTr: "Temel modülleri ve giriş noktalarını bul", sVi: "Tìm nhanh các mô-đun lõi và điểm vào", sKo: "핵심 모듈과 진입점 빠르게 파악", sPtBR: "Encontre módulos centrais e pontos de entrada", pZh: "请先梳理这个工作区的整体架构、核心模块分工与关键入口文件", pZhHant: "請先梳理這個工作區的整體架構、核心模組分工與關鍵入口檔案", pEn: "Please map out the overall architecture, core modules, and key entry points of this workspace", pJa: "このワークスペースの全体構造、主要モジュール、エントリポイントを整理してください", pTr: "Lütfen bu çalışma alanının genel mimarisini, temel modüllerini ve ana giriş noktalarını özetle", pVi: "Hãy tóm tắt kiến trúc tổng thể, các mô-đun cốt lõi và tệp điểm vào chính của không gian làm việc này", pKo: "이 워크스페이스의 전체 아키텍처, 핵심 모듈 구성 및 주요 진입 파일을 정리해 주세요", pPtBR: "Por favor, mapeie a arquitetura geral, os módulos centrais e os principais pontos de entrada deste workspace" },
+  { id: "ws_bug", svg: "prompt_bug", tintName: "coral", tint: "#ef4444", zh: "定位排查 Bug", zhHant: "定位排查 Bug", en: "Debug Root Cause", ja: "バグ原因調査", tr: "Bug Kök Nedeni", vi: "Truy tìm nguyên nhân lỗi", ko: "버그 원인 추적", ptBR: "Depurar causa raiz", sZh: "结合代码与日志追查根因", sZhHant: "結合程式碼與日誌追查根因", sEn: "Trace root cause from code & logs", sJa: "コードとログから根本原因特定", sTr: "Kod ve günlüklerden kök nedeni izle", sVi: "Dò nguyên nhân gốc từ mã nguồn và nhật ký", sKo: "코드와 로그로 근본 원인 분석", sPtBR: "Rastreie a causa raiz no código e logs", pZh: "请帮我排查并定位以下问题的根因，先分析再给修复方案：", pZhHant: "請幫我排查並定位以下問題的根因，先分析再給修復方案：", pEn: "Please investigate and find the root cause of this issue before proposing a fix: ", pJa: "以下の問題の根本原因を分析し、修正案を提示してください：", pTr: "Lütfen çözüm önermeden önce şu sorunun kök nedenini araştırıp analiz et: ", pVi: "Hãy điều tra và tìm nguyên nhân gốc của sự cố sau trước khi đề xuất cách sửa: ", pKo: "수정 방안을 제안하기 전에 다음 문제의 근본 원인을 먼저 조사해 주세요: ", pPtBR: "Por favor, investigue e encontre a causa raiz deste problema antes de propor uma correção: " },
+  { id: "ws_refactor", svg: "prompt_refactor", tintName: "teal", tint: "#14b8a6", zh: "代码优化重构", zhHant: "程式碼最佳化重構", en: "Refactor & Polish", ja: "最適化・改善", tr: "Refaktör ve İyileştir", vi: "Tái cấu trúc mã", ko: "리팩터링 및 최적화", ptBR: "Refatorar e otimizar", sZh: "提升可读性、性能与稳定性", sZhHant: "提升可讀性、效能與穩定性", sEn: "Improve clarity, speed & stability", sJa: "可読性・性能・安定性を改善", sTr: "Okunabilirlik, hız ve kararlılığı artır", sVi: "Nâng cao độ rõ ràng, tốc độ và ổn định", sKo: "가독성·성능·안정성 개선", sPtBR: "Melhore clareza, velocidade e estabilidade", pZh: "请分析当前模块可优化的设计点，给出轻量低侵入的重构方案：", pZhHant: "請分析目前模組可最佳化的設計點，給出輕量低侵入的重構方案：", pEn: "Please identify improvements in the current module and propose a low-impact refactor: ", pJa: "現在のモジュールの改善点を分析し、低侵襲なリファクタ案を提案してください：", pTr: "Lütfen mevcut modüldeki iyileştirme noktalarını belirle ve düşük riskli bir refaktör planı öner: ", pVi: "Hãy phân tích điểm có thể tối ưu trong mô-đun hiện tại và đề xuất phương án tái cấu trúc ít xâm lấn: ", pKo: "현재 모듈의 개선 포인트를 분석하고 영향이 적은 리팩터링 방안을 제안해 주세요: ", pPtBR: "Por favor, identifique melhorias no módulo atual e proponha uma refatoração de baixo impacto: " },
+  { id: "ws_tests", svg: "prompt_tests", tintName: "emerald", tint: "#22c55e", zh: "补全单元测试", zhHant: "補全單元測試", en: "Add Unit Tests", ja: "単体テスト追加", tr: "Birim Test Ekle", vi: "Thêm kiểm thử đơn vị", ko: "단위 테스트 추가", ptBR: "Adicionar testes unitários", sZh: "覆盖核心路径与边界条件", sZhHant: "涵蓋核心路徑與邊界條件", sEn: "Cover core flows & edge cases", sJa: "主要経路と境界ケースを網羅", sTr: "Ana akışları ve uç durumları kapsa", sVi: "Bao phủ luồng chính và các trường hợp biên", sKo: "핵심 흐름과 경계 케이스 커버", sPtBR: "Cubra fluxos centrais e casos extremos", pZh: "请为以下模块补充单元测试，重点覆盖异常分支与边界情况：", pZhHant: "請為以下模組補充單元測試，重點涵蓋異常分支與邊界情況：", pEn: "Please add high-value unit tests focusing on edge cases and error paths for: ", pJa: "以下のモジュールに異常系・境界条件を重視した単体テストを追加してください：", pTr: "Lütfen şu modül için uç durumlara ve hata yollarına odaklanan yüksek değerli birim testler ekle: ", pVi: "Hãy bổ sung kiểm thử đơn vị chất lượng cao tập trung vào các trường hợp biên và nhánh lỗi cho: ", pKo: "다음 모듈에 예외 경로와 경계 조건을 중점적으로 검증하는 단위 테스트를 추가해 주세요: ", pPtBR: "Por favor, adicione testes unitários focando em casos extremos e caminhos de erro para: " },
+  { id: "ws_git_log", svg: "prompt_git_log", tintName: "cyan", tint: "#06b6d4", zh: "速览近期提交", zhHant: "速覽近期提交", en: "Summarize Commits", ja: "直近コミット要約", tr: "Commit Özeti", vi: "Tóm tắt commit gần đây", ko: "최근 커밋 요약", ptBR: "Resumir commits", sZh: "总结最近变更与影响范围", sZhHant: "總結最近變更與影響範圍", sEn: "Recap recent git log & blast radius", sJa: "最近の変更点と影響範囲を把握", sTr: "Son git log ve etki alanını özetle", sVi: "Tóm lược git log gần đây và phạm vi ảnh hưởng", sKo: "최근 git log 및 영향 범위 요약", sPtBR: "Resuma o git log recente e o impacto", pZh: "请结合最近的 git log 梳理近期核心改动，并评估影响范围：", pZhHant: "請結合最近的 git log 梳理近期核心改動，並評估影響範圍：", pEn: "Please summarize recent key commits from git log and assess their impact area: ", pJa: "最近の git log から主な変更点を要約し、影響範囲を評価してください：", pTr: "Lütfen son git log kayıtlarından öne çıkan commit'leri özetle ve etki alanını değerlendir: ", pVi: "Hãy tóm tắt các commit quan trọng gần đây từ git log và đánh giá phạm vi ảnh hưởng: ", pKo: "최근 git log에서 주요 커밋을 요약하고 영향 범위를 평가해 주세요: ", pPtBR: "Por favor, resuma os principais commits recentes do git log e avalie a área de impacto: " },
+  { id: "ws_security", svg: "prompt_security", tintName: "amber", tint: "#f59e0b", zh: "安全隐患体检", zhHant: "安全隱患體檢", en: "Security Checkup", ja: "セキュリティ点検", tr: "Güvenlik Kontrolü", vi: "Kiểm tra bảo mật", ko: "보안 점검", ptBR: "Revisão de segurança", sZh: "排查权限、输入与异常兜底", sZhHant: "排查權限、輸入與異常兜底", sEn: "Audit auth, inputs & error handling", sJa: "権限・入力検証・例外処理を確認", sTr: "Yetki, girdi ve hata yönetimini denetle", sVi: "Rà soát quyền hạn, đầu vào và xử lý lỗi", sKo: "권한·입력 검증·예외 처리 점검", sPtBR: "Audite permissões, entradas e erros", pZh: "请对当前工作区关键链路做一次轻量安全与健壮性检查：", pZhHant: "請對目前工作區關鍵鏈路做一次輕量安全與健壯性檢查：", pEn: "Please perform a lightweight security and resilience audit on the critical paths here: ", pJa: "このワークスペースの重要経路について軽量なセキュリティ・堅牢性チェックを行ってください：", pTr: "Lütfen bu çalışma alanındaki kritik akışlar üzerinde hafif bir güvenlik ve dayanıklılık denetimi yap: ", pVi: "Hãy thực hiện kiểm tra nhẹ về bảo mật và độ ổn định cho các luồng quan trọng tại đây: ", pKo: "이 워크스페이스의 핵심 경로에 대해 경량 보안 및 안정성 점검을 수행해 주세요: ", pPtBR: "Por favor, faça uma auditoria leve de segurança e resiliência nos fluxos críticos daqui: " },
+  { id: "ws_changelog", svg: "prompt_changelog", tintName: "blue", tint: "#3b82f6", zh: "生成变更说明", zhHant: "產生變更說明", en: "Draft Changelog", ja: "変更履歴を作成", tr: "Değişiklik Notu", vi: "Soạn ghi chú thay đổi", ko: "변경 로그 작성", ptBR: "Gerar changelog", sZh: "整理发版日志或 PR 描述", sZhHant: "整理發版日誌或 PR 描述", sEn: "Write release notes or PR summary", sJa: "リリースノートや PR 概要を整形", sTr: "Sürüm notları veya PR özeti hazırla", sVi: "Viết ghi chú phát hành hoặc tóm tắt PR", sKo: "릴리스 노트 또는 PR 요약 작성", sPtBR: "Escreva notas de versão ou resumo de PR", pZh: "请基于当前分支近期改动，整理一份简洁清晰的变更说明：", pZhHant: "請基於目前分支近期改動，整理一份簡潔清晰的變更說明：", pEn: "Please draft clear, concise release notes or a PR summary from recent branch changes: ", pJa: "現在のブランチの直近変更から簡潔な変更履歴・PR説明を作成してください：", pTr: "Lütfen mevcut branch'teki son değişikliklerden net ve özlü sürüm notları veya bir PR özeti hazırla: ", pVi: "Hãy soạn ghi chú phát hành hoặc tóm tắt PR ngắn gọn, rõ ràng từ các thay đổi gần đây trên nhánh hiện tại: ", pKo: "현재 브랜치의 최근 변경 사항을 바탕으로 간결하고 명확한 릴리스 노트나 PR 요약을 작성해 주세요: ", pPtBR: "Por favor, redija notas de versão ou um resumo de PR claro e conciso das alterações recentes deste branch: " }
 ];
 
 const _LP_ALL_PROMPTS = _LP_PURE_PROMPT_POOL.concat(_LP_WS_PROMPT_POOL);
@@ -4000,14 +5169,17 @@ function _showLaunchpadToast(message) {
   }, 1900);
 }
 
-function _lpPick(zhHans, zhHant, en, ja, tr) {
+function _lpPick(zhHans, zhHant, en, ja, tr, vi, ko, ptBR) {
   if (window.I18n && typeof window.I18n.pick === "function") {
-    return window.I18n.pick(zhHans, zhHant, en, ja, tr);
+    return window.I18n.pick(zhHans, zhHant, en, ja, tr, vi, ko, ptBR);
   }
   if (window.I18n && typeof window.I18n.isZhHant === "function" && window.I18n.isZhHant()) return zhHant;
   if (typeof isEn === "function" && isEn()) return en;
   if (typeof isJa === "function" && isJa()) return ja;
   if (window.I18n && typeof window.I18n.isTr === "function" && window.I18n.isTr()) return tr !== undefined ? tr : en;
+  if (window.I18n && typeof window.I18n.isVi === "function" && window.I18n.isVi()) return vi !== undefined ? vi : en;
+  if (window.I18n && typeof window.I18n.isKo === "function" && window.I18n.isKo()) return ko !== undefined ? ko : en;
+  if (window.I18n && typeof window.I18n.isPtBR === "function" && window.I18n.isPtBR()) return ptBR !== undefined ? ptBR : en;
   return zhHans;
 }
 
@@ -4024,8 +5196,8 @@ function _buildLaunchpadData(isPure, dirtyCount) {
 
   const makeCoreCard = (spec) => {
     const live = gatewayByName.get(spec.name);
-    const title = _lpPick(spec.zh, spec.zhHant, spec.en, spec.ja, spec.tr);
-    const sub = _lpPick(spec.sZh, spec.sZhHant, spec.sEn, spec.sJa, spec.sTr);
+    const title = _lpPick(spec.zh, spec.zhHant, spec.en, spec.ja, spec.tr, spec.vi, spec.ko, spec.ptBR);
+    const sub = _lpPick(spec.sZh, spec.sZhHant, spec.sEn, spec.sJa, spec.sTr, spec.sVi, spec.sKo, spec.sPtBR);
     return {
       svg: spec.svg,
       tint: spec.tint,
@@ -4049,7 +5221,7 @@ function _buildLaunchpadData(isPure, dirtyCount) {
       svg: "slash_skill",
       tint: "#14b8a6",
       title: `/${opt.name}`,
-      sub: desc || _lpPick("高频常用技能指令", "高頻常用技能指令", "Frequently used skill", "よく使うスキルコマンド", "Sık kullanılan skill"),
+      sub: desc || _lpPick("高频常用技能指令", "高頻常用技能指令", "Frequently used skill", "よく使うスキルコマンド", "Sık kullanılan skill", "Kỹ năng thường dùng", "자주 사용하는 스킬", "Skill frequente"),
       slashName: opt.name,
       slashFallback: opt,
       shortcutItem: { kind, ref: opt.name, title: `/${opt.name}`, subtitle: desc, svgKey: "slash_skill", tint: "teal" }
@@ -4058,16 +5230,16 @@ function _buildLaunchpadData(isPure, dirtyCount) {
 
   const makePromptCard = (spec) => {
     const title = (spec.id === "ws_git_diff" && dirtyCount > 0)
-      ? _lpPick(`审查 ${dirtyCount} 个改动`, `審查 ${dirtyCount} 個改動`, `Review ${dirtyCount} changes`, `変更 ${dirtyCount} 件を確認`, `${dirtyCount} değişikliği incele`)
-      : _lpPick(spec.zh, spec.zhHant, spec.en, spec.ja, spec.tr);
-    const sub = _lpPick(spec.sZh, spec.sZhHant, spec.sEn, spec.sJa, spec.sTr);
+      ? _lpPick(`审查 ${dirtyCount} 个改动`, `審查 ${dirtyCount} 個改動`, `Review ${dirtyCount} changes`, `変更 ${dirtyCount} 件を確認`, `${dirtyCount} değişikliği incele`, `Xem ${dirtyCount} thay đổi`, `변경 ${dirtyCount}건 검토`, `Revisar ${dirtyCount} alterações`)
+      : _lpPick(spec.zh, spec.zhHant, spec.en, spec.ja, spec.tr, spec.vi, spec.ko, spec.ptBR);
+    const sub = _lpPick(spec.sZh, spec.sZhHant, spec.sEn, spec.sJa, spec.sTr, spec.sVi, spec.sKo, spec.sPtBR);
     return {
       svg: spec.svg,
       tint: spec.tint,
       title,
       sub,
-      prompt: _lpPick(spec.pZh, spec.pZhHant, spec.pEn, spec.pJa, spec.pTr),
-      shortcutItem: { kind: "prompt", ref: spec.id, title: _lpPick(spec.zh, spec.zhHant, spec.en, spec.ja, spec.tr), subtitle: sub, svgKey: spec.svg, tint: spec.tintName }
+      prompt: _lpPick(spec.pZh, spec.pZhHant, spec.pEn, spec.pJa, spec.pTr, spec.pVi, spec.pKo, spec.pPtBR),
+      shortcutItem: { kind: "prompt", ref: spec.id, title: _lpPick(spec.zh, spec.zhHant, spec.en, spec.ja, spec.tr, spec.vi, spec.ko, spec.ptBR), subtitle: sub, svgKey: spec.svg, tint: spec.tintName }
     };
   };
 
@@ -4083,8 +5255,8 @@ function _buildLaunchpadData(isPure, dirtyCount) {
         const tpl = templates.find((x) => x && x.id === item.ref);
         if (!tpl) continue;
         const wfIconKey = `wf:${typeof normalizeWorkflowIconKey === "function" ? normalizeWorkflowIconKey(tpl.icon) : (tpl.icon || "workflow")}`;
-        const locTitle = tpl.title ? (typeof t === "function" ? t(tpl.title) : tpl.title) : _lpPick("自定义快捷模板", "自訂快捷範本", "Custom quick template", "カスタムショートカット", "Özel hızlı şablon");
-        const locSub = tpl.subtitle ? (typeof t === "function" ? t(tpl.subtitle) : tpl.subtitle) : _lpPick("自定义快捷模板", "自訂快捷範本", "Custom quick template", "カスタムショートカット", "Özel hızlı şablon");
+        const locTitle = tpl.title ? (typeof t === "function" ? t(tpl.title) : tpl.title) : _lpPick("自定义快捷模板", "自訂快捷範本", "Custom quick template", "カスタムショートカット", "Özel hızlı şablon", "Mẫu nhanh tùy chỉnh", "사용자 지정 빠른 템플릿", "Modelo rápido personalizado");
+        const locSub = tpl.subtitle ? (typeof t === "function" ? t(tpl.subtitle) : tpl.subtitle) : _lpPick("自定义快捷模板", "自訂快捷範本", "Custom quick template", "カスタムショートカット", "Özel hızlı şablon", "Mẫu nhanh tùy chỉnh", "사용자 지정 빠른 템플릿", "Modelo rápido personalizado");
         focusCards.push({
           svg: wfIconKey,
           tint: _lpTintColor(tpl.color),
@@ -4107,7 +5279,7 @@ function _buildLaunchpadData(isPure, dirtyCount) {
             svg: item.svgKey || "slash_skill",
             tint: _lpTintColor(item.tint || "teal"),
             title: item.title || `/${lower}`,
-            sub: item.subtitle || _lpPick("自定义斜杠指令", "自訂斜線指令", "Custom slash command", "カスタムコマンド", "Özel slash komutu"),
+            sub: item.subtitle || _lpPick("自定义斜杠指令", "自訂斜線指令", "Custom slash command", "カスタムコマンド", "Özel slash komutu", "Lệnh gạch chéo tùy chỉnh", "사용자 지정 슬래시 명령", "Comando slash personalizado"),
             slashName: lower,
             slashFallback: { name: lower, title: item.title || `/${lower}`, description: item.subtitle || "", icon: "terminal", kind: item.kind === "slash" ? "system" : "skill" },
             shortcutItem: item
@@ -4206,13 +5378,13 @@ function _openLaunchpadConfiguratorModal(pendingItem = null) {
     }
     if (norm.kind === "slash" || norm.kind === "skill") {
       const core = _LP_CORE_SLASH_POOL.find((s) => s.name === norm.ref);
-      if (core) return { svg: core.svg, tint: core.tint, title: _lpPick(core.zh, core.zhHant, core.en, core.ja, core.tr), sub: _lpPick(core.sZh, core.sZhHant, core.sEn, core.sJa, core.sTr) };
+      if (core) return { svg: core.svg, tint: core.tint, title: _lpPick(core.zh, core.zhHant, core.en, core.ja, core.tr, core.vi, core.ko, core.ptBR), sub: _lpPick(core.sZh, core.sZhHant, core.sEn, core.sJa, core.sTr, core.sVi, core.sKo, core.sPtBR) };
       const live = gatewayByName.get(norm.ref);
-      if (live) return { svg: "slash_skill", tint: "#14b8a6", title: `/${live.name}`, sub: live.description || _lpPick("已安装技能", "已安裝技能", "Installed skill", "スキル", "Yüklü skill") };
+      if (live) return { svg: "slash_skill", tint: "#14b8a6", title: `/${live.name}`, sub: live.description || _lpPick("已安装技能", "已安裝技能", "Installed skill", "スキル", "Yüklü skill", "Kỹ năng đã cài", "설치된 스킬", "Skill instalada") };
       return { svg: norm.svgKey || "slash_skill", tint: _lpTintColor(norm.tint || "teal"), title: norm.title || `/${norm.ref}`, sub: norm.subtitle || "" };
     }
     const spec = _LP_ALL_PROMPTS.find((p) => p.id === norm.ref);
-    if (spec) return { svg: spec.svg, tint: spec.tint, title: _lpPick(spec.zh, spec.zhHant, spec.en, spec.ja, spec.tr), sub: _lpPick(spec.sZh, spec.sZhHant, spec.sEn, spec.sJa, spec.sTr) };
+    if (spec) return { svg: spec.svg, tint: spec.tint, title: _lpPick(spec.zh, spec.zhHant, spec.en, spec.ja, spec.tr, spec.vi, spec.ko, spec.ptBR), sub: _lpPick(spec.sZh, spec.sZhHant, spec.sEn, spec.sJa, spec.sTr, spec.sVi, spec.sKo, spec.sPtBR) };
     return { svg: norm.svgKey || "prompt_draft", tint: _lpTintColor(norm.tint || "blue"), title: norm.title || norm.ref, sub: norm.subtitle || "" };
   }
 
@@ -4242,25 +5414,25 @@ function _openLaunchpadConfiguratorModal(pendingItem = null) {
             tint: _lpTintColor(tpl.color),
             title: locTitle,
             sub: locSub || tpl.templatePrompt || "",
-            badge: tpl.inQuickMenu ? _lpPick("快选", "快選", "Quick", "クイック", "Hızlı") : ""
+            badge: tpl.inQuickMenu ? _lpPick("快选", "快選", "Quick", "クイック", "Hızlı", "Nhanh", "빠른 선택", "Rápido") : ""
           };
         });
     }
     if (activeTab === "slash") {
       const coreNames = new Set(_LP_CORE_SLASH_POOL.map((s) => s.name));
       const list = _LP_CORE_SLASH_POOL
-        .filter((s) => !q || s.name.includes(q) || s.zh.toLowerCase().includes(q) || s.zhHant.toLowerCase().includes(q) || s.en.toLowerCase().includes(q) || s.ja.toLowerCase().includes(q) || (s.tr && s.tr.toLowerCase().includes(q)) || s.sZh.toLowerCase().includes(q) || s.sZhHant.toLowerCase().includes(q) || s.sEn.toLowerCase().includes(q) || s.sJa.toLowerCase().includes(q) || (s.sTr && s.sTr.toLowerCase().includes(q)))
+        .filter((s) => !q || s.name.includes(q) || s.zh.toLowerCase().includes(q) || s.zhHant.toLowerCase().includes(q) || s.en.toLowerCase().includes(q) || s.ja.toLowerCase().includes(q) || (s.tr && s.tr.toLowerCase().includes(q)) || (s.vi && s.vi.toLowerCase().includes(q)) || (s.ko && s.ko.toLowerCase().includes(q)) || (s.ptBR && s.ptBR.toLowerCase().includes(q)) || s.sZh.toLowerCase().includes(q) || s.sZhHant.toLowerCase().includes(q) || s.sEn.toLowerCase().includes(q) || s.sJa.toLowerCase().includes(q) || (s.sTr && s.sTr.toLowerCase().includes(q)) || (s.sVi && s.sVi.toLowerCase().includes(q)) || (s.sKo && s.sKo.toLowerCase().includes(q)) || (s.sPtBR && s.sPtBR.toLowerCase().includes(q)))
         .map((s) => {
           const count = Math.max(Number(gatewayByName.get(s.name)?.usageCount) || 0, Number(localCounts[s.name]) || 0);
-          const title = _lpPick(s.zh, s.zhHant, s.en, s.ja, s.tr);
-          const sub = _lpPick(s.sZh, s.sZhHant, s.sEn, s.sJa, s.sTr);
+          const title = _lpPick(s.zh, s.zhHant, s.en, s.ja, s.tr, s.vi, s.ko, s.ptBR);
+          const sub = _lpPick(s.sZh, s.sZhHant, s.sEn, s.sJa, s.sTr, s.sVi, s.sKo, s.sPtBR);
           return {
             item: { kind: "slash", ref: s.name, title, subtitle: sub, svgKey: s.svg, tint: s.tintName },
             svg: s.svg,
             tint: s.tint,
             title,
             sub,
-            badge: count > 0 ? _lpPick(`用过 ${count} 次`, `用過 ${count} 次`, `${count}×`, `${count}回`, `${count}×`) : ""
+            badge: count > 0 ? _lpPick(`用过 ${count} 次`, `用過 ${count} 次`, `${count}×`, `${count}回`, `${count}×`, `${count}×`, `${count}회`, `${count}×`) : ""
           };
         });
       gatewayCommands.forEach((cmd) => {
@@ -4273,8 +5445,8 @@ function _openLaunchpadConfiguratorModal(pendingItem = null) {
           svg: "slash_skill",
           tint: "#3b82f6",
           title: `/${cmd.name}`,
-          sub: cmd.description || _lpPick("系统斜杠指令", "系統斜線指令", "System slash command", "システムコマンド", "Sistem slash komutu"),
-          badge: count > 0 ? _lpPick(`用过 ${count} 次`, `用過 ${count} 次`, `${count}×`, `${count}回`, `${count}×`) : ""
+          sub: cmd.description || _lpPick("系统斜杠指令", "系統斜線指令", "System slash command", "システムコマンド", "Sistem slash komutu", "Lệnh gạch chéo hệ thống", "시스템 슬래시 명령", "Comando slash do sistema"),
+          badge: count > 0 ? _lpPick(`用过 ${count} 次`, `用過 ${count} 次`, `${count}×`, `${count}回`, `${count}×`, `${count}×`, `${count}회`, `${count}×`) : ""
         });
       });
       return list;
@@ -4301,23 +5473,23 @@ function _openLaunchpadConfiguratorModal(pendingItem = null) {
             svg: "slash_skill",
             tint: "#14b8a6",
             title: `/${cmd.name}`,
-            sub: cmd.description || _lpPick("已安装技能", "已安裝技能", "Installed skill", "スキル", "Yüklü skill"),
-            badge: count > 0 ? _lpPick(`用过 ${count} 次`, `用過 ${count} 次`, `${count}×`, `${count}回`, `${count}×`) : ""
+            sub: cmd.description || _lpPick("已安装技能", "已安裝技能", "Installed skill", "スキル", "Yüklü skill", "Kỹ năng đã cài", "설치된 스킬", "Skill instalada"),
+            badge: count > 0 ? _lpPick(`用过 ${count} 次`, `用過 ${count} 次`, `${count}×`, `${count}回`, `${count}×`, `${count}×`, `${count}회`, `${count}×`) : ""
           };
         });
     }
     return _LP_ALL_PROMPTS
-      .filter((p) => !q || p.zh.toLowerCase().includes(q) || p.zhHant.toLowerCase().includes(q) || p.en.toLowerCase().includes(q) || p.ja.toLowerCase().includes(q) || (p.tr && p.tr.toLowerCase().includes(q)) || p.sZh.toLowerCase().includes(q) || p.sZhHant.toLowerCase().includes(q) || p.sEn.toLowerCase().includes(q) || p.sJa.toLowerCase().includes(q) || (p.sTr && p.sTr.toLowerCase().includes(q)))
+      .filter((p) => !q || p.zh.toLowerCase().includes(q) || p.zhHant.toLowerCase().includes(q) || p.en.toLowerCase().includes(q) || p.ja.toLowerCase().includes(q) || (p.tr && p.tr.toLowerCase().includes(q)) || (p.vi && p.vi.toLowerCase().includes(q)) || (p.ko && p.ko.toLowerCase().includes(q)) || (p.ptBR && p.ptBR.toLowerCase().includes(q)) || p.sZh.toLowerCase().includes(q) || p.sZhHant.toLowerCase().includes(q) || p.sEn.toLowerCase().includes(q) || p.sJa.toLowerCase().includes(q) || (p.sTr && p.sTr.toLowerCase().includes(q)) || (p.sVi && p.sVi.toLowerCase().includes(q)) || (p.sKo && p.sKo.toLowerCase().includes(q)) || (p.sPtBR && p.sPtBR.toLowerCase().includes(q)))
       .map((p) => {
-        const title = _lpPick(p.zh, p.zhHant, p.en, p.ja, p.tr);
-        const sub = _lpPick(p.sZh, p.sZhHant, p.sEn, p.sJa, p.sTr);
+        const title = _lpPick(p.zh, p.zhHant, p.en, p.ja, p.tr, p.vi, p.ko, p.ptBR);
+        const sub = _lpPick(p.sZh, p.sZhHant, p.sEn, p.sJa, p.sTr, p.sVi, p.sKo, p.sPtBR);
         return {
           item: { kind: "prompt", ref: p.id, title, subtitle: sub, svgKey: p.svg, tint: p.tintName },
           svg: p.svg,
           tint: p.tint,
           title,
           sub,
-          badge: p.id.startsWith("pure_") ? _lpPick("纯对话", "純對話", "Chat", "チャット", "Sohbet") : _lpPick("代码区", "程式碼區", "Code", "コード", "Kod")
+          badge: p.id.startsWith("pure_") ? _lpPick("纯对话", "純對話", "Chat", "チャット", "Sohbet", "Trò chuyện", "대화", "Conversa") : _lpPick("代码区", "程式碼區", "Code", "コード", "Kod", "Mã nguồn", "코드", "Código")
         };
       });
   }
@@ -4325,12 +5497,12 @@ function _openLaunchpadConfiguratorModal(pendingItem = null) {
   overlay.innerHTML = `
     <div class="lp-config-sheet" role="dialog" aria-modal="true">
       <div class="lp-config-header">
-        <div class="lp-config-title">${escapeHtml(_lpPick("自定义 2×2 快捷指令", "自訂 2×2 快捷指令", "Customize 2×2 Shortcuts", "2×2 ショートカット設定", "2×2 Kısayolları Özelleştir"))}</div>
-        <button type="button" class="lp-config-done" data-lpc="close">${escapeHtml(_lpPick("完成", "完成", "Done", "完了", "Bitti"))}</button>
+        <div class="lp-config-title">${escapeHtml(_lpPick("自定义 2×2 快捷指令", "自訂 2×2 快捷指令", "Customize 2×2 Shortcuts", "2×2 ショートカット設定", "2×2 Kısayolları Özelleştir", "Tùy chỉnh lối tắt 2×2", "2×2 단축키 설정", "Personalizar atalhos 2×2"))}</div>
+        <button type="button" class="lp-config-done" data-lpc="close">${escapeHtml(_lpPick("完成", "完成", "Done", "完了", "Bitti", "Xong", "완료", "Concluído"))}</button>
       </div>
       <div class="lp-config-body">
         <div id="lp-config-top-section"></div>
-        <input type="text" class="lp-config-search" id="lp-config-search-input" value="" placeholder="${escapeHtml(_lpPick("搜索指令、技能或模板...", "搜尋指令、技能或範本...", "Search commands, skills or prompts...", "検索...", "Komut, skill veya şablon ara..."))}" autocomplete="off" />
+        <input type="text" class="lp-config-search" id="lp-config-search-input" value="" placeholder="${escapeHtml(_lpPick("搜索指令、技能或模板...", "搜尋指令、技能或範本...", "Search commands, skills or prompts...", "検索...", "Komut, skill veya şablon ara...", "Tìm lệnh, kỹ năng hoặc mẫu...", "명령, 스킬 또는 프롬프트 검색...", "Buscar comandos, skills ou prompts..."))}" autocomplete="off" />
         <div class="lp-candidate-list" id="lp-config-candidates"></div>
       </div>
     </div>
@@ -4351,30 +5523,30 @@ function _openLaunchpadConfiguratorModal(pendingItem = null) {
     const st = window.LaunchpadShortcutsStore.getState();
     const isSwap = !!activePending;
     const pendingInfo = activePending ? resolveDisplay(activePending) : null;
-    const removeAria = _lpPick("移除", "移除", "Remove", "削除", "Kaldır");
+    const removeAria = _lpPick("移除", "移除", "Remove", "削除", "Kaldır", "Xóa", "제거", "Remover");
 
     topEl.innerHTML = `
       ${pendingInfo ? `
         <div class="lp-config-swap-banner">
           <span class="launchpad-card-icon-badge" style="color:${pendingInfo.tint};background:${pendingInfo.tint}22">${_renderLaunchpadSvg(pendingInfo.svg, 14)}</span>
           <div class="lp-swap-text">
-            <div class="lp-swap-sub">${escapeHtml(_lpPick("2×2 已满，点击下方槽位替换为：", "2×2 已滿，點擊下方槽位替換為：", "2×2 full — click a slot below to replace with:", "満枠です。下の枠をクリックして置換：", "2×2 dolu — değiştirmek için bir yuvaya tıklayın:"))}</div>
+            <div class="lp-swap-sub">${escapeHtml(_lpPick("2×2 已满，点击下方槽位替换为：", "2×2 已滿，點擊下方槽位替換為：", "2×2 full — click a slot below to replace with:", "満枠です。下の枠をクリックして置換：", "2×2 dolu — değiştirmek için bir yuvaya tıklayın:", "Ô 2×2 đã đầy — chạm vào một vị trí bên dưới để thay bằng:", "2×2가 가득 찼습니다 — 아래 슬롯을 클릭해 교체:", "2×2 cheio — clique em um espaço abaixo para substituir por:"))}</div>
             <div class="lp-swap-name">${escapeHtml(pendingInfo.title)}</div>
           </div>
-          <button type="button" class="lp-swap-cancel" data-lpc="cancel-swap">${escapeHtml(_lpPick("取消", "取消", "Cancel", "取消", "İptal"))}</button>
+          <button type="button" class="lp-swap-cancel" data-lpc="cancel-swap">${escapeHtml(_lpPick("取消", "取消", "Cancel", "取消", "İptal", "Hủy", "취소", "Cancelar"))}</button>
         </div>
       ` : ""}
 
       <div class="lp-config-section-head">
-        <span>${escapeHtml(_lpPick(`当前已固定 (${st.items.length}/4)`, `目前已固定 (${st.items.length}/4)`, `Pinned Slots (${st.items.length}/4)`, `固定済み (${st.items.length}/4)`, `Sabitlenenler (${st.items.length}/4)`))}</span>
-        ${st.customized ? `<button type="button" class="lp-config-reset" data-lpc="reset">${escapeHtml(_lpPick("恢复智能推荐", "恢復智慧推薦", "Smart Default", "おすすめに戻す", "Akıllı Varsayılan"))}</button>` : ""}
+        <span>${escapeHtml(_lpPick(`当前已固定 (${st.items.length}/4)`, `目前已固定 (${st.items.length}/4)`, `Pinned Slots (${st.items.length}/4)`, `固定済み (${st.items.length}/4)`, `Sabitlenenler (${st.items.length}/4)`, `Đã ghim (${st.items.length}/4)`, `고정된 슬롯 (${st.items.length}/4)`, `Fixados (${st.items.length}/4)`))}</span>
+        ${st.customized ? `<button type="button" class="lp-config-reset" data-lpc="reset">${escapeHtml(_lpPick("恢复智能推荐", "恢復智慧推薦", "Smart Default", "おすすめに戻す", "Akıllı Varsayılan", "Mặc định thông minh", "스마트 기본값", "Padrão inteligente"))}</button>` : ""}
       </div>
 
       <div class="lp-slots-grid">
         ${[0, 1, 2, 3].map((idx) => {
           const item = st.items[idx];
           if (!item) {
-            return `<div class="lp-slot-empty"><span>+</span><span>${escapeHtml(_lpPick(`空位 ${idx + 1} · 自动补位`, `空位 ${idx + 1} · 自動補位`, `Slot ${idx + 1} · Auto`, `枠 ${idx + 1} · 自動`, `Yuva ${idx + 1} · Oto`))}</span></div>`;
+            return `<div class="lp-slot-empty"><span>+</span><span>${escapeHtml(_lpPick(`空位 ${idx + 1} · 自动补位`, `空位 ${idx + 1} · 自動補位`, `Slot ${idx + 1} · Auto`, `枠 ${idx + 1} · 自動`, `Yuva ${idx + 1} · Oto`, `Ô ${idx + 1} · Tự động`, `슬롯 ${idx + 1} · 자동`, `Espaço ${idx + 1} · Auto`))}</span></div>`;
           }
           const info = resolveDisplay(item);
           return `
@@ -4385,7 +5557,7 @@ function _openLaunchpadConfiguratorModal(pendingItem = null) {
                 ${!isSwap ? `<button type="button" class="lp-slot-del" data-lpc-del="${idx}" aria-label="${escapeHtml(removeAria)}">×</button>` : ""}
               </div>
               <div class="lp-slot-bottom">
-                <span class="lp-slot-sub ${isSwap ? "amber" : ""}">${escapeHtml(isSwap ? _lpPick("点此替换", "點此替換", "Click to replace", "クリックで置換", "Değiştirmek için tıkla") : info.sub)}</span>
+                <span class="lp-slot-sub ${isSwap ? "amber" : ""}">${escapeHtml(isSwap ? _lpPick("点此替换", "點此替換", "Click to replace", "クリックで置換", "Değiştirmek için tıkla", "Nhấn để thay thế", "클릭하여 교체", "Clique para substituir") : info.sub)}</span>
                 ${(!isSwap && st.items.length > 1) ? `
                   <span class="lp-slot-arrows">
                     ${idx > 0 ? `<button type="button" class="lp-slot-move" data-lpc-move="${idx}:${idx - 1}">‹</button>` : ""}
@@ -4401,9 +5573,9 @@ function _openLaunchpadConfiguratorModal(pendingItem = null) {
       <div class="lp-config-tabs">
         ${[
           ["workflow", "Workflow"],
-          ["slash", _lpPick("斜杠", "斜線", "Slash", "スラッシュ", "Slash")],
-          ["skill", _lpPick("技能", "技能", "Skills", "スキル", "Skill")],
-          ["prompt", _lpPick("模板", "範本", "Prompts", "テンプレート", "Şablon")]
+          ["slash", _lpPick("斜杠", "斜線", "Slash", "スラッシュ", "Slash", "Slash", "슬래시", "Slash")],
+          ["skill", _lpPick("技能", "技能", "Skills", "スキル", "Skill", "Kỹ năng", "스킬", "Skills")],
+          ["prompt", _lpPick("模板", "範本", "Prompts", "テンプレート", "Şablon", "Mẫu", "프롬프트", "Prompts")]
         ].map(([k, lbl]) => `
           <button type="button" class="lp-config-tab ${activeTab === k ? "active" : ""}" data-lpc-tab="${k}">${escapeHtml(lbl)}</button>
         `).join("")}
@@ -4416,7 +5588,7 @@ function _openLaunchpadConfiguratorModal(pendingItem = null) {
     });
     topEl.querySelector('[data-lpc="reset"]')?.addEventListener("click", () => {
       window.LaunchpadShortcutsStore.reset();
-      _showLaunchpadToast(_lpPick("已恢复智能推荐", "已恢復智慧推薦", "Reset to smart defaults", "おすすめに戻しました", "Akıllı varsayılanlara sıfırlandı"));
+      _showLaunchpadToast(_lpPick("已恢复智能推荐", "已恢復智慧推薦", "Reset to smart defaults", "おすすめに戻しました", "Akıllı varsayılanlara sıfırlandı", "Đã khôi phục gợi ý thông minh", "스마트 기본값으로 복원됨", "Restaurado para padrões inteligentes"));
       renderModal();
     });
     topEl.querySelectorAll("[data-lpc-del]").forEach((btn) => {
@@ -4440,7 +5612,7 @@ function _openLaunchpadConfiguratorModal(pendingItem = null) {
           const idx = parseInt(slotEl.getAttribute("data-lpc-slot"), 10);
           window.LaunchpadShortcutsStore.replaceAt(idx, activePending);
           activePending = null;
-          _showLaunchpadToast(_lpPick(`已替换槽位 ${idx + 1}`, `已替換槽位 ${idx + 1}`, `Replaced slot ${idx + 1}`, `枠 ${idx + 1} を置換しました`, `Yuva ${idx + 1} değiştirildi`));
+          _showLaunchpadToast(_lpPick(`已替换槽位 ${idx + 1}`, `已替換槽位 ${idx + 1}`, `Replaced slot ${idx + 1}`, `枠 ${idx + 1} を置換しました`, `Yuva ${idx + 1} değiştirildi`, `Đã thay ô ${idx + 1}`, `슬롯 ${idx + 1} 교체됨`, `Espaço ${idx + 1} substituído`));
           renderModal();
         });
       });
@@ -4475,7 +5647,7 @@ function _openLaunchpadConfiguratorModal(pendingItem = null) {
         `;
       }).join("")}
       ${activeTab === "workflow" ? `
-        <button type="button" class="lp-manage-wf-btn" data-lpc="open-wf">${escapeHtml(_lpPick("新建或编辑 Workflow 模板", "新建或編輯 Workflow 範本", "Create or edit Workflow templates", "Workflow テンプレートを管理", "Workflow şablonlarını oluştur veya düzenle"))}</button>
+        <button type="button" class="lp-manage-wf-btn" data-lpc="open-wf">${escapeHtml(_lpPick("新建或编辑 Workflow 模板", "新建或編輯 Workflow 範本", "Create or edit Workflow templates", "Workflow テンプレートを管理", "Workflow şablonlarını oluştur veya düzenle", "Tạo hoặc sửa mẫu Workflow", "Workflow 템플릿 생성 또는 편집", "Criar ou editar modelos de Workflow"))}</button>
       ` : ""}
     `;
 
@@ -4494,10 +5666,10 @@ function _openLaunchpadConfiguratorModal(pendingItem = null) {
         }
         const res = window.LaunchpadShortcutsStore.pin(c.item);
         if (res.status === "added") {
-          _showLaunchpadToast(_lpPick(`已固定到 2×2 (${res.count}/4)`, `已固定到 2×2 (${res.count}/4)`, `Pinned to 2×2 (${res.count}/4)`, `2×2 に固定 (${res.count}/4)`, `2×2'ye sabitlendi (${res.count}/4)`));
+          _showLaunchpadToast(_lpPick(`已固定到 2×2 (${res.count}/4)`, `已固定到 2×2 (${res.count}/4)`, `Pinned to 2×2 (${res.count}/4)`, `2×2 に固定 (${res.count}/4)`, `2×2'ye sabitlendi (${res.count}/4)`, `Đã ghim vào 2×2 (${res.count}/4)`, `2×2에 고정됨 (${res.count}/4)`, `Fixado em 2×2 (${res.count}/4)`));
           renderModal();
         } else if (res.status === "full") {
-          _showLaunchpadToast(_lpPick("已选满 4 项，请先移除一项", "已選滿 4 項，請先移除一項", "4/4 slots full — remove one first", "4枠満枠です。1つ削除してください", "4/4 yuva dolu — önce birini kaldırın"));
+          _showLaunchpadToast(_lpPick("已选满 4 项，请先移除一项", "已選滿 4 項，請先移除一項", "4/4 slots full — remove one first", "4枠満枠です。1つ削除してください", "4/4 yuva dolu — önce birini kaldırın", "Đã đầy 4/4 ô — hãy gỡ bớt một mục trước", "4/4 슬롯이 가득 찼습니다 — 먼저 하나를 제거하세요", "4/4 espaços cheios — remova um primeiro"));
         }
       });
     });
@@ -4582,12 +5754,12 @@ window.renderNewChatLaunchpad = function (streamEl, draft) {
   const isMobile = _isMobileTouchLayout();
   const isFocusState = isMobile ? _launchpadKeyboardFocused : !_launchpadDesktopExploreMode;
 
-  const switchLabel = _lpPick("切换", "切換", "Switch", "切替", "Değiştir");
-  const pickWsLabel = _lpPick("选工作区", "選工作區", "Workspace", "選択", "Alan Seç");
-  const cleanLabel = _lpPick("干净", "乾淨", "Clean", "クリーン", "Temiz");
-  const pureDesc = _lpPick("纯对话模式 · 不关联代码工作区", "純對話模式 · 不關聯程式碼工作區", "Pure chat · No workspace linked", "チャット専用 · ワークスペース未連携", "Saf sohbet · Bağlı çalışma alanı yok");
-  const dirtyLabel = _lpPick(`${dirtyCount} 改动`, `${dirtyCount} 改動`, `${dirtyCount} dirty`, `${dirtyCount} 変更`, `${dirtyCount} değişiklik`);
-  const pinnedAria = _lpPick("已固定", "已固定", "Pinned", "固定済み", "Sabitlendi");
+  const switchLabel = _lpPick("切换", "切換", "Switch", "切替", "Değiştir", "Đổi", "전환", "Trocar");
+  const pickWsLabel = _lpPick("选工作区", "選工作區", "Workspace", "選択", "Alan Seç", "Không gian", "워크스페이스", "Workspace");
+  const cleanLabel = _lpPick("干净", "乾淨", "Clean", "クリーン", "Temiz", "Sạch", "깨끗함", "Limpo");
+  const pureDesc = _lpPick("纯对话模式 · 不关联代码工作区", "純對話模式 · 不關聯程式碼工作區", "Pure chat · No workspace linked", "チャット専用 · ワークスペース未連携", "Saf sohbet · Bağlı çalışma alanı yok", "Trò chuyện thuần · Không liên kết không gian làm việc", "순수 대화 · 연결된 워크스페이스 없음", "Conversa pura · Sem workspace vinculado");
+  const dirtyLabel = _lpPick(`${dirtyCount} 改动`, `${dirtyCount} 改動`, `${dirtyCount} dirty`, `${dirtyCount} 変更`, `${dirtyCount} değişiklik`, `${dirtyCount} thay đổi`, `변경 ${dirtyCount}`, `${dirtyCount} pendentes`);
+  const pinnedAria = _lpPick("已固定", "已固定", "Pinned", "固定済み", "Sabitlendi", "Đã ghim", "고정됨", "Fixado");
 
   const { focusCards, exploreSlashCards, explorePromptCards, shortcutState } = _buildLaunchpadData(isPure, dirtyCount);
 
@@ -4613,7 +5785,7 @@ window.renderNewChatLaunchpad = function (streamEl, draft) {
   const renderCardHtml = (c, poolKey, idx, allowPinBadge) => {
     const pinned = allowPinBadge && c.shortcutItem && window.LaunchpadShortcutsStore.isPinned(c.shortcutItem.kind, c.shortcutItem.ref);
     return `
-      <button type="button" class="launchpad-card ${pinned ? "is-pinned" : ""}" data-lp-pool="${poolKey}" data-lp-idx="${idx}" title="${allowPinBadge ? escapeHtml(_lpPick("单击试用 · 右键或长按固定到 2×2", "單擊試用 · 右鍵或長按固定到 2×2", "Click to use · Right-click or long-press to pin", "クリックで使用・長押し/右クリックで固定", "Kullanmak için tıkla · Sabitlemek için sağ tık/uzun bas")) : ""}">
+      <button type="button" class="launchpad-card ${pinned ? "is-pinned" : ""}" data-lp-pool="${poolKey}" data-lp-idx="${idx}" title="${allowPinBadge ? escapeHtml(_lpPick("单击试用 · 右键或长按固定到 2×2", "單擊試用 · 右鍵或長按固定到 2×2", "Click to use · Right-click or long-press to pin", "クリックで使用・長押し/右クリックで固定", "Kullanmak için tıkla · Sabitlemek için sağ tık/uzun bas", "Nhấn để dùng · Nhấn giữ/chuột phải để ghim", "클릭하여 사용 · 우클릭/길게 눌러 고정", "Clique para usar · Botão direito ou segurar para fixar")) : ""}">
         <div class="launchpad-card-title">
           <span class="launchpad-card-icon-badge" style="color:${c.tint};background:${c.tint}21">${_renderLaunchpadSvg(c.svg, 13.5)}</span>
           <span class="launchpad-card-title-text">${escapeHtml(c.title)}</span>
@@ -4630,11 +5802,11 @@ window.renderNewChatLaunchpad = function (streamEl, draft) {
       <div class="launchpad-body launchpad-body-focus">
         <div class="launchpad-section">
           <div class="launchpad-section-head">
-            <div class="launchpad-section-title">${escapeHtml(_lpPick("快捷起手", "快捷起手", "Quick Start", "クイック起動", "Hızlı Başlat"))}</div>
+            <div class="launchpad-section-title">${escapeHtml(_lpPick("快捷起手", "快捷起手", "Quick Start", "クイック起動", "Hızlı Başlat", "Bắt đầu nhanh", "빠른 시작", "Início rápido"))}</div>
             <div class="launchpad-head-actions">
-              ${!isMobile ? `<button type="button" class="launchpad-mode-pill" data-lp-action="toggle-mode">${escapeHtml(_lpPick("探索与配置", "探索與設定", "Explore & Edit", "探索と設定", "Keşfet ve Düzenle"))}</button>` : `
+              ${!isMobile ? `<button type="button" class="launchpad-mode-pill" data-lp-action="toggle-mode">${escapeHtml(_lpPick("探索与配置", "探索與設定", "Explore & Edit", "探索と設定", "Keşfet ve Düzenle", "Khám phá & Cài đặt", "탐색 및 설정", "Explorar e editar"))}</button>` : `
                 <button type="button" class="launchpad-explore-pill" data-lp-action="enter-explore">
-                  <span>${escapeHtml(_lpPick("探索与配置 ›", "探索與設定 ›", "Explore & Edit ›", "探索と設定 ›", "Keşfet ve Düzenle ›"))}</span>
+                  <span>${escapeHtml(_lpPick("探索与配置 ›", "探索與設定 ›", "Explore & Edit ›", "探索と設定 ›", "Keşfet ve Düzenle ›", "Khám phá & Cài đặt ›", "탐색 및 설정 ›", "Explorar e editar ›"))}</span>
                 </button>
               `}
             </div>
@@ -4647,8 +5819,8 @@ window.renderNewChatLaunchpad = function (streamEl, draft) {
     `;
   } else {
     const configSub = shortcutState.customized
-      ? _lpPick(`已固定 ${shortcutState.items.length}/4 项 · 右键/长按下方卡片亦可一键添加`, `已固定 ${shortcutState.items.length}/4 項 · 右鍵/長按下方卡片亦可一鍵加入`, `${shortcutState.items.length}/4 pinned · Right-click/long-press cards below to pin`, `${shortcutState.items.length}/4 固定済み · 下のカード長押しで追加`, `${shortcutState.items.length}/4 sabitlendi · Sabitlemek için kartlara sağ tıkla/uzun bas`)
-      : _lpPick("当前为随机推荐 · 右键/长按下方卡片可一键固定", "目前為隨機推薦 · 右鍵/長按下方卡片可一鍵固定", "Random discovery · Right-click/long-press any card below to pin", "ランダム表示中 · カード長押しで固定可能", "Rastgele keşif · Sabitlemek için kartlara sağ tıkla/uzun bas");
+      ? _lpPick(`已固定 ${shortcutState.items.length}/4 项 · 右键/长按下方卡片亦可一键添加`, `已固定 ${shortcutState.items.length}/4 項 · 右鍵/長按下方卡片亦可一鍵加入`, `${shortcutState.items.length}/4 pinned · Right-click/long-press cards below to pin`, `${shortcutState.items.length}/4 固定済み · 下のカード長押しで追加`, `${shortcutState.items.length}/4 sabitlendi · Sabitlemek için kartlara sağ tıkla/uzun bas`, `Đã ghim ${shortcutState.items.length}/4 · Nhấn giữ/chuột phải thẻ bên dưới để ghim`, `${shortcutState.items.length}/4 고정됨 · 아래 카드를 우클릭/길게 눌러 고정`, `${shortcutState.items.length}/4 fixados · Clique direito/segure nos cartões abaixo para fixar`)
+      : _lpPick("当前为随机推荐 · 右键/长按下方卡片可一键固定", "目前為隨機推薦 · 右鍵/長按下方卡片可一鍵固定", "Random discovery · Right-click/long-press any card below to pin", "ランダム表示中 · カード長押しで固定可能", "Rastgele keşif · Sabitlemek için kartlara sağ tıkla/uzun bas", "Gợi ý ngẫu nhiên · Nhấn giữ/chuột phải thẻ bất kỳ để ghim", "랜덤 추천 · 아래 카드를 우클릭/길게 눌러 고정", "Descoberta aleatória · Clique direito/segure em qualquer cartão para fixar");
 
     bodyHtml = `
       <div class="launchpad-body launchpad-body-explore">
@@ -4656,20 +5828,20 @@ window.renderNewChatLaunchpad = function (streamEl, draft) {
           <button type="button" class="launchpad-config-entry" data-lp-action="open-config">
             <span class="lp-cfg-icon">⊞</span>
             <span class="lp-cfg-text">
-              <span class="lp-cfg-title">${escapeHtml(_lpPick("自定义 2×2 快捷指令", "自訂 2×2 快捷指令", "Customize 2×2 Shortcuts", "2×2 ショートカット設定", "2×2 Kısayolları Özelleştir"))}</span>
+              <span class="lp-cfg-title">${escapeHtml(_lpPick("自定义 2×2 快捷指令", "自訂 2×2 快捷指令", "Customize 2×2 Shortcuts", "2×2 ショートカット設定", "2×2 Kısayolları Özelleştir", "Tùy chỉnh lối tắt 2×2", "2×2 단축키 설정", "Personalizar atalhos 2×2"))}</span>
               <span class="lp-cfg-sub">${escapeHtml(configSub)}</span>
             </span>
             <span class="lp-chevron">›</span>
           </button>
-          ${!isMobile ? `<button type="button" class="launchpad-mode-pill" data-lp-action="toggle-mode">${escapeHtml(_lpPick("快捷 2×2", "快捷 2×2", "Quick 2×2", "2×2", "Hızlı 2×2"))}</button>` : ""}
+          ${!isMobile ? `<button type="button" class="launchpad-mode-pill" data-lp-action="toggle-mode">${escapeHtml(_lpPick("快捷 2×2", "快捷 2×2", "Quick 2×2", "2×2", "Hızlı 2×2", "Nhanh 2×2", "빠른 2×2", "Rápido 2×2"))}</button>` : ""}
         </div>
 
         <div class="launchpad-section">
           <div class="launchpad-section-head">
-            <div class="launchpad-section-title">${escapeHtml(_lpPick("探索斜杠指令", "探索斜線指令", "Discover Slash Commands", "スラッシュコマンド探索", "Slash Komutlarını Keşfet"))}</div>
+            <div class="launchpad-section-title">${escapeHtml(_lpPick("探索斜杠指令", "探索斜線指令", "Discover Slash Commands", "スラッシュコマンド探索", "Slash Komutlarını Keşfet", "Khám phá lệnh gạch chéo", "슬래시 명령 탐색", "Descobrir comandos slash"))}</div>
             <button type="button" class="launchpad-shuffle-btn" data-lp-action="shuffle">
               ${_renderLaunchpadSvg("shuffle_refresh", 13)}
-              <span>${escapeHtml(_lpPick("换一批", "換一批", "Shuffle", "入れ替え", "Karıştır"))}</span>
+              <span>${escapeHtml(_lpPick("换一批", "換一批", "Shuffle", "入れ替え", "Karıştır", "Đổi mới", "새로 섞기", "Misturar"))}</span>
             </button>
           </div>
           <div class="launchpad-grid">
@@ -4679,7 +5851,7 @@ window.renderNewChatLaunchpad = function (streamEl, draft) {
 
         <div class="launchpad-section">
           <div class="launchpad-section-head">
-            <div class="launchpad-section-title">${escapeHtml(isPure ? _lpPick("纯对话任务表达", "純對話任務表達", "Chat Prompt Ideas", "チャット向けプロンプト例", "Sohbet Prompt Fikirleri") : _lpPick("代码工作区任务表达", "程式碼工作區任務表達", "Workspace Prompt Ideas", "開発ワークスペース向け例", "Çalışma Alanı Prompt Fikirleri"))}</div>
+            <div class="launchpad-section-title">${escapeHtml(isPure ? _lpPick("纯对话任务表达", "純對話任務表達", "Chat Prompt Ideas", "チャット向けプロンプト例", "Sohbet Prompt Fikirleri", "Gợi ý lệnh trò chuyện", "대화 프롬프트 아이디어", "Ideias de prompt de conversa") : _lpPick("代码工作区任务表达", "程式碼工作區任務表達", "Workspace Prompt Ideas", "開発ワークスペース向け例", "Çalışma Alanı Prompt Fikirleri", "Gợi ý lệnh không gian làm việc", "워크스페이스 프롬프트 아이디어", "Ideias de prompt do workspace"))}</div>
           </div>
           <div class="launchpad-grid">
             ${explorePromptCards.map((c, idx) => renderCardHtml(c, "prompt", idx, true)).join("")}
@@ -4737,13 +5909,13 @@ window.renderNewChatLaunchpad = function (streamEl, draft) {
     if (window.LaunchpadShortcutsStore.isPinned(item.kind, item.ref)) {
       if (typeof triggerHaptic === "function") triggerHaptic("light");
       window.LaunchpadShortcutsStore.unpin(item.kind, item.ref);
-      _showLaunchpadToast(_lpPick("已从 2×2 移除", "已從 2×2 移除", "Removed from 2×2", "2×2 から削除しました", "2×2'den kaldırıldı"));
+      _showLaunchpadToast(_lpPick("已从 2×2 移除", "已從 2×2 移除", "Removed from 2×2", "2×2 から削除しました", "2×2'den kaldırıldı", "Đã gỡ khỏi 2×2", "2×2에서 제거됨", "Removido de 2×2"));
       return;
     }
     const res = window.LaunchpadShortcutsStore.pin(item);
     if (res.status === "added") {
       if (typeof triggerHaptic === "function") triggerHaptic("medium");
-      _showLaunchpadToast(_lpPick(`已固定到新建页 2×2 (${res.count}/4)`, `已固定到新建頁 2×2 (${res.count}/4)`, `Pinned to 2×2 (${res.count}/4)`, `2×2 に固定 (${res.count}/4)`, `2×2'ye sabitlendi (${res.count}/4)`));
+      _showLaunchpadToast(_lpPick(`已固定到新建页 2×2 (${res.count}/4)`, `已固定到新建頁 2×2 (${res.count}/4)`, `Pinned to 2×2 (${res.count}/4)`, `2×2 に固定 (${res.count}/4)`, `2×2'ye sabitlendi (${res.count}/4)`, `Đã ghim vào 2×2 (${res.count}/4)`, `2×2에 고정됨 (${res.count}/4)`, `Fixado em 2×2 (${res.count}/4)`));
     } else if (res.status === "full") {
       if (typeof triggerHaptic === "function") triggerHaptic("medium");
       _openLaunchpadConfiguratorModal(item);
@@ -4831,7 +6003,10 @@ window.renderNewChatLaunchpad = function (streamEl, draft) {
       "請先檢查目前未提交的改動，指出潛在風險並給出最佳化建議",
       "Please review the current uncommitted changes, highlight potential risks, and suggest improvements",
       "未コミットの変更点を確認し、潜在リスクと改善案を教えてください",
-      "Lütfen mevcut commit edilmemiş değişiklikleri incele, olası riskleri belirt ve iyileştirme önerileri sun"
+      "Lütfen mevcut commit edilmemiş değişiklikleri incele, olası riskleri belirt ve iyileştirme önerileri sun",
+      "Hãy kiểm tra các thay đổi chưa commit hiện tại, chỉ ra rủi ro tiềm ẩn và đề xuất cải thiện",
+      "현재 커밋되지 않은 변경 사항을 검토하고 잠재적 리스크와 개선 방안을 알려주세요",
+      "Por favor, revise as alterações ainda não commitadas, destaque possíveis riscos e sugira melhorias"
     );
     const inputEl = document.getElementById("chat-input");
     if (inputEl) {

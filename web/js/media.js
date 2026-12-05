@@ -860,6 +860,22 @@ function processMathSymbols(text) {
 // --- Media & Image Handling ---
 
 /**
+ * Strips leading "file://" while normalizing RFC 8089 Windows drive URIs
+ * ("file:///D:/a.png" -> "D:/a.png") instead of leaving a leading slash ("/D:/a.png").
+ */
+function stripFileSchemeForGateway(raw) {
+  if (!raw || !/^file:\/\//i.test(raw)) return raw || "";
+  let dropped = raw.slice(7);
+  if (/^localhost[/\\]/i.test(dropped)) {
+    dropped = dropped.slice(9);
+  }
+  if (/^[/\\][A-Za-z](?::|%3[Aa])/.test(dropped)) {
+    return dropped.slice(1);
+  }
+  return dropped;
+}
+
+/**
  * Normalizes raw image paths/URIs into a URL loadable by the browser.
  * Converts local filesystem paths (/Users/..., file:///..., etc.) into /api/v1/files/raw with auth token.
  */
@@ -878,9 +894,7 @@ function resolveMediaRawUrl(rawPath) {
   if (clean.startsWith("http://") || clean.startsWith("https://")) {
     return clean;
   }
-  if (clean.startsWith("file://")) {
-    clean = clean.slice(7);
-  }
+  clean = stripFileSchemeForGateway(clean);
   
   // C-1: Same-origin requests automatically transmit the HttpOnly session cookie (agy_dt).
   // Long-lived tokens are never appended to URL query parameters.
@@ -927,10 +941,10 @@ function extractImageFileName(rawPath) {
   let clean = String(rawPath).trim();
   if (clean.startsWith("MEDIA:")) clean = clean.slice(6).trim();
   clean = clean.replace(/^[`"'<(\[]+|[`>"')\]]+$/g, "");
-  if (clean.startsWith("file://")) clean = clean.slice(7);
+  clean = stripFileSchemeForGateway(clean);
   if (clean.includes("#")) clean = clean.split("#")[0];
   if (clean.includes("?")) clean = clean.split("?")[0];
-  const parts = clean.split("/");
+  const parts = clean.split(/[/\\]/);
   const last = parts.pop() || "";
   return last || _mdT("图片");
 }
@@ -1258,6 +1272,7 @@ const SANDBOX_IFRAME_CLIPBOARD_BRIDGE_JS = `(function() {
     if (e.data.ok !== false) entry.resolve();
     else entry.reject(new Error(e.data.error || 'Clipboard write failed'));
   });
+  var origExecCommand = typeof document.execCommand === 'function' ? document.execCommand.bind(document) : null;
   function execCopySync(text) {
     try {
       var host = document.body || document.documentElement;
@@ -1273,7 +1288,7 @@ const SANDBOX_IFRAME_CLIPBOARD_BRIDGE_JS = `(function() {
       ta.select();
       try { ta.setSelectionRange(0, text.length); } catch (_) {}
       var ok = false;
-      try { ok = !!document.execCommand('copy'); } catch (_) {}
+      try { ok = origExecCommand ? !!origExecCommand('copy') : false; } catch (_) {}
       ta.remove();
       if (prev && prev !== ta && typeof prev.focus === 'function') {
         try { prev.focus({ preventScroll: true }); } catch (_) {}
@@ -1290,7 +1305,18 @@ const SANDBOX_IFRAME_CLIPBOARD_BRIDGE_JS = `(function() {
   var origWriteText = origClipboard && typeof origClipboard.writeText === 'function'
     ? origClipboard.writeText.bind(origClipboard)
     : null;
+  function hasUserGesture() {
+    try {
+      if (nav && nav.userActivation && typeof nav.userActivation.isActive === 'boolean') {
+        return nav.userActivation.isActive;
+      }
+    } catch (_) {}
+    return true;
+  }
   function bridgeWriteText(rawText) {
+    if (!hasUserGesture()) {
+      return Promise.reject(new Error('Clipboard write requires user gesture'));
+    }
     var text = String(rawText == null ? '' : rawText);
     var syncOk = execCopySync(text);
     var nativePromise = null;
@@ -1381,6 +1407,41 @@ const SANDBOX_IFRAME_CLIPBOARD_BRIDGE_JS = `(function() {
       Object.defineProperty(Navigator.prototype, 'clipboard', { configurable: true, get: function() { return shim; } });
     }
   } catch (_) {}
+  try {
+    if (origExecCommand) {
+      document.execCommand = function(commandId, showUI, value) {
+        if (String(commandId || '').toLowerCase() === 'copy') {
+          var selected = '';
+          try {
+            var el = document.activeElement;
+            if (el && (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') && typeof el.value === 'string') {
+              var start = typeof el.selectionStart === 'number' ? el.selectionStart : 0;
+              var end = typeof el.selectionEnd === 'number' ? el.selectionEnd : el.value.length;
+              selected = end > start ? el.value.slice(start, end) : el.value;
+            }
+            if (!selected && window.getSelection) {
+              selected = String(window.getSelection() || '');
+            }
+          } catch (_) {}
+          var ok = false;
+          try { ok = !!origExecCommand(commandId, showUI, value); } catch (_) {}
+          if (selected && !ok && hasUserGesture() && window.parent && window.parent !== window && typeof window.parent.postMessage === 'function') {
+            try {
+              window.parent.postMessage({
+                type: 'mgy:clipboard-write',
+                id: 'mgy_cb_exec_' + (++seq) + '_' + Date.now(),
+                text: selected,
+                syncCopied: false
+              }, '*');
+              return true;
+            } catch (_) {}
+          }
+          return ok;
+        }
+        return origExecCommand(commandId, showUI, value);
+      };
+    }
+  } catch (_) {}
 })();`;
 
 if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
@@ -1414,6 +1475,11 @@ if (typeof window !== "undefined" && typeof window.addEventListener === "functio
 
     if (!text || text.length > 1048576) {
       reply(false, "Invalid clipboard payload");
+      return;
+    }
+
+    if (typeof navigator !== "undefined" && navigator.userActivation && typeof navigator.userActivation.isActive === "boolean" && !navigator.userActivation.isActive) {
+      reply(false, "User gesture required");
       return;
     }
 
@@ -1529,8 +1595,15 @@ window.loadAgentEmbedContent = function(cardOrId, src, forceRefresh = false) {
   const params = new URLSearchParams();
   params.set("uri", src);
   fetch(`/api/v1/files/content?${params.toString()}`)
-    .then(res => {
-      if (!res.ok) throw new Error("HTTP " + res.status);
+    .then(async res => {
+      if (!res.ok) {
+        let errObj = null;
+        try { errObj = await res.json(); } catch (_) {}
+        if (window.ErrorDiagnostics && typeof window.ErrorDiagnostics.buildHttpError === "function") {
+          throw window.ErrorDiagnostics.buildHttpError(res, errObj || {}, "/api/v1/files/content");
+        }
+        throw new Error((errObj && (errObj.message || errObj.error)) || ("HTTP " + res.status));
+      }
       return res.json();
     })
     .then(data => {
@@ -1731,19 +1804,123 @@ function autoLinkBareLocalPathsInHtml(html, stashHtmlBlock, cleanWxText) {
     return 0;
   };
 
+  const BARE_WEB_URL_STOP_CHARS = new Set([
+    "<", ">", "\"", "'", "`",
+    "\uE010", "\uE011", "\uE014", "\uE015", "\uE020", "\uE021",
+    "（", "）", "【", "】", "「", "」", "『", "』", "《", "》",
+    "，", "。", "；", "：", "、", "！", "？", "“", "”", "‘", "’"
+  ]);
+  const BARE_WEB_URL_TRAILING_PUNCT = new Set([
+    ".", ",", ";", ":", "!", "?", "'", "\"", "*", "~",
+    "。", "，", "；", "：", "、", "！", "？", "”", "’",
+    "）", "】", "」", "』", "》"
+  ]);
+
+  const trimBareWebUrl = (raw) => {
+    let end = raw.length;
+    while (end > 0) {
+      const ch = raw[end - 1];
+      if (BARE_WEB_URL_TRAILING_PUNCT.has(ch) || BARE_WEB_URL_STOP_CHARS.has(ch)) {
+        end--;
+        continue;
+      }
+      if (ch === ")") {
+        const sub = raw.slice(0, end);
+        if ((sub.match(/\)/g) || []).length > (sub.match(/\(/g) || []).length) {
+          end--;
+          continue;
+        }
+      }
+      if (ch === "]") {
+        const sub = raw.slice(0, end);
+        if ((sub.match(/\]/g) || []).length > (sub.match(/\[/g) || []).length) {
+          end--;
+          continue;
+        }
+      }
+      if (ch === "}") {
+        const sub = raw.slice(0, end);
+        if ((sub.match(/\}/g) || []).length > (sub.match(/\{/g) || []).length) {
+          end--;
+          continue;
+        }
+      }
+      break;
+    }
+    return { url: raw.slice(0, end), trailing: raw.slice(end) };
+  };
+
+  const canonicalWebHref = (url) => {
+    const lowerPrefix = url.slice(0, 8).toLowerCase();
+    if (lowerPrefix.startsWith("https://")) return "https://" + url.slice(8);
+    if (lowerPrefix.startsWith("http://")) return "http://" + url.slice(7);
+    return url;
+  };
+
+  const hasValidWebHost = (url) => {
+    const lowerPrefix = url.slice(0, 8).toLowerCase();
+    const schemeLen = lowerPrefix.startsWith("https://") ? 8 : (lowerPrefix.startsWith("http://") ? 7 : 0);
+    if (!schemeLen || url.length <= schemeLen) return false;
+    const rest = url.slice(schemeLen);
+    const slashIdx = rest.search(/[/?#]/);
+    const authority = slashIdx >= 0 ? rest.slice(0, slashIdx) : rest;
+    const hostPort = authority.includes("@") ? authority.slice(authority.lastIndexOf("@") + 1) : authority;
+    if (!hostPort) return false;
+    if (hostPort.startsWith("[")) {
+      const closeIdx = hostPort.indexOf("]");
+      if (closeIdx <= 1) return false;
+      const afterClose = hostPort.slice(closeIdx + 1);
+      if (afterClose) {
+        if (!afterClose.startsWith(":")) return false;
+        const portStr = afterClose.slice(1);
+        if (!/^\d+$/.test(portStr)) return false;
+        const portNum = Number(portStr);
+        if (portNum < 1 || portNum > 65535) return false;
+      }
+      return true;
+    }
+    const colonIdx = hostPort.indexOf(":");
+    const host = colonIdx >= 0 ? hostPort.slice(0, colonIdx) : hostPort;
+    if (!host || host.startsWith(".") || host.endsWith(".") || host.includes("..")) return false;
+    if (colonIdx >= 0) {
+      const portStr = hostPort.slice(colonIdx + 1);
+      if (!/^\d+$/.test(portStr)) return false;
+      const portNum = Number(portStr);
+      if (portNum < 1 || portNum > 65535) return false;
+    }
+    return true;
+  };
+
+  const scanAngleWebUrlEnd = (str, idx) => {
+    if (str[idx] !== "<") return 0;
+    const prefix = str.slice(idx + 1, idx + 9).toLowerCase();
+    if (!prefix.startsWith("https://") && !prefix.startsWith("http://")) return 0;
+    let j = idx + 1;
+    while (j < str.length) {
+      const c = str[j];
+      if (/\s/.test(c) || c === "<") return 0;
+      if (c === ">") return j + 1;
+      j++;
+    }
+    return 0;
+  };
+
   const scanBareUrlEnd = (str, idx) => {
     if (idx > 0 && /[A-Za-z0-9_]/.test(str[idx - 1])) return 0;
+    const prefix = str.slice(idx, idx + 10).toLowerCase();
     let schemeLen = 0;
-    if (str.startsWith("sidecar://", idx)) schemeLen = 10;
-    else if (str.startsWith("https://", idx)) schemeLen = 8;
-    else if (str.startsWith("http://", idx) || str.startsWith("file://", idx)) schemeLen = 7;
+    let isWeb = false;
+    if (prefix.startsWith("sidecar://")) schemeLen = 10;
+    else if (prefix.startsWith("https://")) { schemeLen = 8; isWeb = true; }
+    else if (prefix.startsWith("http://")) { schemeLen = 7; isWeb = true; }
+    else if (prefix.startsWith("file://")) schemeLen = 7;
     if (!schemeLen) return 0;
     let j = idx + schemeLen;
     let parenDepth = 0;
     let bracketDepth = 0;
     while (j < str.length) {
       const c = str[j];
-      if (/\s/.test(c) || c === "<" || c === ">") break;
+      if (/\s/.test(c) || c === "<" || c === ">" || (isWeb && BARE_WEB_URL_STOP_CHARS.has(c))) break;
       if (c === "(") parenDepth++;
       else if (c === ")") {
         if (parenDepth === 0) break;
@@ -1784,8 +1961,48 @@ function autoLinkBareLocalPathsInHtml(html, stashHtmlBlock, cleanWxText) {
           continue;
         }
       }
+      const angleEnd = scanAngleWebUrlEnd(raw, i);
+      if (angleEnd > i) {
+        const innerUrl = raw.slice(i + 1, angleEnd - 1);
+        const hrefUrl = canonicalWebHref(innerUrl);
+        if (hasValidWebHost(innerUrl) && isSafeURL(hrefUrl)) {
+          if (i > plainStart) {
+            out += escapeHtml(raw.slice(plainStart, i));
+          }
+          const escHref = escapeHtml(hrefUrl);
+          const escDisplay = escapeHtml(innerUrl);
+          const anchorHtml = `<a href="${escHref}" class="text-link" target="_blank" rel="noopener noreferrer"><span>${escDisplay}</span></a>`;
+          out += stashHtmlBlock(anchorHtml, innerUrl);
+          i = angleEnd;
+          plainStart = angleEnd;
+          continue;
+        }
+        i = angleEnd;
+        continue;
+      }
       const bareUrlEnd = scanBareUrlEnd(raw, i);
       if (bareUrlEnd > i) {
+        const rawUrlSpan = raw.slice(i, bareUrlEnd);
+        const lowerSpanPrefix = rawUrlSpan.slice(0, 8).toLowerCase();
+        if (lowerSpanPrefix.startsWith("http://") || lowerSpanPrefix.startsWith("https://")) {
+          const { url: urlPart, trailing } = trimBareWebUrl(rawUrlSpan);
+          const hrefUrl = canonicalWebHref(urlPart);
+          if (hasValidWebHost(urlPart) && isSafeURL(hrefUrl)) {
+            if (i > plainStart) {
+              out += escapeHtml(raw.slice(plainStart, i));
+            }
+            const escHref = escapeHtml(hrefUrl);
+            const escDisplay = escapeHtml(urlPart);
+            const anchorHtml = `<a href="${escHref}" class="text-link" target="_blank" rel="noopener noreferrer"><span>${escDisplay}</span></a>`;
+            out += stashHtmlBlock(anchorHtml, urlPart);
+            if (trailing) {
+              out += escapeHtml(trailing);
+            }
+            i = bareUrlEnd;
+            plainStart = bareUrlEnd;
+            continue;
+          }
+        }
         i = bareUrlEnd;
         continue;
       }
@@ -2016,21 +2233,31 @@ function renderInlineMarkdown(text) {
     const rawLinkText = cleanWxText(decodeFragmentToRaw(linkText));
     const displayLinkText = cleanWxText(linkText);
     if (!isSafeURL(rawUrl)) return `${displayLinkText}`;
+    const lower = rawUrl.toLowerCase();
+    let isExternalOrigin = true;
+    if (typeof location !== "undefined" && location?.host) {
+      try {
+        const parsedLinkUrl = new URL(rawUrl, location.href);
+        isExternalOrigin = parsedLinkUrl.host.toLowerCase() !== location.host.toLowerCase();
+      } catch {
+        isExternalOrigin = !lower.includes(location.host.toLowerCase());
+      }
+    }
+    const isExternalWeb = /^https?:\/\//i.test(rawUrl) && !lower.includes("/api/v1/files/raw") && !lower.includes("/static/artifacts/") && isExternalOrigin;
     if (isImageResource(rawUrl)) {
       return stashHtmlBlock(buildImageThumbnailCard(rawUrl, null, rawLinkText), rawLinkText);
     }
-    const icon = resolveFileIcon(rawLinkText) || resolveFileIcon(rawUrl);
-    const lower = rawUrl.toLowerCase();
+    const icon = isExternalWeb ? null : (resolveFileIcon(rawLinkText) || resolveFileIcon(rawUrl));
     const lowerPath = lower.split("#")[0].split("?")[0].replace(/:l?\d+(?:[:-]l?\d+)?$/i, "");
-    const isDoc = isPreviewableDocumentResource(rawUrl);
-    const isMd = !isDoc && (lowerPath.endsWith(".md") || lowerPath.endsWith(".markdown") || lower.includes("/brain/") || lower.includes("implementation_plan") || lower.includes("walkthrough"));
-    const isPlan = !isDoc && (lower.includes("implementation_plan") || rawLinkText.toLowerCase().includes("implementation_plan") || lower.includes("walkthrough") || rawLinkText.toLowerCase().includes("walkthrough"));
+    const isDoc = !isExternalWeb && isPreviewableDocumentResource(rawUrl);
+    const isMd = !isExternalWeb && !isDoc && (lowerPath.endsWith(".md") || lowerPath.endsWith(".markdown") || lower.includes("/brain/") || lower.includes("implementation_plan") || lower.includes("walkthrough"));
+    const isPlan = !isExternalWeb && !isDoc && (lower.includes("implementation_plan") || rawLinkText.toLowerCase().includes("implementation_plan") || lower.includes("walkthrough") || rawLinkText.toLowerCase().includes("walkthrough"));
     const extraClass = isPlan ? " plan-btn-link" : (isMd ? " markdown-file-link" : "");
     const arrowSvg = isPlan ? '<svg class="plan-btn-arrow" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path><polyline points="15 3 21 3 21 9"></polyline><line x1="10" y1="14" x2="21" y2="3"></line></svg>' : '';
     const href = protectMdAttr(escapeHtml(rawUrl));
     const titleAttr = protectMdAttr(escapeHtml(rawLinkText));
     const mdAttrs = isMd ? ` data-md-url="${href}" data-md-title="${titleAttr}"` : "";
-    const isExtHttp = !isMd && !isDoc && /^https?:\/\//i.test(rawUrl) && (!location?.host || !lower.includes(location.host.toLowerCase()));
+    const isExtHttp = isExternalWeb || (!isMd && !isDoc && /^https?:\/\//i.test(rawUrl) && isExternalOrigin);
     const extAttrs = isExtHttp ? ` target="_blank" rel="noopener noreferrer"` : ` rel="noopener noreferrer"`;
     if (icon) {
       return `<a href="${href}" class="file-link${extraClass}"${mdAttrs}${extAttrs}><img src="/icons/files/${icon}.svg" class="file-icon" alt="" /><span>${displayLinkText}</span>${arrowSvg}</a>`;
@@ -2075,10 +2302,77 @@ function renderInlineMarkdown(text) {
     });
   }
   if (renderedCodeSpans.length > 0) {
-    html = html.replace(/\uE010CODE(\d+)\uE011/g, (_, idx) => {
-      const entry = renderedCodeSpans[Number(idx)];
-      return entry ? entry.html : "";
-    });
+    const extractStandaloneClickableCodeUrl = (rawCode) => {
+      const trimmed = String(rawCode || "").trim();
+      if (!trimmed || !/^https?:\/\//i.test(trimmed)) return null;
+      if (/[\s{}<>"'`$*\\|;,]/.test(trimmed)) return null;
+      let parenDepth = 0;
+      let bracketDepth = 0;
+      for (let ci = 0; ci < trimmed.length; ci++) {
+        const ch = trimmed[ci];
+        if (ch === "(") parenDepth++;
+        else if (ch === ")") { if (parenDepth === 0) return null; parenDepth--; }
+        else if (ch === "[") bracketDepth++;
+        else if (ch === "]") { if (bracketDepth === 0) return null; bracketDepth--; }
+      }
+      if (parenDepth !== 0 || bracketDepth !== 0) return null;
+      const lower = trimmed.toLowerCase();
+      if (lower.includes("/api/v1/files/raw") || lower.includes("/static/artifacts/")) return null;
+      const schemeLen = lower.startsWith("https://") ? 8 : 7;
+      if (trimmed.length <= schemeLen) return null;
+      const rest = trimmed.slice(schemeLen);
+      const slashIdx = rest.search(/[/?#]/);
+      const authority = slashIdx >= 0 ? rest.slice(0, slashIdx) : rest;
+      const hostPort = authority.includes("@") ? authority.slice(authority.lastIndexOf("@") + 1) : authority;
+      if (!hostPort) return null;
+      if (hostPort.startsWith("[")) {
+        const closeIdx = hostPort.indexOf("]");
+        if (closeIdx <= 1) return null;
+        const afterClose = hostPort.slice(closeIdx + 1);
+        if (afterClose) {
+          if (!afterClose.startsWith(":")) return null;
+          const portStr = afterClose.slice(1);
+          if (!/^\d+$/.test(portStr)) return null;
+          const portNum = Number(portStr);
+          if (portNum < 1 || portNum > 65535) return null;
+        }
+      } else {
+        const colonIdx = hostPort.indexOf(":");
+        const host = colonIdx >= 0 ? hostPort.slice(0, colonIdx) : hostPort;
+        if (!host || host.startsWith(".") || host.endsWith(".") || host.includes("..")) return null;
+        if (colonIdx >= 0) {
+          const portStr = hostPort.slice(colonIdx + 1);
+          if (!/^\d+$/.test(portStr)) return null;
+          const portNum = Number(portStr);
+          if (portNum < 1 || portNum > 65535) return null;
+        }
+      }
+      const href = (schemeLen === 8 ? "https://" : "http://") + trimmed.slice(schemeLen);
+      if (!isSafeURL(href)) return null;
+      return { display: trimmed, href };
+    };
+    let insideAnchor = 0;
+    html = html.split(/(<[^>]+>)/g).map((part, partIdx) => {
+      if (partIdx % 2 === 1) {
+        if (/^<a\b/i.test(part)) insideAnchor++;
+        else if (/^<\/a>/i.test(part) && insideAnchor > 0) insideAnchor--;
+        return part;
+      }
+      if (!part || !part.includes("\uE010CODE")) return part;
+      return part.replace(/\uE010CODE(\d+)\uE011/g, (_, idx) => {
+        const entry = renderedCodeSpans[Number(idx)];
+        if (!entry) return "";
+        if (insideAnchor === 0) {
+          const standalone = extractStandaloneClickableCodeUrl(entry.raw);
+          if (standalone) {
+            const escHref = escapeHtml(standalone.href);
+            const escDisplay = escapeHtml(standalone.display);
+            return `<a href="${escHref}" class="text-link" target="_blank" rel="noopener noreferrer"><span>${escDisplay}</span></a>`;
+          }
+        }
+        return entry.html;
+      });
+    }).join("");
   }
 
   return html;

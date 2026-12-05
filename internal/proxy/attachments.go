@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -764,18 +765,212 @@ func appendStagedNativeMedia(rawMap map[string]interface{}, inbox string, atts [
 	return added
 }
 
-// applyAttachmentsToMessage consumes the "attachments" field of a SendUserCascadeMessage body and
-// appends the attachment block to both "text" and "items[0].text". It returns whether the body
-// was changed. The "attachments" key is always removed so it never reaches the language server.
+// canonicalMediaURIForDedup normalizes per-send staged attachment URIs
+// (file://<inbox>/.tmp/media-<rand>/<id16>-<name>) to a stable content-addressed key
+// so short-window hash deduplication still matches retries of attachment/video messages.
+func canonicalMediaURIForDedup(uri string) string {
+	if !strings.HasPrefix(uri, "file://") {
+		return uri
+	}
+	rawPath := filepath.Clean(strings.TrimPrefix(uri, "file://"))
+	stageDir := filepath.Dir(rawPath)
+	if strings.HasPrefix(filepath.Base(stageDir), "media-") && filepath.Base(filepath.Dir(stageDir)) == ".tmp" {
+		return "staged:" + filepath.Base(rawPath)
+	}
+	return uri
+}
+
+// cleanupStagedMediaPaths removes per-send <inbox>/.tmp/media-<rand> staging directories
+// created by appendStagedNativeMedia when a request aborts or is deduplicated before reaching
+// upstream language_server. Canonical files in <inbox>/<yyyy-MM>/ are never touched.
+func cleanupStagedMediaPaths(rawMap map[string]interface{}) {
+	if rawMap == nil {
+		return
+	}
+	mediaList, ok := rawMap["media"].([]interface{})
+	if !ok || len(mediaList) == 0 {
+		return
+	}
+	inbox, err := AttachmentInboxDir()
+	if err != nil || inbox == "" {
+		return
+	}
+	tmpRoot := filepath.Clean(filepath.Join(inbox, ".tmp"))
+	for _, item := range mediaList {
+		m, ok := item.(map[string]interface{})
+		if !ok {
+			continue
+		}
+		uri, ok := m["uri"].(string)
+		if !ok || !strings.HasPrefix(uri, "file://") {
+			continue
+		}
+		stagedPath := filepath.Clean(strings.TrimPrefix(uri, "file://"))
+		stageDir := filepath.Dir(stagedPath)
+		if filepath.Dir(stageDir) == tmpRoot && strings.HasPrefix(filepath.Base(stageDir), "media-") {
+			_ = os.RemoveAll(stageDir)
+		}
+	}
+}
+
+const (
+	maxHydratedMediaItems = 12
+	maxHydratedImageBytes = 20 * 1024 * 1024 // 20 MiB per inline image
+)
+
+// hydrateMediaAttachmentIDs resolves already-uploaded draft images referenced by attachmentId
+// (either in top-level "mediaAttachmentIds" or inside "media[]" objects) from local Inbox disk
+// directly into media[].inlineData so mobile clients never re-upload megabytes of base64 on Send.
+// Enforces item-count, file-size, and genuine image-MIME bounds before reading into memory.
+func hydrateMediaAttachmentIDs(rawMap map[string]interface{}, inbox string, markSent bool) (bool, []string, error) {
+	changed := false
+	var hydratedIDs []string
+	var existingMedia []interface{}
+	if existing, ok := rawMap["media"].([]interface{}); ok {
+		existingMedia = existing
+	}
+
+	readImageToMediaObj := func(id string) (map[string]interface{}, error) {
+		if len(hydratedIDs) >= maxHydratedMediaItems {
+			return nil, fmt.Errorf("too many media attachments (max %d)", maxHydratedMediaItems)
+		}
+		cleanID := strings.ToLower(strings.TrimSpace(id))
+		if !attachmentIDPattern.MatchString(cleanID) {
+			return nil, fmt.Errorf("invalid media attachment id: %q", id)
+		}
+		if inbox == "" {
+			return nil, fmt.Errorf("attachment inbox unavailable for media id %s", cleanID)
+		}
+		att, ok := findAttachment(inbox, cleanID)
+		if !ok {
+			return nil, fmt.Errorf("media attachment %s not found in inbox", cleanID)
+		}
+		info, statErr := os.Stat(att.Path)
+		if statErr != nil {
+			return nil, fmt.Errorf("failed stating media attachment %s: %w", cleanID, statErr)
+		}
+		if info.Size() <= 0 {
+			return nil, fmt.Errorf("media attachment %s is empty", cleanID)
+		}
+		if info.Size() > maxHydratedImageBytes {
+			return nil, fmt.Errorf("media attachment %s exceeds inline image limit (%d bytes > %d)", cleanID, info.Size(), maxHydratedImageBytes)
+		}
+		// Reject explicitly non-image MIME types (e.g. videos/PDFs) before reading the entire file.
+		attMime := strings.ToLower(strings.TrimSpace(att.Mime))
+		if attMime != "" && attMime != "application/octet-stream" && !strings.HasPrefix(attMime, "image/") {
+			return nil, fmt.Errorf("media attachment %s is not an image (mime=%s)", cleanID, att.Mime)
+		}
+		rawBytes, err := os.ReadFile(att.Path)
+		if err != nil {
+			return nil, fmt.Errorf("failed reading media attachment %s: %w", cleanID, err)
+		}
+		if len(rawBytes) == 0 {
+			return nil, fmt.Errorf("media attachment %s is empty", cleanID)
+		}
+		detectedMime := strings.ToLower(strings.TrimSpace(http.DetectContentType(rawBytes)))
+		mimeType := strings.TrimSpace(att.Mime)
+		if mimeType == "" || strings.EqualFold(mimeType, "application/octet-stream") || !strings.HasPrefix(strings.ToLower(mimeType), "image/") {
+			if strings.HasPrefix(detectedMime, "image/") {
+				mimeType = detectedMime
+			} else {
+				return nil, fmt.Errorf("media attachment %s content is not a supported image (%s)", cleanID, detectedMime)
+			}
+		}
+		hydratedIDs = append(hydratedIDs, cleanID)
+		return map[string]interface{}{
+			"inlineData": base64.StdEncoding.EncodeToString(rawBytes),
+			"mimeType":   mimeType,
+		}, nil
+	}
+
+	// 1. Expand inline media[] entries that specify attachmentId without inlineData.
+	for i, item := range existingMedia {
+		m, ok := item.(map[string]interface{})
+		if !ok {
+			continue
+		}
+		attID, _ := m["attachmentId"].(string)
+		if strings.TrimSpace(attID) == "" {
+			continue
+		}
+		inline, _ := m["inlineData"].(string)
+		if strings.TrimSpace(inline) != "" {
+			delete(m, "attachmentId")
+			changed = true
+			continue
+		}
+		hydrated, err := readImageToMediaObj(attID)
+		if err != nil {
+			return true, hydratedIDs, err
+		}
+		existingMedia[i] = hydrated
+		changed = true
+	}
+
+	// 2. Consume top-level "mediaAttachmentIds": ["<id16>", ...]
+	if rawIDs, present := rawMap["mediaAttachmentIds"]; present {
+		delete(rawMap, "mediaAttachmentIds")
+		changed = true
+		if list, ok := rawIDs.([]interface{}); ok {
+			if len(list) > maxHydratedMediaItems {
+				return true, hydratedIDs, fmt.Errorf("too many mediaAttachmentIds (%d > %d)", len(list), maxHydratedMediaItems)
+			}
+			for _, it := range list {
+				var id string
+				switch v := it.(type) {
+				case string:
+					id = v
+				case map[string]interface{}:
+					id, _ = v["id"].(string)
+					if id == "" {
+						id, _ = v["attachmentId"].(string)
+					}
+				}
+				if strings.TrimSpace(id) == "" {
+					continue
+				}
+				hydrated, err := readImageToMediaObj(id)
+				if err != nil {
+					return true, hydratedIDs, err
+				}
+				existingMedia = append(existingMedia, hydrated)
+			}
+		}
+	}
+
+	if changed {
+		if len(existingMedia) > 0 {
+			rawMap["media"] = existingMedia
+		}
+		if markSent && len(hydratedIDs) > 0 && inbox != "" {
+			MarkAttachmentsSentInInbox(inbox, hydratedIDs)
+		}
+	}
+	return changed, hydratedIDs, nil
+}
+
+// applyAttachmentsToMessage consumes the "attachments" and "mediaAttachmentIds" fields of a
+// SendUserCascadeMessage body and appends the attachment block to both "text" and "items[0].text".
+// It returns whether the body was changed. Both fields are always removed before upstream forwarding.
 func applyAttachmentsToMessage(rawMap map[string]interface{}) (bool, error) {
+	changed, _, err := applyAttachmentsToMessageDetailed(rawMap, true)
+	return changed, err
+}
+
+func applyAttachmentsToMessageDetailed(rawMap map[string]interface{}, markMediaSentImmediately bool) (bool, []string, error) {
 	inbox, _ := AttachmentInboxDir()
+
+	mediaHydrated, hydratedMediaIDs, mediaErr := hydrateMediaAttachmentIDs(rawMap, inbox, markMediaSentImmediately)
+	if mediaErr != nil {
+		return true, hydratedMediaIDs, mediaErr
+	}
 
 	raw, present := rawMap["attachments"]
 	if !present {
 		// Fallback for "Send Now" / resent queued messages whose text already embeds the attachment
 		// block without the original attachments[] id list: re-attach staged native media when still in Inbox.
 		if inbox == "" {
-			return false, nil
+			return mediaHydrated, hydratedMediaIDs, nil
 		}
 		var candidateTexts []string
 		if t, ok := rawMap["text"].(string); ok && strings.Contains(t, attachmentHeader) {
@@ -804,14 +999,14 @@ func applyAttachmentsToMessage(rawMap map[string]interface{}) (bool, error) {
 			}
 		}
 		if len(resolved) == 0 {
-			return false, nil
+			return mediaHydrated, hydratedMediaIDs, nil
 		}
 		sentIDs := make([]string, 0, len(resolved))
 		for _, a := range resolved {
 			sentIDs = append(sentIDs, a.ID)
 		}
 		MarkAttachmentsSentInInbox(inbox, sentIDs)
-		return appendStagedNativeMedia(rawMap, inbox, resolved), nil
+		return appendStagedNativeMedia(rawMap, inbox, resolved) || mediaHydrated, hydratedMediaIDs, nil
 	}
 	delete(rawMap, "attachments")
 
@@ -829,10 +1024,10 @@ func applyAttachmentsToMessage(rawMap map[string]interface{}) (bool, error) {
 	}
 	atts, err := resolveAttachmentRefs(ids)
 	if err != nil {
-		return true, err
+		return true, hydratedMediaIDs, err
 	}
 	if len(atts) == 0 {
-		return true, nil
+		return true, hydratedMediaIDs, nil
 	}
 
 	appendStagedNativeMedia(rawMap, inbox, atts)
@@ -896,7 +1091,7 @@ func applyAttachmentsToMessage(rawMap map[string]interface{}) (bool, error) {
 	if !handled {
 		rawMap["items"] = []interface{}{map[string]interface{}{"text": block}}
 	}
-	return true, nil
+	return true, hydratedMediaIDs, nil
 }
 
 // attachmentLifecycleMeta tracks whether an inbox attachment was ever sent (30-day TTL)

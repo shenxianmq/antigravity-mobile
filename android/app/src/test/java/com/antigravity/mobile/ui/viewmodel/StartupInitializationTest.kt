@@ -151,7 +151,7 @@ class StartupInitializationTest {
     }
 
     @Test
-    fun `fresh defaults enable workbench mode with confirmBeforeStop off and clear resets all flows`() {
+    fun `fresh defaults enable workbench mode with managed queue off and clear resets all flows`() {
         val fakeCtx = FakeAppContext(tempFolder.newFolder("workbench-clear"))
         val prefs = PreferencesManager(fakeCtx)
 
@@ -162,11 +162,15 @@ class StartupInitializationTest {
         assertTrue(prefs.showConversationBranchBadgeFlow.value)
         assertTrue(prefs.useFloatingOverviewHubFlow.value)
         assertTrue(prefs.useGlassAttachmentPopoverFlow.value)
+        assertFalse(prefs.useFloatingComposerFlow.value)
+        assertFalse(prefs.managedQueueMergeEnabledFlow.value)
         assertFalse(prefs.confirmBeforeStop)
         assertFalse(prefs.confirmBeforeStopFlow.value)
         assertFalse(prefs.showInputBarPermissionChipFlow.value)
 
-        prefs.setAllWorkbenchModulesEnabled(false)
+        prefs.useFloatingComposer = true
+        assertEquals(6, prefs.enabledWorkbenchModuleCount)
+        prefs.managedQueueMergeEnabled = true
         prefs.confirmBeforeStop = true
         prefs.showInputBarPermissionChip = true
         prefs.showToolDetails = false
@@ -178,7 +182,10 @@ class StartupInitializationTest {
         prefs.cockpitEmailMasked = true
         prefs.appLanguage = "tr"
 
+        prefs.setAllWorkbenchModulesEnabled(false)
         assertFalse(prefs.isWorkbenchModeActive)
+        assertEquals(0, prefs.enabledWorkbenchModuleCount)
+        assertFalse(prefs.useFloatingComposerFlow.value)
         assertTrue(prefs.confirmBeforeStopFlow.value)
         assertTrue(prefs.showInputBarPermissionChipFlow.value)
         assertEquals("tr", prefs.appLanguageFlow.value)
@@ -196,6 +203,8 @@ class StartupInitializationTest {
         assertTrue(prefs.showConversationBranchBadgeFlow.value)
         assertTrue(prefs.useFloatingOverviewHubFlow.value)
         assertTrue(prefs.useGlassAttachmentPopoverFlow.value)
+        assertFalse(prefs.useFloatingComposerFlow.value)
+        assertFalse(prefs.managedQueueMergeEnabledFlow.value)
         assertFalse(prefs.confirmBeforeStop)
         assertFalse(prefs.confirmBeforeStopFlow.value)
         assertFalse(prefs.showInputBarPermissionChip)

@@ -668,7 +668,8 @@ public struct ChatActivityFloatingHubView: View {
 
     @Environment(\.colorScheme) private var colorScheme
     @State private var showTerminalPanel: Bool = false
-    @State private var isSubagentsCollapsed: Bool = false
+    @State private var isSubagentsCollapsed: Bool = true
+    @State private var userToggledSubagents: Bool = false
     @State private var isSideQuestionsCollapsed: Bool = false
     @State private var isTasksCollapsed: Bool = false
     @State private var isDeliverablesCollapsed: Bool = false
@@ -746,6 +747,7 @@ public struct ChatActivityFloatingHubView: View {
         self.onStopTask = onStopTask
         self.onSendTaskToBackground = onSendTaskToBackground
         self.onStopSubagent = onStopSubagent
+        self._isSubagentsCollapsed = State(initialValue: !subagents.contains(where: \.isRunning))
     }
 
     private var runningSubagents: [SubagentItem] {
@@ -813,6 +815,30 @@ public struct ChatActivityFloatingHubView: View {
                 return "Görev \(taskCount)"
             }
             return "Alt Ajan \(activeSubCount)"
+        case .vi:
+            if taskCount > 0 && activeSubCount > 0 {
+                return "Tác vụ \(taskCount) · Agent \(activeSubCount)"
+            }
+            if taskCount > 0 {
+                return "Tác vụ \(taskCount)"
+            }
+            return "Agent con \(activeSubCount)"
+        case .ko:
+            if taskCount > 0 && activeSubCount > 0 {
+                return "작업 \(taskCount) · 에이전트 \(activeSubCount)"
+            }
+            if taskCount > 0 {
+                return "작업 \(taskCount)"
+            }
+            return "서브에이전트 \(activeSubCount)"
+        case .ptBR:
+            if taskCount > 0 && activeSubCount > 0 {
+                return "Tarefas \(taskCount) · Agentes \(activeSubCount)"
+            }
+            if taskCount > 0 {
+                return "Tarefas \(taskCount)"
+            }
+            return "Subagentes \(activeSubCount)"
         case .en:
             if taskCount > 0 && activeSubCount > 0 {
                 return "Tasks \(taskCount) · Agents \(activeSubCount)"
@@ -871,9 +897,21 @@ public struct ChatActivityFloatingHubView: View {
             .onChange(of: cascadeId) { _, _ in
                 isExpanded = false
                 showTerminalPanel = false
+                userToggledSubagents = false
+                isSubagentsCollapsed = runningSubagents.isEmpty
                 expandedCommandIds.removeAll()
                 liveDiffStats = nil
                 lastDiffFetchedForKey = ""
+            }
+            .onChange(of: runningSubagents.isEmpty) { _, isEmpty in
+                if !userToggledSubagents {
+                    isSubagentsCollapsed = isEmpty
+                }
+            }
+            .onChange(of: isExpanded) { _, expanded in
+                if expanded && !userToggledSubagents {
+                    isSubagentsCollapsed = runningSubagents.isEmpty
+                }
             }
             .task(id: labelTranslationSignature) {
                 await translateLabelsIfNeeded()
@@ -1002,7 +1040,7 @@ public struct ChatActivityFloatingHubView: View {
 
             ScrollView(.vertical, showsIndicators: true) {
                 VStack(alignment: .leading, spacing: 0) {
-                    // 2. Primary Web Overview Quick Actions (审核 / 工作区文件 / 集成终端 / 插件中心)
+                    // 2. Primary Web Overview Quick Actions (审核 / 文件 / 终端 / 插件)
                     VStack(alignment: .leading, spacing: 2) {
                         reviewQuickRow
                         workspaceFilesQuickRow
@@ -1060,7 +1098,8 @@ public struct ChatActivityFloatingHubView: View {
                             collapsibleSectionHeader(
                                 title: String(localized: "子智能体"),
                                 count: orderedSubagents.count,
-                                isCollapsed: $isSubagentsCollapsed
+                                isCollapsed: $isSubagentsCollapsed,
+                                onToggle: { userToggledSubagents = true }
                             )
                             if !isSubagentsCollapsed {
                                 VStack(alignment: .leading, spacing: 4) {
@@ -1078,7 +1117,7 @@ public struct ChatActivityFloatingHubView: View {
                         .padding(.vertical, 9)
                     }
 
-                    // 5. Side Questions Section (旁路快问)
+                    // 5. Side Questions Section (旁路提问)
                     if !isDraftConversation {
                         Divider().opacity(0.4)
                         VStack(alignment: .leading, spacing: 6) {
@@ -1093,7 +1132,7 @@ public struct ChatActivityFloatingHubView: View {
                                     }
                                 } label: {
                                     HStack(spacing: 6) {
-                                        Text(String(localized: "旁路快问"))
+                                        Text(String(localized: "旁路提问"))
                                             .font(.system(size: 11.5, weight: .semibold))
                                             .foregroundColor(.secondary)
                                         if !sideQuestions.isEmpty {
@@ -1224,12 +1263,12 @@ public struct ChatActivityFloatingHubView: View {
                         .padding(.vertical, 9)
                     }
 
-                    // 7. Deliverables / Artifacts Section (交付工件)
+                    // 7. Deliverables / Artifacts Section (产物)
                     if !deliverables.isEmpty {
                         Divider().opacity(0.4)
                         VStack(alignment: .leading, spacing: 6) {
                             collapsibleSectionHeader(
-                                title: String(localized: "交付工件"),
+                                title: String(localized: "产物"),
                                 count: deliverables.count,
                                 isCollapsed: $isDeliverablesCollapsed
                             )
@@ -1381,7 +1420,7 @@ public struct ChatActivityFloatingHubView: View {
                     .font(.system(size: 14, weight: .regular))
                     .foregroundColor(.secondary)
                     .frame(width: 20)
-                Text(String(localized: "工作区文件"))
+                Text(String(localized: "文件"))
                     .font(.system(size: 13.5, weight: .medium))
                     .foregroundColor(isDraftConversation ? .secondary : .primary)
                 Spacer()
@@ -1409,7 +1448,7 @@ public struct ChatActivityFloatingHubView: View {
                     .font(.system(size: 13.5, weight: .regular))
                     .foregroundColor(showTerminalPanel ? .accentColor : .secondary)
                     .frame(width: 20)
-                Text(String(localized: "集成终端"))
+                Text(String(localized: "终端"))
                     .font(.system(size: 13.5, weight: .medium))
                     .foregroundColor(isDraftConversation ? .secondary : .primary)
                 if !runningTasks.isEmpty {
@@ -1440,7 +1479,7 @@ public struct ChatActivityFloatingHubView: View {
                     .font(.system(size: 13.5, weight: .regular))
                     .foregroundColor(.secondary)
                     .frame(width: 20)
-                Text(String(localized: "插件中心"))
+                Text(String(localized: "插件"))
                     .font(.system(size: 13.5, weight: .medium))
                     .foregroundColor(.primary)
                 Spacer()
@@ -1465,8 +1504,9 @@ public struct ChatActivityFloatingHubView: View {
             .clipShape(Capsule())
     }
 
-    private func collapsibleSectionHeader(title: String, count: Int, isCollapsed: Binding<Bool>) -> some View {
+    private func collapsibleSectionHeader(title: String, count: Int, isCollapsed: Binding<Bool>, onToggle: (() -> Void)? = nil) -> some View {
         Button {
+            onToggle?()
             withAnimation(.easeInOut(duration: 0.18)) {
                 isCollapsed.wrappedValue.toggle()
             }
@@ -1488,7 +1528,7 @@ public struct ChatActivityFloatingHubView: View {
 
     @ViewBuilder
     private func hubSideQuestionRow(_ sq: SideQuestionCardItem) -> some View {
-        let rawLabel = (sq.title?.isEmpty == false ? sq.title : sq.question) ?? String(localized: "旁路快问")
+        let rawLabel = (sq.title?.isEmpty == false ? sq.title : sq.question) ?? String(localized: "旁路提问")
         let label = resolvedLabel(rawLabel)
         Button {
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
@@ -1855,31 +1895,47 @@ public enum SubagentTypeLocalizer {
         switch raw.lowercased() {
         case "browser":
             switch AppUILanguage.current {
+            case .zhHans: return "浏览器"
             case .zhHant: return "瀏覽器"
             case .ja: return "ブラウザ"
             case .tr: return "Tarayıcı"
-            default: return "浏览器"
+            case .vi: return "Trình duyệt"
+            case .ko: return "브라우저"
+            case .ptBR: return "Navegador"
+            case .en: return raw
             }
         case "research":
             switch AppUILanguage.current {
+            case .zhHans: return "调研"
             case .zhHant: return "調研"
             case .ja: return "調査"
             case .tr: return "Araştırma"
-            default: return "调研"
+            case .vi: return "Nghiên cứu"
+            case .ko: return "리서치"
+            case .ptBR: return "Pesquisa"
+            case .en: return raw
             }
         case "self":
             switch AppUILanguage.current {
+            case .zhHans: return "通用"
             case .zhHant: return "通用"
             case .ja: return "汎用"
             case .tr: return "Genel"
-            default: return "通用"
+            case .vi: return "Chung"
+            case .ko: return "일반"
+            case .ptBR: return "Geral"
+            case .en: return raw
             }
         case "image-generator", "image_generator":
             switch AppUILanguage.current {
+            case .zhHans: return "图像"
             case .zhHant: return "圖像"
             case .ja: return "画像生成"
             case .tr: return "Görsel"
-            default: return "图像"
+            case .vi: return "Hình ảnh"
+            case .ko: return "이미지"
+            case .ptBR: return "Imagem"
+            case .en: return raw
             }
         default:
             return raw
