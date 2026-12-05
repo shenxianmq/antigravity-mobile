@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"sort"
@@ -55,6 +56,70 @@ func classifyPrewarmCandidate(id string, raw json.RawMessage) (prewarmCandidate,
 	if strings.TrimSpace(id) == "" || IsDeletedCascade(id) {
 		return prewarmCandidate{}, false
 	}
+
+	// Fast path for already-enriched summaries stamped by ApplyCanonicalStateToSummaryMap:
+	// decode a tiny typed struct instead of a full map[string]interface{} tree.
+	if bytes.Contains(raw, []byte(`"activeTier":`)) {
+		// Immediate zero-alloc reject for inactive entries (the vast majority of historical lists).
+		if bytes.Contains(raw, []byte(`"activeTier":-1`)) {
+			return prewarmCandidate{}, false
+		}
+		var probe struct {
+			ResolvedStatus       string `json:"resolvedStatus"`
+			ActiveTier           *int   `json:"activeTier"`
+			IsWorking            bool   `json:"isWorking"`
+			IsUnread             bool   `json:"isUnread"`
+			QueuedCount          int    `json:"queuedCount"`
+			Archived             bool   `json:"archived"`
+			LastModifiedTime     string `json:"lastModifiedTime"`
+			StepCount            int    `json:"stepCount"`
+			ParentConversationID string `json:"parentConversationId"`
+			Annotations          *struct {
+				Archived bool `json:"archived"`
+			} `json:"annotations"`
+			TrajectoryMetadata *struct {
+				ParentConversationID string          `json:"parentConversationId"`
+				IsBattleModeFork     bool            `json:"isBattleModeFork"`
+				SubagentSpec         json.RawMessage `json:"subagentSpec"`
+				AgentScript          json.RawMessage `json:"agentScript"`
+				NestingDepth         float64         `json:"nestingDepth"`
+			} `json:"trajectoryMetadata"`
+		}
+		if err := json.Unmarshal(raw, &probe); err == nil && probe.ActiveTier != nil {
+			tier := *probe.ActiveTier
+			isArchived := probe.Archived || (probe.Annotations != nil && probe.Annotations.Archived)
+			isSubagent := strings.TrimSpace(probe.ParentConversationID) != "" ||
+				(probe.TrajectoryMetadata != nil && (strings.TrimSpace(probe.TrajectoryMetadata.ParentConversationID) != "" ||
+					probe.TrajectoryMetadata.IsBattleModeFork ||
+					rawJSONNonNull(probe.TrajectoryMetadata.SubagentSpec) ||
+					rawJSONNonNull(probe.TrajectoryMetadata.AgentScript) ||
+					probe.TrajectoryMetadata.NestingDepth > 0))
+			if isArchived || isSubagent || tier < 0 {
+				return prewarmCandidate{}, false
+			}
+			priority := 5 - tier
+			if priority < 1 {
+				priority = 1
+			}
+			sig := probe.ResolvedStatus + "|" + probe.LastModifiedTime + "|" + itoaFast(probe.StepCount) + "|t" + itoaFast(tier)
+			if probe.IsWorking {
+				sig += "|w"
+			}
+			if probe.IsUnread {
+				sig += "|u"
+			}
+			if probe.QueuedCount > 0 {
+				sig += "|q" + itoaFast(probe.QueuedCount)
+			}
+			return prewarmCandidate{
+				id:               id,
+				priority:         priority,
+				lastModifiedTime: probe.LastModifiedTime,
+				sig:              sig,
+			}, true
+		}
+	}
+
 	var s map[string]interface{}
 	if err := json.Unmarshal(raw, &s); err != nil || s == nil {
 		return prewarmCandidate{}, false
