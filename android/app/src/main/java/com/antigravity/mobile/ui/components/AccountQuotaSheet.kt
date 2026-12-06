@@ -98,6 +98,9 @@ fun AccountQuotaSheet(
     onLazyRefresh: () -> Unit = {},
     onRefresh: () -> Unit,
     onSwitchAccount: (String) -> Unit,
+    switchingAccountId: String? = null,
+    switchAccountError: String? = null,
+    onDismissSwitchError: () -> Unit = {},
     onDismiss: () -> Unit,
     initialTab: Int = 0,
     modifier: Modifier = Modifier
@@ -488,6 +491,9 @@ fun AccountQuotaSheet(
                                                 L10n.AppLang.VI -> "Tự động thấp nhất"
                                                 L10n.AppLang.KO -> "자동 최소"
                                                 L10n.AppLang.PT_BR -> "Auto Menor"
+                                                L10n.AppLang.RU -> "Авто (мин.)"
+                                                L10n.AppLang.ES -> "Auto menor"
+                                                L10n.AppLang.DE -> "Auto (Min.)"
                                                 L10n.AppLang.ZH_HANT -> "自動最緊"
                                                 L10n.AppLang.ZH -> "自动最紧"
                                             },
@@ -701,6 +707,8 @@ fun AccountQuotaSheet(
                                 isMasked = isMasked,
                                 showWeeklyPaceCursor = showWeeklyPaceCursor,
                                 onWeeklyClick = { title, info, b -> paceDetailTitleAndInfo = Triple(title, info, b) },
+                                isSwitching = switchingAccountId == acc.id,
+                                switchEnabled = switchingAccountId == null,
                                 onSwitch = { pendingSwitchAccount = acc }
                             )
                         }
@@ -804,6 +812,41 @@ fun AccountQuotaSheet(
         )
     }
 
+    switchAccountError?.takeIf { it.isNotBlank() }?.let { rawErrMsg ->
+        val switchErrorTitle = "切换账号失败".loc
+        val errMsg = com.antigravity.mobile.data.service.ErrorDiagnostics.stripDuplicateActionPrefix(
+            rawErrMsg,
+            switchErrorTitle
+        )
+        AlertDialog(
+            onDismissRequest = onDismissSwitchError,
+            title = {
+                Text(
+                    text = switchErrorTitle,
+                    color = colors.textPrimary,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Text(
+                    text = errMsg,
+                    color = colors.textSecondary,
+                    fontSize = 14.sp
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = onDismissSwitchError) {
+                    Text(
+                        text = "知道了".loc,
+                        color = colors.accentBlue,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            },
+            containerColor = colors.surface
+        )
+    }
+
     paceDetailTitleAndInfo?.let { (title, info, bucket) ->
         WeeklyPaceDetailDialog(
             title = title,
@@ -835,6 +878,8 @@ private fun AccountQuotaCard(
     selectedQuotaBucket: QuotaBucketKind = QuotaBucketKind.GEMINI_5H,
     onSelectQuotaBucket: ((QuotaBucketKind) -> Unit)? = null,
     onWeeklyClick: ((String, com.antigravity.mobile.data.model.WeeklyPaceInfo, CockpitQuotaBucket?) -> Unit)? = null,
+    isSwitching: Boolean = false,
+    switchEnabled: Boolean = true,
     onSwitch: (() -> Unit)?
 ) {
     val colors = AntigravityTheme.colors
@@ -879,7 +924,11 @@ private fun AccountQuotaCard(
 
             if (!isCurrent && onSwitch != null) {
                 Spacer(modifier = Modifier.width(8.dp))
-                IosSwitchButton(onClick = onSwitch)
+                IosSwitchButton(
+                    isLoading = isSwitching,
+                    enabled = switchEnabled && !isSwitching,
+                    onClick = onSwitch
+                )
             }
         }
 
@@ -1731,6 +1780,9 @@ private fun WeeklyPaceDetailDialog(
                                     L10n.AppLang.VI -> "Đã dùng ghi nhận kỳ này"
                                     L10n.AppLang.KO -> "이번 주기 관측 사용량"
                                     L10n.AppLang.PT_BR -> "Uso Observado no Ciclo"
+                                    L10n.AppLang.RU -> "Наблюдаемый расход за цикл"
+                                    L10n.AppLang.ES -> "Uso observado en el ciclo"
+                                    L10n.AppLang.DE -> "Beobachteter Zyklusverbrauch"
                                     L10n.AppLang.ZH_HANT -> "本週期觀測已耗"
                                     L10n.AppLang.ZH -> "本周期观测已耗"
                                 },
@@ -1747,6 +1799,9 @@ private fun WeeklyPaceDetailDialog(
                                     L10n.AppLang.VI -> "Ước tính còn lại"
                                     L10n.AppLang.KO -> "예상 잔여 토큰"
                                     L10n.AppLang.PT_BR -> "Restante Estimado"
+                                    L10n.AppLang.RU -> "Оценка остатка"
+                                    L10n.AppLang.ES -> "Restante estimado"
+                                    L10n.AppLang.DE -> "Geschätzter Rest"
                                     L10n.AppLang.ZH_HANT -> "本週期估算約剩"
                                     L10n.AppLang.ZH -> "本周期估算约剩"
                                 },
@@ -1826,6 +1881,9 @@ private fun AutoSwitchCollapsibleCard() {
             L10n.AppLang.VI -> "Đang theo dõi"
             L10n.AppLang.KO -> "모니터링 중"
             L10n.AppLang.PT_BR -> "Monitorando"
+            L10n.AppLang.RU -> "Наблюдение"
+            L10n.AppLang.ES -> "Supervisando"
+            L10n.AppLang.DE -> "Aktiv"
             L10n.AppLang.ZH_HANT -> "監控中"
             L10n.AppLang.ZH -> "监控中"
         }
@@ -1836,6 +1894,9 @@ private fun AutoSwitchCollapsibleCard() {
             L10n.AppLang.VI -> "Đang chờ xác nhận"
             L10n.AppLang.KO -> "확인 대기"
             L10n.AppLang.PT_BR -> "Pendente"
+            L10n.AppLang.RU -> "Ожидание"
+            L10n.AppLang.ES -> "Pendiente"
+            L10n.AppLang.DE -> "Ausstehend"
             L10n.AppLang.ZH_HANT -> "防抖確認"
             L10n.AppLang.ZH -> "防抖确认"
         }
@@ -1846,6 +1907,9 @@ private fun AutoSwitchCollapsibleCard() {
             L10n.AppLang.VI -> "Đang hồi chiêu"
             L10n.AppLang.KO -> "대기 시간"
             L10n.AppLang.PT_BR -> "Aguardando"
+            L10n.AppLang.RU -> "Пауза"
+            L10n.AppLang.ES -> "En pausa"
+            L10n.AppLang.DE -> "Abklingzeit"
             L10n.AppLang.ZH_HANT -> "冷卻中"
             L10n.AppLang.ZH -> "冷却中"
         }
@@ -1856,6 +1920,9 @@ private fun AutoSwitchCollapsibleCard() {
             L10n.AppLang.VI -> "Chờ rảnh"
             L10n.AppLang.KO -> "유휴 대기"
             L10n.AppLang.PT_BR -> "Aguardando ociosidade"
+            L10n.AppLang.RU -> "Ждёт простоя"
+            L10n.AppLang.ES -> "Esperando inactividad"
+            L10n.AppLang.DE -> "Wartet auf Leerlauf"
             L10n.AppLang.ZH_HANT -> "等待閒置"
             L10n.AppLang.ZH -> "等待空闲"
         }
@@ -1866,6 +1933,9 @@ private fun AutoSwitchCollapsibleCard() {
             L10n.AppLang.VI -> "Không có tài khoản dự phòng"
             L10n.AppLang.KO -> "예비 계정 없음"
             L10n.AppLang.PT_BR -> "Sem Backup"
+            L10n.AppLang.RU -> "Нет резерва"
+            L10n.AppLang.ES -> "Sin respaldo"
+            L10n.AppLang.DE -> "Kein Ersatz"
             L10n.AppLang.ZH_HANT -> "無可用備號"
             L10n.AppLang.ZH -> "无可用备号"
         }
@@ -1876,6 +1946,9 @@ private fun AutoSwitchCollapsibleCard() {
             L10n.AppLang.VI -> "Đã chuyển"
             L10n.AppLang.KO -> "전환됨"
             L10n.AppLang.PT_BR -> "Alternado"
+            L10n.AppLang.RU -> "Переключён"
+            L10n.AppLang.ES -> "Cambiado"
+            L10n.AppLang.DE -> "Gewechselt"
             L10n.AppLang.ZH_HANT -> "已切換"
             L10n.AppLang.ZH -> "已切换"
         }
@@ -1886,6 +1959,9 @@ private fun AutoSwitchCollapsibleCard() {
             L10n.AppLang.VI -> "Lỗi"
             L10n.AppLang.KO -> "오류"
             L10n.AppLang.PT_BR -> "Erro"
+            L10n.AppLang.RU -> "Ошибка"
+            L10n.AppLang.ES -> "Error"
+            L10n.AppLang.DE -> "Fehler"
             L10n.AppLang.ZH_HANT -> "切換異常"
             L10n.AppLang.ZH -> "切换异常"
         }
@@ -1896,6 +1972,9 @@ private fun AutoSwitchCollapsibleCard() {
             L10n.AppLang.VI -> "Tắt"
             L10n.AppLang.KO -> "꺼짐"
             L10n.AppLang.PT_BR -> "Desativado"
+            L10n.AppLang.RU -> "Выкл."
+            L10n.AppLang.ES -> "Desactivado"
+            L10n.AppLang.DE -> "Aus"
             L10n.AppLang.ZH_HANT -> "已關閉"
             L10n.AppLang.ZH -> "已关闭"
         }
@@ -1928,6 +2007,9 @@ private fun AutoSwitchCollapsibleCard() {
                         L10n.AppLang.VI -> "Tự động chuyển theo ngưỡng"
                         L10n.AppLang.KO -> "임계값 자동 계정 전환"
                         L10n.AppLang.PT_BR -> "Troca Automática por Limite"
+                        L10n.AppLang.RU -> "Автопереключение по порогу"
+                        L10n.AppLang.ES -> "Cambio automático por umbral"
+                        L10n.AppLang.DE -> "Auto-Wechsel bei Schwellenwert"
                         L10n.AppLang.ZH_HANT -> "閾值自動切換帳號"
                         L10n.AppLang.ZH -> "阈值自动切号"
                     },
@@ -1981,6 +2063,9 @@ private fun AutoSwitchCollapsibleCard() {
                             L10n.AppLang.VI -> "Bật tự động chuyển"
                             L10n.AppLang.KO -> "자동 전환 활성화"
                             L10n.AppLang.PT_BR -> "Ativar Troca Automática"
+                            L10n.AppLang.RU -> "Включить автопереключение"
+                            L10n.AppLang.ES -> "Activar cambio automático"
+                            L10n.AppLang.DE -> "Auto-Wechsel aktivieren"
                             L10n.AppLang.ZH_HANT -> "啟用閾值自動切換"
                             L10n.AppLang.ZH -> "启用阈值自动切换"
                         },
@@ -2005,6 +2090,9 @@ private fun AutoSwitchCollapsibleCard() {
                         L10n.AppLang.VI -> "Nhóm hạn mức theo dõi"
                         L10n.AppLang.KO -> "모니터링 할당량 풀"
                         L10n.AppLang.PT_BR -> "Cota Monitorada"
+                        L10n.AppLang.RU -> "Отслеживаемая квота"
+                        L10n.AppLang.ES -> "Cuota supervisada"
+                        L10n.AppLang.DE -> "Überwachtes Kontingent"
                         L10n.AppLang.ZH_HANT -> "監控額度維度"
                         L10n.AppLang.ZH -> "监控额度维度"
                     },
@@ -2051,6 +2139,9 @@ private fun AutoSwitchCollapsibleCard() {
                         L10n.AppLang.VI -> "Chuyển khi còn dưới (%)"
                         L10n.AppLang.KO -> "잔여 임계값 미만 시 전환 (%)"
                         L10n.AppLang.PT_BR -> "Alternar Abaixo de (%)"
+                        L10n.AppLang.RU -> "Переключать ниже (%)"
+                        L10n.AppLang.ES -> "Cambiar por debajo de (%)"
+                        L10n.AppLang.DE -> "Wechseln unter (%)"
                         L10n.AppLang.ZH_HANT -> "剩餘低於閾值時切換"
                         L10n.AppLang.ZH -> "剩余低于阈值时切换"
                     },
@@ -2098,6 +2189,9 @@ private fun AutoSwitchCollapsibleCard() {
                                 L10n.AppLang.VI -> "Chờ đến khi rảnh"
                                 L10n.AppLang.KO -> "유휴 상태까지 대기"
                                 L10n.AppLang.PT_BR -> "Aguardar Ociosidade"
+                                L10n.AppLang.RU -> "Ждать простоя"
+                                L10n.AppLang.ES -> "Esperar inactividad"
+                                L10n.AppLang.DE -> "Auf Leerlauf warten"
                                 L10n.AppLang.ZH_HANT -> "僅在閒置時切換"
                                 L10n.AppLang.ZH -> "仅在空闲时切换"
                             },
@@ -2110,8 +2204,11 @@ private fun AutoSwitchCollapsibleCard() {
                                 L10n.AppLang.JA -> "タスク実行中の IDE 再起動を防止します"
                                 L10n.AppLang.TR -> "Görev çalışırken IDE'nin yeniden başlatılmasını önler"
                                 L10n.AppLang.VI -> "Tránh khởi động lại IDE khi tác vụ đang chạy"
-                                L10n.AppLang.KO -> "작업 실행 중 IDE 재시작을 방지합니다"
+                                L10n.AppLang.KO -> "작업 실행 중 IDE 재시작을 방지해요"
                                 L10n.AppLang.PT_BR -> "Evita reiniciar o IDE enquanto uma tarefa está em execução"
+                                L10n.AppLang.RU -> "Не перезапускать IDE во время выполнения задачи"
+                                L10n.AppLang.ES -> "Evita reiniciar el IDE mientras hay una tarea en ejecución"
+                                L10n.AppLang.DE -> "Verhindert einen IDE-Neustart während laufender Aufgaben"
                                 L10n.AppLang.ZH_HANT -> "避免在任務執行中重新啟動 Antigravity"
                                 L10n.AppLang.ZH -> "避免在任务执行中重启 Antigravity"
                             },
@@ -2150,13 +2247,20 @@ private fun AutoSwitchCollapsibleCard() {
 @Composable
 private fun IosSwitchButton(
     onClick: () -> Unit,
+    isLoading: Boolean = false,
+    enabled: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     val colors = AntigravityTheme.colors
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
     val animatedAlpha by animateFloatAsState(
-        targetValue = if (isPressed) 0.65f else 1f,
+        targetValue = when {
+            isLoading -> 0.85f
+            !enabled -> 0.45f
+            isPressed -> 0.65f
+            else -> 1f
+        },
         label = "iosSwitchButtonAlpha"
     )
 
@@ -2166,22 +2270,32 @@ private fun IosSwitchButton(
             .clip(CircleShape)
             .background(colors.accentBlue)
             .clickable(
+                enabled = enabled && !isLoading,
                 interactionSource = interactionSource,
                 indication = null, // Authentic iOS touch feedback: smooth opacity fade, no Android ink ripple
                 onClick = onClick
             )
+            .defaultMinSize(minWidth = 42.dp, minHeight = 20.dp)
             .padding(horizontal = 10.dp, vertical = 3.5.dp),
         contentAlignment = Alignment.Center
     ) {
-        Text(
-            text = "切换".loc,
-            color = Color.White,
-            fontSize = 11.sp,
-            lineHeight = 13.sp,
-            fontWeight = FontWeight.SemiBold,
-            letterSpacing = (-0.2).sp,
-            style = CompactTextStyle
-        )
+        if (isLoading) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(13.dp),
+                strokeWidth = 1.8.dp,
+                color = Color.White
+            )
+        } else {
+            Text(
+                text = "切换".loc,
+                color = Color.White,
+                fontSize = 11.sp,
+                lineHeight = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                letterSpacing = (-0.2).sp,
+                style = CompactTextStyle
+            )
+        }
     }
 }
 

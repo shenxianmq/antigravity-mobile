@@ -210,14 +210,14 @@ func pairingCardCopyFor(lang string) pairingCardCopy {
 			subtitle:      "Multigravity 모바일 앱으로 아래 고해상도 QR 코드를 스캔하거나 페어링 링크를 복사해 앱에서 \"페어링 링크 붙여넣기\"를 누르세요.",
 			codeLabel:     "페어링 코드",
 			copyBtn:       "페어링 링크 복사",
-			copiedBtn:     "페어링 링크가 복사되었습니다",
+			copiedBtn:     "페어링 링크를 복사했어요",
 			copyFail:      "복사 실패 — 아래 URI를 직접 복사해 주세요",
 			portalLabel:   "전용 웹 URL (PC / 모바일 브라우저)",
 			expiresPrefix: "만료까지 ",
 			expiredBadge:  "만료됨",
-			expiredTitle:  "페어링 QR 코드가 만료되었습니다",
+			expiredTitle:  "페어링 QR 코드가 만료되었어요",
 			expiredHint:   "새 QR 코드를 생성하려면 mgy pair -open을 다시 실행하세요",
-			footer:        "로컬 mgy CLI에서 오프라인으로 생성되었습니다. 일회용 페어링 코드는 5분간 유효합니다.",
+			footer:        "로컬 mgy CLI에서 오프라인으로 생성되었어요. 일회용 페어링 코드는 5분간 유효해요.",
 		}
 	case i18n.LangPtBR:
 		return pairingCardCopy{
@@ -236,6 +236,60 @@ func pairingCardCopyFor(lang string) pairingCardCopy {
 			expiredTitle:  "QR Code de pareamento expirado",
 			expiredHint:   "Execute mgy pair -open novamente para gerar um novo QR code",
 			footer:        "Gerado offline pelo mgy CLI local. Código de uso único válido por 5 minutos.",
+		}
+	case i18n.LangRu:
+		return pairingCardCopy{
+			htmlLang:      "ru",
+			pageTitle:     "Multigravity · Мобильное сопряжение",
+			badge:         "100% локально · Офлайн-генерация",
+			heading:       "Сканируйте для сопряжения с Multigravity",
+			subtitle:      "Отсканируйте QR-код ниже в мобильном приложении Multigravity или скопируйте ссылку и выберите «Вставить ссылку сопряжения» в приложении.",
+			codeLabel:     "Код сопряжения",
+			copyBtn:       "Скопировать ссылку сопряжения",
+			copiedBtn:     "Ссылка сопряжения скопирована",
+			copyFail:      "Не удалось скопировать — скопируйте URI ниже вручную",
+			portalLabel:   "Выделенный веб-адрес (браузер ПК / телефона)",
+			expiresPrefix: "Истекает через ",
+			expiredBadge:  "Истёк",
+			expiredTitle:  "Срок действия QR-кода истёк",
+			expiredHint:   "Выполните mgy pair -open снова, чтобы получить новый QR-код",
+			footer:        "Создано офлайн локальной утилитой mgy CLI. Одноразовый код действует 5 минут.",
+		}
+	case i18n.LangEs:
+		return pairingCardCopy{
+			htmlLang:      "es",
+			pageTitle:     "Multigravity · Vinculación móvil",
+			badge:         "100% local · Generado sin conexión",
+			heading:       "Escanea para vincular Multigravity",
+			subtitle:      "Escanea el código QR de abajo con la app móvil Multigravity o copia el enlace de vinculación y pulsa \"Pegar enlace de vinculación\" en la app.",
+			codeLabel:     "Código de vinculación",
+			copyBtn:       "Copiar enlace de vinculación",
+			copiedBtn:     "Enlace de vinculación copiado",
+			copyFail:      "Error al copiar — copia el URI de abajo manualmente",
+			portalLabel:   "URL web dedicada (Navegador PC / Móvil)",
+			expiresPrefix: "Caduca en ",
+			expiredBadge:  "Caducado",
+			expiredTitle:  "Código QR de vinculación caducado",
+			expiredHint:   "Ejecuta mgy pair -open de nuevo para generar un nuevo código QR",
+			footer:        "Generado sin conexión por mgy CLI local. Código de un solo uso válido por 5 minutos.",
+		}
+	case i18n.LangDe:
+		return pairingCardCopy{
+			htmlLang:      "de",
+			pageTitle:     "Multigravity · Mobile Kopplung",
+			badge:         "100% lokal · Offline generiert",
+			heading:       "Zum Koppeln mit Multigravity scannen",
+			subtitle:      "Scanne den scharfen QR-Code unten mit der Multigravity-App oder kopiere den Kopplungslink und tippe in der App auf „Kopplungslink einfügen“.",
+			codeLabel:     "Kopplungscode",
+			copyBtn:       "Kopplungslink kopieren",
+			copiedBtn:     "Kopplungslink kopiert",
+			copyFail:      "Kopieren fehlgeschlagen — bitte die URI unten manuell kopieren",
+			portalLabel:   "Dedizierte Web-URL (PC-/Mobilbrowser)",
+			expiresPrefix: "Läuft ab in ",
+			expiredBadge:  "Abgelaufen",
+			expiredTitle:  "Kopplungs-QR-Code abgelaufen",
+			expiredHint:   "Führe mgy pair -open erneut aus, um einen neuen QR-Code zu erzeugen",
+			footer:        "Offline von der lokalen mgy CLI generiert. Einmal-Kopplungscode, 5 Minuten gültig.",
 		}
 	default:
 		return pairingCardCopy{

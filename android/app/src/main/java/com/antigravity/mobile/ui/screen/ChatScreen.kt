@@ -93,7 +93,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
@@ -238,6 +243,7 @@ fun ChatScreen(
     onCreateAutomationWithPrompt: () -> Unit = {},
     onOpenAccountQuota: (Int) -> Unit = {},
     onSwitchDraftWorkspace: () -> Unit = {},
+    onOpenSettings: (() -> Unit)? = null,
     onPrefetchTokenHistory: () -> Unit = {},
     dismissModalsTrigger: Int = 0
 ) {
@@ -309,8 +315,12 @@ fun ChatScreen(
     val permissionSlidePickerState = remember { com.antigravity.mobile.ui.components.PermissionSlidePickerState() }
     val workflowSlidePickerState = remember { com.antigravity.mobile.ui.components.WorkflowSlidePickerState() }
     val commitSlidePickerState = remember { com.antigravity.mobile.ui.components.CommitSlidePickerState() }
-    var workflowTemplates by remember { mutableStateOf(com.antigravity.mobile.ui.components.WorkflowTemplateLocalCache.load(context)) }
+    var workflowTemplates by remember { mutableStateOf(com.antigravity.mobile.ui.components.WorkflowTemplateLocalCache.cachedOrDefaults()) }
     LaunchedEffect(Unit) {
+        val cached = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            com.antigravity.mobile.ui.components.WorkflowTemplateLocalCache.load(context)
+        }
+        workflowTemplates = cached
         val apiClient = com.antigravity.mobile.data.service.ApiClient.defaultInstance
             ?: com.antigravity.mobile.data.service.ApiClient(
                 context.applicationContext,
@@ -319,7 +329,9 @@ fun ChatScreen(
         apiClient.fetchWorkflowTemplates().onSuccess { resp ->
             val partitioned = com.antigravity.mobile.data.model.WorkflowTemplateDefaults.partition(resp.templates)
             workflowTemplates = partitioned
-            com.antigravity.mobile.ui.components.WorkflowTemplateLocalCache.save(context, partitioned)
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                com.antigravity.mobile.ui.components.WorkflowTemplateLocalCache.save(context, partitioned)
+            }
         }
     }
     LaunchedEffect(modelSlidePickerState.isPresented) {
@@ -909,16 +921,20 @@ fun ChatScreen(
         }
     }
     val launchCamera: () -> Unit = {
-        try {
-            val dir = java.io.File(context.cacheDir, "camera").apply { mkdirs() }
-            val photo = java.io.File(dir, "capture_${System.currentTimeMillis()}.jpg")
-            val uri = androidx.core.content.FileProvider.getUriForFile(
-                context, "${context.packageName}.fileprovider", photo
-            )
-            pendingCameraUri = uri
-            cameraLauncher.launch(uri)
-        } catch (e: Exception) {
-            android.widget.Toast.makeText(context, "无法打开相机".loc, android.widget.Toast.LENGTH_SHORT).show()
+        coroutineScope.launch {
+            try {
+                val uri = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    val dir = java.io.File(context.applicationContext.cacheDir, "camera").apply { mkdirs() }
+                    val photo = java.io.File(dir, "capture_${System.currentTimeMillis()}.jpg")
+                    androidx.core.content.FileProvider.getUriForFile(
+                        context.applicationContext, "${context.packageName}.fileprovider", photo
+                    )
+                }
+                pendingCameraUri = uri
+                cameraLauncher.launch(uri)
+            } catch (e: Exception) {
+                android.widget.Toast.makeText(context, "无法打开相机".loc, android.widget.Toast.LENGTH_SHORT).show()
+            }
         }
     }
     // The manifest declares CAMERA, so the system camera intent requires the permission to be granted.
@@ -979,7 +995,7 @@ fun ChatScreen(
     val voicePrefs = remember { viewModel.prefs ?: com.antigravity.mobile.data.service.PreferencesManager(context.applicationContext) }
     val audioRecorder = remember { AudioRecorderManager(context.applicationContext) }
     val isRecordingAudio by audioRecorder.isRecording.collectAsState()
-    val voiceCall = remember { VoiceCallManager(context.applicationContext) }
+    val voiceCall = remember { VoiceCallManager.getInstance(context) }
     val isInVoiceCall by voiceCall.isInCall.collectAsState()
     var showVoiceTroubleshootBubble by remember { mutableStateOf(false) }
 
@@ -1169,9 +1185,11 @@ fun ChatScreen(
             if (isInVoiceCall) {
                 voiceCall.endCall()
             }
-            val success = audioRecorder.startRecording()
-            if (!success) {
-                android.widget.Toast.makeText(context, "无法启动录音".loc, android.widget.Toast.LENGTH_SHORT).show()
+            coroutineScope.launch {
+                val success = audioRecorder.startRecordingAsync()
+                if (!success) {
+                    android.widget.Toast.makeText(context, "无法启动录音".loc, android.widget.Toast.LENGTH_SHORT).show()
+                }
             }
         } else {
             android.widget.Toast.makeText(context, "需要麦克风权限以录制音频".loc, android.widget.Toast.LENGTH_SHORT).show()
@@ -1186,9 +1204,11 @@ fun ChatScreen(
             if (isInVoiceCall) {
                 voiceCall.endCall()
             }
-            val success = audioRecorder.startRecording()
-            if (!success) {
-                android.widget.Toast.makeText(context, "无法启动录音".loc, android.widget.Toast.LENGTH_SHORT).show()
+            coroutineScope.launch {
+                val success = audioRecorder.startRecordingAsync()
+                if (!success) {
+                    android.widget.Toast.makeText(context, "无法启动录音".loc, android.widget.Toast.LENGTH_SHORT).show()
+                }
             }
         } else {
             audioPermissionLauncher.launch(android.Manifest.permission.RECORD_AUDIO)
@@ -1291,8 +1311,9 @@ fun ChatScreen(
 
     DisposableEffect(Unit) {
         onDispose {
-            audioRecorder.cancelRecording()
+            audioRecorder.dispose()
             voiceCall.endCall()
+            voiceCall.onCascadeBound = null
             dictationManager.stop()
             narrationPlayer.stop()
         }
@@ -1888,36 +1909,58 @@ fun ChatScreen(
         }
     }
 
-    // Phase 5: 键盘逐帧上推时实时锁定贴底，消除“键盘先盖住消息再慢一拍补滚”的割裂感
-    val imeBottomPx = WindowInsets.ime.getBottom(LocalDensity.current)
-    var lastImeBottomPx by remember(cascadeId) { mutableIntStateOf(0) }
-    LaunchedEffect(imeBottomPx) {
-        val delta = imeBottomPx - lastImeBottomPx
-        lastImeBottomPx = imeBottomPx
-        if (delta > 0 && hasInitiallyAligned && !preserveScrollOnReturn && !hasUserInteracted && !listState.isScrollInProgress) {
-            val total = listState.layoutInfo.totalItemsCount
-            if (total > 0) {
-                isProgrammaticScrolling = true
-                try {
-                    listState.scrollToItem(total - 1, Int.MAX_VALUE)
-                } finally {
-                    isProgrammaticScrolling = false
+    // Phase 5: 将 WindowInsets.ime.getBottom 移入 snapshotFlow，避免键盘动画期间每帧触发 ChatScreen 根重组；
+    // 同时对上推 (delta > 0) 与收起回落 (delta < 0) 均做对称贴底/校准，且不与 isInputFocused 强耦合。
+    val imeInsets = WindowInsets.ime
+    val imeDensity = LocalDensity.current
+    LaunchedEffect(cascadeId) {
+        var lastImeBottomPx = imeInsets.getBottom(imeDensity)
+        var shrinkSettleJob: Job? = null
+        snapshotFlow { imeInsets.getBottom(imeDensity) }.collect { imeBottomPx ->
+            val delta = imeBottomPx - lastImeBottomPx
+            lastImeBottomPx = imeBottomPx
+            if (delta == 0) return@collect
+            if (!hasInitiallyAligned || preserveScrollOnReturn || hasUserInteracted) return@collect
+            if (delta > 0) {
+                shrinkSettleJob?.cancel()
+                if (!listState.isScrollInProgress) {
+                    val total = listState.layoutInfo.totalItemsCount
+                    if (total > 0) {
+                        isProgrammaticScrolling = true
+                        try {
+                            listState.scrollToItem(total - 1, Int.MAX_VALUE)
+                        } finally {
+                            isProgrammaticScrolling = false
+                        }
+                    }
+                }
+            } else {
+                shrinkSettleJob?.cancel()
+                shrinkSettleJob = launch {
+                    delay(if (imeBottomPx == 0) 140L else 220L)
+                    if (hasInitiallyAligned && !preserveScrollOnReturn && !hasUserInteracted && !listState.isScrollInProgress) {
+                        performAdaptiveCardScroll(resetUserInteraction = false)
+                    }
                 }
             }
         }
     }
 
-    // Phase 5: 对齐 iOS isInputFocused：输入框获焦或键盘弹出时，仅在未手动翻看历史时贴底校准
+    // Phase 5: 对齐 iOS isInputFocused：输入框获焦或键盘显隐切换时，仅在未手动翻看历史时贴底校准；
+    // 键盘收起校准与 isInputFocused 解耦，防止光标保留在输入框时收起键盘留白未校准。
+    var wasImeVisible by remember(cascadeId) { mutableStateOf(isImeVisible) }
     LaunchedEffect(isInputFocused, isImeVisible) {
+        val prevImeVisible = wasImeVisible
+        wasImeVisible = isImeVisible
         if (preserveScrollOnReturn) {
             // 从子页面返回时保持原位置，不做贴底
-        } else if (isInputFocused || isImeVisible) {
+        } else if (prevImeVisible && !isImeVisible && hasInitiallyAligned) {
+            // 键盘收起并恢复完整视口高度后，无论输入框是否仍保持焦点，都做底部对齐校准
+            delay(200)
             if (!hasUserInteracted) {
                 performAdaptiveCardScroll(resetUserInteraction = false)
             }
-        } else if (hasInitiallyAligned) {
-            // 键盘完全收起并恢复完整视口高度后，做底部对齐校准，消除悬空留白
-            delay(280)
+        } else if (isInputFocused || isImeVisible) {
             if (!hasUserInteracted) {
                 performAdaptiveCardScroll(resetUserInteraction = false)
             }
@@ -2244,26 +2287,32 @@ fun ChatScreen(
                             return@LaunchedEffect
                         }
                         if (toolsButtonBoundsInRoot.width <= 0f) return@LaunchedEffect
-                        if (!com.antigravity.mobile.data.service.DiscoveryTooltipManager.canShowChatToolsPermissionTip(
+                        val canShowInitially = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                            com.antigravity.mobile.data.service.DiscoveryTooltipManager.canShowChatToolsPermissionTip(
                                 context = context,
                                 shownModelTipThisVisit = shownModelTipThisVisit
                             )
-                        ) {
+                        }
+                        if (!canShowInitially) {
                             return@LaunchedEffect
                         }
                         kotlinx.coroutines.delay(1100L)
                         if (showPermissionMenu || showMcpSkillsSheet || showAttachmentSheet || isOverviewHubExpanded || isInputExpanded || uiState.pendingInteraction != null || isReadOnlySubagent) {
                             return@LaunchedEffect
                         }
-                        if (com.antigravity.mobile.data.service.DiscoveryTooltipManager.canShowChatToolsPermissionTip(
+                        val canShowNow = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                            com.antigravity.mobile.data.service.DiscoveryTooltipManager.canShowChatToolsPermissionTip(
                                 context = context,
                                 shownModelTipThisVisit = shownModelTipThisVisit
                             )
-                        ) {
-                            com.antigravity.mobile.data.service.DiscoveryTooltipManager.markChatToolsPermissionTipSeen(
-                                context = context,
-                                markSessionShown = true
-                            )
+                        }
+                        if (canShowNow) {
+                            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                com.antigravity.mobile.data.service.DiscoveryTooltipManager.markChatToolsPermissionTipSeen(
+                                    context = context,
+                                    markSessionShown = true
+                                )
+                            }
                             showToolsPermissionTip = true
                             kotlinx.coroutines.delay(5500L)
                             showToolsPermissionTip = false
@@ -2953,10 +3002,109 @@ fun ChatScreen(
                             val topFloatingClearance = if (
                                 useFloatingOverviewHub && (uiState.runningTasks.isNotEmpty() || uiState.subagents.any { it.isRunning } || uiState.swarmBrief?.active == true)
                             ) 46.dp else 8.dp
+                            val tsDensity = LocalDensity.current
+                            val tsMaxRevealPx = remember(tsDensity) { with(tsDensity) { 58.dp.toPx() } }
+                            val tsOverscrollCapPx = remember(tsDensity) { with(tsDensity) { 6.dp.toPx() } }
+                            val tsOverscrollDecayPx = remember(tsDensity) { with(tsDensity) { 28.dp.toPx() } }
+                            val tsLeftEdgeGuardPx = remember(tsDensity) { with(tsDensity) { 44.dp.toPx() } }
+                            val tsRightEdgeGuardPx = remember(tsDensity) { with(tsDensity) { 36.dp.toPx() } }
+                            val tsTouchSlopPx = remember(tsDensity) { with(tsDensity) { 10.dp.toPx() } }
+                            val tsRevealPxState = remember { mutableFloatStateOf(0f) }
+                            var tsSpringJob by remember { mutableStateOf<Job?>(null) }
+                            LaunchedEffect(cascadeId) {
+                                tsSpringJob?.cancel()
+                                tsSpringJob = null
+                                tsRevealPxState.floatValue = 0f
+                            }
+                            val sharedTSMap = remember(sharedPrefixMessages) {
+                                buildMessageTimestampDecorations(sharedPrefixMessages)
+                            }
+                            val branchTSMap = remember(branchOnlyMessages) {
+                                buildMessageTimestampDecorations(branchOnlyMessages)
+                            }
                             LazyColumn(
                                 state = listState,
                                 modifier = Modifier
                                     .fillMaxSize()
+                                    .pointerInput(cascadeId, tsMaxRevealPx, tsLeftEdgeGuardPx, tsRightEdgeGuardPx) {
+                                        awaitEachGesture {
+                                            val down = awaitFirstDown(requireUnconsumed = false)
+                                            // Protect both left and right system Predictive Back edges and active vertical flings.
+                                            if (down.position.x < tsLeftEdgeGuardPx ||
+                                                down.position.x > (size.width - tsRightEdgeGuardPx) ||
+                                                listState.isScrollInProgress
+                                            ) {
+                                                return@awaitEachGesture
+                                            }
+                                            var totalDx = 0f
+                                            var totalDy = 0f
+                                            var axisDecided = 0 // 0=none, 1=horizontal-left, -1=other
+                                            try {
+                                                while (true) {
+                                                    // Before locking horizontal drag, inspect Main pass so child horizontal
+                                                    // scrollers (code blocks, tables) & vertical scroll claim first; once locked,
+                                                    // intercept on Initial pass so vertical LazyColumn jitter cannot bleed through.
+                                                    val pass = if (axisDecided == 1) {
+                                                        androidx.compose.ui.input.pointer.PointerEventPass.Initial
+                                                    } else {
+                                                        androidx.compose.ui.input.pointer.PointerEventPass.Main
+                                                    }
+                                                    val event = awaitPointerEvent(pass)
+                                                    val change = event.changes.firstOrNull { it.id == down.id }
+                                                        ?: event.changes.firstOrNull()
+                                                        ?: break
+                                                    if (!change.pressed) {
+                                                        break
+                                                    }
+                                                    if (axisDecided != 1 && (change.isConsumed || listState.isScrollInProgress)) {
+                                                        axisDecided = -1
+                                                        break
+                                                    }
+                                                    val delta = change.positionChange()
+                                                    totalDx += delta.x
+                                                    totalDy += delta.y
+                                                    if (axisDecided == 0) {
+                                                        val absX = kotlin.math.abs(totalDx)
+                                                        val absY = kotlin.math.abs(totalDy)
+                                                        if (absX > tsTouchSlopPx || absY > tsTouchSlopPx) {
+                                                            if (totalDx < -tsTouchSlopPx && absX > absY * 1.4f) {
+                                                                axisDecided = 1
+                                                                tsSpringJob?.cancel()
+                                                            } else {
+                                                                axisDecided = -1
+                                                                break
+                                                            }
+                                                        }
+                                                    }
+                                                    if (axisDecided == 1) {
+                                                        change.consume()
+                                                        val raw = (-totalDx).coerceAtLeast(0f)
+                                                        tsRevealPxState.floatValue = if (raw <= tsMaxRevealPx) {
+                                                            raw
+                                                        } else {
+                                                            tsMaxRevealPx + tsOverscrollCapPx * (1f - kotlin.math.exp(-((raw - tsMaxRevealPx) / tsOverscrollDecayPx).toDouble()).toFloat())
+                                                        }
+                                                    }
+                                                }
+                                            } finally {
+                                                if (axisDecided == 1 && tsRevealPxState.floatValue > 0.5f) {
+                                                    val startVal = tsRevealPxState.floatValue
+                                                    tsSpringJob?.cancel()
+                                                    tsSpringJob = coroutineScope.launch {
+                                                        Animatable(startVal).animateTo(
+                                                            targetValue = 0f,
+                                                            animationSpec = spring(
+                                                                dampingRatio = 0.85f,
+                                                                stiffness = Spring.StiffnessMediumLow
+                                                            )
+                                                        ) {
+                                                            tsRevealPxState.floatValue = value
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
                                     .nestedScroll(userScrollInterruptConnection)
                                     .alpha(listJumpAlpha),
                                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = topFloatingClearance, bottom = 8.dp),
@@ -3038,28 +3186,48 @@ fun ChatScreen(
                                         sharedPrefixMessages,
                                         key = { "shared_${if (it.id.isNotBlank()) it.id else "${it.timestamp}_${it.role}_${it.stepIndex ?: 0}"}" }
                                     ) { sharedMsg ->
-                                        Box(modifier = Modifier.fillMaxWidth().alpha(0.82f)) {
-                                            MessageBubble(
-                                                message = sharedMsg,
-                                                isActiveToolBatch = false,
-                                                isActivePlan = false,
-                                                isScheduledTaskPrompt = uiState.isScheduledTaskPromptMessage(sharedMsg),
-                                                onPlanClick = stableOnPlanClick,
-                                                urlResolver = stableUrlResolver,
-                                                onImageClick = stableOnImageClick,
-                                                onImageGroupClick = stableOnImageGroupClick,
-                                                onSubagentClick = openSubagent,
-                                                onStopWorkflow = stableOnStopWorkflow,
-                                                onSelectWorkflowSubagent = stableOnSelectWorkflowSubagent,
-                                                onForkClick = stableOnForkClick,
-                                                onNarrateClick = stableOnNarrateClick,
-                                                onAskBtwClick = stableOnAskBtwClick,
-                                                onCompactClick = stableOnCompactClick,
-                                                onStartNewSessionClick = onStartNewSession,
-                                                onUndoClick = null,
-                                                onExportMarkdownClick = stableOnExportMarkdownClick,
-                                                shareContextProvider = stableShareContextProvider
-                                            )
+                                        val sharedTS = sharedTSMap[sharedMsg.id]
+                                        Column(modifier = Modifier.fillMaxWidth().alpha(0.82f)) {
+                                            sharedTS?.divider?.let { divText ->
+                                                MessageTimeDividerPill(text = divText)
+                                            }
+                                            MessageTimestampSwipeRow(
+                                                revealPxProvider = { tsRevealPxState.floatValue },
+                                                maxRevealPx = tsMaxRevealPx,
+                                                timeText = if (sharedMsg.isUser || sharedMsg.isAgent) {
+                                                    com.antigravity.mobile.data.model.MessageTimestampFormatter.railTimeLabel(sharedMsg.timestamp)
+                                                } else null,
+                                                durationText = if (sharedMsg.isAgent) {
+                                                    com.antigravity.mobile.data.model.MessageTimestampFormatter.durationLabel(
+                                                        sharedMsg.durationMs,
+                                                        sharedMsg.timestamp,
+                                                        sharedTS?.prevTimestamp
+                                                    )
+                                                } else null
+                                            ) {
+                                                MessageBubble(
+                                                    message = sharedMsg,
+                                                    isActiveToolBatch = false,
+                                                    isActivePlan = false,
+                                                    isScheduledTaskPrompt = uiState.isScheduledTaskPromptMessage(sharedMsg),
+                                                    previousTimestamp = sharedTS?.prevTimestamp,
+                                                    onPlanClick = stableOnPlanClick,
+                                                    urlResolver = stableUrlResolver,
+                                                    onImageClick = stableOnImageClick,
+                                                    onImageGroupClick = stableOnImageGroupClick,
+                                                    onSubagentClick = openSubagent,
+                                                    onStopWorkflow = stableOnStopWorkflow,
+                                                    onSelectWorkflowSubagent = stableOnSelectWorkflowSubagent,
+                                                    onForkClick = stableOnForkClick,
+                                                    onNarrateClick = stableOnNarrateClick,
+                                                    onAskBtwClick = stableOnAskBtwClick,
+                                                    onCompactClick = stableOnCompactClick,
+                                                    onStartNewSessionClick = onStartNewSession,
+                                                    onUndoClick = null,
+                                                    onExportMarkdownClick = stableOnExportMarkdownClick,
+                                                    shareContextProvider = stableShareContextProvider
+                                                )
+                                            }
                                         }
                                     }
                                     item(key = "branch_fork_divider") {
@@ -3108,10 +3276,17 @@ fun ChatScreen(
                                 ) { rawMsg ->
                                     val groupedSubagents = subagentGroupByHeadId.first[rawMsg.id]
                                     if (groupedSubagents != null) {
-                                        SubagentGroupInlineCard(
-                                            items = groupedSubagents,
-                                            onClick = openSubagent
-                                        )
+                                        MessageTimestampSwipeRow(
+                                            revealPxProvider = { tsRevealPxState.floatValue },
+                                            maxRevealPx = tsMaxRevealPx,
+                                            timeText = null,
+                                            durationText = null
+                                        ) {
+                                            SubagentGroupInlineCard(
+                                                items = groupedSubagents,
+                                                onClick = openSubagent
+                                            )
+                                        }
                                         return@items
                                     }
                                     val isLastAgentStreaming = uiState.isRunning && rawMsg.isAgent && rawMsg.id == uiState.messages.lastOrNull()?.id
@@ -3151,6 +3326,17 @@ fun ChatScreen(
                                     )
                                     val attachedSides = sideQuestionsByMessageId[rawMsg.id].orEmpty()
                                     val allowInsertParent = branchOrigin != null && branchOrigin.parentCascadeId.isNotBlank() && rawMsg.isAgent
+                                    val tsInfo = branchTSMap[rawMsg.id]
+                                    val railTime = if (rawMsg.isUser || rawMsg.isAgent) {
+                                        com.antigravity.mobile.data.model.MessageTimestampFormatter.railTimeLabel(rawMsg.timestamp)
+                                    } else null
+                                    val railDuration = if (rawMsg.isAgent && !isLastAgentStreaming) {
+                                        com.antigravity.mobile.data.model.MessageTimestampFormatter.durationLabel(
+                                            rawMsg.durationMs,
+                                            rawMsg.timestamp,
+                                            tsInfo?.prevTimestamp
+                                        )
+                                    } else null
                                     Column(
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -3170,35 +3356,53 @@ fun ChatScreen(
                                                 }
                                             )
                                     ) {
-                                        MessageBubble(
-                                            message = msg,
-                                            isActiveToolBatch = isStreamingOrRunning && rawMsg.id == lastMsg?.id,
-                                            isActivePlan = rawMsg.id == activePlanId,
-                                            isStreaming = isLastAgentStreaming,
-                                            isScheduledTaskPrompt = uiState.isScheduledTaskPromptMessage(rawMsg),
-                                            deliveryStatus = uiState.deliveryStatusFor(rawMsg),
-                                            onPlanClick = stableOnPlanClick,
-                                            urlResolver = stableUrlResolver,
-                                            onImageClick = stableOnImageClick,
-                                            onImageGroupClick = stableOnImageGroupClick,
-                                            onSubagentClick = openSubagent,
-                                            onStopWorkflow = stableOnStopWorkflow,
-                                            onSelectWorkflowSubagent = stableOnSelectWorkflowSubagent,
-                                            onForkClick = stableOnForkClick,
-                                            onNarrateClick = stableOnNarrateClick,
-                                            onAskBtwClick = stableOnAskBtwClick,
-                                            onInsertToParentClick = if (allowInsertParent) stableOnInsertToParent else null,
-                                            onCompactClick = stableOnCompactClick,
-                                            onStartNewSessionClick = onStartNewSession,
-                                            onUndoClick = stableOnUndoClick,
-                                            onExportMarkdownClick = stableOnExportMarkdownClick,
-                                            shareContextProvider = stableShareContextProvider
-                                        )
-                                        if (attachedSides.isNotEmpty()) {
-                                            SideQuestionInlineCardsSection(
-                                                items = attachedSides,
-                                                onOpen = stableOnOpenBranch
+                                        tsInfo?.divider?.let { divText ->
+                                            MessageTimeDividerPill(text = divText)
+                                        }
+                                        MessageTimestampSwipeRow(
+                                            revealPxProvider = { tsRevealPxState.floatValue },
+                                            maxRevealPx = tsMaxRevealPx,
+                                            timeText = railTime,
+                                            durationText = railDuration
+                                        ) {
+                                            MessageBubble(
+                                                message = msg,
+                                                isActiveToolBatch = isStreamingOrRunning && rawMsg.id == lastMsg?.id,
+                                                isActivePlan = rawMsg.id == activePlanId,
+                                                isStreaming = isLastAgentStreaming,
+                                                isScheduledTaskPrompt = uiState.isScheduledTaskPromptMessage(rawMsg),
+                                                deliveryStatus = uiState.deliveryStatusFor(rawMsg),
+                                                previousTimestamp = tsInfo?.prevTimestamp,
+                                                onPlanClick = stableOnPlanClick,
+                                                urlResolver = stableUrlResolver,
+                                                onImageClick = stableOnImageClick,
+                                                onImageGroupClick = stableOnImageGroupClick,
+                                                onSubagentClick = openSubagent,
+                                                onStopWorkflow = stableOnStopWorkflow,
+                                                onSelectWorkflowSubagent = stableOnSelectWorkflowSubagent,
+                                                onForkClick = stableOnForkClick,
+                                                onNarrateClick = stableOnNarrateClick,
+                                                onAskBtwClick = stableOnAskBtwClick,
+                                                onInsertToParentClick = if (allowInsertParent) stableOnInsertToParent else null,
+                                                onCompactClick = stableOnCompactClick,
+                                                onStartNewSessionClick = onStartNewSession,
+                                                onUndoClick = stableOnUndoClick,
+                                                onExportMarkdownClick = stableOnExportMarkdownClick,
+                                                shareContextProvider = stableShareContextProvider
                                             )
+                                        }
+                                        if (attachedSides.isNotEmpty()) {
+                                            MessageTimestampSwipeRow(
+                                                revealPxProvider = { tsRevealPxState.floatValue },
+                                                maxRevealPx = tsMaxRevealPx,
+                                                timeText = null,
+                                                durationText = null
+                                            ) {
+                                                SideQuestionInlineCardsSection(
+                                                    items = attachedSides,
+                                                    onOpen = stableOnOpenBranch
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -3206,10 +3410,18 @@ fun ChatScreen(
                                 // Active Thinking Animation Card
                                 if (shouldShowThinkingBubble) {
                                     item(key = "agent_thinking_bubble") {
-                                        AgentThinkingBubble(
-                                            focusText = uiState.activeFocus,
-                                            startedAt = uiState.activeFocusStartedAt
-                                        )
+                                        MessageTimestampSwipeRow(
+                                            revealPxProvider = { tsRevealPxState.floatValue },
+                                            maxRevealPx = tsMaxRevealPx,
+                                            offsetFactor = 28f / 58f,
+                                            timeText = null,
+                                            durationText = null
+                                        ) {
+                                            AgentThinkingBubble(
+                                                focusText = uiState.activeFocus,
+                                                startedAt = uiState.activeFocusStartedAt
+                                            )
+                                        }
                                     }
                                 }
 
@@ -3660,9 +3872,11 @@ fun ChatScreen(
                                 audioRecorder.cancelRecording()
                             },
                             onDone = {
-                                val uri = audioRecorder.stopRecording()
-                                if (uri != null) {
-                                    viewModel.addAttachmentsFromUris(context, listOf(uri))
+                                coroutineScope.launch {
+                                    val uri = audioRecorder.stopRecordingAsync()
+                                    if (uri != null) {
+                                        viewModel.addAttachmentsFromUris(context, listOf(uri))
+                                    }
                                 }
                             },
                             modifier = Modifier.fillMaxWidth()
@@ -3857,7 +4071,7 @@ fun ChatScreen(
                             .padding(top = if (isFloatingCard) 8.dp else 4.dp, bottom = if (isFloatingCard) 10.dp else 12.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        // Quick Action Chips (including inline multi-line Suggested Reply bubble: tap to fill, hold 1s to send)
+                        // Quick Action Chips (including inline multi-line Suggested Reply bubble: tap to fill, hold 1.2s to send)
                         val isActivelyRunningForSuggestions = uiState.isRunning || uiState.isAwaitingResponse || uiState.runningTasks.hasBlockingTasks
                         val visibleSuggestions = if (
                             uiState.suggestedResponses.isNotEmpty() &&
@@ -3994,6 +4208,24 @@ fun ChatScreen(
                                 !isInputExpanded,
                             onLongPressTipShown = {
                                 shownModelTipThisVisit = true
+                            },
+                            allowFavoriteModelsTip = uiState.parentConversationId.isNullOrBlank() &&
+                                !voicePrefs.isDemoMode &&
+                                uiState.pendingInteraction == null &&
+                                !showAttachmentSheet &&
+                                !isOverviewHubExpanded &&
+                                !showPermissionMenu &&
+                                !showMcpSkillsSheet &&
+                                !isInputExpanded,
+                            shownModelTipThisVisit = shownModelTipThisVisit,
+                            onFavoriteModelsTipShown = {
+                                shownModelTipThisVisit = true
+                            },
+                            onOpenFavoriteModelSettings = onOpenSettings?.let { open ->
+                                {
+                                    dismissKeyboard()
+                                    open()
+                                }
                             },
                             modifier = Modifier.onGloballyPositioned { coords ->
                                 val pos = coords.positionInRoot()
@@ -5978,5 +6210,137 @@ fun AntigravityVoiceIcon(
             close()
         }
         drawPath(star, tint)
+    }
+}
+
+private data class MessageTimestampDecoration(
+    val divider: String?,
+    val prevTimestamp: String?
+)
+
+private fun buildMessageTimestampDecorations(
+    messages: List<com.antigravity.mobile.data.model.GatewayMessageItem>
+): Map<String, MessageTimestampDecoration> {
+    if (messages.isEmpty()) return emptyMap()
+    val result = HashMap<String, MessageTimestampDecoration>(messages.size)
+    val now = java.time.ZonedDateTime.now()
+    var prevZoned: java.time.ZonedDateTime? = null
+    var prevIso: String? = null
+    for (msg in messages) {
+        if (!msg.isUser && !msg.isAgent) continue
+        val zoned = com.antigravity.mobile.data.model.MessageTimestampFormatter.parseZoned(msg.timestamp) ?: continue
+        val divider = com.antigravity.mobile.data.model.MessageTimestampFormatter.dividerLabel(zoned, prevZoned, now)
+        result[msg.id] = MessageTimestampDecoration(divider = divider, prevTimestamp = prevIso)
+        prevZoned = zoned
+        prevIso = msg.timestamp
+    }
+    return result
+}
+
+@Composable
+private fun MessageTimeDividerPill(text: String) {
+    val colors = AntigravityTheme.colors
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 8.dp, bottom = 2.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = text,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Medium,
+            color = colors.textSecondary.copy(alpha = 0.85f),
+            style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
+            modifier = Modifier
+                .clip(CircleShape)
+                .background(colors.textPrimary.copy(alpha = 0.055f))
+                .padding(horizontal = 9.dp, vertical = 2.5.dp)
+        )
+    }
+}
+
+/**
+ * Pure-GPU left-swipe timestamp reveal wrapper: reads [revealPxProvider] ONLY inside `graphicsLayer`,
+ * keeping 120Hz drags and spring returns completely free of Compose recomposition.
+ * Always translates [content] (including Todolist StepPlan cards, tool batches, subagents, workflows,
+ * and thinking indicators) so the entire conversation stream moves cohesively; renders the compact
+ * trailing timestamp rail only when [timeText] is present.
+ */
+@Composable
+private fun MessageTimestampSwipeRow(
+    revealPxProvider: () -> Float,
+    maxRevealPx: Float,
+    offsetFactor: Float = 1f,
+    timeText: String?,
+    durationText: String?,
+    content: @Composable () -> Unit
+) {
+    if (timeText.isNullOrBlank()) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .graphicsLayer {
+                    translationX = -revealPxProvider() * offsetFactor
+                }
+        ) {
+            content()
+        }
+        return
+    }
+    val colors = AntigravityTheme.colors
+    val density = LocalDensity.current
+    val slideInPx = remember(density) { with(density) { 14.dp.toPx() } }
+    val railEdgeShiftPx = remember(density) { with(density) { 6.dp.toPx() } }
+    val fadeStartPx = remember(density) { with(density) { 8.dp.toPx() } }
+    val fadeSpanPx = remember(density, maxRevealPx) { (maxRevealPx - fadeStartPx - with(density) { 10.dp.toPx() }).coerceAtLeast(1f) }
+    val railFontScaleFactor = if (density.fontScale > 1.15f) 1.15f / density.fontScale else 1f
+
+    Box(modifier = Modifier.fillMaxWidth()) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .graphicsLayer {
+                    translationX = -revealPxProvider() * offsetFactor
+                }
+        ) {
+            content()
+        }
+        val railFontScaleFactor = if (density.fontScale > 1.15f) 1.15f / density.fontScale else 1f
+        Column(
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(bottom = 8.dp)
+                .width(56.dp)
+                .graphicsLayer {
+                    val drag = revealPxProvider()
+                    val progress = ((drag - fadeStartPx) / fadeSpanPx).coerceIn(0f, 1f)
+                    alpha = progress
+                    translationX = railEdgeShiftPx + (1f - progress) * slideInPx
+                },
+            horizontalAlignment = Alignment.End
+        ) {
+            Text(
+                text = timeText,
+                fontSize = (10.5f * railFontScaleFactor).sp,
+                fontWeight = FontWeight.Medium,
+                color = colors.textSecondary,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+                style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum")
+            )
+            if (!durationText.isNullOrBlank()) {
+                Text(
+                    text = durationText,
+                    fontSize = (9.5f * railFontScaleFactor).sp,
+                    color = colors.textSecondary.copy(alpha = 0.78f),
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
+                    style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum")
+                )
+            }
+        }
     }
 }

@@ -1,6 +1,64 @@
 import SwiftUI
 import PhotosUI
 import AVFoundation
+import CryptoKit
+import ImageIO
+
+private final class DraftImageThumbnailCache: @unchecked Sendable {
+    static let shared = DraftImageThumbnailCache()
+    private let cache = NSCache<NSString, UIImage>()
+
+    private init() {
+        cache.countLimit = 48
+        cache.totalCostLimit = 24 * 1024 * 1024
+    }
+
+    private static func fastFingerprint(for data: Data) -> String {
+        let count = data.count
+        var hasher = SHA256()
+        var countLE = UInt64(count).littleEndian
+        withUnsafeBytes(of: &countLE) { hasher.update(bufferPointer: $0) }
+        if count <= 16_384 {
+            hasher.update(data: data)
+        } else {
+            let chunk = 4_096
+            let mid = max(0, (count - chunk) / 2)
+            hasher.update(data: data.prefix(chunk))
+            hasher.update(data: data.subdata(in: mid..<(mid + chunk)))
+            hasher.update(data: data.suffix(chunk))
+        }
+        return hasher.finalize().prefix(8).map { String(format: "%02x", $0) }.joined()
+    }
+
+    func thumbnail(for data: Data, maxPixelSize: Int) -> UIImage? {
+        let prefix = Self.fastFingerprint(for: data)
+        let key = "\(prefix):\(data.count):\(maxPixelSize)" as NSString
+        if let hit = cache.object(forKey: key) {
+            return hit
+        }
+        let decoded: UIImage?
+        if let src = CGImageSourceCreateWithData(data as CFData, nil) {
+            let options: [CFString: Any] = [
+                kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceShouldCacheImmediately: true
+            ]
+            if let cgImg = CGImageSourceCreateThumbnailAtIndex(src, 0, options as CFDictionary) {
+                decoded = UIImage(cgImage: cgImg)
+            } else {
+                decoded = UIImage(data: data)
+            }
+        } else {
+            decoded = UIImage(data: data)
+        }
+        if let decoded {
+            let cost = Int(decoded.size.width * decoded.size.height * decoded.scale * decoded.scale * 4)
+            cache.setObject(decoded, forKey: key, cost: max(1, cost))
+        }
+        return decoded
+    }
+}
 
 extension ChatView {
     /// 悬浮在输入栏顶部横线上方、覆盖在会话界面底部的斜杠命令/技能选择气泡弹窗
@@ -170,7 +228,7 @@ extension ChatView {
                         .transition(.scale(scale: 0.9).combined(with: .opacity))
                     }
 
-                    // 1b. 建议回复气泡（短按填入输入框，长按 1.5 秒带进度条防呆直发；优先单行向右延伸挤出模型胶囊，占满可视宽度后再折行）
+                    // 1b. 建议回复气泡（短按填入输入框，长按 1.2 秒带进度条防呆直发；优先单行向右延伸挤出模型胶囊，占满可视宽度后再折行）
                     ChatSuggestedReplyChipsHost(
                         viewModel: viewModel,
                         isInputFocused: $isInputFocused,
@@ -200,6 +258,7 @@ extension ChatView {
                         },
                         onChipInteracted: {
                             dismissModelLongPressTip()
+                            dismissFavoriteModelsTip()
                         },
                         onLongPressUsed: {
                             markModelLongPressTipSeen()
@@ -344,7 +403,7 @@ extension ChatView {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 10) {
                         ForEach(Array(viewModel.selectedImageData.enumerated()), id: \.offset) { index, data in
-                            if let uiImage = UIImage(data: data) {
+                            if let uiImage = DraftImageThumbnailCache.shared.thumbnail(for: data, maxPixelSize: 156) {
                                 ZStack(alignment: .topTrailing) {
                                     Button {
                                         isInputFocused = false
@@ -506,7 +565,7 @@ extension ChatView {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 10) {
                             ForEach(Array(viewModel.selectedImageData.enumerated()), id: \.offset) { index, data in
-                                if let uiImage = UIImage(data: data) {
+                                if let uiImage = DraftImageThumbnailCache.shared.thumbnail(for: data, maxPixelSize: 204) {
                                     ZStack(alignment: .topTrailing) {
                                         Button {
                                             isInputFocused = false
@@ -678,6 +737,7 @@ extension ChatView {
                                 },
                                 onChipInteracted: {
                                     dismissModelLongPressTip()
+                                    dismissFavoriteModelsTip()
                                 },
                                 onLongPressUsed: {
                                     markModelLongPressTipSeen()
@@ -972,7 +1032,7 @@ private struct ChatFloatingSlashPopupHost: View {
 
 private struct ChatComposerActionButton: View {
     @Bindable var viewModel: ChatViewModel
-    @ObservedObject var voiceCall: VoiceCallManager
+    var voiceCall: VoiceCallManager
     let dictationManager: AudioDictationManager
     let compact: Bool
     let hasSendableDraft: Bool
@@ -1283,7 +1343,7 @@ private struct ChatContextualTopStripHost: View {
 
 private struct ChatComposerBottomTrailingCluster: View {
     @Bindable var viewModel: ChatViewModel
-    @ObservedObject var voiceCall: VoiceCallManager
+    var voiceCall: VoiceCallManager
     let dictationManager: AudioDictationManager
     let onSend: () -> Void
     let onCancel: () -> Void
@@ -1416,7 +1476,7 @@ private enum ChatComposerTypingDetector {
 /// 独立为子 View 以隔离 viewModel.inputText 的 @Observable 订阅，避免打字时重绘整个 ChatView.body。
 private struct ChatClassicInputTextAndSendRow: View {
     @Bindable var viewModel: ChatViewModel
-    @ObservedObject var voiceCall: VoiceCallManager
+    var voiceCall: VoiceCallManager
     let dictationManager: AudioDictationManager
     @Binding var isInputFocused: Bool
     @Binding var isInputExpanded: Bool
@@ -1679,7 +1739,7 @@ private struct ChatExpandedAttachmentStrip: View {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 8) {
                             ForEach(Array(viewModel.selectedImageData.enumerated()), id: \.offset) { index, data in
-                                if let uiImage = UIImage(data: data) {
+                                if let uiImage = DraftImageThumbnailCache.shared.thumbnail(for: data, maxPixelSize: 162) {
                                     ZStack(alignment: .topTrailing) {
                                         Button {
                                             onPreviewImageAt(index)
@@ -1766,7 +1826,7 @@ private struct ChatExpandedAttachmentStrip: View {
 private struct ChatExpandedComposerOverlay: View {
     @Environment(\.colorScheme) private var colorScheme
     @Bindable var viewModel: ChatViewModel
-    @ObservedObject var voiceCall: VoiceCallManager
+    var voiceCall: VoiceCallManager
     let dictationManager: AudioDictationManager
     @Binding var isInputFocused: Bool
     @Binding var isInputExpanded: Bool
@@ -2164,7 +2224,7 @@ private struct ChatExpandedComposerOverlay: View {
     private static func localizedVariantShortLabel(_ variant: ModelVariant) -> String {
         let lang = AppUILanguage.current
         if let rank = variant.effortRank {
-            if lang == .en {
+            if !lang.usesIdeographicComma {
                 return rank.shortLabel
             }
             switch rank {
@@ -2176,10 +2236,32 @@ private struct ChatExpandedComposerOverlay: View {
         }
         let raw = variant.label.trimmingCharacters(in: .whitespacesAndNewlines)
         if raw.isEmpty || raw.lowercased() == "default" {
-            return lang == .en ? "Select" : (lang == .ja ? "選択" : "选择")
+            switch lang {
+            case .zhHans: return "选择"
+            case .zhHant: return "選擇"
+            case .ja: return "選択"
+            case .vi: return "Chọn"
+            case .ko: return "선택"
+            case .ptBR: return "Escolher"
+            case .ru: return "Выбрать"
+            case .es: return "Elegir"
+            case .de: return "Wählen"
+            case .tr: return "Seç"
+            case .en: return "Select"
+            }
         }
         if raw.lowercased() == "thinking" || raw.lowercased() == "think" {
-            return lang == .en ? "Think" : "思考"
+            switch lang {
+            case .zhHans, .zhHant, .ja: return "思考"
+            case .vi: return "Suy luận"
+            case .ko: return "추론"
+            case .ptBR: return "Raciocínio"
+            case .ru: return "Думать"
+            case .es: return "Pensar"
+            case .de: return "Denken"
+            case .tr: return "Düşün"
+            case .en: return "Think"
+            }
         }
         return raw
     }
@@ -2495,7 +2577,7 @@ private struct ChatSuggestedReplyChipsHost: View {
 }
 
 /// 建议回复气泡按钮：优先沿首行向右延伸（可把模型胶囊挤出可视区），占满整行后再折成多行完整展示，右上角带小叉；
-/// 短按填入输入框，长按 1.5 秒配合实时进度条防呆确认后直接发送，提前松手自动取消。
+/// 短按填入输入框，长按 1.2 秒配合实时进度条防呆确认后直接发送，提前松手自动取消。
 private struct SuggestedReplyChipView: View {
     let text: String
     let isPredicted: Bool
@@ -2509,9 +2591,9 @@ private struct SuggestedReplyChipView: View {
     @State private var holdProgress: CGFloat = 0
     @State private var holdGraceTask: Task<Void, Never>? = nil
 
-    private static let totalHoldDuration: Double = 1.5
+    private static let totalHoldDuration: Double = 1.2
     private static let visualGraceDelay: Double = 0.18
-    private static let fillAnimationDuration: Double = 1.32 // 0.18 + 1.32 = 1.50s
+    private static let fillAnimationDuration: Double = 1.02 // 0.18 + 1.02 = 1.20s
 
     private func resetHoldVisuals(animated: Bool) {
         holdGraceTask?.cancel()
@@ -2637,7 +2719,7 @@ private struct SuggestedReplyChipView: View {
         .accessibilityElement(children: .ignore)
         .accessibilityAddTraits(.isButton)
         .accessibilityLabel(text)
-        .accessibilityHint(String(localized: "轻点填入输入框，长按 1.5 秒直接发送"))
+        .accessibilityHint(String(localized: "轻点填入输入框，长按 1.2 秒直接发送"))
         .accessibilityAction(named: String(localized: "填入输入框")) {
             onTapFill()
         }

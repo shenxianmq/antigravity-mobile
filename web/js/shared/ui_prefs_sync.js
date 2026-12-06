@@ -16,7 +16,7 @@
     showToolDetails: true,
     showRunningTasksExpanded: true,
     showAlwaysContextMeter: true,
-    newChatLaunchpadEnabled: true,
+    newChatLaunchpadEnabled: false,
     weeklyPaceCursor: true,
     modelPickerQuotaEnabled: true,
     modelPickerQuotaWindow: "5h",
@@ -59,6 +59,9 @@
     if (low === "vi" || low.startsWith("vi-")) return "vi";
     if (low === "ko" || low.startsWith("ko-")) return "ko";
     if (low === "pt" || low.startsWith("pt-")) return "pt-BR";
+    if (low === "ru" || low.startsWith("ru-")) return "ru";
+    if (low === "es" || low.startsWith("es-")) return "es";
+    if (low === "de" || low.startsWith("de-")) return "de";
     return "system";
   }
 
@@ -84,7 +87,7 @@
       showToolDetails: get("mgy_show_tool_details") !== "0",
       showRunningTasksExpanded: get("mgy_show_running_tasks_expanded") !== "0",
       showAlwaysContextMeter: get("mgy_show_always_context_meter") !== "0",
-      newChatLaunchpadEnabled: get("agy_new_chat_launchpad") !== "false",
+      newChatLaunchpadEnabled: get("agy_new_chat_launchpad") === "true",
       weeklyPaceCursor: get("mgy.weeklyPaceCursorEnabled") !== "0",
       modelPickerQuotaEnabled: get("mgy.modelPickerQuotaEnabled") !== "0",
       modelPickerQuotaWindow: normalizeQuotaWindow(get("mgy.modelPickerQuotaWeekly") === "1" ? "weekly" : "5h"),

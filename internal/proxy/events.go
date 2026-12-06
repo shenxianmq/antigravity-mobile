@@ -91,6 +91,10 @@ type eventsFrame struct {
 	BgTaskSig      string                 `json:"bgTaskSig,omitempty"` // short hash of active background tasks on beat/changed/summaries_delta frames
 	SummariesDelta *SummariesDeltaPayload `json:"summariesDelta,omitempty"`
 	Account        *AccountEventPayload   `json:"account,omitempty"`
+	OrderRev       uint64                 `json:"orderRev,omitempty"`
+	UIPrefsRev     uint64                 `json:"uiPrefsRev,omitempty"`
+	DraftsRev      uint64                 `json:"draftsRev,omitempty"`
+	AccountEpoch   uint64                 `json:"accountEpoch,omitempty"`
 }
 
 // desktopState reports whether the desktop language_server is reachable: "ok", "down" or "unknown"
@@ -138,6 +142,16 @@ type eventsHub struct {
 	hasLastKnownSig bool
 	cancel          context.CancelFunc
 	nudge           chan struct{}
+	orderRev        uint64
+	uiPrefsRev      uint64
+	draftsRev       uint64
+	accountEpoch    uint64
+}
+
+func (h *eventsHub) watermarks() (rev, orderRev, uiPrefsRev, draftsRev, accountEpoch uint64) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.rev, h.orderRev, h.uiPrefsRev, h.draftsRev, h.accountEpoch
 }
 
 func (h *eventsHub) currentRev() uint64 {
@@ -301,6 +315,13 @@ func (h *eventsHub) publishSummariesDeltas(rev uint64, fullDelta *SummariesDelta
 func (h *eventsHub) broadcastAccountEvent(typ string, payload AccountEventPayload) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if typ == "account_switched" {
+		if payload.Epoch > h.accountEpoch {
+			h.accountEpoch = payload.Epoch
+		} else {
+			h.accountEpoch++
+		}
+	}
 	msg := accountEventMsg{typ: typ, payload: payload}
 	for s := range h.subs {
 		select {
@@ -347,6 +368,7 @@ func (h *eventsHub) broadcastAlert(al EventsAlert) {
 func (h *eventsHub) broadcastDraft(ev DraftChangeEvent) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	h.draftsRev++
 	for s := range h.subs {
 		select {
 		case s.drafts <- ev:
@@ -382,12 +404,12 @@ func (h *eventsHub) notifyEnrichedChange() {
 func (h *eventsHub) notifyEnrichedChangeWithDelta() (prevRev uint64, newRev uint64, needFullDelta bool, needActiveDelta bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if len(h.subs) == 0 {
-		return h.rev, h.rev, false, false
-	}
 	prevRev = h.rev
 	h.rev++
 	newRev = h.rev
+	if len(h.subs) == 0 {
+		return prevRev, newRev, false, false
+	}
 	for s := range h.subs {
 		if s.wantDelta {
 			if s.excludeArchived {
@@ -479,7 +501,7 @@ func extractAlertMetaFromDetails(kind string, details *TrajectoryDetails) (convT
 				summary = stripMarkdownForAlertSummary(pi.Questions[0].Question, 140)
 			}
 		} else if details.CanProceed && !details.ProceedDismissed {
-			summary = i18n.T8(
+			summary = i18n.T11(
 				"方案已就绪，等待确认 Proceed 继续执行",
 				"方案已就緒，等待確認 Proceed 繼續執行",
 				"Plan is ready — waiting for Proceed confirmation",
@@ -488,6 +510,9 @@ func extractAlertMetaFromDetails(kind string, details *TrajectoryDetails) (convT
 				"Kế hoạch đã sẵn sàng — đang chờ xác nhận Tiếp tục",
 				"계획이 준비되었습니다 — 계속 진행 확인 대기 중",
 				"Plano pronto — aguardando confirmação para Prosseguir",
+				"План готов — ожидается подтверждение Proceed для продолжения",
+				"El plan está listo — esperando confirmación de Proceed para continuar",
+				"Plan ist bereit — warte auf Proceed-Bestätigung zum Fortfahren",
 			)
 		}
 	case "error":
@@ -588,6 +613,7 @@ func (h *eventsHub) NotifyUIPreferencesChanged() {
 	ts := time.Now().UnixMilli()
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	h.uiPrefsRev++
 	for s := range h.subs {
 		sendCoalescedTimestamp(s.uiPrefs, ts)
 	}
@@ -598,6 +624,7 @@ func (h *eventsHub) NotifyConversationOrderChanged() {
 	ts := time.Now().UnixMilli()
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	h.orderRev++
 	for s := range h.subs {
 		sendCoalescedTimestamp(s.convOrder, ts)
 	}
@@ -761,6 +788,7 @@ func (p *Proxy) HandleEvents(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	deviceID := p.resolveDeviceID(r)
 	sanitizeWebSocketHeaders(r)
 	conn, err := streamUpgrader.Upgrade(w, r, nil)
 	if err != nil {
@@ -769,7 +797,10 @@ func (p *Proxy) HandleEvents(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = conn.SetCompressionLevel(flate.BestSpeed)
 	defer conn.Close()
-	defer p.trackWSConn(conn)()
+	defer p.trackWSConnForDevice(conn, deviceID)()
+	if deviceID != "" && !p.isDeviceValid(deviceID) {
+		return
+	}
 
 	sub, unsubscribe := p.events.subscribeWithOptions(p.runEventsDetector, wantDelta, excludeArchived)
 	defer unsubscribe()
@@ -836,14 +867,18 @@ func (p *Proxy) HandleEvents(w http.ResponseWriter, r *http.Request) {
 			BgTaskSig: resolveBgTaskSig(),
 		})
 	}
-	clientRev := p.events.currentRev()
+	clientRev, orderRev, uiPrefsRev, draftsRev, accountEpoch := p.events.watermarks()
 	if err := write(eventsFrame{
-		Type:      "hello",
-		Rev:       clientRev,
-		TS:        time.Now().UnixMilli(),
-		Desktop:   desktop,
-		Unchanged: helloUnchanged,
-		BgTaskSig: resolveBgTaskSig(),
+		Type:         "hello",
+		Rev:          clientRev,
+		TS:           time.Now().UnixMilli(),
+		Desktop:      desktop,
+		Unchanged:    helloUnchanged,
+		BgTaskSig:    resolveBgTaskSig(),
+		OrderRev:     orderRev,
+		UIPrefsRev:   uiPrefsRev,
+		DraftsRev:    draftsRev,
+		AccountEpoch: accountEpoch,
 	}); err != nil {
 		return
 	}
@@ -892,11 +927,13 @@ func (p *Proxy) HandleEvents(w http.ResponseWriter, r *http.Request) {
 			}
 		case acc := <-sub.accountEvents:
 			accCopy := acc.payload
+			rev, _, _, _, accEpoch := p.events.watermarks()
 			if err := write(eventsFrame{
-				Type:    acc.typ,
-				Rev:     p.events.currentRev(),
-				TS:      time.Now().UnixMilli(),
-				Account: &accCopy,
+				Type:         acc.typ,
+				Rev:          rev,
+				TS:           time.Now().UnixMilli(),
+				Account:      &accCopy,
+				AccountEpoch: accEpoch,
 			}); err != nil {
 				return
 			}
@@ -906,16 +943,19 @@ func (p *Proxy) HandleEvents(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		case ts := <-sub.uiPrefs:
-			if err := write(eventsFrame{Type: "ui_preferences_changed", Rev: p.events.currentRev(), TS: ts}); err != nil {
+			rev, _, uiRev, _, _ := p.events.watermarks()
+			if err := write(eventsFrame{Type: "ui_preferences_changed", Rev: rev, TS: ts, UIPrefsRev: uiRev}); err != nil {
 				return
 			}
 		case ts := <-sub.convOrder:
-			if err := write(eventsFrame{Type: "conversation_order_changed", Rev: p.events.currentRev(), TS: ts}); err != nil {
+			rev, ordRev, _, _, _ := p.events.watermarks()
+			if err := write(eventsFrame{Type: "conversation_order_changed", Rev: rev, TS: ts, OrderRev: ordRev}); err != nil {
 				return
 			}
 		case ev := <-sub.drafts:
 			evCopy := ev
-			if err := write(eventsFrame{Type: "drafts_changed", Rev: p.events.currentRev(), TS: time.Now().UnixMilli(), Draft: &evCopy}); err != nil {
+			rev, _, _, drRev, _ := p.events.watermarks()
+			if err := write(eventsFrame{Type: "drafts_changed", Rev: rev, TS: time.Now().UnixMilli(), Draft: &evCopy, DraftsRev: drRev}); err != nil {
 				return
 			}
 		case <-beatTick.C:

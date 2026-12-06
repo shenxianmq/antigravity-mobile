@@ -21,6 +21,7 @@
   const LS_BEARER = "agy_e2ee_bearer";
   const LS_PORTAL = "agy_e2ee_portal";
   const LS_PORTAL_SYNCED = "agy_e2ee_portal_synced";
+  const LS_E2EE_REQUIRED = "mgy_e2ee_required_origin";
   const SS_PORTAL_SSO_TRIED = "mgy_portal_sso_tried";
   const SS_PORTAL_SYNC_TRIED = "mgy_portal_sync_tried";
   const HEADER_DEVICE_ID = "X-Mgy-E2EE-Device";
@@ -105,7 +106,15 @@
   const enc = new TextEncoder();
   const dec = new TextDecoder();
 
-  let forceE2EEOrigin = false;
+  function readForcedE2EEFlag() {
+    try {
+      return localStorage.getItem(LS_E2EE_REQUIRED) === "1";
+    } catch (_) {
+      return false;
+    }
+  }
+
+  let forceE2EEOrigin = Boolean(window.__MGY_FORCE_E2EE__) || readForcedE2EEFlag();
   let cachedGatewayPub = null;
   let cachedAesKey = null;
   let cachedAesKeyB64 = null;
@@ -323,10 +332,80 @@
     return null;
   }
 
-  async function syncCredsToSW() {
-    if (!("serviceWorker" in navigator) || !isRelayOrigin()) return;
+  function setForceE2EEOrigin(val) {
+    const next = Boolean(val);
+    if (next && (window.location.protocol !== "https:" || isLocalHost(window.location.hostname))) {
+      return;
+    }
+    forceE2EEOrigin = next;
+    try {
+      if (next) localStorage.setItem(LS_E2EE_REQUIRED, "1");
+      else localStorage.removeItem(LS_E2EE_REQUIRED);
+    } catch (_) {}
+    syncCredsToSW(true);
+  }
+
+  function applyHealthzE2EEPolicy(j) {
+    if (!j || typeof j !== "object") return;
+    if (j.e2ee_required === true) {
+      setForceE2EEOrigin(true);
+    } else if (j.e2ee_required === false && !j.e2ee_pub && forceE2EEOrigin && !window.__MGY_FORCE_E2EE__) {
+      setForceE2EEOrigin(false);
+    }
+  }
+
+  async function isE2EERequired426Response(resp) {
+    if (!resp || resp.status !== 426) return false;
+    if (window.location.protocol !== "https:" || isLocalHost(window.location.hostname)) {
+      return false;
+    }
+    try {
+      const hdrErr = (resp.headers && typeof resp.headers.get === "function")
+        ? String(resp.headers.get("X-Mgy-Error") || "").trim().toLowerCase()
+        : "";
+      if (hdrErr === "e2ee_required") return true;
+      const hdrReq = (resp.headers && typeof resp.headers.get === "function")
+        ? String(resp.headers.get("X-Mgy-E2EE-Required") || "").trim().toLowerCase()
+        : "";
+      if (hdrReq === "1" || hdrReq === "true") return true;
+      if (resp.headers && typeof resp.headers.get === "function" && resp.headers.get(HEADER_CAPS)) {
+        return true;
+      }
+    } catch (_) {}
+    try {
+      if (typeof resp.clone === "function") {
+        const rawText = await resp.clone().text();
+        if (rawText) {
+          try {
+            const parsed = JSON.parse(rawText);
+            const errCode = String(parsed?.error || parsed?.code || "").trim().toLowerCase();
+            if (errCode === "e2ee_required" || parsed?.e2ee_required === true) {
+              return true;
+            }
+          } catch (_) {
+            if (rawText.toLowerCase().includes("e2ee_required")) {
+              return true;
+            }
+          }
+        }
+      }
+    } catch (_) {}
+    try {
+      const hz = await nativeFetch("/healthz", { cache: "no-store" });
+      if (hz && hz.ok) {
+        const j = await hz.json().catch(() => null);
+        if (j && j.e2ee_required === true) return true;
+      }
+    } catch (_) {}
+    return false;
+  }
+
+  async function syncCredsToSW(forceSync = false) {
+    if (!("serviceWorker" in navigator)) return;
+    const relayNow = isRelayOrigin();
+    if (!relayNow && !forceSync) return;
     const creds = getStoredCreds();
-    const msg = { type: "MGY_E2EE_CREDS", creds: creds || null };
+    const msg = { type: "MGY_E2EE_CREDS", creds: creds || null, forceE2EE: relayNow };
     try {
       if (navigator.serviceWorker.controller) {
         navigator.serviceWorker.controller.postMessage(msg);
@@ -466,11 +545,13 @@
     } catch (_) {}
   }
 
-  if ("serviceWorker" in navigator && isRelayOrigin()) {
+  if ("serviceWorker" in navigator) {
     navigator.serviceWorker.addEventListener("controllerchange", () => {
-      syncCredsToSW();
+      if (isRelayOrigin()) syncCredsToSW();
     });
-    syncCredsToSW();
+    if (isRelayOrigin()) {
+      syncCredsToSW();
+    }
   }
 
   let autoHealPromise = null;
@@ -576,6 +657,7 @@
         if (j && Array.isArray(j.e2ee_caps)) {
           j.e2ee_caps.forEach((c) => observeCapsFromHeader(String(c)));
         }
+        applyHealthzE2EEPolicy(j);
         if (j && j.e2ee_pub) {
           cachedGatewayPub = String(j.e2ee_pub).trim();
           return cachedGatewayPub;
@@ -912,6 +994,11 @@
       const bypassResp = await nativeFetch(input, init);
       if (parsedUrl.origin === window.location.origin && parsedUrl.pathname === "/healthz") {
         observeCaps(bypassResp);
+        if (bypassResp && bypassResp.ok && typeof bypassResp.clone === "function") {
+          bypassResp.clone().json().then((j) => {
+            applyHealthzE2EEPolicy(j);
+          }).catch(() => {});
+        }
       }
       return bypassResp;
     }
@@ -944,12 +1031,24 @@
       return await executeEncryptedRPC(parsedUrl, reqNorm, creds);
     }
 
+    const isReqObj = typeof Request !== "undefined" && input instanceof Request;
+    let clonedReqFor426 = null;
+    if (isReqObj) {
+      try { clonedReqFor426 = input.clone(); } catch (_) {}
+    }
+
     const resp = await nativeFetch(input, init);
-    if (resp.status === 426 && creds) {
-      forceE2EEOrigin = true;
-      syncCredsToSW();
-      const reqNorm = await normalizeFetchRequest(input, init);
-      return await executeEncryptedRPC(parsedUrl, reqNorm, creds);
+    if (resp.status === 426 && await isE2EERequired426Response(resp)) {
+      setForceE2EEOrigin(true);
+      if (parsedUrl.pathname === "/api/v1/auth/pair") {
+        const reqNorm = await normalizeFetchRequest(clonedReqFor426 || input, init);
+        const bodyStr = reqNorm.bodyBytes.length > 0 ? dec.decode(reqNorm.bodyBytes) : "{}";
+        return await handleEncryptedPairFetch({ ...(init || {}), body: bodyStr });
+      }
+      if (creds) {
+        const reqNorm = await normalizeFetchRequest(clonedReqFor426 || input, init);
+        return await executeEncryptedRPC(parsedUrl, reqNorm, creds);
+      }
     }
     return resp;
   };
@@ -1183,6 +1282,7 @@
     clearCreds: clearStoredCreds,
     syncSW: syncCredsToSW,
     isRelayOrigin: isRelayOrigin,
+    setForceE2EEOrigin: setForceE2EEOrigin,
     autoHealOnOffline: autoHealOnOffline,
     getOfficialPortalOrigin: getOfficialPortalOrigin,
     tryPortalSSO: tryPortalSSO,

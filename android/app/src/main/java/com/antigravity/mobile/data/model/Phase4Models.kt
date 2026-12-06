@@ -418,6 +418,7 @@ data class ConversationOrderPrefs(
     val pinnedConversationOrder: List<String> = emptyList(),
     val expandedFolderIds: List<String> = emptyList(),
     val collapsedFolderIds: List<String> = emptyList(),
+    val rev: Long = 0L,
     val updatedAtMs: Long = 0L
 )
 
@@ -426,7 +427,7 @@ data class RoamingUIPreferences(
     val showToolDetails: Boolean = true,
     val showRunningTasksExpanded: Boolean = true,
     val showAlwaysContextMeter: Boolean = true,
-    val newChatLaunchpadEnabled: Boolean = true,
+    val newChatLaunchpadEnabled: Boolean = false,
     val weeklyPaceCursor: Boolean = true,
     val modelPickerQuotaEnabled: Boolean = true,
     val modelPickerQuotaWindow: String = "5h",

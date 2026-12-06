@@ -413,71 +413,113 @@ func FormatPairingQRCode(primaryHost string, port int, code string, ssl bool, ex
 
 	qr, err := qrcode.New(uri, qrcode.Medium)
 	if err != nil {
-		fmt.Fprintf(&b, i18n.T5(
+		fmt.Fprintf(&b, i18n.T11(
 			"\n⚠️  无法生成配对二维码: %v\n🔗 配对链接: %s\n\n",
 			"\n⚠️  無法產生配對 QR Code: %v\n🔗 配對連結: %s\n\n",
 			"\n⚠️  Failed to generate pairing QR code: %v\n🔗 Pairing URL: %s\n\n",
 			"\n⚠️  ペアリング QR コードの生成に失敗しました: %v\n🔗 ペアリング URL: %s\n\n",
 			"\n⚠️  Eşleştirme QR kodu oluşturulamadı: %v\n🔗 Eşleştirme URL'si: %s\n\n",
+			"\n⚠️  Không thể tạo mã QR ghép nối: %v\n🔗 Liên kết ghép nối: %s\n\n",
+			"\n⚠️  페어링 QR 코드를 생성하지 못했어요: %v\n🔗 페어링 URL: %s\n\n",
+			"\n⚠️  Não foi possível gerar o QR code de pareamento: %v\n🔗 URL de pareamento: %s\n\n",
+			"\n⚠️  Не удалось создать QR-код для сопряжения: %v\n🔗 Ссылка сопряжения: %s\n\n",
+			"\n⚠️  No se pudo generar el código QR de vinculación: %v\n🔗 URL de vinculación: %s\n\n",
+			"\n⚠️  Kopplungs-QR-Code konnte nicht erstellt werden: %v\n🔗 Kopplungs-URL: %s\n\n",
 		), err, uri)
 		return b.String()
 	}
 
-	b.WriteString(i18n.T5(
+	b.WriteString(i18n.T11(
 		"\n  📱 Multigravity 客户端扫码一键配对 (5分钟内有效)\n",
 		"\n  📱 Multigravity 用戶端掃碼一鍵配對 (5 分鐘內有效)\n",
 		"\n  📱 Multigravity Mobile One-Tap Pairing (Valid for 5 mins)\n",
 		"\n  📱 Multigravity モバイルワンタップペアリング (5分間有効)\n",
 		"\n  📱 Multigravity Mobil Tek Dokunuşla Eşleştirme (5 dakika geçerli)\n",
+		"\n  📱 Ghép nối một chạm ứng dụng Multigravity (Có hiệu lực 5 phút)\n",
+		"\n  📱 Multigravity 모바일 원탭 페어링 (5분간 유효)\n",
+		"\n  📱 Pareamento com um toque no app Multigravity (Válido por 5 min)\n",
+		"\n  📱 Быстрое сопряжение в приложении Multigravity (действует 5 мин)\n",
+		"\n  📱 Vinculación rápida en la app Multigravity (válido por 5 min)\n",
+		"\n  📱 Multigravity Mobile One-Tap-Kopplung (5 Min. gültig)\n",
 	))
 	qrStr := renderTerminalQRCode(qr)
 	b.WriteString(qrStr)
 	if !strings.HasSuffix(qrStr, "\n") {
 		b.WriteString("\n")
 	}
-	b.WriteString(i18n.T5(
+	b.WriteString(i18n.T11(
 		"  请使用 Multigravity 手机客户端扫描上方二维码\n",
 		"  請使用 Multigravity 手機用戶端掃描上方 QR Code\n",
 		"  Scan the QR code above using Multigravity mobile app\n",
 		"  Multigravity モバイルアプリで上の QR コードをスキャンしてください\n",
 		"  Multigravity mobil uygulamasıyla yukarıdaki QR kodu tarayın\n",
+		"  Dùng ứng dụng di động Multigravity để quét mã QR ở trên\n",
+		"  Multigravity 모바일 앱으로 위 QR 코드를 스캔해 주세요\n",
+		"  Escaneie o QR code acima usando o app móvel Multigravity\n",
+		"  Отсканируйте QR-код выше в мобильном приложении Multigravity\n",
+		"  Escanea el código QR de arriba con la app móvil Multigravity\n",
+		"  Scanne den QR-Code oben mit der Multigravity-App\n",
 	))
 	b.WriteString(terminalQRRescueTip())
 
 	if ssl || (strings.Contains(primaryHost, ".") && strings.ContainsAny(primaryHost, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ")) {
 		if isRelayDomainLabel(primaryHost) {
-			b.WriteString(i18n.T5(
+			b.WriteString(i18n.T11(
 				"  🔐 E2EE 端到端加密专属通道已就绪\n",
 				"  🔐 E2EE 端對端加密專屬通道已就緒\n",
 				"  🔐 E2EE exclusive HTTPS relay ready\n",
 				"  🔐 E2EE エンドツーエンド暗号化リレー準備完了\n",
 				"  🔐 E2EE özel HTTPS Relay hazır\n",
+				"  🔐 Kênh relay HTTPS mã hóa đầu cuối (E2EE) riêng đã sẵn sàng\n",
+				"  🔐 E2EE 전용 HTTPS 릴레이가 준비되었어요\n",
+				"  🔐 Relay HTTPS exclusivo com E2EE pronto\n",
+				"  🔐 Выделенный E2EE HTTPS-релей готов\n",
+				"  🔐 Relay HTTPS exclusivo con cifrado E2EE listo\n",
+				"  🔐 Dediziertes E2EE-HTTPS-Relay bereit\n",
 			))
 			if portalURL := officialRelayPortalURLFromHost(primaryHost); portalURL != "" {
-				fmt.Fprintf(&b, i18n.T5(
+				fmt.Fprintf(&b, i18n.T11(
 					"  🌐 专属公网域名: %s (PC/手机浏览器直达，切节点免重配)\n",
 					"  🌐 專屬公網網域: %s (PC/手機瀏覽器直達，切節點免重配)\n",
 					"  🌐 Dedicated Web URL: %s (PC/Mobile browser, survives node switches)\n",
 					"  🌐 専用 Web URL: %s (PC/スマホブラウザ直通・ノード切替時も再ペアリング不要)\n",
 					"  🌐 Özel Web URL: %s (PC/Mobil tarayıcı, düğüm değişiminde yeniden eşleştirme gerekmez)\n",
+					"  🌐 URL Web riêng: %s (Trình duyệt PC/di động, giữ kết nối khi đổi node)\n",
+					"  🌐 전용 웹 URL: %s (PC/모바일 브라우저 접속, 노드 전환 시 재페어링 불필요)\n",
+					"  🌐 URL Web dedicada: %s (Navegador PC/móvel, mantém ao trocar de nó)\n",
+					"  🌐 Выделенный веб-адрес: %s (браузер ПК/телефона, сохраняется при смене узла)\n",
+					"  🌐 URL web dedicada: %s (navegador PC/móvil, persiste al cambiar de nodo)\n",
+					"  🌐 Dedizierte Web-URL: %s (PC-/Mobilbrowser, bleibt bei Knotenwechsel erhalten)\n",
 				), portalURL)
 			}
 		} else if isManagedCloudflareDomain(primaryHost) {
-			b.WriteString(i18n.T5(
+			b.WriteString(i18n.T11(
 				"  ☁️  Cloudflare 专属域名已就绪\n",
 				"  ☁️  Cloudflare 專屬網域已就緒\n",
 				"  ☁️  Cloudflare exclusive HTTPS domain ready\n",
 				"  ☁️  Cloudflare 専用 HTTPS ドメイン準備完了\n",
 				"  ☁️  Cloudflare özel HTTPS alan adı hazır\n",
+				"  ☁️  Tên miền HTTPS riêng của Cloudflare đã sẵn sàng\n",
+				"  ☁️  Cloudflare 전용 HTTPS 도메인이 준비되었어요\n",
+				"  ☁️  Domínio HTTPS exclusivo da Cloudflare pronto\n",
+				"  ☁️  Выделенный HTTPS-домен Cloudflare готов\n",
+				"  ☁️  Dominio HTTPS exclusivo de Cloudflare listo\n",
+				"  ☁️  Dedizierte Cloudflare-HTTPS-Domain bereit\n",
 			))
 		} else {
 			customURL := formatPairingDisplayURL(primaryHost, port, true)
-			fmt.Fprintf(&b, i18n.T5(
+			fmt.Fprintf(&b, i18n.T11(
 				"  🌐 自定义 HTTPS 域名已就绪: %s\n",
 				"  🌐 自訂 HTTPS 網域已就緒: %s\n",
 				"  🌐 Custom HTTPS domain ready: %s\n",
 				"  🌐 カスタム HTTPS ドメイン準備完了: %s\n",
 				"  🌐 Özel HTTPS alan adı hazır: %s\n",
+				"  🌐 Tên miền HTTPS tùy chỉnh đã sẵn sàng: %s\n",
+				"  🌐 사용자 지정 HTTPS 도메인이 준비되었어요: %s\n",
+				"  🌐 Domínio HTTPS personalizado pronto: %s\n",
+				"  🌐 Пользовательский HTTPS-домен готов: %s\n",
+				"  🌐 Dominio HTTPS personalizado listo: %s\n",
+				"  🌐 Benutzerdefinierte HTTPS-Domain bereit: %s\n",
 			), customURL)
 		}
 	} else {
@@ -486,13 +528,13 @@ func FormatPairingQRCode(primaryHost string, port int, code string, ssl bool, ex
 			scheme = "https://"
 		}
 		if port != 80 && port != 443 && port != 0 {
-			fmt.Fprintf(&b, i18n.T5("  🌐 访问地址: %s%s:%d\n", "  🌐 存取位址: %s%s:%d\n", "  🌐 Access URL: %s%s:%d\n", "  🌐 アクセス URL: %s%s:%d\n", "  🌐 Erişim URL'si: %s%s:%d\n"), scheme, primaryHost, port)
+			fmt.Fprintf(&b, i18n.T11("  🌐 访问地址: %s%s:%d\n", "  🌐 存取位址: %s%s:%d\n", "  🌐 Access URL: %s%s:%d\n", "  🌐 アクセス URL: %s%s:%d\n", "  🌐 Erişim URL'si: %s%s:%d\n", "  🌐 Địa chỉ truy cập: %s%s:%d\n", "  🌐 액세스 URL: %s%s:%d\n", "  🌐 URL de acesso: %s%s:%d\n", "  🌐 Адрес доступа: %s%s:%d\n", "  🌐 URL de acceso: %s%s:%d\n", "  🌐 Zugriffs-URL: %s%s:%d\n"), scheme, primaryHost, port)
 		} else {
-			fmt.Fprintf(&b, i18n.T5("  🌐 访问地址: %s%s\n", "  🌐 存取位址: %s%s\n", "  🌐 Access URL: %s%s\n", "  🌐 アクセス URL: %s%s\n", "  🌐 Erişim URL'si: %s%s\n"), scheme, primaryHost)
+			fmt.Fprintf(&b, i18n.T11("  🌐 访问地址: %s%s\n", "  🌐 存取位址: %s%s\n", "  🌐 Access URL: %s%s\n", "  🌐 アクセス URL: %s%s\n", "  🌐 Erişim URL'si: %s%s\n", "  🌐 Địa chỉ truy cập: %s%s\n", "  🌐 액세스 URL: %s%s\n", "  🌐 URL de acesso: %s%s\n", "  🌐 Адрес доступа: %s%s\n", "  🌐 URL de acceso: %s%s\n", "  🌐 Zugriffs-URL: %s%s\n"), scheme, primaryHost)
 		}
 	}
 
-	fmt.Fprintf(&b, i18n.T5("  🔗 配对 URI: %s\n\n", "  🔗 配對 URI: %s\n\n", "  🔗 Pairing URI: %s\n\n", "  🔗 ペアリング URI: %s\n\n", "  🔗 Eşleştirme URI: %s\n\n"), uri)
+	fmt.Fprintf(&b, i18n.T11("  🔗 配对 URI: %s\n\n", "  🔗 配對 URI: %s\n\n", "  🔗 Pairing URI: %s\n\n", "  🔗 ペアリング URI: %s\n\n", "  🔗 Eşleştirme URI: %s\n\n", "  🔗 URI ghép nối: %s\n\n", "  🔗 페어링 URI: %s\n\n", "  🔗 URI de pareamento: %s\n\n", "  🔗 URI сопряжения: %s\n\n", "  🔗 URI de vinculación: %s\n\n", "  🔗 Kopplungs-URI: %s\n\n"), uri)
 	return b.String()
 }
 
@@ -530,35 +572,53 @@ func formatRawPairingQRCode(code string, uri string) string {
 	var b strings.Builder
 	qr, err := qrcode.New(uri, qrcode.Medium)
 	if err != nil {
-		fmt.Fprintf(&b, i18n.T5(
+		fmt.Fprintf(&b, i18n.T11(
 			"\n⚠️  无法生成配对二维码: %v\n🔗 配对链接: %s\n\n",
 			"\n⚠️  無法產生配對 QR Code: %v\n🔗 配對連結: %s\n\n",
 			"\n⚠️  Failed to generate pairing QR code: %v\n🔗 Pairing URL: %s\n\n",
 			"\n⚠️  ペアリング QR コードの生成に失敗しました: %v\n🔗 ペアリング URL: %s\n\n",
 			"\n⚠️  Eşleştirme QR kodu oluşturulamadı: %v\n🔗 Eşleştirme URL'si: %s\n\n",
+			"\n⚠️  Không thể tạo mã QR ghép nối: %v\n🔗 Liên kết ghép nối: %s\n\n",
+			"\n⚠️  페어링 QR 코드를 생성하지 못했어요: %v\n🔗 페어링 URL: %s\n\n",
+			"\n⚠️  Não foi possível gerar o QR code de pareamento: %v\n🔗 URL de pareamento: %s\n\n",
+			"\n⚠️  Не удалось создать QR-код для сопряжения: %v\n🔗 Ссылка сопряжения: %s\n\n",
+			"\n⚠️  No se pudo generar el código QR de vinculación: %v\n🔗 URL de vinculación: %s\n\n",
+			"\n⚠️  Kopplungs-QR-Code konnte nicht erstellt werden: %v\n🔗 Kopplungs-URL: %s\n\n",
 		), err, uri)
 	} else {
-		b.WriteString(i18n.T5(
+		b.WriteString(i18n.T11(
 			"\n  📱 Multigravity 客户端扫码一键配对 (5分钟内有效)\n",
 			"\n  📱 Multigravity 用戶端掃碼一鍵配對 (5 分鐘內有效)\n",
 			"\n  📱 Multigravity Mobile One-Tap Pairing (Valid for 5 mins)\n",
 			"\n  📱 Multigravity モバイルワンタップペアリング (5分間有効)\n",
 			"\n  📱 Multigravity Mobil Tek Dokunuşla Eşleştirme (5 dakika geçerli)\n",
+			"\n  📱 Ghép nối một chạm ứng dụng Multigravity (Có hiệu lực 5 phút)\n",
+			"\n  📱 Multigravity 모바일 원탭 페어링 (5분간 유효)\n",
+			"\n  📱 Pareamento com um toque no app Multigravity (Válido por 5 min)\n",
+			"\n  📱 Быстрое сопряжение в приложении Multigravity (действует 5 мин)\n",
+			"\n  📱 Vinculación rápida en la app Multigravity (válido por 5 min)\n",
+			"\n  📱 Multigravity Mobile One-Tap-Kopplung (5 Min. gültig)\n",
 		))
 		if code != "" {
-			fmt.Fprintf(&b, i18n.T5("  🔑 配对码: %s\n", "  🔑 配對碼: %s\n", "  🔑 Pairing Code: %s\n", "  🔑 ペアリングコード: %s\n", "  🔑 Eşleştirme Kodu: %s\n"), code)
+			fmt.Fprintf(&b, i18n.T11("  🔑 配对码: %s\n", "  🔑 配對碼: %s\n", "  🔑 Pairing Code: %s\n", "  🔑 ペアリングコード: %s\n", "  🔑 Eşleştirme Kodu: %s\n", "  🔑 Mã ghép nối: %s\n", "  🔑 페어링 코드: %s\n", "  🔑 Código de pareamento: %s\n", "  🔑 Код сопряжения: %s\n", "  🔑 Código de vinculación: %s\n", "  🔑 Kopplungscode: %s\n"), code)
 		}
 		qrStr := renderTerminalQRCode(qr)
 		b.WriteString(qrStr)
 		if !strings.HasSuffix(qrStr, "\n") {
 			b.WriteString("\n")
 		}
-		b.WriteString(i18n.T5(
+		b.WriteString(i18n.T11(
 			"  请使用 Multigravity 手机客户端扫描上方二维码\n",
 			"  請使用 Multigravity 手機用戶端掃描上方 QR Code\n",
 			"  Scan the QR code above using Multigravity mobile app\n",
 			"  Multigravity モバイルアプリで上の QR コードをスキャンしてください\n",
 			"  Multigravity mobil uygulamasıyla yukarıdaki QR kodu tarayın\n",
+			"  Dùng ứng dụng di động Multigravity để quét mã QR ở trên\n",
+			"  Multigravity 모바일 앱으로 위 QR 코드를 스캔해 주세요\n",
+			"  Escaneie o QR code acima usando o app móvel Multigravity\n",
+			"  Отсканируйте QR-код выше в мобильном приложении Multigravity\n",
+			"  Escanea el código QR de arriba con la app móvil Multigravity\n",
+			"  Scanne den QR-Code oben mit der Multigravity-App\n",
 		))
 		b.WriteString(terminalQRRescueTip())
 
@@ -571,38 +631,62 @@ func formatRawPairingQRCode(code string, uri string) string {
 
 			if sVal || (strings.Contains(h, ".") && strings.ContainsAny(h, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ")) {
 				if isRelayDomainLabel(h) {
-					b.WriteString(i18n.T5(
+					b.WriteString(i18n.T11(
 						"  🔐 E2EE 端到端加密专属通道已就绪\n",
 						"  🔐 E2EE 端對端加密專屬通道已就緒\n",
 						"  🔐 E2EE exclusive HTTPS relay ready\n",
 						"  🔐 E2EE エンドツーエンド暗号化リレー準備完了\n",
 						"  🔐 E2EE özel HTTPS Relay hazır\n",
+						"  🔐 Kênh relay HTTPS mã hóa đầu cuối (E2EE) riêng đã sẵn sàng\n",
+						"  🔐 E2EE 전용 HTTPS 릴레이가 준비되었어요\n",
+						"  🔐 Relay HTTPS exclusivo com E2EE pronto\n",
+						"  🔐 Выделенный E2EE HTTPS-релей готов\n",
+						"  🔐 Relay HTTPS exclusivo con cifrado E2EE listo\n",
+						"  🔐 Dediziertes E2EE-HTTPS-Relay bereit\n",
 					))
 					if portalURL := officialRelayPortalURLFromHost(h); portalURL != "" {
-						fmt.Fprintf(&b, i18n.T5(
+						fmt.Fprintf(&b, i18n.T11(
 							"  🌐 专属公网域名: %s (PC/手机浏览器直达，切节点免重配)\n",
 							"  🌐 專屬公網網域: %s (PC/手機瀏覽器直達，切節點免重配)\n",
 							"  🌐 Dedicated Web URL: %s (PC/Mobile browser, survives node switches)\n",
 							"  🌐 専用 Web URL: %s (PC/スマホブラウザ直通・ノード切替時も再ペアリング不要)\n",
 							"  🌐 Özel Web URL: %s (PC/Mobil tarayıcı, düğüm değişiminde yeniden eşleştirme gerekmez)\n",
+							"  🌐 URL Web riêng: %s (Trình duyệt PC/di động, giữ kết nối khi đổi node)\n",
+							"  🌐 전용 웹 URL: %s (PC/모바일 브라우저 접속, 노드 전환 시 재페어링 불필요)\n",
+							"  🌐 URL Web dedicada: %s (Navegador PC/móvel, mantém ao trocar de nó)\n",
+							"  🌐 Выделенный веб-адрес: %s (браузер ПК/телефона, сохраняется при смене узла)\n",
+							"  🌐 URL web dedicada: %s (navegador PC/móvil, persiste al cambiar de nodo)\n",
+							"  🌐 Dedizierte Web-URL: %s (PC-/Mobilbrowser, bleibt bei Knotenwechsel erhalten)\n",
 						), portalURL)
 					}
 				} else if isManagedCloudflareDomain(h) {
-					b.WriteString(i18n.T5(
+					b.WriteString(i18n.T11(
 						"  ☁️  Cloudflare 专属域名已就绪\n",
 						"  ☁️  Cloudflare 專屬網域已就緒\n",
 						"  ☁️  Cloudflare exclusive HTTPS domain ready\n",
 						"  ☁️  Cloudflare 専用 HTTPS ドメイン準備完了\n",
 						"  ☁️  Cloudflare özel HTTPS alan adı hazır\n",
+						"  ☁️  Tên miền HTTPS riêng của Cloudflare đã sẵn sàng\n",
+						"  ☁️  Cloudflare 전용 HTTPS 도메인이 준비되었어요\n",
+						"  ☁️  Domínio HTTPS exclusivo da Cloudflare pronto\n",
+						"  ☁️  Выделенный HTTPS-домен Cloudflare готов\n",
+						"  ☁️  Dominio HTTPS exclusivo de Cloudflare listo\n",
+						"  ☁️  Dedizierte Cloudflare-HTTPS-Domain bereit\n",
 					))
 				} else {
 					customURL := formatPairingDisplayURL(h, pVal, true)
-					fmt.Fprintf(&b, i18n.T5(
+					fmt.Fprintf(&b, i18n.T11(
 						"  🌐 自定义 HTTPS 域名已就绪: %s\n",
 						"  🌐 自訂 HTTPS 網域已就緒: %s\n",
 						"  🌐 Custom HTTPS domain ready: %s\n",
 						"  🌐 カスタム HTTPS ドメイン準備完了: %s\n",
 						"  🌐 Özel HTTPS alan adı hazır: %s\n",
+						"  🌐 Tên miền HTTPS tùy chỉnh đã sẵn sàng: %s\n",
+						"  🌐 사용자 지정 HTTPS 도메인이 준비되었어요: %s\n",
+						"  🌐 Domínio HTTPS personalizado pronto: %s\n",
+						"  🌐 Пользовательский HTTPS-домен готов: %s\n",
+						"  🌐 Dominio HTTPS personalizado listo: %s\n",
+						"  🌐 Benutzerdefinierte HTTPS-Domain bereit: %s\n",
 					), customURL)
 				}
 			} else if h != "" {
@@ -611,13 +695,13 @@ func formatRawPairingQRCode(code string, uri string) string {
 					scheme = "https://"
 				}
 				if pVal != 80 && pVal != 443 && pVal != 0 {
-					fmt.Fprintf(&b, i18n.T5("  🌐 访问地址: %s%s:%d\n", "  🌐 存取位址: %s%s:%d\n", "  🌐 Access URL: %s%s:%d\n", "  🌐 アクセス URL: %s%s:%d\n", "  🌐 Erişim URL'si: %s%s:%d\n"), scheme, h, pVal)
+					fmt.Fprintf(&b, i18n.T11("  🌐 访问地址: %s%s:%d\n", "  🌐 存取位址: %s%s:%d\n", "  🌐 Access URL: %s%s:%d\n", "  🌐 アクセス URL: %s%s:%d\n", "  🌐 Erişim URL'si: %s%s:%d\n", "  🌐 Địa chỉ truy cập: %s%s:%d\n", "  🌐 액세스 URL: %s%s:%d\n", "  🌐 URL de acesso: %s%s:%d\n", "  🌐 Адрес доступа: %s%s:%d\n", "  🌐 URL de acceso: %s%s:%d\n", "  🌐 Zugriffs-URL: %s%s:%d\n"), scheme, h, pVal)
 				} else {
-					fmt.Fprintf(&b, i18n.T5("  🌐 访问地址: %s%s\n", "  🌐 存取位址: %s%s\n", "  🌐 Access URL: %s%s\n", "  🌐 アクセス URL: %s%s\n", "  🌐 Erişim URL'si: %s%s\n"), scheme, h)
+					fmt.Fprintf(&b, i18n.T11("  🌐 访问地址: %s%s\n", "  🌐 存取位址: %s%s\n", "  🌐 Access URL: %s%s\n", "  🌐 アクセス URL: %s%s\n", "  🌐 Erişim URL'si: %s%s\n", "  🌐 Địa chỉ truy cập: %s%s\n", "  🌐 액세스 URL: %s%s\n", "  🌐 URL de acesso: %s%s\n", "  🌐 Адрес доступа: %s%s\n", "  🌐 URL de acceso: %s%s\n", "  🌐 Zugriffs-URL: %s%s\n"), scheme, h)
 				}
 			}
 		}
-		fmt.Fprintf(&b, i18n.T5("  🔗 配对 URI: %s\n\n", "  🔗 配對 URI: %s\n\n", "  🔗 Pairing URI: %s\n\n", "  🔗 ペアリング URI: %s\n\n", "  🔗 Eşleştirme URI: %s\n\n"), uri)
+		fmt.Fprintf(&b, i18n.T11("  🔗 配对 URI: %s\n\n", "  🔗 配對 URI: %s\n\n", "  🔗 Pairing URI: %s\n\n", "  🔗 ペアリング URI: %s\n\n", "  🔗 Eşleştirme URI: %s\n\n", "  🔗 URI ghép nối: %s\n\n", "  🔗 페어링 URI: %s\n\n", "  🔗 URI de pareamento: %s\n\n", "  🔗 URI сопряжения: %s\n\n", "  🔗 URI de vinculación: %s\n\n", "  🔗 Kopplungs-URI: %s\n\n"), uri)
 	}
 	return b.String()
 }
@@ -709,20 +793,32 @@ func officialRelayPortalURLFromHost(host string) string {
 
 func terminalQRRescueTip() string {
 	if consoleHasLegacyCJKFont() {
-		return i18n.T5(
+		return i18n.T11(
 			"  💡 扫码困难？执行 `mgy pair -open` 在浏览器打开高清二维码，或 `mgy pair -c` 复制链接（也建议改用 Windows Terminal）\n",
 			"  💡 掃碼困難？執行 `mgy pair -open` 在瀏覽器開啟高解析度 QR Code，或 `mgy pair -c` 複製連結（亦建議改用 Windows Terminal）\n",
 			"  💡 Hard to scan? Run `mgy pair -open` to open a crisp QR in browser, or `mgy pair -c` to copy the link (Windows Terminal recommended)\n",
 			"  💡 読み取りにくい場合は `mgy pair -open` でブラウザに高精細 QR を表示、または `mgy pair -c` でコピーしてください（Windows Terminal 推奨）\n",
 			"  💡 Taramakta zorlanıyor musunuz? Tarayıcıda net QR açmak için `mgy pair -open`, bağlantıyı kopyalamak için `mgy pair -c` çalıştırın (Windows Terminal önerilir)\n",
+			"  💡 Khó quét? Chạy `mgy pair -open` để mở mã QR sắc nét trên trình duyệt hoặc `mgy pair -c` để sao chép liên kết (nên dùng Windows Terminal)\n",
+			"  💡 스캔이 어렵나요? `mgy pair -open`으로 브라우저에서 선명한 QR을 열거나 `mgy pair -c`로 링크를 복사하세요 (Windows Terminal 권장)\n",
+			"  💡 Difícil de escanear? Execute `mgy pair -open` para abrir um QR nítido no navegador ou `mgy pair -c` para copiar o link (Windows Terminal recomendado)\n",
+			"  💡 Не сканируется? Выполните `mgy pair -open` для чёткого QR в браузере или `mgy pair -c` для копирования ссылки (рекомендуется Windows Terminal)\n",
+			"  💡 ¿Cuesta escanearlo? Ejecuta `mgy pair -open` para abrir un QR nítido en el navegador o `mgy pair -c` para copiar el enlace (se recomienda Windows Terminal)\n",
+			"  💡 Schwer zu scannen? Führe `mgy pair -open` für einen scharfen QR-Code im Browser oder `mgy pair -c` zum Kopieren des Links aus (Windows Terminal empfohlen)\n",
 		)
 	}
-	return i18n.T5(
+	return i18n.T11(
 		"  💡 扫码困难？执行 `mgy pair -open` 在浏览器打开高清二维码，或 `mgy pair -c` 复制链接\n",
 		"  💡 掃碼困難？執行 `mgy pair -open` 在瀏覽器開啟高解析度 QR Code，或 `mgy pair -c` 複製連結\n",
 		"  💡 Hard to scan? Run `mgy pair -open` to open a crisp QR in browser, or `mgy pair -c` to copy the link\n",
 		"  💡 読み取りにくい場合は `mgy pair -open` でブラウザに高精細 QR を表示、または `mgy pair -c` でコピーしてください\n",
 		"  💡 Taramakta zorlanıyor musunuz? Tarayıcıda net QR açmak için `mgy pair -open`, bağlantıyı kopyalamak için `mgy pair -c` çalıştırın\n",
+		"  💡 Khó quét? Chạy `mgy pair -open` để mở mã QR sắc nét trên trình duyệt hoặc `mgy pair -c` để sao chép liên kết\n",
+		"  💡 스캔이 어렵나요? `mgy pair -open`으로 브라우저에서 선명한 QR을 열거나 `mgy pair -c`로 링크를 복사하세요\n",
+		"  💡 Difícil de escanear? Execute `mgy pair -open` para abrir um QR nítido no navegador ou `mgy pair -c` para copiar o link\n",
+		"  💡 Не сканируется? Выполните `mgy pair -open` для чёткого QR в браузере или `mgy pair -c` для копирования ссылки\n",
+		"  💡 ¿Cuesta escanearlo? Ejecuta `mgy pair -open` para abrir un QR nítido en el navegador o `mgy pair -c` para copiar el enlace\n",
+		"  💡 Schwer zu scannen? Führe `mgy pair -open` für einen scharfen QR-Code im Browser oder `mgy pair -c` zum Kopieren des Links aus\n",
 	)
 }
 

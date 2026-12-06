@@ -332,18 +332,26 @@ func (p *Proxy) enrichSubagents(items []SubagentItem) []SubagentItem {
 	return out
 }
 
-// applyLive fills Status / StepCount / Title from the list snapshot and RuntimeModel from local gen_metadata.
+// applyLive fills Status / Waiting / StepCount / Title from the list snapshot and RuntimeModel from local gen_metadata.
 func applyLive(it *SubagentItem, live map[string]subagentLive) {
 	if l, ok := live[it.ConversationID]; ok {
 		it.StepCount = l.StepCount
 		it.Title = l.Title
-		if l.Status == "CASCADE_RUN_STATUS_RUNNING" {
+		if l.WaitingSteps > 0 {
+			// Keep Status="running" for cross-client compatibility (Web/iOS/Android treat unknown statuses as done)
+			// while exposing Waiting=true for waiting-aware clients and diagnostics.
 			it.Status = subagentStatusRunning
+			it.Waiting = true
+		} else if l.Status == "CASCADE_RUN_STATUS_RUNNING" {
+			it.Status = subagentStatusRunning
+			it.Waiting = false
 		} else {
 			it.Status = subagentStatusDone
+			it.Waiting = false
 		}
 	} else {
 		it.Status = subagentStatusGone
+		it.Waiting = false
 	}
 	if it.RuntimeModel == "" && it.ConversationID != "" {
 		it.RuntimeModel = strings.TrimSpace(resolveSubagentRuntimeModel(it.ConversationID))
@@ -375,7 +383,7 @@ func (p *Proxy) subagentLiveSignature(raw *upstreamTrajectoryResp) string {
 	for _, id := range ids {
 		l, ok := live[id]
 		rtModel := strings.TrimSpace(resolveSubagentRuntimeModel(id))
-		fmt.Fprintf(&b, "%s:%t:%s:%d:%d:%d:%s;", id, ok, l.Status, l.StepCount, l.RunningDescendants, l.DescendantSteps, rtModel)
+		fmt.Fprintf(&b, "%s:%t:%s:%d:%d:%d:%d:%s;", id, ok, l.Status, l.WaitingSteps, l.StepCount, l.RunningDescendants, l.DescendantSteps, rtModel)
 	}
 	return b.String()
 }

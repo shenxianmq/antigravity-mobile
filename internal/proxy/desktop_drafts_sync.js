@@ -10,7 +10,10 @@
   const IS_VI = UI_LANG === "vi";
   const IS_KO = UI_LANG === "ko";
   const IS_PT_BR = UI_LANG === "pt-br" || UI_LANG === "pt";
-  const IS_EN = !IS_ZH && !IS_ZH_HANT && !IS_JA && !IS_TR && !IS_VI && !IS_KO && !IS_PT_BR;
+  const IS_RU = UI_LANG === "ru";
+  const IS_ES = UI_LANG === "es";
+  const IS_DE = UI_LANG === "de";
+  const IS_EN = !IS_ZH && !IS_ZH_HANT && !IS_JA && !IS_TR && !IS_VI && !IS_KO && !IS_PT_BR && !IS_RU && !IS_ES && !IS_DE;
 
   const STORAGE_KEY = "conversation-input-drafts";
   const DEVICE_ID_KEY = "mgy_draft_device_id";
@@ -206,6 +209,114 @@
     uploadErrTooLarge: "O arquivo excede o limite de tamanho do gateway",
     uploadErrStorageFull: "O armazenamento de anexos do gateway está cheio",
     uploadErrGeneric: (code) => `Falha no envio (${code})`,
+  } : IS_RU ? {
+    inboxBtn: "Черновики с устройств",
+    inboxTitle: "Черновики с устройств",
+    inboxEmpty: "Нет синхронизированных черновиков",
+    inboxCount: (n) => `${n}`,
+    refresh: "Обновить",
+    close: "Закрыть",
+    resumeBtn: "Вставить в поле ввода",
+    openConvBtn: "Открыть диалог",
+    deleteBtn: "Удалить",
+    unlinkSession: "Отвязать удалённый черновик",
+    resumedPrefix: "Связанный черновик",
+    scopeSession: "Мультичерновик",
+    scopeNew: "Новый чат",
+    scopeConv: "Диалог",
+    attachmentsOnly: "(Только вложения)",
+    attachmentsCount: (n) => `Вложений: ${n}`,
+    syncedHint: "Синхронизировано между устройствами · Прикрепится при отправке",
+    removeAttTip: "Удалить вложение",
+    previewAttTip: "Открыть изображение целиком",
+    conflictTitle: (dev) => `Черновик обновлён на ${dev || "другом устройстве"}`,
+    conflictCleared: (dev) => `Черновик очищен на ${dev || "другом устройстве"}`,
+    useRemoteBtn: "Взять удалённый",
+    keepLocalBtn: "Оставить локальный",
+    mergeBothBtn: "Объединить оба",
+    justNow: "только что",
+    minsAgo: (m) => `${m} мин назад`,
+    hoursAgo: (h) => `${h} ч назад`,
+    daysAgo: (d) => `${d} дн. назад`,
+    otherDevice: "другом устройстве",
+    sentCleared: "Черновик отправлен с другого устройства",
+    uploadingAtt: "Синхронизация вложения...",
+    uploadErrPrefix: "Не удалось загрузить вложение",
+    uploadErrTooLarge: "Файл превышает лимит размера шлюза",
+    uploadErrStorageFull: "Хранилище вложений шлюза заполнено",
+    uploadErrGeneric: (code) => `Ошибка загрузки (${code})`,
+  } : IS_ES ? {
+    inboxBtn: "Borradores entre dispositivos",
+    inboxTitle: "Borradores entre dispositivos",
+    inboxEmpty: "No hay borradores sincronizados",
+    inboxCount: (n) => `${n}`,
+    refresh: "Actualizar",
+    close: "Cerrar",
+    resumeBtn: "Cargar en el campo",
+    openConvBtn: "Abrir conversación",
+    deleteBtn: "Eliminar",
+    unlinkSession: "Desvincular borrador remoto",
+    resumedPrefix: "Borrador vinculado",
+    scopeSession: "Multiborrador",
+    scopeNew: "Nueva conversación",
+    scopeConv: "Conversación",
+    attachmentsOnly: "(Solo adjuntos)",
+    attachmentsCount: (n) => `${n} adjunto${n > 1 ? "s" : ""}`,
+    syncedHint: "Sincronizado entre dispositivos · Se adjunta automáticamente al enviar",
+    removeAttTip: "Quitar adjunto",
+    previewAttTip: "Ver imagen completa",
+    conflictTitle: (dev) => `Borrador actualizado desde ${dev || "otro dispositivo"}`,
+    conflictCleared: (dev) => `Borrador borrado en ${dev || "otro dispositivo"}`,
+    useRemoteBtn: "Usar versión remota",
+    keepLocalBtn: "Mantener local y sobrescribir",
+    mergeBothBtn: "Combinar ambos",
+    justNow: "ahora mismo",
+    minsAgo: (m) => `hace ${m} min`,
+    hoursAgo: (h) => `hace ${h} h`,
+    daysAgo: (d) => `hace ${d} d`,
+    otherDevice: "otro dispositivo",
+    sentCleared: "Borrador enviado desde otro dispositivo",
+    uploadingAtt: "Sincronizando adjunto...",
+    uploadErrPrefix: "Error al subir adjunto",
+    uploadErrTooLarge: "El archivo supera el límite de tamaño del gateway",
+    uploadErrStorageFull: "El almacenamiento de adjuntos del gateway está lleno",
+    uploadErrGeneric: (code) => `Error al subir (${code})`,
+  } : IS_DE ? {
+    inboxBtn: "Geräteübergreifende Entwürfe",
+    inboxTitle: "Geräteübergreifende Entwürfe",
+    inboxEmpty: "Keine synchronisierten Entwürfe",
+    inboxCount: (n) => `${n}`,
+    refresh: "Aktualisieren",
+    close: "Schließen",
+    resumeBtn: "In Eingabefeld laden",
+    openConvBtn: "Unterhaltung öffnen",
+    deleteBtn: "Löschen",
+    unlinkSession: "Remote-Entwurf trennen",
+    resumedPrefix: "Verknüpfter Entwurf",
+    scopeSession: "Multi-Entwurf",
+    scopeNew: "Neue Unterhaltung",
+    scopeConv: "Unterhaltung",
+    attachmentsOnly: "(Nur Anhänge)",
+    attachmentsCount: (n) => `${n} ${n === 1 ? "Anhang" : "Anhänge"}`,
+    syncedHint: "Geräteübergreifend synchronisiert · Wird beim Senden angehängt",
+    removeAttTip: "Anhang entfernen",
+    previewAttTip: "Vollbildvorschau",
+    conflictTitle: (dev) => `Entwurf auf ${dev || "einem anderen Gerät"} aktualisiert`,
+    conflictCleared: (dev) => `Entwurf auf ${dev || "einem anderen Gerät"} geleert`,
+    useRemoteBtn: "Remote-Version nutzen",
+    keepLocalBtn: "Lokal behalten & überschreiben",
+    mergeBothBtn: "Beide zusammenführen",
+    justNow: "gerade eben",
+    minsAgo: (m) => `vor ${m} Min.`,
+    hoursAgo: (h) => `vor ${h} Std.`,
+    daysAgo: (d) => `vor ${d} T.`,
+    otherDevice: "einem anderen Gerät",
+    sentCleared: "Entwurf von einem anderen Gerät gesendet",
+    uploadingAtt: "Anhang wird synchronisiert...",
+    uploadErrPrefix: "Anhang-Upload fehlgeschlagen",
+    uploadErrTooLarge: "Datei überschreitet das Gateway-Größenlimit",
+    uploadErrStorageFull: "Gateway-Anhangspeicher ist voll",
+    uploadErrGeneric: (code) => `Upload fehlgeschlagen (${code})`,
   } : IS_JA ? {
     inboxBtn: "クロスデバイス下書き",
     inboxTitle: "クロスデバイス下書き",
@@ -1684,6 +1795,17 @@
       if (!res.ok || !data) return;
 
       if (data.status === "superseded_by_sent" && data.draft) {
+        if (opts.allowSentRebase !== false && shouldPreserveActivelyTypedDraftAgainstSent(scopeKey, st, data.draft)) {
+          const tombRev = Number(data.draft.rev || 0);
+          if (tombRev > st.rev) {
+            st.rev = tombRev;
+            persistedRevs[scopeKey] = { ...(persistedRevs[scopeKey] || {}), rev: st.rev };
+            savePersistedMeta();
+          }
+          st.dirty = true;
+          setTimeout(() => flushScopeNow(scopeKey, { force: false, allowSentRebase: false, keepalive: false }), 0);
+          return;
+        }
         // Rule 2: Authoritative sent tombstone! Immediately clear local draft & update rev.
         applyRemoteDraft(data.draft, { forceClearSent: true });
         return;
@@ -1743,6 +1865,59 @@
 
   // ---- Applying Incoming Remote Drafts (Focus Protection + Sent Tombstones) ----
 
+  function normalizeSentAttachmentIds(list) {
+    if (!Array.isArray(list)) return [];
+    const seen = new Set();
+    const out = [];
+    for (const raw of list) {
+      const id = String(raw || "").trim().toLowerCase();
+      if (!/^[0-9a-f]{16}$/.test(id) || seen.has(id)) continue;
+      seen.add(id);
+      out.push(id);
+    }
+    out.sort();
+    return out;
+  }
+
+  function matchesSentTombstone(tombstone, liveText, liveAtts) {
+    if (!tombstone || typeof tombstone !== "object") return false;
+    const tHash = String(tombstone.sentTextHash || "").trim().toLowerCase();
+    const tAtts = new Set(normalizeSentAttachmentIds(tombstone.sentAttachmentIds));
+    if (!tHash && tAtts.size === 0) return false;
+    const localAttIds = normalizeSentAttachmentIds((liveAtts || []).map((a) => a && a.attachmentId));
+    const allAttsInSent = localAttIds.every((id) => tAtts.has(id));
+    const trimmed = String(liveText || "").trim();
+    if (trimmed !== "") {
+      if (!allAttsInSent) return false;
+      return Boolean(tHash && (sha256TextPrefix(trimmed) === tHash || sha256TextPrefix(String(liveText || "")) === tHash));
+    }
+    if (localAttIds.length > 0 && tAtts.size > 0) {
+      return allAttsInSent;
+    }
+    return false;
+  }
+
+  function shouldPreserveActivelyTypedDraftAgainstSent(scopeKey, st, tombstone) {
+    if (!scopeKey || !st || !tombstone) return false;
+    const isActive = scopeKey === getActiveEffectiveScopeKey();
+    if (!isActive || !isComposerFocused() || !userEditedCurrentRoute) return false;
+    if (!hasUnsyncedLocalEdits(scopeKey)) return false;
+    const live = readLiveEditorSnapshot();
+    const liveText = live ? String(live.text || "") : String(st.text || "");
+    const trimmed = liveText.trim();
+    const liveAtts = normalizeAttachmentList(st.attachments);
+    if (!trimmed && liveAtts.length === 0) return false;
+    const hasTombFingerprint = Boolean(
+      String(tombstone.sentTextHash || "").trim() ||
+      (Array.isArray(tombstone.sentAttachmentIds) && tombstone.sentAttachmentIds.length > 0)
+    );
+    if (hasTombFingerprint) {
+      return !matchesSentTombstone(tombstone, liveText, liveAtts);
+    }
+    const liveHash = sha256TextPrefix(liveText);
+    return trimmed !== "" && liveHash !== st.lastSyncedTextHash;
+  }
+
   function hasUnsyncedLocalEdits(scopeKey) {
     const st = getScopeState(scopeKey);
     if (st.dirty || pushTimers.has(scopeKey)) return true;
@@ -1798,6 +1973,17 @@
     // Case 1: Deleted / Sent Tombstone
     if (draft.deleted) {
       const isSent = draft.deletedReason === "sent" || opts.forceClearSent;
+      if (isSent && !opts.force && !opts.forceClearSent && !opts.userInitiated && shouldPreserveActivelyTypedDraftAgainstSent(scopeKey, st, draft)) {
+        const tombRev = Number(draft.rev || 0);
+        if (tombRev > st.rev) {
+          st.rev = tombRev;
+          persistedRevs[scopeKey] = { ...(persistedRevs[scopeKey] || {}), rev: st.rev };
+          savePersistedMeta();
+        }
+        st.dirty = true;
+        setTimeout(() => flushScopeNow(scopeKey, { force: false, allowSentRebase: false, keepalive: false }), 0);
+        return;
+      }
       if (!isSent && !opts.force && !opts.userInitiated && (st.conflict || (isActive && isComposerFocused() && hasUnsyncedLocalEdits(scopeKey)))) {
         // Focus & conflict protection: remote cleared while user is typing or has an unresolved conflict -> keep non-blocking conflict banner!
         const live = isActive ? readLiveEditorSnapshot() : null;

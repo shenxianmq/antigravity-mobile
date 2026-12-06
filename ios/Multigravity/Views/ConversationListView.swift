@@ -35,7 +35,7 @@ public struct ConversationListView: View {
     @State private var renameText = ""
     @State private var showRenameAlert = false
     @State private var draftsVersion: Int = 0
-    @ObservedObject private var audioRecorder = AudioRecorderManager.shared
+    private let audioRecorder = AudioRecorderManager.shared
     @State private var pendingPairing: PairingInfo?
     @State private var showPairingConfirm = false
     @State private var pairingErrorMessage: String?
@@ -1766,6 +1766,7 @@ public struct ConversationListView: View {
             conversation: item,
             isNewConversation: item.isDraft || item.stepCount == 0,
             sessionStore: chatSessionStore,
+            linkMonitor: viewModel.linkMonitor,
             initialLaunchAction: pendingChatLaunchActions[item.id],
             onConsumeLaunchAction: {
                 pendingChatLaunchActions.removeValue(forKey: item.id)
@@ -2037,10 +2038,14 @@ public struct ConversationListView: View {
             return nil
         }.first
         let overflowExpandedFolderIDs = Set(workspaceSections.filter { !$0.isCollapsed && $0.isOverflowExpanded }.map(\.id))
+        let showWorkbenchToolbar = settings.groupConversationsByWorkspace && viewModel.selectedWorkspaceFilter == nil
+        let showStatusFilter = settings.showHomeStatusFilterBar
+        let showPinnedWorkbenchChrome = isQueryEmpty && !viewModel.conversations.isEmpty && (showWorkbenchToolbar || showStatusFilter)
+        let embedsBackgroundTasksInToolbar = showPinnedWorkbenchChrome && showWorkbenchToolbar
 
         return ScrollViewReader { listScrollProxy in
         List {
-            // Section 1: Scrolls away naturally (Quota bar, active workspace filter capsule, sync warnings)
+            // Section 1: Scrolls away naturally (Quota bar, active workspace filter capsule, sync warnings, background tasks)
             Section {
                 if viewModel.quotaResponse?.currentAccount?.resolvedQuotaDisplay(preferred: AppSettings.shared.selectedQuotaBucket) != nil {
                     QuotaStatusBarView(account: viewModel.quotaResponse?.currentAccount, linkMonitor: viewModel.linkMonitor) {
@@ -2118,10 +2123,27 @@ public struct ConversationListView: View {
                     .listRowSeparator(.hidden)
                     .listRowBackground(Color.clear)
                 }
+
+                if !viewModel.globalBackgroundTasks.isEmpty && !embedsBackgroundTasksInToolbar {
+                    Group {
+                        if settings.groupConversationsByWorkspace {
+                            compactBackgroundTasksPill
+                        } else {
+                            globalBackgroundTasksCapsule
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(Color.clear)
+                }
             }
             .listSectionSeparator(.hidden)
 
-            // Section 2: Sticky Workspace + Status Filter Header pinned at top while scrolling conversations
+            // Section 2: Conversation rows (avoid `.listStyle(.plain)` sticky Section `header:` —
+            // on iOS 27, hiding a pinned `ListCollectionViewHeaderFooter` while scrolled leaves its
+            // `_UIScrollPocketContainerInteraction` active in the reuse pool and causes a persistent
+            // top frosted-glass occlusion when scrolling back up).
             Section {
                 if let activeFilter = viewModel.selectedWorkspaceFilter,
                    !viewModel.isAutoExitingArchive,
@@ -2392,51 +2414,6 @@ public struct ConversationListView: View {
                     .listRowSeparator(.hidden)
                     .listRowBackground(Color.clear)
                 }
-            } header: {
-                let showWorkbenchToolbar = settings.groupConversationsByWorkspace && viewModel.selectedWorkspaceFilter == nil
-                let showStatusFilter = settings.showHomeStatusFilterBar
-                if isQueryEmpty && !viewModel.conversations.isEmpty && (showWorkbenchToolbar || showStatusFilter) {
-                    VStack(alignment: .leading, spacing: 8) {
-                        if showWorkbenchToolbar {
-                            workspaceSectionsToolbar(sections: headerSections)
-                        } else if !viewModel.globalBackgroundTasks.isEmpty {
-                            if settings.groupConversationsByWorkspace {
-                                compactBackgroundTasksPill
-                            } else {
-                                globalBackgroundTasksCapsule
-                            }
-                        }
-                        if showStatusFilter {
-                            statusQuickFilterBar(counts: statusCounts)
-                        }
-                    }
-                    .padding(.horizontal, 16)
-                    .padding(.top, 4)
-                    .padding(.bottom, 6)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Color(uiColor: .systemBackground))
-                    .overlay(alignment: .bottom) {
-                        Rectangle()
-                            .fill(Color.primary.opacity(0.06))
-                            .frame(height: 0.5)
-                    }
-                    .textCase(nil)
-                    .listRowInsets(EdgeInsets())
-                } else if !viewModel.globalBackgroundTasks.isEmpty {
-                    Group {
-                        if settings.groupConversationsByWorkspace {
-                            compactBackgroundTasksPill
-                        } else {
-                            globalBackgroundTasksCapsule
-                        }
-                    }
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 4)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Color(uiColor: .systemBackground))
-                    .textCase(nil)
-                    .listRowInsets(EdgeInsets())
-                }
             }
             .listSectionSeparator(.hidden)
 
@@ -2444,15 +2421,6 @@ public struct ConversationListView: View {
             if !viewModel.searchQuery.trimmingCharacters(in: .whitespaces).isEmpty,
                !unmatchedContentHits.isEmpty || viewModel.isSearchingContent {
                 Section {
-                    ForEach(unmatchedContentHits) { hit in
-                        contentHitRow(hit)
-                            .contentShape(Rectangle())
-                            .onTapGesture { openConversation(hit.item, includeSideQuestionParent: true) }
-                            .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
-                            .listRowSeparator(.hidden)
-                            .listRowBackground(Color.clear)
-                    }
-                } header: {
                     HStack(spacing: 8) {
                         Text("对话内容匹配")
                             .font(.system(size: 13, weight: .semibold))
@@ -2461,13 +2429,53 @@ public struct ConversationListView: View {
                             ProgressView().scaleEffect(0.6)
                         }
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .listRowInsets(EdgeInsets(top: 12, leading: 16, bottom: 4, trailing: 16))
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(Color.clear)
+
+                    ForEach(unmatchedContentHits) { hit in
+                        contentHitRow(hit)
+                            .contentShape(Rectangle())
+                            .onTapGesture { openConversation(hit.item, includeSideQuestionParent: true) }
+                            .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
+                            .listRowSeparator(.hidden)
+                            .listRowBackground(Color.clear)
+                    }
                 }
+                .listSectionSeparator(.hidden)
             }
         }
         .listStyle(.plain)
         .listRowSpacing(0)
         .listSectionSpacing(0)
         .environment(\.defaultMinListRowHeight, 0)
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if showPinnedWorkbenchChrome {
+                VStack(alignment: .leading, spacing: 8) {
+                    if showWorkbenchToolbar {
+                        workspaceSectionsToolbar(sections: headerSections)
+                    }
+                    if showStatusFilter {
+                        statusQuickFilterBar(counts: statusCounts)
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 4)
+                .padding(.bottom, 6)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                // Do NOT ignore top safe area — on iOS 26/27 `_UINavigationBarLargeTitleView` is
+                // reparented inside the List's collection view below safeAreaInset in z-order, so
+                // a default `.background(...)` (which ignores all safe-area edges) would paint over
+                // the expanded large title.
+                .background(Color(uiColor: .systemBackground), ignoresSafeAreaEdges: .horizontal)
+                .overlay(alignment: .bottom) {
+                    Rectangle()
+                        .fill(Color.primary.opacity(0.06))
+                        .frame(height: 0.5)
+                }
+            }
+        }
         .animation(.spring(response: 0.34, dampingFraction: 0.86), value: viewModel.selectedWorkspaceFilter)
         .refreshable {
             await viewModel.pullToRefresh()
@@ -6659,6 +6667,9 @@ fileprivate enum ConversationStatusBadgeStrings {
         case .vi: return "Cần xác nhận"
         case .ko: return "확인 필요"
         case .ptBR: return "Ação necessária"
+        case .ru: return "Нужно действие"
+        case .es: return "Acción requerida"
+        case .de: return "Aktion nötig"
         case .en: return "Action required"
         }
     }
@@ -6672,6 +6683,9 @@ fileprivate enum ConversationStatusBadgeStrings {
         case .vi: return "Duyệt"
         case .ko: return "확인"
         case .ptBR: return "Ação"
+        case .ru: return "Действие"
+        case .es: return "Acción"
+        case .de: return "Aktion"
         case .en: return "Action"
         }
     }
@@ -6685,6 +6699,9 @@ fileprivate enum ConversationStatusBadgeStrings {
         case .vi: return "Lỗi"
         case .ko: return "오류"
         case .ptBR: return "Erro"
+        case .ru: return "Ошибка"
+        case .es: return "Error"
+        case .de: return "Fehler"
         case .en: return "Error"
         }
     }
@@ -6698,6 +6715,9 @@ fileprivate enum ConversationStatusBadgeStrings {
         case .vi: return "Đang chạy"
         case .ko: return "실행 중"
         case .ptBR: return "Em execução"
+        case .ru: return "В работе"
+        case .es: return "En curso"
+        case .de: return "Aktiv"
         case .en: return "Working"
         }
     }
@@ -6711,6 +6731,9 @@ fileprivate enum ConversationStatusBadgeStrings {
         case .vi: return "Đang chạy lệnh"
         case .ko: return "명령 실행 중"
         case .ptBR: return "Executando comando"
+        case .ru: return "Выполняет команду"
+        case .es: return "Ejecutando comando"
+        case .de: return "Befehl läuft"
         case .en: return "Running command"
         }
     }
@@ -6723,6 +6746,9 @@ fileprivate enum ConversationStatusBadgeStrings {
         case .vi: return "NHÁP"
         case .ko: return "초안"
         case .ptBR: return "RASCUNHO"
+        case .ru: return "ЧЕРНОВИК"
+        case .es: return "BORRADOR"
+        case .de: return "ENTWURF"
         case .en: return "DRAFT"
         }
     }
@@ -6735,6 +6761,9 @@ fileprivate enum ConversationStatusBadgeStrings {
         case .vi: return "Đã bỏ qua"
         case .ko: return "무시됨"
         case .ptBR: return "Ignorado"
+        case .ru: return "Пропущено"
+        case .es: return "Ignorado"
+        case .de: return "Ignoriert"
         case .en: return "Ignored"
         }
     }
@@ -6747,6 +6776,9 @@ fileprivate enum ConversationStatusBadgeStrings {
         case .vi: return "Đã dừng"
         case .ko: return "중단됨"
         case .ptBR: return "Parado"
+        case .ru: return "Остановлено"
+        case .es: return "Detenido"
+        case .de: return "Gestoppt"
         case .en: return "Stopped"
         }
     }
@@ -6760,6 +6792,9 @@ fileprivate enum ConversationStatusBadgeStrings {
         case .vi: return "Hàng đợi \(count)"
         case .ko: return "대기열 \(count)"
         case .ptBR: return "Fila \(count)"
+        case .ru: return "Очередь \(count)"
+        case .es: return "Cola \(count)"
+        case .de: return "Wartend \(count)"
         case .en: return "Queue \(count)"
         }
     }
@@ -6775,6 +6810,9 @@ fileprivate enum ConversationStatusBadgeStrings {
             case .vi: return "Phê duyệt"
             case .ko: return "승인"
             case .ptBR: return "Aprovar"
+            case .ru: return "Одобрить"
+            case .es: return "Aprobar"
+            case .de: return "Freigeben"
             case .en: return "Approve"
             }
         case "question":
@@ -6785,6 +6823,9 @@ fileprivate enum ConversationStatusBadgeStrings {
             case .vi: return "Câu hỏi"
             case .ko: return "질문"
             case .ptBR: return "Pergunta"
+            case .ru: return "Вопрос"
+            case .es: return "Pregunta"
+            case .de: return "Frage"
             case .en: return "Question"
             }
         case "proceed":
@@ -6796,6 +6837,9 @@ fileprivate enum ConversationStatusBadgeStrings {
             case .vi: return "Xem kế hoạch"
             case .ko: return "계획 확인"
             case .ptBR: return "Revisar plano"
+            case .ru: return short ? "План" : "Проверить план"
+            case .es: return short ? "Plan" : "Revisar plan"
+            case .de: return short ? "Plan" : "Plan prüfen"
             case .en: return "Review Plan"
             }
         default:

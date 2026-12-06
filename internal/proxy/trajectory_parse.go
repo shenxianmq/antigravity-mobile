@@ -23,6 +23,7 @@ func (p *Proxy) ParseTrajectoryDetails(rawResp *upstreamTrajectoryResp) Trajecto
 	totalSteps := len(steps)
 
 	allMessages, totalToolsCount := buildTrajectoryMessages(steps)
+	cacheMcpAppStepContexts(rawResp.Trajectory.CascadeID, steps)
 	turnOutline := buildTurnOutline(allMessages)
 	duration := trajectoryDuration(steps)
 
@@ -354,6 +355,20 @@ func stepDurationLabel(s TrajectoryStep) string {
 	return fmt.Sprintf("%dm%ds", int(d.Minutes()), int(d.Seconds())%60)
 }
 
+func parseStepTimestamp(raw string) (time.Time, bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return time.Time{}, false
+	}
+	if t, err := time.Parse(time.RFC3339Nano, s); err == nil {
+		return t, true
+	}
+	if t, err := time.Parse(time.RFC3339, s); err == nil {
+		return t, true
+	}
+	return time.Time{}, false
+}
+
 // buildTrajectoryMessages folds raw steps into chat messages: user/agent/error messages, with
 // consecutive tool steps collapsed into a single "tools" capsule. It also returns the tool total.
 func buildTrajectoryMessages(steps []TrajectoryStep) ([]CascadeMessageItem, int) {
@@ -374,6 +389,7 @@ func buildTrajectoryMessages(steps []TrajectoryStep) ([]CascadeMessageItem, int)
 	turnPlanAnchorIdx := -1
 	turnPlanTimestamp := ""
 	turnStartMsgIdx := 0
+	var turnAnchorTime time.Time
 
 	var turnArtifacts []ArtifactItem
 	seenArtifactURIs := make(map[string]bool)
@@ -605,8 +621,17 @@ func buildTrajectoryMessages(steps []TrajectoryStep) ([]CascadeMessageItem, int)
 			trimmed := strings.TrimSpace(text)
 			isSystemApproval := strings.HasPrefix(trimmed, "Comments on artifact URI:") || strings.Contains(trimmed, "The user has approved this document")
 
+			userTS := strings.TrimSpace(s.Metadata.CreatedAt)
+			if userTS == "" {
+				userTS = strings.TrimSpace(s.Metadata.StartedAt)
+			}
 			if (trimmed != "" && !isSystemApproval) || len(mediaList) > 0 || len(userImageURLs) > 0 || len(nonImageMediaFiles) > 0 {
 				stepIdx := idx
+				if t, ok := parseStepTimestamp(userTS); ok {
+					turnAnchorTime = t
+				} else {
+					turnAnchorTime = time.Time{}
+				}
 				allMessages = append(allMessages, CascadeMessageItem{
 					ID:              fmt.Sprintf("step-%d", idx),
 					Type:            "user",
@@ -617,9 +642,15 @@ func buildTrajectoryMessages(steps []TrajectoryStep) ([]CascadeMessageItem, int)
 					Media:           mediaList,
 					ImageURLs:       userImageURLs,
 					SlashCommands:   slashCommands,
-					Timestamp:       s.Metadata.CreatedAt,
+					Timestamp:       userTS,
 					ClientMessageID: s.UserInput.ResolvedClientMessageID(),
 				})
+			} else if isSystemApproval {
+				// System approval/Proceed resumes the turn after human review; advance turnAnchorTime so
+				// user review wait time is excluded from the next AI reply's duration.
+				if t, ok := parseStepTimestamp(userTS); ok && (turnAnchorTime.IsZero() || t.After(turnAnchorTime)) {
+					turnAnchorTime = t
+				}
 			}
 			turnStartMsgIdx = len(allMessages)
 		} else if stepType == "CORTEX_STEP_TYPE_PLANNER_RESPONSE" {
@@ -677,18 +708,43 @@ func buildTrajectoryMessages(steps []TrajectoryStep) ([]CascadeMessageItem, int)
 				}
 
 				stepIdx := idx
+				completedAt := strings.TrimSpace(s.Metadata.CompletedAt)
+				agentTS := completedAt
+				if agentTS == "" {
+					agentTS = strings.TrimSpace(s.Metadata.CreatedAt)
+				}
+				var durationMs int64
+				if !isStepActiveStatus(s.Status) || completedAt != "" {
+					if endT, okEnd := parseStepTimestamp(agentTS); okEnd {
+						startT := turnAnchorTime
+						if startT.IsZero() {
+							if createdT, okCr := parseStepTimestamp(s.Metadata.CreatedAt); okCr {
+								startT = createdT
+							}
+						}
+						if !startT.IsZero() && endT.After(startT) {
+							d := endT.Sub(startT).Milliseconds()
+							if d > 0 && d < 24*60*60*1000 {
+								durationMs = d
+							}
+						}
+						turnAnchorTime = endT
+					}
+				}
 				allMessages = append(allMessages, CascadeMessageItem{
-					ID:        fmt.Sprintf("step-%d", idx),
-					Type:      "agent",
-					Role:      "assistant",
-					Text:      respText,
-					Content:   respText,
-					StepIndex: &stepIdx,
-					ImageURLs: imgURLs,
-					Artifacts: msgArtifacts,
-					Model:     modelID,
-					ModelName: modelName,
-					Timestamp: s.Metadata.CreatedAt,
+					ID:          fmt.Sprintf("step-%d", idx),
+					Type:        "agent",
+					Role:        "assistant",
+					Text:        respText,
+					Content:     respText,
+					StepIndex:   &stepIdx,
+					ImageURLs:   imgURLs,
+					Artifacts:   msgArtifacts,
+					Model:       modelID,
+					ModelName:   modelName,
+					Timestamp:   agentTS,
+					CompletedAt: completedAt,
+					DurationMs:  durationMs,
 				})
 			}
 		} else if stepType == stepTypeInvokeSubagent {
@@ -795,6 +851,14 @@ func buildTrajectoryMessages(steps []TrajectoryStep) ([]CascadeMessageItem, int)
 				flushTools()
 				fallback := answeredQuestionFallbackText(aq)
 				stepIdx := idx
+				// Exclude time spent waiting for the user to answer ask_question from the next AI reply's duration.
+				resumeTS := strings.TrimSpace(s.Metadata.CompletedAt)
+				if resumeTS == "" {
+					resumeTS = strings.TrimSpace(s.Metadata.CreatedAt)
+				}
+				if t, ok := parseStepTimestamp(resumeTS); ok && (turnAnchorTime.IsZero() || t.After(turnAnchorTime)) {
+					turnAnchorTime = t
+				}
 				allMessages = append(allMessages, CascadeMessageItem{
 					ID:               fmt.Sprintf("ask-question-%d", idx),
 					Type:             "ask_question",
@@ -868,6 +932,21 @@ func buildTrajectoryMessages(steps []TrajectoryStep) ([]CascadeMessageItem, int)
 				Timestamp: s.Metadata.CreatedAt,
 			})
 		} else if strings.HasPrefix(stepType, "CORTEX_STEP_TYPE_") && stepType != "CORTEX_STEP_TYPE_SYSTEM_MESSAGE" && stepType != "CORTEX_STEP_TYPE_ERROR_MESSAGE" {
+			// If this tool step paused for explicit user approval (RequestedInteraction), exclude the human
+			// wait interval from the next AI reply's duration by advancing turnAnchorTime to when execution
+			// actually resumed (StartedAt > CreatedAt) or completed.
+			if s.RequestedInteraction != nil && !isStepActiveStatus(s.Status) {
+				createdT, hasCreated := parseStepTimestamp(s.Metadata.CreatedAt)
+				var resumeT time.Time
+				if startedT, okS := parseStepTimestamp(s.Metadata.StartedAt); okS && (!hasCreated || startedT.After(createdT)) {
+					resumeT = startedT
+				} else if completedT, okC := parseStepTimestamp(s.Metadata.CompletedAt); okC {
+					resumeT = completedT
+				}
+				if !resumeT.IsZero() && (turnAnchorTime.IsZero() || resumeT.After(turnAnchorTime)) {
+					turnAnchorTime = resumeT
+				}
+			}
 			detail, visible := buildToolDetailItem(s, idx)
 			if !visible {
 				continue

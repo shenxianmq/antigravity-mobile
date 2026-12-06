@@ -407,6 +407,9 @@ fun ContextAuditSheet(
                                 L10n.AppLang.VI -> "Chi tiết token phiên"
                                 L10n.AppLang.KO -> "세션 토큰 세부 내역"
                                 L10n.AppLang.PT_BR -> "Detalhamento de Tokens da Sessão"
+                                L10n.AppLang.RU -> "Расход токенов за сессию"
+                                L10n.AppLang.ES -> "Desglose de tokens de la sesión"
+                                L10n.AppLang.DE -> "Sitzungs-Token-Aufschlüsselung"
                                 L10n.AppLang.ZH_HANT -> "累計消耗分項明細"
                                 L10n.AppLang.ZH -> "累计消耗分项明细"
                             },
@@ -427,6 +430,9 @@ fun ContextAuditSheet(
                                     L10n.AppLang.VI -> "Trò chuyện chính ($mainSteps bước)"
                                     L10n.AppLang.KO -> "메인 대화 (${mainSteps}단계)"
                                     L10n.AppLang.PT_BR -> "Chat Principal ($mainSteps etapas)"
+                                    L10n.AppLang.RU -> "Основной чат ($mainSteps шаг.)"
+                                    L10n.AppLang.ES -> "Chat principal ($mainSteps pasos)"
+                                    L10n.AppLang.DE -> "Haupt-Chat ($mainSteps Schr.)"
                                     L10n.AppLang.ZH_HANT -> "主對話（$mainSteps 步）"
                                     L10n.AppLang.ZH -> "主对话（$mainSteps 步）"
                                 },
@@ -455,9 +461,12 @@ fun ContextAuditSheet(
                                     L10n.AppLang.EN -> "Subagents ×$subCount (${meter.subagentSteps} steps)"
                                     L10n.AppLang.JA -> "サブエージェント ×$subCount (${meter.subagentSteps} ステップ)"
                                     L10n.AppLang.TR -> "Alt Ajanlar ×$subCount (${meter.subagentSteps} adım)"
-                                    L10n.AppLang.VI -> "Tác nhân phụ ×$subCount (${meter.subagentSteps} bước)"
+                                    L10n.AppLang.VI -> "Subagent ×$subCount (${meter.subagentSteps} bước)"
                                     L10n.AppLang.KO -> "서브에이전트 ×$subCount (${meter.subagentSteps}단계)"
                                     L10n.AppLang.PT_BR -> "Subagentes ×$subCount (${meter.subagentSteps} etapas)"
+                                    L10n.AppLang.RU -> "Субагенты ×$subCount (${meter.subagentSteps} шаг.)"
+                                    L10n.AppLang.ES -> "Subagentes ×$subCount (${meter.subagentSteps} pasos)"
+                                    L10n.AppLang.DE -> "Subagenten ×$subCount (${meter.subagentSteps} Schr.)"
                                     L10n.AppLang.ZH_HANT -> "子智慧體 ×$subCount（${meter.subagentSteps} 步）"
                                     L10n.AppLang.ZH -> "子代理 ×$subCount（${meter.subagentSteps} 步）"
                                 },
@@ -558,6 +567,9 @@ fun ContextAuditSheet(
                                     L10n.AppLang.VI -> "Công cụ & Kết quả"
                                     L10n.AppLang.KO -> "도구 및 출력"
                                     L10n.AppLang.PT_BR -> "Ferramentas e Saída"
+                                    L10n.AppLang.RU -> "Инструменты и вывод"
+                                    L10n.AppLang.ES -> "Herramientas y salida"
+                                    L10n.AppLang.DE -> "Tools & Ausgabe"
                                     L10n.AppLang.ZH_HANT -> "工具與指令"
                                     L10n.AppLang.ZH -> "工具与命令"
                                 }
@@ -568,6 +580,9 @@ fun ContextAuditSheet(
                                     L10n.AppLang.VI -> "Cuộc trò chuyện"
                                     L10n.AppLang.KO -> "대화 내용"
                                     L10n.AppLang.PT_BR -> "Conversa"
+                                    L10n.AppLang.RU -> "Диалог"
+                                    L10n.AppLang.ES -> "Conversación"
+                                    L10n.AppLang.DE -> "Gespräch"
                                     L10n.AppLang.ZH_HANT -> "對話正文"
                                     L10n.AppLang.ZH -> "对话正文"
                                 }
@@ -578,6 +593,9 @@ fun ContextAuditSheet(
                                     L10n.AppLang.VI -> "Suy luận"
                                     L10n.AppLang.KO -> "사고 과정"
                                     L10n.AppLang.PT_BR -> "Pensamento"
+                                    L10n.AppLang.RU -> "Размышления"
+                                    L10n.AppLang.ES -> "Razonamiento"
+                                    L10n.AppLang.DE -> "Denken"
                                     L10n.AppLang.ZH_HANT -> "深度思考"
                                     L10n.AppLang.ZH -> "深度思考"
                                 }
@@ -588,6 +606,9 @@ fun ContextAuditSheet(
                                     L10n.AppLang.VI -> "Hệ thống & Tệp"
                                     L10n.AppLang.KO -> "시스템 및 파일"
                                     L10n.AppLang.PT_BR -> "Sistema e Arquivos"
+                                    L10n.AppLang.RU -> "Система и файлы"
+                                    L10n.AppLang.ES -> "Sistema y archivos"
+                                    L10n.AppLang.DE -> "System & Dateien"
                                     L10n.AppLang.ZH_HANT -> "系統與附件"
                                     L10n.AppLang.ZH -> "系统与附件"
                                 }
@@ -660,6 +681,9 @@ fun ContextAuditSheet(
                                         L10n.AppLang.VI -> "Top 3 bước tốn nhiều nhất"
                                         L10n.AppLang.KO -> "토큰 소비 Top 3 단계"
                                         L10n.AppLang.PT_BR -> "Top 3 Etapas Mais Pesadas"
+                                        L10n.AppLang.RU -> "Топ-3 самых тяжёлых шага"
+                                        L10n.AppLang.ES -> "Top 3 pasos más pesados"
+                                        L10n.AppLang.DE -> "Top 3 tokenintensivste Schritte"
                                         L10n.AppLang.ZH_HANT -> "佔用最高 Top 3"
                                         L10n.AppLang.ZH -> "占用最高 Top 3"
                                     },
@@ -742,13 +766,14 @@ fun ContextAuditSheet(
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = colors.accentOrange),
                         shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                         modifier = Modifier.weight(1f)
                     ) {
                         CompactChevronsIcon(
                             modifier = Modifier.size(14.dp),
                             tint = Color.White
                         )
-                        Spacer(modifier = Modifier.width(6.dp))
+                        Spacer(modifier = Modifier.width(5.dp))
                         Text(
                             text = "一键压缩".loc,
                             fontSize = 13.sp,
@@ -765,6 +790,7 @@ fun ContextAuditSheet(
                         onStartNewSession()
                     },
                     shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                     modifier = Modifier.weight(1f)
                 ) {
                     Icon(
@@ -772,7 +798,7 @@ fun ContextAuditSheet(
                         contentDescription = null,
                         modifier = Modifier.size(16.dp)
                     )
-                    Spacer(modifier = Modifier.width(6.dp))
+                    Spacer(modifier = Modifier.width(5.dp))
                     Text(
                         text = "开启新会话".loc,
                         fontSize = 13.sp,
@@ -902,6 +928,21 @@ private fun formatIdleDurationText(minutes: Int): String {
             rem == 0 -> "${hours}h"
             else -> "${hours}h ${rem}m"
         }
+        L10n.AppLang.RU -> when {
+            minutes < 60 -> "$minutes мин"
+            rem == 0 -> "$hours ч"
+            else -> "$hours ч $rem мин"
+        }
+        L10n.AppLang.ES -> when {
+            minutes < 60 -> "$minutes min"
+            rem == 0 -> "${hours}h"
+            else -> "${hours}h ${rem}m"
+        }
+        L10n.AppLang.DE -> when {
+            minutes < 60 -> "$minutes Min."
+            rem == 0 -> "$hours Std."
+            else -> "$hours Std. $rem Min."
+        }
         L10n.AppLang.ZH_HANT -> when {
             minutes < 60 -> "$minutes 分鐘"
             rem == 0 -> "$hours 小時"
@@ -920,8 +961,11 @@ private fun formatCacheMissNotice(streak: Int, uncached: String): String = when 
     L10n.AppLang.JA -> "直近 $streak ステップ連続でキャッシュ未命中（再計算 $uncached）。週間クォータを急消費する恐れがあります。圧縮または新規チャットをおすすめします。"
     L10n.AppLang.TR -> "Art arda $streak önbellek ıskası ($uncached önbelleksiz girdi) haftalık kotayı hızlı tüketebilir. Sıkıştırma yapın veya yeni sohbet başlatın."
     L10n.AppLang.VI -> "$streak lần trượt bộ nhớ đệm liên tiếp ($uncached đầu vào không đệm) có thể tiêu hao nhanh hạn mức tuần. Nên nén ngữ cảnh hoặc mở phiên mới."
-    L10n.AppLang.KO -> "${streak}회 연속 캐시 미스(미캐시 입력 $uncached)로 주간 할당량이 빠르게 소진될 수 있습니다. 압축하거나 새 대화를 시작해 보세요."
+    L10n.AppLang.KO -> "${streak}회 연속 캐시 미스(미캐시 입력 $uncached)로 주간 할당량이 빠르게 소진될 수 있어요. 압축하거나 새 대화를 시작해 보세요."
     L10n.AppLang.PT_BR -> "$streak falhas consecutivas de cache ($uncached de entrada sem cache) podem consumir a cota semanal mais rápido. Considere compactar ou iniciar uma nova sessão."
+    L10n.AppLang.RU -> "$streak промаха кэша подряд ($uncached без кэша) могут ускорить расход недельной квоты. Рекомендуем сжать контекст или начать новый чат."
+    L10n.AppLang.ES -> "$streak fallos de caché consecutivos ($uncached de entrada sin caché) pueden agotar la cuota semanal más rápido. Considera compactar o iniciar una nueva sesión."
+    L10n.AppLang.DE -> "$streak Cache-Misses in Folge ($uncached ungecached) können das Wochenkontingent schneller aufbrauchen. Komprimieren oder neuen Chat starten empfohlen."
     L10n.AppLang.ZH_HANT -> "近 $streak 步均未命中快取（累計重算 $uncached），可能正在加速消耗週額度，建議壓縮或開啟新對話。"
     L10n.AppLang.ZH -> "近 $streak 步均未命中缓存（累计重算 $uncached），可能正在加速消耗周额度，建议压缩或开启新会话。"
 }
@@ -933,8 +977,11 @@ private fun formatStaleCacheNotice(minutes: Int, usedText: String): String {
         L10n.AppLang.JA -> "$idleText 間アイドル状態です。約 $usedText のキャッシュが失効している可能性があります。このまま続行すると入力を再計算するため、圧縮または新規チャットをおすすめします。"
         L10n.AppLang.TR -> "$idleText boyunca boşta kaldı — ~$usedText bağlamlık istem önbelleği süresi dolmuş olabilir. Devam etmek tüm girdiyi yeniden hesaplayabilir; sıkıştırma yapın veya yeni sohbet başlatın."
         L10n.AppLang.VI -> "Nhàn rỗi $idleText — bộ nhớ đệm cho khoảng $usedText ngữ cảnh có thể đã hết hạn. Tiếp tục có thể phải tính lại toàn bộ đầu vào; nên nén hoặc mở phiên mới."
-        L10n.AppLang.KO -> "$idleText 동안 유휴 상태였습니다. 약 $usedText 컨텍스트의 프롬프트 캐시가 만료되었을 수 있습니다. 계속하면 전체 입력을 다시 계산하므로 압축하거나 새 대화를 시작하세요."
+        L10n.AppLang.KO -> "$idleText 동안 유휴 상태였어요. 약 $usedText 컨텍스트의 프롬프트 캐시가 만료되었을 수 있어요. 계속하면 전체 입력을 다시 계산하므로 압축하거나 새 대화를 시작해 보세요."
         L10n.AppLang.PT_BR -> "Ocioso por $idleText — o cache de prompt para ~$usedText de contexto pode ter expirado. Continuar pode recalcular toda a entrada; considere compactar ou iniciar uma nova sessão."
+        L10n.AppLang.RU -> "Простой $idleText — кэш промпта для ~$usedText контекста мог истечь. Продолжение пересчитает весь ввод; лучше сжать контекст или начать новый чат."
+        L10n.AppLang.ES -> "Inactivo durante $idleText — la caché del prompt para ~$usedText de contexto puede haber expirado. Continuar podría recalcular toda la entrada; considera compactar o iniciar una nueva sesión."
+        L10n.AppLang.DE -> "Seit $idleText inaktiv — der Prompt-Cache für ~$usedText Kontext ist evtl. abgelaufen. Fortsetzen berechnet den gesamten Input neu; Komprimieren oder neuer Chat empfohlen."
         L10n.AppLang.ZH_HANT -> "已閒置 $idleText，約 $usedText 上下文快取可能已失效；直接續聊將重算輸入額度，建議先壓縮或開啟新對話。"
         L10n.AppLang.ZH -> "已闲置 $idleText，约 $usedText 上下文缓存可能已失效；直接续聊将重算输入额度，建议先压缩或开启新会话。"
     }
@@ -947,6 +994,9 @@ private fun formatSessionTotalsHeader(steps: Int): String = when (L10n.currentLa
     L10n.AppLang.VI -> if (steps > 0) "Tổng phiên · $steps bước" else "Tổng phiên"
     L10n.AppLang.KO -> if (steps > 0) "세션 누적 · ${steps}단계" else "세션 누적"
     L10n.AppLang.PT_BR -> if (steps > 0) "Total da Sessão · $steps etapas" else "Total da Sessão"
+    L10n.AppLang.RU -> if (steps > 0) "Итого за сессию · $steps шаг." else "Итого за сессию"
+    L10n.AppLang.ES -> if (steps > 0) "Total de sesión · $steps pasos" else "Total de sesión"
+    L10n.AppLang.DE -> if (steps > 0) "Sitzung gesamt · $steps Schr." else "Sitzung gesamt"
     L10n.AppLang.ZH_HANT -> if (steps > 0) "本對話累計 · $steps 步" else "本對話累計"
     L10n.AppLang.ZH -> if (steps > 0) "本会话累计 · $steps 步" else "本会话累计"
 }
@@ -956,8 +1006,11 @@ private fun formatCompactionFullNotice(pct: Int): String = when (L10n.currentLan
     L10n.AppLang.JA -> "コンテキスト上限間近（$pct%）です。自動圧縮や切り詰めが発生する恐れがあるため、今すぐ圧縮するか新規チャットをおすすめします。"
     L10n.AppLang.TR -> "Bağlam penceresi dolmak üzere (%$pct) — otomatik sıkıştırma veya kırpma her an tetiklenebilir. Şimdi sıkıştırın veya yeni sohbet başlatın."
     L10n.AppLang.VI -> "Cửa sổ ngữ cảnh sắp đầy ($pct%) — tự động nén hoặc cắt bớt có thể kích hoạt bất kỳ lúc nào. Nên nén ngay hoặc mở phiên mới."
-    L10n.AppLang.KO -> "컨텍스트 창이 거의 가득 찼습니다($pct%). 언제든 자동 압축이나 잘림이 발생할 수 있으니 지금 압축하거나 새 대화를 시작하세요."
+    L10n.AppLang.KO -> "컨텍스트 창이 거의 가득 찼어요($pct%). 언제든 자동 압축이나 잘림이 발생할 수 있으니 지금 압축하거나 새 대화를 시작해 보세요."
     L10n.AppLang.PT_BR -> "A janela de contexto está quase cheia ($pct%) — a compactação automática ou o truncamento podem ocorrer a qualquer momento. Considere compactar agora ou iniciar uma nova sessão."
+    L10n.AppLang.RU -> "Окно контекста почти заполнено ($pct%) — в любой момент может сработать автосжатие или обрезка. Рекомендуем сжать контекст сейчас или начать новый чат."
+    L10n.AppLang.ES -> "La ventana de contexto está casi llena ($pct%) — la compactación automática o el recorte pueden activarse en cualquier momento. Considera compactar ahora o iniciar una nueva sesión."
+    L10n.AppLang.DE -> "Kontextfenster fast voll ($pct%) — automatische Komprimierung oder Kürzung kann jederzeit auslösen. Jetzt komprimieren oder neuen Chat starten."
     L10n.AppLang.ZH_HANT -> "上下文視窗已接近上限（$pct%），隨時可能觸發自動壓縮或截斷，建議先一鍵壓縮保留關鍵上下文，或開啟新對話。"
     L10n.AppLang.ZH -> "上下文窗口已接近上限（$pct%），随时可能触发自动压缩或截断，建议先一键压缩保留关键上下文，或开启新会话。"
 }
@@ -967,8 +1020,11 @@ private fun formatCompactionApproachingNotice(pct: Int): String = when (L10n.cur
     L10n.AppLang.JA -> "コンテキスト使用率が $pct% に達し、自動圧縮のしきい値に近づいています。長い作業の前に圧縮すると再入力コストを抑えられます。"
     L10n.AppLang.TR -> "Bağlam %$pct düzeyinde ve otomatik sıkıştırma eşiğine yaklaşıyor. Sonraki uzun adımdan önce sıkıştırmak gereksiz girdi maliyetini önler."
     L10n.AppLang.VI -> "Ngữ cảnh đã đạt $pct%, gần ngưỡng tự động nén. Nén trước bước dài tiếp theo giúp tránh chi phí tính lại đầu vào."
-    L10n.AppLang.KO -> "컨텍스트가 $pct%에 도달해 자동 압축 임계값에 근접했습니다. 다음 긴 작업 전에 압축하면 중복 입력 비용을 줄일 수 있습니다."
+    L10n.AppLang.KO -> "컨텍스트가 $pct%에 도달해 자동 압축 임계값에 근접했어요. 다음 긴 작업 전에 압축하면 중복 입력 비용을 줄일 수 있어요."
     L10n.AppLang.PT_BR -> "O contexto está em $pct%, aproximando-se da compactação automática. Compactar antes da próxima etapa longa ajuda a evitar custos redundantes de entrada."
+    L10n.AppLang.RU -> "Контекст заполнен на $pct% и приближается к автосжатию. Сжатие перед следующим длинным шагом снизит повторный расход токенов."
+    L10n.AppLang.ES -> "El contexto está al $pct%, cerca de la compactación automática. Compactar antes del próximo paso largo ayuda a evitar costos redundantes de entrada."
+    L10n.AppLang.DE -> "Kontext bei $pct%, nahe der automatischen Komprimierung. Vor dem nächsten großen Schritt zu komprimieren spart doppelten Input."
     L10n.AppLang.ZH_HANT -> "上下文已用 $pct%，臨近自動壓縮閾值；繼續長任務前建議先一鍵壓縮，減少後續重複輸入消耗。"
     L10n.AppLang.ZH -> "上下文已用 $pct%，临近自动压缩阈值；继续长任务前建议先一键压缩，减少后续重复输入消耗。"
 }

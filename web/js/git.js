@@ -139,7 +139,7 @@ function renderGitSheet() {
     <textarea id="git-message" class="git-message" rows="3" placeholder="提交信息">${escapeHtml(gitState.message)}</textarea>
     ${gitState.actionError ? `<div class="git-error">${escapeHtml(gitState.actionError)}</div>` : ""}
     <div class="git-actions">
-      <button type="button" class="git-btn" data-git="commit" ${canCommit ? "" : "disabled"}>提交</button>
+      <button type="button" class="git-btn" id="btn-git-commit" data-git="commit" ${canCommit ? "" : "disabled"}>仅提交</button>
       <button type="button" class="git-btn primary" data-git="commit-push" ${canCommit ? "" : "disabled"}>${gitState.working ? "处理中…" : "提交并推送"}</button>
     </div>
     <button type="button" class="git-link" data-git="delegate" ${gitState.working ? "disabled" : ""}>让 Agent 写提交信息并提交</button>`;
@@ -369,7 +369,13 @@ async function openGitBranchPicker() {
                           ? `현재 브랜치: ${cur}\n\n사용 가능한 브랜치:\n${listText}\n\n전환할 번호나 브랜치 이름을 입력하거나, +새-브랜치 를 입력해 생성 후 전환:`
                           : (window.I18n?.isPtBR?.()
                               ? `Branch atual: ${cur}\n\nBranches disponíveis:\n${listText}\n\nDigite um número ou nome do branch para alternar, ou +novo-branch para criar e alternar:`
-                              : `Current branch: ${cur}\n\nAvailable branches:\n${listText}\n\nEnter a number or branch name to switch, or +new-branch to create & switch:`))))));
+                              : (window.I18n?.isRu?.()
+                                  ? `Текущая ветка: ${cur}\n\nДоступные ветки:\n${listText}\n\nВведите номер или имя ветки для переключения, либо +новая-ветка для создания:`
+                                  : (window.I18n?.isEs?.()
+                                      ? `Rama actual: ${cur}\n\nRamas disponibles:\n${listText}\n\nIngresa un número o nombre de rama para cambiar, o +nueva-rama para crear y cambiar:`
+                                      : (window.I18n?.isDe?.()
+                                          ? `Aktueller Branch: ${cur}\n\nVerfügbare Branches:\n${listText}\n\nNummer oder Branch-Namen zum Wechseln eingeben, oder +neuer-branch zum Erstellen:`
+                                          : `Current branch: ${cur}\n\nAvailable branches:\n${listText}\n\nEnter a number or branch name to switch, or +new-branch to create & switch:`)))))))));
     const raw = await window.MgyDialog.prompt(branchPrompt, "");
     if (!raw || !raw.trim()) return;
     let trimmed = raw.trim();

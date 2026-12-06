@@ -373,8 +373,18 @@ class ChatViewModel(
 
     internal fun isCancellationThrowable(error: Throwable): Boolean {
         if (error is kotlinx.coroutines.CancellationException) return true
-        val msg = error.message?.lowercase().orEmpty()
-        return msg.contains("canceled") || msg.contains("cancelled") || msg.contains("已取消")
+        val msg = error.message?.lowercase(java.util.Locale.ROOT).orEmpty()
+        return msg.contains("canceled") ||
+            msg.contains("cancelled") ||
+            msg.contains("已取消") ||
+            msg.contains("キャンセル") ||
+            msg.contains("iptal") ||
+            msg.contains("đã hủy") ||
+            msg.contains("bị hủy") ||
+            msg.contains("취소됨") ||
+            msg.contains("취소되었") ||
+            msg.contains("취소됐") ||
+            msg.contains("cancelad")
     }
 
     internal fun refreshActiveDraftConflict() {
@@ -841,13 +851,31 @@ class ChatViewModel(
         }
         val cid = _uiState.value.cascadeId
         val sendingScopeKey = draftSyncManager?.scopeKeyFor(cid)
+        val submittedAttIds = buildSet {
+            images.mapNotNull { it.attachmentId?.trim()?.lowercase()?.takeIf { id -> id.isNotEmpty() } }
+                .forEach { add(it) }
+            files.mapNotNull { it.attachmentId?.trim()?.lowercase()?.takeIf { id -> id.isNotEmpty() } }
+                .forEach { add(it) }
+            prefs?.loadDraftImageMetas(cid)
+                ?.mapNotNull { it.attachmentId?.trim()?.lowercase()?.takeIf { id -> id.isNotEmpty() } }
+                ?.forEach { add(it) }
+        }
         if (!cid.startsWith("local_draft_")) {
             prefs?.clearDraftText(cid)
             prefs?.clearDraftImages(cid)
             prefs?.clearDraftFiles(cid)
-            draftSyncManager?.onLocalDraftSent(sendingScopeKey, newCascadeId = cid)
+            draftSyncManager?.onLocalDraftSent(
+                sendingScopeKey,
+                newCascadeId = cid,
+                submittedText = text,
+                submittedAttachmentIds = submittedAttIds
+            )
         } else {
-            draftSyncManager?.onLocalDraftSent(sendingScopeKey)
+            draftSyncManager?.onLocalDraftSent(
+                sendingScopeKey,
+                submittedText = text,
+                submittedAttachmentIds = submittedAttIds
+            )
         }
         val slashes = _uiState.value.selectedSlashCommands
         armPostSendStopGuard(650L)

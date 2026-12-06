@@ -269,16 +269,19 @@ fun SwarmSheet(
                 val boardCount = snapshot?.messages?.count { !it.text.startsWith("[channel]") } ?: 0
                 val memberCount = snapshot?.members?.count { !it.roleWorker && !isRoleWorker(it.name, it.role) } ?: 0
 
-                TabRow(
+                ScrollableTabRow(
                     selectedTabIndex = selectedTab,
                     containerColor = SwarmColors.bg(isDark),
                     contentColor = SwarmColors.accent(isDark),
+                    edgePadding = 8.dp,
                     indicator = { tabPositions ->
-                        TabRowDefaults.SecondaryIndicator(
-                            Modifier.tabIndicatorOffset(tabPositions[selectedTab]),
-                            color = SwarmColors.accent(isDark),
-                            height = 2.dp
-                        )
+                        if (selectedTab in tabPositions.indices) {
+                            TabRowDefaults.SecondaryIndicator(
+                                Modifier.tabIndicatorOffset(tabPositions[selectedTab]),
+                                color = SwarmColors.accent(isDark),
+                                height = 2.dp
+                            )
+                        }
                     },
                     divider = {
                         HorizontalDivider(thickness = 0.8.dp, color = SwarmColors.border(isDark))
@@ -296,13 +299,14 @@ fun SwarmSheet(
                             selectedContentColor = SwarmColors.ink(isDark),
                             unselectedContentColor = SwarmColors.muted(isDark),
                             onClick = { selectedTab = index },
-                            text = {
+                            content = {
                                 Text(
                                     text = "$title$countText",
                                     fontSize = 13.sp,
                                     fontWeight = if (selectedTab == index) FontWeight.SemiBold else FontWeight.Normal,
                                     maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                                    softWrap = false,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp)
                                 )
                             }
                         )
@@ -1596,6 +1600,9 @@ private fun SwarmMembersTabNative(
                                     L10n.AppLang.VI -> "ĐÃ DỪNG"
                                     L10n.AppLang.KO -> "종료됨"
                                     L10n.AppLang.PT_BR -> "ENCERRADO"
+                                    L10n.AppLang.RU -> "ЗАВЕРШЁН"
+                                    L10n.AppLang.ES -> "RETIRADO"
+                                    L10n.AppLang.DE -> "BEENDET"
                                     L10n.AppLang.EN -> "RETIRED"
                                 },
                                 fontSize = 11.sp,
@@ -1744,7 +1751,7 @@ private fun MemberCardRow(
                         member.killed -> "已退役".loc
                         isWorking -> "工作中".loc
                         isError -> "错误".loc
-                        else -> member.role.ifBlank { "worker" }
+                        else -> localizedSwarmRole(member.role)
                     }
 
                     Text(

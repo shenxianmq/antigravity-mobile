@@ -764,7 +764,7 @@ public enum ModelDefaultsLogic {
             case .zhHans: mapped = "极高"
             case .zhHant: mapped = "極高"
             case .ja: mapped = "最高"
-            case .en, .tr, .vi, .ko, .ptBR: mapped = nil
+            case .en, .tr, .vi, .ko, .ptBR, .ru, .es, .de: mapped = nil
             }
         case "think", "thinking":
             mapped = "思考"
@@ -1273,6 +1273,7 @@ public final class ModelCatalogStore {
         if !fav2.isEmpty {
             settings.favoriteModel2 = fav2
         }
+        DiscoveryTooltipStore.shared.markFavoriteModelsSettingUsed()
 
         lastMutationGeneration &+= 1
         let gen = lastMutationGeneration
@@ -1380,6 +1381,7 @@ public final class ModelCatalogStore {
             let candidateFav1: String
             let candidateFav2: String
             if let remote = fresh.modelPreferences, remote.customized {
+                DiscoveryTooltipStore.shared.markFavoriteModelsSettingUsed()
                 let r1 = remote.favoriteModel1?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                 let r2 = remote.favoriteModel2?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                 candidateFav1 = r1.isEmpty ? settings.favoriteModel1 : r1
@@ -1415,6 +1417,7 @@ public final class ModelCatalogStore {
 
             // 升级过渡：网关尚无任何已保存配置，但本机已有用户自定义的首选/次选模型时，一次性静默迁移到网关（ifUnset 不覆盖）。
             if shouldSeedLegacyPreferences(fav1: validatedFav1, fav2: validatedFav2, catalog: fresh) {
+                DiscoveryTooltipStore.shared.markFavoriteModelsSettingUsed()
                 Task { @MainActor [weak self] in
                     guard let self,
                           self.lastMutationGeneration == startGen,

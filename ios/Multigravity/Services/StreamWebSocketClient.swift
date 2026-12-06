@@ -53,6 +53,7 @@ public struct StreamUpdatePayload: Decodable, Sendable {
     public let desktopActiveModelName: String?
     public let startedAt: String?
     public let hasError: Bool?
+    public let error: String?
     public let errorMessage: String?
     /// delta=1 frames: `messages` holds only new/changed items and `messageIds` the full ordered window.
     public let delta: Bool?
@@ -92,9 +93,10 @@ public final class StreamWebSocketClient {
     private var lastStreamRev: UInt64 = 0
     private var revCascadeId: String?
     private var deltaReassembler = StreamDeltaReassembler<PaginatedMessagesResponse.GatewayMessageItem>(idOf: { $0.id })
+    @ObservationIgnored nonisolated(unsafe) private var routeObserver: NSObjectProtocol?
 
     public init() {
-        NotificationCenter.default.addObserver(
+        routeObserver = NotificationCenter.default.addObserver(
             forName: .networkRoutingPreferenceChanged,
             object: nil,
             queue: .main
@@ -111,6 +113,12 @@ public final class StreamWebSocketClient {
                     self.startConnection()
                 }
             }
+        }
+    }
+
+    deinit {
+        if let observer = routeObserver {
+            NotificationCenter.default.removeObserver(observer)
         }
     }
 
@@ -173,6 +181,7 @@ public final class StreamWebSocketClient {
             URLQueryItem(name: "format", value: "messages"),
             URLQueryItem(name: "delta", value: "1"),
             URLQueryItem(name: "progress", value: "1"),
+            URLQueryItem(name: "retry", value: "1"),
             URLQueryItem(name: "lang", value: DeviceTitleTargetLanguage.current().bcp47Tag)
         ]
         if lastStreamRev > 0 && revCascadeId == cascadeId {
@@ -327,6 +336,7 @@ public final class StreamWebSocketClient {
             var payload = try JSONDecoder().decode(StreamUpdatePayload.self, from: data)
             if payload.cascadeId == expectedCascadeId {
                 if payload.type == "progress" {
+                    reconnectAttempt = 0
                     self.onProgress?(payload)
                     return
                 }
@@ -338,7 +348,21 @@ public final class StreamWebSocketClient {
                     }
                     return
                 }
-                switch deltaReassembler.apply(isDelta: payload.delta ?? false, messageIds: payload.messageIds, messages: payload.messages) {
+                if payload.type == "retry" {
+                    // Non-destructive transient retry frame: keep baseline and lastStreamRev untouched,
+                    // forward without messages so the view model preserves loaded state and disk cache.
+                    reconnectAttempt = 0
+                    _ = deltaReassembler.apply(frameType: payload.type, isDelta: false, messageIds: nil, messages: nil)
+                    payload.messages = nil
+                    self.onUpdate?(payload)
+                    return
+                }
+                switch deltaReassembler.apply(
+                    frameType: payload.type,
+                    isDelta: payload.delta ?? false,
+                    messageIds: payload.messageIds,
+                    messages: payload.messages
+                ) {
                 case .messages(let rebuilt):
                     payload.messages = rebuilt
                 case .resync:

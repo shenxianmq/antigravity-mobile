@@ -1063,8 +1063,9 @@ function parseMcpEmbedNamespace(rawSrc) {
   if (!m) return null;
   const host = (m[2] || "").trim();
   const query = m[4] ? new URLSearchParams(m[4].slice(1)) : null;
-  const serverName = (query && (query.get("serverName") || query.get("server") || "").trim()) || host;
-  return { scheme: m[1].toLowerCase(), serverName, appUri: s };
+  const explicitServerName = (query && (query.get("serverName") || query.get("server") || "").trim()) || "";
+  const serverName = explicitServerName || host;
+  return { scheme: m[1].toLowerCase(), explicitServerName, serverName, host, appUri: s };
 }
 window.parseMcpEmbedNamespace = parseMcpEmbedNamespace;
 
@@ -1578,7 +1579,13 @@ window.loadAgentEmbedContent = function(cardOrId, src, forceRefresh = false) {
   const frame = card.querySelector(".agent-embed-frame");
   if (!frame) return;
 
-  const applyRawHtml = (rawContent) => {
+  const applyRawHtml = (rawContent, mcpCtx) => {
+    if (mcpCtx && (mcpCtx.serverName || mcpCtx.toolName || mcpCtx.toolInput || mcpCtx.toolResult)) {
+      card.__mgyMcpContext = mcpCtx;
+      if (mcpCtx.serverName && !card.getAttribute("data-mcp-server")) {
+        card.setAttribute("data-mcp-server", mcpCtx.serverName);
+      }
+    }
     const isDark = window.isWebDarkTheme();
     frame.srcdoc = window.buildAntigravityThemedHtml(rawContent || "", isDark, { mode: "inline" });
   };
@@ -1586,7 +1593,7 @@ window.loadAgentEmbedContent = function(cardOrId, src, forceRefresh = false) {
   if (!forceRefresh && agentEmbedContentCache.has(src)) {
     const cached = agentEmbedContentCache.get(src);
     if (cached && (Date.now() - cached.ts) < AGENT_EMBED_CACHE_TTL_MS) {
-      applyRawHtml(cached.content);
+      applyRawHtml(cached.content, cached.mcpCtx || null);
       return;
     }
     agentEmbedContentCache.delete(src);
@@ -1594,11 +1601,19 @@ window.loadAgentEmbedContent = function(cardOrId, src, forceRefresh = false) {
 
   const params = new URLSearchParams();
   params.set("uri", src);
+  const cascadeId = card.getAttribute("data-cascade-id") || (typeof activeCascadeId !== "undefined" && activeCascadeId ? activeCascadeId : "");
+  if (cascadeId) {
+    params.set("cascade_id", cascadeId);
+  }
   fetch(`/api/v1/files/content?${params.toString()}`)
     .then(async res => {
       if (!res.ok) {
         let errObj = null;
         try { errObj = await res.json(); } catch (_) {}
+        const mgyErr = (res.headers && typeof res.headers.get === "function") ? (res.headers.get("X-Mgy-Error") || "") : "";
+        if (mgyErr === "mcp_app_resource_failed" && errObj && (errObj.error || errObj.message)) {
+          throw new Error(String(errObj.error || errObj.message));
+        }
         if (window.ErrorDiagnostics && typeof window.ErrorDiagnostics.buildHttpError === "function") {
           throw window.ErrorDiagnostics.buildHttpError(res, errObj || {}, "/api/v1/files/content");
         }
@@ -1608,13 +1623,21 @@ window.loadAgentEmbedContent = function(cardOrId, src, forceRefresh = false) {
     })
     .then(data => {
       const content = data.content || "";
+      const mcpCtx = (data.mcp_server_name || data.mcp_tool_name || data.mcp_tool_input || data.mcp_tool_result)
+        ? {
+            serverName: data.mcp_server_name || "",
+            toolName: data.mcp_tool_name || "",
+            toolInput: data.mcp_tool_input || "",
+            toolResult: data.mcp_tool_result || "",
+          }
+        : null;
       if (agentEmbedContentCache.size >= 32) {
         const oldestKey = agentEmbedContentCache.keys().next().value;
         if (oldestKey !== undefined) agentEmbedContentCache.delete(oldestKey);
       }
-      agentEmbedContentCache.set(src, { content, ts: Date.now() });
+      agentEmbedContentCache.set(src, { content, mcpCtx, ts: Date.now() });
       if (!card.isConnected) return;
-      applyRawHtml(content);
+      applyRawHtml(content, mcpCtx);
     })
     .catch(err => {
       if (!card.isConnected) return;
@@ -2228,7 +2251,8 @@ function renderInlineMarkdown(text) {
   });
 
   // 4. Markdown links with file icon support (only allow safe URL protocols)
-  html = html.replace(/(?<!\!)\[([^\]]+)\]\(([^)]+)\)/g, (_, linkText, url) => {
+  html = html.replace(/!\[|\[([^\]]+)\]\(([^)]+)\)/g, (match, linkText, url) => {
+    if (linkText === undefined) return match;
     const rawUrl = decodeFragmentToRaw(url);
     const rawLinkText = cleanWxText(decodeFragmentToRaw(linkText));
     const displayLinkText = cleanWxText(linkText);
@@ -2284,11 +2308,11 @@ function renderInlineMarkdown(text) {
 
   // Bold + Italic, Bold, Italic
   html = html.replace(/\*\*\*((?:[^*]|\*(?!\*\*))+?)\*\*\*/g, '<strong><em>$1</em></strong>');
-  html = html.replace(/(?<![A-Za-z0-9_{}])___((?:[^_]|_(?!__))+?)___(?![A-Za-z0-9_{}])/g, '<strong><em>$1</em></strong>');
+  html = html.replace(/(^|[^A-Za-z0-9_{}])___((?:[^_]|_(?!__))+?)___(?![A-Za-z0-9_{}])/g, '$1<strong><em>$2</em></strong>');
   html = html.replace(/\*\*((?:[^*]|\*(?!\*))+?)\*\*/g, '<strong>$1</strong>');
-  html = html.replace(/(?<![A-Za-z0-9_{}])__((?:[^_]|_(?!_))+?)__(?![A-Za-z0-9_{}])/g, '<strong>$1</strong>');
-  html = html.replace(/(?<!\*)\*([^*\n]+?)\*(?!\*)/g, '<em>$1</em>');
-  html = html.replace(/(?<![A-Za-z0-9_{}])_([^_\n]+?)_(?![A-Za-z0-9_{}])/g, '<em>$1</em>');
+  html = html.replace(/(^|[^A-Za-z0-9_{}])__((?:[^_]|_(?!_))+?)__(?![A-Za-z0-9_{}])/g, '$1<strong>$2</strong>');
+  html = html.replace(/\*{2,}|\*([^*\n]+?)\*(?!\*)/g, (m, inner) => (inner !== undefined ? `<em>${inner}</em>` : m));
+  html = html.replace(/(^|[^A-Za-z0-9_{}])_([^_\n]+?)_(?![A-Za-z0-9_{}])/g, '$1<em>$2</em>');
 
   // Strikethrough & Highlight
   html = html.replace(/~~((?:[^~]|~(?!~))+?)~~/g, '<del>$1</del>');
@@ -4135,8 +4159,16 @@ function findLastSafeMarkdownSplit(chunk, isDocStart) {
         }
         if (line.includes("$") || line.includes("\\")) {
           const noInline = line.replace(/`[^`]*`/g, "");
-          const dbl = noInline.match(/(?<!\\)\$\$/g);
-          if (dbl) dollarParity = (dollarParity + dbl.length) & 1;
+          let dblCount = 0;
+          for (let k = noInline.indexOf("$$"); k !== -1; ) {
+            if (k === 0 || noInline[k - 1] !== "\\") {
+              dblCount++;
+              k = noInline.indexOf("$$", k + 2);
+            } else {
+              k = noInline.indexOf("$$", k + 1);
+            }
+          }
+          if (dblCount) dollarParity = (dollarParity + dblCount) & 1;
           const bOpen = (noInline.match(/\\\[/g) || []).length;
           const bClose = (noInline.match(/\\\]/g) || []).length;
           mathBracketDepth = Math.max(0, mathBracketDepth + bOpen - bClose);

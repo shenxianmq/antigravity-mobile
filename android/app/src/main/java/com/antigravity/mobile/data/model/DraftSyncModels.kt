@@ -78,7 +78,9 @@ data class RoamingDraft(
     val updatedByDeviceId: String = "",
     val updatedByDeviceLabel: String = "",
     val deleted: Boolean = false,
-    val deletedReason: String = ""
+    val deletedReason: String = "",
+    val sentTextHash: String = "",
+    val sentAttachmentIds: List<String> = emptyList()
 )
 
 /**
@@ -95,7 +97,9 @@ data class DraftChangeEvent(
     val updatedByDeviceId: String = "",
     val updatedByDeviceLabel: String = "",
     val deleted: Boolean = false,
-    val deletedReason: String = ""
+    val deletedReason: String = "",
+    val sentTextHash: String = "",
+    val sentAttachmentIds: List<String> = emptyList()
 )
 
 /** Response of `GET /gateway/drafts` (full or incremental `?sinceRev=`). */
@@ -104,6 +108,7 @@ data class DraftListResponse(
     val globalRev: Long = 0L,
     val serverTimeMs: Long = 0L,
     val cloudDraftSend: Boolean = false,
+    val btwMediaAttachmentIds: Boolean = false,
     val drafts: Map<String, RoamingDraft> = emptyMap()
 )
 
@@ -113,6 +118,7 @@ data class DraftSingleResponse(
     val globalRev: Long = 0L,
     val serverTimeMs: Long = 0L,
     val cloudDraftSend: Boolean = false,
+    val btwMediaAttachmentIds: Boolean = false,
     val draft: RoamingDraft? = null
 )
 
@@ -145,6 +151,7 @@ data class DraftPutResponse(
     val error: String? = null,
     val globalRev: Long = 0L,
     val cloudDraftSend: Boolean = false,
+    val btwMediaAttachmentIds: Boolean = false,
     val draft: RoamingDraft? = null,
     val serverDraft: RoamingDraft? = null,
     val mergedAttachments: List<RoamingDraftAttachment> = emptyList()

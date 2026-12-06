@@ -138,6 +138,34 @@ public struct FileContentResponse: Codable, Sendable {
     public let summary: String?
     public let requestFeedback: Bool?
     public let userFacing: Bool?
+    public let mcpServerName: String?
+    public let mcpToolName: String?
+    public let mcpToolInput: String?
+    public let mcpToolResult: String?
+
+    public init(
+        uri: String,
+        filename: String,
+        content: String,
+        summary: String? = nil,
+        requestFeedback: Bool? = nil,
+        userFacing: Bool? = nil,
+        mcpServerName: String? = nil,
+        mcpToolName: String? = nil,
+        mcpToolInput: String? = nil,
+        mcpToolResult: String? = nil
+    ) {
+        self.uri = uri
+        self.filename = filename
+        self.content = content
+        self.summary = summary
+        self.requestFeedback = requestFeedback
+        self.userFacing = userFacing
+        self.mcpServerName = mcpServerName
+        self.mcpToolName = mcpToolName
+        self.mcpToolInput = mcpToolInput
+        self.mcpToolResult = mcpToolResult
+    }
     
     enum CodingKeys: String, CodingKey {
         case uri
@@ -146,6 +174,10 @@ public struct FileContentResponse: Codable, Sendable {
         case summary
         case requestFeedback = "request_feedback"
         case userFacing = "user_facing"
+        case mcpServerName = "mcp_server_name"
+        case mcpToolName = "mcp_tool_name"
+        case mcpToolInput = "mcp_tool_input"
+        case mcpToolResult = "mcp_tool_result"
     }
 }
 
@@ -290,6 +322,8 @@ public struct PaginatedMessagesResponse: Codable, Sendable {
         public let model: String?
         public let modelName: String?
         public let timestamp: String?
+        public let completedAt: String?
+        public let durationMs: Int64?
         /// type == "subagent" 时的子代理卡片数据（状态由网关实时补全）。
         public let subagent: SubagentItem?
         /// type == "workflow" 时的动态多智能体工作流数据 (Antigravity 2.26+)。

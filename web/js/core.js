@@ -499,6 +499,7 @@ const DraftManager = {
 // Active model & Image attachments state
 let activeModel = localStorage.getItem("agy_active_model") || (typeof getFavoriteModel === "function" ? getFavoriteModel(1) : "gemini-3.8-flash-high");
 let hasUserManuallySelectedModel = false;
+let hasResolvedSessionModel = false;
 let pendingImages = []; // [{ id, name, mimeType, base64Data, previewUrl }]
 let pendingAttachments = []; // [{ id, name, size, kind }]
 
@@ -568,11 +569,18 @@ async function applySelectedModel(nextModelId) {
   }
 
   try {
+    const extraHeaders = {};
+    if (typeof activeCascadeId !== "undefined" && activeCascadeId && !String(activeCascadeId).startsWith("draft_")) {
+      extraHeaders["X-Cascade-Id"] = activeCascadeId;
+    }
+    const writeModelValue = typeof modelWriteStateValueFor === "function"
+      ? modelWriteStateValueFor(activeModel)
+      : modelEnumFor(activeModel);
     await rpc("JetboxWriteState", {
       appState: {
-        lastSelectedAgentModel: modelEnumFor(activeModel)
+        lastSelectedAgentModel: writeModelValue
       }
-    });
+    }, extraHeaders);
   } catch (err) {
     console.warn("[Model] Failed to sync model to Language Server:", err);
   }
@@ -585,6 +593,21 @@ async function toggleModel() {
 async function selectModel(modelId) {
   if (!modelId || activeModel === modelId) return;
   await applySelectedModel(modelId);
+}
+
+// Prioritize the current conversation's resolved activeModel over the global desktopActiveModel
+// (aligned with iOS/Android). Only fall back to desktopActiveModel for non-draft sessions before
+// any session-specific model has been resolved.
+function resolveAlignedConversationModel(payload, { isDraft = false } = {}) {
+  const sessionModel = String(payload?.activeModel || "").trim();
+  if (sessionModel) {
+    hasResolvedSessionModel = true;
+    return sessionModel;
+  }
+  if (isDraft || hasResolvedSessionModel) {
+    return "";
+  }
+  return String(payload?.desktopActiveModel || "").trim();
 }
 
 function syncActiveModel(rawModel) {
@@ -1348,7 +1371,26 @@ async function rpc(method, body = {}, extraHeaders = {}, options = {}) {
   if (options && options.signal) {
     fetchOpts.signal = options.signal;
   }
-  const resp = await fetch(`/api/exa.language_server_pb.LanguageServerService/${method}`, fetchOpts);
+  let resp;
+  try {
+    resp = await fetch(`/api/exa.language_server_pb.LanguageServerService/${method}`, fetchOpts);
+  } catch (fetchErr) {
+    const isAbortOrTimeout = Boolean(
+      fetchErr && (
+        fetchErr.name === "AbortError" ||
+        fetchErr.name === "TimeoutError" ||
+        window.ErrorDiagnostics?.isTimeoutError?.(fetchErr) ||
+        /timeout|timed out|deadline|超时|逾時|タイムアウト|시간 초과|시간이 초과|tempo limite|tempo esgotado|expirou|zaman aşım|quá thời gian|hết thời gian/i.test(String(fetchErr.message || fetchErr || ""))
+      )
+    );
+    if (isAbortOrTimeout && fetchErr && typeof fetchErr === "object") {
+      try {
+        fetchErr.isTimeout = true;
+        if (!fetchErr.code) fetchErr.code = "gateway_timeout";
+      } catch (_) {}
+    }
+    throw fetchErr;
+  }
 
   if (resp.status === 304 && options && options.allowNotModified) {
     const archHeader = resp.headers.get("X-Archived-Count");
@@ -1378,7 +1420,13 @@ async function rpc(method, body = {}, extraHeaders = {}, options = {}) {
     if (window.ErrorDiagnostics && typeof window.ErrorDiagnostics.buildHttpError === "function") {
       throw window.ErrorDiagnostics.buildHttpError(resp, errObj, method);
     }
-    throw new Error(errMsg || `HTTP ${resp.status}`);
+    const fallbackErr = new Error(errMsg || `HTTP ${resp.status}`);
+    fallbackErr.statusCode = resp.status;
+    if (resp.status === 502 || resp.status === 504 || resp.status === 522 || resp.status === 524) {
+      fallbackErr.isTimeout = true;
+      fallbackErr.code = "gateway_timeout";
+    }
+    throw fallbackErr;
   }
   const parsed = await resp.json();
   if (options && options.captureETag && parsed && typeof parsed === "object") {

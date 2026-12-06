@@ -176,8 +176,15 @@ public final class AppSettings {
                 GatewayProfileStore.shared.updateActiveProfileFromSettings(self)
             }
         } else {
+            let expectedEpoch = GatewayRuntimeState.shared.epoch
+            let expectedProfileId = GatewayRuntimeState.shared.activeProfileId
             Task { @MainActor in
-                guard !self.isApplyingGatewayProfile, !self.isDemoMode else { return }
+                guard !self.isApplyingGatewayProfile,
+                      !self.isDemoMode,
+                      GatewayRuntimeState.shared.epoch == expectedEpoch,
+                      GatewayRuntimeState.shared.activeProfileId == expectedProfileId else {
+                    return
+                }
                 GatewayProfileStore.shared.updateActiveProfileFromSettings(self)
             }
         }
@@ -552,7 +559,7 @@ public final class AppSettings {
         }
     }
 
-    /// 新建对话页是否展示快捷启动台（默认开启；关闭后切回纯空白态并自动拉起键盘）
+    /// 新建对话页是否展示快捷启动台（默认关闭；开启后展示快捷指令与常用模板，关闭后切回纯空白态并自动拉起键盘）
     public var newChatLaunchpadEnabled: Bool {
         didSet {
             UserDefaults.standard.set(newChatLaunchpadEnabled, forKey: newChatLaunchpadEnabledKey)
@@ -600,10 +607,19 @@ public final class AppSettings {
         if low == "pt" || low.hasPrefix("pt-") {
             return "pt-BR"
         }
+        if low == "ru" || low.hasPrefix("ru-") {
+            return "ru"
+        }
+        if low == "es" || low.hasPrefix("es-") {
+            return "es"
+        }
+        if low == "de" || low.hasPrefix("de-") {
+            return "de"
+        }
         return "system"
     }
 
-    /// 跨端漫游应用语言偏好："system" | "zh-CN" | "zh-Hant" | "en" | "ja" | "tr" | "vi" | "ko" | "pt-BR"（与 Gateway / Web / Android 对齐）
+    /// 跨端漫游应用语言偏好："system" | "zh-CN" | "zh-Hant" | "en" | "ja" | "tr" | "vi" | "ko" | "pt-BR" | "ru" | "es" | "de"（与 Gateway / Web / Android 对齐）
     public var appLanguage: String {
         didSet {
             let normalized = Self.normalizeAppLanguage(appLanguage)
@@ -814,7 +830,7 @@ public final class AppSettings {
         !showRunningTasksExpanded
     }
 
-    /// 是否展示新建对话启动台（默认开启）
+    /// 是否展示新建对话启动台（默认关闭）
     public var shouldShowNewChatLaunchpad: Bool {
         newChatLaunchpadEnabled
     }
@@ -1335,6 +1351,37 @@ public final class AppSettings {
             syncWidgetConfiguration(reloadWidget: false)
         }
     }
+
+    /// Silently hot-updates `lanServerURL` when the authenticated active gateway advertises a refreshed
+    /// LAN HTTP endpoint (e.g. after DHCP renewal, Ethernet/Wi-Fi switch, or healing a stale IP).
+    /// Never overwrites a user-configured Tailscale address (`100.x` / `*.ts.net`) stored in the LAN slot,
+    /// and never forces `activeServerURL` blindly without `/healthz` + `gateway_id` verification.
+    @MainActor
+    @discardableResult
+    public func applyAdvertisedLanURL(_ rawLanURL: String, syncWidget: Bool = true) -> Bool {
+        let clean = rawLanURL
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        guard NetworkTransport.isValidAdvertisedLanURL(clean) else {
+            return false
+        }
+        let currentLan = lanServerURL?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        if let cur = currentLan, !cur.isEmpty {
+            if cur.caseInsensitiveCompare(clean) == .orderedSame {
+                return false
+            }
+            if NetworkTransport.isTailscaleHost(cur) {
+                return false
+            }
+        }
+        lanServerURL = clean
+        if syncWidget {
+            syncWidgetConfiguration(reloadWidget: false)
+        }
+        return true
+    }
     
     /// Hydrates AppSettings endpoints and per-gateway metadata from an activated `GatewayProfile`
     /// without firing intermediate `.networkRoutingPreferenceChanged` notifications.
@@ -1393,7 +1440,7 @@ public final class AppSettings {
         }
         let (_, nextActive) = store.removeProfile(id: activeId)
         if let next = nextActive {
-            _ = GatewaySwitcher.shared.switchTo(profileId: next.id, showToast: true, force: true)
+            _ = GatewaySwitcher.shared.switchTo(profileId: next.id, showToast: true, force: true, snapshotCurrent: false)
             return true
         }
         clearActiveEndpointDefaults()
@@ -1606,11 +1653,7 @@ public final class AppSettings {
             self.modelPickerQuotaEnabled = UserDefaults.standard.bool(forKey: modelPickerQuotaEnabledKey)
         }
         self.modelPickerQuotaWeekly = UserDefaults.standard.bool(forKey: modelPickerQuotaWeeklyKey)
-        if UserDefaults.standard.object(forKey: newChatLaunchpadEnabledKey) == nil {
-            self.newChatLaunchpadEnabled = true
-        } else {
-            self.newChatLaunchpadEnabled = UserDefaults.standard.bool(forKey: newChatLaunchpadEnabledKey)
-        }
+        self.newChatLaunchpadEnabled = UserDefaults.standard.bool(forKey: newChatLaunchpadEnabledKey)
         let savedQuotaBucket = UserDefaults.standard.string(forKey: selectedQuotaBucketKey) ?? QuotaBucketKind.gemini5h.rawValue
         self.selectedQuotaBucket = QuotaBucketKind(rawValue: savedQuotaBucket) ?? .gemini5h
         let rawThemeMode = UserDefaults.standard.string(forKey: themeModeKey) ?? "system"

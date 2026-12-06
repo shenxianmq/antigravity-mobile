@@ -663,9 +663,9 @@ func formatBtwPromptForLang(question, quote, lang string) string {
 	}
 	quoted := strings.Join(lines, "\n")
 	if q == "" {
-		return i18n.T8For(l, "请解释以下内容：\n", "請解釋以下內容：\n", "Please explain the following:\n", "以下の内容を説明してください：\n", "Lütfen aşağıdakini açıklayın:\n", "Vui lòng giải thích nội dung sau:\n", "다음 내용을 설명해 주세요:\n", "Por favor, explique o seguinte:\n") + quoted
+		return i18n.T11For(l, "请解释以下内容：\n", "請解釋以下內容：\n", "Please explain the following:\n", "以下の内容を説明してください：\n", "Lütfen aşağıdakini açıklayın:\n", "Vui lòng giải thích nội dung sau:\n", "다음 내용을 설명해 주세요:\n", "Por favor, explique o seguinte:\n", "Пожалуйста, объясните следующее:\n", "Por favor, explica lo siguiente:\n", "Bitte erkläre Folgendes:\n") + quoted
 	}
-	return i18n.T8For(l, "关于以下内容：\n", "關於以下內容：\n", "Regarding the following:\n", "以下の内容について：\n", "Aşağıdaki hakkında:\n", "Về nội dung sau:\n", "다음 내용에 대해:\n", "Sobre o seguinte:\n") + quoted + "\n\n" + q
+	return i18n.T11For(l, "关于以下内容：\n", "關於以下內容：\n", "Regarding the following:\n", "以下の内容について：\n", "Aşağıdaki hakkında:\n", "Về nội dung sau:\n", "다음 내용에 대해:\n", "Sobre o seguinte:\n", "По поводу следующего:\n", "Con respecto a lo siguiente:\n", "Zu Folgendem:\n") + quoted + "\n\n" + q
 }
 
 func formatBtwInsertText(cascadeID, title, question, answer string) string {
@@ -717,14 +717,16 @@ func (p *Proxy) handleBtwStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		ParentCascadeID string        `json:"parentCascadeId"`
-		Question        string        `json:"question"`
-		Quote           string        `json:"quote"`
-		Model           string        `json:"model"`
-		StepIndex       *int          `json:"stepIndex,omitempty"`
-		Attachments     []interface{} `json:"attachments"`
-		Media           []interface{} `json:"media"`
-		ContextItems    []interface{} `json:"contextItems"`
+		ParentCascadeID    string        `json:"parentCascadeId"`
+		Question           string        `json:"question"`
+		Quote              string        `json:"quote"`
+		Model              string        `json:"model"`
+		StepIndex          *int          `json:"stepIndex,omitempty"`
+		ClientMessageID    string        `json:"clientMessageId"`
+		Attachments        []interface{} `json:"attachments"`
+		Media              []interface{} `json:"media"`
+		MediaAttachmentIDs []string      `json:"mediaAttachmentIds"`
+		ContextItems       []interface{} `json:"contextItems"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 32<<20)).Decode(&req); err != nil {
 		writeRPCError(w, http.StatusBadRequest, "invalid request body")
@@ -732,16 +734,35 @@ func (p *Proxy) handleBtwStart(w http.ResponseWriter, r *http.Request) {
 	}
 
 	promptText := formatBtwPromptForLang(req.Question, req.Quote, resolveRequestUILang(r))
-	if strings.TrimSpace(promptText) == "" && len(req.Attachments) == 0 && len(req.Media) == 0 && len(req.ContextItems) == 0 {
+	if strings.TrimSpace(promptText) == "" && len(req.Attachments) == 0 && len(req.Media) == 0 && len(req.MediaAttachmentIDs) == 0 && len(req.ContextItems) == 0 {
 		writeRPCError(w, http.StatusBadRequest, "question or quote is required")
 		return
 	}
-	if len(req.Media) > 0 {
-		if imgErr := validateInlineMediaImages(map[string]interface{}{"media": req.Media}); imgErr != nil {
-			w.Header().Set(HeaderMgyError, ErrCodeInvalidImage)
-			writeRPCError(w, http.StatusBadRequest, imgErr.Error())
+	clientMsgID := strings.TrimSpace(r.Header.Get("X-Client-Message-Id"))
+	if clientMsgID == "" {
+		clientMsgID = strings.TrimSpace(req.ClientMessageID)
+	}
+	sendCommitted := false
+	dedupKey := ""
+	if clientMsgID != "" {
+		dedupKey = "btw:start:" + clientMsgID
+		dup, recordedAt := p.checkAndRecordMessageDedupAt(dedupKey, 90*time.Second)
+		if dup {
+			dupResp := map[string]interface{}{
+				"ok":      true,
+				"deduped": true,
+			}
+			if cachedSideID := lookupBtwStartDedupCascadeID(dedupKey); cachedSideID != "" {
+				dupResp["cascadeId"] = cachedSideID
+			}
+			writeJSONStatus(w, http.StatusOK, dupResp)
 			return
 		}
+		defer func() {
+			if !sendCommitted {
+				p.releaseMessageDedup(dedupKey, recordedAt)
+			}
+		}()
 	}
 
 	// Build and validate the outgoing SendUserCascadeMessage payload (including attachment refs)
@@ -753,6 +774,29 @@ func (p *Proxy) handleBtwStart(w http.ResponseWriter, r *http.Request) {
 	msgMap := map[string]interface{}{
 		"items": items,
 	}
+	if len(req.Media) > 0 {
+		mediaCopy := make([]interface{}, len(req.Media))
+		copy(mediaCopy, req.Media)
+		msgMap["media"] = mediaCopy
+	}
+	if len(req.MediaAttachmentIDs) > 0 {
+		rawIDs := make([]interface{}, 0, len(req.MediaAttachmentIDs))
+		for _, id := range req.MediaAttachmentIDs {
+			rawIDs = append(rawIDs, id)
+		}
+		msgMap["mediaAttachmentIds"] = rawIDs
+	}
+	var hydratedMediaIDs []string
+	if len(req.MediaAttachmentIDs) > 0 || len(req.Media) > 0 {
+		inbox, _ := AttachmentInboxDir()
+		_, hIDs, err := hydrateMediaAttachmentIDs(msgMap, inbox, false)
+		if err != nil {
+			w.Header().Set(HeaderMgyError, ErrCodeInvalidAttachments)
+			writeRPCError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		hydratedMediaIDs = hIDs
+	}
 	if len(req.Attachments) > 0 {
 		msgMap["attachments"] = req.Attachments
 		if _, err := applyAttachmentsToMessage(msgMap); err != nil {
@@ -761,17 +805,24 @@ func (p *Proxy) handleBtwStart(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if len(req.Media) > 0 {
-		if existing, ok := msgMap["media"].([]interface{}); ok {
-			msgMap["media"] = append(existing, req.Media...)
-		} else {
-			msgMap["media"] = req.Media
+	if _, hasMedia := msgMap["media"]; hasMedia {
+		if imgErr := validateInlineMediaImages(msgMap); imgErr != nil {
+			cleanupStagedMediaPaths(msgMap)
+			w.Header().Set(HeaderMgyError, ErrCodeInvalidImage)
+			writeRPCError(w, http.StatusBadRequest, imgErr.Error())
+			return
+		}
+	}
+	if len(hydratedMediaIDs) > 0 {
+		if inbox, err := AttachmentInboxDir(); err == nil && inbox != "" {
+			MarkAttachmentsSentInInbox(inbox, hydratedMediaIDs)
 		}
 	}
 	if len(req.ContextItems) > 0 {
 		msgMap["contextItems"] = req.ContextItems
 		appendNormalizedContextItems(msgMap)
 	}
+	applyClientMessageID(msgMap, clientMsgID)
 
 	parentID := strings.TrimSpace(req.ParentCascadeID)
 	port, token := p.ActiveUpstream()
@@ -891,6 +942,10 @@ func (p *Proxy) handleBtwStart(w http.ResponseWriter, r *http.Request) {
 		writeRPCError(w, sendCode, strings.TrimSpace(string(sendRaw)))
 		return
 	}
+	sendCommitted = true
+	if dedupKey != "" {
+		recordBtwStartDedupCascadeID(dedupKey, sideID)
+	}
 
 	title := strings.TrimSpace(req.Question)
 	if title == "" {
@@ -973,13 +1028,15 @@ func (p *Proxy) handleBtwReply(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		CascadeID    string        `json:"cascadeId"`
-		Message      string        `json:"message"`
-		Question     string        `json:"question"`
-		Model        string        `json:"model"`
-		Attachments  []interface{} `json:"attachments"`
-		Media        []interface{} `json:"media"`
-		ContextItems []interface{} `json:"contextItems"`
+		CascadeID          string        `json:"cascadeId"`
+		Message            string        `json:"message"`
+		Question           string        `json:"question"`
+		Model              string        `json:"model"`
+		ClientMessageID    string        `json:"clientMessageId"`
+		Attachments        []interface{} `json:"attachments"`
+		Media              []interface{} `json:"media"`
+		MediaAttachmentIDs []string      `json:"mediaAttachmentIds"`
+		ContextItems       []interface{} `json:"contextItems"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 32<<20)).Decode(&req); err != nil {
 		writeRPCError(w, http.StatusBadRequest, "invalid request body")
@@ -991,16 +1048,31 @@ func (p *Proxy) handleBtwReply(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	text := strings.TrimSpace(firstNonEmpty(req.Message, req.Question))
-	if text == "" && len(req.Attachments) == 0 && len(req.Media) == 0 && len(req.ContextItems) == 0 {
+	if text == "" && len(req.Attachments) == 0 && len(req.Media) == 0 && len(req.MediaAttachmentIDs) == 0 && len(req.ContextItems) == 0 {
 		writeRPCError(w, http.StatusBadRequest, "message is required")
 		return
 	}
-	if len(req.Media) > 0 {
-		if imgErr := validateInlineMediaImages(map[string]interface{}{"media": req.Media}); imgErr != nil {
-			w.Header().Set(HeaderMgyError, ErrCodeInvalidImage)
-			writeRPCError(w, http.StatusBadRequest, imgErr.Error())
+	clientMsgID := strings.TrimSpace(r.Header.Get("X-Client-Message-Id"))
+	if clientMsgID == "" {
+		clientMsgID = strings.TrimSpace(req.ClientMessageID)
+	}
+	sendCommitted := false
+	if clientMsgID != "" {
+		dedupKey := "btw:reply:" + clientMsgID
+		dup, recordedAt := p.checkAndRecordMessageDedupAt(dedupKey, 90*time.Second)
+		if dup {
+			writeJSONStatus(w, http.StatusOK, map[string]interface{}{
+				"ok":        true,
+				"deduped":   true,
+				"cascadeId": sideID,
+			})
 			return
 		}
+		defer func() {
+			if !sendCommitted {
+				p.releaseMessageDedup(dedupKey, recordedAt)
+			}
+		}()
 	}
 
 	port, token := p.ActiveUpstream()
@@ -1012,6 +1084,29 @@ func (p *Proxy) handleBtwReply(w http.ResponseWriter, r *http.Request) {
 		"cascadeId": sideID,
 		"items":     replyItems,
 	}
+	if len(req.Media) > 0 {
+		mediaCopy := make([]interface{}, len(req.Media))
+		copy(mediaCopy, req.Media)
+		msgMap["media"] = mediaCopy
+	}
+	if len(req.MediaAttachmentIDs) > 0 {
+		rawIDs := make([]interface{}, 0, len(req.MediaAttachmentIDs))
+		for _, id := range req.MediaAttachmentIDs {
+			rawIDs = append(rawIDs, id)
+		}
+		msgMap["mediaAttachmentIds"] = rawIDs
+	}
+	var hydratedMediaIDs []string
+	if len(req.MediaAttachmentIDs) > 0 || len(req.Media) > 0 {
+		inbox, _ := AttachmentInboxDir()
+		_, hIDs, err := hydrateMediaAttachmentIDs(msgMap, inbox, false)
+		if err != nil {
+			w.Header().Set(HeaderMgyError, ErrCodeInvalidAttachments)
+			writeRPCError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		hydratedMediaIDs = hIDs
+	}
 	if len(req.Attachments) > 0 {
 		msgMap["attachments"] = req.Attachments
 		if _, err := applyAttachmentsToMessage(msgMap); err != nil {
@@ -1020,17 +1115,24 @@ func (p *Proxy) handleBtwReply(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if len(req.Media) > 0 {
-		if existing, ok := msgMap["media"].([]interface{}); ok {
-			msgMap["media"] = append(existing, req.Media...)
-		} else {
-			msgMap["media"] = req.Media
+	if _, hasMedia := msgMap["media"]; hasMedia {
+		if imgErr := validateInlineMediaImages(msgMap); imgErr != nil {
+			cleanupStagedMediaPaths(msgMap)
+			w.Header().Set(HeaderMgyError, ErrCodeInvalidImage)
+			writeRPCError(w, http.StatusBadRequest, imgErr.Error())
+			return
+		}
+	}
+	if len(hydratedMediaIDs) > 0 {
+		if inbox, err := AttachmentInboxDir(); err == nil && inbox != "" {
+			MarkAttachmentsSentInInbox(inbox, hydratedMediaIDs)
 		}
 	}
 	if len(req.ContextItems) > 0 {
 		msgMap["contextItems"] = req.ContextItems
 		appendNormalizedContextItems(msgMap)
 	}
+	applyClientMessageID(msgMap, clientMsgID)
 
 	p.ensureLiveModels(r.Context())
 	targetModel := strings.TrimSpace(req.Model)
@@ -1090,6 +1192,7 @@ func (p *Proxy) handleBtwReply(w http.ResponseWriter, r *http.Request) {
 		writeRPCError(w, sendCode, strings.TrimSpace(string(sendRaw)))
 		return
 	}
+	sendCommitted = true
 
 	ClearTrajectoryCache(sideID)
 	p.invalidateAllTrajectories()
@@ -1400,11 +1503,11 @@ func formatSideQuestionCards(parentID string, entries []BtwSideQuestionEntry, al
 
 func isDefaultSideQuestionTitle(title string) bool {
 	t := strings.TrimSpace(title)
-	return t == "" || t == "旁路提问" || t == "旁路提問" || t == "旁路快问" || t == "旁路快問" || t == "サイド質問" || t == "Yan soru" || t == "Yan Soru" || t == "Hỏi nhanh nhánh phụ" || t == "사이드 질문" || t == "Pergunta paralela" || strings.EqualFold(t, "Side question")
+	return t == "" || t == "旁路提问" || t == "旁路提問" || t == "旁路快问" || t == "旁路快問" || t == "サイド質問" || t == "Yan soru" || t == "Yan Soru" || t == "Hỏi nhanh nhánh phụ" || t == "사이드 질문" || t == "Pergunta paralela" || strings.EqualFold(t, "Side question") || strings.EqualFold(t, "Боковой вопрос") || strings.EqualFold(t, "Pregunta paralela") || strings.EqualFold(t, "Nebenfrage")
 }
 
 func defaultSideQuestionTitleForLang(lang string) string {
-	return i18n.T8For(i18n.ResolveLang(lang), "旁路提问", "旁路提問", "Side question", "サイド質問", "Yan soru", "Hỏi nhanh nhánh phụ", "사이드 질문", "Pergunta paralela")
+	return i18n.T11For(i18n.ResolveLang(lang), "旁路提问", "旁路提問", "Side question", "サイド質問", "Yan soru", "Hỏi nhanh nhánh phụ", "사이드 질문", "Pergunta paralela", "Боковой вопрос", "Pregunta paralela", "Nebenfrage")
 }
 func resolveSideQuestionAnchorMessageID(allMessages []CascadeMessageItem, forkStepIndex int) string {
 	if len(allMessages) == 0 {
@@ -1583,4 +1686,63 @@ func (p *Proxy) handleBtwStatus(w http.ResponseWriter, r *http.Request) {
 		"insertText":      insertText,
 		"totalSteps":      details.TotalSteps,
 	})
+}
+
+type btwStartDedupEntry struct {
+	cascadeID string
+	expiresAt time.Time
+}
+
+var (
+	btwStartDedupMu      sync.Mutex
+	btwStartDedupEntries = make(map[string]btwStartDedupEntry)
+)
+
+const (
+	btwStartDedupTTL        = 90 * time.Second
+	btwStartDedupMaxEntries = 512
+)
+
+func recordBtwStartDedupCascadeID(dedupKey, cascadeID string) {
+	if dedupKey == "" || cascadeID == "" {
+		return
+	}
+	now := time.Now()
+	btwStartDedupMu.Lock()
+	defer btwStartDedupMu.Unlock()
+	if len(btwStartDedupEntries) >= btwStartDedupMaxEntries {
+		for k, v := range btwStartDedupEntries {
+			if now.After(v.expiresAt) {
+				delete(btwStartDedupEntries, k)
+			}
+		}
+		if len(btwStartDedupEntries) >= btwStartDedupMaxEntries {
+			for k := range btwStartDedupEntries {
+				delete(btwStartDedupEntries, k)
+				break
+			}
+		}
+	}
+	btwStartDedupEntries[dedupKey] = btwStartDedupEntry{
+		cascadeID: cascadeID,
+		expiresAt: now.Add(btwStartDedupTTL),
+	}
+}
+
+func lookupBtwStartDedupCascadeID(dedupKey string) string {
+	if dedupKey == "" {
+		return ""
+	}
+	now := time.Now()
+	btwStartDedupMu.Lock()
+	defer btwStartDedupMu.Unlock()
+	e, ok := btwStartDedupEntries[dedupKey]
+	if !ok {
+		return ""
+	}
+	if now.After(e.expiresAt) {
+		delete(btwStartDedupEntries, dedupKey)
+		return ""
+	}
+	return e.cascadeID
 }

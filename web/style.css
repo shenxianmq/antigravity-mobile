@@ -178,6 +178,11 @@ html, body {
   -moz-osx-font-smoothing: grayscale;
 }
 
+html[lang="ko"] {
+  word-break: keep-all;
+  overflow-wrap: break-word;
+}
+
 #app {
   display: flex;
   flex-direction: column;
@@ -855,6 +860,7 @@ html, body {
 /* View 2: iOS Messages Container */
 .messages-container {
   flex: 1;
+  overflow-x: hidden;
   overflow-y: auto;
   overflow-anchor: none;
   -webkit-overflow-scrolling: touch;
@@ -869,6 +875,7 @@ html, body {
 .message-row {
   display: flex;
   width: 100%;
+  contain: layout style;
 }
 
 .message-row.message-entering {
@@ -885,6 +892,167 @@ html, body {
   align-items: flex-start;
   justify-content: flex-start;
   padding-right: 20px;
+}
+
+.message-row.user.has-time-stage,
+.message-row.user:has(> .msg-swipe-stage) {
+  flex-direction: column;
+  align-items: stretch;
+  padding-left: 0;
+}
+
+.message-row.agent.has-time-stage,
+.message-row.agent:has(> .msg-swipe-stage) {
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: flex-start;
+  padding-right: 0;
+}
+
+/* ---------- 方案 A：智能时间分隔条 + 左滑时间轨 + 桌面悬停显时 ---------- */
+#messages-stream {
+  --mgy-time-drag: 0px;
+  --mgy-time-drag-progress: 0;
+}
+
+.msg-time-divider {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  width: 100%;
+  padding: 8px 0 6px;
+  user-select: none;
+  pointer-events: none;
+}
+
+.msg-time-divider > span {
+  display: inline-block;
+  padding: 2.5px 10px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.35;
+  font-variant-numeric: tabular-nums;
+  color: var(--ios-secondary-label);
+  background: color-mix(in srgb, var(--ios-fill) 65%, transparent);
+}
+
+.msg-swipe-stage {
+  position: relative;
+  width: 100%;
+  min-width: 0;
+}
+
+.msg-swipe-content {
+  width: 100%;
+  min-width: 0;
+  transform: translate3d(calc(var(--mgy-time-drag, 0px) * -1), 0, 0);
+}
+
+/* Scheme C differential parallax: Agent bubbles already have 20px trailing breathing space,
+   so shifting them 0.655x (~38px at 58px drag) aligns their right edges flush with user bubbles
+   and full-width Todolist/tool cards while preserving leading text readability. */
+.message-row.agent .msg-swipe-content {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  padding-right: 20px;
+  transform: translate3d(calc(var(--mgy-time-drag, 0px) * -0.655), 0, 0);
+}
+
+/* Pull non-dialog stream rows (Todolist step-plan, tool batches, subagents, workflows, errors,
+   answered Q&A, optimistic bubbles) cohesively with the message bubbles. */
+.message-row:not(.has-time-stage):not(:has(> .msg-swipe-stage)) {
+  transform: translate3d(calc(var(--mgy-time-drag, 0px) * -1), 0, 0);
+}
+
+.message-row.focus-indicator-row {
+  transform: translate3d(calc(var(--mgy-time-drag, 0px) * -0.655), 0, 0);
+}
+
+#messages-stream.mgy-time-dragging .msg-swipe-content,
+#messages-stream.mgy-time-dragging .message-row:not(.has-time-stage):not(:has(> .msg-swipe-stage)) {
+  will-change: transform;
+}
+
+#messages-stream.mgy-time-snapping .msg-swipe-content,
+#messages-stream.mgy-time-snapping .message-row:not(.has-time-stage):not(:has(> .msg-swipe-stage)),
+#messages-stream.mgy-time-snapping .msg-time-rail {
+  transition: transform 0.26s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.2s ease;
+}
+
+.message-row.user .msg-swipe-content {
+  display: flex;
+  justify-content: flex-end;
+  padding-left: 40px;
+}
+
+.msg-time-rail {
+  position: absolute;
+  right: -6px;
+  bottom: 8px;
+  width: 56px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  justify-content: center;
+  gap: 1.5px;
+  padding-right: 0;
+  font-size: 10.5px;
+  line-height: 1.22;
+  font-variant-numeric: tabular-nums;
+  color: var(--ios-secondary-label);
+  opacity: var(--mgy-time-drag-progress, 0);
+  transform: translate3d(calc((1 - var(--mgy-time-drag-progress, 0)) * 14px), 0, 0);
+  pointer-events: none;
+  user-select: none;
+  z-index: 2;
+}
+
+.msg-time-rail-clock {
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.msg-time-rail-dur {
+  font-size: 9.5px;
+  color: var(--ios-tertiary-label);
+  white-space: nowrap;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  #messages-stream:not(.mgy-time-dragging) .msg-time-rail {
+    top: -10px;
+    bottom: auto;
+    right: 4px;
+    width: auto;
+    flex-direction: row;
+    align-items: center;
+    gap: 5px;
+    padding: 2px 8px;
+    border-radius: 999px;
+    border: 0.5px solid var(--ios-separator-subtle);
+    background: color-mix(in srgb, var(--ios-secondary-bg) 88%, transparent);
+    backdrop-filter: blur(12px) saturate(160%);
+    -webkit-backdrop-filter: blur(12px) saturate(160%);
+    transform: translate3d(0, 2px, 0);
+    opacity: 0;
+    transition: opacity 0.14s ease, transform 0.14s ease;
+    cursor: pointer;
+    z-index: 4;
+  }
+
+  #messages-stream:not(.mgy-time-dragging) .msg-time-rail-dur::before {
+    content: "·";
+    margin-right: 5px;
+    opacity: 0.7;
+  }
+
+  #messages-stream:not(.mgy-time-dragging) .message-row:hover .msg-time-rail {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+    pointer-events: auto;
+  }
 }
 
 @keyframes fadeIn {
@@ -2596,10 +2764,11 @@ code.inline-code, .markdown-body code:not(.code-block-pre code) {
 }
 
 .sheet-header {
-  height: 48px;
+  min-height: 48px;
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 6px;
   padding: 0 16px;
   border-bottom: 0.5px solid var(--ios-separator-subtle);
 }
@@ -2608,6 +2777,12 @@ code.inline-code, .markdown-body code:not(.code-block-pre code) {
   font-size: 17px;
   font-weight: 600;
   color: var(--ios-label);
+  flex: 1;
+  min-width: 0;
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .sheet-header-btn {
@@ -2618,6 +2793,28 @@ code.inline-code, .markdown-body code:not(.code-block-pre code) {
   font-weight: 400;
   cursor: pointer;
   padding: 6px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+@media (max-width: 420px) {
+  .sheet-header {
+    padding: 0 12px;
+    gap: 4px;
+  }
+  .sheet-title {
+    font-size: 15.5px;
+  }
+  .sheet-header-btn {
+    font-size: 14.5px;
+    padding: 6px 4px;
+  }
+  #settings-header-sub #settings-sub-back-label {
+    max-width: 60px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
 }
 
 .sheet-header-btn.primary {
@@ -2839,8 +3036,9 @@ code.inline-code, .markdown-body code:not(.code-block-pre code) {
 }
 
 .ios-cell.between > .cell-label {
-  flex: 0 1 auto;
+  flex: 1 1 auto;
   min-width: 0;
+  line-height: 1.3;
 }
 
 .ios-cell.no-padding {
@@ -3436,6 +3634,15 @@ a.ios-cell-button.between {
 .queued-top-status.is-blocking {
   background: rgba(245, 158, 11, 0.12);
   color: #f59e0b;
+  min-width: 0;
+  overflow: hidden;
+}
+.queued-top-status.is-blocking > span:last-child {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .queued-blocking-dot {
   width: 6px;
@@ -3566,9 +3773,15 @@ a.ios-cell-button.between {
 .queued-messages-card.is-keyboard-compact .queued-top-status.is-blocking {
   padding: 3.5px 8px;
   font-size: 11px;
-  white-space: nowrap;
+  min-width: 0;
+  overflow: hidden;
+}
+.queued-messages-card.is-keyboard-compact .queued-top-status.is-blocking > span:last-child {
+  min-width: 0;
+  flex: 1;
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .queued-messages-card.is-keyboard-compact .queued-items-list {
   min-height: 44px;
@@ -4206,9 +4419,11 @@ html[data-theme="light"].mgy-floating-composer .ios-input-bar {
 
 .quota-banked-reset-stub {
   position: relative;
-  width: 78px;
+  min-width: 82px;
+  width: auto;
+  max-width: 112px;
   flex-shrink: 0;
-  padding: 7px 5px;
+  padding: 7px 6px;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -5739,9 +5954,21 @@ html[data-unavail~="models"] [data-feature="models"] {
 }
 
 .message-row.actions-open .msg-actions {
-  max-height: 96px;
+  max-height: 192px;
   margin-top: 6px;
   opacity: 1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .msg-actions {
+    transition: none;
+  }
+}
+
+.msg-action-btn.msg-action-time {
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ios-secondary-label);
 }
 
 .msg-action-btn {
@@ -5751,9 +5978,7 @@ html[data-unavail~="models"] [data-feature="models"] {
   padding: 6px 12px;
   border: 0.5px solid var(--ios-separator-subtle);
   border-radius: 999px;
-  background: color-mix(in srgb, var(--ios-secondary-bg) 72%, transparent);
-  backdrop-filter: blur(20px) saturate(180%);
-  -webkit-backdrop-filter: blur(20px) saturate(180%);
+  background: var(--ios-secondary-bg);
   color: var(--ios-label);
   font-size: 12.5px;
   font-weight: 500;
@@ -6641,17 +6866,19 @@ html[data-unavail~="models"] [data-feature="models"] {
   pointer-events: none;
 }
 
-/* 顶部渐隐模糊：内容滚到顶栏下面时被柔和地虚化 */
+/* 顶部渐隐遮罩：纯渐变收口避免与上方 .nav-btn 形成双重嵌套 backdrop-filter 掉帧 */
 .ios-navbar::before {
   content: "";
   position: absolute;
   inset: 0 0 -18px 0;
   z-index: -1;
-  background: linear-gradient(to bottom, var(--ios-bg) 0%, color-mix(in srgb, var(--ios-bg) 78%, transparent) 55%, transparent 100%);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
-  -webkit-mask-image: linear-gradient(to bottom, #000 62%, transparent 100%);
-  mask-image: linear-gradient(to bottom, #000 62%, transparent 100%);
+  background: linear-gradient(
+    to bottom,
+    var(--ios-bg) 0%,
+    color-mix(in srgb, var(--ios-bg) 92%, transparent) 48%,
+    color-mix(in srgb, var(--ios-bg) 52%, transparent) 78%,
+    transparent 100%
+  );
 }
 
 .ios-navbar .nav-left,
@@ -6766,17 +6993,19 @@ html[data-unavail~="models"] [data-feature="models"] {
   pointer-events: auto;
 }
 
-/* 栈背后的渐隐模糊，输入栏区域的文字不会和消息糊在一起 */
+/* 栈背后的渐隐遮罩：纯渐变收口避免与输入栏/浮层卡片形成双重嵌套 backdrop-filter 掉帧 */
 .chat-bottom-stack::before {
   content: "";
   position: absolute;
   inset: -22px 0 0 0;
   z-index: -1;
-  background: linear-gradient(to top, var(--ios-bg) 0%, color-mix(in srgb, var(--ios-bg) 80%, transparent) 55%, transparent 100%);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
-  -webkit-mask-image: linear-gradient(to top, #000 62%, transparent 100%);
-  mask-image: linear-gradient(to top, #000 62%, transparent 100%);
+  background: linear-gradient(
+    to top,
+    var(--ios-bg) 0%,
+    color-mix(in srgb, var(--ios-bg) 92%, transparent) 48%,
+    color-mix(in srgb, var(--ios-bg) 52%, transparent) 78%,
+    transparent 100%
+  );
   pointer-events: none;
 }
 
@@ -6892,8 +7121,6 @@ html[data-unavail~="models"] [data-feature="models"] {
   padding: 7px 14px;
   border-radius: 999px;
   background: var(--glass-bg);
-  backdrop-filter: var(--glass-filter);
-  -webkit-backdrop-filter: var(--glass-filter);
   border: 0.5px solid var(--glass-border);
   box-shadow: 0 4px 14px rgba(0, 0, 0, 0.10), inset 0 1px 0 var(--glass-highlight);
 }
@@ -7397,8 +7624,14 @@ html[data-unavail~="models"] [data-feature="models"] {
   background: transparent;
   border: none;
   color: var(--ios-secondary-label, #8e8e93);
-  font-size: 14px;
+  font-size: 13.5px;
   text-align: right;
+  text-align-last: right;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 56%;
+  overflow: hidden;
+  text-overflow: ellipsis;
   outline: none;
   cursor: pointer;
 }
@@ -7566,12 +7799,14 @@ html[data-unavail~="models"] [data-feature="models"] {
 }
 .mgy-sync-retry-btn {
   border: none;
-  background: currentColor;
-  color: #0b0b0f;
+  background: var(--ios-label, #f5f5f7);
+  color: var(--ios-bg, #0b0b0f);
   border-radius: 999px;
-  padding: 2px 8px;
+  padding: 2px 9px;
   font-size: 11px;
   font-weight: 700;
+  white-space: nowrap;
+  flex-shrink: 0;
   cursor: pointer;
 }
 .mgy-sync-retry-btn:disabled { opacity: 0.6; cursor: default; }
@@ -7646,6 +7881,8 @@ code.inline-code, .markdown-body code:not(.code-block-pre code) {
   padding: 0 14px;
   border-radius: 10px;
   background: var(--ios-secondary-bg);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
   border: 1px solid color-mix(in srgb, var(--ios-secondary-label) 25%, transparent);
   box-shadow: none;
 }
@@ -8410,22 +8647,61 @@ html[data-clipped] #view-conversations::after {
 /* ==========================================================================
    Swarm UI Styles (Antigravity 2.31+)
    ========================================================================== */
+.swarm-chat-bar {
+  position: absolute;
+  top: calc(var(--navbar-height) + var(--safe-top) + 6px);
+  left: 12px;
+  right: 12px;
+  z-index: 45;
+  display: flex;
+  justify-content: center;
+  pointer-events: none;
+}
+.swarm-chat-bar.hidden {
+  display: none !important;
+}
+#view-chat.has-swarm-pill .messages-container {
+  padding-top: calc(var(--navbar-height) + var(--safe-top) + 48px);
+}
 .swarm-header-pill {
+  pointer-events: auto;
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  background: rgba(99, 102, 241, 0.15);
-  border: 1px solid rgba(99, 102, 241, 0.35);
+  max-width: min(100%, 360px);
+  min-width: 0;
+  background: color-mix(in srgb, var(--glass-bg-strong, rgba(28, 28, 30, 0.88)) 84%, #6366f1 16%);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border: 1px solid rgba(99, 102, 241, 0.38);
   border-radius: 14px;
   padding: 4px 10px;
   color: #818cf8;
   font-size: 12px;
   font-weight: 600;
   cursor: pointer;
-  transition: all 0.2s ease;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.16);
+  transition: background-color 0.2s ease, border-color 0.2s ease;
+}
+.swarm-header-pill.hidden {
+  display: none !important;
+}
+:root[data-theme="light"] .swarm-header-pill {
+  color: #4338ca;
+}
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]) .swarm-header-pill {
+    color: #4338ca;
+  }
 }
 .swarm-header-pill:hover {
-  background: rgba(99, 102, 241, 0.25);
+  background: color-mix(in srgb, var(--glass-bg-strong, rgba(28, 28, 30, 0.88)) 74%, #6366f1 26%);
+}
+.swarm-header-pill .swarm-pill-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
 }
 .swarm-header-pill .swarm-dot {
   width: 7px;
@@ -8433,6 +8709,7 @@ html[data-clipped] #view-conversations::after {
   border-radius: 50%;
   background: #10b981;
   box-shadow: 0 0 6px #10b981;
+  flex-shrink: 0;
 }
 .swarm-header-pill .swarm-pill-badge {
   background: #6366f1;
@@ -8441,6 +8718,7 @@ html[data-clipped] #view-conversations::after {
   padding: 1px 6px;
   font-size: 10px;
   font-weight: 700;
+  flex-shrink: 0;
 }
 .swarm-modal-overlay {
   position: fixed;
@@ -10490,13 +10768,16 @@ body.font-comfortable pre, body.font-comfortable code {
 .p3-tools-card { max-height: 86vh; }
 .p3-tab-bar {
   display: grid;
-  grid-template-columns: repeat(5, 1fr);
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 4px;
   padding: 6px 10px;
   background: rgba(120,120,128,0.12);
   margin: 0 14px 10px;
   border-radius: 10px;
+  overflow-x: auto;
+  scrollbar-width: none;
 }
+.p3-tab-bar::-webkit-scrollbar { display: none; }
 .p3-tab {
   border: none;
   background: transparent;
@@ -10511,9 +10792,14 @@ body.font-comfortable pre, body.font-comfortable code {
   cursor: pointer;
 }
 :root[data-lang="ja"] .p3-tab,
-:root[data-lang="tr"] .p3-tab {
+:root[data-lang="tr"] .p3-tab,
+:root[data-lang="vi"] .p3-tab,
+:root[data-lang="pt-BR"] .p3-tab,
+:root[data-lang="ru"] .p3-tab,
+:root[data-lang="es"] .p3-tab,
+:root[data-lang="de"] .p3-tab {
   font-size: 10.5px;
-  letter-spacing: -0.3px;
+  letter-spacing: -0.25px;
 }
 .p3-tab.active {
   background: var(--ios-secondary-bg);
@@ -10537,6 +10823,17 @@ body.font-comfortable pre, body.font-comfortable code {
   margin-bottom: 8px;
 }
 .p3-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+@media (max-width: 480px) {
+  .p3-mcp-head {
+    flex-wrap: wrap;
+    row-gap: 6px;
+  }
+  .p3-mcp-actions {
+    width: 100%;
+    justify-content: flex-end;
+    flex-wrap: wrap;
+  }
+}
 .p3-title { font-size: 14px; font-weight: 600; color: var(--ios-label); }
 .p3-sub { font-size: 12px; color: var(--ios-secondary-label); margin-top: 2px; word-break: break-word; }
 .p3-badge {
@@ -11753,6 +12050,7 @@ a.ios-cell-button {
   justify-content: flex-end;
   gap: 7px;
   min-width: 0;
+  max-width: 58%;
   flex-shrink: 1;
   margin-inline-start: auto;
 }
@@ -11761,6 +12059,7 @@ a.ios-cell-button {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  max-width: 100%;
 }
 
 .settings-chevron {
@@ -12703,6 +13002,8 @@ dialog::backdrop {
   padding: 4px 11px;
   font-size: 12px;
   font-weight: 500;
+  white-space: nowrap;
+  flex-shrink: 0;
   cursor: pointer;
   transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
 }
@@ -15065,6 +15366,13 @@ dialog::backdrop {
   opacity: 1;
   transform: translateY(0) scale(1);
 }
+.mgy-discovery-tip.tip-above {
+  transform: translateY(3px) scale(0.96);
+}
+.mgy-discovery-tip.tip-above.visible {
+  opacity: 1;
+  transform: translateY(0) scale(1);
+}
 .mgy-discovery-tip::before {
   content: "";
   position: absolute;
@@ -15076,8 +15384,18 @@ dialog::backdrop {
   border-right: 5px solid transparent;
   border-bottom: 5px solid rgba(34, 34, 34, 0.92);
 }
+.mgy-discovery-tip.tip-above::before {
+  top: auto;
+  bottom: -5px;
+  border-bottom: none;
+  border-top: 5px solid rgba(34, 34, 34, 0.92);
+}
 .mgy-discovery-tip svg {
   flex-shrink: 0;
+}
+.mgy-discovery-tip .tip-chevron {
+  opacity: 0.72;
+  margin-left: 1px;
 }
 
 /* Non-destructive Fullscreen Long-Text Composer Overlay */
@@ -16063,6 +16381,23 @@ html[data-theme="light"] .ai-engine-builtin-notice {
   background: rgba(10, 132, 255, 0.12);
   padding: 2px 8px;
   border-radius: 999px;
+}
+
+/* Touch / Mobile PWA glass kernel budget: ~60% smaller GPU blur area per pixel while preserving Liquid Glass look */
+@media (pointer: coarse) {
+  :root,
+  :root:not([data-theme="dark"]),
+  :root[data-theme="dark"],
+  :root[data-theme="light"],
+  :root:has(> head > meta[name="color-scheme"][content="dark"]),
+  :root:has(> head > meta[name="color-scheme"][content="light"]) {
+    --glass-filter: blur(14px) saturate(150%);
+  }
+
+  .ios-sheet-card {
+    backdrop-filter: blur(20px) saturate(165%);
+    -webkit-backdrop-filter: blur(20px) saturate(165%);
+  }
 }
 
 /* ==========================================================================

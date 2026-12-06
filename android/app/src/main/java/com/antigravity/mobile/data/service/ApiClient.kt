@@ -178,6 +178,18 @@ class ApiClient(
          * Strictly verifies that [url]'s `(scheme, host, port)` matches one of the explicitly paired
          * gateway endpoints stored in [prefs], preventing Bearer/device-token leakage to third-party origins.
          */
+        @Volatile
+        private var sharedHttpCache: Cache? = null
+        private val sharedConnectionPool = ConnectionPool()
+
+        private fun getOrCreateSharedHttpCache(appContext: Context): Cache {
+            return sharedHttpCache ?: synchronized(this) {
+                sharedHttpCache ?: Cache(File(appContext.cacheDir, "http_cache"), 10L * 1024L * 1024L).also {
+                    sharedHttpCache = it
+                }
+            }
+        }
+
         fun isConfiguredGatewayOrigin(url: HttpUrl, prefs: PreferencesManager?): Boolean {
             if (DemoGateway.isEnabled && DemoGateway.isDemoUrl(url)) return true
             if (prefs == null) return false
@@ -227,22 +239,32 @@ class ApiClient(
     fun openWebSocket(request: Request, listener: okhttp3.WebSocketListener): okhttp3.WebSocket =
         E2eeWebSocketHelper.openWebSocket(client, request, prefs, listener)
 
-    private val connectionPool = ConnectionPool()
+    /** Evicts idle pooled HTTP/2 & keep-alive sockets after network/VPN/endpoint transitions. */
+    fun evictConnectionPools() {
+        runCatching { connectionPool.evictAll() }
+    }
 
-    private val client = OkHttpClient.Builder()
-        .connectionPool(connectionPool)
-        .dns(CloudflareOptimizedDns)
-        .cache(Cache(File(context.cacheDir, "http_cache"), 10L * 1024L * 1024L))
-        .addInterceptor(DemoModeInterceptor())
-        .addInterceptor(RouteFailoverInterceptor(prefs, connectionManager))
-        .addInterceptor(E2eeTransportInterceptor(prefs, connectionManager, context.cacheDir))
-        .addInterceptor(CloudflareEdgeFallbackInterceptor(connectionPool))
-        .addInterceptor(LanCleartextSecurityInterceptor())
-        .retryOnConnectionFailure(true)
-        .connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(30, TimeUnit.SECONDS)
-        .writeTimeout(30, TimeUnit.SECONDS)
-        .build()
+    private val connectionPool: ConnectionPool
+        get() = sharedConnectionPool
+
+    private val client: OkHttpClient by lazy {
+        val appCtx = context.applicationContext
+        val appCacheDir = appCtx.cacheDir
+        OkHttpClient.Builder()
+            .connectionPool(connectionPool)
+            .dns(CloudflareOptimizedDns)
+            .cache(getOrCreateSharedHttpCache(appCtx))
+            .addInterceptor(DemoModeInterceptor())
+            .addInterceptor(RouteFailoverInterceptor(prefs, connectionManager))
+            .addInterceptor(E2eeTransportInterceptor(prefs, connectionManager, appCacheDir))
+            .addInterceptor(CloudflareEdgeFallbackInterceptor(connectionPool))
+            .addInterceptor(LanCleartextSecurityInterceptor())
+            .retryOnConnectionFailure(true)
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
+            .writeTimeout(30, TimeUnit.SECONDS)
+            .build()
+    }
 
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
     private val messagesEtagCache = java.util.concurrent.ConcurrentHashMap<String, Pair<String, StreamUpdatePayload>>()
@@ -876,11 +898,11 @@ class ApiClient(
 
         try {
             val req = buildAuthorizedRequest(url).post(body).build()
-            client.newCall(req).await().use { response ->
+            clientWithTimeoutSeconds(120L).newCall(req).await().use { response ->
                 if (response.isSuccessful) {
                     Result.success(Unit)
                 } else {
-                    Result.failure(RuntimeException(formatHttpError(response, "切换账号失败".loc)))
+                    Result.failure(RuntimeException(formatCockpitSwitchError(response)))
                 }
             }
         } catch (e: Exception) {
@@ -1187,6 +1209,21 @@ class ApiClient(
     private fun formatHttpError(response: okhttp3.Response, actionLabel: String? = null): String {
         return formatUpstreamUnavailableError(response)
             ?: ErrorDiagnostics.formatHttpResponseError(response, actionLabel)
+    }
+
+    private fun formatCockpitSwitchError(response: okhttp3.Response): String {
+        return formatUpstreamUnavailableError(response)
+            ?: ErrorDiagnostics.formatCockpitSwitchError(response)
+    }
+
+    internal fun buildHttpFailureException(response: okhttp3.Response, actionLabel: String? = null): RuntimeException {
+        val (mgyCode, _) = ErrorDiagnostics.extractResponseSummary(response)
+        val formatted = formatHttpError(response, actionLabel)
+        return if (ErrorDiagnostics.isTimeoutStatusCode(response.code)) {
+            GatewayTimeoutException(statusCode = response.code, message = formatted)
+        } else {
+            HttpStatusException(statusCode = response.code, message = formatted, mgyErrorCode = mgyCode)
+        }
     }
 
     /**
@@ -1662,10 +1699,16 @@ class ApiClient(
                     if (response.isSuccessful) {
                         return@withContext Result.success(Unit)
                     }
-                    if (response.code != 409) {
-                        return@withContext Result.failure(RuntimeException(formatHttpError(response, "发送失败".loc)))
+                    if (response.code == 409) {
+                        val (mgyCode, detail) = ErrorDiagnostics.extractResponseSummary(response)
+                        if (mgyCode == "draft_stale" || detail.contains("draft_stale", ignoreCase = true)) {
+                            // 409 draft_stale: fall through cleanly to standard full payload.
+                        } else {
+                            return@withContext Result.failure(buildHttpFailureException(response, "发送失败".loc))
+                        }
+                    } else {
+                        return@withContext Result.failure(buildHttpFailureException(response, "发送失败".loc))
                     }
-                    // 409 draft_stale: fall through cleanly to standard full payload.
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -1746,9 +1789,11 @@ class ApiClient(
                 if (response.isSuccessful) {
                     Result.success(Unit)
                 } else {
-                    Result.failure(RuntimeException(formatHttpError(response, "发送失败".loc)))
+                    Result.failure(buildHttpFailureException(response, "发送失败".loc))
                 }
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -4469,11 +4514,20 @@ class RouteFailoverInterceptor(
         if ((fallbackResponse.isSuccessful || fallbackResponse.code < 500) &&
             GatewayRuntimeState.epoch == reqEpoch
         ) {
-            ConnectionManager.applyAdvertisedCloudUrl(
-                rawHeader = fallbackResponse.header("X-Antigravity-Cloud-URL"),
-                prefs = prefs,
-                connectionManager = connectionManager
-            )
+            val isPairingPath = request.url.encodedPath == "/api/v1/auth/pair" ||
+                request.url.encodedPath == "/api/v1/e2ee/pair"
+            if (!isPairingPath) {
+                ConnectionManager.applyAdvertisedCloudUrl(
+                    rawHeader = fallbackResponse.header("X-Antigravity-Cloud-URL"),
+                    prefs = prefs,
+                    connectionManager = connectionManager
+                )
+                ConnectionManager.applyAdvertisedLanUrl(
+                    rawHeader = fallbackResponse.header("X-Antigravity-Lan-URL"),
+                    prefs = prefs,
+                    connectionManager = connectionManager
+                )
+            }
             if (!prefs.gatewayBaseUrl.equals(clean, ignoreCase = true)) {
                 Log.i("ApiClient", "Failover to $clean succeeded! Updating active gateway to $clean")
                 prefs.gatewayBaseUrl = clean
@@ -4514,9 +4568,16 @@ class RouteFailoverInterceptor(
 
         if (response != null) {
             if (response.code < 500) {
-                if (GatewayRuntimeState.epoch == reqEpoch) {
+                val isPairingPath = originalUrl.encodedPath == "/api/v1/auth/pair" ||
+                    originalUrl.encodedPath == "/api/v1/e2ee/pair"
+                if (!isPairingPath && GatewayRuntimeState.epoch == reqEpoch) {
                     ConnectionManager.applyAdvertisedCloudUrl(
                         rawHeader = response.header("X-Antigravity-Cloud-URL"),
+                        prefs = prefs,
+                        connectionManager = connectionManager
+                    )
+                    ConnectionManager.applyAdvertisedLanUrl(
+                        rawHeader = response.header("X-Antigravity-Lan-URL"),
                         prefs = prefs,
                         connectionManager = connectionManager
                     )

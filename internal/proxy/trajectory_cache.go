@@ -270,6 +270,7 @@ func RecordDeletedCascade(cascadeID string) {
 	}
 	InvalidateCascadeValidCache(cascadeID)
 	defaultSummaryEnrichment.Invalidate(cascadeID)
+	PurgeDeletedCascadeQueueState(cascadeID)
 
 	defaultTrajCache.cascadeModelsMu.Lock()
 	if defaultTrajCache.cascadeModels != nil {
@@ -726,6 +727,42 @@ func readAnnotationTitle(cascadeID string) string {
 	return readAnnotationFields(cascadeID).title
 }
 
+var annotationWriteMu sync.Mutex
+
+func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(dir, ".tmp-*")
+	if err != nil {
+		return err
+	}
+	tmpPath := f.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Chmod(perm); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
+}
+
 func writeAnnotationTitle(cascadeID, title string) {
 	if cascadeID == "" || !cascadeIDRe.MatchString(cascadeID) || strings.TrimSpace(title) == "" || title == "未命名会话" {
 		return
@@ -734,20 +771,22 @@ func writeAnnotationTitle(cascadeID, title string) {
 	if p == "" {
 		return
 	}
+	annotationWriteMu.Lock()
+	defer annotationWriteMu.Unlock()
 	_ = os.MkdirAll(filepath.Dir(p), 0700)
 	b, err := os.ReadFile(p)
 	if err != nil {
 		content := fmt.Sprintf("title: %q\n", title)
 		// SEC-8: 0600 — annotation files contain conversation titles, owner-only.
-		_ = os.WriteFile(p, []byte(content), 0600)
+		_ = writeFileAtomic(p, []byte(content), 0600)
 	} else {
 		s := string(b)
 		if titleRegex.MatchString(s) {
 			newContent := titleRegex.ReplaceAllString(s, fmt.Sprintf("title: %q", title))
-			_ = os.WriteFile(p, []byte(newContent), 0600)
+			_ = writeFileAtomic(p, []byte(newContent), 0600)
 		} else {
 			newContent := fmt.Sprintf("title: %q\n%s", title, s)
-			_ = os.WriteFile(p, []byte(newContent), 0600)
+			_ = writeFileAtomic(p, []byte(newContent), 0600)
 		}
 	}
 	invalidateAnnotationCache(cascadeID)
@@ -763,19 +802,21 @@ func writeAnnotationArchived(cascadeID string, archived bool) {
 	if p == "" {
 		return
 	}
+	annotationWriteMu.Lock()
+	defer annotationWriteMu.Unlock()
 	_ = os.MkdirAll(filepath.Dir(p), 0700)
 	b, err := os.ReadFile(p)
 	archivedStr := fmt.Sprintf("archived:%t", archived)
 	if err != nil {
-		_ = os.WriteFile(p, []byte(archivedStr+"\n"), 0600)
+		_ = writeFileAtomic(p, []byte(archivedStr+"\n"), 0600)
 	} else {
 		s := string(b)
 		if archivedRegex.MatchString(s) {
 			newContent := archivedRegex.ReplaceAllString(s, archivedStr)
-			_ = os.WriteFile(p, []byte(newContent), 0600)
+			_ = writeFileAtomic(p, []byte(newContent), 0600)
 		} else {
 			newContent := strings.TrimRight(s, "\n") + " " + archivedStr + "\n"
-			_ = os.WriteFile(p, []byte(newContent), 0600)
+			_ = writeFileAtomic(p, []byte(newContent), 0600)
 		}
 	}
 	invalidateAnnotationCache(cascadeID)
@@ -796,20 +837,22 @@ func writeAnnotationPinned(cascadeID string, pinned bool) {
 	if p == "" {
 		return
 	}
+	annotationWriteMu.Lock()
+	defer annotationWriteMu.Unlock()
 	_ = os.MkdirAll(filepath.Dir(p), 0700)
 	b, err := os.ReadFile(p)
 	pinnedStr := fmt.Sprintf("pinned:%t", pinned)
 	if err != nil {
 		// SEC-8: 0600 — annotation files contain conversation metadata, owner-only.
-		_ = os.WriteFile(p, []byte(pinnedStr+"\n"), 0600)
+		_ = writeFileAtomic(p, []byte(pinnedStr+"\n"), 0600)
 	} else {
 		s := string(b)
 		if pinnedRegex.MatchString(s) {
 			newContent := pinnedRegex.ReplaceAllString(s, pinnedStr)
-			_ = os.WriteFile(p, []byte(newContent), 0600)
+			_ = writeFileAtomic(p, []byte(newContent), 0600)
 		} else {
 			newContent := strings.TrimRight(s, "\n") + " " + pinnedStr + "\n"
-			_ = os.WriteFile(p, []byte(newContent), 0600)
+			_ = writeFileAtomic(p, []byte(newContent), 0600)
 		}
 	}
 	invalidateAnnotationCache(cascadeID)
@@ -825,19 +868,21 @@ func writeAnnotationStarred(cascadeID string, starred bool) {
 	if p == "" {
 		return
 	}
+	annotationWriteMu.Lock()
+	defer annotationWriteMu.Unlock()
 	_ = os.MkdirAll(filepath.Dir(p), 0700)
 	b, err := os.ReadFile(p)
 	starredStr := fmt.Sprintf("starred:%t", starred)
 	if err != nil {
-		_ = os.WriteFile(p, []byte(starredStr+"\n"), 0600)
+		_ = writeFileAtomic(p, []byte(starredStr+"\n"), 0600)
 	} else {
 		s := string(b)
 		if starredRegex.MatchString(s) {
 			newContent := starredRegex.ReplaceAllString(s, starredStr)
-			_ = os.WriteFile(p, []byte(newContent), 0600)
+			_ = writeFileAtomic(p, []byte(newContent), 0600)
 		} else {
 			newContent := strings.TrimRight(s, "\n") + " " + starredStr + "\n"
-			_ = os.WriteFile(p, []byte(newContent), 0600)
+			_ = writeFileAtomic(p, []byte(newContent), 0600)
 		}
 	}
 	invalidateAnnotationCache(cascadeID)
@@ -862,6 +907,8 @@ func writeAnnotationPermissionPreset(cascadeID, upPreset string) {
 	if p == "" {
 		return
 	}
+	annotationWriteMu.Lock()
+	defer annotationWriteMu.Unlock()
 	defer invalidateAnnotationCache(cascadeID)
 	trimmed := strings.TrimSpace(upPreset)
 	clearField := trimmed == "" || strings.EqualFold(trimmed, "AGENT_PERMISSION_PRESET_UNSPECIFIED")
@@ -878,13 +925,13 @@ func writeAnnotationPermissionPreset(cascadeID, upPreset string) {
 		if cleaned != "" {
 			cleaned += "\n"
 		}
-		_ = os.WriteFile(p, []byte(cleaned), 0600)
+		_ = writeFileAtomic(p, []byte(cleaned), 0600)
 		return
 	}
 	_ = os.MkdirAll(filepath.Dir(p), 0700)
 	entry := "permission_preset:" + trimmed
 	if err != nil {
-		_ = os.WriteFile(p, []byte(entry+"\n"), 0600)
+		_ = writeFileAtomic(p, []byte(entry+"\n"), 0600)
 		return
 	}
 	s := string(b)
@@ -894,14 +941,14 @@ func writeAnnotationPermissionPreset(cascadeID, upPreset string) {
 		if !strings.HasSuffix(newContent, "\n") {
 			newContent += "\n"
 		}
-		_ = os.WriteFile(p, []byte(newContent), 0600)
+		_ = writeFileAtomic(p, []byte(newContent), 0600)
 		return
 	}
 	base := strings.TrimRight(s, "\r\n")
 	if base == "" {
-		_ = os.WriteFile(p, []byte(entry+"\n"), 0600)
+		_ = writeFileAtomic(p, []byte(entry+"\n"), 0600)
 	} else {
-		_ = os.WriteFile(p, []byte(base+" "+entry+"\n"), 0600)
+		_ = writeFileAtomic(p, []byte(base+" "+entry+"\n"), 0600)
 	}
 }
 

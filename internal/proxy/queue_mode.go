@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"antigravity-mobile/internal/config"
+	"antigravity-mobile/internal/i18n"
 )
 
 const (
@@ -36,14 +37,16 @@ type managedQueueEntry struct {
 	MediaAttachmentIDs []string               `json:"mediaAttachmentIds,omitempty"`
 	Timestamp          int64                  `json:"timestamp"`
 	TargetModel        string                 `json:"targetModel,omitempty"`
+	UILang             string                 `json:"uiLang,omitempty"`
 	Payload            map[string]interface{} `json:"payload"`
 	InFlight           bool                   `json:"inFlight,omitempty"`
 	Attempts           int                    `json:"attempts,omitempty"`
 }
 
 type queueModeDiskSnapshot struct {
-	Enabled bool              `json:"enabled"`
-	Modes   map[string]string `json:"modes"`
+	Enabled        bool              `json:"enabled"`
+	Modes          map[string]string `json:"modes"`
+	PausedByRevert map[string]bool   `json:"pausedByRevert,omitempty"`
 }
 
 type managedQueueDiskSnapshot struct {
@@ -65,6 +68,7 @@ var (
 	queueCoordDir         string
 	managedQueueEnabled   bool // Global feature switch; defaults to false (classic upstream passthrough)
 	queueModesByCascade   = make(map[string]string)
+	pausedByRevert        = make(map[string]bool)
 	managedQueues         = make(map[string][]managedQueueEntry)
 	dispatchingCascades   = make(map[string]bool)
 	dispatchBackoff       = make(map[string]time.Time)
@@ -99,6 +103,7 @@ func ensureQueueCoordLoadedLocked() {
 	queueCoordLoaded = true
 	managedQueueEnabled = false
 	queueModesByCascade = make(map[string]string)
+	pausedByRevert = make(map[string]bool)
 	managedQueues = make(map[string][]managedQueueEntry)
 
 	if raw, err := os.ReadFile(queueModeFilePath()); err == nil && len(raw) > 0 {
@@ -110,6 +115,11 @@ func ensureQueueCoordLoadedLocked() {
 					if norm, ok := normalizeQueueMode(mode); ok && strings.TrimSpace(cid) != "" {
 						queueModesByCascade[strings.TrimSpace(cid)] = norm
 					}
+				}
+			}
+			for cid, paused := range snap.PausedByRevert {
+				if paused && strings.TrimSpace(cid) != "" {
+					pausedByRevert[strings.TrimSpace(cid)] = true
 				}
 			}
 		}
@@ -143,11 +153,32 @@ func persistQueueModesLocked() {
 			excess--
 		}
 	}
+	if len(pausedByRevert) > maxQueueModeMapEntries {
+		// Evict entries without queued messages first, then arbitrary excess.
+		excess := len(pausedByRevert) - maxQueueModeMapEntries
+		for k := range pausedByRevert {
+			if excess <= 0 {
+				break
+			}
+			if len(managedQueues[k]) == 0 {
+				delete(pausedByRevert, k)
+				excess--
+			}
+		}
+		for k := range pausedByRevert {
+			if excess <= 0 {
+				break
+			}
+			delete(pausedByRevert, k)
+			excess--
+		}
+	}
 	path := queueModeFilePath()
 	_ = os.MkdirAll(filepath.Dir(path), 0o700)
 	snap := queueModeDiskSnapshot{
-		Enabled: managedQueueEnabled,
-		Modes:   queueModesByCascade,
+		Enabled:        managedQueueEnabled,
+		Modes:          queueModesByCascade,
+		PausedByRevert: pausedByRevert,
 	}
 	raw, err := json.Marshal(snap)
 	if err != nil {
@@ -157,6 +188,85 @@ func persistQueueModesLocked() {
 	if err := os.WriteFile(tmp, raw, 0o600); err == nil {
 		_ = os.Rename(tmp, path)
 	}
+}
+
+// PurgeDeletedCascadeQueueState releases per-cascade queue state when a cascade is deleted.
+func PurgeDeletedCascadeQueueState(cascadeID string) {
+	ClearManagedQueueStateForCascade(cascadeID)
+}
+
+// PauseManagedQueueForRevert pauses automatic managed-queue dispatch for cascadeID when it has
+// queued managed items, until the user explicitly sends a new message or removes all queued items.
+// Returns true if this call newly transitioned cascadeID into the paused state.
+func (p *Proxy) PauseManagedQueueForRevert(cascadeID string) bool {
+	cid := strings.TrimSpace(cascadeID)
+	if cid == "" {
+		return false
+	}
+	newlyPaused := false
+	queueCoordMu.Lock()
+	ensureQueueCoordLoadedLocked()
+	if len(managedQueues[cid]) > 0 && !pausedByRevert[cid] {
+		pausedByRevert[cid] = true
+		persistQueueModesLocked()
+		newlyPaused = true
+	}
+	queueCoordMu.Unlock()
+	if newlyPaused && p != nil {
+		p.notifyStreamTouch(cid)
+	}
+	return newlyPaused
+}
+
+// ResumeManagedQueueForRevert clears a revert-induced managed-queue pause for cascadeID.
+func (p *Proxy) ResumeManagedQueueForRevert(cascadeID string) {
+	cid := strings.TrimSpace(cascadeID)
+	if cid == "" {
+		return
+	}
+	changed := false
+	queueCoordMu.Lock()
+	ensureQueueCoordLoadedLocked()
+	if pausedByRevert[cid] {
+		delete(pausedByRevert, cid)
+		persistQueueModesLocked()
+		changed = true
+	}
+	queueCoordMu.Unlock()
+	if changed && p != nil {
+		p.notifyStreamTouch(cid)
+	}
+}
+
+// ManagedQueueSignature returns a compact state signature for reactive stream change detection.
+func (p *Proxy) ManagedQueueSignature(cascadeID string) string {
+	cid := strings.TrimSpace(cascadeID)
+	if cid == "" {
+		return ""
+	}
+	queueCoordMu.Lock()
+	ensureQueueCoordLoadedLocked()
+	entries := managedQueues[cid]
+	paused := pausedByRevert[cid]
+	if len(entries) == 0 && !paused {
+		queueCoordMu.Unlock()
+		return ""
+	}
+	var b strings.Builder
+	if paused {
+		b.WriteString("P|")
+	}
+	for i, e := range entries {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		b.WriteString(e.ID)
+		if e.InFlight {
+			b.WriteString(":F")
+		}
+	}
+	queueCoordMu.Unlock()
+	return b.String()
 }
 
 // GetManagedQueueEnabled reports whether the global managed merge-queue feature is enabled.
@@ -196,6 +306,10 @@ func ClearManagedQueueStateForCascade(cascadeID string) {
 	changedModes := false
 	if _, ok := queueModesByCascade[cid]; ok {
 		delete(queueModesByCascade, cid)
+		changedModes = true
+	}
+	if pausedByRevert[cid] {
+		delete(pausedByRevert, cid)
 		changedModes = true
 	}
 	changedQueues := false
@@ -498,12 +612,18 @@ func cloneRawPayloadMap(src map[string]interface{}) map[string]interface{} {
 
 // EnqueueManagedQueueItem appends a WHEN_IDLE message to the gateway's disk-backed managed queue.
 func (p *Proxy) EnqueueManagedQueueItem(cascadeID, clientMsgID, targetModel string, rawMap map[string]interface{}) QueuedMessageItem {
-	return p.EnqueueManagedQueueItemWithMediaIDs(cascadeID, clientMsgID, targetModel, rawMap, nil)
+	return p.EnqueueManagedQueueItemWithMediaIDsAndLang(cascadeID, clientMsgID, targetModel, rawMap, nil, "")
 }
 
 // EnqueueManagedQueueItemWithMediaIDs avoids persisting duplicate multi-MB base64 payloads when
 // Inbox attachment IDs exist, keeping lightweight attachmentId references on disk and in WS frames.
 func (p *Proxy) EnqueueManagedQueueItemWithMediaIDs(cascadeID, clientMsgID, targetModel string, rawMap map[string]interface{}, hydratedMediaIDs []string) QueuedMessageItem {
+	return p.EnqueueManagedQueueItemWithMediaIDsAndLang(cascadeID, clientMsgID, targetModel, rawMap, hydratedMediaIDs, "")
+}
+
+// EnqueueManagedQueueItemWithMediaIDsAndLang records the caller's resolved UI language alongside
+// the queued message so merged dispatch attachment tags match the user's locale.
+func (p *Proxy) EnqueueManagedQueueItemWithMediaIDsAndLang(cascadeID, clientMsgID, targetModel string, rawMap map[string]interface{}, hydratedMediaIDs []string, uiLang string) QueuedMessageItem {
 	cid := strings.TrimSpace(cascadeID)
 	cmid := strings.TrimSpace(clientMsgID)
 	text, media, imageURLs := extractDisplayFromRawMessage(rawMap)
@@ -554,6 +674,7 @@ func (p *Proxy) EnqueueManagedQueueItemWithMediaIDs(cascadeID, clientMsgID, targ
 		MediaAttachmentIDs: storedMediaIDs,
 		Timestamp:          nowMs,
 		TargetModel:        strings.TrimSpace(targetModel),
+		UILang:             i18n.NormalizeLang(uiLang),
 		Payload:            payloadCopy,
 	}
 
@@ -776,6 +897,10 @@ func (p *Proxy) RemoveManagedQueueItem(cascadeID, messageID, clientMsgID string)
 	if removed {
 		if len(kept) == 0 {
 			delete(managedQueues, cid)
+			if pausedByRevert[cid] {
+				delete(pausedByRevert, cid)
+				persistQueueModesLocked()
+			}
 		} else {
 			managedQueues[cid] = kept
 		}
@@ -881,7 +1006,42 @@ func parseAttachmentLineMeta(line string) (category, displayName, canonicalBase 
 	return category, displayName, canonicalBase
 }
 
-func formatCompactNumberedSeries(noun string, nums []int) string {
+type mergedAttachmentTagSpec struct {
+	img string
+	vid string
+	aud string
+	doc string
+	sep string
+}
+
+func mergedAttachmentTagsForLang(lang string) mergedAttachmentTagSpec {
+	switch i18n.NormalizeLang(lang) {
+	case i18n.LangZhHant:
+		return mergedAttachmentTagSpec{img: "圖片", vid: "影片", aud: "音訊", doc: "文件", sep: "、"}
+	case i18n.LangEn:
+		return mergedAttachmentTagSpec{img: "Image", vid: "Video", aud: "Audio", doc: "Document", sep: ", "}
+	case i18n.LangJa:
+		return mergedAttachmentTagSpec{img: "画像", vid: "動画", aud: "音声", doc: "ドキュメント", sep: "、"}
+	case i18n.LangTr:
+		return mergedAttachmentTagSpec{img: "Görsel", vid: "Video", aud: "Ses", doc: "Belge", sep: ", "}
+	case i18n.LangVi:
+		return mergedAttachmentTagSpec{img: "Ảnh", vid: "Video", aud: "Âm thanh", doc: "Tài liệu", sep: ", "}
+	case i18n.LangKo:
+		return mergedAttachmentTagSpec{img: "이미지", vid: "동영상", aud: "오디오", doc: "문서", sep: ", "}
+	case i18n.LangPtBR:
+		return mergedAttachmentTagSpec{img: "Imagem", vid: "Vídeo", aud: "Áudio", doc: "Documento", sep: ", "}
+	case i18n.LangRu:
+		return mergedAttachmentTagSpec{img: "Изображение", vid: "Видео", aud: "Аудио", doc: "Документ", sep: ", "}
+	case i18n.LangEs:
+		return mergedAttachmentTagSpec{img: "Imagen", vid: "Video", aud: "Audio", doc: "Documento", sep: ", "}
+	case i18n.LangDe:
+		return mergedAttachmentTagSpec{img: "Bild", vid: "Video", aud: "Audio", doc: "Dokument", sep: ", "}
+	default:
+		return mergedAttachmentTagSpec{img: "图片", vid: "视频", aud: "音频", doc: "文档", sep: "、"}
+	}
+}
+
+func formatCompactNumberedSeries(noun, sep string, nums []int) string {
 	if len(nums) == 0 {
 		return ""
 	}
@@ -889,7 +1049,7 @@ func formatCompactNumberedSeries(noun string, nums []int) string {
 		return fmt.Sprintf("%s%d", noun, nums[0])
 	}
 	if len(nums) == 2 {
-		return fmt.Sprintf("%s%d、%s%d", noun, nums[0], noun, nums[1])
+		return fmt.Sprintf("%s%d%s%s%d", noun, nums[0], sep, noun, nums[1])
 	}
 	contiguous := true
 	for i := 1; i < len(nums); i++ {
@@ -905,7 +1065,7 @@ func formatCompactNumberedSeries(noun string, nums []int) string {
 	for i, n := range nums {
 		parts[i] = fmt.Sprintf("%s%d", noun, n)
 	}
-	return strings.Join(parts, "、")
+	return strings.Join(parts, sep)
 }
 
 func stripAttachmentBlockFromItems(items []interface{}) ([]interface{}, []string) {
@@ -986,6 +1146,15 @@ func buildMergedDispatchPayload(entries []managedQueueEntry) (map[string]interfa
 		}
 	}
 
+	resolvedLang := ""
+	for i := len(entries) - 1; i >= 0; i-- {
+		if l := i18n.NormalizeLang(entries[i].UILang); l != "" {
+			resolvedLang = l
+			break
+		}
+	}
+	tagSpec := mergedAttachmentTagsForLang(resolvedLang)
+
 	nextImgIdx := 1
 	nextVidIdx := 1
 	nextAudIdx := 1
@@ -1031,23 +1200,23 @@ func buildMergedDispatchPayload(entries []managedQueueEntry) (map[string]interfa
 				nextImgIdx++
 			case "video":
 				if dispName != "" {
-					namedTags = append(namedTags, fmt.Sprintf("视频%d: %s", nextVidIdx, dispName))
+					namedTags = append(namedTags, fmt.Sprintf("%s%d: %s", tagSpec.vid, nextVidIdx, dispName))
 				} else {
-					namedTags = append(namedTags, fmt.Sprintf("视频%d", nextVidIdx))
+					namedTags = append(namedTags, fmt.Sprintf("%s%d", tagSpec.vid, nextVidIdx))
 				}
 				nextVidIdx++
 			case "audio":
 				if dispName != "" {
-					namedTags = append(namedTags, fmt.Sprintf("音频%d: %s", nextAudIdx, dispName))
+					namedTags = append(namedTags, fmt.Sprintf("%s%d: %s", tagSpec.aud, nextAudIdx, dispName))
 				} else {
-					namedTags = append(namedTags, fmt.Sprintf("音频%d", nextAudIdx))
+					namedTags = append(namedTags, fmt.Sprintf("%s%d", tagSpec.aud, nextAudIdx))
 				}
 				nextAudIdx++
 			default:
 				if dispName != "" {
-					namedTags = append(namedTags, fmt.Sprintf("文档%d: %s", nextDocIdx, dispName))
+					namedTags = append(namedTags, fmt.Sprintf("%s%d: %s", tagSpec.doc, nextDocIdx, dispName))
 				} else {
-					namedTags = append(namedTags, fmt.Sprintf("文档%d", nextDocIdx))
+					namedTags = append(namedTags, fmt.Sprintf("%s%d", tagSpec.doc, nextDocIdx))
 				}
 				nextDocIdx++
 			}
@@ -1079,23 +1248,23 @@ func buildMergedDispatchPayload(entries []managedQueueEntry) (map[string]interfa
 					nextImgIdx++
 				case "video":
 					if dispName != "" {
-						namedTags = append(namedTags, fmt.Sprintf("视频%d: %s", nextVidIdx, dispName))
+						namedTags = append(namedTags, fmt.Sprintf("%s%d: %s", tagSpec.vid, nextVidIdx, dispName))
 					} else {
-						namedTags = append(namedTags, fmt.Sprintf("视频%d", nextVidIdx))
+						namedTags = append(namedTags, fmt.Sprintf("%s%d", tagSpec.vid, nextVidIdx))
 					}
 					nextVidIdx++
 				case "audio":
 					if dispName != "" {
-						namedTags = append(namedTags, fmt.Sprintf("音频%d: %s", nextAudIdx, dispName))
+						namedTags = append(namedTags, fmt.Sprintf("%s%d: %s", tagSpec.aud, nextAudIdx, dispName))
 					} else {
-						namedTags = append(namedTags, fmt.Sprintf("音频%d", nextAudIdx))
+						namedTags = append(namedTags, fmt.Sprintf("%s%d", tagSpec.aud, nextAudIdx))
 					}
 					nextAudIdx++
 				default:
 					if dispName != "" {
-						namedTags = append(namedTags, fmt.Sprintf("文档%d: %s", nextDocIdx, dispName))
+						namedTags = append(namedTags, fmt.Sprintf("%s%d: %s", tagSpec.doc, nextDocIdx, dispName))
 					} else {
-						namedTags = append(namedTags, fmt.Sprintf("文档%d", nextDocIdx))
+						namedTags = append(namedTags, fmt.Sprintf("%s%d", tagSpec.doc, nextDocIdx))
 					}
 					nextDocIdx++
 				}
@@ -1103,13 +1272,13 @@ func buildMergedDispatchPayload(entries []managedQueueEntry) (map[string]interfa
 		}
 
 		var badgeParts []string
-		if imgPart := formatCompactNumberedSeries("图片", imgNums); imgPart != "" {
+		if imgPart := formatCompactNumberedSeries(tagSpec.img, tagSpec.sep, imgNums); imgPart != "" {
 			badgeParts = append(badgeParts, imgPart)
 		}
 		badgeParts = append(badgeParts, namedTags...)
 		assetPrefix := ""
 		if len(badgeParts) > 0 {
-			assetPrefix = "(" + strings.Join(badgeParts, "、") + ")"
+			assetPrefix = "(" + strings.Join(badgeParts, tagSpec.sep) + ")"
 		}
 
 		prefix := fmt.Sprintf("[%d] ", idx+1)
@@ -1322,7 +1491,7 @@ func (p *Proxy) TryDispatchManagedQueueAsync(cascadeID string, knownDetails *Tra
 	}
 	queueCoordMu.Lock()
 	ensureQueueCoordLoadedLocked()
-	if len(managedQueues[cid]) == 0 || dispatchingCascades[cid] {
+	if len(managedQueues[cid]) == 0 || dispatchingCascades[cid] || pausedByRevert[cid] {
 		queueCoordMu.Unlock()
 		return
 	}
@@ -1363,6 +1532,10 @@ func (p *Proxy) runManagedQueueDispatch(cascadeID string, verifyStatus bool) {
 	// so a crash or restart mid-RPC never loses queued user messages.
 	queueCoordMu.Lock()
 	ensureQueueCoordLoadedLocked()
+	if pausedByRevert[cascadeID] {
+		queueCoordMu.Unlock()
+		return
+	}
 	entries := managedQueues[cascadeID]
 	if len(entries) == 0 {
 		queueCoordMu.Unlock()

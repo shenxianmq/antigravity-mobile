@@ -726,11 +726,22 @@ func (p *Proxy) computeGatewaySummary(ctx context.Context, allowFetch bool) *Gat
 		return nil
 	}
 
-	// Build parent map for running subagent propagation (including in-memory subagent links).
+	hCtx := ctx
+	if hCtx == nil {
+		hCtx = context.Background()
+	}
+	EnrichSummariesHierarchy(hCtx, env.TrajectorySummaries)
+	filterDeletedZombieSummaries(env.TrajectorySummaries)
+
+	now := time.Now()
+	// Build parent map for running/waiting subagent and Swarm propagation (including in-memory subagent links).
 	parentMap := make(map[string]string, len(env.TrajectorySummaries))
 	rootMap := make(map[string]string, len(env.TrajectorySummaries))
 	rawStatuses := make(map[string]string, len(env.TrajectorySummaries))
 	rawTerminationReasons := make(map[string]string, len(env.TrajectorySummaries))
+	rawBusy := make(map[string]bool, len(env.TrajectorySummaries))
+	rawModTimes := make(map[string]time.Time, len(env.TrajectorySummaries))
+	subagentIDs := make(map[string]bool)
 	for id, s := range env.TrajectorySummaries {
 		if s == nil {
 			continue
@@ -740,6 +751,15 @@ func (p *Proxy) computeGatewaySummary(ctx context.Context, allowFetch bool) *Gat
 		}
 		if reason, ok := s["latestExecutorTerminationReason"].(string); ok {
 			rawTerminationReasons[id] = reason
+		}
+		if waitingSteps, _ := s["waitingSteps"].([]interface{}); len(waitingSteps) > 0 || summaryHasPendingAsyncWork(s) {
+			rawBusy[id] = true
+		}
+		if mt := parseSummaryModTime(s); !mt.IsZero() {
+			rawModTimes[id] = mt
+		}
+		if isSubagentTrajectoryMap(s, id) {
+			subagentIDs[id] = true
 		}
 		if pid := extractSummaryParentID(s); pid != "" {
 			parentMap[id] = pid
@@ -752,6 +772,9 @@ func (p *Proxy) computeGatewaySummary(ctx context.Context, allowFetch bool) *Gat
 		for _, cid := range children {
 			if parentMap[cid] == "" {
 				parentMap[cid] = pid
+			}
+			if _, exists := env.TrajectorySummaries[cid]; exists {
+				subagentIDs[cid] = true
 			}
 		}
 	}
@@ -768,13 +791,13 @@ func (p *Proxy) computeGatewaySummary(ctx context.Context, allowFetch bool) *Gat
 			if ps == nil {
 				break
 			}
-			if !isSubagentTrajectoryMap(ps, pid) {
+			if !isSubagentTrajectoryMap(ps, pid) && !subagentIDs[pid] {
 				return pid
 			}
 			cur = pid
 		}
 		if rid := rootMap[id]; rid != "" && rid != id {
-			if ps := env.TrajectorySummaries[rid]; ps != nil && !isSubagentTrajectoryMap(ps, rid) {
+			if ps := env.TrajectorySummaries[rid]; ps != nil && !isSubagentTrajectoryMap(ps, rid) && !subagentIDs[rid] {
 				return rid
 			}
 		}
@@ -783,14 +806,19 @@ func (p *Proxy) computeGatewaySummary(ctx context.Context, allowFetch bool) *Gat
 
 	runningSubagentParents := make(map[string]bool)
 	subagentAncestors := make(map[string]bool)
+	waitingSubagentParents := make(map[string]bool)
 	for id, s := range env.TrajectorySummaries {
 		if s == nil || IsDeletedCascade(id) {
 			continue
 		}
-		if isSubagentTrajectoryMap(s, id) || parentMap[id] != "" {
+		if isSubagentTrajectoryMap(s, id) || subagentIDs[id] || parentMap[id] != "" {
 			if anc := resolveAncestor(id); anc != "" {
 				subagentAncestors[anc] = true
-				if rawStatuses[id] == "CASCADE_RUN_STATUS_RUNNING" {
+				waitingSteps, _ := s["waitingSteps"].([]interface{})
+				if len(waitingSteps) > 0 {
+					waitingSubagentParents[anc] = true
+				}
+				if rawStatuses[id] == "CASCADE_RUN_STATUS_RUNNING" || rawBusy[id] {
 					runningSubagentParents[anc] = true
 				}
 			}
@@ -813,7 +841,7 @@ func (p *Proxy) computeGatewaySummary(ctx context.Context, allowFetch bool) *Gat
 
 	out := &GatewaySummary{}
 	for id, s := range env.TrajectorySummaries {
-		if s == nil || IsDeletedCascade(id) || isSubagentTrajectoryMap(s, id) {
+		if s == nil || IsDeletedCascade(id) || isSubagentTrajectoryMap(s, id) || subagentIDs[id] || isSideQuestionTrajectoryMap(s, id) {
 			continue
 		}
 		ann, _ := s["annotations"].(map[string]interface{})
@@ -854,10 +882,42 @@ func (p *Proxy) computeGatewaySummary(ctx context.Context, allowFetch bool) *Gat
 
 		out.TotalActive++
 
+		interDismissed := IsInteractionDismissed(id, stepCount)
+		procDismissed := IsProceedDismissed(id, stepCount)
+		errDismissed := IsErrorDismissed(id, stepCount)
+		if errDismissed {
+			s["errorDismissed"] = true
+			s["hasError"] = false
+		}
+		if interDismissed {
+			s["interactionDismissed"] = true
+		}
+		if procDismissed {
+			s["proceedDismissed"] = true
+		}
+
 		needsInput, _ := s["needsInput"].(bool)
+		if interDismissed && needsInput {
+			needsInput = false
+			s["needsInput"] = false
+		}
 		isRunning := status == "CASCADE_RUN_STATUS_RUNNING" || runningSubagentParents[id]
 		if !isRunning && subagentAncestors[id] && HasActiveTeamworkExecution(id, rawStatuses, rawTerminationReasons) {
 			isRunning = true
+		}
+		if waitingSubagentParents[id] {
+			s["hasWaitingSubagents"] = true
+			if !interDismissed {
+				needsInput = true
+			}
+		}
+		if sw := InspectSwarmActivityForWatcher(id, rawStatuses, rawBusy, rawModTimes, now); sw != nil && sw.HasSwarm && sw.IsActivelyWorking() {
+			isRunning = true
+			working := sw.WorkingWorkerCount + sw.BusyWorkerCount
+			if working <= 0 {
+				working = 1
+			}
+			s["swarmWorkingCount"] = working
 		}
 		modStr, _ := s["lastModifiedTime"].(string)
 		if entry, ok := defaultSummaryEnrichment.GetFresh(id, stepCount, modStr, status); ok {
@@ -900,7 +960,7 @@ func (p *Proxy) computeGatewaySummary(ctx context.Context, allowFetch bool) *Gat
 		if qCount > 0 {
 			out.QueuedCount += qCount
 		}
-		cs := ComputeCanonicalSummaryState(s, qCount, time.Now())
+		cs := ComputeCanonicalSummaryState(s, qCount, now)
 		switch cs.ResolvedStatus {
 		case ResolvedStatusAction:
 			out.ActionCount++

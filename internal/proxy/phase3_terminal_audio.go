@@ -146,14 +146,18 @@ func (p *Proxy) HandleTerminalStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	deviceID := p.resolveDeviceID(r)
 	sanitizeWebSocketHeaders(r)
 	conn, err := streamUpgrader.Upgrade(w, r, nil)
 	if err != nil {
 		return
 	}
-	untrack := p.trackWSConn(conn)
+	untrack := p.trackWSConnForDevice(conn, deviceID)
 	defer untrack()
 	defer conn.Close()
+	if deviceID != "" && !p.isDeviceValid(deviceID) {
+		return
+	}
 
 	conn.SetReadLimit(1 << 20)
 	_ = conn.SetReadDeadline(time.Now().Add(70 * time.Second))
@@ -464,7 +468,7 @@ func appendLocalBrowserWhitelist(targetURL string) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(cfgPath, append(encoded, '\n'), 0o600)
+	return writeFileAtomic(cfgPath, append(encoded, '\n'), 0o600)
 }
 
 // HandleAudioDictate bridges browser/mobile PCM16 audio chunks via StreamAudioTranscription -> SendAudioChunk -> EndAudioSession.
@@ -475,15 +479,24 @@ func (p *Proxy) HandleAudioDictate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	deviceID := p.resolveDeviceID(r)
 	sanitizeWebSocketHeaders(r)
 	conn, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {
 		return
 	}
-	untrack := p.trackWSConn(conn)
+	untrack := p.trackWSConnForDevice(conn, deviceID)
 	defer untrack()
 	defer conn.Close()
+	if deviceID != "" && !p.isDeviceValid(deviceID) {
+		return
+	}
 	conn.SetReadLimit(1 << 20)
+	_ = conn.SetReadDeadline(time.Now().Add(70 * time.Second))
+	conn.SetPongHandler(func(string) error {
+		_ = conn.SetReadDeadline(time.Now().Add(70 * time.Second))
+		return nil
+	})
 
 	var writeMu sync.Mutex
 	writeJSONMsg := func(v interface{}) error {
@@ -498,6 +511,12 @@ func (p *Proxy) HandleAudioDictate(w http.ResponseWriter, r *http.Request) {
 		_ = conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
 		return conn.WriteMessage(websocket.TextMessage, payload)
 	}
+	writeRawMsg := func(msgType int, payload []byte) error {
+		writeMu.Lock()
+		defer writeMu.Unlock()
+		_ = conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
+		return conn.WriteMessage(msgType, payload)
+	}
 
 	cascadeID := strings.TrimSpace(r.URL.Query().Get("cascadeId"))
 	mimeType := firstNonEmpty(r.URL.Query().Get("mimeType"), "audio/pcm;rate=16000")
@@ -505,6 +524,27 @@ func (p *Proxy) HandleAudioDictate(w http.ResponseWriter, r *http.Request) {
 
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
+
+	pingStop := make(chan struct{})
+	defer close(pingStop)
+	go func() {
+		pingTicker := time.NewTicker(20 * time.Second)
+		defer pingTicker.Stop()
+		for {
+			select {
+			case <-pingStop:
+				return
+			case <-ctx.Done():
+				return
+			case <-pingTicker.C:
+				if err := writeRawMsg(websocket.PingMessage, nil); err != nil {
+					cancel()
+					_ = conn.Close()
+					return
+				}
+			}
+		}
+	}()
 
 	frame, _ := buildConnectFrame(map[string]interface{}{
 		"cascadeId":  cascadeID,
@@ -588,6 +628,7 @@ func (p *Proxy) HandleAudioDictate(w http.ResponseWriter, r *http.Request) {
 		if readErr != nil {
 			break
 		}
+		_ = conn.SetReadDeadline(time.Now().Add(70 * time.Second))
 		if sessionID == "" {
 			select {
 			case sid := <-sessionCh:

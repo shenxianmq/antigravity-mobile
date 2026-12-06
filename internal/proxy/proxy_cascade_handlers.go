@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -17,6 +18,7 @@ import (
 	"time"
 
 	"antigravity-mobile/internal/cockpit"
+	"antigravity-mobile/internal/logx"
 )
 
 func (p *Proxy) checkAndRecordMessageDedup(key string, ttl time.Duration) bool {
@@ -468,15 +470,23 @@ func (p *Proxy) handleSendUserCascadeMessage(w http.ResponseWriter, r *http.Requ
 		}
 
 		// Cloud-draft direct send: hydrate text + image/file attachment IDs directly from the gateway's
-		// stored RoamingDraft when client sends `useCloudDraft: true` (returns 409 draft_stale on mismatch).
-		cloudDraftHydrated, cloudDraftStripped, cloudDraftErr := hydrateCloudDraftForSend(rawMap, cascadeID, draftScopeKey)
+		// stored RoamingDraft when client sends `useCloudDraft: true` (returns 409 draft_stale on mismatch
+		// or 409 draft_in_flight when an identical send is already in flight).
+		cloudDraftHydrated, cloudDraftStripped, releaseCloudDraft, cloudDraftErr := HydrateCloudDraftForSend(rawMap, cascadeID, draftScopeKey)
+		if releaseCloudDraft != nil {
+			defer releaseCloudDraft()
+		}
 		if cloudDraftErr != nil {
-			slog.Warn("[Proxy] SendUserCascadeMessage cloud draft hydration failed", "cascadeId", shortCascadeID(cascadeID), "scope", draftScopeKey, "err", cloudDraftErr)
-			w.Header().Set(HeaderMgyError, ErrCodeDraftStale)
+			errCode := ErrCodeDraftStale
+			if errors.Is(cloudDraftErr, ErrCloudDraftInFlight) {
+				errCode = ErrCodeDraftInFlight
+			}
+			slog.Warn("[Proxy] SendUserCascadeMessage cloud draft hydration failed", "cascadeId", shortCascadeID(cascadeID), "scope", draftScopeKey, "code", errCode, "err", cloudDraftErr)
+			w.Header().Set(HeaderMgyError, errCode)
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusConflict)
 			_ = json.NewEncoder(w).Encode(map[string]string{
-				"code":  ErrCodeDraftStale,
+				"code":  errCode,
 				"error": cloudDraftErr.Error(),
 			})
 			return
@@ -517,7 +527,7 @@ func (p *Proxy) handleSendUserCascadeMessage(w http.ResponseWriter, r *http.Requ
 
 		// Slash commands: swap the client's {name} for the authoritative info (modelFacingText etc.),
 		// and upgrade leading plain-text system commands (e.g. "/compact", "/plan ...").
-		slashApplied, slashErr := p.expandSlashCommands(r.Context(), rawMap)
+		slashApplied, slashErr := p.expandSlashCommandsForLang(r.Context(), rawMap, resolveRequestUILang(r))
 		if slashErr != nil {
 			cleanupStagedMediaPaths(rawMap)
 			slog.Warn("[Proxy] SendUserCascadeMessage slash command rejected", "err", slashErr)
@@ -788,11 +798,16 @@ func (p *Proxy) handleSendUserCascadeMessage(w http.ResponseWriter, r *http.Requ
 			}
 		}
 
+		// Explicit new user message clears any revert-induced managed queue pause.
+		if cascadeID != "" {
+			p.ResumeManagedQueueForRevert(cascadeID)
+		}
+
 		// Gateway Managed Queue (default "merge" mode, or preserving FIFO order when managed items exist):
 		// hold WHEN_IDLE messages in disk-backed managed queue so they can be merged (or sent sequentially)
 		// when the agent goes idle, and ACK immediately without blocking the client on slow upstream waits.
 		if shouldHoldInManagedQueue(p, cascadeID, rawMap, queueAware) {
-			p.EnqueueManagedQueueItemWithMediaIDs(cascadeID, clientMsgID, targetModel, rawMap, hydratedMediaIDs)
+			p.EnqueueManagedQueueItemWithMediaIDsAndLang(cascadeID, clientMsgID, targetModel, rawMap, hydratedMediaIDs, resolveRequestUILang(r))
 			p.MarkDraftSentFromPayloadWithMediaIDs(cascadeID, bodyBytes, hydratedMediaIDs, draftScopeKey)
 			upstreamSucceeded = true
 			p.TryDispatchManagedQueueAsync(cascadeID, nil)
@@ -896,7 +911,9 @@ func (p *Proxy) handleSendUserCascadeMessage(w http.ResponseWriter, r *http.Requ
 		annotateUpstreamErrorHeader(w.Header(), rw.statusCode, respBody)
 		w.WriteHeader(rw.statusCode)
 		w.Write(respBody)
-		slog.Warn("⚠️  [Proxy] SendUserCascadeMessage upstream error", "status", rw.statusCode, "body", string(respBody))
+		safePreview := truncateUTF8(string(respBody), 256)
+		safePreview = logx.SanitizeDiagnosticLine(strings.ReplaceAll(strings.ReplaceAll(safePreview, "\n", " "), "\r", " "))
+		slog.Warn("⚠️  [Proxy] SendUserCascadeMessage upstream error", "status", rw.statusCode, "bodyLen", len(respBody), "bodyPreview", safePreview)
 	}
 }
 
@@ -1140,6 +1157,7 @@ func (p *Proxy) handleDeleteCascadeTrajectory(w http.ResponseWriter, r *http.Req
 	if rec.statusCode >= 200 && rec.statusCode < 300 {
 		if isSafeCascadeID {
 			RecordDeletedCascade(reqData.CascadeID)
+			p.liveTextTranslator.PurgeCascade(reqData.CascadeID)
 			ClearTrajectoryCache(reqData.CascadeID)
 			ClearCascadeMuted(reqData.CascadeID)
 			ClearCascadeRevertEpoch(reqData.CascadeID)

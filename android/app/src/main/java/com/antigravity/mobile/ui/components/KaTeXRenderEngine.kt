@@ -13,6 +13,7 @@ import android.util.LruCache
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.JavascriptInterface
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -68,6 +69,7 @@ object KaTeXRenderEngine {
     private var hostDecorRef: WeakReference<ViewGroup>? = null
     @Volatile
     private var pageReadyDeferred: CompletableDeferred<Boolean>? = null
+    private val rendererCrashGen = AtomicLong(0L)
 
     private data class MeasureResult(
         val ok: Boolean,
@@ -115,6 +117,7 @@ object KaTeXRenderEngine {
         val result = try {
             renderMutex.withLock {
                 cache.get(key)?.let { return@withLock it.formula }
+                val crashGenBefore = rendererCrashGen.get()
                 renderSingleFormula(
                     context = context,
                     latex = normalized,
@@ -123,7 +126,9 @@ object KaTeXRenderEngine {
                     density = density.coerceIn(1f, 4f),
                     isDark = isDark
                 ).also { rendered ->
-                    cache.put(key, CacheEntry(rendered))
+                    if (rendered != null || (webView != null && rendererCrashGen.get() == crashGenBefore)) {
+                        cache.put(key, CacheEntry(rendered))
+                    }
                 }
             }
         } catch (_: Exception) {
@@ -188,6 +193,12 @@ object KaTeXRenderEngine {
                         super.onPageFinished(view, url)
                         deferred.complete(true)
                     }
+
+                    override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
+                        handleRendererCrashLocked(view)
+                        deferred.complete(false)
+                        return true
+                    }
                 }
                 val initPxW = 1200
                 val initPxH = 600
@@ -237,6 +248,38 @@ object KaTeXRenderEngine {
         (container.parent as? ViewGroup)?.removeView(container)
         decor.addView(container, 0)
         hostDecorRef = WeakReference(decor)
+    }
+
+    /** Cleanly tears down a crashed offscreen WebView so the app process survives and next render recreates it. */
+    private fun handleRendererCrashLocked(crashedView: WebView?) {
+        rendererCrashGen.incrementAndGet()
+        val current = webView
+        val target = crashedView ?: current
+        if (current == null || target === current) {
+            webView = null
+            val container = hostContainer
+            hostContainer = null
+            hostDecorRef = null
+            pageReadyDeferred?.complete(false)
+            pageReadyDeferred = null
+            runCatching {
+                (container?.parent as? ViewGroup)?.removeView(container)
+            }
+        }
+        target?.let { wv ->
+            runCatching {
+                wv.stopLoading()
+                wv.removeJavascriptInterface("KaTeXBridge")
+                wv.webViewClient = WebViewClient()
+                (wv.parent as? ViewGroup)?.removeView(wv)
+                wv.destroy()
+            }
+        }
+        val failed = MeasureResult(false, 0f, 0f, 0f)
+        val keys = pendingMeasures.keys.toList()
+        for (id in keys) {
+            pendingMeasures.remove(id)?.complete(failed)
+        }
     }
 
     /** Detaches the singleton offscreen host container from a destroying Activity's DecorView. */
