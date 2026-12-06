@@ -2318,3 +2318,194 @@ func TestBuildTrajectoryMessages_AnsweredAskQuestionParity(t *testing.T) {
 	}
 }
 
+func TestParseTrajectoryDetails_MessageTimestampsAndAgentDuration(t *testing.T) {
+	rawJSON := `{
+		"status": "CASCADE_RUN_STATUS_IDLE",
+		"trajectory": {
+			"cascadeId": "cid-ts-dur",
+			"steps": [
+				{
+					"type": "CORTEX_STEP_TYPE_USER_INPUT",
+					"status": "CORTEX_STEP_STATUS_DONE",
+					"metadata": {"createdAt": "2026-12-05T08:24:52Z"},
+					"userInput": {"userResponse": "analyze video"}
+				},
+				{
+					"type": "CORTEX_STEP_TYPE_PLANNER_RESPONSE",
+					"status": "CORTEX_STEP_STATUS_DONE",
+					"metadata": {"createdAt": "2026-12-05T08:25:10Z", "completedAt": "2026-12-05T08:25:49Z"},
+					"plannerResponse": {"response": "done analyzing"}
+				},
+				{
+					"type": "CORTEX_STEP_TYPE_PLANNER_RESPONSE",
+					"status": "CORTEX_STEP_STATUS_DONE",
+					"metadata": {"createdAt": "2026-12-05T08:25:50Z", "completedAt": "2026-12-05T08:26:01Z"},
+					"plannerResponse": {"response": "follow-up summary"}
+				}
+			]
+		}
+	}`
+
+	var rawResp upstreamTrajectoryResp
+	if err := json.Unmarshal([]byte(rawJSON), &rawResp); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	p := &Proxy{}
+	details := p.ParseTrajectoryDetails(&rawResp)
+	if len(details.AllMessages) != 3 {
+		t.Fatalf("expected 3 messages, got %d", len(details.AllMessages))
+	}
+	u := details.AllMessages[0]
+	a1 := details.AllMessages[1]
+	a2 := details.AllMessages[2]
+
+	if u.Timestamp != "2026-12-05T08:24:52Z" || u.DurationMs != 0 {
+		t.Errorf("unexpected user timestamp/duration: ts=%q dur=%d", u.Timestamp, u.DurationMs)
+	}
+	if a1.Timestamp != "2026-12-05T08:25:49Z" || a1.CompletedAt != "2026-12-05T08:25:49Z" || a1.DurationMs != 57000 {
+		t.Errorf("unexpected first agent timestamp/duration: ts=%q completed=%q dur=%d", a1.Timestamp, a1.CompletedAt, a1.DurationMs)
+	}
+	if a2.Timestamp != "2026-12-05T08:26:01Z" || a2.DurationMs != 12000 {
+		t.Errorf("unexpected second agent timestamp/duration: ts=%q dur=%d", a2.Timestamp, a2.DurationMs)
+	}
+	if len(details.TurnOutline) != 1 || details.TurnOutline[0].Timestamp != "2026-12-05T08:24:52Z" {
+		t.Errorf("expected turnOutline timestamp populated, got %+v", details.TurnOutline)
+	}
+}
+
+func TestParseTrajectoryDetails_ExcludesApprovalAndAskQuestionWaitFromAgentDuration(t *testing.T) {
+	// User sends at 08:00:00, asks a question that user answers 10 minutes later at 08:10:00,
+	// then approves a run_command 5 minutes later (createdAt 08:10:02, startedAt 08:15:02, completedAt 08:15:05),
+	// then model replies at 08:15:10. AI duration must be 8s (08:15:02 -> 08:15:10), NOT 15m10s!
+	rawJSON := `{
+		"status": "CASCADE_RUN_STATUS_IDLE",
+		"trajectory": {
+			"cascadeId": "cid-ts-approval-wait",
+			"steps": [
+				{
+					"type": "CORTEX_STEP_TYPE_USER_INPUT",
+					"status": "CORTEX_STEP_STATUS_DONE",
+					"metadata": {"createdAt": "2026-12-05T08:00:00Z"},
+					"userInput": {"userResponse": "deploy please"}
+				},
+				{
+					"type": "CORTEX_STEP_TYPE_ASK_QUESTION",
+					"status": "CORTEX_STEP_STATUS_DONE",
+					"metadata": {"createdAt": "2026-12-05T08:00:02Z", "completedAt": "2026-12-05T08:10:00Z"},
+					"completedInteractions": [
+						{
+							"request": {
+								"askQuestion": {
+									"questions": [{"question": "target env?", "options": [{"id": "1", "text": "prod"}]}]
+								}
+							},
+							"response": {
+								"askQuestion": {
+									"responses": [{"selectedOptionIds": ["1"]}]
+								}
+							}
+						}
+					]
+				},
+				{
+					"type": "CORTEX_STEP_TYPE_RUN_COMMAND",
+					"status": "CORTEX_STEP_STATUS_DONE",
+					"metadata": {
+						"createdAt": "2026-12-05T08:10:02Z",
+						"startedAt": "2026-12-05T08:15:02Z",
+						"completedAt": "2026-12-05T08:15:05Z"
+					},
+					"requestedInteraction": {"permission": {"actionDescription": "Run deploy"}},
+					"runCommand": {"commandLine": "echo ok"}
+				},
+				{
+					"type": "CORTEX_STEP_TYPE_PLANNER_RESPONSE",
+					"status": "CORTEX_STEP_STATUS_DONE",
+					"metadata": {"createdAt": "2026-12-05T08:15:06Z", "completedAt": "2026-12-05T08:15:10Z"},
+					"plannerResponse": {"response": "deployed cleanly"}
+				},
+				{
+					"type": "CORTEX_STEP_TYPE_USER_INPUT",
+					"status": "CORTEX_STEP_STATUS_DONE",
+					"metadata": {"createdAt": "2026-12-05T08:30:00Z"},
+					"userInput": {"userResponse": "The user has approved this document"}
+				},
+				{
+					"type": "CORTEX_STEP_TYPE_PLANNER_RESPONSE",
+					"status": "CORTEX_STEP_STATUS_DONE",
+					"metadata": {"createdAt": "2026-12-05T08:30:01Z", "completedAt": "2026-12-05T08:30:06Z"},
+					"plannerResponse": {"response": "proceeded after approval"}
+				}
+			]
+		}
+	}`
+
+	var rawResp upstreamTrajectoryResp
+	if err := json.Unmarshal([]byte(rawJSON), &rawResp); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	p := &Proxy{}
+	details := p.ParseTrajectoryDetails(&rawResp)
+	var agentMsgs []CascadeMessageItem
+	for _, m := range details.AllMessages {
+		if m.Type == "agent" {
+			agentMsgs = append(agentMsgs, m)
+		}
+	}
+	if len(agentMsgs) != 2 {
+		t.Fatalf("expected 2 agent messages, got %d (%+v)", len(agentMsgs), details.AllMessages)
+	}
+	if agentMsgs[0].DurationMs != 8000 {
+		t.Errorf("expected first agent duration 8000ms (excluding ask_question & approval wait), got %dms", agentMsgs[0].DurationMs)
+	}
+	if agentMsgs[1].DurationMs != 6000 {
+		t.Errorf("expected second agent duration 6000ms (excluding 15m artifact approval wait), got %dms", agentMsgs[1].DurationMs)
+	}
+}
+
+func TestStreamFingerprintAndDeltaHash_DetectCompletedAtAndDurationMsUpdate(t *testing.T) {
+	basePayload := StreamUpdatePayload{
+		Type:          "update",
+		Status:        "CASCADE_RUN_STATUS_IDLE",
+		TotalMessages: 1,
+		Messages: []CascadeMessageItem{
+			{
+				ID:        "step-1",
+				Type:      "agent",
+				Role:      "assistant",
+				Text:      "final text",
+				Timestamp: "2026-12-05T08:25:10Z",
+			},
+		},
+	}
+	donePayload := StreamUpdatePayload{
+		Type:          "update",
+		Status:        "CASCADE_RUN_STATUS_IDLE",
+		TotalMessages: 1,
+		Messages: []CascadeMessageItem{
+			{
+				ID:          "step-1",
+				Type:        "agent",
+				Role:        "assistant",
+				Text:        "final text",
+				Timestamp:   "2026-12-05T08:25:49Z",
+				CompletedAt: "2026-12-05T08:25:49Z",
+				DurationMs:  39000,
+			},
+		},
+	}
+	if basePayload.Fingerprint() == donePayload.Fingerprint() {
+		t.Fatal("expected StreamUpdatePayload.Fingerprint() to change when CompletedAt/DurationMs arrive")
+	}
+	if hashMessageItem(&basePayload.Messages[0]) == hashMessageItem(&donePayload.Messages[0]) {
+		t.Fatal("expected hashMessageItem to change when CompletedAt/DurationMs arrive")
+	}
+	var s1, s2 TrajectoryStep
+	s1.Type = "CORTEX_STEP_TYPE_PLANNER_RESPONSE"
+	s1.Metadata.CreatedAt = "2026-12-05T08:25:10Z"
+	s2 = s1
+	s2.Metadata.CompletedAt = "2026-12-05T08:25:49Z"
+	if hashStep(&s1) == hashStep(&s2) {
+		t.Fatal("expected hashStep to change when Metadata.CompletedAt arrives")
+	}
+}

@@ -51,7 +51,6 @@ type enrichedListCache struct {
 	lastActiveDeltaItems   map[string]json.RawMessage
 	lastActiveArchivedCnt  int
 	hasActiveArchivedCount bool
-
 	// Single-flight coalescer for computeAndPublishSummariesDelta so rapid reactive
 	// summary frames never spawn overlapping full-list enrichment goroutines.
 	deltaMu         sync.Mutex
@@ -312,9 +311,14 @@ func (p *Proxy) notifyEnrichedListChanged() {
 }
 
 func (p *Proxy) scheduleSummariesDeltaPublish(prevRev, newRev uint64, needFullDelta, needActiveDelta bool) {
+	if p == nil || (!needFullDelta && !needActiveDelta) {
+		return
+	}
 	c := &p.enrichedList
 	c.deltaMu.Lock()
 	if !c.deltaPending {
+		c.deltaPrevRev = prevRev
+	} else if prevRev < c.deltaPrevRev {
 		c.deltaPrevRev = prevRev
 	}
 	if newRev > c.deltaNewRev {
@@ -335,6 +339,11 @@ func (p *Proxy) scheduleSummariesDeltaPublish(prevRev, newRev uint64, needFullDe
 
 func (p *Proxy) runSummariesDeltaPublishLoop() {
 	c := &p.enrichedList
+	defer func() {
+		c.deltaMu.Lock()
+		c.deltaRunning = false
+		c.deltaMu.Unlock()
+	}()
 	for {
 		c.deltaMu.Lock()
 		if !c.deltaPending {

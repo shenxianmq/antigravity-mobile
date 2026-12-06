@@ -1478,6 +1478,10 @@ func (p *Proxy) FetchWatcherCascadeSnapshot(maxAge time.Duration, now time.Time)
 		summaries = make(map[string]map[string]interface{})
 	}
 
+	hCtx, hCancel := context.WithTimeout(context.Background(), 2*time.Second)
+	EnrichSummariesHierarchy(hCtx, summaries)
+	hCancel()
+
 	filterDeletedZombieSummaries(summaries)
 
 	rawStatuses := make(map[string]string, len(summaries))
@@ -1497,7 +1501,7 @@ func (p *Proxy) FetchWatcherCascadeSnapshot(maxAge time.Duration, now time.Time)
 		if reason, ok := s["latestExecutorTerminationReason"].(string); ok {
 			rawTerminationReasons[id] = reason
 		}
-		if summaryHasPendingAsyncWork(s) {
+		if waitingSteps, _ := s["waitingSteps"].([]interface{}); len(waitingSteps) > 0 || summaryHasPendingAsyncWork(s) {
 			rawBusy[id] = true
 		}
 		if mt := parseSummaryModTime(s); !mt.IsZero() {
@@ -1517,13 +1521,25 @@ func (p *Proxy) FetchWatcherCascadeSnapshot(maxAge time.Duration, now time.Time)
 			}
 		}
 	}
+	for pid, children := range snapshotSubagentLinks() {
+		for _, cid := range children {
+			if subagentParents[cid] == "" {
+				subagentParents[cid] = pid
+			}
+			if _, exists := summaries[cid]; exists {
+				subagentIDs[cid] = true
+			}
+		}
+	}
 	resolveVisibleAncestor := func(id string) string {
 		cur := id
-		for depth := 0; depth < 8; depth++ {
+		visited := map[string]bool{id: true}
+		for depth := 0; depth < 16; depth++ {
 			next := subagentParents[cur]
-			if next == "" || next == cur {
+			if next == "" || visited[next] {
 				break
 			}
+			visited[next] = true
 			if !subagentIDs[next] {
 				if _, exists := summaries[next]; exists && !IsDeletedCascade(next) {
 					return next
@@ -1552,7 +1568,7 @@ func (p *Proxy) FetchWatcherCascadeSnapshot(maxAge time.Duration, now time.Time)
 			delete(summaries, id)
 			continue
 		}
-		if isSubagentTrajectoryMap(s, id) {
+		if isSubagentTrajectoryMap(s, id) || subagentIDs[id] {
 			ancestor := resolveVisibleAncestor(id)
 			if ancestor != "" {
 				ancestorsWithSubagents[ancestor] = true

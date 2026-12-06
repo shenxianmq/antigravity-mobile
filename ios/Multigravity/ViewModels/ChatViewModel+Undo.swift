@@ -180,10 +180,12 @@ extension ChatViewModel {
                         self.stepCount = 0
                         self.totalTools = 0
                         self.duration = String(localized: "0秒")
+                        self.hasError = false
+                        self.trajectoryErrorMessage = nil
                         self.isNewConversation = true
                         self.currentTitle = self.emptyConversationTitle
                     }
-                    self.saveEmptySessionToCache()
+                    self.saveEmptySessionToCache(force: true)
                 } else {
                     withAnimation(.easeInOut(duration: 0.2)) {
                         self.messages.removeAll(where: { msg in
@@ -325,6 +327,7 @@ extension ChatViewModel {
             subagent: msg.subagent,
             workflow: msg.workflow,
             timestamp: msg.timestamp,
+            durationMs: msg.durationMs,
             slashCommands: msg.slashCommands,
             clientMessageId: msg.clientMessageId,
             errorKind: msg.errorKind,

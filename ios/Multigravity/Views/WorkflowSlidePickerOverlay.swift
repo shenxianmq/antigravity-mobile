@@ -348,8 +348,11 @@ public struct WorkflowChipButton: View {
         case .ja: return "ワークフロー"
         case .tr: return "İş Akışı"
         case .vi: return "Quy trình"
-        case .ko: return "워크플로우"
+        case .ko: return "워크플로"
         case .ptBR: return "Fluxo"
+        case .ru: return "Сценарий"
+        case .es: return "Flujo"
+        case .de: return "Workflow"
         case .en: return "Workflow"
         }
     }

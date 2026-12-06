@@ -15,7 +15,13 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerInputChange
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -30,11 +36,11 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.gestures.Orientation
-import androidx.compose.foundation.gestures.draggable
-import androidx.compose.foundation.gestures.rememberDraggableState
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.systemGestureExclusion
 import androidx.compose.ui.res.painterResource
 import com.antigravity.mobile.R
 import com.antigravity.mobile.data.service.ApiClient
@@ -91,8 +97,11 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+import kotlin.math.abs
 import kotlin.math.roundToInt
+import kotlin.math.sign
 import com.antigravity.mobile.data.model.CockpitQuotaResponse
 import com.antigravity.mobile.data.model.ConversationItem
 import com.antigravity.mobile.data.model.ProjectItem
@@ -137,6 +146,8 @@ fun ConversationListScreen(
     val isSearchingContent by viewModel.isSearchingContent.collectAsStateWithLifecycle()
     val quotaData by viewModel.quotaData.collectAsStateWithLifecycle()
     val isRefreshingQuota by viewModel.isRefreshingQuota.collectAsStateWithLifecycle()
+    val switchingAccountId by viewModel.switchingAccountId.collectAsStateWithLifecycle()
+    val switchAccountError by viewModel.switchAccountError.collectAsStateWithLifecycle()
     val tokenHistory by viewModel.tokenHistory.collectAsStateWithLifecycle()
     val isLoadingTokenHistory by viewModel.isLoadingTokenHistory.collectAsStateWithLifecycle()
     val globalBackgroundTasks by viewModel.globalBackgroundTasks.collectAsStateWithLifecycle()
@@ -168,7 +179,9 @@ fun ConversationListScreen(
     LaunchedEffect(Unit) {
         com.antigravity.mobile.data.service.DiagnosticLogStore.setCurrentScreen("ConversationList")
         textToolbar.hide()
-        com.antigravity.mobile.data.service.DiscoveryTooltipManager.ensureFirstLaunchRecorded(screenContext)
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            com.antigravity.mobile.data.service.DiscoveryTooltipManager.ensureFirstLaunchRecorded(screenContext)
+        }
         if (AppUpdateInstaller.isSupported) {
             AppUpdateInstaller.checkInBackgroundIfNeeded(screenContext)
         }
@@ -365,14 +378,18 @@ fun ConversationListScreen(
         if (hasBlockingHomeOverlay || searchQuery.isNotEmpty() || selectedWorkspaceFilter != null) {
             return@LaunchedEffect
         }
-        val canShowWs = com.antigravity.mobile.data.service.DiscoveryTooltipManager.canShowWorkspaceFilterTip(screenContext) &&
-            firstCardWorkspaceIconBoundsInRoot.width > 0f &&
-            firstCardWorkspaceIconBoundsInRoot.top > 120f
+        val canShowWs = firstCardWorkspaceIconBoundsInRoot.width > 0f &&
+            firstCardWorkspaceIconBoundsInRoot.top > 120f &&
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                com.antigravity.mobile.data.service.DiscoveryTooltipManager.canShowWorkspaceFilterTip(screenContext)
+            }
         if (canShowWs) {
-            com.antigravity.mobile.data.service.DiscoveryTooltipManager.markWorkspaceFilterTipSeen(
-                context = screenContext,
-                markSessionShown = true
-            )
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                com.antigravity.mobile.data.service.DiscoveryTooltipManager.markWorkspaceFilterTipSeen(
+                    context = screenContext,
+                    markSessionShown = true
+                )
+            }
             showWorkspaceFilterTip = true
             kotlinx.coroutines.delay(5500L)
             showWorkspaceFilterTip = false
@@ -1280,32 +1297,90 @@ fun ConversationListScreen(
             searchQuery.isBlank() &&
             drawerSections.size > 1
         ) {
-            var edgeDragAccumPx by remember { mutableFloatStateOf(0f) }
+            val latestShowWorkspaceDrawer by rememberUpdatedState(showWorkspaceDrawer)
             val edgeTriggerPx = with(density) { 28.dp.toPx() }
+            val maxExclusionHeightPx = with(density) { 200.dp.toPx() }
             Box(
                 modifier = Modifier
                     .align(Alignment.CenterStart)
                     .fillMaxHeight()
                     .padding(top = topBarHeight, bottom = 84.dp)
                     .width(20.dp)
+                    .systemGestureExclusion { coords ->
+                        // Bounded <=200dp vertical band centered on the thumb zone per Android 10+ gesture policy.
+                        val w = coords.size.width.toFloat()
+                        val h = coords.size.height.toFloat()
+                        val bandH = minOf(h, maxExclusionHeightPx)
+                        val centerY = h * 0.58f
+                        val top = (centerY - bandH / 2f).coerceIn(0f, (h - bandH).coerceAtLeast(0f))
+                        Rect(0f, top, w, top + bandH)
+                    }
                     .zIndex(500f)
-                    .draggable(
-                        orientation = Orientation.Horizontal,
-                        state = rememberDraggableState { delta ->
-                            if (delta > 0f) {
-                                edgeDragAccumPx += delta
-                                if (edgeDragAccumPx >= edgeTriggerPx && !showWorkspaceDrawer) {
-                                    edgeDragAccumPx = 0f
+                    .pointerInput(edgeTriggerPx) {
+                        val horizontalSlopPx = computeSwipeHorizontalSlopPx(viewConfiguration.touchSlop, density.density)
+                        val verticalSlopPx = viewConfiguration.touchSlop
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            val downPos = down.position
+                            var locked = false
+                            var triggered = false
+
+                            fun maybeOpenDrawer(totalDx: Float) {
+                                if (!triggered && totalDx >= edgeTriggerPx && !latestShowWorkspaceDrawer) {
+                                    triggered = true
                                     dismissHomeDiscoveryTooltips()
                                     swipedConversationId = null
                                     haptic.light()
                                     showWorkspaceDrawer = true
                                 }
                             }
-                        },
-                        onDragStarted = { edgeDragAccumPx = 0f },
-                        onDragStopped = { edgeDragAccumPx = 0f }
-                    )
+
+                            while (true) {
+                                val event = awaitPointerEvent(PointerEventPass.Main)
+                                val change = event.changes.firstOrNull { it.id == down.id } ?: return@awaitEachGesture
+                                if (!change.pressed || change.isConsumed) {
+                                    return@awaitEachGesture
+                                }
+                                val totalDx = change.position.x - downPos.x
+                                val totalDy = change.position.y - downPos.y
+                                when (
+                                    classifySwipeDirectionLock(
+                                        totalDx = totalDx,
+                                        totalDy = totalDy,
+                                        horizontalSlopPx = horizontalSlopPx,
+                                        verticalSlopPx = verticalSlopPx,
+                                        canSwipeRight = true,
+                                        canSwipeLeft = false,
+                                        slopeRatio = ConversationSwipeGestureConfig.EDGE_DRAWER_SLOPE_RATIO
+                                    )
+                                ) {
+                                    SwipeDirectionLock.LOCK_HORIZONTAL -> {
+                                        locked = true
+                                        change.consume()
+                                        maybeOpenDrawer(totalDx)
+                                        break
+                                    }
+                                    SwipeDirectionLock.YIELD_VERTICAL -> return@awaitEachGesture
+                                    SwipeDirectionLock.UNDECIDED -> Unit
+                                }
+                            }
+
+                            if (!locked || triggered) return@awaitEachGesture
+
+                            while (true) {
+                                val event = awaitPointerEvent(PointerEventPass.Main)
+                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                if (!change.pressed) {
+                                    change.consume()
+                                    break
+                                }
+                                val totalDx = change.position.x - downPos.x
+                                change.consume()
+                                maybeOpenDrawer(totalDx)
+                                if (triggered) break
+                            }
+                        }
+                    }
             )
         }
 
@@ -1491,6 +1566,9 @@ fun ConversationListScreen(
             onLazyRefresh = { viewModel.refreshQuotas(lazy = true) },
             onRefresh = { viewModel.refreshQuotas(lazy = false) },
             onSwitchAccount = { viewModel.switchCockpitAccount(it) },
+            switchingAccountId = switchingAccountId,
+            switchAccountError = switchAccountError,
+            onDismissSwitchError = { viewModel.clearSwitchAccountError() },
             onDismiss = { showQuotaSheet = false }
         )
     }
@@ -2471,14 +2549,19 @@ private fun ConversationListContent(
     val globalTasksAppearAnim = remember { Animatable(if (hasGlobalTasks) 1f else 0f) }
 
     val context = androidx.compose.ui.platform.LocalContext.current
-    val tipsPrefs = remember { context.getSharedPreferences("antigravity_tips", android.content.Context.MODE_PRIVATE) }
+    var tipsPrefs by remember { mutableStateOf<android.content.SharedPreferences?>(null) }
     var firstCardPeekOffset by remember { mutableStateOf(0f) }
 
     LaunchedEffect(Unit) {
-        val openCount = tipsPrefs.getInt("conversation_list_open_count", 0) + 1
-        tipsPrefs.edit().putInt("conversation_list_open_count", openCount).apply()
-        val hasSeenSwipe = tipsPrefs.getBoolean("has_seen_swipe_gesture_hint", false)
-        if (openCount >= 2 && !hasSeenSwipe) {
+        val (loadedTipsPrefs, shouldPlayHint) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            val prefs = context.getSharedPreferences("antigravity_tips", android.content.Context.MODE_PRIVATE)
+            val openCount = prefs.getInt("conversation_list_open_count", 0) + 1
+            prefs.edit().putInt("conversation_list_open_count", openCount).apply()
+            val hasSeenSwipe = prefs.getBoolean("has_seen_swipe_gesture_hint", false)
+            prefs to (openCount >= 2 && !hasSeenSwipe)
+        }
+        tipsPrefs = loadedTipsPrefs
+        if (shouldPlayHint) {
             kotlinx.coroutines.delay(700)
             if (conversations.isNotEmpty()) {
                 com.antigravity.mobile.data.service.DiscoveryTooltipManager.noteHomeSwipeHintPlayedThisSession()
@@ -2499,7 +2582,7 @@ private fun ConversationListContent(
                         stiffness = androidx.compose.animation.core.Spring.StiffnessMedium
                     )
                 ) { value, _ -> firstCardPeekOffset = value }
-                tipsPrefs.edit().putBoolean("has_seen_swipe_gesture_hint", true).apply()
+                tipsPrefs?.edit()?.putBoolean("has_seen_swipe_gesture_hint", true)?.apply()
             }
         }
     }
@@ -2750,9 +2833,12 @@ private fun ConversationListContent(
                                 L10n.AppLang.EN -> if (hiddenPendingApprovalCount == 1) "1 approval waiting in other workspaces" else "$hiddenPendingApprovalCount approvals waiting in other workspaces"
                                 L10n.AppLang.JA -> "他ワークスペースに承認待ち ${hiddenPendingApprovalCount} 件"
                                 L10n.AppLang.TR -> "Diğer çalışma alanlarında $hiddenPendingApprovalCount onay bekliyor"
-                                L10n.AppLang.VI -> "$hiddenPendingApprovalCount phê duyệt đang chờ ở không gian làm việc khác"
+                                L10n.AppLang.VI -> "$hiddenPendingApprovalCount phê duyệt đang chờ ở Workspace khác"
                                 L10n.AppLang.KO -> "다른 워크스페이스에 승인 대기 ${hiddenPendingApprovalCount}건"
                                 L10n.AppLang.PT_BR -> if (hiddenPendingApprovalCount == 1) "1 aprovação pendente em outros workspaces" else "$hiddenPendingApprovalCount aprovações pendentes em outros workspaces"
+                                L10n.AppLang.RU -> if (hiddenPendingApprovalCount == 1) "1 запрос на одобрение в других проектах" else "Ожидают одобрения в других проектах: $hiddenPendingApprovalCount"
+                                L10n.AppLang.ES -> if (hiddenPendingApprovalCount == 1) "1 aprobación pendiente en otros workspaces" else "$hiddenPendingApprovalCount aprobaciones pendientes en otros workspaces"
+                                L10n.AppLang.DE -> if (hiddenPendingApprovalCount == 1) "1 Freigabe in anderen Workspaces" else "$hiddenPendingApprovalCount Freigaben in anderen Workspaces"
                                 L10n.AppLang.ZH_HANT -> "其他工作區有 $hiddenPendingApprovalCount 個待審核"
                                 L10n.AppLang.ZH -> "其他工作区有 $hiddenPendingApprovalCount 个待审批"
                             },
@@ -2771,6 +2857,9 @@ private fun ConversationListContent(
                                 L10n.AppLang.VI -> "Xem ›"
                                 L10n.AppLang.KO -> "보기 ›"
                                 L10n.AppLang.PT_BR -> "Ver ›"
+                                L10n.AppLang.RU -> "Открыть ›"
+                                L10n.AppLang.ES -> "Ver ›"
+                                L10n.AppLang.DE -> "Zeigen ›"
                                 L10n.AppLang.ZH_HANT -> "檢視 ›"
                                 L10n.AppLang.ZH -> "查看 ›"
                             },
@@ -2990,7 +3079,7 @@ private fun ConversationListContent(
                                 conversationSortOrder = conversationSortOrder,
                                 isSwiped = (swipedConversationId == conversation.id),
                                 onSwipeOpened = {
-                                    tipsPrefs.edit().putBoolean("has_seen_swipe_gesture_hint", true).apply()
+                                    tipsPrefs?.edit()?.putBoolean("has_seen_swipe_gesture_hint", true)?.apply()
                                     onSwipedConversationIdChange(conversation.id)
                                 },
                                 onSwipeClosed = {
@@ -3064,7 +3153,7 @@ private fun ConversationListContent(
                                     swipedConversationId = swipedConversationId,
                                     onSwipedConversationIdChange = { id ->
                                         if (id != null) {
-                                            tipsPrefs.edit().putBoolean("has_seen_swipe_gesture_hint", true).apply()
+                                            tipsPrefs?.edit()?.putBoolean("has_seen_swipe_gesture_hint", true)?.apply()
                                         }
                                         onSwipedConversationIdChange(id)
                                     },
@@ -3148,7 +3237,7 @@ private fun ConversationListContent(
                         conversationSortOrder = conversationSortOrder,
                         isSwiped = (swipedConversationId == conversation.id),
                         onSwipeOpened = {
-                            tipsPrefs.edit().putBoolean("has_seen_swipe_gesture_hint", true).apply()
+                            tipsPrefs?.edit()?.putBoolean("has_seen_swipe_gesture_hint", true)?.apply()
                             onSwipedConversationIdChange(conversation.id)
                         },
                         onSwipeClosed = {
@@ -3223,7 +3312,7 @@ private fun ConversationListContent(
                             swipedConversationId = swipedConversationId,
                             onSwipedConversationIdChange = { id ->
                                 if (id != null) {
-                                    tipsPrefs.edit().putBoolean("has_seen_swipe_gesture_hint", true).apply()
+                                    tipsPrefs?.edit()?.putBoolean("has_seen_swipe_gesture_hint", true)?.apply()
                                 }
                                 onSwipedConversationIdChange(id)
                             },
@@ -4097,6 +4186,10 @@ private fun SwipeableConversationCard(
     val maxRightRevealPx = with(density) { trailingWidthDp.toPx() }
     val offsetX = remember { Animatable(0f) }
     val haptic = com.antigravity.mobile.ui.util.rememberHaptic()
+    val latestOnStartDrag by rememberUpdatedState(onStartDrag)
+    val latestOnSwipeOpened by rememberUpdatedState(onSwipeOpened)
+    val latestOnSwipeClosed by rememberUpdatedState(onSwipeClosed)
+    var cardCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
 
     LaunchedEffect(isSwiped) {
         if (!isSwiped && offsetX.value != 0f) {
@@ -4217,40 +4310,130 @@ private fun SwipeableConversationCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .offset { IntOffset(offsetX.value.roundToInt(), 0) }
-                .draggable(
-                    state = rememberDraggableState { delta ->
-                        onStartDrag()
-                        coroutineScope.launch {
-                            val newOffset = (offsetX.value + delta).coerceIn(-maxRightRevealPx, maxLeftRevealPx)
-                            offsetX.snapTo(newOffset)
-                        }
-                    },
-                    orientation = Orientation.Horizontal,
-                    onDragStarted = {
-                        onStartDrag()
-                    },
-                    onDragStopped = { velocity ->
-                        coroutineScope.launch {
-                            val targetOffset = when {
-                                velocity < -500f || offsetX.value < -maxRightRevealPx / 2 -> {
-                                    haptic.light()
-                                    -maxRightRevealPx
-                                }
-                                canPin && (velocity > 500f || offsetX.value > maxLeftRevealPx / 2) -> {
-                                    haptic.light()
-                                    maxLeftRevealPx
-                                }
-                                else -> 0f
-                            }
-                            if (targetOffset != 0f) {
-                                onSwipeOpened()
-                            } else {
-                                onSwipeClosed()
-                            }
-                            offsetX.animateTo(targetOffset, spring(stiffness = Spring.StiffnessMediumLow))
+                .onGloballyPositioned { cardCoordinates = it }
+                .pointerInput(canPin, maxLeftRevealPx, maxRightRevealPx) {
+                    fun PointerInputChange.rootPosition(): Offset {
+                        val coords = cardCoordinates
+                        return if (coords != null && coords.isAttached) {
+                            coords.localToRoot(position)
+                        } else {
+                            position
                         }
                     }
-                )
+
+                    val horizontalSlopPx = computeSwipeHorizontalSlopPx(viewConfiguration.touchSlop, density.density)
+                    val verticalSlopPx = viewConfiguration.touchSlop
+
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        val downRoot = down.rootPosition()
+                        val startOffsetPx = offsetX.value
+                        val (minOffsetPx, maxOffsetPx) = resolveConversationSwipeDragBounds(
+                            startOffsetPx = startOffsetPx,
+                            canPin = canPin,
+                            maxLeftRevealPx = maxLeftRevealPx,
+                            maxRightRevealPx = maxRightRevealPx
+                        )
+                        val velocityTracker = VelocityTracker()
+                        velocityTracker.addPosition(down.uptimeMillis, downRoot)
+
+                        var locked = false
+                        var lockOriginRootX = downRoot.x
+                        var initialClamped = startOffsetPx
+
+                        while (true) {
+                            val event = awaitPointerEvent(PointerEventPass.Main)
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: return@awaitEachGesture
+                            if (!change.pressed || change.isConsumed) {
+                                return@awaitEachGesture
+                            }
+                            val curRoot = change.rootPosition()
+                            velocityTracker.addPosition(change.uptimeMillis, curRoot)
+                            val totalDx = curRoot.x - downRoot.x
+                            val totalDy = curRoot.y - downRoot.y
+                            when (
+                                classifySwipeDirectionLock(
+                                    totalDx = totalDx,
+                                    totalDy = totalDy,
+                                    horizontalSlopPx = horizontalSlopPx,
+                                    verticalSlopPx = verticalSlopPx,
+                                    canSwipeRight = maxOffsetPx > startOffsetPx + 0.5f,
+                                    canSwipeLeft = minOffsetPx < startOffsetPx - 0.5f
+                                )
+                            ) {
+                                SwipeDirectionLock.LOCK_HORIZONTAL -> {
+                                    locked = true
+                                    lockOriginRootX = downRoot.x + sign(totalDx) * horizontalSlopPx
+                                    initialClamped = (startOffsetPx + (curRoot.x - lockOriginRootX))
+                                        .coerceIn(minOffsetPx, maxOffsetPx)
+                                    change.consume()
+                                    break
+                                }
+                                SwipeDirectionLock.YIELD_VERTICAL -> return@awaitEachGesture
+                                SwipeDirectionLock.UNDECIDED -> Unit
+                            }
+                        }
+
+                        if (!locked) return@awaitEachGesture
+
+                        latestOnStartDrag()
+                        var latestTargetOffset = initialClamped
+                        coroutineScope.launch {
+                            offsetX.snapTo(initialClamped)
+                        }
+
+                        var cancelled = false
+                        try {
+                            while (true) {
+                                val event = awaitPointerEvent(PointerEventPass.Main)
+                                val change = event.changes.firstOrNull { it.id == down.id }
+                                if (change == null) {
+                                    cancelled = true
+                                    break
+                                }
+                                if (!change.pressed) {
+                                    change.consume()
+                                    break
+                                }
+                                val curRoot = change.rootPosition()
+                                velocityTracker.addPosition(change.uptimeMillis, curRoot)
+                                val clamped = (startOffsetPx + (curRoot.x - lockOriginRootX))
+                                    .coerceIn(minOffsetPx, maxOffsetPx)
+                                latestTargetOffset = clamped
+                                change.consume()
+                                coroutineScope.launch {
+                                    offsetX.snapTo(clamped)
+                                }
+                            }
+                        } catch (e: CancellationException) {
+                            cancelled = true
+                            throw e
+                        } finally {
+                            val velocityX = if (cancelled) 0f else velocityTracker.calculateVelocity().x
+                            val targetOffset = resolveConversationSwipeTargetOffset(
+                                startOffsetPx = startOffsetPx,
+                                currentOffsetPx = latestTargetOffset,
+                                velocityPxPerSec = velocityX,
+                                canPin = canPin,
+                                maxLeftRevealPx = maxLeftRevealPx,
+                                maxRightRevealPx = maxRightRevealPx,
+                                density = density.density
+                            )
+                            val wasClosed = abs(startOffsetPx) <= 1f
+                            coroutineScope.launch {
+                                if (targetOffset != 0f) {
+                                    if (wasClosed) {
+                                        haptic.light()
+                                    }
+                                    latestOnSwipeOpened()
+                                } else {
+                                    latestOnSwipeClosed()
+                                }
+                                offsetX.animateTo(targetOffset, spring(stiffness = Spring.StiffnessMediumLow))
+                            }
+                        }
+                    }
+                }
         ) {
             ConversationCard(
                 conversation = conversation,

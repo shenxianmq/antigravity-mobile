@@ -67,6 +67,10 @@ func (h *fnv64) flag(b bool) {
 }
 
 func (h *fnv64) num(n int) {
+	h.i64(int64(n))
+}
+
+func (h *fnv64) i64(n int64) {
 	v := uint64(*h)
 	u := uint64(n)
 	for i := 0; i < 8; i++ {
@@ -201,6 +205,8 @@ func hashMessageItem(m *CascadeMessageItem) uint64 {
 		h.u8(0)
 	}
 	h.str(m.Timestamp)
+	h.str(m.CompletedAt)
+	h.i64(m.DurationMs)
 	h.str(m.ClientMessageID)
 	h.flag(m.IsScheduledTask)
 	return uint64(h)
@@ -212,6 +218,8 @@ func hashStep(s *TrajectoryStep) uint64 {
 	h.str(s.Status)
 	h.str(s.Content)
 	h.str(s.Metadata.CreatedAt)
+	h.str(s.Metadata.StartedAt)
+	h.str(s.Metadata.CompletedAt)
 	h.str(s.Metadata.GeneratorModel)
 	h.str(s.Metadata.ToolSummary)
 	h.str(s.Metadata.ToolAction)
@@ -662,6 +670,8 @@ type streamResumeEntry struct {
 	omitMessages   bool
 	fingerprint    string
 	deltaState     streamDeltaState
+	stepsOffset    int
+	hasStepsOffset bool
 	savedAt        time.Time
 }
 
@@ -754,4 +764,28 @@ func (s *streamResumeStore) lookup(
 	}
 	entry.savedAt = now
 	return entry.deltaState.clone(), entry.fingerprint, true
+}
+
+func (s *streamResumeStore) setStepsOffset(rev uint64, offset int) {
+	if rev == 0 {
+		return
+	}
+	s.mu.Lock()
+	if entry, ok := s.entries[rev]; ok {
+		entry.stepsOffset = offset
+		entry.hasStepsOffset = true
+	}
+	s.mu.Unlock()
+}
+
+func (s *streamResumeStore) lookupStepsOffset(rev uint64) (int, bool) {
+	if rev == 0 {
+		return 0, false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if entry, ok := s.entries[rev]; ok && entry.hasStepsOffset {
+		return entry.stepsOffset, true
+	}
+	return 0, false
 }

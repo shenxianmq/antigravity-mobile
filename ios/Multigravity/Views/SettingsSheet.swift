@@ -16,6 +16,9 @@ public struct SettingsSheet: View {
     @State private var showUnpairAlert: Bool = false
     @State private var lanAddress: String = ""
     @State private var customAddress: String = ""
+    @State private var initialLanAddress: String = ""
+    @State private var initialCustomAddress: String = ""
+    @State private var openedProfileId: String? = nil
     @State private var modelCatalog = ModelCatalogStore.shared
     @State private var showMcpSkillsSheet: Bool = false
     @State private var webSheetURL: IdentifiableURL? = nil
@@ -680,8 +683,13 @@ public struct SettingsSheet: View {
         }
         .presentationDragIndicator(.visible)
         .onAppear {
-            lanAddress = settings.lanServerURL ?? ""
-            customAddress = settings.customServerURL ?? ""
+            openedProfileId = GatewayProfileStore.shared.activeProfileId
+            let curLan = settings.lanServerURL ?? ""
+            let curCustom = settings.customServerURL ?? ""
+            lanAddress = curLan
+            customAddress = curCustom
+            initialLanAddress = normalizeURLString(curLan)
+            initialCustomAddress = normalizeURLString(curCustom)
             if !settings.isDemoMode {
                 Task { await tipJar.loadProductsIfNeeded() }
             }
@@ -689,14 +697,37 @@ public struct SettingsSheet: View {
             permissionPreset = normCached
             confirmedPermissionPreset = normCached
         }
+        .onChange(of: settings.lanServerURL) { _, newValue in
+            guard openedProfileId == GatewayProfileStore.shared.activeProfileId else { return }
+            if normalizeURLString(lanAddress) == initialLanAddress {
+                let updated = newValue ?? ""
+                lanAddress = updated
+                initialLanAddress = normalizeURLString(updated)
+            }
+        }
+        .onChange(of: settings.customServerURL) { _, newValue in
+            guard openedProfileId == GatewayProfileStore.shared.activeProfileId else { return }
+            if normalizeURLString(customAddress) == initialCustomAddress {
+                let updated = newValue ?? ""
+                customAddress = updated
+                initialCustomAddress = normalizeURLString(updated)
+            }
+        }
         .onDisappear {
             probeTask?.cancel()
+            // Guard against cross-host contamination: only flush edits back to settings if the active
+            // gateway profile did not change (e.g. via unpair or notification switch) and user edited the field.
+            guard settings.isPaired,
+                  !settings.isDemoMode,
+                  openedProfileId == GatewayProfileStore.shared.activeProfileId else {
+                return
+            }
             let normCustom = normalizeURLString(customAddress)
-            if normCustom != (settings.customServerURL ?? "") {
+            if normCustom != initialCustomAddress && normCustom != (settings.customServerURL ?? "") {
                 settings.customServerURL = normCustom.isEmpty ? nil : normCustom
             }
             let normLan = normalizeURLString(lanAddress)
-            if normLan != (settings.lanServerURL ?? "") {
+            if normLan != initialLanAddress && normLan != (settings.lanServerURL ?? "") {
                 settings.lanServerURL = normLan.isEmpty ? nil : normLan
             }
         }
@@ -855,6 +886,8 @@ public struct SettingsSheet: View {
     private func saveLanAddress() {
         let normalized = normalizeURLString(lanAddress)
         lanAddress = normalized
+        initialLanAddress = normalized
+        openedProfileId = GatewayProfileStore.shared.activeProfileId
         settings.lanServerURL = normalized.isEmpty ? nil : normalized
         scheduleProbeEndpoints()
     }
@@ -862,6 +895,8 @@ public struct SettingsSheet: View {
     private func saveCustomAddress() {
         let normalized = normalizeURLString(customAddress)
         customAddress = normalized
+        initialCustomAddress = normalized
+        openedProfileId = GatewayProfileStore.shared.activeProfileId
         settings.customServerURL = normalized.isEmpty ? nil : normalized
         scheduleProbeEndpoints()
     }
@@ -902,6 +937,7 @@ public struct SettingsSheet: View {
             || settings.useGlassAttachmentPopover
             || settings.useFloatingComposer
             || settings.managedQueueMergeEnabled
+            || settings.newChatLaunchpadEnabled
         if workbenchCustomized {
             return String(localized: "自定义")
         }
@@ -909,7 +945,6 @@ public struct SettingsSheet: View {
             settings.showToolExecutionDetails,
             settings.showRunningTasksExpanded,
             settings.showAlwaysContextMeter,
-            settings.newChatLaunchpadEnabled,
             settings.weeklyPaceCursorEnabled,
             settings.modelPickerQuotaEnabled
         ]
@@ -946,7 +981,7 @@ public struct SettingsSheet: View {
             return URL(string: "https://multigravity.app/zh-hant.html")
         case .ja:
             return URL(string: "https://multigravity.app/ja.html")
-        case .en, .tr, .vi, .ko, .ptBR:
+        case .en, .tr, .vi, .ko, .ptBR, .ru, .es, .de:
             return URL(string: "https://multigravity.app/")
         }
     }
@@ -1219,7 +1254,8 @@ private struct NetworkDiagnosticsSettingsView: View {
                 return (String(localized: "备用 · \(ms) ms"), .secondary)
             }
             let detail: String
-            if let err = status.errorMessage, err.hasPrefix("HTTP ") {
+            let mismatchLabel = String(localized: "网关身份不匹配")
+            if let err = status.errorMessage, err.hasPrefix("HTTP ") || err == mismatchLabel {
                 detail = err
             } else {
                 detail = String(localized: "不可达")
@@ -2231,6 +2267,7 @@ private struct FavoriteModelPickerRow: View, Equatable {
     let selectedDisplayLabel: String
     let snapshot: FavoriteModelMenuSnapshot
     let isDisabled: Bool
+    let onMenuWillDisplay: (() -> Void)?
     let onSelect: (String) -> Void
 
     static func == (lhs: Self, rhs: Self) -> Bool {
@@ -2262,6 +2299,7 @@ private struct FavoriteModelPickerRow: View, Equatable {
                 selectedDisplayLabel: selectedDisplayLabel,
                 snapshot: snapshot,
                 isDisabled: isDisabled,
+                onMenuWillDisplay: onMenuWillDisplay,
                 onSelect: onSelect
             )
         }
@@ -2274,6 +2312,7 @@ private final class StableMenuUIButton: UIButton {
     private var appliedTitle: String?
     private var appliedSnapshot: FavoriteModelMenuSnapshot?
     private var pendingSnapshot: FavoriteModelMenuSnapshot?
+    var onMenuWillDisplay: (() -> Void)?
     var onSelect: ((String) -> Void)?
 
     override init(frame: CGRect) {
@@ -2391,6 +2430,7 @@ private final class StableMenuUIButton: UIButton {
         super.contextMenuInteraction(interaction, willDisplayMenuFor: configuration, animator: animator)
         presentationGeneration &+= 1
         isMenuPresented = true
+        onMenuWillDisplay?()
     }
 
     override func contextMenuInteraction(
@@ -2424,10 +2464,12 @@ private struct StableModelMenuButton: UIViewRepresentable {
     let selectedDisplayLabel: String
     let snapshot: FavoriteModelMenuSnapshot
     let isDisabled: Bool
+    let onMenuWillDisplay: (() -> Void)?
     let onSelect: (String) -> Void
 
     func makeUIView(context: Context) -> StableMenuUIButton {
         let button = StableMenuUIButton(frame: .zero)
+        button.onMenuWillDisplay = onMenuWillDisplay
         button.onSelect = onSelect
         button.applyTitle(selectedDisplayLabel, accessibilityRowTitle: accessibilityRowTitle, isDisabled: isDisabled)
         button.applyMenuSnapshot(snapshot)
@@ -2435,6 +2477,7 @@ private struct StableModelMenuButton: UIViewRepresentable {
     }
 
     func updateUIView(_ uiView: StableMenuUIButton, context: Context) {
+        uiView.onMenuWillDisplay = onMenuWillDisplay
         uiView.onSelect = onSelect
         uiView.applyTitle(selectedDisplayLabel, accessibilityRowTitle: accessibilityRowTitle, isDisabled: isDisabled)
         uiView.applyMenuSnapshot(snapshot)
@@ -2515,7 +2558,11 @@ extension SettingsSheet {
             selectedDisplayLabel: selectedDisplayLabel,
             snapshot: snapshot,
             isDisabled: all.isEmpty,
+            onMenuWillDisplay: {
+                DiscoveryTooltipStore.shared.markFavoriteModelsSettingUsed()
+            },
             onSelect: { chosenID in
+                DiscoveryTooltipStore.shared.markFavoriteModelsSettingUsed()
                 if let onSelect {
                     onSelect(chosenID)
                 } else {

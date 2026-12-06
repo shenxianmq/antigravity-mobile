@@ -1,14 +1,15 @@
 import Foundation
 import AVFoundation
 import Network
-import Combine
+import Observation
 import UIKit
 
+@Observable
 @MainActor
-public final class VoiceCallManager: ObservableObject {
+public final class VoiceCallManager {
     public static let shared = VoiceCallManager()
 
-    /// 语音连接失败后，用户点「一键排查」时发送给智能体的预设提示词（按当前客户端语言选择 zh-Hans / zh-Hant / en / ja / tr / vi / ko / pt-BR，三端保持一致）。
+    /// 语音连接失败后，用户点「一键排查」时发送给智能体的预设提示词（按当前客户端语言选择 zh-Hans / zh-Hant / en / ja / tr / vi / ko / pt-BR / ru / es / de，三端保持一致）。
     public static var troubleshootPrompt: String {
         troubleshootPrompt(forLanguage: AppUILanguage.current.rawValue)
     }
@@ -197,6 +198,84 @@ public final class VoiceCallManager: ObservableObject {
             - Aplique correções seguras automaticamente; explique antes de alterar configurações, reiniciar serviços ou exigir novo login.
             - Verifique se a conectividade de voz foi restaurada após a correção.
             """
+        case .ru:
+            return """
+            [Задача] Определить, почему голосовой режим в реальном времени (Gemini Live) не подключается или неожиданно обрывается на этом компьютере.
+
+            [Симптомы]
+            - Голосовой вызов не устанавливается или внезапно прерывается (например, «Couldn't connect / Try again»).
+
+            [Порядок проверки]
+            1. Вход и права OAuth:
+               - Проверьте, содержит ли текущий токен OAuth необходимые области доступа (scope) для голоса; старые сессии могут не иметь прав на голос.
+               - При необходимости переавторизации полностью закройте Antigravity, переименуйте или переместите файл `jetski-standalone-oauth-token`, затем снова запустите и войдите для обновления прав.
+            2. Сеть, брандмауэр, VPN и потоковый gRPC:
+               - Для голоса требуется постоянное двунаправленное соединение HTTP/2 / gRPC к `*.googleapis.com`.
+               - Проверьте, не блокируют ли сеть, VPN, корпоративный брандмауэр или прокси соединения HTTP/2 / gRPC.
+               - Проверьте журналы на наличие таймаутов или обрывов потока, например `context canceled while waiting for connections`.
+            3. Системный микрофон:
+               - Убедитесь, что настольному приложению выдан доступ к микрофону, а устройство ввода по умолчанию работает и не занято другим приложением.
+            4. Локальный шлюз:
+               - Проверьте ретрансляцию WebSocket `/voice/ws` локального шлюза и журналы `mgy` на наличие ошибок апстрима.
+               - Если `/voice/ws` возвращает HTTP 404, ретрансляция голоса отключена на текущем бэкенде (например, в режиме `agy remote-control serve`).
+
+            [Требования к ответу]
+            - Сначала укажите первопричину с конкретными доказательствами (журналы или вывод команд), затем шаги по исправлению.
+            - Безопасные исправления применяйте сразу; перед изменением конфигурации, перезапуском служб или повторным входом сначала объясните действия.
+            - После исправления проверьте, восстановилась ли голосовая связь.
+            """
+        case .es:
+            return """
+            [Tarea] Diagnosticar por qué la voz en tiempo real (Gemini Live) no logra conectarse o se corta de forma inesperada en esta computadora.
+
+            [Síntomas]
+            - Las llamadas de voz fallan al conectar o se desconectan de repente (p. ej., "Couldn't connect / Try again").
+
+            [Pasos de verificación (en orden)]
+            1. Inicio de sesión y permisos OAuth:
+               - Verifica si el token OAuth actual incluye todos los permisos (scopes) necesarios para voz; sesiones antiguas pueden carecer de permisos de voz.
+               - Si hace falta reautorizar, cierra por completo Antigravity, renombra o mueve el archivo `jetski-standalone-oauth-token`, luego vuelve a abrirlo e inicia sesión para renovar los permisos.
+            2. Red, firewall, VPN y streaming gRPC:
+               - La voz en tiempo real requiere streaming bidireccional persistente HTTP/2 / gRPC hacia `*.googleapis.com`.
+               - Comprueba si la red, VPN, firewall corporativo o proxy está bloqueando o cortando conexiones HTTP/2 / gRPC.
+               - Busca en los registros errores de tiempo de espera o interrupción de flujo como `context canceled while waiting for connections`.
+            3. Micrófono del sistema:
+               - Confirma que la aplicación de escritorio tenga permiso de micrófono y que el dispositivo de entrada predeterminado funcione sin estar bloqueado por otra app.
+            4. Enlace del gateway local:
+               - Revisa el relé WebSocket `/voice/ws` del gateway local y los registros de `mgy` en busca de errores de upstream.
+               - Si `/voice/ws` devuelve HTTP 404, el relé de voz en tiempo real está desactivado en este backend (p. ej., modo `agy remote-control serve`).
+
+            [Requisitos de salida]
+            - Indica primero la causa raíz con evidencia concreta (registros o salida de comandos) y luego los pasos de solución.
+            - Aplica automáticamente las correcciones seguras; explica antes de cambiar configuraciones, reiniciar servicios o pedir un nuevo inicio de sesión.
+            - Verifica que la conectividad de voz se haya restablecido tras la corrección.
+            """
+        case .de:
+            return """
+            [Aufgabe] Ursache ermitteln, warum Echtzeit-Sprache (Gemini Live) auf diesem Computer keine Verbindung herstellt oder unerwartet abbricht.
+
+            [Symptome]
+            - Sprachanrufe können nicht verbunden werden oder brechen plötzlich ab (z. B. „Couldn't connect / Try again“).
+
+            [Prüfschritte (in dieser Reihenfolge)]
+            1. Anmeldung & OAuth-Berechtigungen:
+               - Prüfen, ob das aktuelle OAuth-Token alle erforderlichen Sprach-Scopes enthält; ältere Sitzungen haben ggf. fehlende Sprachrechte.
+               - Bei Bedarf Antigravity vollständig beenden, `jetski-standalone-oauth-token` umbenennen oder verschieben, dann neu starten und anmelden.
+            2. Netzwerk, Firewall, VPN & gRPC-Streaming:
+               - Echtzeit-Sprache erfordert dauerhaftes bidirektionales HTTP/2- / gRPC-Streaming zu `*.googleapis.com`.
+               - Prüfen, ob Netzwerk, VPN, Firewall oder Proxy HTTP/2- / gRPC-Verbindungen blockiert oder trennt.
+               - In den Logs nach Timeouts oder Verbindungsabbrüchen wie `context canceled while waiting for connections` suchen.
+            3. Systemmikrofon:
+               - Prüfen, ob die Desktop-App Mikrofonzugriff hat und das Standard-Eingabegerät aktiv und nicht durch eine andere App belegt ist.
+            4. Lokales Gateway:
+               - Den lokalen WebSocket-Relay `/voice/ws` sowie die `mgy`-Logs auf Upstream-Fehler prüfen.
+               - Falls Upstream `/voice/ws` HTTP 404 meldet, ist das Echtzeit-Sprach-Relay in diesem Backend deaktiviert (z. B. im Modus `agy remote-control serve`).
+
+            [Ausgabeanforderungen]
+            - Zuerst die Ursache mit konkreten Belegen (Logs oder Befehlsausgabe) nennen, danach die Behebungsschritte.
+            - Sichere Korrekturen direkt anwenden; vor Konfigurationsänderungen, Neustarts oder erneuter Anmeldung zuerst informieren.
+            - Nach der Behebung prüfen, ob die Sprachverbindung wieder funktioniert.
+            """
         case .en:
             return """
             [Task] Diagnose why real-time voice (Gemini Live) cannot connect or was unexpectedly interrupted on this computer.
@@ -243,45 +322,45 @@ public final class VoiceCallManager: ObservableObject {
     /// 网关在检测到上游 /voice/ws 返回 HTTP 404（例如 agy CLI remote-control serve 模式）时下发的失败码。
     public static let failureReasonRelayDisabled: Int = 100
 
-    @Published public private(set) var isInCall: Bool = false
-    @Published public private(set) var callState: CallState = .idle
-    @Published public private(set) var lastFailureReasonCode: Int = 0
-    @Published public private(set) var activeCascadeId: String = ""
-    @Published public private(set) var duration: TimeInterval = 0
-    @Published public private(set) var isMicMuted: Bool = false
-    @Published public private(set) var isSpeakerMuted: Bool = false
-    @Published public private(set) var playbackSpeed: Double = 1.0
-    @Published public private(set) var isAgentSpeaking: Bool = false
-    @Published public private(set) var soundLevels: [CGFloat] = Array(repeating: 0.12, count: 18)
-    @Published public private(set) var liveTranscriptText: String = ""
-    @Published public private(set) var liveTranscriptRole: TranscriptRole = .user
+    public private(set) var isInCall: Bool = false
+    public private(set) var callState: CallState = .idle
+    public private(set) var lastFailureReasonCode: Int = 0
+    public private(set) var activeCascadeId: String = ""
+    public private(set) var duration: TimeInterval = 0
+    public private(set) var isMicMuted: Bool = false
+    public private(set) var isSpeakerMuted: Bool = false
+    public private(set) var playbackSpeed: Double = 1.0
+    public private(set) var isAgentSpeaking: Bool = false
+    public private(set) var soundLevels: [CGFloat] = Array(repeating: 0.12, count: 18)
+    public private(set) var liveTranscriptText: String = ""
+    public private(set) var liveTranscriptRole: TranscriptRole = .user
 
-    public var onCascadeBound: ((String) -> Void)?
+    @ObservationIgnored public var onCascadeBound: ((String) -> Void)?
 
-    private var webSocketTask: GatewayWebSocketTask?
-    private var isSocketReady: Bool = false
-    private var isIntentionallyClosed: Bool = false
+    @ObservationIgnored private var webSocketTask: GatewayWebSocketTask?
+    @ObservationIgnored private var isSocketReady: Bool = false
+    @ObservationIgnored private var isIntentionallyClosed: Bool = false
 
-    private var audioEngine: AVAudioEngine?
-    private var playerNode: AVAudioPlayerNode?
-    private var playbackFormat: AVAudioFormat?
-    private var pendingPlaybackBuffers: Int = 0
+    @ObservationIgnored private var audioEngine: AVAudioEngine?
+    @ObservationIgnored private var playerNode: AVAudioPlayerNode?
+    @ObservationIgnored private var playbackFormat: AVAudioFormat?
+    @ObservationIgnored private var pendingPlaybackBuffers: Int = 0
 
     // Jitter Buffer for smooth audio playback against network jitter
     private static let minJitterBytes: Int = 7200   // ~150ms @ 24kHz 16-bit mono
     private static let jitterTimeoutNs: UInt64 = 120_000_000 // 120ms timeout
-    private var jitterBuffer: [Data] = []
-    private var jitterBufferedBytes: Int = 0
-    private var isJitterBuffering: Bool = true
-    private var jitterFlushTask: Task<Void, Never>?
+    @ObservationIgnored private var jitterBuffer: [Data] = []
+    @ObservationIgnored private var jitterBufferedBytes: Int = 0
+    @ObservationIgnored private var isJitterBuffering: Bool = true
+    @ObservationIgnored private var jitterFlushTask: Task<Void, Never>?
 
-    private var durationTimer: Timer?
-    private var callStartedAt: Date?
-    private var transcriptClearTask: Task<Void, Never>?
-    private var agentSpeakingDecayTask: Task<Void, Never>?
-    private var connectionWatchdogTask: Task<Void, Never>?
+    @ObservationIgnored private var durationTimer: Timer?
+    @ObservationIgnored private var callStartedAt: Date?
+    @ObservationIgnored private var transcriptClearTask: Task<Void, Never>?
+    @ObservationIgnored private var agentSpeakingDecayTask: Task<Void, Never>?
+    @ObservationIgnored private var connectionWatchdogTask: Task<Void, Never>?
 
-    private let audioQueue = DispatchQueue(label: "com.antigravity.mobile.voice.audio", qos: .userInteractive)
+    @ObservationIgnored private let audioQueue = DispatchQueue(label: "com.antigravity.mobile.voice.audio", qos: .userInteractive)
 
     private init() {}
 
@@ -779,7 +858,9 @@ public final class VoiceCallManager: ObservableObject {
 
         let rms = sqrt(sumSquares / Float(max(1, sampleCount)))
         let visualLevel = min(1.0, max(0.16, CGFloat(rms * 4.5)))
-        isAgentSpeaking = true
+        if !isAgentSpeaking {
+            isAgentSpeaking = true
+        }
         pushSoundLevel(visualLevel)
 
         pendingPlaybackBuffers += 1
@@ -793,7 +874,7 @@ public final class VoiceCallManager: ObservableObject {
                     self.agentSpeakingDecayTask = Task { [weak self] in
                         try? await Task.sleep(nanoseconds: 250_000_000)
                         guard let self, !Task.isCancelled else { return }
-                        if self.pendingPlaybackBuffers == 0 {
+                        if self.pendingPlaybackBuffers == 0 && self.isAgentSpeaking {
                             self.isAgentSpeaking = false
                         }
                     }
@@ -812,7 +893,9 @@ public final class VoiceCallManager: ObservableObject {
         guard let player = playerNode else { return }
         player.stop()
         pendingPlaybackBuffers = 0
-        isAgentSpeaking = false
+        if isAgentSpeaking {
+            isAgentSpeaking = false
+        }
         if audioEngine?.isRunning == true {
             player.play()
         }

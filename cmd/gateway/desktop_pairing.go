@@ -79,28 +79,28 @@ func desktopPairingCopyFor(lang string) desktopPairingCopy {
 	case i18n.LangVi:
 		return desktopPairingCopy{
 			htmlLang:      "vi",
-			pageTitle:     "Multigravity - Ghép đôi thiết bị",
-			heading:       "Ghép đôi thiết bị này",
-			desc:          `Xác thực mạng LAN / truy cập từ xa của Gateway đang bật. Nhập mã ghép đôi hoặc liên kết (<code>agy://pair?...&amp;code=...</code>) để tiếp tục vào bàn làm việc máy tính.`,
-			placeholder:   "Mã ghép đôi / liên kết",
-			submit:        "Ghép đôi & Tiếp tục",
-			hint:          "Xem mã ghép đôi trong terminal đang chạy mgy (bên dưới mã QR) hoặc tạo mã từ ứng dụng di động đã ghép đôi.",
-			errEmpty:      "Vui lòng nhập mã ghép đôi hoặc liên kết hợp lệ",
-			errHttpPrefix: "Ghép đôi thất bại (HTTP ",
-			errExpired:    "Ghép đôi thất bại. Hãy kiểm tra xem mã đã hết hạn chưa.",
+			pageTitle:     "Multigravity - Ghép nối thiết bị",
+			heading:       "Ghép nối thiết bị này",
+			desc:          `Xác thực mạng LAN / truy cập từ xa của Gateway đang bật. Nhập mã ghép nối hoặc liên kết (<code>agy://pair?...&amp;code=...</code>) để tiếp tục vào Workbench máy tính.`,
+			placeholder:   "Mã ghép nối / liên kết",
+			submit:        "Ghép nối & Tiếp tục",
+			hint:          "Xem mã ghép nối trong terminal đang chạy mgy (bên dưới mã QR) hoặc tạo mã từ ứng dụng di động đã ghép nối.",
+			errEmpty:      "Vui lòng nhập mã ghép nối hoặc liên kết hợp lệ",
+			errHttpPrefix: "Ghép nối thất bại (HTTP ",
+			errExpired:    "Ghép nối thất bại. Hãy kiểm tra xem mã đã hết hạn chưa.",
 		}
 	case i18n.LangKo:
 		return desktopPairingCopy{
 			htmlLang:      "ko",
 			pageTitle:     "Multigravity - 기기 페어링",
 			heading:       "이 기기 페어링",
-			desc:          `게이트웨이 LAN / 원격 접근 인증이 활성화되어 있습니다. 데스크톱 워크벤치를 계속 사용하려면 페어링 코드 또는 링크(<code>agy://pair?...&amp;code=...</code>)를 입력하세요.`,
+			desc:          `게이트웨이 LAN / 원격 접근 인증이 활성화되어 있어요. 데스크톱 워크벤치를 계속 사용하려면 페어링 코드 또는 링크(<code>agy://pair?...&amp;code=...</code>)를 입력해 주세요.`,
 			placeholder:   "페어링 코드 / 링크",
 			submit:        "페어링 후 계속",
-			hint:          "mgy가 실행 중인 터미널(QR 코드 아래)에서 페어링 코드를 확인하거나, 페어링된 모바일 앱에서 생성할 수 있습니다.",
-			errEmpty:      "유효한 페어링 코드 또는 링크를 입력하세요",
+			hint:          "mgy가 실행 중인 터미널(QR 코드 아래)에서 페어링 코드를 확인하거나, 페어링된 모바일 앱에서 생성할 수 있어요.",
+			errEmpty:      "유효한 페어링 코드 또는 링크를 입력해 주세요",
 			errHttpPrefix: "페어링 실패 (HTTP ",
-			errExpired:    "페어링에 실패했습니다. 코드가 만료되었는지 확인하세요.",
+			errExpired:    "페어링에 실패했어요. 코드가 만료되었는지 확인해 주세요.",
 		}
 	case i18n.LangPtBR:
 		return desktopPairingCopy{
@@ -114,6 +114,45 @@ func desktopPairingCopyFor(lang string) desktopPairingCopy {
 			errEmpty:      "Digite um código ou link de pareamento válido",
 			errHttpPrefix: "Falha no pareamento (HTTP ",
 			errExpired:    "Falha no pareamento. Verifique se o código expirou.",
+		}
+	case i18n.LangRu:
+		return desktopPairingCopy{
+			htmlLang:      "ru",
+			pageTitle:     "Multigravity - Сопряжение устройства",
+			heading:       "Сопрячь это устройство",
+			desc:          `В шлюзе включена аутентификация для LAN / удалённого доступа. Введите код или ссылку сопряжения (<code>agy://pair?...&amp;code=...</code>), чтобы перейти к рабочему пространству.`,
+			placeholder:   "Код / ссылка сопряжения",
+			submit:        "Сопрячь и продолжить",
+			hint:          "Код сопряжения показан в терминале с запущенным mgy (под QR-кодом), либо его можно создать в уже сопряжённом мобильном приложении.",
+			errEmpty:      "Введите действительный код или ссылку сопряжения",
+			errHttpPrefix: "Ошибка сопряжения (HTTP ",
+			errExpired:    "Ошибка сопряжения. Проверьте, не истёк ли срок действия кода.",
+		}
+	case i18n.LangEs:
+		return desktopPairingCopy{
+			htmlLang:      "es",
+			pageTitle:     "Multigravity - Vinculación de dispositivo",
+			heading:       "Vincular este dispositivo",
+			desc:          `La autenticación LAN / remota del gateway está activada. Introduce un código o enlace de vinculación (<code>agy://pair?...&amp;code=...</code>) para continuar al workbench de escritorio.`,
+			placeholder:   "Código / enlace de vinculación",
+			submit:        "Vincular y continuar",
+			hint:          "Encuentra el código en el terminal que ejecuta mgy (debajo del código QR) o genera uno desde una app móvil ya vinculada.",
+			errEmpty:      "Introduce un código o enlace de vinculación válido",
+			errHttpPrefix: "Error de vinculación (HTTP ",
+			errExpired:    "Error de vinculación. Comprueba si el código ha caducado.",
+		}
+	case i18n.LangDe:
+		return desktopPairingCopy{
+			htmlLang:      "de",
+			pageTitle:     "Multigravity - Gerätekopplung",
+			heading:       "Dieses Gerät koppeln",
+			desc:          `Die LAN-/Fernzugriffs-Authentifizierung des Gateways ist aktiv. Gib einen Kopplungscode oder -link (<code>agy://pair?...&amp;code=...</code>) ein, um zur Desktop-Workbench fortzufahren.`,
+			placeholder:   "Kopplungscode / -link",
+			submit:        "Koppeln & fortfahren",
+			hint:          "Den Kopplungscode findest du im Terminal von mgy (unter dem QR-Code) oder kannst ihn in einer gekoppelten Mobil-App erzeugen.",
+			errEmpty:      "Bitte einen gültigen Kopplungscode oder -link eingeben",
+			errHttpPrefix: "Kopplung fehlgeschlagen (HTTP ",
+			errExpired:    "Kopplung fehlgeschlagen. Prüfe, ob der Code abgelaufen ist.",
 		}
 	default:
 		return desktopPairingCopy{
@@ -173,6 +212,9 @@ func renderDesktopPairingHTML(lang string) string {
     <button type="button" data-lang="ko">한국어</button>
     <button type="button" data-lang="vi">Tiếng Việt</button>
     <button type="button" data-lang="pt-BR">Português (BR)</button>
+    <button type="button" data-lang="es">Español</button>
+    <button type="button" data-lang="de">Deutsch</button>
+    <button type="button" data-lang="ru">Русский</button>
     <button type="button" data-lang="tr">Türkçe</button>
     <button type="button" data-lang="zh">简体中文</button>
     <button type="button" data-lang="zh-Hant">繁體中文</button>
@@ -289,12 +331,12 @@ func renderDesktopRelayShellHTML(lang string) string {
 		repairLabel = "Tarayıcıyı Yeniden Eşleştir"
 	case i18n.LangVi:
 		loadingTitle = "Đang kết nối tới Workbench…"
-		loadingDesc = "Đang tải bàn làm việc máy tính qua kênh Relay mã hóa đầu cuối (E2EE)."
+		loadingDesc = "Đang tải Workbench máy tính qua kênh Relay mã hóa đầu cuối (E2EE)."
 		retryLabel = "Thử lại"
-		repairLabel = "Ghép đôi lại trình duyệt"
+		repairLabel = "Ghép nối lại trình duyệt"
 	case i18n.LangKo:
 		loadingTitle = "워크벤치에 연결 중…"
-		loadingDesc = "종단간 암호화(E2EE) 릴레이 채널을 통해 데스크톱 워크벤치를 불러오는 중입니다."
+		loadingDesc = "종단간 암호화(E2EE) 릴레이 채널을 통해 데스크톱 워크벤치를 불러오는 중이에요."
 		retryLabel = "다시 시도"
 		repairLabel = "브라우저 다시 페어링"
 	case i18n.LangPtBR:
@@ -302,6 +344,21 @@ func renderDesktopRelayShellHTML(lang string) string {
 		loadingDesc = "Carregando o workbench desktop pelo canal Relay com criptografia de ponta a ponta (E2EE)."
 		retryLabel = "Tentar novamente"
 		repairLabel = "Parear navegador novamente"
+	case i18n.LangRu:
+		loadingTitle = "Подключение к Workbench…"
+		loadingDesc = "Загрузка настольного рабочего пространства по сквозному зашифрованному (E2EE) каналу релея."
+		retryLabel = "Повторить"
+		repairLabel = "Повторно сопрячь браузер"
+	case i18n.LangEs:
+		loadingTitle = "Conectando con Workbench…"
+		loadingDesc = "Cargando el workbench de escritorio mediante tu canal relay cifrado de extremo a extremo (E2EE)."
+		retryLabel = "Reintentar"
+		repairLabel = "Volver a vincular navegador"
+	case i18n.LangDe:
+		loadingTitle = "Verbindung zur Workbench…"
+		loadingDesc = "Desktop-Workbench wird über den Ende-zu-Ende-verschlüsselten (E2EE) Relay-Kanal geladen."
+		retryLabel = "Erneut versuchen"
+		repairLabel = "Browser neu koppeln"
 	}
 
 	return fmt.Sprintf(`<!DOCTYPE html>
@@ -312,7 +369,8 @@ func renderDesktopRelayShellHTML(lang string) string {
 <meta name="color-scheme" content="light dark">
 <title>%s</title>
 <link rel="icon" type="image/x-icon" href="/favicon.ico?v=4" />
-<script src="/js/e2ee.js?v=3"></script>
+<script>window.__MGY_FORCE_E2EE__ = true;</script>
+<script src="/js/e2ee.js?v=6"></script>
 <style>
   :root { color-scheme: light dark; --bg:#f5f6f8; --card:#fff; --fg:#18181b; --sub:#64748b; --line:#e2e8f0; --accent:#4f46e5; --err:#dc2626; }
   @media (prefers-color-scheme: dark) { :root { --bg:#0f1115; --card:#171a21; --fg:#f1f5f9; --sub:#94a3b8; --line:#272c38; --accent:#6366f1; --err:#f87171; } }
@@ -348,6 +406,9 @@ func renderDesktopRelayShellHTML(lang string) string {
     <button type="button" data-lang="ko">한국어</button>
     <button type="button" data-lang="vi">Tiếng Việt</button>
     <button type="button" data-lang="pt-BR">Português (BR)</button>
+    <button type="button" data-lang="es">Español</button>
+    <button type="button" data-lang="de">Deutsch</button>
+    <button type="button" data-lang="ru">Русский</button>
     <button type="button" data-lang="tr">Türkçe</button>
     <button type="button" data-lang="zh">简体中文</button>
     <button type="button" data-lang="zh-Hant">繁體中文</button>

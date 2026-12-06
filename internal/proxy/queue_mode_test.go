@@ -375,7 +375,10 @@ func TestHardeningMediaMimeAndCrossConvDraftAndDismissedWaiting(t *testing.T) {
 		"cascadeId":     "cid-target",
 		"useCloudDraft": true,
 	}
-	if _, _, err := HydrateCloudDraftForSend(raw, "cid-target", "conv:cid-other"); err == nil {
+	if _, _, rel, err := HydrateCloudDraftForSend(raw, "cid-target", "conv:cid-other"); err == nil {
+		if rel != nil {
+			rel()
+		}
 		t.Fatalf("expected cross-conversation draftScopeKey mismatch to fail")
 	}
 
@@ -409,5 +412,88 @@ func TestHardeningMediaMimeAndCrossConvDraftAndDismissedWaiting(t *testing.T) {
 	draftsMu.Unlock()
 	if got == nil || !got.Deleted || got.DeletedReason != "sent" {
 		t.Fatalf("expected image-only draft to be tombstoned after send, got %+v", got)
+	}
+}
+
+func TestMergedDispatchLocalizedAttachmentTags(t *testing.T) {
+	resetQueueCoordForTest(t)
+	attPdf := "- /Users/dev/Inbox/2026-12/fedcba9876543210-spec.pdf (pdf, 1.2 MB)"
+	attVid := "- /Users/dev/Inbox/2026-12/0123456789abcdef-clip.mp4 (mp4, 3.9 MB)"
+	cases := []struct {
+		lang      string
+		wantFirst string
+		wantSec   string
+	}{
+		{"vi", "[1] (Ảnh1, Ảnh2, Tài liệu1: spec.pdf) Check", "[2] (Video1: clip.mp4) Next"},
+		{"ko", "[1] (이미지1, 이미지2, 문서1: spec.pdf) Check", "[2] (동영상1: clip.mp4) Next"},
+		{"pt-BR", "[1] (Imagem1, Imagem2, Documento1: spec.pdf) Check", "[2] (Vídeo1: clip.mp4) Next"},
+		{"ru", "[1] (Изображение1, Изображение2, Документ1: spec.pdf) Check", "[2] (Видео1: clip.mp4) Next"},
+		{"es", "[1] (Imagen1, Imagen2, Documento1: spec.pdf) Check", "[2] (Video1: clip.mp4) Next"},
+		{"de", "[1] (Bild1, Bild2, Dokument1: spec.pdf) Check", "[2] (Video1: clip.mp4) Next"},
+		{"en", "[1] (Image1, Image2, Document1: spec.pdf) Check", "[2] (Video1: clip.mp4) Next"},
+	}
+	for _, tc := range cases {
+		entries := []managedQueueEntry{
+			{
+				ID:     "q1",
+				Text:   "Check\n\n" + attachmentHeader + "\n" + attPdf,
+				UILang: tc.lang,
+				Payload: map[string]interface{}{
+					"items": []interface{}{map[string]interface{}{"text": "Check\n\n" + attachmentHeader + "\n" + attPdf}},
+					"media": []interface{}{
+						map[string]interface{}{"inlineData": "QUFB", "mimeType": "image/jpeg"},
+						map[string]interface{}{"inlineData": "QkJC", "mimeType": "image/png"},
+					},
+				},
+			},
+			{
+				ID:     "q2",
+				Text:   "Next\n\n" + attachmentHeader + "\n" + attVid,
+				UILang: tc.lang,
+				Payload: map[string]interface{}{
+					"items": []interface{}{map[string]interface{}{"text": "Next\n\n" + attachmentHeader + "\n" + attVid}},
+				},
+			},
+		}
+		merged, _ := buildMergedDispatchPayload(entries)
+		txt, _ := merged["text"].(string)
+		if !strings.Contains(txt, tc.wantFirst) || !strings.Contains(txt, tc.wantSec) {
+			t.Fatalf("lang=%s merged text=%q, want %q and %q", tc.lang, txt, tc.wantFirst, tc.wantSec)
+		}
+	}
+}
+
+func TestManagedQueue_PausedByRevertGuardsDispatchAndPurgesOnDelete(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("MULTIGRAVITY_DATA_DIR", t.TempDir())
+	queueCoordMu.Lock()
+	queueCoordLoaded = false
+	queueCoordMu.Unlock()
+
+	const cid = "cid-revert-pause-guard"
+	p := &Proxy{}
+
+	// Without queued items, PauseManagedQueueForRevert must be a no-op (no stale disk bloat).
+	if p.PauseManagedQueueForRevert(cid) {
+		t.Fatal("expected PauseManagedQueueForRevert to return false when queue is empty")
+	}
+
+	// Enqueue one managed item and pause for revert.
+	queueCoordMu.Lock()
+	ensureQueueCoordLoadedLocked()
+	managedQueues[cid] = []managedQueueEntry{{ID: "q-pause-1", Text: "follow-up"}}
+	queueCoordMu.Unlock()
+
+	if !p.PauseManagedQueueForRevert(cid) {
+		t.Fatal("expected PauseManagedQueueForRevert to return true when queue is non-empty")
+	}
+	if sig := p.ManagedQueueSignature(cid); !strings.HasPrefix(sig, "P|") {
+		t.Fatalf("expected paused signature prefix P|, got %q", sig)
+	}
+
+	// Clearing deleted cascade state must remove pausedByRevert too.
+	ClearManagedQueueStateForCascade(cid)
+	if sig := p.ManagedQueueSignature(cid); sig != "" {
+		t.Fatalf("expected empty signature after ClearManagedQueueStateForCascade, got %q", sig)
 	}
 }

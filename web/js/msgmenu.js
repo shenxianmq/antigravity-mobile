@@ -130,14 +130,123 @@ async function exportConversationMarkdown() {
 // ---------------------------------------------------------------------------
 // 气泡操作条
 // ---------------------------------------------------------------------------
+let actionsScrollToken = 0;
+
 function closeMessageActions(exceptRow) {
+  actionsScrollToken += 1;
   document.querySelectorAll("#messages-stream .message-row.actions-open").forEach((row) => {
     if (row !== exceptRow) row.classList.remove("actions-open");
   });
 }
 
+// 展开某条气泡的操作条后，若操作条底部会被底部悬浮输入栏遮住，则随 CSS 展开动画平滑下滚刚好露出全部操作按钮
+function ensureMessageActionsVisible(stream, row) {
+  if (!stream || !row) return;
+  const actions = row.querySelector(".msg-actions");
+  if (!actions || typeof actions.getBoundingClientRect !== "function" || typeof stream.getBoundingClientRect !== "function") {
+    return;
+  }
+
+  const token = ++actionsScrollToken;
+  let aborted = false;
+  let settled = false;
+  const abort = () => { aborted = true; };
+
+  const getSafeBottom = () => {
+    const streamRect = stream.getBoundingClientRect();
+    let safeBottom = streamRect.bottom;
+    const dock = document.getElementById("chat-bottom-stack") || document.querySelector(".ios-input-bar");
+    if (dock && typeof dock.getBoundingClientRect === "function") {
+      const dockRect = dock.getBoundingClientRect();
+      if (dockRect.height > 0 && dockRect.top > streamRect.top) {
+        safeBottom = Math.min(safeBottom, dockRect.top);
+      }
+    }
+    return safeBottom - 10;
+  };
+
+  const applyScrollIfOccluded = (allowSmooth) => {
+    if (aborted || token !== actionsScrollToken || !row.isConnected || !row.classList.contains("actions-open")) {
+      return false;
+    }
+    const actRect = actions.getBoundingClientRect();
+    const safeBottom = getSafeBottom();
+    const overflow = Math.ceil(actRect.bottom - safeBottom);
+    if (overflow > 0) {
+      if (typeof markProgrammaticStreamScroll === "function") {
+        markProgrammaticStreamScroll(320);
+      }
+      if (allowSmooth && typeof stream.scrollTo === "function") {
+        const reduced = typeof window !== "undefined"
+          && typeof window.matchMedia === "function"
+          && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+        stream.scrollTo({
+          top: stream.scrollTop + overflow,
+          behavior: reduced ? "auto" : "smooth",
+        });
+      } else {
+        stream.scrollTop += overflow;
+      }
+    }
+    return true;
+  };
+
+  const onTransitionEnd = (ev) => {
+    if (ev && ev.target === actions && ev.propertyName === "max-height") {
+      finish();
+    }
+  };
+
+  const cleanupListeners = () => {
+    stream.removeEventListener?.("wheel", abort);
+    stream.removeEventListener?.("touchstart", abort);
+    actions.removeEventListener?.("transitionend", onTransitionEnd);
+  };
+
+  const finish = () => {
+    if (settled) return;
+    settled = true;
+    cleanupListeners();
+    applyScrollIfOccluded(true);
+  };
+
+  stream.addEventListener?.("wheel", abort, { passive: true, once: true });
+  stream.addEventListener?.("touchstart", abort, { passive: true, once: true });
+  actions.addEventListener?.("transitionend", onTransitionEnd);
+
+  const nowMs = () => (typeof performance !== "undefined" && typeof performance.now === "function" ? performance.now() : Date.now());
+  const startedAt = nowMs();
+  const MAX_TRACK_MS = 260;
+
+  const step = () => {
+    if (settled || aborted || token !== actionsScrollToken || !row.isConnected || !row.classList.contains("actions-open")) {
+      cleanupListeners();
+      return;
+    }
+    applyScrollIfOccluded(false);
+    const elapsed = nowMs() - startedAt;
+    const anims = typeof actions.getAnimations === "function" ? actions.getAnimations() : null;
+    const hasRunning = Array.isArray(anims) ? anims.some((a) => a && a.playState === "running") : true;
+    if (elapsed >= MAX_TRACK_MS || (elapsed > 34 && !hasRunning)) {
+      finish();
+      return;
+    }
+    if (typeof requestAnimationFrame === "function") {
+      requestAnimationFrame(step);
+    } else {
+      finish();
+    }
+  };
+
+  if (typeof requestAnimationFrame === "function") {
+    requestAnimationFrame(step);
+  } else {
+    finish();
+  }
+}
+
 // 点击这些元素时不展开操作条（它们有自己的行为）
-const MESSAGE_ACTION_IGNORE = "a, button, summary, details, input, textarea, select, img, video, .code-copy-btn, .artifact-preview-card, .thumbnail-card, [data-action]";
+const MESSAGE_ACTION_IGNORE = "a, button, summary, details, input, textarea, select, img, video, .code-copy-btn, .artifact-preview-card, .thumbnail-card, .msg-time-rail, [data-action]";
 
 function messageRowText(row) {
   const scheduledBody = row.querySelector(".scheduled-task-body");
@@ -151,12 +260,30 @@ function initMessageActions() {
   if (!stream) return;
 
   stream.addEventListener("click", async (e) => {
+    const timeRail = e.target.closest(".msg-time-rail[data-full-time]");
+    if (timeRail) {
+      e.stopPropagation();
+      const fullTime = (timeRail.getAttribute("data-full-time") || "").trim();
+      if (fullTime) {
+        if (typeof triggerHaptic === "function") triggerHaptic("light");
+        const ok = await copyTextToClipboard(fullTime);
+        showToast(ok ? (typeof t === "function" ? t("已复制时间") : "已复制时间") : (typeof t === "function" ? t("复制失败，请长按文字手动选择") : "复制失败，请长按文字手动选择"));
+      }
+      return;
+    }
+
     const actionBtn = e.target.closest(".msg-action-btn");
     if (actionBtn) {
       const row = actionBtn.closest(".message-row");
       const action = actionBtn.getAttribute("data-msg-action");
       if (typeof triggerHaptic === "function") triggerHaptic("light");
-      if (action === "copy" && row) {
+      if (action === "copy-time") {
+        const fullTime = (actionBtn.getAttribute("data-full-time") || "").trim();
+        if (fullTime) {
+          const ok = await copyTextToClipboard(fullTime);
+          showToast(ok ? (typeof t === "function" ? t("已复制时间") : "已复制时间") : (typeof t === "function" ? t("复制失败，请长按文字手动选择") : "复制失败，请长按文字手动选择"));
+        }
+      } else if (action === "copy" && row) {
         const ok = await copyTextToClipboard(messageRowText(row));
         showToast(ok ? (typeof t === "function" ? t("已复制") : "已复制") : (typeof t === "function" ? t("复制失败，请长按文字手动选择") : "复制失败，请长按文字手动选择"));
       } else if (action === "export") {
@@ -216,6 +343,7 @@ function initMessageActions() {
       if (row && row.querySelector(".msg-actions")) {
         closeMessageActions(row);
         row.classList.toggle("actions-open", expanded);
+        if (expanded) ensureMessageActionsVisible(stream, row);
       }
       return;
     }
@@ -229,6 +357,7 @@ function initMessageActions() {
     const willOpen = !row.classList.contains("actions-open");
     closeMessageActions(row);
     row.classList.toggle("actions-open", willOpen);
+    if (willOpen) ensureMessageActionsVisible(stream, row);
   });
 
   stream.addEventListener("keydown", (e) => {
@@ -242,13 +371,15 @@ function initMessageActions() {
     if (row && row.querySelector(".msg-actions")) {
       closeMessageActions(row);
       row.classList.toggle("actions-open", expanded);
+      if (expanded) ensureMessageActionsVisible(stream, row);
     }
   });
 }
 
-// 生成操作条 HTML。kind: "user" | "agent"
-function buildMessageActionsHtml(kind) {
+// 生成操作条 HTML。kind: "user" | "agent"，fullTimeLabel 为精确到秒的完整时间（AI 含耗时）
+function buildMessageActionsHtml(kind, fullTimeLabel = "") {
   const icon = {
+    clock: '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline></svg>',
     copy: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>',
     export: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>',
     shareCard: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect><circle cx="8.5" cy="8.5" r="1.5"></circle><polyline points="21 15 16 10 5 21"></polyline></svg>',
@@ -260,7 +391,13 @@ function buildMessageActionsHtml(kind) {
       : '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 16a2 2 0 0 1-2 2H7.5L3 21.5V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path><path d="M9.75 8.2a2.3 2.3 0 0 1 4.45.8c0 1.4-2.2 1.7-2.2 2.75"></path><circle cx="12" cy="15" r="1.05" fill="currentColor" stroke="none"></circle></svg>',
   };
   const tr = typeof t === "function" ? t : (s) => s;
-  let html = `<button type="button" class="msg-action-btn" data-msg-action="copy">${icon.copy}<span>${tr("复制")}</span></button>`;
+  const esc = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  const cleanTime = typeof fullTimeLabel === "string" ? fullTimeLabel.trim() : "";
+  let html = "";
+  if (cleanTime) {
+    html += `<button type="button" class="msg-action-btn msg-action-time" data-msg-action="copy-time" data-full-time="${esc(cleanTime)}" data-i18n-skip="1" title="${esc(tr("复制时间"))}">${icon.clock}<span>${esc(cleanTime)}</span></button>`;
+  }
+  html += `<button type="button" class="msg-action-btn" data-msg-action="copy">${icon.copy}<span>${tr("复制")}</span></button>`;
   html += `<button type="button" class="msg-action-btn" data-msg-action="btw">${icon.btw}<span>${tr("旁路提问")}</span></button>`;
   if (kind === "user") {
     html += `<button type="button" class="msg-action-btn" data-msg-action="revert" data-feature="revert">${icon.revert}<span>${tr("撤回")}</span></button>`;

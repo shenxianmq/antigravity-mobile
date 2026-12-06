@@ -15,6 +15,7 @@ import (
 
 	"antigravity-mobile/internal/config"
 	"antigravity-mobile/internal/i18n"
+	"antigravity-mobile/internal/logx"
 )
 
 const (
@@ -360,7 +361,7 @@ func selectAutoSwitchCandidate(resp *CockpitQuotaResponse, cfg AutoSwitchConfig,
 			continue
 		}
 		m := quotaMetricForBucketKey(&acc, cfg.TargetBucket)
-		if m == nil {
+		if m == nil || m.IsPlaceholder {
 			continue
 		}
 		if m.RemainingPercent+autoSwitchFloatEps < minRequired {
@@ -436,6 +437,15 @@ func buildAutoSwitchAlert(lang, bucketKey, fromEmail, toEmail string, toRemPct f
 		case i18n.LangPtBR:
 			return fmt.Sprintf("Conta alternada automaticamente · %s", bucketTitle),
 				fmt.Sprintf("A cota de %s ficou abaixo do limite; alternado para %s no tempo ocioso (%.0f%% restante).", fromEmail, toEmail, toRemPct)
+		case i18n.LangRu:
+			return fmt.Sprintf("Аккаунт переключён автоматически · %s", bucketTitle),
+				fmt.Sprintf("Квота %s ниже порога; в режиме ожидания выполнено переключение на %s (осталось %.0f%%).", fromEmail, toEmail, toRemPct)
+		case i18n.LangEs:
+			return fmt.Sprintf("Cuenta cambiada automáticamente · %s", bucketTitle),
+				fmt.Sprintf("La cuota de %s bajó del umbral; se cambió a %s en inactividad (%.0f%% restante).", fromEmail, toEmail, toRemPct)
+		case i18n.LangDe:
+			return fmt.Sprintf("Konto automatisch gewechselt · %s", bucketTitle),
+				fmt.Sprintf("Kontingent von %s unter Schwellenwert; im Leerlauf auf %s gewechselt (%.0f%% verbleibend).", fromEmail, toEmail, toRemPct)
 		default:
 			return fmt.Sprintf("Switched Account · %s", bucketTitle),
 				fmt.Sprintf("Quota dropped below threshold on %s; switched cleanly to %s (%.0f%% remaining).", fromEmail, toEmail, toRemPct)
@@ -598,7 +608,7 @@ func EvaluateAutoSwitch(resp *CockpitQuotaResponse, liveEmail string, rt AutoSwi
 	defaultAutoSwitch.debounceSince = time.Time{}
 
 	if err != nil {
-		slog.Warn("[AutoSwitch] account switch failed", "from", fromEmail, "to", toEmail, "err", err)
+		slog.Warn("[AutoSwitch] account switch failed", "from", logx.MaskEmail(fromEmail), "to", logx.MaskEmail(toEmail), "err", err)
 		defaultAutoSwitch.status.State = "error"
 		defaultAutoSwitch.status.Reason = err.Error()
 		defaultAutoSwitch.saveStateLocked()
@@ -626,8 +636,8 @@ func EvaluateAutoSwitch(resp *CockpitQuotaResponse, liveEmail string, rt AutoSwi
 
 	slog.Info("[AutoSwitch] switched account automatically",
 		"bucket", cfg.TargetBucket,
-		"from", fromEmail,
-		"to", toEmail,
+		"from", logx.MaskEmail(fromEmail),
+		"to", logx.MaskEmail(toEmail),
 		"to_remaining_pct", targetRem,
 	)
 

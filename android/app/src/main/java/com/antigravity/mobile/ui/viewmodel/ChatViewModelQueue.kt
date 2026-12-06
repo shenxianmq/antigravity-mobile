@@ -1,10 +1,35 @@
 package com.antigravity.mobile.ui.viewmodel
 
+import com.antigravity.mobile.ui.util.L10n
 import com.antigravity.mobile.ui.util.loc
 import androidx.lifecycle.viewModelScope
 import com.antigravity.mobile.data.model.*
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
+
+internal data class MergedQueueAttachmentLabels(
+    val image: String,
+    val video: String,
+    val audio: String,
+    val document: String,
+    val joiner: String,
+    val spaceBeforeIndex: Boolean
+)
+
+internal fun mergedQueueAttachmentLabels(lang: L10n.AppLang = L10n.currentLang): MergedQueueAttachmentLabels =
+    when (lang) {
+        L10n.AppLang.ZH -> MergedQueueAttachmentLabels("图片", "视频", "音频", "文档", "、", false)
+        L10n.AppLang.ZH_HANT -> MergedQueueAttachmentLabels("圖片", "影片", "音訊", "文件", "、", false)
+        L10n.AppLang.JA -> MergedQueueAttachmentLabels("画像", "動画", "音声", "ドキュメント", "、", false)
+        L10n.AppLang.TR -> MergedQueueAttachmentLabels("Görsel", "Video", "Ses", "Belge", ", ", true)
+        L10n.AppLang.VI -> MergedQueueAttachmentLabels("Ảnh", "Video", "Âm thanh", "Tài liệu", ", ", true)
+        L10n.AppLang.KO -> MergedQueueAttachmentLabels("이미지", "동영상", "오디오", "문서", ", ", true)
+        L10n.AppLang.PT_BR -> MergedQueueAttachmentLabels("Imagem", "Vídeo", "Áudio", "Documento", ", ", true)
+        L10n.AppLang.RU -> MergedQueueAttachmentLabels("Изображение", "Видео", "Аудио", "Документ", ", ", true)
+        L10n.AppLang.ES -> MergedQueueAttachmentLabels("Imagen", "Video", "Audio", "Documento", ", ", true)
+        L10n.AppLang.DE -> MergedQueueAttachmentLabels("Bild", "Video", "Audio", "Dokument", ", ", true)
+        L10n.AppLang.EN -> MergedQueueAttachmentLabels("Image", "Video", "Audio", "Document", ", ", true)
+    }
 
 internal fun ChatViewModel.isUserQueuedMessage(text: String): Boolean {
     val trimmed = text.trim()
@@ -243,6 +268,7 @@ internal fun ChatViewModel.sendQueuedMessageNow(item: QueuedMessageItem) {
     val originalQueued = _uiState.value.queuedMessages
     val prevIsRunning = _uiState.value.isRunning
     val prevIsAwaiting = _uiState.value.isAwaitingResponse
+    val prevAwaitingStartedAtMs = awaitingStartedAtMs
     val tombstone = QueuedMessageTombstone(id = item.id, text = trimmedText, deletedAt = now)
     deletedQueueTombstones.add(tombstone)
     pendingOptimisticQueueItems.removeAll { it.id == item.id || (trimmedText.isNotEmpty() && normalizeForComparison(it.text) == normalizeForComparison(trimmedText)) }
@@ -290,7 +316,7 @@ internal fun ChatViewModel.sendQueuedMessageNow(item: QueuedMessageItem) {
 
     val dispatchClientMessageId = java.util.UUID.randomUUID().toString()
     val optId = "optimistic-$dispatchClientMessageId"
-    val confirmedMessages = _uiState.value.messages.filter { it.id != pendingOptimisticMessageId && !it.id.startsWith("optimistic-") }
+    val confirmedMessages = _uiState.value.messages.filter { it.id != pendingOptimisticMessageId && !isOptimisticMessageId(it.id) }
     knownServerMessageIds = confirmedMessages.mapTo(HashSet()) { it.id }
     preSendMaxStepIndex = confirmedMessages.mapNotNull { extractStepIndex(it.id) }.maxOrNull() ?: -1
     lastLocalSendAtMs = now
@@ -339,6 +365,7 @@ internal fun ChatViewModel.sendQueuedMessageNow(item: QueuedMessageItem) {
                 // Roll back optimistic bubble, tombstones, delivery status, and running state on failure
                 deletedQueueTombstones.remove(tombstone)
                 if (pendingOptimisticMessageId == optId) pendingOptimisticMessageId = null
+                awaitingStartedAtMs = prevAwaitingStartedAtMs
                 val keys = deliveryKeysFor(optMsg).toSet()
                 _uiState.value = _uiState.value.copy(
                     messages = _uiState.value.messages.filterNot { it.id == optId },
@@ -348,10 +375,12 @@ internal fun ChatViewModel.sendQueuedMessageNow(item: QueuedMessageItem) {
                     isAwaitingResponse = prevIsAwaiting,
                     errorMessage = "发送队列消息失败: %s".loc(fastRes.exceptionOrNull()?.message.orEmpty())
                 )
+                saveSessionToCache()
                 return@launch
             }
             // HTTP 404: item is upstream-native (not in gateway managed queue) -> fall back to legacy send + delete
             if (pendingOptimisticMessageId == optId) pendingOptimisticMessageId = null
+            setMessageDeliveryStatus(null, deliveryKeysFor(optMsg))
             _uiState.value = _uiState.value.copy(
                 messages = _uiState.value.messages.filterNot { it.id == optId }
             )
@@ -410,6 +439,7 @@ internal fun ChatViewModel.sendAllQueuedMergedNow() {
     val originalQueued = items
     val prevIsRunning = _uiState.value.isRunning
     val prevIsAwaiting = _uiState.value.isAwaitingResponse
+    val prevAwaitingStartedAtMs = awaitingStartedAtMs
     val addedTombstones = mutableListOf<QueuedMessageTombstone>()
 
     items.forEach { it ->
@@ -443,15 +473,17 @@ internal fun ChatViewModel.sendAllQueuedMergedNow() {
         allImageUrls.addAll(urls)
         val imgCount = maxOf(decoded.size, urls.size)
 
+        val labels = mergedQueueAttachmentLabels()
         val badgeParts = mutableListOf<String>()
         if (imgCount > 0) {
             val start = imgCursor
             val end = imgCursor + imgCount - 1
             imgCursor += imgCount
+            val prefix = if (labels.spaceBeforeIndex) "${labels.image} " else labels.image
             when {
-                imgCount == 1 -> badgeParts.add("图片$start")
-                imgCount == 2 -> badgeParts.add("图片$start、图片$end")
-                else -> badgeParts.add("图片$start-$end")
+                imgCount == 1 -> badgeParts.add("$prefix$start")
+                imgCount == 2 -> badgeParts.add("$prefix$start${labels.joiner}$prefix$end")
+                else -> badgeParts.add("$prefix$start-$end")
             }
         }
         for (f in parsedFiles) {
@@ -460,23 +492,24 @@ internal fun ChatViewModel.sendAllQueuedMergedNow() {
                 consolidatedFileLines.add("- ${f.path} (${f.ext}, ${f.sizeLabel})")
             }
             val ext = f.name.substringAfterLast('.', "").lowercase()
+            val sep = if (labels.spaceBeforeIndex) " " else ""
             when {
                 com.antigravity.mobile.data.service.AttachmentRules.isVideoName(f.name) -> {
-                    badgeParts.add("视频$vidCursor: ${f.name}")
+                    badgeParts.add("${labels.video}$sep$vidCursor: ${f.name}")
                     vidCursor++
                 }
                 ext in setOf("mp3", "m4a", "wav", "aac", "flac", "ogg", "opus", "caf") -> {
-                    badgeParts.add("音频$audCursor: ${f.name}")
+                    badgeParts.add("${labels.audio}$sep$audCursor: ${f.name}")
                     audCursor++
                 }
                 else -> {
-                    badgeParts.add("文档$docCursor: ${f.name}")
+                    badgeParts.add("${labels.document}$sep$docCursor: ${f.name}")
                     docCursor++
                 }
             }
         }
 
-        val assetTag = if (badgeParts.isNotEmpty()) "(${badgeParts.joinToString("、")})" else ""
+        val assetTag = if (badgeParts.isNotEmpty()) "(${badgeParts.joinToString(labels.joiner)})" else ""
         when {
             assetTag.isNotEmpty() && body.isNotEmpty() -> "[$num] $assetTag $body"
             assetTag.isNotEmpty() -> "[$num] $assetTag"
@@ -494,7 +527,7 @@ internal fun ChatViewModel.sendAllQueuedMergedNow() {
 
     val dispatchClientMessageId = java.util.UUID.randomUUID().toString()
     val optId = "optimistic-$dispatchClientMessageId"
-    val confirmedMessages = _uiState.value.messages.filter { it.id != pendingOptimisticMessageId && !it.id.startsWith("optimistic-") }
+    val confirmedMessages = _uiState.value.messages.filter { it.id != pendingOptimisticMessageId && !isOptimisticMessageId(it.id) }
     knownServerMessageIds = confirmedMessages.mapTo(HashSet()) { it.id }
     preSendMaxStepIndex = confirmedMessages.mapNotNull { extractStepIndex(it.id) }.maxOrNull() ?: -1
     lastLocalSendAtMs = now
@@ -540,6 +573,7 @@ internal fun ChatViewModel.sendAllQueuedMergedNow() {
             if (fastRes.isFailure) {
                 deletedQueueTombstones.removeAll(addedTombstones.toSet())
                 if (pendingOptimisticMessageId == optId) pendingOptimisticMessageId = null
+                awaitingStartedAtMs = prevAwaitingStartedAtMs
                 val keys = deliveryKeysFor(optMsg).toSet()
                 _uiState.value = _uiState.value.copy(
                     messages = _uiState.value.messages.filterNot { it.id == optId },
@@ -549,10 +583,12 @@ internal fun ChatViewModel.sendAllQueuedMergedNow() {
                     isAwaitingResponse = prevIsAwaiting,
                     errorMessage = "合并发送队列失败: %s".loc(fastRes.exceptionOrNull()?.message.orEmpty())
                 )
+                saveSessionToCache()
                 return@launch
             }
             // HTTP 404 fallback: send merged text + delete legacy upstream queue entries
             if (pendingOptimisticMessageId == optId) pendingOptimisticMessageId = null
+            setMessageDeliveryStatus(null, deliveryKeysFor(optMsg))
             _uiState.value = _uiState.value.copy(
                 messages = _uiState.value.messages.filterNot { it.id == optId }
             )

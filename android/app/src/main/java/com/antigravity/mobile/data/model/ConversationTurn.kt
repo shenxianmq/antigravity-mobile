@@ -622,3 +622,126 @@ object ConversationTurnBuilder {
         return chapters
     }
 }
+
+/**
+ * Unified message timestamp & AI duration formatter (Scheme A parity with iOS / Web / Desktop).
+ * - Smart dividers: cross-day or >= 5 min gap, minute precision.
+ * - Left-swipe rail & long-press menu: exact seconds (`HH:mm:ss` / `yyyy-MM-dd HH:mm:ss`) + AI duration.
+ * - Turn outline: compact date + minute.
+ */
+object MessageTimestampFormatter {
+    private val hmFmt = java.time.format.DateTimeFormatter.ofPattern("HH:mm", java.util.Locale.US)
+    private val hmsFmt = java.time.format.DateTimeFormatter.ofPattern("HH:mm:ss", java.util.Locale.US)
+    private val mdHmFmt = java.time.format.DateTimeFormatter.ofPattern("MM-dd HH:mm", java.util.Locale.US)
+    private val ymdHmFmt = java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm", java.util.Locale.US)
+    private val ymdFmt = java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd", java.util.Locale.US)
+    private val fullHmsFmt = java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss", java.util.Locale.US)
+
+    fun isoNow(): String = java.time.Instant.now().toString()
+
+    fun parseZoned(raw: String?): java.time.ZonedDateTime? {
+        val clean = raw?.trim().orEmpty()
+        if (clean.isEmpty()) return null
+        val zone = java.time.ZoneId.systemDefault()
+        return try {
+            java.time.OffsetDateTime.parse(clean).atZoneSameInstant(zone)
+        } catch (_: Exception) {
+            try {
+                java.time.Instant.parse(clean).atZone(zone)
+            } catch (_: Exception) {
+                null
+            }
+        }
+    }
+
+    fun dividerLabel(
+        cur: java.time.ZonedDateTime,
+        prev: java.time.ZonedDateTime?,
+        now: java.time.ZonedDateTime = java.time.ZonedDateTime.now()
+    ): String? {
+        val isCrossDay = prev == null || cur.toLocalDate() != prev.toLocalDate()
+        val gapSec = if (prev != null) kotlin.math.abs(java.time.Duration.between(prev, cur).seconds) else Long.MAX_VALUE
+        if (!isCrossDay && gapSec < 300L) return null
+
+        val today = now.toLocalDate()
+        val curDate = cur.toLocalDate()
+        val hm = cur.format(hmFmt)
+        return when {
+            curDate == today -> if (isCrossDay) "${"今天".loc} $hm" else hm
+            curDate == today.minusDays(1) -> "${"昨天".loc} $hm"
+            curDate.year == today.year -> cur.format(mdHmFmt)
+            else -> cur.format(ymdHmFmt)
+        }
+    }
+
+    fun outlineLabel(
+        raw: String?,
+        now: java.time.ZonedDateTime = java.time.ZonedDateTime.now()
+    ): String? {
+        val cur = parseZoned(raw) ?: return null
+        val today = now.toLocalDate()
+        val curDate = cur.toLocalDate()
+        val hm = cur.format(hmFmt)
+        return when {
+            curDate == today -> hm
+            curDate == today.minusDays(1) -> "${"昨天".loc} $hm"
+            curDate.year == today.year -> cur.format(mdHmFmt)
+            else -> cur.format(ymdFmt)
+        }
+    }
+
+    fun railTimeLabel(raw: String?): String? = parseZoned(raw)?.format(hmsFmt)
+
+    fun durationLabel(
+        durationMs: Long?,
+        messageTimestamp: String?,
+        previousTimestamp: String?
+    ): String? {
+        val effectiveMs: Long = when {
+            durationMs != null && durationMs > 0L -> durationMs
+            else -> {
+                val cur = parseZoned(messageTimestamp) ?: return null
+                val prev = parseZoned(previousTimestamp) ?: return null
+                val ms = java.time.Duration.between(prev, cur).toMillis()
+                if (ms in 1L..3_600_000L) ms else return null
+            }
+        }
+        if (effectiveMs <= 0L || effectiveMs >= 86_400_000L) return null
+        val span = when {
+            effectiveMs < 1000L -> "<1s"
+            else -> {
+                val totalSec = effectiveMs / 1000L
+                when {
+                    totalSec < 60L -> "${totalSec}s"
+                    else -> {
+                        val mins = totalSec / 60L
+                        val secs = totalSec % 60L
+                        if (mins < 60L) {
+                            if (secs > 0L) "${mins}m${secs}s" else "${mins}m"
+                        } else {
+                            val hrs = mins / 60L
+                            val remM = mins % 60L
+                            if (remM > 0L) "${hrs}h${remM}m" else "${hrs}h"
+                        }
+                    }
+                }
+            }
+        }
+        return "用时 %s".loc(span)
+    }
+
+    fun fullMenuHeader(
+        raw: String?,
+        isAgent: Boolean,
+        durationMs: Long?,
+        previousTimestamp: String?
+    ): String? {
+        val cur = parseZoned(raw) ?: return null
+        val full = cur.format(fullHmsFmt)
+        if (isAgent) {
+            val dur = durationLabel(durationMs, raw, previousTimestamp)
+            if (!dur.isNullOrBlank()) return "$full · $dur"
+        }
+        return full
+    }
+}

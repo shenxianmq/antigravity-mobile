@@ -64,4 +64,44 @@ class DiagnosticLogStoreTest {
         assertTrue(clean.contains("error_code=503"))
         assertTrue(clean.contains("<redacted-pair-uri>"))
     }
+
+    @Test
+    fun `sanitize redacts standalone tokens, CLI token flags, and emails`() {
+        val raw = buildString {
+            appendLine("relay=mgyr1.abcdef1234567890_secret")
+            appendLine("tok_abcdefgh12345678")
+            appendLine("oauth ya29.a0AfH6SM_secret_token_xyz and 1//0gABCDEF1234567890")
+            appendLine("jwt eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTYifQ.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c")
+            appendLine("keys sk-live1234567890abcdef rk_test_1234567890abcd pk-prod_1234567890abcd AIzaSyA1234567890abcdef123456 ghp_1234567890abcdefghij1234")
+            appendLine("cmd --csrf_token mySuperCsrfSecret123 --auth-token 'quotedSecret456' --password \"my spaced secret\" --csrf bareCsrf789 --auth bareAuth321")
+            appendLine("user alice.smith@example.com signed in")
+            appendLine("assets icon@2x.png hero@3x.webp remote git@github.com:org/repo.git")
+        }
+        val clean = DiagnosticLogStore.sanitize(raw)
+
+        for (secret in listOf(
+            "mgyr1.abcdef1234567890_secret",
+            "tok_abcdefgh12345678",
+            "ya29.a0AfH6SM_secret_token_xyz",
+            "1//0gABCDEF1234567890",
+            "eyJhbGciOiJIUzI1NiJ9",
+            "sk-live1234567890abcdef",
+            "rk_test_1234567890abcd",
+            "pk-prod_1234567890abcd",
+            "AIzaSyA1234567890abcdef123456",
+            "ghp_1234567890abcdefghij1234",
+            "mySuperCsrfSecret123",
+            "quotedSecret456",
+            "my spaced secret",
+            "bareCsrf789",
+            "bareAuth321",
+            "alice.smith@example.com"
+        )) {
+            assertFalse("Expected '$secret' to be redacted in:\n$clean", clean.contains(secret))
+        }
+        assertTrue("Expected masked email domain preserved in:\n$clean", clean.contains("a***@example.com"))
+        assertTrue("Expected Retina @2x filename preserved in:\n$clean", clean.contains("icon@2x.png"))
+        assertTrue("Expected Retina @3x filename preserved in:\n$clean", clean.contains("hero@3x.webp"))
+        assertTrue("Expected git@github.com preserved in:\n$clean", clean.contains("git@github.com"))
+    }
 }

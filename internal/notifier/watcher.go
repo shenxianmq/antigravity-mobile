@@ -461,18 +461,20 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 			hasActiveChild := runningSubagents[id] || s.HasRunningSubagents || (sw != nil && sw.IsActivelyWorking())
 			isArchived := proxy.IsCascadeArchivedFlag(id, s.Archived)
 
-			stEntry := &sessionTrackingState{
-				lastStatus:  status,
-				lastSteps:   steps,
-				title:       title,
-				lastUpdated: now,
+			if !isArchived && (status == "CASCADE_RUN_STATUS_RUNNING" || hasActiveChild || len(w.knownSessions) < 300) {
+				stEntry := &sessionTrackingState{
+					lastStatus:  status,
+					lastSteps:   steps,
+					title:       title,
+					lastUpdated: now,
+				}
+				if status != "CASCADE_RUN_STATUS_RUNNING" && hasActiveChild {
+					stEntry.waitingForBackground = true
+					stEntry.wasWaitingSwarm = sw != nil && sw.HasSwarm && sw.LiveWorkerCount > 0
+					stEntry.swarmLastModNano = swarmStateModNano(sw)
+				}
+				w.knownSessions[id] = stEntry
 			}
-			if !isArchived && status != "CASCADE_RUN_STATUS_RUNNING" && hasActiveChild {
-				stEntry.waitingForBackground = true
-				stEntry.wasWaitingSwarm = sw != nil && sw.HasSwarm && sw.LiveWorkerCount > 0
-				stEntry.swarmLastModNano = swarmStateModNano(sw)
-			}
-			w.knownSessions[id] = stEntry
 
 			// Pre-mark completed sessions in dedup cache
 			if isArchived || (status != "CASCADE_RUN_STATUS_RUNNING" && !hasActiveChild) {
@@ -564,30 +566,11 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 		hasSubagent := runningSubagents[id] || s.HasRunningSubagents || (sw != nil && sw.IsActivelyWorking())
 
 		if proxy.IsCascadeArchivedFlag(id, s.Archived) {
+			var prevPendingKey string
 			w.mu.Lock()
-			prev, exists := w.knownSessions[id]
-			if !exists {
-				prev = &sessionTrackingState{
-					lastStatus:  status,
-					lastSteps:   steps,
-					title:       title,
-					lastUpdated: now,
-				}
-				w.knownSessions[id] = prev
-			}
-			prevPendingKey := prev.pendingApprovalKey
-			prev.pendingApprovalKey = ""
-			prev.pendingApprovalSince = time.Time{}
-			prev.waitingForBackground = false
-			prev.waitingBgSince = time.Time{}
-			prev.waitingBgProgressSig = ""
-			prev.wasWaitingSwarm = false
-			prev.swarmIdleSince = time.Time{}
-			prev.swarmLastModNano = 0
-			prev.lastStatus = status
-			prev.lastSteps = steps
-			if title != "" && title != MsgUntitledSession {
-				prev.title = title
+			if prev, exists := w.knownSessions[id]; exists {
+				prevPendingKey = prev.pendingApprovalKey
+				delete(w.knownSessions, id)
 			}
 			w.mu.Unlock()
 
@@ -611,6 +594,12 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 		w.mu.Lock()
 		prev, exists := w.knownSessions[id]
 		if !exists {
+			// Do not re-insert unchanged idle/evicted historical sessions into knownSessions;
+			// track them once they actually transition to RUNNING or have active subagents/Swarm work.
+			if status != "CASCADE_RUN_STATUS_RUNNING" && !hasSubagent {
+				w.mu.Unlock()
+				continue
+			}
 			prev = &sessionTrackingState{
 				lastStatus:  "CASCADE_RUN_STATUS_INITIAL",
 				lastSteps:   0,
@@ -649,13 +638,17 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 			(status == "CASCADE_RUN_STATUS_RUNNING" ||
 				(prevStatus == "CASCADE_RUN_STATUS_RUNNING" && status != "CASCADE_RUN_STATUS_RUNNING") ||
 				wasWaitingBg ||
+				hasSubagent ||
 				watchPendingApproval)
 
 		if !needsDetail {
-			if status == "CASCADE_RUN_STATUS_RUNNING" {
+			if status == "CASCADE_RUN_STATUS_RUNNING" || hasSubagent {
 				runningCount++
 			}
-			if !exists || prevStatus != status || prevSteps != steps || status == "CASCADE_RUN_STATUS_RUNNING" {
+			if status != "CASCADE_RUN_STATUS_RUNNING" && hasSubagent {
+				prev.waitingForBackground = true
+			}
+			if !exists || prevStatus != status || prevSteps != steps || status == "CASCADE_RUN_STATUS_RUNNING" || hasSubagent {
 				prev.lastUpdated = now
 			}
 			prev.lastStatus = status
@@ -1271,8 +1264,34 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 					}
 				}
 			}
+		} else if job.hasSubagent {
+			// Parent/coordinator is IDLE while a Swarm worker or subagent woke up and is actively running.
+			nextWaitingBg = true
+			if job.swarmState != nil && job.swarmState.HasSwarm && job.swarmState.LiveWorkerCount > 0 {
+				nextWasWaitingSwarm = true
+				nextSwarmIdleSince = time.Time{}
+				nextSwarmLastModNano = swarmStateModNano(job.swarmState)
 			}
-
+			runningCount++
+			if fetchErr == nil && details != nil {
+				if hasLive {
+					w.dispatchLiveUpdate(details)
+				}
+				curPendingKey := approvalKeyForDetails(details)
+				if curPendingKey != "" && curPendingKey != job.prevPendingApprovalKey {
+					setPending(curPendingKey)
+					if hasAlert && now.After(job.cooldownUntil) {
+						if hasActiveInteraction(details) {
+							cid, dTitle, pi := id, details.Title, details.PendingInteraction
+							_ = w.dispatchAlert(func() { _ = w.notifier.NotifyAction(cid, dTitle, pi) })
+						} else if hasActiveProceed(details) {
+							cid, dTitle, st := id, details.Title, details.TotalSteps
+							_ = w.dispatchAlert(func() { _ = w.notifier.NotifyProceed(cid, dTitle, st) })
+						}
+					}
+				}
+			}
+		}
 			if !nextWaitingBg && nextPendingKey == "" {
 				if aud := w.notifier.CacheMissAuditor(); aud != nil && aud.HasOngoingEpisode(id) {
 					cid := id
@@ -1367,7 +1386,7 @@ func (w *Watcher) cleanupKnownSessions() {
 
 	// Evict completed/non-running sessions that have been stale for over 24 hours
 	for id, s := range w.knownSessions {
-		if s.lastStatus != "CASCADE_RUN_STATUS_RUNNING" && !s.waitingForBackground && now.Sub(s.lastUpdated) > staleAge {
+		if s.lastStatus != "CASCADE_RUN_STATUS_RUNNING" && !s.waitingForBackground && s.pendingApprovalKey == "" && now.Sub(s.lastUpdated) > staleAge {
 			delete(w.knownSessions, id)
 			if len(w.knownSessions) <= maxTrackedSessions {
 				break

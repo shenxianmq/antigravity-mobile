@@ -35,7 +35,7 @@ function clearPostSendStopGuard() {
 
 const MAX_ATTACHMENTS_PER_MESSAGE = 24;
 
-function partitionMediaAndAttachmentsForSend(imagesList, attachmentsList) {
+function partitionMediaAndAttachmentsForSend(imagesList, attachmentsList, opts = null) {
   const mediaPayload = [];
   const mediaAttachmentIds = [];
   const attachmentRefs = [];
@@ -47,7 +47,10 @@ function partitionMediaAndAttachmentsForSend(imagesList, attachmentsList) {
     seenIds.add(clean);
     attachmentRefs.push({ id: clean });
   };
-  const canUseMediaAttachmentIds = Boolean(window.MgyDraftsSync?.supportsCloudDraftSend?.());
+  const forBtw = Boolean(opts && opts.forBtw);
+  const canUseMediaAttachmentIds = forBtw
+    ? Boolean(window.MgyDraftsSync?.supportsBtwMediaAttachmentIds?.())
+    : Boolean(window.MgyDraftsSync?.supportsCloudDraftSend?.());
   for (const img of (imagesList || [])) {
     if (!img || img.uploading) continue;
     if (img.attachmentId && canUseMediaAttachmentIds) {
@@ -91,6 +94,8 @@ async function sendUserCascadeMessageWithCloudFallback(fullPayload, cloudDraft, 
       const st = Number(err?.status || err?.statusCode || 0);
       const code = String(err?.mgyError || err?.code || "").toLowerCase();
       const msg = String(err?.message || "").toLowerCase();
+      const isDraftInFlight = code === "draft_in_flight" || msg.includes("draft_in_flight");
+      if (isDraftInFlight) throw err;
       const isDraftStale = st === 409 || code === "draft_stale" || msg.includes("draft_stale");
       if (!isDraftStale) throw err;
       // 409 draft_stale: fall back transparently to full payload once.
@@ -133,6 +138,53 @@ function collectDescriptorsFromMediaLists(imagesList, attachmentsList) {
   return raw;
 }
 
+function isSendTimeoutOrDispatchedError(e) {
+  if (!e) return false;
+  if (e.isTimeout === true || e.code === "gateway_timeout" || e.mgyError === "gateway_timeout") {
+    return true;
+  }
+  if (window.ErrorDiagnostics && typeof window.ErrorDiagnostics.isTimeoutError === "function" && window.ErrorDiagnostics.isTimeoutError(e)) {
+    return true;
+  }
+  const m = String(e?.rawMessage || e?.message || e || "").toLowerCase();
+  return (
+    m.includes("timeout") ||
+    m.includes("timed out") ||
+    m.includes("deadline exceeded") ||
+    m.includes("reached the server") ||
+    m.includes("超时") ||
+    m.includes("送达服务器") ||
+    m.includes("逾時") ||
+    m.includes("送達伺服器") ||
+    m.includes("タイムアウト") ||
+    m.includes("サーバーに届き") ||
+    m.includes("시간 초과") ||
+    m.includes("시간이 초과") ||
+    m.includes("서버에 도달") ||
+    m.includes("tempo limite") ||
+    m.includes("tempo esgotado") ||
+    m.includes("expirou") ||
+    m.includes("chegou ao servidor") ||
+    m.includes("zaman aşım") ||
+    m.includes("sunucuya ulaştı") ||
+    m.includes("quá thời gian") ||
+    m.includes("hết thời gian") ||
+    m.includes("đã tới máy chủ") ||
+    m.includes("время ожидания") ||
+    m.includes("таймаут") ||
+    m.includes("истекло время") ||
+    m.includes("дошла до сервера") ||
+    m.includes("доставлена на сервер") ||
+    m.includes("tiempo de espera") ||
+    m.includes("tiempo agotado") ||
+    m.includes("expiró") ||
+    m.includes("llegó al servidor") ||
+    m.includes("zeitüberschreitung") ||
+    m.includes("abgelaufen") ||
+    m.includes("server erreicht")
+  );
+}
+
 async function sendMessage(options = null) {
   if ((!activeCascadeId && !activeDraftSession) || isSendingMessage) return;
 
@@ -143,7 +195,13 @@ async function sendMessage(options = null) {
     ? opts.overrideText.trim()
     : (inputEl ? inputEl.value.trim() : "");
 
-  if (!preserveDraft && typeof pendingAttachments !== "undefined" && pendingAttachments.some(a => a.uploading)) {
+  if (
+    !preserveDraft &&
+    (
+      (typeof pendingImages !== "undefined" && pendingImages.some(i => i.uploading)) ||
+      (typeof pendingAttachments !== "undefined" && pendingAttachments.some(a => a.uploading))
+    )
+  ) {
     if (typeof showToast === "function") showToast(typeof t === "function" ? t("附件正在上传，请稍候…") : "附件正在上传，请稍候…");
     return;
   }
@@ -165,11 +223,12 @@ async function sendMessage(options = null) {
       window.V233?.openBtwModal?.({ parentCascadeId: activeCascadeId });
       return;
     }
-    const mediaPayload = imagesToSend.map(img => ({
-      inlineData: img.base64Data,
-      mimeType: img.mimeType || "image/jpeg"
-    }));
-    const attachmentPayload = attachmentsToSend.map(a => ({ id: a.id }));
+    const { mediaPayload, mediaAttachmentIds, attachmentRefs } = partitionMediaAndAttachmentsForSend(
+      imagesToSend,
+      attachmentsToSend,
+      { forBtw: true }
+    );
+    const btwClientMsgId = "web-btw-" + Date.now() + "-" + Math.random().toString(36).slice(2, 8);
     window.Phase3?.closeExpandedComposer?.();
     pendingImages = [];
     if (typeof pendingAttachments !== "undefined") pendingAttachments = [];
@@ -183,8 +242,10 @@ async function sendMessage(options = null) {
       parentCascadeId: activeCascadeId,
       question: q,
       media: mediaPayload,
-      attachments: attachmentPayload,
+      mediaAttachmentIds,
+      attachments: attachmentRefs,
       contextItems: ctxItems,
+      clientMessageId: btwClientMsgId,
     });
     if (!ok) {
       inputEl.value = text;
@@ -313,7 +374,14 @@ async function sendMessage(options = null) {
           : null;
         await sendUserCascadeMessageWithCloudFallback(sendPayload, cloudDraft);
         if (draftScopeKey) {
-          window.MgyDraftsSync?.markSentLocal?.(draftScopeKey);
+          const submittedAttIds = [
+            ...mediaAttachmentIds,
+            ...attachmentRefs.map((ref) => (typeof ref === "string" ? ref : ref?.id)).filter(Boolean),
+          ];
+          window.MgyDraftsSync?.markSentLocal?.(draftScopeKey, {
+            text: effectiveText,
+            attachmentIds: submittedAttIds,
+          });
         }
       } else if (draftScopeKey) {
         // Plain-text /gateway/cascade/new does not pass through SendUserCascadeMessage;
@@ -424,6 +492,26 @@ async function sendMessage(options = null) {
     if (typeof renderDraftConflictBanner === "function") renderDraftConflictBanner("");
   }
 
+  const sentSlashes = [...slashSelected];
+  const effectiveText = text || (attachmentsToSend.length > 0 && !imagesToSend.length ? (typeof t === "function" ? t("请查收附件") : "请查收附件") : "");
+  const items = buildSendItems(effectiveText, sentSlashes);
+  const ctxItems = preserveDraft ? [] : (window.Phase3?.consumeContextItems?.() || []);
+  const displayText = slashDisplayText(text, sentSlashes);
+  const { mediaPayload, mediaAttachmentIds, attachmentRefs } = partitionMediaAndAttachmentsForSend(imagesToSend, attachmentsToSend);
+  const submittedAttIds = [
+    ...mediaAttachmentIds,
+    ...attachmentRefs.map((ref) => (typeof ref === "string" ? ref : ref?.id)).filter(Boolean),
+  ];
+  // Capture cloud-draft send descriptor BEFORE markSentLocal() clears the local draft entry.
+  const cloudDraftDesc = (!preserveDraft && sentSlashes.length === 0 && targetConvScope)
+    ? window.MgyDraftsSync?.getCloudDraftSendDescriptor?.(targetConvScope, {
+        text: effectiveText,
+        mediaAttachmentIds,
+        attachmentRefs,
+        hasInlineImages: mediaPayload.length > 0,
+      })
+    : null;
+
   if (!preserveDraft && inputEl) {
     inputEl.value = "";
     inputEl.style.height = "auto";
@@ -431,22 +519,18 @@ async function sendMessage(options = null) {
     if (window.MgyDraftsSync && targetConvScope) {
       // Gateway's SendUserCascadeMessage emits authoritative MarkDraftSent tombstone;
       // clear locally immediately without racing a duplicate PUT clear.
-      window.MgyDraftsSync.markSentLocal(targetConvScope);
+      window.MgyDraftsSync.markSentLocal(targetConvScope, {
+        text: effectiveText,
+        attachmentIds: submittedAttIds,
+      });
     } else {
       DraftManager.clear(activeCascadeId);
     }
   }
+  if (!preserveDraft) clearSelectedSlash();
   currentCanProceed = false;
   updateProceedButton(false);
   updateContinueButton(false);
-
-  const sentSlashes = [...slashSelected];
-  const effectiveText = text || (attachmentsToSend.length > 0 && !imagesToSend.length ? "请查收附件" : "");
-  const items = buildSendItems(effectiveText, sentSlashes);
-  const ctxItems = preserveDraft ? [] : (window.Phase3?.consumeContextItems?.() || []);
-  const displayText = slashDisplayText(text, sentSlashes);
-  if (!preserveDraft) clearSelectedSlash();
-  const { mediaPayload, mediaAttachmentIds, attachmentRefs } = partitionMediaAndAttachmentsForSend(imagesToSend, attachmentsToSend);
 
   if (shouldQueue) {
     // Enqueue message while agent/background work is active or earlier messages are already queued
@@ -480,18 +564,6 @@ async function sendMessage(options = null) {
       if (attachmentRefs.length > 0) {
         payload.attachments = attachmentRefs;
       }
-      const cloudDraft = (!preserveDraft && sentSlashes.length === 0 && targetConvScope)
-        ? window.MgyDraftsSync?.getCloudDraftSendDescriptor?.(targetConvScope, {
-            text: effectiveText,
-            mediaAttachmentIds,
-            attachmentRefs,
-            hasInlineImages: mediaPayload.length > 0,
-          })
-        : null;
-      const isTimeoutErr = (e) => {
-        const m = String(e?.message || e || "").toLowerCase();
-        return m.includes("超时") || m.includes("timeout") || m.includes("timed out") || m.includes("送达服务器");
-      };
       const sendHeaders = { "X-Client-Message-Id": queueClientMsgId };
       if (typeof LocalQueueManager !== "undefined" && typeof LocalQueueManager.isManagedQueueEnabled === "function" && LocalQueueManager.isManagedQueueEnabled()) {
         sendHeaders["X-Mgy-Queue-Aware"] = "1";
@@ -501,17 +573,17 @@ async function sendMessage(options = null) {
         return;
       }
       try {
-        await sendUserCascadeMessageWithCloudFallback(payload, cloudDraft, sendHeaders, rpcOpts);
+        await sendUserCascadeMessageWithCloudFallback(payload, cloudDraftDesc, sendHeaders, rpcOpts);
       } catch (firstErr) {
         if (LocalQueueManager.isCancelled(queueClientMsgId) || firstErr?.name === "AbortError") {
           return;
         }
-        if (isTimeoutErr(firstErr)) throw firstErr;
+        if (isSendTimeoutOrDispatchedError(firstErr)) throw firstErr;
         await new Promise(resolve => setTimeout(resolve, 800));
         if (LocalQueueManager.isCancelled(queueClientMsgId)) {
           return;
         }
-        await sendUserCascadeMessageWithCloudFallback(payload, cloudDraft, sendHeaders, rpcOpts);
+        await sendUserCascadeMessageWithCloudFallback(payload, cloudDraftDesc, sendHeaders, rpcOpts);
       }
       if (!LocalQueueManager.isCancelled(queueClientMsgId)) {
         LocalQueueManager.markDelivered(queueClientMsgId);
@@ -522,8 +594,7 @@ async function sendMessage(options = null) {
         return;
       }
       console.warn("[Queue] SendUserCascadeMessage with WHEN_IDLE failed:", err);
-      const msg = String(err?.message || err || "").toLowerCase();
-      const timedOut = msg.includes("超时") || msg.includes("timeout") || msg.includes("timed out") || msg.includes("送达服务器");
+      const timedOut = isSendTimeoutOrDispatchedError(err);
       if (timedOut) {
         LocalQueueManager.markConfirming(queueClientMsgId);
       } else {
@@ -675,16 +746,8 @@ async function sendMessage(options = null) {
     if (attachmentRefs.length > 0) {
       payload.attachments = attachmentRefs;
     }
-    const cloudDraft = (!preserveDraft && sentSlashes.length === 0 && targetConvScope)
-      ? window.MgyDraftsSync?.getCloudDraftSendDescriptor?.(targetConvScope, {
-          text: effectiveText,
-          mediaAttachmentIds,
-          attachmentRefs,
-          hasInlineImages: mediaPayload.length > 0,
-        })
-      : null;
 
-    await sendUserCascadeMessageWithCloudFallback(payload, cloudDraft, { "X-Client-Message-Id": clientMsgId });
+    await sendUserCascadeMessageWithCloudFallback(payload, cloudDraftDesc, { "X-Client-Message-Id": clientMsgId });
     if (targetCascadeForOptimistic && typeof window.updatePendingOptimisticDeliveryStatus === "function") {
       window.updatePendingOptimisticDeliveryStatus(targetCascadeForOptimistic, tempId, "delivered");
     }
@@ -695,8 +758,7 @@ async function sendMessage(options = null) {
     }
   } catch (err) {
     clearPostSendStopGuard();
-    const errMsg = String(err?.message || err || "").toLowerCase();
-    const isTimeoutOrDispatched = errMsg.includes("超时") || errMsg.includes("逾時") || errMsg.includes("timeout") || errMsg.includes("timed out") || errMsg.includes("送达服务器") || errMsg.includes("送達伺服器") || errMsg.includes("タイムアウト");
+    const isTimeoutOrDispatched = isSendTimeoutOrDispatchedError(err);
     if (isTimeoutOrDispatched) {
       if (targetCascadeForOptimistic && typeof window.updatePendingOptimisticDeliveryStatus === "function") {
         window.updatePendingOptimisticDeliveryStatus(targetCascadeForOptimistic, tempId, "confirming");
@@ -1093,7 +1155,7 @@ async function openMarkdownViewer(uri, title) {
       const rawErrMsg = String(err && err.message ? err.message : err || "");
       const exceededPreview =
         (err && err.status === 413) ||
-        /exceeds .*preview limit|exceeds .*limit|超过.*上限|超過.*上限|上限.*超|sınırını aşıyor|\b413\b/i.test(rawErrMsg);
+        /exceeds .*preview limit|exceeds .*limit|超过.*上限|超過.*上限|上限.*超|sınırını aşıyor|vượt quá giới hạn|미리보기 한도|한도를 초과|excede o limite|ultrapassa o limite|превышает лимит|supera el límite|excede el límite|überschreitet das .*limit|\b413\b/i.test(rawErrMsg);
       if (errText) {
         if (exceededPreview && currentViewerUri) {
           const _t = (s) => (typeof t === "function" ? t(s) : s);
@@ -1525,6 +1587,7 @@ function startDraftSession(sessionInfo) {
   activeDraftSession = nextSession;
   activeCascadeId = null;
   hasUserManuallySelectedModel = false;
+  hasResolvedSessionModel = false;
   if (typeof getFavoriteModel === "function") {
     activeModel = getFavoriteModel(1);
     try { localStorage.setItem("agy_active_model", activeModel); } catch (_) {}

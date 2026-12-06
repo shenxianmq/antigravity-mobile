@@ -11,6 +11,7 @@ import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.Response
+import java.util.Locale
 
 enum class ErrorCategory(val code: String) {
     GATEWAY_OFFLINE("gateway_offline"),
@@ -87,7 +88,86 @@ data class DiagnosticHopResult(
     val latencyMs: Int? = null
 )
 
+/**
+ * Typed exception raised when an HTTP gateway request times out or hits a transient 502/504/524 edge timeout.
+ */
+class GatewayTimeoutException(
+    val statusCode: Int? = null,
+    message: String,
+    cause: Throwable? = null
+) : RuntimeException(message, cause)
+
+/**
+ * Typed exception preserving the HTTP status code (e.g., 409 conflict) alongside the user-facing error message.
+ */
+class HttpStatusException(
+    val statusCode: Int,
+    message: String,
+    val mgyErrorCode: String? = null
+) : RuntimeException(message)
+
 object ErrorDiagnostics {
+    fun isTimeoutStatusCode(statusCode: Int): Boolean =
+        statusCode == 502 || statusCode == 504 || statusCode == 524
+
+    fun isTimeoutOrDispatchedError(err: Throwable?): Boolean {
+        if (err == null) return false
+        var cur: Throwable? = err
+        var depth = 0
+        while (cur != null && depth < 6) {
+            if (cur is GatewayTimeoutException || cur is java.net.SocketTimeoutException) {
+                return true
+            }
+            cur = cur.cause
+            depth++
+        }
+        return isTimeoutOrDispatchedMessage(err.message.orEmpty())
+    }
+
+    fun isTimeoutOrDispatchedMessage(msg: String): Boolean {
+        if (msg.isBlank()) return false
+        val lower = msg.lowercase()
+        return msg.contains("超时") ||
+            msg.contains("逾時") ||
+            msg.contains("送达服务器") ||
+            msg.contains("送達伺服器") ||
+            msg.contains("タイムアウト") ||
+            msg.contains("サーバーに届きました") ||
+            msg.contains("시간 초과") ||
+            msg.contains("시간이 초과") ||
+            msg.contains("서버에 도달") ||
+            lower.contains("timed out") ||
+            lower.contains("timeout") ||
+            lower.contains("reached the server") ||
+            lower.contains("tempo limite") ||
+            lower.contains("tempo esgotado") ||
+            lower.contains("resposta expirou") ||
+            lower.contains("chegou ao servidor") ||
+            lower.contains("enviada ao servidor") ||
+            lower.contains("서버에 전달") ||
+            lower.contains("zaman aşımı") ||
+            lower.contains("zaman aşımına") ||
+            lower.contains("zaman asimi") ||
+            lower.contains("sunucuya ulaştı") ||
+            lower.contains("quá thời gian") ||
+            lower.contains("hết thời gian") ||
+            lower.contains("đã gửi tới máy chủ") ||
+            lower.contains("đã đến máy chủ") ||
+            lower.contains("đã tới máy chủ") ||
+            lower.contains("тайм-аут") ||
+            lower.contains("таймаут") ||
+            lower.contains("истекло время ожидания") ||
+            lower.contains("время ожидания истекло") ||
+            lower.contains("дошла до сервера") ||
+            lower.contains("доставлена на сервер") ||
+            lower.contains("доставлено на сервер") ||
+            lower.contains("tiempo de espera") ||
+            lower.contains("tiempo agotado") ||
+            lower.contains("llegó al servidor") ||
+            lower.contains("alcanzó el servidor") ||
+            lower.contains("zeitüberschreitung") ||
+            lower.contains("hat den server erreicht")
+    }
     private val lenientJson = Json { ignoreUnknownKeys = true; isLenient = true }
 
     private data class UpstreamLaunchHint(
@@ -128,6 +208,64 @@ object ErrorDiagnostics {
         Regex("""(?i)status(?:Code)?[=:\s]+(\d{3})""")
     )
 
+    private val cockpitSwitchErrorCodes = setOf(
+        "cockpit_required",
+        "desktop_still_running",
+        "non_interactive_session",
+        "gui_session_unavailable",
+        "desktop_app_not_found",
+        "desktop_unsupported_os",
+        "account_verify_mismatch",
+        "keychain_write_failed",
+        "oauth_unavailable",
+        "cockpit_ws_unavailable",
+        "account_not_found",
+        "switch_failed"
+    )
+
+    private val infraErrorCodes = setOf(
+        "upstream_not_connected",
+        "gateway_offline",
+        "relay_capacity_full",
+        "gateway_unreachable",
+        "tunnel_busy",
+        "upstream_rate_limited",
+        "upstream_auth_expired",
+        "upstream_proxy_error",
+        "invalid_inner_request",
+        "e2ee_replay_required",
+        "e2ee_replay_invalid_id",
+        "e2ee_decrypt_failed",
+        "unknown_e2ee_device",
+        "e2ee_required",
+        "invalid_auth"
+    )
+
+    fun isCockpitSwitchErrorCode(code: String?): Boolean {
+        val normalized = code?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        return normalized.isNotEmpty() && normalized in cockpitSwitchErrorCodes
+    }
+
+    /**
+     * Removes a leading `"<title>:"` / `"<title>："` prefix when the surrounding AlertDialog
+     * already displays [actionTitle] as its title.
+     */
+    fun stripDuplicateActionPrefix(message: String, actionTitle: String): String {
+        val trimmed = message.trim()
+        val title = actionTitle.trim()
+        if (trimmed.isEmpty() || title.isEmpty()) return trimmed
+        if (trimmed.length <= title.length || !trimmed.startsWith(title, ignoreCase = true)) {
+            return trimmed
+        }
+        val sepIdx = title.length
+        val sep = trimmed[sepIdx]
+        if (sep == ':' || sep == '：') {
+            val remainder = trimmed.substring(sepIdx + 1).trim()
+            if (remainder.isNotEmpty()) return remainder
+        }
+        return trimmed
+    }
+
     private val knownErrorCodes = listOf(
         "upstream_not_connected",
         "gateway_offline",
@@ -159,14 +297,26 @@ object ErrorDiagnostics {
         "marketplace_disabled_by_admin",
         "marketplace_disabled",
         "admin_policy_blocked",
-        "file_access_restricted"
+        "file_access_restricted",
+        "cockpit_required",
+        "desktop_still_running",
+        "non_interactive_session",
+        "gui_session_unavailable",
+        "desktop_app_not_found",
+        "desktop_unsupported_os",
+        "account_verify_mismatch",
+        "keychain_write_failed",
+        "oauth_unavailable",
+        "cockpit_ws_unavailable",
+        "account_not_found",
+        "switch_failed"
     )
 
     /**
      * Reads `X-Mgy-Error` header and peeks up to 2 KiB of the response body without consuming it.
      */
     fun extractResponseSummary(response: Response): Pair<String?, String> {
-        val headerCode = response.header("X-Mgy-Error")?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+        val headerCode = response.header("X-Mgy-Error")?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() }
         val rawBody = try {
             response.peekBody(2048L).string().trim()
         } catch (_: Exception) {
@@ -181,14 +331,14 @@ object ErrorDiagnostics {
                 val errVal = obj["error"]?.jsonPrimitive?.contentOrNull?.trim()
                 val msgVal = obj["message"]?.jsonPrimitive?.contentOrNull?.trim()
                 val reasonVal = obj["reason"]?.jsonPrimitive?.contentOrNull?.trim()
-                if (!codeVal.isNullOrEmpty()) codeFromJson = codeVal.lowercase()
+                if (!codeVal.isNullOrEmpty()) codeFromJson = codeVal.lowercase(Locale.ROOT)
                 if (!msgVal.isNullOrEmpty()) {
                     msgFromJson = msgVal
                 } else if (!errVal.isNullOrEmpty()) {
                     msgFromJson = errVal
                 }
                 if (codeFromJson == null && !errVal.isNullOrEmpty() && errVal.length <= 48 && !errVal.contains(' ')) {
-                    codeFromJson = errVal.lowercase()
+                    codeFromJson = errVal.lowercase(Locale.ROOT)
                 }
                 if (!reasonVal.isNullOrEmpty() && msgFromJson != null && !msgFromJson.contains(reasonVal, ignoreCase = true)) {
                     msgFromJson = "$msgFromJson ($reasonVal)"
@@ -219,6 +369,19 @@ object ErrorDiagnostics {
             else -> ""
         }
         return when {
+            isCockpitSwitchErrorCode(mgyCode) &&
+                detail.isNotBlank() &&
+                !detail.equals("HTTP ${response.code}", ignoreCase = true) -> {
+                if (!actionPrefix.isNullOrBlank()) {
+                    if (detail.startsWith(actionPrefix, ignoreCase = true)) {
+                        detail
+                    } else {
+                        "$actionPrefix: $detail"
+                    }
+                } else {
+                    detail
+                }
+            }
             guide.category == ErrorCategory.UPSTREAM_NOT_CONNECTED ||
                 guide.category == ErrorCategory.TUNNEL_OFFLINE -> {
                 val reasonTag = when {
@@ -262,6 +425,29 @@ object ErrorDiagnostics {
         }
     }
 
+    /**
+     * Formats non-2xx responses from `/api/v1/cockpit/switch` without prepending the dialog title
+     * (`"切换账号失败".loc`) and without letting heuristic 500/TLS/network classifiers overwrite the
+     * gateway's already-localized actionable `error` detail.
+     */
+    fun formatCockpitSwitchError(response: Response): String {
+        val (mgyCode, detail) = extractResponseSummary(response)
+        val hasActionableDetail = detail.isNotBlank() && !detail.equals("HTTP ${response.code}", ignoreCase = true)
+        val isStructuredSwitchError = isCockpitSwitchErrorCode(mgyCode) ||
+            (response.code in setOf(400, 409, 500) &&
+                !mgyCode.isNullOrEmpty() &&
+                mgyCode !in infraErrorCodes &&
+                hasActionableDetail)
+        val title = "切换账号失败".loc
+        if (isStructuredSwitchError && hasActionableDetail) {
+            return stripDuplicateActionPrefix(detail, title)
+        }
+        return stripDuplicateActionPrefix(
+            formatHttpResponseError(response, actionPrefix = null),
+            title
+        )
+    }
+
     fun diagnose(message: String, action: String? = null): FriendlyErrorGuide {
         val trimmed = message.trim()
         val hint = lookupUpstreamLaunchHint(trimmed)
@@ -287,10 +473,25 @@ object ErrorDiagnostics {
         canLaunchUpstream: Boolean = false,
         launchTarget: String? = null
     ): FriendlyErrorGuide {
-        val code = (mgyError ?: extractKnownCode(rawMessage)).orEmpty().trim().lowercase()
-        val lower = rawMessage.lowercase()
+        val code = (mgyError ?: extractKnownCode(rawMessage)).orEmpty().trim().lowercase(Locale.ROOT)
+        val lower = rawMessage.lowercase(Locale.ROOT)
         val cleanRaw = sanitizeSnippet(rawMessage)
         val techDetail = buildTechnicalDetail(statusCode, code, action, cleanRaw)
+
+        // 0. Structured Cockpit account-switch errors (gateway already returns localized actionable guidance)
+        if (isCockpitSwitchErrorCode(code)) {
+            return FriendlyErrorGuide(
+                category = ErrorCategory.GENERIC,
+                severity = ErrorSeverity.WARNING,
+                title = "切换账号失败".loc,
+                summary = cleanRaw.ifBlank { "切换账号失败".loc },
+                checks = emptyList(),
+                primaryAction = ErrorSuggestedAction.RETRY,
+                secondaryAction = ErrorSuggestedAction.DISMISS,
+                technicalDetail = techDetail,
+                showsLinkDiagnostics = false
+            )
+        }
 
         // 1. Cloudflare legacy tunnel offline (530 / 1033)
         if (statusCode == 530 || lower.contains("cloudflare 1033") || lower.contains("error code: 1033") || lower.contains("argo tunnel")) {
@@ -323,12 +524,48 @@ object ErrorDiagnostics {
             lower.contains("antigravity 尚未就緒") ||
             lower.contains("desktop antigravity not ready") ||
             lower.contains("antigravity が未起動") ||
+            lower.contains("antigravity chưa sẵn sàng") ||
+            lower.contains("antigravity가 준비되지") ||
+            lower.contains("antigravity não está pronto") ||
+            lower.contains("antigravity на компьютере не готов") ||
+            lower.contains("antigravity не готов") ||
+            lower.contains("antigravity de escritorio no está listo") ||
+            lower.contains("antigravity no está listo") ||
+            lower.contains("desktop-antigravity nicht bereit") ||
+            lower.contains("antigravity nicht bereit") ||
             lower.contains("权限隔离") ||
             lower.contains("權限隔離") ||
             lower.contains("privilege mismatch") ||
             lower.contains("権限不一致") ||
+            lower.contains("uac isolation") ||
+            lower.contains("uac yalıtımı") ||
+            lower.contains("cách ly uac") ||
+            lower.contains("uac 격리") ||
+            lower.contains("isolamento uac") ||
+            lower.contains("конфликт прав") ||
+            lower.contains("повышенными правами") ||
+            lower.contains("изоляция uac") ||
+            lower.contains("diferencia de privilegios") ||
+            lower.contains("privilegios elevados") ||
+            lower.contains("aislamiento uac") ||
+            lower.contains("rechtekonflikt") ||
+            lower.contains("erhöhten rechten") ||
+            lower.contains("uac-isolierung") ||
+            lower.contains("uac-isolation") ||
             lower.contains("等待服务就绪") ||
             lower.contains("等待服務就緒") ||
+            lower.contains("chờ dịch vụ cục bộ sẵn sàng") ||
+            lower.contains("chờ dịch vụ sẵn sàng") ||
+            lower.contains("로컬 서비스 준비를 기다리는") ||
+            lower.contains("서비스가 준비될 때까지") ||
+            lower.contains("aguardando o serviço local ficar pronto") ||
+            lower.contains("aguardando o serviço ficar pronto") ||
+            lower.contains("ожидание готовности локальной службы") ||
+            lower.contains("ожидание готовности сервиса") ||
+            lower.contains("esperando a que su servicio local esté listo") ||
+            lower.contains("esperando servicio") ||
+            lower.contains("der lokale dienst startet noch") ||
+            lower.contains("wartet auf dienst") ||
             lower.contains("antigravity upstream not connected") ||
             lower.contains("language_server is not connected") ||
             lower.contains("language_server not connected")
@@ -340,7 +577,22 @@ object ErrorDiagnostics {
                     lower.contains("权限隔离") ||
                     lower.contains("權限隔離") ||
                     lower.contains("privilege mismatch") ||
-                    lower.contains("権限不一致") -> {
+                    lower.contains("権限不一致") ||
+                    lower.contains("uac isolation") ||
+                    lower.contains("uac yalıtımı") ||
+                    lower.contains("cách ly uac") ||
+                    lower.contains("uac 격리") ||
+                    lower.contains("isolamento uac") ||
+                    lower.contains("конфликт прав") ||
+                    lower.contains("повышенными правами") ||
+                    lower.contains("изоляция uac") ||
+                    lower.contains("diferencia de privilegios") ||
+                    lower.contains("privilegios elevados") ||
+                    lower.contains("aislamiento uac") ||
+                    lower.contains("rechtekonflikt") ||
+                    lower.contains("erhöhten rechten") ||
+                    lower.contains("uac-isolierung") ||
+                    lower.contains("uac-isolation") -> {
                     resolvedReason = "ls_access_denied"
                     listOf(
                         "检测到电脑端 Antigravity 与 mgy 运行权限不一致（如管理员权限启动）".loc,
@@ -351,7 +603,19 @@ object ErrorDiagnostics {
                 reason == "ls_not_ready" ||
                     lower.contains("ls_not_ready") ||
                     lower.contains("等待服务就绪") ||
-                    lower.contains("等待服務就緒") -> {
+                    lower.contains("等待服務就緒") ||
+                    lower.contains("chờ dịch vụ cục bộ sẵn sàng") ||
+                    lower.contains("chờ dịch vụ sẵn sàng") ||
+                    lower.contains("로컬 서비스 준비를 기다리는") ||
+                    lower.contains("서비스가 준비될 때까지") ||
+                    lower.contains("aguardando o serviço local ficar pronto") ||
+                    lower.contains("aguardando o serviço ficar pronto") ||
+                    lower.contains("ожидание готовности локальной службы") ||
+                    lower.contains("ожидание готовности сервиса") ||
+                    lower.contains("esperando a que su servicio local esté listo") ||
+                    lower.contains("esperando servicio") ||
+                    lower.contains("der lokale dienst startet noch") ||
+                    lower.contains("wartet auf dienst") -> {
                     resolvedReason = "ls_not_ready"
                     listOf(
                         "已检测到电脑端 Antigravity 进程，服务仍在初始化中".loc,
@@ -645,15 +909,21 @@ object ErrorDiagnostics {
         }
 
         // 10. Payload too large (413)
+        val mentions64MB = lower.contains("64mb") ||
+            lower.contains("64 mb") ||
+            lower.contains("64 мб") ||
+            lower.contains("64-mb")
+        val mentionsRelay = lower.contains("relay") ||
+            lower.contains("中继") ||
+            lower.contains("中繼") ||
+            lower.contains("リレー") ||
+            lower.contains("röle") ||
+            lower.contains("chuyển tiếp") ||
+            lower.contains("릴레이") ||
+            lower.contains("ретранслятор")
         val isRelay64Limit = code == "relay_response_too_large" ||
             lower.contains("relay_response_too_large") ||
-            lower.contains("超过中继 64mb") ||
-            lower.contains("超过中继 64 mb") ||
-            lower.contains("超過中繼 64mb") ||
-            lower.contains("超過中繼 64 mb") ||
-            lower.contains("64mb relay") ||
-            lower.contains("64 mb relay") ||
-            lower.contains("当前通过中继连接，单文件上限 64mb")
+            (mentions64MB && mentionsRelay)
         if (isRelay64Limit) {
             return FriendlyErrorGuide(
                 category = ErrorCategory.PAYLOAD_TOO_LARGE,
@@ -769,13 +1039,39 @@ object ErrorDiagnostics {
         }
 
         // 13. TLS/SSL & local network errors
+        val isCredentialStoreContext = lower.contains("cockpit tools") ||
+            lower.contains("keychain") ||
+            lower.contains("登入憑證") ||
+            lower.contains("系統憑證庫") ||
+            lower.contains("憑證庫") ||
+            lower.contains("憑證管理員") ||
+            lower.contains("憑證管理器") ||
+            lower.contains("хранилище учетных данных") ||
+            lower.contains("хранилище учётных данных") ||
+            lower.contains("almacén de credenciales") ||
+            lower.contains("anmeldeinformationsverwaltung") ||
+            lower.contains("schlüsselbund")
         if (lower.contains("ssl") ||
             lower.contains("tls") ||
             lower.contains("certificate") ||
             lower.contains("handshake") ||
             lower.contains("握手失败") ||
             lower.contains("交握失敗") ||
-            lower.contains("ハンドシェイク")
+            lower.contains("ハンドシェイク") ||
+            lower.contains("el sıkışma") ||
+            lower.contains("bắt tay") ||
+            lower.contains("핸드셰이크") ||
+            lower.contains("рукопожати") ||
+            lower.contains("protocolo de conexión segura") ||
+            lower.contains("证书") ||
+            (lower.contains("憑證") && !isCredentialStoreContext) ||
+            lower.contains("証明書") ||
+            lower.contains("sertifika") ||
+            lower.contains("chứng chỉ") ||
+            lower.contains("인증서") ||
+            lower.contains("certificado") ||
+            lower.contains("сертификат") ||
+            lower.contains("zertifikat")
         ) {
             return FriendlyErrorGuide(
                 category = ErrorCategory.NETWORK_UNAVAILABLE,
@@ -794,7 +1090,8 @@ object ErrorDiagnostics {
             )
         }
 
-        if (lower.contains("timeout") ||
+        if (!lower.contains("cockpit tools") && (
+            lower.contains("timeout") ||
             lower.contains("timed out") ||
             lower.contains("failed to connect") ||
             lower.contains("unable to resolve host") ||
@@ -814,10 +1111,57 @@ object ErrorDiagnostics {
             lower.contains("無法連線") ||
             lower.contains("超时") ||
             lower.contains("逾時") ||
+            lower.contains("離線") ||
             lower.contains("タイムアウト") ||
+            lower.contains("オフライン") ||
             lower.contains("接続に失敗") ||
-            lower.contains("ネットワーク接続が中断")
-        ) {
+            lower.contains("接続できません") ||
+            lower.contains("ネットワーク接続が中断") ||
+            lower.contains("zaman aşımı") ||
+            lower.contains("zaman aşımına") ||
+            lower.contains("çevrimdışı") ||
+            lower.contains("bağlanılamadı") ||
+            lower.contains("ağ bağlantısı kesildi") ||
+            lower.contains("hết thời gian") ||
+            lower.contains("quá thời gian") ||
+            lower.contains("ngoại tuyến") ||
+            lower.contains("không thể kết nối") ||
+            lower.contains("kết nối mạng") ||
+            lower.contains("시간 초과") ||
+            lower.contains("시간이 초과") ||
+            lower.contains("오프라인") ||
+            lower.contains("연결할 수 없") ||
+            lower.contains("연결 실패") ||
+            lower.contains("네트워크 연결") ||
+            lower.contains("tempo esgotado") ||
+            lower.contains("tempo limite") ||
+            lower.contains("sem conexão") ||
+            lower.contains("não foi possível conectar") ||
+            lower.contains("falha na conexão") ||
+            lower.contains("conexão de rede interrompida") ||
+            lower.contains("тайм-аут") ||
+            lower.contains("таймаут") ||
+            lower.contains("истекло время ожидания") ||
+            lower.contains("время ожидания истекло") ||
+            lower.contains("не в сети") ||
+            lower.contains("нет сети") ||
+            lower.contains("ошибка сети") ||
+            lower.contains("не удалось подключиться") ||
+            lower.contains("сетевое соединение прервано") ||
+            lower.contains("tiempo de espera") ||
+            lower.contains("tiempo agotado") ||
+            lower.contains("sin conexión") ||
+            lower.contains("sin red") ||
+            lower.contains("error de red") ||
+            lower.contains("no se puede conectar") ||
+            lower.contains("conexión de red interrumpida") ||
+            lower.contains("zeitüberschreitung") ||
+            lower.contains("kein netzwerk") ||
+            lower.contains("netzwerkfehler") ||
+            lower.contains("keine verbindung") ||
+            lower.contains("netzwerkverbindung unterbrochen") ||
+            lower.contains("offline")
+        )) {
             return FriendlyErrorGuide(
                 category = ErrorCategory.NETWORK_UNAVAILABLE,
                 severity = ErrorSeverity.CRITICAL,
@@ -1108,7 +1452,7 @@ object ErrorDiagnostics {
     }
 
     private fun extractKnownCode(text: String): String? {
-        val lower = text.lowercase()
+        val lower = text.lowercase(Locale.ROOT)
         return knownErrorCodes.firstOrNull { lower.contains(it) }
     }
 

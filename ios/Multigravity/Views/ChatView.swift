@@ -29,8 +29,8 @@ public struct ChatView: View {
     @State var showSendQueuedNowConfirmAlert = false
     @State var queuedItemToSendNow: QueuedMessageItem? = nil
     @State var pendingSendAllMergedConfirm = false
-    @ObservedObject var audioRecorder = AudioRecorderManager.shared
-    @ObservedObject var voiceCall = VoiceCallManager.shared
+    let audioRecorder = AudioRecorderManager.shared
+    let voiceCall = VoiceCallManager.shared
     @State var dictationManager = AudioDictationManager()
     @State var narrationPlayer = NarrationAudioPlayer()
     @State var showVoiceTroubleshootBubble = false
@@ -47,6 +47,7 @@ public struct ChatView: View {
     @State var showErrorTroubleshootSheet = false
     @State var showWorkflowTemplateSheet = false
     @State var showDraftWorkspaceSwitcher = false
+    @State var showSettingsSheet = false
     @State var showAutoPermissionConfirm = false
     @State var showStopTaskConfirmAlert = false
     @State var workflowSheetStartInEditMode = false
@@ -65,6 +66,7 @@ public struct ChatView: View {
     @State var jumpTransitionDimmed: Bool = false
     @State var activeTurnJumpTask: Task<Void, Never>? = nil
     @State var chatAreaHeight: CGFloat = 0
+    @State var swarmBannerHeight: CGFloat = 0
     @State var inputBarRowWidth: CGFloat = 0
     @State var outerBottomSafeArea: CGFloat = 0
     @State var isDockedKeyboardVisible: Bool = false
@@ -80,6 +82,7 @@ public struct ChatView: View {
     let sessionStore: ChatSessionStore
     let sessionKey: String
     let restoredFromSessionStore: Bool
+    let linkMonitor: ConversationEventsClient?
     let initialLaunchAction: HomeScreenQuickAction.ChatLaunchAction?
     let onConsumeLaunchAction: (() -> Void)?
     @State var initialLoadCompletedTick: Int = 0
@@ -93,6 +96,8 @@ public struct ChatView: View {
     @State var shownModelTipThisVisit = false
     @State var showModelLongPressTip = false
     @State var modelLongPressTipTask: Task<Void, Never>? = nil
+    @State var showFavoriteModelsTip = false
+    @State var favoriteModelsTipTask: Task<Void, Never>? = nil
     @State var showToolsPermissionTip = false
     @State var toolsPermissionTipTask: Task<Void, Never>? = nil
     @State var copyToastMessage: String? = nil
@@ -106,6 +111,7 @@ public struct ChatView: View {
         conversation: ConversationItem,
         isNewConversation: Bool = false,
         sessionStore: ChatSessionStore? = nil,
+        linkMonitor: ConversationEventsClient? = nil,
         initialLaunchAction: HomeScreenQuickAction.ChatLaunchAction? = nil,
         onConsumeLaunchAction: (() -> Void)? = nil
     ) {
@@ -123,6 +129,7 @@ public struct ChatView: View {
         _entryIsUnread = State(initialValue: resolvedIsUnread)
         self.sessionStore = resolvedStore
         self.sessionKey = conversation.id
+        self.linkMonitor = linkMonitor
         self.initialLaunchAction = initialLaunchAction
         self.onConsumeLaunchAction = onConsumeLaunchAction
 
@@ -219,7 +226,7 @@ public struct ChatView: View {
         return false
     }
     
-    public init(draftSession: LocalDraftSession, sessionStore: ChatSessionStore? = nil) {
+    public init(draftSession: LocalDraftSession, sessionStore: ChatSessionStore? = nil, linkMonitor: ConversationEventsClient? = nil) {
         let resolvedStore = sessionStore ?? ChatSessionStore.shared
         self.initialConversation = nil
         self.initialStatus = nil
@@ -227,6 +234,7 @@ public struct ChatView: View {
         _entryIsUnread = State(initialValue: false)
         self.sessionStore = resolvedStore
         self.sessionKey = draftSession.id
+        self.linkMonitor = linkMonitor
         self.initialLaunchAction = nil
         self.onConsumeLaunchAction = nil
         if let retained = resolvedStore.peek(sessionKey: draftSession.id) {
@@ -251,7 +259,7 @@ public struct ChatView: View {
         }
     }
     
-    public init(draftProject: ProjectItem, sessionStore: ChatSessionStore? = nil) {
+    public init(draftProject: ProjectItem, sessionStore: ChatSessionStore? = nil, linkMonitor: ConversationEventsClient? = nil) {
         let resolvedStore = sessionStore ?? ChatSessionStore.shared
         self.initialConversation = nil
         self.initialStatus = nil
@@ -260,6 +268,7 @@ public struct ChatView: View {
         self.sessionStore = resolvedStore
         self.sessionKey = ""
         self.restoredFromSessionStore = false
+        self.linkMonitor = linkMonitor
         self.initialLaunchAction = nil
         self.onConsumeLaunchAction = nil
         self.shouldAutoFocus = true
@@ -293,6 +302,14 @@ public struct ChatView: View {
             && (!viewModel.runningTasks.isEmpty || viewModel.subagents.contains(where: \.isRunning))
     }
 
+    var floatingActivityHubTopInset: CGFloat {
+        guard let brief = viewModel.swarmBrief, brief.active else { return 0 }
+        if swarmBannerHeight > 1 {
+            return swarmBannerHeight
+        }
+        return brief.phase.isEmpty ? 61 : 80
+    }
+
     @ViewBuilder
     private var rootChatLayout: some View {
         ZStack(alignment: .top) {
@@ -315,6 +332,13 @@ public struct ChatView: View {
                             }
                             .padding(.horizontal, 16)
                             .padding(.vertical, 6)
+                            .onGeometryChange(for: CGFloat.self) { proxy in
+                                proxy.size.height.rounded()
+                            } action: { newHeight in
+                                if newHeight > 0, abs(swarmBannerHeight - newHeight) > 0.5 {
+                                    swarmBannerHeight = newHeight
+                                }
+                            }
                             .zIndex(2)
                         }
                         contentArea
@@ -337,8 +361,13 @@ public struct ChatView: View {
                 .overlay(alignment: .topTrailing) {
                     if AppSettings.shared.useFloatingOverviewHub {
                         floatingActivityHub
-                            .padding(.top, viewModel.swarmBrief?.active == true ? 46 : 0)
+                            .padding(.top, floatingActivityHubTopInset)
                             .zIndex(isOverviewHubExpanded ? 60 : 45)
+                    }
+                }
+                .onChange(of: viewModel.swarmBrief?.active == true) { _, isActive in
+                    if !isActive && swarmBannerHeight != 0 {
+                        swarmBannerHeight = 0
                     }
                 }
                 .onChange(of: isInputExpanded) { _, expanded in
@@ -420,32 +449,7 @@ public struct ChatView: View {
                         isInputFocused = true
                     }
                 )
-                if showModelLongPressTip && !modelPickerState.isPresented && modelPickerState.anchorRect.width > 0 {
-                    let containerW = modelPickerState.containerSize.width > 0 ? modelPickerState.containerSize.width : 390
-                    let anchor = modelPickerState.anchorRect
-                    if anchor.minX >= -4 && anchor.maxX <= containerW + 4 {
-                        let maxBubbleW = min(280, max(180, containerW - 24))
-                        let anchorX = max(12, min(anchor.minX, max(12, containerW - maxBubbleW - 12)))
-                        let arrowInset = max(10, min(anchor.midX - anchorX - 3.5, maxBubbleW - 24))
-                        let bubbleY = max(12, anchor.minY - 38)
-                        DiscoveryTooltipBubbleView(
-                            icon: "hand.tap.fill",
-                            text: String(localized: "长按上滑可切换更多模型"),
-                            arrowEdge: .bottom,
-                            arrowHorizontalAlignment: .leading,
-                            arrowHorizontalInset: arrowInset,
-                            maxWidth: maxBubbleW,
-                            onDismiss: dismissModelLongPressTip
-                        )
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                        .offset(x: anchorX, y: bubbleY)
-                        .transition(.asymmetric(
-                            insertion: .scale(scale: 0.88, anchor: .bottomLeading).combined(with: .opacity),
-                            removal: .opacity
-                        ))
-                        .zIndex(450)
-                    }
-                }
+                modelChipDiscoveryTooltipOverlay
             }
             .overlay(alignment: .topTrailing) {
                 if showToolsPermissionTip {
@@ -965,38 +969,108 @@ public struct ChatView: View {
     }
 
     @ViewBuilder
+    private var modelChipDiscoveryTooltipOverlay: some View {
+        if (showModelLongPressTip || showFavoriteModelsTip),
+           !modelPickerState.isPresented,
+           modelPickerState.anchorRect.width > 0 {
+            let containerW: CGFloat = modelPickerState.containerSize.width > 0 ? modelPickerState.containerSize.width : 390
+            let anchor = modelPickerState.anchorRect
+            if anchor.minX >= -4 && anchor.maxX <= containerW + 4 {
+                let isLongPress = showModelLongPressTip
+                let maxBubbleW: CGFloat = min(280, max(180, containerW - 24))
+                let maxAnchorX: CGFloat = max(12, containerW - maxBubbleW - 12)
+                let anchorX: CGFloat = max(12, min(anchor.minX, maxAnchorX))
+                let rawArrowInset: CGFloat = anchor.midX - anchorX - 3.5
+                let arrowInset: CGFloat = max(10, min(rawArrowInset, maxBubbleW - 24))
+                let bubbleY: CGFloat = max(12, anchor.minY - 38)
+                let tipIcon = isLongPress ? "hand.tap.fill" : "slider.horizontal.3"
+                let tipText = isLongPress
+                    ? String(localized: "长按上滑可切换更多模型")
+                    : String(localized: "在设置页可设置常用模型")
+                DiscoveryTooltipBubbleView(
+                    icon: tipIcon,
+                    text: tipText,
+                    arrowEdge: .bottom,
+                    arrowHorizontalAlignment: .leading,
+                    arrowHorizontalInset: arrowInset,
+                    maxWidth: maxBubbleW,
+                    showTrailingChevron: !isLongPress,
+                    onDismiss: {
+                        if isLongPress {
+                            dismissModelLongPressTip()
+                        } else {
+                            openSettingsFromFavoriteModelsTip()
+                        }
+                    }
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .offset(x: anchorX, y: bubbleY)
+                .transition(.asymmetric(
+                    insertion: .scale(scale: 0.88, anchor: .bottomLeading).combined(with: .opacity),
+                    removal: .opacity
+                ))
+                .zIndex(450)
+            }
+        }
+    }
+
+    @ViewBuilder
     private func applyDiscoveryTooltipModifiers<Content: View>(_ content: Content) -> some View {
         content
             .onChange(of: modelPickerState.isPresented) { _, presented in
                 if presented {
                     markModelLongPressTipSeen()
+                    dismissFavoriteModelsTip()
                 }
             }
             .onChange(of: modelPickerState.anchorRect.width > 0) { _, hasAnchor in
                 if hasAnchor {
                     scheduleModelLongPressTipIfNeeded()
+                    scheduleFavoriteModelsTipIfNeeded()
+                }
+            }
+            .onChange(of: ModelCatalogStore.shared.catalog?.isLive ?? false) { _, isLive in
+                if isLive {
+                    scheduleFavoriteModelsTipIfNeeded()
                 }
             }
             .onChange(of: viewModel.suggestedResponses) { _, _ in
                 if hasVisibleSuggestedResponsesNow {
                     dismissModelLongPressTip()
+                    dismissFavoriteModelsTip()
                 } else {
                     scheduleModelLongPressTipIfNeeded()
+                    scheduleFavoriteModelsTipIfNeeded()
                 }
             }
             .onChange(of: viewModel.dismissedPredictedSuggestion) { _, _ in
                 if !hasVisibleSuggestedResponsesNow {
                     scheduleModelLongPressTipIfNeeded()
+                    scheduleFavoriteModelsTipIfNeeded()
                 }
             }
             .onChange(of: viewModel.pendingInteraction == nil) { _, noPending in
                 if noPending {
                     scheduleModelLongPressTipIfNeeded()
+                    scheduleFavoriteModelsTipIfNeeded()
                     scheduleToolsPermissionTipIfNeeded()
                 } else {
                     dismissModelLongPressTip()
+                    dismissFavoriteModelsTip()
                     dismissToolsPermissionTip()
                 }
+            }
+            .onChange(of: showAttachmentSheet) { _, showing in
+                if showing { dismissFavoriteModelsTip() }
+            }
+            .onChange(of: isOverviewHubExpanded) { _, expanded in
+                if expanded { dismissFavoriteModelsTip() }
+            }
+            .onChange(of: isInputExpanded) { _, expanded in
+                if expanded { dismissFavoriteModelsTip() }
+            }
+            .onChange(of: showSettingsSheet) { _, showing in
+                if showing { dismissFavoriteModelsTip() }
             }
     }
 
@@ -1053,6 +1127,7 @@ public struct ChatView: View {
             }) { (item: MarkdownFileViewerData) in
                 renderMarkdownViewer(data: item)
                     .presentationDragIndicator(.visible)
+                    .presentationSizing(.page)
             }
             .sheet(isPresented: isQuickLookPresented) {
                 if let qlURL = viewModel.quickLookURL {
@@ -1150,6 +1225,9 @@ public struct ChatView: View {
                         await viewModel.startBtwAndOpen(question: question, stepIndex: stepIdx)
                     }
                 )
+            }
+            .sheet(isPresented: $showSettingsSheet) {
+                SettingsSheet(linkMonitor: linkMonitor)
             }
             .sheet(isPresented: $showMcpSkillsSheet, onDismiss: {
                 mcpSkillsInitialTabOverride = nil
@@ -1547,6 +1625,7 @@ public struct ChatView: View {
             }
         }
         scheduleModelLongPressTipIfNeeded()
+        scheduleFavoriteModelsTipIfNeeded()
         scheduleToolsPermissionTipIfNeeded()
     }
 
@@ -1626,6 +1705,100 @@ public struct ChatView: View {
         }
     }
 
+    func dismissFavoriteModelsTip() {
+        favoriteModelsTipTask?.cancel()
+        favoriteModelsTipTask = nil
+        guard showFavoriteModelsTip else { return }
+        withAnimation(.easeOut(duration: 0.18)) {
+            showFavoriteModelsTip = false
+        }
+    }
+
+    private func openSettingsFromFavoriteModelsTip() {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        DiscoveryTooltipStore.shared.markFavoriteModelsSettingUsed()
+        dismissFavoriteModelsTip()
+        isInputFocused = false
+        showSettingsSheet = true
+    }
+
+    private func scheduleFavoriteModelsTipIfNeeded() {
+        let catalog = ModelCatalogStore.shared.catalog
+        let hasLiveCatalog = catalog?.isLive == true
+        let isCustomized = catalog?.modelPreferences?.customized == true
+        if isCustomized {
+            DiscoveryTooltipStore.shared.markFavoriteModelsSettingUsed()
+            return
+        }
+        guard !viewModel.isSubagentSession,
+              initialConversation?.isSubagent != true,
+              !AppSettings.shared.isDemoMode,
+              viewModel.pendingInteraction == nil,
+              !modelPickerState.isPresented,
+              !showModelLongPressTip,
+              !showFavoriteModelsTip,
+              !showAttachmentSheet,
+              !isOverviewHubExpanded,
+              !showMcpSkillsSheet,
+              !isInputExpanded,
+              !showSettingsSheet,
+              !hasVisibleSuggestedResponsesNow,
+              DiscoveryTooltipStore.shared.canShowFavoriteModelsTip(
+                hasLiveCatalog: hasLiveCatalog,
+                isCustomized: isCustomized,
+                shownModelTipThisVisit: shownModelTipThisVisit
+              ) else {
+            return
+        }
+        favoriteModelsTipTask?.cancel()
+        favoriteModelsTipTask = Task { @MainActor in
+            // Wait slightly past modelLongPressTip (600ms) and ahead of toolsPermissionTip (950ms) so tips stagger cleanly.
+            try? await Task.sleep(nanoseconds: 720_000_000)
+            let freshCatalog = ModelCatalogStore.shared.catalog
+            let freshLive = freshCatalog?.isLive == true
+            let freshCustomized = freshCatalog?.modelPreferences?.customized == true
+            if freshCustomized {
+                DiscoveryTooltipStore.shared.markFavoriteModelsSettingUsed()
+                return
+            }
+            let containerW = modelPickerState.containerSize.width > 0 ? modelPickerState.containerSize.width : 390
+            let anchor = modelPickerState.anchorRect
+            guard !Task.isCancelled,
+                  isViewAppeared,
+                  !AppSettings.shared.isDemoMode,
+                  viewModel.pendingInteraction == nil,
+                  !modelPickerState.isPresented,
+                  !showModelLongPressTip,
+                  !showAttachmentSheet,
+                  !isOverviewHubExpanded,
+                  !showMcpSkillsSheet,
+                  !isInputExpanded,
+                  !showSettingsSheet,
+                  !hasVisibleSuggestedResponsesNow,
+                  anchor.width > 0,
+                  anchor.minX >= -4,
+                  anchor.maxX <= containerW + 4,
+                  DiscoveryTooltipStore.shared.canShowFavoriteModelsTip(
+                    hasLiveCatalog: freshLive,
+                    isCustomized: freshCustomized,
+                    shownModelTipThisVisit: shownModelTipThisVisit
+                  ) else {
+                return
+            }
+            shownModelTipThisVisit = true
+            DiscoveryTooltipStore.shared.markFavoriteModelsSettingUsed()
+            DiscoveryTooltipStore.shared.markChatTipShownThisSession()
+            withAnimation(.spring(response: 0.38, dampingFraction: 0.75)) {
+                showFavoriteModelsTip = true
+            }
+            try? await Task.sleep(nanoseconds: 5_500_000_000)
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeOut(duration: 0.18)) {
+                showFavoriteModelsTip = false
+            }
+        }
+    }
+
     func markChatToolsPermissionTipSeen() {
         DiscoveryTooltipStore.shared.markChatToolsPermissionUsed()
         dismissToolsPermissionTip()
@@ -1661,6 +1834,7 @@ public struct ChatView: View {
                 return
             }
             DiscoveryTooltipStore.shared.markChatToolsPermissionUsed()
+            DiscoveryTooltipStore.shared.markChatTipShownThisSession()
             withAnimation(.spring(response: 0.36, dampingFraction: 0.78)) {
                 showToolsPermissionTip = true
             }
@@ -1748,6 +1922,9 @@ public struct ChatView: View {
         modelLongPressTipTask?.cancel()
         modelLongPressTipTask = nil
         showModelLongPressTip = false
+        favoriteModelsTipTask?.cancel()
+        favoriteModelsTipTask = nil
+        showFavoriteModelsTip = false
         toolsPermissionTipTask?.cancel()
         toolsPermissionTipTask = nil
         showToolsPermissionTip = false

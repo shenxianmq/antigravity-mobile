@@ -8,6 +8,7 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import com.antigravity.mobile.ui.util.L10n
 import com.antigravity.mobile.ui.util.loc
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -32,6 +33,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -121,6 +123,10 @@ fun QuickActionChips(
     onDismissProceed: (() -> Unit)? = null,
     allowModelLongPressTip: Boolean = true,
     onLongPressTipShown: () -> Unit = {},
+    allowFavoriteModelsTip: Boolean = false,
+    shownModelTipThisVisit: Boolean = false,
+    onFavoriteModelsTipShown: () -> Unit = {},
+    onOpenFavoriteModelSettings: (() -> Unit)? = null,
     showPermissionChip: Boolean = false,
     effectivePermissionMode: String = "strict",
     isPermissionOverridden: Boolean = false,
@@ -147,6 +153,8 @@ fun QuickActionChips(
     var rowViewportWidthDp by remember { mutableStateOf(0.dp) }
     val latestWorkflowTemplates by rememberUpdatedState(workflowTemplates)
     val latestOnLongPressTipShown by rememberUpdatedState(onLongPressTipShown)
+    val latestOnFavoriteModelsTipShown by rememberUpdatedState(onFavoriteModelsTipShown)
+    val latestOnOpenFavoriteModelSettings by rememberUpdatedState(onOpenFavoriteModelSettings)
     val latestEffectivePermissionMode by rememberUpdatedState(effectivePermissionMode)
     val latestIsPermissionOverridden by rememberUpdatedState(isPermissionOverridden)
     val latestGlobalPermissionMode by rememberUpdatedState(globalPermissionMode)
@@ -160,11 +168,18 @@ fun QuickActionChips(
 
     val context = androidx.compose.ui.platform.LocalContext.current
     var showLongPressTip by remember { mutableStateOf(false) }
+    var showFavoriteModelsTip by remember { mutableStateOf(false) }
     val canShowModelLongPressTip = allowModelLongPressTip && suggestedResponses.isEmpty()
+    val canShowFavoriteModelsTip = allowFavoriteModelsTip &&
+        suggestedResponses.isEmpty() &&
+        onOpenFavoriteModelSettings != null
 
     val dismissTip: () -> Unit = {
         if (showLongPressTip) {
             showLongPressTip = false
+        }
+        if (showFavoriteModelsTip) {
+            showFavoriteModelsTip = false
         }
     }
 
@@ -185,6 +200,55 @@ fun QuickActionChips(
                 kotlinx.coroutines.delay(5000)
                 showLongPressTip = false
             }
+        }
+    }
+
+    LaunchedEffect(
+        canShowFavoriteModelsTip,
+        modelCatalog?.live,
+        modelCatalog?.modelPreferences?.customized,
+        shownModelTipThisVisit,
+        chipBoundsInRoot.width > 0f
+    ) {
+        val isCustomized = modelCatalog?.modelPreferences?.customized == true
+        if (isCustomized) {
+            com.antigravity.mobile.data.service.DiscoveryTooltipManager.markFavoriteModelsTipSeen(context)
+            showFavoriteModelsTip = false
+            return@LaunchedEffect
+        }
+        if (!canShowFavoriteModelsTip || chipBoundsInRoot.width <= 0f) {
+            showFavoriteModelsTip = false
+            return@LaunchedEffect
+        }
+        val hasLiveCatalog = modelCatalog?.live == true
+        if (!com.antigravity.mobile.data.service.DiscoveryTooltipManager.canShowFavoriteModelsTip(
+                context = context,
+                hasLiveCatalog = hasLiveCatalog,
+                isCustomized = false,
+                shownModelTipThisVisit = shownModelTipThisVisit
+            )
+        ) {
+            return@LaunchedEffect
+        }
+        kotlinx.coroutines.delay(750)
+        if (!showLongPressTip &&
+            modelSlidePickerState?.isPresented != true &&
+            chipBoundsInRoot.width > 0f &&
+            com.antigravity.mobile.data.service.DiscoveryTooltipManager.canShowFavoriteModelsTip(
+                context = context,
+                hasLiveCatalog = modelCatalog?.live == true,
+                isCustomized = modelCatalog?.modelPreferences?.customized == true,
+                shownModelTipThisVisit = shownModelTipThisVisit
+            )
+        ) {
+            com.antigravity.mobile.data.service.DiscoveryTooltipManager.markFavoriteModelsTipSeen(
+                context = context,
+                markSessionShown = true
+            )
+            showFavoriteModelsTip = true
+            latestOnFavoriteModelsTipShown()
+            kotlinx.coroutines.delay(5500)
+            showFavoriteModelsTip = false
         }
     }
 
@@ -247,14 +311,27 @@ fun QuickActionChips(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
+                val continueLabel = when (L10n.currentLang) {
+                    L10n.AppLang.ZH -> "继续"
+                    L10n.AppLang.ZH_HANT -> "繼續"
+                    L10n.AppLang.JA -> "続ける"
+                    L10n.AppLang.TR -> "Devam"
+                    L10n.AppLang.VI -> "Tiếp tục"
+                    L10n.AppLang.KO -> "계속"
+                    L10n.AppLang.PT_BR -> "Continuar"
+                    L10n.AppLang.RU -> "Продолжить"
+                    L10n.AppLang.ES -> "Continuar"
+                    L10n.AppLang.DE -> "Weiter"
+                    L10n.AppLang.EN -> "Continue"
+                }
                 Icon(
                     imageVector = Icons.Default.PlayArrow,
-                    contentDescription = "Continue",
+                    contentDescription = continueLabel,
                     tint = Color.White,
                     modifier = Modifier.size(14.dp)
                 )
                 Text(
-                    text = "Continue",
+                    text = continueLabel,
                     color = Color.White,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.SemiBold
@@ -298,14 +375,15 @@ fun QuickActionChips(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
+                val proceedLabel = "继续执行".loc
                 Icon(
                     imageVector = Icons.Default.PlayArrow,
-                    contentDescription = "Proceed",
+                    contentDescription = proceedLabel,
                     tint = Color.White,
                     modifier = Modifier.size(14.dp)
                 )
                 Text(
-                    text = "Proceed",
+                    text = proceedLabel,
                     color = Color.White,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.SemiBold
@@ -335,7 +413,7 @@ fun QuickActionChips(
             }
         }
 
-        // 1b. 建议回复气泡（短按填入输入框，长按 1.5 秒带进度条防呆直发；优先单行向右延伸挤出模型胶囊，占满可视宽度后再折行）
+        // 1b. 建议回复气泡（短按填入输入框，长按 1.2 秒带进度条防呆直发；优先单行向右延伸挤出模型胶囊，占满可视宽度后再折行）
         suggestedResponses.forEach { suggestion ->
             SuggestedReplyChip(
                 text = suggestion,
@@ -596,6 +674,24 @@ fun QuickActionChips(
                         }
                     }
                 }
+            } else if (showFavoriteModelsTip &&
+                canShowFavoriteModelsTip &&
+                modelSlidePickerState?.isPresented != true &&
+                chipBoundsInRoot.width > 0f
+            ) {
+                DiscoveryTooltipBubble(
+                    anchorBoundsInRoot = chipBoundsInRoot,
+                    icon = Icons.Default.Tune,
+                    text = "在设置页可设置常用模型".loc,
+                    arrowEdge = TooltipArrowEdge.BOTTOM,
+                    showTrailingChevron = true,
+                    onDismiss = {
+                        haptic.light()
+                        dismissTip()
+                        com.antigravity.mobile.data.service.DiscoveryTooltipManager.markFavoriteModelsTipSeen(context)
+                        latestOnOpenFavoriteModelSettings?.invoke()
+                    }
+                )
             }
         }
 
@@ -798,7 +894,19 @@ fun QuickActionChips(
                 contentAlignment = Alignment.Center
             ) {
                 Text(
-                    text = "Changes",
+                    text = when (L10n.currentLang) {
+                        L10n.AppLang.ZH -> "改动"
+                        L10n.AppLang.ZH_HANT -> "變更"
+                        L10n.AppLang.JA -> "変更"
+                        L10n.AppLang.TR -> "Değişiklikler"
+                        L10n.AppLang.VI -> "Thay đổi"
+                        L10n.AppLang.KO -> "변경 사항"
+                        L10n.AppLang.PT_BR -> "Alterações"
+                        L10n.AppLang.RU -> "Правки"
+                        L10n.AppLang.ES -> "Cambios"
+                        L10n.AppLang.DE -> "Änderungen"
+                        L10n.AppLang.EN -> "Changes"
+                    },
                     color = colors.textPrimary,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Medium
@@ -808,7 +916,7 @@ fun QuickActionChips(
     }
 }
 
-/** 建议回复气泡按钮：优先沿首行向右延伸（可挤出模型胶囊），占满可视宽度后再折成多行完整展示，右上角带小叉；短按填入输入框，长按 1 秒带实时进度条防呆直发。 */
+/** 建议回复气泡按钮：优先沿首行向右延伸（可挤出模型胶囊），占满可视宽度后再折成多行完整展示，右上角带小叉；短按填入输入框，长按 1.2 秒带实时进度条防呆直发。 */
 @Composable
 private fun SuggestedReplyChip(
     text: String,
@@ -880,7 +988,7 @@ private fun SuggestedReplyChip(
                             holdProgress.snapTo(0f)
                             holdProgress.animateTo(
                                 targetValue = 1f,
-                                animationSpec = tween(durationMillis = 1320, easing = LinearEasing)
+                                animationSpec = tween(durationMillis = 1020, easing = LinearEasing)
                             )
                             completed = true
                             isHoldEngaged = false
@@ -973,6 +1081,9 @@ private fun SuggestedReplyChip(
                             com.antigravity.mobile.ui.util.L10n.AppLang.VI -> "Đóng gợi ý"
                             com.antigravity.mobile.ui.util.L10n.AppLang.KO -> "제안 닫기"
                             com.antigravity.mobile.ui.util.L10n.AppLang.PT_BR -> "Dispensar sugestão"
+                            com.antigravity.mobile.ui.util.L10n.AppLang.RU -> "Скрыть подсказку"
+                            com.antigravity.mobile.ui.util.L10n.AppLang.ES -> "Descartar sugerencia"
+                            com.antigravity.mobile.ui.util.L10n.AppLang.DE -> "Vorschlag schließen"
                             com.antigravity.mobile.ui.util.L10n.AppLang.ZH_HANT -> "關閉建議"
                             com.antigravity.mobile.ui.util.L10n.AppLang.ZH -> "关闭建议"
                         },

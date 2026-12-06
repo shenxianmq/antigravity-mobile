@@ -155,6 +155,7 @@ public final class ConnectionManager {
     private var isAppForeground: Bool = true
     private var opportunisticLanConsecutiveMisses: Int = 0
     private var lastFailedLanProbeDate: Date? = nil
+    private var lastLanEndpointHealAttemptDate: Date? = nil
     private var lastGatewaySignature: String? = nil
     private var lastVpnSignature: String = ""
     private var hasReceivedInitialPath: Bool = false
@@ -197,6 +198,7 @@ public final class ConnectionManager {
     /// home Wi-Fi or toggling a VPN while suspended immediately re-evaluates LAN reachability.
     public func noteForegroundResume() {
         lastFailedLanProbeDate = nil
+        lastLanEndpointHealAttemptDate = nil
         opportunisticLanConsecutiveMisses = 0
         let vpnChanged = refreshVpnStateIfChanged()
         if vpnChanged, AppSettings.shared.isPaired, !AppSettings.shared.isDemoMode {
@@ -214,6 +216,7 @@ public final class ConnectionManager {
         inFlightLanProbeTask = nil
         endpointStatuses.removeAll()
         lastFailedLanProbeDate = nil
+        lastLanEndpointHealAttemptDate = nil
         opportunisticLanConsecutiveMisses = 0
         clearVerifiedLanEndpointState()
         isProbing = false
@@ -405,6 +408,9 @@ public final class ConnectionManager {
         self.lastVpnSignature = vpnState.signature
         if changed {
             self.lastFailedLanProbeDate = nil
+            Task {
+                await AcceleratedConnectionPool.shared.evictAll()
+            }
             if !self.isDirectWifi {
                 clearVerifiedLanEndpointState()
                 if !vpnState.active {
@@ -501,6 +507,7 @@ public final class ConnectionManager {
                             self.failoverActiveLanRouteIfNeeded()
                         }
                         Task {
+                            await AcceleratedConnectionPool.shared.evictAll()
                             await self.probeEndpoints()
                         }
                     }
@@ -525,6 +532,20 @@ public final class ConnectionManager {
             self.isWifi = currentWifi
         }
         startOpportunisticLanProbeLoop()
+    }
+
+    /// Called when an authenticated response from the active gateway advertises a refreshed LAN URL
+    /// (e.g. via `X-Antigravity-Lan-URL`). Clears LAN failure cooldown and promotes to LAN on Wi-Fi
+    /// once `/healthz` + `gateway_id` verifies reachability.
+    public func noteLanURLHealedAndPromoteIfEligible() {
+        lastFailedLanProbeDate = nil
+        lastLanEndpointHealAttemptDate = nil
+        opportunisticLanConsecutiveMisses = 0
+        guard isAppForeground, isConnectedToNetwork, isDirectWifi, !isProbing else { return }
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            _ = await self.probeLanFastIfNeeded(force: true, timeout: 0.85)
+        }
     }
 
     /// Ultra-fast LAN-only pre-probe on direct Wi-Fi when `activeServerURL` is not yet the LAN endpoint.
@@ -659,9 +680,9 @@ public final class ConnectionManager {
             }
         }
         
-        let lan = settings.lanServerURL?.trimmingCharacters(in: .whitespacesAndNewlines)
+        var lan = settings.lanServerURL?.trimmingCharacters(in: .whitespacesAndNewlines)
         appendCandidateIfAllowed(lan)
-        let cleanLan: String? = {
+        var cleanLan: String? = {
             guard let lan, !lan.isEmpty, let key = Self.normalizedEndpointKey(lan) else { return nil }
             return seenEndpointKeys.contains(key) ? key : nil
         }()
@@ -728,7 +749,7 @@ public final class ConnectionManager {
             }
         }
         
-        let reachable = results.filter { $0.isReachable }
+        var reachable = results.filter { $0.isReachable }
         
         // Update gateway platform from reachable endpoints
         if let plat = reachable.first(where: { $0.platform != nil && !$0.platform!.isEmpty })?.platform {
@@ -765,8 +786,31 @@ public final class ConnectionManager {
             }
         }
         
-        // Self-heal: If primaryCloudURL is missing, discover it from /api/v1/auth/endpoints on reachable gateway
-        if settings.primaryCloudURL == nil {
+        // Self-heal: Discover missing primaryCloudURL or stale/mismatched lanServerURL from /api/v1/auth/endpoints
+        // on any reachable authenticated gateway (works even when connected over E2EE cloud relay).
+        let mismatchErr = String(localized: "网关身份不匹配")
+        let lanProbeResult = cleanLan.flatMap { targetKey in
+            results.first(where: { Self.normalizedEndpointKey($0.urlString) == targetKey })
+        }
+        let lanFailed = (cleanLan != nil && !(lanProbeResult?.isReachable ?? false))
+        let lanIdentityMismatch = (lanProbeResult?.errorMessage == mismatchErr)
+        let lanMissing = (lan == nil || lan!.isEmpty)
+        let isTailscaleLan = lan.map { NetworkTransport.isTailscaleHost($0) } ?? false
+        let healCooldownElapsed: Bool = {
+            guard let last = lastLanEndpointHealAttemptDate else { return true }
+            return Date().timeIntervalSince(last) >= 60.0
+        }()
+        let needsCloudHeal = (settings.primaryCloudURL == nil)
+        let needsLanHeal = settings.isPaired
+            && canProbeLanOnlyHost
+            && !isTailscaleLan
+            && (lanMissing || (lanFailed && (lanIdentityMismatch || forceLanProbe || healCooldownElapsed)))
+
+        if (needsCloudHeal || needsLanHeal) && !reachable.isEmpty {
+            if needsLanHeal {
+                lastLanEndpointHealAttemptDate = Date()
+            }
+            var discoveredLanURL: String? = nil
             for ep in reachable {
                 guard !Task.isCancelled, GatewayRuntimeState.shared.epoch == startEpoch else {
                     return settings.activeServerURL
@@ -784,22 +828,63 @@ public final class ConnectionManager {
                        let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                        let eps = json["endpoints"] as? [[String: Any]] {
                         for item in eps {
-                            if let type = item["type"] as? String,
-                               (type.lowercased() == "cloudflare" || type.lowercased() == "relay"),
-                               let rawUrl = item["url"] as? String {
-                                let epUrl = rawUrl.trimmingCharacters(in: .whitespacesAndNewlines)
-                                    .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                            guard let type = item["type"] as? String,
+                                  let rawUrl = item["url"] as? String else { continue }
+                            let epUrl = rawUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+                                .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                            let lowerType = type.lowercased()
+                            if settings.primaryCloudURL == nil && (lowerType == "cloudflare" || lowerType == "relay") {
                                 if NetworkTransport.isValidAdvertisedCloudURL(epUrl) {
                                     settings.primaryCloudURL = epUrl
                                     settings.syncWidgetConfiguration(reloadWidget: false)
-                                    break
+                                }
+                            } else if needsLanHeal && lowerType == "lan" && discoveredLanURL == nil {
+                                if NetworkTransport.isValidAdvertisedLanURL(epUrl) {
+                                    discoveredLanURL = epUrl
                                 }
                             }
                         }
                     }
-                    if settings.primaryCloudURL != nil {
+                    if (!needsCloudHeal || settings.primaryCloudURL != nil) && (!needsLanHeal || discoveredLanURL != nil) {
                         break
                     }
+                }
+            }
+
+            if let healedLan = discoveredLanURL,
+               let healedKey = Self.normalizedEndpointKey(healedLan),
+               healedKey != cleanLan,
+               !Task.isCancelled,
+               GatewayRuntimeState.shared.epoch == startEpoch {
+                let staleLan = lan
+                _ = settings.applyAdvertisedLanURL(healedLan, syncWidget: true)
+                let healedStatus = await Self.testSingleEndpoint(
+                    urlString: healedLan,
+                    timeout: lanTimeoutOverride,
+                    expectedGatewayId: expectedGwId
+                )
+                guard !Task.isCancelled, GatewayRuntimeState.shared.epoch == startEpoch else {
+                    return settings.activeServerURL
+                }
+                if let staleLan, Self.normalizedEndpointKey(staleLan) != healedKey {
+                    endpointStatuses.removeValue(forKey: staleLan)
+                }
+                endpointStatuses[healedStatus.urlString] = healedStatus
+                lan = healedLan
+                cleanLan = healedKey
+                if healedStatus.isReachable {
+                    reachable.append(healedStatus)
+                    lastFailedLanProbeDate = nil
+                    if NetworkTransport.isLanOnlyHost(healedLan) {
+                        setVerifiedLanEndpointKey(healedKey)
+                    }
+                    DiagnosticLogStore.shared.record(
+                        tag: "Route",
+                        message: "Self-healed LAN endpoint -> \(NetworkTransport.extractHost(from: healedLan))"
+                    )
+                } else {
+                    lastFailedLanProbeDate = Date()
+                    clearVerifiedLanEndpointState()
                 }
             }
         }
@@ -835,6 +920,7 @@ public final class ConnectionManager {
             let prev = settings.activeServerURL
             settings.activeServerURL = best
             if Self.normalizedEndpointKey(prev) != Self.normalizedEndpointKey(best) {
+                await AcceleratedConnectionPool.shared.evictAll()
                 DiagnosticLogStore.shared.record(tag: "Route", message: "Elected endpoint: \(NetworkTransport.extractHost(from: best)) (reachable=\(reachable.count)/\(endpointsToTest.count))")
             }
             return best
@@ -913,11 +999,15 @@ public final class ConnectionManager {
                         gatewayId = GatewayProfileStore.deriveGatewayId(fromE2EEPubKeyB64: pub)
                     }
                 }
-                if let expected = expectedGatewayId?.trimmingCharacters(in: .whitespacesAndNewlines),
-                   !expected.isEmpty,
-                   let actual = gatewayId,
-                   !actual.isEmpty,
-                   actual != expected {
+                let expected = expectedGatewayId?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let hasExpected = (expected != nil && !expected!.isEmpty)
+                let mismatchWithExpected = hasExpected
+                    && (gatewayId != nil && !gatewayId!.isEmpty)
+                    && gatewayId != expected
+                let ownedByInactive = !hasExpected
+                    && (gatewayId != nil && !gatewayId!.isEmpty)
+                    && GatewayRuntimeState.shared.isGatewayIdOwnedByInactiveProfile(gatewayId)
+                if mismatchWithExpected || ownedByInactive {
                     return EndpointHealthStatus(
                         id: urlString,
                         urlString: urlString,
@@ -925,7 +1015,7 @@ public final class ConnectionManager {
                         latencyMs: elapsedMs,
                         errorMessage: String(localized: "网关身份不匹配"),
                         platform: platform,
-                        gatewayId: actual
+                        gatewayId: gatewayId
                     )
                 }
                 return EndpointHealthStatus(
