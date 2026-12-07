@@ -353,7 +353,19 @@ type allTrajectoriesSnapshot struct {
 	body      []byte // lazily encoded when nil and entries != nil
 	parsed    *allTrajectoriesParsed
 	flight    *allTrajectoriesFlight
-	gen       uint64 // bumped by invalidate so an in-flight result fetched before a mutation is not cached
+	gen       uint64 // bumped on any cache mutation (invalidate or reactive update)
+	invalGen  uint64 // bumped only by explicit invalidateAllTrajectories
+}
+
+func cloneRawEntriesMap(src map[string]json.RawMessage) map[string]json.RawMessage {
+	if src == nil {
+		return nil
+	}
+	cp := make(map[string]json.RawMessage, len(src))
+	for k, v := range src {
+		cp[k] = v
+	}
+	return cp
 }
 
 // fetchAllTrajectoriesRaw returns the raw `{}`-request GetAllCascadeTrajectories body,
@@ -367,7 +379,7 @@ func (p *Proxy) fetchAllTrajectoriesIndex(ctx context.Context, port int, token s
 }
 
 func (p *Proxy) fetchAllTrajectoriesIndexWithMaxAge(ctx context.Context, port int, token string, maxAge time.Duration) (*allTrajectoriesParsed, error) {
-	_, idx, err := p.fetchAllTrajectoriesMaxAgeOpts(ctx, port, token, maxAge, false)
+	_, _, idx, err := p.fetchAllTrajectoriesMaxAgeOpts(ctx, port, token, maxAge, false, false)
 	return idx, err
 }
 
@@ -375,63 +387,43 @@ func (p *Proxy) fetchAllTrajectoriesIndexWithMaxAge(ctx context.Context, port in
 // maxAge <= 0 forces a refresh (joining one already in flight) and re-populates the shared snapshot,
 // so a periodic poller such as the Watcher keeps it warm for everyone else.
 func (p *Proxy) fetchAllTrajectoriesRawMaxAge(ctx context.Context, port int, token string, maxAge time.Duration) ([]byte, error) {
-	body, _, err := p.fetchAllTrajectoriesMaxAgeOpts(ctx, port, token, maxAge, true)
+	_, body, _, err := p.fetchAllTrajectoriesMaxAgeOpts(ctx, port, token, maxAge, true, false)
 	return body, err
 }
 
 func (p *Proxy) fetchAllTrajectoriesMaxAge(ctx context.Context, port int, token string, maxAge time.Duration) ([]byte, *allTrajectoriesParsed, error) {
-	return p.fetchAllTrajectoriesMaxAgeOpts(ctx, port, token, maxAge, true)
+	_, body, idx, err := p.fetchAllTrajectoriesMaxAgeOpts(ctx, port, token, maxAge, true, false)
+	return body, idx, err
 }
 
 // fetchAllTrajectoriesEntriesMaxAge returns a shallow copy of the raw per-cascade JSON map
 // without marshaling a multi-MB combined envelope, ideal for fast archived pagination/filtering.
 func (p *Proxy) fetchAllTrajectoriesEntriesMaxAge(ctx context.Context, port int, token string, maxAge time.Duration) (map[string]json.RawMessage, *allTrajectoriesParsed, error) {
-	if port == 0 {
-		return nil, nil, fmt.Errorf("antigravity upstream not connected")
-	}
-	s := &p.allTrajectories
-	s.mu.Lock()
-	if s.entries != nil && s.port == port && s.token == token && time.Since(s.fetchedAt) < maxAge {
-		cp := make(map[string]json.RawMessage, len(s.entries))
-		for k, v := range s.entries {
-			cp[k] = v
-		}
-		idx := s.parsed
-		s.mu.Unlock()
-		return cp, idx, nil
-	}
-	s.mu.Unlock()
-
-	_, idx, err := p.fetchAllTrajectoriesMaxAgeOpts(ctx, port, token, maxAge, false)
-	if err != nil {
-		return nil, nil, err
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.entries != nil {
-		cp := make(map[string]json.RawMessage, len(s.entries))
-		for k, v := range s.entries {
-			cp[k] = v
-		}
-		return cp, s.parsed, nil
-	}
-	return nil, idx, nil
+	entries, _, idx, err := p.fetchAllTrajectoriesMaxAgeOpts(ctx, port, token, maxAge, false, true)
+	return entries, idx, err
 }
 
-func (p *Proxy) fetchAllTrajectoriesMaxAgeOpts(ctx context.Context, port int, token string, maxAge time.Duration, needBody bool) ([]byte, *allTrajectoriesParsed, error) {
+func (p *Proxy) fetchAllTrajectoriesMaxAgeOpts(ctx context.Context, port int, token string, maxAge time.Duration, needBody bool, needEntries bool) (map[string]json.RawMessage, []byte, *allTrajectoriesParsed, error) {
 	if port == 0 {
-		return nil, nil, fmt.Errorf("antigravity upstream not connected")
+		return nil, nil, nil, fmt.Errorf("antigravity upstream not connected")
 	}
 	s := &p.allTrajectories
 
 	s.mu.Lock()
 	if (s.body != nil || s.entries != nil) && s.port == port && s.token == token && time.Since(s.fetchedAt) < maxAge {
+		if needEntries && s.entries == nil && s.body != nil {
+			s.entries, s.parsed = parseAllTrajectoriesWithEntries(s.body)
+		}
+		var entriesOut map[string]json.RawMessage
+		if needEntries && s.entries != nil {
+			entriesOut = cloneRawEntriesMap(s.entries)
+		}
 		if needBody && s.body == nil && s.entries != nil {
 			// Copy map header under lock and marshal outside s.mu so large 500+ session
 			// serialization never stalls concurrent readers or reactive summary updates.
-			entriesCopy := make(map[string]json.RawMessage, len(s.entries))
-			for k, v := range s.entries {
-				entriesCopy[k] = v
+			entriesCopy := entriesOut
+			if entriesCopy == nil {
+				entriesCopy = cloneRawEntriesMap(s.entries)
 			}
 			var sorted []string
 			if s.parsed != nil {
@@ -446,17 +438,18 @@ func (p *Proxy) fetchAllTrajectoriesMaxAgeOpts(ctx context.Context, port int, to
 				s.body = marshaled
 			}
 			s.mu.Unlock()
-			return marshaled, idx, nil
+			return entriesOut, marshaled, idx, nil
 		}
 		b, idx := s.body, s.parsed
 		s.mu.Unlock()
-		return b, idx, nil
+		return entriesOut, b, idx, nil
 	}
 	f := s.flight
 	if f == nil {
 		f = &allTrajectoriesFlight{done: make(chan struct{})}
 		s.flight = f
 		gen := s.gen
+		invalGen := s.invalGen
 		go func() {
 			// Detached from any single caller's context so one cancelled waiter cannot fail the others;
 			// mediumClient still enforces its own timeout.
@@ -475,9 +468,38 @@ func (p *Proxy) fetchAllTrajectoriesMaxAgeOpts(ctx context.Context, port int, to
 				if s.gen == gen {
 					s.port, s.token, s.entries, s.body, s.parsed, s.fetchedAt = port, token, entries, body, parsed, time.Now()
 				} else if (s.body != nil || s.entries != nil) && s.port == port && s.token == token {
+					if s.entries == nil && s.body != nil {
+						s.entries, s.parsed = parseAllTrajectoriesWithEntries(s.body)
+					}
 					entries = s.entries
 					body = s.body
 					parsed = s.parsed
+				} else if s.entries == nil && s.body == nil && s.invalGen == invalGen && entries != nil {
+					// No explicit invalidateAllTrajectories happened during flight; only reactive
+					// summary deltas bumped s.gen while the cache was empty. Merge the latest hub
+					// entries on top so we never regress behind those deltas, then populate s.entries
+					// to break the empty-cache livelock.
+					s.mu.Unlock()
+					if hubEntries, hasHub := p.summariesHub.SnapshotEntries(port); hasHub && len(hubEntries) > 0 {
+						for id, raw := range hubEntries {
+							if !isCascadeRecentlyMutated(id) {
+								entries[id] = raw
+							}
+						}
+						parsed = buildTrajectoriesIndexFromMap(entries)
+						body = nil
+					}
+					s.mu.Lock()
+					if s.entries == nil && s.body == nil && s.invalGen == invalGen {
+						s.port, s.token, s.entries, s.body, s.parsed, s.fetchedAt = port, token, entries, body, parsed, time.Now()
+					} else if (s.body != nil || s.entries != nil) && s.port == port && s.token == token {
+						if s.entries == nil && s.body != nil {
+							s.entries, s.parsed = parseAllTrajectoriesWithEntries(s.body)
+						}
+						entries = s.entries
+						body = s.body
+						parsed = s.parsed
+					}
 				}
 			}
 			f.entries, f.body, f.parsed, f.err = entries, body, parsed, err
@@ -491,18 +513,27 @@ func (p *Proxy) fetchAllTrajectoriesMaxAgeOpts(ctx context.Context, port int, to
 	select {
 	case <-f.done:
 		if f.err != nil {
-			return nil, nil, f.err
+			return nil, nil, nil, f.err
+		}
+		var entriesOut map[string]json.RawMessage
+		if needEntries && f.entries != nil {
+			s.mu.Lock()
+			entriesOut = cloneRawEntriesMap(f.entries)
+			s.mu.Unlock()
 		}
 		if needBody && f.body == nil && f.entries != nil {
 			s.mu.Lock()
 			if s.body != nil && s.port == port && s.token == token {
 				b, idx := s.body, s.parsed
+				if needEntries && entriesOut == nil && s.entries != nil {
+					entriesOut = cloneRawEntriesMap(s.entries)
+				}
 				s.mu.Unlock()
-				return b, idx, nil
+				return entriesOut, b, idx, nil
 			}
-			entriesCopy := make(map[string]json.RawMessage, len(f.entries))
-			for k, v := range f.entries {
-				entriesCopy[k] = v
+			entriesCopy := entriesOut
+			if entriesCopy == nil {
+				entriesCopy = cloneRawEntriesMap(f.entries)
 			}
 			var sorted []string
 			if f.parsed != nil {
@@ -516,11 +547,11 @@ func (p *Proxy) fetchAllTrajectoriesMaxAgeOpts(ctx context.Context, port int, to
 				s.body = marshaled
 			}
 			s.mu.Unlock()
-			return marshaled, f.parsed, nil
+			return entriesOut, marshaled, f.parsed, nil
 		}
-		return f.body, f.parsed, nil
+		return entriesOut, f.body, f.parsed, nil
 	case <-ctx.Done():
-		return nil, nil, ctx.Err()
+		return nil, nil, nil, ctx.Err()
 	}
 }
 
@@ -532,6 +563,7 @@ func (p *Proxy) invalidateAllTrajectories() {
 	s.body = nil
 	s.parsed = nil
 	s.gen++
+	s.invalGen++
 	s.mu.Unlock()
 	p.invalidateEnrichedListCache()
 	p.events.requestCheck()
