@@ -593,6 +593,9 @@ func (p *Proxy) handleGetAllCascadeTrajectories(w http.ResponseWriter, r *http.R
 			maxAge = 10 * time.Second
 		}
 		entries, idx, err := p.fetchAllTrajectoriesEntriesMaxAge(listCtx, port, token, maxAge)
+		if err == nil && entries == nil {
+			err = fmt.Errorf("trajectory snapshot entries unavailable")
+		}
 		if err != nil {
 			// Zero-RPC Fallback to Antigravity 2.26 local SQLite store
 			if localSummaries, lerr := FetchLocalConversationSummaries(listCtx); lerr == nil && len(localSummaries) > 0 {
@@ -696,7 +699,7 @@ func (p *Proxy) handleGetAllCascadeTrajectories(w http.ResponseWriter, r *http.R
 	}
 
 	etag := computeWeakETag(respBytes)
-	if canUseCache && !usedFallback {
+	if canUseCache && !usedFallback && rawEntries != nil {
 		// Refresh enrichmentVer in case fast-path inline probe updated SummaryEnrichmentStore.
 		cacheKey.enrichmentVer = defaultSummaryEnrichment.Version()
 		p.enrichedList.put(cacheKey, respBytes, etag, archivedCount)
