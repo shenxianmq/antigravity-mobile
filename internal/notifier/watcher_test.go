@@ -1543,3 +1543,126 @@ func TestWatcherSwarmUnkilledWorkersNotifyAfterQuiescenceGrace(t *testing.T) {
 		t.Fatalf("expected 1 push after Swarm quiescence grace elapsed, got %d", sender.count.Load())
 	}
 }
+
+func TestWatcherSteadyStateDetailFetchThrottling(t *testing.T) {
+	var mu sync.Mutex
+	curStatus := "CASCADE_RUN_STATUS_RUNNING"
+	curSteps := 10
+	curNow := time.Date(2026, 12, 7, 14, 0, 0, 0, time.UTC)
+	detailFetches := 0
+	getFetches := func() int {
+		mu.Lock()
+		defer mu.Unlock()
+		return detailFetches
+	}
+
+	mockUpstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		mu.Lock()
+		st := curStatus
+		steps := curSteps
+		mu.Unlock()
+
+		if strings.HasSuffix(r.URL.Path, "/GetAllCascadeTrajectories") {
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"trajectorySummaries": map[string]interface{}{
+					"cas_throttle_1": map[string]interface{}{
+						"summary":          "Steady throttle test",
+						"status":           st,
+						"stepCount":        steps,
+						"lastModifiedTime": "2026-12-07T06:00:00Z",
+					},
+				},
+			})
+			return
+		}
+		if strings.HasSuffix(r.URL.Path, "/GetCascadeTrajectory") {
+			mu.Lock()
+			detailFetches++
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"status": st,
+				"trajectory": map[string]interface{}{
+					"trajectoryId": "cas_throttle_1",
+					"cascadeId":    "cas_throttle_1",
+					"steps": []map[string]interface{}{
+						{"type": "CORTEX_STEP_TYPE_USER_INPUT", "status": "CORTEX_STEP_STATUS_DONE"},
+					},
+				},
+			})
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer mockUpstream.Close()
+
+	port := mockUpstream.Listener.Addr().(*net.TCPAddr).Port
+	sender := &mockSender{}
+	p := proxy.NewProxy(inspector.NewInspector(10 * time.Second))
+	p.SetTestUpstream(port, "test-token")
+
+	notif := NewNotifierWithSender(config.NotificationConfig{Enabled: true}, sender)
+	watcher := NewWatcher(p, notif)
+	watcher.steadyDetailInterval = 3 * time.Second
+	watcher.steadyDetailCacheMaxAge = 100 * time.Millisecond
+	watcher.nowFunc = func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		return curNow
+	}
+
+	// 1. Baseline sync records running session without fetching details yet.
+	watcher.scanOnceWithMaxAge(15 * time.Second)
+	if got := getFetches(); got != 0 {
+		t.Fatalf("expected 0 detail fetches on baseline sync, got %d", got)
+	}
+
+	// 2. First active scan fetches details because lastDetailFetchAt is zero.
+	mu.Lock()
+	curNow = curNow.Add(500 * time.Millisecond)
+	mu.Unlock()
+	if running := watcher.scanOnceWithMaxAge(15 * time.Second); running != 1 {
+		t.Fatalf("expected runningCount=1, got %d", running)
+	}
+	if got := getFetches(); got != 1 {
+		t.Fatalf("expected 1 detail fetch on first active scan, got %d", got)
+	}
+
+	// 3. Repeated steady-state reactive scans within 3s must skip redundant GetCascadeTrajectory calls
+	//    while preserving runningCount == 1.
+	time.Sleep(300 * time.Millisecond)
+	mu.Lock()
+	curNow = curNow.Add(1 * time.Second)
+	mu.Unlock()
+	if running := watcher.scanOnceWithMaxAge(15 * time.Second); running != 1 {
+		t.Fatalf("expected runningCount=1 during throttled steady scan, got %d", running)
+	}
+	if got := getFetches(); got != 1 {
+		t.Fatalf("expected steady-state scan within 3s to skip detail fetch, got %d", got)
+	}
+
+	// 4. Step count change triggers immediate detail fetch even within 3s.
+	mu.Lock()
+	curSteps = 11
+	curNow = curNow.Add(500 * time.Millisecond)
+	mu.Unlock()
+	if running := watcher.scanOnceWithMaxAge(1 * time.Millisecond); running != 1 {
+		t.Fatalf("expected runningCount=1 on step advance, got %d", running)
+	}
+	if got := getFetches(); got != 2 {
+		t.Fatalf("expected immediate detail fetch when stepCount advances, got %d", got)
+	}
+
+	// 5. After steadyDetailInterval (3s) elapses and trajCache ages past steadyDetailCacheMaxAge,
+	//    keepalive scan refreshes details again.
+	time.Sleep(150 * time.Millisecond)
+	mu.Lock()
+	curNow = curNow.Add(4 * time.Second)
+	mu.Unlock()
+	if running := watcher.scanOnceWithMaxAge(15 * time.Second); running != 1 {
+		t.Fatalf("expected runningCount=1 on keepalive refresh, got %d", running)
+	}
+	if got := getFetches(); got != 3 {
+		t.Fatalf("expected keepalive detail fetch after 3s elapsed, got %d", got)
+	}
+}

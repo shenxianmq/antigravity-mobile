@@ -962,10 +962,160 @@ func (g *trajFlightGroup) doCtx(ctx context.Context, key string, fn func(context
 	}
 }
 
+const (
+	incrementalTrajMinSteps        = 128
+	incrementalTrajTailOverlap     = 24
+	incrementalTrajActiveScanLimit = 64
+	incrementalTrajMinSkippedSteps = 64
+	incrementalTrajFullResyncTTL   = 2 * time.Minute
+)
+
+func isTerminalTrajectoryStepStatus(status string) bool {
+	switch status {
+	case "CORTEX_STEP_STATUS_DONE",
+		"CORTEX_STEP_STATUS_ERROR",
+		"CORTEX_STEP_STATUS_FAILED",
+		"CORTEX_STEP_STATUS_CANCELED",
+		"CORTEX_STEP_STATUS_CANCELLED",
+		"CORTEX_STEP_STATUS_CLEARED":
+		return true
+	default:
+		return false
+	}
+}
+
+func (p *Proxy) lookupCachedSummaryMeta(cascadeID string, port int) (WatcherSummary, bool) {
+	p.allTrajectories.mu.Lock()
+	defer p.allTrajectories.mu.Unlock()
+	if p.allTrajectories.port != port || p.allTrajectories.parsed == nil {
+		return WatcherSummary{}, false
+	}
+	if !p.allTrajectories.fetchedAt.IsZero() && time.Since(p.allTrajectories.fetchedAt) > 30*time.Second {
+		return WatcherSummary{}, false
+	}
+	meta, ok := p.allTrajectories.parsed.metaByID[cascadeID]
+	return meta, ok
+}
+
+// tryIncrementalTrajectoryRefresh refreshes a large (>8 MiB, rawJSON == nil) cached trajectory
+// by fetching only its mutable tail via GetCascadeTrajectorySteps instead of re-downloading and
+// stream-decoding tens of megabytes of immutable historical steps on every steady-state poll.
+func (p *Proxy) tryIncrementalTrajectoryRefresh(
+	ctx context.Context,
+	cascadeID string,
+	port int,
+	token string,
+	gen uint64,
+) (*upstreamTrajectoryResp, bool) {
+	if isCascadeRecentlyMutated(cascadeID) {
+		return nil, false
+	}
+
+	defaultTrajCache.trajCacheMu.RLock()
+	prev, ok := defaultTrajCache.trajCache[cascadeID]
+	var (
+		prevData       *upstreamTrajectoryResp
+		prevFullSynced time.Time
+		eligible       bool
+	)
+	if ok && prev != nil && prev.port == port && prev.data != nil && prev.rawJSON == nil &&
+		len(prev.data.Trajectory.Steps) >= incrementalTrajMinSteps &&
+		!prev.fullSyncedAt.IsZero() && time.Since(prev.fullSyncedAt) < incrementalTrajFullResyncTTL {
+		prevData = prev.data
+		prevFullSynced = prev.fullSyncedAt
+		eligible = true
+	}
+	defaultTrajCache.trajCacheMu.RUnlock()
+	if !eligible {
+		return nil, false
+	}
+
+	meta, hasMeta := p.lookupCachedSummaryMeta(cascadeID, port)
+	if !hasMeta || meta.Status == "" || meta.Status != prevData.Status {
+		return nil, false
+	}
+
+	prevSteps := prevData.Trajectory.Steps
+	prevLen := len(prevSteps)
+	if meta.StepCount > 0 && meta.StepCount < prevLen {
+		return nil, false
+	}
+
+	offset := prevLen - incrementalTrajTailOverlap
+	scanStart := prevLen - incrementalTrajActiveScanLimit
+	if scanStart < 0 {
+		scanStart = 0
+	}
+	for i := scanStart; i < offset; i++ {
+		if !isTerminalTrajectoryStepStatus(prevSteps[i].Status) {
+			offset = i
+			break
+		}
+	}
+	if offset < incrementalTrajMinSkippedSteps {
+		return nil, false
+	}
+
+	maxBytes := effectiveMaxUpstreamTrajectoryBytes()
+	var tailSteps []TrajectoryStep
+	nextOffset := offset
+	for page := 0; page < maxTrajectoryStepPages; page++ {
+		pageSteps, err := p.fetchUpstreamTrajectoryStepsPage(ctx, cascadeID, nextOffset, port, token, maxBytes, "")
+		if errors.Is(err, errUpstreamTrajectoryTooLarge) {
+			pageSteps, err = p.fetchUpstreamTrajectoryStepsPage(ctx, cascadeID, nextOffset, port, token, maxBytes, "CLIENT_TRAJECTORY_VERBOSITY_PROD_UI")
+		}
+		if err != nil {
+			return nil, false
+		}
+		if len(pageSteps) == 0 {
+			break
+		}
+		tailSteps = append(tailSteps, pageSteps...)
+		nextOffset = offset + len(tailSteps)
+		if meta.StepCount <= 0 || nextOffset >= meta.StepCount {
+			break
+		}
+	}
+
+	if len(tailSteps) == 0 || offset+len(tailSteps) < prevLen {
+		return nil, false
+	}
+	if meta.StepCount > 0 && offset+len(tailSteps) < meta.StepCount {
+		return nil, false
+	}
+
+	data := *prevData
+	merged := make([]TrajectoryStep, offset+len(tailSteps))
+	copy(merged[:offset], prevSteps[:offset])
+	copy(merged[offset:], tailSteps)
+	data.Trajectory.Steps = merged
+	data.NumTotalSteps = len(merged)
+	data.Status = meta.Status
+
+	defaultTrajCache.trajCacheMu.Lock()
+	if defaultTrajCache.cascadeGenLocked(cascadeID) == gen {
+		defaultTrajCache.trajCache[cascadeID] = &trajectoryCacheEntry{
+			fetchedAt:    time.Now(),
+			fullSyncedAt: prevFullSynced,
+			port:         port,
+			data:         &data,
+			rawJSON:      nil,
+		}
+		defaultTrajCache.evictTrajCacheLocked()
+	}
+	defaultTrajCache.trajCacheMu.Unlock()
+
+	return &data, true
+}
+
 func (p *Proxy) fetchUpstreamTrajectoryUncached(ctx context.Context, cascadeID string, port int, token string) (*upstreamTrajectoryResp, error) {
 	defaultTrajCache.trajCacheMu.RLock()
 	gen := defaultTrajCache.cascadeGenLocked(cascadeID)
 	defaultTrajCache.trajCacheMu.RUnlock()
+
+	if refreshed, ok := p.tryIncrementalTrajectoryRefresh(ctx, cascadeID, port, token, gen); ok {
+		return refreshed, nil
+	}
 
 	buf := GetSmallBuffer()
 	defer PutSmallBuffer(buf)
@@ -1096,13 +1246,15 @@ func (p *Proxy) fetchUpstreamTrajectoryUncached(ctx context.Context, cascadeID s
 	}
 
 	if cacheComplete {
+		now := time.Now()
 		defaultTrajCache.trajCacheMu.Lock()
 		if defaultTrajCache.cascadeGenLocked(cascadeID) == gen {
 			defaultTrajCache.trajCache[cascadeID] = &trajectoryCacheEntry{
-				fetchedAt: time.Now(),
-				port:      port,
-				data:      &data,
-				rawJSON:   preservedRaw,
+				fetchedAt:    now,
+				fullSyncedAt: now,
+				port:         port,
+				data:         &data,
+				rawJSON:      preservedRaw,
 			}
 			defaultTrajCache.evictTrajCacheLocked()
 		}

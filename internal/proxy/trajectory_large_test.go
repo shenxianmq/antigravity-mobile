@@ -631,3 +631,140 @@ func TestFetchUpstreamTrajectory_TruncatedSteps_FailureDoesNotPinStaleCache(t *t
 		t.Fatalf("expected 3 steps immediately after recovery (no stale cache pin), got %d", len(full.Trajectory.Steps))
 	}
 }
+
+func TestFetchUpstreamTrajectory_LargeSessionIncrementalTailRefresh(t *testing.T) {
+	cid := "traj-large-inc-tail"
+	ClearTrajectoryCache(cid)
+	t.Cleanup(func() { ClearTrajectoryCache(cid) })
+
+	var fullCalls atomic.Int32
+	var tailCalls atomic.Int32
+	var lastOffset atomic.Int32
+
+	p, _ := newMockTLSProxy(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/GetCascadeTrajectory"):
+			fullCalls.Add(1)
+			steps := make([]map[string]interface{}, 150)
+			for i := range steps {
+				steps[i] = map[string]interface{}{
+					"type":   "CORTEX_STEP_TYPE_USER_INPUT",
+					"status": "CORTEX_STEP_STATUS_DONE",
+				}
+			}
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"status":        "CASCADE_RUN_STATUS_IDLE",
+				"numTotalSteps": len(steps),
+				"trajectory": map[string]interface{}{
+					"cascadeId": cid,
+					"steps":     steps,
+				},
+			})
+		case strings.HasSuffix(r.URL.Path, "/GetCascadeTrajectorySteps"):
+			tailCalls.Add(1)
+			var req struct {
+				StepOffset int `json:"stepOffset"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			lastOffset.Store(int32(req.StepOffset))
+			tailLen := 152 - req.StepOffset
+			steps := make([]map[string]interface{}, tailLen)
+			for i := range steps {
+				steps[i] = map[string]interface{}{
+					"type":   "CORTEX_STEP_TYPE_PLANNER_RESPONSE",
+					"status": "CORTEX_STEP_STATUS_DONE",
+					"plannerResponse": map[string]interface{}{
+						"response": fmt.Sprintf("step-%d", req.StepOffset+i),
+					},
+				}
+			}
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"steps": steps,
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	})
+
+	port, token := p.ActiveUpstream()
+
+	// Seed a large (>8 MiB, rawJSON == nil) cached RUNNING trajectory of 150 steps.
+	seedSteps := make([]TrajectoryStep, 150)
+	for i := range seedSteps {
+		seedSteps[i] = TrajectoryStep{
+			Type:   "CORTEX_STEP_TYPE_USER_INPUT",
+			Status: "CORTEX_STEP_STATUS_DONE",
+		}
+	}
+	seedResp := &upstreamTrajectoryResp{
+		Status:        "CASCADE_RUN_STATUS_RUNNING",
+		NumTotalSteps: 150,
+	}
+	seedResp.Trajectory.CascadeID = cid
+	seedResp.Trajectory.Steps = seedSteps
+
+	now := time.Now()
+	defaultTrajCache.trajCacheMu.Lock()
+	defaultTrajCache.trajCache[cid] = &trajectoryCacheEntry{
+		fetchedAt:    now.Add(-5 * time.Second),
+		fullSyncedAt: now,
+		port:         port,
+		data:         seedResp,
+		rawJSON:      nil,
+	}
+	defaultTrajCache.trajCacheMu.Unlock()
+
+	p.allTrajectories.mu.Lock()
+	p.allTrajectories.port = port
+	p.allTrajectories.fetchedAt = now
+	p.allTrajectories.parsed = &allTrajectoriesParsed{
+		metaByID: map[string]WatcherSummary{
+			cid: {
+				Status:    "CASCADE_RUN_STATUS_RUNNING",
+				StepCount: 152,
+			},
+		},
+	}
+	p.allTrajectories.mu.Unlock()
+
+	// 1. Steady-state RUNNING refresh must use GetCascadeTrajectorySteps tail fetch (0 full RPCs).
+	got, err := p.fetchUpstreamTrajectoryWithMaxAge(cid, port, token, 250*time.Millisecond)
+	if err != nil {
+		t.Fatalf("incremental tail refresh failed: %v", err)
+	}
+	if fullCalls.Load() != 0 {
+		t.Fatalf("expected 0 full GetCascadeTrajectory calls during incremental refresh, got %d", fullCalls.Load())
+	}
+	if tailCalls.Load() != 1 {
+		t.Fatalf("expected 1 GetCascadeTrajectorySteps call, got %d", tailCalls.Load())
+	}
+	if lastOffset.Load() != 126 {
+		t.Fatalf("expected stepOffset=126 (150-24), got %d", lastOffset.Load())
+	}
+	if len(got.Trajectory.Steps) != 152 || got.NumTotalSteps != 152 {
+		t.Fatalf("expected 152 stitched steps, got len=%d numTotal=%d", len(got.Trajectory.Steps), got.NumTotalSteps)
+	}
+	if got.Trajectory.Steps[151].PlannerResponse == nil || got.Trajectory.Steps[151].PlannerResponse.Response != "step-151" {
+		t.Fatalf("expected tail step 151 stitched, got %+v", got.Trajectory.Steps[151].PlannerResponse)
+	}
+
+	// 2. Status transition (RUNNING -> IDLE) must fall back to authoritative full GetCascadeTrajectory.
+	p.allTrajectories.mu.Lock()
+	p.allTrajectories.parsed.metaByID[cid] = WatcherSummary{
+		Status:    "CASCADE_RUN_STATUS_IDLE",
+		StepCount: 150,
+	}
+	p.allTrajectories.mu.Unlock()
+
+	got2, err := p.fetchUpstreamTrajectoryWithMaxAge(cid, port, token, 0)
+	if err != nil {
+		t.Fatalf("status transition full refresh failed: %v", err)
+	}
+	if fullCalls.Load() != 1 {
+		t.Fatalf("expected 1 full GetCascadeTrajectory call on status transition, got %d", fullCalls.Load())
+	}
+	if got2.Status != "CASCADE_RUN_STATUS_IDLE" {
+		t.Fatalf("expected IDLE status after full refresh, got %q", got2.Status)
+	}
+}
