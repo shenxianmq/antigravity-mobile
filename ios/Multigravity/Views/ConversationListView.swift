@@ -1187,20 +1187,7 @@ public struct ConversationListView: View {
         }
         .buttonStyle(.plain)
     }
-    
-    private func toggleWorkspaceFilter(for item: ConversationItem) {
-        DiscoveryTooltipStore.shared.markWorkspaceFilterUsed()
-        dismissHomeDiscoveryTooltips()
-        let target: ConversationListViewModel.WorkspaceFilter = item.isPureChat ? .chat : .workspace(item.workspaceName)
-        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
-            if viewModel.selectedWorkspaceFilter == target {
-                viewModel.selectedWorkspaceFilter = nil
-            } else {
-                viewModel.selectedWorkspaceFilter = target
-            }
-        }
-    }
+
 
     private func selectConversationSortOrder(_ order: AppSettings.ConversationSortOrder) {
         dismissHomeDiscoveryTooltips()
@@ -4617,27 +4604,10 @@ public struct ConversationListView: View {
                         }
                     } else {
                         let displayWs = item.isPureChat ? String(localized: "独立会话") : item.workspaceName
-                        Button {
-                            toggleWorkspaceFilter(for: item)
-                        } label: {
-                            Image(systemName: item.isPureChat ? "bubble.left" : "folder")
-                                .font(.system(size: item.isPureChat ? 10.5 : 11))
-                                .frame(width: 15, height: 14)
-                                .padding(.vertical, 6)
-                                .padding(.horizontal, 5)
-                                .contentShape(Rectangle())
-                                .modifier(OptionalGlobalRectReporter(isEnabled: isTooltipAnchorCard) { newRect in
-                                    guard newRect.width > 0 else { return }
-                                    if abs(firstCardWorkspaceIconRect.minY - newRect.minY) > 1 || abs(firstCardWorkspaceIconRect.minX - newRect.minX) > 1 {
-                                        firstCardWorkspaceIconRect = newRect
-                                        scheduleHomeDiscoveryTooltipIfNeeded()
-                                    }
-                                })
-                        }
-                        .buttonStyle(.borderless)
-                        .padding(.vertical, -6)
-                        .padding(.horizontal, -5)
-                        .accessibilityLabel(String(localized: "筛选 \(displayWs) 的会话"))
+                        Image(systemName: item.isPureChat ? "bubble.left" : "folder")
+                            .font(.system(size: item.isPureChat ? 10.5 : 11))
+                            .frame(width: 15, height: 14)
+                            .allowsHitTesting(false)
 
                         Text(displayWs)
                             .font(.system(size: 12, design: item.isPureChat ? .default : .monospaced))
