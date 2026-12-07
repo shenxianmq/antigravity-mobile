@@ -13,12 +13,13 @@ import (
 )
 
 type trajectoryCacheEntry struct {
-	fetchedAt time.Time
-	port      int
-	data      *upstreamTrajectoryResp
-	rawJSON   []byte
-	parsedSig string
-	parsed    *TrajectoryDetails
+	fetchedAt    time.Time
+	fullSyncedAt time.Time
+	port         int
+	data         *upstreamTrajectoryResp
+	rawJSON      []byte
+	parsedSig    string
+	parsed       *TrajectoryDetails
 }
 
 var (

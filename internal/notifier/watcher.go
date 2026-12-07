@@ -22,26 +22,32 @@ const (
 	defaultCacheGuardInterval     = 15 * time.Second
 	defaultSwarmIdleGrace         = 8 * time.Second
 	swarmRecentActivityWindow     = 15 * time.Minute
+	defaultReactiveScanMinGap     = 800 * time.Millisecond
+	defaultSteadyDetailInterval   = 3 * time.Second
+	steadyDetailCacheMaxAge       = 2 * time.Second
 )
 
 type sessionTrackingState struct {
-	lastStatus            string
-	lastSteps             int
-	title                 string
-	waitingForBackground  bool
-	waitingBgSince        time.Time
-	waitingBgProgressSig  string
-	wasWaitingSwarm       bool
-	swarmIdleSince        time.Time
-	swarmLastModNano      int64
-	pendingApprovalKey    string
-	pendingApprovalSince  time.Time
-	fetchRetryCount       int
-	actionRetryAfter      time.Time
-	lastCacheGuardCheckAt time.Time
-	lastProgressAt        time.Time
-	lastProgressSig       string
-	lastUpdated           time.Time
+	lastStatus              string
+	lastSteps               int
+	title                   string
+	waitingForBackground    bool
+	waitingBgSince          time.Time
+	waitingBgProgressSig    string
+	wasWaitingSwarm         bool
+	swarmIdleSince          time.Time
+	swarmLastModNano        int64
+	pendingApprovalKey      string
+	pendingApprovalSince    time.Time
+	fetchRetryCount         int
+	actionRetryAfter        time.Time
+	lastCacheGuardCheckAt   time.Time
+	lastProgressAt          time.Time
+	lastProgressSig         string
+	lastDetailFetchAt       time.Time
+	lastSummaryNotFullyIdle bool
+	lastSummaryBgTaskCount  int
+	lastUpdated             time.Time
 }
 
 // Watcher continuously monitors Antigravity sessions in the background
@@ -59,10 +65,13 @@ type Watcher struct {
 	cacheGuardInterval time.Duration
 	stallThreshold     time.Duration
 	stallBgThreshold   time.Duration
-	bgTextWaitTTL      time.Duration
-	bgWaitMaxTTL       time.Duration
-	swarmIdleGrace     time.Duration
-	nowFunc            func() time.Time
+	bgTextWaitTTL           time.Duration
+	bgWaitMaxTTL            time.Duration
+	swarmIdleGrace          time.Duration
+	reactiveScanMinGap      time.Duration
+	steadyDetailInterval    time.Duration
+	steadyDetailCacheMaxAge time.Duration
+	nowFunc                 func() time.Time
 }
 
 func (w *Watcher) now() time.Time {
@@ -120,6 +129,27 @@ func (w *Watcher) effectiveBgWaitMaxTTL() time.Duration {
 		return w.bgWaitMaxTTL
 	}
 	return defaultBgWaitMaxTTL
+}
+
+func (w *Watcher) effectiveReactiveScanMinGap() time.Duration {
+	if w != nil && w.reactiveScanMinGap > 0 {
+		return w.reactiveScanMinGap
+	}
+	return defaultReactiveScanMinGap
+}
+
+func (w *Watcher) effectiveSteadyDetailInterval() time.Duration {
+	if w != nil && w.steadyDetailInterval > 0 {
+		return w.steadyDetailInterval
+	}
+	return defaultSteadyDetailInterval
+}
+
+func (w *Watcher) effectiveSteadyDetailCacheMaxAge() time.Duration {
+	if w != nil && w.steadyDetailCacheMaxAge > 0 {
+		return w.steadyDetailCacheMaxAge
+	}
+	return steadyDetailCacheMaxAge
 }
 
 func hasActiveBackgroundCommand(tasks []proxy.RunningTaskItem) bool {
@@ -355,7 +385,7 @@ func (w *Watcher) run(ctx context.Context) {
 			}
 			w.cleanupKnownSessions()
 		case <-sumWake:
-			if wait := 80*time.Millisecond - time.Since(lastReactiveScan); wait > 0 {
+			if wait := w.effectiveReactiveScanMinGap() - time.Since(lastReactiveScan); wait > 0 {
 				select {
 				case <-ctx.Done():
 					return
@@ -370,6 +400,7 @@ func (w *Watcher) run(ctx context.Context) {
 			}
 			adjustScanCadence(w.scanOnceWithMaxAge(reactiveMaxAge))
 		case <-scanTicker.C:
+			lastReactiveScan = time.Now()
 			adjustScanCadence(w.scanOnceWithMaxAge(maxAge))
 		}
 	}
@@ -405,6 +436,7 @@ type watcherDetailJob struct {
 	lastCacheGuardCheckAt    time.Time
 	lastProgressAt           time.Time
 	lastProgressSig          string
+	detailMaxAge             time.Duration
 }
 
 func approvalKeyForDetails(details *proxy.TrajectoryDetails) string {
@@ -623,6 +655,9 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 		lastCacheGuardCheckAt := prev.lastCacheGuardCheckAt
 		lastProgressAt := prev.lastProgressAt
 		lastProgressSig := prev.lastProgressSig
+		lastDetailFetchAt := prev.lastDetailFetchAt
+		lastSummaryNotFullyIdle := prev.lastSummaryNotFullyIdle
+		lastSummaryBgTaskCount := prev.lastSummaryBgTaskCount
 
 		if status == "CASCADE_RUN_STATUS_RUNNING" ||
 			(exists && steps > prevSteps) ||
@@ -640,6 +675,34 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 				wasWaitingBg ||
 				hasSubagent ||
 				watchPendingApproval)
+
+		// Throttle steady-state full trajectory refetches on background periodic/reactive scans:
+		// when status, steps, async-work flags and Swarm timestamps have not changed, avoid
+		// re-downloading and streaming-decoding multi-megabyte trajectories every 250ms.
+		summaryChanged := !exists ||
+			status != prevStatus ||
+			steps != prevSteps ||
+			prevRetries > 0 ||
+			lastDetailFetchAt.IsZero() ||
+			lastSummaryNotFullyIdle != summaryNotFullyIdle ||
+			lastSummaryBgTaskCount != summaryBgTaskCount ||
+			swarmStateModNano(sw) != prevSwarmLastModNano
+
+		detailMaxAge := 250 * time.Millisecond
+		if needsDetail && !summaryChanged && summaryMaxAge > 0 {
+			if now.Sub(lastDetailFetchAt) < w.effectiveSteadyDetailInterval() {
+				if status == "CASCADE_RUN_STATUS_RUNNING" || hasSubagent || wasWaitingBg {
+					runningCount++
+					prev.lastUpdated = now
+				}
+				if title != "" && title != MsgUntitledSession {
+					prev.title = title
+				}
+				w.mu.Unlock()
+				continue
+			}
+			detailMaxAge = w.effectiveSteadyDetailCacheMaxAge()
+		}
 
 		if !needsDetail {
 			if status == "CASCADE_RUN_STATUS_RUNNING" || hasSubagent {
@@ -687,6 +750,7 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 			lastCacheGuardCheckAt:    lastCacheGuardCheckAt,
 			lastProgressAt:           lastProgressAt,
 			lastProgressSig:          lastProgressSig,
+			detailMaxAge:             detailMaxAge,
 		})
 	}
 
@@ -705,7 +769,7 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 	// 3. Pass 2: bounded concurrent FetchTrajectoryDetails (cap = 4)
 	results := make([]watcherDetailResult, len(jobs))
 	if len(jobs) == 1 {
-		d, fErr := w.proxy.FetchTrajectoryDetails(jobs[0].id, 250*time.Millisecond)
+		d, fErr := w.proxy.FetchTrajectoryDetails(jobs[0].id, jobs[0].detailMaxAge)
 		results[0] = watcherDetailResult{details: d, err: fErr}
 	} else {
 		sem := make(chan struct{}, watcherDetailFetchConcurrency)
@@ -716,7 +780,7 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 				defer wg.Done()
 				sem <- struct{}{}
 				defer func() { <-sem }()
-				d, fErr := w.proxy.FetchTrajectoryDetails(jobs[i].id, 250*time.Millisecond)
+				d, fErr := w.proxy.FetchTrajectoryDetails(jobs[i].id, jobs[i].detailMaxAge)
 				results[i] = watcherDetailResult{details: d, err: fErr}
 			}(idx)
 		}
@@ -1329,6 +1393,11 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 		prev.lastCacheGuardCheckAt = nextCacheGuardCheckAt
 		prev.lastProgressAt = nextProgressAt
 		prev.lastProgressSig = nextProgressSig
+		if fetchErr == nil && details != nil {
+			prev.lastDetailFetchAt = now
+			prev.lastSummaryNotFullyIdle = job.summaryNotFullyIdle
+			prev.lastSummaryBgTaskCount = job.summaryBgTaskCount
+		}
 		prev.lastStatus = status
 		prev.lastSteps = steps
 		if title != "" && title != MsgUntitledSession {

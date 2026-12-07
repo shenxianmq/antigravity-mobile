@@ -420,7 +420,7 @@ func (p *Proxy) prewarmCascadeCache(cascadeID string) {
 
 // StartDesktopFocusWatcher starts a lightweight poller monitoring annotations for desktop IDE tab switches.
 func (p *Proxy) StartDesktopFocusWatcher(ctx context.Context) {
-	p.startDesktopFocusWatcherWithInterval(ctx, 2*time.Second)
+	p.startDesktopFocusWatcherWithInterval(ctx, 5*time.Second)
 }
 
 func (p *Proxy) startDesktopFocusWatcherWithInterval(ctx context.Context, interval time.Duration) {
@@ -430,12 +430,13 @@ func (p *Proxy) startDesktopFocusWatcherWithInterval(ctx context.Context, interv
 	}
 
 	if interval <= 0 {
-		interval = 2 * time.Second
+		interval = 5 * time.Second
 	}
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 
 	lastSeenMtimes := make(map[string]time.Time)
+	lastCleanupAt := time.Now()
 
 	scanPass := func() {
 		if activeID, _ := p.ActiveStream(); activeID != "" {
@@ -466,7 +467,6 @@ func (p *Proxy) startDesktopFocusWatcherWithInterval(ctx context.Context, interv
 				continue
 			}
 			cid := strings.TrimSuffix(e.Name(), ".pbtxt")
-			fullPath := filepath.Join(annDir, e.Name())
 
 			info, err := e.Info()
 			if err != nil {
@@ -489,6 +489,7 @@ func (p *Proxy) startDesktopFocusWatcherWithInterval(ctx context.Context, interv
 				continue
 			}
 
+			fullPath := filepath.Join(annDir, e.Name())
 			title, vTime := parseAnnotationFile(fullPath)
 			if title == "" || title == "未命名会话" {
 				continue
@@ -506,8 +507,9 @@ func (p *Proxy) startDesktopFocusWatcherWithInterval(ctx context.Context, interv
 			p.cursorMu.Unlock()
 		}
 
-		// Periodic cleanup of removed session mtimes when map grows
-		if len(lastSeenMtimes) > 256 {
+		// Periodic cleanup of removed session mtimes (avoid rebuilding activeCids every pass when >256 files exist)
+		if len(lastSeenMtimes) > 256 && (len(lastSeenMtimes) > len(entries)+64 || now.Sub(lastCleanupAt) >= 60*time.Second) {
+			lastCleanupAt = now
 			activeCids := make(map[string]bool, len(entries))
 			for _, e := range entries {
 				if !e.IsDir() && strings.HasSuffix(e.Name(), ".pbtxt") {
