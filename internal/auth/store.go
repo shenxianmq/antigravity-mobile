@@ -1,6 +1,8 @@
 package auth
 
 import (
+	"crypto/aes"
+	"crypto/cipher"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
@@ -14,12 +16,20 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"antigravity-mobile/internal/securefile"
 )
 
 var (
-	saltOnce   sync.Once
+	saltMu     sync.RWMutex
 	cachedSalt string
 )
+
+func resetAuthSaltCacheForTest() {
+	saltMu.Lock()
+	cachedSalt = ""
+	saltMu.Unlock()
+}
 
 // PairedDevice represents an authorized device paired with the gateway.
 type PairedDevice struct {
@@ -48,11 +58,12 @@ type lastSeenUpdate struct {
 
 // AuthStore manages paired devices and persists them to disk.
 type AuthStore struct {
-	mu       sync.RWMutex
-	devices  map[string]PairedDevice // device_id -> PairedDevice
-	tokenMap map[string]string       // token_hash -> device_id
-	saveSeq  uint64                  // monotonic snapshot counter assigned under mu
-	filePath string
+	mu        sync.RWMutex
+	devices   map[string]PairedDevice // device_id -> PairedDevice
+	tokenMap  map[string]string       // token_hash -> device_id
+	e2eeAEADs map[string]cipher.AEAD  // device_id -> cached goroutine-safe AES-256-GCM AEAD
+	saveSeq   uint64                  // monotonic snapshot counter assigned under mu
+	filePath  string
 
 	// saveMu serializes disk writes outside mu so slow filesystem I/O never blocks ValidateToken RLock.
 	saveMu       sync.Mutex
@@ -71,8 +82,10 @@ type AuthStore struct {
 	// Scoped short-lived session store for /gateway/sidecar-ui/ sub-resources.
 	sidecarSessions *SidecarSessionStore
 
-	// Optional lifecycle hooks (e.g. purging APNs push tokens when a device is unpaired/cleared).
+	// Optional lifecycle hooks (e.g. purging APNs push tokens and closing active WebSockets
+	// when a device is unpaired, cleared, or re-paired/rotated).
 	onDeviceRemoved func(deviceID string)
+	onDeviceRotated func(deviceID string)
 	onClearAll      func()
 }
 
@@ -83,6 +96,14 @@ func (s *AuthStore) SetOnDeviceRemoved(fn func(deviceID string)) {
 	s.onDeviceRemoved = fn
 }
 
+// SetOnDeviceRotated registers a callback invoked after AddDevice replaces/rotates an existing
+// device's credentials (e.g. re-pairing with the same DeviceKey or DeviceID).
+func (s *AuthStore) SetOnDeviceRotated(fn func(deviceID string)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.onDeviceRotated = fn
+}
+
 // SetOnClearAll registers a callback invoked after ClearAll succeeds.
 func (s *AuthStore) SetOnClearAll(fn func()) {
 	s.mu.Lock()
@@ -90,16 +111,39 @@ func (s *AuthStore) SetOnClearAll(fn func()) {
 	s.onClearAll = fn
 }
 
+func ensureTokenSalt(storePath string) (string, error) {
+	saltMu.RLock()
+	if cachedSalt != "" {
+		s := cachedSalt
+		saltMu.RUnlock()
+		return s, nil
+	}
+	saltMu.RUnlock()
+
+	saltMu.Lock()
+	defer saltMu.Unlock()
+	if cachedSalt != "" {
+		return cachedSalt, nil
+	}
+	if s := strings.TrimSpace(os.Getenv("AUTH_SALT")); s != "" {
+		cachedSalt = s
+		return s, nil
+	}
+	s, err := loadOrCreateAuthSalt(storePath)
+	if err != nil {
+		return "", err
+	}
+	cachedSalt = s
+	return s, nil
+}
+
 func getTokenSalt() string {
-	saltOnce.Do(func() {
-		if s := strings.TrimSpace(os.Getenv("AUTH_SALT")); s != "" {
-			cachedSalt = s
-			return
-		}
-		cachedSalt = loadOrCreateAuthSalt("")
-	})
-	// S7: if salt is empty (rand.Read failed), return "" so HashToken can surface the failure.
-	return cachedSalt
+	s, err := ensureTokenSalt("")
+	if err != nil {
+		slog.Error("❌ [AuthStore] failed to initialize auth salt", "err", err)
+		return ""
+	}
+	return s
 }
 
 // DefaultDataDir returns the active configuration and data directory (~/.multigravity or MULTIGRAVITY_DATA_DIR).
@@ -126,7 +170,7 @@ func DefaultAuthStorePath() string {
 	return filepath.Join(dir, "auth_store.json")
 }
 
-func loadOrCreateAuthSalt(storePath string) string {
+func loadOrCreateAuthSalt(storePath string) (string, error) {
 	dir := ""
 	if storePath != "" {
 		dir = filepath.Dir(storePath)
@@ -134,22 +178,29 @@ func loadOrCreateAuthSalt(storePath string) string {
 		dir = DefaultDataDir()
 	}
 	saltPath := filepath.Join(dir, "auth_salt")
-	if b, err := os.ReadFile(saltPath); err == nil {
-		if s := strings.TrimSpace(string(b)); s != "" {
-			return s
+	b, readErr := os.ReadFile(saltPath)
+	if readErr == nil {
+		s := strings.TrimSpace(string(b))
+		if s == "" {
+			return "", fmt.Errorf("auth_salt file %s is empty or corrupt", saltPath)
 		}
+		_ = securefile.Restrict(saltPath)
+		return s, nil
+	}
+	if !os.IsNotExist(readErr) {
+		return "", fmt.Errorf("read auth_salt %s: %w", saltPath, readErr)
 	}
 	raw := make([]byte, 32)
-	// S7: if rand.Read fails we must not fall back to a predictable value — log and return
-	// an empty string so callers can detect the failure and abort rather than use a weak salt.
+	// S7: if rand.Read fails we must not fall back to a predictable value — surface the failure.
 	if _, err := rand.Read(raw); err != nil {
 		slog.Error("❌ [AuthStore] crypto/rand.Read failed to generate salt", "err", err)
-		return ""
+		return "", fmt.Errorf("generate auth salt: %w", err)
 	}
 	s := hex.EncodeToString(raw)
-	_ = os.MkdirAll(dir, 0700)
-	_ = os.WriteFile(saltPath, []byte(s+"\n"), 0600)
-	return s
+	if err := securefile.WriteFileAtomic(saltPath, []byte(s+"\n")); err != nil {
+		return "", fmt.Errorf("persist auth_salt %s: %w", saltPath, err)
+	}
+	return s, nil
 }
 
 // HashToken computes a salted SHA-256 hash of the raw token.
@@ -191,34 +242,33 @@ func NewAuthStore(filePath string) (*AuthStore, error) {
 	}
 	resolved := ResolvePath(filePath)
 
-	store := &AuthStore{
-		devices:         make(map[string]PairedDevice),
-		tokenMap:        make(map[string]string),
-		filePath:        resolved,
-		lastSeenCh:      make(chan lastSeenUpdate, 64), // P5: buffered channel; drops when full (debounce handles correctness)
-		stopCh:          make(chan struct{}),
-		workerDone:      make(chan struct{}),
-		wsTickets:       NewWSTicketStore(), // S9: one-time WS ticket store
-		sidecarSessions: NewSidecarSessionStore(),
+	salt, err := ensureTokenSalt(resolved)
+	if err != nil || salt == "" {
+		if err != nil {
+			return nil, fmt.Errorf("cryptographic failure: failed to initialize secure auth salt: %w", err)
+		}
+		return nil, fmt.Errorf("cryptographic failure: failed to initialize secure auth salt")
 	}
 
-	saltOnce.Do(func() {
-		if s := strings.TrimSpace(os.Getenv("AUTH_SALT")); s != "" {
-			cachedSalt = s
-			return
-		}
-		cachedSalt = loadOrCreateAuthSalt(resolved)
-	})
-	if cachedSalt == "" {
-		return nil, fmt.Errorf("cryptographic failure: failed to initialize secure auth salt")
+	store := &AuthStore{
+		devices:    make(map[string]PairedDevice),
+		tokenMap:   make(map[string]string),
+		e2eeAEADs:  make(map[string]cipher.AEAD),
+		filePath:   resolved,
+		lastSeenCh: make(chan lastSeenUpdate, 64), // P5: buffered channel; drops when full (debounce handles correctness)
+		stopCh:     make(chan struct{}),
+		workerDone: make(chan struct{}),
 	}
 
 	if err := store.load(); err != nil && !os.IsNotExist(err) {
 		return nil, fmt.Errorf("failed to load auth store from %s: %w", resolved, err)
 	}
 
-	if err := os.Chmod(resolved, 0600); err != nil && !os.IsNotExist(err) {
-		slog.Warn(fmt.Sprintf("⚠️  [AuthStore] failed to set 0600 permissions on %s", resolved), "err", err)
+	store.wsTickets = NewWSTicketStore() // S9: one-time WS ticket store
+	store.sidecarSessions = NewSidecarSessionStore()
+
+	if err := securefile.Restrict(resolved); err != nil && !os.IsNotExist(err) {
+		slog.Warn(fmt.Sprintf("⚠️  [AuthStore] failed to enforce private permissions on %s", resolved), "err", err)
 	}
 
 	// P5: single background worker drains lastSeenCh so the hot auth middleware path
@@ -334,6 +384,20 @@ func (s *AuthStore) ValidateSidecarSession(sessionToken string) (*PairedDevice, 
 	return s.resolveSessionDevice(deviceID)
 }
 
+// RevokeDeviceSessions immediately invalidates all pending WS tickets and active sidecar
+// UI session tokens associated with deviceID.
+func (s *AuthStore) RevokeDeviceSessions(deviceID string) {
+	if s == nil || strings.TrimSpace(deviceID) == "" {
+		return
+	}
+	if s.wsTickets != nil {
+		s.wsTickets.RevokeDevice(deviceID)
+	}
+	if s.sidecarSessions != nil {
+		s.sidecarSessions.RevokeDevice(deviceID)
+	}
+}
+
 func (s *AuthStore) resolveSessionDevice(deviceID string) (*PairedDevice, bool) {
 	if deviceID == "admin-local" {
 		now := time.Now()
@@ -389,6 +453,7 @@ func (s *AuthStore) load() error {
 
 	s.devices = make(map[string]PairedDevice, len(list))
 	s.tokenMap = make(map[string]string, len(list))
+	s.e2eeAEADs = make(map[string]cipher.AEAD, len(list))
 	for _, dev := range list {
 		s.devices[dev.DeviceID] = dev
 		if dev.TokenHash != "" {
@@ -421,23 +486,12 @@ func (s *AuthStore) persistSnapshot(list []PairedDevice, seq uint64) error {
 		return nil
 	}
 
-	dir := filepath.Dir(s.filePath)
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		return fmt.Errorf("failed to create auth store dir: %w", err)
-	}
-
 	data, err := json.MarshalIndent(list, "", "  ")
 	if err != nil {
 		return err
 	}
 
-	tmpFile := fmt.Sprintf("%s.tmp.%d", s.filePath, time.Now().UnixNano())
-	if err := os.WriteFile(tmpFile, data, 0600); err != nil {
-		return err
-	}
-
-	if err := os.Rename(tmpFile, s.filePath); err != nil {
-		_ = os.Remove(tmpFile)
+	if err := securefile.WriteFileAtomic(s.filePath, data); err != nil {
 		return err
 	}
 	s.lastSavedSeq = seq
@@ -445,21 +499,36 @@ func (s *AuthStore) persistSnapshot(list []PairedDevice, seq uint64) error {
 }
 
 // AddDevice adds or updates a paired device.
+// When an existing device's token or E2EE key is replaced/rotated (e.g. re-pairing with the
+// same DeviceKey), stale WS tickets and sidecar sessions are purged and onDeviceRotated fires.
 func (s *AuthStore) AddDevice(dev PairedDevice) error {
 	s.mu.Lock()
+	oldDev, exists := s.devices[dev.DeviceID]
+	rotated := exists && (oldDev.TokenHash != dev.TokenHash || oldDev.E2EEKeyB64 != dev.E2EEKeyB64)
 	// If updating an existing device, remove its previous token to prevent orphaned active credentials
-	if oldDev, exists := s.devices[dev.DeviceID]; exists && oldDev.TokenHash != "" {
+	if exists && oldDev.TokenHash != "" {
 		delete(s.tokenMap, oldDev.TokenHash)
 	}
 
 	s.devices[dev.DeviceID] = dev
+	if s.e2eeAEADs != nil {
+		delete(s.e2eeAEADs, dev.DeviceID)
+	}
 	if dev.TokenHash != "" {
 		s.tokenMap[dev.TokenHash] = dev.DeviceID
 	}
 	snap, seq := s.snapshotLocked()
+	rotateCb := s.onDeviceRotated
 	s.mu.Unlock()
 
-	return s.persistSnapshot(snap, seq)
+	err := s.persistSnapshot(snap, seq)
+	if err == nil && rotated {
+		s.RevokeDeviceSessions(dev.DeviceID)
+		if rotateCb != nil {
+			rotateCb(dev.DeviceID)
+		}
+	}
+	return err
 }
 
 // FindByDeviceKey returns the paired device registered with the given client device key.
@@ -615,6 +684,14 @@ func (s *AuthStore) SetDeviceE2EEKey(deviceID string, key []byte) error {
 	if len(key) != 32 {
 		return fmt.Errorf("invalid E2EE key length: %d", len(key))
 	}
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return fmt.Errorf("init E2EE AES cipher: %w", err)
+	}
+	aead, err := cipher.NewGCM(block)
+	if err != nil {
+		return fmt.Errorf("init E2EE GCM cipher: %w", err)
+	}
 	s.mu.Lock()
 	dev, ok := s.devices[deviceID]
 	if !ok {
@@ -624,6 +701,10 @@ func (s *AuthStore) SetDeviceE2EEKey(deviceID string, key []byte) error {
 	dev.E2EEKeyB64 = base64.RawURLEncoding.EncodeToString(key)
 	dev.E2EEReady = true
 	s.devices[deviceID] = dev
+	if s.e2eeAEADs == nil {
+		s.e2eeAEADs = make(map[string]cipher.AEAD)
+	}
+	s.e2eeAEADs[deviceID] = aead
 	snap, seq := s.snapshotLocked()
 	s.mu.Unlock()
 	return s.persistSnapshot(snap, seq)
@@ -642,6 +723,54 @@ func (s *AuthStore) GetDeviceE2EEKey(deviceID string) ([]byte, bool) {
 		return nil, false
 	}
 	return raw, true
+}
+
+// GetDeviceE2EEAEAD returns a cached, goroutine-safe AES-256-GCM cipher.AEAD for deviceID.
+// The cache is automatically invalidated whenever a device is added/rotated, updated, removed, cleared, or reloaded.
+func (s *AuthStore) GetDeviceE2EEAEAD(deviceID string) (cipher.AEAD, bool) {
+	s.mu.RLock()
+	dev, ok := s.devices[deviceID]
+	if !ok || !dev.E2EEReady || dev.E2EEKeyB64 == "" {
+		s.mu.RUnlock()
+		return nil, false
+	}
+	if aead := s.e2eeAEADs[deviceID]; aead != nil {
+		s.mu.RUnlock()
+		return aead, true
+	}
+	keyB64 := dev.E2EEKeyB64
+	s.mu.RUnlock()
+
+	raw, err := base64.RawURLEncoding.DecodeString(keyB64)
+	if err != nil || len(raw) != 32 {
+		return nil, false
+	}
+	block, err := aes.NewCipher(raw)
+	if err != nil {
+		return nil, false
+	}
+	aead, err := cipher.NewGCM(block)
+	if err != nil {
+		return nil, false
+	}
+
+	s.mu.Lock()
+	cur, ok := s.devices[deviceID]
+	if ok && cur.E2EEReady && cur.E2EEKeyB64 == keyB64 {
+		if s.e2eeAEADs == nil {
+			s.e2eeAEADs = make(map[string]cipher.AEAD)
+		}
+		s.e2eeAEADs[deviceID] = aead
+		s.mu.Unlock()
+		return aead, true
+	}
+	s.mu.Unlock()
+
+	// Concurrent rotation/removal occurred while building AEAD: re-check cleanly.
+	if !ok || !cur.E2EEReady || cur.E2EEKeyB64 == "" {
+		return nil, false
+	}
+	return s.GetDeviceE2EEAEAD(deviceID)
 }
 
 // isWebOrLocalPlatform reports whether a paired device platform is a browser/local session
@@ -699,13 +828,19 @@ func (s *AuthStore) RemoveDevice(deviceID string) error {
 
 	delete(s.devices, deviceID)
 	delete(s.tokenMap, dev.TokenHash)
+	if s.e2eeAEADs != nil {
+		delete(s.e2eeAEADs, deviceID)
+	}
 	snap, seq := s.snapshotLocked()
 	cb := s.onDeviceRemoved
 	s.mu.Unlock()
 
 	err := s.persistSnapshot(snap, seq)
-	if err == nil && cb != nil {
-		cb(deviceID)
+	if err == nil {
+		s.RevokeDeviceSessions(deviceID)
+		if cb != nil {
+			cb(deviceID)
+		}
 	}
 	return err
 }
@@ -716,12 +851,19 @@ func (s *AuthStore) ClearAll() (int, error) {
 	count := len(s.devices)
 	s.devices = make(map[string]PairedDevice)
 	s.tokenMap = make(map[string]string)
+	s.e2eeAEADs = make(map[string]cipher.AEAD)
 	snap, seq := s.snapshotLocked()
 	cb := s.onClearAll
 	s.mu.Unlock()
 
 	if err := s.persistSnapshot(snap, seq); err != nil {
 		return 0, err
+	}
+	if s.wsTickets != nil {
+		s.wsTickets.ClearAll()
+	}
+	if s.sidecarSessions != nil {
+		s.sidecarSessions.ClearAll()
 	}
 	if cb != nil {
 		cb()

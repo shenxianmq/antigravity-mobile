@@ -442,11 +442,66 @@
     syncCredsToSW();
   }
 
+  const OFFICIAL_RELAY_HOST_RE = /^r-([0-9a-f]{8})\.(?:[a-z0-9-]+\.)?(?:multigravity\.app|jiuge\.space)$/;
+  const OFFICIAL_PORTAL_ORIGIN_RE = /^https:\/\/([0-9a-f]{8})\.(?:multigravity\.app|jiuge\.space)$/;
+
+  function extractOfficialRelaySID(hostname) {
+    const h = String(hostname || window.location.hostname || "").toLowerCase();
+    const m = OFFICIAL_RELAY_HOST_RE.exec(h);
+    return m ? m[1] : "";
+  }
+
+  function validateNextRelayURL(raw, sid) {
+    if (!raw || !sid || !/^[0-9a-f]{8}$/.test(sid)) return null;
+    try {
+      const u = new URL(raw);
+      if (u.protocol !== "https:" || u.port || u.pathname !== "/" || u.search || u.hash) return null;
+      const host = u.hostname.toLowerCase();
+      const re = new RegExp("^r-" + sid + "\\.(?:[a-z0-9-]+\\.)?(?:multigravity\\.app|jiuge\\.space)$");
+      if (!re.test(host)) return null;
+      return u.origin;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function isValidKeyB64(keyB64) {
+    if (typeof keyB64 !== "string" || !keyB64.trim()) return false;
+    try {
+      const raw = b64DecodeFlexible(keyB64);
+      return raw && raw.length === 32;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function publicKeysEqual(a, b) {
+    if (typeof a !== "string" || typeof b !== "string") return false;
+    const ta = a.trim();
+    const tb = b.trim();
+    if (!ta || !tb) return false;
+    try {
+      const ba = b64DecodeFlexible(ta);
+      const bb = b64DecodeFlexible(tb);
+      if (!ba.length || ba.length !== bb.length) return false;
+      let diff = 0;
+      for (let i = 0; i < ba.length; i++) diff |= ba[i] ^ bb[i];
+      return diff === 0;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function makePubKeyPinError(msg) {
+    const err = new Error(msg);
+    err.name = "E2EEPubKeyPinError";
+    return err;
+  }
+
   function getOfficialPortalOrigin() {
     if (!isRelayOrigin()) return "";
-    const host = (window.location.hostname || "").toLowerCase();
-    const m = /^r-([0-9a-f]{8})\.(?:[a-z0-9-]+\.)?(?:multigravity\.app|jiuge\.space)$/.exec(host);
-    return m ? ("https://" + m[1] + ".multigravity.app") : "";
+    const sid = extractOfficialRelaySID();
+    return sid ? ("https://" + sid + ".multigravity.app") : "";
   }
 
   // Synchronously import cross-node E2EE credential handoff from URL #fragment (never sent over HTTP)
@@ -461,18 +516,38 @@
     } catch (_) {}
     if (!encoded) return;
     try {
+      const currentSid = extractRelaySID();
+      if (!currentSid) return;
       const parsed = JSON.parse(dec.decode(b64DecodeFlexible(encoded)));
       if (!parsed || typeof parsed.d !== "string" || typeof parsed.k !== "string" || typeof parsed.b !== "string") {
         return;
       }
       if (!parsed.d || !parsed.k || !parsed.b) return;
-      const host = (window.location.hostname || "").toLowerCase();
-      if (parsed.s && host.startsWith("r-") && !host.startsWith("r-" + String(parsed.s).toLowerCase() + ".")) {
+      const parsedSid = typeof parsed.s === "string" ? parsed.s.trim().toLowerCase() : "";
+      if (!parsedSid || parsedSid !== currentSid) {
+        return;
+      }
+      if (!isValidKeyB64(parsed.k)) {
+        return;
+      }
+      const existing = getStoredCreds();
+      if (existing && isValidKeyB64(existing.keyB64)) {
+        if (
+          parsed.v === 1 &&
+          parsed.d === existing.deviceId &&
+          parsed.k === existing.keyB64 &&
+          parsed.b === existing.bearer
+        ) {
+          try { localStorage.setItem(LS_PORTAL_SYNCED, existing.deviceId); } catch (_) {}
+        }
         return;
       }
       saveStoredCreds(parsed.d, parsed.k, parsed.b);
-      if (typeof parsed.p === "string" && parsed.p.startsWith("https://")) {
-        try { localStorage.setItem(LS_PORTAL, parsed.p); } catch (_) {}
+      if (typeof parsed.p === "string") {
+        const portalMatch = OFFICIAL_PORTAL_ORIGIN_RE.exec(parsed.p.trim());
+        if (portalMatch && portalMatch[1] === currentSid) {
+          try { localStorage.setItem(LS_PORTAL, parsed.p.trim()); } catch (_) {}
+        }
       }
       if (parsed.v === 1) {
         try { localStorage.setItem(LS_PORTAL_SYNCED, parsed.d); } catch (_) {}
@@ -485,6 +560,7 @@
     cleanQs.delete("reauth");
     cleanQs.delete("pair_code");
     cleanQs.delete("code");
+    cleanQs.delete("pk");
     const cleanSearch = cleanQs.toString() ? ("?" + cleanQs.toString()) : "";
     return window.location.origin + window.location.pathname + cleanSearch;
   }
@@ -563,7 +639,7 @@
 
   async function autoHealOnOffline() {
     if (!isRelayOrigin()) return false;
-    const sid = extractRelaySID();
+    const sid = extractOfficialRelaySID();
     if (!sid) return false;
     if (autoHealPromise) return autoHealPromise;
     autoHealPromise = (async () => {
@@ -588,10 +664,12 @@
         const seen = new Set();
         for (const n of nodes) {
           if (!n || !n.host_template) continue;
-          const h = String(n.host_template).replace("{sid}", sid).toLowerCase();
-          if (!h || h === curHost || seen.has(h)) continue;
-          seen.add(h);
-          origins.push("https://" + h);
+          const h = String(n.host_template).replace("{sid}", sid).trim().toLowerCase();
+          if (!h || h === curHost) continue;
+          const safeOrigin = validateNextRelayURL("https://" + h, sid);
+          if (!safeOrigin || seen.has(safeOrigin)) continue;
+          seen.add(safeOrigin);
+          origins.push(safeOrigin);
         }
         if (!origins.length) return false;
         const probe = async (origin) => {
@@ -613,21 +691,27 @@
           }
         };
         const liveOrigin = await Promise.any(origins.map(probe));
+        const safeLiveOrigin = validateNextRelayURL(liveOrigin, sid);
+        if (!safeLiveOrigin) return false;
         const creds = getStoredCreds();
         let hash = "";
         if (creds && creds.bearer) {
           let portal = "";
-          try { portal = localStorage.getItem(LS_PORTAL) || ""; } catch (_) {}
+          try { portal = (localStorage.getItem(LS_PORTAL) || "").trim(); } catch (_) {}
+          const portalMatch = OFFICIAL_PORTAL_ORIGIN_RE.exec(portal);
+          const safePortal = (portalMatch && portalMatch[1] === sid)
+            ? portal
+            : ("https://" + sid + ".multigravity.app");
           const payload = JSON.stringify({
             d: creds.deviceId,
             k: creds.keyB64,
             b: creds.bearer,
             s: sid,
-            p: portal || ("https://" + sid + ".multigravity.app"),
+            p: safePortal,
           });
           hash = "#mgy_handoff=" + b64UrlEncode(enc.encode(payload));
         }
-        window.location.replace(liveOrigin + window.location.pathname + window.location.search + hash);
+        window.location.replace(safeLiveOrigin + window.location.pathname + window.location.search + hash);
         return true;
       } catch (_) {
         return false;
@@ -647,10 +731,18 @@
     return cachedAesKey;
   }
 
-  async function fetchGatewayPubKey() {
-    if (cachedGatewayPub) return cachedGatewayPub;
+  async function fetchGatewayPubKey(expectedPubKey) {
+    const expected = typeof expectedPubKey === "string" ? expectedPubKey.trim() : "";
+    if (cachedGatewayPub) {
+      if (!expected || publicKeysEqual(cachedGatewayPub, expected)) {
+        return cachedGatewayPub;
+      }
+      // Re-fetch once on mismatch in case cached key is stale; never silently accept mismatch.
+      cachedGatewayPub = null;
+    }
+    let fetchedPub = null;
     try {
-      const resp = await nativeFetch("/healthz", { credentials: "omit" });
+      const resp = await nativeFetch("/healthz", { credentials: "omit", cache: "no-store" });
       observeCaps(resp);
       if (resp.ok) {
         const j = await resp.json();
@@ -659,17 +751,38 @@
         }
         applyHealthzE2EEPolicy(j);
         if (j && j.e2ee_pub) {
-          cachedGatewayPub = String(j.e2ee_pub).trim();
-          return cachedGatewayPub;
+          fetchedPub = String(j.e2ee_pub).trim();
+          cachedGatewayPub = fetchedPub;
         }
       }
     } catch (_) {}
-    return null;
+    if (expected) {
+      if (!fetchedPub) {
+        throw makePubKeyPinError("Gateway E2EE public key missing from /healthz (pinned &pk= verification failed)");
+      }
+      if (!publicKeysEqual(fetchedPub, expected)) {
+        throw makePubKeyPinError("Gateway E2EE public key mismatch: server key does not match pairing URI &pk=");
+      }
+    }
+    return fetchedPub;
   }
 
   async function handleEncryptedPairFetch(options) {
-    const gwPub = await fetchGatewayPubKey();
+    let expectedPubKey = typeof options?.expectedPubKey === "string" ? options.expectedPubKey.trim() : "";
+    let plainBodyStr = typeof options?.body === "string" ? options.body : "{}";
+    let parsedBody = null;
+    try {
+      parsedBody = JSON.parse(plainBodyStr);
+      if (!expectedPubKey && parsedBody && typeof parsedBody.expected_e2ee_pub === "string") {
+        expectedPubKey = parsedBody.expected_e2ee_pub.trim();
+      }
+    } catch (_) {}
+
+    const gwPub = await fetchGatewayPubKey(expectedPubKey);
     if (!gwPub) {
+      if (expectedPubKey) {
+        throw makePubKeyPinError("Gateway E2EE public key missing (pinned &pk= verification failed)");
+      }
       return await nativeFetch("/api/v1/auth/pair", options);
     }
 
@@ -682,12 +795,11 @@
     );
     const pairAes = await importAesKey(pairKeyRaw);
 
-    let plainBodyStr = typeof options.body === "string" ? options.body : "{}";
-    try {
-      const parsed = JSON.parse(plainBodyStr);
-      if (!parsed.e2ee_pub) parsed.e2ee_pub = kp.publicKeyB64;
-      plainBodyStr = JSON.stringify(parsed);
-    } catch (_) {}
+    if (parsedBody && typeof parsedBody === "object") {
+      delete parsedBody.expected_e2ee_pub;
+      if (!parsedBody.e2ee_pub) parsedBody.e2ee_pub = kp.publicKeyB64;
+      plainBodyStr = JSON.stringify(parsedBody);
+    }
 
     const cipherFrame = await aesEncrypt(
       pairAes,
@@ -721,6 +833,9 @@
     const bodyObj = wrapped.body || {};
 
     if (status === 200 && bodyObj.device_id && bodyObj.e2ee_gateway_pub && bodyObj.e2ee_salt) {
+      if (expectedPubKey && !publicKeysEqual(bodyObj.e2ee_gateway_pub, expectedPubKey)) {
+        throw makePubKeyPinError("Gateway E2EE public key mismatch in pairing response (&pk= pin verification failed)");
+      }
       const devShared = await computeSharedSecret(kp.privateKey, bodyObj.e2ee_gateway_pub);
       const saltBytes = b64DecodeFlexible(bodyObj.e2ee_salt);
       const devKeyRaw = await hkdfSha256(
@@ -737,17 +852,48 @@
     });
   }
 
+  async function e2eePair(payload, expectedPubKey) {
+    const body = typeof payload === "string" ? payload : JSON.stringify(payload || {});
+    return await handleEncryptedPairFetch({
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body,
+      expectedPubKey: typeof expectedPubKey === "string" ? expectedPubKey.trim() : "",
+    });
+  }
+
+  function isCrossRealmArrayBuffer(v) {
+    return v instanceof ArrayBuffer || Object.prototype.toString.call(v) === "[object ArrayBuffer]";
+  }
+
+  function isCrossRealmBlob(v) {
+    return (
+      (typeof Blob !== "undefined" && v instanceof Blob) ||
+      (v != null &&
+        typeof v === "object" &&
+        typeof v.arrayBuffer === "function" &&
+        Object.prototype.toString.call(v) === "[object Blob]")
+    );
+  }
+
+  function isCrossRealmURLSearchParams(v) {
+    return (
+      (typeof URLSearchParams !== "undefined" && v instanceof URLSearchParams) ||
+      Object.prototype.toString.call(v) === "[object URLSearchParams]"
+    );
+  }
+
   async function serializeFetchBodyBytes(body) {
     if (body == null) return new Uint8Array(0);
     if (typeof body === "string") return enc.encode(body);
-    if (body instanceof ArrayBuffer) return new Uint8Array(body);
+    if (isCrossRealmArrayBuffer(body)) return new Uint8Array(body);
     if (ArrayBuffer.isView(body)) {
       return new Uint8Array(body.buffer, body.byteOffset, body.byteLength);
     }
-    if (body instanceof Blob) {
+    if (isCrossRealmBlob(body)) {
       return new Uint8Array(await body.arrayBuffer());
     }
-    if (body instanceof URLSearchParams) {
+    if (isCrossRealmURLSearchParams(body)) {
       return enc.encode(body.toString());
     }
     if (typeof Response !== "undefined") {
@@ -777,6 +923,67 @@
     return { method, headers: hdrs, bodyBytes, signal };
   }
 
+  function readMgyLangCookie() {
+    try {
+      if (typeof document === "undefined" || typeof document.cookie !== "string" || !document.cookie) {
+        return "";
+      }
+      const parts = document.cookie.split(";");
+      for (let i = 0; i < parts.length; i++) {
+        const part = parts[i].trim();
+        if (!part.startsWith("mgy_lang=")) continue;
+        const val = decodeURIComponent(part.slice("mgy_lang=".length).trim());
+        if (/^[A-Za-z0-9_-]{1,24}$/.test(val)) return val;
+      }
+    } catch (_) {}
+    return "";
+  }
+
+  function buildBrowserAcceptLanguage() {
+    try {
+      if (typeof navigator === "undefined") return "";
+      const rawList = Array.isArray(navigator.languages) && navigator.languages.length > 0
+        ? navigator.languages
+        : (navigator.language ? [navigator.language] : []);
+      const clean = [];
+      for (let i = 0; i < rawList.length && clean.length < 6; i++) {
+        const tag = String(rawList[i] || "").trim();
+        if (!/^[A-Za-z0-9-]{2,24}$/.test(tag)) continue;
+        if (clean.includes(tag)) continue;
+        clean.push(tag);
+      }
+      if (clean.length === 0) return "";
+      return clean
+        .map((tag, idx) => (idx === 0 ? tag : `${tag};q=${Math.max(1, 10 - idx) / 10}`))
+        .join(",");
+    } catch (_) {
+      return "";
+    }
+  }
+
+  function attachLocaleHeaders(headersObj) {
+    if (!headersObj || typeof headersObj !== "object") return;
+    let cookieKey = null;
+    let hasAcceptLang = false;
+    for (const k of Object.keys(headersObj)) {
+      const lk = k.toLowerCase();
+      if (lk === "cookie") cookieKey = k;
+      else if (lk === "accept-language") hasAcceptLang = true;
+    }
+    const mgyLang = readMgyLangCookie();
+    if (mgyLang) {
+      if (!cookieKey) {
+        headersObj["Cookie"] = "mgy_lang=" + mgyLang;
+      } else if (!/(?:^|;\s*)mgy_lang=/.test(String(headersObj[cookieKey] || ""))) {
+        headersObj[cookieKey] = String(headersObj[cookieKey]).replace(/;\s*$/, "") + "; mgy_lang=" + mgyLang;
+      }
+    }
+    if (!hasAcceptLang) {
+      const al = buildBrowserAcceptLanguage();
+      if (al) headersObj["Accept-Language"] = al;
+    }
+  }
+
   async function executeEncryptedRPC(parsedUrl, reqNorm, creds, retriedClockSkew) {
     const method = reqNorm.method || "GET";
     const pathWithQuery = (parsedUrl.pathname || "/") + (parsedUrl.search || "");
@@ -792,6 +999,7 @@
     if (!hasAuth && creds.bearer) {
       headersObj["Authorization"] = "Bearer " + creds.bearer;
     }
+    attachLocaleHeaders(headersObj);
 
     const bodyBytes = reqNorm.bodyBytes && ArrayBuffer.isView(reqNorm.bodyBytes)
       ? new Uint8Array(reqNorm.bodyBytes.buffer, reqNorm.bodyBytes.byteOffset, reqNorm.bodyBytes.byteLength)
@@ -915,15 +1123,26 @@
       for (const [k, v] of Object.entries(decodedHeaders)) {
         const lower = k.toLowerCase();
         if (lower === "set-cookie" || lower === "content-length" || lower === "transfer-encoding") continue;
+        const valStr = String(v);
         try {
-          respHeaders.set(k, String(v));
-        } catch (_) {}
+          respHeaders.set(k, valStr);
+        } catch (_) {
+          // Legacy gateways (<= v1.3.2) emitted unescaped UTF-8 inside Content-Disposition
+          // filename="...". Fetch Headers.set throws TypeError on code points > 0xFF; sanitize
+          // non-ASCII/control characters so filename*=UTF-8''... is preserved instead of dropped.
+          try {
+            const safeAscii = valStr
+              .replace(/[\r\n\u0000]/g, "")
+              .replace(/[^\x20-\x7e\t]/g, "_");
+            if (safeAscii) respHeaders.set(k, safeAscii);
+          } catch (_) {}
+        }
       }
     }
     if (status === 401) {
       const innerPath = parsedUrl?.pathname || "";
       const isUpstreamSubroute =
-        /^\/(?:exa\.language_server_pb\.|gateway\/(?:plugins|mcp|oauth|marketplace|desktop|self)(?:\/|$)|api\/v1\/cockpit(?:\/|$))/.test(innerPath);
+        /^\/(?:exa\.language_server_pb\.|gateway\/(?:plugins|mcp|oauth|marketplace|desktop|self|sidecar-ui)(?:\/|$)|api\/v1\/cockpit(?:\/|$))/.test(innerPath);
       let isGatewayAuthReject = false;
       const authErrHdr = (respHeaders.get("X-Mgy-Auth-Error") || respHeaders.get("X-Mgy-Error") || "").trim();
       if (authErrHdr && /^(?:unauthorized|invalid_auth|invalid_token|revoked|missing_token)/i.test(authErrHdr)) {
@@ -970,7 +1189,9 @@
       pathname === "/diff_worker.js" ||
       pathname === "/audio_processor.js" ||
       pathname === "/icon.png" ||
+      pathname === "/gateway/desktop-bundle.js" ||
       pathname.startsWith("/js/") ||
+      pathname.startsWith("/i18n/") ||
       pathname.startsWith("/icons/") ||
       pathname.startsWith("/symbols-icons/") ||
       pathname.startsWith("/manifest")
@@ -1018,11 +1239,31 @@
       return nativeFetch(input, init);
     }
 
-    // Encrypted pairing on relay origins
-    if (parsedUrl.pathname === "/api/v1/auth/pair" && isRelayOrigin()) {
+    // Encrypted pairing on relay origins, or pinned &pk= verification on any HTTPS origin
+    if (parsedUrl.pathname === "/api/v1/auth/pair") {
+      if (isRelayOrigin()) {
+        const reqNorm = await normalizeFetchRequest(input, init);
+        const bodyStr = reqNorm.bodyBytes.length > 0 ? dec.decode(reqNorm.bodyBytes) : "{}";
+        return await handleEncryptedPairFetch({ ...(init || {}), body: bodyStr });
+      }
       const reqNorm = await normalizeFetchRequest(input, init);
-      const bodyStr = reqNorm.bodyBytes.length > 0 ? dec.decode(reqNorm.bodyBytes) : "{}";
-      return await handleEncryptedPairFetch({ ...(init || {}), body: bodyStr });
+      const bodyStr = reqNorm.bodyBytes.length > 0 ? dec.decode(reqNorm.bodyBytes) : "";
+      if (bodyStr) {
+        let parsedBody = null;
+        try { parsedBody = JSON.parse(bodyStr); } catch (_) {}
+        if (parsedBody && typeof parsedBody.expected_e2ee_pub === "string" && parsedBody.expected_e2ee_pub.trim()) {
+          const expectedPk = parsedBody.expected_e2ee_pub.trim();
+          await fetchGatewayPubKey(expectedPk);
+          delete parsedBody.expected_e2ee_pub;
+          const cleanBody = JSON.stringify(parsedBody);
+          const resp = await nativeFetch(input, { ...(init || {}), body: cleanBody });
+          if (resp.status === 426 && await isE2EERequired426Response(resp)) {
+            setForceE2EEOrigin(true);
+            return await handleEncryptedPairFetch({ ...(init || {}), body: cleanBody, expectedPubKey: expectedPk });
+          }
+          return resp;
+        }
+      }
     }
 
     const creds = getStoredCreds();
@@ -1092,6 +1333,7 @@
             this._useSeq = serverCaps.has(CAP_WS_SEQ1);
             const openHeaders = {};
             if (creds.bearer) openHeaders["Authorization"] = "Bearer " + creds.bearer;
+            attachLocaleHeaders(openHeaders);
             if (protocols) {
               openHeaders["Sec-WebSocket-Protocol"] = Array.isArray(protocols)
                 ? protocols.join(", ")
@@ -1110,6 +1352,7 @@
               enc.encode(JSON.stringify(openFrame)),
               frameAad(creds.deviceId, "ws-open")
             );
+            if (this.readyState >= NativeWebSocket.CLOSING) return;
             this._raw.send(frame0);
             this.readyState = NativeWebSocket.OPEN;
             while (this._pendingSends.length > 0) {
@@ -1120,17 +1363,22 @@
             if (typeof this.onopen === "function") this.onopen(ev);
             this.dispatchEvent(ev);
           } catch (err) {
-            this.close(1008, "e2ee_open_failed");
+            if (this.readyState < NativeWebSocket.CLOSING) {
+              this.close(1008, "e2ee_open_failed");
+            }
           }
         });
       });
 
       this._raw.addEventListener("message", (ev) => {
+        if (this.readyState >= NativeWebSocket.CLOSING) return;
         const rawData = ev.data;
         this._recvChain = this._recvChain.then(async () => {
+          if (this.readyState >= NativeWebSocket.CLOSING) return;
           let seq = 0;
           try {
             const aesKey = await this._aesPromise;
+            if (this.readyState >= NativeWebSocket.CLOSING) return;
             let buf;
             if (rawData instanceof ArrayBuffer) {
               buf = new Uint8Array(rawData);
@@ -1139,17 +1387,20 @@
             } else {
               return;
             }
+            if (this.readyState >= NativeWebSocket.CLOSING) return;
             seq = this._s2cSeq++;
             const aad = this._useSeq
               ? frameSeqAad(creds.deviceId, "ws-s2c", seq)
               : frameAad(creds.deviceId, "ws-s2c");
             const plain = await aesDecrypt(aesKey, buf, aad);
+            if (this.readyState >= NativeWebSocket.CLOSING) return;
             if (!plain || plain.length < 1) return;
             const headerByte = plain[0];
             const isCompressed = (headerByte & 0x80) !== 0;
             const msgType = headerByte & 0x7f;
-            const rawPayload = plain.slice(1);
+            const rawPayload = plain.subarray(1);
             const payload = isCompressed ? await inflateRawBytes(rawPayload) : rawPayload;
+            if (this.readyState >= NativeWebSocket.CLOSING) return;
             let outData;
             if (msgType === 1) {
               outData = dec.decode(payload);
@@ -1162,6 +1413,7 @@
             if (typeof this.onmessage === "function") this.onmessage(msgEv);
             this.dispatchEvent(msgEv);
           } catch (_) {
+            if (this.readyState >= NativeWebSocket.CLOSING) return;
             if (this._useSeq && seq === 0) {
               serverCaps.delete(CAP_WS_SEQ1);
             }
@@ -1194,6 +1446,7 @@
     }
 
     send(data) {
+      if (this.readyState >= NativeWebSocket.CLOSING) return;
       if (this.readyState !== NativeWebSocket.OPEN) {
         this._pendingSends.push(data);
         return;
@@ -1210,13 +1463,13 @@
           if (typeof data === "string") {
             msgType = 1;
             payload = enc.encode(data);
-          } else if (data instanceof ArrayBuffer) {
+          } else if (isCrossRealmArrayBuffer(data)) {
             msgType = 2;
             payload = new Uint8Array(data);
           } else if (ArrayBuffer.isView(data)) {
             msgType = 2;
             payload = new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
-          } else if (data instanceof Blob) {
+          } else if (isCrossRealmBlob(data)) {
             msgType = 2;
             payload = new Uint8Array(await data.arrayBuffer());
           } else {
@@ -1245,6 +1498,7 @@
 
     close(code, reason) {
       this.readyState = NativeWebSocket.CLOSING;
+      this._pendingSends.length = 0;
       try {
         this._raw.close(code, reason);
       } catch (_) {}
@@ -1277,6 +1531,879 @@
   window.WebSocket.CLOSED = NativeWebSocket.CLOSED;
   window.WebSocket.prototype = NativeWebSocket.prototype;
 
+  // Dedicated lazy /gateway/rpc-mux client & WHATWG EventSource bridge for Sidecar UI SSE streams
+  // over E2EE relay origins. Uses its own WebSocket per Hub node key (zero extra connections when
+  // unused) so Sidecar SSE traffic is physically isolated from Desktop Workbench's AI ConnectRPC
+  // mux WebSocket and works uniformly across both Desktop Workbench (/) and Mobile PWA sheets.
+  const MUX_OPEN = 1;
+  const MUX_CANCEL = 3;
+  const MUX_HEAD = 4;
+  const MUX_CHUNK = 5;
+  const MUX_END = 6;
+  const MUX_ERR = 7;
+  const SIDECAR_UI_PREFIX = "/gateway/sidecar-ui/";
+  const SIDECAR_MUX_IDLE_MS = 30000;
+  const SIDECAR_REAP_INTERVAL_MS = 10000;
+  const SIDECAR_MAX_REDIRECTS = 5;
+  const SSE_DEFAULT_RETRY_MS = 3000;
+  const SSE_MIN_RETRY_MS = 1000;
+  const SSE_MAX_RETRY_MS = 60000;
+  const SSE_MAX_BACKOFF_MS = 30000;
+  const SIDECAR_ES_CONNECTING = 0;
+  const SIDECAR_ES_OPEN = 1;
+  const SIDECAR_ES_CLOSED = 2;
+
+  const sidecarMuxClients = new Map();
+
+  function buildMuxFrame(type, id, payload) {
+    const body = payload || new Uint8Array(0);
+    const out = new Uint8Array(5 + body.length);
+    out[0] = type;
+    new DataView(out.buffer).setUint32(1, id >>> 0, false);
+    if (body.length > 0) out.set(body, 5);
+    return out;
+  }
+
+  function makeAbortError() {
+    if (typeof DOMException === "function") {
+      return new DOMException("The operation was aborted.", "AbortError");
+    }
+    const err = new Error("The operation was aborted.");
+    err.name = "AbortError";
+    return err;
+  }
+
+  function normalizeSidecarStreamTarget(rawUrl) {
+    const parsed = new URL(String(rawUrl || ""), window.location.href);
+    if (parsed.origin !== window.location.origin) {
+      throw new TypeError("sidecar stream must be same-origin");
+    }
+    const rawPath = parsed.pathname || "/";
+    if (
+      !rawPath.startsWith(SIDECAR_UI_PREFIX) ||
+      rawPath.length <= SIDECAR_UI_PREFIX.length ||
+      rawPath.includes("//") ||
+      rawPath.includes("\\")
+    ) {
+      throw new TypeError("sidecar stream path not allowed");
+    }
+    const lowerPath = rawPath.toLowerCase();
+    if (
+      lowerPath.includes("%2e") ||
+      lowerPath.includes("%2f") ||
+      lowerPath.includes("%5c") ||
+      lowerPath.includes("%00")
+    ) {
+      throw new TypeError("sidecar stream path not allowed");
+    }
+    const segments = rawPath.split("/");
+    for (let i = 0; i < segments.length; i++) {
+      if (segments[i] === "..") {
+        throw new TypeError("sidecar stream path not allowed");
+      }
+    }
+
+    const cleanParams = new URLSearchParams(parsed.search || "");
+    let nodeKey = String(cleanParams.get("mgy_node") || "").trim();
+    if (nodeKey) {
+      cleanParams.delete("mgy_node");
+    } else {
+      try {
+        const pageParams = new URLSearchParams(window.location.search || "");
+        nodeKey = String(pageParams.get("mgy_node") || "").trim();
+      } catch (_) {}
+    }
+    const qs = cleanParams.toString();
+    return {
+      pathWithQuery: rawPath + (qs ? "?" + qs : ""),
+      nodeKey,
+      fullHref: parsed.href,
+    };
+  }
+
+  function normalizeSidecarStreamHeaders(rawHeaders) {
+    const out = {};
+    const keyMap = {};
+    function add(k, v) {
+      const ks = String(k || "").trim();
+      if (!ks) return;
+      const lk = ks.toLowerCase();
+      if (
+        lk === "host" ||
+        lk === "cookie" ||
+        lk === "authorization" ||
+        lk === "accept-encoding" ||
+        lk === "content-length" ||
+        lk === "connection" ||
+        lk === "upgrade" ||
+        lk === "x-sidecar-token" ||
+        lk.startsWith("x-mgy-") ||
+        lk.startsWith("x-antigravity-") ||
+        lk.startsWith("x-forwarded-") ||
+        lk.startsWith("cf-")
+      ) {
+        return;
+      }
+      const vs = String(v);
+      if (Object.prototype.hasOwnProperty.call(keyMap, lk)) {
+        out[keyMap[lk]] = out[keyMap[lk]] + ", " + vs;
+      } else {
+        keyMap[lk] = ks;
+        out[ks] = vs;
+      }
+    }
+    if (!rawHeaders) return out;
+    if (Array.isArray(rawHeaders)) {
+      for (let i = 0; i < rawHeaders.length; i++) {
+        if (rawHeaders[i] && rawHeaders[i].length >= 2) add(rawHeaders[i][0], rawHeaders[i][1]);
+      }
+      return out;
+    }
+    if (typeof rawHeaders.forEach === "function") {
+      try {
+        rawHeaders.forEach((v, k) => add(k, v));
+        return out;
+      } catch (_) {}
+    }
+    if (typeof rawHeaders === "object") {
+      const keys = Object.keys(rawHeaders);
+      for (let i = 0; i < keys.length; i++) {
+        add(keys[i], rawHeaders[keys[i]]);
+      }
+    }
+    return out;
+  }
+
+  function buildMuxResponseHeaders(rawHeaders) {
+    const respHeaders = new Headers();
+    if (rawHeaders && typeof rawHeaders === "object") {
+      for (const [k, v] of Object.entries(rawHeaders)) {
+        const lower = k.toLowerCase();
+        if (lower === "set-cookie" || lower === "content-length" || lower === "transfer-encoding") continue;
+        const valStr = String(v);
+        try {
+          respHeaders.set(k, valStr);
+        } catch (_) {
+          try {
+            const safeAscii = valStr
+              .replace(/[\r\n\u0000]/g, "")
+              .replace(/[^\x20-\x7e\t]/g, "_");
+            if (safeAscii) respHeaders.set(k, safeAscii);
+          } catch (__) {}
+        }
+      }
+    }
+    return respHeaders;
+  }
+
+  function captureOwnerDoc(ownerWin) {
+    if (!ownerWin || ownerWin === window) return null;
+    try {
+      return ownerWin.document || null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function isOwnerWindowGone(ownerWin, ownerDoc) {
+    if (!ownerWin || ownerWin === window) return false;
+    try {
+      if (ownerWin.closed === true) return true;
+      const fe = ownerWin.frameElement;
+      if (fe && fe.isConnected === false) return true;
+      if (ownerDoc && ownerWin.document !== ownerDoc) return true;
+    } catch (_) {
+      return true;
+    }
+    return false;
+  }
+
+  function getSidecarMuxClient(nodeKey) {
+    const key = String(nodeKey || "");
+    let client = sidecarMuxClients.get(key);
+    if (client) return client;
+
+    client = {
+      nodeKey: key,
+      sock: null,
+      sockPromise: null,
+      nextId: 1,
+      streams: new Map(),
+      idleTimer: null,
+      reapTimer: null,
+      clearIdle() {
+        if (this.idleTimer !== null) {
+          clearTimeout(this.idleTimer);
+          this.idleTimer = null;
+        }
+      },
+      clearReaper() {
+        if (this.reapTimer !== null) {
+          clearTimeout(this.reapTimer);
+          this.reapTimer = null;
+        }
+      },
+      scheduleIdleClose() {
+        this.clearIdle();
+        if (this.streams.size > 0) return;
+        this.clearReaper();
+        this.idleTimer = setTimeout(() => {
+          this.idleTimer = null;
+          if (this.streams.size > 0) return;
+          const ws = this.sock;
+          this.sock = null;
+          this.sockPromise = null;
+          if (ws) {
+            try { ws.close(1000, "sidecar_mux_idle"); } catch (_) {}
+          }
+          if (sidecarMuxClients.get(this.nodeKey) === this) {
+            sidecarMuxClients.delete(this.nodeKey);
+          }
+        }, SIDECAR_MUX_IDLE_MS);
+      },
+      ensureReaper() {
+        if (this.reapTimer !== null || this.streams.size === 0) return;
+        const tick = () => {
+          this.reapTimer = null;
+          if (this.streams.size === 0) return;
+          const toCancel = [];
+          this.streams.forEach((entry) => {
+            if (entry && typeof entry.isGone === "function" && entry.isGone()) {
+              toCancel.push(entry);
+            }
+          });
+          for (let i = 0; i < toCancel.length; i++) {
+            try { toCancel[i].cancel(); } catch (_) {}
+          }
+          if (this.streams.size > 0) {
+            this.reapTimer = setTimeout(tick, SIDECAR_REAP_INTERVAL_MS);
+          }
+        };
+        this.reapTimer = setTimeout(tick, SIDECAR_REAP_INTERVAL_MS);
+      },
+      removeStream(id) {
+        if (this.streams.delete(id) && this.streams.size === 0) {
+          this.scheduleIdleClose();
+        }
+      },
+      failAll(err) {
+        const entries = Array.from(this.streams.values());
+        this.streams.clear();
+        this.clearReaper();
+        for (let i = 0; i < entries.length; i++) {
+          try { entries[i].fail(err); } catch (_) {}
+        }
+        this.scheduleIdleClose();
+      },
+      connect() {
+        this.clearIdle();
+        if (this.sock && this.sock.readyState === NativeWebSocket.OPEN) {
+          return Promise.resolve(this.sock);
+        }
+        if (this.sockPromise) return this.sockPromise;
+        this.sockPromise = new Promise((resolve, reject) => {
+          let opened = false;
+          const proto = window.location.protocol === "https:" ? "wss://" : "ws://";
+          const qs = this.nodeKey ? ("?mgy_node=" + encodeURIComponent(this.nodeKey)) : "";
+          const ws = new window.WebSocket(proto + window.location.host + "/gateway/rpc-mux" + qs);
+          ws.binaryType = "arraybuffer";
+          ws.onopen = () => {
+            opened = true;
+            this.sock = ws;
+            resolve(ws);
+          };
+          ws.onmessage = (ev) => {
+            let buf;
+            if (ev.data instanceof ArrayBuffer || isCrossRealmArrayBuffer(ev.data)) {
+              buf = new Uint8Array(ev.data);
+            } else if (ArrayBuffer.isView(ev.data)) {
+              buf = new Uint8Array(ev.data.buffer, ev.data.byteOffset, ev.data.byteLength);
+            } else {
+              return;
+            }
+            if (buf.length < 5) return;
+            const type = buf[0];
+            const id = new DataView(buf.buffer, buf.byteOffset).getUint32(1, false);
+            const entry = this.streams.get(id);
+            if (!entry) return;
+            const payload = buf.subarray(5);
+            if (type === MUX_HEAD) {
+              try {
+                entry.head(JSON.parse(dec.decode(payload)));
+              } catch (parseErr) {
+                this.removeStream(id);
+                entry.fail(parseErr);
+              }
+            } else if (type === MUX_CHUNK) {
+              if (entry.isGone()) {
+                entry.cancel();
+                return;
+              }
+              entry.chunk(payload.slice());
+            } else if (type === MUX_END) {
+              this.removeStream(id);
+              entry.end();
+            } else if (type === MUX_ERR) {
+              this.removeStream(id);
+              const msg = dec.decode(payload) || "sidecar stream error";
+              const err = new TypeError(msg);
+              if (
+                msg === "path not allowed" ||
+                msg === "method not allowed" ||
+                msg === "cross-node sidecar stream not allowed" ||
+                msg === "device revoked"
+              ) {
+                err.mgyMuxUnsupported = true;
+              }
+              entry.fail(err);
+            }
+          };
+          ws.onerror = () => {
+            if (!opened) reject(new TypeError("sidecar rpc-mux unavailable"));
+          };
+          ws.onclose = () => {
+            if (this.sock === ws) this.sock = null;
+            this.sockPromise = null;
+            if (!opened) {
+              reject(new TypeError("sidecar rpc-mux closed"));
+              return;
+            }
+            this.failAll(new TypeError("sidecar rpc-mux network error"));
+          };
+        });
+        return this.sockPromise;
+      },
+    };
+    sidecarMuxClients.set(key, client);
+    return client;
+  }
+
+  async function openSidecarMuxOnce(target, headersObj, signal, ownerWindow) {
+    const ownerDoc = captureOwnerDoc(ownerWindow);
+    if (isOwnerWindowGone(ownerWindow, ownerDoc)) {
+      throw makeAbortError();
+    }
+    if (signal && signal.aborted) {
+      throw makeAbortError();
+    }
+    const client = getSidecarMuxClient(target.nodeKey);
+    const ws = await client.connect();
+    if (isOwnerWindowGone(ownerWindow, ownerDoc) || (signal && signal.aborted)) {
+      throw makeAbortError();
+    }
+
+    return await new Promise((resolve, reject) => {
+      const id = client.nextId;
+      client.nextId = client.nextId >= 0x7fffffff ? 1 : client.nextId + 1;
+      let ctrl = null;
+      let settled = false;
+      let closed = false;
+
+      const onPageHide = () => {
+        cancelStream();
+      };
+      const cleanupListeners = () => {
+        if (signal) {
+          try { signal.removeEventListener("abort", onAbort); } catch (_) {}
+        }
+        if (ownerWindow && ownerWindow !== window && typeof ownerWindow.removeEventListener === "function") {
+          try { ownerWindow.removeEventListener("pagehide", onPageHide); } catch (_) {}
+          try { ownerWindow.removeEventListener("unload", onPageHide); } catch (_) {}
+        }
+      };
+
+      const sendCancel = () => {
+        try {
+          if (ws.readyState === NativeWebSocket.OPEN) {
+            ws.send(buildMuxFrame(MUX_CANCEL, id, new Uint8Array(0)));
+          }
+        } catch (_) {}
+      };
+
+      const cancelStream = () => {
+        if (closed) return;
+        closed = true;
+        cleanupListeners();
+        client.removeStream(id);
+        sendCancel();
+        const err = makeAbortError();
+        if (!settled) {
+          settled = true;
+          reject(err);
+        }
+        if (ctrl) {
+          try { ctrl.error(err); } catch (_) {}
+        }
+      };
+
+      const onAbort = () => {
+        cancelStream();
+      };
+
+      if (signal) {
+        if (signal.aborted) {
+          cancelStream();
+          return;
+        }
+        signal.addEventListener("abort", onAbort, { once: true });
+      }
+      if (ownerWindow && ownerWindow !== window && typeof ownerWindow.addEventListener === "function") {
+        try { ownerWindow.addEventListener("pagehide", onPageHide, { once: true }); } catch (_) {}
+        try { ownerWindow.addEventListener("unload", onPageHide, { once: true }); } catch (_) {}
+      }
+
+      const bodyStream = new ReadableStream({
+        start(c) {
+          ctrl = c;
+        },
+        cancel() {
+          if (!closed) {
+            closed = true;
+            cleanupListeners();
+            client.removeStream(id);
+            sendCancel();
+          }
+        },
+      });
+
+      const entry = {
+        isGone() {
+          return isOwnerWindowGone(ownerWindow, ownerDoc);
+        },
+        cancel() {
+          cancelStream();
+        },
+        head(h) {
+          if (closed || settled) return;
+          settled = true;
+          const status = Number(h && h.status) || 200;
+          const noBody = status === 101 || status === 204 || status === 205 || status === 304;
+          const respHeaders = buildMuxResponseHeaders(h && h.headers);
+          if (noBody) {
+            closed = true;
+            cleanupListeners();
+            client.removeStream(id);
+            try { ctrl.close(); } catch (_) {}
+          }
+          resolve(new Response(noBody ? null : bodyStream, { status, headers: respHeaders }));
+        },
+        chunk(b) {
+          if (closed) return;
+          try { ctrl.enqueue(b); } catch (_) {}
+        },
+        end() {
+          if (closed) return;
+          closed = true;
+          cleanupListeners();
+          if (!settled) {
+            settled = true;
+            resolve(new Response(null, { status: 200 }));
+          }
+          try { ctrl.close(); } catch (_) {}
+        },
+        fail(err) {
+          if (closed) return;
+          closed = true;
+          cleanupListeners();
+          if (!settled) {
+            settled = true;
+            reject(err);
+          }
+          try { ctrl.error(err); } catch (_) {}
+        },
+      };
+
+      client.streams.set(id, entry);
+      client.ensureReaper();
+
+      const metaBytes = enc.encode(
+        JSON.stringify({
+          method: "GET",
+          path: target.pathWithQuery,
+          headers: headersObj,
+        })
+      );
+      const payload = new Uint8Array(4 + metaBytes.length);
+      new DataView(payload.buffer).setUint32(0, metaBytes.length, false);
+      payload.set(metaBytes, 4);
+      try {
+        ws.send(buildMuxFrame(MUX_OPEN, id, payload));
+      } catch (sendErr) {
+        closed = true;
+        cleanupListeners();
+        client.removeStream(id);
+        reject(sendErr);
+      }
+    });
+  }
+
+  async function fetchSidecarStream(rawUrl, init, ownerWindow) {
+    if (!isRelayOrigin() || !getStoredCreds()) {
+      throw new TypeError("sidecar E2EE stream unavailable");
+    }
+    const method = String((init && init.method) || "GET").toUpperCase();
+    if (method !== "GET") {
+      throw new TypeError("sidecar stream only supports GET");
+    }
+    const headersObj = normalizeSidecarStreamHeaders(init && init.headers);
+    const signal = (init && init.signal) || null;
+    let currentUrl = String(rawUrl || "");
+
+    for (let hop = 0; hop <= SIDECAR_MAX_REDIRECTS; hop++) {
+      const target = normalizeSidecarStreamTarget(currentUrl);
+      const resp = await openSidecarMuxOnce(target, headersObj, signal, ownerWindow);
+      const isRedirect =
+        resp.status === 301 ||
+        resp.status === 302 ||
+        resp.status === 303 ||
+        resp.status === 307 ||
+        resp.status === 308;
+      if (!isRedirect) {
+        return resp;
+      }
+      const loc = resp.headers.get("Location");
+      if (resp.body && typeof resp.body.cancel === "function") {
+        try { await resp.body.cancel(); } catch (_) {}
+      }
+      if (!loc || hop >= SIDECAR_MAX_REDIRECTS) {
+        return resp;
+      }
+      const nextUrl = new URL(loc, target.fullHref);
+      if (nextUrl.origin !== window.location.origin || !nextUrl.pathname.startsWith(SIDECAR_UI_PREFIX)) {
+        throw new TypeError("sidecar stream redirect out of scope");
+      }
+      if (target.nodeKey && !nextUrl.searchParams.has("mgy_node")) {
+        nextUrl.searchParams.set("mgy_node", target.nodeKey);
+      }
+      currentUrl = nextUrl.href;
+    }
+    throw new TypeError("too many sidecar stream redirects");
+  }
+
+  class SidecarEventSource extends EventTarget {
+    constructor(rawUrl, options, ownerWindow) {
+      super();
+      const target = normalizeSidecarStreamTarget(rawUrl);
+      this.url = target.fullHref;
+      this.withCredentials = Boolean(options && options.withCredentials);
+      this.readyState = SIDECAR_ES_CONNECTING;
+      this.onopen = null;
+      this.onmessage = null;
+      this.onerror = null;
+      this.CONNECTING = SIDECAR_ES_CONNECTING;
+      this.OPEN = SIDECAR_ES_OPEN;
+      this.CLOSED = SIDECAR_ES_CLOSED;
+
+      this._ownerWindow = ownerWindow && ownerWindow !== window ? ownerWindow : null;
+      this._ownerDoc = captureOwnerDoc(this._ownerWindow);
+      this._lastEventId = "";
+      this._retryMs = SSE_DEFAULT_RETRY_MS;
+      this._failCount = 0;
+      this._reconnectTimer = null;
+      this._ac = null;
+      this._reader = null;
+      this._onOwnerUnload = () => {
+        this.close();
+      };
+      if (this._ownerWindow && typeof this._ownerWindow.addEventListener === "function") {
+        try { this._ownerWindow.addEventListener("pagehide", this._onOwnerUnload, { once: true }); } catch (_) {}
+        try { this._ownerWindow.addEventListener("unload", this._onOwnerUnload, { once: true }); } catch (_) {}
+      }
+      this._connect();
+    }
+
+    _makeEvent(type) {
+      const EventCtor = (this._ownerWindow && this._ownerWindow.Event) || Event;
+      try {
+        return new EventCtor(type);
+      } catch (_) {
+        return new Event(type);
+      }
+    }
+
+    _makeMessageEvent(type, init) {
+      const MsgCtor = (this._ownerWindow && this._ownerWindow.MessageEvent) || MessageEvent;
+      try {
+        return new MsgCtor(type, init);
+      } catch (_) {
+        return new MessageEvent(type, init);
+      }
+    }
+
+    _fireSimple(type, propName) {
+      const ev = this._makeEvent(type);
+      const handler = this[propName];
+      if (typeof handler === "function") {
+        try { handler.call(this, ev); } catch (_) {}
+      }
+      try { this.dispatchEvent(ev); } catch (_) {}
+    }
+
+    _fireMessage(eventType, data, lastEventId) {
+      const ev = this._makeMessageEvent(eventType, {
+        data,
+        origin: window.location.origin,
+        lastEventId,
+      });
+      if (eventType === "message" && typeof this.onmessage === "function") {
+        try { this.onmessage.call(this, ev); } catch (_) {}
+      }
+      try { this.dispatchEvent(ev); } catch (_) {}
+    }
+
+    _cleanupOwnerListeners() {
+      if (this._ownerWindow && typeof this._ownerWindow.removeEventListener === "function") {
+        try { this._ownerWindow.removeEventListener("pagehide", this._onOwnerUnload); } catch (_) {}
+        try { this._ownerWindow.removeEventListener("unload", this._onOwnerUnload); } catch (_) {}
+      }
+    }
+
+    _permanentFail() {
+      if (this.readyState === SIDECAR_ES_CLOSED) return;
+      this.close();
+      this._fireSimple("error", "onerror");
+    }
+
+    _scheduleReconnect() {
+      if (this.readyState === SIDECAR_ES_CLOSED) return;
+      if (isOwnerWindowGone(this._ownerWindow, this._ownerDoc)) {
+        this.close();
+        return;
+      }
+      if (!isRelayOrigin() || !getStoredCreds()) {
+        this._permanentFail();
+        return;
+      }
+      this.readyState = SIDECAR_ES_CONNECTING;
+      this._fireSimple("error", "onerror");
+      if (this.readyState === SIDECAR_ES_CLOSED) return;
+
+      const expDelay = this._failCount > 0
+        ? Math.min(SSE_MAX_BACKOFF_MS, this._retryMs * Math.pow(2, Math.min(this._failCount - 1, 4)))
+        : this._retryMs;
+      const delay = Math.max(SSE_MIN_RETRY_MS, expDelay);
+      if (this._reconnectTimer !== null) clearTimeout(this._reconnectTimer);
+      this._reconnectTimer = setTimeout(() => {
+        this._reconnectTimer = null;
+        if (this.readyState !== SIDECAR_ES_CLOSED) {
+          this._connect();
+        }
+      }, delay);
+    }
+
+    async _connect() {
+      if (this.readyState === SIDECAR_ES_CLOSED) return;
+      if (isOwnerWindowGone(this._ownerWindow, this._ownerDoc)) {
+        this.close();
+        return;
+      }
+      if (!isRelayOrigin() || !getStoredCreds()) {
+        this._permanentFail();
+        return;
+      }
+      const ac = typeof AbortController === "function" ? new AbortController() : null;
+      this._ac = ac;
+      const headers = {
+        Accept: "text/event-stream",
+        "Cache-Control": "no-cache",
+      };
+      if (this._lastEventId) {
+        headers["Last-Event-ID"] = this._lastEventId;
+      }
+      try {
+        const resp = await fetchSidecarStream(
+          this.url,
+          { method: "GET", headers, signal: ac ? ac.signal : undefined },
+          this._ownerWindow
+        );
+        if (this.readyState === SIDECAR_ES_CLOSED) {
+          if (resp && resp.body && typeof resp.body.cancel === "function") {
+            resp.body.cancel().catch(() => {});
+          }
+          return;
+        }
+        const ct = String((resp && resp.headers && resp.headers.get("content-type")) || "")
+          .split(";")[0]
+          .trim()
+          .toLowerCase();
+        if (!resp || resp.status !== 200 || ct !== "text/event-stream" || !resp.body) {
+          if (resp && resp.body && typeof resp.body.cancel === "function") {
+            resp.body.cancel().catch(() => {});
+          }
+          this._permanentFail();
+          return;
+        }
+
+        this._failCount = 0;
+        this.readyState = SIDECAR_ES_OPEN;
+        this._fireSimple("open", "onopen");
+        if (this.readyState === SIDECAR_ES_CLOSED) {
+          resp.body.cancel().catch(() => {});
+          return;
+        }
+
+        const reader = resp.body.getReader();
+        this._reader = reader;
+        const streamDec = new TextDecoder("utf-8");
+        let pendingText = "";
+        let pendingCR = false;
+        let sawStart = false;
+        let eventName = "";
+        let dataLines = [];
+        let lastEventIdBuffer = this._lastEventId;
+
+        const dispatchBufferedEvent = () => {
+          this._lastEventId = lastEventIdBuffer;
+          if (dataLines.length === 0) {
+            eventName = "";
+            return;
+          }
+          const evType = eventName || "message";
+          const data = dataLines.join("\n");
+          eventName = "";
+          dataLines = [];
+          this._fireMessage(evType, data, this._lastEventId);
+        };
+
+        const processLine = (line) => {
+          if (this.readyState === SIDECAR_ES_CLOSED) return;
+          if (line === "") {
+            dispatchBufferedEvent();
+            return;
+          }
+          if (line.charCodeAt(0) === 58) {
+            return; // comment line starting with ':'
+          }
+          const colonIdx = line.indexOf(":");
+          let field = line;
+          let val = "";
+          if (colonIdx >= 0) {
+            field = line.slice(0, colonIdx);
+            val = line.slice(colonIdx + 1);
+            if (val.length > 0 && val.charCodeAt(0) === 32) {
+              val = val.slice(1);
+            }
+          }
+          if (field === "event") {
+            eventName = val;
+          } else if (field === "data") {
+            dataLines.push(val);
+          } else if (field === "id") {
+            if (!val.includes("\0")) {
+              lastEventIdBuffer = val;
+            }
+          } else if (field === "retry") {
+            if (/^\d+$/.test(val)) {
+              const parsed = parseInt(val, 10);
+              if (Number.isFinite(parsed)) {
+                this._retryMs = Math.max(SSE_MIN_RETRY_MS, Math.min(SSE_MAX_RETRY_MS, parsed));
+              }
+            }
+          }
+        };
+
+        const feedText = (chunkText) => {
+          if (!chunkText) return;
+          let text = chunkText;
+          if (!sawStart) {
+            sawStart = true;
+            if (text.charCodeAt(0) === 0xfeff) {
+              text = text.slice(1);
+            }
+          }
+          if (pendingCR) {
+            pendingCR = false;
+            if (text.length > 0 && text.charCodeAt(0) === 10) {
+              text = text.slice(1);
+            }
+          }
+          let start = 0;
+          for (let i = 0; i < text.length; i++) {
+            const ch = text.charCodeAt(i);
+            if (ch === 10 || ch === 13) {
+              const line = pendingText + text.slice(start, i);
+              pendingText = "";
+              processLine(line);
+              if (this.readyState === SIDECAR_ES_CLOSED) return;
+              if (ch === 13) {
+                if (i + 1 < text.length) {
+                  if (text.charCodeAt(i + 1) === 10) i++;
+                } else {
+                  pendingCR = true;
+                }
+              }
+              start = i + 1;
+            }
+          }
+          if (start < text.length) {
+            pendingText += text.slice(start);
+          }
+        };
+
+        while (this.readyState !== SIDECAR_ES_CLOSED) {
+          const { done, value } = await reader.read();
+          if (this.readyState === SIDECAR_ES_CLOSED) break;
+          if (done) {
+            const tail = streamDec.decode();
+            if (tail) feedText(tail);
+            break;
+          }
+          if (isOwnerWindowGone(this._ownerWindow, this._ownerDoc)) {
+            this.close();
+            return;
+          }
+          if (value && value.byteLength > 0) {
+            feedText(streamDec.decode(value, { stream: true }));
+          }
+        }
+        this._reader = null;
+        if (this.readyState !== SIDECAR_ES_CLOSED) {
+          this._scheduleReconnect();
+        }
+      } catch (err) {
+        this._reader = null;
+        if (this.readyState === SIDECAR_ES_CLOSED) return;
+        if (err && err.mgyMuxUnsupported) {
+          this._permanentFail();
+          return;
+        }
+        this._failCount++;
+        this._scheduleReconnect();
+      }
+    }
+
+    close() {
+      if (this.readyState === SIDECAR_ES_CLOSED) return;
+      this.readyState = SIDECAR_ES_CLOSED;
+      this._cleanupOwnerListeners();
+      if (this._reconnectTimer !== null) {
+        clearTimeout(this._reconnectTimer);
+        this._reconnectTimer = null;
+      }
+      const ac = this._ac;
+      this._ac = null;
+      if (ac) {
+        try { ac.abort(); } catch (_) {}
+      }
+      const reader = this._reader;
+      this._reader = null;
+      if (reader && typeof reader.cancel === "function") {
+        try { reader.cancel().catch(() => {}); } catch (_) {}
+      }
+    }
+  }
+
+  SidecarEventSource.CONNECTING = SIDECAR_ES_CONNECTING;
+  SidecarEventSource.OPEN = SIDECAR_ES_OPEN;
+  SidecarEventSource.CLOSED = SIDECAR_ES_CLOSED;
+
+  function createSidecarEventSource(rawUrl, options, ownerWindow) {
+    if (!isRelayOrigin()) {
+      throw new TypeError("sidecar E2EE EventSource unavailable");
+    }
+    return new SidecarEventSource(rawUrl, options, ownerWindow);
+  }
+
   window.__MGY_E2EE__ = {
     getCreds: getStoredCreds,
     clearCreds: clearStoredCreds,
@@ -1288,5 +2415,9 @@
     tryPortalSSO: tryPortalSSO,
     syncCredsToPortal: syncCredsToPortal,
     isPortalRedirecting: () => portalRedirecting,
+    fetchGatewayPubKey: fetchGatewayPubKey,
+    e2eePair: e2eePair,
+    fetchSidecarStream: fetchSidecarStream,
+    createSidecarEventSource: createSidecarEventSource,
   };
 })();

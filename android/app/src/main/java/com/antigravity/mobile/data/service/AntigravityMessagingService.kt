@@ -15,6 +15,8 @@ import com.google.firebase.messaging.RemoteMessage
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 class AntigravityMessagingService : FirebaseMessagingService() {
@@ -22,13 +24,13 @@ class AntigravityMessagingService : FirebaseMessagingService() {
 
     override fun onNewToken(token: String) {
         super.onNewToken(token)
-        val prefs = PreferencesManager(applicationContext)
+        val prefs = PreferencesManager.shared(applicationContext)
         prefs.fcmPushToken = token
 
         val store = GatewayProfileStore.getOrCreate(applicationContext, prefs)
         if (prefs.isPaired() || store.profiles.isNotEmpty()) {
-            val connectionManager = ConnectionManager(applicationContext)
-            val apiClient = ApiClient(applicationContext, prefs, connectionManager)
+            val apiClient = ApiClient.defaultInstance
+                ?: ApiClient(applicationContext, prefs, ConnectionManager(applicationContext))
             scope.launch {
                 apiClient.syncPushTokenToAllGateways(token)
             }
@@ -49,6 +51,7 @@ class AntigravityMessagingService : FirebaseMessagingService() {
             ?: data["gateway_label"]?.trim()?.takeIf { it.isNotBlank() }
         val deeplink = appendGatewayQueryParam(rawDeeplink, gatewayId)
         val cascadeId = extractCascadeId(data, deeplink)
+        val expectedStepIndex = extractExpectedStepIndex(data, deeplink)
 
         if (pushAction.equals("dismiss_approval", ignoreCase = true) ||
             category.equals("dismiss_approval", ignoreCase = true)
@@ -59,7 +62,7 @@ class AntigravityMessagingService : FirebaseMessagingService() {
             return
         }
 
-        val prefs = PreferencesManager(applicationContext)
+        val prefs = PreferencesManager.shared(applicationContext)
         if (!prefs.enableLiveNotifications) return
 
         NotificationChannelManager.syncSoundChannels(applicationContext, prefs)
@@ -169,39 +172,45 @@ class AntigravityMessagingService : FirebaseMessagingService() {
         if (!cascadeId.isNullOrBlank()) {
             if (isStandardApproval) {
                 builder.addAction(
-                    0,
-                    "允许".loc,
-                    NotificationActionReceiver.buildPendingIntent(
-                        applicationContext,
-                        NotificationActionReceiver.ACTION_APPROVE,
-                        cascadeId,
-                        alertNotifId = notifId,
-                        gatewayId = gatewayId
+                    NotificationActionReceiver.buildAuthenticatedAction(
+                        title = "允许".loc,
+                        pendingIntent = NotificationActionReceiver.buildPendingIntent(
+                            applicationContext,
+                            NotificationActionReceiver.ACTION_APPROVE,
+                            cascadeId,
+                            alertNotifId = notifId,
+                            gatewayId = gatewayId,
+                            expectedStepIndex = expectedStepIndex
+                        )
                     )
                 )
                 builder.addAction(
-                    0,
-                    "拒绝".loc,
-                    NotificationActionReceiver.buildPendingIntent(
-                        applicationContext,
-                        NotificationActionReceiver.ACTION_REJECT,
-                        cascadeId,
-                        alertNotifId = notifId,
-                        gatewayId = gatewayId
+                    NotificationActionReceiver.buildAuthenticatedAction(
+                        title = "拒绝".loc,
+                        pendingIntent = NotificationActionReceiver.buildPendingIntent(
+                            applicationContext,
+                            NotificationActionReceiver.ACTION_REJECT,
+                            cascadeId,
+                            alertNotifId = notifId,
+                            gatewayId = gatewayId,
+                            expectedStepIndex = expectedStepIndex
+                        )
                     )
                 )
             } else if (isHighRiskApproval) {
                 // High-risk approvals never expose a blind lock-screen Allow button; open App to review first.
                 builder.addAction(0, "打开核验".loc, pendingIntent)
                 builder.addAction(
-                    0,
-                    "拒绝".loc,
-                    NotificationActionReceiver.buildPendingIntent(
-                        applicationContext,
-                        NotificationActionReceiver.ACTION_REJECT,
-                        cascadeId,
-                        alertNotifId = notifId,
-                        gatewayId = gatewayId
+                    NotificationActionReceiver.buildAuthenticatedAction(
+                        title = "拒绝".loc,
+                        pendingIntent = NotificationActionReceiver.buildPendingIntent(
+                            applicationContext,
+                            NotificationActionReceiver.ACTION_REJECT,
+                            cascadeId,
+                            alertNotifId = notifId,
+                            gatewayId = gatewayId,
+                            expectedStepIndex = expectedStepIndex
+                        )
                     )
                 )
             }
@@ -214,6 +223,13 @@ class AntigravityMessagingService : FirebaseMessagingService() {
         }
     }
 
+    override fun onDestroy() {
+        scope.cancel()
+        super.onDestroy()
+    }
+
+    internal fun isScopeActiveForTest(): Boolean = scope.isActive
+
     companion object {
         fun alertNotificationIdForCascade(cascadeId: String, gatewayId: String? = null): Int {
             val gw = gatewayId?.trim().orEmpty()
@@ -222,12 +238,24 @@ class AntigravityMessagingService : FirebaseMessagingService() {
         }
 
         fun extractGatewayId(data: Map<String, String>, deeplink: String): String? {
-            return data["gatewayId"]?.trim()?.takeIf { it.isNotBlank() }
-                ?: data["gateway_id"]?.trim()?.takeIf { it.isNotBlank() }
-                ?: runCatching { Uri.parse(deeplink).getQueryParameter("gw") }
-                    .getOrNull()
-                    ?.trim()
-                    ?.takeIf { it.isNotBlank() }
+            data["gatewayId"]?.trim()?.takeIf { it.isNotBlank() }?.let { return it }
+            data["gateway_id"]?.trim()?.takeIf { it.isNotBlank() }?.let { return it }
+            val query = deeplink.substringAfter('?', "").substringBefore('#')
+            if (query.isEmpty()) return null
+            val targetKeys = setOf("gw", "gatewayid", "gateway_id")
+            for (segment in query.split('&')) {
+                if (segment.isEmpty()) continue
+                val eq = segment.indexOf('=')
+                if (eq <= 0) continue
+                val key = segment.substring(0, eq).trim().lowercase()
+                if (key !in targetKeys) continue
+                val rawVal = runCatching {
+                    java.net.URLDecoder.decode(segment.substring(eq + 1), "UTF-8")
+                }.getOrDefault(segment.substring(eq + 1))
+                val cleaned = rawVal.trim()
+                if (cleaned.isNotEmpty()) return cleaned
+            }
+            return null
         }
 
         fun appendGatewayQueryParam(deeplink: String, gatewayId: String?): String {
@@ -235,6 +263,33 @@ class AntigravityMessagingService : FirebaseMessagingService() {
             val parsed = runCatching { Uri.parse(deeplink) }.getOrNull() ?: return deeplink
             if (!parsed.getQueryParameter("gw").isNullOrBlank()) return deeplink
             return parsed.buildUpon().appendQueryParameter("gw", gw).build().toString()
+        }
+
+        fun extractExpectedStepIndex(data: Map<String, String>, deeplink: String): Int? {
+            for (key in listOf("expectedStepIndex", "stepIndex", "step_index", "step")) {
+                val parsed = data[key]?.trim()?.toIntOrNull()
+                if (parsed != null && parsed >= 0) {
+                    return parsed
+                }
+            }
+            val query = deeplink.substringAfter('?', "").substringBefore('#')
+            if (query.isEmpty()) return null
+            val targetKeys = setOf("step", "stepindex", "expectedstepindex", "step_index")
+            for (segment in query.split('&')) {
+                if (segment.isEmpty()) continue
+                val eq = segment.indexOf('=')
+                if (eq <= 0) continue
+                val key = segment.substring(0, eq).trim().lowercase()
+                if (key !in targetKeys) continue
+                val rawVal = runCatching {
+                    java.net.URLDecoder.decode(segment.substring(eq + 1), "UTF-8")
+                }.getOrDefault(segment.substring(eq + 1))
+                val parsed = rawVal.trim().toIntOrNull()
+                if (parsed != null && parsed >= 0) {
+                    return parsed
+                }
+            }
+            return null
         }
 
         fun extractCascadeId(data: Map<String, String>, deeplink: String): String? {

@@ -1,7 +1,23 @@
 package com.antigravity.mobile.data.model
 
+import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.descriptors.SerialDescriptor
+import kotlinx.serialization.descriptors.buildClassSerialDescriptor
+import kotlinx.serialization.encoding.Decoder
+import kotlinx.serialization.encoding.Encoder
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonDecoder
+import kotlinx.serialization.json.JsonEncoder
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.put
+import java.net.URI
 
 // region 1. BrowserViewerService (Remote Live Frame & Touch Takeover)
 
@@ -76,13 +92,119 @@ data class BrowserControlResponse(
 data class RemoteHostHop(
     val host: String? = null,
     val user: String? = null,
-    val port: Int? = null
+    val port: Int? = null,
+    val scheme: String? = null
 )
 
-@Serializable
+@Serializable(with = RemoteMultiHopSerializer::class)
 data class RemoteMultiHop(
-    val hops: List<RemoteHostHop> = emptyList()
-)
+    val hops: List<RemoteHostHop> = emptyList(),
+    val raw: String? = null
+) {
+    companion object {
+        fun parseHops(raw: String): List<RemoteHostHop> {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty()) return emptyList()
+            return trimmed.split("|").mapNotNull { part ->
+                val seg = part.trim()
+                if (seg.isEmpty()) return@mapNotNull null
+                if (seg.contains("://")) {
+                    val parsed = runCatching {
+                        val uri = URI(seg)
+                        val host = uri.host?.trim()?.takeIf { it.isNotEmpty() }
+                            ?: uri.authority?.substringAfterLast("@")?.substringBeforeLast(":")?.trim()?.takeIf { it.isNotEmpty() }
+                        if (!host.isNullOrEmpty()) {
+                            val user = uri.userInfo?.substringBefore(":")?.trim()?.takeIf { it.isNotEmpty() }
+                            val port = uri.port.takeIf { it in 1..65535 }
+                            val scheme = uri.scheme?.lowercase()?.takeIf { it.isNotEmpty() }
+                            RemoteHostHop(host = host, user = user, port = port, scheme = scheme)
+                        } else null
+                    }.getOrNull()
+                    if (parsed != null) return@mapNotNull parsed
+                }
+                var work = seg
+                var user: String? = null
+                val atIdx = work.lastIndexOf('@')
+                if (atIdx > 0) {
+                    user = work.substring(0, atIdx).trim().takeIf { it.isNotEmpty() }
+                    work = work.substring(atIdx + 1).trim()
+                }
+                var port: Int? = null
+                val colonIdx = work.lastIndexOf(':')
+                val bracketIdx = work.lastIndexOf(']')
+                if (colonIdx > 0 && (bracketIdx < 0 || colonIdx > bracketIdx)) {
+                    val p = work.substring(colonIdx + 1).toIntOrNull()
+                    val candidateHost = work.substring(0, colonIdx)
+                    if (p != null && p in 1..65535 && (!candidateHost.contains(':') || candidateHost.startsWith("["))) {
+                        port = p
+                        work = candidateHost
+                    }
+                }
+                val host = work.trim().removePrefix("[").removeSuffix("]")
+                if (host.isEmpty()) null else RemoteHostHop(host = host, user = user, port = port)
+            }
+        }
+    }
+}
+
+object RemoteMultiHopSerializer : KSerializer<RemoteMultiHop> {
+    override val descriptor: SerialDescriptor = buildClassSerialDescriptor("RemoteMultiHop")
+
+    override fun deserialize(decoder: Decoder): RemoteMultiHop {
+        val jsonDecoder = decoder as? JsonDecoder
+            ?: return RemoteMultiHop(raw = decoder.decodeString())
+        return when (val el = jsonDecoder.decodeJsonElement()) {
+            is JsonPrimitive -> {
+                val rawStr = el.contentOrNull?.trim().orEmpty()
+                RemoteMultiHop(
+                    hops = RemoteMultiHop.parseHops(rawStr),
+                    raw = rawStr.takeIf { it.isNotEmpty() }
+                )
+            }
+            is JsonObject -> {
+                val rawStr = (el["raw"] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+                val hopsEl = el["hops"] as? JsonArray
+                val hops = hopsEl?.mapNotNull { item ->
+                    val obj = item as? JsonObject ?: return@mapNotNull null
+                    RemoteHostHop(
+                        host = (obj["host"] as? JsonPrimitive)?.contentOrNull,
+                        user = (obj["user"] as? JsonPrimitive)?.contentOrNull,
+                        port = (obj["port"] as? JsonPrimitive)?.intOrNull
+                            ?: (obj["port"] as? JsonPrimitive)?.contentOrNull?.toIntOrNull(),
+                        scheme = (obj["scheme"] as? JsonPrimitive)?.contentOrNull
+                    )
+                }.orEmpty()
+                RemoteMultiHop(
+                    hops = if (hops.isNotEmpty()) hops else rawStr?.let { RemoteMultiHop.parseHops(it) }.orEmpty(),
+                    raw = rawStr
+                )
+            }
+            else -> RemoteMultiHop()
+        }
+    }
+
+    override fun serialize(encoder: Encoder, value: RemoteMultiHop) {
+        val jsonEncoder = encoder as? JsonEncoder
+        if (jsonEncoder == null) {
+            encoder.encodeString(value.raw.orEmpty())
+            return
+        }
+        val obj = buildJsonObject {
+            value.raw?.takeIf { it.isNotBlank() }?.let { put("raw", it) }
+            put("hops", buildJsonArray {
+                value.hops.forEach { hop ->
+                    add(buildJsonObject {
+                        hop.host?.let { put("host", it) }
+                        hop.user?.let { put("user", it) }
+                        hop.port?.let { put("port", it) }
+                        hop.scheme?.let { put("scheme", it) }
+                    })
+                }
+            })
+        }
+        jsonEncoder.encodeJsonElement(obj)
+    }
+}
 
 @Serializable
 data class RemoteHostDescriptor(
@@ -90,11 +212,17 @@ data class RemoteHostDescriptor(
     val name: String? = null,
     val description: String? = null,
     val type: String? = null,
-    val remoteMultiHop: RemoteMultiHop? = null
+    val remoteMultiHop: RemoteMultiHop? = null,
+    val remoteMultiHopRaw: String? = null
 ) {
+    val effectiveMultiHopRaw: String?
+        get() = remoteMultiHopRaw?.trim()?.takeIf { it.isNotEmpty() }
+            ?: remoteMultiHop?.raw?.trim()?.takeIf { it.isNotEmpty() }
+
     val stableId: String
         get() = remoteId?.takeIf { it.isNotBlank() }
             ?: name?.takeIf { it.isNotBlank() }
+            ?: effectiveMultiHopRaw?.takeIf { it.isNotBlank() }
             ?: remoteMultiHop?.hops?.firstOrNull()?.host?.takeIf { it.isNotBlank() }
             ?: hashCode().toString()
 
@@ -107,20 +235,25 @@ data class RemoteHostDescriptor(
                 val u = hop?.user?.trim().orEmpty()
                 return if (u.isNotEmpty()) "$u@$h" else h
             }
+            effectiveMultiHopRaw?.let { return it }
             return remoteId?.takeIf { it.isNotBlank() } ?: "SSH Host"
         }
 
     val hostSummary: String
         get() {
-            val hop = remoteMultiHop?.hops?.firstOrNull()
-            val h = hop?.host?.trim().orEmpty()
-            if (h.isNotEmpty()) {
-                val u = hop?.user?.trim().orEmpty()
-                val userPrefix = if (u.isNotEmpty()) "$u@" else ""
-                val portSuffix = if (hop?.port != null && hop.port != 22 && hop.port != 0) ":${hop.port}" else ""
-                return "$userPrefix$h$portSuffix"
+            val hops = remoteMultiHop?.hops.orEmpty()
+            if (hops.isNotEmpty()) {
+                val formatted = hops.mapNotNull { hop ->
+                    val h = hop.host?.trim().orEmpty()
+                    if (h.isEmpty()) return@mapNotNull null
+                    val u = hop.user?.trim().orEmpty()
+                    val userPrefix = if (u.isNotEmpty()) "$u@" else ""
+                    val portSuffix = if (hop.port != null && hop.port != 22 && hop.port != 0) ":${hop.port}" else ""
+                    "$userPrefix$h$portSuffix"
+                }
+                if (formatted.isNotEmpty()) return formatted.joinToString(" → ")
             }
-            return description.orEmpty()
+            return description?.trim()?.takeIf { it.isNotEmpty() } ?: effectiveMultiHopRaw.orEmpty()
         }
 }
 
@@ -161,7 +294,8 @@ data class RemotesListResponse(
     val connected: List<RemoteHostDescriptor> = emptyList(),
     val environments: List<EnvironmentItem> = emptyList(),
     val jobs: List<RemoteConnectJob> = emptyList(),
-    val error: String? = null
+    val error: String? = null,
+    val connectedError: String? = null
 )
 
 @Serializable
@@ -437,8 +571,138 @@ data class RoamingUIPreferences(
     val selectedQuotaBucket: String = "gemini_5h",
     val cockpitEmailMasked: Boolean = false,
     val shareCardSkinId: String = "auto",
+    val displayCurrency: String = "auto",
     val appLanguage: String = "system",
     val updatedAtMs: Long = 0L
+)
+
+// endregion
+
+// region 8. Antigravity 2.39.0 Personal Gemini API Key, Lifecycle Hooks & Remote Tools
+
+@Serializable
+data class GeminiApiKeyStatusResponse(
+    val supported: Boolean? = null,
+    val unsupported: Boolean? = null,
+    val hasApiKey: Boolean? = null,
+    val configured: Boolean? = null,
+    val isSet: Boolean? = null,
+    val maskedKey: String? = null,
+    val error: String? = null
+) {
+    val isConfigured: Boolean
+        get() = hasApiKey == true || configured == true || isSet == true || !maskedKey.isNullOrBlank()
+}
+
+@Serializable
+data class GeminiApiKeyUpdateResponse(
+    val ok: Boolean? = null,
+    val unsupported: Boolean? = null,
+    val restartRequired: Boolean? = null,
+    val status: GeminiApiKeyStatusResponse? = null,
+    val error: String? = null
+)
+
+@Serializable
+data class HookHandlerSummaryDto(
+    val event: String = "",
+    val matcher: String? = null,
+    val type: String = "command",
+    val commandPreview: String = "",
+    val timeoutSec: Int? = null
+)
+
+@Serializable
+data class HookEntrySummaryDto(
+    val name: String = "",
+    val scope: String = "",
+    val sourceDir: String? = null,
+    val pluginName: String? = null,
+    val filePath: String = "",
+    val enabled: Boolean = true,
+    val managed: Boolean? = null,
+    val readOnly: Boolean? = null,
+    val failMode: String? = null,
+    val events: List<String> = emptyList(),
+    val handlers: List<HookHandlerSummaryDto> = emptyList()
+) {
+    val stableKey: String get() = "$scope|${sourceDir.orEmpty()}|$name"
+    val isReadOnly: Boolean get() = readOnly == true || scope == "plugin"
+}
+
+@Serializable
+data class HookWarningDto(
+    val scope: String = "",
+    val sourceDir: String? = null,
+    val filePath: String = "",
+    val code: String = "",
+    val message: String = ""
+)
+
+@Serializable
+data class HooksListResponseDto(
+    val globalPath: String? = null,
+    val workspacePath: String? = null,
+    val hooks: List<HookEntrySummaryDto> = emptyList(),
+    val warnings: List<HookWarningDto> = emptyList()
+)
+
+@Serializable
+data class RemoteMoveProjectResponse(
+    val ok: Boolean? = null,
+    val unsupported: Boolean? = null,
+    val cascadeId: String? = null,
+    val projectId: String? = null,
+    val standalone: Boolean? = null,
+    val message: String? = null,
+    val error: String? = null
+)
+
+@Serializable
+data class RemoteSkillCandidate(
+    val name: String = "",
+    val path: String = "",
+    val scope: String = "",
+    val description: String? = null
+)
+
+@Serializable
+data class RemoteSkillsListResponse(
+    val ok: Boolean? = null,
+    val supported: Boolean? = null,
+    val unsupported: Boolean? = null,
+    val localSkills: List<RemoteSkillCandidate> = emptyList(),
+    val error: String? = null
+)
+
+@Serializable
+data class RemotePluginItem(
+    val id: String? = null,
+    val pluginId: String? = null,
+    val name: String? = null,
+    val displayName: String? = null,
+    val isDefault: Boolean? = null
+) {
+    val resolvedId: String get() = listOf(pluginId, id, name).firstOrNull { !it.isNullOrBlank() }.orEmpty()
+    val resolvedTitle: String get() = listOf(displayName, name, pluginId, id).firstOrNull { !it.isNullOrBlank() } ?: "Plugin"
+}
+
+@Serializable
+data class RemotePluginsListResponse(
+    val ok: Boolean? = null,
+    val supported: Boolean? = null,
+    val unsupported: Boolean? = null,
+    val plugins: List<RemotePluginItem> = emptyList(),
+    val message: String? = null,
+    val error: String? = null
+)
+
+@Serializable
+data class RemoteActionBasicResponse(
+    val ok: Boolean? = null,
+    val unsupported: Boolean? = null,
+    val message: String? = null,
+    val error: String? = null
 )
 
 // endregion

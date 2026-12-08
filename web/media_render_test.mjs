@@ -44,7 +44,8 @@ function assertIntactImageCard(html) {
   assert.match(html, /<div class="image-thumb-card" data-action="open-lightbox"/);
   assert.doesNotMatch(html, /<div class="image-thumb-card"[^>]*(?:<br\/?>|\n)/);
   assert.doesNotMatch(html, /<img [^>]*(?:<br\/?>|\n)/);
-  assert.match(html, /class="image-thumb-img" loading="lazy" onload="handleThumbnailLoad\(this\)" onerror="handleThumbnailError\(this\)" \/>/);
+  assert.match(html, /class="image-thumb-img" loading="lazy" \/>/);
+  assert.doesNotMatch(html, /\bon(?:load|error|click)\s*=/i, "image card must not emit inline HTML event handlers");
   assert.doesNotMatch(html, /<div class="image-thumb-card"[\s\S]*?<br\/>[\s\S]*?<\/div>/);
 }
 
@@ -416,6 +417,16 @@ test("KaTeX renders display and inline LaTeX formulas offline including CJK text
   const matrixBlock = katexMedia.renderMarkdown("\\[\nA = \\begin{pmatrix} 1 & 2 \\\\ 3 & 4 \\end{pmatrix}\n\\]");
   assert.match(matrixBlock, /katex-rendered/);
   assert.match(matrixBlock, /mtable/);
+
+  // Regression: KaTeX SVG <path d="..."> strings contain newlines separating numeric coordinates
+  // (e.g. \vec{x} arrow path "12 5\n3.333" and "11\n10.667"). Flattening newlines to spaces instead
+  // of empty strings prevents corrupting adjacent numbers into invalid SVG path syntax.
+  const vecBlock = katexMedia.renderMarkdown("$$\n\\begin{bmatrix} 1 & 2 & 3 \\\\ 4 & 5 & 6 \\\\ 7 & 8 & 9 \\end{bmatrix} \\cdot \\vec{x} = \\lambda \\vec{x}\n$$");
+  assert.match(vecBlock, /katex-rendered/);
+  assert.ok(!vecBlock.includes("\n"), "flattened KaTeX HTML must not retain raw newlines");
+  assert.ok(vecBlock.includes("12 5 3.333"), "SVG path coordinates across newlines must stay space-separated");
+  assert.ok(vecBlock.includes("11 10.667"), "SVG path coordinates across newlines must stay space-separated");
+  assert.ok(!vecBlock.includes("12 53.333") && !vecBlock.includes("1110.667"), "SVG path coordinates must not concatenate");
 });
 
 test("inline math protects currency strings and code spans, and falls back gracefully on invalid LaTeX", () => {
@@ -425,8 +436,8 @@ test("inline math protects currency strings and code spans, and falls back grace
   assert.ok(!currency.includes("katex"), `currency strings must not trigger KaTeX, got: ${currency}`);
   assert.ok(currency.includes("$10") && currency.includes("$20"));
 
-  const codeSpan = katexMedia.renderMarkdown("源码 `$\\frac{a}{b}$` 与\n```latex\n$$\\frac{1}{2}$$\n```\n保持原样");
-  assert.ok(!codeSpan.includes("katex-rendered"), `fenced code must not trigger KaTeX, got: ${codeSpan}`);
+  const codeSpan = katexMedia.renderMarkdown("源码 `$\\frac{a}{b}$` 与\n```text\n$$\\frac{1}{2}$$\n```\n保持原样");
+  assert.ok(!codeSpan.includes("katex-rendered"), `ordinary fenced code must not trigger KaTeX, got: ${codeSpan}`);
   assert.ok(!codeSpan.includes("katex-inline"), `inline code must not trigger KaTeX, got: ${codeSpan}`);
   assert.ok(codeSpan.includes('<code class="inline-code">$\\frac{a}{b}$</code>'));
 
@@ -786,6 +797,32 @@ test("resolveMediaRawUrl strips file:// without leaving a leading slash before W
   assert.equal(new URL(relativeLocalhost, "https://example.invalid").searchParams.get("uri"), "localhost/shot.png");
 });
 
+test("resolveMediaRawUrl forwards cascade_id for workspace-relative image paths and skips synthetic draft IDs", () => {
+  const relWithCid = media.resolveMediaRawUrl("images/Article_77_aistudio_cua_guide.png", "22890f55-7c40-40b3-9ea0-f8cf84fed417");
+  const parsedRel = new URL(relWithCid, "https://example.invalid");
+  assert.equal(parsedRel.pathname, "/api/v1/files/raw");
+  assert.equal(parsedRel.searchParams.get("uri"), "images/Article_77_aistudio_cua_guide.png");
+  assert.equal(parsedRel.searchParams.get("cascade_id"), "22890f55-7c40-40b3-9ea0-f8cf84fed417");
+
+  const draftSkipped = media.resolveMediaRawUrl("images/Article_77_aistudio_cua_guide.png", "local_draft_123");
+  assert.equal(new URL(draftSkipped, "https://example.invalid").searchParams.get("cascade_id"), null);
+
+  const alreadyRaw = media.resolveMediaRawUrl("/api/v1/files/raw?uri=images%2Ffoo.png", "cid-abc");
+  const parsedExisting = new URL(alreadyRaw, "https://example.invalid");
+  assert.equal(parsedExisting.searchParams.get("uri"), "images/foo.png");
+  assert.equal(parsedExisting.searchParams.get("cascade_id"), "cid-abc");
+
+  const prevCid = media.activeCascadeId;
+  try {
+    media.activeCascadeId = "cid-live-session";
+    const cardHtml = media.renderMarkdown("![guide](images/Article_77_aistudio_cua_guide.png)");
+    const decodedHtml = cardHtml.replace(/&#95;/g, "_").replace(/&#61;/g, "=").replace(/&amp;/g, "&");
+    assert.match(decodedHtml, /\/api\/v1\/files\/raw\?uri=images%2FArticle_77_aistudio_cua_guide\.png&cascade_id=cid-live-session/);
+  } finally {
+    media.activeCascadeId = prevCid;
+  }
+});
+
 test("first-party Web/PWA scripts and i18n rules avoid RegExp lookbehind for iOS <= 16.3 Safari compatibility", () => {
   const lookbehindRe = /\(\?<[!=]/;
   const scriptFiles = [path.join(__dirname, "sw.js")];
@@ -979,4 +1016,411 @@ test("parseMcpEmbedNamespace distinguishes explicit serverName from URI host and
   const cardHtml = media.renderMarkdown('<agent-embed src="ui://github/actions.html?serverName=github_plugin" title="open_actions"></agent-embed>');
   assert.match(cardHtml, /data-mcp-server="github(?:_|&#95;)plugin"/);
   assert.match(cardHtml, /<span class="agent-embed-title">actions\.html<\/span>/);
+});
+
+test("bare top-level LaTeX math environments render via KaTeX without $$ delimiters", () => {
+  const katexMedia = loadMediaRuntimeWithKatex();
+
+  const md = [
+    "引理如下：",
+    "\\begin{equation}",
+    "E = mc^2 \\label{eq:einstein}",
+    "\\end{equation}",
+    "",
+    "\\begin{align*}",
+    "a + b &= c \\\\",
+    "x &= \\mathbbm{1}_{A} + \\eqref{eq:einstein}",
+    "\\end{align*}",
+    "",
+    "\\begin{multline}",
+    "f(x) = a + b \\\\",
+    "+ c + d",
+    "\\end{multline}",
+    "",
+    "\\begin{subequations}",
+    "\\begin{eqnarray}",
+    "u &=& v + w",
+    "\\end{eqnarray}",
+    "\\end{subequations}",
+  ].join("\n");
+
+  const html = katexMedia.renderMarkdown(md);
+  const renderedBlocks = html.match(/<div class="math-display-block katex-rendered">/g) || [];
+  assert.equal(renderedBlocks.length, 4, `expected 4 rendered bare math environments, got ${renderedBlocks.length}: ${html}`);
+  assert.ok(!html.includes("katex-error"), `normalized environments must not produce katex-error: ${html}`);
+  assert.ok(html.includes("<p>引理如下：</p>"), "preceding paragraph must terminate cleanly before bare math env");
+});
+
+test("fenced math/katex/latex/tex code blocks apply 3-way smart rendering and safe fallback", () => {
+  const katexMedia = loadMediaRuntimeWithKatex();
+
+  // 1. ```math pure formula renders directly as display math without extra card chrome
+  const mathFence = katexMedia.renderMarkdown("```math\n\\int_0^\\infty e^{-x^2}\\,dx = \\frac{\\sqrt{\\pi}}{2}\n```");
+  assert.match(mathFence, /<div class="math-display-block katex-rendered">/);
+  assert.ok(!mathFence.includes("latex-card"), "```math pure formula should render inline without code card wrapper");
+
+  // 2. ```latex pure formula defaults to KaTeX formula card with hidden highlighted source
+  const pureLatex = katexMedia.renderMarkdown("```latex\n$$\n\\frac{a+b}{c+d}\n$$\n```");
+  assert.match(pureLatex, /class="code-block-card latex-card" data-latex-kind="formula"/);
+  assert.match(pureLatex, /class="math-display-block katex-rendered latex-card-math"/);
+  assert.match(pureLatex, /class="code-block-pre latex-code-wrap" style="display: none;"/);
+  assert.match(pureLatex, /data-media-action="toggle-latex"/);
+
+  // 3. ```latex broken formula silently falls back to standard code block card
+  const brokenLatex = katexMedia.renderMarkdown("```latex\n\\frac{a+b}{c+d\n```");
+  assert.ok(!brokenLatex.includes("latex-card"), "broken LaTeX must fall back to standard code card");
+  assert.ok(!brokenLatex.includes("katex-error"), "broken LaTeX must never emit katex-error");
+  assert.match(brokenLatex, /class="code-block-card"/);
+
+  // 4. ```tex document with math defaults to code view with hidden preview wrap
+  const docTex = katexMedia.renderMarkdown([
+    "```tex",
+    "\\section{Theorem}",
+    "For any $x > 0$, we have",
+    "\\begin{equation}",
+    "e^x \\ge 1 + x",
+    "\\end{equation}",
+    "```",
+  ].join("\n"));
+  assert.match(docTex, /class="code-block-card latex-card" data-latex-kind="document"/);
+  assert.match(docTex, /<pre class="code-block-pre latex-code-wrap"><code class="lang-tex">/);
+  assert.match(docTex, /<div class="latex-preview-wrap" style="display: none;">[\s\S]*katex-rendered/);
+
+  // 5. ```latex plain preamble / non-math code stays an ordinary code block without toggle
+  const plainLatex = katexMedia.renderMarkdown("```latex\n\\usepackage{amsmath}\n\\newcommand{\\R}{\\mathbb{R}}\n```");
+  assert.ok(!plainLatex.includes("latex-card"), "preamble-only latex block must not show preview toggle");
+  assert.ok(!plainLatex.includes("toggle-latex"));
+  assert.match(plainLatex, /class="code-block-card"/);
+
+  // 6. ```tex-raw internal fallback tag renders as LaTeX code block with zero nested toggle
+  const rawFence = katexMedia.renderMarkdown("```tex-raw\n\\begin{tikzpicture}\n\\draw (0,0) -- (1,1);\n\\end{tikzpicture}\n```");
+  assert.ok(!rawFence.includes("latex-card"));
+  assert.match(rawFence, />LaTeX<\/span>/);
+});
+
+test("convertLatexDocumentToMarkdown transforms .tex source into Markdown + KaTeX safely", () => {
+  const katexMedia = loadMediaRuntimeWithKatex();
+  const texDoc = [
+    "\\documentclass{article}",
+    "\\usepackage{amsmath}",
+    "\\title{Variational Bounds}",
+    "\\author{A. Researcher}",
+    "\\date{2026-12-07}",
+    "\\begin{document}",
+    "\\maketitle",
+    "\\section{Introduction}",
+    "We study \\textbf{convex} functions with $f(x) = \\frac{1}{2}\\|x\\|_2^2$.",
+    "\\begin{theorem}[Jensen]",
+    "For convex $\\varphi$,",
+    "\\begin{equation}",
+    "\\varphi(\\mathbb{E}[X]) \\le \\mathbb{E}[\\varphi(X)] \\label{eq:jensen}",
+    "\\end{equation}",
+    "\\end{theorem}",
+    "\\begin{itemize}",
+    "\\item First item",
+    "\\item Second item",
+    "\\end{itemize}",
+    "\\begin{tikzpicture}",
+    "\\draw (0,0) circle (1cm);",
+    "\\end{tikzpicture}",
+    "\\end{document}",
+  ].join("\n");
+
+  const md = katexMedia.window.convertLatexDocumentToMarkdown(texDoc);
+  assert.ok(md.startsWith("---\n\\documentclass{article}"), "preamble should collapse into frontmatter block");
+  assert.ok(md.includes("# Variational Bounds"));
+  assert.ok(md.includes("A. Researcher"));
+  assert.ok(md.includes("## Introduction"));
+  assert.ok(md.includes("**convex**"));
+  assert.ok(md.includes("$f(x) = \\frac{1}{2}\\|x\\|_2^2$"));
+  assert.ok(md.includes("> **Theorem (Jensen)**"));
+  assert.ok(!md.includes("> $$"), "display math inside theorem must not be prefixed with blockquote '>'");
+  assert.ok(md.includes("- First item"));
+  assert.ok(md.includes("```tex-raw\n\\begin{tikzpicture}"));
+
+  const rendered = katexMedia.renderMarkdown(md);
+  assert.match(rendered, /katex-rendered/);
+  assert.match(rendered, /katex-inline/);
+  assert.ok(!rendered.includes("katex-error"));
+  assert.ok(rendered.includes("tikzpicture"));
+});
+
+test("findLastSafeMarkdownSplit does not split inside bare math environments and bare .tex paths auto-link", () => {
+  const unclosed = "第一段\n\n\\begin{align}\na &= b\n\nc &= d";
+  const splitIdx = media.findLastSafeMarkdownSplit(unclosed);
+  assert.equal(splitIdx, unclosed.indexOf("\n\n") + 2, "must not split on blank line inside unclosed \\begin{align}");
+
+  const closed = "第一段\n\n\\begin{align}\na &= b\n\\end{align}\n\n第二段";
+  const closedIdx = media.findLastSafeMarkdownSplit(closed);
+  assert.equal(closedIdx, closed.lastIndexOf("\n\n") + 2, "may split cleanly after \\end{align}");
+
+  const linked = media.renderMarkdown("请审阅 /Users/demo/paper/main.tex 与 /Users/demo/paper/notes.latex 文档。");
+  assert.match(linked, /markdown-file-link[^>]*data-md-url="file:\/\/\/Users\/demo\/paper\/main\.tex"/);
+  assert.match(linked, /markdown-file-link[^>]*data-md-url="file:\/\/\/Users\/demo\/paper\/notes\.latex"/);
+});
+
+test("KaTeX renders Windows CRLF display blocks, paragraph-embedded multiline $$, and inline $$ alongside following blocks", () => {
+  const katexMedia = loadMediaRuntimeWithKatex();
+
+  // Windows CRLF line endings must not break display $$...$$ extraction
+  const crlfHtml = katexMedia.renderMarkdown("前置\r\n$$\r\nE = mc^2\r\n$$\r\n后置\r\n");
+  assert.match(crlfHtml, /<p>前置<\/p><div class="math-display-block katex-rendered"><span class="katex-display">/);
+  assert.match(crlfHtml, /<\/div><p>后置<\/p>$/);
+
+  // Multi-line $$ starting mid-line (including `- ` inside formula) and trailing text after closing $$
+  const embeddedHtml = katexMedia.renderMarkdown("推导如下：$$\n- x + y = 0\n$$，其中 $x > 0$。\n\n下一段");
+  assert.match(embeddedHtml, /<p>推导如下：<\/p><div class="math-display-block katex-rendered">/);
+  assert.match(embeddedHtml, /<span class="math-inline katex-inline">/);
+  assert.match(embeddedHtml, /<p>下一段<\/p>/);
+  assert.ok(!embeddedHtml.includes("<ul>"), "minus sign inside multiline $$ must not start a markdown list");
+
+  // Single-line inline $$ followed later by a multi-line $$ must render both independently
+  const mixedHtml = katexMedia.renderMarkdown("句中公式 $$a^2 + b^2 = c^2$$ 成立。\n\n推导：$$\n\\frac{1}{2} + \\frac{1}{3} = \\frac{5}{6}\n$$");
+  const katexDisplayMatches = mixedHtml.match(/math-display-block katex-rendered/g) || [];
+  assert.equal(katexDisplayMatches.length, 2, `expected 2 rendered display formulas, got: ${mixedHtml}`);
+  assert.ok(mixedHtml.includes("句中公式 "), `expected surrounding prose intact, got: ${mixedHtml}`);
+  assert.ok(mixedHtml.includes(" 成立。"), `expected trailing prose intact, got: ${mixedHtml}`);
+});
+
+test("math font commands (\\mathcal, \\mathscr, \\mathbb, \\mathfrak, \\cal) render in KaTeX and clean Unicode fallback", () => {
+  const katexMedia = loadMediaRuntimeWithKatex();
+
+  // 1. Online/offline KaTeX rendering with bundled KaTeX_Caligraphic/Script/AMS/Fraktur classes
+  const inlineKatex = katexMedia.renderMarkdown(
+    "定义 $\\mathcal{L}$、$\\mathcal L$、$\\mathcal{AB}$、$\\mathcal{L_{total}}$、$\\mathscr F$、$\\mathbb R$、$\\mathbbm 1$、$\\mathds{1}$、$\\mathfrak{sl}_2$、${\\cal L}$ 与 $\\mathbfcal{L}$。"
+  );
+  const inlineMatches = inlineKatex.match(/<span class="math-inline katex-inline"><span class="katex">/g) || [];
+  assert.equal(inlineMatches.length, 11, `expected all 11 math-font formulas to render via KaTeX, got: ${inlineKatex}`);
+  assert.ok(!inlineKatex.includes("katex-error"), `math-font formulas must not produce katex-error: ${inlineKatex}`);
+  assert.ok(inlineKatex.includes("mord mathcal"), "expected KaTeX mathcal class for KaTeX_Caligraphic rendering");
+  assert.ok(inlineKatex.includes("mord mathscr"), "expected KaTeX mathscr class");
+  assert.ok(inlineKatex.includes("mord mathbb"), "expected KaTeX mathbb class");
+  assert.ok(inlineKatex.includes("mord mathfrak"), "expected KaTeX mathfrak class");
+
+  // 2. Unicode fallback without KaTeX runtime (cleanMathExpr + processBareLatexSymbols)
+  assert.equal(media.cleanMathExpr("\\mathcal{L}"), "ℒ");
+  assert.equal(media.cleanMathExpr("\\mathcal L"), "ℒ");
+  assert.equal(media.cleanMathExpr("\\mathcal {L}"), "ℒ");
+  assert.equal(media.cleanMathExpr("\\mathcal{ L }"), "ℒ");
+  assert.equal(media.cleanMathExpr("\\mathcal O(n \\log n)"), "𝒪(n log n)");
+  assert.equal(media.cleanMathExpr("\\mathcal{AB}"), "𝒜ℬ");
+  assert.equal(media.cleanMathExpr("\\mathcal{Loss}"), "ℒℴ𝓈𝓈");
+  assert.equal(media.cleanMathExpr("\\mathcal{a}"), "𝒶");
+  assert.equal(media.cleanMathExpr("\\mathcal{L_{total}}"), "ℒₜₒₜₐₗ");
+  assert.equal(media.cleanMathExpr("\\mathcal{L^{2}}"), "ℒ²");
+  assert.equal(media.cleanMathExpr("\\mathcal{L_1}"), "ℒ₁");
+  assert.equal(media.cleanMathExpr("\\mathcal{A_{\\mathcal{B}}}"), "𝒜₍ℬ₎");
+  assert.equal(media.cleanMathExpr("\\mathcal{\\hat{L}}"), "ℒ\u0302");
+  assert.equal(media.cleanMathExpr("\\hat{\\mathcal{L}}"), "ℒ\u0302");
+  assert.equal(media.cleanMathExpr("\\mathcal \\hat{L}"), "ℒ\u0302");
+  assert.equal(media.cleanMathExpr("\\boldsymbol{\\mathcal{L}}"), "ℒ");
+  assert.equal(media.cleanMathExpr("\\mathcal{\\text{L}}"), "ℒ");
+  assert.equal(media.cleanMathExpr("x_\\mathcal{L}"), "x₍ℒ₎");
+  assert.equal(media.cleanMathExpr("x_\\mathcal L"), "x₍ℒ₎");
+  assert.equal(media.cleanMathExpr("\\mathcal{A \\cup B}"), "𝒜 ∪ ℬ");
+  assert.equal(media.cleanMathExpr("\\mathcal \\alpha"), "α");
+  assert.equal(media.cleanMathExpr("\\mathscr F"), "ℱ");
+  assert.equal(media.cleanMathExpr("\\mathbb R^n"), "ℝⁿ");
+  assert.equal(media.cleanMathExpr("\\mathbbm{1}"), "𝟙");
+  assert.equal(media.cleanMathExpr("\\mathbbm 1"), "𝟙");
+  assert.equal(media.cleanMathExpr("\\mathds{1}"), "𝟙");
+  assert.equal(media.cleanMathExpr("\\mathds 1"), "𝟙");
+  assert.equal(media.cleanMathExpr("\\mathfrak{sl}_2(\\mathbb{C})"), "𝔰𝔩₂(ℂ)");
+  assert.equal(media.cleanMathExpr("{\\cal L}"), "ℒ");
+  assert.equal(media.cleanMathExpr("\\cal L"), "ℒ");
+  assert.equal(media.cleanMathExpr("\\mathcal{}"), "");
+
+  // 3. Bare prose safety: convert real symbols, leave prose mentions untouched
+  assert.equal(
+    media.processBareLatexSymbols("其中 \\mathcal L 与 \\mathcal{AB} 属于 \\mathbb R，且 \\mathbbm 1 有效"),
+    "其中 ℒ 与 𝒜ℬ 属于 ℝ，且 𝟙 有效"
+  );
+  assert.equal(media.processBareLatexSymbols("关于 \\mathcal 这个命令"), "关于 \\mathcal 这个命令");
+  assert.equal(
+    media.processBareLatexSymbols("\\mathcal This type of latex compilation issue"),
+    "\\mathcal This type of latex compilation issue"
+  );
+
+  // Fallback HTML rendering (without KaTeX loaded) must never leak raw \mathcal text
+  const fallbackHtml = media.renderMarkdown("公式 $\\mathcal L$、$\\mathcal{AB}$ 与 $\\mathcal{L_{total}}$");
+  assert.ok(!fallbackHtml.includes("\\mathcal"), `fallback HTML must not leak raw \\mathcal: ${fallbackHtml}`);
+  assert.ok(fallbackHtml.includes("ℒ") && fallbackHtml.includes("𝒜ℬ") && fallbackHtml.includes("ℒₜₒₜₐₗ"), `unexpected fallback HTML: ${fallbackHtml}`);
+});
+
+test("#11.12 renderInlineMarkdown single-pass HTML entity map and fast-path gates preserve full parity", () => {
+  // All 25 named & numeric entities normalize cleanly in one map-backed pass
+  const entitiesIn = [
+    "&nbsp;", "&#160;", "&ensp;", "&emsp;",
+    "&mdash;", "&#8212;", "&ndash;", "&#8211;", "&hellip;", "&#8230;",
+    "&rarr;", "&#8594;", "&larr;", "&#8592;", "&harr;", "&#8596;",
+    "&rArr;", "&#8658;", "&lArr;", "&#8656;", "&hArr;", "&#8660;",
+    "&times;", "&#215;", "&divide;", "&#247;", "&plusmn;", "&#177;",
+    "&le;", "&#8804;", "&ge;", "&#8805;", "&ne;", "&#8800;",
+    "&approx;", "&#8776;", "&equiv;", "&#8801;", "&infin;", "&#8734;",
+    "&bull;", "&#8226;", "&middot;", "&#183;", "&deg;", "&#176;",
+    "&copy;", "&#169;", "&reg;", "&#174;", "&trade;", "&#8482;",
+  ].join("|");
+  const expectedOut = [
+    "\u00A0", "\u00A0", "\u00A0", "\u00A0",
+    "—", "—", "–", "–", "…", "…",
+    "→", "→", "←", "←", "↔", "↔",
+    "⇒", "⇒", "⇐", "⇐", "⇔", "⇔",
+    "×", "×", "÷", "÷", "±", "±",
+    "≤", "≤", "≥", "≥", "≠", "≠",
+    "≈", "≈", "≡", "≡", "∞", "∞",
+    "•", "•", "·", "·", "°", "°",
+    "©", "©", "®", "®", "™", "™",
+  ].join("|");
+  assert.equal(media.renderInlineMarkdown(entitiesIn), expectedOut);
+
+  // Unknown entities & code spans stay safe
+  assert.equal(media.renderInlineMarkdown("a &unknown; `&rarr;` b"), 'a &amp;unknown; <code class="inline-code">&amp;rarr;</code> b');
+
+  // Inline HTML tags gated on "<" and ___HTML_*___ restore still convert properly
+  const tagsOut = media.renderInlineMarkdown("<b>bold</b> <i>ital</i> <s>del</s> <mark>hi</mark> <u>u</u> <sup>2</sup> <sub>0</sub> <kbd>Cmd</kbd><br/>next");
+  assert.ok(tagsOut.includes("<strong>bold</strong>"));
+  assert.ok(tagsOut.includes("<em>ital</em>"));
+  assert.ok(tagsOut.includes("<del>del</del>"));
+  assert.ok(tagsOut.includes('<mark class="md-highlight"'));
+  assert.ok(tagsOut.includes("<u>u</u>"));
+  assert.ok(tagsOut.includes("<sup>2</sup>"));
+  assert.ok(tagsOut.includes("<sub>0</sub>"));
+  assert.ok(tagsOut.includes('<code class="inline-code">[Cmd]</code>'));
+  assert.ok(tagsOut.includes("<br/>next"));
+
+  // Plain text fast-path (no &, <, *, _, [, ~~, ==) passes straight through untouched
+  assert.equal(media.renderInlineMarkdown("Plain streaming token 12345."), "Plain streaming token 12345.");
+});
+
+test("#11.1 & #11.11 Phase 2: append-only streaming markdown parts, Mermaid 64-entry SVG LRU, streaming fence skip, FNV highlight key, and 8MB markdownCache cap", async () => {
+  // 1. Append-only streaming markdown parts: prefix seals incrementally without re-rendering sealed blocks
+  const p1 = media.getStreamingMarkdownParts("First paragraph.\n\nSecond paragraph still");
+  assert.ok(p1.prefixLen > 0, "expected first paragraph to seal");
+  assert.ok(p1.prefixHtml.includes("First paragraph."));
+  assert.ok(p1.tailHtml.includes("Second paragraph still"));
+
+  const p2 = media.getStreamingMarkdownParts("First paragraph.\n\nSecond paragraph still typing");
+  assert.equal(p2.sessionId, p1.sessionId);
+  assert.equal(p2.prefixLen, p1.prefixLen, "pure tail growth must not change sealed prefixLen");
+  assert.equal(p2.newlySealedHtml, "", "pure tail growth must emit empty newlySealedHtml");
+  assert.ok(p2.tailHtml.includes("Second paragraph still typing"));
+
+  const p3 = media.getStreamingMarkdownParts("First paragraph.\n\nSecond paragraph done.\n\nThird tail");
+  assert.equal(p3.sessionId, p1.sessionId);
+  assert.ok(p3.prefixLen > p2.prefixLen, "sealing second paragraph must advance prefixLen");
+  assert.ok(p3.newlySealedHtml.includes("Second paragraph done."), "newlySealedHtml must contain only newly sealed block");
+  assert.equal(p3.newlySealedHtml.includes("First paragraph."), false, "newlySealedHtml must not re-emit already sealed prefix");
+  assert.ok(p3.tailHtml.includes("Third tail"));
+
+  // 2. Unclosed streaming Mermaid fence renders code preview with data-processed="streaming" (skipped by renderAllMermaidDiagrams)
+  const unclosedMermaid = media.getStreamingMarkdownParts("```mermaid\ngraph TD\n  A-->B");
+  assert.match(unclosedMermaid.tailHtml, /data-processed="streaming"/);
+  assert.equal(unclosedMermaid.tailHtml.includes('data-processed="false"'), false);
+
+  const closedMermaid = media.getStreamingMarkdownParts("```mermaid\ngraph TD\n  A-->B\n```\n\nDone");
+  assert.match(closedMermaid.fullHtml, /data-processed="false"/);
+
+  // 3. Mermaid SVG 64-entry LRU cache keyed by theme + rawCode
+  let mermaidRenderCalls = 0;
+  let darkTheme = true;
+  const mediaSrc = fs.readFileSync(path.join(__dirname, "js", "media.js"), "utf8");
+  const makeTarget = (code) => {
+    const attrs = new Map([
+      ["data-processed", "false"],
+      ["data-raw-code", encodeURIComponent(code)],
+    ]);
+    return {
+      isConnected: true,
+      innerHTML: "",
+      getAttribute: (k) => attrs.get(k) || "",
+      setAttribute: (k, v) => attrs.set(k, String(v)),
+    };
+  };
+  const mCtx = {
+    window: {
+      location: { origin: "http://localhost:8080" },
+      isWebDarkTheme: () => darkTheme,
+      matchMedia: () => ({ matches: !darkTheme }),
+      addEventListener() {},
+    },
+    location: { origin: "http://localhost:8080", host: "localhost:8080" },
+    document: {
+      getElementById: () => null,
+      documentElement: {
+        getAttribute: (k) => (k === "data-theme" ? (darkTheme ? "dark" : "light") : null),
+        classList: { contains: () => false },
+      },
+    },
+    DOMParser: class {
+      parseFromString(str) {
+        return {
+          querySelector: () => ({
+            tagName: "svg",
+            attributes: [],
+            outerHTML: str,
+            querySelectorAll: () => [],
+          }),
+        };
+      }
+    },
+    fetch: () => Promise.resolve({ json: () => Promise.resolve({}) }),
+    mermaid: {
+      initialize() {},
+      async render(_id, code) {
+        mermaidRenderCalls++;
+        return { svg: `<svg data-code="${code.slice(0, 12)}"><g>${darkTheme ? "D" : "L"}</g></svg>` };
+      },
+    },
+    URL,
+    URLSearchParams,
+    decodeURIComponent,
+    encodeURIComponent,
+    console,
+    setTimeout,
+    Map,
+    Set,
+    Array,
+    Object,
+    String,
+    Number,
+    Boolean,
+    Math,
+    Date,
+    RegExp,
+    Promise,
+  };
+  vm.createContext(mCtx);
+  vm.runInContext(mediaSrc, mCtx, { filename: "web/js/media.js#mermaid-lru" });
+
+  const t1 = makeTarget("graph TD\nA-->B");
+  await mCtx.renderAllMermaidDiagrams({ querySelectorAll: () => [t1] });
+  assert.equal(mermaidRenderCalls, 1);
+  assert.match(t1.innerHTML, /<svg/);
+
+  // Same code + same theme -> hits LRU cache with 0 extra mermaid.render calls!
+  const t2 = makeTarget("graph TD\nA-->B");
+  await mCtx.renderAllMermaidDiagrams({ querySelectorAll: () => [t2] });
+  assert.equal(mermaidRenderCalls, 1, "cached Mermaid SVG must skip mermaid.render");
+  assert.equal(t2.innerHTML, t1.innerHTML);
+
+  // Switch theme -> cache miss for light theme!
+  darkTheme = false;
+  const t3 = makeTarget("graph TD\nA-->B");
+  await mCtx.renderAllMermaidDiagrams({ querySelectorAll: () => [t3] });
+  assert.equal(mermaidRenderCalls, 2, "theme change must use distinct Mermaid SVG cache key");
+
+  // Evict past 64 entries -> oldest entry evicted
+  darkTheme = true;
+  for (let i = 0; i < 65; i++) {
+    const ti = makeTarget(`graph TD\nN${i}-->M${i}`);
+    await mCtx.renderAllMermaidDiagrams({ querySelectorAll: () => [ti] });
+  }
+  const beforeEvicted = mermaidRenderCalls;
+  const tEvicted = makeTarget("graph TD\nA-->B");
+  await mCtx.renderAllMermaidDiagrams({ querySelectorAll: () => [tEvicted] });
+  assert.equal(mermaidRenderCalls, beforeEvicted + 1, "entry beyond 64-entry LRU cap must have been evicted");
+
+  // 4. CODE_HIGHLIGHT_CACHE uses FNV-1a hashed key and markdownCache enforces ~8 MiB byte cap
+  assert.match(mediaSrc, /const cacheKey = `\$\{lang\}:\$\{fnv1aHash\(rawCode\)\}`;/);
+  assert.match(mediaSrc, /const MAX_MARKDOWN_CACHE_BYTES = 8 \* 1024 \* 1024;/);
 });

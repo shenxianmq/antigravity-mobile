@@ -39,14 +39,14 @@ public struct NewConversationSheet: View {
             VStack(spacing: 0) {
                 // Header description
                 HStack(spacing: 8) {
-                    Text("选择模式或工作区发起新会话")
+                    Text("选择模式、项目或工作区发起新会话")
                         .font(.system(size: 13, weight: .medium))
                         .foregroundColor(.secondary)
                         .lineLimit(1)
                         .minimumScaleFactor(0.85)
                     Spacer(minLength: 4)
                     if !workspaceProjects.isEmpty {
-                        Text("\(workspaceProjects.count) 个工作区")
+                        Text("\(workspaceProjects.count) 个项目")
                             .font(.system(size: 12))
                             .foregroundColor(.secondary)
                             .lineLimit(1)
@@ -80,6 +80,10 @@ public struct NewConversationSheet: View {
                 ScrollView(.vertical, showsIndicators: true) {
                     LazyVStack(spacing: 9) {
                         chatCard
+
+                        if GatewayCompatStore.shared.compat.cloudConversations {
+                            cloudChatCard
+                        }
                         
                         if isLoading && workspaceProjects.isEmpty {
                             VStack(spacing: 12) {
@@ -254,16 +258,74 @@ public struct NewConversationSheet: View {
         }
         .buttonStyle(.plain)
     }
+
+    private var cloudChatCard: some View {
+        Button {
+            selectProject(for: .cloudChat(backend: GatewayCompatStore.shared.compat.cloudBackend))
+        } label: {
+            HStack(spacing: 14) {
+                ZStack {
+                    Circle()
+                        .fill(Color.blue.opacity(0.14))
+                        .frame(width: 42, height: 42)
+                    Image(systemName: "cloud")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundColor(.blue)
+                }
+
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 6) {
+                        Text("云端对话")
+                            .font(.system(size: 15.5, weight: .semibold))
+                            .foregroundColor(.primary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+
+                        Text("云端")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundColor(.blue)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Color.blue.opacity(0.12))
+                            .clipShape(Capsule())
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                            .layoutPriority(1)
+                    }
+
+                    Text("在云端环境运行")
+                        .font(.system(size: 11.5))
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+                }
+
+                Spacer()
+
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundColor(Color(uiColor: .tertiaryLabel))
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
+            .background(Color(uiColor: .secondarySystemBackground))
+            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .stroke(Color.blue.opacity(0.2), lineWidth: 1)
+            )
+        }
+        .buttonStyle(.plain)
+    }
     
     private func projectCard(for project: ProjectItem) -> some View {
         HStack(spacing: 14) {
                 ZStack {
                     Circle()
-                        .fill(Color.accentColor.opacity(0.12))
+                        .fill((project.isVirtual ? Color.indigo : Color.accentColor).opacity(0.12))
                         .frame(width: 42, height: 42)
-                    Image(systemName: project.isWorkspace ? "briefcase.fill" : "folder.fill")
+                    Image(systemName: project.isCloud ? "cloud" : (project.isVirtual ? "square.stack.fill" : (project.isWorkspace ? "briefcase.fill" : "folder.fill")))
                         .font(.system(size: 17))
-                        .foregroundColor(.accentColor)
+                        .foregroundColor(project.isVirtual ? .indigo : .accentColor)
                 }
                 
                 VStack(alignment: .leading, spacing: 3) {
@@ -274,6 +336,24 @@ public struct NewConversationSheet: View {
                             .lineLimit(1)
                             .minimumScaleFactor(0.85)
                             .truncationMode(.tail)
+
+                        if project.isCloud {
+                            Image(systemName: "cloud")
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundColor(.secondary)
+                                .fixedSize()
+                        } else if project.isVirtual {
+                            Text(String(localized: "项目"))
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundColor(.indigo)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(Color.indigo.opacity(0.12))
+                                .clipShape(Capsule())
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                                .layoutPriority(1)
+                        }
                         
                         if project.sessionCount > 0 {
                             Text("\(project.sessionCount) 会话")
@@ -289,8 +369,17 @@ public struct NewConversationSheet: View {
                         }
                     }
                     
-                    Text(project.hasCustomAlias ? "\(project.name) · \(project.path)" : project.path)
-                        .font(.system(size: 11, design: .monospaced))
+                    let subtitleText: String = {
+                        if project.isCloud { return String(localized: "在云端环境运行") }
+                        if project.isVirtual && project.path.isEmpty {
+                            return project.hasCustomAlias
+                                ? "\(project.name) · \(String(localized: "虚拟项目 · 无关联本地目录"))"
+                                : String(localized: "虚拟项目 · 无关联本地目录")
+                        }
+                        return project.hasCustomAlias ? "\(project.name) · \(project.path)" : project.path
+                    }()
+                    Text(subtitleText)
+                        .font(.system(size: 11, design: (project.isCloud || project.isVirtual) ? .default : .monospaced))
                         .foregroundColor(.secondary)
                         .lineLimit(1)
                 }
@@ -310,14 +399,17 @@ public struct NewConversationSheet: View {
                 selectProject(for: project)
             }
             .contextMenu {
-                Button {
-                    startWorktreeSession(for: project)
-                } label: {
-                    Label("在独立 Worktree 开启会话", systemImage: "arrow.triangle.branch")
+                if !project.isCloud && !project.isVirtual && !project.uri.isEmpty {
+                    Button {
+                        startWorktreeSession(for: project)
+                    } label: {
+                        Label("在独立 Worktree 开启会话", systemImage: "arrow.triangle.branch")
+                    }
                 }
 
                 Button {
-                    aliasInputText = project.alias ?? AppSettings.shared.workspaceNote(for: project.path.isEmpty ? project.uri : project.path)
+                    let noteKey = !project.path.isEmpty ? project.path : (!project.uri.isEmpty ? project.uri : "project:\(project.id)")
+                    aliasInputText = project.alias ?? AppSettings.shared.workspaceNote(for: noteKey)
                     editingAliasProject = project
                 } label: {
                     Label("设置工作区备注", systemImage: "pencil")
@@ -358,7 +450,7 @@ public struct NewConversationSheet: View {
         withAnimation(.easeInOut(duration: 0.2)) {
             projects.removeAll {
                 $0.id == created.id ||
-                $0.uri == created.uri ||
+                (!created.uri.isEmpty && $0.uri == created.uri) ||
                 (!created.path.isEmpty && $0.path == created.path)
             }
             projects.insert(created, at: 0)
@@ -372,13 +464,13 @@ public struct NewConversationSheet: View {
     private func saveAlias(_ text: String, for project: ProjectItem) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let newAlias: String? = trimmed.isEmpty ? nil : trimmed
-        let targetPath = project.path.isEmpty ? project.uri : project.path
+        let targetPath = !project.path.isEmpty ? project.path : (!project.uri.isEmpty ? project.uri : "project:\(project.id)")
         AppSettings.shared.setWorkspaceNote(trimmed, for: targetPath)
         
         // Optimistic local update + cache
         projects = projects.map { item in
             var copy = item
-            let itemPath = item.path.isEmpty ? item.uri : item.path
+            let itemPath = !item.path.isEmpty ? item.path : (!item.uri.isEmpty ? item.uri : "project:\(item.id)")
             if itemPath == targetPath || item.id == project.id {
                 copy.alias = newAlias
             }

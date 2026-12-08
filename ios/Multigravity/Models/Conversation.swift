@@ -1,6 +1,6 @@
 import Foundation
 
-public struct GetAllCascadeTrajectoriesResponse: Codable, Sendable {
+public nonisolated struct GetAllCascadeTrajectoriesResponse: Codable, Sendable {
     public let trajectorySummaries: [String: TrajectorySummary]?
     public let archivedCount: Int?
 
@@ -60,7 +60,7 @@ public struct GetAllCascadeTrajectoriesResponse: Codable, Sendable {
     }
 }
 
-public struct ArchivedConversationsPageResponse: Codable, Sendable {
+public nonisolated struct ArchivedConversationsPageResponse: Codable, Sendable {
     public let trajectorySummaries: [String: TrajectorySummary]?
     public let orderedIds: [String]?
     public let total: Int
@@ -112,7 +112,7 @@ public struct ArchivedConversationsPageResponse: Codable, Sendable {
     }
 }
 
-public struct TrajectorySummary: Codable, Sendable {
+public nonisolated struct TrajectorySummary: Codable, Sendable {
     public let summary: String?
     public let stepCount: Int?
     public let createdTime: String?
@@ -141,7 +141,11 @@ public struct TrajectorySummary: Codable, Sendable {
     public let notFullyIdle: Bool?
     public let backgroundTaskCount: Int?
     public let workspaceName: String?
+    public let repoName: String?
+    public let environmentKind: String?
+    public let environmentName: String?
     public let isScheduledTask: Bool?
+    public let cloud: Bool?
     public let currentBranch: String?
     public let pullRequest: GitPullRequestItem?
     public let isSideQuestion: Bool?
@@ -184,11 +188,11 @@ public struct TrajectorySummary: Codable, Sendable {
     }
 }
 
-public struct WorkspaceItem: Codable, Sendable {
+public nonisolated struct WorkspaceItem: Codable, Sendable {
     public let workspaceFolderAbsoluteUri: String?
 }
 
-public struct Annotations: Codable, Sendable {
+public nonisolated struct Annotations: Codable, Sendable {
     public let title: String?
     public let lastUserViewTime: String?
     public let markedAsUnread: Bool?
@@ -198,7 +202,7 @@ public struct Annotations: Codable, Sendable {
     public let muted: Bool?
 }
 
-public struct TrajectoryMetadata: Codable, Sendable {
+public nonisolated struct TrajectoryMetadata: Codable, Sendable {
     public let workspaceUris: [String]?
     public let projectId: String?
     public let createdAt: String?
@@ -275,7 +279,11 @@ public struct ConversationItem: Identifiable, Hashable, Sendable, Codable {
     public let workspaceName: String
     public private(set) var projectID: String?
     public private(set) var workspaceURI: String?
+    public private(set) var repoName: String?
+    public private(set) var environmentKind: String?
+    public private(set) var environmentName: String?
     public let isScheduledTask: Bool
+    public let isCloud: Bool
     public private(set) var createdAt: Date?
     public let lastModified: Date?
     public let isSubagent: Bool
@@ -340,7 +348,11 @@ public struct ConversationItem: Identifiable, Hashable, Sendable, Codable {
         case workspaceName
         case projectID
         case workspaceURI
+        case repoName
+        case environmentKind
+        case environmentName
         case isScheduledTask
+        case isCloud
         case createdAt
         case lastModified
         case isSubagent
@@ -381,7 +393,11 @@ public struct ConversationItem: Identifiable, Hashable, Sendable, Codable {
         self.workspaceName = try container.decodeIfPresent(String.self, forKey: .workspaceName) ?? "Chat"
         self.projectID = try container.decodeIfPresent(String.self, forKey: .projectID)
         self.workspaceURI = try container.decodeIfPresent(String.self, forKey: .workspaceURI)
+        self.repoName = try container.decodeIfPresent(String.self, forKey: .repoName)
+        self.environmentKind = try container.decodeIfPresent(String.self, forKey: .environmentKind)
+        self.environmentName = try container.decodeIfPresent(String.self, forKey: .environmentName)
         self.isScheduledTask = try container.decodeIfPresent(Bool.self, forKey: .isScheduledTask) ?? false
+        self.isCloud = try container.decodeIfPresent(Bool.self, forKey: .isCloud) ?? false
         self.createdAt = try container.decodeIfPresent(Date.self, forKey: .createdAt)
         self.lastModified = try container.decodeIfPresent(Date.self, forKey: .lastModified)
         self.isSubagent = try container.decodeIfPresent(Bool.self, forKey: .isSubagent) ?? false
@@ -423,7 +439,11 @@ public struct ConversationItem: Identifiable, Hashable, Sendable, Codable {
         try container.encode(workspaceName, forKey: .workspaceName)
         try container.encodeIfPresent(projectID, forKey: .projectID)
         try container.encodeIfPresent(workspaceURI, forKey: .workspaceURI)
+        try container.encodeIfPresent(repoName, forKey: .repoName)
+        try container.encodeIfPresent(environmentKind, forKey: .environmentKind)
+        try container.encodeIfPresent(environmentName, forKey: .environmentName)
         if isScheduledTask { try container.encode(isScheduledTask, forKey: .isScheduledTask) }
+        if isCloud { try container.encode(isCloud, forKey: .isCloud) }
         try container.encodeIfPresent(createdAt, forKey: .createdAt)
         try container.encodeIfPresent(lastModified, forKey: .lastModified)
         try container.encode(isSubagent, forKey: .isSubagent)
@@ -480,7 +500,7 @@ public struct ConversationItem: Identifiable, Hashable, Sendable, Codable {
         }
     }
     
-    public func withTitle(_ newTitle: String) -> ConversationItem {
+    public nonisolated func withTitle(_ newTitle: String) -> ConversationItem {
         ConversationItem(
             id: self.id,
             title: newTitle,
@@ -490,6 +510,7 @@ public struct ConversationItem: Identifiable, Hashable, Sendable, Codable {
             projectID: self.projectID,
             workspaceURI: self.workspaceURI,
             isScheduledTask: self.isScheduledTask,
+            isCloud: self.isCloud,
             createdAt: self.createdAt,
             lastModified: self.lastModified,
             isSubagent: self.isSubagent,
@@ -518,7 +539,10 @@ public struct ConversationItem: Identifiable, Hashable, Sendable, Codable {
             proceedDismissed: self.proceedDismissed,
             actionKind: self.actionKind,
             queuedCount: self.queuedCount,
-            activeTier: self.activeTier
+            activeTier: self.activeTier,
+            repoName: self.repoName,
+            environmentKind: self.environmentKind,
+            environmentName: self.environmentName
         )
     }
 
@@ -532,6 +556,7 @@ public struct ConversationItem: Identifiable, Hashable, Sendable, Codable {
             projectID: self.projectID,
             workspaceURI: self.workspaceURI,
             isScheduledTask: self.isScheduledTask,
+            isCloud: self.isCloud,
             createdAt: self.createdAt,
             lastModified: self.lastModified,
             isSubagent: self.isSubagent,
@@ -560,7 +585,10 @@ public struct ConversationItem: Identifiable, Hashable, Sendable, Codable {
             proceedDismissed: self.proceedDismissed,
             actionKind: self.actionKind,
             queuedCount: self.queuedCount,
-            activeTier: self.activeTier
+            activeTier: self.activeTier,
+            repoName: self.repoName,
+            environmentKind: self.environmentKind,
+            environmentName: self.environmentName
         )
     }
 
@@ -575,6 +603,7 @@ public struct ConversationItem: Identifiable, Hashable, Sendable, Codable {
             projectID: self.projectID,
             workspaceURI: self.workspaceURI,
             isScheduledTask: self.isScheduledTask,
+            isCloud: self.isCloud,
             createdAt: self.createdAt,
             lastModified: self.lastModified,
             isSubagent: self.isSubagent,
@@ -603,7 +632,10 @@ public struct ConversationItem: Identifiable, Hashable, Sendable, Codable {
             proceedDismissed: self.proceedDismissed,
             actionKind: self.actionKind,
             queuedCount: self.queuedCount,
-            activeTier: self.activeTier
+            activeTier: self.activeTier,
+            repoName: self.repoName,
+            environmentKind: self.environmentKind,
+            environmentName: self.environmentName
         )
     }
 
@@ -617,6 +649,7 @@ public struct ConversationItem: Identifiable, Hashable, Sendable, Codable {
             projectID: self.projectID,
             workspaceURI: self.workspaceURI,
             isScheduledTask: self.isScheduledTask,
+            isCloud: self.isCloud,
             createdAt: self.createdAt,
             lastModified: self.lastModified,
             isSubagent: self.isSubagent,
@@ -645,7 +678,10 @@ public struct ConversationItem: Identifiable, Hashable, Sendable, Codable {
             proceedDismissed: self.proceedDismissed,
             actionKind: self.actionKind,
             queuedCount: self.queuedCount,
-            activeTier: self.activeTier
+            activeTier: self.activeTier,
+            repoName: self.repoName,
+            environmentKind: self.environmentKind,
+            environmentName: self.environmentName
         )
     }
 
@@ -659,6 +695,7 @@ public struct ConversationItem: Identifiable, Hashable, Sendable, Codable {
             projectID: self.projectID,
             workspaceURI: self.workspaceURI,
             isScheduledTask: self.isScheduledTask,
+            isCloud: self.isCloud,
             createdAt: self.createdAt,
             lastModified: self.lastModified,
             isSubagent: self.isSubagent,
@@ -687,7 +724,10 @@ public struct ConversationItem: Identifiable, Hashable, Sendable, Codable {
             proceedDismissed: self.proceedDismissed,
             actionKind: self.actionKind,
             queuedCount: self.queuedCount,
-            activeTier: self.activeTier
+            activeTier: self.activeTier,
+            repoName: self.repoName,
+            environmentKind: self.environmentKind,
+            environmentName: self.environmentName
         )
     }
 
@@ -701,6 +741,7 @@ public struct ConversationItem: Identifiable, Hashable, Sendable, Codable {
             projectID: self.projectID,
             workspaceURI: self.workspaceURI,
             isScheduledTask: self.isScheduledTask,
+            isCloud: self.isCloud,
             createdAt: self.createdAt,
             lastModified: self.lastModified,
             isSubagent: self.isSubagent,
@@ -729,7 +770,10 @@ public struct ConversationItem: Identifiable, Hashable, Sendable, Codable {
             proceedDismissed: self.proceedDismissed,
             actionKind: self.actionKind,
             queuedCount: self.queuedCount,
-            activeTier: self.activeTier
+            activeTier: self.activeTier,
+            repoName: self.repoName,
+            environmentKind: self.environmentKind,
+            environmentName: self.environmentName
         )
     }
     
@@ -869,6 +913,7 @@ public struct ConversationItem: Identifiable, Hashable, Sendable, Codable {
             summary.notFullyIdle == true
         self.hasRunningSubagents = summary.hasRunningSubagents == true
         self.hasSwarm = summary.hasSwarm == true
+        self.isCloud = summary.cloud == true
         self.swarmWorkingCount = max(0, summary.swarmWorkingCount ?? 0)
         self.swarmTotalMembers = max(0, summary.swarmTotalMembers ?? 0)
         
@@ -919,6 +964,12 @@ public struct ConversationItem: Identifiable, Hashable, Sendable, Codable {
         self.isScheduledTask = summary.isScheduledTask == true
         self.projectID = summary.trajectoryMetadata?.projectId
         self.workspaceURI = wsUri.isEmpty ? nil : wsUri
+        let trimmedRepo = summary.repoName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        self.repoName = trimmedRepo.isEmpty ? nil : trimmedRepo
+        let trimmedEnvKind = summary.environmentKind?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        self.environmentKind = trimmedEnvKind.isEmpty ? nil : trimmedEnvKind
+        let trimmedEnvName = summary.environmentName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        self.environmentName = trimmedEnvName.isEmpty ? nil : trimmedEnvName
         
         if let timeStr = summary.lastModifiedTime {
             self.lastModified = Self.ISO8601Parser.shared.parse(timeStr)
@@ -1001,7 +1052,7 @@ public struct ConversationItem: Identifiable, Hashable, Sendable, Codable {
         self.forkStepIndex = summary.forkStepIndex
     }
     
-    public init(
+    public nonisolated init(
         id: String,
         title: String,
         status: ConversationStatus = .idle,
@@ -1010,6 +1061,7 @@ public struct ConversationItem: Identifiable, Hashable, Sendable, Codable {
         projectID: String? = nil,
         workspaceURI: String? = nil,
         isScheduledTask: Bool = false,
+        isCloud: Bool = false,
         createdAt: Date? = nil,
         lastModified: Date? = Date(),
         isSubagent: Bool = false,
@@ -1038,7 +1090,10 @@ public struct ConversationItem: Identifiable, Hashable, Sendable, Codable {
         proceedDismissed: Bool = false,
         actionKind: String? = nil,
         queuedCount: Int = 0,
-        activeTier: Int = -1
+        activeTier: Int = -1,
+        repoName: String? = nil,
+        environmentKind: String? = nil,
+        environmentName: String? = nil
     ) {
         self.id = id
         self.title = title
@@ -1048,6 +1103,7 @@ public struct ConversationItem: Identifiable, Hashable, Sendable, Codable {
         self.projectID = projectID ?? draftProject?.rawId
         self.workspaceURI = workspaceURI ?? draftProject?.uri
         self.isScheduledTask = isScheduledTask
+        self.isCloud = isCloud || (draftProject?.isCloud == true)
         self.createdAt = createdAt
         self.lastModified = lastModified
         self.isSubagent = isSubagent
@@ -1077,6 +1133,9 @@ public struct ConversationItem: Identifiable, Hashable, Sendable, Codable {
         self.actionKind = actionKind
         self.queuedCount = queuedCount
         self.activeTier = activeTier
+        self.repoName = repoName
+        self.environmentKind = environmentKind
+        self.environmentName = environmentName
     }
     
     public var effectiveCreatedAt: Date {
@@ -1101,6 +1160,9 @@ public struct ConversationItem: Identifiable, Hashable, Sendable, Codable {
         updated.createdAt = createdAt ?? previous.createdAt
         updated.projectID = projectID ?? previous.projectID
         updated.workspaceURI = workspaceURI ?? previous.workspaceURI
+        updated.repoName = repoName ?? previous.repoName
+        updated.environmentKind = environmentKind ?? previous.environmentKind
+        updated.environmentName = environmentName ?? previous.environmentName
         return updated
     }
 
@@ -1144,6 +1206,232 @@ public struct ConversationItem: Identifiable, Hashable, Sendable, Codable {
             return nil
         }
         return raw
+    }
+
+    public struct GroupingBucket: Equatable, Sendable {
+        public let id: String
+        public let title: String
+        public let iconName: String
+        public let sortRank: Int
+    }
+
+    /// Best-effort Git repository name for Desktop-style "Repo" grouping.
+    /// Prefers gateway-enriched `repoName` and falls back to parsing `workspaceURI`
+    /// (collapsing `<repo>_worktrees/<branch>` to `<repo>` and ignoring cloud sandbox paths).
+    public var resolvedRepoName: String? {
+        if let explicit = repoName?.trimmingCharacters(in: .whitespacesAndNewlines), !explicit.isEmpty {
+            return explicit
+        }
+        guard let rawURI = workspaceURI?.trimmingCharacters(in: .whitespacesAndNewlines), !rawURI.isEmpty else {
+            return nil
+        }
+        let path: String
+        if let parsed = URL(string: rawURI), !parsed.path.isEmpty {
+            path = parsed.path(percentEncoded: false)
+        } else if rawURI.hasPrefix("file://") {
+            path = String(rawURI.dropFirst("file://".count))
+        } else {
+            path = rawURI
+        }
+        let trimmedPath = path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        guard !trimmedPath.isEmpty else { return nil }
+        if trimmedPath.hasPrefix("home/antigravity") || trimmedPath.hasPrefix("tmp/") || trimmedPath == "tmp" {
+            return nil
+        }
+        let segments = trimmedPath.split(separator: "/").map(String.init)
+        guard let last = segments.last, !last.isEmpty else { return nil }
+        if segments.count >= 2 {
+            let parent = segments[segments.count - 2]
+            if parent.hasSuffix("_worktrees"), parent.count > "_worktrees".count {
+                return String(parent.dropLast("_worktrees".count))
+            }
+        }
+        return last
+    }
+
+    public var resolvedRepoBucket: GroupingBucket {
+        if let repo = resolvedRepoName {
+            return GroupingBucket(
+                id: "repo:\(repo.lowercased())",
+                title: repo,
+                iconName: "arrow.triangle.branch",
+                sortRank: 0
+            )
+        }
+        return GroupingBucket(
+            id: "repo:__none__",
+            title: String(localized: "无关联仓库"),
+            iconName: "bubble.left",
+            sortRank: 1
+        )
+    }
+
+    public var resolvedEnvironmentBucket: GroupingBucket {
+        let kind = environmentKind?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        let explicitName = environmentName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let nonEmptyName = (explicitName?.isEmpty == false) ? explicitName : nil
+
+        if !kind.isEmpty {
+            switch kind {
+            case "local":
+                let localized = (nonEmptyName == nil || nonEmptyName?.caseInsensitiveCompare("local") == .orderedSame)
+                    ? String(localized: "本地")
+                    : nonEmptyName!
+                return GroupingBucket(
+                    id: "env:local",
+                    title: localized,
+                    iconName: "desktopcomputer",
+                    sortRank: 0
+                )
+            case "worktree":
+                let localized = (nonEmptyName == nil || nonEmptyName?.caseInsensitiveCompare("worktree") == .orderedSame)
+                    ? String(localized: "Worktree")
+                    : nonEmptyName!
+                return GroupingBucket(
+                    id: "env:worktree",
+                    title: localized,
+                    iconName: "arrow.triangle.branch",
+                    sortRank: 1
+                )
+            case "cloud":
+                let localized = (nonEmptyName == nil || nonEmptyName?.caseInsensitiveCompare("cloud") == .orderedSame)
+                    ? String(localized: "云端")
+                    : nonEmptyName!
+                return GroupingBucket(
+                    id: "env:cloud",
+                    title: localized,
+                    iconName: "icloud",
+                    sortRank: 2
+                )
+            case "remote":
+                let label = nonEmptyName ?? String(localized: "远程")
+                return GroupingBucket(
+                    id: "env:remote:\(label.lowercased())",
+                    title: label,
+                    iconName: "server.rack",
+                    sortRank: 3
+                )
+            case "scheduled":
+                let localized = (nonEmptyName == nil || nonEmptyName?.caseInsensitiveCompare("scheduled") == .orderedSame)
+                    ? String(localized: "定时任务")
+                    : nonEmptyName!
+                return GroupingBucket(
+                    id: "env:scheduled",
+                    title: localized,
+                    iconName: "clock.arrow.circlepath",
+                    sortRank: 4
+                )
+            default:
+                let label = nonEmptyName ?? kind
+                return GroupingBucket(
+                    id: "env:\(kind):\(label.lowercased())",
+                    title: label,
+                    iconName: "terminal",
+                    sortRank: 5
+                )
+            }
+        }
+
+        // Backward-compatible fallback when connected to older gateways.
+        if isScheduledTask {
+            return GroupingBucket(
+                id: "env:scheduled",
+                title: String(localized: "定时任务"),
+                iconName: "clock.arrow.circlepath",
+                sortRank: 4
+            )
+        }
+        if isCloud {
+            return GroupingBucket(
+                id: "env:cloud",
+                title: String(localized: "云端"),
+                iconName: "icloud",
+                sortRank: 2
+            )
+        }
+        if let uri = workspaceURI {
+            let lowerURI = uri.lowercased()
+            if lowerURI.hasPrefix("vscode-remote://") {
+                let stripped = String(uri.dropFirst("vscode-remote://".count))
+                let authority = stripped.split(separator: "/").first.map(String.init) ?? ""
+                let decoded = authority.removingPercentEncoding ?? authority
+                let host = decoded.components(separatedBy: "+").last?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let label = host.isEmpty ? String(localized: "远程") : host
+                return GroupingBucket(
+                    id: "env:remote:\(label.lowercased())",
+                    title: label,
+                    iconName: "server.rack",
+                    sortRank: 3
+                )
+            }
+            if lowerURI.hasPrefix("ssh://") {
+                let stripped = String(uri.dropFirst("ssh://".count))
+                let authority = stripped.split(separator: "/").first.map(String.init) ?? ""
+                let host = authority.components(separatedBy: "@").last?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let label = host.isEmpty ? String(localized: "远程") : host
+                return GroupingBucket(
+                    id: "env:remote:\(label.lowercased())",
+                    title: label,
+                    iconName: "server.rack",
+                    sortRank: 3
+                )
+            }
+        }
+        return GroupingBucket(
+            id: "env:local",
+            title: String(localized: "本地"),
+            iconName: "desktopcomputer",
+            sortRank: 0
+        )
+    }
+
+    public var resolvedStatusBucket: GroupingBucket {
+        if status.needsAction {
+            return GroupingBucket(
+                id: "status:action",
+                title: String(localized: "待处理"),
+                iconName: "hand.raised.fill",
+                sortRank: 0
+            )
+        }
+        if isWorking {
+            return GroupingBucket(
+                id: "status:running",
+                title: String(localized: "运行中"),
+                iconName: "bolt.circle.fill",
+                sortRank: 1
+            )
+        }
+        if status.isError {
+            return GroupingBucket(
+                id: "status:error",
+                title: String(localized: "异常"),
+                iconName: "exclamationmark.triangle.fill",
+                sortRank: 2
+            )
+        }
+        if isUnread {
+            return GroupingBucket(
+                id: "status:unread",
+                title: String(localized: "未读"),
+                iconName: "circle.fill",
+                sortRank: 3
+            )
+        }
+        if status.isCancelled {
+            return GroupingBucket(
+                id: "status:cancelled",
+                title: String(localized: "已取消"),
+                iconName: "stop.circle",
+                sortRank: 4
+            )
+        }
+        return GroupingBucket(
+            id: "status:completed",
+            title: String(localized: "已完成"),
+            iconName: "checkmark.circle",
+            sortRank: 5
+        )
     }
 }
 
@@ -1225,7 +1513,7 @@ public struct LocalDraftSession: Codable, Sendable, Identifiable, Hashable {
         } else if hasFiles {
             displayTitle = isPure ? String(localized: "[文件] 新对话") : String(localized: "[文件] \(project.name)")
         } else {
-            displayTitle = isPure ? String(localized: "新对话") : project.name
+            displayTitle = isPure ? (project.isCloud ? String(localized: "云端对话") : String(localized: "新对话")) : project.name
         }
         return ConversationItem(
             id: id,
@@ -1233,6 +1521,7 @@ public struct LocalDraftSession: Codable, Sendable, Identifiable, Hashable {
             status: .idle,
             stepCount: 0,
             workspaceName: isPure ? "Chat" : project.name,
+            isCloud: project.isCloud,
             createdAt: createdAt,
             lastModified: updatedAt,
             isSubagent: false,

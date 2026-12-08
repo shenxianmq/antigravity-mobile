@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"antigravity-mobile/internal/cockpit"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -9,7 +10,6 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
-	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
@@ -60,6 +60,12 @@ type ModelsResponse struct {
 	AccountEmail string `json:"accountEmail,omitempty"`
 	// ModelPreferences carries the gateway-persisted favorite primary/secondary models for the active account.
 	ModelPreferences *ModelPreferencesResponse `json:"modelPreferences,omitempty"`
+	// OrchestratorExecutorModel is the canonical model ID mapped from Antigravity Desktop's
+	// global userSettings.orchestratorExecutorModel in ~/.gemini/config/config.json ("" = Auto/Default).
+	OrchestratorExecutorModel string `json:"orchestratorExecutorModel,omitempty"`
+	// OrchestratorExecutorOptions lists all effort tiers of valid Orchestrator executor families
+	// reported by Mendel ("orchestrator-model-roles") when the active account has Orchestrator access.
+	OrchestratorExecutorOptions []ModelOption `json:"orchestratorExecutorOptions,omitempty"`
 }
 
 // 兜底默认值候选（按优先级排列）：实时列表里存在时才会被采用。
@@ -153,18 +159,22 @@ type orchestratorSpec struct {
 
 // modelRegistry caches the curated and the full model tables.
 type modelRegistry struct {
-	mu                sync.RWMutex
-	fetchedAt         time.Time     // last successful refresh
-	lastAttempt       time.Time     // last refresh attempt, successful or not (failure back-off)
-	inflightCh        chan struct{} // non-nil while a refresh is actively running; closed on endRefresh
-	inflightStart     time.Time     // when the currently active refresh began
-	generation        uint64        // incremented on invalidate() so stale refreshes never overwrite newer state
-	options           []ModelOption // curated: the vendor's picker list (or a heuristic fallback)
-	officialDef       string        // vendor's defaultAgentModelId
-	byID              map[string]ModelOption      // every named model, keyed by lower-case id
-	byEnum            map[string]ModelOption      // enum -> preferred option (never overwritten by synthetic orchestrator specs)
-	orchSpecs         map[string]orchestratorSpec // lower-case synthetic orchestrator id -> spec
-	orchByPlannerEnum map[string]string           // planner enum -> synthetic orchestrator id (for planExecute trajectory reverse-lookup)
+	mu                  sync.RWMutex
+	fetchedAt           time.Time     // last successful refresh
+	lastAttempt         time.Time     // last refresh attempt, successful or not (failure back-off)
+	inflightCh          chan struct{} // non-nil while a refresh is actively running; closed on endRefresh
+	inflightStart       time.Time     // when the currently active refresh began
+	generation          uint64        // incremented on invalidate() so stale refreshes never overwrite newer state
+	options             []ModelOption // curated: the vendor's picker list (or a heuristic fallback)
+	rawOptions          []ModelOption // pre-expansion curated options for instant in-memory orchestrator re-expansion
+	officialDef         string        // vendor's defaultAgentModelId
+	byID                map[string]ModelOption      // every named model, keyed by lower-case id
+	byEnum              map[string]ModelOption      // enum -> preferred option (never overwritten by synthetic orchestrator specs)
+	orchSpecs           map[string]orchestratorSpec // lower-case synthetic orchestrator id -> spec
+	orchByPlannerEnum   map[string]string           // planner enum -> synthetic orchestrator id (for planExecute trajectory reverse-lookup)
+	orchRoles           *orchestratorRoles          // Mendel orchestrator/executor roles from the last refresh
+	orchExecutorOptions []ModelOption               // all effort tiers of valid executor models (empty when Orchestrator unavailable)
+	lastPreferredExec   string                      // raw preferred executor enum/id used to build orchSpecs
 }
 
 var liveModels = &modelRegistry{generation: 1}
@@ -439,9 +449,41 @@ func (r *modelRegistry) setWithOrchestrator(
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.options, r.byID, r.byEnum, r.officialDef = options, byID, byEnum, officialDefault
+	r.rawOptions = nil
 	r.orchSpecs = orchSpecs
 	r.orchByPlannerEnum = orchByPlannerEnum
+	r.orchRoles = nil
+	r.orchExecutorOptions = nil
+	r.lastPreferredExec = ""
 	r.fetchedAt = time.Now()
+}
+
+func (r *modelRegistry) setWithOrchestratorMetaIfGen(
+	gen uint64,
+	options []ModelOption,
+	rawOptions []ModelOption,
+	byID, byEnum map[string]ModelOption,
+	officialDefault string,
+	orchSpecs map[string]orchestratorSpec,
+	orchByPlannerEnum map[string]string,
+	roles *orchestratorRoles,
+	execOptions []ModelOption,
+	preferredExec string,
+) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.generation != gen {
+		return false
+	}
+	r.options, r.byID, r.byEnum, r.officialDef = options, byID, byEnum, officialDefault
+	r.rawOptions = append([]ModelOption(nil), rawOptions...)
+	r.orchSpecs = orchSpecs
+	r.orchByPlannerEnum = orchByPlannerEnum
+	r.orchRoles = cloneOrchestratorRoles(roles)
+	r.orchExecutorOptions = append([]ModelOption(nil), execOptions...)
+	r.lastPreferredExec = strings.TrimSpace(preferredExec)
+	r.fetchedAt = time.Now()
+	return true
 }
 
 func (r *modelRegistry) setWithOrchestratorIfGen(
@@ -452,16 +494,18 @@ func (r *modelRegistry) setWithOrchestratorIfGen(
 	orchSpecs map[string]orchestratorSpec,
 	orchByPlannerEnum map[string]string,
 ) bool {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.generation != gen {
-		return false
+	return r.setWithOrchestratorMetaIfGen(gen, options, nil, byID, byEnum, officialDefault, orchSpecs, orchByPlannerEnum, nil, nil, "")
+}
+
+func cloneOrchestratorRoles(roles *orchestratorRoles) *orchestratorRoles {
+	if roles == nil {
+		return nil
 	}
-	r.options, r.byID, r.byEnum, r.officialDef = options, byID, byEnum, officialDefault
-	r.orchSpecs = orchSpecs
-	r.orchByPlannerEnum = orchByPlannerEnum
-	r.fetchedAt = time.Now()
-	return true
+	return &orchestratorRoles{
+		Enabled:       roles.Enabled,
+		Orchestrators: append([]string(nil), roles.Orchestrators...),
+		Executors:     append([]string(nil), roles.Executors...),
+	}
 }
 
 // invalidate drops cached picker options and freshness timestamps so the next query
@@ -472,11 +516,119 @@ func (r *modelRegistry) invalidate() uint64 {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.options = nil
+	r.rawOptions = nil
 	r.officialDef = ""
+	r.orchRoles = nil
+	r.orchExecutorOptions = nil
+	r.lastPreferredExec = ""
 	r.fetchedAt = time.Time{}
 	r.lastAttempt = time.Time{}
 	r.generation++
 	return r.generation
+}
+
+func (r *modelRegistry) currentPreferredExec() string {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.lastPreferredExec
+}
+
+// reapplyOrchestratorExecutor recomputes orchSpecs in-memory using the cached rawOptions and
+// Mendel roles whenever userSettings.orchestratorExecutorModel changes (via mobile Settings or
+// desktop Antigravity). Returns false if rawOptions/roles are not yet cached.
+func (r *modelRegistry) reapplyOrchestratorExecutor(preferredExec string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	trimmed := strings.TrimSpace(preferredExec)
+	if len(r.rawOptions) == 0 || r.orchRoles == nil {
+		r.lastPreferredExec = trimmed
+		return false
+	}
+	rawCopy := append([]ModelOption(nil), r.rawOptions...)
+	byIDCopy := make(map[string]ModelOption, len(r.byID))
+	for k, v := range r.byID {
+		if v.Provider == "orchestrator" && v.Enum == "" {
+			continue
+		}
+		byIDCopy[k] = v
+	}
+	merged, orchSpecs, orchByPlannerEnum := expandOrchestratorOptions(rawCopy, byIDCopy, r.orchRoles, trimmed)
+	r.options = merged
+	r.byID = byIDCopy
+	r.orchSpecs = orchSpecs
+	r.orchByPlannerEnum = orchByPlannerEnum
+	r.lastPreferredExec = trimmed
+	return true
+}
+
+// resolveOrchestratorExecutorModelID converts a stored enum or model ID (e.g. from
+// ~/.gemini/config/config.json userSettings.orchestratorExecutorModel) into a canonical model ID.
+// Returns "" when unset or MODEL_UNSPECIFIED.
+func (r *modelRegistry) resolveOrchestratorExecutorModelID(raw string) string {
+	val := strings.TrimSpace(raw)
+	if val == "" || strings.EqualFold(val, "MODEL_UNSPECIFIED") || strings.EqualFold(val, "auto") || strings.EqualFold(val, "default") {
+		return ""
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	for _, opt := range r.orchExecutorOptions {
+		if strings.EqualFold(opt.ID, val) || (opt.Enum != "" && strings.EqualFold(opt.Enum, val)) {
+			return opt.ID
+		}
+	}
+	if opt, ok := r.byID[strings.ToLower(val)]; ok && opt.Provider != "orchestrator" && opt.ID != "" {
+		return opt.ID
+	}
+	if opt, ok := r.byEnum[val]; ok && opt.Provider != "orchestrator" && opt.ID != "" {
+		return opt.ID
+	}
+	for _, opt := range fallbackModels {
+		if opt.Provider != "orchestrator" && (strings.EqualFold(opt.ID, val) || (opt.Enum != "" && strings.EqualFold(opt.Enum, val))) {
+			return opt.ID
+		}
+	}
+	return ""
+}
+
+// resolveOrchestratorExecutorSelection validates a client-selected Orchestrator executor value
+// (model ID, upstream enum, or empty/"auto"/"default" to clear) and returns both its canonical
+// model ID (for client display) and upstream protobuf enum (for ~/.gemini/config/config.json).
+func (r *modelRegistry) resolveOrchestratorExecutorSelection(raw string) (canonicalID, enumVal string, err error) {
+	trimmed, sErr := sanitizeModelPreferenceID(raw)
+	if sErr != nil {
+		return "", "", fmt.Errorf("invalid orchestratorExecutorModel: %w", sErr)
+	}
+	if trimmed == "" || strings.EqualFold(trimmed, "MODEL_UNSPECIFIED") || strings.EqualFold(trimmed, "auto") || strings.EqualFold(trimmed, "default") {
+		return "", "", nil
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if len(r.orchExecutorOptions) > 0 {
+		for _, opt := range r.orchExecutorOptions {
+			if strings.EqualFold(opt.ID, trimmed) || (opt.Enum != "" && strings.EqualFold(opt.Enum, trimmed)) {
+				if opt.Enum == "" {
+					return "", "", fmt.Errorf("executor model %q has no upstream enum", opt.ID)
+				}
+				return opt.ID, opt.Enum, nil
+			}
+		}
+		return "", "", fmt.Errorf("orchestratorExecutorModel %q is not an allowed executor model", trimmed)
+	}
+	if opt, ok := r.byID[strings.ToLower(trimmed)]; ok && opt.Provider != "orchestrator" && opt.Enum != "" {
+		return opt.ID, opt.Enum, nil
+	}
+	if opt, ok := r.byEnum[trimmed]; ok && opt.Provider != "orchestrator" && opt.Enum != "" {
+		return opt.ID, opt.Enum, nil
+	}
+	for _, opt := range fallbackModels {
+		if opt.Provider != "orchestrator" && opt.Enum != "" && (strings.EqualFold(opt.ID, trimmed) || strings.EqualFold(opt.Enum, trimmed)) {
+			return opt.ID, opt.Enum, nil
+		}
+	}
+	if strings.HasPrefix(strings.ToUpper(trimmed), "MODEL_") {
+		return trimmed, strings.ToUpper(trimmed), nil
+	}
+	return "", "", fmt.Errorf("unknown orchestratorExecutorModel %q", trimmed)
 }
 
 func (r *modelRegistry) currentGen() uint64 {
@@ -599,6 +751,9 @@ func (r *modelRegistry) displayName(idOrEnum string) string {
 			return o.Name
 		}
 	}
+	if known := cockpit.LookupKnownModelDisplayName(key); known != "" {
+		return known
+	}
 	return ""
 }
 
@@ -628,7 +783,12 @@ func (r *modelRegistry) snapshot() (ModelsResponse, bool) {
 	if !live {
 		options = fallbackModels
 	}
-	out := ModelsResponse{Models: append([]ModelOption(nil), options...), Defaults: map[string]string{}, Live: live}
+	out := ModelsResponse{
+		Models:                      append([]ModelOption(nil), options...),
+		Defaults:                    map[string]string{},
+		Live:                        live,
+		OrchestratorExecutorOptions: append([]ModelOption(nil), r.orchExecutorOptions...),
+	}
 	// 厂商给的默认 agent 模型优先，其次是网关内置的偏好候选列表，最后是该厂商列表里的第一个
 	wanted := map[string][]string{}
 	for provider, ids := range preferredDefaults {
@@ -755,6 +915,7 @@ func (p *Proxy) fetchUpstreamModels(ctx context.Context, port int, token string)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
+		drainResponseBody(resp.Body)
 		return nil, fmt.Errorf("GetAvailableModels returned HTTP %d", resp.StatusCode)
 	}
 	var parsed struct {
@@ -855,7 +1016,9 @@ func (p *Proxy) warmLiveModels() {
 	if !liveModels.needsRefresh() {
 		return
 	}
-	go p.ensureLiveModels(context.Background())
+	safeGo("models.ensureLiveModels", func() {
+		p.ensureLiveModels(context.Background())
+	})
 }
 
 // fetchOrchestratorRoles queries GetMendelFlags for Antigravity's dynamic Orchestrator
@@ -886,6 +1049,7 @@ func (p *Proxy) fetchOrchestratorRoles(ctx context.Context, port int, token stri
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
+		drainResponseBody(resp.Body)
 		return nil, fmt.Errorf("GetMendelFlags returned HTTP %d", resp.StatusCode)
 	}
 	var parsed struct {
@@ -928,11 +1092,10 @@ func (p *Proxy) fetchOrchestratorRoles(ctx context.Context, port int, token stri
 // readDesktopOrchestratorExecutorModel reads Antigravity Desktop's configured
 // userSettings.orchestratorExecutorModel from ~/.gemini/config/config.json (if set).
 func readDesktopOrchestratorExecutorModel() string {
-	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
+	cfgPath := resolveLocalGeminiConfigPath()
+	if cfgPath == "" {
 		return ""
 	}
-	cfgPath := filepath.Join(home, ".gemini", "config", "config.json")
 	data, err := os.ReadFile(cfgPath)
 	if err != nil || len(data) == 0 {
 		return ""
@@ -950,6 +1113,37 @@ func readDesktopOrchestratorExecutorModel() string {
 		return ""
 	}
 	return val
+}
+
+// writeDesktopOrchestratorExecutorModel persists or clears Antigravity Desktop's global
+// userSettings.orchestratorExecutorModel in ~/.gemini/config/config.json.
+// enumVal must be an upstream exa.codeium_common_pb.Model enum string (e.g. "MODEL_PLACEHOLDER_M525"),
+// or "" to clear back to automatic/default routing.
+func writeDesktopOrchestratorExecutorModel(enumVal string) error {
+	trimmed := strings.TrimSpace(enumVal)
+	return mutateLocalGeminiConfig(true, func(doc map[string]interface{}) (bool, error) {
+		us, _ := doc["userSettings"].(map[string]interface{})
+		if trimmed == "" {
+			if us == nil {
+				return false, nil
+			}
+			if _, exists := us["orchestratorExecutorModel"]; !exists {
+				return false, nil
+			}
+			delete(us, "orchestratorExecutorModel")
+			doc["userSettings"] = us
+			return true, nil
+		}
+		if us == nil {
+			us = make(map[string]interface{})
+		}
+		if prev, _ := us["orchestratorExecutorModel"].(string); strings.TrimSpace(prev) == trimmed {
+			return false, nil
+		}
+		us["orchestratorExecutorModel"] = trimmed
+		doc["userSettings"] = us
+		return true, nil
+	})
 }
 
 func splitModelBaseAndEffort(id string) (base, effortSuffix string) {
@@ -1059,6 +1253,7 @@ func resolveOrchestratorExecutors(options []ModelOption, byID map[string]ModelOp
 		for _, base := range roles.Executors {
 			execBaseSet[strings.ToLower(strings.TrimSpace(base))] = true
 		}
+		matchedPref := false
 		for _, opt := range options {
 			if opt.Provider == "orchestrator" {
 				continue
@@ -1069,7 +1264,23 @@ func resolveOrchestratorExecutors(options []ModelOption, byID map[string]ModelOp
 			}
 			if strings.EqualFold(opt.Enum, pref) || strings.EqualFold(opt.ID, pref) {
 				add(opt)
+				matchedPref = true
 				break
+			}
+		}
+		if !matchedPref {
+			for _, opt := range byID {
+				if opt.Provider == "orchestrator" || opt.Enum == "" {
+					continue
+				}
+				base, _ := splitModelBaseAndEffort(opt.ID)
+				if !execBaseSet[base] {
+					continue
+				}
+				if strings.EqualFold(opt.Enum, pref) || strings.EqualFold(opt.ID, pref) {
+					add(opt)
+					break
+				}
 			}
 		}
 	}
@@ -1125,6 +1336,82 @@ func resolveOrchestratorExecutors(options []ModelOption, byID map[string]ModelOp
 		}
 		if bestFound {
 			add(best)
+		}
+	}
+	return out
+}
+
+// collectAllOrchestratorExecutorOptions expands all available effort tiers (XHigh/High/Medium/Low)
+// for every valid executor family listed in roles.Executors, preserving Mendel family priority order
+// and sorting effort tiers descending within each family. Returns nil when the account has no
+// Orchestrator anchor or Mendel roles are disabled.
+func collectAllOrchestratorExecutorOptions(
+	options []ModelOption,
+	byID map[string]ModelOption,
+	roles *orchestratorRoles,
+) []ModelOption {
+	if roles == nil || !roles.Enabled || len(roles.Executors) == 0 {
+		return nil
+	}
+	hasOrchAnchor := false
+	for _, opt := range options {
+		if opt.Provider == "orchestrator" {
+			hasOrchAnchor = true
+			break
+		}
+	}
+	if !hasOrchAnchor {
+		return nil
+	}
+
+	var out []ModelOption
+	seenEnum := map[string]bool{}
+	seenID := map[string]bool{}
+	for _, rawBase := range roles.Executors {
+		wantBase := strings.ToLower(strings.TrimSpace(rawBase))
+		if wantBase == "" {
+			continue
+		}
+		var family []ModelOption
+		for _, opt := range options {
+			if opt.Provider == "orchestrator" || opt.Enum == "" {
+				continue
+			}
+			base, _ := splitModelBaseAndEffort(opt.ID)
+			if base != wantBase {
+				continue
+			}
+			family = append(family, opt)
+		}
+		if len(family) == 0 {
+			for _, opt := range byID {
+				if opt.Provider == "orchestrator" || opt.Enum == "" {
+					continue
+				}
+				base, _ := splitModelBaseAndEffort(opt.ID)
+				if base != wantBase {
+					continue
+				}
+				family = append(family, opt)
+			}
+		}
+		sort.SliceStable(family, func(i, j int) bool {
+			_, ei := splitModelBaseAndEffort(family[i].ID)
+			_, ej := splitModelBaseAndEffort(family[j].ID)
+			si, sj := effortOrderScore(ei), effortOrderScore(ej)
+			if si != sj {
+				return si > sj
+			}
+			return family[i].ID < family[j].ID
+		})
+		for _, opt := range family {
+			idKey := strings.ToLower(opt.ID)
+			if seenEnum[opt.Enum] || seenID[idKey] {
+				continue
+			}
+			seenEnum[opt.Enum] = true
+			seenID[idKey] = true
+			out = append(out, opt)
 		}
 	}
 	return out
@@ -1303,15 +1590,22 @@ func (p *Proxy) refreshLiveModelsForGen(ctx context.Context, port int, token str
 	if len(byID) == 0 {
 		return fmt.Errorf("GetAvailableModels returned no named models")
 	}
+	rawOptions := append([]ModelOption(nil), options...)
 	roles, _ := p.fetchOrchestratorRoles(ctx, port, token)
 	preferredExec := readDesktopOrchestratorExecutorModel()
+	execOptions := collectAllOrchestratorExecutorOptions(rawOptions, byID, roles)
 	options, orchSpecs, orchByPlannerEnum := expandOrchestratorOptions(options, byID, roles, preferredExec)
 	if !p.IsActiveUpstream(port, token) {
 		return nil
 	}
-	liveModels.setWithOrchestratorIfGen(gen, options, byID, byEnum, list.DefaultAgentID, orchSpecs, orchByPlannerEnum)
+	liveModels.setWithOrchestratorMetaIfGen(gen, options, rawOptions, byID, byEnum, list.DefaultAgentID, orchSpecs, orchByPlannerEnum, roles, execOptions, preferredExec)
 	return nil
 }
+
+// postSwitchModelRefreshRetryDelay controls the wait between failed post-switch model
+// refresh attempts. Kept as a package-level var so unit tests can shorten it without
+// altering production behavior.
+var postSwitchModelRefreshRetryDelay = 500 * time.Millisecond
 
 // RefreshLiveModelsAfterSwitch invalidates cached models and fetches the new account's
 // available models once Antigravity has relaunched and signed in.
@@ -1325,8 +1619,9 @@ func (p *Proxy) RefreshLiveModelsAfterSwitch(ctx context.Context) {
 	p.cachedUserAt = time.Time{}
 	p.userStatusMu.Unlock()
 
+	const maxAttempts = 3
 	deadline := time.Now().Add(6 * time.Second)
-	for attempt := 0; attempt < 3; attempt++ {
+	for attempt := 0; attempt < maxAttempts; attempt++ {
 		if ctx.Err() != nil {
 			return
 		}
@@ -1340,13 +1635,17 @@ func (p *Proxy) RefreshLiveModelsAfterSwitch(ctx context.Context) {
 				slog.Warn("[Models] post-switch refresh attempt failed", "attempt", attempt+1, "err", err)
 			}
 		}
-		if time.Now().After(deadline) {
+		if attempt >= maxAttempts-1 || time.Now().After(deadline) {
 			return
+		}
+		delay := postSwitchModelRefreshRetryDelay
+		if delay <= 0 {
+			continue
 		}
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(500 * time.Millisecond):
+		case <-time.After(delay):
 		}
 	}
 }
@@ -1495,6 +1794,31 @@ func readDesktopSelectedModel() (id, displayName string) {
 	return readDesktopSelectedModelCached(0)
 }
 
+// buildModelsPayload builds the /gateway/models response payload so both HandleModels
+// and GET /gateway/bootstrap return identical model metadata without duplicating logic.
+func (p *Proxy) buildModelsPayload(ctx context.Context, forceRefresh bool) ModelsResponse {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := p.syncLiveModels(ctx, forceRefresh, 0); err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+		slog.Warn("[Models] refresh failed, serving cached/fallback list", "err", err)
+	}
+	rawExec := readDesktopOrchestratorExecutorModel()
+	if rawExec != liveModels.currentPreferredExec() {
+		liveModels.reapplyOrchestratorExecutor(rawExec)
+	}
+	res, _ := liveModels.snapshot()
+	res.DesktopActiveModel, res.DesktopActiveModelName = readDesktopSelectedModel()
+	res.OrchestratorExecutorModel = liveModels.resolveOrchestratorExecutorModelID(rawExec)
+	activeEmail := p.resolveActiveAccountEmail(forceRefresh)
+	res.AccountEmail = activeEmail
+	if prefs, err := loadModelPreferencesForAccount(activeEmail); err == nil {
+		prefs.OrchestratorExecutorModel = res.OrchestratorExecutorModel
+		res.ModelPreferences = &prefs
+	}
+	return res
+}
+
 // HandleModels handles GET/POST /gateway/models.
 func (p *Proxy) HandleModels(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet && r.Method != http.MethodPost {
@@ -1502,16 +1826,7 @@ func (p *Proxy) HandleModels(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	forceRefresh := r.URL.Query().Get("refresh") == "1"
-	if err := p.syncLiveModels(r.Context(), forceRefresh, 0); err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
-		slog.Warn("[Models] refresh failed, serving cached/fallback list", "err", err)
-	}
-	res, _ := liveModels.snapshot()
-	res.DesktopActiveModel, res.DesktopActiveModelName = readDesktopSelectedModel()
-	activeEmail := p.resolveActiveAccountEmail(forceRefresh)
-	res.AccountEmail = activeEmail
-	if prefs, err := loadModelPreferencesForAccount(activeEmail); err == nil {
-		res.ModelPreferences = &prefs
-	}
+	res := p.buildModelsPayload(r.Context(), forceRefresh)
 	data, err := json.Marshal(res)
 	if err != nil {
 		writeJSONError(w, err.Error(), http.StatusInternalServerError)

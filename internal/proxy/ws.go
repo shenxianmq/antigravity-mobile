@@ -42,11 +42,110 @@ func init() {
 }
 
 func isLoopbackHostname(h string) bool {
-	if strings.EqualFold(h, "localhost") || h == "127.0.0.1" || h == "::1" {
+	h = strings.ToLower(strings.Trim(strings.TrimSpace(h), "[]"))
+	if h == "" {
+		return false
+	}
+	if h == "localhost" || strings.HasSuffix(h, ".localhost") || h == "127.0.0.1" || h == "::1" {
 		return true
 	}
 	if ip := net.ParseIP(h); ip != nil && ip.IsLoopback() {
 		return true
+	}
+	return false
+}
+
+func matchesConfiguredOrigin(u *url.URL, raw string) bool {
+	if u == nil || u.Hostname() == "" {
+		return false
+	}
+	au, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || au.Hostname() == "" {
+		return false
+	}
+	return strings.EqualFold(au.Scheme, u.Scheme) && strings.EqualFold(au.Host, u.Host)
+}
+
+func isConfiguredAllowedOrigin(u *url.URL) bool {
+	for _, allowed := range allowedOrigins {
+		if matchesConfiguredOrigin(u, allowed) {
+			return true
+		}
+	}
+	for _, env := range []string{"MULTIGRAVITY_ALLOWED_ORIGINS", "ALLOWED_ORIGINS"} {
+		for _, o := range strings.Split(os.Getenv(env), ",") {
+			if matchesConfiguredOrigin(u, o) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func extractNormalizedHostname(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	if strings.Contains(s, "://") {
+		if u, err := url.Parse(s); err == nil && u.Hostname() != "" {
+			return strings.ToLower(strings.Trim(u.Hostname(), "[]"))
+		}
+	}
+	if h, _, err := net.SplitHostPort(s); err == nil {
+		s = h
+	}
+	return strings.ToLower(strings.Trim(s, "[]"))
+}
+
+func resolvedOriginPort(u *url.URL) string {
+	if u == nil {
+		return ""
+	}
+	if p := u.Port(); p != "" {
+		return p
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "https", "wss":
+		return "443"
+	case "http", "ws":
+		return "80"
+	default:
+		return ""
+	}
+}
+
+func isDefaultSchemePort(u *url.URL, port string) bool {
+	scheme := strings.ToLower(u.Scheme)
+	return ((scheme == "https" || scheme == "wss") && port == "443") ||
+		((scheme == "http" || scheme == "ws") && port == "80")
+}
+
+func trustedHostOriginMatchesPort(u *url.URL, th string, requestHost string) bool {
+	originPort := resolvedOriginPort(u)
+	if originPort == "" {
+		return false
+	}
+	reqHost := strings.TrimSpace(requestHost)
+	if reqHost == "" {
+		return isDefaultSchemePort(u, originPort)
+	}
+	reqHostname, reqPort, err := net.SplitHostPort(reqHost)
+	if err != nil {
+		reqHostname = reqHost
+		reqPort = ""
+	}
+	reqHostname = strings.ToLower(strings.Trim(reqHostname, "[]"))
+	if reqHostname == th {
+		if reqPort != "" {
+			return originPort == reqPort
+		}
+		return isDefaultSchemePort(u, originPort)
+	}
+	// Behind a reverse proxy that rewrites Host to loopback (e.g. 127.0.0.1:58900),
+	// only standard default HTTPS/HTTP ports (443/80) are accepted.
+	if isLoopbackHostname(reqHostname) {
+		return isDefaultSchemePort(u, originPort)
 	}
 	return false
 }
@@ -89,57 +188,65 @@ func IsAllowedOrigin(origin string, requestHost string) bool {
 	}
 
 	u, err := url.Parse(origin)
-	if err != nil {
+	if err != nil || u.Hostname() == "" {
+		return false
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
 		return false
 	}
 
-	originHost := strings.Trim(u.Hostname(), "[]")
-	lowerOrigin := strings.ToLower(origin)
-
-	// 1. Loopback addresses (must match requestHost's loopback port unless explicitly listed in ALLOWED_ORIGINS)
-	if isLoopbackHostname(originHost) && loopbackOriginMatchesRequestPort(u, requestHost) {
+	// Explicitly configured allowed origins (MULTIGRAVITY_ALLOWED_ORIGINS / ALLOWED_ORIGINS)
+	// matched via parsed URL scheme + exact host:port comparison.
+	if isConfiguredAllowedOrigin(u) {
 		return true
 	}
 
-	// 2. Configured host / DDNS domains from environment
-	var trustedHosts []string
-	if dh := strings.TrimSpace(os.Getenv("DDNS_HOST")); dh != "" {
-		trustedHosts = append(trustedHosts, strings.ToLower(dh))
+	originHost := strings.ToLower(strings.Trim(u.Hostname(), "[]"))
+	lowerOrigin := strings.ToLower(origin)
+
+	// 1. Loopback addresses MUST match requestHost's loopback port; never fall through to trustedHosts
+	//    (e.g. when MULTIGRAVITY_HOST=127.0.0.1 and an attacker runs a local server on :3000).
+	if isLoopbackHostname(originHost) {
+		return loopbackOriginMatchesRequestPort(u, requestHost)
 	}
+
+	// 2. Configured host / DDNS domains from environment (loopback and wildcard bind hosts excluded).
+	var trustedHosts []string
+	addTrustedHost := func(raw string) {
+		th := extractNormalizedHostname(raw)
+		if th == "" || isLoopbackHostname(th) || th == "0.0.0.0" || th == "::" {
+			return
+		}
+		trustedHosts = append(trustedHosts, th)
+	}
+	addTrustedHost(os.Getenv("DDNS_HOST"))
 	if gh := strings.TrimSpace(os.Getenv("MULTIGRAVITY_HOST")); gh != "" {
-		trustedHosts = append(trustedHosts, strings.ToLower(gh))
+		addTrustedHost(gh)
 	} else if gh := strings.TrimSpace(os.Getenv("GATEWAY_HOST")); gh != "" {
-		trustedHosts = append(trustedHosts, strings.ToLower(gh))
+		addTrustedHost(gh)
 	}
 	// S5: Tunnel relay server addresses intentionally excluded — they are relay endpoints, not a
 	// browser origin. Including it would allow CSWSH from any page on that domain.
 	// Add it to ALLOWED_ORIGINS if truly needed.
 
 	for _, th := range trustedHosts {
-		if originHost == th || strings.HasSuffix(originHost, "."+th) {
+		if originHost == th && trustedHostOriginMatchesPort(u, th, requestHost) {
 			return true
 		}
 	}
 
-	// 4. Check explicitly configured allowed origins (ALLOWED_ORIGINS env var)
-	for _, allowed := range allowedOrigins {
-		if lowerOrigin == allowed || strings.HasPrefix(lowerOrigin, allowed+":") {
-			return true
-		}
-	}
-
-	// 5. Match requestHost ONLY IF requestHost itself is a verified private/loopback IP or configured domain
+	// 3. Exact same-origin match against requestHost ONLY IF requestHost itself is a verified
+	//    private/link-local IP or configured trusted domain (loopback was already resolved in step 1).
 	if requestHost != "" {
 		reqHostname, _, err := net.SplitHostPort(requestHost)
 		if err != nil {
 			reqHostname = requestHost
 		}
-		reqHostname = strings.Trim(reqHostname, "[]")
+		reqHostname = strings.ToLower(strings.Trim(reqHostname, "[]"))
 
 		isSafeReqHost := false
-		if reqHostname == "localhost" || reqHostname == "127.0.0.1" || reqHostname == "::1" {
-			isSafeReqHost = true
-		} else if ip := net.ParseIP(reqHostname); ip != nil && (ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast()) {
+		if ip := net.ParseIP(reqHostname); ip != nil && !ip.IsLoopback() && (ip.IsPrivate() || ip.IsLinkLocalUnicast()) {
 			isSafeReqHost = true
 		} else {
 			for _, th := range trustedHosts {
@@ -151,8 +258,8 @@ func IsAllowedOrigin(origin string, requestHost string) bool {
 		}
 
 		if isSafeReqHost {
-			for _, scheme := range []string{"http://", "https://"} {
-				if lowerOrigin == scheme+strings.ToLower(requestHost) {
+			for _, prefix := range []string{"http://", "https://"} {
+				if lowerOrigin == prefix+strings.ToLower(requestHost) {
 					return true
 				}
 			}
@@ -293,8 +400,17 @@ func sanitizeWebSocketHeaders(r *http.Request) {
 
 // HandleWebSocket handles client WebSocket connections and proxies to upstream language_server.
 func (p *Proxy) HandleWebSocket(w http.ResponseWriter, r *http.Request) {
-	cur := p.insp.Current()
-	if cur == nil || !cur.IsHealthy {
+	var upstreamPort int
+	var upstreamToken string
+	if p.insp != nil {
+		if cur := p.insp.Current(); cur != nil && cur.IsHealthy && cur.Port > 0 {
+			upstreamPort = cur.Port
+			upstreamToken = cur.CSRFToken
+		}
+	} else {
+		upstreamPort, upstreamToken = p.ActiveUpstream()
+	}
+	if upstreamPort <= 0 {
 		http.Error(w, "Antigravity language_server unavailable", http.StatusServiceUnavailable)
 		return
 	}
@@ -316,7 +432,7 @@ func (p *Proxy) HandleWebSocket(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Dial upstream language_server
-	upstreamURL := fmt.Sprintf("wss://127.0.0.1:%d/connect-websocket", cur.Port)
+	upstreamURL := fmt.Sprintf("wss://127.0.0.1:%d/connect-websocket", upstreamPort)
 	dialer := websocket.Dialer{
 		TLSClientConfig:   localtls.ClientConfig(),
 		NetDialTLSContext: localtls.DialTLSContext,
@@ -327,13 +443,14 @@ func (p *Proxy) HandleWebSocket(w http.ResponseWriter, r *http.Request) {
 	}
 
 	reqHeader := make(http.Header)
-	reqHeader.Set("x-codeium-csrf-token", cur.CSRFToken)
+	reqHeader.Set("x-codeium-csrf-token", upstreamToken)
 
-	upstreamConn, resp, err := dialer.Dial(upstreamURL, reqHeader)
+	upstreamConn, resp, err := dialer.DialContext(r.Context(), upstreamURL, reqHeader)
 	if err != nil {
 		slog.Warn(fmt.Sprintf("[WS] Upstream dial failed (%s)", upstreamURL), "err", err)
 		if resp != nil {
 			if resp.Body != nil {
+				drainResponseBody(resp.Body)
 				_ = resp.Body.Close()
 			}
 			slog.Info(fmt.Sprintf("[WS] Upstream response status: %d", resp.StatusCode))
@@ -377,41 +494,65 @@ func (p *Proxy) HandleWebSocket(w http.ResponseWriter, r *http.Request) {
 	}
 	defer closeBoth()
 
-	go func() {
-		ticker := time.NewTicker(20 * time.Second)
+	const wsWriteChunkTimeout = 10 * time.Second
+	clientWriter := newWSConnWriter(clientConn, wsWriteChunkTimeout)
+	upstreamWriter := newWSConnWriter(upstreamConn, wsWriteChunkTimeout)
+
+	safeGo("ws.heartbeat", func() {
+		interval := wsProxyHeartbeatInterval
+		if interval <= 0 {
+			interval = 20 * time.Second
+		}
+		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
 		for {
 			select {
 			case <-stopHeartbeat:
 				return
 			case <-ticker.C:
-				_ = clientConn.WriteControl(websocket.PingMessage, []byte("ping"), time.Now().Add(5*time.Second))
-				_ = upstreamConn.WriteControl(websocket.PingMessage, []byte("ping"), time.Now().Add(5*time.Second))
+				_ = clientWriter.SendPing(5 * time.Second)
+				_ = upstreamWriter.SendPing(5 * time.Second)
 			}
 		}
-	}()
-
-	const wsWriteChunkTimeout = 10 * time.Second
+	})
 
 	type wsPendingSend struct {
+		id          uint64
 		streamID    string
 		cascadeID   string
 		payloadHead []byte
 	}
 	var (
-		pendingSendMu sync.Mutex
-		pendingSends  []wsPendingSend
+		pendingSendMu     sync.Mutex
+		pendingSendNextID uint64
+		pendingSends      []wsPendingSend
 	)
-	enqueuePendingSend := func(streamID, cid string, head []byte) {
+	enqueuePendingSend := func(streamID, cid string, head []byte) uint64 {
 		if cid == "" {
-			return
+			return 0
 		}
 		headCopy := append([]byte(nil), head...)
 		pendingSendMu.Lock()
+		pendingSendNextID++
+		id := pendingSendNextID
 		if len(pendingSends) >= 32 {
 			pendingSends = pendingSends[1:]
 		}
-		pendingSends = append(pendingSends, wsPendingSend{streamID: streamID, cascadeID: cid, payloadHead: headCopy})
+		pendingSends = append(pendingSends, wsPendingSend{id: id, streamID: streamID, cascadeID: cid, payloadHead: headCopy})
+		pendingSendMu.Unlock()
+		return id
+	}
+	cancelPendingSend := func(id uint64) {
+		if id == 0 {
+			return
+		}
+		pendingSendMu.Lock()
+		for i, ps := range pendingSends {
+			if ps.id == id {
+				pendingSends = append(pendingSends[:i], pendingSends[i+1:]...)
+				break
+			}
+		}
 		pendingSendMu.Unlock()
 	}
 	confirmOrAbortPendingSend := func(respHead []byte) {
@@ -487,7 +628,7 @@ func (p *Proxy) HandleWebSocket(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Pump: Client -> Upstream (streaming — avoids loading full messages into memory)
-	go func() {
+	safeGo("ws.clientToUpstream", func() {
 		defer wg.Done()
 		defer closeBoth()
 		const initialMethodScanBytes = 4096
@@ -497,9 +638,10 @@ func (p *Proxy) HandleWebSocket(w http.ResponseWriter, r *http.Request) {
 				break
 			}
 			clientConn.SetReadDeadline(time.Now().Add(wsTimeout))
-			upstreamConn.SetWriteDeadline(time.Now().Add(wsWriteChunkTimeout))
+			upstreamWriter.BeginWrite()
 			w, err := upstreamConn.NextWriter(msgType)
 			if err != nil {
+				upstreamWriter.EndWrite(false)
 				break
 			}
 			buf := GetLargeBuffer()
@@ -542,7 +684,7 @@ func (p *Proxy) HandleWebSocket(w http.ResponseWriter, r *http.Request) {
 					if isSendMsg && sentCascadeID == "" {
 						sentCascadeID = extractCascadeIDFromBinaryBody(scanBuf)
 					}
-					_ = upstreamConn.SetWriteDeadline(time.Now().Add(wsWriteChunkTimeout))
+					upstreamWriter.RefreshDeadline()
 					if _, wErr := w.Write(chunk); wErr != nil {
 						copyErr = wErr
 						break
@@ -556,24 +698,30 @@ func (p *Proxy) HandleWebSocket(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			PutLargeBuffer(buf)
-			_ = upstreamConn.SetWriteDeadline(time.Now().Add(wsWriteChunkTimeout))
-			if closeErr := w.Close(); closeErr != nil || copyErr != nil {
-				break
-			}
-			if isSendMsg {
+			// Register pending send BEFORE closing the upstream WebSocket frame so a fast
+			// upstream response can never race ahead of enqueuePendingSend on ws.upstreamToClient.
+			var pendingSendID uint64
+			if copyErr == nil && isSendMsg {
 				if sentCascadeID == "" {
 					sentCascadeID = extractCascadeIDFromBinaryBody(scanBuf)
 				}
 				sentStreamID := extractJSONStringField(scanBuf, "streamId")
 				if sentCascadeID != "" {
-					enqueuePendingSend(sentStreamID, sentCascadeID, scanBuf)
+					pendingSendID = enqueuePendingSend(sentStreamID, sentCascadeID, scanBuf)
 				}
 			}
+			upstreamWriter.RefreshDeadline()
+			closeErr := w.Close()
+			upstreamWriter.EndWrite(closeErr == nil && copyErr == nil)
+			if closeErr != nil || copyErr != nil {
+				cancelPendingSend(pendingSendID)
+				break
+			}
 		}
-	}()
+	})
 
 	// Pump: Upstream -> Client (streaming with smart small-message normalization)
-	go func() {
+	safeGo("ws.upstreamToClient", func() {
 		defer wg.Done()
 		defer closeBoth()
 
@@ -588,20 +736,23 @@ func (p *Proxy) HandleWebSocket(w http.ResponseWriter, r *http.Request) {
 				break
 			}
 			upstreamConn.SetReadDeadline(time.Now().Add(wsTimeout))
-			clientConn.SetWriteDeadline(time.Now().Add(wsWriteChunkTimeout))
 
 			// Fast path for non-text/binary control messages (if any)
 			if msgType != websocket.TextMessage && msgType != websocket.BinaryMessage {
+				clientWriter.BeginWrite()
 				w, err := clientConn.NextWriter(msgType)
 				if err != nil {
+					clientWriter.EndWrite(false)
 					break
 				}
 				buf := GetLargeBuffer()
-				dw := &deadlineRefreshingWriter{conn: clientConn, w: w, timeout: wsWriteChunkTimeout}
+				dw := &deadlineRefreshingWriter{cw: clientWriter, w: w}
 				_, copyErr := io.CopyBuffer(dw, r, buf.Bytes()[:cap(buf.Bytes())])
 				PutLargeBuffer(buf)
-				_ = clientConn.SetWriteDeadline(time.Now().Add(wsWriteChunkTimeout))
-				if closeErr := w.Close(); closeErr != nil || copyErr != nil {
+				clientWriter.RefreshDeadline()
+				closeErr := w.Close()
+				clientWriter.EndWrite(closeErr == nil && copyErr == nil)
+				if closeErr != nil || copyErr != nil {
 					break
 				}
 				continue
@@ -621,17 +772,16 @@ func (p *Proxy) HandleWebSocket(w http.ResponseWriter, r *http.Request) {
 			if peekBuf.Len() <= maxNormalizeSize {
 				// Entire message fit within 128KB — check for FILE_TYPE_ enum strings
 				raw := peekBuf.Bytes()
-				_ = clientConn.SetWriteDeadline(time.Now().Add(wsWriteChunkTimeout))
 				if bytes.Contains(raw, []byte("FILE_TYPE_")) {
 					norm := normalizeFileTypes(raw)
 					PutLargeBuffer(peekBuf)
-					if writeErr := clientConn.WriteMessage(msgType, norm); writeErr != nil {
+					if writeErr := clientWriter.WriteMessage(msgType, norm); writeErr != nil {
 						break
 					}
 					continue
 				}
 				// Small message without FILE_TYPE_ — send directly
-				writeErr := clientConn.WriteMessage(msgType, raw)
+				writeErr := clientWriter.WriteMessage(msgType, raw)
 				PutLargeBuffer(peekBuf)
 				if writeErr != nil {
 					break
@@ -642,19 +792,21 @@ func (p *Proxy) HandleWebSocket(w http.ResponseWriter, r *http.Request) {
 			// Message is larger than 128KB (e.g. multi-MB conversation trajectory, large files)
 			// It NEVER requires FILE_TYPE_ replacement. Stream it directly to avoid multi-MB memory allocations!
 			streamStart := time.Now()
-			_ = clientConn.SetWriteDeadline(time.Now().Add(wsWriteChunkTimeout))
+			clientWriter.BeginWrite()
 			w, err := clientConn.NextWriter(msgType)
 			if err != nil {
+				clientWriter.EndWrite(false)
 				PutLargeBuffer(peekBuf)
 				break
 			}
-			dw := &deadlineRefreshingWriter{conn: clientConn, w: w, timeout: wsWriteChunkTimeout}
+			dw := &deadlineRefreshingWriter{cw: clientWriter, w: w}
 
 			// 1. Write the already-read prefix
 			prefixLen := peekBuf.Len()
 			if _, writeErr := dw.Write(peekBuf.Bytes()); writeErr != nil {
 				PutLargeBuffer(peekBuf)
 				w.Close()
+				clientWriter.EndWrite(false)
 				break
 			}
 			PutLargeBuffer(peekBuf)
@@ -665,26 +817,95 @@ func (p *Proxy) HandleWebSocket(w http.ResponseWriter, r *http.Request) {
 			PutLargeBuffer(streamBuf)
 
 			totalBytes := int64(prefixLen) + streamedBytes
-			_ = clientConn.SetWriteDeadline(time.Now().Add(wsWriteChunkTimeout))
+			clientWriter.RefreshDeadline()
 			closeErr := w.Close()
+			clientWriter.EndWrite(closeErr == nil && copyErr == nil)
 			slog.Info(fmt.Sprintf("[WS] Streamed large message: %d bytes (%.2f MB) in %v", totalBytes, float64(totalBytes)/(1024*1024), time.Since(streamStart)))
 			if closeErr != nil || copyErr != nil {
 				break
 			}
 		}
-	}()
+	})
 
 	wg.Wait()
 }
 
+// wsProxyHeartbeatInterval controls the server-side WS proxy ping cadence (overridable in tests).
+var wsProxyHeartbeatInterval = 20 * time.Second
+
+// wsConnWriter coordinates write deadlines and heartbeat pings on a single *websocket.Conn
+// so 5s ping WriteControl calls never race with or shorten active streaming frame write
+// deadlines (e.g. 10s per chunk) on slow relay links.
+type wsConnWriter struct {
+	mu           sync.Mutex
+	conn         *websocket.Conn
+	chunkTimeout time.Duration
+	writingFrame bool
+	pingPending  bool
+}
+
+func newWSConnWriter(conn *websocket.Conn, chunkTimeout time.Duration) *wsConnWriter {
+	return &wsConnWriter{conn: conn, chunkTimeout: chunkTimeout}
+}
+
+func (cw *wsConnWriter) BeginWrite() {
+	cw.mu.Lock()
+	cw.writingFrame = true
+	_ = cw.conn.SetWriteDeadline(time.Now().Add(cw.chunkTimeout))
+	cw.mu.Unlock()
+}
+
+func (cw *wsConnWriter) RefreshDeadline() {
+	cw.mu.Lock()
+	_ = cw.conn.SetWriteDeadline(time.Now().Add(cw.chunkTimeout))
+	cw.mu.Unlock()
+}
+
+func (cw *wsConnWriter) EndWrite(writeOK bool) {
+	cw.mu.Lock()
+	cw.writingFrame = false
+	needPing := cw.pingPending && writeOK
+	cw.pingPending = false
+	cw.mu.Unlock()
+	if needPing {
+		_ = cw.SendPing(5 * time.Second)
+	}
+}
+
+func (cw *wsConnWriter) WriteMessage(msgType int, data []byte) error {
+	cw.BeginWrite()
+	err := cw.conn.WriteMessage(msgType, data)
+	cw.EndWrite(err == nil)
+	return err
+}
+
+func (cw *wsConnWriter) SendPing(timeout time.Duration) error {
+	cw.mu.Lock()
+	if cw.writingFrame {
+		cw.pingPending = true
+		cw.mu.Unlock()
+		return nil
+	}
+	err := cw.conn.WriteControl(websocket.PingMessage, []byte("ping"), time.Now().Add(timeout))
+	// Clear the 5s ping deadline so it never lingers and prematurely times out a future frame write.
+	_ = cw.conn.SetWriteDeadline(time.Time{})
+	cw.mu.Unlock()
+	return err
+}
+
+func (cw *wsConnWriter) WriteClose(code int, text string, timeout time.Duration) error {
+	cw.mu.Lock()
+	defer cw.mu.Unlock()
+	return cw.conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(code, text), time.Now().Add(timeout))
+}
+
 type deadlineRefreshingWriter struct {
-	conn    *websocket.Conn
-	w       io.Writer
-	timeout time.Duration
+	cw *wsConnWriter
+	w  io.Writer
 }
 
 func (d *deadlineRefreshingWriter) Write(p []byte) (int, error) {
-	_ = d.conn.SetWriteDeadline(time.Now().Add(d.timeout))
+	d.cw.RefreshDeadline()
 	return d.w.Write(p)
 }
 
@@ -945,24 +1166,31 @@ func (p *Proxy) HandleVoiceWebSocket(w http.ResponseWriter, r *http.Request) {
 	}
 	defer closeBoth()
 
-	go func() {
-		ticker := time.NewTicker(20 * time.Second)
+	voiceClientWriter := newWSConnWriter(clientConn, 10*time.Second)
+	voiceUpstreamWriter := newWSConnWriter(upstreamConn, 10*time.Second)
+
+	safeGo("voiceWS.heartbeat", func() {
+		interval := wsProxyHeartbeatInterval
+		if interval <= 0 {
+			interval = 20 * time.Second
+		}
+		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
 		for {
 			select {
 			case <-stopHeartbeat:
 				return
 			case <-ticker.C:
-				_ = clientConn.WriteControl(websocket.PingMessage, []byte("ping"), time.Now().Add(5*time.Second))
-				_ = upstreamConn.WriteControl(websocket.PingMessage, []byte("ping"), time.Now().Add(5*time.Second))
+				_ = voiceClientWriter.SendPing(5 * time.Second)
+				_ = voiceUpstreamWriter.SendPing(5 * time.Second)
 			}
 		}
-	}()
+	})
 
 	upstreamDone := make(chan struct{})
 
 	// Pump: Client -> Upstream (16kHz PCM16LE mic_audio & settings_update binary frames)
-	go func() {
+	safeGo("voiceWS.clientToUpstream", func() {
 		defer wg.Done()
 		defer closeBoth()
 		for {
@@ -976,11 +1204,7 @@ func (p *Proxy) HandleVoiceWebSocket(w http.ResponseWriter, r *http.Request) {
 				}
 				// Always forward a clean Close frame upstream and allow a brief grace window so
 				// Antigravity 2.36.0+ can persist spoken voice context into the local conversation.
-				_ = upstreamConn.WriteControl(
-					websocket.CloseMessage,
-					websocket.FormatCloseMessage(closeCode, closeText),
-					time.Now().Add(time.Second),
-				)
+				_ = voiceUpstreamWriter.WriteClose(closeCode, closeText, time.Second)
 				if voiceUpstreamCloseGrace > 0 {
 					select {
 					case <-upstreamDone:
@@ -990,15 +1214,14 @@ func (p *Proxy) HandleVoiceWebSocket(w http.ResponseWriter, r *http.Request) {
 				break
 			}
 			clientConn.SetReadDeadline(time.Now().Add(voiceWSTimeout))
-			upstreamConn.SetWriteDeadline(time.Now().Add(10 * time.Second))
-			if err := upstreamConn.WriteMessage(msgType, data); err != nil {
+			if err := voiceUpstreamWriter.WriteMessage(msgType, data); err != nil {
 				break
 			}
 		}
-	}()
+	})
 
 	// Pump: Upstream -> Client (24kHz PCM16LE voice_audio, status, transcripts, clear_audio)
-	go func() {
+	safeGo("voiceWS.upstreamToClient", func() {
 		defer close(upstreamDone)
 		defer wg.Done()
 		defer closeBoth()
@@ -1006,21 +1229,16 @@ func (p *Proxy) HandleVoiceWebSocket(w http.ResponseWriter, r *http.Request) {
 			msgType, data, err := upstreamConn.ReadMessage()
 			if err != nil {
 				if ce, ok := err.(*websocket.CloseError); ok {
-					_ = clientConn.WriteControl(
-						websocket.CloseMessage,
-						websocket.FormatCloseMessage(ce.Code, ce.Text),
-						time.Now().Add(time.Second),
-					)
+					_ = voiceClientWriter.WriteClose(ce.Code, ce.Text, time.Second)
 				}
 				break
 			}
 			upstreamConn.SetReadDeadline(time.Now().Add(voiceWSTimeout))
-			clientConn.SetWriteDeadline(time.Now().Add(10 * time.Second))
-			if err := clientConn.WriteMessage(msgType, data); err != nil {
+			if err := voiceClientWriter.WriteMessage(msgType, data); err != nil {
 				break
 			}
 		}
-	}()
+	})
 
 	wg.Wait()
 
@@ -1033,7 +1251,8 @@ func (p *Proxy) HandleVoiceWebSocket(w http.ResponseWriter, r *http.Request) {
 		p.notifyStreamTouch(cascadeID)
 		delays := append([]time.Duration(nil), voicePostCloseRefreshDelays...)
 		if len(delays) > 0 {
-			go func(cid string, waitList []time.Duration) {
+			cid, waitList := cascadeID, delays
+			safeGo("voiceWS.postCloseRefresh", func() {
 				var prev time.Duration
 				for _, d := range waitList {
 					step := d - prev
@@ -1044,7 +1263,7 @@ func (p *Proxy) HandleVoiceWebSocket(w http.ResponseWriter, r *http.Request) {
 					ClearTrajectoryCache(cid)
 					p.notifyStreamTouch(cid)
 				}
-			}(cascadeID, delays)
+			})
 		}
 	}
 }

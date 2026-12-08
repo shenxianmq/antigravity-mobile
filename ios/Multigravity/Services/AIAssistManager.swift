@@ -79,6 +79,8 @@ public struct AIAssistPrefsPayload: Codable, Equatable, Sendable {
     public var swarmTranslateEnabled: Bool
     public var nextPromptEnabled: Bool
     public var postCompactRehydrateEnabled: Bool
+    public var postCompactRehydrateScope: String?
+    public var postCompactRehydratePaths: [String]?
     public var engineMode: String?
     public var customBaseUrl: String?
     public var customModel: String?
@@ -97,6 +99,8 @@ public struct AIAssistPrefsPayload: Codable, Equatable, Sendable {
         swarmTranslateEnabled: false,
         nextPromptEnabled: false,
         postCompactRehydrateEnabled: false,
+        postCompactRehydrateScope: nil,
+        postCompactRehydratePaths: nil,
         engineMode: nil,
         customBaseUrl: nil,
         customModel: nil,
@@ -116,6 +120,8 @@ public struct AIAssistPrefsPayload: Codable, Equatable, Sendable {
         swarmTranslateEnabled: Bool = false,
         nextPromptEnabled: Bool = false,
         postCompactRehydrateEnabled: Bool = false,
+        postCompactRehydrateScope: String? = nil,
+        postCompactRehydratePaths: [String]? = nil,
         engineMode: String? = nil,
         customBaseUrl: String? = nil,
         customModel: String? = nil,
@@ -133,6 +139,8 @@ public struct AIAssistPrefsPayload: Codable, Equatable, Sendable {
         self.swarmTranslateEnabled = swarmTranslateEnabled
         self.nextPromptEnabled = nextPromptEnabled
         self.postCompactRehydrateEnabled = postCompactRehydrateEnabled
+        self.postCompactRehydrateScope = postCompactRehydrateScope
+        self.postCompactRehydratePaths = postCompactRehydratePaths
         self.engineMode = engineMode
         self.customBaseUrl = customBaseUrl
         self.customModel = customModel
@@ -146,6 +154,7 @@ public struct AIAssistPrefsPayload: Codable, Equatable, Sendable {
         case chapterTitleTranslateEnabled
         case stepPlanTranslateEnabled, focusTranslateEnabled, stepDetailTranslateEnabled, swarmTranslateEnabled
         case nextPromptEnabled, postCompactRehydrateEnabled
+        case postCompactRehydrateScope, postCompactRehydratePaths
         case engineMode, customBaseUrl, customModel
         case nextPromptEngineMode, nextPromptCustomBaseUrl, nextPromptCustomModel
     }
@@ -162,6 +171,8 @@ public struct AIAssistPrefsPayload: Codable, Equatable, Sendable {
         self.swarmTranslateEnabled = try c.decodeIfPresent(Bool.self, forKey: .swarmTranslateEnabled) ?? false
         self.nextPromptEnabled = try c.decodeIfPresent(Bool.self, forKey: .nextPromptEnabled) ?? false
         self.postCompactRehydrateEnabled = try c.decodeIfPresent(Bool.self, forKey: .postCompactRehydrateEnabled) ?? false
+        self.postCompactRehydrateScope = try c.decodeIfPresent(String.self, forKey: .postCompactRehydrateScope)
+        self.postCompactRehydratePaths = try c.decodeIfPresent([String].self, forKey: .postCompactRehydratePaths)
         self.engineMode = try c.decodeIfPresent(String.self, forKey: .engineMode)
         self.customBaseUrl = try c.decodeIfPresent(String.self, forKey: .customBaseUrl)
         self.customModel = try c.decodeIfPresent(String.self, forKey: .customModel)
@@ -173,6 +184,18 @@ public struct AIAssistPrefsPayload: Codable, Equatable, Sendable {
     /// Unified "实时状态翻译" toggle combining live focus status + step plan checklist.
     public var liveStatusTranslateEnabled: Bool {
         focusTranslateEnabled || stepPlanTranslateEnabled
+    }
+
+    public var normalizedRehydrateScope: String {
+        switch (postCompactRehydrateScope ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "include": return "include"
+        case "exclude": return "exclude"
+        default: return "all"
+        }
+    }
+
+    public var rehydrateScopePaths: [String] {
+        postCompactRehydratePaths ?? []
     }
 
     public var resolvedEngineMode: AIAssistEngineMode {
@@ -292,9 +315,9 @@ public struct AIAssistStatusPayload: Codable, Equatable, Sendable {
 
 /// Resolves the device's true preferred OS/app language for adaptive Smart Translation UX:
 /// - English (`en*`): Smart Translation module is hidden.
-/// - Chinese (`zh-Hans` / `zh-Hant`), Japanese (`ja`), Turkish (`tr`), Vietnamese (`vi`), Korean (`ko`), Brazilian Portuguese (`pt-BR`), Russian (`ru`), Spanish (`es`) & German (`de`): native localized menu.
-/// - All other non-English languages (e.g. `fr`, `it`): English menu dynamically naming the user's language.
-public struct DeviceTitleTargetLanguage: Equatable, Sendable {
+/// - Chinese (`zh-Hans` / `zh-Hant`), Japanese (`ja`), Turkish (`tr`), Vietnamese (`vi`), Korean (`ko`), Brazilian Portuguese (`pt-BR`), Russian (`ru`), Spanish (`es`), German (`de`), French (`fr`), Indonesian (`id`) & Thai (`th`): native localized menu.
+/// - All other non-English languages (e.g. `it`, `nl`): English menu dynamically naming the user's language.
+public nonisolated struct DeviceTitleTargetLanguage: Equatable, Sendable {
     public enum Kind: Equatable, Sendable {
         case english
         case simplifiedChinese
@@ -307,6 +330,9 @@ public struct DeviceTitleTargetLanguage: Equatable, Sendable {
         case russian
         case spanish
         case german
+        case french
+        case indonesian
+        case thai
         case otherNonEnglish
     }
 
@@ -356,6 +382,15 @@ public struct DeviceTitleTargetLanguage: Equatable, Sendable {
         if lower == "de" || lower.hasPrefix("de-") {
             return DeviceTitleTargetLanguage(kind: .german, bcp47Tag: "de", englishDisplayName: "German")
         }
+        if lower == "fr" || lower.hasPrefix("fr-") {
+            return DeviceTitleTargetLanguage(kind: .french, bcp47Tag: "fr", englishDisplayName: "French")
+        }
+        if lower == "id" || lower.hasPrefix("id-") || lower == "in" || lower.hasPrefix("in-") {
+            return DeviceTitleTargetLanguage(kind: .indonesian, bcp47Tag: "id", englishDisplayName: "Indonesian")
+        }
+        if lower == "th" || lower.hasPrefix("th-") {
+            return DeviceTitleTargetLanguage(kind: .thai, bcp47Tag: "th", englishDisplayName: "Thai")
+        }
 
         let baseCode = lower.split(separator: "-").first.map(String.init) ?? lower
         let englishLocale = Locale(identifier: "en")
@@ -367,7 +402,7 @@ public struct DeviceTitleTargetLanguage: Equatable, Sendable {
     }
 }
 
-/// Canonical 11-language UI locale resolver aligned with the cross-platform wire contract:
+/// Canonical 14-language UI locale resolver aligned with the cross-platform wire contract:
 /// - `zh-Hant` / `zh-TW` / `zh-HK` / `zh-MO` -> `.zhHant`
 /// - `zh-Hans` / `zh-CN` / `zh-SG` / bare `zh` -> `.zhHans`
 /// - `ja*` -> `.ja`
@@ -378,6 +413,9 @@ public struct DeviceTitleTargetLanguage: Equatable, Sendable {
 /// - `ru*` -> `.ru`
 /// - `es*` -> `.es`
 /// - `de*` -> `.de`
+/// - `fr*` -> `.fr`
+/// - `id*` / `in*` -> `.id`
+/// - `th*` -> `.th`
 /// - others -> `.en`
 public enum AppUILanguage: String, Equatable, Sendable {
     case zhHans = "zh-Hans"
@@ -391,6 +429,9 @@ public enum AppUILanguage: String, Equatable, Sendable {
     case ru = "ru"
     case es = "es"
     case de = "de"
+    case fr = "fr"
+    case id = "id"
+    case th = "th"
 
     public static func resolve(from rawCode: String) -> AppUILanguage {
         let lower = rawCode
@@ -430,6 +471,15 @@ public enum AppUILanguage: String, Equatable, Sendable {
         }
         if lower == "de" || lower.hasPrefix("de-") {
             return .de
+        }
+        if lower == "fr" || lower.hasPrefix("fr-") {
+            return .fr
+        }
+        if lower == "id" || lower.hasPrefix("id-") || lower == "in" || lower.hasPrefix("in-") {
+            return .id
+        }
+        if lower == "th" || lower.hasPrefix("th-") {
+            return .th
         }
         return .en
     }
@@ -529,6 +579,12 @@ public final class AIAssistManager {
 
     @ObservationIgnored private var remoteModelsFetchTask: Task<Bool, Never>? = nil
     @ObservationIgnored private var remoteModelsFetchGen: UInt64 = 0
+    @ObservationIgnored private var inFlightStatusFetchTask: Task<Void, Never>? = nil
+    @ObservationIgnored private var lastStatusFetchAt: Date = .distantPast
+    private static let statusFetchTTL: TimeInterval = 20.0
+    @ObservationIgnored private var pendingRehydrateScopeUpdate: (scope: String, paths: [String])? = nil
+    @ObservationIgnored private var isFlushingRehydrateScope: Bool = false
+    @ObservationIgnored private var rehydrateScopeCommittedPrefs: AIAssistPrefsPayload? = nil
     @ObservationIgnored private var stepDetailCache: [String: String] = [:]
     @ObservationIgnored private var stepDetailCacheOrder: [String] = []
     private static let stepDetailCacheMaxEntries = 1200
@@ -737,8 +793,14 @@ public final class AIAssistManager {
         clearRemoteModels()
         clearTestFeedback()
         syncError = nil
+        pendingRehydrateScopeUpdate = nil
+        isFlushingRehydrateScope = false
+        rehydrateScopeCommittedPrefs = nil
         stepDetailCache.removeAll(keepingCapacity: false)
         stepDetailCacheOrder.removeAll(keepingCapacity: false)
+        inFlightStatusFetchTask?.cancel()
+        inFlightStatusFetchTask = nil
+        lastStatusFetchAt = .distantPast
     }
 
     public var summaryText: String {
@@ -938,20 +1000,40 @@ public final class AIAssistManager {
         return await task.value
     }
 
-    public func fetchStatus() async {
-        guard let req = makeRequest(path: "gateway/ai-assist/prefs", method: "GET", timeout: 8.0) else { return }
-        isLoading = true
-        syncError = nil
-        defer { isLoading = false }
-        do {
-            let (data, resp) = try await NetworkTransport.shared.send(request: req)
-            if let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode),
-               let decoded = try? JSONDecoder().decode(AIAssistStatusPayload.self, from: data) {
-                applyStatus(decoded)
+    public func fetchStatus(force: Bool = false) async {
+        if !force {
+            if let existing = inFlightStatusFetchTask {
+                await existing.value
+                return
             }
-        } catch {
-            // Older gateways without /gateway/ai-assist/prefs keep defaults silently.
+            if Date().timeIntervalSince(lastStatusFetchAt) < Self.statusFetchTTL {
+                return
+            }
         }
+        guard let req = makeRequest(path: "gateway/ai-assist/prefs", method: "GET", timeout: 8.0) else { return }
+        let startEpoch = GatewayRuntimeState.shared.epoch
+        let task = Task<Void, Never> { @MainActor [weak self] in
+            guard let self else { return }
+            self.isLoading = true
+            self.syncError = nil
+            defer {
+                self.isLoading = false
+                self.inFlightStatusFetchTask = nil
+            }
+            do {
+                let (data, resp) = try await NetworkTransport.shared.send(request: req)
+                guard !Task.isCancelled, GatewayRuntimeState.shared.epoch == startEpoch else { return }
+                if let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode),
+                   let decoded = try? JSONDecoder().decode(AIAssistStatusPayload.self, from: data) {
+                    self.applyStatus(decoded)
+                    self.lastStatusFetchAt = Date()
+                }
+            } catch {
+                // Older gateways without /gateway/ai-assist/prefs keep defaults silently.
+            }
+        }
+        inFlightStatusFetchTask = task
+        await task.value
     }
 
     public func setTitleTranslateEnabled(_ enabled: Bool) async {
@@ -1114,6 +1196,7 @@ public final class AIAssistManager {
         var kanaCount = 0
         var hangulCount = 0
         var cyrillicCount = 0
+        var thaiCount = 0
         var latinCount = 0
         var otherForeignCount = 0
         for scalar in proseOnly.unicodeScalars {
@@ -1126,10 +1209,11 @@ public final class AIAssistManager {
                 hangulCount += 1
             } else if (0x0400...0x04FF).contains(v) {
                 cyrillicCount += 1
+            } else if (0x0E00...0x0E7F).contains(v) {
+                thaiCount += 1
             } else if (0x41...0x5A).contains(v) || (0x61...0x7A).contains(v) {
                 latinCount += 1
-            } else if (0x0600...0x06FF).contains(v)
-                        || (0x0E00...0x0E7F).contains(v) || (0x0590...0x05FF).contains(v) {
+            } else if (0x0600...0x06FF).contains(v) || (0x0590...0x05FF).contains(v) {
                 otherForeignCount += 1
             }
         }
@@ -1139,7 +1223,7 @@ public final class AIAssistManager {
             return false
         case .simplifiedChinese, .traditionalChinese:
             // Check Kana and other foreign scripts BEFORE Han ratio so Japanese with Kanji is translated.
-            if kanaCount >= 2 || hangulCount >= 2 || cyrillicCount >= 3 || otherForeignCount >= 3 {
+            if kanaCount >= 2 || hangulCount >= 2 || cyrillicCount >= 3 || thaiCount >= 3 || otherForeignCount >= 3 {
                 return true
             }
             if hanCount > 0 && hanCount * 3 >= (hanCount + latinCount) {
@@ -1150,7 +1234,7 @@ public final class AIAssistManager {
             }
             return latinCount >= 4
         case .japanese:
-            if hangulCount >= 2 || cyrillicCount >= 3 || otherForeignCount >= 3 {
+            if hangulCount >= 2 || cyrillicCount >= 3 || thaiCount >= 3 || otherForeignCount >= 3 {
                 return true
             }
             if kanaCount >= 2 && ((kanaCount + hanCount) * 3 >= (kanaCount + hanCount + latinCount) || !hasEnglishGlueWords(proseOnly)) {
@@ -1158,7 +1242,7 @@ public final class AIAssistManager {
             }
             return latinCount >= 4 || hanCount >= 2
         case .korean:
-            if kanaCount >= 2 || hanCount >= 2 || cyrillicCount >= 3 || otherForeignCount >= 3 {
+            if kanaCount >= 2 || hanCount >= 2 || cyrillicCount >= 3 || thaiCount >= 3 || otherForeignCount >= 3 {
                 return true
             }
             if hangulCount >= 2 && (hangulCount * 3 >= (hangulCount + latinCount) || !hasEnglishGlueWords(proseOnly)) {
@@ -1166,15 +1250,23 @@ public final class AIAssistManager {
             }
             return latinCount >= 4
         case .russian:
-            if kanaCount >= 2 || hanCount >= 2 || hangulCount >= 2 || otherForeignCount >= 3 {
+            if kanaCount >= 2 || hanCount >= 2 || hangulCount >= 2 || thaiCount >= 3 || otherForeignCount >= 3 {
                 return true
             }
             if cyrillicCount >= 2 && (cyrillicCount * 3 >= (cyrillicCount + latinCount) || !hasEnglishGlueWords(proseOnly)) {
                 return false
             }
             return latinCount >= 4
-        case .turkish, .vietnamese, .brazilianPortuguese, .spanish, .german, .otherNonEnglish:
-            return latinCount >= 4 || hanCount >= 2 || kanaCount >= 2 || hangulCount >= 2 || cyrillicCount >= 3 || otherForeignCount >= 3
+        case .thai:
+            if kanaCount >= 2 || hanCount >= 2 || hangulCount >= 2 || cyrillicCount >= 3 || otherForeignCount >= 3 {
+                return true
+            }
+            if thaiCount >= 2 && (thaiCount * 3 >= (thaiCount + latinCount) || !hasEnglishGlueWords(proseOnly)) {
+                return false
+            }
+            return latinCount >= 4
+        case .turkish, .vietnamese, .brazilianPortuguese, .spanish, .german, .french, .indonesian, .otherNonEnglish:
+            return latinCount >= 4 || hanCount >= 2 || kanaCount >= 2 || hangulCount >= 2 || cyrillicCount >= 3 || thaiCount >= 3 || otherForeignCount >= 3
         }
     }
 
@@ -1656,6 +1748,79 @@ public final class AIAssistManager {
         var next = prefs
         next.postCompactRehydrateEnabled = enabled
         await patchPrefs(optimistic: next, previous: prev, body: ["postCompactRehydrateEnabled": enabled])
+    }
+
+    public func setPostCompactRehydrateScope(_ scope: String, paths: [String]) async {
+        let normalized = (scope == "include" || scope == "exclude") ? scope : "all"
+        if !isFlushingRehydrateScope {
+            rehydrateScopeCommittedPrefs = prefs
+        }
+        var optimistic = prefs
+        optimistic.postCompactRehydrateScope = normalized == "all" ? nil : normalized
+        optimistic.postCompactRehydratePaths = paths.isEmpty ? nil : paths
+        self.prefs = optimistic
+        self.syncError = nil
+        pendingRehydrateScopeUpdate = (scope: normalized, paths: paths)
+
+        guard !isFlushingRehydrateScope else { return }
+        isFlushingRehydrateScope = true
+        defer {
+            isFlushingRehydrateScope = false
+            rehydrateScopeCommittedPrefs = nil
+        }
+
+        while let queued = pendingRehydrateScopeUpdate {
+            pendingRehydrateScopeUpdate = nil
+            let body: [String: Any] = [
+                "postCompactRehydrateScope": queued.scope,
+                "postCompactRehydratePaths": queued.paths,
+            ]
+            guard var req = makeRequest(path: "gateway/ai-assist/prefs", method: "POST", timeout: 8.0),
+                  let data = try? JSONSerialization.data(withJSONObject: body) else {
+                break
+            }
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.httpBody = data
+
+            do {
+                let (respData, resp) = try await NetworkTransport.shared.send(request: req)
+                if let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode),
+                   let decoded = try? JSONDecoder().decode(AIAssistStatusPayload.self, from: respData) {
+                    applyStatus(decoded)
+                    rehydrateScopeCommittedPrefs = self.prefs
+                    if let nextQueued = pendingRehydrateScopeUpdate {
+                        var nextOptimistic = self.prefs
+                        nextOptimistic.postCompactRehydrateScope = nextQueued.scope == "all" ? nil : nextQueued.scope
+                        nextOptimistic.postCompactRehydratePaths = nextQueued.paths.isEmpty ? nil : nextQueued.paths
+                        self.prefs = nextOptimistic
+                    }
+                } else {
+                    struct ErrorBody: Decodable { let error: String? }
+                    let errMsg: String
+                    if let parsed = try? JSONDecoder().decode(ErrorBody.self, from: respData),
+                       let msg = parsed.error, !msg.isEmpty {
+                        errMsg = msg
+                    } else {
+                        errMsg = String(localized: "同步失败，请稍后重试")
+                    }
+                    if pendingRehydrateScopeUpdate == nil {
+                        if let committed = rehydrateScopeCommittedPrefs {
+                            self.prefs = committed
+                        }
+                        self.syncError = errMsg
+                        break
+                    }
+                }
+            } catch {
+                if pendingRehydrateScopeUpdate == nil {
+                    if let committed = rehydrateScopeCommittedPrefs {
+                        self.prefs = committed
+                    }
+                    self.syncError = String(localized: "同步失败，请检查网关连接")
+                    break
+                }
+            }
+        }
     }
 
     /// Saves custom engine mode / endpoint / model / API key, optionally running a live connectivity check.

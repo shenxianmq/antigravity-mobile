@@ -2,6 +2,7 @@ import Foundation
 
 extension APIClient {
     // Fetch discovered upstream projects
+    @concurrent
     public func fetchProjects(baseURL: URL) async throws -> [ProjectItem] {
         let endpoint = baseURL.appendingPathComponent("gateway/projects")
         var request = URLRequest(url: endpoint)
@@ -19,25 +20,31 @@ extension APIClient {
         
         let decoder = Self.makeProjectsDecoder()
         let projects = try decoder.decode([ProjectItem].self, from: data)
-        if AppSettings.shared.gatewayPlatform == nil {
-            for item in projects {
-                let p = item.path.isEmpty ? item.uri : item.path
-                if p.contains(":\\") || p.contains(":/") || (p.count >= 2 && p.dropFirst().first == ":") {
-                    AppSettings.shared.gatewayPlatform = "windows"
-                    break
-                } else if p.hasPrefix("/Users/") {
-                    AppSettings.shared.gatewayPlatform = "darwin"
-                    break
-                } else if p.hasPrefix("/home/") {
-                    AppSettings.shared.gatewayPlatform = "linux"
-                    break
+        var inferredPlatform: String? = nil
+        for item in projects {
+            let p = item.path.isEmpty ? item.uri : item.path
+            if p.contains(":\\") || p.contains(":/") || (p.count >= 2 && p.dropFirst().first == ":") {
+                inferredPlatform = "windows"
+                break
+            } else if p.hasPrefix("/Users/") {
+                inferredPlatform = "darwin"
+                break
+            } else if p.hasPrefix("/home/") {
+                inferredPlatform = "linux"
+                break
+            }
+        }
+        if let inferredPlatform {
+            Task { @MainActor in
+                if AppSettings.shared.gatewayPlatform == nil {
+                    AppSettings.shared.gatewayPlatform = inferredPlatform
                 }
             }
         }
         return projects
     }
 
-    private static func makeProjectsDecoder() -> JSONDecoder {
+    private nonisolated static func makeProjectsDecoder() -> JSONDecoder {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .custom { decoder in
             let container = try decoder.singleValueContainer()
@@ -138,7 +145,9 @@ extension APIClient {
         }
         let decoded = try Self.makeProjectsDecoder().decode(LocalDirsResponse.self, from: data)
         if let platform = decoded.platform, !platform.isEmpty {
-            AppSettings.shared.gatewayPlatform = platform
+            Task { @MainActor in
+                AppSettings.shared.gatewayPlatform = platform
+            }
         }
         return decoded
     }
@@ -325,6 +334,8 @@ extension APIClient {
         prompt: String,
         model: String? = nil,
         projectId: String? = nil,
+        cloud: Bool = false,
+        backend: String? = nil,
         clientMessageId: String? = nil,
         baseURL: URL
     ) async throws -> String {
@@ -342,13 +353,17 @@ extension APIClient {
             let prompt: String
             let model: String?
             let projectId: String?
+            let cloud: Bool?
+            let backend: String?
         }
         
         request.httpBody = try JSONEncoder().encode(Payload(
             workspaceUri: workspaceUri,
             prompt: prompt,
             model: model,
-            projectId: projectId
+            projectId: projectId,
+            cloud: cloud ? true : nil,
+            backend: cloud ? backend : nil
         ))
         
         let (data, response) = try await transport.send(request: request)

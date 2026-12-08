@@ -36,6 +36,8 @@ public struct ChatView: View {
     @State var showVoiceTroubleshootBubble = false
     @State var previewDraftGallery: ImageGalleryData? = nil
     @State var previewVideoItem: DraftVideoPreviewItem? = nil
+    @State var bubbleShareCardPresentation: BubbleShareCardPresentation? = nil
+    @State var bubbleTextSelectionPresentation: BubbleTextSelectionPresentation? = nil
     @State var settledMessageIds: Set<String>? = nil
     @State var showAttachmentSheet = false
     @State var showNavigatorSheet = false
@@ -48,6 +50,7 @@ public struct ChatView: View {
     @State var showWorkflowTemplateSheet = false
     @State var showDraftWorkspaceSwitcher = false
     @State var showSettingsSheet = false
+    @State var pendingAddGatewayAfterSettings = false
     @State var showAutoPermissionConfirm = false
     @State var showStopTaskConfirmAlert = false
     @State var workflowSheetStartInEditMode = false
@@ -57,6 +60,7 @@ public struct ChatView: View {
     @State var commitPickerState = CommitSlidePickerState()
     @State var selectedSubagentDetail: SubagentItem? = nil
     @State var btwSheetPresentation: BtwSheetPresentation? = nil
+    @State var pendingForkStepIndex: Int? = nil
     @State var showSharedBranchContext: Bool = false
     @State var selectedGitHubPRItem: IdentifiableURL? = nil
     @State var isSlashPickerDismissed: Bool = false
@@ -166,7 +170,7 @@ public struct ChatView: View {
                 )
                 _viewModel = State(initialValue: ChatViewModel(draftSession: session))
             } else {
-                let isNewOrEmpty = isNewConversation || conversation.stepCount == 0
+                let isNewOrEmpty = isNewConversation || (conversation.stepCount == 0 && !conversation.isCloud)
                 let vm = ChatViewModel(
                     cascadeId: conversation.id,
                     initialTitle: conversation.title,
@@ -180,7 +184,7 @@ public struct ChatView: View {
                 _useLazyMessagesStack = State(initialValue: Self.shouldUseLazyStack(for: vm.messages))
             }
         } else {
-            let isNewOrEmpty = isNewConversation || conversation.stepCount == 0
+            let isNewOrEmpty = isNewConversation || (conversation.stepCount == 0 && !conversation.isCloud)
             self.shouldAutoFocus = isNewOrEmpty
             _initialKeyboardLatch = State(initialValue: isNewOrEmpty && initialLaunchAction == nil)
             let seededBranchOrigin: SideQuestionOrigin? = {
@@ -319,7 +323,11 @@ public struct ChatView: View {
                     proxy.safeAreaInsets.bottom.rounded()
                 } action: { newInset in
                     if abs(outerBottomSafeArea - newInset) > 0.5 {
-                        outerBottomSafeArea = newInset
+                        DispatchQueue.main.async {
+                            if abs(outerBottomSafeArea - newInset) > 0.5 {
+                                outerBottomSafeArea = newInset
+                            }
+                        }
                     }
                 }
 
@@ -336,7 +344,11 @@ public struct ChatView: View {
                                 proxy.size.height.rounded()
                             } action: { newHeight in
                                 if newHeight > 0, abs(swarmBannerHeight - newHeight) > 0.5 {
-                                    swarmBannerHeight = newHeight
+                                    DispatchQueue.main.async {
+                                        if abs(swarmBannerHeight - newHeight) > 0.5 {
+                                            swarmBannerHeight = newHeight
+                                        }
+                                    }
                                 }
                             }
                             .zIndex(2)
@@ -376,15 +388,20 @@ public struct ChatView: View {
                     }
                 }
                 .onGeometryChange(for: CGFloat.self) { proxy in
-                    proxy.size.height
+                    proxy.size.height.rounded()
                 } action: { newHeight in
                     if newHeight > 0, abs(chatAreaHeight - newHeight) > 1 {
-                        chatAreaHeight = newHeight
+                        DispatchQueue.main.async {
+                            if abs(chatAreaHeight - newHeight) > 1 {
+                                chatAreaHeight = newHeight
+                            }
+                        }
                     }
                 }
                 if viewModel.isSubagentSession || initialConversation?.isSubagent == true {
                     SubagentReadOnlyBar(
                         role: viewModel.subagentRole,
+                        modelName: viewModel.effectiveSubagentModel,
                         isRunning: viewModel.isRunning,
                         canStop: GatewayCompatStore.shared.isAvailable(GatewayFeature.subagents),
                         bottomPadding: chatBottomPadding,
@@ -403,19 +420,21 @@ public struct ChatView: View {
             .ignoresSafeArea(.container, edges: .bottom)
             .coordinateSpace(name: "chatRoot")
             .onGeometryChange(for: CGSize.self) { proxy in
-                proxy.size
+                CGSize(width: proxy.size.width.rounded(), height: proxy.size.height.rounded())
             } action: { newSize in
-                if modelPickerState.containerSize != newSize {
-                    modelPickerState.containerSize = newSize
-                }
-                if permissionPickerState.containerSize != newSize {
-                    permissionPickerState.containerSize = newSize
-                }
-                if workflowPickerState.containerSize != newSize {
-                    workflowPickerState.containerSize = newSize
-                }
-                if commitPickerState.containerSize != newSize {
-                    commitPickerState.containerSize = newSize
+                DispatchQueue.main.async {
+                    if modelPickerState.containerSize != newSize {
+                        modelPickerState.containerSize = newSize
+                    }
+                    if permissionPickerState.containerSize != newSize {
+                        permissionPickerState.containerSize = newSize
+                    }
+                    if workflowPickerState.containerSize != newSize {
+                        workflowPickerState.containerSize = newSize
+                    }
+                    if commitPickerState.containerSize != newSize {
+                        commitPickerState.containerSize = newSize
+                    }
                 }
             }
             .overlay {
@@ -777,6 +796,7 @@ public struct ChatView: View {
     private func runInitialChatTask() async {
         ensureFreshVisitPrepared()
         hasStartedInitialTask = true
+        viewModel.lastResumeTime = Date()
         ChatViewModel.activeCascadeId = viewModel.cascadeId
         if restoredFromSessionStore && (!viewModel.messages.isEmpty || viewModel.isDraftConversation) {
             // Re-attached after a live container resize or quick re-entry:
@@ -931,12 +951,6 @@ public struct ChatView: View {
             .onChange(of: scenePhase) { _, newPhase in
                 handleScenePhaseChange(newPhase)
             }
-            .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
-                handleAppDidBecomeActive()
-            }
-            .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in
-                handleAppDidEnterBackground()
-            }
             .onReceive(NotificationCenter.default.publisher(for: .audioRecordingDidFinishFromLiveActivity)) { notif in
                 handleLiveActivityRecordingFinished(notif)
             }
@@ -966,6 +980,25 @@ public struct ChatView: View {
                 handleURLTap(url)
             })
             .environment(\.currentCascadeId, viewModel.cascadeId)
+            .sheet(item: $bubbleShareCardPresentation, onDismiss: {
+                AppReviewManager.shared.flushPendingPromptIfReady(delay: 0.9)
+            }) { presentation in
+                MessageShareCardSheet(
+                    message: presentation.message,
+                    context: presentation.context,
+                    extraImages: presentation.extraImages
+                )
+                .presentationDetents([.large])
+                .presentationDragIndicator(.visible)
+            }
+            .sheet(item: $bubbleTextSelectionPresentation) { presentation in
+                TextSelectionSheet(
+                    title: presentation.title,
+                    content: presentation.content
+                )
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+            }
     }
 
     @ViewBuilder
@@ -1095,6 +1128,7 @@ public struct ChatView: View {
                     remainingImageSlots: max(0, ChatViewModel.maxDraftImages - viewModel.selectedImageData.count),
                     remainingFileSlots: max(0, AttachmentRules.maxFilesPerMessage - viewModel.selectedFiles.count),
                     onPhotosPicked: { assets in handlePickedAssets(assets) },
+                    onEditedImagesPicked: { images in handlePickedImages(images) },
                     onOpenAudioRecorder: {
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { handleAudioRecordAction() }
                     },
@@ -1111,6 +1145,32 @@ public struct ChatView: View {
                 Button("好", role: .cancel) {}
             } message: {
                 Text(viewModel.attachmentNotice ?? "")
+            }
+            .confirmationDialog(
+                String(localized: "分叉新会话"),
+                isPresented: Binding(
+                    get: { pendingForkStepIndex != nil },
+                    set: { if !$0 { pendingForkStepIndex = nil } }
+                ),
+                titleVisibility: .visible
+            ) {
+                Button(String(localized: "在当前文件夹中分叉")) {
+                    if let stepIdx = pendingForkStepIndex {
+                        pendingForkStepIndex = nil
+                        Task { await viewModel.forkConversation(at: stepIdx, createWorktree: false) }
+                    }
+                }
+                Button(String(localized: "在新 Git Worktree 中分叉")) {
+                    if let stepIdx = pendingForkStepIndex {
+                        pendingForkStepIndex = nil
+                        Task { await viewModel.forkConversation(at: stepIdx, createWorktree: true) }
+                    }
+                }
+                Button(String(localized: "取消"), role: .cancel) {
+                    pendingForkStepIndex = nil
+                }
+            } message: {
+                Text(String(localized: "选择在当前工作目录分叉，或为 Git 仓库创建独立 Worktree 分叉。"))
             }
             .alert("视频超过上传上限", isPresented: isOversizedVideoAlertPresented) {
                 Button("压缩并上传") {
@@ -1226,8 +1286,15 @@ public struct ChatView: View {
                     }
                 )
             }
-            .sheet(isPresented: $showSettingsSheet) {
-                SettingsSheet(linkMonitor: linkMonitor)
+            .sheet(isPresented: $showSettingsSheet, onDismiss: {
+                if pendingAddGatewayAfterSettings {
+                    pendingAddGatewayAfterSettings = false
+                    NotificationCenter.default.post(name: .requestAddGatewayFromSettings, object: nil)
+                }
+            }) {
+                SettingsSheet(linkMonitor: linkMonitor, onAddGateway: {
+                    pendingAddGatewayAfterSettings = true
+                })
             }
             .sheet(isPresented: $showMcpSkillsSheet, onDismiss: {
                 mcpSkillsInitialTabOverride = nil
@@ -1273,6 +1340,7 @@ public struct ChatView: View {
                     let hasPending = viewModel.pendingInteraction != nil || viewModel.canProceed
                     ContextAuditSheetView(
                         meter: meter,
+                        configuredModelName: viewModel.activeModelName,
                         isRunning: isRunning,
                         hasPendingInteraction: hasPending,
                         canCompact: !viewModel.cascadeId.hasPrefix("local_draft_") && !viewModel.isSubagentSession,
@@ -1467,6 +1535,9 @@ public struct ChatView: View {
 
     private func handleScenePhaseChange(_ newPhase: ScenePhase) {
         if newPhase == .active {
+            if !viewModel.cascadeId.isEmpty {
+                PushNotificationManager.shared.clearDeliveredNotifications(for: viewModel.cascadeId, approvalOnly: true)
+            }
             viewModel.restoreDraftsIfNeeded()
             Task {
                 await viewModel.resumeActiveSession()
@@ -1478,22 +1549,6 @@ public struct ChatView: View {
                 viewModel.handleAppBackground()
             }
         }
-    }
-
-    private func handleAppDidBecomeActive() {
-        if !viewModel.cascadeId.isEmpty {
-            PushNotificationManager.shared.clearDeliveredNotifications(for: viewModel.cascadeId, approvalOnly: true)
-        }
-        viewModel.restoreDraftsIfNeeded()
-        Task {
-            await viewModel.resumeActiveSession()
-        }
-    }
-
-    private func handleAppDidEnterBackground() {
-        viewModel.saveCurrentDraft()
-        RoamingDraftSyncManager.shared.flushAllDirtyDraftsForBackground()
-        viewModel.handleAppBackground()
     }
 
     private func handleLiveActivityRecordingFinished(_ notif: Notification) {
@@ -2220,6 +2275,7 @@ struct ContextAuditSheetView: View {
     @State private var collapsedDetentHeight: CGFloat
     @State private var selectedDetent: PresentationDetent
     let meter: ContextMeterItem
+    var configuredModelName: String? = nil
     var isRunning: Bool = false
     var hasPendingInteraction: Bool = false
     let canCompact: Bool
@@ -2229,6 +2285,7 @@ struct ContextAuditSheetView: View {
 
     init(
         meter: ContextMeterItem,
+        configuredModelName: String? = nil,
         isRunning: Bool = false,
         hasPendingInteraction: Bool = false,
         canCompact: Bool,
@@ -2237,6 +2294,7 @@ struct ContextAuditSheetView: View {
         onJumpToMessage: ((String) -> Void)? = nil
     ) {
         self.meter = meter
+        self.configuredModelName = configuredModelName
         self.isRunning = isRunning
         self.hasPendingInteraction = hasPendingInteraction
         self.canCompact = canCompact
@@ -2245,6 +2303,7 @@ struct ContextAuditSheetView: View {
         self.onJumpToMessage = onJumpToMessage
         let initialHeight = Self.estimatedCollapsedHeight(
             meter: meter,
+            configuredModelName: configuredModelName,
             isRunning: isRunning,
             hasPendingInteraction: hasPendingInteraction
         )
@@ -2259,6 +2318,7 @@ struct ContextAuditSheetView: View {
 
     private static func estimatedCollapsedHeight(
         meter: ContextMeterItem,
+        configuredModelName: String?,
         isRunning: Bool,
         hasPendingInteraction: Bool
     ) -> CGFloat {
@@ -2267,6 +2327,7 @@ struct ContextAuditSheetView: View {
             hasPendingInteraction: hasPendingInteraction
         ) || meter.isNearCompactionCeiling
         var height: CGFloat = 372
+        if meter.formattedModelRoute(configuredModelName: configuredModelName) != nil { height += 26 }
         if meter.hasSessionTotals { height += 78 }
         if hasNotice { height += 88 }
         if hasBreakdownContent(meter.breakdown) { height += 68 }
@@ -2373,6 +2434,22 @@ struct ContextAuditSheetView: View {
                             .font(.system(size: 12, design: .monospaced))
                             .monospacedDigit()
                             .foregroundColor(.secondary)
+                        if let route = meter.formattedModelRoute(configuredModelName: configuredModelName) {
+                            HStack(spacing: 4) {
+                                Image(systemName: route.isRouted ? "arrow.triangle.branch" : "cpu")
+                                    .font(.system(size: 9.5, weight: .semibold))
+                                Text(route.text)
+                                    .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                            }
+                            .foregroundColor(route.isRouted ? .indigo : .secondary)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2.5)
+                            .background(route.isRouted ? Color.indigo.opacity(0.12) : Color(uiColor: .tertiarySystemFill))
+                            .clipShape(Capsule())
+                            .padding(.top, 2)
+                        }
                     }
                     Spacer()
                     Text(String(format: "%.1f%%", clampedPct))
@@ -2388,10 +2465,11 @@ struct ContextAuditSheetView: View {
                 ProgressView(value: clampedPct, total: 100)
                     .tint(accentColor)
 
+                let secUnit = AppUILanguage.current == .ru ? " с" : "s"
                 HStack(spacing: 8) {
                     auditTile(title: String(localized: "输出速度"), value: (meter.tokensPerSecond ?? 0) > 0 ? String(format: "%.1f t/s", meter.tokensPerSecond ?? 0) : "--")
-                    auditTile(title: String(localized: "首字延迟 (TTFT)"), value: (meter.timeToFirstTokenSec ?? 0) > 0 ? String(format: "%.2fs", meter.timeToFirstTokenSec ?? 0) : "--")
-                    auditTile(title: String(localized: "流式耗时"), value: (meter.streamingDurationSec ?? 0) > 0 ? String(format: "%.1fs", meter.streamingDurationSec ?? 0) : "--")
+                    auditTile(title: String(localized: "首字延迟 (TTFT)"), value: (meter.timeToFirstTokenSec ?? 0) > 0 ? String(format: "%.2f%@", meter.timeToFirstTokenSec ?? 0, secUnit) : "--")
+                    auditTile(title: String(localized: "流式耗时"), value: (meter.streamingDurationSec ?? 0) > 0 ? String(format: "%.1f%@", meter.streamingDurationSec ?? 0, secUnit) : "--")
                 }
 
                 VStack(alignment: .leading, spacing: 8) {
@@ -2632,9 +2710,14 @@ struct ContextAuditSheetView: View {
             } action: { newHeight in
                 guard !isBreakdownExpanded, selectedDetent != .large, newHeight > 100 else { return }
                 let target = max(newHeight, 280)
-                guard abs(target - collapsedDetentHeight) >= 1 else { return }
-                collapsedDetentHeight = target
-                selectedDetent = .height(target)
+                guard abs(target - collapsedDetentHeight) >= 2 else { return }
+                DispatchQueue.main.async {
+                    guard !isBreakdownExpanded, selectedDetent != .large else { return }
+                    if abs(target - collapsedDetentHeight) >= 2 {
+                        collapsedDetentHeight = target
+                        selectedDetent = .height(target)
+                    }
+                }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -2777,7 +2860,7 @@ private struct ChatToolbarPrincipalView: View {
                     }
                 }
             }
-        } else if viewModel.turns.count >= 2 {
+        } else if viewModel.turnsCount >= 2 {
             VStack(spacing: 2) {
                 Button(action: onOpenNavigator) {
                     Text(viewModel.currentTitle)
@@ -2790,7 +2873,7 @@ private struct ChatToolbarPrincipalView: View {
                 HStack(spacing: 10) {
                     Button(action: onOpenNavigator) {
                         HStack(spacing: 3) {
-                            Text("第 \(scrollHUD.currentVisibleTurnIndex)/\(viewModel.turns.count) 轮")
+                            Text("第 \(scrollHUD.currentVisibleTurnIndex)/\(viewModel.turnsCount) 轮")
                                 .font(.system(size: 10, weight: .semibold))
                                 .foregroundColor(.indigo)
                                 .lineLimit(1)
@@ -2805,7 +2888,7 @@ private struct ChatToolbarPrincipalView: View {
                         .clipShape(Capsule())
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("当前第 \(scrollHUD.currentVisibleTurnIndex) 轮，共 \(viewModel.turns.count) 轮，点击打开步骤大纲")
+                    .accessibilityLabel("当前第 \(scrollHUD.currentVisibleTurnIndex) 轮，共 \(viewModel.turnsCount) 轮，点击打开步骤大纲")
 
                     if let meter = viewModel.contextMeter,
                        settings.shouldShowContextMeter(meter, isRunning: isRunning, hasPendingInteraction: hasPending) {

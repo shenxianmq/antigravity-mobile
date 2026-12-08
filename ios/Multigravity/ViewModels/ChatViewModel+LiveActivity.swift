@@ -139,6 +139,7 @@ extension ChatViewModel {
     @MainActor
     public func disconnectStream() {
         endBackgroundGraceTask()
+        streamFrameFence.reset()
         streamClient.disconnect(intentional: true)
         stopPollingFallback()
     }

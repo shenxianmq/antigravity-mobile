@@ -6,10 +6,18 @@ import android.os.Handler
 import android.os.Looper
 import android.webkit.JavascriptInterface
 import android.webkit.RenderProcessGoneDetail
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.view.ViewGroup
+import android.widget.FrameLayout
 import android.widget.Toast
+import com.antigravity.mobile.data.service.DiagnosticLogStore
+import com.antigravity.mobile.ui.util.WebViewSafety
+import java.io.ByteArrayInputStream
+import java.util.Locale
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.spring
@@ -46,7 +54,6 @@ import com.antigravity.mobile.ui.theme.AppColors
 import com.antigravity.mobile.ui.theme.AntigravityTheme
 import com.antigravity.mobile.ui.util.loc
 import com.antigravity.mobile.ui.util.rememberHaptic
-import org.json.JSONObject
 
 enum class MermaidViewMode {
     DIAGRAM,
@@ -75,6 +82,12 @@ fun MermaidDiagramView(
     var renderError by remember { mutableStateOf<String?>(null) }
     var isFullscreen by remember { mutableStateOf(false) }
     var isCopied by remember { mutableStateOf(false) }
+    LaunchedEffect(isCopied) {
+        if (isCopied) {
+            kotlinx.coroutines.delay(1800L)
+            isCopied = false
+        }
+    }
 
     val clipboardManager = LocalClipboardManager.current
     val context = LocalContext.current
@@ -183,7 +196,6 @@ fun MermaidDiagramView(
                             clipboardManager.setText(AnnotatedString(formattedCode))
                             isCopied = true
                             Toast.makeText(context, "代码已复制".loc, Toast.LENGTH_SHORT).show()
-                            Handler(Looper.getMainLooper()).postDelayed({ isCopied = false }, 1800)
                         }
                         .padding(horizontal = 6.dp, vertical = 3.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -256,51 +268,164 @@ fun MermaidDiagramView(
                     )
                 }
             } else {
-                // Interactive Diagram Container
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(diagramHeightDp),
-                    contentAlignment = Alignment.BottomEnd
+                // Shared Offscreen Cached Diagram Preview (tap to open interactive fullscreen zoom;
+                // falls back to inline WebView if offscreen rendering is unavailable).
+                BoxWithConstraints(
+                    modifier = Modifier.fillMaxWidth()
                 ) {
                     val density = LocalDensity.current
-                    MermaidWebViewContainer(
-                        code = code,
-                        isDark = isDark,
-                        isFullscreen = false,
-                        modifier = Modifier.fillMaxSize(),
-                        onHeightMeasured = { hPx ->
-                            val dpVal = with(density) { hPx.toDp() }
-                            diagramHeightDp = dpVal.coerceIn(120.dp, 520.dp)
-                        },
-                        onError = { err ->
-                            renderError = err
+                    val availableWidthDp = maxWidth.value.coerceIn(220f, 960f)
+                    val bucketW = remember(availableWidthDp) {
+                        MermaidRenderEngine.bucketWidthDp(availableWidthDp)
+                    }
+                    var offscreenOutcome by remember(code, isDark, bucketW) {
+                        mutableStateOf(MermaidRenderEngine.cachedOutcome(code, isDark, bucketW))
+                    }
+                    LaunchedEffect(code, isDark, bucketW) {
+                        val existing = MermaidRenderEngine.cachedOutcome(code, isDark, bucketW)
+                        if (existing != null) {
+                            offscreenOutcome = existing
+                            if (existing is MermaidRenderOutcome.SyntaxError) {
+                                renderError = existing.message
+                            }
+                            return@LaunchedEffect
                         }
-                    )
+                        val rendered = MermaidRenderEngine.render(
+                            context = context,
+                            code = code,
+                            isDark = isDark,
+                            maxWidthDp = availableWidthDp,
+                            density = density.density
+                        )
+                        offscreenOutcome = rendered
+                        if (rendered is MermaidRenderOutcome.SyntaxError) {
+                            renderError = rendered.message
+                        }
+                    }
 
-                    // Subtle hint pill for pinch zoom
-                    Row(
-                        modifier = Modifier
-                            .padding(8.dp)
-                            .clip(CircleShape)
-                            .background(colors.surface.copy(alpha = 0.85f))
-                            .border(0.5.dp, colors.border.copy(alpha = 0.5f), CircleShape)
-                            .padding(horizontal = 8.dp, vertical = 3.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.ZoomIn,
-                            contentDescription = null,
-                            tint = colors.textMuted,
-                            modifier = Modifier.size(11.dp)
-                        )
-                        Text(
-                            text = "双指可缩放".loc,
-                            color = colors.textSecondary,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Medium
-                        )
+                    when (val outcome = offscreenOutcome) {
+                        is MermaidRenderOutcome.Success -> {
+                            val d = outcome.diagram
+                            val targetH = d.heightDp.dp.coerceIn(120.dp, 520.dp)
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(targetH)
+                                    .clickable {
+                                        haptic.light()
+                                        isFullscreen = true
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                androidx.compose.foundation.Image(
+                                    bitmap = d.imageBitmap,
+                                    contentDescription = "Mermaid Diagram",
+                                    contentScale = androidx.compose.ui.layout.ContentScale.Fit,
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .padding(horizontal = 4.dp, vertical = 4.dp)
+                                )
+                                com.antigravity.mobile.ui.theme.ProvideCappedFontScale(1.15f) {
+                                    Row(
+                                        modifier = Modifier
+                                            .align(Alignment.BottomEnd)
+                                            .padding(8.dp)
+                                            .clip(CircleShape)
+                                            .background(colors.surface.copy(alpha = 0.85f))
+                                            .border(0.5.dp, colors.border.copy(alpha = 0.5f), CircleShape)
+                                            .padding(horizontal = 8.dp, vertical = 3.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.ZoomIn,
+                                            contentDescription = null,
+                                            tint = colors.textMuted,
+                                            modifier = Modifier.size(11.dp)
+                                        )
+                                        Text(
+                                            text = "全屏查看".loc,
+                                            color = colors.textSecondary,
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        MermaidRenderOutcome.FallbackToInlineWebView -> {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(diagramHeightDp),
+                                contentAlignment = Alignment.BottomEnd
+                            ) {
+                                MermaidWebViewContainer(
+                                    code = code,
+                                    isDark = isDark,
+                                    isFullscreen = false,
+                                    modifier = Modifier.fillMaxSize(),
+                                    onHeightMeasured = { hPx ->
+                                        val dpVal = with(density) { hPx.toDp() }
+                                        diagramHeightDp = dpVal.coerceIn(120.dp, 520.dp)
+                                    },
+                                    onError = { err ->
+                                        renderError = err
+                                    }
+                                )
+
+                                com.antigravity.mobile.ui.theme.ProvideCappedFontScale(1.15f) {
+                                    Row(
+                                        modifier = Modifier
+                                            .padding(8.dp)
+                                            .clip(CircleShape)
+                                            .background(colors.surface.copy(alpha = 0.85f))
+                                            .border(0.5.dp, colors.border.copy(alpha = 0.5f), CircleShape)
+                                            .padding(horizontal = 8.dp, vertical = 3.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.ZoomIn,
+                                            contentDescription = null,
+                                            tint = colors.textMuted,
+                                            modifier = Modifier.size(11.dp)
+                                        )
+                                        Text(
+                                            text = "双指可缩放".loc,
+                                            color = colors.textSecondary,
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        is MermaidRenderOutcome.SyntaxError -> {
+                            // Error state is synced into `renderError` above.
+                            Spacer(modifier = Modifier.height(1.dp))
+                        }
+
+                        null -> {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(140.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp,
+                                    color = colors.textMuted
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -455,24 +580,84 @@ private fun MermaidWebViewContainer(
         modifier = modifier,
         factory = { ctx ->
             isReleased.set(false)
-            // Use applicationContext so Android 14 Chromium UiModeManager listeners never retain MainActivity.
-            WebView(ctx.applicationContext).apply {
+            val container = FrameLayout(ctx).apply {
+                layoutParams = ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
+            }
+            val created = WebViewSafety.createSafeWebView(ctx, "MermaidDiagramView")
+            if (created == null) {
+                renderCrashed = true
+                return@AndroidView container
+            }
+            try {
+            val appContext = ctx.applicationContext
+            created.apply {
+                layoutParams = FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
                 setBackgroundColor(android.graphics.Color.TRANSPARENT)
                 isVerticalScrollBarEnabled = false
                 isHorizontalScrollBarEnabled = true
 
                 webViewClient = object : WebViewClient() {
+                    override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                        // Block all external and script-initiated navigations inside the Mermaid renderer.
+                        return true
+                    }
+
+                    override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
+                        val reqUrl = request?.url
+                        val scheme = reqUrl?.scheme?.lowercase().orEmpty()
+                        val host = reqUrl?.host?.lowercase().orEmpty()
+                        val path = reqUrl?.path.orEmpty()
+                        if (scheme == "https" && host == MERMAID_SYNTHETIC_HOST && path == MERMAID_ASSET_PATH) {
+                            return try {
+                                val stream = appContext.assets.open("mermaid.min.js")
+                                WebResourceResponse(
+                                    "application/javascript",
+                                    "UTF-8",
+                                    200,
+                                    "OK",
+                                    mapOf("Cache-Control" to "public, max-age=86400, immutable"),
+                                    stream
+                                )
+                            } catch (t: Throwable) {
+                                DiagnosticLogStore.recordError("MermaidDiagramView", "Failed to load bundled mermaid.min.js", t)
+                                WebResourceResponse(
+                                    "text/plain",
+                                    "UTF-8",
+                                    404,
+                                    "Not Found",
+                                    emptyMap(),
+                                    ByteArrayInputStream(ByteArray(0))
+                                )
+                            }
+                        }
+                        if (scheme == "data" || scheme == "blob") {
+                            return super.shouldInterceptRequest(view, request)
+                        }
+                        return WebResourceResponse(
+                            "text/plain",
+                            "UTF-8",
+                            403,
+                            "Forbidden",
+                            emptyMap(),
+                            ByteArrayInputStream(ByteArray(0))
+                        )
+                    }
+
                     override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
+                        DiagnosticLogStore.recordError(
+                            "MermaidDiagramView",
+                            "Mermaid WebView render process gone (didCrash=${detail?.didCrash()}, priority=${detail?.rendererPriorityAtExit()})",
+                            null
+                        )
                         if (isReleased.compareAndSet(false, true)) {
                             view?.let { wv ->
-                                runCatching {
-                                    wv.stopLoading()
-                                    wv.removeJavascriptInterface("AndroidBridge")
-                                    wv.webChromeClient = null
-                                    wv.webViewClient = WebViewClient()
-                                    (wv.parent as? android.view.ViewGroup)?.removeView(wv)
-                                    wv.destroy()
-                                }
+                                WebViewSafety.releaseSafeWebView(wv, listOf("AndroidBridge"), clearTouchListener = false)
                             }
                         }
                         renderCrashed = true
@@ -482,8 +667,15 @@ private fun MermaidWebViewContainer(
 
                 settings.apply {
                     javaScriptEnabled = true
-                    domStorageEnabled = true
-                    allowFileAccess = true
+                    domStorageEnabled = false
+                    databaseEnabled = false
+                    allowFileAccess = false
+                    allowContentAccess = false
+                    @Suppress("DEPRECATION")
+                    allowFileAccessFromFileURLs = false
+                    @Suppress("DEPRECATION")
+                    allowUniversalAccessFromFileURLs = false
+                    mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                     loadWithOverviewMode = true
                     useWideViewPort = true
                     builtInZoomControls = true
@@ -517,44 +709,93 @@ private fun MermaidWebViewContainer(
                 )
 
                 tag = htmlContent
-                loadDataWithBaseURL("file:///android_asset/", htmlContent, "text/html", "UTF-8", null)
+                loadDataWithBaseURL(MERMAID_BASE_URL, htmlContent, "text/html", "UTF-8", null)
+            }
+            container.addView(created)
+            } catch (t: Throwable) {
+                DiagnosticLogStore.recordError("MermaidDiagramView", "Mermaid WebView configuration failed", t)
+                WebViewSafety.releaseSafeWebView(created, listOf("AndroidBridge"), clearTouchListener = false)
+                renderCrashed = true
+            }
+            container
+        },
+        update = { container ->
+            if (!isReleased.get()) {
+                val webView = container.getChildAt(0) as? WebView ?: return@AndroidView
+                if (webView.tag != htmlContent) {
+                    runCatching {
+                        webView.tag = htmlContent
+                        webView.loadDataWithBaseURL(MERMAID_BASE_URL, htmlContent, "text/html", "UTF-8", null)
+                    }
+                }
             }
         },
-        update = { webView ->
-            if (!isReleased.get() && webView.tag != htmlContent) {
-                webView.tag = htmlContent
-                webView.loadDataWithBaseURL("file:///android_asset/", htmlContent, "text/html", "UTF-8", null)
-            }
-        },
-        onRelease = { webView ->
+        onRelease = { container ->
             if (!isReleased.compareAndSet(false, true)) return@AndroidView
-            runCatching {
-                webView.stopLoading()
-                webView.removeJavascriptInterface("AndroidBridge")
-                webView.webChromeClient = null
-                webView.webViewClient = android.webkit.WebViewClient()
-                (webView.parent as? android.view.ViewGroup)?.removeView(webView)
-                webView.clearHistory()
-                webView.loadUrl("about:blank")
-                webView.onPause()
-                webView.destroy()
+            (container.getChildAt(0) as? WebView)?.let { webView ->
+                WebViewSafety.releaseSafeWebView(webView, listOf("AndroidBridge"), clearTouchListener = false)
             }
+            runCatching { container.removeAllViews() }
         }
     )
     }
 }
 
+private const val MERMAID_SYNTHETIC_HOST = "appassets.androidplatform.net"
+private const val MERMAID_BASE_ORIGIN = "https://$MERMAID_SYNTHETIC_HOST"
+internal const val MERMAID_BASE_URL = "$MERMAID_BASE_ORIGIN/"
+private const val MERMAID_ASSET_PATH = "/assets/mermaid.min.js"
+internal const val MERMAID_SCRIPT_URL = "$MERMAID_BASE_ORIGIN$MERMAID_ASSET_PATH"
+internal const val MERMAID_STRICT_CSP_META_TAG =
+    """<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' https://appassets.androidplatform.net; style-src 'unsafe-inline'; img-src data: blob:; font-src data:;">"""
+
 /**
- * Builds HTML template bundling Mermaid.js from assets.
+ * Serializes [value] as a JS/JSON double-quoted string literal safe to embed inside an inline
+ * HTML `<script>` tag. Escapes `<` as `\u003c`, `>` as `\u003e`, plus `\u2028` and `\u2029` so
+ * untrusted Mermaid code containing `</script>` cannot break out of the script element.
  */
-private fun buildMermaidHtml(code: String, isDark: Boolean, isFullscreen: Boolean): String {
-    val escapedCodeJson = JSONObject.quote(code)
+internal fun escapeJsStringForInlineScript(value: String): String {
+    val sb = StringBuilder(value.length + 16)
+    sb.append('"')
+    for (ch in value) {
+        when (ch) {
+            '\\' -> sb.append("\\\\")
+            '"' -> sb.append("\\\"")
+            '\b' -> sb.append("\\b")
+            '\u000C' -> sb.append("\\f")
+            '\n' -> sb.append("\\n")
+            '\r' -> sb.append("\\r")
+            '\t' -> sb.append("\\t")
+            '<' -> sb.append("\\u003c")
+            '>' -> sb.append("\\u003e")
+            '\u2028' -> sb.append("\\u2028")
+            '\u2029' -> sb.append("\\u2029")
+            else -> {
+                if (ch.code < 0x20) {
+                    sb.append(String.format(Locale.US, "\\u%04x", ch.code))
+                } else {
+                    sb.append(ch)
+                }
+            }
+        }
+    }
+    sb.append('"')
+    return sb.toString()
+}
+
+/**
+ * Builds HTML template bundling Mermaid.js served over a synthetic HTTPS origin via `shouldInterceptRequest`.
+ */
+internal fun buildMermaidHtml(code: String, isDark: Boolean, isFullscreen: Boolean): String {
+    val escapedCodeJson = escapeJsStringForInlineScript(code)
+    val escapedLoadErrorJson = escapeJsStringForInlineScript("未能加载 mermaid.min.js 引擎".loc)
 
     return """
         <!DOCTYPE html>
         <html>
         <head>
           <meta charset="utf-8">
+          $MERMAID_STRICT_CSP_META_TAG
           <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0, user-scalable=yes">
           <style>
             :root {
@@ -598,7 +839,7 @@ private fun buildMermaidHtml(code: String, isDark: Boolean, isFullscreen: Boolea
             }
             ${if (isFullscreen) "body.fullscreen svg { max-width: 95vw; }" else ""}
           </style>
-          <script src="mermaid.min.js"></script>
+          <script src="$MERMAID_SCRIPT_URL"></script>
         </head>
         <body class="${if (isFullscreen) "fullscreen" else ""}">
           <div id="wrapper">
@@ -621,7 +862,7 @@ private fun buildMermaidHtml(code: String, isDark: Boolean, isFullscreen: Boolea
               }
 
               if (typeof mermaid === 'undefined') {
-                reportError("${"未能加载 mermaid.min.js 引擎".loc}");
+                reportError($escapedLoadErrorJson);
                 return;
               }
 

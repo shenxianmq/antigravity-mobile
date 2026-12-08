@@ -12,13 +12,13 @@ extension MessageBubbleView {
                 ForEach(Array(fallbackAgentGalleryItems.enumerated()), id: \.element.id) { index, item in
                     Button(action: {
                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        previewGallery = ImageGalleryData(items: fallbackAgentGalleryItems, initialIndex: index)
+                        onPreviewGallery?(ImageGalleryData(items: fallbackAgentGalleryItems, initialIndex: index))
                     }) {
                         thumbnailView(for: item)
                     }
                     .buttonStyle(.plain)
                     .imageContextMenu(item: item) {
-                        previewGallery = ImageGalleryData(items: fallbackAgentGalleryItems, initialIndex: index)
+                        onPreviewGallery?(ImageGalleryData(items: fallbackAgentGalleryItems, initialIndex: index))
                     }
                 }
             }
@@ -96,10 +96,10 @@ extension MessageBubbleView {
                     .zIndex(2)
 
                     AccordionRevealContainer(isExpanded: isThinkingExpanded, topSpacing: 6) {
-                        Text(displayedInlineThinking(think))
-                            .font(.system(size: 12))
-                            .foregroundColor(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
+                        MarkdownContentView(content: displayedInlineThinking(think), isStreaming: isStreaming)
+                            .environment(\.markdownFontScaleMultiplier, 0.82)
+                            .environment(\.markdownBlockSpacing, 6)
+                            .foregroundStyle(.secondary)
                             .textSelection(.enabled)
                             .padding(10)
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -155,7 +155,7 @@ extension MessageBubbleView {
             if !message.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 let shouldStabilizeBubbleWidth = isStreaming && (message.content.count >= 20 || message.content.contains("\n"))
                 MarkdownContentView(content: displayedAgentContent, isStreaming: isStreaming, onImageTap: { url in
-                    previewGallery = ImageGalleryData(url: url)
+                    onPreviewGallery?(ImageGalleryData(url: url))
                 })
                 .frame(maxWidth: shouldStabilizeBubbleWidth ? .infinity : nil, alignment: .leading)
                 InlineGitHubPRPillsSection(content: message.content)
@@ -223,21 +223,6 @@ extension MessageBubbleView {
             // 仅做轻量非空判断；绝不在 body / contextMenu 构建期同步执行 MarkdownPlainText.convert 全量二次解析，
             // 延迟至用户实际点击菜单项时按需转换。
             let hasAgentText = !displayedAgentContent.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            let suppressLiveDuration = isStreaming || isActiveToolBatch
-            if let tsHeader = MessageTimestampFormatter.fullMenuHeader(
-                for: message.timestamp,
-                isAgent: !suppressLiveDuration,
-                durationMs: suppressLiveDuration ? nil : message.durationMs,
-                previousTimestamp: suppressLiveDuration ? nil : previousTimestamp
-            ) {
-                Section(tsHeader) {
-                    Button {
-                        copyWholeText(tsHeader)
-                    } label: {
-                        Label("复制时间", systemImage: "clock")
-                    }
-                }
-            }
             if hasTranslatedAgentContent {
                 Section {
                     Button {
@@ -292,7 +277,10 @@ extension MessageBubbleView {
                 Section {
                     if hasAgentText {
                         Button {
-                            showTextSelectionSheet = true
+                            onPresentTextSelection?(BubbleTextSelectionPresentation(
+                                title: String(localized: "选择文本"),
+                                content: agentPlainText
+                            ))
                         } label: {
                             Label("选择文本", systemImage: "selection.pin.in.out")
                         }
@@ -346,7 +334,7 @@ extension MessageBubbleView {
             onTap: { _ in
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
                 let effectiveItems = gallery.isEmpty ? [IdentifiableImage(url: url)] : gallery
-                previewGallery = ImageGalleryData(items: effectiveItems, initialIndex: index)
+                onPreviewGallery?(ImageGalleryData(items: effectiveItems, initialIndex: index))
             },
             onFailure: { _ in
                 AnyView(

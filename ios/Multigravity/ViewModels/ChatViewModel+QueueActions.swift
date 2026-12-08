@@ -266,6 +266,9 @@ extension ChatViewModel {
                 case .ru: return ("Изображение", "Видео", "Аудио", "Документ", ", ", true)
                 case .es: return ("Imagen", "Video", "Audio", "Documento", ", ", true)
                 case .de: return ("Bild", "Video", "Audio", "Dokument", ", ", true)
+                case .fr: return ("Image", "Vidéo", "Audio", "Document", ", ", true)
+                case .id: return ("Gambar", "Video", "Audio", "Dokumen", ", ", true)
+                case .th: return ("รูปภาพ", "วิดีโอ", "เสียง", "เอกสาร", ", ", true)
                 case .tr: return ("Görsel", "Video", "Ses", "Belge", ", ", true)
                 case .en: return ("Image", "Video", "Audio", "Document", ", ", true)
                 }
@@ -735,8 +738,11 @@ extension ChatViewModel {
         var fileName = rawFileName.removingPercentEncoding ?? rawFileName
         if fileName.isEmpty || fileName == "/" {
             fileName = "document.md"
-        } else if !(fileName as NSString).pathExtension.lowercased().contains("md") {
-            fileName = "\(fileName).md"
+        } else {
+            let fileExt = (fileName as NSString).pathExtension.lowercased()
+            if !fileExt.contains("md") && fileExt != "tex" && fileExt != "latex" {
+                fileName = "\(fileName).md"
+            }
         }
         
         let isWalkthrough = unescapedURI.lowercased().contains("walkthrough") ||
@@ -866,8 +872,11 @@ extension ChatViewModel {
         var fileName = rawFileName.removingPercentEncoding ?? rawFileName
         if fileName.isEmpty || fileName == "/" {
             fileName = "document.md"
-        } else if !(fileName as NSString).pathExtension.lowercased().contains("md") {
-            fileName = "\(fileName).md"
+        } else {
+            let fileExt = (fileName as NSString).pathExtension.lowercased()
+            if !fileExt.contains("md") && fileExt != "tex" && fileExt != "latex" {
+                fileName = "\(fileName).md"
+            }
         }
         
         Task { [weak self] in

@@ -1,6 +1,11 @@
 package com.antigravity.mobile.ui.components
 
+import android.content.ContentValues
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.os.Build
+import android.os.SystemClock
+import android.provider.MediaStore
 import android.util.Base64
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -26,10 +31,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -47,10 +54,12 @@ import com.antigravity.mobile.data.service.*
 import com.antigravity.mobile.ui.theme.AntigravityTheme
 import com.antigravity.mobile.ui.util.L10n
 import com.antigravity.mobile.ui.util.loc
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 // region 1. BrowserViewerDialog (Remote Live Browser Frame Stream & Touch Takeover)
 
@@ -61,6 +70,7 @@ fun BrowserViewerDialog(
     onDismiss: () -> Unit
 ) {
     val colors = AntigravityTheme.colors
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val api = ApiClient.defaultInstance
 
@@ -89,11 +99,16 @@ fun BrowserViewerDialog(
             if ((resp.heightPx ?: 0) > 0) frameHeightPx = resp.heightPx!!
             val b64 = resp.imageData.orEmpty()
             if (b64.isNotBlank()) {
-                val bmp = runCatching {
-                    val pure = if (b64.contains(",")) b64.substringAfter(",") else b64
-                    val bytes = Base64.decode(pure, Base64.DEFAULT)
-                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
-                }.getOrNull()
+                val bmp = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                    runCatching {
+                        val pure = if (b64.contains(",")) b64.substringAfter(",") else b64
+                        val bytes = Base64.decode(pure, Base64.DEFAULT)
+                        com.antigravity.mobile.ui.util.ImageDecodeSafety.safeDecodeBitmapBytes(
+                            bytes = bytes,
+                            maxDimension = com.antigravity.mobile.ui.util.ImageDecodeSafety.DEFAULT_PREVIEW_MAX_DIM
+                        )?.asImageBitmap()
+                    }.getOrNull()
+                }
                 if (bmp != null) {
                     frameBitmap = bmp
                     if (resp.widthPx == null || resp.widthPx <= 0) frameWidthPx = bmp.width
@@ -225,9 +240,13 @@ fun BrowserViewerDialog(
             val tid = activeTab?.tabId
             val tok = controlToken
             if (!sid.isNullOrBlank() && !tid.isNullOrBlank()) {
-                kotlinx.coroutines.GlobalScope.launch {
-                    if (!tok.isNullOrBlank()) api?.releaseBrowserControl(sid, tid, tok)
-                    api?.closeBrowserView(sid, tid)
+                com.antigravity.mobile.MultigravityApplication.appScope.launch {
+                    kotlinx.coroutines.withTimeoutOrNull(5_000L) {
+                        if (!tok.isNullOrBlank()) {
+                            runCatching { api?.releaseBrowserControl(sid, tid, tok) }
+                        }
+                        runCatching { api?.closeBrowserView(sid, tid) }
+                    }
                 }
             }
         }
@@ -436,7 +455,7 @@ fun BrowserViewerDialog(
                                 }
                             },
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                            modifier = Modifier.height(32.dp)
+                            modifier = Modifier.heightIn(min = 32.dp)
                         ) {
                             Text(if (controlling) "释放接管".loc else "点击接管".loc, fontSize = 12.sp)
                         }
@@ -447,7 +466,7 @@ fun BrowserViewerDialog(
                                 }
                             },
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                            modifier = Modifier.height(32.dp)
+                            modifier = Modifier.heightIn(min = 32.dp)
                         ) { Text("↑ 上滚".loc, fontSize = 11.5.sp) }
                         OutlinedButton(
                             onClick = {
@@ -456,7 +475,7 @@ fun BrowserViewerDialog(
                                 }
                             },
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                            modifier = Modifier.height(32.dp)
+                            modifier = Modifier.heightIn(min = 32.dp)
                         ) { Text("↓ 下滚".loc, fontSize = 11.5.sp) }
                         OutlinedButton(
                             onClick = {
@@ -466,7 +485,7 @@ fun BrowserViewerDialog(
                                 }
                             },
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                            modifier = Modifier.height(32.dp)
+                            modifier = Modifier.heightIn(min = 32.dp)
                         ) { Text("Enter", fontSize = 11.5.sp) }
                         OutlinedButton(
                             onClick = {
@@ -476,7 +495,7 @@ fun BrowserViewerDialog(
                                 }
                             },
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                            modifier = Modifier.height(32.dp)
+                            modifier = Modifier.heightIn(min = 32.dp)
                         ) { Text("⌫", fontSize = 12.sp) }
                         OutlinedButton(
                             onClick = {
@@ -486,8 +505,45 @@ fun BrowserViewerDialog(
                                 }
                             },
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                            modifier = Modifier.height(32.dp)
+                            modifier = Modifier.heightIn(min = 32.dp)
                         ) { Text("Esc", fontSize = 11.5.sp) }
+                        OutlinedButton(
+                            enabled = frameBitmap != null,
+                            onClick = {
+                                val bmp = frameBitmap?.asAndroidBitmap() ?: return@OutlinedButton
+                                scope.launch {
+                                    val saved = withContext(Dispatchers.IO) {
+                                        runCatching {
+                                            val resolver = context.contentResolver
+                                            val filename = "multigravity-browser-${System.currentTimeMillis()}.png"
+                                            val values = ContentValues().apply {
+                                                put(MediaStore.Images.Media.DISPLAY_NAME, filename)
+                                                put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+                                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                                                    put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/Multigravity")
+                                                    put(MediaStore.Images.Media.IS_PENDING, 1)
+                                                }
+                                            }
+                                            val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+                                                ?: return@runCatching false
+                                            resolver.openOutputStream(uri)?.use { out ->
+                                                bmp.compress(Bitmap.CompressFormat.PNG, 100, out)
+                                            }
+                                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                                                val done = ContentValues().apply {
+                                                    put(MediaStore.Images.Media.IS_PENDING, 0)
+                                                }
+                                                resolver.update(uri, done, null, null)
+                                            }
+                                            true
+                                        }.getOrDefault(false)
+                                    }
+                                    statusNotice = if (saved) "已保存图片到相册".loc else "保存图片失败".loc
+                                }
+                            },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            modifier = Modifier.heightIn(min = 32.dp)
+                        ) { Text("保存图片".loc, fontSize = 11.5.sp) }
                     }
 
                     Row(
@@ -706,6 +762,8 @@ fun HostUpdatesSubpageContent(
     initialDesktopStatus: DesktopUpdateStatus? = null,
     initialGatewayStatus: GatewaySelfUpdateStatus? = null,
     refreshSignal: Int = 0,
+    connectionManager: ConnectionManager? = null,
+    prefs: PreferencesManager? = null,
     onBusyChange: ((Boolean) -> Unit)? = null,
     onStatusUpdated: ((DesktopUpdateStatus?, GatewaySelfUpdateStatus?) -> Unit)? = null
 ) {
@@ -744,16 +802,37 @@ fun HostUpdatesSubpageContent(
         pollJob = scope.launch {
             var sawRestarting = (gatewayStatus?.state == "restarting")
             var consecutiveErrors = 0
-            for (attempt in 0 until 180) {
-                if (!isActive) return@launch
+            var errorStartedAtMs = 0L
+            val startedAtMs = SystemClock.elapsedRealtime()
+            val baseTimeoutMs = 300_000L // 5 min base budget
+            val maxTimeoutMs = 360_000L  // extend up to 6 min while live progress keeps advancing
+            val reconnectGraceMs = 90_000L // 90s wall-clock reconnect grace during gateway restart
+            var deadlineMs = startedAtMs + baseTimeoutMs
+            var lastStageMsg = gatewayStatus?.stageMessage.orEmpty()
+            var lastState = gatewayStatus?.state.orEmpty()
+
+            while (isActive && SystemClock.elapsedRealtime() < deadlineMs) {
                 delay(1200)
                 if (!isActive) return@launch
 
-                val res = api?.fetchGatewaySelfUpdateStatus(refresh = false)
+                val liveApi = ApiClient.defaultInstance
+                val res = liveApi?.fetchGatewaySelfUpdateStatus(refresh = false)
                 if (res != null && res.isSuccess) {
                     val st = res.getOrNull() ?: continue
                     consecutiveErrors = 0
+                    errorStartedAtMs = 0L
                     gatewayStatus = st
+
+                    val curStageMsg = st.stageMessage.orEmpty()
+                    val curState = st.state.orEmpty()
+                    if (st.isInProgress && (curStageMsg != lastStageMsg || curState != lastState)) {
+                        lastStageMsg = curStageMsg
+                        lastState = curState
+                        val extended = minOf(startedAtMs + maxTimeoutMs, SystemClock.elapsedRealtime() + 90_000L)
+                        if (extended > deadlineMs) {
+                            deadlineMs = extended
+                        }
+                    }
 
                     if (st.state == "restarting") {
                         sawRestarting = true
@@ -782,7 +861,7 @@ fun HostUpdatesSubpageContent(
                         } else {
                             st.stageMessage?.takeIf { it.isNotBlank() } ?: "mgy 网关更新完成".loc
                         }
-                        val refreshed = api.fetchGatewaySelfUpdateStatus(refresh = true).getOrNull()
+                        val refreshed = liveApi.fetchGatewaySelfUpdateStatus(refresh = true).getOrNull()
                         if (refreshed != null) {
                             gatewayStatus = refreshed
                             onStatusUpdated?.invoke(desktopStatus, refreshed)
@@ -793,9 +872,14 @@ fun HostUpdatesSubpageContent(
                     }
                 } else {
                     consecutiveErrors++
+                    val nowMs = SystemClock.elapsedRealtime()
+                    if (errorStartedAtMs == 0L) errorStartedAtMs = nowMs
+                    if (consecutiveErrors % 3 == 0 && connectionManager != null && prefs != null) {
+                        runCatching { connectionManager.probeEndpoints(prefs) }
+                    }
                     if (sawRestarting || isApplyingGateway) {
                         isWaitingGatewayReconnect = true
-                        if (consecutiveErrors >= 35) {
+                        if (nowMs - errorStartedAtMs >= reconnectGraceMs && consecutiveErrors >= 15) {
                             isApplyingGateway = false
                             isWaitingGatewayReconnect = false
                             gatewayErrorMsg = "网关重启重连超时，请刷新检查状态".loc
@@ -1474,9 +1558,12 @@ fun WorkspaceSearchTab(
     var errorMsg by remember { mutableStateOf<String?>(null) }
 
     var previewTitle by remember { mutableStateOf<String?>(null) }
+    var previewUri by remember { mutableStateOf<String?>(null) }
     var previewContent by remember { mutableStateOf<String?>(null) }
+    var previewError by remember { mutableStateOf<String?>(null) }
     var previewHighlightLine by remember { mutableStateOf<Int?>(null) }
     var previewLoading by remember { mutableStateOf(false) }
+    var previewShowSource by remember { mutableStateOf(false) }
 
     fun runSearch() {
         val q = query.trim()
@@ -1498,14 +1585,19 @@ fun WorkspaceSearchTab(
     }
 
     fun openPreview(title: String, uri: String, line: Int?) {
+        val isMd = com.antigravity.mobile.data.service.FileIconResolver.isMarkdownDocument(title) ||
+            com.antigravity.mobile.data.service.FileIconResolver.isMarkdownDocument(uri)
         previewTitle = title
+        previewUri = uri
         previewHighlightLine = line
         previewContent = null
+        previewError = null
+        previewShowSource = !isMd || line != null
         previewLoading = true
         scope.launch {
             api?.fetchFileContent(uri, cascadeId)
                 ?.onSuccess { previewContent = it.content }
-                ?.onFailure { previewContent = "读取文件失败: %s".loc(it.message.orEmpty()) }
+                ?.onFailure { previewError = "读取文件失败: %s".loc(it.message.orEmpty()) }
             previewLoading = false
         }
     }
@@ -1671,6 +1763,8 @@ fun WorkspaceSearchTab(
     }
 
     previewTitle?.let { title ->
+        val isMdPreview = com.antigravity.mobile.data.service.FileIconResolver.isMarkdownDocument(title) ||
+            com.antigravity.mobile.data.service.FileIconResolver.isMarkdownDocument(previewUri.orEmpty())
         AlertDialog(
             onDismissRequest = { previewTitle = null },
             containerColor = colors.surface,
@@ -1682,6 +1776,25 @@ fun WorkspaceSearchTab(
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = colors.accentIndigo)
                         Text("正在加载文件...".loc, fontSize = 13.sp)
+                    }
+                } else if (previewError != null) {
+                    Text(
+                        text = previewError.orEmpty(),
+                        fontSize = 13.sp,
+                        color = colors.accentRed
+                    )
+                } else if (isMdPreview && !previewShowSource) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 420.dp)
+                            .verticalScroll(rememberScrollState())
+                    ) {
+                        MarkdownContentView(
+                            content = previewContent.orEmpty(),
+                            selectable = true,
+                            blockSpacing = 8.dp
+                        )
                     }
                 } else {
                     val lines = (previewContent ?: "").lines()
@@ -1712,6 +1825,18 @@ fun WorkspaceSearchTab(
                         }
                     }
                 }
+            },
+            dismissButton = if (isMdPreview && !previewLoading && previewError == null) {
+                {
+                    TextButton(onClick = { previewShowSource = !previewShowSource }) {
+                        Text(
+                            text = if (previewShowSource) "文档详情".loc else "查看源码".loc,
+                            color = colors.textSecondary
+                        )
+                    }
+                }
+            } else {
+                null
             },
             confirmButton = {
                 TextButton(onClick = { previewTitle = null }) {
@@ -1820,13 +1945,54 @@ fun RemoteSshSection(
     var newUser by remember { mutableStateOf("") }
     var newPort by remember { mutableStateOf("22") }
     var statusNotice by remember { mutableStateOf<String?>(null) }
+    var statusIsError by remember { mutableStateOf(false) }
+    var remoteSkills by remember { mutableStateOf<RemoteSkillsListResponse?>(null) }
+    var remotePlugins by remember { mutableStateOf<RemotePluginsListResponse?>(null) }
+    var showCloudSkillsDialog by remember { mutableStateOf(false) }
+    var showCloudPluginsDialog by remember { mutableStateOf(false) }
+    var cloudActionBusy by remember { mutableStateOf(false) }
+
+    fun refreshCloudExtras() {
+        scope.launch {
+            api?.fetchRemoteSkills()?.onSuccess { resp ->
+                if (resp.unsupported != true && resp.supported == true) remoteSkills = resp else remoteSkills = null
+            }
+            api?.fetchRemotePlugins()?.onSuccess { resp ->
+                if (resp.unsupported != true && resp.supported == true) remotePlugins = resp else remotePlugins = null
+            }
+        }
+    }
 
     fun refreshRemotes() {
         scope.launch {
             isLoading = true
             api?.fetchRemotes()?.onSuccess { resp ->
                 remotes = resp.remotes
-                connectedIds = resp.connected.mapTo(HashSet()) { it.stableId }
+                val ids = HashSet<String>()
+                resp.connected.forEach { c ->
+                    ids.add(c.stableId)
+                    c.remoteId?.takeIf { it.isNotBlank() }?.let { ids.add(it) }
+                    c.effectiveMultiHopRaw?.takeIf { it.isNotBlank() }?.let { ids.add(it) }
+                    c.name?.takeIf { it.isNotBlank() }?.let { ids.add(it) }
+                }
+                connectedIds = ids
+                when {
+                    !resp.ok && !resp.error.isNullOrBlank() -> {
+                        statusNotice = resp.error
+                        statusIsError = true
+                    }
+                    !resp.connectedError.isNullOrBlank() -> {
+                        statusNotice = resp.connectedError
+                        statusIsError = true
+                    }
+                    statusIsError -> {
+                        statusNotice = null
+                        statusIsError = false
+                    }
+                }
+            }?.onFailure { err ->
+                statusNotice = err.message?.takeIf { it.isNotBlank() }
+                statusIsError = true
             }
             isLoading = false
         }
@@ -1834,6 +2000,7 @@ fun RemoteSshSection(
 
     LaunchedEffect(Unit) {
         refreshRemotes()
+        refreshCloudExtras()
     }
 
     // Poll active SSH connection job while connecting/prompt
@@ -1848,6 +2015,7 @@ fun RemoteSshSection(
                     activeJob = updated
                     if (updated.status == "connected") {
                         statusNotice = "已连接远程主机：%s".loc(updated.name ?: updated.remoteId.orEmpty())
+                        statusIsError = false
                         refreshRemotes()
                         onConnected()
                     }
@@ -1882,7 +2050,12 @@ fun RemoteSshSection(
         }
 
         statusNotice?.let {
-            Text(it, fontSize = 12.sp, color = colors.accentGreen, modifier = Modifier.padding(horizontal = 4.dp))
+            Text(
+                it,
+                fontSize = 12.sp,
+                color = if (statusIsError) colors.accentOrange else colors.accentGreen,
+                modifier = Modifier.padding(horizontal = 4.dp)
+            )
         }
 
         if (isLoading && remotes.isEmpty()) {
@@ -1901,7 +2074,10 @@ fun RemoteSshSection(
             )
         } else {
             remotes.forEach { remote ->
-                val isConnected = connectedIds.contains(remote.stableId)
+                val isConnected = connectedIds.contains(remote.stableId) ||
+                    (remote.remoteId?.let { connectedIds.contains(it) } == true) ||
+                    (remote.effectiveMultiHopRaw?.let { connectedIds.contains(it) } == true) ||
+                    (remote.name?.let { connectedIds.contains(it) } == true)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1915,11 +2091,13 @@ fun RemoteSshSection(
                                     host = hop?.host,
                                     user = hop?.user,
                                     port = hop?.port,
-                                    remoteId = remote.remoteId
+                                    remoteId = remote.remoteId,
+                                    remoteMultiHop = remote.effectiveMultiHopRaw
                                 )?.onSuccess { resp ->
                                     activeJob = resp.job
                                 }?.onFailure { err ->
                                     statusNotice = "连接失败: %s".loc(err.message.orEmpty())
+                                    statusIsError = true
                                 }
                             }
                         }
@@ -1979,6 +2157,176 @@ fun RemoteSshSection(
                 }
             }
         }
+
+        val cloudSkillsReady = remoteSkills != null
+        val cloudPluginsReady = remotePlugins != null
+        if (cloudSkillsReady || cloudPluginsReady) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (cloudSkillsReady) {
+                    OutlinedButton(
+                        enabled = !cloudActionBusy,
+                        onClick = { showCloudSkillsDialog = true },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        modifier = Modifier.weight(1f).heightIn(min = 34.dp)
+                    ) {
+                        Text("上传本地 Skill".loc, fontSize = 11.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+                if (cloudPluginsReady) {
+                    val defName = remotePlugins?.plugins?.firstOrNull { it.isDefault == true }?.resolvedTitle
+                    OutlinedButton(
+                        enabled = !cloudActionBusy,
+                        onClick = { showCloudPluginsDialog = true },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        modifier = Modifier.weight(1f).heightIn(min = 34.dp)
+                    ) {
+                        Text(
+                            text = if (!defName.isNullOrBlank()) "默认云插件: %s".loc(defName) else "云端默认插件".loc,
+                            fontSize = 11.5.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    if (showCloudSkillsDialog) {
+        val candidates = remoteSkills?.localSkills.orEmpty()
+        AlertDialog(
+            onDismissRequest = { showCloudSkillsDialog = false },
+            containerColor = colors.surface,
+            title = { Text("上传本地 Skill 到云端".loc, fontSize = 16.sp, fontWeight = FontWeight.Bold) },
+            text = {
+                if (candidates.isEmpty()) {
+                    Text("未检测到可上传的本地 Skill。".loc, fontSize = 13.sp, color = colors.textSecondary)
+                } else {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 320.dp)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        candidates.forEach { sk ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(colors.surfaceVariant)
+                                    .clickable(enabled = !cloudActionBusy) {
+                                        showCloudSkillsDialog = false
+                                        cloudActionBusy = true
+                                        scope.launch {
+                                            api?.uploadRemoteSkill(skillPath = sk.path, name = sk.name)?.onSuccess { res ->
+                                                val ok = res.ok == true
+                                                statusNotice = if (ok) "已上传 Skill：%s".loc(sk.name) else (res.error ?: "上传失败".loc)
+                                                statusIsError = !ok
+                                                refreshCloudExtras()
+                                            }?.onFailure { err ->
+                                                statusNotice = err.message ?: "上传失败".loc
+                                                statusIsError = true
+                                            }
+                                            cloudActionBusy = false
+                                        }
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(sk.name, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, color = colors.textPrimary)
+                                    if (sk.scope.isNotBlank()) {
+                                        Text(sk.scope, fontSize = 11.sp, color = colors.textSecondary)
+                                    }
+                                }
+                                Text("上传".loc, fontSize = 12.sp, color = colors.accentIndigo, fontWeight = FontWeight.Medium)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showCloudSkillsDialog = false }) {
+                    Text("关闭".loc, color = colors.textSecondary)
+                }
+            }
+        )
+    }
+
+    if (showCloudPluginsDialog) {
+        val plugins = remotePlugins?.plugins.orEmpty()
+        AlertDialog(
+            onDismissRequest = { showCloudPluginsDialog = false },
+            containerColor = colors.surface,
+            title = { Text("云端默认远程插件".loc, fontSize = 16.sp, fontWeight = FontWeight.Bold) },
+            text = {
+                if (plugins.isEmpty()) {
+                    Text("暂无已连接的云端远程插件。".loc, fontSize = 13.sp, color = colors.textSecondary)
+                } else {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 320.dp)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        plugins.forEach { pl ->
+                            val isDef = pl.isDefault == true
+                            val pid = pl.resolvedId
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(colors.surfaceVariant)
+                                    .clickable(enabled = !cloudActionBusy && pid.isNotBlank()) {
+                                        showCloudPluginsDialog = false
+                                        cloudActionBusy = true
+                                        scope.launch {
+                                            api?.setDefaultRemotePlugin(pid)?.onSuccess { res ->
+                                                val ok = res.ok == true
+                                                statusNotice = if (ok) "已设为默认远程插件：%s".loc(pl.resolvedTitle) else (res.error ?: "设置失败".loc)
+                                                statusIsError = !ok
+                                                refreshCloudExtras()
+                                            }?.onFailure { err ->
+                                                statusNotice = err.message ?: "设置失败".loc
+                                                statusIsError = true
+                                            }
+                                            cloudActionBusy = false
+                                        }
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = pl.resolvedTitle,
+                                    fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = colors.textPrimary,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Text(
+                                    text = if (isDef) "默认".loc else "设为默认".loc,
+                                    fontSize = 12.sp,
+                                    color = if (isDef) colors.accentGreen else colors.accentIndigo,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showCloudPluginsDialog = false }) {
+                    Text("关闭".loc, color = colors.textSecondary)
+                }
+            }
+        )
     }
 
     // Active SSH Connect / Interactive Prompt Dialog
@@ -2049,6 +2397,9 @@ fun RemoteSshSection(
                                 L10n.AppLang.RU -> "Отправить"
                                 L10n.AppLang.ES -> "Enviar"
                                 L10n.AppLang.DE -> "Senden"
+                                L10n.AppLang.FR -> "Envoyer"
+                                L10n.AppLang.ID -> "Kirim"
+                                L10n.AppLang.TH -> "ส่ง"
                                 L10n.AppLang.EN -> "Submit"
                             }
                         )
@@ -2096,7 +2447,13 @@ fun RemoteSshSection(
                         showAddHostDialog = false
                         newName = ""; newHost = ""; newUser = ""; newPort = "22"
                         scope.launch {
-                            api?.saveRemoteHost(n, h, u, p)?.onSuccess { refreshRemotes() }
+                            api?.saveRemoteHost(n, h, u, p)?.onSuccess {
+                                statusIsError = false
+                                refreshRemotes()
+                            }?.onFailure { err ->
+                                statusNotice = err.message?.takeIf { it.isNotBlank() }
+                                statusIsError = true
+                            }
                         }
                     }
                 ) { Text("保存".loc) }

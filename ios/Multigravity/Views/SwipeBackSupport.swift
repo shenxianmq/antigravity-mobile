@@ -20,6 +20,7 @@ final class SwipeBackHookView: UIView {
     var isSplitDetail: Bool = false
     var onPushTransitionComplete: (() -> Void)?
     private var hasNotifiedPushComplete = false
+    private var isConfigureScheduled = false
     
     override func didMoveToWindow() {
         super.didMoveToWindow()
@@ -71,23 +72,31 @@ final class SwipeBackHookView: UIView {
     }
     
     func configure() {
-        guard let nav = nearestNavigationController, let coordinator else { return }
-        coordinator.navigationController = nav
-        coordinator.hostView = self
-        install(on: nav, coordinator: coordinator)
-        
-        if let topVC = nearestViewController {
-            topVC.navigationItem.hidesBackButton = true
-            topVC.navigationController?.navigationBar.topItem?.hidesBackButton = true
-        }
-        
-        DispatchQueue.main.async { [weak self, weak nav] in
-            guard let self, let nav, let coordinator = self.coordinator else { return }
+        // In iPad split detail mode the chat sits at the root of its own NavigationStack
+        // (no back button and no interactive pop stack), so skip UIKit navBar/gesture mutations
+        // that can contend with SwiftUI's NavigationRequestObserver during split column switches.
+        guard !isSplitDetail else { return }
+        guard !isConfigureScheduled else { return }
+        isConfigureScheduled = true
+        // Coalesce UIKit navigationBar / gesture-delegate updates onto the next main runloop turn
+        // so updateUIView never mutates UINavigationItem synchronously inside SwiftUI's NavigationRequestObserver pass.
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.isConfigureScheduled = false
+            guard self.window != nil,
+                  let nav = self.nearestNavigationController,
+                  let coordinator = self.coordinator else { return }
+            coordinator.navigationController = nav
+            coordinator.hostView = self
             guard nav.topViewController === self.nearestViewController else { return }
             self.install(on: nav, coordinator: coordinator)
             if let topVC = self.nearestViewController {
-                topVC.navigationItem.hidesBackButton = true
-                topVC.navigationController?.navigationBar.topItem?.hidesBackButton = true
+                if !topVC.navigationItem.hidesBackButton {
+                    topVC.navigationItem.hidesBackButton = true
+                }
+                if let topItem = topVC.navigationController?.navigationBar.topItem, !topItem.hidesBackButton {
+                    topItem.hidesBackButton = true
+                }
             }
         }
     }
@@ -155,6 +164,7 @@ struct SwipeBackEnabler: UIViewRepresentable {
         uiView.coordinator = context.coordinator
         uiView.isSplitDetail = isSplitDetail
         uiView.onPushTransitionComplete = onPushTransitionComplete
+        guard !isSplitDetail else { return }
         if let nav = context.coordinator.navigationController {
             guard nav.topViewController === uiView.nearestViewController else { return }
             let edgeNeedsFix = nav.interactivePopGestureRecognizer?.delegate !== context.coordinator

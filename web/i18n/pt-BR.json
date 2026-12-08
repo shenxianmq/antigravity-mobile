@@ -278,7 +278,7 @@
     "不支持 16kHz PCM 音频格式": "Formato de áudio PCM de 16 kHz não suportado",
     "丢弃失败": "Falha ao descartar",
     "丢弃改动": "Descartar alterações",
-    "两个常用模型均可在全部可用模型与全部思考强度中任选。进入新会话首选常用模型 1；单击输入框上方模型胶囊在两个常用模型间快速切换，长按可从全部模型中单独选择。": "Ambos os favoritos podem ser escolhidos entre todos os modelos e níveis de raciocínio disponíveis. O Favorito 1 é usado em novas conversas; toque na pílula do modelo para alternar entre os dois ou segure para escolher qualquer modelo.",
+    "两个常用模型均可在全部可用模型与全部思考强度中任选。进入新会话首选常用模型 1；单击输入框上方模型胶囊在两个常用模型间快速切换，长按可从全部模型中单独选择。": "Ambos os favoritos podem ser escolhidos entre todos os modelos e níveis de raciocínio disponíveis. O Favorito 1 é usado em novas conversas; toque no botão do modelo para alternar entre os dois ou segure para escolher qualquer modelo.",
     "严格审批": "Aprovação rigorosa",
     "个任务正在执行": "tarefas em execução",
     "个后台任务运行中": "tarefas em segundo plano",
@@ -501,9 +501,9 @@
     "协作消息": "Mensagens",
     "协同指挥 / 用户反馈": "Comando / Feedback",
     "单击打开 Workflow 模板，长按上滑快捷输入": "Toque para abrir modelos de Workflow; segure e deslize para inserir rápido",
-    "单击胶囊快速切换": "Toque na cápsula para alternar",
-    "占用 &lt; 70% 时隐藏顶栏胶囊，≥ 70% 自动恢复预警": "Ocultar cápsula superior com uso < 70%; alertar automaticamente com ≥ 70%",
-    "占用 < 70% 时隐藏顶栏胶囊，≥ 70% 自动恢复预警": "Ocultar cápsula superior com uso < 70%; alertar automaticamente com ≥ 70%",
+    "单击胶囊快速切换": "Toque no botão para alternar",
+    "占用 &lt; 70% 时隐藏顶栏胶囊，≥ 70% 自动恢复预警": "Ocultar indicador superior com uso < 70%; alertar automaticamente com ≥ 70%",
+    "占用 < 70% 时隐藏顶栏胶囊，≥ 70% 自动恢复预警": "Ocultar indicador superior com uso < 70%; alertar automaticamente com ≥ 70%",
     "原图预览": "Prévia original",
     "原文件夹：%@": "Pasta original: %@",
     "去配置 ›": "Configurar ›",
@@ -882,7 +882,7 @@
     "当前已有另一个会话正在使用麦克风录音，请先结束该录音后再开启新录音。": "Outra sessão já está gravando com o microfone. Pare a gravação antes de iniciar uma nova.",
     "当前无法连接语音": "Serviço de Voz Indisponível",
     "当前是 http 访问，浏览器不允许实时摄像头。请拍下配对二维码，或从相册选择。": "A conexão HTTP bloqueia a câmera ao vivo. Tire uma foto ou escolha da galeria.",
-    "当前显示内置模型列表；新会话默认使用首选模型，已有会话自动同步电脑端最新模型；短按模型胶囊切换首选与次选，长按可任选模型。": "Exibindo modelos integrados. Novas conversas usam o modelo principal; existentes sincronizam com o computador. Toque na pílula para alternar principal/secundário ou segure para escolher.",
+    "当前显示内置模型列表；新会话默认使用首选模型，已有会话自动同步电脑端最新模型；短按模型胶囊切换首选与次选，长按可任选模型。": "Exibindo modelos integrados. Novas conversas usam o modelo principal; existentes sincronizam com o computador. Toque no botão do modelo para alternar principal/secundário ou segure para escolher.",
     "当前有正在运行的后台命令或子代理。立即发送将提前触发下一轮对话，可能会导致后台任务被中断或产生冲突。确定仍要立即发送吗？": "Há tarefas em segundo plano ou subagentes em execução. Enviar agora pode interrompê-los ou gerar conflitos. Enviar mesmo assim?",
     "当前桌面客户端版本%@与网关不兼容，部分基础功能可能无法使用。请升级网关（mgy）。": "A versão %@ do desktop é incompatível com o gateway atual. Alguns recursos podem não funcionar — atualize o `mgy`.",
     "当前没有正在运行的后台任务": "Nenhuma tarefa em segundo plano em execução",
@@ -1416,7 +1416,7 @@
     "展开检索与命令步骤；关闭后收起为单行摘要": "Expandir etapas de busca e comando; recolher em uma linha de resumo quando desativado",
     "底部任务辅助栏": "Barra Inferior de Tarefas",
     "完整展示运行中的任务；关闭后单行折叠并保留终止按钮": "Mostrar tarefas em execução expandidas; recolher em uma linha com botão Parar quando desativado",
-    "常驻上下文胶囊": "Pílula de Contexto Sempre Visível",
+    "常驻上下文胶囊": "Indicador de Contexto Sempre Visível",
     "顶栏始终显示占用比例；关闭后仅在 ≥ 70% 或预警时显示": "Mostrar sempre o uso de contexto na barra superior; exibir apenas em ≥ 70% ou em alertas quando desativado",
     "新建对话": "Nova Conversa",
     "展示快捷指令与常用模板；关闭后切回空白态并自动拉起键盘": "Mostrar ações rápidas e modelos; usar tela em branco com teclado automático quando desativado",
@@ -1496,6 +1496,7 @@
     "自由描述任务，让 Agent 依据依赖自主规划 parallel / pipeline 阶段": "Descreva seu objetivo e deixe o Agent planejar os estágios paralelos/em pipeline automaticamente",
     "自由编排分阶段并行工作流": "Compor livremente fluxos de trabalho paralelos em etapas",
     "舒适 (115%)": "Confortável (115%)",
+    "大号 (130%)": "Grande (130%)",
     "舒适 (大字号)": "Confortável (Grande)",
     "节奏充裕 (+%@)": "No ritmo (+%@)",
     "节奏差值 (实际 - 理论)": "Variação de ritmo (Real − Referência)",
@@ -2624,15 +2625,15 @@
     "关闭当前弹窗或面板": "Fechar painel ou modal ativo",
     "退出大纲、长图预览、设置或模态框": "Fechar índice, cartão de compartilhamento, configurações ou diálogos",
     "模型胶囊快切": "Troca rápida de modelo",
-    "短按模型胶囊在首选与次选间一键切换；长按或右键打开全模型分组列表。": "Toque na pílula de modelo para alternar entre o modelo principal e o secundário; pressione e segure ou clique com o botão direito para ver todos os modelos agrupados.",
+    "短按模型胶囊在首选与次选间一键切换；长按或右键打开全模型分组列表。": "Toque no botão de modelo para alternar entre o modelo principal e o secundário; pressione e segure ou clique com o botão direito para ver todos os modelos agrupados.",
     "消息气泡操作条": "Barra de ações da mensagem",
     "轻点任意消息气泡展开操作条：支持复制、/btw 旁路快问、分叉、撤回、语音播报、分享 7 皮肤长图与导出 Markdown。": "Toque em qualquer balão de mensagem para ações: copiar, pergunta paralela /btw, fork, reverter, leitura em voz (TTS), cartões com 7 temas e exportação em Markdown.",
     "工作区分组与排序同步": "Agrupamento de Workspaces e sincronização de ordem",
     "工作区折叠、置顶与拖拽排序通过 /gateway/conversation-order 与桌面端、iOS、Android 实时同步。": "Recolhimento, fixação e ordenação por arraste de Workspaces sincronizam em tempo real entre Desktop, iOS e Android via /gateway/conversation-order.",
     "拖放附件与语音片段": "Anexos por arrastar e soltar e clipes de voz",
-    "将图片、文件或音视频直接拖入聊天区域即可上传；点击麦克风胶囊录制语音附件（音视频支持至 200 MB）。": "Arraste imagens, arquivos ou mídia para a conversa para enviar; toque na pílula do microfone para gravar anexos de voz (mídia até 200 MB).",
+    "将图片、文件或音视频直接拖入聊天区域即可上传；点击麦克风胶囊录制语音附件（音视频支持至 200 MB）。": "Arraste imagens, arquivos ou mídia para a conversa para enviar; toque no botão do microfone para gravar anexos de voz (mídia até 200 MB).",
     "蜂群协作图与时间轴回放": "Grafo de colaboração Swarm e replay",
-    "蜂群会话中点击顶部蜂群胶囊，在「协作图」内可切换蜂巢总控/提及拓扑，并用回放进度条逐帧回看协作链路。": "Toque na pílula Swarm no topo de uma conversa Swarm para alternar a topologia Colmeia/Menção e avançar quadro a quadro na linha do tempo de colaboração.",
+    "蜂群会话中点击顶部蜂群胶囊，在「协作图」内可切换蜂巢总控/提及拓扑，并用回放进度条逐帧回看协作链路。": "Toque no selo Swarm no topo de uma conversa Swarm para alternar a topologia Colmeia/Menção e avançar quadro a quadro na linha do tempo de colaboração.",
     "多机集群与多宿主机书签": "Hub multinó e favoritos de host",
     "点击首页顶部 Multigravity 标题可切换 Hub 集群节点或管理跨网多台宿主机网关书签。": "Toque no título Multigravity na tela inicial para alternar nós do cluster Hub ou gerenciar favoritos de Gateway de host entre redes.",
     "功能速查与快捷键指南": "Dicas e atalhos de teclado",
@@ -2728,7 +2729,7 @@
     "提示音": "Som de Notificação",
     "文件传输限额": "Limites de Transferência",
     "新对话生成英文标题后自动翻译为简体中文并覆盖": "Traduzir automaticamente títulos em inglês de conversas recém-criadas",
-    "新对话默认使用首选模型，已有对话自动同步电脑端最新模型；短按模型按钮切换首选与次选，长按可任选模型。": "Novas conversas usam seu modelo principal por padrão, enquanto as existentes sincronizam com o Desktop. Toque na pílula do modelo para alternar principal/secundário ou pressione e segure para ver todos.",
+    "新对话默认使用首选模型，已有对话自动同步电脑端最新模型；短按模型按钮切换首选与次选，长按可任选模型。": "Novas conversas usam seu modelo principal por padrão, enquanto as existentes sincronizam com o Desktop. Toque no botão do modelo para alternar principal/secundário ou pressione e segure para ver todos.",
     "新建对话显示快捷入口": "Mostrar Painel em Nova Conversa",
     "显示": "Exibição",
     "智能翻译": "Tradução Inteligente",
@@ -2752,7 +2753,7 @@
     "长按模型按钮上滑时，在各模型右侧显示剩余百分比（低于 20% 标红）": "Mostrar porcentagem de cota restante ao lado de cada modelo (vermelho abaixo de 20%)",
     "顶部始终显示上下文占用": "Sempre Mostrar Medidor de Contexto",
     "额度提醒": "Alertas de Cota",
-    "默认关闭；开启后在模型按钮右侧显示当前对话权限，轻点可单独调整": "Desativado por padrão; quando ativo, exibe o modo de permissão da conversa ao lado da pílula do modelo",
+    "默认关闭；开启后在模型按钮右侧显示当前对话权限，轻点可单独调整": "Desativado por padrão; quando ativo, exibe o modo de permissão da conversa ao lado do botão do modelo",
     "默认展开命令与文件操作详情": "Expandir Detalhes de Comandos e Arquivos",
     "文件超过当前在线预览上限，已禁止在线预览，请直接下载查看。": "O arquivo excede o limite de prévia inline. Baixe o arquivo original para visualizar.",
     "直接下载原文件": "Baixar Arquivo Original",
@@ -2939,7 +2940,179 @@
     "Claude · Weekly": "Claude · Semanal",
     "用时 %s": "levou %s",
     "复制时间": "Copiar horário",
-    "已复制时间": "Horário copiado"
+    "已复制时间": "Horário copiado",
+    "云端对话": "Conversa na nuvem",
+    "云端": "Nuvem",
+    "在云端环境运行": "Executa em ambiente na nuvem",
+    "正在生成诊断报告...": "Gerando relatório de diagnóstico...",
+    "已导出诊断报告 (.md)": "Relatório de diagnóstico exportado (.md)",
+    "虚拟项目 · 无关联本地目录": "Projeto virtual · Sem pasta local",
+    "生效范围": "Escopo de projetos",
+    "全部项目": "Todos os projetos",
+    "仅选中项目": "Apenas selecionados",
+    "排除选中项目": "Excluir selecionados",
+    "未勾选任何项目时将暂停所有会话的压缩回灌。": "Quando nenhum projeto está selecionado, a re-hidratação fica pausada para todas as sessões.",
+    "未勾选任何项目时对所有本地项目生效。": "Quando nenhum projeto está selecionado, aplica-se a todos os projetos locais.",
+    "正在加载项目列表…": "Carregando projetos…",
+    "加载项目列表失败": "Falha ao carregar projetos",
+    "重试加载": "Tentar novamente",
+    "暂无本地工作区项目": "Nenhum projeto local",
+    "生命周期 Hooks": "Hooks de ciclo de vida",
+    "查看与启停": "Ver e alternar",
+    "工作区筛选": "Filtrar workspace",
+    "仅全局": "Apenas globais",
+    "刷新 Hooks 列表": "Atualizar Hooks",
+    "仅检查全局与工作区根目录 hooks.json（不含插件内置 Hooks）。为保障本机安全，仅支持查看与启停已有 Hook，不支持远程修改 Shell 命令；凭据参数已自动脱敏。": "Inspeciona apenas o hooks.json global e da raiz do workspace (exclui hooks embutidos em plugins). Para segurança do host, apenas visualização e alternância de hooks existentes são permitidas; edição remota de comandos shell é desativada e credenciais são ocultadas.",
+    "扫描告警": "Avisos",
+    "全局 Hooks": "Hooks globais",
+    "项目 Hooks": "Hooks do projeto",
+    "正在加载 Hooks…": "Carregando hooks…",
+    "未配置全局 Hook": "Nenhum hook global configurado",
+    "当前项目未发现 .agents/hooks.json": "Nenhum .agents/hooks.json neste projeto",
+    "网关暂不支持 Hooks 查看接口": "O gateway ainda não suporta o endpoint de hooks",
+    "切换 Hook 状态失败": "Falha ao alternar hook",
+    "条命令预览": "comando(s)",
+    "公式": "Fórmula",
+    "预览": "Prévia",
+    "源码": "Fonte",
+    "编排执行模型": "Executor do Orchestrator",
+    "自动（默认）": "Automático (Padrão)",
+    "编排执行模型与电脑端 Antigravity 全局同步，若与当前编排模型相同将自动顺延。": "O Executor do Orchestrator sincroniza globalmente com o Antigravity no computador e usa o próximo modelo automaticamente se coincidir com o planejador.",
+    "图片上传失败": "Falha ao enviar imagem",
+    "命令运行中": "Cmd ativo",
+    "Gemini API 密钥": "Chave da API Gemini",
+    "Gemini API 密钥请求失败": "Falha na solicitação da chave da API Gemini",
+    "上传": "Enviar",
+    "上传本地 Skill 到云端": "Enviar Skill local para a nuvem",
+    "上传远程技能失败:": "Falha ao enviar skill remoto:",
+    "上传远程技能失败: ": "Falha ao enviar skill remoto: ",
+    "不可用": "Indisponível",
+    "个人 Gemini API Key 调用失败，请检查密钥有效性与计费配额。": "Falha na chamada com a chave pessoal da API Gemini. Verifique a validade da chave e a cota de faturamento.",
+    "个人账号可将本机对话与提交信息路由至 Gemini Developer API，保存后需重启 Antigravity 生效；密钥直传本机服务，网关不落盘。": "Contas pessoais podem rotear conversas e commits pela Gemini Developer API. Reinicie o Antigravity após salvar; a chave vai direto ao serviço local e não é gravada pelo gateway.",
+    "临时切换其他模型分组或启用个人 Gemini API Key": "Troque temporariamente para outro grupo de modelos ou ative uma chave pessoal da API Gemini",
+    "云端会话管理": "Conversas na nuvem",
+    "云端默认插件": "Plugin padrão na nuvem",
+    "保存密钥": "Salvar chave",
+    "保存当前画面为图片": "Salvar visualização atual como imagem",
+    "分叉自": "Ramificado de",
+    "分叉自原会话": "Ramificado da conversa original",
+    "前往「设置 → Gemini API 密钥」检查或重新填写个人密钥": "Acesse Configurações → Chave da API Gemini para verificar ou reinserir sua chave pessoal",
+    "前往额度面板查看 5 小时窗口重置倒计时": "Abra o painel de Cota para ver a contagem regressiva da janela de 5 horas",
+    "取消默认": "Remover padrão",
+    "只读": "Somente leitura",
+    "将当前远程会话移入其他项目、新建项目或退回独立会话": "Mova a sessão remota atual para outro projeto, crie um novo ou volte para avulsa",
+    "已上传技能到云端": "Skill enviado para a nuvem",
+    "已保存 Gemini API 密钥，请重启 Antigravity 生效": "Chave da API Gemini salva. Reinicie o Antigravity para aplicar.",
+    "已保存浏览器图片": "Imagem do navegador salva",
+    "已引用文档到输入框": "Arquivo citado na caixa de entrada",
+    "已引用选区到输入框": "Seleção citada na caixa de entrada",
+    "已更新默认远程插件": "Plugin remoto padrão atualizado",
+    "已清除 Gemini API 密钥": "Chave da API Gemini removida",
+    "已移动到目标项目": "Movido para o projeto de destino",
+    "已移回独立会话": "Movido de volta para conversa avulsa",
+    "已触发立即执行，正在启动…": "Execução imediata acionada, iniciando…",
+    "已达 5 小时滚动使用上限": "Limite móvel de 5 horas atingido",
+    "已配置": "Configurado",
+    "引用到对话": "Adicionar ao chat",
+    "引用选区或文档到对话": "Adicionar seleção ou arquivo ao chat",
+    "当前宿主机未启用云端 Skill 上传": "O envio de Skills na nuvem não está ativo neste host",
+    "当前宿主机未启用云端插件管理": "O gerenciamento de plugins na nuvem não está ativo neste host",
+    "当前宿主机未启用云端项目移动能力": "A movimentação de projetos na nuvem não está ativa neste host",
+    "当前模型组已触及 5 小时滚动额度上限，等待窗口重置或切换其他可用模型即可继续。": "Este grupo de modelos atingiu o limite móvel de 5 horas. Aguarde a redefinição ou troque para outro modelo disponível.",
+    "承接自": "Continuado de",
+    "插件 Hooks (只读)": "Hooks de Plugins (Somente leitura)",
+    "搜索设置项…": "Pesquisar configurações…",
+    "暂无可保存的浏览器画面": "Nenhum quadro do navegador disponível para salvar",
+    "更新 Gemini API 密钥失败:": "Falha ao atualizar chave da API Gemini:",
+    "更新 Gemini API 密钥失败: ": "Falha ao atualizar chave da API Gemini: ",
+    "更新远程插件失败:": "Falha ao atualizar plugin remoto:",
+    "更新远程插件失败: ": "Falha ao atualizar plugin remoto: ",
+    "未配置": "Não configurado",
+    "检查中": "Verificando",
+    "检查全局、工作区及 Agent Plugins 1.1.0 插件内置 hooks.json（插件钩子仅只读）。自 Antigravity 2.39 起，用户与工作区 PreToolUse 钩子异常默认放行（Fail-Open），凭据参数已自动脱敏。": "Inspecione hooks.json globais, do workspace e de Agent Plugins 1.1.0 (plugins são somente leitura). Desde o Antigravity 2.39, falhas de PreToolUse usam Fail-Open por padrão e credenciais são ocultadas.",
+    "正在启动": "Iniciando",
+    "沙箱内自动运行命令，敏感操作前询问": "Executa comandos no sandbox automaticamente; pergunta antes de ações sensíveis",
+    "点击可快速返回原会话": "Toque para voltar rapidamente à conversa original",
+    "确认对应 Google AI Studio 项目的计费与配额状态正常": "Confirme se o faturamento e a cota do projeto Google AI Studio estão ativos",
+    "移动": "Mover",
+    "移动到云端项目": "Mover para projeto na nuvem",
+    "移动到项目": "Mover para projeto",
+    "移动到项目失败:": "Falha ao mover para projeto:",
+    "移动到项目失败: ": "Falha ao mover para projeto: ",
+    "粘贴个人 Gemini API Key（留空保存可清除）": "Cole a chave pessoal da API Gemini (salve vazio para limpar)",
+    "设为默认": "Definir padrão",
+    "请求审批": "Solicitar revisão",
+    "请求审批 (沙箱)": "Solicitar revisão (Sandbox)",
+    "输入目标云端项目 ID（留空则移回独立会话，输入 new:<项目名> 可新建项目）：": "Digite o ID do projeto na nuvem (vazio para avulsa, ou new:<nome> para criar):",
+    "返回原会话": "Conversa original",
+    "外部推送渠道": "Canais de Push Externos",
+    "外部推送渠道（网关持久化 0600）": "Canais de Push Externos (Salvo no Gateway 0600)",
+    "添加外部推送渠道": "Adicionar Canal de Push Externo",
+    "编辑推送渠道": "Editar Canal de Push",
+    "暂未配置外部推送渠道": "Nenhum canal de push externo configurado",
+    "支持 Bark、飞书、钉钉、Telegram 与通用 Webhook，配置以 0600 权限保存于本机网关": "Compatível com Bark, Feishu / Lark, DingTalk, Telegram e Webhook genérico; configurações salvas no gateway local com permissão 0600",
+    "凭据以 0600 权限保存在本机网关，界面仅展示脱敏摘要；编辑时留空密钥字段将自动保留原凭据。": "As credenciais ficam salvas no gateway local com permissão 0600 e aparecem mascaradas aqui; deixe os campos de chave em branco ao editar para manter as credenciais atuais.",
+    "飞书": "Feishu / Lark",
+    "钉钉": "DingTalk",
+    "通用 Webhook": "Webhook Genérico",
+    "渠道名称": "Nome do Canal",
+    "推送地址": "URL de Push",
+    "加密密钥": "Chave de Criptografia",
+    "加签密钥": "Segredo de Assinatura",
+    "签名密钥": "Chave de Assinatura",
+    "通知分组": "Grupo de Notificações",
+    "通知语言": "Idioma das Notificações",
+    "状态图标": "Ícones de Status",
+    "自定义图标地址": "URL de Ícone Personalizado",
+    "审批自动撤回": "Auto-recolher Aprovações",
+    "电脑处理后自动清除过期横幅": "Remover automaticamente banners antigos após tratar no computador",
+    "点击跳转": "Ação ao Tocar",
+    "Web 基址": "URL Base Web",
+    "订阅事件过滤": "Filtro de Eventos Assinados",
+    "发送测试推送": "Enviar Push de Teste",
+    "保存渠道": "Salvar Canal",
+    "环境变量": "Env",
+    "自动撤回": "Auto-recolher",
+    "已加签": "Assinado",
+    "Web 跳转": "Link Web",
+    "内置 4 色（可自定义覆写）": "4 cores integradas (personalizável)",
+    "跟随网关默认": "Padrão do Gateway",
+    "自动适配": "Automático",
+    "原生 App (antigravity://)": "App Nativo (antigravity://)",
+    "Web 控制台": "Console Web",
+    "不跳转": "Não Redirecionar",
+    "审批 / 提问": "Aprovação / Pergunta",
+    "方案确认": "Confirmação de Plano",
+    "完成 / 失败": "Concluído / Falhou",
+    "任务卡死": "Tarefa Travada",
+    "座舱离线": "Cockpit Offline",
+    "全部事件": "Todos os Eventos",
+    "已配置（留空不变）": "Configurado (deixe em branco para manter)",
+    "清除已存密钥": "Limpar chave salva",
+    "可选，32 字节 AES-256-GCM 密钥": "Opcional, chave AES-256-GCM de 32 bytes",
+    "可选，填写后支持卡片按钮直达 /#c=<id>": "Opcional; ativa botões do cartão com acesso direto a /#c=<id>",
+    "可选，留空默认使用内置 4 色状态图标": "Opcional; deixe em branco para usar os 4 ícones de status integrados",
+    "确定删除该推送渠道吗？": "Excluir este canal de push?",
+    "请填写渠道名称": "Preencha o nome do canal",
+    "请填写有效的推送地址": "Preencha uma URL de push válida",
+    "请填写 Bot Token 与 Chat ID": "Preencha o Bot Token e o Chat ID",
+    "保存成功": "Salvo com sucesso",
+    "删除失败": "Falha ao excluir",
+    "环境变量渠道不可在界面删除，可点击测试验证连通性": "Canais via variável de ambiente não podem ser excluídos na interface; clique em Testar para verificar a conexão",
+    "测试推送已发送": "Push de teste enviado",
+    "推送渠道同步失败": "Falha ao sincronizar canais de push",
+    "撤回或编辑重发": "Reverter ou editar e reenviar",
+    "原提问内容（可直接编辑并重发）": "Mensagem original (edite para reenviar)",
+    "已修改": "Editado",
+    "修改后将撤回此轮并直接重发；不改则撤回至输入框": "Edite para reverter e reenviar na hora; sem alterações, restaura na caixa de entrada",
+    "原消息含图片或附件，撤回并重发仅发送文本": "A mensagem original contém imagens ou anexos; editar e reenviar envia apenas o texto",
+    "将回滚到此轮回复之前": "Reverterá para antes desta resposta",
+    "撤回并重发": "Reverter e reenviar",
+    "正在撤回并重发…": "Revertendo e reenviando…",
+    "已撤回并重发": "Revertido e reenviado",
+    "已撤回但重发失败，新内容已保留在输入框": "Revertido, mas o reenvio falhou; o texto editado foi mantido na caixa de entrada",
+    "点击切换显示币种": "Clique para alterar a moeda exibida",
+    "跟随语言": "Seguir idioma"
   },
   "rules": [
     [
@@ -2947,12 +3120,24 @@
       "Carregar $1 etapas anteriores"
     ],
     [
+      "^1\\s*个附件$",
+      "1 anexo"
+    ],
+    [
       "^(\\d+)\\s*个附件$",
       "$1 anexos"
     ],
     [
+      "^1\\s*张图片$",
+      "1 imagem"
+    ],
+    [
       "^(\\d+)\\s*张图片$",
       "$1 imagens"
+    ],
+    [
+      "^1\\s*个文件$",
+      "1 arquivo"
     ],
     [
       "^(\\d+)\\s*个文件$",
@@ -2991,6 +3176,10 @@
       "$1 tarefas rodando em segundo plano ($2 daemons)"
     ],
     [
+      "^1\\s*个后台任务运行中$",
+      "1 tarefa em segundo plano"
+    ],
+    [
       "^(\\d+)\\s*个后台任务运行中$",
       "$1 tarefas rodando em segundo plano"
     ],
@@ -3019,12 +3208,24 @@
       "$1 Workspaces"
     ],
     [
+      "^1\\s*个产物$",
+      "1 artefato"
+    ],
+    [
       "^(\\d+)\\s*个产物$",
       "$1 artefatos"
     ],
     [
+      "^1\\s*个文件变更$",
+      "1 arquivo alterado"
+    ],
+    [
       "^(\\d+)\\s*个文件变更$",
       "$1 arquivos alterados"
+    ],
+    [
+      "^1\\s*轮交互$",
+      "1 turno"
     ],
     [
       "^(\\d+)\\s*轮交互$",
@@ -3207,6 +3408,10 @@
       "$1 conversas"
     ],
     [
+      "^1\\s*步$",
+      "1 etapa"
+    ],
+    [
       "^(\\d+)\\s*步$",
       "$1 etapas"
     ],
@@ -3229,6 +3434,10 @@
     [
       "^查看\\s*Python\\s*编排脚本\\s*\\((\\d+)\\s*行\\)$",
       "Ver script de orquestração Python ($1 linhas)"
+    ],
+    [
+      "^需要确认规格\\s*\\(1\\s*个问题\\)$",
+      "Esclarecimento (1 pergunta)"
     ],
     [
       "^需要确认规格\\s*\\((\\d+)\\s*个问题\\)$",
@@ -3363,6 +3572,10 @@
       "Predefinições de permissão do Agent (aplicadas no próximo turno)"
     ],
     [
+      "^1\\s*个工具$",
+      "1 ferramenta"
+    ],
+    [
       "^(\\d+)\\s*个工具$",
       "$1 ferramentas"
     ],
@@ -3453,6 +3666,10 @@
     [
       "^动态:\\s*(.+)$",
       "Atividade: $1"
+    ],
+    [
+      "^1\\s*次协作交流$",
+      "1 interação"
     ],
     [
       "^(\\d+)\\s*次协作交流$",
@@ -3659,6 +3876,10 @@
       "[$1 img · $2 arquivos]"
     ],
     [
+      "^1 条消息$",
+      "1 msg"
+    ],
+    [
       "^(\\d+) 条消息$",
       "$1 msg"
     ],
@@ -3673,6 +3894,10 @@
     [
       "^(\\d+) 节点 · (\\d+) 链路$",
       "$1 nós · $2 conexões"
+    ],
+    [
+      "^1 次协作$",
+      "1 interação"
     ],
     [
       "^(\\d+) 次协作$",
@@ -3703,12 +3928,36 @@
       "Carregar mais conversas arquivadas ($1/$2)"
     ],
     [
+      "^展开其余\\s*1\\s*个会话$",
+      "Mostrar mais 1 conversa"
+    ],
+    [
       "^展开其余\\s*(\\d+)\\s*个会话$",
       "Mostrar mais $1 conversas"
     ],
     [
       "^缓存命中率\\s+(\\d+%)$",
       "Taxa de acerto de cache $1"
+    ],
+    [
+      "^(\\d+)\\s*MB(\\s*\\((?:LAN|Relay)\\))?$",
+      "$1 MB$2"
+    ],
+    [
+      "^(\\d+)\\s*GB(\\s*\\((?:LAN|Relay)\\))?$",
+      "$1 GB$2"
+    ],
+    [
+      "^来自\\s+(.+)\\s+的草稿更新$",
+      "Rascunho atualizado de $1"
+    ],
+    [
+      "^文件大小（(\\d+)\\s*MB）超过当前在线预览上限（(\\d+)\\s*MB），已禁止在线预览，请直接下载查看。$",
+      "O tamanho do arquivo ($1 MB) excede o limite de prévia online ($2 MB). A prévia foi desativada; baixe o arquivo para visualizar."
+    ],
+    [
+      "^直接下载原文件\\s*\\((\\d+)\\s*MB\\)$",
+      "Baixar arquivo original ($1 MB)"
     ]
   ]
 }

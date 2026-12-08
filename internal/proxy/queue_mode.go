@@ -1007,11 +1007,12 @@ func parseAttachmentLineMeta(line string) (category, displayName, canonicalBase 
 }
 
 type mergedAttachmentTagSpec struct {
-	img string
-	vid string
-	aud string
-	doc string
-	sep string
+	img    string
+	vid    string
+	aud    string
+	doc    string
+	sep    string
+	numSep string
 }
 
 func mergedAttachmentTagsForLang(lang string) mergedAttachmentTagSpec {
@@ -1031,25 +1032,31 @@ func mergedAttachmentTagsForLang(lang string) mergedAttachmentTagSpec {
 	case i18n.LangPtBR:
 		return mergedAttachmentTagSpec{img: "Imagem", vid: "Vídeo", aud: "Áudio", doc: "Documento", sep: ", "}
 	case i18n.LangRu:
-		return mergedAttachmentTagSpec{img: "Изображение", vid: "Видео", aud: "Аудио", doc: "Документ", sep: ", "}
+		return mergedAttachmentTagSpec{img: "Изображение", vid: "Видео", aud: "Аудио", doc: "Документ", sep: ", ", numSep: " "}
 	case i18n.LangEs:
-		return mergedAttachmentTagSpec{img: "Imagen", vid: "Video", aud: "Audio", doc: "Documento", sep: ", "}
+		return mergedAttachmentTagSpec{img: "Imagen", vid: "Video", aud: "Audio", doc: "Documento", sep: ", ", numSep: " "}
 	case i18n.LangDe:
-		return mergedAttachmentTagSpec{img: "Bild", vid: "Video", aud: "Audio", doc: "Dokument", sep: ", "}
+		return mergedAttachmentTagSpec{img: "Bild", vid: "Video", aud: "Audio", doc: "Dokument", sep: ", ", numSep: " "}
+	case i18n.LangFr:
+		return mergedAttachmentTagSpec{img: "Image", vid: "Vidéo", aud: "Audio", doc: "Document", sep: ", ", numSep: " "}
+	case i18n.LangId:
+		return mergedAttachmentTagSpec{img: "Gambar", vid: "Video", aud: "Audio", doc: "Dokumen", sep: ", ", numSep: " "}
+	case i18n.LangTh:
+		return mergedAttachmentTagSpec{img: "รูปภาพ", vid: "วิดีโอ", aud: "เสียง", doc: "เอกสาร", sep: ", ", numSep: " "}
 	default:
 		return mergedAttachmentTagSpec{img: "图片", vid: "视频", aud: "音频", doc: "文档", sep: "、"}
 	}
 }
 
-func formatCompactNumberedSeries(noun, sep string, nums []int) string {
+func formatCompactNumberedSeries(noun, sep, numSep string, nums []int) string {
 	if len(nums) == 0 {
 		return ""
 	}
 	if len(nums) == 1 {
-		return fmt.Sprintf("%s%d", noun, nums[0])
+		return fmt.Sprintf("%s%s%d", noun, numSep, nums[0])
 	}
 	if len(nums) == 2 {
-		return fmt.Sprintf("%s%d%s%s%d", noun, nums[0], sep, noun, nums[1])
+		return fmt.Sprintf("%s%s%d%s%s%s%d", noun, numSep, nums[0], sep, noun, numSep, nums[1])
 	}
 	contiguous := true
 	for i := 1; i < len(nums); i++ {
@@ -1059,11 +1066,11 @@ func formatCompactNumberedSeries(noun, sep string, nums []int) string {
 		}
 	}
 	if contiguous {
-		return fmt.Sprintf("%s%d-%d", noun, nums[0], nums[len(nums)-1])
+		return fmt.Sprintf("%s%s%d-%d", noun, numSep, nums[0], nums[len(nums)-1])
 	}
 	parts := make([]string, len(nums))
 	for i, n := range nums {
-		parts[i] = fmt.Sprintf("%s%d", noun, n)
+		parts[i] = fmt.Sprintf("%s%s%d", noun, numSep, n)
 	}
 	return strings.Join(parts, sep)
 }
@@ -1200,23 +1207,23 @@ func buildMergedDispatchPayload(entries []managedQueueEntry) (map[string]interfa
 				nextImgIdx++
 			case "video":
 				if dispName != "" {
-					namedTags = append(namedTags, fmt.Sprintf("%s%d: %s", tagSpec.vid, nextVidIdx, dispName))
+					namedTags = append(namedTags, fmt.Sprintf("%s%s%d: %s", tagSpec.vid, tagSpec.numSep, nextVidIdx, dispName))
 				} else {
-					namedTags = append(namedTags, fmt.Sprintf("%s%d", tagSpec.vid, nextVidIdx))
+					namedTags = append(namedTags, fmt.Sprintf("%s%s%d", tagSpec.vid, tagSpec.numSep, nextVidIdx))
 				}
 				nextVidIdx++
 			case "audio":
 				if dispName != "" {
-					namedTags = append(namedTags, fmt.Sprintf("%s%d: %s", tagSpec.aud, nextAudIdx, dispName))
+					namedTags = append(namedTags, fmt.Sprintf("%s%s%d: %s", tagSpec.aud, tagSpec.numSep, nextAudIdx, dispName))
 				} else {
-					namedTags = append(namedTags, fmt.Sprintf("%s%d", tagSpec.aud, nextAudIdx))
+					namedTags = append(namedTags, fmt.Sprintf("%s%s%d", tagSpec.aud, tagSpec.numSep, nextAudIdx))
 				}
 				nextAudIdx++
 			default:
 				if dispName != "" {
-					namedTags = append(namedTags, fmt.Sprintf("%s%d: %s", tagSpec.doc, nextDocIdx, dispName))
+					namedTags = append(namedTags, fmt.Sprintf("%s%s%d: %s", tagSpec.doc, tagSpec.numSep, nextDocIdx, dispName))
 				} else {
-					namedTags = append(namedTags, fmt.Sprintf("%s%d", tagSpec.doc, nextDocIdx))
+					namedTags = append(namedTags, fmt.Sprintf("%s%s%d", tagSpec.doc, tagSpec.numSep, nextDocIdx))
 				}
 				nextDocIdx++
 			}
@@ -1248,23 +1255,23 @@ func buildMergedDispatchPayload(entries []managedQueueEntry) (map[string]interfa
 					nextImgIdx++
 				case "video":
 					if dispName != "" {
-						namedTags = append(namedTags, fmt.Sprintf("%s%d: %s", tagSpec.vid, nextVidIdx, dispName))
+						namedTags = append(namedTags, fmt.Sprintf("%s%s%d: %s", tagSpec.vid, tagSpec.numSep, nextVidIdx, dispName))
 					} else {
-						namedTags = append(namedTags, fmt.Sprintf("%s%d", tagSpec.vid, nextVidIdx))
+						namedTags = append(namedTags, fmt.Sprintf("%s%s%d", tagSpec.vid, tagSpec.numSep, nextVidIdx))
 					}
 					nextVidIdx++
 				case "audio":
 					if dispName != "" {
-						namedTags = append(namedTags, fmt.Sprintf("%s%d: %s", tagSpec.aud, nextAudIdx, dispName))
+						namedTags = append(namedTags, fmt.Sprintf("%s%s%d: %s", tagSpec.aud, tagSpec.numSep, nextAudIdx, dispName))
 					} else {
-						namedTags = append(namedTags, fmt.Sprintf("%s%d", tagSpec.aud, nextAudIdx))
+						namedTags = append(namedTags, fmt.Sprintf("%s%s%d", tagSpec.aud, tagSpec.numSep, nextAudIdx))
 					}
 					nextAudIdx++
 				default:
 					if dispName != "" {
-						namedTags = append(namedTags, fmt.Sprintf("%s%d: %s", tagSpec.doc, nextDocIdx, dispName))
+						namedTags = append(namedTags, fmt.Sprintf("%s%s%d: %s", tagSpec.doc, tagSpec.numSep, nextDocIdx, dispName))
 					} else {
-						namedTags = append(namedTags, fmt.Sprintf("%s%d", tagSpec.doc, nextDocIdx))
+						namedTags = append(namedTags, fmt.Sprintf("%s%s%d", tagSpec.doc, tagSpec.numSep, nextDocIdx))
 					}
 					nextDocIdx++
 				}
@@ -1272,7 +1279,7 @@ func buildMergedDispatchPayload(entries []managedQueueEntry) (map[string]interfa
 		}
 
 		var badgeParts []string
-		if imgPart := formatCompactNumberedSeries(tagSpec.img, tagSpec.sep, imgNums); imgPart != "" {
+		if imgPart := formatCompactNumberedSeries(tagSpec.img, tagSpec.sep, tagSpec.numSep, imgNums); imgPart != "" {
 			badgeParts = append(badgeParts, imgPart)
 		}
 		badgeParts = append(badgeParts, namedTags...)
@@ -1429,14 +1436,14 @@ func (p *Proxy) HandleQueueModeDispatch(w http.ResponseWriter, r *http.Request) 
 	ClearPendingMessagesCache(cid)
 	p.notifyStreamTouch(cid)
 
-	go func() {
+	safeGo("queue.dispatchManual", func() {
 		defer func() {
 			queueCoordMu.Lock()
 			delete(dispatchingCascades, cid)
 			queueCoordMu.Unlock()
 		}()
 		p.dispatchEntriesToUpstream(cid, popped, payloadMap, targetModel, scope)
-	}()
+	})
 
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	_ = json.NewEncoder(w).Encode(map[string]any{
@@ -1502,7 +1509,10 @@ func (p *Proxy) TryDispatchManagedQueueAsync(cascadeID string, knownDetails *Tra
 	dispatchingCascades[cid] = true
 	queueCoordMu.Unlock()
 
-	go p.runManagedQueueDispatch(cid, knownDetails == nil)
+	verifyStatus := knownDetails == nil
+	safeGo("queue.dispatchAuto", func() {
+		p.runManagedQueueDispatch(cid, verifyStatus)
+	})
 }
 
 func (p *Proxy) runManagedQueueDispatch(cascadeID string, verifyStatus bool) {
@@ -1790,7 +1800,7 @@ func (p *Proxy) ensureManagedQueueWatcherStarted() {
 	}
 	p.queueWatcherOnce.Do(func() {
 		stopCh := p.queueStopCh
-		go func() {
+		safeGo("queue.managedWatcher", func() {
 			ticker := time.NewTicker(2 * time.Second)
 			defer ticker.Stop()
 			for {
@@ -1821,6 +1831,6 @@ func (p *Proxy) ensureManagedQueueWatcherStarted() {
 					p.TryDispatchManagedQueueAsync(cid, nil)
 				}
 			}
-		}()
+		})
 	})
 }

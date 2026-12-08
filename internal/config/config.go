@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"antigravity-mobile/internal/securefile"
 )
 
 // DefaultAntigravityIcon is the public URL for the Antigravity icon in this repository.
@@ -25,6 +27,7 @@ type NotificationConfig struct {
 	// APNs (iOS Native Push & Live Activity) fields
 	APNSEnabled             bool
 	APNSRelayURL            string // Stateless APNs relay endpoint (defaults to DefaultAPNSRelayURL)
+	APNSRelayAuthToken      string // Optional Bearer token for self-hosted/private APNs relay Workers (APNS_RELAY_AUTH_TOKEN)
 	LiveActivityPushEnabled bool   // Enable remote Dynamic Island / Live Activity updates via APNs
 	PushStorePath           string // Persisted push token store path (defaults to ~/.multigravity/push_devices.json)
 	PushRedact              bool   // Strip session titles, commands, paths, and text previews from outgoing push relays
@@ -34,6 +37,27 @@ type NotificationConfig struct {
 	FCMServerKey   string // Legacy FCM Server Key
 	FCMDeviceToken string // Android device registration token
 	FCMEndpoint    string // Custom FCM endpoint (defaults to https://fcm.googleapis.com/fcm/send)
+
+	// External Push Channels (Bark / Feishu / DingTalk / Telegram / Generic Webhook)
+	PushChannelsPath string // Persisted external push channel store path (defaults to ~/.multigravity/push_channels.json)
+	PushWebBaseURL   string // Optional explicit Web console base URL for push click buttons (MGY_PUSH_WEB_URL)
+}
+
+// EnvPushChannel holds an optional external push channel parsed from environment variables.
+// All environment channels are default-OFF unless their required endpoint/token env vars are set.
+type EnvPushChannel struct {
+	ID            string
+	Type          string // "bark" | "feishu" | "dingtalk" | "telegram" | "webhook"
+	Name          string
+	URL           string
+	Secret        string
+	BotToken      string
+	ChatID        string
+	EncryptionKey string
+	Group         string
+	IconURL       string
+	AutoRecall    *bool
+	WebBaseURL    string
 }
 
 // GetDataDir returns the active configuration and data directory (~/.multigravity or MULTIGRAVITY_DATA_DIR).
@@ -48,53 +72,105 @@ func GetDataDir() string {
 	return filepath.Join(home, ".multigravity")
 }
 
-// LoadDotEnv searches for a .env file in standard locations
-// (explicit env, CWD, ~/.multigravity/.env, binary directory)
-// and populates environment variables that are not already set.
+// LoadDotEnv searches for a .env file in trusted locations
+// (explicit paths..., MULTIGRAVITY_ENV, optional CWD ./.env only when MULTIGRAVITY_LOAD_CWD_ENV=1|true,
+// and ~/.multigravity/.env) and populates environment variables that are not already set.
 func LoadDotEnv(paths ...string) {
-	searchPaths := make([]string, 0, len(paths)+8)
+	searchPaths := make([]string, 0, len(paths)+4)
 	searchPaths = append(searchPaths, paths...)
 
-	if custom := os.Getenv("MULTIGRAVITY_ENV"); custom != "" {
+	if custom := strings.TrimSpace(os.Getenv("MULTIGRAVITY_ENV")); custom != "" {
 		searchPaths = append(searchPaths, custom)
 	}
 
-	// 1. Current directory and parent (for local development)
-	searchPaths = append(searchPaths, ".env", "../.env")
-
-	// 2. Global user directory (~/.multigravity/.env)
-	if home, err := os.UserHomeDir(); err == nil {
-		searchPaths = append(searchPaths, filepath.Join(home, ".multigravity", ".env"))
+	// Only load CWD ./.env when explicitly opted in via MULTIGRAVITY_LOAD_CWD_ENV=1|true (never ../.env).
+	cwdOptIn := strings.ToLower(strings.TrimSpace(os.Getenv("MULTIGRAVITY_LOAD_CWD_ENV")))
+	if cwdOptIn == "1" || cwdOptIn == "true" {
+		searchPaths = append(searchPaths, ".env")
 	}
 
-	// 3. Executable directory and parent
-	if execPath, err := os.Executable(); err == nil {
-		searchPaths = append(searchPaths, filepath.Join(filepath.Dir(execPath), ".env"))
-		searchPaths = append(searchPaths, filepath.Join(filepath.Dir(execPath), "..", ".env"))
+	// Global user data directory (~/.multigravity/.env or MULTIGRAVITY_DATA_DIR/.env)
+	if dataDir := strings.TrimSpace(GetDataDir()); dataDir != "" {
+		searchPaths = append(searchPaths, filepath.Join(dataDir, ".env"))
 	}
 
 	for _, p := range searchPaths {
+		p = strings.TrimSpace(p)
 		if p == "" {
 			continue
 		}
-		if fi, err := os.Stat(p); err == nil && !fi.IsDir() {
+		if fi, err := os.Lstat(p); err == nil && !fi.IsDir() && fi.Mode()&os.ModeSymlink == 0 {
 			parseEnvFile(p)
 		}
 	}
 }
 
+func resolveParentPath(absPath string) string {
+	dir := filepath.Dir(absPath)
+	if evalDir, err := filepath.EvalSymlinks(dir); err == nil {
+		return filepath.Join(filepath.Clean(evalDir), filepath.Base(absPath))
+	}
+	return absPath
+}
+
+func isWithinDir(dir, target string) bool {
+	rel, err := filepath.Rel(dir, target)
+	if err != nil {
+		return false
+	}
+	return rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+func shouldChmodEnvFile(filename string) bool {
+	absFile, err := filepath.Abs(filename)
+	if err != nil {
+		return false
+	}
+	absFile = filepath.Clean(absFile)
+	evalFile := resolveParentPath(absFile)
+
+	if custom := strings.TrimSpace(os.Getenv("MULTIGRAVITY_ENV")); custom != "" {
+		if absCustom, err := filepath.Abs(custom); err == nil {
+			absCustom = filepath.Clean(absCustom)
+			if absFile == absCustom || evalFile == resolveParentPath(absCustom) {
+				return true
+			}
+		}
+	}
+
+	if dataDir := strings.TrimSpace(GetDataDir()); dataDir != "" {
+		if absDataDir, err := filepath.Abs(dataDir); err == nil {
+			absDataDir = filepath.Clean(absDataDir)
+			if isWithinDir(absDataDir, absFile) {
+				return true
+			}
+			if evalDataDir, err := filepath.EvalSymlinks(absDataDir); err == nil {
+				if isWithinDir(filepath.Clean(evalDataDir), evalFile) {
+					return true
+				}
+			}
+		}
+	}
+
+	return false
+}
+
 func parseEnvFile(filename string) {
+	lfi, err := os.Lstat(filename)
+	if err != nil || lfi.IsDir() || lfi.Mode()&os.ModeSymlink != 0 {
+		return
+	}
+
 	file, err := os.Open(filename)
 	if err != nil {
 		return
 	}
 	defer file.Close()
 
-	// SEC: Enforce restrictive permissions on .env files if they contain sensitive secrets
-	if fi, err := file.Stat(); err == nil {
-		if fi.Mode().Perm()&0077 != 0 {
-			_ = os.Chmod(filename, 0600)
-		}
+	// SEC: Enforce restrictive permissions only on managed .env files (under GetDataDir()
+	// or explicit MULTIGRAVITY_ENV), never silently chmodding unrelated workspace .env files.
+	if lfi.Mode().Perm()&0077 != 0 && shouldChmodEnvFile(filename) {
+		_ = securefile.Restrict(filename)
 	}
 
 	scanner := bufio.NewScanner(file)
@@ -165,6 +241,7 @@ func GetNotificationConfig() NotificationConfig {
 	if apnsRelayURL == "" {
 		apnsRelayURL = DefaultAPNSRelayURL
 	}
+	apnsRelayAuthToken := strings.TrimSpace(os.Getenv("APNS_RELAY_AUTH_TOKEN"))
 	apnsEnabled := true
 	if v := strings.TrimSpace(os.Getenv("APNS_ENABLED")); v != "" {
 		vLower := strings.ToLower(v)
@@ -185,6 +262,12 @@ func GetNotificationConfig() NotificationConfig {
 		pushStorePath = filepath.Join(GetDataDir(), "push_devices.json")
 	}
 
+	pushChannelsPath := strings.TrimSpace(os.Getenv("MULTIGRAVITY_PUSH_CHANNELS_PATH"))
+	if pushChannelsPath == "" {
+		pushChannelsPath = filepath.Join(GetDataDir(), "push_channels.json")
+	}
+	pushWebBaseURL := strings.TrimRight(strings.TrimSpace(os.Getenv("MGY_PUSH_WEB_URL")), "/")
+
 	pushRedact := envBoolAny("MGY_PUSH_REDACT", "PUSH_REDACT", "APNS_REDACT")
 
 	return NotificationConfig{
@@ -195,6 +278,7 @@ func GetNotificationConfig() NotificationConfig {
 		SoundComplete:           soundComplete,
 		APNSEnabled:             apnsEnabled,
 		APNSRelayURL:            apnsRelayURL,
+		APNSRelayAuthToken:      apnsRelayAuthToken,
 		LiveActivityPushEnabled: liveActivityPushEnabled,
 		PushStorePath:           pushStorePath,
 		PushRedact:              pushRedact,
@@ -202,7 +286,100 @@ func GetNotificationConfig() NotificationConfig {
 		FCMServerKey:            fcmServerKey,
 		FCMDeviceToken:          fcmDeviceToken,
 		FCMEndpoint:             fcmEndpoint,
+		PushChannelsPath:        pushChannelsPath,
+		PushWebBaseURL:          pushWebBaseURL,
 	}
+}
+
+// GetEnvPushChannels parses optional external push channels from environment variables.
+// Every channel is default-OFF when its primary URL or token env vars are unset.
+func GetEnvPushChannels() []EnvPushChannel {
+	var channels []EnvPushChannel
+	sharedWebURL := strings.TrimRight(strings.TrimSpace(os.Getenv("MGY_PUSH_WEB_URL")), "/")
+	defaultGroup := strings.TrimSpace(os.Getenv("NOTIFICATION_GROUP"))
+	if defaultGroup == "" {
+		defaultGroup = "Antigravity"
+	}
+
+	if barkURL := strings.TrimSpace(os.Getenv("BARK_URL")); barkURL != "" {
+		group := strings.TrimSpace(os.Getenv("BARK_GROUP"))
+		if group == "" {
+			group = defaultGroup
+		}
+		webURL := strings.TrimRight(strings.TrimSpace(os.Getenv("BARK_WEB_URL")), "/")
+		if webURL == "" {
+			webURL = sharedWebURL
+		}
+		autoRecall := true
+		if raw := strings.ToLower(strings.TrimSpace(os.Getenv("BARK_AUTO_RECALL"))); raw != "" {
+			switch raw {
+			case "0", "false", "no", "off":
+				autoRecall = false
+			case "1", "true", "yes", "on":
+				autoRecall = true
+			}
+		}
+		channels = append(channels, EnvPushChannel{
+			ID:            "env-bark",
+			Type:          "bark",
+			Name:          "Bark (ENV)",
+			URL:           barkURL,
+			EncryptionKey: strings.TrimSpace(os.Getenv("BARK_ENC_KEY")),
+			Group:         group,
+			IconURL:       strings.TrimSpace(os.Getenv("BARK_ICON")),
+			AutoRecall:    &autoRecall,
+			WebBaseURL:    webURL,
+		})
+	}
+
+	if feishuURL := strings.TrimSpace(os.Getenv("FEISHU_WEBHOOK_URL")); feishuURL != "" {
+		channels = append(channels, EnvPushChannel{
+			ID:         "env-feishu",
+			Type:       "feishu",
+			Name:       "Feishu (ENV)",
+			URL:        feishuURL,
+			Secret:     strings.TrimSpace(os.Getenv("FEISHU_WEBHOOK_SECRET")),
+			WebBaseURL: sharedWebURL,
+		})
+	}
+
+	if dingURL := strings.TrimSpace(os.Getenv("DINGTALK_WEBHOOK_URL")); dingURL != "" {
+		channels = append(channels, EnvPushChannel{
+			ID:         "env-dingtalk",
+			Type:       "dingtalk",
+			Name:       "DingTalk (ENV)",
+			URL:        dingURL,
+			Secret:     strings.TrimSpace(os.Getenv("DINGTALK_WEBHOOK_SECRET")),
+			WebBaseURL: sharedWebURL,
+		})
+	}
+
+	tgToken := strings.TrimSpace(os.Getenv("TELEGRAM_BOT_TOKEN"))
+	tgChatID := strings.TrimSpace(os.Getenv("TELEGRAM_CHAT_ID"))
+	if tgToken != "" && tgChatID != "" {
+		channels = append(channels, EnvPushChannel{
+			ID:         "env-telegram",
+			Type:       "telegram",
+			Name:       "Telegram (ENV)",
+			URL:        strings.TrimRight(strings.TrimSpace(os.Getenv("TELEGRAM_API_BASE")), "/"),
+			BotToken:   tgToken,
+			ChatID:     tgChatID,
+			WebBaseURL: sharedWebURL,
+		})
+	}
+
+	if webhookURL := strings.TrimSpace(os.Getenv("WEBHOOK_URL")); webhookURL != "" {
+		channels = append(channels, EnvPushChannel{
+			ID:         "env-webhook",
+			Type:       "webhook",
+			Name:       "Webhook (ENV)",
+			URL:        webhookURL,
+			Secret:     strings.TrimSpace(os.Getenv("WEBHOOK_SECRET")),
+			WebBaseURL: sharedWebURL,
+		})
+	}
+
+	return channels
 }
 
 // RedactFCMKey masks sensitive FCM server keys or tokens for logs.
@@ -550,6 +727,24 @@ func GetDesktopAppPath() string {
 		return v
 	}
 	return strings.TrimSpace(os.Getenv("MULTIGRAVITY_DESKTOP_APP_PATH"))
+}
+
+// GetDisableTerminal reports whether host policy disables terminal HTTP/WS execution endpoints
+// (MGY_DISABLE_TERMINAL=1 / MULTIGRAVITY_DISABLE_TERMINAL=1). Defaults to false.
+func GetDisableTerminal() bool {
+	return envBoolAny("MGY_DISABLE_TERMINAL", "MULTIGRAVITY_DISABLE_TERMINAL")
+}
+
+// GetDisableTurbo reports whether host policy disables switching to or enabling Turbo / Auto-Run
+// permission modes via the gateway (MGY_DISABLE_TURBO=1 / MULTIGRAVITY_DISABLE_TURBO=1). Defaults to false.
+func GetDisableTurbo() bool {
+	return envBoolAny("MGY_DISABLE_TURBO", "MULTIGRAVITY_DISABLE_TURBO")
+}
+
+// GetDisableRemoteUpdate reports whether host policy disables remote update trigger endpoints
+// (MGY_DISABLE_REMOTE_UPDATE=1 / MULTIGRAVITY_DISABLE_REMOTE_UPDATE=1). Defaults to false.
+func GetDisableRemoteUpdate() bool {
+	return envBoolAny("MGY_DISABLE_REMOTE_UPDATE", "MULTIGRAVITY_DISABLE_REMOTE_UPDATE")
 }
 
 

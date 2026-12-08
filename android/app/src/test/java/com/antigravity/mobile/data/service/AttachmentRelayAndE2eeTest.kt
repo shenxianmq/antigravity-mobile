@@ -2,12 +2,17 @@ package com.antigravity.mobile.data.service
 
 import com.antigravity.mobile.data.model.AttachmentFile
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.Protocol
+import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Test
 import java.io.File
+import java.io.IOException
 import java.nio.ByteBuffer
 
 class AttachmentRelayAndE2eeTest {
@@ -143,5 +148,143 @@ class AttachmentRelayAndE2eeTest {
                 payloadByteCount = ApiClient.LARGE_PAYLOAD_TIMEOUT_BYTE_THRESHOLD - 1
             )
         )
+    }
+
+    @Test
+    fun buildDecryptedResponse_acceptsLegacyNonAsciiContentDispositionWithoutThrowing() {
+        val originalReq = Request.Builder()
+            .url("https://r-2b6ce1ef.hk2.multigravity.app/api/v1/files/raw?uri=file:///tmp/test.html")
+            .build()
+        val legacyDisposition =
+            "attachment; filename=\"Article_80_雷电9_Antigravity_0刀开通GeminiPro教程.html\"; " +
+                "filename*=UTF-8''Article_80_%E9%9B%B7%E7%94%B59_Antigravity_0%E5%88%80%E5%BC%80%E9%80%9AGeminiPro%E6%95%99%E7%A8%8B.html"
+        val htmlBytes = "<html><body>测试</body></html>".toByteArray(Charsets.UTF_8)
+
+        val resp = E2eeTransportInterceptor.buildDecryptedResponse(
+            original = originalReq,
+            protocol = Protocol.HTTP_2,
+            statusCode = 200,
+            headerEntries = listOf(
+                "Content-Type" to "text/html; charset=utf-8",
+                "Content-Disposition" to legacyDisposition,
+                "ETag" to "\"abc123\""
+            ),
+            respBodyBytes = htmlBytes,
+            fallbackMediaType = "application/octet-stream".toMediaType()
+        )
+
+        resp.use {
+            assertEquals(200, it.code)
+            assertEquals(legacyDisposition, it.header("Content-Disposition"))
+            assertEquals("\"abc123\"", it.header("ETag"))
+            assertEquals("text/html; charset=utf-8", it.header("Content-Type"))
+            assertArrayEquals(htmlBytes, it.body?.bytes())
+        }
+    }
+
+    @Test
+    fun buildDecryptedResponse_sanitizesControlCharsInvalidHeaderNamesAndMalformedContentType() {
+        val originalReq = Request.Builder()
+            .url("https://r-2b6ce1ef.hk2.multigravity.app/api/v1/files/raw")
+            .build()
+        val fallback = "application/octet-stream".toMediaType()
+
+        val resp = E2eeTransportInterceptor.buildDecryptedResponse(
+            original = originalReq,
+            protocol = Protocol.HTTP_1_0,
+            statusCode = 200,
+            headerEntries = listOf(
+                "" to "ignored",
+                "Bad Header Name" to "ignored",
+                "中文头" to "ignored",
+                "X-Test-Header" to "ok\r\nInjected: bad\u0000value",
+                "Content-Type" to "not-a-valid-mime-type"
+            ),
+            respBodyBytes = "hello".toByteArray(Charsets.UTF_8),
+            fallbackMediaType = fallback
+        )
+
+        resp.use {
+            assertEquals(Protocol.HTTP_1_1, it.protocol)
+            assertNull(it.header("Bad Header Name"))
+            assertEquals("okInjected: badvalue", it.header("X-Test-Header"))
+            assertEquals(fallback, it.body?.contentType())
+            assertEquals("hello", it.body?.string())
+        }
+    }
+
+    @Test
+    fun inflateRaw_wrapsCorruptDeflateInIOException() {
+        val corrupt = byteArrayOf(0x78, 0x01, 0xFF.toByte(), 0xFF.toByte(), 0x00, 0x11, 0x22)
+        try {
+            E2eeCrypto.inflateRaw(corrupt)
+            fail("Expected IOException for corrupt raw-deflate payload")
+        } catch (_: IOException) {
+            // Expected: DataFormatException must be wrapped as IOException for OkHttp interceptors.
+        }
+    }
+
+    @Test
+    fun byteArraySliceResponseBody_readsExactSliceWithoutLeadingOrTrailingBytes() {
+        val backing = byteArrayOf(0x01, 0x00, 0x00, 0x00, 0x02, '{'.code.toByte(), '}'.code.toByte(), 'H'.code.toByte(), 'I'.code.toByte(), '!'.code.toByte())
+        val body = E2eeTransportInterceptor.Companion.ByteArraySliceResponseBody(
+            mediaType = "text/plain".toMediaType(),
+            bytes = backing,
+            offset = 7,
+            length = 3
+        )
+        body.use {
+            assertEquals(3L, it.contentLength())
+            assertEquals("HI!", it.string())
+        }
+    }
+
+    @Test
+    fun inflateBin2ToTempFileRaw_streamsMetaAndBodyAndCleansTempFileOnClose() {
+        val metaBytes = """{"s":200,"h":{"Content-Type":"application/octet-stream"}}""".toByteArray(Charsets.UTF_8)
+        // > 3x the 16 KiB inflate buffer so header, meta, and body span multiple inflate iterations
+        val payload = ByteArray(96 * 1024 + 513) { ((it * 31 + 7) and 0xFF).toByte() }
+        val unpacked = ByteArray(4 + metaBytes.size + payload.size)
+        unpacked[0] = ((metaBytes.size ushr 24) and 0xFF).toByte()
+        unpacked[1] = ((metaBytes.size ushr 16) and 0xFF).toByte()
+        unpacked[2] = ((metaBytes.size ushr 8) and 0xFF).toByte()
+        unpacked[3] = (metaBytes.size and 0xFF).toByte()
+        System.arraycopy(metaBytes, 0, unpacked, 4, metaBytes.size)
+        System.arraycopy(payload, 0, unpacked, 4 + metaBytes.size, payload.size)
+
+        val deflater = java.util.zip.Deflater(java.util.zip.Deflater.DEFAULT_COMPRESSION, true)
+        val compressedOut = java.io.ByteArrayOutputStream()
+        try {
+            deflater.setInput(unpacked)
+            deflater.finish()
+            val tmp = ByteArray(8192)
+            while (!deflater.finished()) {
+                val n = deflater.deflate(tmp)
+                if (n > 0) compressedOut.write(tmp, 0, n)
+            }
+        } finally {
+            deflater.end()
+        }
+        val compressed = compressedOut.toByteArray()
+        val cacheDir = File(System.getProperty("java.io.tmpdir"))
+
+        val streamed = E2eeTransportInterceptor.inflateBin2ToTempFileRaw(
+            data = compressed,
+            offset = 0,
+            length = compressed.size,
+            cacheDir = cacheDir
+        )
+        assertArrayEquals(metaBytes, streamed.metaBytes)
+        assertEquals(payload.size.toLong(), streamed.bodyLength)
+        assertTrue(streamed.bodyFile.exists())
+
+        val responseBody = E2eeTransportInterceptor.Companion.TempFileResponseBody(
+            mediaType = "application/octet-stream".toMediaType(),
+            file = streamed.bodyFile,
+            length = streamed.bodyLength
+        )
+        val readBack = responseBody.use { it.bytes() }
+        assertArrayEquals(payload, readBack)
+        assertTrue("TempFileResponseBody must delete temp file on close", !streamed.bodyFile.exists())
     }
 }

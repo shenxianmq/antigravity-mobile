@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	"antigravity-mobile/internal/i18n"
+	"antigravity-mobile/internal/testutil"
 )
 
 func TestV238_CapabilitiesRemainAvailableWithoutRemovedRPCs(t *testing.T) {
@@ -148,8 +149,7 @@ func TestV238_ScheduleArgsReuseConversationAndCustomCommands(t *testing.T) {
 	})
 
 	t.Run("offline_update_preserves_reuse_and_custom_command", func(t *testing.T) {
-		tmpHome := t.TempDir()
-		t.Setenv("HOME", tmpHome)
+		tmpHome := testutil.TempHome(t)
 
 		// 1) Reuse-conversation agentapi automation
 		dirReuse := filepath.Join(tmpHome, ".gemini", "config", "sidecars", "schedule-reuse")
@@ -361,7 +361,7 @@ func makeConnectEnvelopeFrame(flags byte, payload string) []byte {
 }
 
 func TestV238_GetModelResponseThinkingLevelAndServedModel(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	testutil.TempHome(t)
 	t.Setenv("MULTIGRAVITY_DATA_DIR", t.TempDir())
 
 	t.Run("sends_minimal_thinking_level_on_238_and_parses_served_model", func(t *testing.T) {
@@ -428,7 +428,7 @@ func TestV238_GetModelResponseThinkingLevelAndServedModel(t *testing.T) {
 }
 
 func TestV238_CallLSModelResponseStreamAndUnaryFallback(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	testutil.TempHome(t)
 	t.Setenv("MULTIGRAVITY_DATA_DIR", t.TempDir())
 
 	t.Run("streams_connect_envelopes_in_order", func(t *testing.T) {
@@ -664,8 +664,11 @@ func TestV238_DesktopL10nNew238StringsAllFourLanguages(t *testing.T) {
 		i18n.LangKo:     {"매 실행마다 같은 대화 사용", "환영 화면, 설정 및 피드백 화면에서 이름, 이메일 및 프로필 사진을 숨겨요.", "Gemini API 키", "좋은 음성 통화", "이 기기에서 실행"},
 		i18n.LangPtBR:   {"Mesma conversa a cada execução", "Oculte seu nome, e-mail e foto de perfil das telas de boas-vindas, configurações e feedback.", "Chave de API Gemini", "Boa chamada de voz", "Executa nesta máquina"},
 		i18n.LangRu:     {"Один и тот же диалог при каждом запуске", "Скрывайте имя, эл. почту и фото профиля на экранах приветствия, настроек и обратной связи.", "Ключ Gemini API", "Хороший голосовой звонок", "Выполняется на этом компьютере"},
-		i18n.LangEs:     {"Misma conversación en cada ejecución", "Oculta tu nombre, correo y foto de perfil en las pantallas de bienvenida, configuración y comentarios.", "Clave de API de Gemini", "Buena llamada de voz", "Se ejecuta en este equipo"},
-		i18n.LangDe:     {"Bei jedem Lauf dieselbe Unterhaltung", "Blenden Sie Ihren Namen, Ihre E-Mail-Adresse und Ihr Profilfoto auf den Begrüßungs-, Einstellungs- und Feedback-Bildschirmen aus.", "Gemini API-Schlüssel", "Guter Sprachanruf", "Läuft auf diesem Gerät"},
+		i18n.LangEs:     {"Misma conversación en cada ejecución", "Oculta tu nombre, correo y foto de perfil en las pantallas de bienvenida, ajustes y comentarios.", "Clave de API de Gemini", "Buena llamada de voz", "Se ejecuta en este equipo"},
+		i18n.LangDe:     {"Bei jedem Lauf derselbe Chat", "Blende deinen Namen, deine E-Mail-Adresse und dein Profilfoto auf den Begrüßungs-, Einstellungs- und Feedback-Bildschirmen aus.", "Gemini API-Schlüssel", "Guter Sprachanruf", "Läuft auf diesem Gerät"},
+		i18n.LangFr:     {"Même conversation à chaque exécution", "Masquez votre nom, votre adresse e-mail et votre photo de profil des écrans d'accueil, de paramètres et de commentaires.", "Clé API Gemini", "Bon appel vocal", "S'exécute sur cette machine"},
+		i18n.LangId:     {"Percakapan yang sama setiap kali dijalankan", "Sembunyikan nama, email, dan foto profil Anda dari layar sapaan, pengaturan, dan masukan.", "Kunci API Gemini", "Panggilan suara baik", "Berjalan di perangkat ini"},
+		i18n.LangTh:     {"ใช้การสนทนาเดิมทุกครั้งที่เรียกใช้", "ซ่อนชื่อ อีเมล และรูปโปรไฟล์ของคุณจากหน้าจอต้อนรับ การตั้งค่า และข้อเสนอแนะ", "คีย์ API ของ Gemini", "การสนทนาด้วยเสียงดี", "ทำงานบนเครื่องนี้"},
 	}
 
 	for lang, wants := range expectations {

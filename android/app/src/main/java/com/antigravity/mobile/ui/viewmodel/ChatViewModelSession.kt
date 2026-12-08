@@ -815,6 +815,8 @@ internal fun ChatViewModel.initSession(
                         swarmBrief = payload.swarm ?: _uiState.value.swarmBrief,
                         parentConversationId = payload.parentConversationId?.takeIf { it.isNotBlank() },
                         subagentRole = payload.subagentRole,
+                        subagentModel = payload.subagentModel?.takeIf { it.isNotBlank() }
+                            ?: if (payload.parentConversationId.isNullOrBlank()) null else _uiState.value.subagentModel,
                         queuedMessages = syncQueuedMessages(payload.queuedMessages, mergedMsgs),
                         queueDeliveryMode = payload.queueMode?.takeIf { it.isNotBlank() } ?: _uiState.value.queueDeliveryMode,
                         managedQueueEnabled = payload.managedQueueEnabled?.also { prefs?.managedQueueMergeEnabled = it } ?: (prefs?.managedQueueMergeEnabled ?: _uiState.value.managedQueueEnabled),
@@ -879,7 +881,9 @@ internal fun ChatViewModel.initSession(
                             latestAction = latestAction,
                             runningTaskCount = activeRunningTasks.blockingTasks.size,
                             hasPendingAction = payload.pendingInteraction != null,
-                            isOptimisticStart = !statusRunning
+                            isOptimisticStart = !statusRunning,
+                            isHighRiskAction = payload.pendingInteraction?.approvalPreview?.riskLevel.equals("high", ignoreCase = true),
+                            pendingStepIndex = payload.pendingInteraction?.stepIndex
                         )
                         ensureRunningFallbackPolling()
                     } else if (wasRunning || liveActivityManager?.hasNotification(cascadeId) == true) {
@@ -1280,6 +1284,8 @@ internal fun ChatViewModel.ensureWebSocketObserving() {
                     swarmBrief = payload.swarm ?: (if (payload.isFullSnapshot) null else _uiState.value.swarmBrief),
                     parentConversationId = payload.parentConversationId?.takeIf { it.isNotBlank() },
                     subagentRole = payload.subagentRole,
+                    subagentModel = payload.subagentModel?.takeIf { it.isNotBlank() }
+                        ?: if (payload.parentConversationId.isNullOrBlank()) null else _uiState.value.subagentModel,
                     queuedMessages = syncQueuedMessages(payload.queuedMessages, msgs),
                     queueDeliveryMode = payload.queueMode?.takeIf { it.isNotBlank() } ?: _uiState.value.queueDeliveryMode,
                     managedQueueEnabled = payload.managedQueueEnabled?.also { prefs?.managedQueueMergeEnabled = it } ?: (prefs?.managedQueueMergeEnabled ?: _uiState.value.managedQueueEnabled),
@@ -1347,7 +1353,9 @@ internal fun ChatViewModel.ensureWebSocketObserving() {
                         latestAction = latestAction,
                         runningTaskCount = activeRunningTasks.blockingTasks.size,
                         hasPendingAction = payload.pendingInteraction != null,
-                        isOptimisticStart = !statusRunning
+                        isOptimisticStart = !statusRunning,
+                        isHighRiskAction = payload.pendingInteraction?.approvalPreview?.riskLevel.equals("high", ignoreCase = true),
+                        pendingStepIndex = payload.pendingInteraction?.stepIndex
                     )
                     ensureRunningFallbackPolling()
                 } else if (wasRunning || liveActivityManager?.hasNotification(_uiState.value.cascadeId) == true) {
@@ -1443,6 +1451,8 @@ internal fun ChatViewModel.refresh(onComplete: (() -> Unit)? = null) {
                             subagents = payload.subagents.orEmpty(),
                             parentConversationId = payload.parentConversationId?.takeIf { it.isNotBlank() },
                             subagentRole = payload.subagentRole,
+                            subagentModel = payload.subagentModel?.takeIf { it.isNotBlank() }
+                            ?: if (payload.parentConversationId.isNullOrBlank()) null else _uiState.value.subagentModel,
                             queuedMessages = syncQueuedMessages(payload.queuedMessages, msgs),
                     queueDeliveryMode = payload.queueMode?.takeIf { it.isNotBlank() } ?: _uiState.value.queueDeliveryMode,
                     managedQueueEnabled = payload.managedQueueEnabled?.also { prefs?.managedQueueMergeEnabled = it } ?: (prefs?.managedQueueMergeEnabled ?: _uiState.value.managedQueueEnabled),
@@ -1491,7 +1501,9 @@ internal fun ChatViewModel.refresh(onComplete: (() -> Unit)? = null) {
                                 latestAction = latestAction,
                                 runningTaskCount = activeRunningTasks.blockingTasks.size,
                                 hasPendingAction = payload.pendingInteraction != null,
-                                isOptimisticStart = !statusRunning
+                                isOptimisticStart = !statusRunning,
+                                isHighRiskAction = payload.pendingInteraction?.approvalPreview?.riskLevel.equals("high", ignoreCase = true),
+                                pendingStepIndex = payload.pendingInteraction?.stepIndex
                             )
                             ensureRunningFallbackPolling()
                         } else if (wasRunning || liveActivityManager?.hasNotification(cid) == true) {

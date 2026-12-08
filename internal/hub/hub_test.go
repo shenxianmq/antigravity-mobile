@@ -5,6 +5,7 @@ import (
 	"compress/gzip"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -18,14 +19,29 @@ import (
 	"testing"
 	"time"
 
+	"antigravity-mobile/internal/auth"
 	"antigravity-mobile/internal/config"
 	"antigravity-mobile/internal/i18n"
 	"antigravity-mobile/internal/inspector"
 	"antigravity-mobile/internal/notifier"
 	"antigravity-mobile/internal/proxy"
+	"antigravity-mobile/internal/testutil"
 
 	"github.com/gorilla/websocket"
 )
+
+func withTestHubAuth(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if _, ok := auth.DeviceFromContext(r.Context()); !ok {
+			r = r.WithContext(context.WithValue(r.Context(), auth.DeviceContextKey, &auth.PairedDevice{
+				DeviceID:   "test-device",
+				DeviceName: "Test Device",
+				Platform:   "test",
+			}))
+		}
+		next.ServeHTTP(w, r)
+	})
+}
 
 type stubInspector struct {
 	healthy bool
@@ -38,9 +54,9 @@ func (s *stubInspector) Current() *inspector.InstanceInfo {
 	}
 	return &inspector.InstanceInfo{PID: 1234, Port: s.port, IsHealthy: true}
 }
-func (s *stubInspector) Scan() *inspector.InstanceInfo     { return s.Current() }
-func (s *stubInspector) Start()                          {}
-func (s *stubInspector) Stop()                           {}
+func (s *stubInspector) Scan() *inspector.InstanceInfo         { return s.Current() }
+func (s *stubInspector) Start()                                {}
+func (s *stubInspector) Stop()                                 {}
 func (s *stubInspector) OnUpdate(func(inspector.InstanceInfo)) {}
 
 type captureSender struct {
@@ -153,7 +169,10 @@ func TestStoreAndDiscoveryPacket(t *testing.T) {
 }
 
 func TestPhase1TrajectoriesAggregationOfflineIsolationAndFilter(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	if testing.Short() {
+		t.Skip("skipping real-time hub offline timeout isolation test in short mode")
+	}
+	testutil.TempHome(t)
 
 	// Remote node M1
 	m1Token := DeriveNodeToken("cluster-sec", "m1")
@@ -229,7 +248,7 @@ func TestPhase1TrajectoriesAggregationOfflineIsolationAndFilter(t *testing.T) {
 		t.Fatalf("NewHub: %v", err)
 	}
 	defer h.Stop()
-	handler := h.WrapHandler(localMux)
+	handler := withTestHubAuth(h.WrapHandler(localMux))
 
 	// 1. Aggregated GetAllCascadeTrajectories must complete fast despite slowNode hanging
 	start := time.Now()
@@ -305,7 +324,7 @@ func TestPhase1TrajectoriesAggregationOfflineIsolationAndFilter(t *testing.T) {
 }
 
 func TestPhase1CascadeHTTPRoutingAndWSBridge(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	testutil.TempHome(t)
 
 	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
 	m1Token := "node-tok-m1"
@@ -358,7 +377,7 @@ func TestPhase1CascadeHTTPRoutingAndWSBridge(t *testing.T) {
 	h.indexCascade("cid-remote-1", "m1")
 	h.indexCascade("cid-local-1", LocalNodeID)
 
-	hubSrv := httptest.NewServer(h.WrapHandler(localMux))
+	hubSrv := httptest.NewServer(withTestHubAuth(h.WrapHandler(localMux)))
 	defer hubSrv.Close()
 
 	// 1. Remote cascade routes to M1
@@ -406,7 +425,7 @@ func TestPhase1CascadeHTTPRoutingAndWSBridge(t *testing.T) {
 }
 
 func TestPhase1EventsFanInAndPushRelay(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	testutil.TempHome(t)
 
 	// Mock remote node with /gateway/events WS that emits a "changed" frame on trigger.
 	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
@@ -447,7 +466,7 @@ func TestPhase1EventsFanInAndPushRelay(t *testing.T) {
 	}
 	defer h.Stop()
 
-	hubSrv := httptest.NewServer(h.WrapHandler(http.NewServeMux()))
+	hubSrv := httptest.NewServer(withTestHubAuth(h.WrapHandler(http.NewServeMux())))
 	defer hubSrv.Close()
 
 	// 1. Reject unauthorized registration
@@ -538,7 +557,7 @@ func TestPhase1EventsFanInAndPushRelay(t *testing.T) {
 }
 
 func TestPhase2ProjectsAndStartCascadeRouting(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	testutil.TempHome(t)
 
 	const collidingPath = "/Users/dev/Projects/shared-app"
 	const collidingURI = "file:///Users/dev/Projects/shared-app"
@@ -583,7 +602,7 @@ func TestPhase2ProjectsAndStartCascadeRouting(t *testing.T) {
 		t.Fatalf("NewHub: %v", err)
 	}
 	defer h.Stop()
-	handler := h.WrapHandler(localMux)
+	handler := withTestHubAuth(h.WrapHandler(localMux))
 
 	// 1. GET /gateway/projects merges both colliding workspaces cleanly with distinct node hints
 	pRec := httptest.NewRecorder()
@@ -638,7 +657,7 @@ func TestPhase2ProjectsAndStartCascadeRouting(t *testing.T) {
 func TestPhase2AttachmentLazyReplication(t *testing.T) {
 	hubInbox := filepath.Join(t.TempDir(), "hub-inbox")
 	t.Setenv("MGY_INBOX_DIR", hubInbox)
-	t.Setenv("HOME", t.TempDir())
+	testutil.TempHome(t)
 
 	// Remote node M1 receives replicated attachment upload and SendUserCascadeMessage
 	var remoteUploadedBytes []byte
@@ -688,7 +707,7 @@ func TestPhase2AttachmentLazyReplication(t *testing.T) {
 	}
 	defer h.Stop()
 	h.indexCascade("cid-remote-att", "m1")
-	handler := h.WrapHandler(localMux)
+	handler := withTestHubAuth(h.WrapHandler(localMux))
 
 	// 1. Mobile uploads file (with CJK filename) to Hub before targeting M1
 	fileContent := []byte("hello cross-node attachment content!")
@@ -726,7 +745,7 @@ func TestPhase2AttachmentLazyReplication(t *testing.T) {
 }
 
 func TestPhase2CrossNodeFilesSearchTasksAndPermissions(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	testutil.TempHome(t)
 
 	var remotePermPreset string
 	m1 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -808,7 +827,7 @@ func TestPhase2CrossNodeFilesSearchTasksAndPermissions(t *testing.T) {
 	}
 	defer h.Stop()
 	h.indexCascade("aaaaaaaa-1111-2222-3333-444444444444", "m1")
-	handler := h.WrapHandler(localMux)
+	handler := withTestHubAuth(h.WrapHandler(localMux))
 
 	// 1. File reading via brain/<cascadeId>
 	f1 := httptest.NewRecorder()
@@ -869,7 +888,7 @@ func TestPhase2CrossNodeFilesSearchTasksAndPermissions(t *testing.T) {
 }
 
 func TestHeadlessHubMode(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	testutil.TempHome(t)
 
 	m1 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -906,7 +925,7 @@ func TestHeadlessHubMode(t *testing.T) {
 	localMux.HandleFunc("/readyz", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusServiceUnavailable)
 	})
-	handler := h.WrapHandler(localMux)
+	handler := withTestHubAuth(h.WrapHandler(localMux))
 
 	// /readyz returns 200 because M1 is healthy even though Hub has no local LS
 	rRec := httptest.NewRecorder()
@@ -949,7 +968,7 @@ func writeMaybeGzip(w http.ResponseWriter, r *http.Request, v any) {
 }
 
 func TestHub_AIAssistPrefsBroadcastAndWSAcceptLanguage(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	testutil.TempHome(t)
 
 	var mu sync.Mutex
 	var gotPrefsBody, gotPrefsAL, gotWSAL string
@@ -1001,7 +1020,7 @@ func TestHub_AIAssistPrefsBroadcastAndWSAcceptLanguage(t *testing.T) {
 	localMux.HandleFunc("/gateway/ai-assist/prefs", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "local": true})
 	})
-	handler := h.WrapHandler(localMux)
+	handler := withTestHubAuth(h.WrapHandler(localMux))
 
 	// 1. POST /gateway/ai-assist/prefs broadcasts to enabled remote nodes preserving Accept-Language
 	req := httptest.NewRequest(http.MethodPost, "/gateway/ai-assist/prefs", strings.NewReader(`{"titleTranslateEnabled":true}`))
@@ -1072,15 +1091,15 @@ func TestNodePushRelaySender_FourLanguages(t *testing.T) {
 		Title:     "Task Complete",
 		Body:      "Done",
 		Localize: func(lang string) (string, string) {
-			return i18n.T11For(lang, "任务完成", "任務完成", "Task Complete", "タスク完了", "Görev Tamamlandı", "Hoàn thành tác vụ", "작업 완료", "Tarefa concluída", "Задача выполнена", "Tarea completada", "Aufgabe abgeschlossen"),
-				i18n.T11For(lang, "请查看终端输出", "請檢視終端機輸出", "Check terminal output", "ターミナル出力を確認してください", "Terminal çıktısını kontrol edin", "Kiểm tra đầu ra terminal", "터미널 출력을 확인하세요", "Verifique a saída do terminal", "Проверьте вывод терминала", "Revisa la salida del terminal", "Terminalausgabe prüfen")
+			return i18n.T14For(lang, "任务完成", "任務完成", "Task Complete", "タスク完了", "Görev Tamamlandı", "Hoàn thành tác vụ", "작업 완료", "Tarefa concluída", "Задача выполнена", "Tarea completada", "Aufgabe abgeschlossen", "Tâche terminée", "Tugas selesai", "งานเสร็จสิ้น"),
+				i18n.T14For(lang, "请查看终端输出", "請檢視終端機輸出", "Check terminal output", "ターミナル出力を確認してください", "Terminal çıktısını kontrol edin", "Kiểm tra đầu ra terminal", "터미널 출력을 확인하세요", "Verifique a saída do terminal", "Проверьте вывод терминала", "Revisa la salida del terminal", "Terminalausgabe prüfen", "Vérifiez la sortie du terminal", "Periksa output terminal", "ตรวจสอบเอาต์พุตเทอร์มินัล")
 		},
 	})
 	if err != nil {
 		t.Fatalf("nodePushRelaySender.Send failed: %v", err)
 	}
 
-	for _, wantLang := range []string{i18n.LangZh, i18n.LangZhHant, i18n.LangEn, i18n.LangJa, i18n.LangTr, i18n.LangVi, i18n.LangKo, i18n.LangPtBR, i18n.LangRu, i18n.LangEs, i18n.LangDe} {
+	for _, wantLang := range []string{i18n.LangZh, i18n.LangZhHant, i18n.LangEn, i18n.LangJa, i18n.LangTr, i18n.LangVi, i18n.LangKo, i18n.LangPtBR, i18n.LangRu, i18n.LangEs, i18n.LangDe, i18n.LangFr, i18n.LangId, i18n.LangTh} {
 		if _, ok := got.Localized[wantLang]; !ok {
 			t.Fatalf("missing language %q in relayed event Localized map: %+v", wantLang, got.Localized)
 		}
@@ -1109,10 +1128,19 @@ func TestNodePushRelaySender_FourLanguages(t *testing.T) {
 	if pair := got.Localized[i18n.LangDe]; pair[0] != "Aufgabe abgeschlossen" || pair[1] != "Terminalausgabe prüfen" {
 		t.Fatalf("unexpected de localized relay payload: %+v", pair)
 	}
+	if pair := got.Localized[i18n.LangFr]; pair[0] != "Tâche terminée" || pair[1] != "Vérifiez la sortie du terminal" {
+		t.Fatalf("unexpected fr localized relay payload: %+v", pair)
+	}
+	if pair := got.Localized[i18n.LangId]; pair[0] != "Tugas selesai" || pair[1] != "Periksa output terminal" {
+		t.Fatalf("unexpected id localized relay payload: %+v", pair)
+	}
+	if pair := got.Localized[i18n.LangTh]; pair[0] != "งานเสร็จสิ้น" || pair[1] != "ตรวจสอบเอาต์พุตเทอร์มินัล" {
+		t.Fatalf("unexpected th localized relay payload: %+v", pair)
+	}
 }
 
 func TestHeadlessHubRoutesAIAssistTranslateToRemoteNode(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	testutil.TempHome(t)
 
 	m1Token := DeriveNodeToken("cluster-sec", "m1")
 	var remoteHits int32
@@ -1158,7 +1186,7 @@ func TestHeadlessHubRoutesAIAssistTranslateToRemoteNode(t *testing.T) {
 		t.Fatalf("NewHub: %v", err)
 	}
 	defer h.Stop()
-	handler := h.WrapHandler(localMux)
+	handler := withTestHubAuth(h.WrapHandler(localMux))
 
 	req := httptest.NewRequest(http.MethodPost, "/gateway/ai-assist/translate", strings.NewReader(`{"targetLang":"zh-Hans","items":[{"id":"p0","kind":"thought","text":"Hello world"}]}`))
 	rec := httptest.NewRecorder()
@@ -1175,7 +1203,7 @@ func TestHeadlessHubRoutesAIAssistTranslateToRemoteNode(t *testing.T) {
 }
 
 func TestHubCascadeMissDoesNotMisrouteAndProbesHiddenSubagent(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	testutil.TempHome(t)
 
 	var localDefaultHits atomic.Int32
 	var remoteSubagentHits atomic.Int32
@@ -1252,7 +1280,7 @@ func TestHubCascadeMissDoesNotMisrouteAndProbesHiddenSubagent(t *testing.T) {
 		t.Fatalf("NewHub: %v", err)
 	}
 	defer h.Stop()
-	handler := h.WrapHandler(localMux)
+	handler := withTestHubAuth(h.WrapHandler(localMux))
 
 	// 1. Unknown parentCascadeId must return 404 and NEVER fall back to default local node.
 	rec := httptest.NewRecorder()
@@ -1294,7 +1322,7 @@ func TestHubCascadeMissDoesNotMisrouteAndProbesHiddenSubagent(t *testing.T) {
 }
 
 func TestHubBtwRoutingAttachmentsAndLocalInspect(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	testutil.TempHome(t)
 
 	var remoteAttUploaded atomic.Int32
 	var remoteReplyBody map[string]any
@@ -1350,7 +1378,7 @@ func TestHubBtwRoutingAttachmentsAndLocalInspect(t *testing.T) {
 	h.indexCascade("parent-m1", "m1")
 	h.indexCascade("side-m1", "m1")
 	h.indexCascade("parent-local", LocalNodeID)
-	handler := h.WrapHandler(localMux)
+	handler := withTestHubAuth(h.WrapHandler(localMux))
 
 	// 1. Upload attachment to Hub inbox, then send /gateway/btw/reply to remote side-m1 -> must replicate!
 	upReq := httptest.NewRequest(http.MethodPost, "/api/v1/attachments", strings.NewReader("btw reply attachment"))
@@ -1415,7 +1443,7 @@ func TestHubBtwRoutingAttachmentsAndLocalInspect(t *testing.T) {
 }
 
 func TestHubSlashCommandsScopedAndAggregated(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	testutil.TempHome(t)
 
 	m1 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/gateway/slash-commands" {
@@ -1455,7 +1483,7 @@ func TestHubSlashCommandsScopedAndAggregated(t *testing.T) {
 	defer h.Stop()
 	h.indexCascade("cid-m1", "m1")
 	h.indexCascade("cid-local", LocalNodeID)
-	handler := h.WrapHandler(localMux)
+	handler := withTestHubAuth(h.WrapHandler(localMux))
 
 	fetchNames := func(method, urlStr, body string) map[string]proxy.SlashCommandOption {
 		t.Helper()
@@ -1511,7 +1539,7 @@ func TestHubSlashCommandsScopedAndAggregated(t *testing.T) {
 }
 
 func TestHubForwardInspectedResponseOver8MiBIntact(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	testutil.TempHome(t)
 
 	// Build a valid JSON response strictly larger than the 8 MiB passive inspection cap.
 	bigBlob := strings.Repeat("A", (8<<20)+256*1024)
@@ -1553,7 +1581,7 @@ func TestHubForwardInspectedResponseOver8MiBIntact(t *testing.T) {
 	defer h.Stop()
 	h.indexCascade("cid-huge", "m1")
 
-	handler := h.WrapHandler(http.NotFoundHandler())
+	handler := withTestHubAuth(h.WrapHandler(http.NotFoundHandler()))
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/gateway/cascade/messages?cascadeId=cid-huge", nil))
 	if rec.Code != http.StatusOK {
@@ -1579,7 +1607,7 @@ func TestHubForwardInspectedResponseOver8MiBIntact(t *testing.T) {
 }
 
 func TestHubDiagnosticsLogsPinnedLocallyWithOptionalNodeOverride(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	testutil.TempHome(t)
 
 	m1 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/gateway/diagnostics/logs" {
@@ -1604,6 +1632,12 @@ func TestHubDiagnosticsLogsPinnedLocallyWithOptionalNodeOverride(t *testing.T) {
 			"lines":        []string{"hub-local-log-line"},
 		})
 	})
+	localMux.HandleFunc("/gateway/diagnostics/client-reports", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":           true,
+			"gateway_name": "HeadlessHub",
+		})
+	})
 
 	h, err := NewHub(Options{
 		HubID:            "hub-diag",
@@ -1618,7 +1652,7 @@ func TestHubDiagnosticsLogsPinnedLocallyWithOptionalNodeOverride(t *testing.T) {
 		t.Fatalf("NewHub: %v", err)
 	}
 	defer h.Stop()
-	handler := h.WrapHandler(localMux)
+	handler := withTestHubAuth(h.WrapHandler(localMux))
 
 	// 1. Default request in headless Hub mode MUST stay on local Hub (not routed to m1).
 	recLocal := httptest.NewRecorder()
@@ -1646,10 +1680,17 @@ func TestHubDiagnosticsLogsPinnedLocallyWithOptionalNodeOverride(t *testing.T) {
 	if recMissing.Code != http.StatusServiceUnavailable {
 		t.Fatalf("expected 503 for unknown ?node=, got %d %s", recMissing.Code, recMissing.Body.String())
 	}
+
+	// 4. POST /gateway/diagnostics/client-reports stays pinned to local Hub by default.
+	recClientRep := httptest.NewRecorder()
+	handler.ServeHTTP(recClientRep, httptest.NewRequest(http.MethodPost, "/gateway/diagnostics/client-reports", strings.NewReader(`{"id":"r1","platform":"iOS","kind":"crash","summary":"boom"}`)))
+	if recClientRep.Code != http.StatusOK || !strings.Contains(recClientRep.Body.String(), `"HeadlessHub"`) {
+		t.Fatalf("expected client-reports pinned to Hub local, got %d %s", recClientRep.Code, recClientRep.Body.String())
+	}
 }
 
 func TestHubForwardSendUserCascadeMessageUsesStreamClient(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	testutil.TempHome(t)
 
 	m1 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(r.URL.Path, "/SendUserCascadeMessage") {
@@ -1677,7 +1718,7 @@ func TestHubForwardSendUserCascadeMessageUsesStreamClient(t *testing.T) {
 	h.rpcClient.Timeout = 30 * time.Millisecond
 	h.indexCascade("cid-remote-slow-video", "m1")
 
-	handler := h.WrapHandler(http.NewServeMux())
+	handler := withTestHubAuth(h.WrapHandler(http.NewServeMux()))
 	req := httptest.NewRequest(
 		http.MethodPost,
 		"/api/exa.language_server_pb.LanguageServerService/SendUserCascadeMessage",
@@ -1692,7 +1733,7 @@ func TestHubForwardSendUserCascadeMessageUsesStreamClient(t *testing.T) {
 }
 
 func TestHubSplitBrain_QueueMode_AggregatedMute_CloudDraft_AndConvOrderEvent(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	testutil.TempHome(t)
 	t.Setenv("MULTIGRAVITY_DATA_DIR", t.TempDir())
 
 	var remoteQueueMode atomic.Value
@@ -1763,7 +1804,7 @@ func TestHubSplitBrain_QueueMode_AggregatedMute_CloudDraft_AndConvOrderEvent(t *
 	defer h.Stop()
 	h.indexCascade("cid-remote-1", "m1")
 
-	handler := h.WrapHandler(localMux)
+	handler := withTestHubAuth(h.WrapHandler(localMux))
 
 	// 1. Unscoped GET /gateway/queue-mode stays local on Hub.
 	recGlobal := httptest.NewRecorder()
@@ -1856,7 +1897,7 @@ func TestHubSplitBrain_QueueMode_AggregatedMute_CloudDraft_AndConvOrderEvent(t *
 }
 
 func TestHub_EventsHelloWatermarksAndDeviceRevocationDisconnect(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	testutil.TempHome(t)
 	dataDir := t.TempDir()
 	h, err := NewHub(Options{
 		HubName:          "TestHubWatermarks",
@@ -1930,8 +1971,7 @@ func TestHub_EventsHelloWatermarksAndDeviceRevocationDisconnect(t *testing.T) {
 }
 
 func TestHub_RemoteDraftCompactSuppressionSentFingerprintAndInFlightLock(t *testing.T) {
-	tmp := t.TempDir()
-	t.Setenv("HOME", tmp)
+	tmp := testutil.TempHome(t)
 	t.Setenv("MULTIGRAVITY_DATA_DIR", tmp)
 	t.Setenv("MGY_INBOX_DIR", filepath.Join(tmp, "Inbox"))
 
@@ -1987,7 +2027,7 @@ func TestHub_RemoteDraftCompactSuppressionSentFingerprintAndInFlightLock(t *test
 	defer h.Stop()
 	h.indexCascade(remoteCID, "m1")
 
-	handler := h.WrapHandler(localMux)
+	handler := withTestHubAuth(h.WrapHandler(localMux))
 
 	// 1. Remote /compact on a clean conv:* must NOT create a phantom sent tombstone on Hub.
 	compactReq := httptest.NewRequest(
@@ -2078,5 +2118,313 @@ func TestHub_RemoteDraftCompactSuppressionSentFingerprintAndInFlightLock(t *test
 	}
 	if len(afterSendResp.Draft.SentTextHash) != 32 {
 		t.Fatalf("expected 32-hex SentTextHash on Hub tombstone, got %q", afterSendResp.Draft.SentTextHash)
+	}
+}
+
+func TestHub_AggregatedArchivedFallbackOnLegacyNodeAndDeepPagination(t *testing.T) {
+	testutil.TempHome(t)
+
+	// Legacy remote node (<= v1.3.2): returns 404 on /gateway/conversations/archived,
+	// and serves archived entries inside GetAllCascadeTrajectories.
+	legacyRemote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/gateway/conversations/archived":
+			http.NotFound(w, r)
+		case strings.HasSuffix(r.URL.Path, "/GetAllCascadeTrajectories"):
+			writeJSON(w, http.StatusOK, map[string]any{
+				"trajectorySummaries": map[string]any{
+					"legacy-arch-1": map[string]any{
+						"summary":          "Legacy Archived Billing Fix",
+						"lastModifiedTime": "2026-12-06T12:00:00Z",
+						"workspaceName":    "Payments",
+						"annotations": map[string]any{
+							"title":    "Legacy Archived Billing Fix",
+							"archived": true,
+						},
+					},
+					"legacy-active-1": map[string]any{
+						"summary":          "Legacy Active",
+						"lastModifiedTime": "2026-12-06T13:00:00Z",
+						"annotations":      map[string]any{"archived": false},
+					},
+					"legacy-sub-arch": map[string]any{
+						"summary":              "Subagent Archived",
+						"lastModifiedTime":     "2026-12-06T14:00:00Z",
+						"parentConversationId": "legacy-active-1",
+						"annotations":          map[string]any{"archived": true},
+					},
+				},
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer legacyRemote.Close()
+
+	// Local node has 230 archived items and enforces the single-node limit<=200 clamp.
+	const localCount = 230
+	localMux := http.NewServeMux()
+	localMux.HandleFunc("/gateway/conversations/archived", func(w http.ResponseWriter, r *http.Request) {
+		lim, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+		if lim <= 0 {
+			lim = 50
+		}
+		if lim > 200 {
+			lim = 200
+		}
+		off, _ := strconv.Atoi(r.URL.Query().Get("offset"))
+		if off < 0 {
+			off = 0
+		}
+		search := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("q")))
+
+		all := make([]struct {
+			id string
+			ts string
+		}, 0, localCount)
+		base := time.Date(2026, 12, 5, 0, 0, 0, 0, time.UTC)
+		for i := 0; i < localCount; i++ {
+			id := fmt.Sprintf("local-arch-%03d", i)
+			if search != "" && !strings.Contains(strings.ToLower(id), search) {
+				continue
+			}
+			ts := base.Add(time.Duration(localCount-i) * time.Minute).Format(time.RFC3339)
+			all = append(all, struct {
+				id string
+				ts string
+			}{id: id, ts: ts})
+		}
+		if off > len(all) {
+			off = len(all)
+		}
+		end := off + lim
+		if end > len(all) {
+			end = len(all)
+		}
+		summaries := make(map[string]any, end-off)
+		ordered := make([]string, 0, end-off)
+		for _, item := range all[off:end] {
+			ordered = append(ordered, item.id)
+			summaries[item.id] = map[string]any{
+				"summary":          item.id,
+				"lastModifiedTime": item.ts,
+				"workspaceName":    "Core",
+				"annotations":      map[string]any{"title": item.id, "archived": true},
+			}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"trajectorySummaries": summaries,
+			"orderedIds":          ordered,
+			"total":               len(all),
+			"offset":              off,
+			"limit":               lim,
+			"hasMore":             end < len(all),
+			"nextOffset":          end,
+		})
+	})
+
+	h, err := NewHub(Options{
+		HubID:            "hub-archived-compat",
+		HubName:          "HubMac",
+		DataDir:          t.TempDir(),
+		StaticNodes:      []string{"legacy=" + legacyRemote.URL},
+		DisableDiscovery: true,
+		Inspector:        &stubInspector{healthy: true},
+	})
+	if err != nil {
+		t.Fatalf("NewHub: %v", err)
+	}
+	defer h.Stop()
+
+	handler := withTestHubAuth(h.WrapHandler(localMux))
+
+	// 1. Page 1 must include legacy-arch-1 (newest) and total = 231.
+	rec1 := httptest.NewRecorder()
+	handler.ServeHTTP(rec1, httptest.NewRequest(http.MethodGet, "/gateway/conversations/archived?limit=10&offset=0", nil))
+	if rec1.Code != http.StatusOK {
+		t.Fatalf("page 1 status=%d body=%s", rec1.Code, rec1.Body.String())
+	}
+	var p1 struct {
+		OrderedIDs []string `json:"orderedIds"`
+		Total      int      `json:"total"`
+		HasMore    bool     `json:"hasMore"`
+	}
+	if err := json.Unmarshal(rec1.Body.Bytes(), &p1); err != nil {
+		t.Fatalf("decode p1: %v", err)
+	}
+	if p1.Total != localCount+1 || !p1.HasMore || len(p1.OrderedIDs) != 10 || p1.OrderedIDs[0] != "legacy-arch-1" {
+		t.Fatalf("unexpected page 1: %+v", p1)
+	}
+
+	// 2. Search query must match the legacy remote node's archived entry.
+	recQ := httptest.NewRecorder()
+	handler.ServeHTTP(recQ, httptest.NewRequest(http.MethodGet, "/gateway/conversations/archived?limit=50&offset=0&q=billing", nil))
+	var pq struct {
+		OrderedIDs []string `json:"orderedIds"`
+		Total      int      `json:"total"`
+	}
+	if err := json.Unmarshal(recQ.Body.Bytes(), &pq); err != nil {
+		t.Fatalf("decode pq: %v", err)
+	}
+	if pq.Total != 1 || len(pq.OrderedIDs) != 1 || pq.OrderedIDs[0] != "legacy-arch-1" {
+		t.Fatalf("expected legacy billing search hit, got %+v", pq)
+	}
+
+	// 3. Deep pagination past single-node 200 cap (offset=210, limit=25) must return the remaining 21 items cleanly.
+	recDeep := httptest.NewRecorder()
+	handler.ServeHTTP(recDeep, httptest.NewRequest(http.MethodGet, "/gateway/conversations/archived?limit=25&offset=210", nil))
+	if recDeep.Code != http.StatusOK {
+		t.Fatalf("deep page status=%d body=%s", recDeep.Code, recDeep.Body.String())
+	}
+	var pDeep struct {
+		OrderedIDs []string `json:"orderedIds"`
+		Total      int      `json:"total"`
+		HasMore    bool     `json:"hasMore"`
+	}
+	if err := json.Unmarshal(recDeep.Body.Bytes(), &pDeep); err != nil {
+		t.Fatalf("decode pDeep: %v", err)
+	}
+	if pDeep.Total != localCount+1 || len(pDeep.OrderedIDs) != 21 || pDeep.HasMore {
+		t.Fatalf("expected 21 remaining items past offset 210, got total=%d len=%d hasMore=%v", pDeep.Total, len(pDeep.OrderedIDs), pDeep.HasMore)
+	}
+}
+
+func TestHubRoutesVirtualProjectAliasToRemoteNode(t *testing.T) {
+	var capturedAlias map[string]any
+	m1 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/gateway/projects/alias":
+			_ = json.NewDecoder(r.Body).Decode(&capturedAlias)
+			writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer m1.Close()
+
+	localCalled := false
+	localMux := http.NewServeMux()
+	localMux.HandleFunc("/gateway/projects/alias", func(w http.ResponseWriter, r *http.Request) {
+		localCalled = true
+		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+	})
+
+	h, err := NewHub(Options{
+		HubID:            "hub-virtual-alias",
+		HubName:          "HubMac",
+		DataDir:          t.TempDir(),
+		StaticNodes:      []string{"m1=" + m1.URL},
+		DisableDiscovery: true,
+		Inspector:        &stubInspector{healthy: true, port: 44444},
+	})
+	if err != nil {
+		t.Fatalf("NewHub: %v", err)
+	}
+	defer h.Stop()
+	handler := withTestHubAuth(h.WrapHandler(localMux))
+
+	body, _ := json.Marshal(map[string]string{
+		"path":  "project:mgy-node:m1:proj-virtual-remote",
+		"alias": "远端笔记",
+	})
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/gateway/projects/alias", bytes.NewReader(body)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("alias HTTP %d: %s", rec.Code, rec.Body.String())
+	}
+	if localCalled {
+		t.Fatalf("expected alias request to route to remote node m1, not local")
+	}
+	if capturedAlias["path"] != "project:proj-virtual-remote" || capturedAlias["alias"] != "远端笔记" {
+		t.Fatalf("expected stripped virtual project alias key forwarded to m1, got %+v", capturedAlias)
+	}
+}
+
+func TestHubRemoteDeleteCascadeTrajectory_TombstonesHubDraft(t *testing.T) {
+	tmp := testutil.TempHome(t)
+	t.Setenv("MULTIGRAVITY_DATA_DIR", tmp)
+
+	const remoteCID = "cid-hub-delete-draft-1"
+	const scope = "conv:" + remoteCID
+
+	m1 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/GetAllCascadeTrajectories"):
+			writeJSON(w, http.StatusOK, map[string]any{
+				"trajectorySummaries": map[string]any{
+					remoteCID: map[string]any{"summary": "Remote conv", "stepCount": 2},
+				},
+			})
+		case strings.HasSuffix(r.URL.Path, "/DeleteCascadeTrajectory"):
+			writeJSON(w, http.StatusOK, map[string]any{})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer m1.Close()
+
+	localProxy := proxy.NewProxy(&stubInspector{healthy: true, port: 44445})
+	localMux := http.NewServeMux()
+	localMux.HandleFunc("/gateway/drafts", localProxy.HandleDrafts)
+	localMux.HandleFunc("/api/exa.language_server_pb.LanguageServerService/GetAllCascadeTrajectories", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]any{"trajectorySummaries": map[string]any{}})
+	})
+
+	h, err := NewHub(Options{
+		HubID:            "hub-delete-draft-cleanup",
+		HubName:          "HubMac",
+		DataDir:          tmp,
+		StaticNodes:      []string{"m1=" + m1.URL},
+		DisableDiscovery: true,
+		Inspector:        &stubInspector{healthy: true, port: 44445},
+	})
+	if err != nil {
+		t.Fatalf("NewHub: %v", err)
+	}
+	defer h.Stop()
+	handler := withTestHubAuth(h.WrapHandler(localMux))
+
+	// Populate cascade index so Hub routes DeleteCascadeTrajectory to m1.
+	listRec := httptest.NewRecorder()
+	handler.ServeHTTP(listRec, httptest.NewRequest(http.MethodPost, "/api/exa.language_server_pb.LanguageServerService/GetAllCascadeTrajectories", strings.NewReader(`{}`)))
+	if listRec.Code != http.StatusOK {
+		t.Fatalf("list failed: %d %s", listRec.Code, listRec.Body.String())
+	}
+
+	// Save a draft on Hub for the remote conversation.
+	putBody, _ := json.Marshal(map[string]any{
+		"scopeKey":    scope,
+		"baseRev":     0,
+		"deviceId":    "ios-hub-1",
+		"deviceLabel": "iPhone",
+		"text":        "draft on remote conv",
+	})
+	putRec := httptest.NewRecorder()
+	handler.ServeHTTP(putRec, httptest.NewRequest(http.MethodPut, "/gateway/drafts", bytes.NewReader(putBody)))
+	if putRec.Code != http.StatusOK {
+		t.Fatalf("PUT draft failed: %d %s", putRec.Code, putRec.Body.String())
+	}
+
+	// Delete the remote conversation via Hub.
+	delRec := httptest.NewRecorder()
+	handler.ServeHTTP(delRec, httptest.NewRequest(http.MethodPost, "/api/exa.language_server_pb.LanguageServerService/DeleteCascadeTrajectory", strings.NewReader(`{"cascadeId":"`+remoteCID+`"}`)))
+	if delRec.Code != http.StatusOK {
+		t.Fatalf("DeleteCascadeTrajectory failed: %d %s", delRec.Code, delRec.Body.String())
+	}
+
+	// Verify Hub tombstoned conv:<remoteCID> with reason="deleted".
+	getRec := httptest.NewRecorder()
+	handler.ServeHTTP(getRec, httptest.NewRequest(http.MethodGet, "/gateway/drafts?scopeKey="+scope, nil))
+	if getRec.Code != http.StatusOK {
+		t.Fatalf("GET draft failed: %d %s", getRec.Code, getRec.Body.String())
+	}
+	var got struct {
+		Draft *proxy.RoamingDraft `json:"draft"`
+	}
+	if err := json.Unmarshal(getRec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode GET draft: %v", err)
+	}
+	if got.Draft == nil || !got.Draft.Deleted || got.Draft.DeletedReason != "deleted" {
+		t.Fatalf("expected Hub draft tombstoned after remote DeleteCascadeTrajectory, got %+v", got.Draft)
 	}
 }

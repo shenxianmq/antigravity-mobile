@@ -25,16 +25,20 @@ class StreamWebSocketClient(
 ) {
     private val json = JsonConfig.instance
 
-    private val client = OkHttpClient.Builder()
-        .dns(CloudflareOptimizedDns)
+    private val connectionPool: ConnectionPool
+        get() = SharedOkHttpClient.connectionPool
+
+    private val client = SharedOkHttpClient.newBuilder()
         .pingInterval(15, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.MILLISECONDS) // infinite for websockets
+        .addInterceptor(CloudflareEdgeFallbackInterceptor(SharedOkHttpClient.connectionPool))
         .addInterceptor(LanCleartextSecurityInterceptor())
         .build()
 
     private var webSocket: WebSocket? = null
     private var activeCascadeId: String? = null
     private var isIntentionallyClosed = false
+    @Volatile private var isClosed = false
 
     private val _connectionStatus = MutableStateFlow(ConnectionStatus.DISCONNECTED)
     val connectionStatus: StateFlow<ConnectionStatus> = _connectionStatus.asStateFlow()
@@ -57,6 +61,7 @@ class StreamWebSocketClient(
     @Volatile private var activeRouteKey: String? = null
     @Volatile internal var lastConnectedRouteKey: String? = null
     @Volatile internal var lastResumeAtMs: Long = 0L
+    @Volatile private var useDeltaV2: Boolean = true
     private val deltaReassembler = StreamDeltaReassembler()
 
     private val demoConversationListener: (String) -> Unit = { mutatedId ->
@@ -70,7 +75,9 @@ class StreamWebSocketClient(
         runCatching {
             val raw = DemoGateway.streamPayloadJson(cascadeId)
             val payload = json.decodeFromString<StreamUpdatePayload>(raw)
-            lastFrameAtMs = System.currentTimeMillis()
+            val now = System.currentTimeMillis()
+            lastFrameAtMs = now
+            liveStreamLastFrameMs[cascadeId] = now
             _streamUpdates.value = payload
         }.onFailure { e ->
             Log.w("StreamWS", "Demo snapshot decode failed: ${e.message}")
@@ -93,16 +100,13 @@ class StreamWebSocketClient(
         return ConnectionManager.normalizedEndpointKey(baseUrl)
     }
 
-    init {
-        connectionManager?.addOnRouteChangedListener { newUrl ->
-            if (activeCascadeId != null && !isIntentionallyClosed) {
-                val latestKey = currentEffectiveRouteKey() ?: ConnectionManager.normalizedEndpointKey(newUrl)
-                val status = _connectionStatus.value
-                if (latestKey != null && latestKey == activeRouteKey &&
-                    (status == ConnectionStatus.CONNECTED || status == ConnectionStatus.CONNECTING)
-                ) {
-                    return@addOnRouteChangedListener
-                }
+    private val routeChangeListener: (String) -> Unit = { newUrl ->
+        if (!isClosed && activeCascadeId != null && !isIntentionallyClosed) {
+            val latestKey = currentEffectiveRouteKey() ?: ConnectionManager.normalizedEndpointKey(newUrl)
+            val status = _connectionStatus.value
+            if (latestKey == null || latestKey != activeRouteKey ||
+                (status != ConnectionStatus.CONNECTED && status != ConnectionStatus.CONNECTING)
+            ) {
                 Log.d("StreamWS", "Route changed to $newUrl, reconnecting stream...")
                 disconnect(intentional = false)
                 startConnection()
@@ -110,13 +114,19 @@ class StreamWebSocketClient(
         }
     }
 
+    init {
+        connectionManager?.addOnRouteChangedListener(routeChangeListener)
+    }
+
     fun reconnect(force: Boolean = true) {
+        if (isClosed) return
         val cid = activeCascadeId ?: return
         disconnect(intentional = false)
         startConnection()
     }
 
     fun connect(cascadeId: String, force: Boolean = false) {
+        if (isClosed) return
         val currentStatus = _connectionStatus.value
         val currentRoute = currentEffectiveRouteKey()
         if (!force && activeCascadeId == cascadeId &&
@@ -132,6 +142,7 @@ class StreamWebSocketClient(
         if (revCascadeId != cascadeId) {
             lastStreamRev = 0L
             revCascadeId = cascadeId
+            useDeltaV2 = true
             deltaReassembler.reset()
         }
         _progressUpdates.value = null
@@ -145,6 +156,7 @@ class StreamWebSocketClient(
 
     fun disconnect(intentional: Boolean = true) {
         isIntentionallyClosed = intentional
+        activeCascadeId?.let { liveStreamLastFrameMs.remove(it) }
         DemoGateway.removeConversationListener(demoConversationListener)
         reconnectAttempt = 0
         connectionGeneration++
@@ -162,7 +174,22 @@ class StreamWebSocketClient(
         }
     }
 
+    /**
+     * Permanently tears down the stream client, removing its [ConnectionManager] route listener,
+     * closing any active socket, and cancelling its internal coroutine scope.
+     */
+    fun close() {
+        isClosed = true
+        connectionManager?.removeOnRouteChangedListener(routeChangeListener)
+        disconnect(intentional = true)
+        activeCascadeId = null
+        scope.cancel()
+    }
+
+    internal fun isScopeActiveForTest(): Boolean = scope.isActive
+
     private fun startConnection() {
+        if (isClosed) return
         val cascadeId = activeCascadeId ?: return
         if (prefs.isDemoMode || DemoGateway.isEnabled) {
             val demoKey = ConnectionManager.normalizedEndpointKey(DemoGateway.BASE_URL)
@@ -180,6 +207,7 @@ class StreamWebSocketClient(
             return
         }
         val routeKey = ConnectionManager.normalizedEndpointKey(baseUrl)
+        val hostPart = ConnectionManager.extractHost(baseUrl)
         activeRouteKey = routeKey
         lastConnectedRouteKey = routeKey
 
@@ -212,6 +240,7 @@ class StreamWebSocketClient(
                 Log.d("StreamWS", "Connected to cascade stream: $cascadeId")
                 openedAtMs = System.currentTimeMillis()
                 lastFrameAtMs = openedAtMs
+                liveStreamLastFrameMs[cascadeId] = openedAtMs
                 if (lastStreamRev == 0L) {
                     deltaReassembler.reset()
                 }
@@ -222,7 +251,9 @@ class StreamWebSocketClient(
                 if (gen != connectionGeneration) return
                 try {
                     val raw = json.decodeFromString<StreamUpdatePayload>(text)
-                    lastFrameAtMs = System.currentTimeMillis()
+                    val now = System.currentTimeMillis()
+                    lastFrameAtMs = now
+                    liveStreamLastFrameMs[cascadeId] = now
                     if (raw.type == "progress") {
                         reconnectAttempt = 0
                         _progressUpdates.value = raw
@@ -244,8 +275,14 @@ class StreamWebSocketClient(
                     val payload = deltaReassembler.apply(raw)
                     if (payload == null) {
                         // Delta does not line up with what we hold: drop the socket and let the
-                        // normal reconnect path fetch a fresh complete "init" frame.
-                        Log.w("StreamWS", "Delta baseline mismatch, resyncing")
+                        // normal reconnect path fetch a fresh complete "init" frame (falling back
+                        // from delta=2 to delta=1 if an append-delta base length diverged).
+                        if (deltaReassembler.lastMismatchWasAppendDelta && useDeltaV2) {
+                            Log.w("StreamWS", "delta=2 append length mismatch, falling back to delta=1 and resyncing")
+                            useDeltaV2 = false
+                        } else {
+                            Log.w("StreamWS", "Delta baseline mismatch, resyncing")
+                        }
                         lastStreamRev = 0L
                         deltaReassembler.reset()
                         webSocket.close(1000, "delta resync")
@@ -266,11 +303,36 @@ class StreamWebSocketClient(
                 if (gen != connectionGeneration) return
                 connectWatchdogJob?.cancel()
                 connectWatchdogJob = null
+                liveStreamLastFrameMs.remove(cascadeId)
                 val httpCode = response?.code ?: 0
                 Log.w("StreamWS", "WebSocket failure (http=$httpCode): ${t.message}")
+                if (httpCode == 403) {
+                    val snippet = try {
+                        response?.peekBody(512)?.string().orEmpty()
+                    } catch (_: Exception) {
+                        ""
+                    }
+                    if (CloudflareOptimizedDns.isError1034Body(snippet)) {
+                        CloudflareOptimizedDns.reportEdgeRestricted()
+                        connectionPool.evictAll()
+                        openedAtMs = 0L
+                        _connectionStatus.value = ConnectionStatus.FAILED
+                        scheduleReconnect(immediate = true)
+                        return
+                    }
+                }
                 if (httpCode == 401 || httpCode == 403) {
                     isIntentionallyClosed = true
                     _connectionStatus.value = ConnectionStatus.FAILED
+                    return
+                }
+                if (httpCode == 426 && E2eeCrypto.isReady(prefs)) {
+                    E2eeCrypto.markHostRequiresE2ee(hostPart)
+                    GatewayProfileStore.sharedOrNull()?.markActiveE2eeHost(hostPart)
+                    reconnectAttempt = 0
+                    openedAtMs = 0L
+                    _connectionStatus.value = ConnectionStatus.FAILED
+                    scheduleReconnect(immediate = true)
                     return
                 }
                 if (openedAtMs > 0L && (System.currentTimeMillis() - openedAtMs) >= 15_000L) {
@@ -285,6 +347,7 @@ class StreamWebSocketClient(
                 if (gen != connectionGeneration) return
                 connectWatchdogJob?.cancel()
                 connectWatchdogJob = null
+                liveStreamLastFrameMs.remove(cascadeId)
                 Log.d("StreamWS", "WebSocket closed: $code - $reason")
                 if (code == 4001 || code == 4003) {
                     isIntentionallyClosed = true
@@ -313,20 +376,24 @@ class StreamWebSocketClient(
         }
     }
 
-    private fun scheduleReconnect() {
-        if (isIntentionallyClosed || activeCascadeId == null) return
+    private fun scheduleReconnect(immediate: Boolean = false) {
+        if (isClosed || isIntentionallyClosed || activeCascadeId == null) return
         if (reconnectJob?.isActive == true) return
 
-        val attempt = reconnectAttempt
-        val isLan = ConnectionManager.isLanHost(ConnectionManager.extractHost(prefs.gatewayBaseUrl ?: ""))
-        val baseDelayMs = if (isLan && !prefs.primaryCloudUrl.isNullOrBlank() && attempt == 0) {
-            500L
+        val delayMs = if (immediate) {
+            350L
         } else {
-            (2500L * (1 shl attempt.coerceAtMost(5))).coerceAtMost(60_000L)
+            val attempt = reconnectAttempt
+            val isLan = ConnectionManager.isLanHost(ConnectionManager.extractHost(prefs.gatewayBaseUrl ?: ""))
+            val baseDelayMs = if (isLan && !prefs.primaryCloudUrl.isNullOrBlank() && attempt == 0) {
+                500L
+            } else {
+                (2500L * (1 shl attempt.coerceAtMost(5))).coerceAtMost(60_000L)
+            }
+            val jitterFactor = 0.75 + Random.nextDouble() * 0.50
+            reconnectAttempt++
+            (baseDelayMs * jitterFactor).toLong().coerceAtLeast(350L)
         }
-        val jitterFactor = 0.75 + Random.nextDouble() * 0.50
-        val delayMs = (baseDelayMs * jitterFactor).toLong().coerceAtLeast(350L)
-        reconnectAttempt++
 
         reconnectJob = scope.launch {
             delay(delayMs)
@@ -345,7 +412,8 @@ class StreamWebSocketClient(
         val encodedCid = URLEncoder.encode(cascadeId, "UTF-8")
 
         val langParam = URLEncoder.encode(DeviceTitleTargetLanguage.current().bcp47Tag, "UTF-8")
-        var url = "$wsScheme://$hostAndPort/gateway/cascade/stream?cascadeId=$encodedCid&client=android&format=messages&delta=1&progress=1&retry=1&lang=$langParam"
+        val deltaParam = if (useDeltaV2) 2 else 1
+        var url = "$wsScheme://$hostAndPort/gateway/cascade/stream?cascadeId=$encodedCid&client=android&format=messages&delta=$deltaParam&progress=1&retry=1&lang=$langParam"
         if (lastStreamRev > 0L && revCascadeId == cascadeId) {
             url += "&sinceRev=$lastStreamRev"
         }
@@ -353,5 +421,14 @@ class StreamWebSocketClient(
             url += "&ticket=${URLEncoder.encode(ticket, "UTF-8")}"
         }
         return url
+    }
+
+    companion object {
+        private val liveStreamLastFrameMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
+        fun hasLiveForegroundStream(cascadeId: String, withinMs: Long = 15_000L): Boolean {
+            val ts = liveStreamLastFrameMs[cascadeId] ?: return false
+            return (System.currentTimeMillis() - ts) <= withinMs
+        }
     }
 }

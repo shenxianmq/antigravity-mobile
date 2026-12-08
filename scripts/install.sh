@@ -7,7 +7,8 @@ set -euo pipefail
 # Usage:
 #   curl -fsSL https://raw.githubusercontent.com/GHSaiMo/antigravity-mobile/main/scripts/install.sh | bash
 #   MGY_LANG=en curl -fsSL https://raw.githubusercontent.com/GHSaiMo/antigravity-mobile/main/scripts/install.sh | bash
-#   curl -fsSL https://raw.githubusercontent.com/GHSaiMo/antigravity-mobile/main/scripts/install.sh | bash -s -- --lang ja
+#   MGY_CHANNEL=beta curl -fsSL https://raw.githubusercontent.com/GHSaiMo/antigravity-mobile/main/scripts/install.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/GHSaiMo/antigravity-mobile/main/scripts/install.sh | bash -s -- --lang ja --beta
 # ==============================================================================
 
 REPO="${MULTIGRAVITY_REPO:-GHSaiMo/antigravity-mobile}"
@@ -19,6 +20,7 @@ APP_STORE_URL="https://apps.apple.com/app/id6835508934"
 # 0. Native i18n (zh / en / ja) - Compatible with macOS Bash 3.2+
 # ------------------------------------------------------------------------------
 CLI_LANG=""
+CLI_CHANNEL=""
 SHOW_HELP=false
 
 while [ $# -gt 0 ]; do
@@ -29,6 +31,18 @@ while [ $# -gt 0 ]; do
         --lang|-l)
             if [ $# -ge 2 ]; then
                 CLI_LANG="$2"
+                shift
+            fi
+            ;;
+        --beta)
+            CLI_CHANNEL="beta"
+            ;;
+        --channel=*)
+            CLI_CHANNEL="${1#*=}"
+            ;;
+        --channel)
+            if [ $# -ge 2 ]; then
+                CLI_CHANNEL="$2"
                 shift
             fi
             ;;
@@ -167,14 +181,27 @@ if [ "${SHOW_HELP}" = "true" ]; then
         "Multigravity (mgy) One-Line Installer" \
         "Multigravity (mgy) ワンラインインストーラー"
     msg \
-        "用法: install.sh [--lang zh|en|ja] [--help]" \
-        "Usage: install.sh [--lang zh|en|ja] [--help]" \
-        "使い方: install.sh [--lang zh|en|ja] [--help]"
+        "用法: install.sh [--lang zh|en|ja] [--beta] [--channel stable|beta] [--help]" \
+        "Usage: install.sh [--lang zh|en|ja] [--beta] [--channel stable|beta] [--help]" \
+        "使い方: install.sh [--lang zh|en|ja] [--beta] [--channel stable|beta] [--help]"
     msg \
-        "环境变量: MGY_LANG=zh|en|ja, MGY_USE_MIRROR=0|1, FORCE_CONFIG=1" \
-        "Env vars: MGY_LANG=zh|en|ja, MGY_USE_MIRROR=0|1, FORCE_CONFIG=1" \
-        "環境変数: MGY_LANG=zh|en|ja, MGY_USE_MIRROR=0|1, FORCE_CONFIG=1"
+        "环境变量: MGY_LANG=zh|en|ja, MGY_CHANNEL=stable|beta, MGY_USE_MIRROR=0|1, FORCE_CONFIG=1" \
+        "Env vars: MGY_LANG=zh|en|ja, MGY_CHANNEL=stable|beta, MGY_USE_MIRROR=0|1, FORCE_CONFIG=1" \
+        "環境変数: MGY_LANG=zh|en|ja, MGY_CHANNEL=stable|beta, MGY_USE_MIRROR=0|1, FORCE_CONFIG=1"
     exit 0
+fi
+
+# Release channel: stable (default -> /releases/latest) or beta (rolling -> /releases/tag/beta)
+CHANNEL_RAW="${CLI_CHANNEL:-${MGY_CHANNEL:-${MULTIGRAVITY_CHANNEL:-stable}}}"
+CHANNEL_NORM="$(printf '%s' "${CHANNEL_RAW}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
+if [ "${CHANNEL_NORM}" = "beta" ] || [ "${CHANNEL_NORM}" = "prerelease" ] || [ "${CHANNEL_NORM}" = "pre-release" ]; then
+    INSTALL_CHANNEL="beta"
+    RELEASE_DL_BASE="https://github.com/${REPO}/releases/download/beta"
+    RELEASE_PAGE_URL="https://github.com/${REPO}/releases/tag/beta"
+else
+    INSTALL_CHANNEL="stable"
+    RELEASE_DL_BASE="https://github.com/${REPO}/releases/latest/download"
+    RELEASE_PAGE_URL="https://github.com/${REPO}/releases/latest"
 fi
 
 # Download source preference:
@@ -423,7 +450,7 @@ lookup_checksum_for_asset() {
 ARCH_PKG="multigravity-${OS_TYPE}-${PKG_ARCH}.${PKG_EXT}"
 UNIV_PKG="multigravity-darwin-universal.tar.gz"
 CHECKSUMS_FILE="${TMP_DIR}/checksums.txt"
-OFFICIAL_CHECKSUMS_URL="https://github.com/${REPO}/releases/latest/download/checksums.txt"
+OFFICIAL_CHECKSUMS_URL="${RELEASE_DL_BASE}/checksums.txt"
 
 # HIGH-02: 仅从 GitHub 官方 HTTPS 源获取 checksums.txt (严禁回退第三方镜像获取校验和，Fail-Closed)
 msg \
@@ -467,15 +494,15 @@ for pkg_name in "${CANDIDATE_PKGS[@]}"; do
 
     if [ "${PREFER_MIRROR}" = "true" ]; then
         PKG_URLS=(
-            "https://ghfast.top/https://github.com/${REPO}/releases/latest/download/${pkg_name}"
-            "https://ghproxy.net/https://github.com/${REPO}/releases/latest/download/${pkg_name}"
-            "https://github.com/${REPO}/releases/latest/download/${pkg_name}"
+            "https://ghfast.top/${RELEASE_DL_BASE}/${pkg_name}"
+            "https://ghproxy.net/${RELEASE_DL_BASE}/${pkg_name}"
+            "${RELEASE_DL_BASE}/${pkg_name}"
         )
     else
         PKG_URLS=(
-            "https://github.com/${REPO}/releases/latest/download/${pkg_name}"
-            "https://ghfast.top/https://github.com/${REPO}/releases/latest/download/${pkg_name}"
-            "https://ghproxy.net/https://github.com/${REPO}/releases/latest/download/${pkg_name}"
+            "${RELEASE_DL_BASE}/${pkg_name}"
+            "https://ghfast.top/${RELEASE_DL_BASE}/${pkg_name}"
+            "https://ghproxy.net/${RELEASE_DL_BASE}/${pkg_name}"
         )
     fi
 
@@ -599,7 +626,7 @@ else
         "   请检查网络连接或手动访问官方 Release 下载校验安装:" \
         "   Please check your network or download manually from GitHub Releases:" \
         "   ネットワーク接続を確認するか、公式 Releases から手動でダウンロードしてください:"
-    echo "   https://github.com/${REPO}/releases/latest"
+    echo "   ${RELEASE_PAGE_URL}"
     exit 1
 fi
 
@@ -646,21 +673,8 @@ if [ "${OS_TYPE}" = "darwin" ]; then
         done
     fi
 
-    # 若仍未成功且存在 /usr/local/bin，尝试免密 sudo 创建软链接
-    if [ "${GLOBAL_LINKED}" = "false" ] && [ -d "/usr/local/bin" ]; then
-        if sudo -n true 2>/dev/null; then
-            sudo ln -sf "${INSTALL_DIR}/${BIN_NAME}" "/usr/local/bin/${BIN_NAME}" 2>/dev/null && {
-                msg \
-                    "🔗 已通过免密授权创建全局快捷方式: /usr/local/bin/${BIN_NAME} (当前终端即刻可用)" \
-                    "🔗 Linked globally via sudo: /usr/local/bin/${BIN_NAME} (ready in this terminal)" \
-                    "🔗 sudo 経由でグローバルリンクを作成しました: /usr/local/bin/${BIN_NAME}（このターミナルですぐ実行できます）"
-                GLOBAL_LINKED=true
-            }
-        fi
-    fi
-
 elif [ "${OS_TYPE}" = "linux" ]; then
-    # 尝试将可执行文件软链接至已在默认 PATH 中的全局目录
+    # 尝试将可执行文件软链接至已在默认 PATH 中的用户可写目录（不使用 sudo 写入 /usr/local/bin）
     CANDIDATE_DIRS=("/usr/local/bin" "/usr/bin")
     for c_dir in "${CANDIDATE_DIRS[@]}"; do
         if [ -d "${c_dir}" ] && [ -w "${c_dir}" ]; then
@@ -674,19 +688,6 @@ elif [ "${OS_TYPE}" = "linux" ]; then
             }
         fi
     done
-
-    # 若常规目录不可写，尝试免密 sudo 创建软链接
-    if [ "${GLOBAL_LINKED}" = "false" ] && [ -d "/usr/local/bin" ]; then
-        if sudo -n true 2>/dev/null; then
-            sudo ln -sf "${INSTALL_DIR}/${BIN_NAME}" "/usr/local/bin/${BIN_NAME}" 2>/dev/null && {
-                msg \
-                    "🔗 已通过免密授权创建全局快捷方式: /usr/local/bin/${BIN_NAME} (当前终端即刻可用)" \
-                    "🔗 Linked globally via sudo: /usr/local/bin/${BIN_NAME} (ready in this terminal)" \
-                    "🔗 sudo 経由でグローバルリンクを作成しました: /usr/local/bin/${BIN_NAME}（このターミナルですぐ実行できます）"
-                GLOBAL_LINKED=true
-            }
-        fi
-    fi
 
 elif [ "${OS_TYPE}" = "windows" ]; then
     # 拷贝一份至 WindowsApps (Windows 默认系统级用户 PATH，开箱即用免重启)
@@ -1129,9 +1130,9 @@ if [ "${GLOBAL_LINKED}" = "true" ]; then
         "💡 ヒント: グローバルリンクを設定済みです。このターミナルまたは新しいターミナルでそのまま 'mgy' を実行できます。"
 elif [ "${PATH_CONFIGURED}" = "false" ] && [ "${OS_TYPE}" != "windows" ]; then
     msg \
-        "💡 提示: 请先在新打开的终端运行，或执行生效环境: source ${SHELL_RC_HINT}" \
-        "💡 Tip: Open a new terminal or run: source ${SHELL_RC_HINT}" \
-        "💡 ヒント: 新しいターミナルを開くか、次を実行して PATH を反映してください: source ${SHELL_RC_HINT}"
+        "💡 提示: 请先在新打开的终端运行，或在当前终端执行: export PATH=\"\$HOME/.local/bin:\$PATH\" (或 source ${SHELL_RC_HINT})" \
+        "💡 Tip: Open a new terminal or run: export PATH=\"\$HOME/.local/bin:\$PATH\" (or source ${SHELL_RC_HINT})" \
+        "💡 ヒント: 新しいターミナルを開くか、次を実行してください: export PATH=\"\$HOME/.local/bin:\$PATH\"（または source ${SHELL_RC_HINT}）"
 fi
 msg \
     "📱 手机端使用:" \

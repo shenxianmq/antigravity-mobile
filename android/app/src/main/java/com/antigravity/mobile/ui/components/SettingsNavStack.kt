@@ -5,12 +5,14 @@ import com.antigravity.mobile.ui.util.loc
 
 internal enum class SettingsSubpage {
     MAIN,
+    PAIRED_HOSTS,
     NETWORK_DIAGNOSTICS,
     COMPACT,
     WORKBENCH_MODE,
     FILES_AND_STORAGE,
     AGENT_PERMISSIONS,
     NOTIFICATION_ALERTS,
+    DESKTOP_APPROVAL_STRATEGY,
     NOTIFICATION_SOUNDS,
     AI_ASSIST,
     AI_ASSIST_ENGINE,
@@ -22,6 +24,7 @@ internal enum class SettingsSubpage {
     val title: String
         get() = when (this) {
             MAIN -> "设置".loc
+            PAIRED_HOSTS -> "已配对主机".loc
             NETWORK_DIAGNOSTICS -> "网络连接与诊断".loc
             COMPACT -> "界面显示".loc
             WORKBENCH_MODE -> "工作台模式".loc
@@ -37,8 +40,27 @@ internal enum class SettingsSubpage {
                 L10n.AppLang.RU -> "Типы уведомлений"
                 L10n.AppLang.ES -> "Tipos de alerta"
                 L10n.AppLang.DE -> "Hinweistypen"
+                L10n.AppLang.FR -> "Types d'alertes"
+                L10n.AppLang.ID -> "Jenis Notifikasi"
+                L10n.AppLang.TH -> "ประเภทการแจ้งเตือน"
                 L10n.AppLang.ZH_HANT -> "提醒內容"
                 L10n.AppLang.ZH -> "提醒内容"
+            }
+            DESKTOP_APPROVAL_STRATEGY -> when (L10n.currentLang) {
+                L10n.AppLang.EN -> "Approvals While Active"
+                L10n.AppLang.JA -> "在席時の承認通知"
+                L10n.AppLang.TR -> "Etkin İken Onaylar"
+                L10n.AppLang.VI -> "Phê duyệt khi dùng máy"
+                L10n.AppLang.KO -> "자리 있을 때 승인 알림"
+                L10n.AppLang.PT_BR -> "Aprovações no Computador"
+                L10n.AppLang.RU -> "Одобрения за ПК"
+                L10n.AppLang.ES -> "Aprobaciones al estar activo"
+                L10n.AppLang.DE -> "Freigaben am Desktop"
+                L10n.AppLang.FR -> "Approbations au bureau"
+                L10n.AppLang.ID -> "Persetujuan Saat Aktif"
+                L10n.AppLang.TH -> "การอนุมัติขณะอยู่หน้าคอม"
+                L10n.AppLang.ZH_HANT -> "在席待審核"
+                L10n.AppLang.ZH -> "在席待审批"
             }
             NOTIFICATION_SOUNDS -> "通知提示音".loc
             AI_ASSIST -> when (L10n.currentLang) {
@@ -51,6 +73,9 @@ internal enum class SettingsSubpage {
                 L10n.AppLang.RU -> "ИИ-ассистент"
                 L10n.AppLang.ES -> "Asistente IA"
                 L10n.AppLang.DE -> "KI-Assistent"
+                L10n.AppLang.FR -> "Assistant IA"
+                L10n.AppLang.ID -> "Asisten AI"
+                L10n.AppLang.TH -> "ผู้ช่วย AI"
                 L10n.AppLang.ZH_HANT -> "智慧輔助"
                 L10n.AppLang.ZH -> "智能辅助"
             }
@@ -64,6 +89,9 @@ internal enum class SettingsSubpage {
                 L10n.AppLang.RU -> "Движок перевода"
                 L10n.AppLang.ES -> "Motor de traducción"
                 L10n.AppLang.DE -> "Übersetzungs-Engine"
+                L10n.AppLang.FR -> "Moteur de traduction"
+                L10n.AppLang.ID -> "Mesin Terjemahan"
+                L10n.AppLang.TH -> "เอนจินแปลภาษา"
                 L10n.AppLang.ZH_HANT -> "翻譯推論通道"
                 L10n.AppLang.ZH -> "翻译推理通道"
             }
@@ -77,6 +105,9 @@ internal enum class SettingsSubpage {
                 L10n.AppLang.RU -> "Движок подсказок"
                 L10n.AppLang.ES -> "Motor de sugerencias"
                 L10n.AppLang.DE -> "Prompt-Engine"
+                L10n.AppLang.FR -> "Moteur de suggestions"
+                L10n.AppLang.ID -> "Mesin Saran Prompt"
+                L10n.AppLang.TH -> "เอนจินแนะนำพรอมต์"
                 L10n.AppLang.ZH_HANT -> "提示詞建議通道"
                 L10n.AppLang.ZH -> "提示词建议通道"
             }
@@ -90,6 +121,9 @@ internal enum class SettingsSubpage {
                 L10n.AppLang.RU -> "Логи перевода"
                 L10n.AppLang.ES -> "Registros de traducción"
                 L10n.AppLang.DE -> "Übersetzungs-Logs"
+                L10n.AppLang.FR -> "Journaux de traduction"
+                L10n.AppLang.ID -> "Log Terjemahan"
+                L10n.AppLang.TH -> "บันทึกการแปล"
                 L10n.AppLang.ZH_HANT -> "翻譯診斷日誌"
                 L10n.AppLang.ZH -> "翻译诊断日志"
             }

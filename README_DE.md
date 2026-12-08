@@ -1,7 +1,7 @@
 # Multigravity 📱✨
 
 <p align="center">
-  <a href="README.md">简体中文</a> &nbsp;|&nbsp; <a href="README_ZH_HANT.md">繁體中文</a> &nbsp;|&nbsp; <a href="README_EN.md">English</a> &nbsp;|&nbsp; <a href="README_JA.md">日本語</a> &nbsp;|&nbsp; <a href="README_TR.md">Türkçe</a> &nbsp;|&nbsp; <a href="README_VI.md">Tiếng Việt</a> &nbsp;|&nbsp; <a href="README_KO.md">한국어</a> &nbsp;|&nbsp; <a href="README_PT_BR.md">Português (BR)</a> &nbsp;|&nbsp; <a href="README_RU.md">Русский</a> &nbsp;|&nbsp; <a href="README_ES.md">Español</a> &nbsp;|&nbsp; <b>Deutsch</b>
+  <a href="README.md">简体中文</a> &nbsp;|&nbsp; <a href="README_ZH_HANT.md">繁體中文</a> &nbsp;|&nbsp; <a href="README_EN.md">English</a> &nbsp;|&nbsp; <a href="README_JA.md">日本語</a> &nbsp;|&nbsp; <a href="README_TR.md">Türkçe</a> &nbsp;|&nbsp; <a href="README_VI.md">Tiếng Việt</a> &nbsp;|&nbsp; <a href="README_KO.md">한국어</a> &nbsp;|&nbsp; <a href="README_PT_BR.md">Português (BR)</a> &nbsp;|&nbsp; <a href="README_RU.md">Русский</a> &nbsp;|&nbsp; <a href="README_ES.md">Español</a> &nbsp;|&nbsp; <b>Deutsch</b> &nbsp;|&nbsp; <a href="README_FR.md">Français</a> &nbsp;|&nbsp; <a href="README_ID.md">Bahasa Indonesia</a> &nbsp;|&nbsp; <a href="README_TH.md">ไทย</a>
 </p>
 
 > [!TIP]
@@ -15,6 +15,7 @@
 > *Das Repository heißt `antigravity-mobile`, die offizielle Produktmarke ist **Multigravity**, und das globale CLI-Tool heißt **`mgy`**.*
 
 [![Release](https://img.shields.io/github/v/release/GHSaiMo/antigravity-mobile?color=blue&style=flat-square&logo=github)](https://github.com/GHSaiMo/antigravity-mobile/releases/latest)
+[![Beta Channel](https://img.shields.io/badge/Beta%20Channel-Pre--release-F59E0B?style=flat-square&logo=github)](https://github.com/GHSaiMo/antigravity-mobile/releases/tag/beta)
 [![App Store](https://img.shields.io/badge/App%20Store-iOS%20Official-0D96F6?style=flat-square&logo=apple&logoColor=white)](https://apps.apple.com/app/id6835508934)
 [![TestFlight](https://img.shields.io/badge/TestFlight-Public%20Beta-007AFF?style=flat-square&logo=apple&logoColor=white)](https://testflight.apple.com/join/YM7f4aSK)
 [![Android](https://img.shields.io/badge/Android-APK%20Direct%20Install-3DDC84?style=flat-square&logo=android&logoColor=white)](https://github.com/GHSaiMo/antigravity-mobile/releases/latest)
@@ -33,7 +34,7 @@
 </p>
 
 <p align="center">
-  🌐 <b>Website</b>: <a href="https://multigravity.app/de.html">multigravity.app/de.html</a> &nbsp;·&nbsp; 🍎 <b>App Store</b>: <a href="https://apps.apple.com/app/id6835508934">Für iOS laden</a> &nbsp;·&nbsp; 🧪 <b>TestFlight</b>: <a href="https://testflight.apple.com/join/YM7f4aSK">Öffentliche Beta</a> &nbsp;·&nbsp; 📦 <a href="https://github.com/GHSaiMo/antigravity-mobile/releases/latest">Neueste Version v1.3.2</a> &nbsp;·&nbsp; 𝕏 <a href="https://x.com/MultigravityApp">@MultigravityApp</a> &nbsp;·&nbsp; ✈️ <a href="https://t.me/mgyapp">Telegram</a> &nbsp;·&nbsp; 💬 <a href="#wechat-group">WeChat-Gruppe</a> &nbsp;·&nbsp; ☕ <a href="#sponsor">Unterstützen</a>
+  🌐 <b>Website</b>: <a href="https://multigravity.app/de.html">multigravity.app/de.html</a> &nbsp;·&nbsp; 🍎 <b>App Store</b>: <a href="https://apps.apple.com/app/id6835508934">Für iOS laden</a> &nbsp;·&nbsp; 🧪 <b>TestFlight</b>: <a href="https://testflight.apple.com/join/YM7f4aSK">Öffentliche Beta</a> &nbsp;·&nbsp; 📦 <a href="https://github.com/GHSaiMo/antigravity-mobile/releases/latest">Neueste Version v1.3.3</a> &nbsp;·&nbsp; ⚡ <a href="https://github.com/GHSaiMo/antigravity-mobile/releases/tag/beta">Beta-Kanal</a> &nbsp;·&nbsp; 𝕏 <a href="https://x.com/MultigravityApp">@MultigravityApp</a> &nbsp;·&nbsp; ✈️ <a href="https://t.me/mgyapp">Telegram</a> &nbsp;·&nbsp; 💬 <a href="#wechat-group">WeChat-Gruppe</a> &nbsp;·&nbsp; ☕ <a href="#sponsor">Unterstützen</a>
 </p>
 
 > 🎉 **Multigravity für iOS ist offiziell im Apple App Store verfügbar!**  
@@ -85,15 +86,18 @@ irm https://ghfast.top/https://raw.githubusercontent.com/GHSaiMo/antigravity-mob
 </details>
 
 ### 2. Mobile- / Web-Client installieren oder öffnen
-- **iOS**: 🎉 Offiziell im Apple App Store! Direkt per einem Tipp über den **[App Store](https://apps.apple.com/app/id6835508934)** installieren (native Oberfläche in **11 Sprachen: 简体中文 / 繁體中文 / English / 日本語 / Türkçe / Tiếng Việt / 한국어 / Português (BR) / Русский / Español / Deutsch**), der **[öffentlichen TestFlight-Beta](https://testflight.apple.com/join/YM7f4aSK)** beitreten oder `Multigravity-v1.3.2-unsigned.ipa` aus den [GitHub Releases](https://github.com/GHSaiMo/antigravity-mobile/releases/latest) per Sideload installieren (zum Selbstkompilieren siehe den [iOS Local Build & Device Debugging Guide](docs/ios_build_guide_en.md)).
-- **Android**: Lade `Multigravity-v1.3.2.apk` direkt aus den [GitHub Releases](https://github.com/GHSaiMo/antigravity-mobile/releases/latest) herunter (signiert mit unserem privaten Release-Keystore, inklusive SHA-256-verifizierter In-App-Updates unter **Einstellungen → Über → Version** sowie [Obtainium](https://github.com/ImranR98/Obtainium)-Tracking; bestehende `v1.2.7`–`v1.3.1`-Installationen lassen sich direkt aktualisieren, bei `v1.2.6` oder älter ist einmalig eine vorherige Deinstallation nötig).
+- **iOS**: 🎉 Offiziell im Apple App Store! Direkt per einem Tipp über den **[App Store](https://apps.apple.com/app/id6835508934)** installieren (native Oberfläche in **14 Sprachen: 简体中文 / 繁體中文 / English / 日本語 / Türkçe / Tiếng Việt / 한국어 / Português (BR) / Русский / Español / Deutsch / Français / Bahasa Indonesia / ไทย**), der **[öffentlichen TestFlight-Beta](https://testflight.apple.com/join/YM7f4aSK)** beitreten oder die neueste `Multigravity-*-unsigned.ipa` aus dem **[Beta-Kanal](https://github.com/GHSaiMo/antigravity-mobile/releases/tag/beta)** per Sideload installieren (unsignierte IPAs erscheinen nur im Beta-Kanal; stabiles iOS über den App Store; zum Selbstkompilieren siehe den [iOS Local Build & Device Debugging Guide](docs/ios_build_guide_en.md)).
+- **Android**: Lade `Multigravity-v1.3.3.apk` direkt aus den [GitHub Releases](https://github.com/GHSaiMo/antigravity-mobile/releases/latest) herunter (signiert mit unserem privaten Release-Keystore, inklusive SHA-256-verifizierter In-App-Updates unter **Einstellungen → Über → Version** sowie [Obtainium](https://github.com/ImranR98/Obtainium)-Tracking; bestehende `v1.2.7`–`v1.3.2`-Installationen lassen sich direkt aktualisieren, bei `v1.2.6` oder älter ist einmalig eine vorherige Deinstallation nötig).
 - **PC-Desktop-Web / Mobile-PWA**: Keine App-Installation nötig. Öffne einfach deine dauerhafte persönliche Subdomain (`https://<8hex>.multigravity.app`) aus der `mgy`-Konsole für die vollständige **Desktop-Workbench (Nicht-PWA)** am PC oder füge die mobile PWA (`/?view=pwa`) zum Home-Bildschirm hinzu — vollständig E2EE-verschlüsselt und mit automatischem Knotenwechsel ohne erneutes Koppeln.
+- **🧪 Fortlaufender Beta-Kanal (Vorschau / Sideload)**: Über den festen Link **[GitHub Beta Channel](https://github.com/GHSaiMo/antigravity-mobile/releases/tag/beta)** erhältst du stets das neueste Vorschau-Gateway, die gleich signierte Android-Beta-APK und die **unsignierte iOS-IPA**. Auf dem Desktop verfolgst du Betas mit `mgy update --beta` und kehrst mit `mgy update` jederzeit zur stabilen Version zurück.
 
 ### 3. Starten & QR-Code zum Koppeln scannen
 ```bash
 mgy
 ```
 Beim Start im Vordergrund verbindet sich `mgy` automatisch mit dem regionsübergreifenden E2EE-Relay-Pool (**kein `cloudflared` erforderlich**), zeigt deine **dauerhafte persönliche Subdomain (`https://<8hex>.multigravity.app`)** an und gibt einen Einmal-QR-Code zum Koppeln per Smartphone oder PC-Browser aus.
+
+- **Zweiten Host / Headless-Linux-Server hinzufügen**: Starte `mgy` auf dem zusätzlichen Rechner (oder `mgy pair -uri` per SSH für eine einzeilige `agy://pair?...`-URI). Halte in der Gesprächsliste der Mobile-App **den oberen Titel `Multigravity` gedrückt**, um die Host-Auswahl zu öffnen, und tippe auf **Host hinzufügen** — scanne den QR-Code, tippe unten auf **Kopplungslink eingeben oder einfügen**, um die `agy://pair?...`-URI einzufügen, oder öffne den `agy://pair?...`-Link direkt, ohne den bestehenden Host zu entkoppeln.
 
 ---
 
@@ -143,7 +147,7 @@ Gezielt für das **iPhone Duo** und iOS 27.1+ entwickelt: Das kompakte Außendis
 ## ✨ Hauptfunktionen
 
 ### 1. Einheitliches Echtzeit-Streaming, Launchpad & AI-Assist-Suite auf allen Plattformen
-- **4 Oberflächen, native 11-Sprachen-UI & entkoppeltes Multi-Gateway**: Natives **iOS** (SwiftUI / Swift 6 mit **iPhone-Duo**-Foldable-Anpassung & Home-Bildschirm-Schnellaktionen), natives **Android** (Jetpack Compose Material 3), eingebettete Zero-Build-**PWA Web** sowie die **Desktop-Workbench (`/`)** — automatische Sprachwahl über **11 Sprachen (`简体中文 / 繁體中文 / English / 日本語 / Türkçe / Tiếng Việt / 한국어 / Português (BR) / Русский / Español / Deutsch`)** mit sauberem Englisch-Fallback, **entkoppelter Multi-Host-Wechsel** (horizontales Wischen im Titel, zentrierter Host-Wähler & Freigabewarnungen inaktiver Hosts) und **Ein-Tipp-Fernupdate des `mgy`-Gateways** unter **Einstellungen → Über → Host-Updates**.
+- **4 Oberflächen, native 14-Sprachen-UI & entkoppeltes Multi-Gateway**: Natives **iOS** (SwiftUI / Swift 6 mit **iPhone-Duo**-Foldable-Anpassung & Home-Bildschirm-Schnellaktionen), natives **Android** (Jetpack Compose Material 3), eingebettete Zero-Build-**PWA Web** sowie die **Desktop-Workbench (`/`)** — automatische Sprachwahl über **14 Sprachen (`简体中文 / 繁體中文 / English / 日本語 / Türkçe / Tiếng Việt / 한국어 / Português (BR) / Русский / Español / Deutsch / Français / Bahasa Indonesia / ไทย`)** mit sauberem Englisch-Fallback, **entkoppelter Multi-Host-Wechsel** (horizontales Wischen im Titel, zentrierter Host-Wähler & Freigabewarnungen inaktiver Hosts) und **Ein-Tipp-Fernupdate des `mgy`-Gateways** unter **Einstellungen → Über → Host-Updates**.
 - **Zweistufiges New-Chat-Launchpad & Kontospezifische Modellsynchronisation**: Nahtloser Wechsel zwischen Kompakt-Fokus und Erweitertem Entdecken mit angehefteten Slash-Befehlen, Prompt-Vorlagen, Workflow-Startern und geräteübergreifend synchronisierten Kurzbefehlen; synchronisiert **Primär- und Sekundärmodell pro Konto** über alle Geräte.
 - **AI-Assist-Suite**: Zustandslos über lokales Antigravity-RPC betrieben (keine zusätzlichen Chats, synchronisierte Schalter) mit Unterstützung für **eigene API-Keys, Gateway-Anbieterkataloge und Remote-`/models`-Auswahl**: **Intelligente Übersetzung** (automatisch übersetzte Titel, Gliederungskapitel, **Lazy-Übersetzung erst beim Aufklappen von Schritten/Denkvorgängen gegen Token-Explosion**, Live-Fokus & iOS Live Activities — auf englischen Geräten standardmäßig AUS und dynamisch auf Deutsch, Vereinfachtes/Traditionelles Chinesisch, Japanisch, Türkisch oder weitere Systemsprachen ausgerichtet), **Nächster-Prompt-Vorschläge** (Inline-Chip zum Antippen und 1,2s-Gedrückthalten-Fortschrittsbalken zum Senden) sowie **Post-`/compact`-Rehydrierung** (leichtgewichtiger lokaler `PreInvocation`-Hook zur einmaligen Kontextwiederherstellung nach `/compact`).
 - **Desktop-reife Schrittplan-Karte, Offline-KaTeX & Vollbild-Editor bei Bedarf**: Native **Schrittplan-Karten**, aufklappbare `Working`-Fortschrittszeilen, **nicht-destruktiver Vollbild-Editor auf Abruf**, **Chat-Sortiermodi**, **automatisches Pausieren des Auto-Scrolls beim manuellen Scrollen**, **vollständige Turn-Gliederung, Tail-Window-Disk-Cache** und Streaming-Trajektorien-Dekodierung >64 MiB; Syntax-Highlighting für 180+ Sprachen, kontrastreicher Inline-Code im Hellmodus (`#D97706`), wortgenaue Inline-Code-Diffs, **Offline-KaTeX-Mathe-Rendering (mit `mhchem` & gebündelten Schriften)**, automatische Mermaid-Reparatur, **zweistufige HD-Bildvorschau**, **interaktive HTML-Artefakt-Karten**, themenangepasste **MCP Apps (`ui://`) / Generative UI** sowie Lazy-Load-PDF-Vorschau.
@@ -173,7 +177,7 @@ Gezielt für das **iPhone Duo** und iOS 27.1+ entwickelt: Das kompakte Außendis
 
 ### 7. Zero-Knowledge-E2EE, Regionsübergreifender Relay-Pool & Sicheres Push
 - **Dauerhafte Subdomain, Regionsübergreifender E2EE-Relay-Pool & SSO ohne Neukopplung**: Verbindet sich sofort ohne `cloudflared` mit dem Zero-Knowledge-Multi-VPS-E2EE-Relay-Pool (verlustbewusste Multi-Sample-RTT-Messung, Hysterese-Pinning, schneller Aufwach-Check, automatisches Failover) und stellt deine **dauerhafte Subdomain (`https://<8hex>.multigravity.app`) für den direkten Zugriff auf die PC-Desktop-Workbench (Nicht-PWA)** bereit — inklusive zentralem SSO-Tresor & 503-Selbstheilung bei Knotenwechseln; unterstützt außerdem **[BYO-Relay](docs/self_hosted_relay_guide_en.md)**, **[IPv6 Direct (Dual-Stack / Natives HTTPS)](docs/ipv6_direct_guide_en.md)**, lokales WLAN und Tailscale.
-- **Gerätespezifisches 11-Sprachen-Push, 3-Modi-Live-Activity-Privatsphäre, Sperrbildschirm-Freigaben & 5-Pool-Kontingentwächter**: Natives **iOS APNs, Sperrbildschirm-Schnellfreigaben & Live Activities** (mit 30s-Drosselung für Routine-APNs und **3-stufiger Live-Activity-Privatsphäre: Alle anzeigen / Im Sperrbildschirm ausblenden / Alle ausblenden**) sowie **Android FCM**, lokalisiert **pro gekoppeltem Gerät** in **11 Sprachen (`简体中文 / 繁體中文 / English / 日本語 / Türkçe / Tiếng Việt / 한국어 / Português (BR) / Русский / Español / Deutsch`)** (mit sauberem Englisch-Fallback); unterstützt **Push-Schwärzung (`MGY_PUSH_REDACT`)**, anpassbare Benachrichtigungen, Warnungen bei hängenden Aufgaben, eigene Titel für Hochrisiko-Hinweise, lautloses Entfernen bereits am Desktop erledigter Banner, alle 5 Kontingent-Pools und Ruhezustandsschutz während aktiver Aufgaben.
+- **Gerätespezifisches 14-Sprachen-Push, 3-Modi-Live-Activity-Privatsphäre, Sperrbildschirm-Freigaben & 5-Pool-Kontingentwächter**: Natives **iOS APNs, Sperrbildschirm-Schnellfreigaben & Live Activities** (mit 30s-Drosselung für Routine-APNs und **3-stufiger Live-Activity-Privatsphäre: Alle anzeigen / Im Sperrbildschirm ausblenden / Alle ausblenden**) sowie **Android FCM**, lokalisiert **pro gekoppeltem Gerät** in **14 Sprachen (`简体中文 / 繁體中文 / English / 日本語 / Türkçe / Tiếng Việt / 한국어 / Português (BR) / Русский / Español / Deutsch / Français / Bahasa Indonesia / ไทย`)** (mit sauberem Englisch-Fallback); unterstützt **Push-Schwärzung (`MGY_PUSH_REDACT`)**, anpassbare Benachrichtigungen, Warnungen bei hängenden Aufgaben, eigene Titel für Hochrisiko-Hinweise, lautloses Entfernen bereits am Desktop erledigter Banner, alle 5 Kontingent-Pools und Ruhezustandsschutz während aktiver Aufgaben.
 - **Zero-Knowledge-E2EE v2 & Local-First-Sicherheit**: Implementiert **E2EE v2** (ECDH P-256 + HKDF-SHA256 + AES-256-GCM mit Replay- und WebSocket-Sequenzschutz), Force-E2EE sowie strikte Klartext-Ablehnung über Relay-Routen (`HTTP 426`), ergänzt durch Keychain-/EncryptedSharedPreferences-Speicherung, Sperrlisten sensibler Pfade und WebSocket-Rate-Limiting.
 
 ---
@@ -198,7 +202,7 @@ Mobile Clients (iOS / Android / PWA) ──[LAN / Tailscale / Zero-Knowledge E2E
 mgy                  # Gateway im Vordergrund starten und Kopplungs-QR-Code ausgeben (Deutsch: mgy --lang de)
 mgy service install  # Nativen Autostart-Hintergrunddienst registrieren (Windows Task Scheduler / macOS launchd / Linux systemd)
 mgy service status   # Daemon-Status & Logs prüfen (unterstützt start / stop / restart / logs -f / uninstall)
-mgy update           # mgy-Gateway prüfen & selbst aktualisieren (unterstützt feste Versionen, z. B. mgy update v1.3.2)
+mgy update           # mgy-Gateway prüfen & selbst aktualisieren (unterstützt feste Versionen, z. B. mgy update v1.3.3)
 mgy pair             # Neuen Kopplungs-QR-Code erzeugen (unterstützt -copy / -uri / -hub für 6-stelligen Hub-Code)
 mgy hub              # Multi-Host-Hub starten (scannt LAN-mgy-Hosts automatisch; unterstützt -headless)
 mgy hub pair <name>  # Erkannten LAN-mgy-Host mit 6-stelligem Bestätigungscode koppeln
@@ -210,7 +214,7 @@ mgy help             # Vollständige Befehlsliste und Startoptionen anzeigen
 ```
 
 - **Standard-Konfigurationspfad**: `~/.multigravity/.env` (migriert automatisch älteres `~/.antigravity-mobile/`).
-- **Wichtige Umgebungsvariablen**: `MULTIGRAVITY_PORT` (`58900`), `CF_TUNNEL_ENABLED` (`1`), `APNS_ENABLED` (`1`), `MGY_PREVENT_SLEEP` (`1` verhindert Ruhezustand während aktiver Aufgaben), `MGY_LANG` (`zh` / `zh-Hant` / `en` / `ja` / `tr` / `vi` / `ko` / `pt-BR` / `ru` / `es` / `de`, automatische Erkennung), `MULTIGRAVITY_LOG_LEVEL` (`info`).
+- **Wichtige Umgebungsvariablen**: `MULTIGRAVITY_PORT` (`58900`), `CF_TUNNEL_ENABLED` (`1`), `APNS_ENABLED` (`1`), `MGY_PREVENT_SLEEP` (`1` verhindert Ruhezustand während aktiver Aufgaben), `MGY_LANG` (`zh` / `zh-Hant` / `en` / `ja` / `tr` / `vi` / `ko` / `pt-BR` / `ru` / `es` / `de` / `fr` / `id` / `th`, automatische Erkennung), `MULTIGRAVITY_LOG_LEVEL` (`info`).
 - **Weiterführende Dokumentation**: Entdecke den [Dokumentations-Hub](docs/README.md) — darunter den [Antigravity CLI (`agy`) Integration & Troubleshooting Guide](docs/agy_cli_guide_en.md), [Self-Hosted Relay (BYO-Relay) Guide](docs/self_hosted_relay_guide_en.md), [IPv6 Direct Guide](docs/ipv6_direct_guide_en.md), [Multi-Host Hub Guide](docs/hub_guide_en.md), [Installation & Operations Guide](docs/installation_and_testing_guide_en.md), [iOS Build Guide](docs/ios_build_guide_en.md) sowie die [language_server RPC Notes](docs/ls_rpc_integration_notes.md).
 
 <details>
@@ -305,18 +309,16 @@ Scanne den QR-Code unten, um der **mgy-WeChat-Nutzergruppe** beizutreten (7 Tage
   <a href="https://ko-fi.com/multigravity">https://ko-fi.com/multigravity</a> &nbsp;·&nbsp; <a href="https://afdian.com/a/multigravity">https://afdian.com/a/multigravity</a>
 </p>
 
-<p align="center">
-  <img src="images/wechat_sponsor.jpg" alt="WeChat-Sponsoring-QR-Code" width="240" />
-</p>
-
 ---
 
 <a id="acknowledgments"></a>
 ## 🙏 Danksagung
 
-Besonderer Dank gilt den folgenden Community-Mitwirkenden für ihre wertvollen Ideen und ihr Feedback:
+Die Entwicklung von Multigravity von der ersten Idee bis zum plattformübergreifenden Begleiter wäre ohne die Inspiration, Unterstützung und Beiträge der folgenden Community-Partner nicht möglich gewesen:
 
-- **[@tuzkil](https://github.com/tuzkil)**: Brachte Designideen für Push-Benachrichtigungs-E2EE und den Multi-Node-Aggregations-Hub (`mgy hub`) ein.
+- **[@k7airos](https://github.com/k7airos) (Akang · Gründer der Community „Zaozao Jishi / 早早集市“)**: Vielen Dank für den Aufbau und die Pflege der Tech-Community, in der im September 2026 die Idee zu Multigravity entstand — vom allerersten nativen Prototyp und dem initialen Open-Source-Release bis hin zu frühen Praxistests und Diskussionen rund um Fernzugriff und Tunneling. Zudem hat Akang den allerersten Community-Pull-Request dieses Repositories ([#1](https://github.com/GHSaiMo/antigravity-mobile/pull/1)) beigesteuert und damit das automatische Failover auf Tailscale-/VPN-Endpunkte im iOS-Mobilfunknetz behoben.
+- **[@tuzkil](https://github.com/tuzkil) (BBB)**: Brachte zentrale Designideen für Push-Benachrichtigungs-E2EE und den Multi-Node-Aggregations-Hub (`mgy hub`) ein und lieferte tiefgehende Architektur- und Sicherheits-Audits für den Hub ([#54](https://github.com/GHSaiMo/antigravity-mobile/issues/54)).
+- **[@Miles0liu](https://github.com/Miles0liu) (Baiya)**: Zentraler Open-Source-Mitwirkender mit umfassenden Verbesserungen über den gesamten Stack, insbesondere beim Feinschliff von **iOS-Frontend-UX und Interaktionsdetails** — darunter der In-Place-Vollbild-Composer im Milchglas-Design, cursorbewusste `@`-Erwähnungen, Schutz vor versehentlichem Stopp nach dem Senden, präzise Korrekturen des Scroll-to-Bottom-Buttons, gesprächsspezifische Berechtigungsmodi, bedarfsgesteuerte Schritt-/Denkprozess-Übersetzung beim Aufklappen, 120-Hz-Wischgeste für sekundengenaue Zeitstempel und KI-Antwortdauer, Drag-and-Drop-Sortierung von Gesprächen, iOS-18+-Kompatibilität, `@Observable`-Rendering-Optimierungen sowie Parametrisierung für Self-Signing-Builds — und darüber hinaus maßgebliche Beiträge zur geräteübergreifenden Roaming-Drafts-Engine, zu benutzerdefinierten AI-Assist-APIs, zur Desktop-/Web-Lokalisierung sowie zur Nebenläufigkeits-, Sicherheits- und Performance-Härtung des Go-Gateways.
 
 ---
 

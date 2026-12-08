@@ -113,6 +113,7 @@ data class ChatUiState(
     /** 非空说明当前会话本身就是子代理，界面只读。 */
     val parentConversationId: String? = null,
     val subagentRole: String? = null,
+    val subagentModel: String? = null,
     val queuedMessages: List<QueuedMessageItem> = emptyList(),
     val queueDeliveryMode: String = "merge",
     val managedQueueEnabled: Boolean = false,
@@ -958,8 +959,9 @@ class ChatViewModel(
     }
 
     fun openImageViewer(items: List<ImageViewerItem>, initialIndex: Int = 0) {
+        val activeCid = _uiState.value.cascadeId.ifBlank { ApiClient.currentCascadeId.orEmpty() }
         val resolvedItems = items.map { item ->
-            val resolvedUrl = item.url?.let { apiClient.resolveMediaURL(it) } ?: item.url
+            val resolvedUrl = item.url?.let { apiClient.resolveMediaURL(it, cascadeId = activeCid) } ?: item.url
             item.copy(url = resolvedUrl)
         }
         _uiState.value = _uiState.value.copy(
@@ -978,8 +980,10 @@ class ChatViewModel(
         _uiState.value = _uiState.value.copy(imageViewerData = null)
     }
 
-    fun resolveMediaUrl(raw: String): String {
-        return apiClient.resolveMediaURL(raw)
+    fun resolveMediaUrl(raw: String, cascadeIdOverride: String? = null): String {
+        val activeCid = cascadeIdOverride?.trim().takeUnless { it.isNullOrBlank() }
+            ?: _uiState.value.cascadeId.ifBlank { ApiClient.currentCascadeId.orEmpty() }
+        return apiClient.resolveMediaURL(raw, cascadeId = activeCid)
     }
 
     fun closeDocumentPreview() {
@@ -1051,12 +1055,29 @@ class ChatViewModel(
     }
 
     override fun onCleared() {
-        super.onCleared()
-        liveActivityManager?.cancelActivity()
+        // Do NOT call liveActivityManager?.cancelActivity() here: ongoing background tasks must keep
+        // their notifications/foreground service alive after the Activity finishes.
+        val cid = _uiState.value.cascadeId
+        if (cid.isNotBlank() && activeOpenCascadeId == cid) {
+            activeOpenCascadeId = null
+        }
+        onConversationUpdated = null
         runningFallbackPollJob?.cancel()
+        runningFallbackPollJob = null
         wsJob?.cancel()
+        wsJob = null
         fetchJob?.cancel()
-        wsClient.disconnect()
+        fetchJob = null
+        justSyncedDismissJob?.cancel()
+        justSyncedDismissJob = null
+        deferredCachedPillJob?.cancel()
+        deferredCachedPillJob = null
+        deliveryClearJobs.values.forEach { it.cancel() }
+        deliveryClearJobs.clear()
+        queueDeliveryClearJobs.values.forEach { it.cancel() }
+        queueDeliveryClearJobs.clear()
+        wsClient.disconnect(intentional = true)
+        super.onCleared()
     }
 
     companion object {

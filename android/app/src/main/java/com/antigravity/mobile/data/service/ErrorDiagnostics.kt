@@ -25,6 +25,8 @@ enum class ErrorCategory(val code: String) {
     AUTH_EXPIRED("auth_expired"),
     NOT_FOUND("not_found"),
     PAYLOAD_TOO_LARGE("payload_too_large"),
+    ROLLING_LIMIT_5H("rolling_limit_5h"),
+    API_KEY_ERROR("api_key_error"),
     RATE_LIMITED("rate_limited"),
     GATEWAY_TIMEOUT("gateway_timeout"),
     NETWORK_UNAVAILABLE("network_unavailable"),
@@ -166,7 +168,19 @@ object ErrorDiagnostics {
             lower.contains("llegó al servidor") ||
             lower.contains("alcanzó el servidor") ||
             lower.contains("zeitüberschreitung") ||
-            lower.contains("hat den server erreicht")
+            lower.contains("hat den server erreicht") ||
+            lower.contains("délai dépassé") ||
+            lower.contains("délai expiré") ||
+            lower.contains("expiré") ||
+            lower.contains("reçu par le serveur") ||
+            lower.contains("atteint le serveur") ||
+            lower.contains("waktu habis") ||
+            lower.contains("waktu tunggu habis") ||
+            lower.contains("batas waktu") ||
+            lower.contains("sampai di server") ||
+            lower.contains("diterima server") ||
+            lower.contains("หมดเวลา") ||
+            lower.contains("ถึงเซิร์ฟเวอร์แล้ว")
     }
     private val lenientJson = Json { ignoreUnknownKeys = true; isLenient = true }
 
@@ -229,7 +243,9 @@ object ErrorDiagnostics {
         "relay_capacity_full",
         "gateway_unreachable",
         "tunnel_busy",
+        "upstream_five_hour_limit",
         "upstream_rate_limited",
+        "gemini_api_key_error",
         "upstream_auth_expired",
         "upstream_proxy_error",
         "invalid_inner_request",
@@ -273,7 +289,9 @@ object ErrorDiagnostics {
         "gateway_unreachable",
         "tunnel_busy",
         "upstream_context_overflow",
+        "upstream_five_hour_limit",
         "upstream_rate_limited",
+        "gemini_api_key_error",
         "upstream_auth_expired",
         "upstream_invalid_argument",
         "upstream_failed_precondition",
@@ -533,6 +551,12 @@ object ErrorDiagnostics {
             lower.contains("antigravity no está listo") ||
             lower.contains("desktop-antigravity nicht bereit") ||
             lower.contains("antigravity nicht bereit") ||
+            lower.contains("antigravity sur l'ordinateur n'est pas prêt") ||
+            lower.contains("antigravity n'est pas prêt") ||
+            lower.contains("antigravity desktop belum siap") ||
+            lower.contains("antigravity belum siap") ||
+            lower.contains("antigravity บนคอมพิวเตอร์ยังไม่พร้อม") ||
+            lower.contains("antigravity ยังไม่พร้อม") ||
             lower.contains("权限隔离") ||
             lower.contains("權限隔離") ||
             lower.contains("privilege mismatch") ||
@@ -552,6 +576,13 @@ object ErrorDiagnostics {
             lower.contains("erhöhten rechten") ||
             lower.contains("uac-isolierung") ||
             lower.contains("uac-isolation") ||
+            lower.contains("conflit de privilèges") ||
+            lower.contains("privilèges élevés") ||
+            lower.contains("isolation uac") ||
+            lower.contains("perbedaan hak akses") ||
+            lower.contains("isolasi uac") ||
+            lower.contains("สิทธิ์ไม่ตรงกัน") ||
+            lower.contains("การแยกสิทธิ์ uac") ||
             lower.contains("等待服务就绪") ||
             lower.contains("等待服務就緒") ||
             lower.contains("chờ dịch vụ cục bộ sẵn sàng") ||
@@ -566,6 +597,12 @@ object ErrorDiagnostics {
             lower.contains("esperando servicio") ||
             lower.contains("der lokale dienst startet noch") ||
             lower.contains("wartet auf dienst") ||
+            lower.contains("en attente du service local") ||
+            lower.contains("service local en cours d'initialisation") ||
+            lower.contains("menunggu layanan lokal siap") ||
+            lower.contains("menunggu layanan siap") ||
+            lower.contains("รอให้บริการพร้อม") ||
+            lower.contains("กำลังเริ่มต้นบริการ") ||
             lower.contains("antigravity upstream not connected") ||
             lower.contains("language_server is not connected") ||
             lower.contains("language_server not connected")
@@ -592,7 +629,17 @@ object ErrorDiagnostics {
                     lower.contains("rechtekonflikt") ||
                     lower.contains("erhöhten rechten") ||
                     lower.contains("uac-isolierung") ||
-                    lower.contains("uac-isolation") -> {
+                    lower.contains("uac-isolation") ||
+                    lower.contains("conflit de privilèges") ||
+                    lower.contains("écart de privilèges") ||
+                    lower.contains("privilèges élevés") ||
+                    lower.contains("isolation uac") ||
+                    lower.contains("perbedaan hak akses") ||
+                    lower.contains("hak istimewa") ||
+                    lower.contains("isolasi uac") ||
+                    lower.contains("สิทธิ์ไม่ตรงกัน") ||
+                    lower.contains("สิทธิ์ระดับผู้ดูแล") ||
+                    lower.contains("การแยกสิทธิ์ uac") -> {
                     resolvedReason = "ls_access_denied"
                     listOf(
                         "检测到电脑端 Antigravity 与 mgy 运行权限不一致（如管理员权限启动）".loc,
@@ -615,7 +662,13 @@ object ErrorDiagnostics {
                     lower.contains("esperando a que su servicio local esté listo") ||
                     lower.contains("esperando servicio") ||
                     lower.contains("der lokale dienst startet noch") ||
-                    lower.contains("wartet auf dienst") -> {
+                    lower.contains("wartet auf dienst") ||
+                    lower.contains("en attente du service local") ||
+                    lower.contains("service local en cours d'initialisation") ||
+                    lower.contains("menunggu layanan lokal siap") ||
+                    lower.contains("menunggu layanan siap") ||
+                    lower.contains("รอให้บริการพร้อม") ||
+                    lower.contains("กำลังเริ่มต้นบริการ") -> {
                     resolvedReason = "ls_not_ready"
                     listOf(
                         "已检测到电脑端 Antigravity 进程，服务仍在初始化中".loc,
@@ -721,6 +774,12 @@ object ErrorDiagnostics {
             (lower.contains("圖片") && (lower.contains("損壞") || lower.contains("截斷"))) ||
             (lower.contains("image") && (lower.contains("corrupt") || lower.contains("truncat"))) ||
             (lower.contains("画像") && lower.contains("破損")) ||
+            (lower.contains("изображен") && (lower.contains("поврежд") || lower.contains("обрез") || lower.contains("усеч"))) ||
+            (lower.contains("imagen") && (lower.contains("dañad") || lower.contains("corrupt") || lower.contains("truncad"))) ||
+            (lower.contains("bild") && (lower.contains("beschädig") || lower.contains("defekt") || lower.contains("abgeschnitt"))) ||
+            (lower.contains("image") && (lower.contains("endommag") || lower.contains("tronqu"))) ||
+            (lower.contains("gambar") && (lower.contains("rusak") || lower.contains("terpotong"))) ||
+            (lower.contains("รูปภาพ") && (lower.contains("เสียหาย") || lower.contains("ไม่สมบูรณ์"))) ||
             lower.contains("invalid_attachments")
         ) {
             val summaryText = if (cleanRaw.isNotEmpty() && !cleanRaw.startsWith("HTTP ", ignoreCase = true)) {
@@ -805,7 +864,15 @@ object ErrorDiagnostics {
             lower.contains("组织管理员已禁用") ||
             lower.contains("組織管理員已停用") ||
             lower.contains("disabled by your organization administrator") ||
-            lower.contains("組織の管理者によりマーケットプレイスが無効化")
+            lower.contains("組織の管理者によりマーケットプレイスが無効化") ||
+            lower.contains("отключён администратором") ||
+            lower.contains("отключен администратором") ||
+            lower.contains("desactivado por el administrador") ||
+            lower.contains("organisationsadministrator deaktiviert") ||
+            lower.contains("désactivé par l'administrateur") ||
+            lower.contains("dinonaktifkan oleh administrator") ||
+            lower.contains("ปิดใช้งานโดยผู้ดูแลองค์กร") ||
+            lower.contains("ถูกปิดโดยผู้ดูแลระบบ")
         ) {
             return FriendlyErrorGuide(
                 category = ErrorCategory.REQUEST_REJECTED,
@@ -831,7 +898,22 @@ object ErrorDiagnostics {
                 lower.contains("file_access_restricted") ||
                 lower.contains("不在允许访问的目录") ||
                 lower.contains("不在允許存取的目錄") ||
-                lower.contains("path escapes allowlisted")
+                lower.contains("path escapes allowlisted") ||
+                lower.contains("доступ к файлу ограничен") ||
+                lower.contains("вне разрешённ") ||
+                lower.contains("вне разрешенн") ||
+                lower.contains("acceso al archivo está restringido") ||
+                lower.contains("fuera de los directorios permitidos") ||
+                lower.contains("dateizugriff eingeschränkt") ||
+                lower.contains("zugriff auf datei eingeschränkt") ||
+                lower.contains("außerhalb der erlaubten verzeichnisse") ||
+                lower.contains("accès au fichier restreint") ||
+                lower.contains("hors des répertoires autorisés") ||
+                lower.contains("akses file dibatasi") ||
+                lower.contains("di luar direktori yang diizinkan") ||
+                lower.contains("จำกัดการเข้าถึงไฟล์") ||
+                lower.contains("จำกัดสิทธิ์การเข้าถึงไฟล์") ||
+                lower.contains("อยู่นอกโฟลเดอร์ที่อนุญาต")
             ))
         ) {
             return FriendlyErrorGuide(
@@ -911,16 +993,27 @@ object ErrorDiagnostics {
         // 10. Payload too large (413)
         val mentions64MB = lower.contains("64mb") ||
             lower.contains("64 mb") ||
+            lower.contains("64 mo") ||
+            lower.contains("64mo") ||
             lower.contains("64 мб") ||
+            lower.contains("64мб") ||
             lower.contains("64-mb")
         val mentionsRelay = lower.contains("relay") ||
+            lower.contains("relais") ||
             lower.contains("中继") ||
             lower.contains("中繼") ||
             lower.contains("リレー") ||
             lower.contains("röle") ||
+            lower.contains("aktarım") ||
             lower.contains("chuyển tiếp") ||
             lower.contains("릴레이") ||
-            lower.contains("ретранслятор")
+            lower.contains("ретранслятор") ||
+            lower.contains("ретрансляц") ||
+            lower.contains("реле") ||
+            lower.contains("лимит релея") ||
+            lower.contains("relé") ||
+            lower.contains("retransmis") ||
+            lower.contains("รีเลย์")
         val isRelay64Limit = code == "relay_response_too_large" ||
             lower.contains("relay_response_too_large") ||
             (mentions64MB && mentionsRelay)
@@ -977,6 +1070,51 @@ object ErrorDiagnostics {
                         "如在电脑同一 Wi-Fi 下，切换为局域网直连后再传输大文件".loc
                     )
                 },
+                primaryAction = ErrorSuggestedAction.DISMISS,
+                secondaryAction = null,
+                technicalDetail = techDetail,
+                showsLinkDiagnostics = false
+            )
+        }
+
+        // 10b. Personal Gemini API Key error (Antigravity 2.39.0)
+        if (code == "gemini_api_key_error" ||
+            lower.contains("api_key_invalid") ||
+            lower.contains("api key not valid") ||
+            lower.contains("invalid api key") ||
+            lower.contains("generativelanguage.googleapis.com")
+        ) {
+            return FriendlyErrorGuide(
+                category = ErrorCategory.API_KEY_ERROR,
+                severity = ErrorSeverity.CRITICAL,
+                title = "Gemini API 密钥请求失败".loc,
+                summary = rawMessage.ifBlank { "个人 Gemini API Key 调用失败，请检查密钥有效性与计费配额。".loc },
+                checks = listOf(
+                    "前往「设置 → Gemini API 密钥」检查或重新填写个人密钥".loc,
+                    "确认对应 Google AI Studio 项目的计费与配额状态正常".loc
+                ),
+                primaryAction = ErrorSuggestedAction.OPEN_SETTINGS,
+                secondaryAction = ErrorSuggestedAction.DISMISS,
+                technicalDetail = techDetail,
+                showsLinkDiagnostics = false
+            )
+        }
+
+        // 10c. Rolling 5-hour usage limit (Antigravity 2.39.0)
+        if (code == "upstream_five_hour_limit" ||
+            lower.contains("5-hour") ||
+            lower.contains("5 hour") ||
+            lower.contains("five-hour")
+        ) {
+            return FriendlyErrorGuide(
+                category = ErrorCategory.ROLLING_LIMIT_5H,
+                severity = ErrorSeverity.WARNING,
+                title = "已达 5 小时滚动使用上限".loc,
+                summary = "当前模型组已触及 5 小时滚动额度上限，等待窗口重置或切换其他可用模型即可继续。".loc,
+                checks = listOf(
+                    "前往额度面板查看 5 小时窗口重置倒计时".loc,
+                    "临时切换其他模型分组或启用个人 Gemini API Key".loc
+                ),
                 primaryAction = ErrorSuggestedAction.DISMISS,
                 secondaryAction = null,
                 technicalDetail = techDetail,
@@ -1050,7 +1188,11 @@ object ErrorDiagnostics {
             lower.contains("хранилище учётных данных") ||
             lower.contains("almacén de credenciales") ||
             lower.contains("anmeldeinformationsverwaltung") ||
-            lower.contains("schlüsselbund")
+            lower.contains("schlüsselbund") ||
+            lower.contains("trousseau") ||
+            lower.contains("gestionnaire d'identifiants") ||
+            lower.contains("penyimpanan kredensial") ||
+            lower.contains("ที่เก็บข้อมูลประจำตัว")
         if (lower.contains("ssl") ||
             lower.contains("tls") ||
             lower.contains("certificate") ||
@@ -1063,6 +1205,10 @@ object ErrorDiagnostics {
             lower.contains("핸드셰이크") ||
             lower.contains("рукопожати") ||
             lower.contains("protocolo de conexión segura") ||
+            lower.contains("négociation tls") ||
+            lower.contains("négociation ssl") ||
+            lower.contains("jabat tangan") ||
+            lower.contains("จับมือ tls") ||
             lower.contains("证书") ||
             (lower.contains("憑證") && !isCredentialStoreContext) ||
             lower.contains("証明書") ||
@@ -1071,7 +1217,10 @@ object ErrorDiagnostics {
             lower.contains("인증서") ||
             lower.contains("certificado") ||
             lower.contains("сертификат") ||
-            lower.contains("zertifikat")
+            lower.contains("zertifikat") ||
+            lower.contains("certificat") ||
+            lower.contains("sertifikat") ||
+            lower.contains("ใบรับรอง")
         ) {
             return FriendlyErrorGuide(
                 category = ErrorCategory.NETWORK_UNAVAILABLE,
@@ -1080,7 +1229,7 @@ object ErrorDiagnostics {
                 summary = "客户端与目标服务器未能建立安全连接，可能是协议填错或代理证书干扰。".loc,
                 checks = listOf(
                     "局域网直连默认使用 http://，请检查手动填写的地址是否误填了 https://".loc,
-                    "若使用自建反向代理，请检查 TLS 证书是否有效且未过期".loc,
+                    "若使用自建 HTTPS 端点，请检查 TLS 证书是否有效且未过期".loc,
                     "检查手机端代理/VPN 是否对局域网地址进行了错误劫持".loc
                 ),
                 primaryAction = ErrorSuggestedAction.OPEN_SETTINGS,
@@ -1147,19 +1296,48 @@ object ErrorDiagnostics {
             lower.contains("нет сети") ||
             lower.contains("ошибка сети") ||
             lower.contains("не удалось подключиться") ||
+            lower.contains("нет подключения") ||
+            lower.contains("нет интернет") ||
             lower.contains("сетевое соединение прервано") ||
             lower.contains("tiempo de espera") ||
             lower.contains("tiempo agotado") ||
             lower.contains("sin conexión") ||
             lower.contains("sin red") ||
+            lower.contains("sin internet") ||
             lower.contains("error de red") ||
             lower.contains("no se puede conectar") ||
+            lower.contains("no se pudo conectar") ||
             lower.contains("conexión de red interrumpida") ||
             lower.contains("zeitüberschreitung") ||
             lower.contains("kein netzwerk") ||
             lower.contains("netzwerkfehler") ||
             lower.contains("keine verbindung") ||
+            lower.contains("keine internetverbindung") ||
+            lower.contains("verbindung fehlgeschlagen") ||
+            lower.contains("nicht erreichbar") ||
             lower.contains("netzwerkverbindung unterbrochen") ||
+            lower.contains("délai dépassé") ||
+            lower.contains("délai expiré") ||
+            lower.contains("hors ligne") ||
+            lower.contains("pas de réseau") ||
+            lower.contains("erreur réseau") ||
+            lower.contains("impossible de se connecter") ||
+            lower.contains("connexion réseau interrompue") ||
+            lower.contains("connexion interrompue") ||
+            lower.contains("waktu habis") ||
+            lower.contains("waktu tunggu habis") ||
+            lower.contains("batas waktu") ||
+            lower.contains("tidak ada koneksi") ||
+            lower.contains("tidak ada internet") ||
+            lower.contains("gagal terhubung") ||
+            lower.contains("koneksi terputus") ||
+            lower.contains("koneksi jaringan terputus") ||
+            lower.contains("kesalahan jaringan") ||
+            lower.contains("หมดเวลา") ||
+            lower.contains("ออฟไลน์") ||
+            lower.contains("ไม่สามารถเชื่อมต่อ") ||
+            lower.contains("การเชื่อมต่อขัดข้อง") ||
+            lower.contains("เครือข่ายขาดหาย") ||
             lower.contains("offline")
         )) {
             return FriendlyErrorGuide(
@@ -1396,9 +1574,13 @@ object ErrorDiagnostics {
             "Device pairing is valid (do NOT re-pair or run `mgy clear`). Check `mgy version` and update via `mgy update` (fixes Windows `file:///X:/` drive path handling).",
             "Inspect `mgy service logs` for `[Files] denied` to see the exact blocked path, and confirm it sits inside `\$HOME`, a registered workspace, temp dir, or `ALLOWED_WORKSPACE_ROOTS` (and is not a sensitive secret/config path)."
         )
-        ErrorCategory.RATE_LIMITED, ErrorCategory.UPSTREAM_OVERLOADED -> listOf(
-            "Inspect `mgy service logs` to distinguish upstream model quota/rate-limit, enterprise policy block, or relay anti-abuse throttling.",
-            "Advise waiting, switching model/account, or checking upstream policy instead of changing gateway pairing config."
+        ErrorCategory.ROLLING_LIMIT_5H, ErrorCategory.RATE_LIMITED, ErrorCategory.UPSTREAM_OVERLOADED -> listOf(
+            "Inspect `mgy service logs` to distinguish rolling 5-hour quota limits, upstream model rate-limit, enterprise policy block, or relay anti-abuse throttling.",
+            "Advise waiting for the 5-hour window reset, switching model/account, or checking upstream policy instead of changing gateway pairing config."
+        )
+        ErrorCategory.API_KEY_ERROR -> listOf(
+            "The user configured a personal Gemini API key (BYOK). Inspect the exact Gemini Developer API error message returned upstream.",
+            "Verify API key validity and billing/quota status in Google AI Studio; do NOT tell the user to re-pair the gateway."
         )
         ErrorCategory.GENERIC -> listOf(
             "Run read-only checks first: `mgy version`, `mgy service status`, `curl -s http://127.0.0.1:58900/healthz`, and `mgy service logs`.",

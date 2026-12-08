@@ -1,12 +1,12 @@
 import Foundation
 import os
 
-private struct CachedMessagesETagEntry: Sendable {
+private nonisolated struct CachedMessagesETagEntry: Sendable {
     let etag: String
     let result: FetchMessagesResult
 }
 
-private let cascadeMessagesETagCache = OSAllocatedUnfairLock(initialState: [String: CachedMessagesETagEntry]())
+private nonisolated let cascadeMessagesETagCache = OSAllocatedUnfairLock(initialState: [String: CachedMessagesETagEntry]())
 
 extension APIClient {
     public func invalidateMessagesETagCache(for cascadeId: String) {
@@ -17,7 +17,7 @@ extension APIClient {
         }
     }
 
-    internal func decodeFetchMessagesResult(from data: Data, baseURL: URL) throws -> FetchMessagesResult {
+    internal nonisolated func decodeFetchMessagesResult(from data: Data, baseURL: URL, cascadeId: String? = nil) throws -> FetchMessagesResult {
         let decoded = try JSONDecoder().decode(PaginatedMessagesResponse.self, from: data)
         let chatMessages = (decoded.messages ?? []).map { item -> ChatMessage in
             let sender = ChatMessage.MessageSender.resolve(
@@ -35,7 +35,7 @@ extension APIClient {
                 let rawList = item.imageUrls ?? []
                 return rawList
                     .filter { FileIconResolver.isImage(for: $0) }
-                    .map { self.resolveMediaURL($0, baseURL: baseURL) }
+                    .map { self.resolveMediaURL($0, baseURL: baseURL, cascadeId: cascadeId) }
             }()
 
             return ChatMessage(
@@ -82,7 +82,7 @@ extension APIClient {
             let resolvedURLs: [String]? = qm.imageUrls.map { list in
                 list
                     .filter { FileIconResolver.isImage(for: $0) }
-                    .map { self.resolveMediaURL($0, baseURL: baseURL) }
+                    .map { self.resolveMediaURL($0, baseURL: baseURL, cascadeId: cascadeId) }
             }
             return QueuedMessageItem(
                 id: qm.id,
@@ -130,6 +130,7 @@ extension APIClient {
             subagents: decoded.subagents,
             parentConversationId: decoded.parentConversationId,
             subagentRole: decoded.subagentRole,
+            subagentModel: decoded.subagentModel,
             suggestedResponses: decoded.suggestedResponses,
             suggestedResponseSource: decoded.suggestedResponseSource,
             activeFocus: decoded.activeFocus,
@@ -142,6 +143,7 @@ extension APIClient {
     }
 
     // Fast lightweight paginated / incremental messages endpoint served by Go gateway
+    @concurrent
     public func fetchMessages(
         cascadeId: String,
         limit: Int = 10,
@@ -188,7 +190,7 @@ extension APIClient {
                     return cached.result
                 }
                 if httpResp.statusCode == 200 {
-                    let result = try decodeFetchMessagesResult(from: data, baseURL: baseURL)
+                    let result = try decodeFetchMessagesResult(from: data, baseURL: baseURL, cascadeId: cascadeId)
                     if let respETag = httpResp.value(forHTTPHeaderField: "ETag")?.trimmingCharacters(in: .whitespacesAndNewlines), !respETag.isEmpty {
                         cascadeMessagesETagCache.withLock { store in
                             if store.count >= 32 && store[cacheKey] == nil {
@@ -256,6 +258,7 @@ extension APIClient {
             subagents: nil,
             parentConversationId: nil,
             subagentRole: nil,
+            subagentModel: nil,
             suggestedResponses: nil,
             suggestedResponseSource: nil,
             activeFocus: nil,
@@ -318,7 +321,7 @@ extension APIClient {
                     for media in mediaList {
                         if let u = media.uri, !u.isEmpty {
                             if FileIconResolver.isImage(for: u) {
-                                imageUrls.append(resolveMediaURL(u, baseURL: baseURL))
+                                imageUrls.append(resolveMediaURL(u, baseURL: baseURL, cascadeId: cascadeId))
                             } else {
                                 nonImageMediaFiles.append(u)
                             }
@@ -364,7 +367,7 @@ extension APIClient {
                 }
                 
                 for u in extractImageURLs(from: effectiveText) {
-                    let resolved = resolveMediaURL(u, baseURL: baseURL)
+                    let resolved = resolveMediaURL(u, baseURL: baseURL, cascadeId: cascadeId)
                     if !imageUrls.contains(resolved) {
                         imageUrls.append(resolved)
                     }
@@ -390,7 +393,7 @@ extension APIClient {
                     flushTools()
                     
                     let extracted = extractImageURLs(from: response)
-                    let resolved = extracted.map { resolveMediaURL($0, baseURL: baseURL) }
+                    let resolved = extracted.map { resolveMediaURL($0, baseURL: baseURL, cascadeId: cascadeId) }
                     
                     messages.append(ChatMessage(
                         id: "step-\(idx)",

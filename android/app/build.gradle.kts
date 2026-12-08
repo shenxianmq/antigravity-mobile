@@ -48,8 +48,8 @@ android {
         applicationId = "com.antigravity.mobile"
         minSdk = 26
         targetSdk = 36
-        versionCode = 64
-        versionName = "1.3.2"
+        versionCode = 72
+        versionName = "1.3.4-beta.2"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -164,6 +164,9 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.7.0")
     implementation("androidx.activity:activity-compose:1.8.2")
 
+    // Startup Baseline Profile installer (compiles src/main/baseline-prof.txt into dexopt profile)
+    implementation("androidx.profileinstaller:profileinstaller:1.3.1")
+
     // Jetpack Compose UI & Material 3
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.ui:ui-graphics")
@@ -181,7 +184,6 @@ dependencies {
 
     // Network: OkHttp 4.12.0 + WebSocket
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
-    implementation("com.squareup.okhttp3:logging-interceptor:4.12.0")
 
     // Serialization
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.6.3")
@@ -248,6 +250,11 @@ gradle.taskGraph.whenReady {
 }
 
 // Preserve the standard `./gradlew compileReleaseKotlin` verification gate across both flavors.
+// Serialize play after direct so the two full-codebase Compose compilations do not contend for
+// the same Kotlin compiler heap and OOM on constrained CI runners or local machines.
+tasks.matching { it.name == "compilePlayReleaseKotlin" }.configureEach {
+    mustRunAfter("compileDirectReleaseKotlin")
+}
 tasks.register("compileReleaseKotlin") {
     group = "verification"
     description = "Compiles Release Kotlin sources for both direct and play distribution flavors."

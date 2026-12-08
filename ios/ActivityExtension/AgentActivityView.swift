@@ -4,18 +4,30 @@ import WidgetKit
 import ActivityKit
 import AppIntents
 
+private enum LiveActivityRegex {
+    static let redactionPatterns: [(regex: NSRegularExpression, template: String)] = {
+        let specs: [(String, String)] = [
+            (#"(?i)(Bearer\s+)[A-Za-z0-9._\-~+/=]+"#, "$1***"),
+            (#"(?i)((?:token|api[_-]?key|password|passwd|secret|auth_token)=)[^\s&"']+"#, "$1***"),
+            (#"(-w\s+)[^\s"']+"#, "$1***")
+        ]
+        return specs.compactMap { pat, repl in
+            guard let regex = try? NSRegularExpression(pattern: pat) else { return nil }
+            return (regex, repl)
+        }
+    }()
+
+    static let headingMarker = try? NSRegularExpression(pattern: #"(?m)^#{1,6}\s+"#)
+    static let quoteMarker = try? NSRegularExpression(pattern: #"(?m)^>\s+"#)
+    static let listMarker = try? NSRegularExpression(pattern: #"(?m)^[-*+]\s+"#)
+    static let multiNewline = try? NSRegularExpression(pattern: #"\n{2,}"#)
+}
+
 private func redactLiveActivityCommand(_ raw: String) -> String {
     var out = raw
-    let patterns: [(String, String)] = [
-        (#"(?i)(Bearer\s+)[A-Za-z0-9._\-~+/=]+"#, "$1***"),
-        (#"(?i)((?:token|api[_-]?key|password|passwd|secret|auth_token)=)[^\s&"']+"#, "$1***"),
-        (#"(-w\s+)[^\s"']+"#, "$1***")
-    ]
-    for (pat, repl) in patterns {
-        if let regex = try? NSRegularExpression(pattern: pat) {
-            let range = NSRange(out.startIndex..<out.endIndex, in: out)
-            out = regex.stringByReplacingMatches(in: out, options: [], range: range, withTemplate: repl)
-        }
+    for entry in LiveActivityRegex.redactionPatterns {
+        let range = NSRange(out.startIndex..<out.endIndex, in: out)
+        out = entry.regex.stringByReplacingMatches(in: out, options: [], range: range, withTemplate: entry.template)
     }
     return out
 }
@@ -300,8 +312,9 @@ private struct AgentExpandedBottomView: View {
                     .padding(.top, 2)
                 } else {
                     let stepIdx = context.state.pendingStepIndex ?? -1
+                    let actionKind = context.state.pendingActionKind ?? ""
                     HStack(spacing: 8) {
-                        Button(intent: ApproveAgentActionIntent(cascadeId: context.attributes.cascadeId, expectedStepIndex: stepIdx, gatewayId: context.attributes.gatewayId ?? "")) {
+                        Button(intent: ApproveAgentActionIntent(cascadeId: context.attributes.cascadeId, expectedStepIndex: stepIdx, gatewayId: context.attributes.gatewayId ?? "", expectedActionKind: actionKind)) {
                             HStack(spacing: 4) {
                                 Image(systemName: "checkmark")
                                     .font(.system(size: 10, weight: .bold))
@@ -316,7 +329,7 @@ private struct AgentExpandedBottomView: View {
                         }
                         .buttonStyle(.plain)
                         
-                        Button(intent: RejectAgentActionIntent(cascadeId: context.attributes.cascadeId, expectedStepIndex: stepIdx, gatewayId: context.attributes.gatewayId ?? "")) {
+                        Button(intent: RejectAgentActionIntent(cascadeId: context.attributes.cascadeId, expectedStepIndex: stepIdx, gatewayId: context.attributes.gatewayId ?? "", expectedActionKind: actionKind)) {
                             HStack(spacing: 4) {
                                 Image(systemName: "xmark")
                                     .font(.system(size: 10, weight: .bold))
@@ -687,8 +700,9 @@ struct AgentLockScreenView: View {
                             .clipShape(Capsule())
                         } else {
                             let stepIdx = context.state.pendingStepIndex ?? -1
+                            let actionKind = context.state.pendingActionKind ?? ""
                             HStack(spacing: 6) {
-                                Button(intent: ApproveAgentActionIntent(cascadeId: context.attributes.cascadeId, expectedStepIndex: stepIdx, gatewayId: context.attributes.gatewayId ?? "")) {
+                                Button(intent: ApproveAgentActionIntent(cascadeId: context.attributes.cascadeId, expectedStepIndex: stepIdx, gatewayId: context.attributes.gatewayId ?? "", expectedActionKind: actionKind)) {
                                     Text("允许")
                                         .font(.system(size: 11, weight: .bold))
                                         .lineLimit(1)
@@ -701,7 +715,7 @@ struct AgentLockScreenView: View {
                                 }
                                 .buttonStyle(.plain)
                                 
-                                Button(intent: RejectAgentActionIntent(cascadeId: context.attributes.cascadeId, expectedStepIndex: stepIdx, gatewayId: context.attributes.gatewayId ?? "")) {
+                                Button(intent: RejectAgentActionIntent(cascadeId: context.attributes.cascadeId, expectedStepIndex: stepIdx, gatewayId: context.attributes.gatewayId ?? "", expectedActionKind: actionKind)) {
                                     Text("拒绝")
                                         .font(.system(size: 11, weight: .bold))
                                         .lineLimit(1)
@@ -976,13 +990,13 @@ private func dynamicActionIcon(for text: String, hasPendingAction: Bool, hasRunn
         return ("bolt.fill", isDark ? Color(red: 0.20, green: 0.78, blue: 1.0) : Color(red: 0.0, green: 0.44, blue: 0.75))
     }
     let lower = text.lowercased()
-    if lower.contains("error") || lower.contains("fail") || lower.contains("hata") || lower.contains("başarısız") || lower.contains("lỗi") || lower.contains("thất bại") || lower.contains("erro") || lower.contains("falh") || lower.contains("ошибк") || lower.contains("сбой") || lower.contains("не удал") || lower.contains("fallo") || lower.contains("fehler") || lower.contains("fehlgeschlagen") || text.contains("오류") || text.contains("실패") || text.contains("에러") || text.contains("失败") || text.contains("错误") || text.contains("失敗") || text.contains("錯誤") || text.contains("エラー") {
+    if lower.contains("error") || lower.contains("fail") || lower.contains("hata") || lower.contains("başarısız") || lower.contains("lỗi") || lower.contains("thất bại") || lower.contains("erro") || lower.contains("falh") || lower.contains("ошибк") || lower.contains("сбой") || lower.contains("не удал") || lower.contains("fallo") || lower.contains("fehler") || lower.contains("fehlgeschlagen") || lower.contains("erreur") || lower.contains("échec") || lower.contains("échou") || lower.contains("gagal") || lower.contains("kesalahan") || lower.contains("galat") || text.contains("ผิดพลาด") || text.contains("ล้มเหลว") || text.contains("오류") || text.contains("실패") || text.contains("에러") || text.contains("失败") || text.contains("错误") || text.contains("失敗") || text.contains("錯誤") || text.contains("エラー") {
         return ("xmark.circle.fill", isDark ? Color.red : Color(red: 0.82, green: 0.14, blue: 0.14))
     }
-    if lower.contains("success") || lower.contains("finish") || lower.contains("tamamland") || lower.contains("başarılı") || lower.contains("düzeltildi") || lower.contains("hoàn thành") || lower.contains("thành công") || lower.contains("đã sửa") || lower.contains("concluíd") || lower.contains("sucesso") || lower.contains("corrigid") || lower.contains("finalizad") || lower.contains("готово") || lower.contains("завершен") || lower.contains("завершён") || lower.contains("успешн") || lower.contains("исправлен") || lower.contains("completad") || lower.contains("éxito") || lower.contains("corregid") || lower.contains("erfolgreich") || lower.contains("abgeschlossen") || lower.contains("fertig") || lower.contains("behoben") || text.contains("완료") || text.contains("성공") || text.contains("수정") || text.contains("完成") || text.contains("修复") || text.contains("修復") || text.contains("成功") || text.contains("完了") || text.contains("修正") {
+    if lower.contains("success") || lower.contains("finish") || lower.contains("tamamland") || lower.contains("başarılı") || lower.contains("düzeltildi") || lower.contains("hoàn thành") || lower.contains("thành công") || lower.contains("đã sửa") || lower.contains("concluíd") || lower.contains("sucesso") || lower.contains("corrigid") || lower.contains("finalizad") || lower.contains("готово") || lower.contains("завершен") || lower.contains("завершён") || lower.contains("успешн") || lower.contains("исправлен") || lower.contains("completad") || lower.contains("éxito") || lower.contains("corregid") || lower.contains("erfolgreich") || lower.contains("abgeschlossen") || lower.contains("fertig") || lower.contains("behoben") || lower.contains("terminé") || lower.contains("réussi") || lower.contains("succès") || lower.contains("corrigé") || lower.contains("selesai") || lower.contains("berhasil") || lower.contains("diperbaiki") || text.contains("สำเร็จ") || text.contains("เสร็จสิ้น") || text.contains("แก้ไขแล้ว") || text.contains("완료") || text.contains("성공") || text.contains("수정") || text.contains("完成") || text.contains("修复") || text.contains("修復") || text.contains("成功") || text.contains("完了") || text.contains("修正") {
         return ("checkmark.circle.fill", isDark ? Color(red: 0.25, green: 0.85, blue: 0.45) : Color(red: 0.08, green: 0.55, blue: 0.25))
     }
-    if lower.contains("build") || lower.contains("compile") || lower.contains("git") || lower.contains("derle") || lower.contains("komut") || lower.contains("terminal") || lower.contains("biên dịch") || lower.contains("lệnh") || lower.contains("compil") || lower.contains("comando") || lower.contains("сборк") || lower.contains("компил") || lower.contains("команд") || lower.contains("терминал") || lower.contains("befehl") || text.contains("빌드") || text.contains("컴파일") || text.contains("명령") || text.contains("터미널") || text.contains("编译") || text.contains("編譯") || text.contains("终端") || text.contains("終端") || text.contains("命令") || text.contains("指令") || text.contains("ビルド") || text.contains("コマンド") {
+    if lower.contains("build") || lower.contains("compile") || lower.contains("git") || lower.contains("derle") || lower.contains("komut") || lower.contains("terminal") || lower.contains("biên dịch") || lower.contains("lệnh") || lower.contains("compil") || lower.contains("comando") || lower.contains("сборк") || lower.contains("компил") || lower.contains("команд") || lower.contains("терминал") || lower.contains("befehl") || lower.contains("commande") || lower.contains("perintah") || text.contains("คำสั่ง") || text.contains("เทอร์มินัล") || text.contains("คอมไพล์") || text.contains("บิลด์") || text.contains("빌드") || text.contains("컴파일") || text.contains("명령") || text.contains("터미널") || text.contains("编译") || text.contains("編譯") || text.contains("终端") || text.contains("終端") || text.contains("命令") || text.contains("指令") || text.contains("ビルド") || text.contains("コマンド") {
         return ("terminal.fill", isDark ? Color(red: 0.35, green: 0.75, blue: 1.0) : Color(red: 0.0, green: 0.44, blue: 0.75))
     }
     return ("sparkles", isDark ? Color(red: 0.42, green: 0.68, blue: 1.0) : Color(red: 0.14, green: 0.35, blue: 0.88))
@@ -1015,12 +1029,20 @@ private func renderMarkdownText(_ rawText: String, defaultColor: Color, isDark: 
         return AttributedString("")
     }
     
-    // Clean block markers (titles, quotes, list bullets)
+    // Clean block markers (titles, quotes, list bullets) using precompiled regexes
     var cleaned = trimmed
-    cleaned = cleaned.replacingOccurrences(of: #"(?m)^#{1,6}\s+"#, with: "", options: .regularExpression)
-    cleaned = cleaned.replacingOccurrences(of: #"(?m)^>\s+"#, with: "", options: .regularExpression)
-    cleaned = cleaned.replacingOccurrences(of: #"(?m)^[-*+]\s+"#, with: "", options: .regularExpression)
-    cleaned = cleaned.replacingOccurrences(of: #"\n{2,}"#, with: "\n", options: .regularExpression)
+    if let r = LiveActivityRegex.headingMarker {
+        cleaned = r.stringByReplacingMatches(in: cleaned, options: [], range: NSRange(cleaned.startIndex..<cleaned.endIndex, in: cleaned), withTemplate: "")
+    }
+    if let r = LiveActivityRegex.quoteMarker {
+        cleaned = r.stringByReplacingMatches(in: cleaned, options: [], range: NSRange(cleaned.startIndex..<cleaned.endIndex, in: cleaned), withTemplate: "")
+    }
+    if let r = LiveActivityRegex.listMarker {
+        cleaned = r.stringByReplacingMatches(in: cleaned, options: [], range: NSRange(cleaned.startIndex..<cleaned.endIndex, in: cleaned), withTemplate: "")
+    }
+    if let r = LiveActivityRegex.multiNewline {
+        cleaned = r.stringByReplacingMatches(in: cleaned, options: [], range: NSRange(cleaned.startIndex..<cleaned.endIndex, in: cleaned), withTemplate: "\n")
+    }
     cleaned = autoCloseInlineMarkdown(cleaned)
     
     var options = AttributedString.MarkdownParsingOptions()

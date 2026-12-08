@@ -367,8 +367,89 @@ func TestHandleFileRawChineseFilename(t *testing.T) {
 	if !strings.Contains(disp, "filename*=UTF-8''") {
 		t.Errorf("expected RFC 5987 UTF-8 Content-Disposition header, got: %s", disp)
 	}
+	for i := 0; i < len(disp); i++ {
+		if disp[i] < 0x20 || disp[i] > 0x7e {
+			t.Fatalf("Content-Disposition must be strictly printable US-ASCII, found byte 0x%02x at %d in %q", disp[i], i, disp)
+		}
+	}
+	if idx := strings.Index(disp, "filename*=UTF-8''"); idx >= 0 {
+		decoded, err := url.PathUnescape(disp[idx+len("filename*=UTF-8''"):])
+		if err != nil || decoded != chineseFileName {
+			t.Errorf("filename* decoded=%q (err=%v), want %q", decoded, err, chineseFileName)
+		}
+	}
 	if rr.Body.String() != string(content) {
 		t.Errorf("expected body to match written content")
+	}
+}
+
+func TestFormatContentDisposition_StrictASCIIAndRFC5987(t *testing.T) {
+	cases := []struct {
+		name             string
+		disposition      string
+		fileName         string
+		wantDisp         string
+		wantASCII        string
+		wantDecodedUTF8  string
+	}{
+		{
+			name:            "mixed chinese html",
+			disposition:     "attachment",
+			fileName:        "Article_80_雷电9_Antigravity_0刀开通GeminiPro教程.html",
+			wantDisp:        "attachment",
+			wantASCII:       "Article_80_9_Antigravity_0_GeminiPro.html",
+			wantDecodedUTF8: "Article_80_雷电9_Antigravity_0刀开通GeminiPro教程.html",
+		},
+		{
+			name:            "pure chinese pptx",
+			disposition:     "inline",
+			fileName:        "五矿证券转训课件测试.pptx",
+			wantDisp:        "inline",
+			wantASCII:       "file.pptx",
+			wantDecodedUTF8: "五矿证券转训课件测试.pptx",
+		},
+		{
+			name:            "pure ascii preserved",
+			disposition:     "inline",
+			fileName:        "discovered_cubes_full.json",
+			wantDisp:        "inline",
+			wantASCII:       "discovered_cubes_full.json",
+			wantDecodedUTF8: "discovered_cubes_full.json",
+		},
+		{
+			name:            "quotes semicolons and crlf sanitized",
+			disposition:     "attachment",
+			fileName:        "bad\"name;semi\r\n.html",
+			wantDisp:        "attachment",
+			wantASCII:       "bad_name_semi.html",
+			wantDecodedUTF8: "bad\"name;semi.html",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := formatContentDisposition(tc.disposition, tc.fileName)
+			for i := 0; i < len(got); i++ {
+				if got[i] < 0x20 || got[i] > 0x7e {
+					t.Fatalf("non-ASCII or control byte 0x%02x at %d in %q", got[i], i, got)
+				}
+			}
+			wantPrefix := tc.wantDisp + `; filename="` + tc.wantASCII + `"; filename*=UTF-8''`
+			if !strings.HasPrefix(got, wantPrefix) {
+				t.Fatalf("got %q, want prefix %q", got, wantPrefix)
+			}
+			encoded := strings.TrimPrefix(got, wantPrefix)
+			if strings.ContainsAny(encoded, ";\"' ") {
+				t.Fatalf("filename* contains unescaped unsafe char in %q", encoded)
+			}
+			decoded, err := url.PathUnescape(encoded)
+			if err != nil {
+				t.Fatalf("PathUnescape(%q) failed: %v", encoded, err)
+			}
+			if decoded != tc.wantDecodedUTF8 {
+				t.Fatalf("decoded=%q, want %q", decoded, tc.wantDecodedUTF8)
+			}
+		})
 	}
 }
 
@@ -495,6 +576,7 @@ func TestHandleFileRaw_JSONAndLog(t *testing.T) {
 func TestIsSafeFilePath_CaseInsensitiveSensitiveDirs(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	for _, p := range []string{".aws/credentials", ".AWS/credentials", ".SSH/config", "Library/Application Support/x", "library/application support/x"} {
 		if IsSafeFilePath(filepath.Join(home, p)) {
 			t.Errorf("%s must be restricted", p)
@@ -505,6 +587,7 @@ func TestIsSafeFilePath_CaseInsensitiveSensitiveDirs(t *testing.T) {
 func TestIsSafeFilePath_MoreCredentialStores(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	resetWorkspaceRootsForTest()
 	t.Cleanup(resetWorkspaceRootsForTest)
 	for _, p := range []string{".config/gh/hosts.yml", ".zshrc", ".pgpass", ".vault-token", ".azure/accessTokens.json", ".cargo/credentials.toml", ".mozilla/firefox/x/logins.json"} {
@@ -574,6 +657,7 @@ func TestIsSafeFilePath_CockpitAndToolCredentialsAndXmlSandbox(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	resetWorkspaceRootsForTest()
 	t.Cleanup(resetWorkspaceRootsForTest)
 
@@ -634,6 +718,7 @@ func TestIsSafeFilePath_CockpitAndToolCredentialsAndXmlSandbox(t *testing.T) {
 func TestTempDirReadableFilesAndWorkspaceConfinement(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	t.Setenv("ALLOWED_WORKSPACE_ROOTS", "")
 	t.Setenv("MULTIGRAVITY_ALLOWED_WORKSPACE_ROOTS", "")
 	resetWorkspaceRootsForTest()
@@ -769,6 +854,7 @@ func TestTempDirReadableFilesAndWorkspaceConfinement(t *testing.T) {
 func TestResolveLocalFilePathFragmentsQueriesAndLineLocators(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	t.Setenv("ALLOWED_WORKSPACE_ROOTS", "")
 	t.Setenv("MULTIGRAVITY_ALLOWED_WORKSPACE_ROOTS", "")
 	resetWorkspaceRootsForTest()
@@ -1830,5 +1916,293 @@ func TestHandleFileRaw_TildeSymlinkToExternalCascadeWorkspace(t *testing.T) {
 		if rr.Code != http.StatusForbidden {
 			t.Errorf("HandleFileRaw(%q) expected 403, got %d: %s", badURI, rr.Code, rr.Body.String())
 		}
+	}
+}
+
+func TestIsSafeCodeWorkspaceTargetPath(t *testing.T) {
+	winAllowed := []string{
+		`C:\Work\studio.code-workspace`,
+		`D:\dotfiles\studio.json`,
+		`\\wsl.localhost\Ubuntu\home\dev\app.code-workspace`,
+	}
+	for _, p := range winAllowed {
+		if !isSafeCodeWorkspaceTargetPathForOS("windows", p) {
+			t.Errorf("expected Windows path %q to be allowed", p)
+		}
+	}
+
+	winBlocked := []string{
+		"",
+		`relative\studio.code-workspace`,
+		`C:relative.code-workspace`,
+		`C:\Windows\System32\studio.code-workspace`,
+		`C:\Work\..\Windows\System32\studio.code-workspace`,
+		`C:\ProgramData\studio.code-workspace`,
+		`C:\Program Files\App\studio.code-workspace`,
+		`C:\Users\dev\.ssh\studio.code-workspace`,
+		`C:\Work\.env`,
+		`C:\Work\studio.code-workspace::$DATA`,
+		`C:\Work\CON.code-workspace`,
+	}
+	for _, p := range winBlocked {
+		if isSafeCodeWorkspaceTargetPathForOS("windows", p) {
+			t.Errorf("expected Windows path %q to be blocked", p)
+		}
+	}
+
+	unixAllowed := []string{
+		"/data/work/studio.code-workspace",
+		"/home/dev/dotfiles/studio.json",
+	}
+	for _, p := range unixAllowed {
+		if !isSafeCodeWorkspaceTargetPathForOS("linux", p) {
+			t.Errorf("expected Unix path %q to be allowed", p)
+		}
+	}
+
+	unixBlocked := []string{
+		"",
+		"relative/studio.code-workspace",
+		"/etc/studio.code-workspace",
+		"/private/etc/studio.code-workspace",
+		"/system/studio.code-workspace",
+		"/home/dev/.ssh/studio.code-workspace",
+		"/home/dev/proj/.env",
+		"/home/dev/proj/auth_store.json",
+	}
+	for _, p := range unixBlocked {
+		if isSafeCodeWorkspaceTargetPathForOS("linux", p) {
+			t.Errorf("expected Unix path %q to be blocked", p)
+		}
+	}
+}
+
+func TestExtractCodeWorkspaceFolderPaths_SymlinkAndValidator(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	wsDir := filepath.Join(root, "workspaces")
+	dotfilesDir := filepath.Join(root, "dotfiles")
+	repoDir := filepath.Join(root, "repo-linked")
+	sshDir := filepath.Join(root, ".ssh")
+	for _, d := range []string{wsDir, dotfilesDir, repoDir, sshDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	targetJSON := filepath.Join(dotfilesDir, "studio.json")
+	if err := os.WriteFile(targetJSON, []byte(`{"folders":[{"path":"../repo-linked"}]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Verify readRegularFileLimitedNoFollowWithValidator enforces custom final-path validator.
+	if _, err := readRegularFileLimitedNoFollowWithValidator(targetJSON, maxCodeWorkspaceFileBytes, func(string) bool { return false }); err == nil {
+		t.Fatalf("expected readRegularFileLimitedNoFollowWithValidator to fail when validator rejects path")
+	}
+	if data, err := readRegularFileLimitedNoFollowWithValidator(targetJSON, maxCodeWorkspaceFileBytes, func(string) bool { return true }); err != nil || len(data) == 0 {
+		t.Fatalf("expected readRegularFileLimitedNoFollowWithValidator to succeed when validator allows path, got len=%d err=%v", len(data), err)
+	}
+
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX symlink test")
+	}
+
+	// Symlinked .code-workspace whose target uses a different filename (.json) must remain readable.
+	aliasWS := filepath.Join(wsDir, "studio.code-workspace")
+	if err := os.Symlink(targetJSON, aliasWS); err != nil {
+		t.Fatal(err)
+	}
+	folders := extractCodeWorkspaceFolderPaths(aliasWS)
+	if len(folders) != 1 || folders[0] != repoDir {
+		t.Fatalf("extractCodeWorkspaceFolderPaths(symlink -> .json) = %v, want [%q]", folders, repoDir)
+	}
+
+	// Symlinks pointing to sensitive files or directories must remain blocked.
+	envFile := filepath.Join(dotfilesDir, ".env")
+	sshFile := filepath.Join(sshDir, "ws.json")
+	for _, p := range []string{envFile, sshFile} {
+		if err := os.WriteFile(p, []byte(`{"folders":[{"path":"../repo-linked"}]}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	evilEnvWS := filepath.Join(wsDir, "evil-env.code-workspace")
+	evilSSHWS := filepath.Join(wsDir, "evil-ssh.code-workspace")
+	if err := os.Symlink(envFile, evilEnvWS); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(sshFile, evilSSHWS); err != nil {
+		t.Fatal(err)
+	}
+	if got := extractCodeWorkspaceFolderPaths(evilEnvWS); len(got) != 0 {
+		t.Errorf("expected symlink targeting .env to be rejected, got %v", got)
+	}
+	if got := extractCodeWorkspaceFolderPaths(evilSSHWS); len(got) != 0 {
+		t.Errorf("expected symlink targeting .ssh to be rejected, got %v", got)
+	}
+}
+
+func TestIsWindowsDriveRelativePath(t *testing.T) {
+	rejected := []string{
+		"/etc/passwd",
+		"/etc/shadow",
+		"/./etc/passwd",
+		"/foo/../etc/passwd",
+		`\etc\passwd`,
+		`/\etc/passwd`,
+		`\/etc/passwd`,
+		"/usr/bin/sh",
+		"/",
+		`\`,
+	}
+	for _, p := range rejected {
+		if !isWindowsDriveRelativePath(p, "windows") {
+			t.Errorf("expected isWindowsDriveRelativePath(%q, windows) == true", p)
+		}
+		if isWindowsDriveRelativePath(p, "linux") || isWindowsDriveRelativePath(p, "darwin") {
+			t.Errorf("expected isWindowsDriveRelativePath(%q, unix) == false", p)
+		}
+	}
+
+	allowed := []string{
+		`C:\Users\alice\file.txt`,
+		`D:\Projects\etc`,
+		`D:\Projects\etc\config.yaml`,
+		`\\server\share\proj\readme.md`,
+		`//server/share/proj/readme.md`,
+		`relative\path.txt`,
+		"",
+	}
+	for _, p := range allowed {
+		if isWindowsDriveRelativePath(p, "windows") {
+			t.Errorf("expected isWindowsDriveRelativePath(%q, windows) == false", p)
+		}
+	}
+}
+
+func TestIsBlockedWorkspaceTempPathForOS(t *testing.T) {
+	winTempDirs := []string{`C:\Users\alice\AppData\Local\Temp`}
+	defaultWinRoots := []string{`C:\Users\alice\`, `D:\`}
+
+	if !isBlockedWorkspaceTempPathForOS("windows", `C:\Users\alice\AppData\Local\Temp`, defaultWinRoots, winTempDirs) {
+		t.Errorf("expected Windows system temp root itself to be blocked")
+	}
+	if !isBlockedWorkspaceTempPathForOS("windows", `C:\Users\alice\AppData\Local\Temp\sub\file.txt`, defaultWinRoots, winTempDirs) {
+		t.Errorf("expected file under Windows system temp dir to be blocked")
+	}
+	if isBlockedWorkspaceTempPathForOS("windows", `C:\Users\alice\AppData\Local\Temp2\file.txt`, defaultWinRoots, winTempDirs) {
+		t.Errorf("expected sibling Temp2 directory not to be blocked")
+	}
+	if isBlockedWorkspaceTempPathForOS("windows", `C:\Users\alice\Projects\app.go`, defaultWinRoots, winTempDirs) {
+		t.Errorf("expected regular home directory path not to be blocked")
+	}
+	if isBlockedWorkspaceTempPathForOS("windows", `D:\Projects\app.go`, defaultWinRoots, winTempDirs) {
+		t.Errorf("expected non-system drive directory not to be blocked")
+	}
+
+	explicitTempRoots := []string{`C:\Users\alice\AppData\Local\Temp\allowed-ws`}
+	if isBlockedWorkspaceTempPathForOS("windows", `C:\Users\alice\AppData\Local\Temp\allowed-ws\main.go`, explicitTempRoots, winTempDirs) {
+		t.Errorf("expected explicit workspace root inside temp dir to remain allowed")
+	}
+	if !isBlockedWorkspaceTempPathForOS("windows", `C:\Users\alice\AppData\Local\Temp\other-ws\main.go`, explicitTempRoots, winTempDirs) {
+		t.Errorf("expected sibling dir in temp outside explicit temp root to remain blocked")
+	}
+
+	if isBlockedWorkspaceTempPathForOS("linux", `C:\Users\alice\AppData\Local\Temp\sub\file.txt`, defaultWinRoots, winTempDirs) {
+		t.Errorf("expected linux to always return false")
+	}
+	if isBlockedWorkspaceTempPathForOS("darwin", `C:\Users\alice\AppData\Local\Temp\sub\file.txt`, defaultWinRoots, winTempDirs) {
+		t.Errorf("expected darwin to always return false")
+	}
+}
+
+func TestIsSafeFilePath_WindowsBypassAndDanglingSymlink(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows-specific path normalization and dangling symlink test")
+	}
+
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("ALLOWED_WORKSPACE_ROOTS", "")
+	t.Setenv("MULTIGRAVITY_ALLOWED_WORKSPACE_ROOTS", "")
+	resetWorkspaceRootsForTest()
+	t.Cleanup(resetWorkspaceRootsForTest)
+
+	for _, bad := range []string{"/./etc/passwd", "/foo/../etc/passwd", `\etc\passwd`} {
+		if IsSafeFilePath(bad) {
+			t.Errorf("expected IsSafeFilePath(%q) to be false", bad)
+		}
+		if IsSafeReadableFilePath(bad) {
+			t.Errorf("expected IsSafeReadableFilePath(%q) to be false", bad)
+		}
+	}
+
+	userEtcFile := filepath.Join(home, "Projects", "etc", "config.yaml")
+	if err := os.MkdirAll(filepath.Dir(userEtcFile), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(userEtcFile, []byte("ok: true\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if !IsSafeFilePath(userEtcFile) {
+		t.Errorf("expected user project etc file %q to remain allowed", userEtcFile)
+	}
+
+	workDir := filepath.Join(home, "Projects", "symlink-checks")
+	if err := os.MkdirAll(workDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	singleHop1 := filepath.Join(workDir, "dangling_hosts")
+	if err := os.Symlink("/etc/hosts", singleHop1); err != nil {
+		t.Skipf("symlinks unavailable on this Windows host: %v", err)
+	}
+	singleHop2 := filepath.Join(workDir, "dangling_dot_hosts")
+	if err := os.Symlink("/./etc/hosts", singleHop2); err != nil {
+		t.Fatal(err)
+	}
+	hop2 := filepath.Join(workDir, "hop2")
+	hop1 := filepath.Join(workDir, "hop1")
+	if err := os.Symlink("/etc/hosts", hop2); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(hop2, hop1); err != nil {
+		t.Fatal(err)
+	}
+	danglingDir := filepath.Join(workDir, "dangling_dir")
+	if err := os.Symlink("/etc", danglingDir); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, link := range []string{
+		singleHop1,
+		singleHop2,
+		hop1,
+		filepath.Join(danglingDir, "sub", "file.txt"),
+	} {
+		if IsSafeFilePath(link) {
+			t.Errorf("expected dangling symlink path %q to be rejected by IsSafeFilePath", link)
+		}
+		if IsSafeReadableFilePath(link) {
+			t.Errorf("expected dangling symlink path %q to be rejected by IsSafeReadableFilePath", link)
+		}
+	}
+
+	validTargetDir := filepath.Join(workDir, "real_dir")
+	if err := os.MkdirAll(validTargetDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	validDirLink := filepath.Join(workDir, "valid_dir_link")
+	if err := os.Symlink(validTargetDir, validDirLink); err != nil {
+		t.Fatal(err)
+	}
+	newFileUnderValidLink := filepath.Join(validDirLink, "newfile.txt")
+	if !IsSafeFilePath(newFileUnderValidLink) {
+		t.Errorf("expected uncreated file %q under valid directory symlink to be allowed", newFileUnderValidLink)
 	}
 }

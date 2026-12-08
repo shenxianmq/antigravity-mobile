@@ -131,6 +131,111 @@ class ApiClient(
                 .toString()
         }
 
+        internal fun stripFileSchemeForGateway(raw: String): String {
+            if (!raw.startsWith("file://", ignoreCase = true)) return raw
+            var dropped = raw.substring(7)
+            // Per RFC 8089, strip optional "localhost" authority when followed by a path separator.
+            if (dropped.length > 9 &&
+                dropped.startsWith("localhost", ignoreCase = true) &&
+                (dropped[9] == '/' || dropped[9] == '\\')
+            ) {
+                dropped = dropped.substring(9)
+            }
+            // Preserve Windows drive paths cleanly: "file:///D:/a.png" -> "D:/a.png" (avoid leading "/D:/a.png").
+            if (dropped.length >= 3 &&
+                (dropped[0] == '/' || dropped[0] == '\\') &&
+                ((dropped[1] in 'A'..'Z') || (dropped[1] in 'a'..'z')) &&
+                (dropped[2] == ':' ||
+                    (dropped.length >= 5 && dropped[2] == '%' && dropped[3] == '3' && (dropped[4] == 'A' || dropped[4] == 'a')))
+            ) {
+                return dropped.substring(1)
+            }
+            return dropped
+        }
+
+        internal fun normalizeMediaCascadeId(cascadeId: String?): String? {
+            val trimmed = cascadeId?.trim().orEmpty()
+            if (trimmed.isEmpty() ||
+                trimmed.startsWith("local_draft_") ||
+                trimmed.startsWith("draft_")
+            ) {
+                return null
+            }
+            return trimmed
+        }
+
+        internal fun buildMediaRawUrl(baseUrl: String, raw: String, cascadeId: String? = null): String {
+            var clean = raw.trim()
+            if (clean.startsWith("MEDIA:", ignoreCase = true)) {
+                clean = clean.substring(6).trim()
+            }
+            clean = clean.trim('`', '"', '\'', '(', ')', '[', ']', '<', '>')
+
+            val normalizedBase = baseUrl.trimEnd('/')
+            val cleanCascadeId = normalizeMediaCascadeId(cascadeId)
+
+            if (clean.startsWith("http://") || clean.startsWith("https://")) {
+                if (cleanCascadeId != null &&
+                    normalizedBase.isNotEmpty() &&
+                    clean.startsWith("$normalizedBase/api/v1/files/raw")
+                ) {
+                    val parsed = clean.toHttpUrlOrNull()
+                    if (parsed != null && parsed.queryParameter("cascade_id").isNullOrBlank()) {
+                        return parsed.newBuilder()
+                            .addQueryParameter("cascade_id", cleanCascadeId)
+                            .build()
+                            .toString()
+                    }
+                }
+                return clean
+            }
+
+            if (clean.startsWith("/static/")) {
+                return "$normalizedBase$clean"
+            }
+
+            if (clean.startsWith("/api/v1/files/raw")) {
+                val combined = if (normalizedBase.isNotEmpty()) "$normalizedBase$clean" else clean
+                if (cleanCascadeId != null && normalizedBase.isNotEmpty()) {
+                    val parsed = combined.toHttpUrlOrNull()
+                    if (parsed != null && parsed.queryParameter("cascade_id").isNullOrBlank()) {
+                        return parsed.newBuilder()
+                            .addQueryParameter("cascade_id", cleanCascadeId)
+                            .build()
+                            .toString()
+                    }
+                }
+                return combined
+            }
+
+            clean = stripFileSchemeForGateway(clean)
+
+            if (normalizedBase.isBlank()) return clean
+
+            val unescaped = try {
+                URLDecoder.decode(clean, "UTF-8")
+            } catch (_: Exception) {
+                clean
+            }
+
+            val encodedUri = try {
+                URLEncoder.encode(unescaped, "UTF-8")
+            } catch (_: Exception) {
+                unescaped
+            }
+            val cascadeQuery = if (cleanCascadeId != null) {
+                val encodedCid = try {
+                    URLEncoder.encode(cleanCascadeId, "UTF-8")
+                } catch (_: Exception) {
+                    cleanCascadeId
+                }
+                "&cascade_id=$encodedCid"
+            } else {
+                ""
+            }
+            return "$normalizedBase/api/v1/files/raw?uri=$encodedUri$cascadeQuery"
+        }
+
         /**
          * Stable Coil cache key for gateway media URLs (includes query params like `uri` and `preview`
          * so bubble thumbnails and fullscreen previews never collide in cache).
@@ -180,7 +285,8 @@ class ApiClient(
          */
         @Volatile
         private var sharedHttpCache: Cache? = null
-        private val sharedConnectionPool = ConnectionPool()
+        private val sharedConnectionPool: ConnectionPool
+            get() = SharedOkHttpClient.connectionPool
 
         private fun getOrCreateSharedHttpCache(appContext: Context): Cache {
             return sharedHttpCache ?: synchronized(this) {
@@ -226,14 +332,18 @@ class ApiClient(
     val okHttpClient: OkHttpClient
         get() = client
 
+    private val timeoutClientsBySec = java.util.concurrent.ConcurrentHashMap<Long, OkHttpClient>()
+
     internal fun clientWithTimeoutSeconds(timeoutSeconds: Long): OkHttpClient {
         if (timeoutSeconds <= SEND_MESSAGE_DEFAULT_TIMEOUT_SECONDS) {
             return client
         }
-        return client.newBuilder()
-            .readTimeout(timeoutSeconds, TimeUnit.SECONDS)
-            .writeTimeout(timeoutSeconds, TimeUnit.SECONDS)
-            .build()
+        return timeoutClientsBySec.computeIfAbsent(timeoutSeconds) { sec ->
+            client.newBuilder()
+                .readTimeout(sec, TimeUnit.SECONDS)
+                .writeTimeout(sec, TimeUnit.SECONDS)
+                .build()
+        }
     }
 
     fun openWebSocket(request: Request, listener: okhttp3.WebSocketListener): okhttp3.WebSocket =
@@ -241,28 +351,108 @@ class ApiClient(
 
     /** Evicts idle pooled HTTP/2 & keep-alive sockets after network/VPN/endpoint transitions. */
     fun evictConnectionPools() {
-        runCatching { connectionPool.evictAll() }
+        SharedOkHttpClient.evictAll()
     }
 
     private val connectionPool: ConnectionPool
-        get() = sharedConnectionPool
+        get() = SharedOkHttpClient.connectionPool
 
     private val client: OkHttpClient by lazy {
         val appCtx = context.applicationContext
         val appCacheDir = appCtx.cacheDir
-        OkHttpClient.Builder()
-            .connectionPool(connectionPool)
-            .dns(CloudflareOptimizedDns)
+        SharedOkHttpClient.newBuilder()
             .cache(getOrCreateSharedHttpCache(appCtx))
             .addInterceptor(DemoModeInterceptor())
             .addInterceptor(RouteFailoverInterceptor(prefs, connectionManager))
             .addInterceptor(E2eeTransportInterceptor(prefs, connectionManager, appCacheDir))
-            .addInterceptor(CloudflareEdgeFallbackInterceptor(connectionPool))
+            .addInterceptor(CloudflareEdgeFallbackInterceptor(SharedOkHttpClient.connectionPool))
             .addInterceptor(LanCleartextSecurityInterceptor())
             .retryOnConnectionFailure(true)
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
             .writeTimeout(30, TimeUnit.SECONDS)
+            .build()
+    }
+
+    private val lanPairClient: OkHttpClient by lazy {
+        client.newBuilder()
+            .connectTimeout(2500, TimeUnit.MILLISECONDS)
+            .readTimeout(5, TimeUnit.SECONDS)
+            .writeTimeout(5, TimeUnit.SECONDS)
+            .build()
+    }
+
+    private val probe5sClient: OkHttpClient by lazy {
+        client.newBuilder()
+            .connectTimeout(5, TimeUnit.SECONDS)
+            .readTimeout(5, TimeUnit.SECONDS)
+            .build()
+    }
+
+    private val diag4sClient: OkHttpClient by lazy {
+        client.newBuilder()
+            .connectTimeout(4, TimeUnit.SECONDS)
+            .readTimeout(4, TimeUnit.SECONDS)
+            .build()
+    }
+
+    private val launchClient: OkHttpClient by lazy {
+        client.newBuilder()
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(12, TimeUnit.SECONDS)
+            .build()
+    }
+
+    private val download120sClient: OkHttpClient by lazy {
+        client.newBuilder()
+            .readTimeout(120, TimeUnit.SECONDS)
+            .build()
+    }
+
+    private val read24sClient: OkHttpClient by lazy {
+        client.newBuilder()
+            .readTimeout(24, TimeUnit.SECONDS)
+            .build()
+    }
+
+    private val read22sClient: OkHttpClient by lazy {
+        client.newBuilder()
+            .readTimeout(22, TimeUnit.SECONDS)
+            .build()
+    }
+
+    private val fastLanPushClient: OkHttpClient by lazy {
+        client.newBuilder()
+            .connectTimeout(2, TimeUnit.SECONDS)
+            .readTimeout(4, TimeUnit.SECONDS)
+            .build()
+    }
+
+    private val summaryLanClient: OkHttpClient by lazy {
+        client.newBuilder()
+            .connectTimeout(1500, TimeUnit.MILLISECONDS)
+            .readTimeout(1500, TimeUnit.MILLISECONDS)
+            .build()
+    }
+
+    private val summaryCloudClient: OkHttpClient by lazy {
+        client.newBuilder()
+            .connectTimeout(3500, TimeUnit.MILLISECONDS)
+            .readTimeout(3500, TimeUnit.MILLISECONDS)
+            .build()
+    }
+
+    private val upload300sClient: OkHttpClient by lazy {
+        client.newBuilder()
+            .writeTimeout(300, TimeUnit.SECONDS)
+            .readTimeout(180, TimeUnit.SECONDS)
+            .build()
+    }
+
+    private val upload120sClient: OkHttpClient by lazy {
+        client.newBuilder()
+            .writeTimeout(120, TimeUnit.SECONDS)
+            .readTimeout(120, TimeUnit.SECONDS)
             .build()
     }
 
@@ -330,11 +520,7 @@ class ApiClient(
             )
         }
         val candidates = plan.candidates
-        val lanPairClient = client.newBuilder()
-            .connectTimeout(2500, TimeUnit.MILLISECONDS)
-            .readTimeout(5, TimeUnit.SECONDS)
-            .writeTimeout(5, TimeUnit.SECONDS)
-            .build()
+        val lanPairClient = this@ApiClient.lanPairClient
 
         val deviceName = "${Build.MANUFACTURER} ${Build.MODEL}"
         val (ephemKp, ephemPubB64) = E2eeCrypto.generateEphemeralKeyPair()
@@ -747,6 +933,8 @@ class ApiClient(
         }
     }
 
+    class ArchivedEndpointUnsupportedException : RuntimeException("archived endpoint unsupported (HTTP 404)")
+
     /**
      * Fetch paginated archived conversations on demand via GET /gateway/conversations/archived.
      */
@@ -777,6 +965,9 @@ class ApiClient(
         try {
             val req = buildAuthorizedRequest(url).get().build()
             client.newCall(req).await().use { response ->
+                if (response.code == 404) {
+                    return@withContext Result.failure(ArchivedEndpointUnsupportedException())
+                }
                 if (!response.isSuccessful) {
                     return@withContext Result.failure(RuntimeException(formatHttpError(response, "获取归档会话失败".loc)))
                 }
@@ -1022,7 +1213,9 @@ class ApiClient(
         workspaceUri: String,
         prompt: String,
         model: String? = null,
-        projectId: String? = null
+        projectId: String? = null,
+        cloud: Boolean = false,
+        backend: String? = null
     ): Result<String> = withContext(Dispatchers.IO) {
         val baseUrl = currentBaseUrl ?: return@withContext Result.failure(IllegalStateException("未配置网关地址".loc))
         val url = "$baseUrl/gateway/cascade/new"
@@ -1032,6 +1225,10 @@ class ApiClient(
             put("prompt", prompt)
             model?.let { put("model", it) }
             projectId?.let { put("projectId", it) }
+            if (cloud) {
+                put("cloud", true)
+                backend?.takeIf { it.isNotBlank() }?.let { put("backend", it) }
+            }
         }
 
         try {
@@ -1268,10 +1465,7 @@ class ApiClient(
             )
         )
 
-        val probeClient = client.newBuilder()
-            .connectTimeout(5, TimeUnit.SECONDS)
-            .readTimeout(5, TimeUnit.SECONDS)
-            .build()
+        val probeClient = probe5sClient
 
         // Hop 2: /healthz
         val healthStart = System.currentTimeMillis()
@@ -1381,10 +1575,7 @@ class ApiClient(
         if (baseUrl.isNullOrBlank()) {
             return@withContext UpstreamLaunchCapability(canLaunch = false)
         }
-        val probeClient = client.newBuilder()
-            .connectTimeout(5, TimeUnit.SECONDS)
-            .readTimeout(5, TimeUnit.SECONDS)
-            .build()
+        val probeClient = probe5sClient
         try {
             val req = buildAuthorizedRequest("$baseUrl/gateway/status").get().build()
             probeClient.newCall(req).await().use { resp ->
@@ -1430,10 +1621,7 @@ class ApiClient(
         }
         withContext(Dispatchers.Main.immediate) { onStatusUpdate(initialMsg) }
 
-        val launchClient = client.newBuilder()
-            .connectTimeout(8, TimeUnit.SECONDS)
-            .readTimeout(12, TimeUnit.SECONDS)
-            .build()
+        val launchClient = this@ApiClient.launchClient
 
         try {
             val req = buildAuthorizedRequest("$baseUrl/gateway/upstream/launch")
@@ -1469,10 +1657,7 @@ class ApiClient(
             )
         }
 
-        val pollClient = client.newBuilder()
-            .connectTimeout(5, TimeUnit.SECONDS)
-            .readTimeout(5, TimeUnit.SECONDS)
-            .build()
+        val pollClient = probe5sClient
         val deadline = System.currentTimeMillis() + 25_000L
         var lastReason = ""
         while (System.currentTimeMillis() < deadline) {
@@ -1529,12 +1714,9 @@ class ApiClient(
             return@withContext GatewayDiagnosticLogsResult(ok = false, error = "unpaired")
         }
         val clamped = lines.coerceIn(1, 300)
-        val diagClient = client.newBuilder()
-            .connectTimeout(3, TimeUnit.SECONDS)
-            .readTimeout(3, TimeUnit.SECONDS)
-            .build()
+        val diagClient = diag4sClient
         try {
-            val req = buildAuthorizedRequest("$baseUrl/gateway/diagnostics/logs?lines=$clamped").get().build()
+            val req = buildAuthorizedRequest("$baseUrl/gateway/diagnostics/logs?lines=$clamped&reports=10").get().build()
             diagClient.newCall(req).await().use { resp ->
                 if (!resp.isSuccessful) {
                     val hint = if (resp.code == 404) "HTTP 404 (upgrade mgy gateway)" else "HTTP ${resp.code}"
@@ -1550,6 +1732,15 @@ class ApiClient(
                         }
                     }
                 }
+                val repArr = obj.optJSONArray("client_reports")
+                val clientReports = buildList {
+                    if (repArr != null) {
+                        for (i in 0 until repArr.length()) {
+                            val item = repArr.optJSONObject(i) ?: continue
+                            add(DiagnosticLogStore.parseClientReportJson(item))
+                        }
+                    }
+                }
                 GatewayDiagnosticLogsResult(
                     ok = true,
                     gatewayVersion = obj.optString("gateway_version", ""),
@@ -1559,11 +1750,35 @@ class ApiClient(
                     upstreamConnected = obj.optBoolean("upstream_connected", false),
                     upstreamReason = obj.optString("upstream_reason", ""),
                     totalBuffered = obj.optInt("total_buffered", logLines.size),
-                    lines = logLines
+                    lines = logLines,
+                    clientReports = clientReports
                 )
             }
         } catch (t: Throwable) {
             GatewayDiagnosticLogsResult(ok = false, error = t.message ?: t.javaClass.simpleName)
+        }
+    }
+
+    /**
+     * Uploads pending local crash/hang/ANR reports to POST /gateway/diagnostics/client-reports.
+     */
+    suspend fun uploadClientDiagnosticReports(reports: List<ClientDiagnosticReport>): Boolean = withContext(Dispatchers.IO) {
+        if (reports.isEmpty()) return@withContext true
+        val baseUrl = currentBaseUrl?.trim()?.trimEnd('/') ?: return@withContext false
+        val diagClient = probe5sClient
+        try {
+            val payload = org.json.JSONObject().apply {
+                val arr = org.json.JSONArray()
+                reports.take(5).forEach { arr.put(DiagnosticLogStore.toClientReportJson(it)) }
+                put("reports", arr)
+            }
+            val body = payload.toString().toRequestBody(jsonMediaType)
+            val req = buildAuthorizedRequest("$baseUrl/gateway/diagnostics/client-reports").post(body).build()
+            diagClient.newCall(req).await().use { resp ->
+                resp.isSuccessful
+            }
+        } catch (_: Throwable) {
+            false
         }
     }
 
@@ -1880,7 +2095,7 @@ class ApiClient(
         val tmpFile = File.createTempFile("mgy_vid_", ".${extHint?.trim()?.trimStart('.')?.ifEmpty { "mp4" } ?: "mp4"}", context.cacheDir)
         try {
             val req = buildAuthorizedRequest(resolvedUrl).get().build()
-            val dlClient = client.newBuilder().readTimeout(120, TimeUnit.SECONDS).build()
+            val dlClient = download120sClient
             dlClient.newCall(req).await().use { response ->
                 if (!response.isSuccessful) {
                     return@withContext Result.failure(RuntimeException("HTTP ${response.code}"))
@@ -2123,7 +2338,8 @@ class ApiClient(
         writeInResponse: String = "",
         skipped: Boolean = false,
         target: String? = null,
-        questionResponses: List<QuestionResponse>? = null
+        questionResponses: List<QuestionResponse>? = null,
+        expectedStepIndex: Int? = null
     ): Result<Unit> = withContext(Dispatchers.IO) {
         val baseUrl = currentBaseUrl ?: return@withContext Result.failure(IllegalStateException("未配置网关地址".loc))
         val url = "$baseUrl/gateway/cascade/interaction"
@@ -2132,6 +2348,7 @@ class ApiClient(
             cascadeId = cascadeId,
             trajectoryId = trajectoryId,
             stepIndex = stepIndex,
+            expectedStepIndex = expectedStepIndex,
             type = type,
             optionId = optionId,
             scope = scope,
@@ -2141,7 +2358,7 @@ class ApiClient(
             target = target,
             questionResponses = questionResponses
         )
-        val bodyStr = json.encodeToString(reqObj)
+        val bodyStr = reqObj.toWireJson(json)
 
         try {
             val req = buildAuthorizedRequest(url)
@@ -2219,18 +2436,38 @@ class ApiClient(
         val encodedUri = URLEncoder.encode(unescapedUri, "UTF-8")
         val cidParam = cascadeId?.let { "&cascade_id=${URLEncoder.encode(it, "UTF-8")}" } ?: ""
         val url = "$baseUrl/api/v1/files/content?uri=$encodedUri$cidParam"
+        val fileLabel = unescapedUri.substringBefore('#').substringBefore('?').substringAfterLast('/').ifBlank { unescapedUri }.take(80)
+        val startedMs = android.os.SystemClock.elapsedRealtime()
 
         try {
             val req = buildAuthorizedRequest(url).get().build()
             client.newCall(req).await().use { response ->
+                val elapsedMs = android.os.SystemClock.elapsedRealtime() - startedMs
                 if (!response.isSuccessful) {
-                    return@withContext Result.failure(RuntimeException(formatHttpError(response, "获取文件失败".loc)))
+                    val errText = formatHttpError(response, "获取文件失败".loc)
+                    DiagnosticLogStore.record(
+                        "File",
+                        "fetchFileContent HTTP ${response.code} file=$fileLabel ms=$elapsedMs: $errText",
+                        level = "ERROR"
+                    )
+                    return@withContext Result.failure(RuntimeException(errText))
                 }
                 val bodyStr = response.body?.string() ?: "{}"
+                if (elapsedMs >= 2000L) {
+                    DiagnosticLogStore.record(
+                        "File",
+                        "fetchFileContent slow file=$fileLabel bytes=${bodyStr.length} ms=$elapsedMs",
+                        level = "WARN"
+                    )
+                }
                 val fileResp = json.decodeFromString<FileContentResponse>(bodyStr)
                 Result.success(fileResp)
             }
         } catch (e: Exception) {
+            if (e !is CancellationException) {
+                val elapsedMs = android.os.SystemClock.elapsedRealtime() - startedMs
+                DiagnosticLogStore.recordError("File", "fetchFileContent failed file=$fileLabel ms=$elapsedMs", e)
+            }
             Result.failure(e)
         }
     }
@@ -2264,28 +2501,6 @@ class ApiClient(
         val cidParam = cascadeId?.takeIf { it.isNotBlank() }?.let { "&cascade_id=${URLEncoder.encode(it, "UTF-8")}" } ?: ""
         val thumbParam = if (thumb) "&thumb=1" else ""
         return "$baseUrl/api/v1/files/zip-entry?uri=$encodedUri&entry=$encodedEntry$cidParam$thumbParam"
-    }
-
-    private fun stripFileSchemeForGateway(raw: String): String {
-        if (!raw.startsWith("file://", ignoreCase = true)) return raw
-        var dropped = raw.substring(7)
-        // Per RFC 8089, strip optional "localhost" authority when followed by a path separator.
-        if (dropped.length > 9 &&
-            dropped.startsWith("localhost", ignoreCase = true) &&
-            (dropped[9] == '/' || dropped[9] == '\\')
-        ) {
-            dropped = dropped.substring(9)
-        }
-        // Preserve Windows drive paths cleanly: "file:///D:/a.png" -> "D:/a.png" (avoid leading "/D:/a.png").
-        if (dropped.length >= 3 &&
-            (dropped[0] == '/' || dropped[0] == '\\') &&
-            ((dropped[1] in 'A'..'Z') || (dropped[1] in 'a'..'z')) &&
-            (dropped[2] == ':' ||
-                (dropped.length >= 5 && dropped[2] == '%' && dropped[3] == '3' && (dropped[4] == 'A' || dropped[4] == 'a')))
-        ) {
-            return dropped.substring(1)
-        }
-        return dropped
     }
 
     private fun normalizeUriForGateway(raw: String): String {
@@ -2360,39 +2575,9 @@ class ApiClient(
      * Note: Image authentication is handled via Authorization Header (configured in Coil ImageLoader)
      * avoiding deprecated query tokens.
      */
-    fun resolveMediaURL(raw: String): String {
-        var clean = raw.trim()
-        if (clean.startsWith("MEDIA:", ignoreCase = true)) {
-            clean = clean.substring(6).trim()
-        }
-        clean = clean.trim('`', '"', '\'', '(', ')', '[', ']', '<', '>')
-
+    fun resolveMediaURL(raw: String, cascadeId: String? = null): String {
         val baseUrl = currentBaseUrl?.trimEnd('/') ?: ""
-
-        if (clean.startsWith("http://") || clean.startsWith("https://")) {
-            return clean
-        }
-
-        if (clean.startsWith("/static/")) {
-            return "$baseUrl$clean"
-        }
-
-        clean = stripFileSchemeForGateway(clean)
-
-        if (baseUrl.isBlank()) return clean
-
-        val unescaped = try {
-            URLDecoder.decode(clean, "UTF-8")
-        } catch (_: Exception) {
-            clean
-        }
-
-        val encodedUri = try {
-            URLEncoder.encode(unescaped, "UTF-8")
-        } catch (_: Exception) {
-            unescaped
-        }
-        return "$baseUrl/api/v1/files/raw?uri=$encodedUri"
+        return buildMediaRawUrl(baseUrl = baseUrl, raw = raw, cascadeId = cascadeId)
     }
 
     data class DownloadedFileResult(
@@ -2423,6 +2608,8 @@ class ApiClient(
         ifNoneMatch: String? = null,
         onProgress: ((progress: Float, written: Long, total: Long) -> Unit)? = null
     ): Result<DownloadedFileResult> = withContext(Dispatchers.IO) {
+        val dlStartedMs = android.os.SystemClock.elapsedRealtime()
+        val dlFileLabel = targetFile.name.ifBlank { uri.substringAfterLast('/') }.take(80)
         try {
             // Document/image download sheet (DocumentPreviewSheet) always downloads the untouched original file.
             val resolvedUrl = stripImagePreview(resolveMediaURL(uri))
@@ -2488,6 +2675,12 @@ class ApiClient(
                         } else {
                             formatted
                         }
+                        val elapsedMs = android.os.SystemClock.elapsedRealtime() - dlStartedMs
+                        DiagnosticLogStore.record(
+                            "File",
+                            "downloadFile HTTP ${response.code} file=$dlFileLabel ms=$elapsedMs: $msg",
+                            level = "ERROR"
+                        )
                         return@withContext Result.failure(HttpStatusException(response.code, msg))
                     }
                     val body = response.body ?: return@withContext Result.failure(RuntimeException("空响应体".loc))
@@ -2537,6 +2730,14 @@ class ApiClient(
                         candidateTemp.delete()
                     }
                     tempFile = null
+                    val dlElapsedMs = android.os.SystemClock.elapsedRealtime() - dlStartedMs
+                    if (dlElapsedMs >= 3000L) {
+                        DiagnosticLogStore.record(
+                            "File",
+                            "downloadFile slow file=$dlFileLabel bytes=${targetFile.length()} ms=$dlElapsedMs",
+                            level = "WARN"
+                        )
+                    }
                     Result.success(
                         DownloadedFileResult(
                             file = targetFile,
@@ -2555,6 +2756,8 @@ class ApiClient(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            val dlElapsedMs = android.os.SystemClock.elapsedRealtime() - dlStartedMs
+            DiagnosticLogStore.recordError("File", "downloadFile failed file=$dlFileLabel ms=$dlElapsedMs", e)
             Result.failure(e)
         }
     }
@@ -2848,10 +3051,39 @@ class ApiClient(
         @kotlinx.serialization.SerialName("quota_low") val quotaLow: Boolean = true,
         @kotlinx.serialization.SerialName("quota_bonus_reset") val quotaBonusReset: Boolean = true,
         @kotlinx.serialization.SerialName("quota_anomaly") val quotaAnomaly: Boolean = true,
-        @kotlinx.serialization.SerialName("stall_minutes") val stallMinutes: Int = 8
+        @kotlinx.serialization.SerialName("stall_minutes") val stallMinutes: Int = 8,
+        @kotlinx.serialization.SerialName("desktop_active_mute") val desktopActiveMute: Boolean = false,
+        @kotlinx.serialization.SerialName("desktop_idle_seconds") val desktopIdleSeconds: Int = 60,
+        @kotlinx.serialization.SerialName("desktop_active_mute_approvals") val desktopActiveMuteApprovals: Boolean = false,
+        @kotlinx.serialization.SerialName("desktop_approval_delay_seconds") val desktopApprovalDelaySeconds: Int = 30,
+        @kotlinx.serialization.SerialName("desktop_presence_supported") val desktopPresenceSupported: Boolean? = null,
+        @kotlinx.serialization.SerialName("desktop_foreground_supported") val desktopForegroundSupported: Boolean? = null,
+        @kotlinx.serialization.Transient val supportsDesktopActiveMute: Boolean = false,
+        @kotlinx.serialization.Transient val supportsDesktopApprovalDelay: Boolean = false
     ) {
+        companion object {
+            internal fun decodeFromJson(bodyStr: String, json: Json = JsonConfig.instance): AlertPreferencesPayload {
+                val obj = json.parseToJsonElement(bodyStr).jsonObject
+                val base = json.decodeFromJsonElement<AlertPreferencesPayload>(obj)
+                val hasMute = "desktop_active_mute" in obj
+                val hasDelay = "desktop_approval_delay_seconds" in obj
+                return base.copy(
+                    supportsDesktopActiveMute = hasMute,
+                    supportsDesktopApprovalDelay = hasDelay,
+                    desktopPresenceSupported = base.desktopPresenceSupported ?: hasMute,
+                    desktopForegroundSupported = base.desktopForegroundSupported ?: hasDelay
+                )
+            }
+        }
+
         val isCacheMissLive: Boolean
             get() = cacheMissMode.equals("live", ignoreCase = true)
+
+        val isDesktopPresenceSupported: Boolean
+            get() = desktopPresenceSupported ?: supportsDesktopActiveMute
+
+        val isDesktopForegroundSupported: Boolean
+            get() = desktopForegroundSupported ?: supportsDesktopApprovalDelay
 
         val visibleTotalCount: Int
             get() = if (isCacheMissLive) 6 else 5
@@ -2873,8 +3105,22 @@ class ApiClient(
             "quota_low" -> copy(quotaLow = value)
             "quota_bonus_reset" -> copy(quotaBonusReset = value)
             "quota_anomaly" -> copy(quotaAnomaly = value)
+            "desktop_active_mute" -> copy(desktopActiveMute = value)
+            "desktop_active_mute_approvals" -> copy(desktopActiveMuteApprovals = value)
             else -> this
         }
+
+        fun withUpdatedInt(key: String, value: Int): AlertPreferencesPayload = when (key) {
+            "desktop_idle_seconds" -> copy(desktopIdleSeconds = value)
+            "desktop_approval_delay_seconds" -> copy(desktopApprovalDelaySeconds = value)
+            else -> this
+        }
+
+        fun withUpdatedDesktopApprovalStrategy(muteApprovals: Boolean, delaySeconds: Int?): AlertPreferencesPayload =
+            copy(
+                desktopActiveMuteApprovals = muteApprovals,
+                desktopApprovalDelaySeconds = delaySeconds ?: desktopApprovalDelaySeconds
+            )
     }
 
     suspend fun fetchAlertPreferences(): Result<AlertPreferencesPayload> = withContext(Dispatchers.IO) {
@@ -2887,7 +3133,7 @@ class ApiClient(
                 if (!response.isSuccessful) {
                     return@withContext Result.failure(RuntimeException("获取提醒设置失败 (%d)".loc(response.code)))
                 }
-                Result.success(json.decodeFromString<AlertPreferencesPayload>(bodyStr))
+                Result.success(AlertPreferencesPayload.decodeFromJson(bodyStr, json))
             }
         } catch (e: Exception) {
             Log.w("ApiClient", "fetchAlertPreferences error: ${e.message}")
@@ -2895,10 +3141,18 @@ class ApiClient(
         }
     }
 
-    suspend fun updateAlertPreference(key: String, value: Boolean): Result<AlertPreferencesPayload> = withContext(Dispatchers.IO) {
+    suspend fun updateAlertPreference(key: String, value: Boolean): Result<AlertPreferencesPayload> =
+        updateAlertPreferences(mapOf(key to JsonPrimitive(value)))
+
+    suspend fun updateAlertPreference(key: String, value: Int): Result<AlertPreferencesPayload> =
+        updateAlertPreferences(mapOf(key to JsonPrimitive(value)))
+
+    suspend fun updateAlertPreferences(fields: Map<String, JsonPrimitive>): Result<AlertPreferencesPayload> = withContext(Dispatchers.IO) {
         val baseUrl = currentBaseUrl ?: return@withContext Result.failure(IllegalStateException("未配置网关地址".loc))
         val url = "$baseUrl/api/v1/push/preferences"
-        val payload = buildJsonObject { put(key, value) }
+        val payload = buildJsonObject {
+            fields.forEach { (k, v) -> put(k, v) }
+        }
         try {
             val req = buildAuthorizedRequest(url)
                 .post(payload.toString().toRequestBody(jsonMediaType))
@@ -2908,10 +3162,10 @@ class ApiClient(
                 if (!response.isSuccessful) {
                     return@withContext Result.failure(RuntimeException("保存提醒设置失败 (%d)".loc(response.code)))
                 }
-                Result.success(json.decodeFromString<AlertPreferencesPayload>(bodyStr))
+                Result.success(AlertPreferencesPayload.decodeFromJson(bodyStr, json))
             }
         } catch (e: Exception) {
-            Log.w("ApiClient", "updateAlertPreference error: ${e.message}")
+            Log.w("ApiClient", "updateAlertPreferences error: ${e.message}")
             Result.failure(e)
         }
     }
@@ -2954,13 +3208,7 @@ class ApiClient(
                 .post(patch.toString().toRequestBody(jsonMediaType))
                 .build()
             val isTest = patch["testConnection"]?.toString() == "true"
-            val callClient = if (isTest) {
-                client.newBuilder()
-                    .readTimeout(24, java.util.concurrent.TimeUnit.SECONDS)
-                    .build()
-            } else {
-                client
-            }
+            val callClient = if (isTest) read24sClient else client
             callClient.newCall(req).await().use { response ->
                 val bodyStr = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
@@ -2993,9 +3241,7 @@ class ApiClient(
             val req = buildAuthorizedRequest(url)
                 .post(payload.toString().toRequestBody(jsonMediaType))
                 .build()
-            val callClient = client.newBuilder()
-                .readTimeout(22, java.util.concurrent.TimeUnit.SECONDS)
-                .build()
+            val callClient = read22sClient
             callClient.newCall(req).await().use { response ->
                 val bodyStr = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
@@ -3024,9 +3270,7 @@ class ApiClient(
             val req = buildAuthorizedRequest(url)
                 .post(payload.toRequestBody(jsonMediaType))
                 .build()
-            val callClient = client.newBuilder()
-                .readTimeout(24, java.util.concurrent.TimeUnit.SECONDS)
-                .build()
+            val callClient = read24sClient
             callClient.newCall(req).await().use { response ->
                 val bodyStr = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
@@ -3158,7 +3402,7 @@ class ApiClient(
                     .post(payload.toRequestBody(jsonMediaType))
                     .build()
                 val callClient = if (ConnectionManager.isLanHost(ConnectionManager.extractHost(base))) {
-                    client.newBuilder().connectTimeout(2, TimeUnit.SECONDS).readTimeout(4, TimeUnit.SECONDS).build()
+                    fastLanPushClient
                 } else {
                     client
                 }
@@ -3207,7 +3451,7 @@ class ApiClient(
                             .post(payload.toRequestBody(jsonMediaType))
                             .build()
                         val callClient = if (ConnectionManager.isLanHost(ConnectionManager.extractHost(base))) {
-                            client.newBuilder().connectTimeout(2, TimeUnit.SECONDS).readTimeout(4, TimeUnit.SECONDS).build()
+                            fastLanPushClient
                         } else {
                             client
                         }
@@ -3284,11 +3528,7 @@ class ApiClient(
         val candidates = candidateUrlsFor(context)
         for (base in candidates) {
             val isLan = ConnectionManager.isLanHost(ConnectionManager.extractHost(base))
-            val timeoutMs = if (isLan) 1500L else 3500L
-            val summaryClient = client.newBuilder()
-                .connectTimeout(timeoutMs, TimeUnit.MILLISECONDS)
-                .readTimeout(timeoutMs, TimeUnit.MILLISECONDS)
-                .build()
+            val summaryClient = if (isLan) summaryLanClient else summaryCloudClient
             try {
                 val req = buildContextRequest("$base/gateway/status?summary=1", context).get().build()
                 summaryClient.newCall(req).await().use { resp ->
@@ -3427,25 +3667,25 @@ class ApiClient(
         skipped: Boolean = false,
         target: String? = null,
         questionResponses: List<QuestionResponse>? = null,
+        expectedStepIndex: Int? = null,
         context: GatewayRequestContext
     ): Result<Unit> = withContext(Dispatchers.IO) {
         val candidates = candidateUrlsFor(context)
         if (candidates.isEmpty()) return@withContext Result.failure(IllegalStateException("未配置网关地址".loc))
-        val bodyStr = json.encodeToString(
-            InteractionSubmitRequest(
-                cascadeId = cascadeId,
-                trajectoryId = trajectoryId,
-                stepIndex = stepIndex,
-                type = type,
-                optionId = optionId,
-                scope = scope,
-                allow = allow,
-                writeInResponse = writeInResponse,
-                skipped = skipped,
-                target = target,
-                questionResponses = questionResponses
-            )
-        )
+        val bodyStr = InteractionSubmitRequest(
+            cascadeId = cascadeId,
+            trajectoryId = trajectoryId,
+            stepIndex = stepIndex,
+            expectedStepIndex = expectedStepIndex,
+            type = type,
+            optionId = optionId,
+            scope = scope,
+            allow = allow,
+            writeInResponse = writeInResponse,
+            skipped = skipped,
+            target = target,
+            questionResponses = questionResponses
+        ).toWireJson(json)
         var lastErr: Exception? = null
         for (base in candidates) {
             try {
@@ -3628,6 +3868,8 @@ class ApiClient(
     ): Result<UploadedAttachment> = withContext(Dispatchers.IO) {
         val baseUrl = currentBaseUrl?.trim()?.trimEnd('/')
             ?: return@withContext Result.failure(IllegalStateException("未配置网关地址".loc))
+        val upStartedMs = android.os.SystemClock.elapsedRealtime()
+        val total = file.length()
         try {
             val uploadUrl = "$baseUrl/api/v1/attachments"
             val parsedUploadUrl = runCatching { java.net.URI(uploadUrl) }.getOrNull()
@@ -3637,7 +3879,6 @@ class ApiClient(
                 parsedUploadUrl.rawPath ?: "/api/v1/attachments",
                 prefs
             )
-            val total = file.length()
             val body = object : okhttp3.RequestBody() {
                 override fun contentType() = "application/octet-stream".toMediaType()
                 override fun contentLength() = total
@@ -3664,23 +3905,37 @@ class ApiClient(
                 .tag(E2eeUploadProgressTag::class.java, E2eeUploadProgressTag(onProgress))
                 .post(body)
                 .build()
-            val uploadClient = client.newBuilder()
-                .writeTimeout(300, TimeUnit.SECONDS)
-                .readTimeout(180, TimeUnit.SECONDS)
-                .build()
+            val uploadClient = upload300sClient
             uploadClient.newCall(request).await().use { response ->
                 val respStr = response.body?.string().orEmpty()
+                val elapsedMs = android.os.SystemClock.elapsedRealtime() - upStartedMs
                 if (!response.isSuccessful) {
                     val msg = runCatching {
                         val obj = json.parseToJsonElement(respStr).jsonObject
                         obj["message"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }
                             ?: obj["error"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }
                     }.getOrNull() ?: "HTTP ${response.code}"
+                    DiagnosticLogStore.record(
+                        "Attachment",
+                        "upload HTTP ${response.code} file=$displayName bytes=$total e2ee=$willEncryptE2ee ms=$elapsedMs: $msg",
+                        level = "ERROR"
+                    )
                     return@withContext Result.failure(RuntimeException(msg))
+                }
+                if (elapsedMs >= 3000L) {
+                    DiagnosticLogStore.record(
+                        "Attachment",
+                        "upload slow file=$displayName bytes=$total e2ee=$willEncryptE2ee ms=$elapsedMs",
+                        level = "WARN"
+                    )
                 }
                 Result.success(json.decodeFromString<UploadedAttachment>(respStr))
             }
         } catch (e: Exception) {
+            if (e !is CancellationException) {
+                val elapsedMs = android.os.SystemClock.elapsedRealtime() - upStartedMs
+                DiagnosticLogStore.recordError("Attachment", "upload failed file=$displayName bytes=$total ms=$elapsedMs", e)
+            }
             Result.failure(e)
         }
     }
@@ -3705,10 +3960,7 @@ class ApiClient(
                 .header("X-File-Name", android.net.Uri.encode(displayName))
                 .post(bytes.toRequestBody(mediaType))
                 .build()
-            val uploadClient = client.newBuilder()
-                .writeTimeout(120, TimeUnit.SECONDS)
-                .readTimeout(120, TimeUnit.SECONDS)
-                .build()
+            val uploadClient = upload120sClient
             uploadClient.newCall(request).await().use { response ->
                 val respStr = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
@@ -4382,6 +4634,31 @@ class ApiClient(
         }
     }
 
+    suspend fun saveOrchestratorExecutorModel(
+        orchestratorExecutorModel: String
+    ): Result<ModelPreferencesResponse> = withContext(Dispatchers.IO) {
+        val baseUrl = currentBaseUrl ?: return@withContext Result.failure(RuntimeException("未配置网关地址".loc))
+        try {
+            val payload = json.encodeToString(
+                com.antigravity.mobile.data.model.OrchestratorExecutorUpdateRequest(
+                    orchestratorExecutorModel = orchestratorExecutorModel
+                )
+            )
+            val request = buildAuthorizedRequest("$baseUrl/gateway/model-preferences")
+                .put(payload.toRequestBody(jsonMediaType))
+                .build()
+            client.newCall(request).await().use { response ->
+                val body = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    return@withContext Result.failure(RuntimeException("HTTP ${response.code}: $body"))
+                }
+                Result.success(json.decodeFromString<ModelPreferencesResponse>(body))
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
     // endregion
 
     internal val prefsRef: PreferencesManager
@@ -4468,6 +4745,47 @@ class RouteFailoverInterceptor(
         return snippet.contains("gateway_offline") || snippet.contains("relay_capacity_full")
     }
 
+    companion object {
+        /**
+         * Determines whether cleartext outer `X-Antigravity-Cloud-URL` / `X-Antigravity-Lan-URL`
+         * response headers may be consumed outside `E2eeTransportInterceptor`.
+         *
+         * Security policy:
+         * - Only HTTP 200..299 responses
+         * - Excludes `/healthz`, `/readyz`, `/api/v1/auth/pair`, `/api/v1/e2ee/pair`
+         * - Request must carry authentication (`Authorization: Bearer ...` or `x-device-token`)
+         * - NEVER consumes cleartext outer headers when targeting an E2EE/relay host
+         *   (decrypted E2EE headers are already applied with `trustedByE2ee = true` inside `E2eeCrypto.kt`)
+         */
+        internal fun shouldConsumeOuterAdvertisedHeaders(
+            request: Request,
+            statusCode: Int,
+            configuredRelayServerUrl: String? = null
+        ): Boolean {
+            if (statusCode !in 200..299) return false
+            if (ConnectionManager.isExcludedEndpointHealPath(request.url.encodedPath)) return false
+            if (!ConnectionManager.isRequestAuthenticated(request)) return false
+            val targetHost = request.url.host
+            if (E2eeCrypto.isRelayHost(targetHost)) return false
+            val configuredRelayHost = configuredRelayServerUrl
+                ?.let { ConnectionManager.extractHost(it) }
+                .orEmpty()
+            if (configuredRelayHost.isNotEmpty() && configuredRelayHost.equals(targetHost, ignoreCase = true)) {
+                return false
+            }
+            return true
+        }
+    }
+
+    private fun shouldConsumeOuterAdvertisedHeaders(
+        request: Request,
+        response: okhttp3.Response
+    ): Boolean = shouldConsumeOuterAdvertisedHeaders(
+        request = request,
+        statusCode = response.code,
+        configuredRelayServerUrl = prefs.relayServerUrl
+    )
+
     private fun originOf(url: HttpUrl): String {
         val defaultPort = if (url.isHttps) 443 else 80
         return if (url.port == defaultPort) {
@@ -4514,12 +4832,11 @@ class RouteFailoverInterceptor(
         if ((fallbackResponse.isSuccessful || fallbackResponse.code < 500) &&
             GatewayRuntimeState.epoch == reqEpoch
         ) {
-            val isPairingPath = request.url.encodedPath == "/api/v1/auth/pair" ||
-                request.url.encodedPath == "/api/v1/e2ee/pair"
-            if (!isPairingPath) {
+            if (shouldConsumeOuterAdvertisedHeaders(fallbackRequest, fallbackResponse)) {
                 ConnectionManager.applyAdvertisedCloudUrl(
                     rawHeader = fallbackResponse.header("X-Antigravity-Cloud-URL"),
                     prefs = prefs,
+                    trustedByE2ee = false,
                     connectionManager = connectionManager
                 )
                 ConnectionManager.applyAdvertisedLanUrl(
@@ -4568,12 +4885,13 @@ class RouteFailoverInterceptor(
 
         if (response != null) {
             if (response.code < 500) {
-                val isPairingPath = originalUrl.encodedPath == "/api/v1/auth/pair" ||
-                    originalUrl.encodedPath == "/api/v1/e2ee/pair"
-                if (!isPairingPath && GatewayRuntimeState.epoch == reqEpoch) {
+                if (GatewayRuntimeState.epoch == reqEpoch &&
+                    shouldConsumeOuterAdvertisedHeaders(request, response)
+                ) {
                     ConnectionManager.applyAdvertisedCloudUrl(
                         rawHeader = response.header("X-Antigravity-Cloud-URL"),
                         prefs = prefs,
+                        trustedByE2ee = false,
                         connectionManager = connectionManager
                     )
                     ConnectionManager.applyAdvertisedLanUrl(

@@ -29,22 +29,31 @@ const (
 	DeviceContextKey contextKey = "auth_device"
 )
 
-// ExtractToken retrieves the bearer token from the Authorization header,
-// or from query parameters for WebSocket upgrade and media download routes where custom headers cannot be set.
-func ExtractToken(r *http.Request) string {
+// TokenSource identifies where an authentication token was extracted from.
+type TokenSource int
+
+const (
+	TokenSourceNone TokenSource = iota
+	TokenSourceBearer
+	TokenSourceCookie
+	TokenSourceQuery
+)
+
+// ExtractTokenWithSource retrieves the authentication token and its exact source,
+// following strict precedence: Authorization Bearer > HttpOnly Cookie > deprecated URL query token.
+func ExtractTokenWithSource(r *http.Request) (string, TokenSource) {
+	if r == nil {
+		return "", TokenSourceNone
+	}
 	// 1. Authorization: Bearer <token>
-	authHeader := r.Header.Get("Authorization")
-	if authHeader != "" {
-		parts := strings.SplitN(authHeader, " ", 2)
-		if len(parts) == 2 && strings.EqualFold(parts[0], "bearer") {
-			return strings.TrimSpace(parts[1])
-		}
+	if tok := BearerToken(r); tok != "" {
+		return tok, TokenSourceBearer
 	}
 
 	// 2. Cookie (HttpOnly session cookie - C-1)
 	if c, err := r.Cookie(DeviceCookieName); err == nil {
 		if tok := strings.TrimSpace(c.Value); tok != "" {
-			return tok
+			return tok, TokenSourceCookie
 		}
 	}
 
@@ -55,7 +64,7 @@ func ExtractToken(r *http.Request) string {
 	// Clients are strongly urged to migrate to short-lived WS tickets or HttpOnly Cookie.
 	// Can be completely disabled via MULTIGRAVITY_DISABLE_QUERY_TOKEN=1 (M-4).
 	if IsQueryTokenDisabled() {
-		return ""
+		return "", TokenSourceNone
 	}
 
 	isWS := strings.Contains(strings.ToLower(r.Header.Get("Upgrade")), "websocket") ||
@@ -68,11 +77,18 @@ func ExtractToken(r *http.Request) string {
 		}
 		if token != "" {
 			slog.Warn(fmt.Sprintf("⚠️  [Auth] 客户端 %s 在 URL Query 传递 Token (建议改用 Header 或 /ws-ticket)", ExtractClientIP(r)))
-			return token
+			return token, TokenSourceQuery
 		}
 	}
 
-	return ""
+	return "", TokenSourceNone
+}
+
+// ExtractToken retrieves the bearer token from the Authorization header,
+// or from query parameters for WebSocket upgrade and media download routes where custom headers cannot be set.
+func ExtractToken(r *http.Request) string {
+	tok, _ := ExtractTokenWithSource(r)
+	return tok
 }
 
 // IsQueryTokenDisabled reports whether query string token authentication is disabled via environment variable (M-4).
@@ -89,10 +105,9 @@ const (
 	SidecarSessionCookieName = "agy_sidecar_st"
 )
 
-// IsWhitelistedPath checks if a request path should bypass authentication.
-func IsWhitelistedPath(path string) bool {
+func isWhitelistedStaticOrProbePath(path string) bool {
 	// Root and standard static web files
-	if path == "/" || path == "/index.html" || path == "/desktop" || path == "/pwa" || path == "/onboarding" || path == "/manifest.json" || path == "/manifest-en.json" || path == "/manifest-ja.json" || path == "/manifest-zh-hant.json" || path == "/manifest-tr.json" || path == "/manifest-vi.json" || path == "/manifest-ko.json" || path == "/manifest-pt-br.json" || path == "/manifest-ru.json" || path == "/manifest-es.json" || path == "/manifest-de.json" ||
+	if path == "/" || path == "/index.html" || path == "/desktop" || path == "/pwa" || path == "/onboarding" || path == "/manifest.json" || path == "/manifest-en.json" || path == "/manifest-ja.json" || path == "/manifest-zh-hant.json" || path == "/manifest-tr.json" || path == "/manifest-vi.json" || path == "/manifest-ko.json" || path == "/manifest-pt-br.json" || path == "/manifest-ru.json" || path == "/manifest-es.json" || path == "/manifest-de.json" || path == "/manifest-fr.json" || path == "/manifest-id.json" || path == "/manifest-th.json" ||
 		path == "/sw.js" || path == "/style.css" || strings.HasPrefix(path, "/js/") || strings.HasPrefix(path, "/i18n/") ||
 		path == "/mermaid.min.js" || path == "/favicon.ico" ||
 		strings.HasPrefix(path, "/c/") || path == "/history" {
@@ -105,7 +120,32 @@ func IsWhitelistedPath(path string) bool {
 		strings.HasPrefix(path, "/symbols-icons/") ||
 		path == "/main.js" || path == "/jetbox.css" || path == "/compiled_tailwind.css" ||
 		path == "/prism_bundle.js" || path == "/diff_worker.js" || path == "/audio_processor.js" ||
-		path == "/icon.png" {
+		path == "/icon.png" || path == "/gateway/desktop-bundle.js" {
+		return true
+	}
+
+	// Public health probe and version info. /gateway/status, cascade touch/invalidate require a device token.
+	if path == "/healthz" || path == "/readyz" || path == "/api/v1/version" {
+		return true
+	}
+
+	return false
+}
+
+func isWhitelistedDevicePath(path string) bool {
+	if path == "/api/v1/devices" || path == "/api/v1/devices/" {
+		return true
+	}
+	if rest, ok := strings.CutPrefix(path, "/api/v1/devices/"); ok {
+		return rest != "" && !strings.Contains(rest, "/")
+	}
+	return false
+}
+
+// IsWhitelistedPath checks if a request path may bypass authentication on its allowed HTTP methods.
+// Callers in HTTP middleware should use IsWhitelistedRequest to enforce HTTP method restrictions.
+func IsWhitelistedPath(path string) bool {
+	if isWhitelistedStaticOrProbePath(path) {
 		return true
 	}
 
@@ -116,15 +156,58 @@ func IsWhitelistedPath(path string) bool {
 
 	// Auth and device management endpoints (handled by AuthHandler / Hub / NodeAgent with their own strict permission & LAN checks)
 	if path == "/api/v1/auth/pair" || path == "/api/v1/auth/unpair" || path == "/api/v1/auth/logout" || path == "/api/v1/auth/session" || path == "/api/v1/auth/ws-ticket" || path == "/api/v1/auth/endpoints" ||
-		path == "/api/v1/devices" || path == "/api/v1/devices/" || strings.HasPrefix(path, "/api/v1/devices/") ||
+		isWhitelistedDevicePath(path) ||
 		path == "/api/v1/hub/register" ||
 		path == "/api/v1/hub/pair-request" || path == "/api/v1/hub/pair-confirm" || path == "/api/v1/hub/verify" {
 		return true
 	}
 
-	// Public health probe and version info. /gateway/status, cascade touch/invalidate require a device token.
-	if path == "/healthz" || path == "/readyz" || path == "/api/v1/version" {
-		return true
+	return false
+}
+
+// IsWhitelistedRequest checks if an incoming HTTP request (both method and path) should bypass authentication.
+// Enforcing HTTP method restrictions prevents unauthenticated callers from smuggling POST/DELETE RPCs
+// through read-only static asset prefixes (e.g., POST /c/GetAllCascadeTrajectories).
+func IsWhitelistedRequest(r *http.Request) bool {
+	if r == nil || r.URL == nil {
+		return false
+	}
+	method := r.Method
+	path := r.URL.Path
+
+	// 1. Static web assets and public probes: read-only GET/HEAD only.
+	if isWhitelistedStaticOrProbePath(path) {
+		return method == http.MethodGet || method == http.MethodHead
+	}
+
+	// 2. E2EE transport endpoints (authenticated cryptographically via AES-256-GCM + inner AuthMiddleware).
+	switch path {
+	case "/api/v1/e2ee/rpc", "/api/v1/e2ee/pair":
+		return method == http.MethodPost || method == http.MethodOptions
+	case "/api/v1/e2ee/ws":
+		return method == http.MethodGet
+	}
+
+	// 3. Auth endpoints (handled by AuthHandler with its own strict permission, rate-limit, and CSRF checks).
+	switch path {
+	case "/api/v1/auth/pair", "/api/v1/auth/unpair", "/api/v1/auth/logout", "/api/v1/auth/session", "/api/v1/auth/ws-ticket":
+		return method == http.MethodPost
+	case "/api/v1/auth/endpoints":
+		return method == http.MethodGet || method == http.MethodHead
+	}
+
+	// 4. Device management endpoints (handled by AuthHandler.HandleDevices with admin authorization).
+	if path == "/api/v1/devices" || path == "/api/v1/devices/" {
+		return method == http.MethodGet || method == http.MethodDelete
+	}
+	if rest, ok := strings.CutPrefix(path, "/api/v1/devices/"); ok && rest != "" && !strings.Contains(rest, "/") {
+		return method == http.MethodDelete
+	}
+
+	// 5. Hub registration & LAN pairing endpoints (handled by Hub / NodeAgent with direct-LAN & secret/code checks).
+	switch path {
+	case "/api/v1/hub/register", "/api/v1/hub/pair-request", "/api/v1/hub/pair-confirm", "/api/v1/hub/verify":
+		return method == http.MethodPost
 	}
 
 	return false
@@ -189,14 +272,21 @@ func AuthMiddlewareWithPolicy(store *AuthStore, next http.Handler, policy AuthPo
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		proxied := IsProxiedRequest(r)
 		if effectiveDisabled && IsLoopbackAddr(r.RemoteAddr) && !proxied {
-			next.ServeHTTP(w, r)
+			autoDev := &PairedDevice{
+				DeviceID:   "admin-local",
+				DeviceName: "Local Administrator",
+				Platform:   "local",
+				CreatedAt:  time.Now(),
+				LastSeenAt: time.Now(),
+				LastSeenIP: "127.0.0.1",
+			}
+			ctx := context.WithValue(r.Context(), DeviceContextKey, autoDev)
+			next.ServeHTTP(w, r.WithContext(ctx))
 			return
 		}
 
-		path := r.URL.Path
-
-		// Whitelisted paths bypass authentication
-		if IsWhitelistedPath(path) {
+		// Method- and path-aware whitelisted requests bypass authentication
+		if IsWhitelistedRequest(r) {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -325,7 +415,7 @@ func AuthMiddlewareWithPolicy(store *AuthStore, next http.Handler, policy AuthPo
 		}
 
 		if !ok || device == nil {
-			token := ExtractToken(r)
+			token, source := ExtractTokenWithSource(r)
 			if token == "" {
 				auditWarn("AUTH_FAILURE", "reason", "missing_token", "ip", ExtractClientIP(r), "path", r.URL.Path)
 				w.Header().Set("Content-Type", "application/json")
@@ -336,13 +426,11 @@ func AuthMiddlewareWithPolicy(store *AuthStore, next http.Handler, policy AuthPo
 				return
 			}
 
-			// SEC-08 & HIGH-01: When authenticating via session cookie (no Authorization: Bearer header),
-			// enforce same-origin checks on state-changing HTTP methods AND on WebSocket upgrades
-			// (without query token) to block cross-site and sibling-subdomain (*.jiuge.space) CSWSH/CSRF.
-			if BearerToken(r) == "" {
-				hasQueryTok := !IsQueryTokenDisabled() &&
-					(strings.TrimSpace(r.URL.Query().Get("auth_token")) != "" || strings.TrimSpace(r.URL.Query().Get("token")) != "")
-				if isWS && !hasQueryTok && !CookieWSOriginOK(r) {
+			// SEC-08 & HIGH-01: Whenever the token actually selected for authentication came from
+			// the session cookie, enforce same-origin checks on WebSocket upgrades AND state-changing
+			// HTTP methods — even if a dummy ?token= query parameter is also attached.
+			if source == TokenSourceCookie {
+				if isWS && !CookieWSOriginOK(r) {
 					auditWarn("CSRF_REJECTED", "ip", ExtractClientIP(r), "path", r.URL.Path, "origin", r.Header.Get("Origin"))
 					w.Header().Set("Content-Type", "application/json")
 					w.WriteHeader(http.StatusForbidden)
@@ -401,24 +489,116 @@ type staticHeaderItem struct {
 	val string
 }
 
+const (
+	// StrictPWACSP is the default Content-Security-Policy for the Web PWA, pairing, API, and
+	// mobile/tablet routes. Script execution is locked to same-origin static files only (no
+	// 'unsafe-inline' or 'unsafe-eval'). style-src retains 'unsafe-inline' for dynamic CSS vars,
+	// KaTeX, and Mermaid; connect-src preserves http/ws/https/wss compatibility for LAN IPs,
+	// custom domains, self-hosted relays, and Cloudflare tunnels.
+	StrictPWACSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: blob: https: http:; media-src 'self' data: blob:; connect-src 'self' https: wss: http: ws:; worker-src 'self' blob:; frame-src 'self' blob:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'"
+
+	// DesktopWorkbenchCSP preserves Monaco editor and Antigravity Desktop Workbench requirements
+	// (inline bootstrap scripts, Monaco workers/eval, upstream gstatic/fonts references).
+	DesktopWorkbenchCSP = "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' https://www.gstatic.com https://fonts.googleapis.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https: http:; media-src 'self' data: blob:; connect-src 'self' https: wss: http: ws:; worker-src 'self' blob:; frame-src 'self' blob:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'"
+
+	// EmbedSandboxCSP locks /js/embed_sandbox.html into an opaque sandboxed origin with no
+	// network egress, enabling interactive <agent-embed> and HTML artifact previews inside an
+	// isolated iframe without weakening the parent PWA's strict script-src 'self' policy.
+	EmbedSandboxCSP = "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js; style-src 'unsafe-inline'; img-src data: blob: https:; font-src data:; media-src data: blob:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'"
+
+	defaultHSTSValue = "max-age=31536000; includeSubDomains"
+
+	sidecarSameOriginCSP = "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' https://www.gstatic.com https://fonts.googleapis.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https:; connect-src 'self' https: ws: wss:; object-src 'none'; base-uri 'self'; frame-ancestors 'self'; form-action 'self'"
+)
+
 var defaultSecurityHeaders = []staticHeaderItem{
 	{"X-Content-Type-Options", "nosniff"},
 	{"X-Frame-Options", "DENY"},
 	{"Referrer-Policy", "strict-origin-when-cross-origin"},
 	{"Permissions-Policy", "camera=(self), microphone=(self), geolocation=()"}, // camera 仅本站可用：Web 配对页扫码需要；microphone 仅本站可用：实时语音通话与录音需要
-	// S4: Security policy supporting both desktop Monaco workbench and mobile PWA with WebSocket
-	{"Content-Security-Policy", "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' https://www.gstatic.com https://fonts.googleapis.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https:; connect-src 'self' https: ws: wss:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'"},
+	{"Content-Security-Policy", StrictPWACSP},
 }
 
-const defaultHSTSValue = "max-age=31536000; includeSubDomains"
+// isDesktopWorkbenchRequest reports whether the request targets the Desktop Workbench (or its
+// Monaco/worker static bundles) rather than the strict Web PWA / API routes.
+func isDesktopWorkbenchRequest(r *http.Request) bool {
+	if r == nil || r.URL == nil {
+		return false
+	}
+	path := r.URL.Path
 
-const sidecarSameOriginCSP = "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' https://www.gstatic.com https://fonts.googleapis.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https:; connect-src 'self' https: ws: wss:; object-src 'none'; base-uri 'self'; frame-ancestors 'self'; form-action 'self'"
+	// Explicit Desktop Workbench routes and JS/Worker bundles
+	if path == "/desktop" || strings.HasPrefix(path, "/desktop/") ||
+		path == "/main.js" || path == "/prism_bundle.js" ||
+		path == "/diff_worker.js" || path == "/audio_processor.js" ||
+		path == "/gateway/desktop-bundle.js" {
+		return true
+	}
+
+	// Explicit PWA, pairing, API, and static web asset routes always receive strict CSP
+	if path == "/pwa" || strings.HasPrefix(path, "/pwa/") ||
+		path == "/pair" || strings.HasPrefix(path, "/pair/") ||
+		path == "/healthz" || path == "/readyz" ||
+		path == "/sw.js" || path == "/style.css" ||
+		path == "/mermaid.min.js" || path == "/favicon.ico" ||
+		strings.HasPrefix(path, "/manifest") ||
+		strings.HasPrefix(path, "/api/") ||
+		strings.HasPrefix(path, "/gateway/") ||
+		strings.HasPrefix(path, "/static/") ||
+		strings.HasPrefix(path, "/js/") ||
+		strings.HasPrefix(path, "/i18n/") ||
+		strings.HasPrefix(path, "/icons/") ||
+		strings.HasPrefix(path, "/symbols-icons/") ||
+		strings.HasPrefix(path, "/voice/") ||
+		strings.HasPrefix(path, "/exa.language_server_pb.") {
+		return false
+	}
+
+	// Adaptive web routes (/, /index.html, /c/*, /history, /onboarding): mirror cmd/gateway view-mode selection,
+	// defaulting fail-closed to strict PWA CSP when no explicit Desktop browser UA / view override is present.
+	qView := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("view")))
+	if qView == "" {
+		qView = strings.ToLower(strings.TrimSpace(r.URL.Query().Get("mode")))
+	}
+	switch qView {
+	case "desktop", "pc":
+		return true
+	case "pwa", "mobile", "phone", "tablet", "ipad":
+		return false
+	}
+
+	if c, err := r.Cookie("agy_view_mode"); err == nil {
+		switch strings.ToLower(strings.TrimSpace(c.Value)) {
+		case "desktop":
+			return true
+		case "pwa", "mobile":
+			return false
+		}
+	}
+
+	ua := strings.ToLower(r.UserAgent())
+	if ua == "" {
+		return false
+	}
+	if strings.Contains(ua, "iphone") || strings.Contains(ua, "ipod") ||
+		strings.Contains(ua, "ipad") || strings.Contains(ua, "tablet") ||
+		strings.Contains(ua, "android") || strings.Contains(ua, "mobile") {
+		return false
+	}
+	return strings.Contains(ua, "mozilla/") &&
+		(strings.Contains(ua, "macintosh") || strings.Contains(ua, "windows") ||
+			strings.Contains(ua, "linux") || strings.Contains(ua, "x11") || strings.Contains(ua, "cros"))
+}
 
 // SecurityHeadersMiddleware injects defensive HTTP security response headers.
 func SecurityHeadersMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
-		isSidecarUI := strings.HasPrefix(r.URL.Path, "/gateway/sidecar-ui/")
+		path := r.URL.Path
+		isSidecarUI := strings.HasPrefix(path, "/gateway/sidecar-ui/")
+		isEmbedSandbox := path == "/js/embed_sandbox.html"
+		isDesktop := !isSidecarUI && !isEmbedSandbox && isDesktopWorkbenchRequest(r)
+
 		for i := 0; i < len(defaultSecurityHeaders); i++ {
 			item := defaultSecurityHeaders[i]
 			if isSidecarUI {
@@ -430,6 +610,18 @@ func SecurityHeadersMiddleware(next http.Handler) http.Handler {
 					h.Set(item.key, sidecarSameOriginCSP)
 					continue
 				}
+			} else if isEmbedSandbox {
+				if item.key == "X-Frame-Options" {
+					h.Set(item.key, "SAMEORIGIN")
+					continue
+				}
+				if item.key == "Content-Security-Policy" {
+					h.Set(item.key, EmbedSandboxCSP)
+					continue
+				}
+			} else if isDesktop && item.key == "Content-Security-Policy" {
+				h.Set(item.key, DesktopWorkbenchCSP)
+				continue
 			}
 			h.Set(item.key, item.val)
 		}
@@ -467,7 +659,6 @@ func MaxBytesMiddlewareFunc(limitForRequest func(*http.Request) int64, next http
 		next.ServeHTTP(w, r)
 	})
 }
-
 
 // isWebSocketPath reports whether path is a gateway WebSocket endpoint that may authenticate with a
 // one-time ticket or query token (browsers cannot set headers on WebSocket connections).

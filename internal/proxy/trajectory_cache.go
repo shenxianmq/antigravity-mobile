@@ -12,14 +12,25 @@ import (
 	"time"
 )
 
+const (
+	trajDirtyClean     = -2
+	trajDirtyFullFetch = -1
+)
+
 type trajectoryCacheEntry struct {
-	fetchedAt    time.Time
-	fullSyncedAt time.Time
-	port         int
-	data         *upstreamTrajectoryResp
-	rawJSON      []byte
-	parsedSig    string
-	parsed       *TrajectoryDetails
+	fetchedAt          time.Time
+	port               int
+	data               *upstreamTrajectoryResp
+	rawJSON            []byte
+	parsedSig          string
+	parsed             *TrajectoryDetails
+	dirtyFromIdx       int
+	dirtySeq           uint64
+	expectedTotalSteps int
+	liveStatus         string
+	stepHashes         []uint64
+	stepLightHashes    []uint64
+	parseCache         *stepParseCache
 }
 
 var (
@@ -567,6 +578,9 @@ func MarkCascadeMutated(cascadeID string, window time.Duration) {
 	if cur, ok := defaultTrajCache.mutatedUntil[cascadeID]; !ok || until.After(cur) {
 		defaultTrajCache.mutatedUntil[cascadeID] = until
 	}
+	if cached, ok := defaultTrajCache.trajCache[cascadeID]; ok && cached != nil {
+		cached.dirtyFromIdx = trajDirtyFullFetch
+	}
 	defaultTrajCache.trajCacheMu.Unlock()
 }
 
@@ -578,6 +592,18 @@ func isCascadeRecentlyMutated(cascadeID string) bool {
 	exp, ok := defaultTrajCache.mutatedUntil[cascadeID]
 	defaultTrajCache.trajCacheMu.RUnlock()
 	return ok && time.Now().Before(exp)
+}
+
+func hasAnyRecentlyMutatedCascade() bool {
+	now := time.Now()
+	defaultTrajCache.trajCacheMu.RLock()
+	defer defaultTrajCache.trajCacheMu.RUnlock()
+	for _, exp := range defaultTrajCache.mutatedUntil {
+		if now.Before(exp) {
+			return true
+		}
+	}
+	return false
 }
 
 func clearCascadeMutated(cascadeID string) {
@@ -731,6 +757,14 @@ func readAnnotationTitle(cascadeID string) string {
 var annotationWriteMu sync.Mutex
 
 func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
+	return writeFileAtomicWithSync(path, data, perm, false)
+}
+
+func writeFileAtomicSync(path string, data []byte, perm os.FileMode) error {
+	return writeFileAtomicWithSync(path, data, perm, true)
+}
+
+func writeFileAtomicWithSync(path string, data []byte, perm os.FileMode, syncFile bool) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
@@ -746,13 +780,19 @@ func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
 			_ = os.Remove(tmpPath)
 		}
 	}()
+	if err := f.Chmod(perm); err != nil {
+		_ = f.Close()
+		return err
+	}
 	if _, err := f.Write(data); err != nil {
 		_ = f.Close()
 		return err
 	}
-	if err := f.Chmod(perm); err != nil {
-		_ = f.Close()
-		return err
+	if syncFile {
+		if err := f.Sync(); err != nil {
+			_ = f.Close()
+			return err
+		}
 	}
 	if err := f.Close(); err != nil {
 		return err

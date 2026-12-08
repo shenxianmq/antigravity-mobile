@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"antigravity-mobile/internal/inspector"
+	"antigravity-mobile/internal/securefile"
 )
 
 
@@ -181,12 +182,12 @@ func SaveCockpitReportSettings(enabled bool, port int, token string) error {
 		return fmt.Errorf("failed to marshal config: %w", err)
 	}
 
-	// Backup previous config (not updatedBytes) with restricted 0600 permissions
+	// Backup previous config (not updatedBytes) with restricted owner-only permissions
 	if len(existingBytes) > 0 {
-		_ = writeFileAtomic0600(configFile+".bak", existingBytes)
+		_ = securefile.WriteFileAtomic(configFile+".bak", existingBytes)
 	}
 
-	if err := writeFileAtomic0600(configFile, updatedBytes); err != nil {
+	if err := securefile.WriteFileAtomic(configFile, updatedBytes); err != nil {
 		return fmt.Errorf("failed to write config: %w", err)
 	}
 
@@ -222,9 +223,9 @@ func SaveCockpitAutoRefreshMinutes(minutes int) error {
 	}
 
 	if len(existingBytes) > 0 {
-		_ = writeFileAtomic0600(configFile+".bak", existingBytes)
+		_ = securefile.WriteFileAtomic(configFile+".bak", existingBytes)
 	}
-	if err := writeFileAtomic0600(configFile, append(updatedBytes, '\n')); err != nil {
+	if err := securefile.WriteFileAtomic(configFile, append(updatedBytes, '\n')); err != nil {
 		return fmt.Errorf("failed to write config: %w", err)
 	}
 	return nil
@@ -1258,6 +1259,7 @@ type rawQuotaFileCacheEntry struct {
 
 var (
 	accountEpoch        atomic.Uint64
+	quotaCacheGen       atomic.Uint64
 	quotaCacheMu        sync.RWMutex
 	quotaCacheByEmail   = make(map[string]*quotaCacheEntry)
 	decryptedQuotaCache = make(map[string]decryptedQuotaCacheEntry)
@@ -1267,6 +1269,7 @@ var (
 
 func init() {
 	accountEpoch.Store(1)
+	quotaCacheGen.Store(1)
 }
 
 // CurrentAccountEpoch returns the current monotonic account generation counter.
@@ -1277,9 +1280,20 @@ func CurrentAccountEpoch() uint64 {
 	return 1
 }
 
+// QuotaCacheGeneration returns a monotonic generation counter incremented whenever
+// InvalidateQuotaCache or BumpAccountEpoch is called so external callers (such as
+// gateway live-quota TTL caches) stay strictly coherent with cache invalidation.
+func QuotaCacheGeneration() uint64 {
+	if v := quotaCacheGen.Load(); v > 0 {
+		return v
+	}
+	return 1
+}
+
 // BumpAccountEpoch increments the monotonic account generation counter so any in-flight
 // quota reads from the previous account cannot write stale snapshots into quotaCacheByEmail.
 func BumpAccountEpoch() uint64 {
+	quotaCacheGen.Add(1)
 	return accountEpoch.Add(1)
 }
 
@@ -1307,6 +1321,7 @@ func writeQuotaCacheIfEpoch(emailKey string, startEpoch uint64, resp *CockpitQuo
 
 // InvalidateQuotaCache clears the memory cache of quota information.
 func InvalidateQuotaCache() {
+	quotaCacheGen.Add(1)
 	quotaCacheMu.Lock()
 	quotaCacheByEmail = make(map[string]*quotaCacheEntry)
 	decryptedQuotaCache = make(map[string]decryptedQuotaCacheEntry)
@@ -2045,10 +2060,10 @@ func EnsureCockpitAntigravityConfig() error {
 		return fmt.Errorf("marshal updated config: %w", err)
 	}
 
-	// Backup existing config with restricted 0600 permissions
-	_ = writeFileAtomic0600(configFile+".bak", cfgBytes)
+	// Backup existing config with restricted owner-only permissions
+	_ = securefile.WriteFileAtomic(configFile+".bak", cfgBytes)
 
-	if err := writeFileAtomic0600(configFile, append(updatedBytes, '\n')); err != nil {
+	if err := securefile.WriteFileAtomic(configFile, append(updatedBytes, '\n')); err != nil {
 		return fmt.Errorf("write config: %w", err)
 	}
 

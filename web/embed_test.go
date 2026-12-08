@@ -71,10 +71,25 @@ func TestHandlerFallbackAnd404(t *testing.T) {
 	if rec := get(t, h, "/", nil); rec.Header().Get("Cache-Control") != "no-cache, must-revalidate" {
 		t.Fatalf("index cache-control: %q", rec.Header().Get("Cache-Control"))
 	}
-	for _, p := range []string{"/manifest.json", "/manifest-zh-hant.json", "/manifest-en.json", "/manifest-ja.json", "/manifest-tr.json", "/manifest-vi.json", "/manifest-ko.json", "/manifest-pt-br.json", "/manifest-ru.json", "/manifest-es.json", "/manifest-de.json", "/js/i18n.js", "/i18n/en.json", "/i18n/ja.json", "/i18n/zh-Hant.json", "/i18n/tr.json", "/i18n/vi.json", "/i18n/ko.json", "/i18n/pt-BR.json", "/i18n/ru.json", "/i18n/es.json", "/i18n/de.json"} {
+	for _, p := range []string{"/js/boot.js", "/js/embed_sandbox.html", "/manifest.json", "/manifest-zh-hant.json", "/manifest-en.json", "/manifest-ja.json", "/manifest-tr.json", "/manifest-vi.json", "/manifest-ko.json", "/manifest-pt-br.json", "/manifest-ru.json", "/manifest-es.json", "/manifest-de.json", "/manifest-fr.json", "/manifest-id.json", "/manifest-th.json", "/js/i18n.js", "/i18n/en.json", "/i18n/ja.json", "/i18n/zh-Hant.json", "/i18n/tr.json", "/i18n/vi.json", "/i18n/ko.json", "/i18n/pt-BR.json", "/i18n/ru.json", "/i18n/es.json", "/i18n/de.json", "/i18n/fr.json", "/i18n/id.json", "/i18n/th.json"} {
 		if rec := get(t, h, p, nil); rec.Code != http.StatusOK {
 			t.Fatalf("expected 200 for %s, got %d", p, rec.Code)
 		}
+	}
+
+	// Verify strict CSP headers on PWA index.html and sandbox CSP on /js/embed_sandbox.html
+	idxRec := get(t, h, "/", nil)
+	idxCSP := idxRec.Header().Get("Content-Security-Policy")
+	if !strings.Contains(idxCSP, "script-src 'self';") || strings.Contains(idxCSP, "'unsafe-eval'") {
+		t.Fatalf("index.html expected strict script-src 'self' CSP, got %q", idxCSP)
+	}
+	sbRec := get(t, h, "/js/embed_sandbox.html", nil)
+	sbCSP := sbRec.Header().Get("Content-Security-Policy")
+	if !strings.Contains(sbCSP, "sandbox allow-scripts;") || !strings.Contains(sbCSP, "connect-src 'none'") {
+		t.Fatalf("embed_sandbox.html expected sandbox CSP, got %q", sbCSP)
+	}
+	if got := sbRec.Header().Get("X-Frame-Options"); got != "SAMEORIGIN" {
+		t.Fatalf("embed_sandbox.html X-Frame-Options = %q, want SAMEORIGIN", got)
 	}
 }
 
@@ -84,8 +99,8 @@ func TestPrecompressedWebI18nPacksMatchSources(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(entries) < 10 {
-		t.Fatalf("expected at least 10 web/i18n/*.json packs, got %v", entries)
+	if len(entries) < 13 {
+		t.Fatalf("expected at least 13 web/i18n/*.json packs, got %v", entries)
 	}
 
 	for _, srcPath := range entries {
@@ -139,5 +154,23 @@ func TestPrecompressedWebI18nPacksMatchSources(t *testing.T) {
 		if cond.Code != http.StatusNotModified || cond.Body.Len() != 0 {
 			t.Fatalf("304 check %s: code=%d body=%d", urlPath, cond.Code, cond.Body.Len())
 		}
+	}
+}
+
+func TestCompressibleAssetAvoidsDuplicateHeapRaw(t *testing.T) {
+	a, ok := loadAsset("style.css")
+	if !ok {
+		t.Fatal("expected style.css to load")
+	}
+	if a.raw != nil {
+		t.Fatalf("compressible embedded asset style.css must not retain duplicate uncompressed heap slice (len=%d)", len(a.raw))
+	}
+	gz := a.gzipped()
+	if len(gz) == 0 || len(gz) >= a.rawLen {
+		t.Fatalf("expected compressed style.css smaller than rawLen=%d, got %d", a.rawLen, len(gz))
+	}
+	plain := a.identityBytes()
+	if len(plain) != a.rawLen {
+		t.Fatalf("identityBytes len=%d, want rawLen=%d", len(plain), a.rawLen)
 	}
 }

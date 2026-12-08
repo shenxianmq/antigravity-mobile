@@ -9,6 +9,8 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
+	"path"
 	"regexp"
 	"strconv"
 	"strings"
@@ -238,7 +240,7 @@ func (p *Proxy) WarmupDesktopStatic(port int, token string) {
 	slog.Info(fmt.Sprintf("[Proxy] ⚡ Pre-warmed desktop main.js [%s] (%d KB gzip)", defaultLang, len(item.gzipBody)/1024))
 
 	// Proactively pre-warm GetAuthStatus and GetCascadeNuxes in background so initial desktop load has 0ms latency
-	go func() {
+	safeGo("desktopStatic.prewarmAuthAndNux", func() {
 		isStillActive := func() bool {
 			curPort, curToken := p.ActiveUpstream()
 			return curPort == port && curToken == token
@@ -248,6 +250,9 @@ func (p *Proxy) WarmupDesktopStatic(port int, token string) {
 		}
 
 		// 1. Pre-warm GetAuthStatus (upstream Google Auth latency is 3.5s - 6.5s)
+		p.authStatusCacheMu.RLock()
+		authGen := p.authStatusCacheGen
+		p.authStatusCacheMu.RUnlock()
 		authURL := fmt.Sprintf("https://127.0.0.1:%d/exa.language_server_pb.LanguageServerService/GetAuthStatus", port)
 		authCtx, authCancel := context.WithTimeout(context.Background(), 15*time.Second)
 		authReq, err := http.NewRequestWithContext(authCtx, http.MethodPost, authURL, strings.NewReader("{}"))
@@ -262,7 +267,7 @@ func (p *Proxy) WarmupDesktopStatic(port int, token string) {
 				if resp.StatusCode == http.StatusOK {
 					if data, err := io.ReadAll(resp.Body); err == nil && len(data) > 0 && isStillActive() {
 						p.authStatusCacheMu.Lock()
-						if isStillActive() {
+						if isStillActive() && p.authStatusCacheGen == authGen {
 							p.authStatusCacheBody = data
 							p.authStatusCacheHeaders = resp.Header.Clone()
 							p.authStatusCachedAt = time.Now()
@@ -290,6 +295,9 @@ func (p *Proxy) WarmupDesktopStatic(port int, token string) {
 		if nuxClient == nil {
 			return
 		}
+		p.nuxCacheMu.RLock()
+		nuxGen := p.nuxCacheGen
+		p.nuxCacheMu.RUnlock()
 		nuxURL := fmt.Sprintf("https://127.0.0.1:%d/exa.language_server_pb.LanguageServerService/GetCascadeNuxes", port)
 		nuxCtx, nuxCancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer nuxCancel()
@@ -305,7 +313,7 @@ func (p *Proxy) WarmupDesktopStatic(port int, token string) {
 				if resp.StatusCode == http.StatusOK {
 					if data, err := io.ReadAll(resp.Body); err == nil && len(data) > 0 && isStillActive() {
 						p.nuxCacheMu.Lock()
-						if isStillActive() {
+						if isStillActive() && p.nuxCacheGen == nuxGen {
 							p.nuxCacheBody = data
 							p.nuxCacheHeaders = resp.Header.Clone()
 							p.nuxCachedAt = time.Now()
@@ -319,7 +327,7 @@ func (p *Proxy) WarmupDesktopStatic(port int, token string) {
 				_ = resp.Body.Close()
 			}
 		}
-	}()
+	})
 }
 
 // desktopStaticCacheControl lets browsers keep static assets for a day, except main.js: its
@@ -331,9 +339,159 @@ func desktopStaticCacheControl(path string) string {
 	return "public, max-age=86400, stale-while-revalidate=604800"
 }
 
+const (
+	maxSymbolsIconBytes   = 2 << 20  // 2 MiB
+	maxDesktopStaticBytes = 32 << 20 // 32 MiB
+	maxStaticErrBodyBytes = 64 << 10 // 64 KiB
+)
+
+func isValidSymbolsIconPath(rawPath, decodedPath string) bool {
+	candidates := []string{decodedPath}
+	if rawPath != "" {
+		candidates = append(candidates, rawPath)
+	}
+	for _, p := range candidates {
+		if !strings.HasPrefix(p, "/symbols-icons/") || len(p) <= len("/symbols-icons/") || len(p) > 256 {
+			return false
+		}
+		if strings.HasSuffix(p, "/") {
+			return false
+		}
+		if strings.Contains(p, "..") || strings.ContainsAny(p, "%\\?#") {
+			return false
+		}
+		for i := 0; i < len(p); i++ {
+			c := p[i]
+			if c < 0x20 || c == 0x7f {
+				return false
+			}
+		}
+		if path.Clean(p) != p {
+			return false
+		}
+	}
+	if rawPath != "" && rawPath != decodedPath {
+		return false
+	}
+	rel := strings.TrimPrefix(decodedPath, "/symbols-icons/")
+	segs := strings.Split(rel, "/")
+	if len(segs) > 6 {
+		return false
+	}
+	for _, seg := range segs {
+		if seg == "" || seg == "." || seg == ".." || strings.HasPrefix(seg, ".") {
+			return false
+		}
+		for i := 0; i < len(seg); i++ {
+			c := seg[i]
+			isAlphaNum := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+			if !isAlphaNum && c != '.' && c != '_' && c != '-' {
+				return false
+			}
+		}
+	}
+	switch strings.ToLower(path.Ext(rel)) {
+	case ".svg", ".png", ".webp", ".ico", ".gif", ".jpg", ".jpeg", ".woff2", ".woff", ".ttf", ".css", ".json":
+		return true
+	default:
+		return false
+	}
+}
+
+func validateDesktopStaticRequestPath(u *url.URL) (cleanPath string, status int, ok bool) {
+	if u == nil {
+		return "", http.StatusBadRequest, false
+	}
+	if strings.HasPrefix(u.Path, "/symbols-icons/") || strings.HasPrefix(u.RawPath, "/symbols-icons/") {
+		if !isValidSymbolsIconPath(u.RawPath, u.Path) {
+			return "", http.StatusBadRequest, false
+		}
+		return u.Path, http.StatusOK, true
+	}
+	if u.RawPath != "" && u.RawPath != u.Path {
+		return "", http.StatusBadRequest, false
+	}
+	if !IsDesktopStaticPath(u.Path) {
+		return "", http.StatusNotFound, false
+	}
+	return u.Path, http.StatusOK, true
+}
+
+func desktopStaticContentTypeForPath(cleanPath, upstreamCT string) string {
+	ext := strings.ToLower(path.Ext(cleanPath))
+	if strings.HasPrefix(cleanPath, "/symbols-icons/") {
+		switch ext {
+		case ".svg":
+			return "image/svg+xml"
+		case ".png":
+			return "image/png"
+		case ".webp":
+			return "image/webp"
+		case ".ico":
+			return "image/x-icon"
+		case ".gif":
+			return "image/gif"
+		case ".jpg", ".jpeg":
+			return "image/jpeg"
+		case ".woff2":
+			return "font/woff2"
+		case ".woff":
+			return "font/woff"
+		case ".ttf":
+			return "font/ttf"
+		case ".css":
+			return "text/css; charset=utf-8"
+		case ".json":
+			return "application/json; charset=utf-8"
+		default:
+			return "application/octet-stream"
+		}
+	}
+	trimmed := strings.TrimSpace(upstreamCT)
+	if trimmed != "" && !isActiveOrDangerousMime(baseContentType(trimmed)) {
+		return trimmed
+	}
+	switch ext {
+	case ".js":
+		return "application/javascript; charset=utf-8"
+	case ".css":
+		return "text/css; charset=utf-8"
+	case ".png":
+		return "image/png"
+	default:
+		return "application/octet-stream"
+	}
+}
+
+func (p *Proxy) desktopStaticNoRedirectClient() *http.Client {
+	noRedirect := func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
+	if p != nil && p.mediumClient != nil {
+		cp := *p.mediumClient
+		cp.CheckRedirect = noRedirect
+		return &cp
+	}
+	return &http.Client{
+		Timeout:       15 * time.Second,
+		CheckRedirect: noRedirect,
+	}
+}
+
 // HandleDesktopStatic serves desktop static assets with in-memory caching, pre-compressed gzip,
-// per-language desktop bundle localization (zh / zh-Hant / en / ja / tr / vi / ko / pt-BR / ru / es / de), and conditional 304 validation.
+// per-language desktop bundle localization (zh / zh-Hant / en / ja / tr / vi / ko / pt-BR / ru / es / de / fr / id / th), and conditional 304 validation.
 func (p *Proxy) HandleDesktopStatic(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	reqPath, badStatus, valid := validateDesktopStaticRequestPath(r.URL)
+	if !valid {
+		http.Error(w, http.StatusText(badStatus), badStatus)
+		return
+	}
+
 	p.mu.RLock()
 	port := p.activePort
 	token := p.activeToken
@@ -344,10 +502,9 @@ func (p *Proxy) HandleDesktopStatic(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	path := r.URL.Path
 	lang := ""
-	cacheKey := path
-	if path == "/main.js" {
+	cacheKey := reqPath
+	if reqPath == "/main.js" {
 		lang = ResolveDesktopLang(r)
 		cacheKey = "/main.js:" + lang
 	}
@@ -377,7 +534,7 @@ func (p *Proxy) HandleDesktopStatic(w http.ResponseWriter, r *http.Request) {
 
 				// Fast path for /main.js: if raw upstream bundle is already cached in memory for this port,
 				// derive the requested language variant locally without re-fetching from upstream.
-				if path == "/main.js" && cachedRawPort == port && len(cachedRawMain) > 0 {
+				if reqPath == "/main.js" && cachedRawPort == port && len(cachedRawMain) > 0 {
 					built := buildMainJSVariant(cachedRawMain, lang)
 					putDesktopStaticCache(cacheKey, built)
 					fl.item = built
@@ -385,7 +542,11 @@ func (p *Proxy) HandleDesktopStatic(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 
-				targetURL := fmt.Sprintf("https://127.0.0.1:%d%s", port, path)
+				targetURL := (&url.URL{
+					Scheme: "https",
+					Host:   fmt.Sprintf("127.0.0.1:%d", port),
+					Path:   reqPath,
+				}).String()
 				ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 				defer cancel()
 				req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
@@ -397,7 +558,7 @@ func (p *Proxy) HandleDesktopStatic(w http.ResponseWriter, r *http.Request) {
 				if token != "" {
 					req.Header.Set("x-codeium-csrf-token", token)
 				}
-				resp, err := p.mediumClient.Do(req)
+				resp, err := p.desktopStaticNoRedirectClient().Do(req)
 				if err != nil {
 					fl.err = err
 					fl.status = http.StatusBadGateway
@@ -405,19 +566,35 @@ func (p *Proxy) HandleDesktopStatic(w http.ResponseWriter, r *http.Request) {
 				}
 				defer resp.Body.Close()
 
-				rawBytes, readErr := io.ReadAll(resp.Body)
-				if resp.StatusCode != http.StatusOK {
-					fl.status = resp.StatusCode
-					fl.body = rawBytes
+				if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+					fl.err = fmt.Errorf("upstream static redirect rejected")
+					fl.status = http.StatusBadGateway
 					return
 				}
+				if resp.StatusCode != http.StatusOK {
+					errBytes, _ := io.ReadAll(io.LimitReader(resp.Body, maxStaticErrBodyBytes))
+					fl.status = resp.StatusCode
+					fl.body = errBytes
+					return
+				}
+
+				maxBodyBytes := int64(maxDesktopStaticBytes)
+				if strings.HasPrefix(reqPath, "/symbols-icons/") {
+					maxBodyBytes = maxSymbolsIconBytes
+				}
+				rawBytes, readErr := io.ReadAll(io.LimitReader(resp.Body, maxBodyBytes+1))
 				if readErr != nil {
 					fl.err = readErr
 					fl.status = http.StatusInternalServerError
 					return
 				}
+				if int64(len(rawBytes)) > maxBodyBytes {
+					fl.err = fmt.Errorf("upstream static asset exceeds size limit")
+					fl.status = http.StatusBadGateway
+					return
+				}
 
-				if path == "/main.js" {
+				if reqPath == "/main.js" {
 					desktopStaticCacheMu.Lock()
 					desktopRawMainJS = rawBytes
 					desktopRawMainJSPort = port
@@ -430,10 +607,7 @@ func (p *Proxy) HandleDesktopStatic(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 
-				cType := resp.Header.Get("Content-Type")
-				if cType == "" {
-					cType = "application/javascript; charset=utf-8"
-				}
+				cType := desktopStaticContentTypeForPath(reqPath, resp.Header.Get("Content-Type"))
 				etag := resp.Header.Get("Etag")
 				if etag == "" {
 					h := sha256.Sum256(rawBytes)
@@ -473,18 +647,29 @@ func (p *Proxy) HandleDesktopStatic(w http.ResponseWriter, r *http.Request) {
 			if status == 0 {
 				status = http.StatusBadGateway
 			}
+			w.Header().Set("X-Content-Type-Options", "nosniff")
+			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+			w.Header().Set("Content-Security-Policy", safeSandboxCSP)
 			w.WriteHeader(status)
-			_, _ = w.Write(fl.body)
+			if r.Method != http.MethodHead {
+				_, _ = w.Write(fl.body)
+			}
 			return
 		}
 		item = fl.item
 	}
 
+	isSymbolsIcon := strings.HasPrefix(reqPath, "/symbols-icons/")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	if isSymbolsIcon && strings.ToLower(path.Ext(reqPath)) != ".css" {
+		w.Header().Set("Content-Security-Policy", safeSVGSandboxCSP)
+	}
+
 	// 304 Not Modified validation
 	if match := r.Header.Get("If-None-Match"); match != "" && (match == item.etag || match == "*") {
 		w.Header().Set("ETag", item.etag)
-		w.Header().Set("Cache-Control", desktopStaticCacheControl(path))
-		if path == "/main.js" {
+		w.Header().Set("Cache-Control", desktopStaticCacheControl(reqPath))
+		if reqPath == "/main.js" {
 			w.Header().Set("Vary", "Accept-Encoding, Cookie, Accept-Language")
 		}
 		w.WriteHeader(http.StatusNotModified)
@@ -493,8 +678,8 @@ func (p *Proxy) HandleDesktopStatic(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", item.contentType)
 	w.Header().Set("ETag", item.etag)
-	w.Header().Set("Cache-Control", desktopStaticCacheControl(path))
-	if path == "/main.js" {
+	w.Header().Set("Cache-Control", desktopStaticCacheControl(reqPath))
+	if reqPath == "/main.js" {
 		w.Header().Set("Vary", "Accept-Encoding, Cookie, Accept-Language")
 	} else {
 		w.Header().Set("Vary", "Accept-Encoding")
@@ -504,11 +689,15 @@ func (p *Proxy) HandleDesktopStatic(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Encoding", "gzip")
 		w.Header().Set("Content-Length", strconv.Itoa(len(item.gzipBody)))
 		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(item.gzipBody)
+		if r.Method != http.MethodHead {
+			_, _ = w.Write(item.gzipBody)
+		}
 	} else {
 		w.Header().Set("Content-Length", strconv.Itoa(len(item.rawBody)))
 		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(item.rawBody)
+		if r.Method != http.MethodHead {
+			_, _ = w.Write(item.rawBody)
+		}
 	}
 }
 
@@ -568,6 +757,21 @@ func desktopConnectingSplashHTML(lang string) []byte {
 		title = "Multigravity wird gestartet..."
 		heading = "Verbindung zum Multigravity-Agentendienst wird hergestellt..."
 		sub = "Die Workbench wird automatisch geladen, sobald language_server gestartet ist"
+	case i18n.LangFr:
+		htmlLang = "fr"
+		title = "Démarrage de Multigravity..."
+		heading = "Connexion au service d'agent Multigravity..."
+		sub = "L'espace de travail se chargera automatiquement dès le démarrage de language_server"
+	case i18n.LangId:
+		htmlLang = "id"
+		title = "Memulai Multigravity..."
+		heading = "Menghubungkan ke layanan agen Multigravity..."
+		sub = "Workbench akan dimuat otomatis setelah language_server berjalan"
+	case i18n.LangTh:
+		htmlLang = "th"
+		title = "กำลังเริ่ม Multigravity..."
+		heading = "กำลังเชื่อมต่อกับบริการเอเจนต์ Multigravity..."
+		sub = "พื้นที่ทำงานจะโหลดโดยอัตโนมัติเมื่อ language_server เริ่มทำงาน"
 	}
 	return []byte(fmt.Sprintf(`<!DOCTYPE html>
 <html lang="%s">
@@ -1576,6 +1780,282 @@ func desktopTextInterceptorJS(lang string) string {
           return text;
         }` + safeHooksJS + `
       })();`
+	case i18n.LangFr:
+		return `      // Ancestor-aware O(1) DOM text/attribute interceptor for dynamic French strings
+      (() => {
+        const dict = {
+          "Ask anything, @ to mention, / for actions": "Posez une question, @ pour mentionner, / pour les actions",
+          "Ask anything, @ to mention": "Posez une question, @ pour mentionner",
+          ", / for actions": ", / pour les actions",
+          "No Model Selected": "Aucun modèle sélectionné",
+          "No Models Available": "Aucun modèle disponible",
+          "No models are available for your current project or organization.": "Aucun modèle n'est disponible pour votre projet ou organisation actuel.",
+          "No Project": "Aucun projet",
+          "Main Agent": "Agent principal",
+          "New Conversation": "Nouvelle conversation",
+          "New Workspace": "Nouvel espace de travail",
+          "Thinking...": "Réflexion...",
+          "No conversations yet": "Aucune conversation pour l'instant",
+          "Pinned Conversations": "Conversations épinglées",
+          "Search settings": "Rechercher dans les paramètres",
+          "Knowledge Work": "Travail intellectuel",
+          "Simplified interface for research, writing, and everyday tasks.": "Interface simplifiée pour la recherche, la rédaction et les tâches quotidiennes.",
+          "Software Engineering": "Génie logiciel",
+          "Full interface for coding, developer tools, and managing agents.": "Interface complète pour le code, les outils de développement et la gestion des agents.",
+          "Gemini Models": "Modèles Gemini",
+          "Claude and GPT models": "Modèles Claude et GPT",
+          "Weekly Limit Remaining": "Limite hebdomadaire restante",
+          "Five Hour Limit Remaining": "Limite de 5 heures restante",
+          "You are subscribed to the best Google AI plan.": "Vous bénéficiez du meilleur forfait Google AI.",
+          "Within each group, models share a weekly limit and a 5-hour limit. Quota is consumed proportionally to the cost of the tokens. Thus, limits will last longer with shorter tasks or using more cost-effective models. The 5-hour limit smooths out aggregate demand to fairly distribute global capacity across all users, while your weekly limit is tied directly to your individual tier.": "Dans chaque groupe, les modèles partagent une limite hebdomadaire et une limite de 5 heures. Le quota est consommé proportionnellement au coût des tokens ; des tâches plus courtes ou des modèles plus économiques prolongent donc sa durée. La limite de 5 heures lisse la demande globale afin de répartir équitablement la capacité entre tous les utilisateurs, tandis que votre limite hebdomadaire dépend directement de votre forfait.",
+          "Manage project folders and settings.": "Gérez les dossiers et paramètres du projet.",
+          "Manage workspace folders and settings.": "Gérez les dossiers et paramètres de l'espace de travail.",
+          "Mcp Tools": "Outils MCP",
+          "Run until the specified goal is completely finished.": "Exécuter jusqu'à ce que l'objectif indiqué soit entièrement atteint.",
+          "Compact the conversation now (summarize history to free up the context window).": "Compacter la conversation maintenant (résumer l'historique pour libérer la fenêtre de contexte).",
+          "Run an instruction on a recurring schedule or as a one-time timer.": "Exécuter une instruction selon un calendrier récurrent ou un minuteur unique.",
+          "Invoke a browser agent for web tasks.": "Lancer un agent navigateur pour les tâches web.",
+          "Plan carefully before executing a task.": "Planifier soigneusement avant d'exécuter une tâche.",
+          "Interview me to align on a plan.": "Posez-moi des questions pour valider un plan.",
+          "Invoke a team of agents to autonomously tackle large projects.": "Lancer une équipe d'agents pour mener de grands projets en autonomie.",
+          "Persist a correction or setup so the agent remembers it in future tasks.": "Enregistrer une correction ou une configuration pour que l'agent s'en souvienne par la suite.",
+          "Run a deep-thinking, multi-perspective coding or research workflow.": "Lancer un workflow de développement ou de recherche approfondi et multiperspective.",
+          "Design and create a scheduled background automation.": "Concevoir et créer une automatisation planifiée en arrière-plan.",
+          "Manage plugins — install, enable, disable, or create plugins.": "Gérer les plugins — installer, activer, désactiver ou créer des plugins.",
+          "Copy Project Name": "Copier le nom du projet",
+          "Copy Workspace Name": "Copier le nom de l'espace de travail",
+          "Project Settings": "Paramètres du projet",
+          "Workspace Settings": "Paramètres de l'espace de travail",
+          "Delete Project": "Supprimer le projet",
+          "Delete Workspace": "Supprimer l'espace de travail",
+          "Archive Project": "Archiver le projet",
+          "Archive Workspace": "Archiver l'espace de travail",
+          "Pin Project": "Épingler le projet",
+          "Unpin Project": "Désépingler le projet",
+          "Pin Workspace": "Épingler l'espace de travail",
+          "Unpin Workspace": "Désépingler l'espace de travail",
+          "Custom Order": "Ordre personnalisé",
+          "Manual Order": "Ordre manuel",
+          "Sort Projects": "Trier les projets",
+          "Sort Workspaces": "Trier les espaces de travail",
+          "Auto Pin": "Épinglage auto"
+        };
+        const reQuotaUsed = /^You have used (some|all) of your (weekly|5-hour) limit, it will fully refresh in (.+)\.$/;
+        const reQuotaGroup = /^Models within this group: (.+)$/;
+        const reYourPlan = /^Your plan: (.+)$/;
+        const reAvailCredits = /^Available AI credits: (.+)$/;
+        const reDurUnit = /(\d+)\s+(day|hour|minute|second)s?/g;
+        const unitMap = { hour: "h", minute: "min", second: "s" };
+        function fmtDur(s) {
+          return s.replace(reDurUnit, (_, n, u) => u === "day" ? (n === "1" ? "1 jour" : n + " jours") : (n + " " + (unitMap[u] || u)))
+            .replace(/, and /g, " ").replace(/, /g, " ").replace(/ and /g, " ");
+        }
+        function translateText(text) {
+          if (typeof text !== "string" || text.length === 0 || text.length > 520) return text;
+          const tr = text.trim();
+          if (!tr) return text;
+          if (dict[tr]) return text.replace(tr, dict[tr]);
+          let m;
+          const c0 = tr.charCodeAt(0);
+          if (c0 === 89) {
+            if ((m = reQuotaUsed.exec(tr))) {
+              const amt = m[1] === "all" ? "la totalité de votre" : "une partie de votre";
+              const kind = m[2] === "weekly" ? "limite hebdomadaire" : "limite de 5 heures";
+              return text.replace(tr, "Vous avez utilisé " + amt + " " + kind + " ; elle sera entièrement réinitialisée dans " + fmtDur(m[3]) + ".");
+            }
+            if ((m = reYourPlan.exec(tr))) return text.replace(tr, "Votre forfait : " + m[1]);
+          } else if (c0 === 77 && (m = reQuotaGroup.exec(tr))) {
+            return text.replace(tr, "Modèles de ce groupe : " + m[1]);
+          } else if (c0 === 65 && (m = reAvailCredits.exec(tr))) {
+            return text.replace(tr, "Crédits IA disponibles : " + m[1]);
+          }
+          return text;
+        }` + safeHooksJS + `
+      })();`
+	case i18n.LangId:
+		return `      // Ancestor-aware O(1) DOM text/attribute interceptor for dynamic Indonesian strings
+      (() => {
+        const dict = {
+          "Ask anything, @ to mention, / for actions": "Tanyakan apa saja, @ untuk menyebut, / untuk tindakan",
+          "Ask anything, @ to mention": "Tanyakan apa saja, @ untuk menyebut",
+          ", / for actions": ", / untuk tindakan",
+          "No Model Selected": "Belum ada model dipilih",
+          "No Models Available": "Tidak ada model tersedia",
+          "No models are available for your current project or organization.": "Tidak ada model yang tersedia untuk proyek atau organisasi Anda saat ini.",
+          "No Project": "Tanpa proyek",
+          "Main Agent": "Agen utama",
+          "New Conversation": "Percakapan baru",
+          "New Workspace": "Ruang kerja baru",
+          "Thinking...": "Sedang berpikir...",
+          "No conversations yet": "Belum ada percakapan",
+          "Pinned Conversations": "Percakapan disematkan",
+          "Search settings": "Cari pengaturan",
+          "Knowledge Work": "Pekerjaan pengetahuan",
+          "Simplified interface for research, writing, and everyday tasks.": "Antarmuka sederhana untuk riset, menulis, dan tugas sehari-hari.",
+          "Software Engineering": "Rekayasa perangkat lunak",
+          "Full interface for coding, developer tools, and managing agents.": "Antarmuka lengkap untuk pengkodean, alat pengembang, dan pengelolaan agen.",
+          "Gemini Models": "Model Gemini",
+          "Claude and GPT models": "Model Claude dan GPT",
+          "Weekly Limit Remaining": "Sisa batas mingguan",
+          "Five Hour Limit Remaining": "Sisa batas 5 jam",
+          "You are subscribed to the best Google AI plan.": "Anda berlangganan paket Google AI terbaik.",
+          "Within each group, models share a weekly limit and a 5-hour limit. Quota is consumed proportionally to the cost of the tokens. Thus, limits will last longer with shorter tasks or using more cost-effective models. The 5-hour limit smooths out aggregate demand to fairly distribute global capacity across all users, while your weekly limit is tied directly to your individual tier.": "Dalam setiap grup, model berbagi batas mingguan dan batas 5 jam. Kuota dikonsumsi secara proporsional dengan biaya token, sehingga tugas yang lebih singkat atau model yang lebih hemat biaya membuat batas bertahan lebih lama. Batas 5 jam meratakan permintaan global agar kapasitas terbagi adil untuk semua pengguna, sedangkan batas mingguan terhubung langsung dengan paket Anda.",
+          "Manage project folders and settings.": "Kelola folder dan pengaturan proyek.",
+          "Manage workspace folders and settings.": "Kelola folder dan pengaturan ruang kerja.",
+          "Mcp Tools": "Alat MCP",
+          "Run until the specified goal is completely finished.": "Jalankan terus hingga tujuan yang ditentukan selesai sepenuhnya.",
+          "Compact the conversation now (summarize history to free up the context window).": "Padatkan percakapan sekarang (ringkas riwayat untuk mengosongkan jendela konteks).",
+          "Run an instruction on a recurring schedule or as a one-time timer.": "Jalankan instruksi sesuai jadwal berulang atau timer satu kali.",
+          "Invoke a browser agent for web tasks.": "Jalankan agen browser untuk tugas web.",
+          "Plan carefully before executing a task.": "Susun rencana secara matang sebelum menjalankan tugas.",
+          "Interview me to align on a plan.": "Ajukan pertanyaan untuk menyelaraskan rencana.",
+          "Invoke a team of agents to autonomously tackle large projects.": "Jalankan tim agen untuk menangani proyek besar secara otonom.",
+          "Persist a correction or setup so the agent remembers it in future tasks.": "Simpan koreksi atau konfigurasi agar agen mengingatnya di tugas berikutnya.",
+          "Run a deep-thinking, multi-perspective coding or research workflow.": "Jalankan alur kerja pengkodean atau riset mendalam dari berbagai sudut pandang.",
+          "Design and create a scheduled background automation.": "Rancang dan buat otomatisasi latar belakang terjadwal.",
+          "Manage plugins — install, enable, disable, or create plugins.": "Kelola plugin — pasang, aktifkan, nonaktifkan, atau buat plugin.",
+          "Copy Project Name": "Salin nama proyek",
+          "Copy Workspace Name": "Salin nama ruang kerja",
+          "Project Settings": "Pengaturan proyek",
+          "Workspace Settings": "Pengaturan ruang kerja",
+          "Delete Project": "Hapus proyek",
+          "Delete Workspace": "Hapus ruang kerja",
+          "Archive Project": "Arsipkan proyek",
+          "Archive Workspace": "Arsipkan ruang kerja",
+          "Pin Project": "Sematkan proyek",
+          "Unpin Project": "Lepas sematan proyek",
+          "Pin Workspace": "Sematkan ruang kerja",
+          "Unpin Workspace": "Lepas sematan ruang kerja",
+          "Custom Order": "Urutan kustom",
+          "Manual Order": "Urutan manual",
+          "Sort Projects": "Urutkan proyek",
+          "Sort Workspaces": "Urutkan ruang kerja",
+          "Auto Pin": "Sematkan otomatis"
+        };
+        const reQuotaUsed = /^You have used (some|all) of your (weekly|5-hour) limit, it will fully refresh in (.+)\.$/;
+        const reQuotaGroup = /^Models within this group: (.+)$/;
+        const reYourPlan = /^Your plan: (.+)$/;
+        const reAvailCredits = /^Available AI credits: (.+)$/;
+        const reDurUnit = /(\d+)\s+(day|hour|minute|second)s?/g;
+        const unitMap = { day: "hari", hour: "jam", minute: "menit", second: "detik" };
+        function fmtDur(s) {
+          return s.replace(reDurUnit, (_, n, u) => n + " " + (unitMap[u] || u))
+            .replace(/, and /g, " ").replace(/, /g, " ").replace(/ and /g, " ");
+        }
+        function translateText(text) {
+          if (typeof text !== "string" || text.length === 0 || text.length > 520) return text;
+          const tr = text.trim();
+          if (!tr) return text;
+          if (dict[tr]) return text.replace(tr, dict[tr]);
+          let m;
+          const c0 = tr.charCodeAt(0);
+          if (c0 === 89) {
+            if ((m = reQuotaUsed.exec(tr))) {
+              const amt = m[1] === "all" ? "seluruh" : "sebagian";
+              const kind = m[2] === "weekly" ? "batas mingguan" : "batas 5 jam";
+              return text.replace(tr, "Anda telah menggunakan " + amt + " " + kind + " Anda; batas akan diatur ulang sepenuhnya dalam " + fmtDur(m[3]) + ".");
+            }
+            if ((m = reYourPlan.exec(tr))) return text.replace(tr, "Paket Anda: " + m[1]);
+          } else if (c0 === 77 && (m = reQuotaGroup.exec(tr))) {
+            return text.replace(tr, "Model dalam grup ini: " + m[1]);
+          } else if (c0 === 65 && (m = reAvailCredits.exec(tr))) {
+            return text.replace(tr, "Kredit AI tersedia: " + m[1]);
+          }
+          return text;
+        }` + safeHooksJS + `
+      })();`
+	case i18n.LangTh:
+		return `      // Ancestor-aware O(1) DOM text/attribute interceptor for dynamic Thai strings
+      (() => {
+        const dict = {
+          "Ask anything, @ to mention, / for actions": "ถามอะไรก็ได้, @ เพื่อกล่าวถึง, / สำหรับคำสั่ง",
+          "Ask anything, @ to mention": "ถามอะไรก็ได้, @ เพื่อกล่าวถึง",
+          ", / for actions": ", / สำหรับคำสั่ง",
+          "No Model Selected": "ยังไม่ได้เลือกโมเดล",
+          "No Models Available": "ไม่มีโมเดลที่พร้อมใช้งาน",
+          "No models are available for your current project or organization.": "ไม่มีโมเดลที่พร้อมใช้งานสำหรับโปรเจกต์หรือองค์กรปัจจุบันของคุณ",
+          "No Project": "ไม่มีโปรเจกต์",
+          "Main Agent": "เอเจนต์หลัก",
+          "New Conversation": "การสนทนาใหม่",
+          "New Workspace": "พื้นที่ทำงานใหม่",
+          "Thinking...": "กำลังคิด...",
+          "No conversations yet": "ยังไม่มีการสนทนา",
+          "Pinned Conversations": "การสนทนาที่ปักหมุด",
+          "Search settings": "ค้นหาการตั้งค่า",
+          "Knowledge Work": "งานด้านความรู้",
+          "Simplified interface for research, writing, and everyday tasks.": "อินเทอร์เฟซแบบเรียบง่ายสำหรับการค้นคว้า การเขียน และงานประจำวัน",
+          "Software Engineering": "วิศวกรรมซอฟต์แวร์",
+          "Full interface for coding, developer tools, and managing agents.": "อินเทอร์เฟซแบบเต็มสำหรับการเขียนโค้ด เครื่องมือนักพัฒนา และการจัดการเอเจนต์",
+          "Gemini Models": "โมเดล Gemini",
+          "Claude and GPT models": "โมเดล Claude และ GPT",
+          "Weekly Limit Remaining": "โควตารายสัปดาห์คงเหลือ",
+          "Five Hour Limit Remaining": "โควตา 5 ชั่วโมงคงเหลือ",
+          "You are subscribed to the best Google AI plan.": "คุณสมัครใช้งานแผน Google AI ระดับสูงสุดแล้ว",
+          "Within each group, models share a weekly limit and a 5-hour limit. Quota is consumed proportionally to the cost of the tokens. Thus, limits will last longer with shorter tasks or using more cost-effective models. The 5-hour limit smooths out aggregate demand to fairly distribute global capacity across all users, while your weekly limit is tied directly to your individual tier.": "ภายในแต่ละกลุ่ม โมเดลจะใช้โควตารายสัปดาห์และโควตา 5 ชั่วโมงร่วมกัน โดยโควตาจะถูกใช้ตามสัดส่วนต้นทุน Token ดังนั้นงานที่สั้นกว่าหรือโมเดลที่คุ้มค่ากว่าจะใช้งานได้นานขึ้น โควตา 5 ชั่วโมงช่วยเกลี่ยความต้องการรวมเพื่อจัดสรรทรัพยากรอย่างเป็นธรรมแก่ผู้ใช้ทุกคน ขณะที่โควตารายสัปดาห์จะผูกกับแผนการใช้งานของคุณโดยตรง",
+          "Manage project folders and settings.": "จัดการโฟลเดอร์และการตั้งค่าโปรเจกต์",
+          "Manage workspace folders and settings.": "จัดการโฟลเดอร์และการตั้งค่าพื้นที่ทำงาน",
+          "Mcp Tools": "เครื่องมือ MCP",
+          "Run until the specified goal is completely finished.": "ทำงานต่อเนื่องจนกว่าเป้าหมายที่ระบุจะเสร็จสมบูรณ์",
+          "Compact the conversation now (summarize history to free up the context window).": "บีบอัดการสนทนาทันที (สรุปประวัติเพื่อเพิ่มพื้นที่หน้าต่างบริบท)",
+          "Run an instruction on a recurring schedule or as a one-time timer.": "เรียกใช้คำสั่งตามกำหนดเวลาแบบประจำหรือตั้งเวลาครั้งเดียว",
+          "Invoke a browser agent for web tasks.": "เรียกใช้เอเจนต์เบราว์เซอร์สำหรับงานบนเว็บ",
+          "Plan carefully before executing a task.": "วางแผนอย่างรอบคอบก่อนดำเนินงาน",
+          "Interview me to align on a plan.": "ซักถามฉันเพื่อให้เข้าใจแผนตรงกัน",
+          "Invoke a team of agents to autonomously tackle large projects.": "เรียกใช้ทีมเอเจนต์เพื่อจัดการโปรเจกต์ขนาดใหญ่โดยอัตโนมัติ",
+          "Persist a correction or setup so the agent remembers it in future tasks.": "บันทึกการแก้ไขหรือการตั้งค่าเพื่อให้เอเจนต์จดจำไว้ใช้ในงานถัดไป",
+          "Run a deep-thinking, multi-perspective coding or research workflow.": "เรียกใช้เวิร์กโฟลว์การเขียนโค้ดหรือค้นคว้าเชิงลึกจากหลายมุมมอง",
+          "Design and create a scheduled background automation.": "ออกแบบและสร้างการทำงานอัตโนมัติเบื้องหลังตามกำหนดเวลา",
+          "Manage plugins — install, enable, disable, or create plugins.": "จัดการปลั๊กอิน — ติดตั้ง เปิดใช้งาน ปิดใช้งาน หรือสร้างปลั๊กอิน",
+          "Copy Project Name": "คัดลอกชื่อโปรเจกต์",
+          "Copy Workspace Name": "คัดลอกชื่อพื้นที่ทำงาน",
+          "Project Settings": "การตั้งค่าโปรเจกต์",
+          "Workspace Settings": "การตั้งค่าพื้นที่ทำงาน",
+          "Delete Project": "ลบโปรเจกต์",
+          "Delete Workspace": "ลบพื้นที่ทำงาน",
+          "Archive Project": "เก็บถาวรโปรเจกต์",
+          "Archive Workspace": "เก็บถาวรพื้นที่ทำงาน",
+          "Pin Project": "ปักหมุดโปรเจกต์",
+          "Unpin Project": "เลิกปักหมุดโปรเจกต์",
+          "Pin Workspace": "ปักหมุดพื้นที่ทำงาน",
+          "Unpin Workspace": "เลิกปักหมุดพื้นที่ทำงาน",
+          "Custom Order": "ลำดับที่กำหนดเอง",
+          "Manual Order": "ลำดับด้วยตนเอง",
+          "Sort Projects": "เรียงลำดับโปรเจกต์",
+          "Sort Workspaces": "เรียงลำดับพื้นที่ทำงาน",
+          "Auto Pin": "ปักหมุดอัตโนมัติ"
+        };
+        const reQuotaUsed = /^You have used (some|all) of your (weekly|5-hour) limit, it will fully refresh in (.+)\.$/;
+        const reQuotaGroup = /^Models within this group: (.+)$/;
+        const reYourPlan = /^Your plan: (.+)$/;
+        const reAvailCredits = /^Available AI credits: (.+)$/;
+        const reDurUnit = /(\d+)\s+(day|hour|minute|second)s?/g;
+        const unitMap = { day: "วัน", hour: "ชั่วโมง", minute: "นาที", second: "วินาที" };
+        function fmtDur(s) {
+          return s.replace(reDurUnit, (_, n, u) => n + " " + (unitMap[u] || u))
+            .replace(/, and /g, " ").replace(/, /g, " ").replace(/ and /g, " ");
+        }
+        function translateText(text) {
+          if (typeof text !== "string" || text.length === 0 || text.length > 520) return text;
+          const tr = text.trim();
+          if (!tr) return text;
+          if (dict[tr]) return text.replace(tr, dict[tr]);
+          let m;
+          const c0 = tr.charCodeAt(0);
+          if (c0 === 89) {
+            if ((m = reQuotaUsed.exec(tr))) {
+              const amt = m[1] === "all" ? "ทั้งหมด" : "บางส่วน";
+              const kind = m[2] === "weekly" ? "โควตารายสัปดาห์" : "โควตา 5 ชั่วโมง";
+              return text.replace(tr, "คุณใช้" + kind + "ไปแล้ว" + amt + " โดยจะรีเซ็ตเต็มจำนวนในอีก " + fmtDur(m[3]));
+            }
+            if ((m = reYourPlan.exec(tr))) return text.replace(tr, "แผนของคุณ: " + m[1]);
+          } else if (c0 === 77 && (m = reQuotaGroup.exec(tr))) {
+            return text.replace(tr, "โมเดลในกลุ่มนี้: " + m[1]);
+          } else if (c0 === 65 && (m = reAvailCredits.exec(tr))) {
+            return text.replace(tr, "เครดิต AI คงเหลือ: " + m[1]);
+          }
+          return text;
+        }` + safeHooksJS + `
+      })();`
 	default:
 		return ""
 	}
@@ -1615,13 +2095,22 @@ func desktopLangSwitcherJS(lang, pref string) string {
 	case i18n.LangDe:
 		autoLabel = "Automatisch"
 		ariaLabel = "Sprache"
+	case i18n.LangFr:
+		autoLabel = "Auto"
+		ariaLabel = "Langue"
+	case i18n.LangId:
+		autoLabel = "Otomatis"
+		ariaLabel = "Bahasa"
+	case i18n.LangTh:
+		autoLabel = "อัตโนมัติ"
+		ariaLabel = "ภาษา"
 	}
 	return fmt.Sprintf(`      // Subtle native-matching Desktop Workbench language selector (sidebar footer next to Settings)
       (() => {
         const currentPref = %q;
         const autoLabel = %q;
         const ariaLabel = %q;
-        const settingsRe = /^(Settings|系统设置|系統設定|設定|Ayarlar|Cài đặt|설정|Configurações|Настройки|Configuración|Ajustes|Einstellungen)$/;
+        const settingsRe = /^(Settings|系统设置|系統設定|設定|Ayarlar|Cài đặt|설정|Configurações|Настройки|Configuración|Ajustes|Einstellungen|Paramètres|Pengaturan|การตั้งค่า)$/;
         function mountLangControl() {
           if (document.getElementById("mgy-desktop-lang-select")) return true;
           const btns = document.querySelectorAll(".bg-sidebar button");
@@ -1665,6 +2154,9 @@ func desktopLangSwitcherJS(lang, pref string) string {
             ["ru", "Русский"],
             ["es", "Español"],
             ["de", "Deutsch"],
+            ["fr", "Français"],
+            ["id", "Bahasa Indonesia"],
+            ["th", "ภาษาไทย"],
             ["tr", "Türkçe"],
             ["zh", "简体中文"],
             ["zh-Hant", "繁體中文"]
@@ -1679,11 +2171,12 @@ func desktopLangSwitcherJS(lang, pref string) string {
           sel.addEventListener("change", () => {
             const v = sel.value || "auto";
             const appLang = v === "auto" ? "system" : (v === "zh" ? "zh-CN" : v);
+            const secureAttr = location.protocol === "https:" ? "; Secure" : "";
             if (v === "auto") {
-              document.cookie = "mgy_lang=; Path=/; Max-Age=0; SameSite=Lax";
+              document.cookie = "mgy_lang=; Path=/; Max-Age=0; SameSite=Lax" + secureAttr;
               try { localStorage.removeItem("antigravity_language"); } catch (_) {}
             } else {
-              document.cookie = "mgy_lang=" + v + "; Path=/; Max-Age=31536000; SameSite=Lax";
+              document.cookie = "mgy_lang=" + v + "; Path=/; Max-Age=31536000; SameSite=Lax" + secureAttr;
               try { localStorage.setItem("antigravity_language", appLang); } catch (_) {}
             }
             const u = new URL(location.href);
@@ -1719,7 +2212,7 @@ func desktopLangSwitcherJS(lang, pref string) string {
 }
 
 // HandleDesktopIndex serves the official desktop web index.html with live CSRF injection,
-// per-language localization (zh / zh-Hant / en / ja / tr / vi / ko / pt-BR / ru / es / de), fast memory caching, and tablet detection redirect.
+// per-language localization (zh / zh-Hant / en / ja / tr / vi / ko / pt-BR / ru / es / de / fr / id / th), fast memory caching, and tablet detection redirect.
 func (p *Proxy) HandleDesktopIndex(w http.ResponseWriter, r *http.Request) {
 	lang := ResolveDesktopLang(r)
 	pref := ResolveDesktopLangPref(r)
@@ -1887,6 +2380,15 @@ func (p *Proxy) HandleDesktopIndex(w http.ResponseWriter, r *http.Request) {
 	case i18n.LangDe:
 		htmlLang = "de"
 		manifestHref = "/manifest-de.json"
+	case i18n.LangFr:
+		htmlLang = "fr"
+		manifestHref = "/manifest-fr.json"
+	case i18n.LangId:
+		htmlLang = "id"
+		manifestHref = "/manifest-id.json"
+	case i18n.LangTh:
+		htmlLang = "th"
+		manifestHref = "/manifest-th.json"
 	}
 	htmlStr = strings.Replace(htmlStr, `<html lang="en">`, fmt.Sprintf(`<html lang="%s">`, htmlLang), 1)
 
@@ -1923,7 +2425,7 @@ func (p *Proxy) HandleDesktopIndex(w http.ResponseWriter, r *http.Request) {
     <meta name="theme-color" content="#f5f5f7" media="(prefers-color-scheme: light)" />
     <meta name="theme-color" content="#131313" media="(prefers-color-scheme: dark)" />
     <style id="mgy-system-fonts-css">:root,body{--font-sans:-apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC","Hiragino Sans GB","Microsoft YaHei","Segoe UI",sans-serif;--font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC","Hiragino Sans GB","Microsoft YaHei","Segoe UI",sans-serif;}body{font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC","Hiragino Sans GB","Microsoft YaHei","Segoe UI",sans-serif;}</style>
-` + forceE2EEScript + `    <script src="/js/e2ee.js?v=6"></script>
+` + forceE2EEScript + `    <script src="/js/e2ee.js?v=10"></script>
     <script>
       window.__MGY_DESKTOP_LANG__ = ` + strconv.Quote(lang) + `;
       // Sync remote browser clock offset against this gateway host so live elapsed timers (0s / Thinking for Ns) never freeze when client/server clocks differ.
@@ -2051,7 +2553,7 @@ func (p *Proxy) HandleDesktopIndex(w http.ResponseWriter, r *http.Request) {
       })();
 ` + desktopTextInterceptorJS(lang) + "\n" + desktopLangSwitcherJS(lang, pref) + `
     </script>
-    <script>` + themePresetFix + desktopRPCMuxJS + `</script>
+    <script>` + themePresetFix + desktopRPCMuxJS + desktopSidecarIframeShimJS + `</script>
     <script defer src="/gateway/desktop-bundle.js?v=` + bundleVer + `"></script>`
 	if reDesktopFavicon.MatchString(htmlStr) {
 		htmlStr = reDesktopFavicon.ReplaceAllLiteralString(htmlStr, multigravityIconsMeta)

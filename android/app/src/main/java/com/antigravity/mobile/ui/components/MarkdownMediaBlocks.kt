@@ -257,7 +257,8 @@ internal fun MarkdownImageView(
     onImageClick: ((String) -> Unit)? = null
 ) {
     val context = LocalContext.current
-    val resolvedUrl = remember(url) { urlResolver?.invoke(url) ?: url }
+    val currentCascadeId = LocalCurrentCascadeId.current
+    val resolvedUrl = remember(url, urlResolver, currentCascadeId) { urlResolver?.invoke(url) ?: url }
     val isVideo = remember(url, resolvedUrl) {
         FileIconResolver.isVideo(url) || FileIconResolver.isVideo(resolvedUrl)
     }
@@ -427,7 +428,7 @@ internal fun FrontmatterCard(
                 animationSpec = spring(dampingRatio = 0.82f)
             )
         ) {
-            var fmLayoutResult by remember { mutableStateOf<TextLayoutResult?>(null) }
+            val fmLayoutRef = remember { TextLayoutRef() }
             val fmBody: @Composable () -> Unit = {
                 Text(
                     text = rawContent,
@@ -438,8 +439,8 @@ internal fun FrontmatterCard(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(top = 8.dp)
-                        .registerTextHit(fmLayoutResult),
-                    onTextLayout = { fmLayoutResult = it }
+                        .registerTextHit(fmLayoutRef),
+                    onTextLayout = { fmLayoutRef.value = it }
                 )
             }
             if (LocalMarkdownSelectable.current && !LocalInsideSelectionContainer.current && !LocalShareExport.current) {

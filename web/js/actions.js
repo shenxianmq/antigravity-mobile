@@ -181,7 +181,20 @@ function isSendTimeoutOrDispatchedError(e) {
     m.includes("llegó al servidor") ||
     m.includes("zeitüberschreitung") ||
     m.includes("abgelaufen") ||
-    m.includes("server erreicht")
+    m.includes("server erreicht") ||
+    m.includes("délai dépassé") ||
+    m.includes("délai d'attente") ||
+    m.includes("délai expiré") ||
+    m.includes("expiré") ||
+    m.includes("atteint le serveur") ||
+    m.includes("batas waktu") ||
+    m.includes("waktu habis") ||
+    m.includes("habis waktu") ||
+    m.includes("mencapai server") ||
+    m.includes("sampai di server") ||
+    m.includes("หมดเวลา") ||
+    m.includes("เกินกำหนดเวลา") ||
+    m.includes("ถึงเซิร์ฟเวอร์แล้ว")
   );
 }
 
@@ -190,6 +203,7 @@ async function sendMessage(options = null) {
 
   const opts = (options && typeof options === "object" && !(options instanceof Event)) ? options : null;
   const preserveDraft = Boolean(opts?.preserveDraft);
+  const forceImmediate = Boolean(opts?.forceImmediate);
   const inputEl = document.getElementById("chat-input");
   const text = opts && typeof opts.overrideText === "string"
     ? opts.overrideText.trim()
@@ -321,15 +335,23 @@ async function sendMessage(options = null) {
 
     try {
       const isPure = sessionToCreate.isPure;
+      const isCloud = Boolean(sessionToCreate.isCloud);
+      const createBody = {
+        workspaceUri: isPure ? "" : sessionToCreate.uri,
+        projectId: isPure ? "outside-of-project" : (sessionToCreate.rawId || undefined),
+        prompt: needsSeparateMessage ? "" : text,
+        model: activeModel || undefined
+      };
+      if (isCloud) {
+        createBody.cloud = true;
+        if (sessionToCreate.backend) {
+          createBody.backend = sessionToCreate.backend;
+        }
+      }
       const res = await fetch("/gateway/cascade/new", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          workspaceUri: isPure ? "" : sessionToCreate.uri,
-          projectId: isPure ? "outside-of-project" : (sessionToCreate.rawId || undefined),
-          prompt: needsSeparateMessage ? "" : text,
-          model: activeModel || undefined
-        })
+        body: JSON.stringify(createBody)
       });
 
       const data = await res.json();
@@ -391,10 +413,12 @@ async function sendMessage(options = null) {
 
       currentTrajectories[newCascadeId] = {
         id: newCascadeId,
-        annotations: { title: isPure ? "新对话" : sessionToCreate.name },
+        annotations: { title: isPure ? (isCloud ? (typeof t === "function" ? t("云端对话") : "云端对话") : "新对话") : sessionToCreate.name },
         status: "CASCADE_RUN_STATUS_RUNNING",
         stepCount: 1,
         workspaceUris: isPure ? [] : [sessionToCreate.uri],
+        workspaceName: isPure ? "Chat" : sessionToCreate.name,
+        cloud: isCloud || undefined,
         lastModifiedTime: new Date().toISOString()
       };
 
@@ -480,7 +504,7 @@ async function sendMessage(options = null) {
   const hasActiveBgWork = (typeof RunningTasksManager !== "undefined" && Array.isArray(RunningTasksManager.tasks) && RunningTasksManager.tasks.some((t) => !t.isDaemon))
     || (typeof SubagentManager !== "undefined" && Array.isArray(SubagentManager.list) && SubagentManager.list.some((s) => s && s.status === "running"));
   const hasExistingQueue = typeof LocalQueueManager !== "undefined" && Array.isArray(LocalQueueManager.queue) && LocalQueueManager.queue.length > 0;
-  const shouldQueue = isRunning || hasActiveBgWork || hasExistingQueue;
+  const shouldQueue = forceImmediate ? false : (isRunning || hasActiveBgWork || hasExistingQueue);
   const targetConvScope = window.MgyDraftsSync ? window.MgyDraftsSync.scopeForConversation(activeCascadeId) : "";
 
   const imagesToSend = preserveDraft ? [] : [...pendingImages];
@@ -756,6 +780,7 @@ async function sendMessage(options = null) {
     if (!activeWs || activeWs.readyState !== WebSocket.OPEN) {
       connectStreamWs(activeCascadeId);
     }
+    return true;
   } catch (err) {
     clearPostSendStopGuard();
     const isTimeoutOrDispatched = isSendTimeoutOrDispatchedError(err);
@@ -769,7 +794,7 @@ async function sendMessage(options = null) {
           loadChat(targetCascadeForOptimistic, true);
         }
       }, 2000);
-      return;
+      return true;
     }
     if (window.ErrorDiagnostics?.showChatErrorBanner) {
       window.ErrorDiagnostics.showChatErrorBanner(err, { action: "sendMessage" });
@@ -803,6 +828,7 @@ async function sendMessage(options = null) {
         });
       }
     }
+    return false;
   } finally {
     isSendingMessage = false;
   }
@@ -940,6 +966,8 @@ async function cancelCurrentTask() {
 // --- Markdown File Viewer Sheet ---
 let currentViewerData = null;
 let currentViewerUri = null;
+let currentViewerFilename = "";
+let currentViewerLatexMode = "preview";
 const mdContentCache = new Map();
 
 async function fetchFileContent(uri, cascadeId) {
@@ -975,13 +1003,38 @@ function isNotebookArtifactFilename(nameOrUri) {
   return clean.endsWith(".ipynb");
 }
 
+function isLatexArtifactFilename(nameOrUri) {
+  const clean = String(nameOrUri || "").split("?")[0].split("#")[0].toLowerCase().trim();
+  return clean.endsWith(".tex") || clean.endsWith(".latex");
+}
+
+function updateLatexViewerModeButton(isLatex) {
+  const btn = document.getElementById("btn-md-viewer-latex-mode");
+  if (!btn) return;
+  if (!isLatex) {
+    btn.classList.add("hidden");
+    return;
+  }
+  btn.classList.remove("hidden");
+  const label = currentViewerLatexMode === "source"
+    ? (typeof t === "function" ? t("预览") : "预览")
+    : (typeof t === "function" ? t("源码") : "源码");
+  btn.textContent = label;
+  btn.setAttribute("aria-label", label);
+  btn.classList.toggle("active", currentViewerLatexMode === "source");
+}
+
 function renderViewerContent(contentEl, content, filename, uri) {
   if (!contentEl) return;
   const sheetBody = contentEl.closest(".md-viewer-sheet-body");
   const isHtml = isHtmlArtifactFilename(filename) || isHtmlArtifactFilename(uri);
   const isNotebook = isNotebookArtifactFilename(filename) || isNotebookArtifactFilename(uri);
+  const isLatex = isLatexArtifactFilename(filename) || isLatexArtifactFilename(uri);
+  currentViewerFilename = filename || currentViewerFilename || "";
+  updateLatexViewerModeButton(isLatex);
 
   if (isHtml && typeof window.buildAntigravityThemedHtml === "function") {
+    window.__lastRenderedViewer = null;
     sheetBody?.classList.add("is-html-preview");
     const iframe = document.createElement("iframe");
     iframe.className = "html-artifact-preview-frame";
@@ -989,12 +1042,18 @@ function renderViewerContent(contentEl, content, filename, uri) {
     iframe.setAttribute("allow", "clipboard-write");
     iframe.title = filename || "HTML Preview";
     const isDark = typeof window.isWebDarkTheme === "function" ? window.isWebDarkTheme() : false;
-    iframe.srcdoc = window.buildAntigravityThemedHtml(content || "", isDark, { mode: "standalone" });
+    const themedHtml = window.buildAntigravityThemedHtml(content || "", isDark, { mode: "standalone" });
     contentEl.innerHTML = "";
     contentEl.appendChild(iframe);
+    if (typeof window.renderSandboxedHtmlInFrame === "function") {
+      window.renderSandboxedHtmlInFrame(iframe, themedHtml);
+    } else {
+      iframe.srcdoc = themedHtml;
+    }
     return;
   }
 
+  window.__lastRenderedViewer = { contentEl, content: content || "", filename: filename || "", uri: uri || "" };
   sheetBody?.classList.remove("is-html-preview");
   if (isNotebook && typeof window.renderJupyterNotebook === "function") {
     const nbHtml = window.renderJupyterNotebook(content || "");
@@ -1002,13 +1061,69 @@ function renderViewerContent(contentEl, content, filename, uri) {
       contentEl.innerHTML = nbHtml;
       renderAllMermaidDiagrams(contentEl);
       if (typeof hydrateAllAgentEmbeds === "function") hydrateAllAgentEmbeds(contentEl);
+      maybeTriggerViewerKatexLazyLoad(contentEl, content || "", true);
       return;
     }
+  }
+
+  if (isLatex) {
+    if (currentViewerLatexMode === "source") {
+      contentEl.innerHTML = typeof window.buildCodeBlockCardHtml === "function"
+        ? window.buildCodeBlockCardHtml(content || "", "latex", false)
+        : renderMarkdown("```tex-raw\n" + (content || "") + "\n```");
+    } else {
+      const converted = typeof window.convertLatexDocumentToMarkdown === "function"
+        ? window.convertLatexDocumentToMarkdown(content || "")
+        : (content || "");
+      contentEl.innerHTML = renderMarkdown(converted);
+      renderAllMermaidDiagrams(contentEl);
+      if (typeof hydrateAllAgentEmbeds === "function") hydrateAllAgentEmbeds(contentEl);
+      maybeTriggerViewerKatexLazyLoad(contentEl, content || "", true);
+    }
+    return;
   }
 
   contentEl.innerHTML = renderViewerDocumentText(content || "", filename);
   renderAllMermaidDiagrams(contentEl);
   if (typeof hydrateAllAgentEmbeds === "function") hydrateAllAgentEmbeds(contentEl);
+  maybeTriggerViewerKatexLazyLoad(contentEl, content || "", false);
+}
+
+function maybeTriggerViewerKatexLazyLoad(contentEl, rawContent, forceHint = false) {
+  if (typeof window === "undefined" || typeof window.ensureKatexLoaded !== "function") return;
+  if (window.katex && typeof window.katex.renderToString === "function") return;
+  const hasUnrenderedMath = Boolean(
+    contentEl && contentEl.querySelector(".math-display-block:not(.katex-rendered), .math-inline:not(.katex-inline), .latex-formula-pending")
+  );
+  if (hasUnrenderedMath || forceHint || (typeof textLikelyContainsLatex === "function" && textLikelyContainsLatex(rawContent))) {
+    window.ensureKatexLoaded();
+  }
+}
+
+window.rerenderMarkdownViewerIfOpen = function() {
+  const sheet = document.getElementById("sheet-markdown-viewer");
+  if (!sheet || sheet.classList.contains("hidden")) return;
+  const contentEl = document.getElementById("md-viewer-content");
+  if (!contentEl || !contentEl.querySelector(".math-display-block:not(.katex-rendered), .math-inline:not(.katex-inline), .latex-formula-pending")) {
+    return;
+  }
+  if (typeof window.__rerenderActiveViewerSnapshot === "function") {
+    window.__rerenderActiveViewerSnapshot();
+    return;
+  }
+  const last = window.__lastRenderedViewer;
+  if (last && last.contentEl === contentEl) {
+    renderViewerContent(contentEl, last.content, last.filename, last.uri);
+  }
+};
+window.refreshMarkdownViewerForKatex = window.rerenderMarkdownViewerIfOpen;
+
+if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+  window.addEventListener("mgy:languagechange", () => {
+    const isLatex = isLatexArtifactFilename(currentViewerData?.filename || currentViewerFilename) ||
+      isLatexArtifactFilename(currentViewerUri);
+    updateLatexViewerModeButton(isLatex);
+  });
 }
 
 function renderViewerDocumentText(content, filename) {
@@ -1026,7 +1141,11 @@ async function openMarkdownViewer(uri, title) {
   const isRemoteOrUi = /^(?:https?|ui):\/\//i.test(uri || "");
   const normalizedUri = (!isRemoteOrUi && uri) ? uri.split("#")[0] : uri;
   currentViewerUri = normalizedUri || "implementation_plan.md";
+  window.__rerenderActiveViewerSnapshot = null;
   currentViewerData = null;
+  currentViewerFilename = "";
+  currentViewerLatexMode = "preview";
+  updateLatexViewerModeButton(isLatexArtifactFilename(currentViewerUri));
 
   const titleEl = document.getElementById("md-viewer-title");
   const subtitleEl = document.getElementById("md-viewer-subtitle");
@@ -1109,7 +1228,17 @@ async function openMarkdownViewer(uri, title) {
 
   sheet.classList.remove("hidden");
   triggerHaptic("selection");
-  window.Phase4?.refreshArtifactSnapshots?.(activeCascadeId, currentViewerUri);
+  if (window.Phase4?.refreshArtifactSnapshots) {
+    window.Phase4.refreshArtifactSnapshots(activeCascadeId, currentViewerUri);
+  } else if (typeof window.ensureLazyFeature === "function") {
+    const cidSnap = activeCascadeId;
+    const uriSnap = currentViewerUri;
+    window.ensureLazyFeature("phase4").then((ok) => {
+      if (ok && activeCascadeId === cidSnap && currentViewerUri === uriSnap) {
+        window.Phase4?.refreshArtifactSnapshots?.(cidSnap, uriSnap);
+      }
+    });
+  }
 
   try {
     const data = await fetchFileContent(currentViewerUri, activeCascadeId);
@@ -1155,7 +1284,7 @@ async function openMarkdownViewer(uri, title) {
       const rawErrMsg = String(err && err.message ? err.message : err || "");
       const exceededPreview =
         (err && err.status === 413) ||
-        /exceeds .*preview limit|exceeds .*limit|超过.*上限|超過.*上限|上限.*超|sınırını aşıyor|vượt quá giới hạn|미리보기 한도|한도를 초과|excede o limite|ultrapassa o limite|превышает лимит|supera el límite|excede el límite|überschreitet das .*limit|\b413\b/i.test(rawErrMsg);
+        /exceeds .*preview limit|exceeds .*limit|超过.*上限|超過.*上限|上限.*超|sınırını aşıyor|vượt quá giới hạn|미리보기 한도|한도를 초과|excede o limite|ultrapassa o limite|превышает лимит|supera el límite|excede el límite|überschreitet das .*limit|dépasse la limite|melebihi batas|เกินขีดจำกัด|\b413\b/i.test(rawErrMsg);
       if (errText) {
         if (exceededPreview && currentViewerUri) {
           const _t = (s) => (typeof t === "function" ? t(s) : s);
@@ -1184,11 +1313,39 @@ function closeMarkdownViewer() {
       contentEl.innerHTML = "";
     }
   }
+  window.__rerenderActiveViewerSnapshot = null;
   currentViewerData = null;
+  currentViewerFilename = "";
+  currentViewerLatexMode = "preview";
+  updateLatexViewerModeButton(false);
 }
 
 window.openMarkdownViewer = openMarkdownViewer;
 window.closeMarkdownViewer = closeMarkdownViewer;
+
+// Antigravity 2.39.0: Quote selected text (or current artifact/file) from Markdown/HTML preview into composer.
+if (typeof document !== "undefined") {
+  document.getElementById("btn-md-viewer-add-to-chat")?.addEventListener("click", () => {
+    const tr = (s) => (typeof t === "function" ? t(s) : s);
+    let selected = "";
+    try {
+      selected = String(window.getSelection?.()?.toString() || "").trim();
+    } catch (_) {}
+    const inputEl = document.getElementById("chat-input") || document.getElementById("message-input");
+    const titleLabel = currentViewerFilename || currentViewerUri || "Artifact";
+    const snippet = selected
+      ? `> ${selected.slice(0, 600).replace(/\n/g, "\n> ")}\n\n`
+      : `@${titleLabel} `;
+    if (inputEl) {
+      const cur = inputEl.value || "";
+      inputEl.value = cur ? `${cur.trimEnd()}\n${snippet}` : snippet;
+      inputEl.dispatchEvent(new Event("input", { bubbles: true }));
+      closeMarkdownViewer();
+      inputEl.focus();
+      showToast?.(selected ? tr("已引用选区到输入框") : tr("已引用文档到输入框"));
+    }
+  });
+}
 
 function enableSheetPullToDismiss(sheetEl, closeCallback) {
   if (!sheetEl) return;
@@ -1306,9 +1463,23 @@ function initMarkdownViewer() {
   const closeBtn = document.getElementById("btn-md-viewer-close");
   const retryBtn = document.getElementById("btn-md-viewer-retry");
   const proceedBtn = document.getElementById("btn-md-viewer-proceed");
+  const latexModeBtn = document.getElementById("btn-md-viewer-latex-mode");
 
   enableSheetPullToDismiss(sheet, closeMarkdownViewer);
   closeBtn?.addEventListener("click", closeMarkdownViewer);
+  latexModeBtn?.addEventListener("click", () => {
+    currentViewerLatexMode = currentViewerLatexMode === "source" ? "preview" : "source";
+    updateLatexViewerModeButton(true);
+    const contentEl = document.getElementById("md-viewer-content");
+    if (contentEl && currentViewerData && typeof currentViewerData.content === "string") {
+      renderViewerContent(
+        contentEl,
+        currentViewerData.content,
+        currentViewerData.filename || currentViewerFilename,
+        currentViewerUri
+      );
+    }
+  });
 
   sheet?.addEventListener("click", (e) => {
     if (e.target === sheet) {
@@ -1406,7 +1577,7 @@ function initMarkdownViewer() {
       const isHttp = lower.startsWith("http://") || lower.startsWith("https://");
       const isExternal = isHttp && !lower.includes(window.location.host);
       if (!isExternal && !isPreviewableBinary(href)) {
-        if (lowerPath.endsWith(".md") || lowerPath.endsWith(".markdown") || lowerPath.endsWith(".ipynb") || lowerPath.endsWith(".html") || lowerPath.endsWith(".htm") || lowerPath.endsWith(".rmd") || lowerPath.endsWith(".rmarkdown") || lowerPath.endsWith(".r") || lowerPath.endsWith(".rprofile") || lower.includes("/brain/") || lower.includes("/static/artifacts/")) {
+        if (lowerPath.endsWith(".md") || lowerPath.endsWith(".markdown") || lowerPath.endsWith(".tex") || lowerPath.endsWith(".latex") || lowerPath.endsWith(".ipynb") || lowerPath.endsWith(".html") || lowerPath.endsWith(".htm") || lowerPath.endsWith(".rmd") || lowerPath.endsWith(".rmarkdown") || lowerPath.endsWith(".r") || lowerPath.endsWith(".rprofile") || lower.includes("/brain/") || lower.includes("/static/artifacts/")) {
           isLocalMd = true;
         }
       }
@@ -1478,15 +1649,52 @@ function renderNewProjectsList(projects) {
     </div>
   `;
 
+  // 1b. Cloud Conversation card (only shown when host Antigravity has an active cloud backend)
+  if (typeof isCloudConversationsAvailable === "function" && isCloudConversationsAvailable()) {
+    const _tr = (s) => (typeof t === "function" ? t(s) : s);
+    html += `
+      <div class="project-select-card cloud-chat-card" data-mode="cloud">
+        <div class="project-card-icon blue">
+          <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"></path>
+          </svg>
+        </div>
+        <div class="project-card-info">
+          <div class="project-card-title-row">
+            <span class="project-card-title">${escapeHtml(_tr("云端对话"))}</span>
+            <span class="project-card-badge blue">${escapeHtml(_tr("云端"))}</span>
+          </div>
+          <span class="project-card-subtitle">${escapeHtml(_tr("在云端环境运行"))}</span>
+        </div>
+        <svg class="project-card-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+          <polyline points="9 18 15 12 9 6"></polyline>
+        </svg>
+      </div>
+    `;
+  }
+
   // 2. Discovered project cards
   if (projects && projects.length > 0) {
     html += projects.map((p, idx) => {
       const isWs = !!p.isWorkspace;
+      const isCloudPrj = !!p.isCloud;
+      const isVirtualPrj = Boolean(p.isVirtual || (!isCloudPrj && !p.uri && !p.path && p.id && p.id !== "outside-of-project"));
+      const noteKey = p.uri || p.path || (p.id ? `project:${p.id}` : "");
       const countBadge = p.sessionCount > 0 ? `<span class="project-card-badge gray">${p.sessionCount} 会话</span>` : "";
+      const cloudBadge = isCloudPrj && typeof renderCloudIconHtml === "function" ? renderCloudIconHtml(13, "is-inline") : "";
+      const subtitleText = isCloudPrj
+        ? (typeof t === "function" ? t("在云端环境运行") : "在云端环境运行")
+        : (isVirtualPrj && !p.path
+            ? (typeof t === "function" ? t("虚拟项目 · 无关联本地目录") : "虚拟项目 · 无关联本地目录")
+            : (p.path || ""));
       return `
         <div class="project-select-card" data-index="${idx}">
           <div class="project-card-icon blue">
-            ${isWs ? `
+            ${isCloudPrj ? `
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"></path>
+              </svg>
+            ` : (isWs ? `
               <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor">
                 <path d="M20 6h-4V4c0-1.11-.89-2-2-2h-4c-1.11 0-2 .89-2 2v2H4c-1.11 0-1.99.89-1.99 2L2 19c0 1.11.89 2 2 2h16c1.11 0 2-.89 2-2V8c0-1.11-.89-2-2-2zm-6 0h-4V4h4v2z"/>
               </svg>
@@ -1494,15 +1702,16 @@ function renderNewProjectsList(projects) {
               <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor">
                 <path d="M10 4H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2h-8l-2-2z"/>
               </svg>
-            `}
+            `)}
           </div>
           <div class="project-card-info">
             <div class="project-card-title-row">
               <span class="project-card-title">${escapeHtml(p.name)}</span>
-              ${(p.alias || window.Phase3?.workspaceNotes?.[p.uri || p.path]) ? `<span class="p3-ws-note-badge">${escapeHtml(p.alias || window.Phase3.workspaceNotes[p.uri || p.path])}</span>` : ""}
+              ${cloudBadge}
+              ${(p.alias || (noteKey && window.Phase3?.workspaceNotes?.[noteKey])) ? `<span class="p3-ws-note-badge">${escapeHtml(p.alias || window.Phase3.workspaceNotes[noteKey])}</span>` : ""}
               ${countBadge}
             </div>
-            <span class="project-card-subtitle monospaced">${escapeHtml(p.path)}</span>
+            <span class="project-card-subtitle${(isCloudPrj || (isVirtualPrj && !p.path)) ? "" : " monospaced"}">${escapeHtml(subtitleText)}</span>
           </div>
           <svg class="project-card-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
             <polyline points="9 18 15 12 9 6"></polyline>
@@ -1534,7 +1743,14 @@ function renderNewProjectsList(projects) {
   `;
 
   listEl.innerHTML = html + `<div id="new-remotes-container"></div>`;
-  window.Phase4?.renderRemoteSshSection?.(document.getElementById("new-remotes-container"));
+  const remotesEl = document.getElementById("new-remotes-container");
+  if (window.Phase4?.renderRemoteSshSection) {
+    window.Phase4.renderRemoteSshSection(remotesEl);
+  } else if (typeof window.ensureLazyFeature === "function") {
+    window.ensureLazyFeature("phase4").then((ok) => {
+      if (ok) window.Phase4?.renderRemoteSshSection?.(document.getElementById("new-remotes-container"));
+    });
+  }
 
   listEl.querySelectorAll(".project-select-card").forEach(card => {
     card.addEventListener("click", async () => {
@@ -1543,6 +1759,16 @@ function renderNewProjectsList(projects) {
       const mode = card.getAttribute("data-mode");
       if (mode === "chat") {
         startDraftSession({ isPure: true, name: "新对话", path: "", uri: "", rawId: "outside-of-project" });
+      } else if (mode === "cloud") {
+        startDraftSession({
+          isPure: true,
+          isCloud: true,
+          backend: (typeof gatewayCompat !== "undefined" && gatewayCompat?.cloudBackend) ? gatewayCompat.cloudBackend : undefined,
+          name: typeof t === "function" ? t("云端对话") : "云端对话",
+          path: "",
+          uri: "",
+          rawId: "outside-of-project",
+        });
       } else if (mode === "custom") {
         const defaultPath = (projects && projects.length > 0 && projects[0].path) ? projects[0].path : "/home/jiuzai";
         const customPath = await window.MgyDialog.prompt(typeof t === "function" ? t("请输入 NAS 工作区目录路径 (例如 /home/jiuzai 或 /vol1/1000):") : "请输入 NAS 工作区目录路径 (例如 /home/jiuzai 或 /vol1/1000):", defaultPath);
@@ -1560,12 +1786,15 @@ function renderNewProjectsList(projects) {
         const idx = parseInt(card.getAttribute("data-index"), 10);
         const p = projects[idx];
         if (p) {
+          const isVirtualPrj = Boolean(p.isVirtual || (!p.isCloud && !p.uri && !p.path && p.id && p.id !== "outside-of-project"));
           startDraftSession({
             isPure: false,
+            isCloud: Boolean(p.isCloud),
+            backend: p.backend || undefined,
             name: p.name,
-            path: p.path,
-            uri: p.uri || p.path,
-            rawId: p.rawId || (p.id !== p.path ? p.id : undefined)
+            path: p.path || "",
+            uri: isVirtualPrj ? "" : (p.uri || p.path || ""),
+            rawId: p.rawId || (p.id && p.id !== p.path ? p.id : undefined)
           });
         }
       }
@@ -1664,19 +1893,24 @@ function parsePairingInput(raw) {
   raw = (raw || "").trim();
   if (!raw) return null;
 
-  // Case 1: agy://pair?host=...&port=...&code=...
+  // Case 1: agy://pair?host=...&port=...&code=...&pk=...
   if (raw.startsWith("agy://pair")) {
+    let code = "";
+    let pk = "";
     try {
-      const url = new URL(raw.replace("agy://", "http://"));
-      const code = url.searchParams.get("code");
-      if (code) return code;
+      const url = new URL(raw.replace(/^agy:\/\//i, "https://"));
+      code = (url.searchParams.get("code") || "").trim();
+      pk = (url.searchParams.get("pk") || "").trim();
     } catch (_) {
-      const match = raw.match(/code=([a-zA-Z0-9]+)/);
-      if (match) return match[1];
+      const match = raw.match(/[?&]code=([A-Za-z0-9_-]+)/);
+      if (match) code = match[1];
+      const pkMatch = raw.match(/[?&]pk=([A-Za-z0-9+/=_-]+)/);
+      if (pkMatch) pk = pkMatch[1];
     }
+    if (code) return { code, pk };
   }
 
-  return raw;
+  return { code: raw, pk: "" };
 }
 
 function getDeviceKey() {
@@ -1693,17 +1927,24 @@ function getDeviceKey() {
   }
 }
 
-async function pairWithCode(code) {
-  const resp = await originalFetch("/api/v1/auth/pair", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      pairing_code: code,
-      device_name: `Web Browser (${navigator.userAgent.includes("iPhone") ? "iPhone Safari" : "Desktop/PWA"})`,
-      platform: "pwa",
-      device_key: getDeviceKey()
-    })
-  });
+async function pairWithCode(code, expectedPubKey = "") {
+  const payload = {
+    pairing_code: code,
+    device_name: `Web Browser (${navigator.userAgent.includes("iPhone") ? "iPhone Safari" : "Desktop/PWA"})`,
+    platform: "pwa",
+    device_key: getDeviceKey()
+  };
+  const expectedPk = typeof expectedPubKey === "string" ? expectedPubKey.trim() : "";
+  if (expectedPk) {
+    payload.expected_e2ee_pub = expectedPk;
+  }
+  const resp = (window.__MGY_E2EE__ && window.__MGY_E2EE__.isRelayOrigin && window.__MGY_E2EE__.isRelayOrigin() && window.__MGY_E2EE__.e2eePair)
+    ? await window.__MGY_E2EE__.e2eePair(payload, expectedPk)
+    : await originalFetch("/api/v1/auth/pair", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload)
+      });
 
   const data = await resp.json();
   if (!resp.ok) {
@@ -1757,7 +1998,12 @@ async function submitPairing() {
   const errEl = document.getElementById("pairing-error-msg");
   const submitBtn = document.getElementById("btn-sheet-pairing-submit");
   const raw = inputEl ? inputEl.value : "";
-  const code = parsePairingInput(raw);
+  const parsed = parsePairingInput(raw);
+  const code = parsed ? parsed.code : "";
+  const scannedPk = (inputEl && inputEl.dataset && inputEl.dataset.expectedPkCode === code)
+    ? (inputEl.dataset.expectedPk || "")
+    : "";
+  const expectedPk = (parsed && parsed.pk) || scannedPk;
 
   if (!code) {
     if (errEl) {
@@ -1771,7 +2017,7 @@ async function submitPairing() {
   if (errEl) errEl.classList.add("hidden");
 
   try {
-    await pairWithCode(code);
+    await pairWithCode(code, expectedPk);
     closePairingSheet();
     if (window.innerWidth >= 768) {
       setTimeout(() => {
@@ -1817,6 +2063,111 @@ async function unpairDevice() {
 
 let clearCacheConfirmTimer = 0;
 
+const CACHE_CLEAR_PRESERVE_EXACT_KEYS = new Set([
+  "agy_paired",
+  "agy_device_id",
+  "agy_device_key",
+  "antigravity_language",
+  "antigravity_theme",
+]);
+
+function isCriticalCacheClearKey(key) {
+  if (!key) return false;
+  if (CACHE_CLEAR_PRESERVE_EXACT_KEYS.has(key)) return true;
+  if (key.startsWith("agy_e2ee_") || key.startsWith("mgy_e2ee_")) return true;
+  return false;
+}
+
+function clearNonCriticalLocalStorage(storage) {
+  if (!storage || typeof storage.length !== "number" || typeof storage.key !== "function") return;
+  const ROAMING_KEY = "mgy_roaming_drafts_v1";
+  const LEGACY_DRAFTS_KEY = "agy_session_drafts";
+
+  // Extract dirty / unsynced offline drafts before removing cache keys so clearing cache
+  // never causes E2EE relay lockout or silent loss of unsynced user input.
+  let preservedRoaming = null;
+  let preservedLegacy = null;
+  const cleanSyncedConvIds = new Set();
+  const dirtyLegacyMirror = {};
+  try {
+    const rawRoaming = storage.getItem(ROAMING_KEY);
+    if (rawRoaming) {
+      const parsed = JSON.parse(rawRoaming);
+      if (parsed && typeof parsed === "object" && parsed.drafts && typeof parsed.drafts === "object") {
+        const dirtyDrafts = {};
+        let dirtyCount = 0;
+        for (const [scopeKey, entry] of Object.entries(parsed.drafts)) {
+          if (!entry || typeof entry !== "object") continue;
+          const hasContent = Boolean(
+            (typeof entry.text === "string" && entry.text.trim()) ||
+            (Array.isArray(entry.attachments) && entry.attachments.length > 0)
+          );
+          const isUnsynced = Boolean(
+            entry.dirty ||
+            entry.clearPending ||
+            (!entry.deleted && !(Number(entry.rev) > 0) && hasContent)
+          );
+          if (!isUnsynced) {
+            if (scopeKey.startsWith("conv:")) cleanSyncedConvIds.add(scopeKey.slice(5));
+            continue;
+          }
+          dirtyDrafts[scopeKey] = entry;
+          dirtyCount++;
+          if (scopeKey.startsWith("conv:") && !entry.deleted && typeof entry.text === "string" && entry.text.trim()) {
+            dirtyLegacyMirror[scopeKey.slice(5)] = entry.text;
+          }
+        }
+        if (dirtyCount > 0) {
+          preservedRoaming = JSON.stringify({
+            globalRev: Number(parsed.globalRev) || 0,
+            drafts: dirtyDrafts,
+          });
+        }
+      }
+    }
+  } catch (_) {}
+
+  try {
+    const rawLegacy = storage.getItem(LEGACY_DRAFTS_KEY);
+    const mergedLegacy = { ...dirtyLegacyMirror };
+    if (rawLegacy) {
+      const parsedLegacy = JSON.parse(rawLegacy);
+      if (parsedLegacy && typeof parsedLegacy === "object") {
+        for (const [cid, txt] of Object.entries(parsedLegacy)) {
+          if (cleanSyncedConvIds.has(cid)) continue;
+          if (typeof txt === "string" && txt.trim() && !(cid in mergedLegacy)) {
+            mergedLegacy[cid] = txt;
+          }
+        }
+      }
+    }
+    if (Object.keys(mergedLegacy).length > 0) {
+      preservedLegacy = JSON.stringify(mergedLegacy);
+    }
+  } catch (_) {}
+
+  // Delete non-critical keys individually rather than calling storage.clear(),
+  // ensuring E2EE relay credentials are never momentarily absent.
+  const keysToRemove = [];
+  for (let i = 0; i < storage.length; i++) {
+    const k = storage.key(i);
+    if (!k) continue;
+    if (isCriticalCacheClearKey(k)) continue;
+    if (k === ROAMING_KEY && preservedRoaming !== null) continue;
+    if (k === LEGACY_DRAFTS_KEY && preservedLegacy !== null) continue;
+    keysToRemove.push(k);
+  }
+  for (const k of keysToRemove) {
+    try { storage.removeItem(k); } catch (_) {}
+  }
+  if (preservedRoaming !== null) {
+    try { storage.setItem(ROAMING_KEY, preservedRoaming); } catch (_) {}
+  }
+  if (preservedLegacy !== null) {
+    try { storage.setItem(LEGACY_DRAFTS_KEY, preservedLegacy); } catch (_) {}
+  }
+}
+
 async function clearWebCache() {
   const btn = document.getElementById("btn-clear-web-cache");
   // Avoid native confirm()/alert() modals: in iOS Home Screen Standalone PWAs,
@@ -1852,17 +2203,7 @@ async function clearWebCache() {
   }
 
   try {
-    const paired = localStorage.getItem("agy_paired");
-    const deviceId = localStorage.getItem("agy_device_id");
-    const deviceKey = localStorage.getItem("agy_device_key");
-    const savedLang = localStorage.getItem("antigravity_language");
-    const savedTheme = localStorage.getItem("antigravity_theme");
-    localStorage.clear();
-    if (deviceKey) localStorage.setItem("agy_device_key", deviceKey);
-    if (paired) localStorage.setItem("agy_paired", paired);
-    if (deviceId) localStorage.setItem("agy_device_id", deviceId);
-    if (savedLang) localStorage.setItem("antigravity_language", savedLang);
-    if (savedTheme) localStorage.setItem("antigravity_theme", savedTheme);
+    clearNonCriticalLocalStorage(localStorage);
   } catch (_) {}
 
   try {
@@ -1899,6 +2240,11 @@ function openSettingsSheet() {
   checkGatewayStatus();
   updateAuthUI();
   window.Phase3?.fetchGlobalPermissions?.();
+  window.PushAlertPrefs?.refresh?.();
+  window.refreshQueueModeFromGateway?.();
+  window.ensureLazyFeature?.("phase4");
+  window.ensureLazyFeature?.("cockpit");
+  window.ensureLazyFeature?.("hub_devices");
   if (typeof loadModelCatalog === "function") loadModelCatalog(false);
   const sheet = document.getElementById("sheet-settings");
   if (sheet) sheet.classList.remove("hidden");

@@ -16,6 +16,7 @@ import (
 
 	"antigravity-mobile/internal/i18n"
 	"antigravity-mobile/internal/inspector"
+	"antigravity-mobile/internal/testutil"
 )
 
 func TestAIAssistPrefs_DefaultsAndPersistence(t *testing.T) {
@@ -119,7 +120,7 @@ func TestTitleNeedsTranslation_MultiLocaleRules(t *testing.T) {
 
 func TestTitleTranslator_FutureOnlyOverwriteAndSkipExisting(t *testing.T) {
 	t.Setenv("MULTIGRAVITY_DATA_DIR", t.TempDir())
-	t.Setenv("HOME", t.TempDir())
+	testutil.TempHome(t)
 
 	oldDebounce := titleTranslateDebounce
 	titleTranslateDebounce = 15 * time.Millisecond
@@ -299,7 +300,7 @@ func TestTitleTranslator_FutureOnlyOverwriteAndSkipExisting(t *testing.T) {
 }
 
 func TestExtractFutureTitleCandidate_SanitizedAnnotationFallback(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	testutil.TempHome(t)
 
 	enabledAt := time.Now().Add(-1 * time.Minute)
 	futureStr := time.Now().Add(5 * time.Second).UTC().Format(time.RFC3339Nano)
@@ -528,7 +529,7 @@ func TestTitleTranslator_LongTitleAbove36RunesEndToEnd(t *testing.T) {
 
 func TestNextPrompt_GatesSanitizationAndAsyncResolution(t *testing.T) {
 	t.Setenv("MULTIGRAVITY_DATA_DIR", t.TempDir())
-	t.Setenv("HOME", t.TempDir())
+	testutil.TempHome(t)
 
 	p := NewProxy(inspector.NewInspector(time.Second))
 	enabled := true
@@ -646,7 +647,7 @@ func TestNextPrompt_GatesSanitizationAndAsyncResolution(t *testing.T) {
 
 func TestNextPrompt_StaleSessionServesCachedWithoutRescheduling(t *testing.T) {
 	t.Setenv("MULTIGRAVITY_DATA_DIR", t.TempDir())
-	t.Setenv("HOME", t.TempDir())
+	testutil.TempHome(t)
 
 	p := NewProxy(inspector.NewInspector(time.Second))
 	enabled := true
@@ -783,7 +784,7 @@ func TestLiveTextNeedsTranslation_MixedLanguageAndLocales(t *testing.T) {
 
 func TestLiveTextTranslator_SeparateTogglesCopyOnWriteAndLiveActivity(t *testing.T) {
 	t.Setenv("MULTIGRAVITY_DATA_DIR", t.TempDir())
-	t.Setenv("HOME", t.TempDir())
+	testutil.TempHome(t)
 
 	p := NewProxy(inspector.NewInspector(time.Second))
 	lang := "zh-Hans"
@@ -924,7 +925,7 @@ func TestLiveTextTranslator_SeparateTogglesCopyOnWriteAndLiveActivity(t *testing
 
 func TestTitleTranslator_OutputValidationFallbackAndNoTruncation(t *testing.T) {
 	t.Setenv("MULTIGRAVITY_DATA_DIR", t.TempDir())
-	t.Setenv("HOME", t.TempDir())
+	testutil.TempHome(t)
 
 	// 1. cleanTranslatedTitleOutput must NOT truncate titles longer than 36 runes (up to 80 runes).
 	longTranslated := "Antigravity Context Viewer 移动端功能设计与多端适配方案总结"
@@ -1040,7 +1041,7 @@ func TestTitleTranslator_OutputValidationFallbackAndNoTruncation(t *testing.T) {
 
 func TestLiveTextTranslator_RejectsEchoAndRetriesFallbackModel(t *testing.T) {
 	t.Setenv("MULTIGRAVITY_DATA_DIR", t.TempDir())
-	t.Setenv("HOME", t.TempDir())
+	testutil.TempHome(t)
 
 	p := NewProxy(inspector.NewInspector(time.Second))
 	lang := "zh-Hans"
@@ -1092,7 +1093,7 @@ func TestLiveTextTranslator_RejectsEchoAndRetriesFallbackModel(t *testing.T) {
 
 func TestAIAssist_FourLocaleContractAndEnglishSuppression(t *testing.T) {
 	t.Setenv("MULTIGRAVITY_DATA_DIR", t.TempDir())
-	t.Setenv("HOME", t.TempDir())
+	testutil.TempHome(t)
 	prevNative := i18n.GetNativeLocale()
 	t.Cleanup(func() { i18n.SetNativeLocale(prevNative) })
 	i18n.SetNativeLocale("zh-CN")
@@ -1100,11 +1101,20 @@ func TestAIAssist_FourLocaleContractAndEnglishSuppression(t *testing.T) {
 	// 1. Precedence of resolveRequestUILang & resolveRequestNativeLocale
 	reqWeightedFr := httptest.NewRequest(http.MethodGet, "/gateway/ai-assist/prefs", nil)
 	reqWeightedFr.Header.Set("Accept-Language", "en-US;q=0.7, fr-FR;q=0.9, zh-CN;q=0.5")
-	if got := resolveRequestUILang(reqWeightedFr); got != i18n.LangEn {
-		t.Fatalf("fr-FR UI lang = %q, want en", got)
+	if got := resolveRequestUILang(reqWeightedFr); got != i18n.LangFr {
+		t.Fatalf("fr-FR UI lang = %q, want fr", got)
 	}
 	if got := resolveRequestNativeLocale(reqWeightedFr); got != "fr-FR" {
 		t.Fatalf("fr-FR native locale = %q, want fr-FR", got)
+	}
+
+	reqWeightedIt := httptest.NewRequest(http.MethodGet, "/gateway/ai-assist/prefs", nil)
+	reqWeightedIt.Header.Set("Accept-Language", "en-US;q=0.7, it-IT;q=0.9, zh-CN;q=0.5")
+	if got := resolveRequestUILang(reqWeightedIt); got != i18n.LangEn {
+		t.Fatalf("it-IT UI lang = %q, want en", got)
+	}
+	if got := resolveRequestNativeLocale(reqWeightedIt); got != "it-IT" {
+		t.Fatalf("it-IT native locale = %q, want it-IT", got)
 	}
 
 	reqCookieEn := httptest.NewRequest(http.MethodGet, "/gateway/ai-assist/prefs", nil)
@@ -1146,6 +1156,18 @@ func TestAIAssist_FourLocaleContractAndEnglishSuppression(t *testing.T) {
 		t.Fatalf("?lang=es-MX: ui=%q native=%q, want es / es-MX", gotUI, gotNat)
 	}
 
+	reqQueryId := httptest.NewRequest(http.MethodGet, "/gateway/ai-assist/prefs?lang=in-ID", nil)
+	reqQueryId.AddCookie(&http.Cookie{Name: DesktopLangCookieName, Value: "zh"})
+	if gotUI, gotNat := resolveRequestUILang(reqQueryId), resolveRequestNativeLocale(reqQueryId); gotUI != i18n.LangId || gotNat != "id-ID" {
+		t.Fatalf("?lang=in-ID: ui=%q native=%q, want id / id-ID", gotUI, gotNat)
+	}
+
+	reqQueryTh := httptest.NewRequest(http.MethodGet, "/gateway/ai-assist/prefs?lang=th-TH", nil)
+	reqQueryTh.AddCookie(&http.Cookie{Name: DesktopLangCookieName, Value: "zh"})
+	if gotUI, gotNat := resolveRequestUILang(reqQueryTh), resolveRequestNativeLocale(reqQueryTh); gotUI != i18n.LangTh || gotNat != "th-TH" {
+		t.Fatalf("?lang=th-TH: ui=%q native=%q, want th / th-TH", gotUI, gotNat)
+	}
+
 	// 2. GET /gateway/ai-assist/prefs resolves client native locale when TitleTranslateLang == "" (default OFF everywhere)
 	p := NewProxy(inspector.NewInspector(time.Second))
 	for _, tc := range []struct {
@@ -1166,8 +1188,13 @@ func TestAIAssist_FourLocaleContractAndEnglishSuppression(t *testing.T) {
 		{"es-ES,es;q=0.9", "es", "Spanish"},
 		{"es-MX,es;q=0.9", "es", "Spanish"},
 		{"de-DE,de;q=0.9", "de", "German"},
+		{"fr-FR,fr;q=0.9,en;q=0.8", "fr", "French"},
+		{"fr-CA,fr;q=0.9", "fr", "French"},
+		{"id-ID,id;q=0.9", "id", "Indonesian"},
+		{"in-ID,in;q=0.9", "id", "Indonesian"},
+		{"th-TH,th;q=0.9", "th", "Thai"},
 		{"en-US,en;q=0.9", "en", "English"},
-		{"fr-FR,fr;q=0.9,en;q=0.8", "fr-FR", "French"},
+		{"it-IT,it;q=0.9,en;q=0.8", "it-IT", "Italian"},
 	} {
 		req := httptest.NewRequest(http.MethodGet, "/gateway/ai-assist/prefs", nil)
 		req.Header.Set("Accept-Language", tc.al)
@@ -1382,6 +1409,40 @@ func TestAIAssistStepDetailTranslate_CancelSafetyValidationAndMultiLocale(t *tes
 	}
 	if stepDetailNeedsTranslation("handleCascadePermissions", "zh-Hans") {
 		t.Fatalf("expected bare camelCase identifier to be skipped")
+	}
+	// Cyrillic guard: already-Russian prose must NOT trigger redundant translation for ru/ru-RU,
+	// while English/Chinese/Japanese prose still requires translation into ru.
+	if stepDetailNeedsTranslation("Проверяем файл config.yaml и настройки шлюза.", "ru") {
+		t.Fatalf("expected already-Russian step detail to be skipped for ru")
+	}
+	if stepDetailNeedsTranslation("Анализируем логи и перезапускаем службу.", "ru-RU") {
+		t.Fatalf("expected already-Russian step detail to be skipped for ru-RU")
+	}
+	if !stepDetailNeedsTranslation("Checking gateway permissions and relay status.", "ru") {
+		t.Fatalf("expected English step detail to require translation into ru")
+	}
+	if !stepDetailNeedsTranslation("正在检查网关权限与中继连接状态", "ru") {
+		t.Fatalf("expected Chinese step detail to require translation into ru")
+	}
+	if !stepDetailNeedsTranslation("設定ファイルを確認します", "ru") {
+		t.Fatalf("expected Japanese step detail to require translation into ru")
+	}
+	// Thai script guard: already-Thai prose must NOT trigger redundant translation for th/th-TH,
+	// while English/Chinese/Japanese prose still requires translation into th.
+	if stepDetailNeedsTranslation("ตรวจสอบไฟล์ config.yaml และการตั้งค่าเกตเวย์", "th") {
+		t.Fatalf("expected already-Thai step detail to be skipped for th")
+	}
+	if stepDetailNeedsTranslation("วิเคราะห์บันทึกและรีสตาร์ทบริการเกตเวย์", "th-TH") {
+		t.Fatalf("expected already-Thai step detail to be skipped for th-TH")
+	}
+	if !stepDetailNeedsTranslation("Checking gateway permissions and relay status.", "th") {
+		t.Fatalf("expected English step detail to require translation into th")
+	}
+	if !stepDetailNeedsTranslation("正在检查网关权限与中继连接状态", "th") {
+		t.Fatalf("expected Chinese step detail to require translation into th")
+	}
+	if !stepDetailNeedsTranslation("設定ファイルを確認します", "th") {
+		t.Fatalf("expected Japanese step detail to require translation into th")
 	}
 
 	// 2. Validator rejects echoed English & leaked markdown fences
@@ -1745,7 +1806,7 @@ func TestAIAssistCustomAPIKey_SecurityIsolationSSRFRedirectsAndProtocols(t *test
 
 func TestAIAssist_BuiltinNeverDefaultUnlessExplicitlySelected(t *testing.T) {
 	t.Setenv("MULTIGRAVITY_DATA_DIR", t.TempDir())
-	t.Setenv("HOME", t.TempDir())
+	testutil.TempHome(t)
 	t.Setenv("MGY_AI_ASSIST_ENGINE", "")
 	t.Setenv("MGY_AI_ASSIST_API_KEY", "")
 
@@ -1820,7 +1881,7 @@ func TestAIAssist_BuiltinNeverDefaultUnlessExplicitlySelected(t *testing.T) {
 
 func TestAIAssist_DecoupledTranslationAndNextPromptEngines(t *testing.T) {
 	t.Setenv("MULTIGRAVITY_DATA_DIR", t.TempDir())
-	t.Setenv("HOME", t.TempDir())
+	testutil.TempHome(t)
 
 	translateHits := 0
 	mtServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -2012,7 +2073,7 @@ func TestScriptCheckSkipsChineseWithCodeTokensAndLinks(t *testing.T) {
 func TestAIAssistEngineProfiles_PersistAcrossSwitchesAndReload(t *testing.T) {
 	tmp := t.TempDir()
 	t.Setenv("MULTIGRAVITY_DATA_DIR", tmp)
-	t.Setenv("HOME", t.TempDir())
+	testutil.TempHome(t)
 	t.Setenv("MGY_AI_ASSIST_ENGINE", "")
 	t.Setenv("MGY_AI_ASSIST_API_KEY", "")
 
@@ -2148,7 +2209,7 @@ func TestAIAssistEngineProfiles_PersistAcrossSwitchesAndReload(t *testing.T) {
 func TestAIAssistEngineProfiles_LegacyDiskUpgradeBackfill(t *testing.T) {
 	tmp := t.TempDir()
 	t.Setenv("MULTIGRAVITY_DATA_DIR", tmp)
-	t.Setenv("HOME", t.TempDir())
+	testutil.TempHome(t)
 
 	// Simulate pre-upgrade ai_assist_prefs.json without providerProfiles / slotProfiles
 	legacyJSON := `{
@@ -2180,5 +2241,263 @@ func TestAIAssistEngineProfiles_LegacyDiskUpgradeBackfill(t *testing.T) {
 	}
 	if got := st.SlotProfiles["openai|https://legacy-relay.example.com"]; got.BaseURL != "https://legacy-relay.example.com/v1" || got.Model != "qwen3.8-flash" {
 		t.Fatalf("expected legacy slot profile backfilled and preserved, got %+v", got)
+	}
+}
+
+func TestNextPromptLanguageDetection_QuotedAndMixedProse(t *testing.T) {
+	cases := []struct {
+		name string
+		text string
+		want string
+	}{
+		{
+			name: "English quoting Chinese UI placeholder",
+			text: "Fix the translation for '发送对 Agent 的指令...' in Localizable.xcstrings so en-US users see English.",
+			want: "",
+		},
+		{
+			name: "English with contraction and quoted Chinese",
+			text: "Don't break the '继续' button when offline.",
+			want: "",
+		},
+		{
+			name: "English with unquoted Chinese snippet",
+			text: "Why did this English user get 轻声再说一句试试 in TestFlight screenshot? Please check if there is a locale fallback bug.",
+			want: "",
+		},
+		{
+			name: "English with short unquoted Chinese log fragment",
+			text: "Check why log says 已连接 when disconnected.",
+			want: "",
+		},
+		{
+			name: "English with inline code and fenced code containing Chinese",
+			text: "Please check why `发送对 Agent 的指令...` renders here:\n```swift\nlet hint = \"轻声再说一句试试\"\n```",
+			want: "",
+		},
+		{
+			name: "English quoting Japanese",
+			text: "Translate こんにちは世界 to English please.",
+			want: "",
+		},
+		{
+			name: "English quoting Korean",
+			text: "Fix the Korean label '확인 버튼' on the settings screen.",
+			want: "",
+		},
+		{
+			name: "English quoting Cyrillic",
+			text: "Fix the error Ошибка подключения when offline.",
+			want: "",
+		},
+		{
+			name: "French with elision and quoted Chinese",
+			text: "J'ai vu '发送对' dans l'écran d'accueil.",
+			want: "",
+		},
+		{
+			name: "Chinese developer prompt with long English code identifiers",
+			text: "帮我看一下 HandleGetAllCascadeTrajectories 和 ApplyLiveSummaryTitleTranslations 为什么没过滤 Accept-Language",
+			want: "Simplified Chinese",
+		},
+		{
+			name: "Chinese developer prompt with ASCII path and Chinese slash",
+			text: "检查一下 ios/Multigravity/Views/ChatView+InputBar.swift 里的英文/中文切换逻辑",
+			want: "Simplified Chinese",
+		},
+		{
+			name: "Chinese prompt quoting English UI string",
+			text: "为什么 'Message the Agent...' 在 en-US 没生效？",
+			want: "Simplified Chinese",
+		},
+		{
+			name: "Traditional Chinese prompt quoting English UI string",
+			text: "為什麼 'Message the Agent...' 在 en-US 沒生效？",
+			want: "Traditional Chinese",
+		},
+		{
+			name: "Entire message wrapped in Chinese quotes",
+			text: "「轻声再说一句试试」",
+			want: "Simplified Chinese",
+		},
+		{
+			name: "Japanese developer prompt with ASCII file path",
+			text: "ios/Multigravity/Views/ChatView.swift のバグを修正してください",
+			want: "Japanese",
+		},
+		{
+			name: "Korean developer prompt with English identifiers",
+			text: "ApplyLiveSummaryTitleTranslations 함수에서 Accept-Language 헤더를 확인해 주세요",
+			want: "Korean",
+		},
+		{
+			name: "Russian developer prompt with English identifiers",
+			text: "Проверь почему ApplyLiveSummaryTitleTranslations не учитывает Accept-Language",
+			want: "Cyrillic (matching the user's exact language)",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := detectPromptLanguageLabel(tc.text); got != tc.want {
+				t.Fatalf("detectPromptLanguageLabel(%q) = %q, want %q", tc.text, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestLiveSummaryTitleTranslations_LocaleIsolationAndCachePartition(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("MULTIGRAVITY_DATA_DIR", tmp)
+	testutil.TempHome(t)
+
+	const (
+		cid      = "cid-locale-iso-1"
+		engTitle = "Refactor Payment Gateway Retry Loop"
+		zhTitle  = "重构支付网关重试循环"
+	)
+
+	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/GetAllCascadeTrajectories") {
+			w.Header().Set("Content-Type", "application/json")
+			resp := map[string]interface{}{
+				"trajectorySummaries": map[string]interface{}{
+					cid: map[string]interface{}{
+						"summary":          engTitle,
+						"status":           "CASCADE_RUN_STATUS_IDLE",
+						"stepCount":        6,
+						"createdTime":      "2026-10-01T00:00:00Z",
+						"lastModifiedTime": "2026-10-01T00:05:00Z",
+						"annotations": map[string]interface{}{
+							"title": engTitle,
+						},
+					},
+				},
+			}
+			_ = json.NewEncoder(w).Encode(resp)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer upstream.Close()
+
+	port := upstream.Listener.Addr().(*net.TCPAddr).Port
+	p := NewProxy(inspector.NewInspector(time.Second))
+	p.mediumClient = upstream.Client()
+	p.updateUpstream(inspector.InstanceInfo{
+		PID:       1234,
+		Port:      port,
+		CSRFToken: "test-token",
+		IsHealthy: true,
+	})
+	p.lsModelResponseHook = func(ctx context.Context, prompt, modelEnum string) (string, error) {
+		return `{}`, nil
+	}
+	enabled := true
+	zhLang := "zh-Hans"
+	zhName := "Simplified Chinese"
+	engineBuiltin := AIAssistEngineBuiltin
+	if _, err := p.aiAssistPrefs.Update(AIAssistPrefsPatch{
+		TitleTranslateEnabled:  &enabled,
+		TitleTranslateLang:     &zhLang,
+		TitleTranslateLangName: &zhName,
+		EngineMode:             &engineBuiltin,
+	}); err != nil {
+		t.Fatalf("enable title translate: %v", err)
+	}
+	// Seed live text translation cache so overlay is deterministic without network calls.
+	p.liveTextTranslator.mu.Lock()
+	p.liveTextTranslator.ensureLoadedLocked()
+	p.liveTextTranslator.cache[makeLiveTextCacheKey(liveTextKindStep, "zh-Hans", engTitle)] = liveTextCacheEntry{
+		Translated: zhTitle,
+		UpdatedAt:  time.Now().UTC().Format(time.RFC3339),
+	}
+	p.liveTextTranslator.mu.Unlock()
+
+	fetchList := func(acceptLang string) (string, string) {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPost, "/api/exa.language_server_pb.LanguageServerService/GetAllCascadeTrajectories", strings.NewReader(`{}`))
+		req.Header.Set("Content-Type", "application/json")
+		if acceptLang != "" {
+			req.Header.Set("Accept-Language", acceptLang)
+		}
+		rec := httptest.NewRecorder()
+		p.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GetAllCascadeTrajectories(%q) status=%d body=%s", acceptLang, rec.Code, rec.Body.String())
+		}
+		var out struct {
+			TrajectorySummaries map[string]struct {
+				Summary     string `json:"summary"`
+				Annotations struct {
+					Title string `json:"title"`
+				} `json:"annotations"`
+			} `json:"trajectorySummaries"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatalf("unmarshal list: %v", err)
+		}
+		item := out.TrajectorySummaries[cid]
+		if item.Summary != item.Annotations.Title {
+			t.Fatalf("mismatched summary %q vs annotations.title %q for %q", item.Summary, item.Annotations.Title, acceptLang)
+		}
+		return item.Summary, rec.Header().Get("X-Gateway-Cache")
+	}
+
+	// 1. Chinese client gets translated live title.
+	if got, _ := fetchList("zh-Hans,zh;q=0.9"); got != zhTitle {
+		t.Fatalf("zh-Hans client title = %q, want %q", got, zhTitle)
+	}
+	// 2. English client immediately after MUST NOT hit Chinese cache and MUST receive original English title.
+	if got, cacheHdr := fetchList("en-US,en;q=0.9"); got != engTitle || cacheHdr == "HIT" {
+		t.Fatalf("en-US client got title=%q cache=%q, want %q (miss)", got, cacheHdr, engTitle)
+	}
+	// 3. Repeated English request hits English cache and remains untranslated.
+	if got, cacheHdr := fetchList("en-US,en;q=0.9"); got != engTitle || cacheHdr != "HIT" {
+		t.Fatalf("second en-US client got title=%q cache=%q, want %q (HIT)", got, cacheHdr, engTitle)
+	}
+	// 4. Repeated Chinese request hits Chinese cache and remains translated.
+	if got, cacheHdr := fetchList("zh-Hans,zh;q=0.9"); got != zhTitle || cacheHdr != "HIT" {
+		t.Fatalf("second zh-Hans client got title=%q cache=%q, want %q (HIT)", got, cacheHdr, zhTitle)
+	}
+
+	// 5. Verify /gateway/events?delta=1 locale filter wakes English delta subscribers with "changed"
+	// instead of pushing Chinese-translated summaries_delta frames.
+	noopStart := func(context.Context, <-chan struct{}) {}
+	zhSub, unsubZh := p.events.subscribeWithOptions(noopStart, true, false, "zh-Hans")
+	defer unsubZh()
+	enSub, unsubEn := p.events.subscribeWithOptions(noopStart, true, false, "en-US")
+	defer unsubEn()
+
+	delta := &SummariesDeltaPayload{
+		BaseRev:  1,
+		Upserted: map[string]json.RawMessage{cid: json.RawMessage(`{"summary":"` + zhTitle + `"}`)},
+	}
+	prefs := p.AIAssistPrefs()
+	p.events.publishSummariesDeltasWithFilter(2, delta, delta, func(subLangHint string) bool {
+		subTL := ""
+		if tl, _, ok := resolveLiveTranslateTargetLang(prefs, subLangHint); ok {
+			subTL = tl
+		}
+		return subTL == "zh-Hans"
+	})
+
+	select {
+	case msg := <-zhSub.deltas:
+		if msg.rev != 2 || msg.delta == nil {
+			t.Fatalf("unexpected zh delta msg: %+v", msg)
+		}
+	default:
+		t.Fatal("expected zh-Hans delta subscriber to receive summaries_delta")
+	}
+	select {
+	case msg := <-enSub.deltas:
+		t.Fatalf("en-US subscriber must NOT receive translated summaries_delta, got %+v", msg)
+	default:
+	}
+	select {
+	case <-enSub.wake:
+	default:
+		t.Fatal("expected en-US delta subscriber to be woken with changed fallback")
 	}
 }

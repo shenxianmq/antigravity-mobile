@@ -122,15 +122,22 @@ final class MarkdownBlockCache: @unchecked Sendable {
 
     private struct PrefixEntry {
         let prefix: String
+        let prefixUTF8Count: Int
         let blocks: [MarkdownBlock]
+    }
+
+    private struct TailScanResult {
+        let lastSafeIndex: String.Index?
+        let endsInsideOpenFenceOrMath: Bool
+        let inFrontmatter: Bool
     }
 
     private let lock = NSLock()
     private let maxEntries = 140
     private let maxTotalChars = 500_000
     private let maxSingleCacheChars = 140_000
-    private let maxPrefixCacheChars = 48_000
-    private let maxPrefixEntries = 24
+    private let maxPrefixCacheChars = 400_000
+    private let maxPrefixEntries = 16
     private var totalCachedChars: Int = 0
     private var generationCounter: UInt64 = 0
     private var storage: [String: CacheEntry] = [:]
@@ -155,8 +162,94 @@ final class MarkdownBlockCache: @unchecked Sendable {
         lock.unlock()
     }
 
-    func blocks(for text: String, cacheExactResult: Bool = true) -> [MarkdownBlock] {
-        if text.isEmpty { return [] }
+    /// Unified O(tail) streaming entry point: matches the longest stable block prefix in O(1) UTF-8
+    /// offset arithmetic, scans ONLY the growing tail once for both safe blank splits and open
+    /// fence/math state, stabilizes only the tail, and parses only the tail blocks without polluting
+    /// the completed-message exact cache.
+    func streamingBlocks(for rawText: String) -> [MarkdownBlock] {
+        if rawText.isEmpty { return [] }
+        let text = rawText.contains("\r")
+            ? rawText.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+            : rawText
+        let textUTF8Count = text.utf8.count
+
+        var matchedPrefix: PrefixEntry? = nil
+        if textUTF8Count >= 120 {
+            lock.lock()
+            for idx in prefixEntries.indices {
+                let candidate = prefixEntries[idx]
+                if textUTF8Count > candidate.prefixUTF8Count && text.hasPrefix(candidate.prefix) {
+                    matchedPrefix = candidate
+                    if idx > 0 {
+                        prefixEntries.remove(at: idx)
+                        prefixEntries.insert(candidate, at: 0)
+                    }
+                    break
+                }
+            }
+            lock.unlock()
+        }
+
+        let scanStart: String.Index
+        if let base = matchedPrefix,
+           let offsetIdx = text.utf8.index(text.startIndex, offsetBy: base.prefixUTF8Count, limitedBy: text.endIndex) {
+            scanStart = offsetIdx
+        } else {
+            matchedPrefix = nil
+            scanStart = text.startIndex
+        }
+
+        let scan = Self.scanTailStructure(
+            in: text,
+            from: scanStart,
+            hasCompletedPrefix: matchedPrefix != nil
+        )
+
+        var prefixBlocks: [MarkdownBlock] = matchedPrefix?.blocks ?? []
+        var tailStart = scanStart
+        var updatedPrefixEntry: PrefixEntry? = nil
+
+        if !scan.inFrontmatter, let splitIdx = scan.lastSafeIndex, splitIdx > scanStart {
+            let midDelta = String(text[scanStart..<splitIdx])
+            let midBlocks = MarkdownParser.parse(midDelta, startBlockIdx: prefixBlocks.count)
+            let combinedPrefixBlocks = prefixBlocks + midBlocks
+            if !combinedPrefixBlocks.isEmpty {
+                let safePrefix = String(text[..<splitIdx])
+                updatedPrefixEntry = PrefixEntry(
+                    prefix: safePrefix,
+                    prefixUTF8Count: safePrefix.utf8.count,
+                    blocks: combinedPrefixBlocks
+                )
+                prefixBlocks = combinedPrefixBlocks
+                tailStart = splitIdx
+            }
+        }
+
+        if let pEntry = updatedPrefixEntry, pEntry.prefixUTF8Count <= maxPrefixCacheChars {
+            lock.lock()
+            prefixEntries.removeAll { $0.prefix == pEntry.prefix }
+            prefixEntries.insert(pEntry, at: 0)
+            if prefixEntries.count > maxPrefixEntries {
+                prefixEntries.removeLast(prefixEntries.count - maxPrefixEntries)
+            }
+            lock.unlock()
+        }
+
+        let rawTail = String(text[tailStart...])
+        let stabilizedTail = StreamingMarkdownStabilizer.stabilizeTail(
+            rawTail,
+            isInsideOpenFenceOrMath: scan.endsInsideOpenFenceOrMath
+        )
+        let tailBlocks = MarkdownParser.parse(stabilizedTail, startBlockIdx: prefixBlocks.count)
+        return prefixBlocks + tailBlocks
+    }
+
+    func blocks(for rawText: String, cacheExactResult: Bool = true) -> [MarkdownBlock] {
+        if rawText.isEmpty { return [] }
+        let text = rawText.contains("\r")
+            ? rawText.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+            : rawText
+        let textUTF8Count = text.utf8.count
 
         var matchedPrefix: PrefixEntry? = nil
         lock.lock()
@@ -167,10 +260,10 @@ final class MarkdownBlockCache: @unchecked Sendable {
             lock.unlock()
             return hit.blocks
         }
-        if text.count >= 120 {
+        if textUTF8Count >= 120 {
             for idx in prefixEntries.indices {
                 let candidate = prefixEntries[idx]
-                if text.count > candidate.prefix.count && text.hasPrefix(candidate.prefix) {
+                if textUTF8Count > candidate.prefixUTF8Count && text.hasPrefix(candidate.prefix) {
                     matchedPrefix = candidate
                     if idx > 0 {
                         prefixEntries.remove(at: idx)
@@ -182,30 +275,42 @@ final class MarkdownBlockCache: @unchecked Sendable {
         }
         lock.unlock()
 
-        let safeSplitIndex = Self.findLastSafeBlankSplit(in: text)
+        let scanStart: String.Index
+        if let base = matchedPrefix,
+           let offsetIdx = text.utf8.index(text.startIndex, offsetBy: base.prefixUTF8Count, limitedBy: text.endIndex) {
+            scanStart = offsetIdx
+        } else {
+            matchedPrefix = nil
+            scanStart = text.startIndex
+        }
+
+        let scan = Self.scanTailStructure(
+            in: text,
+            from: scanStart,
+            hasCompletedPrefix: matchedPrefix != nil
+        )
+        let safeSplitIndex = scan.inFrontmatter ? nil : scan.lastSafeIndex
         let parsed: [MarkdownBlock]
         var updatedPrefixEntry: PrefixEntry? = nil
 
         if let base = matchedPrefix {
-            if let splitIdx = safeSplitIndex {
+            if let splitIdx = safeSplitIndex, splitIdx > scanStart {
                 let safePrefix = String(text[..<splitIdx])
-                if safePrefix.count > base.prefix.count && safePrefix.hasPrefix(base.prefix) {
-                    let midDelta = String(safePrefix.dropFirst(base.prefix.count))
-                    let midBlocks = MarkdownParser.parse(midDelta, startBlockIdx: base.blocks.count)
-                    let combinedPrefixBlocks = base.blocks + midBlocks
-                    if !combinedPrefixBlocks.isEmpty {
-                        updatedPrefixEntry = PrefixEntry(prefix: safePrefix, blocks: combinedPrefixBlocks)
-                    }
-                    let tail = String(text[splitIdx...])
-                    let tailBlocks = MarkdownParser.parse(tail, startBlockIdx: combinedPrefixBlocks.count)
-                    parsed = combinedPrefixBlocks + tailBlocks
-                } else {
-                    let tail = String(text.dropFirst(base.prefix.count))
-                    let tailBlocks = MarkdownParser.parse(tail, startBlockIdx: base.blocks.count)
-                    parsed = base.blocks + tailBlocks
+                let midDelta = String(text[scanStart..<splitIdx])
+                let midBlocks = MarkdownParser.parse(midDelta, startBlockIdx: base.blocks.count)
+                let combinedPrefixBlocks = base.blocks + midBlocks
+                if !combinedPrefixBlocks.isEmpty {
+                    updatedPrefixEntry = PrefixEntry(
+                        prefix: safePrefix,
+                        prefixUTF8Count: safePrefix.utf8.count,
+                        blocks: combinedPrefixBlocks
+                    )
                 }
+                let tail = String(text[splitIdx...])
+                let tailBlocks = MarkdownParser.parse(tail, startBlockIdx: combinedPrefixBlocks.count)
+                parsed = combinedPrefixBlocks + tailBlocks
             } else {
-                let tail = String(text.dropFirst(base.prefix.count))
+                let tail = String(text[scanStart...])
                 let tailBlocks = MarkdownParser.parse(tail, startBlockIdx: base.blocks.count)
                 parsed = base.blocks + tailBlocks
             }
@@ -213,7 +318,11 @@ final class MarkdownBlockCache: @unchecked Sendable {
             let safePrefix = String(text[..<splitIdx])
             let prefixBlocks = MarkdownParser.parse(safePrefix, startBlockIdx: 0)
             if !prefixBlocks.isEmpty {
-                updatedPrefixEntry = PrefixEntry(prefix: safePrefix, blocks: prefixBlocks)
+                updatedPrefixEntry = PrefixEntry(
+                    prefix: safePrefix,
+                    prefixUTF8Count: safePrefix.utf8.count,
+                    blocks: prefixBlocks
+                )
             }
             let tail = String(text[splitIdx...])
             let tailBlocks = MarkdownParser.parse(tail, startBlockIdx: prefixBlocks.count)
@@ -240,7 +349,7 @@ final class MarkdownBlockCache: @unchecked Sendable {
                 totalCachedChars += textChars
             }
 
-            if let pEntry = updatedPrefixEntry, pEntry.prefix.utf16.count <= maxPrefixCacheChars {
+            if let pEntry = updatedPrefixEntry, pEntry.prefixUTF8Count <= maxPrefixCacheChars {
                 prefixEntries.removeAll { $0.prefix == pEntry.prefix }
                 prefixEntries.insert(pEntry, at: 0)
                 if prefixEntries.count > maxPrefixEntries {
@@ -252,12 +361,17 @@ final class MarkdownBlockCache: @unchecked Sendable {
         return parsed
     }
 
-    /// Finds the `String.Index` right after the last top-level blank line (`\n\n`) that is guaranteed
-    /// not to be inside YAML/Marp frontmatter, `<style>`, fenced code blocks, or display math blocks.
-    private static func findLastSafeBlankSplit(in text: String) -> String.Index? {
-        guard text.count >= 120 else { return nil }
+    /// Single-pass O(tail) scanner starting at `startIndex` (either `text.startIndex` or the end of a
+    /// verified top-level safe prefix). Computes BOTH the latest top-level safe blank split AND whether
+    /// the document currently ends inside an unclosed fenced code block or display math environment.
+    private static func scanTailStructure(
+        in text: String,
+        from startIndex: String.Index,
+        hasCompletedPrefix: Bool
+    ) -> TailScanResult {
+        let canComputeSafeSplit = hasCompletedPrefix || text.utf8.count >= 120
 
-        var firstNonEmptySeen = false
+        var firstNonEmptySeen = hasCompletedPrefix
         var inFrontmatter = false
         var frontmatterDashOnly = false
         var frontmatterBodyLines = 0
@@ -267,10 +381,13 @@ final class MarkdownBlockCache: @unchecked Sendable {
         var fenceLen = 0
         var inMath = false
         var mathCloseToken = "$$"
-        var hasCompletedContent = false
+        var openMathEnvName: String? = nil
+        var openMathEnvDepth = 0
+        var hasCompletedContent = hasCompletedPrefix
         var lastSafeIndex: String.Index? = nil
+        var allowSafeSplits = canComputeSafeSplit
 
-        var lineStart = text.startIndex
+        var lineStart = startIndex
         while lineStart < text.endIndex {
             let newlineIdx = text[lineStart...].firstIndex(of: "\n")
             let lineEnd = newlineIdx ?? text.endIndex
@@ -301,8 +418,10 @@ final class MarkdownBlockCache: @unchecked Sendable {
                         inFrontmatter = false
                         hasCompletedContent = true
                     } else if trimmed.hasPrefix("# ") || trimmed.hasPrefix("## ") {
-                        // Unclosed Marp header fallback — bail out of incremental split for safety
-                        return nil
+                        // Unclosed Marp header fallback — disable incremental split for safety, continue tracking fence/math
+                        inFrontmatter = false
+                        allowSafeSplits = false
+                        lastSafeIndex = nil
                     } else {
                         frontmatterBodyLines += 1
                     }
@@ -313,7 +432,9 @@ final class MarkdownBlockCache: @unchecked Sendable {
                             hasCompletedContent = true
                         } else {
                             // Leading `---` followed immediately by `---` is not frontmatter; skip incremental split
-                            return nil
+                            inFrontmatter = false
+                            allowSafeSplits = false
+                            lastSafeIndex = nil
                         }
                     } else {
                         frontmatterBodyLines += 1
@@ -342,7 +463,9 @@ final class MarkdownBlockCache: @unchecked Sendable {
             }
 
             if inMath {
-                if trimmed.contains(mathCloseToken) {
+                if let nextClose = MarkdownParser.updateOpenDisplayMathToken(in: String(lineSub), currentCloseToken: mathCloseToken) {
+                    mathCloseToken = nextClose
+                } else {
                     inMath = false
                     hasCompletedContent = true
                 }
@@ -350,8 +473,19 @@ final class MarkdownBlockCache: @unchecked Sendable {
                 continue
             }
 
+            if let envName = openMathEnvName {
+                openMathEnvDepth += LaTeXDocumentConverter.countMathEnvDelta(in: trimmed, envName: envName)
+                if openMathEnvDepth <= 0 {
+                    openMathEnvName = nil
+                    openMathEnvDepth = 0
+                    hasCompletedContent = true
+                }
+                lineStart = afterLine
+                continue
+            }
+
             if trimmed.isEmpty {
-                if hasCompletedContent && newlineIdx != nil && afterLine < text.endIndex {
+                if allowSafeSplits && hasCompletedContent && newlineIdx != nil && afterLine < text.endIndex {
                     lastSafeIndex = afterLine
                 }
                 lineStart = afterLine
@@ -384,10 +518,21 @@ final class MarkdownBlockCache: @unchecked Sendable {
                 }
             }
 
-            if (trimmed.hasPrefix("$$") && (trimmed == "$$" || !trimmed.dropFirst(2).contains("$$"))) ||
-               (trimmed.hasPrefix(#"\["#) && !trimmed.dropFirst(2).contains(#"\]"#)) {
+            if let openClose = MarkdownParser.updateOpenDisplayMathToken(in: String(lineSub), currentCloseToken: nil) {
                 inMath = true
-                mathCloseToken = trimmed.hasPrefix("$$") ? "$$" : #"\]"#
+                mathCloseToken = openClose
+                lineStart = afterLine
+                continue
+            }
+
+            if let openedEnv = LaTeXDocumentConverter.matchTopLevelMathEnvOpen(trimmed) {
+                let delta = LaTeXDocumentConverter.countMathEnvDelta(in: trimmed, envName: openedEnv)
+                if delta > 0 {
+                    openMathEnvName = openedEnv
+                    openMathEnvDepth = delta
+                } else {
+                    hasCompletedContent = true
+                }
                 lineStart = afterLine
                 continue
             }
@@ -396,10 +541,11 @@ final class MarkdownBlockCache: @unchecked Sendable {
             lineStart = afterLine
         }
 
-        if inFrontmatter {
-            return nil
-        }
-        return lastSafeIndex
+        return TailScanResult(
+            lastSafeIndex: allowSafeSplits ? lastSafeIndex : nil,
+            endsInsideOpenFenceOrMath: inFence || inMath || openMathEnvName != nil,
+            inFrontmatter: inFrontmatter
+        )
     }
 }
 
@@ -412,7 +558,14 @@ final class MarkdownBlockCache: @unchecked Sendable {
 enum StreamingMarkdownStabilizer {
     static func stabilize(_ text: String) -> String {
         guard !text.isEmpty else { return text }
-        if isInsideOpenFenceOrMath(text) {
+        return stabilizeTail(text, isInsideOpenFenceOrMath: isInsideOpenFenceOrMath(text))
+    }
+
+    /// Stabilizes only the active trailing slice using the already-computed open fence/math state from
+    /// `MarkdownBlockCache.scanTailStructure`, avoiding a redundant full-document line scan.
+    static func stabilizeTail(_ text: String, isInsideOpenFenceOrMath: Bool) -> String {
+        guard !text.isEmpty else { return text }
+        if isInsideOpenFenceOrMath {
             return text
         }
 
@@ -479,6 +632,8 @@ enum StreamingMarkdownStabilizer {
         var fenceLen = 0
         var inMath = false
         var mathClose = "$$"
+        var openMathEnvName: String? = nil
+        var openMathEnvDepth = 0
 
         var lineStart = text.startIndex
         while lineStart < text.endIndex {
@@ -493,6 +648,12 @@ enum StreamingMarkdownStabilizer {
             } else if inMath {
                 if trimmed.contains(mathClose) {
                     inMath = false
+                }
+            } else if let envName = openMathEnvName {
+                openMathEnvDepth += LaTeXDocumentConverter.countMathEnvDelta(in: trimmed, envName: envName)
+                if openMathEnvDepth <= 0 {
+                    openMathEnvName = nil
+                    openMathEnvDepth = 0
                 }
             } else if trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~") {
                 let ch = trimmed.first!
@@ -509,12 +670,18 @@ enum StreamingMarkdownStabilizer {
                       (trimmed.hasPrefix(#"\["#) && !trimmed.dropFirst(2).contains(#"\]"#)) {
                 inMath = true
                 mathClose = trimmed.hasPrefix("$$") ? "$$" : #"\]"#
+            } else if let openedEnv = LaTeXDocumentConverter.matchTopLevelMathEnvOpen(trimmed) {
+                let delta = LaTeXDocumentConverter.countMathEnvDelta(in: trimmed, envName: openedEnv)
+                if delta > 0 {
+                    openMathEnvName = openedEnv
+                    openMathEnvDepth = delta
+                }
             }
 
             guard let newlineIdx = nl else { break }
             lineStart = text.index(after: newlineIdx)
         }
-        return inFence || inMath
+        return inFence || inMath || openMathEnvName != nil
     }
 
     private static func isBareBlockMarkerStub(_ trimmed: String) -> Bool {

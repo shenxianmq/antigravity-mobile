@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
@@ -191,7 +192,8 @@ func (p *Proxy) handleCascadeMessages(w http.ResponseWriter, r *http.Request) {
 			applyScheduledTaskFlag(&details, true)
 		}
 	}
-	details.Subagents = p.enrichSubagents(details.Subagents)
+	subFrame := p.newSubagentFrameView()
+	details.Subagents = p.enrichSubagentsWithView(details.Subagents, subFrame)
 	for _, sa := range details.Subagents {
 		if sa.Status == subagentStatusRunning {
 			details.Status = "CASCADE_RUN_STATUS_RUNNING"
@@ -199,13 +201,18 @@ func (p *Proxy) handleCascadeMessages(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 	}
-	if !details.HasRunningSubagents && p.hasRunningSubagentDescendant(cascadeID) {
+	if !details.HasRunningSubagents && subFrame.hasRunningDescendant(cascadeID) {
 		details.Status = "CASCADE_RUN_STATUS_RUNNING"
 		details.HasRunningSubagents = true
 	}
 	if !isMetaOnly {
-		details.AllMessages = p.enrichSubagentMessages(details.AllMessages)
+		details.AllMessages = p.enrichSubagentMessagesWithView(details.AllMessages, subFrame)
 		registerTrajectorySubagentLinks(cascadeID, details.ParentConversation, details.Subagents, details.AllMessages)
+		if details.BranchOrigin == nil {
+			if forkOrigin := p.resolveForkOriginForCascade(cascadeID, port, token); forkOrigin != nil {
+				details.BranchOrigin = forkOrigin
+			}
+		}
 		if details.BranchOrigin != nil && details.BranchOrigin.ParentCascadeID != "" && details.BranchOrigin.ParentTitle == "" {
 			originCopy := *details.BranchOrigin
 			if pt := p.lookupCascadeTitle(originCopy.ParentCascadeID, port, token); pt != "" {
@@ -235,7 +242,7 @@ func (p *Proxy) handleCascadeMessages(w http.ResponseWriter, r *http.Request) {
 	}
 	details.ContextMeter = applyTrajectoryContextEnrichmentForLang(
 		withLastActivityAt(
-			p.fetchUpstreamGeneratorMetadata(cascadeID, port, token),
+			p.fetchUpstreamGeneratorMetadataContext(r.Context(), cascadeID, port, token),
 			lastActivityAt,
 		),
 		rawResp.Trajectory.Steps,
@@ -417,6 +424,7 @@ func (p *Proxy) handleCascadeMessages(w http.ResponseWriter, r *http.Request) {
 		Subagents:               details.Subagents,
 		ParentConversation:      details.ParentConversation,
 		SubagentRole:            details.SubagentRole,
+		SubagentModel:           resolveSubagentSessionModel(cascadeID, &details),
 		BranchOrigin:            details.BranchOrigin,
 		SideQuestions:           details.SideQuestions,
 		ActiveModel:             details.ActiveModel,
@@ -444,6 +452,7 @@ func (p *Proxy) handleCascadeMessages(w http.ResponseWriter, r *http.Request) {
 		ActivePlan:              details.ActivePlan,
 		LiveTextTranslations:    liveTranslations,
 		IsScheduledTask:         details.IsScheduledTask,
+		IsCloud:                 p.IsCloudCascade(cascadeID),
 	})
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -775,13 +784,20 @@ func GetCascadePlanExecuteSynced(cascadeID string) (bool, bool) {
 
 // GetCascadeConfig retrieves the cascade config for the given conversation or falls back to last known.
 func (p *Proxy) GetCascadeConfig(cascadeID string, port int, token string) json.RawMessage {
+	return p.GetCascadeConfigContext(context.Background(), cascadeID, port, token)
+}
+
+func (p *Proxy) GetCascadeConfigContext(ctx context.Context, cascadeID string, port int, token string) json.RawMessage {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if cascadeID != "" {
 		if _, recordedCfg := GetCascadeModel(cascadeID); len(recordedCfg) > 0 {
 			return recordedCfg
 		}
 	}
 	if cascadeID != "" && port > 0 {
-		if rawResp, err := p.fetchUpstreamTrajectory(cascadeID, port, token); err == nil && rawResp != nil {
+		if rawResp, err := p.fetchUpstreamTrajectoryWithContext(ctx, cascadeID, port, token); err == nil && rawResp != nil {
 			metas := rawResp.Trajectory.ExecutorMetadatas
 			for i := len(metas) - 1; i >= 0; i-- {
 				cfg := metas[i].CascadeConfig

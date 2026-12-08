@@ -89,21 +89,165 @@ public final class ChatViewModel {
     var isInitializing: Bool = true
     
     public var messages: [ChatMessage] = [] {
-        didSet { messagesRevision &+= 1 }
+        didSet {
+            messagesRevision &+= 1
+            if isApplyingTailOnlyMutation {
+                return
+            }
+            let sig = Self.computeStructuralSignature(for: messages)
+            if sig != lastStructuralSignature {
+                lastStructuralSignature = sig
+                structuralMessagesRevision &+= 1
+                syncTurnsCountIfNeeded()
+            }
+        }
     }
     public var turnOutline: [TurnOutlineItem] = [] {
-        didSet { turnOutlineRevision &+= 1 }
+        didSet {
+            turnOutlineRevision &+= 1
+            syncTurnsCountIfNeeded()
+        }
     }
+    /// Stored turn count updated only when the count actually changes so toolbar / HUD observers
+    /// (e.g. `ChatToolbarPrincipalView` inside `.toolbar`) do not re-evaluate on every streaming token.
+    public private(set) var turnsCount: Int = 0
     
     /// messages / turnOutline / chapterTitles 每次赋值（含整体替换与原地修改）都会递增的版本号，
     /// 用作 turns / chapters 缓存键：O(1) 比较，且不会漏掉列表中间消息或同名章节标题的变化。
     @ObservationIgnored private var messagesRevision: UInt64 = 0
+    @ObservationIgnored private(set) var structuralMessagesRevision: UInt64 = 0
+    @ObservationIgnored private var lastStructuralSignature: Int = 0
+    @ObservationIgnored var isApplyingTailOnlyMutation: Bool = false
     @ObservationIgnored private var turnOutlineRevision: UInt64 = 0
     @ObservationIgnored private var chapterTitlesRevision: UInt64 = 0
     @ObservationIgnored private var _cachedTurnsKey: String = ""
     @ObservationIgnored private var _cachedTurns: [ConversationTurn] = []
     @ObservationIgnored private var _cachedChaptersKey: String = ""
     @ObservationIgnored private var _cachedChapters: [ConversationChapter] = []
+
+    public struct MessageTimestampDecoration {
+        public let divider: String?
+        public let prevTimestamp: String?
+    }
+
+    @ObservationIgnored private var _cachedSubagentGroupingRev: UInt64 = .max
+    @ObservationIgnored private var _cachedSubagentGrouping: (groupByHeadId: [String: [SubagentItem]], absorbedIds: Set<String>) = ([:], [])
+    @ObservationIgnored private var _cachedSideQuestionsRev: UInt64 = .max
+    @ObservationIgnored private var _cachedSideQuestionsInput: [SideQuestionCardItem] = []
+    @ObservationIgnored private var _cachedSideQuestionsMap: [String: [SideQuestionCardItem]] = [:]
+    @ObservationIgnored private var _cachedTimestampDecorationsBySlice: [String: (key: String, map: [String: MessageTimestampDecoration])] = [:]
+
+    private static func computeStructuralSignature(for messages: [ChatMessage]) -> Int {
+        var hasher = Hasher()
+        hasher.combine(messages.count)
+        for msg in messages {
+            hasher.combine(msg.id)
+            hasher.combine(msg.effectiveStepIndex)
+            hasher.combine(msg.timestamp)
+            switch msg.sender {
+            case .user: hasher.combine(1)
+            case .agent: hasher.combine(2)
+            case .toolBatch: hasher.combine(3)
+            case .error: hasher.combine(4)
+            case .subagent:
+                hasher.combine(5)
+                hasher.combine(msg.subagent?.id)
+                hasher.combine(msg.subagent?.status)
+            case .workflow: hasher.combine(6)
+            case .stepPlan: hasher.combine(7)
+            case .answeredQuestion: hasher.combine(8)
+            }
+        }
+        return hasher.finalize()
+    }
+
+    func cachedConsecutiveSubagentGrouping() -> (groupByHeadId: [String: [SubagentItem]], absorbedIds: Set<String>) {
+        if _cachedSubagentGroupingRev == structuralMessagesRevision {
+            return _cachedSubagentGrouping
+        }
+        var groupByHeadId: [String: [SubagentItem]] = [:]
+        var absorbedIds: Set<String> = []
+        var i = 0
+        while i < messages.count {
+            if messages[i].sender == .subagent, let firstSub = messages[i].subagent {
+                var runSubs: [SubagentItem] = [firstSub]
+                var j = i + 1
+                while j < messages.count, messages[j].sender == .subagent, let nextSub = messages[j].subagent {
+                    runSubs.append(nextSub)
+                    j += 1
+                }
+                if runSubs.count >= 2 {
+                    groupByHeadId[messages[i].id] = runSubs
+                    for k in (i + 1)..<j {
+                        absorbedIds.insert(messages[k].id)
+                    }
+                }
+                i = j
+            } else {
+                i += 1
+            }
+        }
+        _cachedSubagentGroupingRev = structuralMessagesRevision
+        _cachedSubagentGrouping = (groupByHeadId, absorbedIds)
+        return _cachedSubagentGrouping
+    }
+
+    func cachedSideQuestionsByAnchorMessageId() -> [String: [SideQuestionCardItem]] {
+        guard !sideQuestions.isEmpty, !messages.isEmpty else { return [:] }
+        if _cachedSideQuestionsRev == structuralMessagesRevision && _cachedSideQuestionsInput == sideQuestions {
+            return _cachedSideQuestionsMap
+        }
+        let loadedIds = Set(messages.map(\.id))
+        let firstLoadedStep = messages.compactMap(\.effectiveStepIndex).min() ?? 0
+        var map: [String: [SideQuestionCardItem]] = [:]
+
+        for item in sideQuestions {
+            if let anchorId = item.anchorMessageId, !anchorId.isEmpty, loadedIds.contains(anchorId) {
+                map[anchorId, default: []].append(item)
+                continue
+            }
+            if let forkStep = item.forkStepIndex, forkStep >= firstLoadedStep {
+                if let match = messages.last(where: { msg in
+                    guard let si = msg.effectiveStepIndex else { return false }
+                    return si <= forkStep && (msg.isAgent || msg.isUser)
+                }) ?? messages.last(where: { ($0.effectiveStepIndex ?? Int.max) <= forkStep }) {
+                    map[match.id, default: []].append(item)
+                    continue
+                }
+            }
+            if item.forkStepIndex == nil, let lastId = messages.last?.id {
+                map[lastId, default: []].append(item)
+            }
+        }
+        _cachedSideQuestionsRev = structuralMessagesRevision
+        _cachedSideQuestionsInput = sideQuestions
+        _cachedSideQuestionsMap = map
+        return map
+    }
+
+    func cachedTimestampDecorations(for slice: [ChatMessage], sliceKey: String) -> [String: MessageTimestampDecoration] {
+        guard !slice.isEmpty else { return [:] }
+        let now = Date()
+        let dayBucket = Int(now.timeIntervalSince1970 / 3600.0)
+        let cacheKey = "\(structuralMessagesRevision)|\(slice.count)|\(slice.first?.id ?? "")|\(slice.last?.id ?? "")|\(dayBucket)"
+        if let hit = _cachedTimestampDecorationsBySlice[sliceKey], hit.key == cacheKey {
+            return hit.map
+        }
+        var map: [String: MessageTimestampDecoration] = [:]
+        map.reserveCapacity(slice.count)
+        var prevDate: Date? = nil
+        var prevISO: String? = nil
+        for msg in slice {
+            guard msg.isUser || msg.isAgent else { continue }
+            guard let date = MessageTimestampFormatter.parseDate(msg.timestamp) else { continue }
+            let divider = MessageTimestampFormatter.dividerLabel(for: date, previousDate: prevDate, now: now)
+            map[msg.id] = MessageTimestampDecoration(divider: divider, prevTimestamp: prevISO)
+            prevDate = date
+            prevISO = msg.timestamp
+        }
+        _cachedTimestampDecorationsBySlice[sliceKey] = (cacheKey, map)
+        return map
+    }
     @ObservationIgnored private var draftSaveTask: Task<Void, Never>? = nil
     @ObservationIgnored private var draftRestoreTask: Task<Void, Never>? = nil
     @ObservationIgnored private var draftMutationGeneration: UInt64 = 0
@@ -156,23 +300,34 @@ public final class ChatViewModel {
         return resolvedFirstId == msg.id
     }
 
-    public var turns: [ConversationTurn] {
-        // 读取 messages 与 turnOutline 以保留 Observation 依赖追踪，版本号本身不被观察
-        let currentMessages = messages
-        let currentOutline = turnOutline
+    private func syncTurnsCountIfNeeded() {
+        let count = computeCachedTurns().count
+        if turnsCount != count {
+            turnsCount = count
+        }
+    }
+
+    private func computeCachedTurns() -> [ConversationTurn] {
         let key = "\(messagesRevision)|\(turnOutlineRevision)|\(isRunning)|\(isAwaitingResponse)"
         if key == _cachedTurnsKey {
             return _cachedTurns
         }
         let built = ConversationTurnBuilder.buildTurns(
-            from: currentMessages,
-            outline: currentOutline.isEmpty ? nil : currentOutline,
+            from: messages,
+            outline: turnOutline.isEmpty ? nil : turnOutline,
             isRunning: isRunning,
             isAwaitingResponse: isAwaitingResponse
         )
         _cachedTurnsKey = key
         _cachedTurns = built
         return built
+    }
+
+    public var turns: [ConversationTurn] {
+        // 读取 messages 与 turnOutline 以保留 Observation 依赖追踪，版本号本身不被观察
+        _ = messages
+        _ = turnOutline
+        return computeCachedTurns()
     }
     
     /// 超长会话自动拆分的章节列表（合并 Antigravity 2.30.0 GetChapterTitles 语义标题）
@@ -197,6 +352,14 @@ public final class ChatViewModel {
     /// Oversized videos awaiting user confirmation to hardware-compress into MP4 before uploading.
     public var pendingOversizedVideos: [PendingOversizedVideo] = []
     @ObservationIgnored var fileUploadTasks: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored nonisolated(unsafe) var networkRoutingObserver: NSObjectProtocol?
+
+    deinit {
+        if let observer = networkRoutingObserver {
+            NotificationCenter.default.removeObserver(observer)
+            networkRoutingObserver = nil
+        }
+    }
     /// One-shot flag to select the first `[placeholder]` after inserting a workflow template.
     public var pendingSelectFirstPlaceholder: Bool = false
     /// UTF-16 lower bound for searching `[placeholder]` so appended templates don't jump back to pre-existing brackets.
@@ -312,6 +475,23 @@ public final class ChatViewModel {
         guard index < selectedImageData.count else { return }
         markDraftMutated()
         selectedImageData.remove(at: index)
+        if var updated = draftSession {
+            updated.draftImages = selectedImageData
+            updated.updatedAt = Date()
+            self.draftSession = updated
+            cacheManager.saveLocalDraftSession(updated)
+        }
+        saveCurrentDraft()
+        let key = draftKey
+        if !key.isEmpty && !isApplyingRemoteOrRestoringDraft {
+            RoamingDraftSyncManager.shared.noteLocalImagesChanged(localKey: key, images: selectedImageData)
+        }
+    }
+
+    public func replaceDraftImage(at index: Int, with data: Data) {
+        guard index >= 0, index < selectedImageData.count else { return }
+        markDraftMutated()
+        selectedImageData[index] = data
         if var updated = draftSession {
             updated.draftImages = selectedImageData
             updated.updatedAt = Date()
@@ -555,7 +735,14 @@ public final class ChatViewModel {
     /// 非空说明当前会话本身就是子代理，界面只读。
     public var parentConversationId: String? = nil
     public var subagentRole: String? = nil
+    public var subagentModel: String? = nil
     public var isSubagentSession: Bool { !(parentConversationId ?? "").isEmpty }
+    public var effectiveSubagentModel: String? {
+        if let m = subagentModel?.trimmingCharacters(in: .whitespacesAndNewlines), !m.isEmpty { return m }
+        if let m = contextMeter?.modelName?.trimmingCharacters(in: .whitespacesAndNewlines), !m.isEmpty { return m }
+        if let m = activeModelName?.trimmingCharacters(in: .whitespacesAndNewlines), !m.isEmpty { return m }
+        return nil
+    }
     public var isSending: Bool = false
     public var viewingMarkdownFile: MarkdownFileViewerData? = nil
     public var isDownloadingDocument: Bool = false
@@ -687,7 +874,7 @@ public final class ChatViewModel {
         case .ja: return "コミット"
         case .ko: return "커밋"
         case .ru: return "Коммит"
-        case .en, .tr, .vi, .ptBR, .es, .de: return "Commit"
+        case .en, .tr, .vi, .ptBR, .es, .de, .fr, .id, .th: return "Commit"
         }
     }()
     public var hasSessionChanges: Bool = false
@@ -1116,9 +1303,16 @@ public final class ChatViewModel {
     let activityManager: ActivityManager
     let cacheManager: CacheManager
     var lastResumeTime: Date = .distantPast
+    @ObservationIgnored private var activeLoadMessagesTask: Task<Void, Never>? = nil
+    @ObservationIgnored private var activeLoadMessagesCascadeId: String? = nil
+    @ObservationIgnored private var activeLoadMessagesIsPoll: Bool = false
+    @ObservationIgnored private var activeLoadMessagesStartedAt: TimeInterval = 0
+    @ObservationIgnored private var activeLoadMessagesSeq: UInt64 = 0
+    @ObservationIgnored private var pendingLoadMessagesFollowUp: (cascadeId: String, isPoll: Bool)? = nil
     @ObservationIgnored var lastConnectedRouteURL: String? = nil
     @ObservationIgnored var backgroundTaskId: UIBackgroundTaskIdentifier = .invalid
     @ObservationIgnored var backgroundDisconnectTask: Task<Void, Never>? = nil
+    @ObservationIgnored let streamFrameFence = StreamDisplayLinkFence()
     @ObservationIgnored var decodedStreamMediaCache: [String: (rawMedia: [String], decoded: [Data])] = [:]
     @ObservationIgnored var lastUserCancelledAt: Date = .distantPast
     @ObservationIgnored var currentTurnHadRemoteApproval: Bool = false
@@ -1546,6 +1740,73 @@ public final class ChatViewModel {
     @MainActor
     public func loadMessages(isBackgroundPoll: Bool = false) async {
         guard !cascadeId.isEmpty else { return }
+        let targetCascadeId = cascadeId
+        let coalesceWindowSec: TimeInterval = 0.35
+
+        while let existing = activeLoadMessagesTask, activeLoadMessagesCascadeId == targetCascadeId {
+            let elapsed = ProcessInfo.processInfo.systemUptime - activeLoadMessagesStartedAt
+            // Coalesce overlapping entry/activation fetches launched within a brief window
+            // when the in-flight request already satisfies our foreground/background priority.
+            if elapsed < coalesceWindowSec && (isBackgroundPoll || !activeLoadMessagesIsPoll) {
+                await existing.value
+                return
+            }
+            // Otherwise record a single trailing refresh so post-mutation or pull-to-refresh
+            // callers never settle for an older in-flight snapshot.
+            if let queued = pendingLoadMessagesFollowUp, queued.cascadeId == targetCascadeId {
+                pendingLoadMessagesFollowUp = (cascadeId: targetCascadeId, isPoll: queued.isPoll && isBackgroundPoll)
+            } else {
+                pendingLoadMessagesFollowUp = (cascadeId: targetCascadeId, isPoll: isBackgroundPoll)
+            }
+            let awaitedSeq = activeLoadMessagesSeq
+            await existing.value
+            guard !Task.isCancelled, cascadeId == targetCascadeId else { return }
+            // Defensive guard: never spin synchronously on an already-completed Task.value if the
+            // slot somehow still references `existing`.
+            if activeLoadMessagesSeq == awaitedSeq, activeLoadMessagesTask == existing {
+                activeLoadMessagesTask = nil
+                activeLoadMessagesCascadeId = nil
+                activeLoadMessagesStartedAt = 0
+                break
+            }
+        }
+
+        guard !Task.isCancelled, cascadeId == targetCascadeId else { return }
+        let effectiveIsPoll: Bool
+        if let queued = pendingLoadMessagesFollowUp, queued.cascadeId == targetCascadeId {
+            pendingLoadMessagesFollowUp = nil
+            effectiveIsPoll = queued.isPoll && isBackgroundPoll
+        } else {
+            effectiveIsPoll = isBackgroundPoll
+        }
+
+        activeLoadMessagesSeq &+= 1
+        let seq = activeLoadMessagesSeq
+        activeLoadMessagesCascadeId = targetCascadeId
+        activeLoadMessagesIsPoll = effectiveIsPoll
+        activeLoadMessagesStartedAt = ProcessInfo.processInfo.systemUptime
+        let task: Task<Void, Never> = Task { @MainActor [weak self] in
+            guard let self else { return }
+            // Clear the active slot *inside* `task` before it completes and wakes waiters.
+            // Swift Task completion wakes waiters in LIFO order, so clearing in the outer
+            // caller's defer lets a trailing waiter resume first and busy-spin on `existing.value`
+            // (which returns without suspending once completed), starving the MainActor into 0x8BADF00D.
+            defer {
+                if self.activeLoadMessagesSeq == seq {
+                    self.activeLoadMessagesTask = nil
+                    self.activeLoadMessagesCascadeId = nil
+                    self.activeLoadMessagesStartedAt = 0
+                }
+            }
+            await self.performLoadMessages(isBackgroundPoll: effectiveIsPoll)
+        }
+        activeLoadMessagesTask = task
+        await task.value
+    }
+
+    @MainActor
+    private func performLoadMessages(isBackgroundPoll: Bool) async {
+        guard !cascadeId.isEmpty else { return }
         if (self.workspaceName.isEmpty || self.workspaceName == "Chat") && !cascadeId.isEmpty {
             if let conv = cacheManager.loadConversations().first(where: { $0.id == cascadeId }),
                !conv.workspaceName.isEmpty, conv.workspaceName != "Chat" {
@@ -1705,6 +1966,9 @@ public final class ChatViewModel {
             }
             if let role = result.subagentRole {
                 self.subagentRole = role
+            }
+            if let model = result.subagentModel?.trimmingCharacters(in: .whitespacesAndNewlines), !model.isEmpty {
+                if self.subagentModel != model { self.subagentModel = model }
             }
             let incomingSuggestions = result.suggestedResponses ?? []
             if self.suggestedResponses != incomingSuggestions {

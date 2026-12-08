@@ -1,9 +1,14 @@
 package proxy
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"html"
 	"io"
 	"net/http"
 	"net/http/httputil"
@@ -24,9 +29,17 @@ import (
 var validBranchNameRe = regexp.MustCompile(`^[A-Za-z0-9._/\-]+$`)
 
 type cachedSidecarTarget struct {
-	id  string
-	url *url.URL
+	id    string
+	url   *url.URL
+	ports []int
 }
+
+var (
+	reSidecarHTMLRootAttr    = regexp.MustCompile(`(?i)\b(src|href|action)(\s*=\s*)(["'])(/[^"']*)(["'])`)
+	reSidecarHTMLHeadOpen    = regexp.MustCompile(`(?i)<head\b[^>]*>`)
+	reSidecarHTMLHeadTagStop = regexp.MustCompile(`(?i)<(?:script|link|style|/head)\b`)
+	reSidecarHTMLMetaCharset = regexp.MustCompile(`(?is)<meta\b[^>]*(?:\bcharset\s*=|\bhttp-equiv\s*=\s*["']?content-type["']?)[^>]*>`)
+)
 
 var (
 	sidecarUICacheMu   sync.RWMutex
@@ -61,7 +74,7 @@ func (p *Proxy) HandleMcpManage(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if status != http.StatusOK {
-			writeRPCError(w, status, extractConnectErrorMessage(body, i18n.T11For(uiLang, "获取 MCP 状态失败", "取得 MCP 狀態失敗", "Failed to fetch MCP server states", "MCP 状態の取得に失敗しました", "MCP sunucu durumları alınamadı", "Không thể lấy trạng thái máy chủ MCP", "MCP 서버 상태를 가져오지 못했습니다", "Falha ao obter estados dos servidores MCP", "Не удалось получить состояние серверов MCP", "No se pudo obtener el estado de los servidores MCP", "MCP-Serverstatus konnte nicht abgerufen werden")))
+			writeRPCError(w, status, extractConnectErrorMessage(body, i18n.T14For(uiLang, "获取 MCP 状态失败", "取得 MCP 狀態失敗", "Failed to fetch MCP server states", "MCP 状態の取得に失敗しました", "MCP sunucu durumları alınamadı", "Không thể lấy trạng thái máy chủ MCP", "MCP 서버 상태를 가져오지 못했습니다", "Falha ao obter estados dos servidores MCP", "Не удалось получить состояние серверов MCP", "No se pudo obtener el estado de los servidores MCP", "MCP-Serverstatus konnte nicht abgerufen werden", "Impossible de récupérer l'état des serveurs MCP", "Gagal mengambil status server MCP", "ไม่สามารถดึงสถานะเซิร์ฟเวอร์ MCP ได้")))
 			return
 		}
 		var up struct {
@@ -69,7 +82,7 @@ func (p *Proxy) HandleMcpManage(w http.ResponseWriter, r *http.Request) {
 			IsLoading bool              `json:"isLoading"`
 		}
 		if err := json.Unmarshal(body, &up); err != nil {
-			writeRPCError(w, http.StatusBadGateway, i18n.T11For(uiLang, "解析 MCP 状态响应失败", "解析 MCP 狀態回應失敗", "Failed to parse MCP server states", "MCP 状態レスポンスの解析に失敗しました", "MCP sunucu durumları ayrıştırılamadı", "Không thể phân tích phản hồi trạng thái MCP", "MCP 서버 상태 응답을 구문 분석하지 못했습니다", "Falha ao analisar os estados dos servidores MCP", "Не удалось разобрать ответ о состоянии серверов MCP", "No se pudo analizar la respuesta de estado de los servidores MCP", "MCP-Serverstatus-Antwort konnte nicht verarbeitet werden"))
+			writeRPCError(w, http.StatusBadGateway, i18n.T14For(uiLang, "解析 MCP 状态响应失败", "解析 MCP 狀態回應失敗", "Failed to parse MCP server states", "MCP 状態レスポンスの解析に失敗しました", "MCP sunucu durumları ayrıştırılamadı", "Không thể phân tích phản hồi trạng thái MCP", "MCP 서버 상태 응답을 구문 분석하지 못했습니다", "Falha ao analisar os estados dos servidores MCP", "Не удалось разобрать ответ о состоянии серверов MCP", "No se pudo analizar la respuesta de estado de los servidores MCP", "MCP-Serverstatus-Antwort konnte nicht verarbeitet werden", "Impossible d'analyser l'état des serveurs MCP", "Gagal mengurai status server MCP", "ไม่สามารถแยกวิเคราะห์สถานะเซิร์ฟเวอร์ MCP ได้"))
 			return
 		}
 		if up.States == nil {
@@ -134,11 +147,11 @@ func (p *Proxy) HandleMcpManage(w http.ResponseWriter, r *http.Request) {
 			Enabled    bool   `json:"enabled"`
 		}
 		if err := json.NewDecoder(io.LimitReader(r.Body, 64*1024)).Decode(&req); err != nil {
-			writeRPCError(w, http.StatusBadRequest, i18n.T11For(uiLang, "无效的请求体", "無效的請求內容", "Invalid request body", "リクエストボディが無効です", "Geçersiz istek gövdesi", "Nội dung yêu cầu không hợp lệ", "유효하지 않은 요청 본문입니다", "Corpo da solicitação inválido", "Некорректное тело запроса", "Cuerpo de la solicitud no válido", "Ungültiger Anfragetext"))
+			writeRPCError(w, http.StatusBadRequest, i18n.T14For(uiLang, "无效的请求体", "無效的請求內容", "Invalid request body", "リクエストボディが無効です", "Geçersiz istek gövdesi", "Nội dung yêu cầu không hợp lệ", "유효하지 않은 요청 본문입니다", "Corpo da solicitação inválido", "Некорректное тело запроса", "Cuerpo de la solicitud no válido", "Ungültiger Anfragetext", "Corps de requête invalide", "Isi permintaan tidak valid", "เนื้อหาคำขอไม่ถูกต้อง"))
 			return
 		}
 		if strings.TrimSpace(req.ServerName) == "" {
-			writeRPCError(w, http.StatusBadRequest, i18n.T11For(uiLang, "缺少 serverName", "缺少 serverName", "Missing serverName", "serverName が指定されていません", "serverName eksik", "Thiếu serverName", "serverName이 누락되었습니다", "serverName ausente", "Отсутствует serverName", "Falta serverName", "serverName fehlt"))
+			writeRPCError(w, http.StatusBadRequest, i18n.T14For(uiLang, "缺少 serverName", "缺少 serverName", "Missing serverName", "serverName が指定されていません", "serverName eksik", "Thiếu serverName", "serverName이 누락되었습니다", "serverName ausente", "Отсутствует serverName", "Falta serverName", "serverName fehlt", "serverName manquant", "serverName tidak ada", "ขาด serverName"))
 			return
 		}
 		body, status, err := p.callUpstreamRPC(ctx, "ToggleMcpServer", map[string]interface{}{
@@ -150,9 +163,9 @@ func (p *Proxy) HandleMcpManage(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if status != http.StatusOK {
-			errMsg := extractConnectErrorMessage(body, i18n.T11For(uiLang, "切换 MCP 服务状态失败", "切換 MCP 服務狀態失敗", "Failed to toggle MCP server", "MCP サーバーの切り替えに失敗しました", "MCP sunucusu değiştirilemedi", "Không thể bật/tắt máy chủ MCP", "MCP 서버 전환에 실패했습니다", "Falha ao alternar servidor MCP", "Не удалось переключить состояние сервера MCP", "No se pudo cambiar el estado del servidor MCP", "MCP-Serverstatus konnte nicht umgeschaltet werden"))
+			errMsg := extractConnectErrorMessage(body, i18n.T14For(uiLang, "切换 MCP 服务状态失败", "切換 MCP 服務狀態失敗", "Failed to toggle MCP server", "MCP サーバーの切り替えに失敗しました", "MCP sunucusu değiştirilemedi", "Không thể bật/tắt máy chủ MCP", "MCP 서버 전환에 실패했습니다", "Falha ao alternar servidor MCP", "Не удалось переключить состояние сервера MCP", "No se pudo cambiar el estado del servidor MCP", "MCP-Serverstatus konnte nicht umgeschaltet werden", "Impossible de changer l'état du serveur MCP", "Gagal mengubah status server MCP", "ไม่สามารถสลับสถานะเซิร์ฟเวอร์ MCP ได้"))
 			if strings.Contains(strings.ToLower(errMsg), "not found in config") {
-				errMsg = i18n.T11For(
+				errMsg = i18n.T14For(
 					uiLang,
 					"该 MCP 由插件托管，请前往「插件」标签页管理对应插件",
 					"此 MCP 由外掛託管，請前往「外掛」分頁管理對應外掛",
@@ -164,7 +177,10 @@ func (p *Proxy) HandleMcpManage(w http.ResponseWriter, r *http.Request) {
 					"Este servidor MCP é gerenciado por um plugin. Gerencie-o na aba Plugins.",
 					"Этот MCP-сервер управляется плагином. Управляйте им на вкладке «Плагины».",
 					"Este servidor MCP está gestionado por un plugin. Adminístralo en la pestaña Plugins.",
-					"Dieser MCP-Server wird von einem Plugin verwaltet. Verwalten Sie ihn im Tab „Plugins“.",
+					"Dieser MCP-Server wird von einem Plugin verwaltet. Verwalte ihn im Tab „Plugins“.",
+					"Ce serveur MCP est géré par un plugin. Gérez-le dans l'onglet Plugins.",
+					"Server MCP ini dikelola oleh plugin. Kelola di tab Plugin.",
+					"เซิร์ฟเวอร์ MCP นี้จัดการโดยปลั๊กอิน กรุณาจัดการที่แท็บปลั๊กอิน",
 				)
 			}
 			writeRPCError(w, status, errMsg)
@@ -182,7 +198,7 @@ func (p *Proxy) HandleMcpManage(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if status != http.StatusOK {
-			writeRPCError(w, status, extractConnectErrorMessage(body, i18n.T11For(uiLang, "刷新 MCP 服务失败", "重新整理 MCP 服務失敗", "Failed to refresh MCP servers", "MCP サーバーの更新に失敗しました", "MCP sunucuları yenilenemedi", "Làm mới máy chủ MCP thất bại", "MCP 서버 새로고침에 실패했습니다", "Falha ao atualizar servidores MCP", "Не удалось обновить серверы MCP", "No se pudieron actualizar los servidores MCP", "MCP-Server konnten nicht aktualisiert werden")))
+			writeRPCError(w, status, extractConnectErrorMessage(body, i18n.T14For(uiLang, "刷新 MCP 服务失败", "重新整理 MCP 服務失敗", "Failed to refresh MCP servers", "MCP サーバーの更新に失敗しました", "MCP sunucuları yenilenemedi", "Làm mới máy chủ MCP thất bại", "MCP 서버 새로고침에 실패했습니다", "Falha ao atualizar servidores MCP", "Не удалось обновить серверы MCP", "No se pudieron actualizar los servidores MCP", "MCP-Server konnten nicht aktualisiert werden", "Impossible d'actualiser les serveurs MCP", "Gagal menyegarkan server MCP", "ไม่สามารถรีเฟรชเซิร์ฟเวอร์ MCP ได้")))
 			return
 		}
 		writeJSONStatus(w, http.StatusOK, map[string]interface{}{"ok": true})
@@ -796,11 +812,44 @@ func (p *Proxy) HandleMcpApp(w http.ResponseWriter, r *http.Request) {
 }
 
 // HandleSidecarUI reverse-proxies /gateway/sidecar-ui/<sidecarID>/* to the local sidecar web UI port.
-// Supports both standalone sidecars ("my-sidecar") and namespaced plugin sidecars ("<plugin>/<folder>").
+// Supports standalone sidecars ("my-sidecar"), namespaced plugin sidecars ("<plugin>/<folder>"),
+// and port-based canonical redirects ("_port/<port>/*") used by the Desktop Workbench iframe shim.
 func (p *Proxy) HandleSidecarUI(w http.ResponseWriter, r *http.Request) {
 	trimmed := strings.TrimPrefix(r.URL.Path, "/gateway/sidecar-ui/")
 	if strings.TrimSpace(trimmed) == "" {
 		http.Error(w, "Missing sidecar ID", http.StatusBadRequest)
+		return
+	}
+
+	// Support /gateway/sidecar-ui/_port/<port>[/<rest>] by resolving strictly against running
+	// Antigravity sidecar ports from GetSidecars (never arbitrary loopback ports) and issuing a
+	// canonical 307 redirect to /gateway/sidecar-ui/<sidecarID>/<rest>.
+	cleanTrimmed := strings.TrimLeft(trimmed, "/")
+	if strings.HasPrefix(cleanTrimmed, "_port/") {
+		portRest := strings.TrimPrefix(cleanTrimmed, "_port/")
+		portStr := portRest
+		restPath := ""
+		if idx := strings.IndexByte(portRest, '/'); idx >= 0 {
+			portStr = portRest[:idx]
+			restPath = portRest[idx+1:]
+		}
+		targetPort, err := strconv.Atoi(portStr)
+		if err != nil || targetPort < 1 || targetPort > 65535 {
+			http.Error(w, "Invalid sidecar port", http.StatusBadRequest)
+			return
+		}
+		matchedID := p.resolveSidecarIDByPort(r.Context(), targetPort)
+		if matchedID == "" {
+			http.Error(w, "Sidecar web UI not running or not found", http.StatusBadGateway)
+			return
+		}
+		q := r.URL.Query()
+		stripSidecarSensitiveQueryParams(q)
+		redirURL := &url.URL{
+			Path:     "/gateway/sidecar-ui/" + matchedID + "/" + restPath,
+			RawQuery: q.Encode(),
+		}
+		http.Redirect(w, r, redirURL.RequestURI(), http.StatusTemporaryRedirect)
 		return
 	}
 
@@ -814,7 +863,7 @@ func (p *Proxy) HandleSidecarUI(w http.ResponseWriter, r *http.Request) {
 	// on GET/HEAD so relative assets like <script src="app.js"> resolve inside the sidecar root.
 	if rest == "" && !hasTrailingSlash && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
 		q := r.URL.Query()
-		q.Del("ticket")
+		stripSidecarSensitiveQueryParams(q)
 		redir := r.URL.Path + "/"
 		if encoded := q.Encode(); encoded != "" {
 			redir += "?" + encoded
@@ -828,18 +877,50 @@ func (p *Proxy) HandleSidecarUI(w http.ResponseWriter, r *http.Request) {
 		subPath = "/" + rest
 	}
 
-	rp := httputil.NewSingleHostReverseProxy(targetBase)
+	// Separate trusted upstream query params (e.g. Antigravity's sidecar-proxy ?token=...) from
+	// targetBase before constructing the reverse proxy so stripping client-supplied sensitive
+	// gateway params never strips the upstream sidecar's own auth token.
+	upstreamQuery := targetBase.Query()
+	proxyTarget := *targetBase
+	proxyTarget.RawQuery = ""
+	basePrefix := "/gateway/sidecar-ui/" + matchedID
+
+	rp := httputil.NewSingleHostReverseProxy(&proxyTarget)
+	rp.FlushInterval = -1
 	origDirector := rp.Director
 	rp.Director = func(req *http.Request) {
+		clientQuery := req.URL.Query()
+		stripSidecarSensitiveQueryParams(clientQuery)
+		for k, vals := range upstreamQuery {
+			clientQuery.Del(k)
+			for _, v := range vals {
+				clientQuery.Add(k, v)
+			}
+		}
+
 		origDirector(req)
 		req.URL.Path = subPath
 		req.URL.RawPath = ""
-		if req.URL.RawQuery != "" {
-			q := req.URL.Query()
-			if q.Has("ticket") {
-				q.Del("ticket")
-				req.URL.RawQuery = q.Encode()
+		req.URL.RawQuery = clientQuery.Encode()
+
+		// Strip gateway auth, proxy auth, CSRF, and internal gateway headers before forwarding to sidecar.
+		req.Header.Del("Authorization")
+		req.Header.Del("Proxy-Authorization")
+		req.Header.Del("X-Mgy-Hub-Token")
+		req.Header.Del("X-Mgy-Hub-Forwarded")
+		req.Header.Del("X-Mgy-E2EE-Device")
+		req.Header.Del("X-Codeium-Csrf-Token")
+		for k := range req.Header {
+			lk := strings.ToLower(k)
+			if strings.HasPrefix(lk, "x-mgy-") || strings.HasPrefix(lk, "x-antigravity-") {
+				req.Header.Del(k)
 			}
+		}
+		// Forward Antigravity's authoritative upstream sidecar token in X-Sidecar-Token so sidecars
+		// expecting preload.js's secureFetch header keep working without exposing the token in
+		// browser URLs or letting a client spoof/clobber it with a stale header.
+		if upstreamTok := upstreamQuery.Get("token"); upstreamTok != "" {
+			req.Header.Set("X-Sidecar-Token", upstreamTok)
 		}
 		// Strip gateway auth & upstream CSRF cookies before forwarding to local sidecar process.
 		if cookies := req.Cookies(); len(cookies) > 0 {
@@ -853,7 +934,73 @@ func (p *Proxy) HandleSidecarUI(w http.ResponseWriter, r *http.Request) {
 				req.AddCookie(c)
 			}
 		}
-		req.Host = targetBase.Host
+		// Rewrite browser Origin/Referer to the local sidecar origin (gateway AuthMiddleware has
+		// already enforced same-origin CSRF checks) so loopback-strict sidecars accept remote requests.
+		upstreamOrigin := proxyTarget.Scheme + "://" + proxyTarget.Host
+		if req.Header.Get("Origin") != "" {
+			req.Header.Set("Origin", upstreamOrigin)
+		}
+		if req.Header.Get("Referer") != "" {
+			req.Header.Set("Referer", upstreamOrigin+subPath)
+		}
+		// Negotiate gzip/identity so HTML responses can be safely rewritten without encountering
+		// unsupported encodings such as Brotli (br) or zstd, while keeping SSE streams uncompressed
+		// so upstream compression middleware cannot buffer incremental event-stream chunks.
+		if strings.Contains(strings.ToLower(req.Header.Get("Accept")), "text/event-stream") ||
+			strings.EqualFold(strings.TrimSpace(req.Header.Get("Accept-Encoding")), "identity") {
+			req.Header.Set("Accept-Encoding", "identity")
+		} else if ae := req.Header.Get("Accept-Encoding"); ae != "" {
+			if strings.Contains(strings.ToLower(ae), "gzip") {
+				req.Header.Set("Accept-Encoding", "gzip")
+			} else {
+				req.Header.Del("Accept-Encoding")
+			}
+		}
+		req.Host = proxyTarget.Host
+	}
+	rp.ModifyResponse = func(resp *http.Response) error {
+		resp.Header.Del("Set-Cookie")
+		resp.Header.Del("Service-Worker-Allowed")
+		resp.Header.Del("Access-Control-Allow-Origin")
+		resp.Header.Del("Access-Control-Allow-Credentials")
+		resp.Header.Del("X-Antigravity-Cloud-URL")
+		resp.Header.Del("X-Antigravity-Lan-URL")
+		// Remove upstream X-Frame-Options so SecurityHeadersMiddleware's SAMEORIGIN wins.
+		resp.Header.Del("X-Frame-Options")
+
+		if loc := resp.Header.Get("Location"); strings.HasPrefix(loc, "/") &&
+			!strings.HasPrefix(loc, "//") && !strings.HasPrefix(loc, "/gateway/sidecar-ui/") {
+			resp.Header.Set("Location", basePrefix+loc)
+		}
+
+		var injectedShimHash string
+		if (resp.Request == nil || resp.Request.Method != http.MethodHead) &&
+			resp.StatusCode >= 200 && resp.StatusCode < 300 &&
+			resp.StatusCode != http.StatusNoContent && resp.StatusCode != http.StatusResetContent &&
+			strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "text/html") {
+			injectedShimHash = rewriteSidecarHTMLResponse(resp, basePrefix)
+		}
+
+		// Preserve all non-framing upstream CSP restrictions (sandbox, script-src, connect-src, etc.)
+		// while adapting only frame-ancestors to 'self' and allowing our exact injected shim hash
+		// when the upstream policy restricts inline scripts.
+		if upstreamCSPs := resp.Header.Values("Content-Security-Policy"); len(upstreamCSPs) > 0 {
+			resp.Header.Del("Content-Security-Policy")
+			for _, rawCSP := range upstreamCSPs {
+				if adapted := adaptUpstreamSidecarCSP(rawCSP, injectedShimHash); adapted != "" {
+					resp.Header.Add("Content-Security-Policy", adapted)
+				}
+			}
+		}
+		if reportCSPs := resp.Header.Values("Content-Security-Policy-Report-Only"); len(reportCSPs) > 0 {
+			resp.Header.Del("Content-Security-Policy-Report-Only")
+			for _, rawCSP := range reportCSPs {
+				if adapted := adaptUpstreamSidecarCSP(rawCSP, injectedShimHash); adapted != "" {
+					resp.Header.Add("Content-Security-Policy-Report-Only", adapted)
+				}
+			}
+		}
+		return nil
 	}
 	rp.ErrorHandler = func(rw http.ResponseWriter, _ *http.Request, _ error) {
 		invalidateSidecarUICache()
@@ -862,80 +1009,342 @@ func (p *Proxy) HandleSidecarUI(w http.ResponseWriter, r *http.Request) {
 	rp.ServeHTTP(w, r)
 }
 
-func (p *Proxy) resolveSidecarUITarget(ctx context.Context, trimmedPath string) (target *url.URL, matchedID string, rest string, hasTrailingSlash bool) {
+// adaptUpstreamSidecarCSP preserves all upstream CSP directives unrelated to framing (such as
+// sandbox, script-src, script-src-elem, connect-src, object-src) while replacing frame-ancestors
+// with 'self' so the page can be embedded inside the same-origin Multigravity workbench.
+// Supports comma-separated multi-policy CSP headers. When shimHash is non-empty and a policy
+// restricts inline scripts via script-src/script-src-elem/default-src (including when 'unsafe-inline'
+// is shadowed by nonces/hashes/'strict-dynamic'), it appends only the exact SHA-256 hash of the
+// injected runtime subpath shim rather than relaxing script execution policy.
+func adaptUpstreamSidecarCSP(rawCSP, shimHash string) string {
+	rawPolicies := strings.Split(rawCSP, ",")
+	adaptedPolicies := make([]string, 0, len(rawPolicies))
+	for _, rawPolicy := range rawPolicies {
+		if adapted := adaptSingleSidecarCSPPolicy(rawPolicy, shimHash); adapted != "" {
+			adaptedPolicies = append(adaptedPolicies, adapted)
+		}
+	}
+	return strings.Join(adaptedPolicies, ", ")
+}
+
+func appendCSPShimHash(directiveName string, tokens []string, shimHash string) string {
+	filtered := make([]string, 0, len(tokens)+1)
+	for _, v := range tokens {
+		if !strings.EqualFold(v, "'none'") {
+			filtered = append(filtered, v)
+		}
+	}
+	filtered = append(filtered, "'"+shimHash+"'")
+	return directiveName + " " + strings.Join(filtered, " ")
+}
+
+func adaptSingleSidecarCSPPolicy(rawPolicy, shimHash string) string {
+	parts := strings.Split(rawPolicy, ";")
+	out := make([]string, 0, len(parts)+1)
+	hasScriptSrc := false
+	hasDefaultSrc := false
+	for _, part := range parts {
+		d := strings.TrimSpace(part)
+		if d == "" {
+			continue
+		}
+		fields := strings.Fields(d)
+		if len(fields) == 0 {
+			continue
+		}
+		name := strings.ToLower(fields[0])
+		if name == "frame-ancestors" {
+			out = append(out, "frame-ancestors 'self'")
+			continue
+		}
+		if name == "script-src" || name == "script-src-elem" {
+			if name == "script-src" {
+				hasScriptSrc = true
+			}
+			if shimHash != "" && !cspDirectiveAllowsUnsafeInline(fields[1:]) {
+				d = appendCSPShimHash(fields[0], fields[1:], shimHash)
+			}
+		} else if name == "default-src" {
+			hasDefaultSrc = true
+		}
+		out = append(out, d)
+	}
+	if shimHash != "" && !hasScriptSrc && hasDefaultSrc {
+		// Derive script-src from default-src plus the exact shim hash only when default-src blocks inline scripts.
+		for _, part := range parts {
+			fields := strings.Fields(strings.TrimSpace(part))
+			if len(fields) > 0 && strings.ToLower(fields[0]) == "default-src" {
+				if !cspDirectiveAllowsUnsafeInline(fields[1:]) {
+					out = append(out, appendCSPShimHash("script-src", fields[1:], shimHash))
+				}
+				break
+			}
+		}
+	}
+	return strings.Join(out, "; ")
+}
+
+// cspDirectiveAllowsUnsafeInline reports whether a CSP script directive effectively allows
+// unhashed inline <script> execution. Per CSP2/CSP3, 'unsafe-inline' is ignored whenever any
+// nonce, hash, or 'strict-dynamic' source expression is present in the same directive.
+func cspDirectiveAllowsUnsafeInline(tokens []string) bool {
+	hasUnsafeInline := false
+	for _, tok := range tokens {
+		lt := strings.ToLower(tok)
+		if lt == "'unsafe-inline'" {
+			hasUnsafeInline = true
+			continue
+		}
+		if lt == "'strict-dynamic'" ||
+			strings.HasPrefix(lt, "'nonce-") ||
+			strings.HasPrefix(lt, "'sha256-") ||
+			strings.HasPrefix(lt, "'sha384-") ||
+			strings.HasPrefix(lt, "'sha512-") {
+			return false
+		}
+	}
+	return hasUnsafeInline
+}
+
+type readCloserChain struct {
+	io.Reader
+	io.Closer
+}
+
+// rewriteSidecarHTMLResponse adapts root-absolute asset attributes and runtime fetch/XHR/EventSource/
+// WebSocket calls inside proxied sidecar HTML so plugins expecting their own loopback origin work
+// transparently when mounted under /gateway/sidecar-ui/<sidecarID>/.
+// Returns the "sha256-..." CSP hash of the injected inline shim when rewriting occurred, or "".
+func rewriteSidecarHTMLResponse(resp *http.Response, basePrefix string) string {
+	if resp == nil || resp.Body == nil {
+		return ""
+	}
+	enc := strings.ToLower(strings.TrimSpace(resp.Header.Get("Content-Encoding")))
+	if enc != "" && enc != "identity" && enc != "gzip" {
+		// Pass unsupported encodings (e.g. br, zstd, deflate) through completely untouched.
+		return ""
+	}
+
+	const maxRewriteBytes = 4 << 20
+	origBody := resp.Body
+	raw, err := io.ReadAll(io.LimitReader(origBody, maxRewriteBytes+1))
+	if err != nil {
+		resp.Body = readCloserChain{
+			Reader: io.MultiReader(bytes.NewReader(raw), origBody),
+			Closer: origBody,
+		}
+		return ""
+	}
+	if len(raw) > maxRewriteBytes {
+		// Preserve the entire unread stream without truncation when exceeding the rewrite cap.
+		resp.Body = readCloserChain{
+			Reader: io.MultiReader(bytes.NewReader(raw), origBody),
+			Closer: origBody,
+		}
+		return ""
+	}
+	_ = origBody.Close()
+
+	wasGzip := enc == "gzip"
+	htmlBytes := raw
+	if wasGzip {
+		gr, gErr := gzip.NewReader(bytes.NewReader(raw))
+		if gErr != nil {
+			resp.Body = io.NopCloser(bytes.NewReader(raw))
+			return ""
+		}
+		unpacked, uErr := io.ReadAll(io.LimitReader(gr, maxRewriteBytes+1))
+		_ = gr.Close()
+		if uErr != nil || len(unpacked) > maxRewriteBytes {
+			resp.Body = io.NopCloser(bytes.NewReader(raw))
+			return ""
+		}
+		htmlBytes = unpacked
+	}
+
+	htmlStr := string(htmlBytes)
+	escapedBasePrefix := html.EscapeString(basePrefix)
+	htmlStr = reSidecarHTMLRootAttr.ReplaceAllStringFunc(htmlStr, func(m string) string {
+		sub := reSidecarHTMLRootAttr.FindStringSubmatch(m)
+		if len(sub) != 6 || sub[3] != sub[5] {
+			return m
+		}
+		pathVal := sub[4]
+		if strings.HasPrefix(pathVal, "//") || strings.HasPrefix(pathVal, "/gateway/sidecar-ui/") {
+			return m
+		}
+		return sub[1] + sub[2] + sub[3] + escapedBasePrefix + pathVal + sub[5]
+	})
+
+	quotedPrefixBytes, err := json.Marshal(basePrefix)
+	quotedPrefix := string(quotedPrefixBytes)
+	if err != nil {
+		quotedPrefix = strconv.Quote(basePrefix)
+	}
+	shimCode := `(function(){var P=` + quotedPrefix + `;function isAbsOrProtoRel(u){return /^(?:https?:)?\/\//i.test(u);}function isSamePath(u){return typeof u==="string"&&u.indexOf("/")===0&&u.indexOf("//")!==0;}function vBase(){var lp=location.pathname||"/";var vp="/";if(lp===P||lp.indexOf(P+"/")===0)vp=lp.slice(P.length)||"/";return "https://sidecar.invalid"+vp+(location.search||"");}function rw(u){if(typeof u!=="string")return u;if(isSamePath(u)){if(u.indexOf("/gateway/sidecar-ui/")===0)return u;try{var rp=new URL(u,"https://sidecar.invalid");return P+rp.pathname+rp.search+rp.hash;}catch(_){return P+u;}}try{var p=new URL(u,location.href);if(p.protocol!=="http:"&&p.protocol!=="https:")return u;if(p.origin===location.origin){if(!isAbsOrProtoRel(u.trim())){var vp=new URL(u,vBase());return P+vp.pathname+vp.search+vp.hash;}if(p.pathname.indexOf("/")===0&&p.pathname.indexOf("/gateway/sidecar-ui/")!==0)return P+p.pathname+p.search+p.hash;return p.pathname+p.search+p.hash;}}catch(_){}return u;}function rwWs(u){var s=String(u);try{var p=new URL(s,location.href);if(p.protocol==="http:")p.protocol="ws:";else if(p.protocol==="https:")p.protocol="wss:";if((p.protocol==="ws:"||p.protocol==="wss:")&&p.host===location.host){var path;if(!/^(?:(?:wss?|https?):)?\/\//i.test(s.trim())&&!isSamePath(s)){var vp=new URL(s,vBase());path=P+vp.pathname;}else if(p.pathname.indexOf("/gateway/sidecar-ui/")===0){path=p.pathname;}else{path=P+(p.pathname.indexOf("/")===0?p.pathname:"/"+p.pathname);}return {url:p.protocol+"//"+p.host+path+p.search+p.hash,sameHost:true};}return {url:p.href,sameHost:false};}catch(_){return {url:s,sameHost:false};}}function e2eeParent(){try{if(window.parent&&window.parent!==window&&window.parent.__MGY_E2EE__&&typeof window.parent.__MGY_E2EE__.isRelayOrigin==="function"&&window.parent.__MGY_E2EE__.isRelayOrigin())return window.parent;}catch(_){}return null;}function normHeaders(h){var o={},km={};function add(k,v){var ks=String(k),vs=String(v),lk=ks.toLowerCase();if(Object.prototype.hasOwnProperty.call(km,lk)){o[km[lk]]=o[km[lk]]+", "+vs;}else{km[lk]=ks;o[ks]=vs;}}if(!h)return o;if(Array.isArray(h)){for(var j=0;j<h.length;j++){if(h[j]&&h[j].length>=2)add(h[j][0],h[j][1]);}return o;}try{if(typeof Headers!=="undefined"&&h instanceof Headers){h.forEach(function(v,k){add(k,v);});return o;}}catch(_){}if(typeof h==="object"){for(var k in h){if(Object.prototype.hasOwnProperty.call(h,k))add(k,h[k]);}}return o;}function isEventStreamAccept(h){if(!h||typeof h!=="object")return false;for(var k in h){if(Object.prototype.hasOwnProperty.call(h,k)&&k.toLowerCase()==="accept"){if(String(h[k]||"").toLowerCase().indexOf("text/event-stream")>=0)return true;}}return false;}if(typeof window.fetch==="function"){var bf=window.fetch.bind(window);window.fetch=function(i,n){var isReq=!!(i&&typeof Request!=="undefined"&&i instanceof Request);var raw=typeof i==="string"?i:(isReq?i.url:(i&&typeof i.href==="string"?i.href:String(i)));var url=rw(raw);var ep=e2eeParent();if(ep&&typeof ep.fetch==="function"&&isSamePath(url)){var opts=Object.assign({},n||{});if(isReq){if(!opts.method&&i.method)opts.method=i.method;if(!opts.headers&&i.headers)opts.headers=normHeaders(i.headers);else if(opts.headers)opts.headers=normHeaders(opts.headers);if(opts.signal===undefined&&i.signal)opts.signal=i.signal;var effM=String(opts.method||"GET").toUpperCase();if(opts.body===undefined&&effM!=="GET"&&effM!=="HEAD"){return i.clone().arrayBuffer().then(function(buf){opts.body=new Uint8Array(buf);return ep.fetch(url,opts);});}}else if(opts.headers){opts.headers=normHeaders(opts.headers);}var effM2=String(opts.method||"GET").toUpperCase();if(effM2==="GET"&&url.indexOf("/gateway/sidecar-ui/")===0&&isEventStreamAccept(opts.headers)&&ep.__MGY_E2EE__&&typeof ep.__MGY_E2EE__.fetchSidecarStream==="function"){return ep.__MGY_E2EE__.fetchSidecarStream(url,opts,window);}return ep.fetch(url,opts);}if(typeof i==="string"){i=url;}else if(isReq&&url!==i.url){i=new Request(url,i);}else if(!isReq&&i&&typeof i.href==="string"&&url!==raw){i=url;}return bf(i,n);};}if(typeof XMLHttpRequest!=="undefined"){var XP=XMLHttpRequest.prototype,bo=XP.open,bs=XP.send,ba=XP.abort,bsh=XP.setRequestHeader,bgh=XP.getResponseHeader,bgah=XP.getAllResponseHeaders;var roProps=["readyState","status","statusText","responseURL","response","responseText"];XP.open=function(m,u,asyncFlag){for(var idx=0;idx<roProps.length;idx++){try{delete this[roProps[idx]];}catch(_){}}var a=Array.prototype.slice.call(arguments);var rawU=typeof u==="string"?u:(u&&typeof u.href==="string"?u.href:null);var nu=rawU!==null?rw(rawU):u;if(rawU!==null)a[1]=nu;this.__mgyXhr={method:String(m||"GET").toUpperCase(),url:String(nu||""),async:asyncFlag!==false,headers:{},headerKeys:{},respHeaders:null,ac:null,inFlight:false,aborted:false};return bo.apply(this,a);};XP.abort=function(){var meta=this.__mgyXhr;if(meta&&meta.inFlight){meta.aborted=true;meta.inFlight=false;if(meta.ac){try{meta.ac.abort();}catch(_){}meta.ac=null;}else{var xhr=this;try{Object.defineProperty(xhr,"readyState",{configurable:true,get:function(){return 4;}});}catch(_){}var fireA=function(evName){try{xhr.dispatchEvent(new Event(evName));}catch(_){var fn=xhr["on"+evName];if(typeof fn==="function"){try{fn.call(xhr,new Event(evName));}catch(_){}}}};fireA("readystatechange");fireA("abort");fireA("loadend");}return;}return ba.apply(this,arguments);};XP.setRequestHeader=function(k,v){if(this.__mgyXhr){var ks=String(k),vs=String(v),lk=ks.toLowerCase();if(Object.prototype.hasOwnProperty.call(this.__mgyXhr.headerKeys,lk)){var orig=this.__mgyXhr.headerKeys[lk];this.__mgyXhr.headers[orig]=this.__mgyXhr.headers[orig]+", "+vs;}else{this.__mgyXhr.headerKeys[lk]=ks;this.__mgyXhr.headers[ks]=vs;}}return bsh.apply(this,arguments);};XP.getResponseHeader=function(k){if(this.__mgyXhr&&this.__mgyXhr.respHeaders){var v=this.__mgyXhr.respHeaders.get(k);return v===null?null:v;}return bgh.apply(this,arguments);};XP.getAllResponseHeaders=function(){if(this.__mgyXhr&&this.__mgyXhr.respHeaders){var lines=[];this.__mgyXhr.respHeaders.forEach(function(v,k){lines.push(k+": "+v);});return lines.join("\r\n");}return bgah.apply(this,arguments);};XP.send=function(body){var meta=this.__mgyXhr,ep=e2eeParent();if(meta&&meta.async&&ep&&typeof ep.fetch==="function"&&isSamePath(meta.url)){var xhr=this;var setRo=function(p,v){try{Object.defineProperty(xhr,p,{configurable:true,get:function(){return v;}});}catch(_){}};var fire=function(evName){try{xhr.dispatchEvent(new Event(evName));}catch(_){var fn=xhr["on"+evName];if(typeof fn==="function"){try{fn.call(xhr,new Event(evName));}catch(_){}}}};var opts={method:meta.method,headers:meta.headers};meta.inFlight=true;if(typeof AbortController!=="undefined"){meta.ac=new AbortController();opts.signal=meta.ac.signal;}if(body!==undefined&&body!==null&&meta.method!=="GET"&&meta.method!=="HEAD")opts.body=body;ep.fetch(meta.url,opts).then(function(res){if(meta.aborted)return;meta.respHeaders=res.headers;setRo("status",res.status);setRo("statusText",res.statusText||"");setRo("responseURL",res.url||meta.url);var rt=xhr.responseType||"";var readP=rt==="arraybuffer"?res.arrayBuffer():(rt==="blob"?res.blob():res.text());return readP.then(function(data){if(meta.aborted)return;meta.inFlight=false;meta.ac=null;if(rt==="json"){var parsed=null;try{parsed=JSON.parse(data);}catch(_){}setRo("response",parsed);}else{setRo("response",data);}if(rt===""||rt==="text")setRo("responseText",String(data));setRo("readyState",4);fire("readystatechange");fire("load");fire("loadend");});}).catch(function(){meta.inFlight=false;meta.ac=null;setRo("readyState",4);fire("readystatechange");fire(meta.aborted?"abort":"error");fire("loadend");});return;}return bs.apply(this,arguments);};}if(typeof EventSource!=="undefined"){var BE=EventSource;var WE=function(u,o){var nu=rw(String(u));var ep=e2eeParent();if(ep&&isSamePath(nu)&&nu.indexOf("/gateway/sidecar-ui/")===0&&ep.__MGY_E2EE__&&typeof ep.__MGY_E2EE__.createSidecarEventSource==="function"){return ep.__MGY_E2EE__.createSidecarEventSource(nu,o,window);}return new BE(nu,o);};WE.prototype=BE.prototype;WE.CONNECTING=BE.CONNECTING!==undefined?BE.CONNECTING:0;WE.OPEN=BE.OPEN!==undefined?BE.OPEN:1;WE.CLOSED=BE.CLOSED!==undefined?BE.CLOSED:2;window.EventSource=WE;}if(typeof WebSocket!=="undefined"){var BW=WebSocket;var WW=function(u,pr){var r=rwWs(u);var ep=e2eeParent();var Ctor=(r.sameHost&&ep&&typeof ep.WebSocket==="function")?ep.WebSocket:BW;return pr!==undefined?new Ctor(r.url,pr):new Ctor(r.url);};WW.prototype=BW.prototype;WW.CONNECTING=BW.CONNECTING!==undefined?BW.CONNECTING:0;WW.OPEN=BW.OPEN!==undefined?BW.OPEN:1;WW.CLOSED=BW.CLOSED!==undefined?BW.CLOSED:3;WW.CLOSING=BW.CLOSING!==undefined?BW.CLOSING:2;window.WebSocket=WW;}})();`
+	shim := `<script data-mgy-sidecar-base>` + shimCode + `</script>`
+	sum := sha256.Sum256([]byte(shimCode))
+	shimHash := "sha256-" + base64.StdEncoding.EncodeToString(sum[:])
+
+	if loc := reSidecarHTMLHeadOpen.FindStringIndex(htmlStr); loc != nil {
+		insertPos := loc[1]
+		// Keep early <meta charset> / Content-Type meta tags within HTML5's first 1024-byte
+		// prescan window while still injecting the runtime shim before any <script>/<link>/<style>.
+		scanEnd := insertPos + 512
+		if scanEnd > len(htmlStr) {
+			scanEnd = len(htmlStr)
+		}
+		headPrefix := htmlStr[insertPos:scanEnd]
+		if stopLoc := reSidecarHTMLHeadTagStop.FindStringIndex(headPrefix); stopLoc != nil {
+			headPrefix = headPrefix[:stopLoc[0]]
+		}
+		if metaLoc := reSidecarHTMLMetaCharset.FindStringIndex(headPrefix); metaLoc != nil {
+			insertPos += metaLoc[1]
+		}
+		htmlStr = htmlStr[:insertPos] + shim + htmlStr[insertPos:]
+	} else {
+		htmlStr = shim + htmlStr
+	}
+
+	out := []byte(htmlStr)
+	if wasGzip {
+		resp.Header.Del("Content-Encoding")
+	}
+	resp.Header.Del("Transfer-Encoding")
+	resp.ContentLength = int64(len(out))
+	resp.Header.Set("Content-Length", strconv.Itoa(len(out)))
+	resp.Body = io.NopCloser(bytes.NewReader(out))
+	return shimHash
+}
+
+func stripSidecarSensitiveQueryParams(q url.Values) bool {
+	changed := false
+	for k := range q {
+		switch strings.ToLower(strings.TrimSpace(k)) {
+		case "ticket", "token", "auth_token":
+			q.Del(k)
+			changed = true
+		}
+	}
+	return changed
+}
+
+func (p *Proxy) listSidecarTargets(ctx context.Context, forceRefresh bool) ([]cachedSidecarTarget, bool) {
 	port, _ := p.ActiveUpstream()
 	if port <= 0 {
-		return nil, "", "", false
+		return nil, false
 	}
 
 	const sidecarCacheTTL = 3 * time.Second
-	var targets []cachedSidecarTarget
 	now := time.Now()
 
-	sidecarUICacheMu.RLock()
-	if sidecarUICachePort == port && len(sidecarUICacheList) > 0 && now.Sub(sidecarUICacheAt) < sidecarCacheTTL {
-		targets = sidecarUICacheList
+	if !forceRefresh {
+		sidecarUICacheMu.RLock()
+		if sidecarUICachePort == port && len(sidecarUICacheList) > 0 && now.Sub(sidecarUICacheAt) < sidecarCacheTTL {
+			targets := sidecarUICacheList
+			sidecarUICacheMu.RUnlock()
+			return targets, true
+		}
+		sidecarUICacheMu.RUnlock()
 	}
-	sidecarUICacheMu.RUnlock()
 
-	if targets == nil {
-		c, cancel := context.WithTimeout(ctx, 2*time.Second)
-		body, status, err := p.callUpstreamRPC(c, "GetSidecars", map[string]interface{}{})
-		cancel()
-		if err != nil || status != http.StatusOK {
-			return nil, "", "", false
-		}
+	c, cancel := context.WithTimeout(ctx, 2*time.Second)
+	body, status, err := p.callUpstreamRPC(c, "GetSidecars", map[string]interface{}{})
+	cancel()
+	if err != nil || status != http.StatusOK {
+		return nil, false
+	}
 
-		var up struct {
-			Sidecars []struct {
-				SidecarID string `json:"sidecarId"`
-				ID        string `json:"id"`
-				WebPort   int    `json:"webPort"`
-				WebUIPort int    `json:"webUiPort"`
-				BaseURL   string `json:"baseUrl"`
-				WebUIURL  string `json:"webUiUrl"`
-			} `json:"sidecars"`
-		}
-		if json.Unmarshal(body, &up) != nil {
-			return nil, "", "", false
-		}
+	var up struct {
+		Sidecars []struct {
+			SidecarID string `json:"sidecarId"`
+			ID        string `json:"id"`
+			WebPort   int    `json:"webPort"`
+			WebUIPort int    `json:"webUiPort"`
+			BaseURL   string `json:"baseUrl"`
+			WebUIURL  string `json:"webUiUrl"`
+		} `json:"sidecars"`
+	}
+	if json.Unmarshal(body, &up) != nil {
+		return nil, false
+	}
 
-		fetched := make([]cachedSidecarTarget, 0, len(up.Sidecars))
-		for _, sc := range up.Sidecars {
-			id := strings.TrimSpace(firstNonEmpty(sc.SidecarID, sc.ID))
-			if id == "" {
-				continue
+	fetched := make([]cachedSidecarTarget, 0, len(up.Sidecars))
+	for _, sc := range up.Sidecars {
+		id := strings.TrimSpace(firstNonEmpty(sc.SidecarID, sc.ID))
+		if id == "" {
+			continue
+		}
+		var candidateURL *url.URL
+		var ports []int
+		addPort := func(pt int) {
+			if pt < 1 || pt > 65535 {
+				return
 			}
-			var candidateURL *url.URL
-			if rawURL := strings.TrimSpace(firstNonEmpty(sc.BaseURL, sc.WebUIURL)); rawURL != "" {
-				if u, pErr := url.Parse(rawURL); pErr == nil && isLoopbackHost(u.Hostname()) {
+			for _, existing := range ports {
+				if existing == pt {
+					return
+				}
+			}
+			ports = append(ports, pt)
+		}
+		if rawURL := strings.TrimSpace(firstNonEmpty(sc.BaseURL, sc.WebUIURL)); rawURL != "" {
+			if u, pErr := url.Parse(rawURL); pErr == nil && isLoopbackHost(u.Hostname()) {
+				candidateURL = u
+				if uPort, convErr := strconv.Atoi(u.Port()); convErr == nil {
+					addPort(uPort)
+				}
+			}
+		}
+		webPort := sc.WebPort
+		if webPort <= 0 {
+			webPort = sc.WebUIPort
+		}
+		if webPort > 0 {
+			addPort(webPort)
+			if candidateURL == nil {
+				if u, pErr := url.Parse(fmt.Sprintf("http://127.0.0.1:%d", webPort)); pErr == nil {
 					candidateURL = u
 				}
 			}
-			if candidateURL == nil {
-				webPort := sc.WebPort
-				if webPort <= 0 {
-					webPort = sc.WebUIPort
-				}
-				if webPort > 0 {
-					if u, pErr := url.Parse(fmt.Sprintf("http://127.0.0.1:%d", webPort)); pErr == nil {
-						candidateURL = u
-					}
-				}
-			}
-			if candidateURL != nil {
-				fetched = append(fetched, cachedSidecarTarget{id: id, url: candidateURL})
-			}
 		}
-
-		sidecarUICacheMu.Lock()
-		sidecarUICachePort = port
-		sidecarUICacheAt = time.Now()
-		sidecarUICacheList = fetched
-		sidecarUICacheMu.Unlock()
-		targets = fetched
+		if candidateURL != nil {
+			fetched = append(fetched, cachedSidecarTarget{id: id, url: candidateURL, ports: ports})
+		}
 	}
 
+	sidecarUICacheMu.Lock()
+	sidecarUICachePort = port
+	sidecarUICacheAt = time.Now()
+	sidecarUICacheList = fetched
+	sidecarUICacheMu.Unlock()
+	return fetched, false
+}
+
+func matchSidecarIDByPort(targets []cachedSidecarTarget, targetPort int) string {
+	for _, sc := range targets {
+		for _, pt := range sc.ports {
+			if pt == targetPort {
+				return sc.id
+			}
+		}
+	}
+	return ""
+}
+
+func (p *Proxy) resolveSidecarIDByPort(ctx context.Context, targetPort int) string {
+	targets, fromCache := p.listSidecarTargets(ctx, false)
+	if id := matchSidecarIDByPort(targets, targetPort); id != "" {
+		return id
+	}
+	if fromCache {
+		targets, _ = p.listSidecarTargets(ctx, true)
+		return matchSidecarIDByPort(targets, targetPort)
+	}
+	return ""
+}
+
+func matchSidecarUITarget(targets []cachedSidecarTarget, trimmedPath string) (target *url.URL, matchedID string, rest string, hasTrailingSlash bool) {
 	cleanTrimmed := strings.TrimLeft(trimmedPath, "/")
 	for _, sc := range targets {
 		id := sc.id
@@ -962,6 +1371,16 @@ func (p *Proxy) resolveSidecarUITarget(ctx context.Context, trimmedPath string) 
 		hasTrailingSlash = candidateTrailing
 	}
 	return target, matchedID, rest, hasTrailingSlash
+}
+
+func (p *Proxy) resolveSidecarUITarget(ctx context.Context, trimmedPath string) (target *url.URL, matchedID string, rest string, hasTrailingSlash bool) {
+	targets, fromCache := p.listSidecarTargets(ctx, false)
+	target, matchedID, rest, hasTrailingSlash = matchSidecarUITarget(targets, trimmedPath)
+	if target != nil || !fromCache {
+		return target, matchedID, rest, hasTrailingSlash
+	}
+	targets, _ = p.listSidecarTargets(ctx, true)
+	return matchSidecarUITarget(targets, trimmedPath)
 }
 
 func isLoopbackHost(host string) bool {
@@ -1000,12 +1419,12 @@ func (p *Proxy) HandleAutomationCreateDelete(w http.ResponseWriter, r *http.Requ
 			ReuseConversation *bool  `json:"reuseConversation"`
 		}
 		if err := json.NewDecoder(io.LimitReader(r.Body, 256*1024)).Decode(&req); err != nil {
-			writeRPCError(w, http.StatusBadRequest, i18n.T11For(uiLang, "无效的请求体", "無效的請求內容", "Invalid request body", "リクエストボディが無効です", "Geçersiz istek gövdesi", "Nội dung yêu cầu không hợp lệ", "유효하지 않은 요청 본문입니다", "Corpo da solicitação inválido", "Некорректное тело запроса", "Cuerpo de la solicitud no válido", "Ungültiger Anfragetext"))
+			writeRPCError(w, http.StatusBadRequest, i18n.T14For(uiLang, "无效的请求体", "無效的請求內容", "Invalid request body", "リクエストボディが無効です", "Geçersiz istek gövdesi", "Nội dung yêu cầu không hợp lệ", "유효하지 않은 요청 본문입니다", "Corpo da solicitação inválido", "Некорректное тело запроса", "Cuerpo de la solicitud no válido", "Ungültiger Anfragetext", "Corps de requête invalide", "Isi permintaan tidak valid", "เนื้อหาคำขอไม่ถูกต้อง"))
 			return
 		}
 		cronExpr := firstNonEmpty(req.Cron, req.Schedule)
 		if strings.TrimSpace(cronExpr) == "" || strings.TrimSpace(req.Prompt) == "" {
-			writeRPCError(w, http.StatusBadRequest, i18n.T11For(
+			writeRPCError(w, http.StatusBadRequest, i18n.T14For(
 				uiLang,
 				"请填写 Cron 表达式和执行提示词",
 				"請填寫 Cron 運算式與執行提示詞",
@@ -1018,6 +1437,9 @@ func (p *Proxy) HandleAutomationCreateDelete(w http.ResponseWriter, r *http.Requ
 				"Требуются Cron-выражение и промпт",
 				"Se requieren la expresión Cron y el prompt",
 				"Cron-Ausdruck und Prompt sind erforderlich",
+				"Une expression Cron et un prompt sont requis",
+				"Ekspresi Cron dan prompt wajib diisi",
+				"จำเป็นต้องกรอกนิพจน์ Cron และพรอมต์คำสั่ง",
 			))
 			return
 		}
@@ -1106,16 +1528,16 @@ func (p *Proxy) HandleAutomationCreateDelete(w http.ResponseWriter, r *http.Requ
 			Name      string `json:"name"`
 		}
 		if err := json.NewDecoder(io.LimitReader(r.Body, 64*1024)).Decode(&req); err != nil {
-			writeRPCError(w, http.StatusBadRequest, i18n.T11For(uiLang, "无效的请求体", "無效的請求內容", "Invalid request body", "リクエストボディが無効です", "Geçersiz istek gövdesi", "Nội dung yêu cầu không hợp lệ", "유효하지 않은 요청 본문입니다", "Corpo da solicitação inválido", "Некорректное тело запроса", "Cuerpo de la solicitud no válido", "Ungültiger Anfragetext"))
+			writeRPCError(w, http.StatusBadRequest, i18n.T14For(uiLang, "无效的请求体", "無效的請求內容", "Invalid request body", "リクエストボディが無効です", "Geçersiz istek gövdesi", "Nội dung yêu cầu không hợp lệ", "유효하지 않은 요청 본문입니다", "Corpo da solicitação inválido", "Некорректное тело запроса", "Cuerpo de la solicitud no válido", "Ungültiger Anfragetext", "Corps de requête invalide", "Isi permintaan tidak valid", "เนื้อหาคำขอไม่ถูกต้อง"))
 			return
 		}
 		reqID := strings.TrimSpace(firstNonEmpty(req.SidecarID, req.Name))
 		if reqID == "" {
-			writeRPCError(w, http.StatusBadRequest, i18n.T11For(uiLang, "缺少 sidecarId", "缺少 sidecarId", "Missing sidecarId", "sidecarId が指定されていません", "sidecarId eksik", "Thiếu sidecarId", "sidecarId가 누락되었습니다", "sidecarId ausente", "Отсутствует sidecarId", "Falta sidecarId", "sidecarId fehlt"))
+			writeRPCError(w, http.StatusBadRequest, i18n.T14For(uiLang, "缺少 sidecarId", "缺少 sidecarId", "Missing sidecarId", "sidecarId が指定されていません", "sidecarId eksik", "Thiếu sidecarId", "sidecarId가 누락되었습니다", "sidecarId ausente", "Отсутствует sidecarId", "Falta sidecarId", "sidecarId fehlt", "sidecarId manquant", "sidecarId tidak ada", "ขาด sidecarId"))
 			return
 		}
 		if !isSafeSidecarID(reqID) {
-			writeRPCError(w, http.StatusBadRequest, i18n.T11For(uiLang, "非法的 sidecarId", "無效的 sidecarId", "Invalid sidecarId", "不正な sidecarId です", "Geçersiz sidecarId", "sidecarId không hợp lệ", "유효하지 않은 sidecarId입니다", "sidecarId inválido", "Недопустимый sidecarId", "sidecarId no válido", "Ungültige sidecarId"))
+			writeRPCError(w, http.StatusBadRequest, i18n.T14For(uiLang, "非法的 sidecarId", "無效的 sidecarId", "Invalid sidecarId", "不正な sidecarId です", "Geçersiz sidecarId", "sidecarId không hợp lệ", "유효하지 않은 sidecarId입니다", "sidecarId inválido", "Недопустимый sidecarId", "sidecarId no válido", "Ungültige sidecarId", "sidecarId invalide", "sidecarId tidak valid", "sidecarId ไม่ถูกต้อง"))
 			return
 		}
 
@@ -1142,23 +1564,22 @@ func (p *Proxy) HandleAutomationCreateDelete(w http.ResponseWriter, r *http.Requ
 }
 
 func removeLocalSidecarFromConfig(sidecarID string) error {
-	cfgPath := resolveLocalGeminiConfigPath()
-	raw, err := os.ReadFile(cfgPath)
-	if err != nil {
-		return nil
-	}
-	var doc map[string]interface{}
-	if json.Unmarshal(raw, &doc) != nil {
-		return nil
-	}
-	if scMap, ok := doc["sidecars"].(map[string]interface{}); ok {
+	err := mutateLocalGeminiConfig(false, func(doc map[string]interface{}) (bool, error) {
+		scMap, ok := doc["sidecars"].(map[string]interface{})
+		if !ok {
+			return false, nil
+		}
+		if _, exists := scMap[sidecarID]; !exists {
+			return false, nil
+		}
 		delete(scMap, sidecarID)
 		doc["sidecars"] = scMap
-		if out, err := json.MarshalIndent(doc, "", "  "); err == nil {
-			_ = writeFileAtomic(cfgPath, append(out, '\n'), 0o600)
-		}
+		return true, nil
+	})
+	if err != nil && os.IsNotExist(err) {
+		return nil
 	}
-	return nil
+	return err
 }
 
 // HandleGitExtra handles branch listing, checkout/create branch, and discarding file changes.
@@ -1177,7 +1598,7 @@ func (p *Proxy) HandleGitExtra(w http.ResponseWriter, r *http.Request) {
 		Path      string   `json:"path"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 256*1024)).Decode(&req); err != nil {
-		writeRPCError(w, http.StatusBadRequest, i18n.T11For(uiLang, "无效的请求体", "無效的請求內容", "Invalid request body", "リクエストボディが無効です", "Geçersiz istek gövdesi", "Nội dung yêu cầu không hợp lệ", "유효하지 않은 요청 본문입니다", "Corpo da solicitação inválido", "Некорректное тело запроса", "Cuerpo de la solicitud no válido", "Ungültiger Anfragetext"))
+		writeRPCError(w, http.StatusBadRequest, i18n.T14For(uiLang, "无效的请求体", "無效的請求內容", "Invalid request body", "リクエストボディが無効です", "Geçersiz istek gövdesi", "Nội dung yêu cầu không hợp lệ", "유효하지 않은 요청 본문입니다", "Corpo da solicitação inválido", "Некорректное тело запроса", "Cuerpo de la solicitud no válido", "Ungültiger Anfragetext", "Corps de requête invalide", "Isi permintaan tidak valid", "เนื้อหาคำขอไม่ถูกต้อง"))
 		return
 	}
 
@@ -1191,7 +1612,7 @@ func (p *Proxy) HandleGitExtra(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if repoRoot == "" {
-		writeRPCError(w, http.StatusBadRequest, i18n.T11For(uiLang, "无法解析当前会话的 Git 仓库路径", "無法解析目前對話的 Git 存放庫路徑", "Unable to resolve Git repository path for this conversation", "この会話の Git リポジトリパスを解決できません", "Bu sohbet için Git deposu yolu çözümlenemedi", "Không thể xác định đường dẫn kho Git của cuộc trò chuyện này", "이 대화의 Git 저장소 경로를 확인할 수 없습니다", "Não foi possível resolver o caminho do repositório Git desta conversa", "Не удалось определить путь к Git-репозиторию для этого чата", "No se pudo resolver la ruta del repositorio Git para esta conversación", "Der Git-Repository-Pfad für diese Unterhaltung konnte nicht ermittelt werden"))
+		writeRPCError(w, http.StatusBadRequest, i18n.T14For(uiLang, "无法解析当前会话的 Git 仓库路径", "無法解析目前對話的 Git 存放庫路徑", "Unable to resolve Git repository path for this conversation", "この会話の Git リポジトリパスを解決できません", "Bu sohbet için Git deposu yolu çözümlenemedi", "Không thể xác định đường dẫn kho Git của cuộc trò chuyện này", "이 대화의 Git 저장소 경로를 확인할 수 없습니다", "Não foi possível resolver o caminho do repositório Git desta conversa", "Не удалось определить путь к Git-репозиторию для этого чата", "No se pudo resolver la ruta del repositorio Git para esta conversación", "Der Git-Repository-Pfad für diese Unterhaltung konnte nicht ermittelt werden", "Impossible de déterminer le chemin du dépôt Git pour cette conversation", "Tidak dapat menentukan jalur repositori Git untuk percakapan ini", "ไม่สามารถระบุเส้นทางที่เก็บ Git สำหรับการสนทนานี้ได้"))
 		return
 	}
 	validRepoRoot, wsErr := validateWorkspaceDir(repoRoot, true)
@@ -1216,7 +1637,7 @@ func (p *Proxy) HandleGitExtra(w http.ResponseWriter, r *http.Request) {
 	case "/gateway/git/checkout":
 		branch := strings.TrimSpace(req.Branch)
 		if branch == "" || !validBranchNameRe.MatchString(branch) || strings.HasPrefix(branch, "-") {
-			writeRPCError(w, http.StatusBadRequest, i18n.T11For(uiLang, "分支名不合法", "分支名稱無效", "Invalid branch name", "ブランチ名が無効です", "Geçersiz branch adı", "Tên nhánh không hợp lệ", "유효하지 않은 브랜치 이름입니다", "Nome de branch inválido", "Некорректное имя ветки", "Nombre de rama no válido", "Ungültiger Branch-Name"))
+			writeRPCError(w, http.StatusBadRequest, i18n.T14For(uiLang, "分支名不合法", "分支名稱無效", "Invalid branch name", "ブランチ名が無効です", "Geçersiz branch adı", "Tên nhánh không hợp lệ", "유효하지 않은 브랜치 이름입니다", "Nome de branch inválido", "Некорректное имя ветки", "Nombre de rama no válido", "Ungültiger Branch-Name", "Nom de branche invalide", "Nama branch tidak valid", "ชื่อ Branch ไม่ถูกต้อง"))
 			return
 		}
 		args := []string{"-C", repoRoot, "checkout"}
@@ -1244,7 +1665,7 @@ func (p *Proxy) HandleGitExtra(w http.ResponseWriter, r *http.Request) {
 			targets = append(targets, req.Path)
 		}
 		if len(targets) == 0 {
-			writeRPCError(w, http.StatusBadRequest, i18n.T11For(uiLang, "请指定要丢弃改动的文件路径", "請指定要捨棄變更的檔案路徑", "Please specify file path(s) to discard", "変更を破棄するファイルパスを指定してください", "Lütfen geri alınacak dosya yollarını belirtin", "Vui lòng chỉ định đường dẫn tệp cần hủy thay đổi", "변경 사항을 취소할 파일 경로를 지정하세요", "Informe o(s) caminho(s) de arquivo para descartar", "Укажите путь(и) файлов для отмены изменений", "Especifica la(s) ruta(s) de archivo para descartar cambios", "Bitte geben Sie die Dateipfade an, deren Änderungen verworfen werden sollen"))
+			writeRPCError(w, http.StatusBadRequest, i18n.T14For(uiLang, "请指定要丢弃改动的文件路径", "請指定要捨棄變更的檔案路徑", "Please specify file path(s) to discard", "変更を破棄するファイルパスを指定してください", "Lütfen geri alınacak dosya yollarını belirtin", "Vui lòng chỉ định đường dẫn tệp cần hủy thay đổi", "변경 사항을 취소할 파일 경로를 지정하세요", "Informe o(s) caminho(s) de arquivo para descartar", "Укажите путь(и) файлов для отмены изменений", "Especifica la(s) ruta(s) de archivo para descartar cambios", "Bitte gib die Dateipfade an, deren Änderungen verworfen werden sollen", "Veuillez spécifier le ou les chemins de fichiers à annuler", "Harap tentukan jalur file yang perubahannya ingin dibatalkan", "กรุณาระบุเส้นทางไฟล์ที่ต้องการยกเลิกการเปลี่ยนแปลง"))
 			return
 		}
 		// Best-effort upstream DiscardFileChanges alongside safe local git restore/clean.

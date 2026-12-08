@@ -15,6 +15,7 @@ import (
 	"antigravity-mobile/internal/config"
 	"antigravity-mobile/internal/inspector"
 	"antigravity-mobile/internal/proxy"
+	"antigravity-mobile/internal/testutil"
 )
 
 func TestWatcherStateTransitions(t *testing.T) {
@@ -130,6 +131,9 @@ func TestWatcherStateTransitions(t *testing.T) {
 }
 
 func TestWatcherTransitionalAndBackgroundTaskSuppression(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping real-time watcher polling test in short mode")
+	}
 	var mu sync.Mutex
 	statusVal := "CASCADE_RUN_STATUS_RUNNING"
 	stepCountVal := 20
@@ -247,6 +251,9 @@ func jsonNumber(n int) string {
 }
 
 func TestWatcherTransientFetchFailureRetry(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping real-time watcher retry polling test in short mode")
+	}
 	var mu sync.Mutex
 	statusVal := "CASCADE_RUN_STATUS_RUNNING"
 	stepCountVal := 5
@@ -399,6 +406,9 @@ func TestWatcherQueueFullRetainsStateForRetry(t *testing.T) {
 }
 
 func TestWatcherIdleSince(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping real-time watcher idle-since polling test in short mode")
+	}
 	var mu sync.Mutex
 	statusVal := "CASCADE_RUN_STATUS_IDLE"
 	stepCountVal := 2
@@ -483,6 +493,9 @@ func TestWatcherIdleSince(t *testing.T) {
 }
 
 func TestWatcherActivityChangeCallback(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping real-time watcher activity callback test in short mode")
+	}
 	var mu sync.Mutex
 	statusVal := "CASCADE_RUN_STATUS_IDLE"
 	stepCountVal := 2
@@ -997,6 +1010,9 @@ func TestWatcherTeamworkExecutionSuppression(t *testing.T) {
 }
 
 func TestWatcherSuppressesCanceledRunAndChildSubagentCompletion(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping real-time watcher suppression test in short mode")
+	}
 	t.Run("canceled_run_emits_no_completion_or_failure_push", func(t *testing.T) {
 		var mu sync.Mutex
 		statusVal := "CASCADE_RUN_STATUS_IDLE"
@@ -1165,8 +1181,10 @@ func TestWatcherSuppressesCanceledRunAndChildSubagentCompletion(t *testing.T) {
 }
 
 func TestWatcherSwarmCollaborationSuppressesIntermediateCompletion(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
+	if testing.Short() {
+		t.Skip("skipping real-time watcher swarm quiescence test in short mode")
+	}
+	home := testutil.TempHome(t)
 
 	coordID := "cas-swarm-coord-59"
 	workerID := "cas-swarm-worker-59"
@@ -1410,8 +1428,10 @@ func TestWatcherSwarmCollaborationSuppressesIntermediateCompletion(t *testing.T)
 }
 
 func TestWatcherSwarmUnkilledWorkersNotifyAfterQuiescenceGrace(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
+	if testing.Short() {
+		t.Skip("skipping real-time watcher swarm quiescence grace test in short mode")
+	}
+	home := testutil.TempHome(t)
 
 	coordID := "cas-swarm-grace-59"
 	workerID := "cas-swarm-grace-worker-59"

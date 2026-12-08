@@ -155,13 +155,12 @@ class ConversationEventsClient(
     internal val clockMs: () -> Long = { System.currentTimeMillis() },
     internal val socketOpener: ((OkHttpClient, Request, PreferencesManager, WebSocketListener) -> WebSocket)? = null
 ) {
-    private val connectionPool = okhttp3.ConnectionPool()
-    private val client = OkHttpClient.Builder()
-        .connectionPool(connectionPool)
-        .dns(CloudflareOptimizedDns)
+    private val connectionPool: okhttp3.ConnectionPool
+        get() = SharedOkHttpClient.connectionPool
+    private val client = SharedOkHttpClient.newBuilder()
         .pingInterval(30, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.MILLISECONDS) // infinite for websockets
-        .addInterceptor(CloudflareEdgeFallbackInterceptor(connectionPool))
+        .addInterceptor(CloudflareEdgeFallbackInterceptor(SharedOkHttpClient.connectionPool))
         .addInterceptor(LanCleartextSecurityInterceptor())
         .build()
 
@@ -257,6 +256,7 @@ class ConversationEventsClient(
 
     @Synchronized
     fun start() {
+        if (!scope.isActive) return
         if (prefs.isDemoMode || DemoGateway.isEnabled) {
             runJob?.cancel()
             runJob = null
@@ -331,6 +331,8 @@ class ConversationEventsClient(
         stop(forceCancel = true)
         scope.cancel()
     }
+
+    internal fun isScopeActiveForTest(): Boolean = scope.isActive
 
     /** Runs one socket until it closes or a foreground watchdog aborts a half-open zombie link. */
     private suspend fun connectOnce(attemptNotifiedRouteProbe: java.util.concurrent.atomic.AtomicBoolean): SessionOutcome {
@@ -606,7 +608,8 @@ class ConversationEventsClient(
     companion object {
         internal const val DEFAULT_HANDSHAKE_TIMEOUT_MS = 12_000L
         internal const val DEFAULT_INITIAL_HELLO_TIMEOUT_MS = 12_000L
-        internal const val DEFAULT_HEARTBEAT_SILENCE_TIMEOUT_MS = 20_000L
+        // Aligned with beatSec=15 (> LinkHealth.ATTENTION_AFTER_MS = 34s) to avoid false silence disconnects.
+        internal const val DEFAULT_HEARTBEAT_SILENCE_TIMEOUT_MS = 35_000L
         internal const val DEFAULT_WATCHDOG_CHECK_INTERVAL_MS = 5_000L
     }
 }

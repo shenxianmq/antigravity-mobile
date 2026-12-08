@@ -23,6 +23,8 @@ const (
 	defaultPerTunnelRPS                  float64 = 30              // 30 req/s sustained per SID
 	defaultPerTunnelRPSBurst             int     = 60              // 60 req burst per SID
 	ratePaceChunkSize                            = 32 << 10        // pace in <= 32 KiB chunks for smooth backpressure
+	streamAccountBatchBytes                      = 16 << 10        // batch per-stream accounting flushes at >= 16 KiB
+	streamAccountFlushInterval                   = 250 * time.Millisecond
 	sidQuotaIdleEvictWindow                      = 25 * time.Hour  // evict idle zero-usage SIDs after 25h
 )
 
@@ -180,8 +182,23 @@ type hourBucket struct {
 
 // rolling24hCounter tracks traffic over the trailing 24 hourly buckets in fixed O(1) memory.
 type rolling24hCounter struct {
-	mu      sync.Mutex
-	buckets [24]hourBucket
+	mu         sync.Mutex
+	buckets    [24]hourBucket
+	cachedHour int64
+	cachedSum  int64
+}
+
+func (c *rolling24hCounter) recomputeSumLocked(curHour int64) int64 {
+	var total int64
+	for i := range c.buckets {
+		b := c.buckets[i]
+		if b.hour > 0 && curHour-b.hour >= 0 && curHour-b.hour < 24 {
+			total += b.bytes
+		}
+	}
+	c.cachedHour = curHour
+	c.cachedSum = total
+	return total
 }
 
 func (c *rolling24hCounter) add(n int64, now time.Time) int64 {
@@ -196,15 +213,17 @@ func (c *rolling24hCounter) add(n int64, now time.Time) int64 {
 	c.mu.Lock()
 	if c.buckets[idx].hour != curHour {
 		c.buckets[idx] = hourBucket{hour: curHour, bytes: n}
-	} else {
-		c.buckets[idx].bytes += n
+		total := c.recomputeSumLocked(curHour)
+		c.mu.Unlock()
+		return total
 	}
+	c.buckets[idx].bytes += n
 	var total int64
-	for i := range c.buckets {
-		b := c.buckets[i]
-		if b.hour > 0 && curHour-b.hour >= 0 && curHour-b.hour < 24 {
-			total += b.bytes
-		}
+	if c.cachedHour == curHour {
+		c.cachedSum += n
+		total = c.cachedSum
+	} else {
+		total = c.recomputeSumLocked(curHour)
 	}
 	c.mu.Unlock()
 	return total
@@ -213,13 +232,12 @@ func (c *rolling24hCounter) add(n int64, now time.Time) int64 {
 func (c *rolling24hCounter) sum(now time.Time) int64 {
 	curHour := now.Unix() / 3600
 	c.mu.Lock()
-	var total int64
-	for i := range c.buckets {
-		b := c.buckets[i]
-		if b.hour > 0 && curHour-b.hour >= 0 && curHour-b.hour < 24 {
-			total += b.bytes
-		}
+	if c.cachedHour == curHour && curHour > 0 {
+		total := c.cachedSum
+		c.mu.Unlock()
+		return total
 	}
+	total := c.recomputeSumLocked(curHour)
 	c.mu.Unlock()
 	return total
 }
@@ -274,9 +292,10 @@ type sidQuotaState struct {
 	daily rolling24hCounter
 
 	lastActiveUnix atomic.Int64
+	throttled      atomic.Bool
+	hardCapped     atomic.Bool
 
 	stateMu          sync.Mutex
-	throttled        bool
 	lastSoftWarnHour int64
 	lastHardWarnHour int64
 }
@@ -305,10 +324,46 @@ func (q *sidQuotaState) isHardCapped(now time.Time) bool {
 	sum := q.daily.sum(now)
 	q.syncThrottleState(sum, now)
 	if sum >= q.cfg.dailyHardBytes {
+		q.hardCapped.Store(true)
 		q.logHardCapOncePerHour(sum, now)
 		return true
 	}
+	q.hardCapped.Store(false)
 	return false
+}
+
+func (q *sidQuotaState) batchThresholdBytes() int64 {
+	thresh := int64(streamAccountBatchBytes)
+	if q.cfg.dailySoftBytes > 0 && q.cfg.dailySoftBytes/4 < thresh {
+		thresh = q.cfg.dailySoftBytes / 4
+	}
+	if q.cfg.dailyHardBytes > 0 && q.cfg.dailyHardBytes/4 < thresh {
+		thresh = q.cfg.dailyHardBytes / 4
+	}
+	if q.cfg.normalBurst > 0 && q.cfg.normalBurst/4 < thresh {
+		thresh = q.cfg.normalBurst / 4
+	}
+	if thresh < 1 {
+		thresh = 1
+	}
+	return thresh
+}
+
+// accountOnly records residual per-stream bytes on close/EOF without blocking on bandwidth pacing.
+func (q *sidQuotaState) accountOnly(n int64) {
+	if q == nil || n <= 0 {
+		return
+	}
+	now := time.Now()
+	q.lastActiveUnix.Store(now.Unix())
+	sum := q.daily.add(n, now)
+	q.syncThrottleState(sum, now)
+	if q.cfg.dailyHardBytes > 0 && sum >= q.cfg.dailyHardBytes {
+		q.hardCapped.Store(true)
+		q.logHardCapOncePerHour(sum, now)
+	} else {
+		q.hardCapped.Store(false)
+	}
 }
 
 func (q *sidQuotaState) isSoftThrottled(now time.Time) (bool, int64) {
@@ -334,9 +389,11 @@ func (q *sidQuotaState) accountAndPace(n int64, done <-chan struct{}, deadline t
 	sum := q.daily.add(n, now)
 	q.syncThrottleState(sum, now)
 	if q.cfg.dailyHardBytes > 0 && sum >= q.cfg.dailyHardBytes {
+		q.hardCapped.Store(true)
 		q.logHardCapOncePerHour(sum, now)
 		return errTunnelQuotaExceeded
 	}
+	q.hardCapped.Store(false)
 	return q.bw.waitN(n, done, deadline)
 }
 
@@ -345,18 +402,22 @@ func (q *sidQuotaState) syncThrottleState(sum int64, now time.Time) {
 		return
 	}
 	wantThrottled := sum >= q.cfg.dailySoftBytes
+	// Lock-free fast path: skip stateMu on steady-state chunks when throttle state hasn't flipped.
+	if q.throttled.Load() == wantThrottled {
+		return
+	}
 	q.stateMu.Lock()
-	curThrottled := q.throttled
+	curThrottled := q.throttled.Load()
 	shouldLog := false
 	curHour := now.Unix() / 3600
 	if wantThrottled && !curThrottled {
-		q.throttled = true
+		q.throttled.Store(true)
 		if q.lastSoftWarnHour != curHour {
 			q.lastSoftWarnHour = curHour
 			shouldLog = true
 		}
 	} else if !wantThrottled && curThrottled {
-		q.throttled = false
+		q.throttled.Store(false)
 	}
 	q.stateMu.Unlock()
 

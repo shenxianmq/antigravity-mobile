@@ -1496,6 +1496,7 @@
     "自由描述任务，让 Agent 依据依赖自主规划 parallel / pipeline 阶段": "Mô tả mục tiêu để Agent tự động lập kế hoạch các giai đoạn parallel/pipeline",
     "自由编排分阶段并行工作流": "Tự do thiết kế quy trình song song theo giai đoạn",
     "舒适 (115%)": "Thoải mái (115%)",
+    "大号 (130%)": "Lớn (130%)",
     "舒适 (大字号)": "Thoải mái (Cỡ lớn)",
     "节奏充裕 (+%@)": "Đúng tiến độ (+%@)",
     "节奏差值 (实际 - 理论)": "Chênh lệch nhịp độ (Thực tế − Chuẩn)",
@@ -2939,7 +2940,179 @@
     "Claude · Weekly": "Claude · Tuần",
     "用时 %s": "mất %s",
     "复制时间": "Sao chép thời gian",
-    "已复制时间": "Đã sao chép thời gian"
+    "已复制时间": "Đã sao chép thời gian",
+    "云端对话": "Trò chuyện đám mây",
+    "云端": "Đám mây",
+    "在云端环境运行": "Chạy trong môi trường đám mây",
+    "正在生成诊断报告...": "Đang tạo báo cáo chẩn đoán...",
+    "已导出诊断报告 (.md)": "Đã xuất báo cáo chẩn đoán (.md)",
+    "虚拟项目 · 无关联本地目录": "Dự án ảo · Không có thư mục cục bộ",
+    "生效范围": "Phạm vi dự án",
+    "全部项目": "Tất cả dự án",
+    "仅选中项目": "Chỉ dự án đã chọn",
+    "排除选中项目": "Loại trừ dự án đã chọn",
+    "未勾选任何项目时将暂停所有会话的压缩回灌。": "Khi chưa chọn dự án nào, tính năng nạp lại sau nén sẽ tạm dừng cho mọi phiên.",
+    "未勾选任何项目时对所有本地项目生效。": "Khi chưa chọn dự án nào, tính năng áp dụng cho mọi dự án cục bộ.",
+    "正在加载项目列表…": "Đang tải danh sách dự án…",
+    "加载项目列表失败": "Không thể tải danh sách dự án",
+    "重试加载": "Thử lại",
+    "暂无本地工作区项目": "Chưa có dự án cục bộ",
+    "生命周期 Hooks": "Lifecycle Hooks",
+    "查看与启停": "Xem & bật/tắt",
+    "工作区筛选": "Lọc workspace",
+    "仅全局": "Chỉ toàn cục",
+    "刷新 Hooks 列表": "Làm mới Hooks",
+    "仅检查全局与工作区根目录 hooks.json（不含插件内置 Hooks）。为保障本机安全，仅支持查看与启停已有 Hook，不支持远程修改 Shell 命令；凭据参数已自动脱敏。": "Chỉ kiểm tra hooks.json toàn cục và thư mục gốc workspace (không gồm hooks tích hợp trong plugin). Để bảo mật máy chủ, chỉ cho phép xem và bật/tắt hook có sẵn; cấm sửa lệnh shell từ xa và tự động ẩn thông tin xác thực.",
+    "扫描告警": "Cảnh báo quét",
+    "全局 Hooks": "Hooks toàn cục",
+    "项目 Hooks": "Hooks dự án",
+    "正在加载 Hooks…": "Đang tải Hooks…",
+    "未配置全局 Hook": "Chưa có hook toàn cục",
+    "当前项目未发现 .agents/hooks.json": "Không thấy .agents/hooks.json trong dự án này",
+    "网关暂不支持 Hooks 查看接口": "Gateway chưa hỗ trợ API xem hooks",
+    "切换 Hook 状态失败": "Không thể chuyển trạng thái hook",
+    "条命令预览": "lệnh xem trước",
+    "公式": "Công thức",
+    "预览": "Xem trước",
+    "源码": "Mã nguồn",
+    "编排执行模型": "Mô hình thực thi Orchestrator",
+    "自动（默认）": "Tự động (Mặc định)",
+    "编排执行模型与电脑端 Antigravity 全局同步，若与当前编排模型相同将自动顺延。": "Mô hình thực thi Orchestrator đồng bộ toàn cục với Antigravity trên máy tính và tự động chuyển sang lựa chọn kế tiếp nếu trùng với mô hình lập kế hoạch.",
+    "图片上传失败": "Tải ảnh lên thất bại",
+    "命令运行中": "Đang chạy lệnh",
+    "Gemini API 密钥": "Khóa Gemini API",
+    "Gemini API 密钥请求失败": "Yêu cầu khóa Gemini API thất bại",
+    "上传": "Tải lên",
+    "上传本地 Skill 到云端": "Tải lên Skill cục bộ lên đám mây",
+    "上传远程技能失败:": "Tải lên kỹ năng từ xa thất bại:",
+    "上传远程技能失败: ": "Tải lên kỹ năng từ xa thất bại: ",
+    "不可用": "Không khả dụng",
+    "个人 Gemini API Key 调用失败，请检查密钥有效性与计费配额。": "Gọi khóa Gemini API cá nhân thất bại. Vui lòng kiểm tra tính hợp lệ và hạn mức thanh toán.",
+    "个人账号可将本机对话与提交信息路由至 Gemini Developer API，保存后需重启 Antigravity 生效；密钥直传本机服务，网关不落盘。": "Tài khoản cá nhân có thể định tuyến hội thoại và tin nhắn commit qua Gemini Developer API. Cần khởi động lại Antigravity sau khi lưu; khóa không lưu trên gateway.",
+    "临时切换其他模型分组或启用个人 Gemini API Key": "Tạm chuyển sang nhóm mô hình khác hoặc bật khóa Gemini API cá nhân",
+    "云端会话管理": "Quản lý hội thoại đám mây",
+    "云端默认插件": "Plugin đám mây mặc định",
+    "保存密钥": "Lưu khóa",
+    "保存当前画面为图片": "Lưu khung hình hiện tại thành ảnh",
+    "分叉自": "Nhân nhánh từ",
+    "分叉自原会话": "Nhân nhánh từ hội thoại gốc",
+    "前往「设置 → Gemini API 密钥」检查或重新填写个人密钥": "Mở Cài đặt → Khóa Gemini API để kiểm tra hoặc nhập lại khóa cá nhân",
+    "前往额度面板查看 5 小时窗口重置倒计时": "Mở bảng Hạn mức để xem đếm ngược đặt lại cửa sổ 5 giờ",
+    "取消默认": "Bỏ mặc định",
+    "只读": "Chỉ đọc",
+    "将当前远程会话移入其他项目、新建项目或退回独立会话": "Chuyển phiên từ xa hiện tại sang dự án khác, tạo dự án mới hoặc đưa về phiên độc lập",
+    "已上传技能到云端": "Đã tải kỹ năng lên đám mây",
+    "已保存 Gemini API 密钥，请重启 Antigravity 生效": "Đã lưu khóa Gemini API. Hãy khởi động lại Antigravity để áp dụng.",
+    "已保存浏览器图片": "Đã lưu ảnh trình duyệt",
+    "已引用文档到输入框": "Đã trích dẫn tệp vào ô nhập",
+    "已引用选区到输入框": "Đã trích dẫn đoạn chọn vào ô nhập",
+    "已更新默认远程插件": "Đã cập nhật plugin từ xa mặc định",
+    "已清除 Gemini API 密钥": "Đã xóa khóa Gemini API",
+    "已移动到目标项目": "Đã chuyển đến dự án đích",
+    "已移回独立会话": "Đã đưa về hội thoại độc lập",
+    "已触发立即执行，正在启动…": "Đã kích hoạt chạy ngay, đang khởi chạy…",
+    "已达 5 小时滚动使用上限": "Đã đạt giới hạn sử dụng trượt 5 giờ",
+    "已配置": "Đã cấu hình",
+    "引用到对话": "Thêm vào chat",
+    "引用选区或文档到对话": "Thêm đoạn chọn hoặc tệp vào cuộc trò chuyện",
+    "当前宿主机未启用云端 Skill 上传": "Máy chủ này chưa bật tính năng tải lên Skill đám mây",
+    "当前宿主机未启用云端插件管理": "Máy chủ này chưa bật quản lý plugin đám mây",
+    "当前宿主机未启用云端项目移动能力": "Máy chủ này chưa bật tính năng chuyển dự án đám mây",
+    "当前模型组已触及 5 小时滚动额度上限，等待窗口重置或切换其他可用模型即可继续。": "Nhóm mô hình này đã chạm giới hạn hạn mức 5 giờ. Hãy chờ đặt lại cửa sổ hoặc chuyển sang mô hình khả dụng khác để tiếp tục.",
+    "承接自": "Tiếp nối từ",
+    "插件 Hooks (只读)": "Plugin Hooks (Chỉ đọc)",
+    "搜索设置项…": "Tìm kiếm cài đặt…",
+    "暂无可保存的浏览器画面": "Chưa có khung hình trình duyệt để lưu",
+    "更新 Gemini API 密钥失败:": "Cập nhật khóa Gemini API thất bại:",
+    "更新 Gemini API 密钥失败: ": "Cập nhật khóa Gemini API thất bại: ",
+    "更新远程插件失败:": "Cập nhật plugin từ xa thất bại:",
+    "更新远程插件失败: ": "Cập nhật plugin từ xa thất bại: ",
+    "未配置": "Chưa cấu hình",
+    "检查中": "Đang kiểm tra",
+    "检查全局、工作区及 Agent Plugins 1.1.0 插件内置 hooks.json（插件钩子仅只读）。自 Antigravity 2.39 起，用户与工作区 PreToolUse 钩子异常默认放行（Fail-Open），凭据参数已自动脱敏。": "Kiểm tra hooks.json toàn cục, không gian làm việc và Agent Plugins 1.1.0 (hook plugin chỉ đọc). Từ Antigravity 2.39, lỗi PreToolUse mặc định Fail-Open và tham số nhạy cảm được ẩn tự động.",
+    "正在启动": "Đang khởi chạy",
+    "沙箱内自动运行命令，敏感操作前询问": "Tự chạy lệnh trong Sandbox, hỏi trước thao tác nhạy cảm",
+    "点击可快速返回原会话": "Chạm để quay nhanh về hội thoại gốc",
+    "确认对应 Google AI Studio 项目的计费与配额状态正常": "Xác nhận trạng thái thanh toán và hạn mức của dự án Google AI Studio tương ứng vẫn bình thường",
+    "移动": "Di chuyển",
+    "移动到云端项目": "Chuyển sang dự án đám mây",
+    "移动到项目": "Chuyển đến dự án",
+    "移动到项目失败:": "Chuyển đến dự án thất bại:",
+    "移动到项目失败: ": "Chuyển đến dự án thất bại: ",
+    "粘贴个人 Gemini API Key（留空保存可清除）": "Dán khóa Gemini API cá nhân (lưu trống để xóa)",
+    "设为默认": "Đặt mặc định",
+    "请求审批": "Yêu cầu duyệt",
+    "请求审批 (沙箱)": "Yêu cầu duyệt (Sandbox)",
+    "输入目标云端项目 ID（留空则移回独立会话，输入 new:<项目名> 可新建项目）：": "Nhập ID dự án đám mây đích (để trống để về độc lập, nhập new:<tên> để tạo mới):",
+    "返回原会话": "Về hội thoại gốc",
+    "外部推送渠道": "Kênh đẩy bên ngoài",
+    "外部推送渠道（网关持久化 0600）": "Kênh đẩy bên ngoài (Lưu trên Gateway 0600)",
+    "添加外部推送渠道": "Thêm kênh đẩy bên ngoài",
+    "编辑推送渠道": "Sửa kênh đẩy",
+    "暂未配置外部推送渠道": "Chưa cấu hình kênh đẩy bên ngoài nào",
+    "支持 Bark、飞书、钉钉、Telegram 与通用 Webhook，配置以 0600 权限保存于本机网关": "Hỗ trợ Bark, Feishu / Lark, DingTalk, Telegram và Webhook chung; cấu hình được lưu trên Gateway cục bộ với quyền 0600",
+    "凭据以 0600 权限保存在本机网关，界面仅展示脱敏摘要；编辑时留空密钥字段将自动保留原凭据。": "Thông tin xác thực được lưu trên Gateway cục bộ với quyền 0600 và chỉ hiển thị dạng che mờ; khi sửa, để trống các ô khóa sẽ tự động giữ nguyên thông tin cũ.",
+    "飞书": "Feishu / Lark",
+    "钉钉": "DingTalk",
+    "通用 Webhook": "Webhook chung",
+    "渠道名称": "Tên kênh",
+    "推送地址": "URL đẩy",
+    "加密密钥": "Khóa mã hóa",
+    "加签密钥": "Khóa bí mật ký số",
+    "签名密钥": "Khóa ký xác thực",
+    "通知分组": "Nhóm thông báo",
+    "通知语言": "Ngôn ngữ thông báo",
+    "状态图标": "Biểu tượng trạng thái",
+    "自定义图标地址": "URL biểu tượng tùy chỉnh",
+    "审批自动撤回": "Tự thu hồi thông báo phê duyệt",
+    "电脑处理后自动清除过期横幅": "Tự xóa biểu ngữ cũ sau khi đã xử lý trên máy tính",
+    "点击跳转": "Mở khi chạm",
+    "Web 基址": "URL gốc Web",
+    "订阅事件过滤": "Bộ lọc sự kiện đăng ký",
+    "发送测试推送": "Gửi đẩy thử nghiệm",
+    "保存渠道": "Lưu kênh",
+    "环境变量": "Biến MT",
+    "自动撤回": "Tự thu hồi",
+    "已加签": "Đã ký",
+    "Web 跳转": "Mở Web",
+    "内置 4 色（可自定义覆写）": "4 màu tích hợp (có thể ghi đè)",
+    "跟随网关默认": "Mặc định của Gateway",
+    "自动适配": "Tự động",
+    "原生 App (antigravity://)": "Ứng dụng gốc (antigravity://)",
+    "Web 控制台": "Bảng điều khiển Web",
+    "不跳转": "Không chuyển hướng",
+    "审批 / 提问": "Phê duyệt / Câu hỏi",
+    "方案确认": "Xác nhận kế hoạch",
+    "完成 / 失败": "Hoàn tất / Thất bại",
+    "任务卡死": "Tác vụ bị treo",
+    "座舱离线": "Cockpit ngoại tuyến",
+    "全部事件": "Tất cả sự kiện",
+    "已配置（留空不变）": "Đã cấu hình (để trống để giữ nguyên)",
+    "清除已存密钥": "Xóa khóa đã lưu",
+    "可选，32 字节 AES-256-GCM 密钥": "Tùy chọn, khóa AES-256-GCM 32 byte",
+    "可选，填写后支持卡片按钮直达 /#c=<id>": "Tùy chọn; bật nút trên thẻ mở thẳng tới /#c=<id>",
+    "可选，留空默认使用内置 4 色状态图标": "Tùy chọn; để trống để dùng 4 biểu tượng trạng thái tích hợp",
+    "确定删除该推送渠道吗？": "Xóa kênh đẩy này?",
+    "请填写渠道名称": "Vui lòng nhập tên kênh",
+    "请填写有效的推送地址": "Vui lòng nhập URL đẩy hợp lệ",
+    "请填写 Bot Token 与 Chat ID": "Vui lòng nhập đầy đủ Bot Token và Chat ID",
+    "保存成功": "Đã lưu thành công",
+    "删除失败": "Xóa thất bại",
+    "环境变量渠道不可在界面删除，可点击测试验证连通性": "Không thể xóa kênh từ biến môi trường trên giao diện; hãy nhấn Kiểm tra để xác minh kết nối",
+    "测试推送已发送": "Đã gửi đẩy thử nghiệm",
+    "推送渠道同步失败": "Đồng bộ kênh đẩy thất bại",
+    "撤回或编辑重发": "Hoàn tác hoặc sửa & gửi lại",
+    "原提问内容（可直接编辑并重发）": "Nội dung gốc (sửa để gửi lại)",
+    "已修改": "Đã sửa",
+    "修改后将撤回此轮并直接重发；不改则撤回至输入框": "Sửa để hoàn tác và gửi lại ngay; giữ nguyên để đưa về ô nhập",
+    "原消息含图片或附件，撤回并重发仅发送文本": "Tin nhắn gốc có ảnh hoặc tệp đính kèm; sửa & gửi lại chỉ gửi văn bản",
+    "将回滚到此轮回复之前": "Sẽ hoàn tác về trước phản hồi này",
+    "撤回并重发": "Hoàn tác & gửi lại",
+    "正在撤回并重发…": "Đang hoàn tác & gửi lại…",
+    "已撤回并重发": "Đã hoàn tác và gửi lại",
+    "已撤回但重发失败，新内容已保留在输入框": "Đã hoàn tác nhưng gửi lại thất bại; nội dung đã sửa được giữ trong ô nhập",
+    "点击切换显示币种": "Nhấn để đổi đơn vị tiền tệ hiển thị",
+    "跟随语言": "Theo ngôn ngữ"
   },
   "rules": [
     [
@@ -2947,12 +3120,24 @@
       "Tải $1 bước trước đó"
     ],
     [
+      "^1\\s*个附件$",
+      "1 tệp đính kèm"
+    ],
+    [
       "^(\\d+)\\s*个附件$",
       "$1 tệp đính kèm"
     ],
     [
+      "^1\\s*张图片$",
+      "1 ảnh"
+    ],
+    [
       "^(\\d+)\\s*张图片$",
       "$1 ảnh"
+    ],
+    [
+      "^1\\s*个文件$",
+      "1 tệp"
     ],
     [
       "^(\\d+)\\s*个文件$",
@@ -2991,6 +3176,10 @@
       "$1 tác vụ nền đang chạy ($2 daemon)"
     ],
     [
+      "^1\\s*个后台任务运行中$",
+      "1 tác vụ nền đang chạy"
+    ],
+    [
       "^(\\d+)\\s*个后台任务运行中$",
       "$1 tác vụ nền đang chạy"
     ],
@@ -3019,12 +3208,24 @@
       "$1 Workspace"
     ],
     [
+      "^1\\s*个产物$",
+      "1 tạo phẩm"
+    ],
+    [
       "^(\\d+)\\s*个产物$",
       "$1 artifact"
     ],
     [
+      "^1\\s*个文件变更$",
+      "1 tệp thay đổi"
+    ],
+    [
       "^(\\d+)\\s*个文件变更$",
       "$1 tệp thay đổi"
+    ],
+    [
+      "^1\\s*轮交互$",
+      "1 lượt"
     ],
     [
       "^(\\d+)\\s*轮交互$",
@@ -3207,6 +3408,10 @@
       "$1 cuộc trò chuyện"
     ],
     [
+      "^1\\s*步$",
+      "1 bước"
+    ],
+    [
       "^(\\d+)\\s*步$",
       "$1 bước"
     ],
@@ -3229,6 +3434,10 @@
     [
       "^查看\\s*Python\\s*编排脚本\\s*\\((\\d+)\\s*行\\)$",
       "Xem script điều phối Python ($1 dòng)"
+    ],
+    [
+      "^需要确认规格\\s*\\(1\\s*个问题\\)$",
+      "Cần xác nhận (1 câu hỏi)"
     ],
     [
       "^需要确认规格\\s*\\((\\d+)\\s*个问题\\)$",
@@ -3363,6 +3572,10 @@
       "Thiết lập sẵn quyền Agent (áp dụng từ lượt sau)"
     ],
     [
+      "^1\\s*个工具$",
+      "1 công cụ"
+    ],
+    [
       "^(\\d+)\\s*个工具$",
       "$1 công cụ"
     ],
@@ -3453,6 +3666,10 @@
     [
       "^动态:\\s*(.+)$",
       "Hoạt động: $1"
+    ],
+    [
+      "^1\\s*次协作交流$",
+      "1 lần tương tác"
     ],
     [
       "^(\\d+)\\s*次协作交流$",
@@ -3659,6 +3876,10 @@
       "[$1 ảnh · $2 tệp]"
     ],
     [
+      "^1 条消息$",
+      "1 tin"
+    ],
+    [
       "^(\\d+) 条消息$",
       "$1 tin nhắn"
     ],
@@ -3673,6 +3894,10 @@
     [
       "^(\\d+) 节点 · (\\d+) 链路$",
       "$1 node · $2 liên kết"
+    ],
+    [
+      "^1 次协作$",
+      "1 tương tác"
     ],
     [
       "^(\\d+) 次协作$",
@@ -3703,12 +3928,36 @@
       "Tải thêm cuộc trò chuyện đã lưu trữ ($1/$2)"
     ],
     [
+      "^展开其余\\s*1\\s*个会话$",
+      "Hiện thêm 1 cuộc trò chuyện"
+    ],
+    [
       "^展开其余\\s*(\\d+)\\s*个会话$",
       "Hiện thêm $1 cuộc trò chuyện"
     ],
     [
       "^缓存命中率\\s+(\\d+%)$",
       "Tỷ lệ trúng đệm $1"
+    ],
+    [
+      "^(\\d+)\\s*MB(\\s*\\((?:LAN|Relay)\\))?$",
+      "$1 MB$2"
+    ],
+    [
+      "^(\\d+)\\s*GB(\\s*\\((?:LAN|Relay)\\))?$",
+      "$1 GB$2"
+    ],
+    [
+      "^来自\\s+(.+)\\s+的草稿更新$",
+      "Bản nháp được cập nhật từ $1"
+    ],
+    [
+      "^文件大小（(\\d+)\\s*MB）超过当前在线预览上限（(\\d+)\\s*MB），已禁止在线预览，请直接下载查看。$",
+      "Kích thước tệp ($1 MB) vượt quá giới hạn xem trước trực tuyến ($2 MB). Đã tắt xem trước, vui lòng tải xuống để xem."
+    ],
+    [
+      "^直接下载原文件\\s*\\((\\d+)\\s*MB\\)$",
+      "Tải tệp gốc ($1 MB)"
     ]
   ]
 }
