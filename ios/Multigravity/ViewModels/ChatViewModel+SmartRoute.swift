@@ -87,7 +87,11 @@ extension ChatViewModel {
                     return
                 }
                 if isAuto3s && rawSec < 0, let top = cands.first {
-                    await self.commitSmartRouteCandidate(top, outcome: "auto")
+                    self.smartRouteState.routeTask = nil
+                    Task { @MainActor [weak self] in
+                        guard let self, self.smartRouteState.epoch == myEpoch else { return }
+                        await self.commitSmartRouteCandidate(top, outcome: "auto")
+                    }
                     return
                 }
                 if rawSec <= 0 {
@@ -188,7 +192,11 @@ extension ChatViewModel {
                 self.smartRouteState.countdownRemainingSeconds = rem
                 if rem <= 0 {
                     if let top = self.smartRouteState.candidates.first {
-                        await self.commitSmartRouteCandidate(top, outcome: "auto")
+                        self.smartRouteState.countdownTask = nil
+                        Task { @MainActor [weak self] in
+                            guard let self, self.smartRouteState.epoch == expectedEpoch else { return }
+                            await self.commitSmartRouteCandidate(top, outcome: "auto")
+                        }
                     }
                     return
                 }
