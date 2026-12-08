@@ -71,6 +71,7 @@ internal data class ConversationEventFrame(
     val orderRev: Long? = null,
     val uiPrefsRev: Long? = null,
     val draftsRev: Long? = null,
+    val projectsRev: Long? = null,
     val accountEpoch: Long? = null
 ) {
     /** True for every valid frame type that proves the gateway link is alive. */
@@ -126,6 +127,7 @@ internal fun parseConversationEventFrame(text: String): ConversationEventFrame? 
             orderRev = (obj["orderRev"] as? JsonPrimitive)?.longOrNull,
             uiPrefsRev = (obj["uiPrefsRev"] as? JsonPrimitive)?.longOrNull,
             draftsRev = (obj["draftsRev"] as? JsonPrimitive)?.longOrNull,
+            projectsRev = (obj["projectsRev"] as? JsonPrimitive)?.longOrNull,
             accountEpoch = (obj["accountEpoch"] as? JsonPrimitive)?.longOrNull
         )
     }
@@ -173,6 +175,7 @@ class ConversationEventsClient(
     @Volatile private var lastOrderRev: Long = 0L
     @Volatile private var lastUiPrefsRev: Long = 0L
     @Volatile private var lastDraftsRev: Long = 0L
+    @Volatile private var lastProjectsRev: Long = 0L
     @Volatile private var lastAccountEpoch: Long = 0L
 
     private val _connected = MutableStateFlow(false)
@@ -204,6 +207,12 @@ class ConversationEventsClient(
         onBufferOverflow = kotlinx.coroutines.channels.BufferOverflow.DROP_OLDEST
     )
     val conversationOrderChanges: SharedFlow<Unit> = _conversationOrderChanges.asSharedFlow()
+
+    private val _projectsChanges = MutableSharedFlow<Unit>(
+        extraBufferCapacity = 1,
+        onBufferOverflow = kotlinx.coroutines.channels.BufferOverflow.DROP_OLDEST
+    )
+    val projectsChanges: SharedFlow<Unit> = _projectsChanges.asSharedFlow()
 
     private val _summariesDeltas = MutableSharedFlow<SummariesDeltaEvent>(
         extraBufferCapacity = 32,
@@ -400,12 +409,14 @@ class ConversationEventsClient(
                     val incomingOrderRev = frame.orderRev ?: 0L
                     val incomingUiPrefsRev = frame.uiPrefsRev ?: 0L
                     val incomingDraftsRev = frame.draftsRev ?: 0L
+                    val incomingProjectsRev = frame.projectsRev ?: 0L
                     val incomingAccountEpoch = frame.accountEpoch ?: 0L
                     if (!hasSeenHello) {
                         hasSeenHello = true
                         if (incomingOrderRev > lastOrderRev) lastOrderRev = incomingOrderRev
                         if (incomingUiPrefsRev > lastUiPrefsRev) lastUiPrefsRev = incomingUiPrefsRev
                         if (incomingDraftsRev > lastDraftsRev) lastDraftsRev = incomingDraftsRev
+                        if (incomingProjectsRev > lastProjectsRev) lastProjectsRev = incomingProjectsRev
                         if (incomingAccountEpoch > 0L) lastAccountEpoch = incomingAccountEpoch
                     } else {
                         // Even when `unchanged == true`, any advanced roaming watermark triggers its refresh flow.
@@ -420,6 +431,10 @@ class ConversationEventsClient(
                         if (incomingDraftsRev > lastDraftsRev) {
                             lastDraftsRev = incomingDraftsRev
                             _draftsRefreshNeeded.tryEmit(Unit)
+                        }
+                        if (incomingProjectsRev > lastProjectsRev) {
+                            lastProjectsRev = incomingProjectsRev
+                            _projectsChanges.tryEmit(Unit)
                         }
                         if (incomingAccountEpoch > 0L && incomingAccountEpoch != lastAccountEpoch) {
                             lastAccountEpoch = incomingAccountEpoch
@@ -452,6 +467,15 @@ class ConversationEventsClient(
                 if (frame.type == "conversation_order_changed") {
                     frame.orderRev?.takeIf { it > lastOrderRev }?.let { lastOrderRev = it }
                     _conversationOrderChanges.tryEmit(Unit)
+                }
+                if (frame.type == "projects_changed") {
+                    frame.projectsRev?.takeIf { it > lastProjectsRev }?.let { lastProjectsRev = it }
+                    _projectsChanges.tryEmit(Unit)
+                }
+                if (frame.type == "smart_route_prefs_changed") {
+                    scope.launch {
+                        AIAssistCache.refreshSmartRoutePrefs(ApiClient.defaultInstance)
+                    }
                 }
             }
 

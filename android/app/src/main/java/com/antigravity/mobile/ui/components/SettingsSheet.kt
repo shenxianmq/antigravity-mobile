@@ -606,7 +606,9 @@ fun SettingsSheet(
                                             onThemeModeChange = onThemeModeChange,
                                             onOpenPairedHosts = { openSubpage(SettingsSubpage.PAIRED_HOSTS) },
                                             onOpenNetworkDiagnostics = { openSubpage(SettingsSubpage.NETWORK_DIAGNOSTICS) },
+                                            onOpenRelayNodes = { openSubpage(SettingsSubpage.RELAY_NODES) },
                                             onOpenCompactSettings = { openSubpage(SettingsSubpage.COMPACT) },
+                                            onOpenHiddenWorkspaces = { openSubpage(SettingsSubpage.HIDDEN_WORKSPACES) },
                                             onOpenFilesAndStorage = { openSubpage(SettingsSubpage.FILES_AND_STORAGE) },
                                             onOpenAgentPermissions = {
                                                 permSyncError = null
@@ -671,6 +673,11 @@ fun SettingsSheet(
                                             onReconnectEvents = onReconnectEvents,
                                             onRunLinkProbe = onRunLinkProbe
                                         )
+                                        SettingsSubpage.RELAY_NODES -> RelayNodesSubpageContent(
+                                            prefs = prefs,
+                                            connectionManager = resolvedConnectionManager,
+                                            onReconnectEvents = onReconnectEvents
+                                        )
                                         SettingsSubpage.COMPACT -> CompactModeSubpageContent(
                                             prefs = prefs,
                                             onOpenWorkbenchMode = { openSubpage(SettingsSubpage.WORKBENCH_MODE) }
@@ -678,6 +685,7 @@ fun SettingsSheet(
                                         SettingsSubpage.WORKBENCH_MODE -> WorkbenchModeSubpageContent(
                                             prefs = prefs
                                         )
+                                        SettingsSubpage.HIDDEN_WORKSPACES -> HiddenWorkspacesSubpageContent()
                                         SettingsSubpage.FILES_AND_STORAGE -> FilesAndStorageSubpageContent(
                                             prefs = prefs
                                         )
@@ -799,6 +807,14 @@ fun SettingsSheet(
                                                     }
                                                 }
                                             },
+                                            onOpenSmartRouteSettings = {
+                                                openSubpage(SettingsSubpage.AI_ASSIST_SMART_ROUTE)
+                                                if (prefs.isPaired()) {
+                                                    sheetScope.launch {
+                                                        com.antigravity.mobile.data.service.AIAssistCache.refreshSmartRoutePrefs(ApiClient.defaultInstance)
+                                                    }
+                                                }
+                                            },
                                             onOpenTranslationLogs = {
                                                 openSubpage(SettingsSubpage.AI_ASSIST_LOGS)
                                             }
@@ -812,6 +828,13 @@ fun SettingsSheet(
                                             status = aiAssistStatus,
                                             isPaired = prefs.isPaired(),
                                             isNextPromptTarget = true
+                                        )
+                                        SettingsSubpage.AI_ASSIST_SMART_ROUTE -> SmartRouteSettingsSubpageContent(
+                                            isPaired = prefs.isPaired(),
+                                            onOpenHistory = { openSubpage(SettingsSubpage.AI_ASSIST_SMART_ROUTE_HISTORY) }
+                                        )
+                                        SettingsSubpage.AI_ASSIST_SMART_ROUTE_HISTORY -> SmartRouteHistorySubpageContent(
+                                            isPaired = prefs.isPaired()
                                         )
                                         SettingsSubpage.AI_ASSIST_LOGS -> AIAssistLogsSubpageContent(
                                             isPaired = prefs.isPaired()
@@ -1080,7 +1103,9 @@ private fun MainSettingsContent(
     onThemeModeChange: (String) -> Unit,
     onOpenPairedHosts: () -> Unit,
     onOpenNetworkDiagnostics: () -> Unit,
+    onOpenRelayNodes: () -> Unit,
     onOpenCompactSettings: () -> Unit,
+    onOpenHiddenWorkspaces: () -> Unit,
     onOpenFilesAndStorage: () -> Unit,
     onOpenAgentPermissions: () -> Unit,
     onOpenAIAssist: () -> Unit,
@@ -1110,6 +1135,24 @@ private fun MainSettingsContent(
     var enableVoiceMode by remember { mutableStateOf(prefs.enableVoiceMode) }
     val isPaired = prefs.isPaired()
     val deviceId = prefs.deviceId ?: "未知".loc
+    val relayNodesList by prefs.relayNodesFlow.collectAsState()
+    val pinnedRelayNodeId by prefs.pinnedRelayNodeIdFlow.collectAsState()
+    val relayNodesSummary = remember(relayNodesList, pinnedRelayNodeId) {
+        val pinned = pinnedRelayNodeId?.takeIf { it.isNotBlank() }?.let { pid ->
+            relayNodesList.firstOrNull { it.id == pid && it.enabled }
+        }
+        when {
+            pinned != null -> "已锁定 · %s".loc(pinned.displayTitle())
+            relayNodesList.isEmpty() -> "自动优选".loc
+            else -> "自动优选 · %1\$d/%2\$d".loc(relayNodesList.count { it.enabled }, relayNodesList.size)
+        }
+    }
+    LaunchedEffect(isPaired) {
+        prefs.migrateLegacyCustomServerUrlIfNeeded()
+        if (isPaired && !prefs.isDemoMode) {
+            connectionManager.syncRelayNodesFromGateway(prefs, triggerProbeIfChanged = false)
+        }
+    }
 
     val gwStore = remember { com.antigravity.mobile.data.service.GatewayProfileStore.sharedOrNull() }
     val emptyProfiles = remember { kotlinx.coroutines.flow.MutableStateFlow<List<com.antigravity.mobile.data.model.GatewayProfile>>(emptyList()) }
@@ -1305,7 +1348,11 @@ private fun MainSettingsContent(
                         add(SearchTarget("已配对主机".loc, "paired host gateway device 配对 主机 网关") { onOpenPairedHosts() })
                     }
                     add(SearchTarget("网络诊断".loc, "network lan custom url probe diagnostics 网络 诊断 地址") { onOpenNetworkDiagnostics() })
+                    add(SearchTarget("中继节点管理".loc, "relay node tailscale ddns custom domain 中继 节点 线路 域名") { onOpenRelayNodes() })
                     add(SearchTarget("上下文压缩".loc, "compact context memory 压缩 上下文") { onOpenCompactSettings() })
+                    if (isPaired && !prefs.isDemoMode) {
+                        add(SearchTarget("已隐藏工作区".loc, "hidden workspace restore 已隐藏 工作区 恢复") { onOpenHiddenWorkspaces() })
+                    }
                     add(SearchTarget("文件与存储".loc, "files storage upload transfer cache 文件 存储 缓存") { onOpenFilesAndStorage() })
                     add(SearchTarget("提醒类别".loc, "notification alert sound 通知 提醒 声音") { onOpenNotificationAlerts() })
                     add(SearchTarget("桌面端与网关更新".loc, "update changelog version 更新 版本") { onOpenHostUpdates() })
@@ -1595,6 +1642,46 @@ private fun MainSettingsContent(
                         Text(
                             text = statusSummaryText,
                             color = statusTextColor,
+                            fontSize = 14.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            contentDescription = null,
+                            tint = colors.textMuted,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+
+                HorizontalDivider(color = colors.separator.copy(alpha = 0.4f), thickness = 0.5.dp)
+
+                // 中继节点管理入口
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onOpenRelayNodes() }
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "中继节点管理".loc,
+                        color = colors.textPrimary,
+                        fontSize = 15.sp,
+                        maxLines = 1
+                    )
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier.weight(1f, fill = false)
+                    ) {
+                        Text(
+                            text = relayNodesSummary,
+                            color = colors.textSecondary,
                             fontSize = 14.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -2557,6 +2644,43 @@ private fun MainSettingsContent(
                             tint = colors.textMuted,
                             modifier = Modifier.size(18.dp)
                         )
+                    }
+                }
+                if (isPaired && !prefs.isDemoMode) {
+                    HorizontalDivider(color = colors.separator.copy(alpha = 0.4f), thickness = 0.5.dp)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onOpenHiddenWorkspaces() }
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "已隐藏工作区".loc,
+                            color = colors.textPrimary,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.weight(1f, fill = false).padding(end = 8.dp)
+                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = "管理与恢复".loc,
+                                color = colors.textSecondary,
+                                fontSize = 14.sp,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                contentDescription = null,
+                                tint = colors.textMuted,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -6534,6 +6658,7 @@ private fun AIAssistSubpageContent(
     onSyncError: (String?) -> Unit,
     onOpenEngineSettings: () -> Unit,
     onOpenNextPromptEngineSettings: () -> Unit = {},
+    onOpenSmartRouteSettings: () -> Unit = {},
     onOpenTranslationLogs: () -> Unit = {}
 ) {
     val colors = AntigravityTheme.colors
@@ -7313,6 +7438,49 @@ private fun AIAssistSubpageContent(
                         Text(
                             text = com.antigravity.mobile.data.service.AIAssistCache.nextPromptEngineSummaryLabel(status),
                             color = if (status.prefs.nextPromptEngineMode.isNotBlank() && status.prefs.nextPromptEngineMode != "inherit") colors.accentIndigo else colors.textSecondary,
+                            fontSize = 13.5.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.widthIn(max = 170.dp)
+                        )
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            contentDescription = null,
+                            tint = colors.textMuted,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+                HorizontalDivider(color = colors.separator.copy(alpha = 0.4f), thickness = 0.5.dp, modifier = Modifier.padding(start = 16.dp))
+                val smartRoutePrefs by com.antigravity.mobile.data.service.AIAssistCache.smartRoutePrefsFlow.collectAsState()
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            haptic.light()
+                            onOpenSmartRouteSettings()
+                        }
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = SettingsSubpage.AI_ASSIST_SMART_ROUTE.title,
+                        color = colors.textPrimary,
+                        fontSize = 14.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = com.antigravity.mobile.data.service.AIAssistCache.smartRouteEngineSummaryLabel(smartRoutePrefs),
+                            color = colors.accentBlue,
                             fontSize = 13.5.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -10546,5 +10714,1009 @@ private fun PairedHostsSubpageContent(
             },
             containerColor = colors.surface
         )
+    }
+}
+
+@Composable
+private fun HiddenWorkspacesSubpageContent() {
+    val colors = AntigravityTheme.colors
+    val scope = rememberCoroutineScope()
+    var items by remember { mutableStateOf<List<ApiClient.HiddenWorkspaceEntry>>(emptyList()) }
+    var isLoading by remember { mutableStateOf(true) }
+    var busyKey by remember { mutableStateOf<String?>(null) }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
+    var entryToPurge by remember { mutableStateOf<ApiClient.HiddenWorkspaceEntry?>(null) }
+
+    fun reload() {
+        scope.launch {
+            isLoading = true
+            errorMsg = null
+            val client = ApiClient.defaultInstance
+            if (client == null) {
+                isLoading = false
+                return@launch
+            }
+            client.fetchHiddenWorkspaces()
+                .onSuccess { items = it }
+                .onFailure { errorMsg = it.message }
+            isLoading = false
+        }
+    }
+
+    LaunchedEffect(Unit) { reload() }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(colors.accentGreen.copy(alpha = 0.12f))
+                .border(0.6.dp, colors.accentGreen.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+                .padding(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.Top
+        ) {
+            Icon(
+                imageVector = Icons.Default.VerifiedUser,
+                contentDescription = null,
+                tint = colors.accentGreen,
+                modifier = Modifier.size(18.dp)
+            )
+            Text(
+                text = "隐藏或清理工作区仅作用于 Multigravity 会话列表，绝不删除宿主机磁盘目录中的任何代码或文件。".loc,
+                color = colors.textPrimary,
+                fontSize = 12.5.sp,
+                lineHeight = 18.sp
+            )
+        }
+
+        if (!errorMsg.isNullOrBlank()) {
+            Text(
+                text = errorMsg!!,
+                color = colors.accentRed,
+                fontSize = 12.5.sp
+            )
+        }
+
+        if (isLoading && items.isEmpty()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 32.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(22.dp),
+                    strokeWidth = 2.dp,
+                    color = colors.accentIndigo
+                )
+            }
+        } else if (items.isEmpty()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(colors.surface)
+                    .border(0.5.dp, colors.border, RoundedCornerShape(12.dp))
+                    .padding(vertical = 28.dp, horizontal = 16.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "暂无已隐藏的工作区".loc,
+                    color = colors.textSecondary,
+                    fontSize = 14.sp
+                )
+            }
+        } else {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(colors.surface)
+                    .border(0.5.dp, colors.border, RoundedCornerShape(12.dp))
+            ) {
+                items.forEachIndexed { idx, entry ->
+                    if (idx > 0) {
+                        HorizontalDivider(color = colors.separator.copy(alpha = 0.4f), thickness = 0.5.dp)
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = entry.displayName,
+                                color = colors.textPrimary,
+                                fontSize = 14.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            entry.path?.takeIf { it.isNotBlank() }?.let { p ->
+                                Text(
+                                    text = p,
+                                    color = colors.textSecondary,
+                                    fontSize = 11.5.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                        if (busyKey == entry.key) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = colors.accentIndigo
+                            )
+                        } else {
+                            Text(
+                                text = "恢复".loc,
+                                color = colors.accentIndigo,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(colors.accentIndigo.copy(alpha = 0.12f))
+                                    .clickable {
+                                        val client = ApiClient.defaultInstance ?: return@clickable
+                                        busyKey = entry.key
+                                        scope.launch {
+                                            client.updateWorkspaceVisibility(
+                                                action = "unhide",
+                                                key = entry.key,
+                                                projectId = entry.projectId,
+                                                uri = entry.uri,
+                                                path = entry.path,
+                                                name = entry.name
+                                            ).onSuccess { resp ->
+                                                items = resp.hidden ?: items.filterNot { it.key == entry.key }
+                                            }.onFailure { err ->
+                                                errorMsg = err.message
+                                            }
+                                            busyKey = null
+                                        }
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                            )
+                            Text(
+                                text = "仅删记录".loc,
+                                color = colors.accentRed,
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable { entryToPurge = entry }
+                                    .padding(horizontal = 6.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    entryToPurge?.let { target ->
+        AlertDialog(
+            onDismissRequest = { entryToPurge = null },
+            containerColor = colors.surface,
+            title = { Text("仅清理聊天记录".loc, color = colors.textPrimary, fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    text = "将永久删除「%s」下的历史会话记录，不可恢复。宿主机磁盘目录中的代码与文件不会被修改或删除。".loc(target.displayName),
+                    color = colors.textSecondary,
+                    fontSize = 13.5.sp
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val client = ApiClient.defaultInstance
+                    entryToPurge = null
+                    if (client != null) {
+                        busyKey = target.key
+                        scope.launch {
+                            client.updateWorkspaceVisibility(
+                                action = "delete_sessions",
+                                key = target.key,
+                                projectId = target.projectId,
+                                uri = target.uri,
+                                path = target.path,
+                                name = target.name,
+                                archiveConversations = false,
+                                deleteConversations = true,
+                                confirmDeleteConversations = true
+                            ).onSuccess { resp ->
+                                resp.hidden?.let { items = it }
+                            }.onFailure { err ->
+                                errorMsg = err.message
+                            }
+                            busyKey = null
+                        }
+                    }
+                }) {
+                    Text("确认删除聊天记录".loc, color = colors.accentRed, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { entryToPurge = null }) {
+                    Text("取消".loc, color = colors.textSecondary)
+                }
+            }
+        )
+    }
+}
+
+
+@Composable
+private fun SmartRouteSettingsSubpageContent(
+    isPaired: Boolean,
+    onOpenHistory: () -> Unit = {}
+) {
+    val colors = AntigravityTheme.colors
+    val haptic = rememberHaptic()
+    val scope = rememberCoroutineScope()
+    val prefs by com.antigravity.mobile.data.service.AIAssistCache.smartRoutePrefsFlow.collectAsState()
+
+    var engineMode by remember(prefs.engineMode) { mutableStateOf(prefs.engineMode.ifBlank { "builtin" }) }
+    var builtinModel by remember(prefs.builtinModel) { mutableStateOf(prefs.builtinModel.ifBlank { com.antigravity.mobile.data.service.SmartRoutePrefsPayload.DEFAULT_BUILTIN_MODEL_ID }) }
+    var customBaseUrl by remember(prefs.customBaseUrl) { mutableStateOf(prefs.customBaseUrl) }
+    var customModel by remember(prefs.customModel) { mutableStateOf(prefs.customModel) }
+    var customApiKey by remember { mutableStateOf("") }
+    var autoSec by remember(prefs.autoCountdownSec) { mutableIntStateOf(prefs.autoCountdownSec) }
+    var disambigSec by remember(prefs.disambiguateCountdownSec) { mutableIntStateOf(prefs.disambiguateCountdownSec) }
+    var showHistory by remember(prefs.showHistoryFolder) { mutableStateOf(prefs.showHistoryFolder) }
+    var isSaving by remember { mutableStateOf(false) }
+    var feedback by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
+
+    LaunchedEffect(isPaired) {
+        if (isPaired) {
+            com.antigravity.mobile.data.service.AIAssistCache.refreshSmartRoutePrefs(ApiClient.defaultInstance)
+        }
+    }
+
+    val isCustom = engineMode == "openai" || engineMode == "gemini" || engineMode == "anthropic"
+    val engineChoices = listOf(
+        "builtin" to when (L10n.currentLang) {
+            L10n.AppLang.EN -> "Antigravity Built-in (Default)"
+            L10n.AppLang.JA -> "Antigravity 内蔵（既定）"
+            L10n.AppLang.TR -> "Antigravity Yerleşik (Varsayılan)"
+            L10n.AppLang.VI -> "Tích hợp Antigravity (Mặc định)"
+            L10n.AppLang.KO -> "Antigravity 내장 (기본)"
+            L10n.AppLang.PT_BR -> "Integrado Antigravity (Padrão)"
+            L10n.AppLang.RU -> "Встроенный Antigravity (по умолч.)"
+            L10n.AppLang.ES -> "Integrado de Antigravity (Predet.)"
+            L10n.AppLang.DE -> "Antigravity integriert (Standard)"
+            L10n.AppLang.FR -> "Intégré Antigravity (Par défaut)"
+            L10n.AppLang.ID -> "Bawaan Antigravity (Default)"
+            L10n.AppLang.TH -> "ในตัว Antigravity (ค่าเริ่มต้น)"
+            L10n.AppLang.ZH_HANT -> "Antigravity 內建（預設）"
+            L10n.AppLang.ZH -> "Antigravity 内置（默认）"
+        },
+        "next_prompt" to when (L10n.currentLang) {
+            L10n.AppLang.EN -> "Follow Next-Prompt Engine"
+            L10n.AppLang.JA -> "プロンプト提案エンジンに従う"
+            L10n.AppLang.TR -> "İstem Öneri Motorunu İzle"
+            L10n.AppLang.VI -> "Theo kênh gợi ý lệnh"
+            L10n.AppLang.KO -> "프롬프트 제안 채널 따르기"
+            L10n.AppLang.PT_BR -> "Seguir Canal de Sugestões"
+            L10n.AppLang.RU -> "Как у канала подсказок"
+            L10n.AppLang.ES -> "Seguir motor de sugerencias"
+            L10n.AppLang.DE -> "Prompt-Engine folgen"
+            L10n.AppLang.FR -> "Suivre le moteur de suggestions"
+            L10n.AppLang.ID -> "Ikuti Saluran Saran Prompt"
+            L10n.AppLang.TH -> "ตามช่องแนะนำพรอมต์"
+            L10n.AppLang.ZH_HANT -> "跟隨提示詞建議通道"
+            L10n.AppLang.ZH -> "跟随提示词建议通道"
+        },
+        "ai_assist" to when (L10n.currentLang) {
+            L10n.AppLang.EN -> "Follow Translation Engine"
+            L10n.AppLang.JA -> "翻訳チャネルに従う"
+            L10n.AppLang.TR -> "Çeviri Motorunu İzle"
+            L10n.AppLang.VI -> "Theo kênh dịch"
+            L10n.AppLang.KO -> "번역 채널 따르기"
+            L10n.AppLang.PT_BR -> "Seguir Canal de Tradução"
+            L10n.AppLang.RU -> "Как у канала перевода"
+            L10n.AppLang.ES -> "Seguir motor de traducción"
+            L10n.AppLang.DE -> "Übersetzungs-Engine folgen"
+            L10n.AppLang.FR -> "Suivre le moteur de traduction"
+            L10n.AppLang.ID -> "Ikuti Saluran Terjemahan"
+            L10n.AppLang.TH -> "ตามช่องแปลภาษา"
+            L10n.AppLang.ZH_HANT -> "跟隨翻譯通道"
+            L10n.AppLang.ZH -> "跟随翻译通道"
+        },
+        "openai" to "OpenAI Compatible",
+        "gemini" to "Gemini API",
+        "anthropic" to "Anthropic Claude API"
+    )
+    val autoChoices = listOf(-1, 0, 2, 3, 5, 10)
+    val disambigChoices = listOf(0, 3, 5, 8, 10, 15)
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Text(
+            text = when (L10n.currentLang) {
+                L10n.AppLang.EN -> "Smart New Chat routing defaults to Antigravity built-in Gemini 4 Hydrogen (High), independent from translation. You can switch built-in models or configure a custom API."
+                L10n.AppLang.JA -> "スマート新規会話の振り分けは既定で Antigravity 内蔵 Gemini 4 Hydrogen (High) を使用します。他の内蔵モデルや外部 API も選択できます。"
+                L10n.AppLang.TR -> "Akıllı Yeni Sohbet yönlendirmesi varsayılan olarak yerleşik Gemini 4 Hydrogen (High) kullanır; başka yerleşik model veya özel API seçebilirsiniz."
+                L10n.AppLang.VI -> "Định tuyến hội thoại thông minh mặc định dùng Gemini 4 Hydrogen (High) tích hợp, độc lập với kênh dịch, có thể chọn mô hình tích hợp hoặc API tùy chỉnh."
+                L10n.AppLang.KO -> "스마트 새 대화 라우팅은 기본적으로 Antigravity 내장 Gemini 4 Hydrogen (High)를 사용하며 다른 내장 모델이나 사용자 지정 API로 전환할 수 있습니다."
+                L10n.AppLang.PT_BR -> "O roteamento do Novo Chat Inteligente usa por padrão o Gemini 4 Hydrogen (High) integrado, independente da tradução."
+                L10n.AppLang.ZH_HANT -> "智慧新對話的後台路由預設使用 Antigravity 內建 Gemini 4 Hydrogen (High)，獨立於翻譯通道，可自由切換內建模型或自訂外部介面。"
+                else -> "智能新对话的后台路由默认使用 Antigravity 内置 Gemini 4 Hydrogen (High)，独立于翻译通道，可自由切换内置模型或自定义外部接口。"
+            },
+            color = colors.textSecondary,
+            fontSize = 12.5.sp,
+            lineHeight = 18.sp
+        )
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(colors.surface)
+                .border(0.5.dp, colors.border, RoundedCornerShape(12.dp))
+        ) {
+            engineChoices.forEachIndexed { idx, (id, label) ->
+                if (idx > 0) {
+                    HorizontalDivider(color = colors.separator.copy(alpha = 0.35f), thickness = 0.5.dp, modifier = Modifier.padding(start = 16.dp))
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(enabled = isPaired) {
+                            haptic.light()
+                            engineMode = id
+                            feedback = null
+                        }
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(text = label, color = colors.textPrimary, fontSize = 14.sp)
+                    if (engineMode == id) {
+                        Icon(
+                            imageVector = Icons.Default.Check,
+                            contentDescription = null,
+                            tint = colors.accentBlue,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+            }
+        }
+
+        if (engineMode == "builtin") {
+            val models = prefs.builtinModels.ifEmpty {
+                listOf(
+                    com.antigravity.mobile.data.service.SmartRouteBuiltinModelOption(
+                        id = com.antigravity.mobile.data.service.SmartRoutePrefsPayload.DEFAULT_BUILTIN_MODEL_ID,
+                        name = com.antigravity.mobile.data.service.SmartRoutePrefsPayload.DEFAULT_BUILTIN_MODEL_NAME,
+                        recommended = true
+                    )
+                )
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(colors.surface)
+                    .border(0.5.dp, colors.border, RoundedCornerShape(12.dp))
+            ) {
+                models.forEachIndexed { idx, opt ->
+                    if (idx > 0) {
+                        HorizontalDivider(color = colors.separator.copy(alpha = 0.35f), thickness = 0.5.dp, modifier = Modifier.padding(start = 16.dp))
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(enabled = isPaired) {
+                                haptic.light()
+                                builtinModel = opt.id
+                                feedback = null
+                            }
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = if (opt.recommended) "${opt.name} · ${if (L10n.currentLang == L10n.AppLang.EN) "Default" else if (L10n.currentLang == L10n.AppLang.ZH_HANT) "預設推薦" else "默认推荐"}" else opt.name,
+                            color = colors.textPrimary,
+                            fontSize = 14.sp,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (builtinModel == opt.id) {
+                            Icon(
+                                imageVector = Icons.Default.Check,
+                                contentDescription = null,
+                                tint = colors.accentBlue,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        if (isCustom) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(colors.surface)
+                    .border(0.5.dp, colors.border, RoundedCornerShape(12.dp))
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                OutlinedTextField(
+                    value = customBaseUrl,
+                    onValueChange = { customBaseUrl = it },
+                    label = { Text("Base URL") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = customApiKey,
+                    onValueChange = { customApiKey = it },
+                    label = { Text(if (prefs.hasCustomApiKey && prefs.maskedApiKey.isNotBlank()) "API Key (${prefs.maskedApiKey})" else "API Key") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = customModel,
+                    onValueChange = { customModel = it },
+                    label = { Text("Model ID") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(colors.surface)
+                .border(0.5.dp, colors.border, RoundedCornerShape(12.dp))
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                text = when (L10n.currentLang) {
+                    L10n.AppLang.EN -> "Auto-open Countdown"
+                    L10n.AppLang.ZH_HANT -> "自動進入倒數"
+                    else -> "自动进入倒计时"
+                },
+                color = colors.textSecondary,
+                fontSize = 12.5.sp
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                autoChoices.forEach { sec ->
+                    val sel = autoSec == sec
+                    val lbl = when {
+                        sec < 0 -> if (L10n.currentLang == L10n.AppLang.EN) "Now" else "立即"
+                        sec == 0 -> if (L10n.currentLang == L10n.AppLang.EN) "Manual" else "手动"
+                        else -> "${sec}s"
+                    }
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (sel) colors.accentBlue else colors.surfaceVariant)
+                            .clickable(enabled = isPaired) { haptic.light(); autoSec = sec }
+                            .padding(vertical = 8.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(lbl, color = if (sel) Color.White else colors.textPrimary, fontSize = 12.sp, fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal)
+                    }
+                }
+            }
+
+            Text(
+                text = when (L10n.currentLang) {
+                    L10n.AppLang.EN -> "Candidate Countdown"
+                    L10n.AppLang.ZH_HANT -> "候選確認倒數"
+                    else -> "候选确认倒计时"
+                },
+                color = colors.textSecondary,
+                fontSize = 12.5.sp
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                disambigChoices.forEach { sec ->
+                    val sel = disambigSec == sec
+                    val lbl = if (sec <= 0) (if (L10n.currentLang == L10n.AppLang.EN) "Manual" else "手动") else "${sec}s"
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (sel) colors.accentBlue else colors.surfaceVariant)
+                            .clickable(enabled = isPaired) { haptic.light(); disambigSec = sec }
+                            .padding(vertical = 8.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(lbl, color = if (sel) Color.White else colors.textPrimary, fontSize = 12.sp, fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal)
+                    }
+                }
+            }
+
+            HorizontalDivider(color = colors.separator.copy(alpha = 0.35f), thickness = 0.5.dp)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = when (L10n.currentLang) {
+                        L10n.AppLang.EN -> "Show Routing History Folder"
+                        L10n.AppLang.ZH_HANT -> "顯示分配記錄資料夾"
+                        else -> "显示分配记录文件夹"
+                    },
+                    color = colors.textPrimary,
+                    fontSize = 14.sp
+                )
+                Switch(
+                    checked = showHistory,
+                    enabled = isPaired,
+                    onCheckedChange = { haptic.light(); showHistory = it }
+                )
+            }
+        }
+
+        feedback?.let { (ok, msg) ->
+            Text(
+                text = msg,
+                color = if (ok) colors.accentGreen else colors.accentRed,
+                fontSize = 12.5.sp
+            )
+        }
+
+        Button(
+            onClick = {
+                haptic.light()
+                isSaving = true
+                feedback = null
+                scope.launch {
+                    val patch = buildJsonObject {
+                        put("engineMode", engineMode)
+                        put("builtinModel", builtinModel)
+                        put("autoCountdownSec", autoSec)
+                        put("disambiguateCountdownSec", disambigSec)
+                        put("showHistoryFolder", showHistory)
+                        if (isCustom) {
+                            put("customBaseUrl", customBaseUrl.trim())
+                            put("customModel", customModel.trim())
+                            if (customApiKey.isNotBlank()) {
+                                put("customApiKey", customApiKey.trim())
+                            }
+                        }
+                    }
+                    val res = ApiClient.defaultInstance?.patchSmartRoutePrefs(patch)
+                    isSaving = false
+                    if (res != null && res.isSuccess) {
+                        res.getOrNull()?.let { com.antigravity.mobile.data.service.AIAssistCache.updateSmartRoutePrefs(it) }
+                        customApiKey = ""
+                        feedback = true to when (L10n.currentLang) {
+                            L10n.AppLang.EN -> "Saved and active immediately"
+                            L10n.AppLang.ZH_HANT -> "設定已儲存並立即生效"
+                            else -> "配置已保存并立即生效"
+                        }
+                    } else {
+                        feedback = false to (res?.exceptionOrNull()?.message ?: "Save failed")
+                    }
+                }
+            },
+            enabled = isPaired && !isSaving,
+            colors = ButtonDefaults.buttonColors(containerColor = colors.accentBlue),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text(
+                text = when (L10n.currentLang) {
+                    L10n.AppLang.EN -> "Save Settings"
+                    L10n.AppLang.ZH_HANT -> "儲存設定"
+                    else -> "保存配置"
+                },
+                color = Color.White,
+                fontWeight = FontWeight.SemiBold
+            )
+        }
+        OutlinedButton(
+            onClick = {
+                haptic.light()
+                onOpenHistory()
+            },
+            enabled = isPaired,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text(
+                text = when (L10n.currentLang) {
+                    L10n.AppLang.EN -> "View Routing History & Debug Trace"
+                    L10n.AppLang.JA -> "ルーティング履歴とデバッグ詳細"
+                    L10n.AppLang.TR -> "Yönlendirme Geçmişi ve Hata Ayıklama"
+                    L10n.AppLang.VI -> "Xem lịch sử phân tuyến & gỡ lỗi"
+                    L10n.AppLang.KO -> "라우팅 기록 및 디버그 상세"
+                    L10n.AppLang.PT_BR -> "Ver Histórico de Roteamento e Depuração"
+                    L10n.AppLang.ZH_HANT -> "檢視路由歷史與除錯明細"
+                    else -> "查看路由历史与调试明细"
+                },
+                color = colors.accentBlue,
+                fontWeight = FontWeight.Medium
+            )
+        }
+        Spacer(modifier = Modifier.height(16.dp))
+    }
+}
+
+@Composable
+private fun SmartRouteHistorySubpageContent(
+    isPaired: Boolean
+) {
+    val colors = AntigravityTheme.colors
+    val haptic = rememberHaptic()
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var items by remember { mutableStateOf<List<com.antigravity.mobile.data.model.SmartRouteHistoryEntry>>(emptyList()) }
+    var selectedEntry by remember { mutableStateOf<com.antigravity.mobile.data.model.SmartRouteHistoryEntry?>(null) }
+    var isLoading by remember { mutableStateOf(false) }
+    var isLoadingDetail by remember { mutableStateOf(false) }
+    var showSentPrompt by remember { mutableStateOf(false) }
+    var showRawReply by remember { mutableStateOf(false) }
+    var showShortlist by remember { mutableStateOf(false) }
+    var showDetRef by remember { mutableStateOf(false) }
+    var copiedTag by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(isPaired) {
+        if (!isPaired) return@LaunchedEffect
+        isLoading = true
+        items = ApiClient.defaultInstance?.fetchSmartRouteHistory(40)?.getOrNull().orEmpty()
+        isLoading = false
+    }
+
+    fun copyText(text: String, tag: String) {
+        if (text.isBlank()) return
+        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        clipboard?.setPrimaryClip(ClipData.newPlainText("SmartRouteDebug", text))
+        haptic.light()
+        copiedTag = tag
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        val active = selectedEntry
+        if (active == null) {
+            if (isLoading && items.isEmpty()) {
+                Box(modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp, color = colors.accentBlue)
+                }
+            } else if (items.isEmpty()) {
+                Text(
+                    text = if (L10n.currentLang == L10n.AppLang.EN) "No routing history yet" else if (L10n.currentLang == L10n.AppLang.ZH_HANT) "暫無路由歷史記錄" else "暂无路由历史记录",
+                    color = colors.textSecondary,
+                    fontSize = 13.5.sp
+                )
+            } else {
+                items.forEach { item ->
+                    val dest = item.chosenWorkspaceName ?: item.candidates.firstOrNull()?.workspaceName ?: ""
+                    val msTxt = item.elapsedMs?.takeIf { it > 0 }?.let { String.format(java.util.Locale.US, "%.1fs", it / 1000.0) } ?: ""
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(colors.surface)
+                            .border(0.5.dp, colors.border, RoundedCornerShape(12.dp))
+                            .clickable {
+                                haptic.light()
+                                selectedEntry = item
+                                showSentPrompt = false
+                                showRawReply = false
+                                showShortlist = false
+                                showDetRef = false
+                                if (item.id.isNotBlank() && item.sentPrompt.isNullOrBlank() && (item.hasSentPrompt || item.debugTrace == null)) {
+                                    isLoadingDetail = true
+                                    scope.launch {
+                                        val full = ApiClient.defaultInstance?.fetchSmartRouteHistoryDetail(item.id)?.getOrNull()
+                                        if (full != null) selectedEntry = full
+                                        isLoadingDetail = false
+                                    }
+                                }
+                            }
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = item.prompt.replace("\n", " ").trim().ifBlank { "Smart Chat" },
+                            color = colors.textPrimary,
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 2
+                        )
+                        Text(
+                            text = listOfNotNull(dest.takeIf { it.isNotBlank() }, item.engine?.takeIf { it.isNotBlank() }, msTxt.takeIf { it.isNotBlank() }).joinToString(" · "),
+                            color = colors.textSecondary,
+                            fontSize = 11.5.sp,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+        } else {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedButton(onClick = { selectedEntry = null }) {
+                    Text(if (L10n.currentLang == L10n.AppLang.EN) "Back" else "返回列表", fontSize = 12.sp)
+                }
+                OutlinedButton(onClick = {
+                    val jsonStr = runCatching {
+                        kotlinx.serialization.json.Json { prettyPrint = true; encodeDefaults = false }
+                            .encodeToString(com.antigravity.mobile.data.model.SmartRouteHistoryEntry.serializer(), active)
+                    }.getOrDefault("")
+                    copyText(jsonStr, "json")
+                }) {
+                    Text(
+                        if (copiedTag == "json") (if (L10n.currentLang == L10n.AppLang.EN) "Copied" else "已复制")
+                        else (if (L10n.currentLang == L10n.AppLang.EN) "Copy Debug JSON" else "复制调试 JSON"),
+                        fontSize = 12.sp
+                    )
+                }
+            }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(colors.surface)
+                    .border(0.5.dp, colors.border, RoundedCornerShape(10.dp))
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(active.prompt, color = colors.textPrimary, fontSize = 13.sp)
+                if (active.attachments.isNotEmpty()) {
+                    Text(active.attachments.joinToString(", "), color = colors.textSecondary, fontSize = 11.sp)
+                }
+            }
+
+            val trace = active.debugTrace
+            if (trace != null && trace.steps.isNotEmpty()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(colors.surface)
+                        .border(0.5.dp, colors.border, RoundedCornerShape(10.dp))
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = if (L10n.currentLang == L10n.AppLang.EN) "Analysis & Decision Pipeline" else "分析与决策流水线",
+                        color = colors.textSecondary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    trace.steps.forEach { st ->
+                        val dotCol = when (st.status) {
+                            "error" -> colors.accentRed
+                            "warn" -> Color(0xFFFF9F0A)
+                            "fallback" -> colors.accentBlue
+                            else -> colors.accentGreen
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Top) {
+                            Box(modifier = Modifier.padding(top = 5.dp).size(7.dp).clip(RoundedCornerShape(4.dp)).background(dotCol))
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(st.title, color = colors.textPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
+                                if (!st.detail.isNullOrBlank()) {
+                                    Text(st.detail, color = colors.textSecondary, fontSize = 11.sp, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace)
+                                }
+                            }
+                        }
+                    }
+                    if (!trace.llmError.isNullOrBlank()) {
+                        Text(trace.llmError, color = colors.accentRed, fontSize = 11.sp, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace)
+                    }
+                    if (trace.droppedCandidates.isNotEmpty()) {
+                        Text(
+                            text = if (L10n.currentLang == L10n.AppLang.EN) "Rejected / Dropped Candidates (${trace.droppedCandidates.size})" else "已剔除幻觉/无效候选 (${trace.droppedCandidates.size})",
+                            color = colors.accentRed,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        trace.droppedCandidates.forEach { d ->
+                            val targetId = d.targetCascadeId ?: d.projectId ?: d.workspaceUri ?: ""
+                            Text(
+                                text = "[${d.action.orEmpty()}] $targetId — ${d.dropReason}",
+                                color = colors.textSecondary,
+                                fontSize = 11.sp,
+                                fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (trace != null && trace.deterministicRef.isNotEmpty()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(colors.surface)
+                        .border(0.5.dp, colors.border, RoundedCornerShape(10.dp))
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().clickable { showDetRef = !showDetRef },
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "${if (L10n.currentLang == L10n.AppLang.EN) "Deterministic BM25/IDF Baseline Top-${trace.deterministicRef.size}" else "确定性打分器参考基准 Top-${trace.deterministicRef.size}"}",
+                            color = colors.textPrimary,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Text(if (showDetRef) "▲" else "▼", color = colors.textSecondary, fontSize = 11.sp)
+                    }
+                    if (showDetRef) {
+                        trace.deterministicRef.forEachIndexed { idx, dc ->
+                            Text(
+                                text = "#${idx + 1} [${dc.action}] ${if (dc.isContinue) (dc.targetTitle ?: dc.workspaceName) else dc.workspaceName} (${dc.confidencePercent}%) ${dc.reason.orEmpty()}",
+                                color = colors.textSecondary,
+                                fontSize = 11.sp,
+                                fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (active.candidates.isNotEmpty()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(colors.surface)
+                        .border(0.5.dp, colors.border, RoundedCornerShape(10.dp))
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    active.candidates.forEachIndexed { idx, c ->
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text("#${idx + 1} · ${c.action}", color = colors.accentBlue, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                                Text("${c.confidencePercent}%", color = colors.textPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                            Text(if (c.isContinue) (c.targetTitle ?: c.workspaceName) else c.workspaceName, color = colors.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                            if (!c.reason.isNullOrBlank()) {
+                                Text(c.reason, color = colors.textSecondary, fontSize = 12.sp)
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (trace != null && trace.shortlist.isNotEmpty()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(colors.surface)
+                        .border(0.5.dp, colors.border, RoundedCornerShape(10.dp))
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().clickable { showShortlist = !showShortlist },
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "${if (L10n.currentLang == L10n.AppLang.EN) "Stage-1 Shortlist" else "阶段一召回精筛对话"} (${trace.shortlist.size}/${trace.indexedConvPool ?: active.conversationCount ?: trace.shortlist.size})",
+                            color = colors.textPrimary,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Text(if (showShortlist) "▲" else "▼", color = colors.textSecondary, fontSize = 11.sp)
+                    }
+                    if (showShortlist) {
+                        trace.shortlist.forEach { it ->
+                            Text(
+                                text = "[${it.source ?: "recent"}] ${it.title} · ${it.workspaceName.orEmpty()} (${it.age.orEmpty()})",
+                                color = colors.textSecondary,
+                                fontSize = 11.sp,
+                                fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace
+                            )
+                        }
+                    }
+                }
+            }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(colors.surface)
+                    .border(0.5.dp, colors.border, RoundedCornerShape(10.dp))
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().clickable { showSentPrompt = !showSentPrompt },
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    val ch = trace?.sentPromptChars ?: active.sentPrompt?.length ?: 0
+                    Text(
+                        text = "${if (L10n.currentLang == L10n.AppLang.EN) "Full Raw Prompt Sent to Model" else "发送给模型的完整原始 Prompt"}${if (ch > 0) " ($ch)" else ""}",
+                        color = colors.textPrimary,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text(if (showSentPrompt) "▲" else "▼", color = colors.textSecondary, fontSize = 11.sp)
+                }
+                if (showSentPrompt) {
+                    if (isLoadingDetail && active.sentPrompt.isNullOrBlank()) {
+                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = colors.accentBlue)
+                    } else if (!active.sentPrompt.isNullOrBlank()) {
+                        OutlinedButton(onClick = { copyText(active.sentPrompt, "prompt") }) {
+                            Text(if (copiedTag == "prompt") (if (L10n.currentLang == L10n.AppLang.EN) "Copied" else "已复制") else (if (L10n.currentLang == L10n.AppLang.EN) "Copy" else "复制"), fontSize = 11.sp)
+                        }
+                        Text(active.sentPrompt, color = colors.textSecondary, fontSize = 10.5.sp, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace)
+                    } else {
+                        Text("—", color = colors.textSecondary, fontSize = 11.sp)
+                    }
+                }
+            }
+
+            if (!active.rawReply.isNullOrBlank()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(colors.surface)
+                        .border(0.5.dp, colors.border, RoundedCornerShape(10.dp))
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().clickable { showRawReply = !showRawReply },
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = if (L10n.currentLang == L10n.AppLang.EN) "Raw Router Model Reply" else "路由模型原始输出",
+                            color = colors.textPrimary,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Text(if (showRawReply) "▲" else "▼", color = colors.textSecondary, fontSize = 11.sp)
+                    }
+                    if (showRawReply) {
+                        OutlinedButton(onClick = { copyText(active.rawReply, "reply") }) {
+                            Text(if (copiedTag == "reply") (if (L10n.currentLang == L10n.AppLang.EN) "Copied" else "已复制") else (if (L10n.currentLang == L10n.AppLang.EN) "Copy" else "复制"), fontSize = 11.sp)
+                        }
+                        Text(active.rawReply, color = colors.textSecondary, fontSize = 10.5.sp, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace)
+                    }
+                }
+            }
+        }
+        Spacer(modifier = Modifier.height(16.dp))
     }
 }

@@ -570,6 +570,9 @@ class ConversationListViewModel(
     private val _selectedStatusFilter = MutableStateFlow(StatusQuickFilter.ALL)
     val selectedStatusFilter: StateFlow<StatusQuickFilter> = _selectedStatusFilter.asStateFlow()
 
+    private val _hiddenWorkspaces = MutableStateFlow<List<ApiClient.HiddenWorkspaceEntry>>(emptyList())
+    val hiddenWorkspaces: StateFlow<List<ApiClient.HiddenWorkspaceEntry>> = _hiddenWorkspaces.asStateFlow()
+
     private val _statusFilterCounts = MutableStateFlow(StatusFilterCounts())
     val statusFilterCounts: StateFlow<StatusFilterCounts> = _statusFilterCounts.asStateFlow()
 
@@ -722,6 +725,7 @@ class ConversationListViewModel(
     private var draftConnectJob: kotlinx.coroutines.Job? = null
     private var uiPrefsEventsJob: kotlinx.coroutines.Job? = null
     private var orderEventsJob: kotlinx.coroutines.Job? = null
+    private var projectsEventsJob: kotlinx.coroutines.Job? = null
     private var lastReorderAtMs: Long = 0L
     private var pendingReorderJob: kotlinx.coroutines.Job? = null
 
@@ -879,6 +883,7 @@ class ConversationListViewModel(
             syncConversationOrderFromGateway()
             loadQuotas()
             loadProjects()
+            refreshHiddenWorkspaces()
             refreshModelCatalogIfNeeded(force = false)
             prewarmMcpAndSkillsCache()
         } else {
@@ -1695,6 +1700,14 @@ class ConversationListViewModel(
                 syncConversationOrderFromGateway()
             }
         }
+        projectsEventsJob = viewModelScope.launch {
+            eventsClient.projectsChanges.collect {
+                loadProjects()
+                refreshHiddenWorkspaces()
+                conversationsListETag = null
+                refreshConversationsFromServer()
+            }
+        }
         pollJob = viewModelScope.launch {
             while (true) {
                 if (eventsClient.connected.value) {
@@ -2053,6 +2066,8 @@ class ConversationListViewModel(
         uiPrefsEventsJob = null
         orderEventsJob?.cancel()
         orderEventsJob = null
+        projectsEventsJob?.cancel()
+        projectsEventsJob = null
         pendingReorderJob?.cancel()
         pendingReorderJob = null
         eventsClient.stop()
@@ -2091,6 +2106,7 @@ class ConversationListViewModel(
         _manuallyCollapsedActionBranchParentIds.value = emptySet()
         _selectedWorkspaceFilter.value = null
         _selectedStatusFilter.value = StatusQuickFilter.ALL
+        _hiddenWorkspaces.value = emptyList()
         _statusFilterCounts.value = StatusFilterCounts()
         _isGroupedByWorkspace.value = false
         _lastReturnedConversationId.value = null
@@ -2950,13 +2966,160 @@ class ConversationListViewModel(
             Log.w("ConvListVM", "Failed to cache updated projects: ${e.message}")
         }
 
-        // 3. Asynchronously sync to gateway host
-        if (targetPath.isNotEmpty()) {
-            viewModelScope.launch {
-                apiClient.updateProjectAlias(targetPath, trimmed).onFailure { err ->
-                    Log.e("ConvListVM", "Failed to sync project alias to gateway: ${err.message}")
+        // 3. Asynchronously sync to gateway host and refresh conversations so folder titles update immediately
+        viewModelScope.launch {
+            apiClient.updateProjectAlias(
+                path = targetPath,
+                alias = trimmed,
+                projectId = project.id.takeIf { it.isNotBlank() && it != project.uri },
+                uri = project.uri.takeIf { it.isNotBlank() }
+            ).onSuccess {
+                loadProjects()
+                conversationsListETag = null
+                loadConversations(force = true)
+            }.onFailure { err ->
+                Log.e("ConvListVM", "Failed to sync project alias to gateway: ${err.message}")
+            }
+        }
+    }
+
+    fun refreshHiddenWorkspaces() {
+        if (!prefs.isPaired() || prefs.isDemoMode || com.antigravity.mobile.data.service.DemoGateway.isEnabled) return
+        viewModelScope.launch {
+            apiClient.fetchHiddenWorkspaces().onSuccess { list ->
+                if (_hiddenWorkspaces.value != list) {
+                    _hiddenWorkspaces.value = list
+                    applyFilter()
                 }
             }
+        }
+    }
+
+    private fun isWorkspaceHidden(item: ConversationItem): Boolean {
+        val hidden = _hiddenWorkspaces.value
+        if (hidden.isEmpty() || item.isPureChat) return false
+        val folderKey = item.manualFolderId
+        val pidKey = item.projectId?.trim()?.takeIf { it.isNotEmpty() }?.let { "project:$it" }
+        val rawUri = item.workspaceUri?.trim()?.lowercase()
+        val decodedPath = item.decodedWorkspacePath?.trim()?.trimEnd('/', '\\')?.lowercase()
+        return hidden.any { entry ->
+            entry.key == folderKey ||
+                (pidKey != null && entry.key == pidKey) ||
+                (!entry.projectId.isNullOrBlank() && item.projectId == entry.projectId) ||
+                (!rawUri.isNullOrBlank() && entry.uri?.trim()?.lowercase() == rawUri) ||
+                (!decodedPath.isNullOrBlank() && entry.path?.trim()?.trimEnd('/', '\\')?.lowercase() == decodedPath)
+        }
+    }
+
+    suspend fun fetchCascadeWorkspaceOverride(cascadeId: String): String? {
+        if (!prefs.isPaired()) return null
+        return apiClient.fetchCascadeWorkspaceOverrides().getOrNull()?.overrides?.get(cascadeId)?.projectId
+    }
+
+    fun moveConversationToWorkspace(
+        cascadeId: String,
+        targetProjectId: String,
+        reset: Boolean = false,
+        onResult: (Boolean) -> Unit = {}
+    ) {
+        if (!prefs.isPaired()) {
+            onResult(false)
+            return
+        }
+        viewModelScope.launch {
+            val res = apiClient.moveCascades(
+                cascadeIds = listOf(cascadeId),
+                projectId = targetProjectId,
+                reset = reset
+            )
+            if (res.isSuccess) {
+                loadProjects()
+                loadConversations(force = true)
+                onResult(true)
+            } else {
+                onResult(false)
+            }
+        }
+    }
+
+    fun hideWorkspaceSection(
+        section: WorkspaceSection,
+        archiveConversations: Boolean,
+        onDone: (Result<ApiClient.WorkspaceVisibilityActionResult>) -> Unit = {}
+    ) {
+        if (section.isPureChat) return
+        val matchedProject = _projects.value.firstOrNull {
+            (!section.projectId.isNullOrBlank() && it.id == section.projectId) ||
+                (!section.workspaceUri.isNullOrBlank() && it.uri == section.workspaceUri) ||
+                it.displayName == section.displayName || it.name == section.workspaceName
+        }
+        val targetPath = matchedProject?.path?.ifBlank { matchedProject.uri }
+            ?: section.workspaceUri?.let { raw ->
+                runCatching { if (raw.startsWith("file://")) java.net.URI(raw).path else raw }.getOrElse { raw }
+            }
+        viewModelScope.launch {
+            val res = apiClient.updateWorkspaceVisibility(
+                action = "hide",
+                projectId = section.projectId ?: matchedProject?.id?.takeIf { it.isNotBlank() && it != matchedProject.uri },
+                uri = section.workspaceUri ?: matchedProject?.uri,
+                path = targetPath,
+                name = section.displayName,
+                archiveConversations = archiveConversations,
+                deleteConversations = false,
+                confirmDeleteConversations = false
+            )
+            res.onSuccess { payload ->
+                payload.hidden?.let { _hiddenWorkspaces.value = it } ?: refreshHiddenWorkspaces()
+                val active = _selectedWorkspaceFilter.value
+                if (active is WorkspaceFilter.Workspace && (active.name == section.workspaceName || active.name == section.displayName)) {
+                    _selectedWorkspaceFilter.value = null
+                }
+                applyFilter()
+                loadProjects()
+                conversationsListETag = null
+                loadConversations(force = true)
+            }
+            onDone(res)
+        }
+    }
+
+    fun deleteWorkspaceConversationsOnly(
+        section: WorkspaceSection,
+        onDone: (Result<ApiClient.WorkspaceVisibilityActionResult>) -> Unit = {}
+    ) {
+        if (section.isPureChat) return
+        val matchedProject = _projects.value.firstOrNull {
+            (!section.projectId.isNullOrBlank() && it.id == section.projectId) ||
+                (!section.workspaceUri.isNullOrBlank() && it.uri == section.workspaceUri) ||
+                it.displayName == section.displayName || it.name == section.workspaceName
+        }
+        val targetPath = matchedProject?.path?.ifBlank { matchedProject.uri }
+            ?: section.workspaceUri?.let { raw ->
+                runCatching { if (raw.startsWith("file://")) java.net.URI(raw).path else raw }.getOrElse { raw }
+            }
+        viewModelScope.launch {
+            val res = apiClient.updateWorkspaceVisibility(
+                action = "delete_sessions",
+                projectId = section.projectId ?: matchedProject?.id?.takeIf { it.isNotBlank() && it != matchedProject.uri },
+                uri = section.workspaceUri ?: matchedProject?.uri,
+                path = targetPath,
+                name = section.displayName,
+                archiveConversations = false,
+                deleteConversations = true,
+                confirmDeleteConversations = true
+            )
+            res.onSuccess { payload ->
+                payload.hidden?.let { _hiddenWorkspaces.value = it } ?: refreshHiddenWorkspaces()
+                val active = _selectedWorkspaceFilter.value
+                if (active is WorkspaceFilter.Workspace && (active.name == section.workspaceName || active.name == section.displayName)) {
+                    _selectedWorkspaceFilter.value = null
+                }
+                applyFilter()
+                loadProjects()
+                conversationsListETag = null
+                loadConversations(force = true)
+            }
+            onDone(res)
         }
     }
 
@@ -3693,7 +3856,7 @@ class ConversationListViewModel(
             _workspaceSections.value = emptyList()
             _allWorkspaceSections.value = if (prefs.groupConversationsByWorkspace && scoped.isNotEmpty() && !isArchivedScope) {
                 WorkbenchGroupingEngine.buildWorkspaceSections(
-                    items = arrangeBranchTree(rawConversations.filter { !it.isArchived }),
+                    items = arrangeBranchTree(rawConversations.filter { !it.isArchived && !isWorkspaceHidden(it) }),
                     sortOrder = prefs.conversationSortOrder,
                     pinnedFolderIds = pinnedSet,
                     customFolderOrder = gatewayCustomFolderOrder,
@@ -3712,14 +3875,17 @@ class ConversationListViewModel(
     }
 
     private fun applyFilter() {
-        updateWorkspaceFilterStats(rawConversations)
+        val visibleBase = rawConversations.filter { !isWorkspaceHidden(it) }
+        updateWorkspaceFilterStats(visibleBase)
         val activeFilter = _selectedWorkspaceFilter.value
         val scoped = if (activeFilter == null) {
-            rawConversations.filter { !it.isArchived }
+            visibleBase.filter { !it.isArchived }
         } else if (activeFilter == WorkspaceFilter.Archived && serverArchivedCount != null) {
             archivedPageItems
-        } else {
+        } else if (activeFilter == WorkspaceFilter.Archived) {
             rawConversations.filter { activeFilter.matches(it) }
+        } else {
+            visibleBase.filter { activeFilter.matches(it) }
         }
         val effectiveStatusFilter = if (prefs.showHomeStatusFilterBar) {
             _selectedStatusFilter.value

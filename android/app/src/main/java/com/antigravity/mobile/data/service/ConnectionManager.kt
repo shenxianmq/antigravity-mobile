@@ -156,6 +156,9 @@ class ConnectionManager(private val context: Context) {
     private val migrationLock = Any()
     @Volatile private var lastFailedMigrationOrigin: String? = null
     @Volatile private var lastFailedMigrationAtMs: Long = 0L
+    private val relaySyncLock = Any()
+    @Volatile private var inFlightRelaySync: CompletableDeferred<Boolean>? = null
+    @Volatile private var lastRelayNodesSyncAtMs: Long = 0L
 
     private val _endpointStatuses = MutableStateFlow<Map<String, EndpointHealthStatus>>(emptyMap())
     val endpointStatuses: StateFlow<Map<String, EndpointHealthStatus>> = _endpointStatuses.asStateFlow()
@@ -310,6 +313,11 @@ class ConnectionManager(private val context: Context) {
             lastFailedMigrationOrigin = null
             lastFailedMigrationAtMs = 0L
         }
+        synchronized(relaySyncLock) {
+            inFlightRelaySync?.complete(false)
+            inFlightRelaySync = null
+        }
+        lastRelayNodesSyncAtMs = 0L
         lastFailedLanProbeAtMs = 0L
         lastLanEndpointHealAtMs = 0L
         opportunisticLanConsecutiveMisses = 0
@@ -348,6 +356,7 @@ class ConnectionManager(private val context: Context) {
      * Wi-Fi path change).
      */
     private suspend fun runOpportunisticLanProbeIfEligible(prefs: PreferencesManager) {
+        if (prefs.pinnedRelayNode != null) return
         val lan = prefs.lanServerUrl?.trim()?.trimEnd('/')?.takeIf { it.isNotBlank() }
         if (lan != null && isSameEndpoint(prefs.gatewayBaseUrl, lan)) {
             opportunisticLanConsecutiveMisses = 0
@@ -383,8 +392,14 @@ class ConnectionManager(private val context: Context) {
         if (!prefs.isPaired()) return
         val active = prefs.gatewayBaseUrl?.trim()?.trimEnd('/')?.takeIf { it.isNotBlank() } ?: return
         if (!isLanHost(extractHost(active))) return
+        val pinnedRemote = prefs.pinnedRelayNode?.normalizedUrl()?.takeIf {
+            !isLanHost(extractHost(it))
+        }
         val nonLanCustom = prefs.customServerUrl?.trim()?.trimEnd('/')?.takeIf {
             it.isNotBlank() && !isLanHost(extractHost(it))
+        }
+        val firstEnabledRelay = prefs.enabledRelayNodes.mapNotNull { it.normalizedUrl() }.firstOrNull {
+            !isLanHost(extractHost(it))
         }
         val nonLanSlot = prefs.lanServerUrl?.trim()?.trimEnd('/')?.takeIf {
             it.isNotBlank() && !isLanHost(extractHost(it))
@@ -392,7 +407,7 @@ class ConnectionManager(private val context: Context) {
         val nonLanCloud = prefs.primaryCloudUrl?.trim()?.trimEnd('/')?.takeIf {
             it.isNotBlank() && !isLanHost(extractHost(it))
         }
-        val fallback = nonLanCustom ?: nonLanSlot ?: nonLanCloud ?: return
+        val fallback = pinnedRemote ?: nonLanCustom ?: firstEnabledRelay ?: nonLanSlot ?: nonLanCloud ?: return
         if (!active.equals(fallback, ignoreCase = true)) {
             prefs.gatewayBaseUrl = fallback
             notifyRouteChanged(fallback)
@@ -767,11 +782,39 @@ class ConnectionManager(private val context: Context) {
         if (cleanFailed.isEmpty() || !E2eeCrypto.isReady(prefs)) return null
 
         synchronized(migrationLock) {
+            val expectedGwId = GatewayProfileStore.sharedOrNull()?.activeProfile?.gatewayId
+            val peerRelays = prefs.enabledRelayNodes
+                .mapNotNull { it.normalizedUrl() }
+                .filter { !it.equals(cleanFailed, ignoreCase = true) }
+            if (peerRelays.isNotEmpty()) {
+                val bestPeer = try {
+                    runBlocking(Dispatchers.IO) {
+                        val probes = peerRelays.map { ep ->
+                            testSingleEndpoint(ep, overrideClient = publicProbeClient, expectedGatewayId = expectedGwId)
+                        }
+                        probes.filter { it.isReachable }.minByOrNull { it.latencyMs }
+                    }
+                } catch (_: Exception) {
+                    null
+                }
+                if (bestPeer != null) {
+                    val cleanPeer = bestPeer.urlString.trim().trimEnd('/')
+                    val oldBase = prefs.gatewayBaseUrl
+                    prefs.gatewayBaseUrl = cleanPeer
+                    if (!oldBase.equals(cleanPeer, ignoreCase = true)) {
+                        notifyRouteChanged(cleanPeer)
+                    }
+                    return cleanPeer
+                }
+            }
+
             // Fast path: another thread already migrated away from cleanFailed.
+            val officialDisabled = prefs.isOfficialRelayExplicitlyDisabled
             val currentCloud = prefs.primaryCloudUrl?.trim()?.trimEnd('/')
             if (!currentCloud.isNullOrBlank() &&
                 !currentCloud.equals(cleanFailed, ignoreCase = true) &&
-                !isLanHost(extractHost(currentCloud))
+                !isLanHost(extractHost(currentCloud)) &&
+                !(officialDisabled && RelayPoolResolver.isOfficialOrPoolHost(currentCloud))
             ) {
                 val curActive = prefs.gatewayBaseUrl?.trim()?.trimEnd('/')
                 if (curActive.isNullOrBlank() || curActive.equals(cleanFailed, ignoreCase = true)) {
@@ -785,10 +828,16 @@ class ConnectionManager(private val context: Context) {
                 return null
             }
 
+            val officialSeed = prefs.relayNodes
+                .firstOrNull { it.id == com.antigravity.mobile.data.model.RelayNodeItem.OFFICIAL_ID && it.enabled }
+                ?.normalizedUrl()
+                ?.takeIf { RelayPoolResolver.isOfficialOrPoolHost(it) }
+                ?: cleanFailed
+
             val migratedUrl = try {
                 runBlocking(Dispatchers.IO) {
                     RelayPoolResolver.resolveReachableCloudUrl(
-                        currentCloudUrl = cleanFailed,
+                        currentCloudUrl = officialSeed,
                         prefs = prefs,
                         connectionManager = this@ConnectionManager,
                         httpClient = publicProbeClient
@@ -804,6 +853,13 @@ class ConnectionManager(private val context: Context) {
                 lastFailedMigrationAtMs = 0L
                 val cleanMigrated = migratedUrl.trim().trimEnd('/')
                 val oldBase = prefs.gatewayBaseUrl
+                val curNodes = prefs.relayNodes
+                val offIdx = curNodes.indexOfFirst { it.id == com.antigravity.mobile.data.model.RelayNodeItem.OFFICIAL_ID }
+                if (offIdx >= 0) {
+                    val updated = curNodes.toMutableList()
+                    updated[offIdx] = updated[offIdx].copy(publicUrl = cleanMigrated)
+                    prefs.relayNodes = updated
+                }
                 prefs.primaryCloudUrl = cleanMigrated
                 if (extractHost(cleanMigrated).startsWith("r-")) {
                     prefs.relayServerUrl = cleanMigrated
@@ -864,6 +920,7 @@ class ConnectionManager(private val context: Context) {
      */
     suspend fun probeLanFastIfNeeded(prefs: PreferencesManager, force: Boolean = false): Boolean {
         if (!prefs.isPaired() || prefs.isDemoMode || DemoGateway.isEnabled) return false
+        if (prefs.pinnedRelayNode != null) return false
         if (!isDirectWifi) return false
         val lan = prefs.lanServerUrl?.trim()?.trimEnd('/')?.takeIf { it.isNotBlank() } ?: return false
         if (isSameEndpoint(prefs.gatewayBaseUrl, lan)) return false
@@ -1034,6 +1091,9 @@ class ConnectionManager(private val context: Context) {
         var lan = prefs.lanServerUrl?.trim()?.trimEnd('/')?.takeIf { it.isNotBlank() }
         val custom = prefs.customServerUrl?.trim()?.trimEnd('/')?.takeIf { it.isNotBlank() }
         val cloud = prefs.primaryCloudUrl?.trim()?.trimEnd('/')?.takeIf { it.isNotBlank() }
+        val pinnedNode = prefs.pinnedRelayNode
+        val pinnedUrl = pinnedNode?.normalizedUrl()
+        val enabledRelays = prefs.enabledRelayNodes
 
         addCandidateIfAllowed(lan)
         var cleanLan = lan?.takeIf { ep ->
@@ -1041,7 +1101,19 @@ class ConnectionManager(private val context: Context) {
             key != null && seenKeys.contains(key)
         }
         addCandidateIfAllowed(custom)
-        addCandidateIfAllowed(cloud)
+        addCandidateIfAllowed(pinnedUrl)
+        for (node in enabledRelays) {
+            addCandidateIfAllowed(node.normalizedUrl())
+        }
+        if (prefs.relayNodes.isEmpty()) {
+            addCandidateIfAllowed(cloud)
+        } else if (cloud != null) {
+            val matchesManaged = prefs.relayNodeMatchingUrl(cloud) != null
+            val blockedOfficial = prefs.isOfficialRelayExplicitlyDisabled && RelayPoolResolver.isOfficialOrPoolHost(cloud)
+            if (!matchesManaged && !blockedOfficial) {
+                addCandidateIfAllowed(cloud)
+            }
+        }
         if (endpointsToTest.isEmpty() && !prefs.gatewayBaseUrl.isNullOrBlank()) {
             addCandidateIfAllowed(prefs.gatewayBaseUrl)
         }
@@ -1115,10 +1187,14 @@ class ConnectionManager(private val context: Context) {
                 E2eeCrypto.silentUpgradeIfNeeded(reachableBase, prefs, upgradeClient, connectionManager = this@ConnectionManager)
             }
 
-            // Stateless multi-VPS pool auto-discovery when all known endpoints are unreachable
-            val seedCloudUrl = prefs.primaryCloudUrl?.trim()?.trimEnd('/')?.takeIf { it.isNotBlank() && !isPrivateOrTailscaleHost(extractHost(it)) }
-                ?: prefs.gatewayBaseUrl?.trim()?.trimEnd('/')?.takeIf { it.isNotBlank() && !isPrivateOrTailscaleHost(extractHost(it)) }
-            if (reachable.isEmpty() && E2eeCrypto.isReady(prefs) && !seedCloudUrl.isNullOrBlank()) {
+            // Stateless multi-VPS pool auto-discovery when all known endpoints are unreachable AND official relay is not disabled
+            val officialSeed = prefs.relayNodes
+                .firstOrNull { it.id == com.antigravity.mobile.data.model.RelayNodeItem.OFFICIAL_ID && it.enabled }
+                ?.normalizedUrl()
+            val seedCloudUrl = listOf(officialSeed, prefs.primaryCloudUrl, prefs.gatewayBaseUrl)
+                .mapNotNull { it?.trim()?.trimEnd('/')?.takeIf { s -> s.isNotBlank() && !isPrivateOrTailscaleHost(extractHost(s)) && RelayPoolResolver.isOfficialOrPoolHost(s) } }
+                .firstOrNull()
+            if (reachable.isEmpty() && E2eeCrypto.isReady(prefs) && !prefs.isOfficialRelayExplicitlyDisabled && !seedCloudUrl.isNullOrBlank()) {
                 val migratedUrl = RelayPoolResolver.resolveReachableCloudUrl(
                     currentCloudUrl = seedCloudUrl,
                     prefs = prefs,
@@ -1131,6 +1207,13 @@ class ConnectionManager(private val context: Context) {
                 if (!migratedUrl.isNullOrBlank()) {
                     val cleanMigrated = migratedUrl.trim().trimEnd('/')
                     val oldBase = prefs.gatewayBaseUrl
+                    val curNodes = prefs.relayNodes
+                    val offIdx = curNodes.indexOfFirst { it.id == com.antigravity.mobile.data.model.RelayNodeItem.OFFICIAL_ID }
+                    if (offIdx >= 0) {
+                        val updated = curNodes.toMutableList()
+                        updated[offIdx] = updated[offIdx].copy(publicUrl = cleanMigrated)
+                        prefs.relayNodes = updated
+                    }
                     prefs.primaryCloudUrl = cleanMigrated
                     if (extractHost(cleanMigrated).startsWith("r-")) {
                         prefs.relayServerUrl = cleanMigrated
@@ -1355,11 +1438,109 @@ class ConnectionManager(private val context: Context) {
                 if (!oldBase.equals(selected, ignoreCase = true)) {
                     routeChangeListeners.forEach { it.invoke(selected) }
                 }
+                if (reachable.isNotEmpty() && prefs.isPaired() && !prefs.isDemoMode) {
+                    val nowSync = System.currentTimeMillis()
+                    if (prefs.relayNodes.isEmpty() || (nowSync - lastRelayNodesSyncAtMs) >= 300_000L) {
+                        CoroutineScope(Dispatchers.IO + SupervisorJob()).launch {
+                            syncRelayNodesFromGateway(prefs, triggerProbeIfChanged = false)
+                        }
+                    }
+                }
                 return@withContext selected
             }
             return@withContext prefs.gatewayBaseUrl
         } finally {
             _isProbing.value = false
+        }
+    }
+
+    suspend fun syncRelayNodesFromGateway(
+        prefs: PreferencesManager,
+        triggerProbeIfChanged: Boolean = true
+    ): Boolean = withContext(Dispatchers.IO) {
+        if (!prefs.isPaired() || prefs.isDemoMode || DemoGateway.isEnabled) return@withContext false
+        val api = ApiClient.defaultInstance ?: return@withContext false
+        val existing: CompletableDeferred<Boolean>?
+        val owned: CompletableDeferred<Boolean>?
+        synchronized(relaySyncLock) {
+            val cur = inFlightRelaySync
+            if (cur != null && !cur.isCompleted) {
+                existing = cur
+                owned = null
+            } else {
+                val created = CompletableDeferred<Boolean>()
+                inFlightRelaySync = created
+                existing = null
+                owned = created
+            }
+        }
+        if (existing != null) return@withContext existing.await()
+        val deferred = owned!!
+        val startEpoch = com.antigravity.mobile.data.model.GatewayRuntimeState.epoch
+        return@withContext try {
+            prefs.migrateLegacyCustomServerUrlIfNeeded()
+            val oldEnabled = prefs.enabledRelayNodes.mapNotNull { it.normalizedUrl()?.lowercase() }.toSet()
+            val res = api.fetchRelayNodes()
+            val ok = res.isSuccess && com.antigravity.mobile.data.model.GatewayRuntimeState.epoch == startEpoch
+            if (ok) {
+                var snap = res.getOrThrow()
+                prefs.mergeGatewayRelayNodes(snap.nodes)
+
+                val pendingLocals = prefs.relayNodes.filter { it.isLocalOnly && it.normalizedUrl() != null }
+                if (pendingLocals.isNotEmpty()) {
+                    var promotedAny = false
+                    for (local in pendingLocals) {
+                        if (com.antigravity.mobile.data.model.GatewayRuntimeState.epoch != startEpoch) break
+                        val addRes = api.addRelayNode(
+                            com.antigravity.mobile.data.model.RelayNodeUpsertPayload(
+                                name = local.name,
+                                kind = com.antigravity.mobile.data.model.RelayNodeItem.KIND_DIRECT_URL,
+                                publicUrl = local.publicUrl,
+                                enabled = local.enabled
+                            )
+                        )
+                        if (addRes.isSuccess) {
+                            val addedSnap = addRes.getOrThrow()
+                            val wasPinned = prefs.pinnedRelayNodeId == local.id
+                            prefs.relayNodes = prefs.relayNodes.filterNot { it.id == local.id }
+                            snap = addedSnap
+                            if (wasPinned) {
+                                addedSnap.node?.id?.let { prefs.pinnedRelayNodeId = it }
+                            }
+                            promotedAny = true
+                        } else if ((addRes.exceptionOrNull() as? ApiClient.RelayApiHttpException)?.statusCode == 409) {
+                            val wasPinned = prefs.pinnedRelayNodeId == local.id
+                            prefs.relayNodes = prefs.relayNodes.filterNot { it.id == local.id }
+                            if (wasPinned) {
+                                val localKey = normalizedEndpointKey(local.normalizedUrl())
+                                snap.nodes.firstOrNull { normalizedEndpointKey(it.normalizedUrl()) == localKey }
+                                    ?.let { prefs.pinnedRelayNodeId = it.id }
+                            }
+                            promotedAny = true
+                        }
+                    }
+                    if (promotedAny) {
+                        prefs.mergeGatewayRelayNodes(snap.nodes)
+                    }
+                }
+
+                lastRelayNodesSyncAtMs = System.currentTimeMillis()
+                val newEnabled = prefs.enabledRelayNodes.mapNotNull { it.normalizedUrl()?.lowercase() }.toSet()
+                if (triggerProbeIfChanged && oldEnabled != newEnabled) {
+                    probeEndpoints(prefs, forceLanProbe = false)
+                }
+            }
+            deferred.complete(ok)
+            ok
+        } catch (_: Throwable) {
+            deferred.complete(false)
+            false
+        } finally {
+            synchronized(relaySyncLock) {
+                if (inFlightRelaySync === deferred) {
+                    inFlightRelaySync = null
+                }
+            }
         }
     }
 
@@ -2040,17 +2221,28 @@ class ConnectionManager(private val context: Context) {
                 }
             }
             val current = prefs.primaryCloudUrl?.trim()?.trimEnd('/')
+            if (RelayPoolResolver.isOfficialOrPoolHost(host)) {
+                val curNodes = prefs.relayNodes
+                val offIdx = curNodes.indexOfFirst { it.id == com.antigravity.mobile.data.model.RelayNodeItem.OFFICIAL_ID }
+                if (offIdx >= 0 && curNodes[offIdx].enabled && !curNodes[offIdx].publicUrl.equals(clean, ignoreCase = true)) {
+                    val updated = curNodes.toMutableList()
+                    updated[offIdx] = updated[offIdx].copy(publicUrl = clean)
+                    prefs.relayNodes = updated
+                }
+            }
             if (current != clean) {
                 prefs.primaryCloudUrl = clean
             }
             val active = prefs.gatewayBaseUrl?.trim()?.trimEnd('/')
-            if (!active.isNullOrBlank() && !active.equals(clean, ignoreCase = true)) {
+            if (prefs.pinnedRelayNode == null && !active.isNullOrBlank() && !active.equals(clean, ignoreCase = true)) {
                 val activeHost = extractHost(active)
                 val custom = prefs.customServerUrl?.trim()?.trimEnd('/')
-                val isUsingOldCloud = (!current.isNullOrBlank() && active.equals(current, ignoreCase = true)) ||
+                val activeIsEnabledCustomRelay = prefs.relayNodeMatchingUrl(active)?.let { !it.isOfficial && it.enabled } == true
+                val isUsingOldCloud = (!current.isNullOrBlank() && active.equals(current, ignoreCase = true) && !activeIsEnabledCustomRelay) ||
                     (!isLanHost(activeHost) &&
                         !isTailscaleHost(activeHost) &&
                         !active.equals(custom, ignoreCase = true) &&
+                        !activeIsEnabledCustomRelay &&
                         (isRelayHost(activeHost) || RelayPoolResolver.isOfficialOrPoolHost(activeHost)))
                 if (isUsingOldCloud) {
                     val newRequiresE2ee = E2eeCrypto.isRelayHost(host)

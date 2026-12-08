@@ -252,6 +252,18 @@ class GatewayProfileStore private constructor(
             val h = ConnectionManager.extractHost(c)
             if (h.startsWith("r-")) hosts.add(h)
         }
+        val extraRelays = mutableListOf<String>()
+        for (node in p.relayNodes) {
+            if (!node.enabled) continue
+            val u = node.normalizedUrl() ?: continue
+            extraRelays.add(u)
+            if (node.isOfficial || node.isByoRelay) {
+                val h = ConnectionManager.extractHost(u)
+                if (h.isNotEmpty() && !ConnectionManager.isLanHost(h) && !ConnectionManager.isTailscaleHost(h)) {
+                    hosts.add(h)
+                }
+            }
+        }
 
         return GatewayRequestContext(
             profileId = p.id,
@@ -264,6 +276,7 @@ class GatewayProfileStore private constructor(
             lanUrl = p.lanServerUrl?.trim()?.trimEnd('/')?.takeIf { it.isNotBlank() },
             customUrl = p.customServerUrl?.trim()?.trimEnd('/')?.takeIf { it.isNotBlank() },
             cloudUrl = (p.primaryCloudUrl ?: p.relayServerUrl)?.trim()?.trimEnd('/')?.takeIf { it.isNotBlank() },
+            extraRelayUrls = extraRelays,
             activeUrl = p.gatewayBaseUrl?.trim()?.trimEnd('/')?.takeIf { it.isNotBlank() }
         )
     }
@@ -402,6 +415,8 @@ class GatewayProfileStore private constructor(
                 lanServerUrl = sourcePrefs.lanServerUrl,
                 relayServerUrl = sourcePrefs.relayServerUrl,
                 customServerUrl = sourcePrefs.customServerUrl,
+                relayNodes = sourcePrefs.relayNodes,
+                pinnedRelayNodeId = sourcePrefs.pinnedRelayNodeId,
                 platform = sourcePrefs.gatewayPlatform ?: existing.platform,
                 displayName = if (!existing.isCustomName && existing.displayName.isBlank()) existing.defaultPlatformLabel else existing.displayName
             )

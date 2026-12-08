@@ -1,6 +1,15 @@
 package com.antigravity.mobile.ui.screen
 
 import com.antigravity.mobile.ui.util.loc
+import com.antigravity.mobile.ui.viewmodel.cancelSmartRouteToEdit
+import com.antigravity.mobile.ui.viewmodel.commitSmartRouteCandidate
+import com.antigravity.mobile.ui.viewmodel.commitSmartRouteContinueAsNewInWorkspace
+import com.antigravity.mobile.ui.viewmodel.commitSmartRouteWorkspaceOption
+import com.antigravity.mobile.ui.viewmodel.consumeSmartRouteNavigationEvent
+import com.antigravity.mobile.ui.viewmodel.pauseSmartRouteCountdown
+import com.antigravity.mobile.ui.viewmodel.setSmartRouteViewVisible
+import com.antigravity.mobile.ui.viewmodel.switchSmartRouteToManualPick
+import com.antigravity.mobile.ui.viewmodel.updateSmartRouteWorkspaceSearch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
 import androidx.compose.runtime.snapshotFlow
@@ -320,6 +329,13 @@ fun ChatScreen(
     val latestIsLeavingToChild by rememberUpdatedState(isLeavingToChild)
     val latestHasNavigatedBack by rememberUpdatedState(hasNavigatedBack)
     val latestOwnedUiState by rememberUpdatedState(uiState)
+    LaunchedEffect(uiState.smartRoute.navigateToCascadeEvent) {
+        val navTarget = uiState.smartRoute.navigateToCascadeEvent
+        if (navTarget != null) {
+            viewModel.consumeSmartRouteNavigationEvent()
+            onOpenConversation(navTarget.first, navTarget.second)
+        }
+    }
     val handleBackNavigation: () -> Unit = {
         if (!hasNavigatedBack) {
             hasNavigatedBack = true
@@ -1555,10 +1571,12 @@ fun ChatScreen(
     saveScrollBookmarkRef[0] = ::saveCurrentScrollBookmarkAndReadState
 
     DisposableEffect(lifecycleOwner, cascadeId) {
+        viewModel.setSmartRouteViewVisible(true)
         var hasLeftForeground = false
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_PAUSE -> {
+                    viewModel.setSmartRouteViewVisible(false)
                     saveCurrentScrollBookmarkAndReadState()
                     textToolbar.hide()
                     if (viewModel.uiState.value.cascadeId == latestEffectiveCascadeId) {
@@ -1566,6 +1584,7 @@ fun ChatScreen(
                     }
                 }
                 Lifecycle.Event.ON_STOP -> {
+                    viewModel.setSmartRouteViewVisible(false)
                     hasLeftForeground = true
                     textToolbar.hide()
                     if (viewModel.uiState.value.cascadeId == latestEffectiveCascadeId) {
@@ -1576,6 +1595,7 @@ fun ChatScreen(
                     }
                 }
                 Lifecycle.Event.ON_START, Lifecycle.Event.ON_RESUME -> {
+                    viewModel.setSmartRouteViewVisible(true)
                     if (hasLeftForeground) {
                         hasLeftForeground = false
                         if (viewModel.uiState.value.cascadeId == latestEffectiveCascadeId) {
@@ -1588,6 +1608,7 @@ fun ChatScreen(
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
+            viewModel.setSmartRouteViewVisible(false)
             viewModel.onComposerFocusChanged(false)
             lifecycleOwner.lifecycle.removeObserver(observer)
             if (!hasNavigatedBack) {
@@ -2920,6 +2941,25 @@ fun ChatScreen(
                             onLaunchUpstream = { targetHint, onStatus ->
                                 viewModel.launchUpstreamAndWait(targetHint, onStatus)
                             }
+                        )
+                    }
+                    (uiState.smartRoute.isActive ||
+                        (uiState.messages.isEmpty() && uiState.cascadeId.startsWith("local_draft_smart_"))) -> {
+                        com.antigravity.mobile.ui.components.SmartRouteTriageOverlay(
+                            state = uiState.smartRoute,
+                            onManualWorkspacePick = {
+                                dismissKeyboard()
+                                viewModel.switchSmartRouteToManualPick()
+                            },
+                            onCancelToEdit = { viewModel.cancelSmartRouteToEdit() },
+                            onPauseCountdown = { expand -> viewModel.pauseSmartRouteCountdown(expand) },
+                            onJumpNow = {
+                                uiState.smartRoute.candidates.firstOrNull()?.let { viewModel.commitSmartRouteCandidate(it) }
+                            },
+                            onSelectCandidate = { viewModel.commitSmartRouteCandidate(it) },
+                            onContinueAsNewInWorkspace = { viewModel.commitSmartRouteContinueAsNewInWorkspace(it) },
+                            onSelectWorkspace = { viewModel.commitSmartRouteWorkspaceOption(it) },
+                            onSearchQueryChange = { viewModel.updateSmartRouteWorkspaceSearch(it) }
                         )
                     }
                     uiState.messages.isEmpty() && !shouldShowThinkingBubble -> {

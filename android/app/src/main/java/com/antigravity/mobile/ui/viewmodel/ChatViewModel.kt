@@ -210,7 +210,8 @@ data class ChatUiState(
     val messageDeliveryStates: Map<String, MessageDeliveryStatus> = emptyMap(),
     val inFlightQueueClientIds: Set<String> = emptySet(),
     val recentlyDeliveredQueueClientIds: Set<String> = emptySet(),
-    val confirmingQueueClientIds: Set<String> = emptySet()
+    val confirmingQueueClientIds: Set<String> = emptySet(),
+    val smartRoute: com.antigravity.mobile.data.model.SmartRouteUiState = com.antigravity.mobile.data.model.SmartRouteUiState()
 ) {
     val hasActiveSendDelivery: Boolean
         get() = messageDeliveryStates.isNotEmpty() ||
@@ -284,6 +285,13 @@ class ChatViewModel(
     internal var deferredCachedPillJob: kotlinx.coroutines.Job? = null
     internal val deliveryClearJobs = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.Job>()
     internal val queueDeliveryClearJobs = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.Job>()
+    internal var smartRouteEpoch: Long = 0L
+    internal var smartRouteId: String = ""
+    internal var smartRouteViewVisible: Boolean = true
+    internal var smartRouteVisibilityPaused: Boolean = false
+    internal var smartRoutePending: SmartRoutePendingSubmission? = null
+    internal var smartRouteJob: kotlinx.coroutines.Job? = null
+    internal var smartRouteTimerJob: kotlinx.coroutines.Job? = null
 
     internal fun deliveryKeysFor(msg: GatewayMessageItem): List<String> {
         val keys = mutableListOf<String>()
@@ -851,6 +859,10 @@ class ChatViewModel(
             return
         }
         val cid = _uiState.value.cascadeId
+        if (isSmartRouteDraftSession()) {
+            beginSmartRouteTriage()
+            return
+        }
         val sendingScopeKey = draftSyncManager?.scopeKeyFor(cid)
         val submittedAttIds = buildSet {
             images.mapNotNull { it.attachmentId?.trim()?.lowercase()?.takeIf { id -> id.isNotEmpty() } }

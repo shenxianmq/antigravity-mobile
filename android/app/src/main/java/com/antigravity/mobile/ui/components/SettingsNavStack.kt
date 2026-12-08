@@ -7,8 +7,10 @@ internal enum class SettingsSubpage {
     MAIN,
     PAIRED_HOSTS,
     NETWORK_DIAGNOSTICS,
+    RELAY_NODES,
     COMPACT,
     WORKBENCH_MODE,
+    HIDDEN_WORKSPACES,
     FILES_AND_STORAGE,
     AGENT_PERMISSIONS,
     NOTIFICATION_ALERTS,
@@ -17,6 +19,8 @@ internal enum class SettingsSubpage {
     AI_ASSIST,
     AI_ASSIST_ENGINE,
     AI_ASSIST_NEXT_PROMPT_ENGINE,
+    AI_ASSIST_SMART_ROUTE,
+    AI_ASSIST_SMART_ROUTE_HISTORY,
     AI_ASSIST_LOGS,
     TIPS,
     HOST_UPDATES;
@@ -26,8 +30,10 @@ internal enum class SettingsSubpage {
             MAIN -> "设置".loc
             PAIRED_HOSTS -> "已配对主机".loc
             NETWORK_DIAGNOSTICS -> "网络连接与诊断".loc
+            RELAY_NODES -> "中继节点管理".loc
             COMPACT -> "界面显示".loc
             WORKBENCH_MODE -> "工作台模式".loc
+            HIDDEN_WORKSPACES -> "已隐藏工作区".loc
             FILES_AND_STORAGE -> "文件与存储".loc
             AGENT_PERMISSIONS -> "Agent 权限模式".loc
             NOTIFICATION_ALERTS -> when (L10n.currentLang) {
@@ -111,6 +117,8 @@ internal enum class SettingsSubpage {
                 L10n.AppLang.ZH_HANT -> "提示詞建議通道"
                 L10n.AppLang.ZH -> "提示词建议通道"
             }
+            AI_ASSIST_SMART_ROUTE -> "智能对话路由".loc
+            AI_ASSIST_SMART_ROUTE_HISTORY -> "路由历史与调试".loc
             AI_ASSIST_LOGS -> when (L10n.currentLang) {
                 L10n.AppLang.EN -> "Translation Logs"
                 L10n.AppLang.JA -> "翻訳ログ"

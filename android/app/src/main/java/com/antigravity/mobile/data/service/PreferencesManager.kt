@@ -12,6 +12,7 @@ import com.antigravity.mobile.data.model.LocalDraftSession
 import com.antigravity.mobile.data.model.McpServerState
 import com.antigravity.mobile.data.model.ModelsResponse
 import com.antigravity.mobile.data.model.ProjectItem
+import com.antigravity.mobile.data.model.RelayNodeItem
 import com.antigravity.mobile.data.model.SkillInfo
 import com.antigravity.mobile.data.model.QuotaBucketKind
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -236,14 +237,20 @@ class PreferencesManager(context: Context) {
             putOrRemove(KEY_LAN_URL, profile.lanServerUrl)
             putOrRemove(KEY_RELAY_URL, profile.relayServerUrl)
             putOrRemove(KEY_CUSTOM_URL, profile.customServerUrl)
+            val relaysJson = runCatching { draftJson.encodeToString(profile.relayNodes) }.getOrNull()
+            if (relaysJson.isNullOrBlank()) editor.remove(KEY_RELAY_NODES_V1) else editor.putString(KEY_RELAY_NODES_V1, relaysJson)
+            putOrRemove(KEY_PINNED_RELAY_NODE_ID_V1, profile.pinnedRelayNodeId)
             val plat = profile.platform?.trim()?.lowercase()
             if (plat.isNullOrBlank()) editor.remove(KEY_GATEWAY_PLATFORM) else editor.putString(KEY_GATEWAY_PLATFORM, plat)
             editor.apply()
+            _relayNodesFlow.value = profile.relayNodes
+            _pinnedRelayNodeIdFlow.value = profile.pinnedRelayNodeId?.takeIf { it.isNotBlank() }
 
             _gatewayBaseUrlFlow.value = profile.gatewayBaseUrl?.trim()?.trimEnd('/')?.takeIf { it.isNotBlank() }
             _gatewayPlatformFlow.value = plat?.takeIf { it.isNotBlank() }
 
             switchStorageNamespace(profile.storageNamespace)
+            migrateLegacyCustomServerUrlIfNeeded()
         } finally {
             isApplyingGatewayProfile = false
         }
@@ -259,8 +266,12 @@ class PreferencesManager(context: Context) {
                 .remove(KEY_LAN_URL)
                 .remove(KEY_RELAY_URL)
                 .remove(KEY_CUSTOM_URL)
+                .remove(KEY_RELAY_NODES_V1)
+                .remove(KEY_PINNED_RELAY_NODE_ID_V1)
                 .remove(KEY_GATEWAY_PLATFORM)
                 .apply()
+            _relayNodesFlow.value = emptyList()
+            _pinnedRelayNodeIdFlow.value = null
             _gatewayPlatformFlow.value = null
             _gatewayBaseUrlFlow.value = null
             _modelCatalogFlow.value = null
@@ -1365,6 +1376,137 @@ class PreferencesManager(context: Context) {
             notifyActiveProfileMutatedIfNeeded()
         }
 
+    private val _relayNodesFlow = MutableStateFlow(loadRelayNodesFromPrefs())
+    val relayNodesFlow: StateFlow<List<RelayNodeItem>> = _relayNodesFlow.asStateFlow()
+
+    private val _pinnedRelayNodeIdFlow = MutableStateFlow(
+        prefs.getString(KEY_PINNED_RELAY_NODE_ID_V1, null)?.trim()?.takeIf { it.isNotBlank() }
+    )
+    val pinnedRelayNodeIdFlow: StateFlow<String?> = _pinnedRelayNodeIdFlow.asStateFlow()
+
+    private fun loadRelayNodesFromPrefs(): List<RelayNodeItem> {
+        val raw = prefs.getString(KEY_RELAY_NODES_V1, null) ?: return emptyList()
+        return runCatching { draftJson.decodeFromString<List<RelayNodeItem>>(raw) }.getOrDefault(emptyList())
+    }
+
+    var relayNodes: List<RelayNodeItem>
+        get() = _relayNodesFlow.value
+        set(value) {
+            _relayNodesFlow.value = value
+            val encoded = runCatching { draftJson.encodeToString(value) }.getOrNull()
+            if (encoded != null) {
+                prefs.edit().putString(KEY_RELAY_NODES_V1, encoded).apply()
+            }
+            for (node in value) {
+                if (node.enabled && (node.isOfficial || node.isByoRelay)) {
+                    node.normalizedUrl()?.let { u ->
+                        val h = ConnectionManager.extractHost(u)
+                        if (h.isNotEmpty() && !ConnectionManager.isLanHost(h) && !ConnectionManager.isTailscaleHost(h)) {
+                            E2eeCrypto.markHostRequiresE2ee(h)
+                        }
+                    }
+                }
+            }
+            notifyActiveProfileMutatedIfNeeded()
+        }
+
+    var pinnedRelayNodeId: String?
+        get() = _pinnedRelayNodeIdFlow.value
+        set(value) {
+            val clean = value?.trim()?.takeIf { it.isNotBlank() }
+            _pinnedRelayNodeIdFlow.value = clean
+            if (clean == null) {
+                prefs.edit().remove(KEY_PINNED_RELAY_NODE_ID_V1).apply()
+            } else {
+                prefs.edit().putString(KEY_PINNED_RELAY_NODE_ID_V1, clean).apply()
+            }
+            notifyActiveProfileMutatedIfNeeded()
+        }
+
+    val isOfficialRelayExplicitlyDisabled: Boolean
+        get() = relayNodes.firstOrNull { it.id == RelayNodeItem.OFFICIAL_ID }?.enabled == false
+
+    val enabledRelayNodes: List<RelayNodeItem>
+        get() = relayNodes.filter { it.enabled && it.normalizedUrl() != null }
+
+    val pinnedRelayNode: RelayNodeItem?
+        get() {
+            val pid = pinnedRelayNodeId ?: return null
+            return relayNodes.firstOrNull { it.id == pid && it.enabled && it.normalizedUrl() != null }
+        }
+
+    fun relayNodeMatchingUrl(raw: String?): RelayNodeItem? {
+        val key = ConnectionManager.normalizedEndpointKey(raw) ?: return null
+        return relayNodes.firstOrNull { node ->
+            val u = node.normalizedUrl() ?: return@firstOrNull false
+            ConnectionManager.normalizedEndpointKey(u) == key
+        }
+    }
+
+    fun migrateLegacyCustomServerUrlIfNeeded(): Boolean {
+        val rawCustom = customServerUrl?.trim()?.trimEnd('/')?.takeIf { it.isNotBlank() } ?: return false
+        val norm = normalizeUrl(rawCustom)?.trimEnd('/') ?: return false
+        val normKey = ConnectionManager.normalizedEndpointKey(norm) ?: return false
+        val alreadyPresent = relayNodes.any { node ->
+            val nodeUrl = node.normalizedUrl() ?: return@any false
+            ConnectionManager.normalizedEndpointKey(nodeUrl) == normKey
+        }
+        if (!alreadyPresent) {
+            val migrated = RelayNodeItem(
+                id = "local-migrated-${java.util.UUID.randomUUID().toString().take(8)}",
+                name = "自定义节点".loc,
+                kind = RelayNodeItem.KIND_DIRECT_URL,
+                builtin = false,
+                fromEnv = false,
+                enabled = true,
+                publicUrl = norm,
+                endpoint = null,
+                hasToken = false,
+                activeNodeId = null,
+                status = "ready",
+                lastError = null,
+                isLocalOnly = true
+            )
+            relayNodes = relayNodes + migrated
+        }
+        customServerUrl = null
+        return true
+    }
+
+    fun mergeGatewayRelayNodes(serverNodes: List<RelayNodeItem>) {
+        migrateLegacyCustomServerUrlIfNeeded()
+        val seenKeys = HashSet<String>()
+        val merged = mutableListOf<RelayNodeItem>()
+        for (node in serverNodes) {
+            val cleanNode = node.copy(isLocalOnly = false)
+            merged.add(cleanNode)
+            cleanNode.normalizedUrl()?.let { ConnectionManager.normalizedEndpointKey(it) }?.let { seenKeys.add(it) }
+        }
+        for (local in relayNodes) {
+            if (!local.isLocalOnly) continue
+            val key = local.normalizedUrl()?.let { ConnectionManager.normalizedEndpointKey(it) } ?: continue
+            if (seenKeys.add(key)) {
+                merged.add(local)
+            }
+        }
+        relayNodes = merged
+        val pid = pinnedRelayNodeId
+        if (!pid.isNullOrBlank() && merged.none { it.id == pid && it.enabled }) {
+            pinnedRelayNodeId = null
+        }
+        val preferred = merged.firstOrNull { n ->
+            n.enabled && n.normalizedUrl()?.let { !ConnectionManager.isLanHost(ConnectionManager.extractHost(it)) } == true
+        }?.normalizedUrl()
+        if (preferred != null) {
+            val curCloud = primaryCloudUrl
+            if (curCloud.isNullOrBlank() ||
+                (isOfficialRelayExplicitlyDisabled && RelayPoolResolver.isOfficialOrPoolHost(curCloud))
+            ) {
+                primaryCloudUrl = preferred
+            }
+        }
+    }
+
     private fun readMigratedJsonCache(
         prefBaseKey: String,
         cacheName: String,
@@ -1524,12 +1666,13 @@ class PreferencesManager(context: Context) {
     }
 
     val candidateEndpoints: List<String>
-        get() = listOfNotNull(
+        get() = (listOfNotNull(
             lanServerUrl?.takeIf { it.isNotBlank() },
-            customServerUrl?.takeIf { it.isNotBlank() },
+            customServerUrl?.takeIf { it.isNotBlank() }
+        ) + enabledRelayNodes.mapNotNull { it.normalizedUrl() } + listOfNotNull(
             primaryCloudUrl?.takeIf { it.isNotBlank() },
             gatewayBaseUrl?.takeIf { it.isNotBlank() }
-        ).distinct()
+        )).distinct()
 
     fun getEffectiveGatewayUrl(isCellular: Boolean, connectionManager: ConnectionManager? = null): String? {
         if (isDemoMode) return DemoGateway.BASE_URL
@@ -1559,6 +1702,10 @@ class PreferencesManager(context: Context) {
             }
             if (custom != null && canUseOnCellular(custom)) {
                 return custom
+            }
+            for (node in enabledRelayNodes) {
+                val u = node.normalizedUrl() ?: continue
+                if (canUseOnCellular(u)) return u
             }
             if (lan != null && canUseOnCellular(lan)) {
                 return lan
@@ -2182,8 +2329,13 @@ class PreferencesManager(context: Context) {
         draftText: String = "",
         draftSlashCommands: List<com.antigravity.mobile.data.model.SlashCommandOption> = emptyList()
     ): LocalDraftSession {
+        val draftId = if (project.isSmartRoute) {
+            "local_draft_smart_${java.util.UUID.randomUUID()}"
+        } else {
+            "local_draft_${java.util.UUID.randomUUID()}"
+        }
         val session = LocalDraftSession(
-            id = "local_draft_${java.util.UUID.randomUUID()}",
+            id = draftId,
             project = project,
             draftText = draftText,
             draftSlashCommands = draftSlashCommands
@@ -2552,6 +2704,8 @@ class PreferencesManager(context: Context) {
         private const val KEY_LAN_URL = "lan_server_url"
         private const val KEY_RELAY_URL = "relay_server_url"
         private const val KEY_CUSTOM_URL = "custom_server_url"
+        private const val KEY_RELAY_NODES_V1 = "antigravity_relay_nodes_v1"
+        private const val KEY_PINNED_RELAY_NODE_ID_V1 = "antigravity_pinned_relay_node_id_v1"
         private const val KEY_LAST_VIEW_PREFIX = "ag_last_view_"
         private const val KEY_DRAFT_TEXT_PREFIX = "ag_draft_text_"
         private const val KEY_DRAFT_IMAGE_METAS_PREFIX = "draft_image_metas_"
