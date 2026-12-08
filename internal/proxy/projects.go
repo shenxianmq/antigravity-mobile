@@ -54,6 +54,7 @@ func (p *Proxy) invalidateProjectsCache() {
 	p.invalidateProjectsListCache()
 	invalidateGeminiConfigCaches()
 	invalidateWorkspaceRootsCache()
+	p.invalidateSmartRouteCache()
 }
 
 // GetProjects discovers all projects from local IDE database and trajectory history.
@@ -113,6 +114,7 @@ func (p *Proxy) buildProjectsList(port int, token string) ([]ProjectItem, error)
 	sidecarIDs := fetchSidecarProjectIDs()
 
 	if port > 0 {
+		workspaceOverrides := loadConversationWorkspaceOverrides()
 		trajectories, err := p.fetchTrajectoriesSummary(port, token)
 		if err == nil {
 			for cid, sum := range trajectories {
@@ -150,7 +152,19 @@ func (p *Proxy) buildProjectsList(port int, token string) ([]ProjectItem, error)
 				}
 
 				pid := ""
-				if sum.TrajectoryMetadata != nil {
+				overridden := false
+				if ov, hasOv := workspaceOverrides[cid]; hasOv && ov.ProjectID != "" {
+					overridden = true
+					if ov.ProjectID != "outside-of-project" {
+						pid = ov.ProjectID
+						pstat := projectIDStats[pid]
+						pstat.count++
+						if activeTime.After(pstat.lastActive) {
+							pstat.lastActive = activeTime
+						}
+						projectIDStats[pid] = pstat
+					}
+				} else if sum.TrajectoryMetadata != nil {
 					if rawPID := strings.TrimSpace(sum.TrajectoryMetadata.ProjectID); rawPID != "" && rawPID != "outside-of-project" {
 						if sidecarIDs[rawPID] {
 							continue
@@ -163,6 +177,10 @@ func (p *Proxy) buildProjectsList(port int, token string) ([]ProjectItem, error)
 						}
 						projectIDStats[pid] = pstat
 					}
+				}
+
+				if overridden {
+					continue
 				}
 
 				seenNormURIs := make(map[string]bool, len(uris))
@@ -527,6 +545,18 @@ func (p *Proxy) buildProjectsList(port int, token string) ([]ProjectItem, error)
 				}
 			}
 		}
+	}
+
+	hidden := loadHiddenWorkspaces()
+	if len(hidden) > 0 {
+		filtered := make([]ProjectItem, 0, len(result))
+		for _, item := range result {
+			if isWorkspaceHidden(hidden, item.ID, item.URI, item.Path, item.Name) {
+				continue
+			}
+			filtered = append(filtered, item)
+		}
+		result = filtered
 	}
 
 	return result, nil

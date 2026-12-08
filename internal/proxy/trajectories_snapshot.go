@@ -840,6 +840,7 @@ func (p *Proxy) invalidateAllTrajectories() {
 	s.invalGen++
 	s.mu.Unlock()
 	p.invalidateEnrichedListCache()
+	p.invalidateSmartRouteCache()
 	p.events.requestCheck()
 }
 

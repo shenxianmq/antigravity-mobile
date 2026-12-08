@@ -316,7 +316,9 @@ type Proxy struct {
 	ownedAccountSwitchDepth  int
 
 	// Active WebSocket connection tracking for graceful shutdown and device revocation
-	wsConnsMu     sync.Mutex
+	cascadeMoveSubsMu sync.Mutex
+	cascadeMoveSubs   map[chan cascadeMoveEvent]struct{}
+	wsConnsMu         sync.Mutex
 	wsConns       map[*websocket.Conn]struct{}
 	wsConnDevices map[*websocket.Conn]string
 
@@ -340,6 +342,7 @@ type Proxy struct {
 	stepDetailTranslator stepDetailTranslatorState
 	translationLogs      translationLogStore
 	nextPrompt           nextPromptEngine
+	smartRoute           smartRouteState
 	lsModelResponseHook func(ctx context.Context, prompt, modelEnum string) (string, error)
 	titleWriteHook      func(ctx context.Context, cascadeID, title string) error
 }
@@ -881,12 +884,14 @@ func NewProxy(insp inspector.UpstreamDiscoverer) *Proxy {
 	p.events.rev = uint64(time.Now().UnixNano()&0xfffffff) + 1
 	p.resumePersistedManagedQueues()
 
-	insp.OnUpdate(func(info inspector.InstanceInfo) {
-		p.updateUpstream(info)
-	})
+	if insp != nil {
+		insp.OnUpdate(func(info inspector.InstanceInfo) {
+			p.updateUpstream(info)
+		})
 
-	if cur := insp.Current(); cur != nil && cur.IsHealthy {
-		p.updateUpstream(*cur)
+		if cur := insp.Current(); cur != nil && cur.IsHealthy {
+			p.updateUpstream(*cur)
+		}
 	}
 
 	return p
@@ -1432,6 +1437,10 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		p.HandleProjectAlias(w, r)
 		return
 	}
+	if r.URL.Path == "/gateway/projects/visibility" {
+		p.HandleProjectVisibility(w, r)
+		return
+	}
 	if r.URL.Path == "/gateway/projects/create" {
 		p.HandleCreateProject(w, r)
 		return
@@ -1442,6 +1451,22 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.URL.Path == "/gateway/cascade/new" {
 		p.HandleCreateCascade(w, r)
+		return
+	}
+	if r.URL.Path == "/gateway/smart-route" {
+		p.HandleSmartRoute(w, r)
+		return
+	}
+	if r.URL.Path == "/gateway/smart-route/prefs" {
+		p.HandleSmartRoutePrefs(w, r)
+		return
+	}
+	if r.URL.Path == "/gateway/smart-route/history" {
+		p.HandleSmartRouteHistory(w, r)
+		return
+	}
+	if r.URL.Path == "/gateway/cascade/move" {
+		p.HandleCascadeMove(w, r)
 		return
 	}
 	if r.URL.Path == "/gateway/cascade/interaction" {

@@ -5,6 +5,7 @@ import (
 	"compress/flate"
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
@@ -526,7 +527,62 @@ func (p *Proxy) HandleWebSocket(w http.ResponseWriter, r *http.Request) {
 		pendingSendMu     sync.Mutex
 		pendingSendNextID uint64
 		pendingSends      []wsPendingSend
+		summaryStreamMu   sync.RWMutex
+		summaryStreams    = make(map[string]struct{})
+		summaryRawCache   = make(map[string]json.RawMessage)
 	)
+	// Live push goroutine: whenever POST /gateway/cascade/move updates roaming workspace overrides,
+	// immediately push updated CascadeTrajectorySummary frames down any active /connect-websocket
+	// JetboxSubscribeToSummaries stream so Desktop Web moves conversations without reloading.
+	moveCh := p.subscribeCascadeMove()
+	defer p.unsubscribeCascadeMove(moveCh)
+	safeGo("ws.cascadeMovePush", func() {
+		for {
+			select {
+			case <-stopHeartbeat:
+				return
+			case ev, ok := <-moveCh:
+				if !ok {
+					return
+				}
+				summaryStreamMu.RLock()
+				if len(summaryStreams) == 0 {
+					summaryStreamMu.RUnlock()
+					continue
+				}
+				activeSIDs := make([]string, 0, len(summaryStreams))
+				for sid := range summaryStreams {
+					activeSIDs = append(activeSIDs, sid)
+				}
+				updates := make(map[string]json.RawMessage, len(ev.CascadeIDs))
+				for _, cid := range ev.CascadeIDs {
+					rawSum, exists := summaryRawCache[cid]
+					if !exists || len(rawSum) == 0 {
+						continue
+					}
+					if ev.Reset {
+						updates[cid] = rawSum
+					} else if ev.ProjectID != "" {
+						patched, _ := patchCascadeSummaryJSONRaw(rawSum, ev.ProjectID)
+						updates[cid] = patched
+					}
+				}
+				summaryStreamMu.RUnlock()
+				if len(updates) == 0 {
+					continue
+				}
+				for _, sid := range activeSIDs {
+					pushFrame, merr := buildConnectWSSummaryPushFrame(sid, updates)
+					if merr != nil || len(pushFrame) == 0 {
+						continue
+					}
+					if werr := clientWriter.WriteMessage(websocket.TextMessage, pushFrame); werr != nil {
+						return
+					}
+				}
+			}
+		}
+	})
 	enqueuePendingSend := func(streamID, cid string, head []byte) uint64 {
 		if cid == "" {
 			return 0
@@ -701,6 +757,24 @@ func (p *Proxy) HandleWebSocket(w http.ResponseWriter, r *http.Request) {
 			// Register pending send BEFORE closing the upstream WebSocket frame so a fast
 			// upstream response can never race ahead of enqueuePendingSend on ws.upstreamToClient.
 			var pendingSendID uint64
+			if copyErr == nil {
+				trimmedScan := bytes.TrimLeft(scanBuf, " \t\r\n")
+				if len(trimmedScan) > 0 && trimmedScan[0] == '{' {
+					if bytes.Contains(scanBuf, []byte("JetboxSubscribeToSummaries")) {
+						if sid := extractJSONStringField(scanBuf, "streamId"); sid != "" && extractJSONStringField(scanBuf, "type") == "start" {
+							summaryStreamMu.Lock()
+							summaryStreams[sid] = struct{}{}
+							summaryStreamMu.Unlock()
+						}
+					} else if bytes.Contains(scanBuf, []byte(`"cancel"`)) {
+						if sid := extractJSONStringField(scanBuf, "streamId"); sid != "" {
+							summaryStreamMu.Lock()
+							delete(summaryStreams, sid)
+							summaryStreamMu.Unlock()
+						}
+					}
+				}
+			}
 			if copyErr == nil && isSendMsg {
 				if sentCascadeID == "" {
 					sentCascadeID = extractCascadeIDFromBinaryBody(scanBuf)
@@ -768,6 +842,97 @@ func (p *Proxy) HandleWebSocket(w http.ResponseWriter, r *http.Request) {
 			}
 
 			confirmOrAbortPendingSend(peekBuf.Bytes())
+
+			// Intercept Desktop Web /connect-websocket JetboxSubscribeToSummaries data frames
+			// so roaming workspace overrides (and missing workspace-URI projectIds) are applied
+			// seamlessly inside Desktop Web's live Redux summaries store.
+			if msgType == websocket.TextMessage {
+				respSID := extractJSONStringField(peekBuf.Bytes(), "streamId")
+				if respSID != "" {
+					summaryStreamMu.RLock()
+					_, isSummaryStream := summaryStreams[respSID]
+					summaryStreamMu.RUnlock()
+					if isSummaryStream {
+						respType := extractJSONStringField(peekBuf.Bytes(), "type")
+						if respType == "end" {
+							summaryStreamMu.Lock()
+							delete(summaryStreams, respSID)
+							summaryStreamMu.Unlock()
+						} else if respType == "data" {
+							const maxSummaryPatchBytes = 16 * 1024 * 1024
+							var fullFrame bytes.Buffer
+							fullFrame.Write(peekBuf.Bytes())
+							overflowed := false
+							var sReadErr error
+							if peekBuf.Len() > maxNormalizeSize {
+								remBuf := GetLargeBuffer()
+								remSlice := remBuf.Bytes()[:cap(remBuf.Bytes())]
+								for {
+									n, rErr := r.Read(remSlice)
+									if n > 0 {
+										if fullFrame.Len()+n > maxSummaryPatchBytes {
+											overflowed = true
+											break
+										}
+										fullFrame.Write(remSlice[:n])
+									}
+									if rErr != nil {
+										if rErr != io.EOF {
+											sReadErr = rErr
+										}
+										break
+									}
+								}
+								PutLargeBuffer(remBuf)
+							}
+							PutLargeBuffer(peekBuf)
+							if sReadErr != nil {
+								break
+							}
+							if !overflowed {
+								overrides := loadConversationWorkspaceOverrides()
+								captureRaw := func(cid string, raw json.RawMessage) {
+									summaryStreamMu.Lock()
+									if len(summaryRawCache) > 8192 {
+										summaryRawCache = make(map[string]json.RawMessage)
+									}
+									summaryRawCache[cid] = raw
+									summaryStreamMu.Unlock()
+								}
+								outFrame, _ := patchConnectWSSummariesFrame(
+									fullFrame.Bytes(),
+									overrides,
+									p.resolveProjectIDForWorkspaceURIs,
+									captureRaw,
+								)
+								if writeErr := clientWriter.WriteMessage(msgType, outFrame); writeErr != nil {
+									break
+								}
+								continue
+							}
+							// Safety fallback if a single frame exceeds 16 MB: stream directly.
+							clientWriter.BeginWrite()
+							w, wErr := clientConn.NextWriter(msgType)
+							if wErr != nil {
+								clientWriter.EndWrite(false)
+								break
+							}
+							dw := &deadlineRefreshingWriter{cw: clientWriter, w: w}
+							_, w1Err := dw.Write(fullFrame.Bytes())
+							streamBuf := GetLargeBuffer()
+							_, copyErr := io.CopyBuffer(dw, r, streamBuf.Bytes()[:cap(streamBuf.Bytes())])
+							PutLargeBuffer(streamBuf)
+							clientWriter.RefreshDeadline()
+							closeErr := w.Close()
+							clientWriter.EndWrite(closeErr == nil && w1Err == nil && copyErr == nil)
+							if w1Err != nil || copyErr != nil || closeErr != nil {
+								break
+							}
+							continue
+						}
+					}
+				}
+			}
 
 			if peekBuf.Len() <= maxNormalizeSize {
 				// Entire message fit within 128KB — check for FILE_TYPE_ enum strings

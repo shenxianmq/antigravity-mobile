@@ -216,8 +216,10 @@ func (p *Proxy) HandleGetArchivedConversations(w http.ResponseWriter, r *http.Re
 
 	needWorkspaceResolve := searchQuery != "" || workspaceFilter != ""
 	var resolveWorkspace func(string, []string, map[string]interface{}) resolvedWorkspaceInfo
+	var workspaceOverrides map[string]ConversationWorkspaceOverride
 	if needWorkspaceResolve {
 		resolveWorkspace = p.BuildWorkspaceResolver()
+		workspaceOverrides = loadConversationWorkspaceOverrides()
 	}
 
 	// Collect in-memory known subagent IDs (matching enrichRawTrajectoriesMap) so archived subagents
@@ -301,10 +303,19 @@ func (p *Proxy) HandleGetArchivedConversations(w http.ResponseWriter, r *http.Re
 				projectID = strings.TrimSpace(probe.TrajectoryMetadata.ProjectID)
 				sourceMeta = probe.TrajectoryMetadata.SourceMetadata
 			}
-			wsRes := resolveWorkspace(projectID, uris, sourceMeta)
-			wsName = strings.TrimSpace(wsRes.WorkspaceName)
-			if projectID == "" {
-				projectID = strings.TrimSpace(wsRes.ProjectID)
+			if ov, hasOv := workspaceOverrides[id]; hasOv && ov.ProjectID != "" {
+				projectID = ov.ProjectID
+				if projectID == "outside-of-project" {
+					wsName = "Chat"
+				} else {
+					wsName = strings.TrimSpace(resolveWorkspace(projectID, nil, nil).WorkspaceName)
+				}
+			} else {
+				wsRes := resolveWorkspace(projectID, uris, sourceMeta)
+				wsName = strings.TrimSpace(wsRes.WorkspaceName)
+				if projectID == "" {
+					projectID = strings.TrimSpace(wsRes.ProjectID)
+				}
 			}
 		}
 

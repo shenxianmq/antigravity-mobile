@@ -848,6 +848,24 @@ func (s *aiAssistPrefsStore) GetKeyForSlot(mode, baseURL string) string {
 	return strings.TrimSpace(s.customAPIKeys[slot])
 }
 
+// SetKeyForSlot stores or clears an API key bound strictly to (mode, origin) in the 0600 key store.
+func (s *aiAssistPrefsStore) SetKeyForSlot(mode, baseURL, apiKey string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.ensureLoadedLocked()
+	slot := normalizeAIAssistOriginKey(mode, baseURL)
+	if slot == "" {
+		return nil
+	}
+	trimmed := strings.TrimSpace(apiKey)
+	if trimmed == "" {
+		delete(s.customAPIKeys, slot)
+	} else if len(trimmed) <= 2048 {
+		s.customAPIKeys[slot] = trimmed
+	}
+	return s.saveLocked()
+}
+
 func (s *aiAssistPrefsStore) Update(patch AIAssistPrefsPatch) (AIAssistPrefs, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

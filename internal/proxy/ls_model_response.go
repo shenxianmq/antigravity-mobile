@@ -466,7 +466,23 @@ func (p *Proxy) TestNextPromptConnectionForLang(ctx context.Context, reqHost str
 	return p.CallNextPromptModelResponse(withBypassCustomAIAssistCircuit(ctx), "Reply with the single word OK.")
 }
 
+func preferredThinkingLevelForBuiltinModel(model AIAssistModelInfo) string {
+	lowerID := strings.ToLower(strings.TrimSpace(model.ID))
+	lowerName := strings.ToLower(strings.TrimSpace(model.Name))
+	if strings.Contains(lowerID, "flash-lite") || strings.Contains(lowerName, "flash lite") ||
+		model.Enum == "MODEL_PLACEHOLDER_M198" || model.Enum == "MODEL_PLACEHOLDER_M50" {
+		return "GET_MODEL_RESPONSE_THINKING_LEVEL_MINIMAL"
+	}
+	// Reasoning/thinking models (Gemini 4 Hydrogen/Carbon/Neon, Claude 5.5, etc.) reject MINIMAL
+	// with HTTP 400, whereas LOW succeeds immediately (~1.4-2.0s) with high JSON compliance.
+	return "GET_MODEL_RESPONSE_THINKING_LEVEL_LOW"
+}
+
 func (p *Proxy) callBuiltinLSModelResponse(ctx context.Context, prompt string, modelOverride *AIAssistModelInfo) (string, AIAssistModelInfo, error) {
+	return p.callBuiltinLSModelResponseWithThinking(ctx, prompt, modelOverride, "GET_MODEL_RESPONSE_THINKING_LEVEL_MINIMAL")
+}
+
+func (p *Proxy) callBuiltinLSModelResponseWithThinking(ctx context.Context, prompt string, modelOverride *AIAssistModelInfo, thinkingLevel string) (string, AIAssistModelInfo, error) {
 	prompt = strings.TrimSpace(prompt)
 	if prompt == "" {
 		return "", preferredAIAssistModels[0], fmt.Errorf("empty prompt")
@@ -498,14 +514,18 @@ func (p *Proxy) callBuiltinLSModelResponse(ctx context.Context, prompt string, m
 		"prompt": prompt,
 		"model":  model.Enum,
 	}
-	// Antigravity 2.38.0+ added thinkingLevel (MINIMAL) alongside StreamModelResponse;
-	// request MINIMAL thinking for lightweight stateless AI Assist calls to cut latency & quota.
+	// Antigravity 2.38.0+ added thinkingLevel alongside StreamModelResponse;
+	// pass an empirically compatible thinking level to cut latency & quota without 400 retry overhead.
 	_, supportsV238ModelResp := p.hasUpstreamLSRPC("StreamModelResponse")
-	if supportsV238ModelResp {
-		reqBody["thinkingLevel"] = "GET_MODEL_RESPONSE_THINKING_LEVEL_MINIMAL"
+	effLevel := strings.TrimSpace(thinkingLevel)
+	if effLevel == "auto" {
+		effLevel = preferredThinkingLevelForBuiltinModel(model)
+	}
+	if supportsV238ModelResp && effLevel != "" {
+		reqBody["thinkingLevel"] = effLevel
 	}
 	rawResp, status, err := p.callUpstreamRPCLong(ctx, "GetModelResponse", reqBody)
-	if err == nil && status == http.StatusBadRequest && supportsV238ModelResp {
+	if err == nil && status == http.StatusBadRequest && supportsV238ModelResp && effLevel != "" {
 		delete(reqBody, "thinkingLevel")
 		rawResp, status, err = p.callUpstreamRPCLong(ctx, "GetModelResponse", reqBody)
 	}

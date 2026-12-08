@@ -1234,6 +1234,7 @@ func (p *Proxy) enrichRawTrajectoriesEntries(
 		perIDVariant += "|tl:" + reqTitleLang
 	}
 	perIDGlobalGen := p.enrichedList.currentPerIDGen()
+	workspaceOverrides := loadConversationWorkspaceOverrides()
 	autoTitleEnabled := !isEnglishLangTag(langHint) && p.AIAssistPrefs().TitleTranslateEnabled && p.IsAIAssistAvailable()
 	now := time.Now()
 
@@ -1254,6 +1255,9 @@ func (p *Proxy) enrichRawTrajectoriesEntries(
 		h.flag(IsErrorDismissed(id, cs.stepCount))
 		h.flag(IsInteractionDismissed(id, cs.stepCount))
 		h.flag(p.IsCloudCascade(id))
+		if ov, hasOv := workspaceOverrides[id]; hasOv && ov.ProjectID != "" {
+			h.str(ov.ProjectID)
+		}
 
 		isArch := cs.archived
 		if !isArch {
@@ -1642,44 +1646,65 @@ func (p *Proxy) enrichRawTrajectoriesEntries(
 			s["cloud"] = true
 		}
 
-		wsRes := resolveWorkspace(curPID, wsURIs, sourceMeta)
-		setCachedCascadeScheduled(id, wsRes.IsScheduledTask)
-		if wsRes.IsScheduledTask {
-			s["isScheduledTask"] = true
-			if (curPID == "" || curPID == "outside-of-project") && wsRes.ProjectID != "" {
-				if meta == nil {
-					meta = make(map[string]interface{})
+		// Apply roaming conversation-to-workspace reassignment override if configured.
+		if ov, hasOv := workspaceOverrides[id]; hasOv && ov.ProjectID != "" {
+			if meta == nil {
+				meta = make(map[string]interface{})
+			}
+			meta["projectId"] = ov.ProjectID
+			s["trajectoryMetadata"] = meta
+			s["workspaceOverridden"] = true
+			if ov.ProjectID == "outside-of-project" {
+				s["workspaceName"] = "Chat"
+				setCachedCascadeScheduled(id, false)
+			} else {
+				ovRes := resolveWorkspace(ov.ProjectID, nil, nil)
+				setCachedCascadeScheduled(id, ovRes.IsScheduledTask)
+				if ovRes.WorkspaceName != "" {
+					s["workspaceName"] = ovRes.WorkspaceName
 				}
-				meta["projectId"] = wsRes.ProjectID
-				s["trajectoryMetadata"] = meta
 			}
-			if wsRes.WorkspaceName != "" {
-				s["workspaceName"] = wsRes.WorkspaceName
-			}
-		} else if isCloud && (curPID == "" || curPID == "outside-of-project") && areAllCloudSandboxHomeURIs(wsURIs) {
-			s["workspaceName"] = "Chat"
 		} else {
-			resolvedPID, resolvedWSName := wsRes.ProjectID, wsRes.WorkspaceName
-			if (curPID == "" || curPID == "outside-of-project" || sidecarProjectIDs[curPID]) && len(wsURIs) > 0 {
-				if resolvedPID == "" {
-					resolvedPID = lazyMatchProjectID(wsURIs)
-					if resolvedPID != "" && resolvedWSName == "" {
-						resolvedWSName = resolveWorkspace(resolvedPID, wsURIs, nil).WorkspaceName
-					}
-				}
-				if resolvedPID != "" {
+			wsRes := resolveWorkspace(curPID, wsURIs, sourceMeta)
+			setCachedCascadeScheduled(id, wsRes.IsScheduledTask)
+			if wsRes.IsScheduledTask {
+				s["isScheduledTask"] = true
+				if (curPID == "" || curPID == "outside-of-project") && wsRes.ProjectID != "" {
 					if meta == nil {
 						meta = make(map[string]interface{})
 					}
-					meta["projectId"] = resolvedPID
+					meta["projectId"] = wsRes.ProjectID
 					s["trajectoryMetadata"] = meta
 				}
-			}
-			if resolvedWSName != "" {
-				s["workspaceName"] = resolvedWSName
+				if wsRes.WorkspaceName != "" {
+					s["workspaceName"] = wsRes.WorkspaceName
+				}
+			} else if isCloud && (curPID == "" || curPID == "outside-of-project") && areAllCloudSandboxHomeURIs(wsURIs) {
+				s["workspaceName"] = "Chat"
+			} else {
+				resolvedPID, resolvedWSName := wsRes.ProjectID, wsRes.WorkspaceName
+				if (curPID == "" || curPID == "outside-of-project" || sidecarProjectIDs[curPID]) && len(wsURIs) > 0 {
+					if resolvedPID == "" {
+						resolvedPID = lazyMatchProjectID(wsURIs)
+						if resolvedPID != "" && resolvedWSName == "" {
+							resolvedWSName = resolveWorkspace(resolvedPID, wsURIs, nil).WorkspaceName
+						}
+					}
+					if resolvedPID != "" {
+						if meta == nil {
+							meta = make(map[string]interface{})
+						}
+						meta["projectId"] = resolvedPID
+						s["trajectoryMetadata"] = meta
+					}
+				}
+				if resolvedWSName != "" {
+					s["workspaceName"] = resolvedWSName
+				}
 			}
 		}
-		repoName, envKind, envName := resolveSessionGroupingMetadata(s, wsURIs, isCloud, wsRes.IsScheduledTask)
+		isSchedTask, _ := s["isScheduledTask"].(bool)
+		repoName, envKind, envName := resolveSessionGroupingMetadata(s, wsURIs, isCloud, isSchedTask)
 		if repoName != "" {
 			s["repoName"] = repoName
 		}
@@ -2976,11 +3001,11 @@ func isGrpcWebFramed(data []byte) bool {
 }
 
 var (
-	fileTypePrefixBytes      = []byte(`"FILE_TYPE_`)
-	fileTypeDirSuffix        = []byte(`DIRECTORY"`)
-	fileTypeFileSuffix       = []byte(`FILE"`)
-	fileTypeSymlinkSuffix    = []byte(`SYMLINK"`)
-	fileTypeUnspecifiedSuf   = []byte(`UNSPECIFIED"`)
+	fileTypePrefixBytes    = []byte(`"FILE_TYPE_`)
+	fileTypeDirSuffix      = []byte(`DIRECTORY"`)
+	fileTypeFileSuffix     = []byte(`FILE"`)
+	fileTypeSymlinkSuffix  = []byte(`SYMLINK"`)
+	fileTypeUnspecifiedSuf = []byte(`UNSPECIFIED"`)
 )
 
 // replaceFileTypeEnums replaces all four proto FILE_TYPE_* JSON enum strings with their
@@ -3073,7 +3098,237 @@ func isReadOnlyRPC(path string) bool {
 	return name == "LoadTrajectory"
 }
 
-// handleSearchConversations handles SearchConversations RPC with instant FTS5 SQLite query.
+type searchConversationsRequest struct {
+	Query   string `json:"query"`
+	Limit   int    `json:"limit"`
+	Filters *struct {
+		ArchivedOnly         bool `json:"archivedOnly"`
+		IncludeSideQuestions bool `json:"includeSideQuestions"`
+	} `json:"filters,omitempty"`
+}
+
+func skipSearchProtoField(buf []byte, pos int, wireType uint64) (int, bool) {
+	switch wireType {
+	case 0:
+		_, n := binary.Uvarint(buf[pos:])
+		if n <= 0 {
+			return pos, false
+		}
+		return pos + n, true
+	case 1:
+		if pos+8 > len(buf) {
+			return pos, false
+		}
+		return pos + 8, true
+	case 2:
+		ln, n := binary.Uvarint(buf[pos:])
+		if n <= 0 || ln > uint64(len(buf)-pos-n) {
+			return pos, false
+		}
+		return pos + n + int(ln), true
+	case 5:
+		if pos+4 > len(buf) {
+			return pos, false
+		}
+		return pos + 4, true
+	default:
+		return pos, false
+	}
+}
+
+func decodeSearchConversationsRequestProto(buf []byte) (searchConversationsRequest, bool) {
+	var out searchConversationsRequest
+	pos := 0
+	for pos < len(buf) {
+		tag, n := binary.Uvarint(buf[pos:])
+		if n <= 0 {
+			return searchConversationsRequest{}, false
+		}
+		pos += n
+		fieldNum := tag >> 3
+		wireType := tag & 7
+		switch {
+		case fieldNum == 1 && wireType == 2:
+			ln, m := binary.Uvarint(buf[pos:])
+			if m <= 0 || ln > uint64(len(buf)-pos-m) {
+				return searchConversationsRequest{}, false
+			}
+			pos += m
+			out.Query = string(buf[pos : pos+int(ln)])
+			pos += int(ln)
+		case fieldNum == 2 && wireType == 0:
+			v, m := binary.Uvarint(buf[pos:])
+			if m <= 0 {
+				return searchConversationsRequest{}, false
+			}
+			pos += m
+			out.Limit = int(int32(v))
+		case fieldNum == 3 && wireType == 2:
+			ln, m := binary.Uvarint(buf[pos:])
+			if m <= 0 || ln > uint64(len(buf)-pos-m) {
+				return searchConversationsRequest{}, false
+			}
+			pos += m
+			sub := buf[pos : pos+int(ln)]
+			pos += int(ln)
+			if out.Filters == nil {
+				out.Filters = &struct {
+					ArchivedOnly         bool `json:"archivedOnly"`
+					IncludeSideQuestions bool `json:"includeSideQuestions"`
+				}{}
+			}
+			sp := 0
+			for sp < len(sub) {
+				stag, sn := binary.Uvarint(sub[sp:])
+				if sn <= 0 {
+					break
+				}
+				sp += sn
+				sfn, swt := stag>>3, stag&7
+				if sfn == 1 && swt == 0 {
+					sv, sm := binary.Uvarint(sub[sp:])
+					if sm <= 0 {
+						break
+					}
+					sp += sm
+					out.Filters.ArchivedOnly = sv != 0
+				} else if sfn == 2 && swt == 0 {
+					sv, sm := binary.Uvarint(sub[sp:])
+					if sm <= 0 {
+						break
+					}
+					sp += sm
+					out.Filters.IncludeSideQuestions = sv != 0
+				} else {
+					nextSP, ok := skipSearchProtoField(sub, sp, swt)
+					if !ok {
+						break
+					}
+					sp = nextSP
+				}
+			}
+		default:
+			nextPos, ok := skipSearchProtoField(buf, pos, wireType)
+			if !ok {
+				return searchConversationsRequest{}, false
+			}
+			pos = nextPos
+		}
+	}
+	return out, true
+}
+
+func appendSearchProtoTag(dst []byte, fieldNum, wireType uint64) []byte {
+	return binary.AppendUvarint(dst, (fieldNum<<3)|wireType)
+}
+
+func appendSearchProtoStringField(dst []byte, fieldNum uint64, s string) []byte {
+	if s == "" {
+		return dst
+	}
+	dst = appendSearchProtoTag(dst, fieldNum, 2)
+	dst = binary.AppendUvarint(dst, uint64(len(s)))
+	return append(dst, s...)
+}
+
+func appendSearchProtoBytesField(dst []byte, fieldNum uint64, b []byte) []byte {
+	if len(b) == 0 {
+		return dst
+	}
+	dst = appendSearchProtoTag(dst, fieldNum, 2)
+	dst = binary.AppendUvarint(dst, uint64(len(b)))
+	return append(dst, b...)
+}
+
+func appendSearchProtoVarintField(dst []byte, fieldNum uint64, v uint64) []byte {
+	if v == 0 {
+		return dst
+	}
+	dst = appendSearchProtoTag(dst, fieldNum, 0)
+	return binary.AppendUvarint(dst, v)
+}
+
+func parseSearchResultTime(raw string) (time.Time, bool) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return time.Time{}, false
+	}
+	for _, layout := range []string{
+		time.RFC3339Nano,
+		time.RFC3339,
+		"2006-01-02 15:04:05.999999999Z07:00",
+		"2006-01-02 15:04:05Z07:00",
+		"2006-01-02 15:04:05.999999999",
+		"2006-01-02 15:04:05",
+	} {
+		if ts, err := time.Parse(layout, raw); err == nil && ts.Unix() > 0 {
+			return ts, true
+		}
+	}
+	return time.Time{}, false
+}
+
+func encodeSearchMatchRangeProto(r SearchMatchRange) []byte {
+	if r.EndOffsetExclusive <= r.StartOffset || r.EndOffsetExclusive <= 0 {
+		return nil
+	}
+	var b []byte
+	if r.StartOffset > 0 {
+		b = appendSearchProtoVarintField(b, 1, uint64(r.StartOffset))
+	}
+	b = appendSearchProtoVarintField(b, 2, uint64(r.EndOffsetExclusive))
+	return b
+}
+
+func encodeSearchConversationsResponseProto(results []ConversationSearchResult, terms []string) []byte {
+	out := make([]byte, 0, len(results)*192)
+	for _, r := range results {
+		var item []byte
+		cascadeID := r.CascadeID
+		sideQuestionID := ""
+		if r.IsSideQuestion && strings.TrimSpace(r.ParentConversationID) != "" {
+			cascadeID = strings.TrimSpace(r.ParentConversationID)
+			sideQuestionID = r.CascadeID
+		}
+		item = appendSearchProtoStringField(item, 1, cascadeID)
+		item = appendSearchProtoStringField(item, 2, r.Title)
+		item = appendSearchProtoStringField(item, 3, r.WorkspaceName)
+		item = appendSearchProtoStringField(item, 4, r.Snippet)
+		if ts, ok := parseSearchResultTime(r.LastModifiedTime); ok {
+			var tbuf []byte
+			tbuf = appendSearchProtoVarintField(tbuf, 1, uint64(ts.Unix()))
+			if ts.Nanosecond() > 0 {
+				tbuf = appendSearchProtoVarintField(tbuf, 2, uint64(ts.Nanosecond()))
+			}
+			item = appendSearchProtoBytesField(item, 5, tbuf)
+		}
+		if r.Title != "" && len(terms) > 0 {
+			for _, mr := range computeSnippetMatchRanges(r.Title, terms) {
+				item = appendSearchProtoBytesField(item, 7, encodeSearchMatchRangeProto(mr))
+			}
+		}
+		for _, mr := range r.SnippetMatchRanges {
+			item = appendSearchProtoBytesField(item, 8, encodeSearchMatchRangeProto(mr))
+		}
+		if strings.EqualFold(r.MatchSource, "title") {
+			item = appendSearchProtoVarintField(item, 9, 1)
+		} else {
+			item = appendSearchProtoVarintField(item, 9, 2)
+		}
+		if r.IsArchived {
+			item = appendSearchProtoVarintField(item, 10, 1)
+		}
+		if r.MatchedStepIndex > 0 {
+			item = appendSearchProtoVarintField(item, 11, uint64(r.MatchedStepIndex))
+		}
+		item = appendSearchProtoStringField(item, 12, sideQuestionID)
+		out = appendSearchProtoBytesField(out, 1, item)
+	}
+	return out
+}
+
+// handleSearchConversations handles SearchConversations RPC with instant hybrid FTS5 + CJK SQLite query
+// for both mobile/PWA JSON clients and Desktop Web binary protobuf (`application/proto`) clients.
 func (p *Proxy) handleSearchConversations(w http.ResponseWriter, r *http.Request, rp http.Handler, reqPath string) {
 	const maxSearchReqBytes = 64 * 1024
 	bodyBytes, err := io.ReadAll(io.LimitReader(r.Body, maxSearchReqBytes+1))
@@ -3087,24 +3342,63 @@ func (p *Proxy) handleSearchConversations(w http.ResponseWriter, r *http.Request
 	}
 	r.Body = io.NopCloser(bytes.NewReader(bodyBytes))
 
-	var req struct {
-		Query string `json:"query"`
-		Limit int    `json:"limit"`
+	ct := strings.ToLower(r.Header.Get("Content-Type"))
+	isProto := strings.Contains(ct, "application/proto") && !strings.Contains(ct, "application/connect+")
+
+	var req searchConversationsRequest
+	if isProto {
+		if parsed, ok := decodeSearchConversationsRequestProto(bodyBytes); ok {
+			req = parsed
+		}
+	} else {
+		_ = json.Unmarshal(bodyBytes, &req)
 	}
-	_ = json.Unmarshal(bodyBytes, &req)
 
 	query := strings.TrimSpace(req.Query)
 	if query != "" {
-		// Fast Path: Try local FTS5 SQLite query first (<10ms)
-		if results, err := SearchConversationsFTS5(r.Context(), query, req.Limit); err == nil && len(results) > 0 {
+		fetchLimit := req.Limit
+		if req.Filters != nil && req.Filters.ArchivedOnly && fetchLimit < 50 {
+			fetchLimit = 50
+		}
+		// Primary Path: local read-only hybrid search (FTS5 fast path + CJK/multi-term full-field scan)
+		if results, err := SearchConversationsFTS5(r.Context(), query, fetchLimit); err == nil && len(results) > 0 {
 			enrichSearchResultsWithSideQuestions(results)
-			respBytes, _ := json.Marshal(ConversationSearchResponse{Results: results})
-			w.Header().Set("Content-Type", "application/json")
-			w.Header().Set("X-Gateway-Search", "FTS5")
-			w.Header().Set("Content-Length", strconv.Itoa(len(respBytes)))
-			w.WriteHeader(http.StatusOK)
-			w.Write(respBytes)
-			return
+			if isProto || req.Filters != nil {
+				archivedOnly := req.Filters != nil && req.Filters.ArchivedOnly
+				includeSide := req.Filters != nil && req.Filters.IncludeSideQuestions
+				filtered := make([]ConversationSearchResult, 0, len(results))
+				for _, item := range results {
+					if archivedOnly && !item.IsArchived {
+						continue
+					}
+					if !includeSide && item.IsSideQuestion {
+						continue
+					}
+					filtered = append(filtered, item)
+				}
+				results = filtered
+				if req.Limit > 0 && len(results) > req.Limit {
+					results = results[:req.Limit]
+				}
+			}
+			if len(results) > 0 {
+				if isProto {
+					respBytes := encodeSearchConversationsResponseProto(results, splitSearchTerms(query))
+					w.Header().Set("Content-Type", "application/proto")
+					w.Header().Set("X-Gateway-Search", "hybrid-proto")
+					w.Header().Set("Content-Length", strconv.Itoa(len(respBytes)))
+					w.WriteHeader(http.StatusOK)
+					_, _ = w.Write(respBytes)
+					return
+				}
+				respBytes, _ := json.Marshal(ConversationSearchResponse{Results: results})
+				w.Header().Set("Content-Type", "application/json")
+				w.Header().Set("X-Gateway-Search", "hybrid")
+				w.Header().Set("Content-Length", strconv.Itoa(len(respBytes)))
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write(respBytes)
+				return
+			}
 		}
 	}
 
@@ -3117,9 +3411,10 @@ func (p *Proxy) handleSearchConversations(w http.ResponseWriter, r *http.Request
 		defer rec.release()
 		rp.ServeHTTP(rec, fwdReq)
 		body := rec.body.Bytes()
-		if rec.statusCode == http.StatusOK && len(body) > 2 {
+		if !isProto && rec.statusCode == http.StatusOK && len(body) > 2 {
 			var parsed ConversationSearchResponse
 			if json.Unmarshal(body, &parsed) == nil && len(parsed.Results) > 0 {
+				parsed.Results = dedupeSearchResultsByCascadeID(parsed.Results)
 				enrichSearchResultsWithSideQuestions(parsed.Results)
 				if patched, err := json.Marshal(parsed); err == nil {
 					body = patched
@@ -3140,11 +3435,37 @@ func (p *Proxy) handleSearchConversations(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	// If upstream not available and FTS5 returned empty, return empty results
+	// If upstream not available and FTS5 returned empty, return empty results in matching wire format
+	if isProto {
+		w.Header().Set("Content-Type", "application/proto")
+		w.Header().Set("Content-Length", "0")
+		w.WriteHeader(http.StatusOK)
+		return
+	}
 	respBytes, _ := json.Marshal(ConversationSearchResponse{Results: []ConversationSearchResult{}})
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
-	w.Write(respBytes)
+	_, _ = w.Write(respBytes)
+}
+
+func dedupeSearchResultsByCascadeID(results []ConversationSearchResult) []ConversationSearchResult {
+	if len(results) <= 1 {
+		return results
+	}
+	seen := make(map[string]struct{}, len(results))
+	out := make([]ConversationSearchResult, 0, len(results))
+	for _, r := range results {
+		cid := strings.TrimSpace(r.CascadeID)
+		if cid == "" {
+			continue
+		}
+		if _, dup := seen[cid]; dup {
+			continue
+		}
+		seen[cid] = struct{}{}
+		out = append(out, r)
+	}
+	return out
 }
 
 // enrichSearchResultsWithSideQuestions attaches side-question parentage metadata so clients

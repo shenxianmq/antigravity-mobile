@@ -489,6 +489,14 @@
       "android": "supported",
       "note": "Supports paginated history plus incremental tail catch-up (afterOffset, knownEpoch -> historyEpoch, incremental, deltaFromOffset, truncated) and canonical summary/active-tier parity across all clients."
     },
+    "/gateway/cascade/move": {
+      "category": "conversation",
+      "desktop_web": "supported",
+      "web_pwa": "supported",
+      "ios": "supported",
+      "android": "supported",
+      "note": "Roaming conversation-to-workspace reassignment (GET/POST single or batch move, standalone Chat, or restore original) synced across Desktop Web (including live JetboxSubscribeToSummaries stream rewriting), Web PWA, iOS, and Android."
+    },
     "/gateway/cascade/mute": {
       "category": "conversation",
       "desktop_web": "exempt",
@@ -981,6 +989,14 @@
       "android": "supported",
       "note": "Custom workspace alias synced across PWA, iOS, and Android."
     },
+    "/gateway/projects/visibility": {
+      "category": "workspace",
+      "desktop_web": "supported",
+      "web_pwa": "supported",
+      "ios": "supported",
+      "android": "supported",
+      "note": "Safe roaming workspace hide/unhide and optional conversation archive/confirmed session cleanup without ever touching host workspace directories."
+    },
     "/gateway/projects/clone": {
       "category": "workspace",
       "desktop_web": "native_upstream",
@@ -1045,6 +1061,14 @@
       "android": "supported",
       "note": "Antigravity 2.39.0 remote skill candidates listing, UploadRemoteSkill, and DeleteRemoteSkill (auto-hidden when upstream reports unsupported)."
     },
+    "/gateway/relays": {
+      "category": "network",
+      "desktop_web": "exempt",
+      "web_pwa": "exempt",
+      "ios": "supported",
+      "android": "supported",
+      "note": "Multi-relay node management (built-in reserved official relay + custom BYO/direct relay nodes) used by iOS and Android native apps; Web PWA and Desktop Web operate on their active browser origin."
+    },
     "/gateway/remotes": {
       "category": "workspace",
       "desktop_web": "native_upstream",
@@ -1108,6 +1132,30 @@
       "ios": "supported",
       "android": "supported",
       "note": "Desktop Web has native slash-command menu."
+    },
+    "/gateway/smart-route": {
+      "category": "projects",
+      "desktop_web": "supported",
+      "web_pwa": "supported",
+      "ios": "supported",
+      "android": "supported",
+      "note": "Stateless semantic workspace & recent-conversation router for Smart New Chat across all four client surfaces."
+    },
+    "/gateway/smart-route/prefs": {
+      "category": "projects",
+      "desktop_web": "supported",
+      "web_pwa": "supported",
+      "ios": "supported",
+      "android": "supported",
+      "note": "Roaming Smart New Chat routing preferences (independent routing model/engine defaulting to Gemini 4 Hydrogen High, configurable auto/disambiguate countdown seconds & sidebar history folder visibility, synced via smart_route_prefs_changed WS event)."
+    },
+    "/gateway/smart-route/history": {
+      "category": "projects",
+      "desktop_web": "supported",
+      "web_pwa": "supported",
+      "ios": "supported",
+      "android": "supported",
+      "note": "Persisted Smart New Chat routing process history with full debug trace (sent LLM prompt via ?id=<routeId> or ?includePrompt=1, Stage-1 hybrid shortlist, anti-hallucination drops, deterministic comparison, calibration steps, raw model reply, candidate scores/reasons, and final target workspace/conversation)."
     },
     "/gateway/status": {
       "category": "gateway",
