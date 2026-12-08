@@ -328,6 +328,22 @@ suspend fun ApiClient.setCascadeMuted(cascadeId: String, muted: Boolean): Result
         put("muted", muted)
     }).mapCatching { json.decodeFromString(it) }
 
+suspend fun ApiClient.fetchCascadeWorkspaceOverrides(): Result<MoveCascadeOverridesResponse> =
+    p3Get("/gateway/cascade/move").mapCatching { json.decodeFromString(it) }
+
+suspend fun ApiClient.moveCascades(
+    cascadeIds: List<String>,
+    projectId: String,
+    reset: Boolean = false
+): Result<MoveCascadeResponse> =
+    p3PostJson("/gateway/cascade/move", buildJsonObject {
+        putJsonArray("cascadeIds") {
+            cascadeIds.forEach { add(it) }
+        }
+        if (!reset) put("projectId", projectId)
+        put("reset", reset)
+    }).mapCatching { json.decodeFromString(it) }
+
 suspend fun ApiClient.fetchFileTransferLimits(): Result<FileTransferLimits> =
     p3Get("/gateway/file-limits").mapCatching { json.decodeFromString(it) }
 

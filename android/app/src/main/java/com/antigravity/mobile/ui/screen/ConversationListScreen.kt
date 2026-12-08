@@ -228,6 +228,8 @@ fun ConversationListScreen(
     var pinningItem by remember { mutableStateOf<ConversationItem?>(null) }
     var archivingItem by remember { mutableStateOf<ConversationItem?>(null) }
     var longPressedItem by remember { mutableStateOf<ConversationItem?>(null) }
+    var movingItem by remember { mutableStateOf<ConversationItem?>(null) }
+    var workspaceSectionToRemove by remember { mutableStateOf<com.antigravity.mobile.ui.viewmodel.WorkspaceSection?>(null) }
     var showArchivedModal by remember { mutableStateOf(false) }
     var swipedConversationId by remember { mutableStateOf<String?>(null) }
     var editingAliasProject by remember { mutableStateOf<ProjectItem?>(null) }
@@ -1140,52 +1142,98 @@ fun ConversationListScreen(
                 }
             }
 
-            // New Conversation Button (Right): tap = workspace picker/active filter; long-press = direct Pure Chat + auto-keyboard
-            Box(
+            // Right Action Cluster: Smart New Chat + New Conversation Button
+            Row(
                 modifier = Modifier
                     .align(Alignment.CenterEnd)
-                    .padding(end = 12.dp)
-                    .size(44.dp)
-                    .combinedClickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = {
-                            swipedConversationId = null
-                            val activeFilter = selectedWorkspaceFilter
-                            val directProject = activeFilter?.let { viewModel.resolveProjectForFilter(it) }
-                            if (directProject != null) {
-                                haptic.light()
-                                val draftSession = viewModel.createLocalDraftSession(directProject)
-                                val title = if (directProject.isPureChat) "新对话".loc else directProject.displayName
-                                onSelectConversation(draftSession.id, title, true, false, com.antigravity.mobile.data.model.ConversationStatus.IDLE, null)
-                            } else {
-                                viewModel.loadProjects()
-                                showNewConvSheet = true
-                            }
-                        },
-                        onLongClick = {
-                            swipedConversationId = null
-                            haptic.medium()
-                            val draftSession = viewModel.createLocalDraftSession(ProjectItem.PURE_CHAT)
-                            onSelectConversation(draftSession.id, "新对话".loc, true, false, com.antigravity.mobile.data.model.ConversationStatus.IDLE, null)
-                        }
-                    ),
-                contentAlignment = Alignment.Center
+                    .padding(end = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 Box(
                     modifier = Modifier
-                        .size(38.dp)
-                        .clip(CircleShape)
-                        .background(colors.surface)
-                        .border(0.8.dp, colors.border, CircleShape),
+                        .size(40.dp)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = {
+                                dismissHomeDiscoveryTooltips()
+                                swipedConversationId = null
+                                haptic.light()
+                                val draftSession = viewModel.createLocalDraftSession(ProjectItem.SMART_ROUTE)
+                                onSelectConversation(
+                                    draftSession.id,
+                                    "智能新建对话".loc,
+                                    true,
+                                    false,
+                                    com.antigravity.mobile.data.model.ConversationStatus.IDLE,
+                                    null
+                                )
+                            }
+                        ),
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.Add,
-                        contentDescription = "新建会话".loc,
-                        tint = colors.accentIndigo,
-                        modifier = Modifier.size(20.dp)
-                    )
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .background(colors.surface)
+                            .border(0.8.dp, colors.border, CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = com.antigravity.mobile.ui.components.SmartSparklePlusVector,
+                            contentDescription = "智能新建对话".loc,
+                            tint = colors.accentBlue,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .combinedClickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = {
+                                swipedConversationId = null
+                                val activeFilter = selectedWorkspaceFilter
+                                val directProject = activeFilter?.let { viewModel.resolveProjectForFilter(it) }
+                                if (directProject != null) {
+                                    haptic.light()
+                                    val draftSession = viewModel.createLocalDraftSession(directProject)
+                                    val title = if (directProject.isPureChat) "新对话".loc else directProject.displayName
+                                    onSelectConversation(draftSession.id, title, true, false, com.antigravity.mobile.data.model.ConversationStatus.IDLE, null)
+                                } else {
+                                    viewModel.loadProjects()
+                                    showNewConvSheet = true
+                                }
+                            },
+                            onLongClick = {
+                                swipedConversationId = null
+                                haptic.medium()
+                                val draftSession = viewModel.createLocalDraftSession(ProjectItem.PURE_CHAT)
+                                onSelectConversation(draftSession.id, "新对话".loc, true, false, com.antigravity.mobile.data.model.ConversationStatus.IDLE, null)
+                            }
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(CircleShape)
+                            .background(colors.surface)
+                            .border(0.8.dp, colors.border, CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Add,
+                            contentDescription = "新建会话".loc,
+                            tint = colors.accentIndigo,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
                 }
             }
 
@@ -1860,6 +1908,25 @@ fun ConversationListScreen(
                             )
                         }
                     }
+                    if (!section.isPureChat) {
+                        HorizontalDivider(color = colors.separator.copy(alpha = 0.4f), thickness = 0.5.dp)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable {
+                                    longPressedFolderSection = null
+                                    haptic.light()
+                                    workspaceSectionToRemove = section
+                                }
+                                .padding(horizontal = 8.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(Icons.Default.VisibilityOff, contentDescription = null, tint = colors.accentRed, modifier = Modifier.size(18.dp))
+                            Text("移除工作区…".loc, fontSize = 14.5.sp, color = colors.accentRed)
+                        }
+                    }
                 }
             },
             confirmButton = {
@@ -1868,6 +1935,177 @@ fun ConversationListScreen(
                 }
             }
         )
+    }
+
+    workspaceSectionToRemove?.let { sec ->
+        var archiveSessions by remember(sec.folderId) { mutableStateOf(false) }
+        var showDangerZone by remember(sec.folderId) { mutableStateOf(false) }
+        var confirmDeleteSessions by remember(sec.folderId) { mutableStateOf(false) }
+        var isSubmitting by remember(sec.folderId) { mutableStateOf(false) }
+
+        if (confirmDeleteSessions) {
+            AlertDialog(
+                onDismissRequest = { if (!isSubmitting) confirmDeleteSessions = false },
+                containerColor = colors.surface,
+                title = { Text("确认仅删除聊天记录？".loc, color = colors.textPrimary, fontWeight = FontWeight.Bold) },
+                text = {
+                    Text(
+                        text = "将永久删除「%s」下的全部 %d 条聊天记录（不可恢复），宿主机磁盘目录中的源代码与文件不会被删除。".loc(sec.displayName, sec.totalCount),
+                        color = colors.textSecondary,
+                        fontSize = 13.5.sp
+                    )
+                },
+                confirmButton = {
+                    TextButton(
+                        enabled = !isSubmitting,
+                        onClick = {
+                            isSubmitting = true
+                            viewModel.deleteWorkspaceConversationsOnly(sec) { res ->
+                                isSubmitting = false
+                                workspaceSectionToRemove = null
+                                res.onSuccess { payload ->
+                                    haptic.light()
+                                    copyToastMessage = "已清理 %d 条会话记录，磁盘代码已完整保留".loc(payload.deletedCount)
+                                    copyToastToken++
+                                }.onFailure { err ->
+                                    copyToastMessage = err.message ?: "操作失败".loc
+                                    copyToastToken++
+                                }
+                            }
+                        }
+                    ) {
+                        Text("永久删除聊天记录".loc, color = colors.accentRed, fontWeight = FontWeight.SemiBold)
+                    }
+                },
+                dismissButton = {
+                    TextButton(enabled = !isSubmitting, onClick = { confirmDeleteSessions = false }) {
+                        Text("取消".loc, color = colors.textSecondary)
+                    }
+                }
+            )
+        } else {
+            AlertDialog(
+                onDismissRequest = { if (!isSubmitting) workspaceSectionToRemove = null },
+                containerColor = colors.surface,
+                title = { Text("移除「%s」".loc(sec.displayName), color = colors.textPrimary, fontWeight = FontWeight.Bold) },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(colors.accentGreen.copy(alpha = 0.12f))
+                                .border(0.6.dp, colors.accentGreen.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
+                                .padding(10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.Top
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.VerifiedUser,
+                                contentDescription = null,
+                                tint = colors.accentGreen,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = "以下任何操作都绝不会删除或修改电脑磁盘目录中的源代码与文件。".loc,
+                                color = colors.textPrimary,
+                                fontSize = 12.sp,
+                                lineHeight = 17.sp
+                            )
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable(enabled = !isSubmitting) { archiveSessions = !archiveSessions }
+                                .padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Checkbox(
+                                checked = archiveSessions,
+                                onCheckedChange = { if (!isSubmitting) archiveSessions = it }
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("同时归档旗下会话".loc, color = colors.textPrimary, fontSize = 13.5.sp, fontWeight = FontWeight.Medium)
+                                Text(
+                                    text = "将「%s」内 %d 条会话移入归档，随时可取消归档。".loc(sec.displayName, sec.totalCount),
+                                    color = colors.textSecondary,
+                                    fontSize = 11.5.sp
+                                )
+                            }
+                        }
+                        Text(
+                            text = if (showDangerZone) "▾ ${"进阶清理（不可恢复）".loc}" else "▸ ${"进阶清理（不可恢复）".loc}",
+                            color = colors.textSecondary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable { showDangerZone = !showDangerZone }
+                                .padding(vertical = 4.dp)
+                        )
+                        if (showDangerZone) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(colors.accentRed.copy(alpha = 0.08f))
+                                    .padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = "永久删除该工作区在 Antigravity 中的聊天记录并隐藏工作区，仍完整保留电脑磁盘上的项目代码目录。".loc,
+                                    color = colors.textSecondary,
+                                    fontSize = 11.5.sp
+                                )
+                                Text(
+                                    text = "仅删聊天记录（保留磁盘代码）".loc,
+                                    color = colors.accentRed,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .clickable(enabled = !isSubmitting) { confirmDeleteSessions = true }
+                                        .padding(vertical = 4.dp)
+                                )
+                            }
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(
+                        enabled = !isSubmitting,
+                        onClick = {
+                            isSubmitting = true
+                            viewModel.hideWorkspaceSection(sec, archiveSessions) { res ->
+                                isSubmitting = false
+                                workspaceSectionToRemove = null
+                                res.onSuccess { payload ->
+                                    haptic.light()
+                                    copyToastMessage = if (archiveSessions && payload.archivedCount > 0) {
+                                        "已隐藏工作区并归档 %d 条会话".loc(payload.archivedCount)
+                                    } else {
+                                        "已从列表隐藏工作区，可在设置中恢复".loc
+                                    }
+                                    copyToastToken++
+                                }.onFailure { err ->
+                                    copyToastMessage = err.message ?: "操作失败".loc
+                                    copyToastToken++
+                                }
+                            }
+                        }
+                    ) {
+                        Text("从列表隐藏工作区".loc, color = colors.accentIndigo, fontWeight = FontWeight.SemiBold)
+                    }
+                },
+                dismissButton = {
+                    TextButton(enabled = !isSubmitting, onClick = { workspaceSectionToRemove = null }) {
+                        Text("取消".loc, color = colors.textSecondary)
+                    }
+                }
+            )
+        }
     }
 
     // Unified Long-Press Conversation Context Dialog (Rename / Pin / Mute / Reorder / Archive / Delete)
@@ -1904,6 +2142,25 @@ fun ConversationListScreen(
                         ) {
                             Icon(Icons.Default.Edit, contentDescription = null, tint = colors.textSecondary, modifier = Modifier.size(18.dp))
                             Text("重命名会话".loc, fontSize = 14.5.sp, color = colors.textPrimary)
+                        }
+                        if (!item.isDraft) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable {
+                                        val target = item
+                                        longPressedItem = null
+                                        viewModel.loadProjects()
+                                        movingItem = target
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 11.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(Icons.Default.Folder, contentDescription = null, tint = colors.textSecondary, modifier = Modifier.size(18.dp))
+                                Text("移动到工作区".loc, fontSize = 14.5.sp, color = colors.textPrimary)
+                            }
                         }
                         Row(
                             modifier = Modifier
@@ -2076,6 +2333,179 @@ fun ConversationListScreen(
             },
             confirmButton = {
                 TextButton(onClick = { longPressedItem = null }) {
+                    Text("取消".loc, color = colors.textSecondary)
+                }
+            }
+        )
+    }
+
+    movingItem?.let { item ->
+        var moveSearchQuery by remember(item.id) { mutableStateOf("") }
+        var currentOverridePid by remember(item.id) { mutableStateOf<String?>(null) }
+        var isSubmittingMove by remember(item.id) { mutableStateOf(false) }
+
+        LaunchedEffect(item.id) {
+            currentOverridePid = viewModel.fetchCascadeWorkspaceOverride(item.id)
+        }
+
+        val effectivePid = currentOverridePid?.trim()?.takeIf { it.isNotEmpty() }
+            ?: item.projectId?.trim().orEmpty()
+        val q = moveSearchQuery.trim().lowercase()
+        val eligibleProjects = remember(projects, q) {
+            projects.filter { p ->
+                !p.isPureChat && p.id.isNotBlank() && (
+                    q.isEmpty() ||
+                    p.displayName.lowercase().contains(q) ||
+                    p.name.lowercase().contains(q) ||
+                    p.path.lowercase().contains(q)
+                )
+            }
+        }
+        val showStandalone = q.isEmpty() ||
+            "移至独立会话".loc.lowercase().contains(q) ||
+            "独立会话".loc.lowercase().contains(q) ||
+            "chat".contains(q)
+        val isStandalone = effectivePid == "outside-of-project" || (effectivePid.isEmpty() && item.isPureChat)
+
+        fun triggerMove(targetPid: String, reset: Boolean, label: String) {
+            if (isSubmittingMove) return
+            isSubmittingMove = true
+            viewModel.moveConversationToWorkspace(item.id, targetPid, reset) { ok ->
+                isSubmittingMove = false
+                if (ok) {
+                    haptic.light()
+                    movingItem = null
+                    copyToastMessage = if (reset) "已恢复原始工作区".loc else "${"已移动到".loc} $label"
+                    copyToastToken++
+                } else {
+                    copyToastMessage = "移动工作区失败".loc
+                    copyToastToken++
+                }
+            }
+        }
+
+        AlertDialog(
+            onDismissRequest = { if (!isSubmittingMove) movingItem = null },
+            containerColor = colors.surface,
+            title = {
+                Text(
+                    text = "移动到工作区".loc,
+                    color = colors.textPrimary,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 16.sp
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = moveSearchQuery,
+                        onValueChange = { moveSearchQuery = it },
+                        singleLine = true,
+                        placeholder = { Text("搜索工作区...".loc, fontSize = 13.5.sp, color = colors.textSecondary) },
+                        leadingIcon = {
+                            Icon(Icons.Default.Search, contentDescription = null, tint = colors.textSecondary, modifier = Modifier.size(18.dp))
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedContainerColor = colors.surface,
+                            unfocusedContainerColor = colors.surface,
+                            focusedBorderColor = colors.accentIndigo,
+                            unfocusedBorderColor = colors.border,
+                            focusedTextColor = colors.textPrimary,
+                            unfocusedTextColor = colors.textPrimary
+                        )
+                    )
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 320.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        items(eligibleProjects, key = { it.id }) { proj ->
+                            val targetPid = proj.rawId?.takeIf { it.isNotBlank() } ?: proj.id
+                            val isCurrent = effectivePid == targetPid
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable(enabled = !isSubmittingMove) {
+                                        triggerMove(targetPid, false, proj.displayName)
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(Icons.Default.Folder, contentDescription = null, tint = colors.textSecondary, modifier = Modifier.size(18.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = proj.displayName,
+                                        fontSize = 14.sp,
+                                        color = colors.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    if (proj.path.isNotBlank()) {
+                                        Text(
+                                            text = proj.path,
+                                            fontSize = 11.5.sp,
+                                            color = colors.textSecondary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                                if (isCurrent) {
+                                    Icon(Icons.Default.Check, contentDescription = null, tint = colors.accentIndigo, modifier = Modifier.size(18.dp))
+                                }
+                            }
+                        }
+                        if (showStandalone) {
+                            item(key = "__standalone__") {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable(enabled = !isSubmittingMove) {
+                                            triggerMove("outside-of-project", false, "独立会话".loc)
+                                        }
+                                        .padding(horizontal = 8.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Icon(Icons.Default.ChatBubbleOutline, contentDescription = null, tint = colors.textSecondary, modifier = Modifier.size(18.dp))
+                                    Text("移至独立会话".loc, fontSize = 14.sp, color = colors.textPrimary, modifier = Modifier.weight(1f))
+                                    if (isStandalone) {
+                                        Icon(Icons.Default.Check, contentDescription = null, tint = colors.accentIndigo, modifier = Modifier.size(18.dp))
+                                    }
+                                }
+                            }
+                        }
+                        if (!currentOverridePid.isNullOrBlank()) {
+                            item(key = "__restore__") {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable(enabled = !isSubmittingMove) {
+                                            triggerMove("", true, "")
+                                        }
+                                        .padding(horizontal = 8.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Icon(Icons.Default.Refresh, contentDescription = null, tint = colors.accentIndigo, modifier = Modifier.size(18.dp))
+                                    Text("恢复原始工作区".loc, fontSize = 14.sp, color = colors.accentIndigo)
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !isSubmittingMove,
+                    onClick = { movingItem = null }
+                ) {
                     Text("取消".loc, color = colors.textSecondary)
                 }
             }

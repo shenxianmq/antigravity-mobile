@@ -82,6 +82,8 @@ data class GatewayProfile(
     val lanServerUrl: String? = null,
     val relayServerUrl: String? = null,
     val customServerUrl: String? = null,
+    val relayNodes: List<RelayNodeItem> = emptyList(),
+    val pinnedRelayNodeId: String? = null,
     val e2eeRequiredHosts: List<String> = emptyList(),
     val createdAtMs: Long = System.currentTimeMillis(),
     val lastUsedAtMs: Long = System.currentTimeMillis()
@@ -102,10 +104,20 @@ data class GatewayProfile(
         allowVpnLan: Boolean = false,
         verifiedLanCheck: ((String) -> Boolean)? = null
     ): List<String> {
+        val enabledRelays = buildList<String?> {
+            pinnedRelayNodeId?.takeIf { it.isNotBlank() }?.let { pid ->
+                relayNodes.firstOrNull { it.id == pid && it.enabled }?.normalizedUrl()?.let { add(it) }
+            }
+            for (node in relayNodes) {
+                if (node.enabled) {
+                    node.normalizedUrl()?.let { add(it) }
+                }
+            }
+        }
         val ordered = if (isCellular) {
-            listOf(gatewayBaseUrl, customServerUrl, lanServerUrl, primaryCloudUrl, relayServerUrl)
+            listOf(gatewayBaseUrl, customServerUrl, lanServerUrl) + enabledRelays + listOf(primaryCloudUrl, relayServerUrl)
         } else {
-            listOf(lanServerUrl, gatewayBaseUrl, customServerUrl, primaryCloudUrl, relayServerUrl)
+            listOf(lanServerUrl, gatewayBaseUrl, customServerUrl) + enabledRelays + listOf(primaryCloudUrl, relayServerUrl)
         }
         val primaryOut = mutableListOf<String>()
         val deferredLanOut = mutableListOf<String>()
@@ -143,6 +155,7 @@ data class GatewayRequestContext(
     val lanUrl: String?,
     val customUrl: String?,
     val cloudUrl: String?,
+    val extraRelayUrls: List<String> = emptyList(),
     val activeUrl: String?
 ) {
     val isE2eeReady: Boolean
@@ -169,9 +182,9 @@ data class GatewayRequestContext(
         verifiedLanCheck: ((String) -> Boolean)? = null
     ): List<String> {
         val ordered = if (isCellular) {
-            listOf(activeUrl, customUrl, lanUrl, cloudUrl)
+            listOf(activeUrl, customUrl, lanUrl) + extraRelayUrls + listOf(cloudUrl)
         } else {
-            listOf(lanUrl, activeUrl, customUrl, cloudUrl)
+            listOf(lanUrl, activeUrl, customUrl) + extraRelayUrls + listOf(cloudUrl)
         }
         val primaryOut = mutableListOf<String>()
         val deferredLanOut = mutableListOf<String>()

@@ -98,6 +98,43 @@ data class AIAssistEngineProfile(
 }
 
 @Serializable
+data class SmartRouteBuiltinModelOption(
+    val id: String = "",
+    val name: String = "",
+    val provider: String = "",
+    val recommended: Boolean = false
+)
+
+@Serializable
+data class SmartRoutePrefsPayload(
+    val showHistoryFolder: Boolean = false,
+    val autoCountdownSec: Int = 2,
+    val disambiguateCountdownSec: Int = 5,
+    val engineMode: String = "builtin",
+    val builtinModel: String = DEFAULT_BUILTIN_MODEL_ID,
+    val customBaseUrl: String = "",
+    val customModel: String = "",
+    val hasCustomApiKey: Boolean = false,
+    val maskedApiKey: String = "",
+    val resolvedEngineLabel: String = DEFAULT_BUILTIN_MODEL_NAME,
+    val resolvedModelId: String = DEFAULT_BUILTIN_MODEL_ID,
+    val resolvedModelName: String = DEFAULT_BUILTIN_MODEL_NAME,
+    val builtinModels: List<SmartRouteBuiltinModelOption> = listOf(
+        SmartRouteBuiltinModelOption(
+            id = DEFAULT_BUILTIN_MODEL_ID,
+            name = DEFAULT_BUILTIN_MODEL_NAME,
+            provider = "gemini",
+            recommended = true
+        )
+    )
+) {
+    companion object {
+        const val DEFAULT_BUILTIN_MODEL_ID = "gemini-4-hydrogen-high"
+        const val DEFAULT_BUILTIN_MODEL_NAME = "Gemini 4 Hydrogen (High)"
+    }
+}
+
+@Serializable
 data class AIAssistStatusPayload(
     val prefs: AIAssistPrefsPayload = AIAssistPrefsPayload(),
     val modelId: String = "",
@@ -681,6 +718,9 @@ object AIAssistCache {
     private val _statusFlow = MutableStateFlow(AIAssistStatusPayload())
     val statusFlow: StateFlow<AIAssistStatusPayload> = _statusFlow.asStateFlow()
 
+    private val _smartRoutePrefsFlow = MutableStateFlow(SmartRoutePrefsPayload())
+    val smartRoutePrefsFlow: StateFlow<SmartRoutePrefsPayload> = _smartRoutePrefsFlow.asStateFlow()
+
     private val cacheLock = Any()
     private val stepDetailCache = object : LinkedHashMap<String, String>(512, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean {
@@ -712,6 +752,54 @@ object AIAssistCache {
     suspend fun refresh(apiClient: ApiClient?): Result<AIAssistStatusPayload> {
         val client = apiClient ?: return Result.failure(IllegalStateException("ApiClient unavailable"))
         return client.fetchAIAssistStatus().onSuccess { update(it) }
+    }
+
+    fun updateSmartRoutePrefs(prefs: SmartRoutePrefsPayload) {
+        _smartRoutePrefsFlow.value = prefs
+    }
+
+    suspend fun refreshSmartRoutePrefs(apiClient: ApiClient?): Result<SmartRoutePrefsPayload> {
+        val client = apiClient ?: return Result.failure(IllegalStateException("ApiClient unavailable"))
+        return client.fetchSmartRoutePrefs().onSuccess { updateSmartRoutePrefs(it) }
+    }
+
+    fun smartRouteEngineSummaryLabel(prefs: SmartRoutePrefsPayload): String {
+        val mode = prefs.engineMode.trim().lowercase(Locale.ROOT)
+        return when (mode) {
+            "next_prompt" -> when (L10n.currentLang) {
+                L10n.AppLang.EN -> "Follow Next-Prompt"
+                L10n.AppLang.JA -> "プロンプト提案に従う"
+                L10n.AppLang.TR -> "İstem Önerisini İzle"
+                L10n.AppLang.VI -> "Theo gợi ý lệnh"
+                L10n.AppLang.KO -> "프롬프트 제안 따르기"
+                L10n.AppLang.PT_BR -> "Seguir Sugestões"
+                L10n.AppLang.RU -> "Как у подсказок"
+                L10n.AppLang.ES -> "Seguir sugerencias"
+                L10n.AppLang.DE -> "Prompt-Engine folgen"
+                L10n.AppLang.FR -> "Suivre suggestions"
+                L10n.AppLang.ID -> "Ikuti Saran Prompt"
+                L10n.AppLang.TH -> "ตามช่องแนะนำพรอมต์"
+                L10n.AppLang.ZH_HANT -> "跟隨提示詞建議通道"
+                L10n.AppLang.ZH -> "跟随提示词建议通道"
+            }
+            "ai_assist" -> when (L10n.currentLang) {
+                L10n.AppLang.EN -> "Follow Translation"
+                L10n.AppLang.JA -> "翻訳チャネルに従う"
+                L10n.AppLang.TR -> "Çeviriyi İzle"
+                L10n.AppLang.VI -> "Theo kênh dịch"
+                L10n.AppLang.KO -> "번역 채널 따르기"
+                L10n.AppLang.PT_BR -> "Seguir Tradução"
+                L10n.AppLang.RU -> "Как у перевода"
+                L10n.AppLang.ES -> "Seguir traducción"
+                L10n.AppLang.DE -> "Übersetzung folgen"
+                L10n.AppLang.FR -> "Suivre traduction"
+                L10n.AppLang.ID -> "Ikuti Terjemahan"
+                L10n.AppLang.TH -> "ตามช่องแปลภาษา"
+                L10n.AppLang.ZH_HANT -> "跟隨翻譯通道"
+                L10n.AppLang.ZH -> "跟随翻译通道"
+            }
+            else -> prefs.resolvedEngineLabel.ifBlank { SmartRoutePrefsPayload.DEFAULT_BUILTIN_MODEL_NAME }
+        }
     }
 
     fun availableProviders(status: AIAssistStatusPayload): List<AIAssistProviderSpec> {

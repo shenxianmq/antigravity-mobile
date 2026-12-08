@@ -344,6 +344,16 @@ data class ConversationItem(
     val isDraft: Boolean
         get() = id.startsWith("local_draft_") || id.startsWith("draft_") || draftProject != null
 
+    val decodedWorkspacePath: String?
+        get() {
+            val draftPath = draftProject?.takeIf { !it.isPureChat }?.path?.trim()
+            if (!draftPath.isNullOrEmpty()) return draftPath
+            val raw = workspaceUri?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+            return runCatching {
+                if (raw.startsWith("file://")) java.net.URI(raw).path else java.net.URLDecoder.decode(raw, "UTF-8")
+            }.getOrElse { raw }
+        }
+
     /** Preserves ordering/grouping metadata when incremental deltas omit optional fields. */
     fun withFallbackOrderingMetadata(previous: ConversationItem?): ConversationItem {
         if (previous == null) return this
@@ -640,10 +650,12 @@ data class LocalDraftSession(
         val trimmed = draftText.trim()
         val firstLine = trimmed.lines().firstOrNull { it.isNotBlank() }?.trim() ?: ""
         val isPure = project.isPureChat
+        val isSmart = project.isSmartRoute
         val displayTitle = when {
             firstLine.isNotEmpty() -> if (firstLine.length > 36) firstLine.take(36) + "..." else firstLine
             hasImages -> if (isPure) "[图片] 新对话".loc else "[图片] %s".loc(project.name)
             hasFiles -> if (isPure) "[文件] 新对话".loc else "[文件] %s".loc(project.name)
+            isSmart -> "智能新建对话".loc
             else -> if (isPure) (if (project.isCloud) "云端对话".loc else "新对话".loc) else project.name
         }
         val isoFmt = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).apply {

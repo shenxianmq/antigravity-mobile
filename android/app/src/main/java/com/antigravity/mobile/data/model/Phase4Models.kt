@@ -536,6 +536,30 @@ data class MuteCascadeResponse(
 )
 
 @Serializable
+data class ConversationWorkspaceOverrideEntry(
+    val projectId: String = "",
+    val updatedAtMs: Long = 0L
+)
+
+@Serializable
+data class MoveCascadeOverridesResponse(
+    val ok: Boolean = false,
+    val overrides: Map<String, ConversationWorkspaceOverrideEntry> = emptyMap(),
+    val error: String? = null
+)
+
+@Serializable
+data class MoveCascadeResponse(
+    val ok: Boolean = false,
+    val movedCount: Int = 0,
+    val cascadeIds: List<String> = emptyList(),
+    val projectId: String? = null,
+    val reset: Boolean = false,
+    val workspaceName: String? = null,
+    val error: String? = null
+)
+
+@Serializable
 data class FileTransferLimits(
     val maxPreviewMB: Int = 50,
     val maxDownloadMB: Int = 0,

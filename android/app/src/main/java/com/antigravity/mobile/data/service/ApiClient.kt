@@ -305,7 +305,7 @@ class ApiClient(
                 prefs.lanServerUrl,
                 prefs.customServerUrl,
                 prefs.relayServerUrl
-            )
+            ) + prefs.relayNodes.mapNotNull { it.normalizedUrl() }
             for (raw in endpoints) {
                 val clean = raw.trim().trimEnd('/')
                 if (clean.isEmpty()) continue
@@ -1177,15 +1177,49 @@ class ApiClient(
         }
     }
 
+    @kotlinx.serialization.Serializable
+    data class HiddenWorkspaceEntry(
+        val key: String = "",
+        val projectId: String? = null,
+        val uri: String? = null,
+        val path: String? = null,
+        val name: String? = null,
+        val hiddenAtMs: Long? = null
+    ) {
+        val displayName: String
+            get() = name?.trim()?.takeIf { it.isNotEmpty() }
+                ?: path?.trim()?.trimEnd('/', '\\')?.substringAfterLast('/')?.substringAfterLast('\\')?.takeIf { it.isNotEmpty() }
+                ?: uri?.trim()?.trimEnd('/')?.substringAfterLast('/')?.takeIf { it.isNotEmpty() }
+                ?: key
+    }
+
+    @kotlinx.serialization.Serializable
+    data class WorkspaceVisibilityActionResult(
+        val ok: Boolean = false,
+        val key: String? = null,
+        val action: String? = null,
+        val archivedCount: Int = 0,
+        val deletedCount: Int = 0,
+        val hidden: List<HiddenWorkspaceEntry>? = null,
+        val error: String? = null
+    )
+
     /**
-     * Update or clear custom alias for a workspace/project path
+     * Update or clear custom alias for a workspace/project (supports projectId, path, and remote URIs).
      */
-    suspend fun updateProjectAlias(path: String, alias: String): Result<Unit> = withContext(Dispatchers.IO) {
+    suspend fun updateProjectAlias(
+        path: String,
+        alias: String,
+        projectId: String? = null,
+        uri: String? = null
+    ): Result<Unit> = withContext(Dispatchers.IO) {
         val baseUrl = currentBaseUrl ?: return@withContext Result.failure(IllegalStateException("未配置网关地址".loc))
         val url = "$baseUrl/gateway/projects/alias"
 
         val payload = buildJsonObject {
-            put("path", path.trim())
+            projectId?.trim()?.takeIf { it.isNotEmpty() }?.let { put("projectId", it) }
+            path.trim().takeIf { it.isNotEmpty() }?.let { put("path", it) }
+            uri?.trim()?.takeIf { it.isNotEmpty() }?.let { put("uri", it) }
             put("alias", alias.trim())
         }
 
@@ -1203,6 +1237,163 @@ class ApiClient(
             }
         } catch (e: Exception) {
             Result.failure(e)
+        }
+    }
+
+    suspend fun fetchHiddenWorkspaces(): Result<List<HiddenWorkspaceEntry>> = withContext(Dispatchers.IO) {
+        val baseUrl = currentBaseUrl ?: return@withContext Result.failure(IllegalStateException("未配置网关地址".loc))
+        val url = "$baseUrl/gateway/projects/visibility"
+        try {
+            val req = buildAuthorizedRequest(url).get().build()
+            client.newCall(req).await().use { response ->
+                val raw = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    return@use Result.failure(RuntimeException(formatHttpError(response, "获取已隐藏工作区失败".loc)))
+                }
+                val root = json.parseToJsonElement(raw).jsonObject
+                val arr = root["hidden"] as? JsonArray
+                val list = arr?.mapNotNull { el ->
+                    runCatching { json.decodeFromJsonElement<HiddenWorkspaceEntry>(el) }.getOrNull()
+                } ?: emptyList()
+                Result.success(list)
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateWorkspaceVisibility(
+        action: String,
+        key: String? = null,
+        projectId: String? = null,
+        uri: String? = null,
+        path: String? = null,
+        name: String? = null,
+        archiveConversations: Boolean = false,
+        deleteConversations: Boolean = false,
+        confirmDeleteConversations: Boolean = false
+    ): Result<WorkspaceVisibilityActionResult> = withContext(Dispatchers.IO) {
+        val baseUrl = currentBaseUrl ?: return@withContext Result.failure(IllegalStateException("未配置网关地址".loc))
+        val url = "$baseUrl/gateway/projects/visibility"
+        val payload = buildJsonObject {
+            put("action", action)
+            key?.trim()?.takeIf { it.isNotEmpty() }?.let { put("key", it) }
+            projectId?.trim()?.takeIf { it.isNotEmpty() }?.let { put("projectId", it) }
+            uri?.trim()?.takeIf { it.isNotEmpty() }?.let { put("uri", it) }
+            path?.trim()?.takeIf { it.isNotEmpty() }?.let { put("path", it) }
+            name?.trim()?.takeIf { it.isNotEmpty() }?.let { put("name", it) }
+            put("archiveConversations", archiveConversations)
+            put("deleteConversations", deleteConversations)
+            put("confirmDeleteConversations", confirmDeleteConversations)
+        }
+        try {
+            val req = buildAuthorizedRequest(url)
+                .post(payload.toString().toRequestBody(jsonMediaType))
+                .build()
+            client.newCall(req).await().use { response ->
+                val raw = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    val errMsg = runCatching {
+                        json.parseToJsonElement(raw).jsonObject["error"]?.jsonPrimitive?.contentOrNull
+                    }.getOrNull()?.takeIf { it.isNotBlank() }
+                    return@use Result.failure(RuntimeException(errMsg ?: formatHttpError(response, "操作失败".loc)))
+                }
+                val parsed = runCatching {
+                    json.decodeFromString<WorkspaceVisibilityActionResult>(raw)
+                }.getOrElse {
+                    WorkspaceVisibilityActionResult(ok = true, action = action)
+                }
+                Result.success(parsed)
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Stateless semantic routing for Smart New Chat (`POST /gateway/smart-route`).
+     */
+    suspend fun smartRoute(
+        prompt: String,
+        attachments: List<com.antigravity.mobile.data.model.SmartRouteAttachmentHint> = emptyList(),
+        lang: String? = null
+    ): Result<com.antigravity.mobile.data.model.SmartRouteResponse> = withContext(Dispatchers.IO) {
+        val baseUrl = currentBaseUrl ?: return@withContext Result.failure(IllegalStateException("未配置网关地址".loc))
+        val url = "$baseUrl/gateway/smart-route"
+
+        val reqBodyObj = com.antigravity.mobile.data.model.SmartRouteRequest(
+            prompt = prompt,
+            attachments = attachments.takeIf { it.isNotEmpty() },
+            lang = lang?.takeIf { it.isNotBlank() }
+        )
+
+        try {
+            val payloadStr = json.encodeToString(com.antigravity.mobile.data.model.SmartRouteRequest.serializer(), reqBodyObj)
+            val req = buildAuthorizedRequest(url)
+                .post(payloadStr.toRequestBody(jsonMediaType))
+                .build()
+
+            val routeClient = client.newBuilder()
+                .readTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
+                .build()
+            routeClient.newCall(req).await().use { response ->
+                if (!response.isSuccessful) {
+                    return@withContext Result.failure(RuntimeException(formatHttpError(response, "智能路由请求失败")))
+                }
+                val bodyStr = response.body?.string() ?: "{}"
+                val parsed = json.decodeFromString(com.antigravity.mobile.data.model.SmartRouteResponse.serializer(), bodyStr)
+                Result.success(parsed)
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun fetchSmartRouteHistory(limit: Int = 40): Result<List<com.antigravity.mobile.data.model.SmartRouteHistoryEntry>> = withContext(Dispatchers.IO) {
+        val baseUrl = currentBaseUrl ?: return@withContext Result.failure(IllegalStateException("未配置网关地址".loc))
+        val url = "$baseUrl/gateway/smart-route/history?limit=$limit"
+        try {
+            val req = buildAuthorizedRequest(url).get().build()
+            client.newCall(req).await().use { response ->
+                if (!response.isSuccessful) {
+                    return@withContext Result.failure(RuntimeException(formatHttpError(response, "获取路由历史失败")))
+                }
+                val bodyStr = response.body?.string() ?: "{}"
+                val parsed = json.decodeFromString(com.antigravity.mobile.data.model.SmartRouteHistoryListResponse.serializer(), bodyStr)
+                Result.success(parsed.items)
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun fetchSmartRouteHistoryDetail(id: String): Result<com.antigravity.mobile.data.model.SmartRouteHistoryEntry?> = withContext(Dispatchers.IO) {
+        val baseUrl = currentBaseUrl ?: return@withContext Result.failure(IllegalStateException("未配置网关地址".loc))
+        val encId = java.net.URLEncoder.encode(id, "UTF-8")
+        val url = "$baseUrl/gateway/smart-route/history?id=$encId"
+        try {
+            val req = buildAuthorizedRequest(url).get().build()
+            client.newCall(req).await().use { response ->
+                if (!response.isSuccessful) {
+                    return@withContext Result.failure(RuntimeException(formatHttpError(response, "获取路由详情失败")))
+                }
+                val bodyStr = response.body?.string() ?: "{}"
+                val parsed = json.decodeFromString(com.antigravity.mobile.data.model.SmartRouteHistoryDetailResponse.serializer(), bodyStr)
+                Result.success(parsed.item)
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun recordSmartRouteHistoryOutcome(patch: JsonObject) = withContext(Dispatchers.IO) {
+        val baseUrl = currentBaseUrl ?: return@withContext
+        val url = "$baseUrl/gateway/smart-route/history"
+        runCatching {
+            val req = buildAuthorizedRequest(url)
+                .post(patch.toString().toRequestBody(jsonMediaType))
+                .build()
+            client.newCall(req).await().close()
         }
     }
 
@@ -3184,6 +3375,167 @@ class ApiClient(
             }
         } catch (e: Exception) {
             Log.w("ApiClient", "fetchAIAssistStatus error: ${e.message}")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun fetchSmartRoutePrefs(): Result<SmartRoutePrefsPayload> = withContext(Dispatchers.IO) {
+        val baseUrl = currentBaseUrl ?: return@withContext Result.failure(IllegalStateException("未配置网关地址".loc))
+        val url = "$baseUrl/gateway/smart-route/prefs"
+        try {
+            val req = buildAuthorizedRequest(url).get().build()
+            client.newCall(req).await().use { response ->
+                val bodyStr = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    return@withContext Result.failure(RuntimeException("HTTP ${response.code}"))
+                }
+                Result.success(json.decodeFromString<SmartRoutePrefsPayload>(bodyStr))
+            }
+        } catch (e: Exception) {
+            Log.w("ApiClient", "fetchSmartRoutePrefs error: ${e.message}")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun patchSmartRoutePrefs(patch: JsonObject): Result<SmartRoutePrefsPayload> = withContext(Dispatchers.IO) {
+        val baseUrl = currentBaseUrl ?: return@withContext Result.failure(IllegalStateException("未配置网关地址".loc))
+        val url = "$baseUrl/gateway/smart-route/prefs"
+        try {
+            val req = buildAuthorizedRequest(url)
+                .post(patch.toString().toRequestBody(jsonMediaType))
+                .build()
+            client.newCall(req).await().use { response ->
+                val bodyStr = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    return@withContext Result.failure(RuntimeException(extractGatewayErrorMessage(bodyStr, response.code)))
+                }
+                Result.success(json.decodeFromString<SmartRoutePrefsPayload>(bodyStr))
+            }
+        } catch (e: Exception) {
+            Log.w("ApiClient", "patchSmartRoutePrefs error: ${e.message}")
+            Result.failure(e)
+        }
+    }
+
+    // MARK: - 多中继节点管理 (/gateway/relays)
+
+    class RelayApiHttpException(val statusCode: Int, message: String) : RuntimeException(message)
+
+    suspend fun fetchRelayNodes(): Result<com.antigravity.mobile.data.model.RelaysSnapshotResponse> = withContext(Dispatchers.IO) {
+        val baseUrl = currentBaseUrl ?: return@withContext Result.failure(IllegalStateException("未配置网关地址".loc))
+        val url = "$baseUrl/gateway/relays"
+        try {
+            val req = buildAuthorizedRequest(url).get().build()
+            client.newCall(req).await().use { response ->
+                val bodyStr = response.body?.string().orEmpty()
+                if (response.isSuccessful) {
+                    val snap = json.decodeFromString(
+                        com.antigravity.mobile.data.model.RelaysSnapshotResponse.serializer(),
+                        bodyStr
+                    )
+                    Result.success(snap)
+                } else {
+                    val errMsg = runCatching {
+                        json.parseToJsonElement(bodyStr).jsonObject["error"]?.jsonPrimitive?.contentOrNull
+                    }.getOrNull()?.takeIf { it.isNotBlank() } ?: "HTTP ${response.code}"
+                    Result.failure(RelayApiHttpException(response.code, errMsg))
+                }
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun addRelayNode(
+        payload: com.antigravity.mobile.data.model.RelayNodeUpsertPayload
+    ): Result<com.antigravity.mobile.data.model.RelaysSnapshotResponse> = withContext(Dispatchers.IO) {
+        val baseUrl = currentBaseUrl ?: return@withContext Result.failure(IllegalStateException("未配置网关地址".loc))
+        val url = "$baseUrl/gateway/relays"
+        try {
+            val bodyJson = json.encodeToString(
+                com.antigravity.mobile.data.model.RelayNodeUpsertPayload.serializer(),
+                payload
+            )
+            val req = buildAuthorizedRequest(url)
+                .post(bodyJson.toRequestBody(jsonMediaType))
+                .build()
+            client.newCall(req).await().use { response ->
+                val bodyStr = response.body?.string().orEmpty()
+                if (response.isSuccessful) {
+                    val snap = json.decodeFromString(
+                        com.antigravity.mobile.data.model.RelaysSnapshotResponse.serializer(),
+                        bodyStr
+                    )
+                    Result.success(snap)
+                } else {
+                    val errMsg = runCatching {
+                        json.parseToJsonElement(bodyStr).jsonObject["error"]?.jsonPrimitive?.contentOrNull
+                    }.getOrNull()?.takeIf { it.isNotBlank() } ?: "HTTP ${response.code}"
+                    Result.failure(RelayApiHttpException(response.code, errMsg))
+                }
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateRelayNode(
+        payload: com.antigravity.mobile.data.model.RelayNodeUpsertPayload
+    ): Result<com.antigravity.mobile.data.model.RelaysSnapshotResponse> = withContext(Dispatchers.IO) {
+        val baseUrl = currentBaseUrl ?: return@withContext Result.failure(IllegalStateException("未配置网关地址".loc))
+        val url = "$baseUrl/gateway/relays"
+        try {
+            val bodyJson = json.encodeToString(
+                com.antigravity.mobile.data.model.RelayNodeUpsertPayload.serializer(),
+                payload
+            )
+            val req = buildAuthorizedRequest(url)
+                .put(bodyJson.toRequestBody(jsonMediaType))
+                .build()
+            client.newCall(req).await().use { response ->
+                val bodyStr = response.body?.string().orEmpty()
+                if (response.isSuccessful) {
+                    val snap = json.decodeFromString(
+                        com.antigravity.mobile.data.model.RelaysSnapshotResponse.serializer(),
+                        bodyStr
+                    )
+                    Result.success(snap)
+                } else {
+                    val errMsg = runCatching {
+                        json.parseToJsonElement(bodyStr).jsonObject["error"]?.jsonPrimitive?.contentOrNull
+                    }.getOrNull()?.takeIf { it.isNotBlank() } ?: "HTTP ${response.code}"
+                    Result.failure(RelayApiHttpException(response.code, errMsg))
+                }
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteRelayNode(
+        id: String
+    ): Result<com.antigravity.mobile.data.model.RelaysSnapshotResponse> = withContext(Dispatchers.IO) {
+        val baseUrl = currentBaseUrl ?: return@withContext Result.failure(IllegalStateException("未配置网关地址".loc))
+        val encoded = java.net.URLEncoder.encode(id, "UTF-8")
+        val url = "$baseUrl/gateway/relays?id=$encoded"
+        try {
+            val req = buildAuthorizedRequest(url).delete().build()
+            client.newCall(req).await().use { response ->
+                val bodyStr = response.body?.string().orEmpty()
+                if (response.isSuccessful) {
+                    val snap = json.decodeFromString(
+                        com.antigravity.mobile.data.model.RelaysSnapshotResponse.serializer(),
+                        bodyStr
+                    )
+                    Result.success(snap)
+                } else {
+                    val errMsg = runCatching {
+                        json.parseToJsonElement(bodyStr).jsonObject["error"]?.jsonPrimitive?.contentOrNull
+                    }.getOrNull()?.takeIf { it.isNotBlank() } ?: "HTTP ${response.code}"
+                    Result.failure(RelayApiHttpException(response.code, errMsg))
+                }
+            }
+        } catch (e: Exception) {
             Result.failure(e)
         }
     }

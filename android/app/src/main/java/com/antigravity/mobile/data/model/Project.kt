@@ -36,6 +36,9 @@ data class ProjectItem(
             rawId?.trim()?.takeIf { it.isNotEmpty() && it != "outside-of-project" }?.let { "project:$it" } ?: ""
         }
 
+    val isSmartRoute: Boolean
+        get() = rawId == "smart-route-pending"
+
     val isPureChat: Boolean
         get() = if (!rawId.isNullOrBlank() && rawId != "outside-of-project") {
             false
@@ -63,5 +66,15 @@ data class ProjectItem(
             isCloud = true,
             backend = backend
         )
+
+        val SMART_ROUTE: ProjectItem
+            get() = ProjectItem(
+                rawId = "smart-route-pending",
+                name = "智能新建对话".loc,
+                alias = null,
+                uri = "",
+                path = "发送后自动匹配工作区或相关会话".loc,
+                isWorkspace = false
+            )
     }
 }

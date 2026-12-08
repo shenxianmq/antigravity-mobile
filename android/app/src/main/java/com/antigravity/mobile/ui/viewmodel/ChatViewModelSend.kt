@@ -325,7 +325,9 @@ internal fun ChatViewModel.sendMessage(
     consumeDraftContextItems: Boolean = true,
     supersedesClientMessageId: String? = null,
     supersedesMessageId: String? = null,
-    draftScopeKey: String? = null
+    draftScopeKey: String? = null,
+    overrideClientMessageId: String? = null,
+    overrideContextItems: List<ContextMentionItem>? = null
 ) {
     val cascadeId = _uiState.value.cascadeId
     if (!_uiState.value.isPostSendStopGuarded) {
@@ -338,7 +340,7 @@ internal fun ChatViewModel.sendMessage(
     // language_server 把斜杠命令的显示文本生成为 "/name1 /name2 内容"，本地气泡与队列条目保持一致
     val displayText = SlashCommandFilter.displayText(cleanSlashes, bodyText)
     val attachmentIds = files.mapNotNull { it.attachmentId }
-    val ctxItems = if (consumeDraftContextItems) _uiState.value.selectedContextItems else emptyList()
+    val ctxItems = overrideContextItems ?: if (consumeDraftContextItems) _uiState.value.selectedContextItems else emptyList()
     if ((consumeDraftContextItems && ctxItems.isNotEmpty()) || _uiState.value.suggestedResponses.isNotEmpty()) {
         _uiState.value = _uiState.value.copy(
             selectedContextItems = if (consumeDraftContextItems) emptyList() else _uiState.value.selectedContextItems,
@@ -537,7 +539,7 @@ internal fun ChatViewModel.sendMessage(
     }
 
     // Optimistically add user bubble
-    val optId = "opt_${System.currentTimeMillis()}"
+    val optId = overrideClientMessageId?.takeIf { it.isNotBlank() } ?: "opt_${System.currentTimeMillis()}"
     pendingOptimisticMessageId = optId
     val optSlashMentions = if (cleanSlashes.isNotEmpty()) {
         cleanSlashes.map { cmdName ->
