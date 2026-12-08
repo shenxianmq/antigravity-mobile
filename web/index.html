@@ -67,6 +67,14 @@
       </div>
 
       <div class="nav-right">
+        <!-- In List View: Smart New Chat Independent Entry -->
+        <button id="btn-smart-new" class="nav-btn nav-action-btn mgy-smart-new-nav-btn" aria-label="智能新建对话" title="智能新建对话" type="button">
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 3l1.9 4.8L18.7 9.7l-4.8 1.9L12 16.4l-1.9-4.8L5.3 9.7l4.8-1.9L12 3z"></path>
+            <path d="M19 16v5"></path>
+            <path d="M16.5 18.5h5"></path>
+          </svg>
+        </button>
         <!-- In List View: Plus Button -->
         <button id="btn-new" class="nav-btn nav-action-btn" aria-label="新建会话" type="button">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
@@ -753,6 +761,13 @@
                 <svg class="settings-chevron" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"></polyline></svg>
               </span>
             </button>
+            <button id="btn-open-hidden-workspaces" class="ios-cell-button between settings-nav-row" type="button">
+              <span class="cell-label" data-i18n="已隐藏工作区">已隐藏工作区</span>
+              <span class="settings-nav-trailing">
+                <span id="settings-hidden-ws-summary" class="cell-value">管理与恢复</span>
+                <svg class="settings-chevron" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"></polyline></svg>
+              </span>
+            </button>
           </div>
           <div class="settings-note" style="margin: 6px 4px 12px;">调整外观模式、字号缩放与语言；点进「界面显示」可按需自定义对话详情、启动台与额度指示。</div>
 
@@ -1187,6 +1202,13 @@
                 <span class="cell-label">提示词建议通道</span>
                 <span class="settings-nav-trailing">
                   <span id="settings-ai-next-prompt-engine-name" class="cell-value" data-i18n-skip="1">跟随翻译通道</span>
+                  <svg class="settings-chevron" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"></polyline></svg>
+                </span>
+              </button>
+              <button id="btn-open-smart-route-settings" class="ios-cell-button between settings-nav-row" type="button">
+                <span class="cell-label">智能对话路由</span>
+                <span class="settings-nav-trailing">
+                  <span id="settings-smart-route-engine-name" class="cell-value" data-i18n-skip="1">Gemini 4 Hydrogen (High)</span>
                   <svg class="settings-chevron" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"></polyline></svg>
                 </span>
               </button>

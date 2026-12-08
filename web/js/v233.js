@@ -359,6 +359,14 @@
       });
     });
     document.getElementById("btn-open-compact-settings")?.addEventListener("click", () => openSettingsSubpage("compact"));
+    document.getElementById("btn-open-hidden-workspaces")?.addEventListener("click", async () => {
+      if (typeof window.fetchHiddenWorkspacesFromGateway === "function") {
+        await window.fetchHiddenWorkspacesFromGateway(false);
+      }
+      if (typeof window.openHiddenWorkspacesManageSheet === "function") {
+        window.openHiddenWorkspacesManageSheet();
+      }
+    });
     document.getElementById("btn-open-workbench-settings")?.addEventListener("click", () => openSettingsSubpage("workbench"));
     document.getElementById("btn-open-files-storage-settings")?.addEventListener("click", () => openSettingsSubpage("filesStorage"));
     document.getElementById("btn-open-alerts-settings")?.addEventListener("click", () => openSettingsSubpage("alerts"));

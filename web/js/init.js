@@ -296,6 +296,12 @@ function initApp() {
     triggerHaptic("selection");
     navigateTo(SubagentManager.backHash());
   });
+  document.getElementById("btn-smart-new")?.addEventListener("click", () => {
+    if (typeof triggerHaptic === "function") triggerHaptic("light");
+    if (typeof window.startSmartDraftSession === "function") {
+      window.startSmartDraftSession();
+    }
+  });
   const btnNewEl = document.getElementById("btn-new");
   if (btnNewEl) {
     let newBtnLpTimer = null;

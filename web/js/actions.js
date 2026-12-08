@@ -314,6 +314,39 @@ async function sendMessage(options = null) {
     const draftPermMode = window.Phase3?.localDraftPermissionMode || null;
     const needsSeparateMessage = imagesToSend.length > 0 || attachmentsToSend.length > 0 || sentSlashes.length > 0 || ctxItems.length > 0 || Boolean(draftPermMode);
     const effectiveText = text || (attachmentsToSend.length > 0 && !imagesToSend.length ? (typeof t === "function" ? t("请查收附件") : "请查收附件") : "");
+
+    if (sessionToCreate.isSmartRoute && window.SmartNewChatPWA) {
+      const items = buildSendItems(effectiveText, sentSlashes);
+      if (sentSlashes.length > 0) {
+        clearSelectedSlash();
+      }
+      inputEl.value = "";
+      clearTimeout(draftDebounceTimer);
+      inputEl.style.height = "auto";
+
+      try {
+        await window.SmartNewChatPWA.startTriage({
+          sessionToCreate,
+          draftScopeKey,
+          text,
+          effectiveText,
+          imagesToSend,
+          attachmentsToSend,
+          sentSlashes,
+          ctxItems,
+          draftPermMode,
+          needsSeparateMessage,
+          items,
+          model: activeModel || "",
+        });
+      } finally {
+        if (!window.SmartNewChatPWA.isTriaging()) {
+          isSendingMessage = false;
+        }
+      }
+      return;
+    }
+
     const items = needsSeparateMessage ? buildSendItems(effectiveText, sentSlashes) : null;
     if (sentSlashes.length > 0) {
       clearSelectedSlash();
@@ -1845,17 +1878,878 @@ function openRoamingDraft(scopeKey) {
   const derivedName = String(draft?.workspaceName || "").trim() || (wsPath ? wsPath.split("/").filter(Boolean).pop() : "");
   const isProjectScope = scopeKey.startsWith("new:project:");
   const projectId = isProjectScope ? scopeKey.slice("new:project:".length) : undefined;
+  const isSmartRoute = scopeKey.startsWith("session:local_draft_smart_");
   const isPure = !wsUri && !isProjectScope;
   startDraftSession({
+    id: scopeKey,
     draftScopeKey: scopeKey,
+    isSmartRoute,
     isPure,
-    name: isPure ? "新对话" : (derivedName || projectId || "工作区"),
+    name: isSmartRoute ? "智能新建对话" : (isPure ? "新对话" : (derivedName || projectId || "工作区")),
     path: wsPath,
     uri: wsUri,
     rawId: isPure ? "outside-of-project" : projectId,
   });
 }
 window.openRoamingDraft = openRoamingDraft;
+
+function startSmartDraftSession() {
+  if (window.SmartNewChatPWA?.isTriaging?.()) {
+    window.SmartNewChatPWA.cancelToEdit();
+  }
+  const rnd = (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function")
+    ? crypto.randomUUID()
+    : `${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
+  startDraftSession({
+    id: `session:local_draft_smart_${rnd}`,
+    draftScopeKey: `session:local_draft_smart_${rnd}`,
+    isSmartRoute: true,
+    isPure: true,
+    name: "智能新建对话",
+    path: "",
+    uri: "",
+    rawId: "outside-of-project",
+  });
+}
+window.startSmartDraftSession = startSmartDraftSession;
+
+window.SmartNewChatPWA = (function () {
+  const tr = (s) => (typeof t === "function" ? t(s) : s);
+  const trFmt = (tpl, val) => tr(tpl).replace("%s", String(val));
+  const state = {
+    phase: "IDLE", // IDLE | ANALYZING | AUTO_COUNTDOWN_3S | DISAMBIGUATING_10S | PAUSED | MANUAL_PICK | COMMITTING | TRANSITIONING
+    epoch: 0,
+    commitSeq: 0,
+    routeId: "",
+    originDraftId: "",
+    visibilityPaused: false,
+    handoff: null,
+    clientMessageId: "",
+    abortCtrl: null,
+    candidates: [],
+    workspaces: [],
+    showAllWorkspaces: false,
+    wsSearch: "",
+    countdownTotalMs: 0,
+    countdownRemainMs: 0,
+    countdownDeadline: 0,
+    timer: null,
+    boundStreamEl: null,
+  };
+
+  function isViewingOriginSmartDraft() {
+    if (!state.originDraftId) return false;
+    return Boolean(
+      typeof activeDraftSession !== "undefined" &&
+      activeDraftSession &&
+      activeDraftSession.id === state.originDraftId &&
+      !(typeof activeCascadeId !== "undefined" && activeCascadeId)
+    );
+  }
+
+  function reportHistoryOutcome(patch) {
+    if (!patch || typeof fetch !== "function") return;
+    fetch("/gateway/smart-route/history", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(patch),
+    }).catch(() => {});
+  }
+
+  function makeMsgId() {
+    return (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function")
+      ? crypto.randomUUID()
+      : `mgy-pwa-sn-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+  }
+
+  function clearTimer() {
+    if (state.timer) {
+      clearInterval(state.timer);
+      state.timer = null;
+    }
+  }
+
+  function isTriaging() {
+    return state.phase !== "IDLE";
+  }
+
+  function pauseCountdown() {
+    if (state.phase !== "AUTO_COUNTDOWN_3S" && state.phase !== "DISAMBIGUATING_10S") return;
+    clearTimer();
+    state.phase = "PAUSED";
+    renderCurrentCard({ preserveScroll: true });
+  }
+
+  async function ensureWorkspaces() {
+    if (state.workspaces.length > 0) return;
+    try {
+      const res = await fetch("/gateway/projects", { credentials: "same-origin" });
+      if (!res.ok) return;
+      const data = await res.json();
+      const items = Array.isArray(data) ? data : (Array.isArray(data?.projects) ? data.projects : []);
+      const out = [{
+        projectId: "outside-of-project",
+        workspaceUri: "",
+        name: tr("新建独立会话"),
+        isStandalone: true,
+      }];
+      for (const p of items) {
+        if (!p || p.id === "outside-of-project") continue;
+        out.push({
+          projectId: p.id || "",
+          workspaceUri: p.uri || "",
+          name: p.alias || p.name || p.path || "Workspace",
+          path: p.path || "",
+          cloud: Boolean(p.isCloud),
+          backend: p.backend || "",
+        });
+      }
+      state.workspaces = out;
+      if (isTriaging()) renderCurrentCard({ preserveScroll: true });
+    } catch (_) {}
+  }
+
+  function restoreHandoffToComposer() {
+    const h = state.handoff;
+    state.handoff = null;
+    state.phase = "IDLE";
+    state.routeId = "";
+    state.originDraftId = "";
+    state.visibilityPaused = false;
+    state.candidates = [];
+    state.showAllWorkspaces = false;
+    state.wsSearch = "";
+    isSendingMessage = false;
+    clearPostSendStopGuard();
+    if (!h) return;
+
+    activeDraftSession = h.sessionToCreate;
+    if (h.draftPermMode && window.Phase3) {
+      window.Phase3.localDraftPermissionMode = h.draftPermMode;
+      window.Phase3.renderPermissionUI?.();
+    }
+    const inputEl = document.getElementById("chat-input");
+    if (inputEl) {
+      inputEl.value = h.text || "";
+      inputEl.style.height = "auto";
+      inputEl.style.height = Math.min(inputEl.scrollHeight || 40, 120) + "px";
+    }
+    pendingImages = h.imagesToSend || [];
+    if (typeof pendingAttachments !== "undefined") pendingAttachments = h.attachmentsToSend || [];
+    if (typeof renderImagePreviews === "function") renderImagePreviews();
+    if (h.draftScopeKey && window.MgyDraftsSync) {
+      window.MgyDraftsSync.updateDraft(h.draftScopeKey, {
+        text: h.text || "",
+        attachments: collectDescriptorsFromMediaLists(h.imagesToSend, h.attachmentsToSend),
+        workspaceUri: "",
+        workspaceName: "",
+      });
+    }
+    if (Array.isArray(h.sentSlashes) && h.sentSlashes.length > 0 && typeof slashState !== "undefined") {
+      slashState.selected = [...h.sentSlashes];
+      slashState.cascadeId = "__draft__";
+      if (typeof renderSlashChip === "function") renderSlashChip();
+    }
+    if (Array.isArray(h.ctxItems) && h.ctxItems.length > 0 && window.Phase3?.restoreContextItems) {
+      window.Phase3.restoreContextItems(h.ctxItems);
+    }
+    updateChatControls(false, "", false);
+    const streamEl = document.getElementById("messages-stream");
+    if (streamEl) renderDraftStream(streamEl, activeDraftSession);
+  }
+
+  function cancelToEdit() {
+    if (state.routeId && state.phase !== "IDLE" && state.phase !== "COMMITTING" && state.phase !== "TRANSITIONING") {
+      reportHistoryOutcome({
+        routeId: state.routeId,
+        status: "cancelled",
+        outcome: "cancelled",
+      });
+    }
+    state.epoch += 1;
+    clearTimer();
+    if (state.abortCtrl) {
+      try { state.abortCtrl.abort(); } catch (_) {}
+      state.abortCtrl = null;
+    }
+    restoreHandoffToComposer();
+  }
+
+  function startCountdown(mode, sec, myEpoch, overrideRemainMs) {
+    clearTimer();
+    const totalMs = Math.max(1, Number(sec) || (mode === "auto_3s" ? 3 : 10)) * 1000;
+    const initRemain = typeof overrideRemainMs === "number" && overrideRemainMs > 0
+      ? Math.min(totalMs, overrideRemainMs)
+      : totalMs;
+    state.phase = mode === "auto_3s" ? "AUTO_COUNTDOWN_3S" : "DISAMBIGUATING_10S";
+    state.countdownTotalMs = totalMs;
+    state.countdownRemainMs = initRemain;
+
+    if (document.hidden || !isViewingOriginSmartDraft()) {
+      state.visibilityPaused = true;
+      state.countdownDeadline = 0;
+      if (isViewingOriginSmartDraft()) renderCurrentCard();
+      return;
+    }
+
+    state.visibilityPaused = false;
+    state.countdownDeadline = Date.now() + initRemain;
+    renderCurrentCard();
+
+    state.timer = setInterval(() => {
+      if (state.epoch !== myEpoch) {
+        clearTimer();
+        return;
+      }
+      if (state.phase !== "AUTO_COUNTDOWN_3S" && state.phase !== "DISAMBIGUATING_10S") {
+        clearTimer();
+        return;
+      }
+      if (document.hidden || !isViewingOriginSmartDraft()) {
+        state.countdownRemainMs = Math.max(0, state.countdownDeadline - Date.now());
+        state.visibilityPaused = true;
+        state.countdownDeadline = 0;
+        clearTimer();
+        return;
+      }
+      const rem = Math.max(0, state.countdownDeadline - Date.now());
+      state.countdownRemainMs = rem;
+      const fill = document.getElementById("mgy-pwa-smart-cd-fill");
+      if (fill && state.countdownTotalMs > 0) {
+        fill.style.width = `${Math.max(0, Math.min(100, (rem / state.countdownTotalMs) * 100)).toFixed(1)}%`;
+      }
+      const lbl = document.getElementById("mgy-pwa-smart-cd-lbl");
+      if (lbl) {
+        const ceilSec = Math.max(1, Math.ceil(rem / 1000));
+        lbl.textContent = state.phase === "AUTO_COUNTDOWN_3S"
+          ? trFmt("%ss 后自动进入", ceilSec)
+          : trFmt("%ss 后自动选择第 1 项", ceilSec);
+      }
+      if (rem <= 0) {
+        clearTimer();
+        const top = state.candidates[0];
+        if (top) commitCandidate(top, "auto");
+      }
+    }, 80);
+  }
+
+  function handleVisibilityOrNavChange() {
+    if (!isTriaging()) return;
+    if (document.hidden || !isViewingOriginSmartDraft()) {
+      if (state.phase === "AUTO_COUNTDOWN_3S" || state.phase === "DISAMBIGUATING_10S") {
+        if (state.countdownDeadline > 0) {
+          state.countdownRemainMs = Math.max(0, state.countdownDeadline - Date.now());
+        }
+        state.visibilityPaused = true;
+        state.countdownDeadline = 0;
+        clearTimer();
+      }
+      return;
+    }
+    if (state.visibilityPaused && (state.phase === "AUTO_COUNTDOWN_3S" || state.phase === "DISAMBIGUATING_10S")) {
+      const mode = state.phase === "AUTO_COUNTDOWN_3S" ? "auto_3s" : "disambiguate_10s";
+      const totalSec = Math.max(1, Math.round((state.countdownTotalMs || 2000) / 1000));
+      const graceMs = mode === "auto_3s" ? 1600 : 2500;
+      const resumeMs = Math.min(state.countdownTotalMs || graceMs, Math.max(state.countdownRemainMs || 0, graceMs));
+      startCountdown(mode, totalSec, state.epoch, resumeMs);
+    }
+  }
+  if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+    document.addEventListener("visibilitychange", handleVisibilityOrNavChange);
+  }
+  if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+    window.addEventListener("hashchange", handleVisibilityOrNavChange);
+  }
+
+  async function startTriage(handoff) {
+    state.epoch += 1;
+    const myEpoch = state.epoch;
+    clearTimer();
+    if (state.abortCtrl) {
+      try { state.abortCtrl.abort(); } catch (_) {}
+    }
+    const ctrl = typeof AbortController === "function" ? new AbortController() : null;
+    state.abortCtrl = ctrl;
+    state.handoff = handoff;
+    state.routeId = "";
+    state.originDraftId = (handoff && handoff.sessionToCreate && handoff.sessionToCreate.id) || (typeof activeDraftSession !== "undefined" && activeDraftSession ? activeDraftSession.id : "");
+    state.visibilityPaused = false;
+    state.clientMessageId = makeMsgId();
+    state.candidates = [];
+    state.showAllWorkspaces = false;
+    state.wsSearch = "";
+    state.phase = "ANALYZING";
+    renderCurrentCard();
+
+    const attHints = [];
+    for (const img of (handoff.imagesToSend || [])) {
+      if (img?.name) attHints.push({ name: img.name, mimeType: img.mimeType || "image/png" });
+    }
+    for (const att of (handoff.attachmentsToSend || [])) {
+      if (att?.name) attHints.push({ name: att.name, mimeType: att.mimeType || "" });
+    }
+    const curLang = (window.I18n && typeof window.I18n.getLanguage === "function") ? window.I18n.getLanguage() : "zh";
+
+    try {
+      const res = await fetch("/gateway/smart-route", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        signal: ctrl ? ctrl.signal : undefined,
+        body: JSON.stringify({
+          prompt: handoff.effectiveText || handoff.text || "",
+          lang: curLang,
+          attachments: attHints,
+        }),
+      });
+      if (state.epoch !== myEpoch) return;
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      if (state.epoch !== myEpoch) return;
+
+      state.routeId = String(data?.routeId || "");
+      state.candidates = Array.isArray(data?.candidates) ? data.candidates : [];
+      if (Array.isArray(data?.workspaces) && data.workspaces.length > 0) {
+        state.workspaces = data.workspaces;
+      }
+      if (state.candidates.length === 0) {
+        state.phase = "MANUAL_PICK";
+        await ensureWorkspaces();
+        if (isViewingOriginSmartDraft()) renderCurrentCard();
+        return;
+      }
+      const rawSec = typeof data.countdownSec === "number" ? data.countdownSec : (data.mode === "auto_3s" ? 2 : 5);
+      // If user switched away to another conversation while analyzing, stay safely in PAUSED instead of overwriting/hijacking!
+      if (!isViewingOriginSmartDraft()) {
+        clearTimer();
+        state.phase = "PAUSED";
+        if (typeof showToast === "function") {
+          const topName = state.candidates[0]?.workspaceName || tr("智能新建对话");
+          showToast(trFmt("智能新对话已匹配「%s」", topName));
+        }
+        return;
+      }
+      if (data.mode === "auto_3s" && rawSec < 0) {
+        const top = state.candidates[0];
+        if (top) {
+          commitCandidate(top, "auto");
+          return;
+        }
+      }
+      if (rawSec <= 0) {
+        clearTimer();
+        state.phase = "PAUSED";
+        renderCurrentCard();
+        return;
+      }
+      startCountdown(data.mode || "disambiguate_10s", rawSec, myEpoch);
+    } catch (err) {
+      if (state.epoch !== myEpoch) return;
+      if (err?.name === "AbortError") return;
+      state.phase = "MANUAL_PICK";
+      await ensureWorkspaces();
+      if (isViewingOriginSmartDraft()) renderCurrentCard();
+    }
+  }
+
+  function continueToNewInWorkspace(cand) {
+    const isStandalone = !cand.workspaceUri && (!cand.projectId || cand.projectId === "outside-of-project");
+    return {
+      action: isStandalone ? "create_standalone" : "create_in_workspace",
+      projectId: isStandalone ? "outside-of-project" : (cand.projectId || ""),
+      workspaceUri: isStandalone ? "" : (cand.workspaceUri || ""),
+      workspaceName: cand.workspaceName || tr("新建独立会话"),
+      cloud: Boolean(cand.cloud),
+      backend: cand.backend || "",
+    };
+  }
+
+  async function commitCandidate(cand, outcomeKind) {
+    if (!cand || !state.handoff) return;
+    if (state.phase === "COMMITTING" || state.phase === "TRANSITIONING") return;
+    state.phase = "COMMITTING";
+    clearTimer();
+    const myEpoch = state.epoch;
+    const h = state.handoff;
+    const committedRouteId = state.routeId || "";
+    const committedOutcome = outcomeKind || "manual";
+    const msgId = state.clientMessageId || (state.clientMessageId = makeMsgId());
+    if (isViewingOriginSmartDraft()) renderCurrentCard();
+
+    try {
+      let targetCascadeId = "";
+      const { mediaPayload, mediaAttachmentIds, attachmentRefs } = partitionMediaAndAttachmentsForSend(h.imagesToSend, h.attachmentsToSend);
+
+      if (cand.action === "continue_conversation" && cand.targetCascadeId) {
+        targetCascadeId = String(cand.targetCascadeId).trim();
+        if (h.draftPermMode && window.Phase3?.applyDraftPermissionToCascade) {
+          await window.Phase3.applyDraftPermissionToCascade(targetCascadeId, h.draftPermMode);
+          window.Phase3.localDraftPermissionMode = null;
+        }
+        const sendPayload = {
+          cascadeId: targetCascadeId,
+          model: h.model || undefined,
+          items: h.items || buildSendItems(h.effectiveText || h.text, h.sentSlashes || []),
+        };
+        if (h.draftScopeKey) sendPayload.draftScopeKey = h.draftScopeKey;
+        if (Array.isArray(h.ctxItems) && h.ctxItems.length > 0) sendPayload.contextItems = h.ctxItems;
+        if (mediaPayload.length > 0) sendPayload.media = mediaPayload;
+        if (mediaAttachmentIds.length > 0) sendPayload.mediaAttachmentIds = mediaAttachmentIds;
+        if (attachmentRefs.length > 0) sendPayload.attachments = attachmentRefs;
+
+        await sendUserCascadeMessageWithCloudFallback(sendPayload, null, { "X-Client-Message-Id": msgId });
+        if (h.draftScopeKey) {
+          window.MgyDraftsSync?.deleteDraft?.(h.draftScopeKey, { reason: "sent", force: true });
+        }
+      } else {
+        const isPure = cand.action === "create_standalone" || (!cand.workspaceUri && (!cand.projectId || cand.projectId === "outside-of-project"));
+        const isCloud = Boolean(cand.cloud);
+        const createBody = {
+          workspaceUri: isPure ? "" : (cand.workspaceUri || ""),
+          projectId: isPure ? "outside-of-project" : (cand.projectId || undefined),
+          prompt: h.needsSeparateMessage ? "" : h.text,
+          model: h.model || undefined,
+        };
+        if (isCloud) {
+          createBody.cloud = true;
+          if (cand.backend) createBody.backend = cand.backend;
+        }
+        const res = await fetch("/gateway/cascade/new", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-Client-Message-Id": msgId,
+          },
+          body: JSON.stringify(createBody),
+        });
+        const data = await res.json();
+        if (!res.ok || data.status === "error" || !data.cascadeId) {
+          throw new Error(data.error || tr("创建会话失败"));
+        }
+        targetCascadeId = data.cascadeId;
+
+        if (h.draftPermMode && window.Phase3?.applyDraftPermissionToCascade) {
+          await window.Phase3.applyDraftPermissionToCascade(targetCascadeId, h.draftPermMode);
+          window.Phase3.localDraftPermissionMode = null;
+        }
+        if (h.needsSeparateMessage) {
+          const sendPayload = {
+            cascadeId: targetCascadeId,
+            model: h.model || undefined,
+            items: h.items || [],
+          };
+          if (h.draftScopeKey) sendPayload.draftScopeKey = h.draftScopeKey;
+          if (Array.isArray(h.ctxItems) && h.ctxItems.length > 0) sendPayload.contextItems = h.ctxItems;
+          if (mediaPayload.length > 0) sendPayload.media = mediaPayload;
+          if (mediaAttachmentIds.length > 0) sendPayload.mediaAttachmentIds = mediaAttachmentIds;
+          if (attachmentRefs.length > 0) sendPayload.attachments = attachmentRefs;
+          const cloudDraft = ((h.sentSlashes || []).length === 0 && h.draftScopeKey)
+            ? window.MgyDraftsSync?.getCloudDraftSendDescriptor?.(h.draftScopeKey, {
+                text: h.effectiveText,
+                mediaAttachmentIds,
+                attachmentRefs,
+                hasInlineImages: mediaPayload.length > 0,
+              })
+            : null;
+          await sendUserCascadeMessageWithCloudFallback(sendPayload, cloudDraft, { "X-Client-Message-Id": msgId });
+          if (h.draftScopeKey) {
+            const submittedAttIds = [
+              ...mediaAttachmentIds,
+              ...attachmentRefs.map((ref) => (typeof ref === "string" ? ref : ref?.id)).filter(Boolean),
+            ];
+            window.MgyDraftsSync?.markSentLocal?.(h.draftScopeKey, {
+              text: h.effectiveText,
+              attachmentIds: submittedAttIds,
+            });
+            window.MgyDraftsSync?.deleteDraft?.(h.draftScopeKey, { reason: "sent", force: true });
+          }
+        } else if (h.draftScopeKey) {
+          window.MgyDraftsSync?.deleteDraft?.(h.draftScopeKey, { reason: "sent", force: true });
+        }
+
+        const nowIso = new Date().toISOString();
+        const wsLabel = isPure ? "Chat" : (cand.workspaceName || "Workspace");
+        currentTrajectories[targetCascadeId] = {
+          id: targetCascadeId,
+          annotations: { title: isPure ? (isCloud ? tr("云端对话") : tr("新对话")) : wsLabel },
+          status: "CASCADE_RUN_STATUS_RUNNING",
+          stepCount: 1,
+          workspaceUris: isPure ? [] : [cand.workspaceUri || ""],
+          workspaceName: wsLabel,
+          cloud: isCloud || undefined,
+          lastModifiedTime: nowIso,
+          lastUserInputTime: nowIso,
+        };
+      }
+
+      if (state.epoch !== myEpoch) return;
+
+      if (typeof markConversationAsRead === "function") {
+        markConversationAsRead(targetCascadeId, { force: true });
+      }
+      if (typeof markChatScrollBookmarkAtBottom === "function") {
+        markChatScrollBookmarkAtBottom(targetCascadeId);
+      }
+
+      if (committedRouteId) {
+        reportHistoryOutcome({
+          routeId: committedRouteId,
+          prompt: h.effectiveText || h.text || "",
+          status: "committed",
+          outcome: committedOutcome,
+          chosenAction: cand.action || "create_in_workspace",
+          chosenProjectId: cand.projectId || "",
+          chosenWorkspaceName: cand.workspaceName || "",
+          chosenWorkspacePath: cand.workspacePath || "",
+          chosenCascadeId: targetCascadeId,
+          chosenTargetTitle: cand.targetTitle || "",
+        });
+      }
+
+      const stillViewingOrigin = isViewingOriginSmartDraft();
+      state.phase = "TRANSITIONING";
+      state.handoff = null;
+      state.routeId = "";
+      state.originDraftId = "";
+      state.visibilityPaused = false;
+      state.candidates = [];
+      isSendingMessage = false;
+
+      const wrapEl = stillViewingOrigin ? document.querySelector(".mgy-pwa-smart-wrap") : null;
+      const reducedMotion = document.hidden || (typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
+      if (wrapEl && !reducedMotion) wrapEl.classList.add("is-committing-exit");
+
+      const finishJump = () => {
+        state.phase = "IDLE";
+        if (stillViewingOrigin) {
+          navigateTo("#c=" + targetCascadeId);
+        } else if (typeof showToast === "function") {
+          showToast(trFmt("已分配至「%s」", cand.workspaceName || tr("新对话")));
+        }
+        loadConversations();
+      };
+      if (reducedMotion || !stillViewingOrigin) finishJump();
+      else setTimeout(finishJump, 170);
+    } catch (err) {
+      if (state.epoch !== myEpoch) return;
+      if (committedRouteId) {
+        reportHistoryOutcome({ routeId: committedRouteId, status: "pending", outcome: "failed" });
+      }
+      restoreHandoffToComposer();
+      if (window.ErrorDiagnostics?.showChatErrorBanner) {
+        window.ErrorDiagnostics.showChatErrorBanner(err, { action: "createCascade" });
+      } else if (typeof showToast === "function") {
+        showToast(err?.message || tr("创建会话失败"));
+      }
+    }
+  }
+
+  function actionBadgeText(cand) {
+    if (cand.action === "continue_conversation") return tr("续接老对话");
+    if (cand.action === "create_standalone") return tr("新建独立会话");
+    return tr("新建对话");
+  }
+
+  function renderCandidateHtml(cand, idx, isDisambiguate) {
+    const pct = Math.round(Math.max(0, Math.min(1, Number(cand.confidence) || 0)) * 100);
+    const isHigh = cand.confidenceLevel === "high" || pct >= 78;
+    const isCont = cand.action === "continue_conversation";
+    const rel = (cand.lastActiveTime && window.I18n?.formatRelativeTime)
+      ? window.I18n.formatRelativeTime(cand.lastActiveTime)
+      : "";
+    const titleMain = isCont ? (cand.targetTitle || cand.workspaceName) : (cand.workspaceName || tr("新建独立会话"));
+    const metaSub = isCont ? [cand.workspaceName, rel].filter(Boolean).join(" · ") : (cand.workspacePath || "");
+
+    return `
+      <div class="mgy-pwa-smart-cand${idx === 0 ? " is-top" : ""}" data-pwa-sn-cand="${idx}" role="button" tabindex="0">
+        <div class="mgy-pwa-smart-badges">
+          <span style="display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;">
+            <span class="mgy-pwa-smart-badge is-blue">${escapeHtml(actionBadgeText(cand))}</span>
+            ${isDisambiguate && idx === 0 ? `<span class="mgy-pwa-smart-badge is-green">${escapeHtml(tr("默认首选 #1"))}</span>` : ""}
+          </span>
+          <span class="mgy-pwa-smart-badge ${isHigh ? "is-green" : "is-orange"}">${pct}% · ${escapeHtml(isHigh ? tr("高置信度") : tr("候选匹配"))}</span>
+        </div>
+        <div style="font-size:14.5px;font-weight:600;color:var(--ios-label);line-height:1.36;">${escapeHtml(titleMain)}</div>
+        ${metaSub ? `<div style="font-size:12px;color:var(--ios-secondary-label);">${escapeHtml(metaSub)}</div>` : ""}
+        ${cand.reason ? `<div style="font-size:12.5px;color:var(--ios-secondary-label);line-height:1.42;">${escapeHtml(cand.reason)}</div>` : ""}
+        ${isCont ? `<div style="margin-top:4px;"><button type="button" class="mgy-pwa-smart-btn" data-pwa-sn-switch-new="${idx}" style="height:28px;font-size:11.5px;">${escapeHtml(tr("改为在该工作区新建对话"))}</button></div>` : ""}
+      </div>
+    `;
+  }
+
+  function renderWorkspaceListHtml() {
+    const q = String(state.wsSearch || "").trim().toLowerCase();
+    const filtered = state.workspaces.filter((w) => {
+      if (!q) return true;
+      return String(w.name || "").toLowerCase().includes(q) || String(w.path || "").toLowerCase().includes(q);
+    });
+    const rows = filtered.map((w) => {
+      const idx = state.workspaces.indexOf(w);
+      return `
+        <button type="button" class="mgy-pwa-smart-ws-item" data-pwa-sn-ws="${idx}">
+          <span style="font-weight:550;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(w.name)}</span>
+          <span style="font-size:11.5px;color:var(--ios-secondary-label);max-width:160px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(w.path || "")}</span>
+        </button>
+      `;
+    }).join("");
+    return `
+      <div style="display:flex;flex-direction:column;gap:8px;padding-top:6px;border-top:0.5px solid var(--ios-separator);">
+        <input type="text" id="mgy-pwa-smart-ws-inp" class="mgy-pwa-smart-ws-search" placeholder="${escapeHtml(tr("搜索全部工作区…"))}" value="${escapeHtml(state.wsSearch)}" />
+        <div class="mgy-pwa-smart-ws-list" id="mgy-pwa-smart-ws-scroll">${rows}</div>
+      </div>
+    `;
+  }
+
+  function bindStreamDelegation(streamEl) {
+    if (!streamEl || state.boundStreamEl === streamEl) return;
+    state.boundStreamEl = streamEl;
+
+    streamEl.addEventListener("wheel", () => {
+      if (state.phase === "DISAMBIGUATING_10S") pauseCountdown();
+    }, { passive: true });
+    streamEl.addEventListener("touchmove", () => {
+      if (state.phase === "DISAMBIGUATING_10S") pauseCountdown();
+    }, { passive: true });
+    streamEl.addEventListener("click", (ev) => {
+      const tgt = ev.target;
+      if (!tgt || !tgt.closest) return;
+
+      if (tgt.closest("[data-pwa-sn-open-sheet]")) {
+        ev.preventDefault();
+        if (typeof openNewSheet === "function") openNewSheet();
+        return;
+      }
+      if (tgt.closest("[data-pwa-sn-cancel]")) {
+        ev.preventDefault();
+        cancelToEdit();
+        return;
+      }
+      if (tgt.closest("[data-pwa-sn-manual]")) {
+        ev.preventDefault();
+        state.epoch += 1;
+        clearTimer();
+        if (state.abortCtrl) {
+          try { state.abortCtrl.abort(); } catch (_) {}
+          state.abortCtrl = null;
+        }
+        state.phase = "MANUAL_PICK";
+        ensureWorkspaces();
+        renderCurrentCard();
+        return;
+      }
+      if (tgt.closest("[data-pwa-sn-pause]")) {
+        ev.preventDefault();
+        clearTimer();
+        state.phase = "PAUSED";
+        state.showAllWorkspaces = true;
+        ensureWorkspaces();
+        renderCurrentCard({ preserveScroll: true });
+        return;
+      }
+      if (tgt.closest("[data-pwa-sn-jump]")) {
+        ev.preventDefault();
+        const top = state.candidates[0];
+        if (top) commitCandidate(top);
+        return;
+      }
+      const swBtn = tgt.closest("[data-pwa-sn-switch-new]");
+      if (swBtn) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        const idx = Number(swBtn.getAttribute("data-pwa-sn-switch-new") || 0) || 0;
+        const orig = state.candidates[idx];
+        if (orig) commitCandidate(continueToNewInWorkspace(orig));
+        return;
+      }
+      if (tgt.closest("[data-pwa-sn-more-ws]")) {
+        ev.preventDefault();
+        clearTimer();
+        if (state.phase === "DISAMBIGUATING_10S" || state.phase === "AUTO_COUNTDOWN_3S") {
+          state.phase = "PAUSED";
+        }
+        state.showAllWorkspaces = !state.showAllWorkspaces;
+        ensureWorkspaces();
+        renderCurrentCard({ preserveScroll: true });
+        return;
+      }
+      const wsBtn = tgt.closest("[data-pwa-sn-ws]");
+      if (wsBtn) {
+        ev.preventDefault();
+        const idx = Number(wsBtn.getAttribute("data-pwa-sn-ws") || 0) || 0;
+        const w = state.workspaces[idx];
+        if (w) {
+          commitCandidate({
+            action: w.isStandalone ? "create_standalone" : "create_in_workspace",
+            projectId: w.isStandalone ? "outside-of-project" : (w.projectId || ""),
+            workspaceUri: w.isStandalone ? "" : (w.workspaceUri || ""),
+            workspaceName: w.name,
+            workspacePath: w.path || "",
+            cloud: Boolean(w.cloud),
+            backend: w.backend || "",
+          }, "manual_workspace");
+        }
+        return;
+      }
+      const candEl = tgt.closest("[data-pwa-sn-cand]");
+      if (candEl) {
+        ev.preventDefault();
+        const idx = Number(candEl.getAttribute("data-pwa-sn-cand") || 0) || 0;
+        const c = state.candidates[idx];
+        if (c) commitCandidate(c);
+      }
+    });
+  }
+
+  function renderCurrentCard(opts) {
+    if (!isViewingOriginSmartDraft()) return;
+    const streamEl = document.getElementById("messages-stream");
+    if (!streamEl) return;
+    bindStreamDelegation(streamEl);
+    const prevScroll = opts?.preserveScroll ? streamEl.scrollTop : 0;
+    const ph = state.phase;
+    let body = "";
+
+    if (ph === "ANALYZING") {
+      body = `
+        <div class="mgy-pwa-smart-panel">
+          <div style="display:flex;align-items:center;gap:11px;padding:6px 0;">
+            <div class="ios-spinner" style="width:20px;height:20px;"></div>
+            <span style="font-size:14px;font-weight:550;color:var(--ios-label);">${escapeHtml(tr("正在查找合适的工作区与对话…"))}</span>
+          </div>
+          <div class="mgy-pwa-smart-actions" style="justify-content:flex-end;">
+            <button type="button" class="mgy-pwa-smart-btn" data-pwa-sn-manual="1">${escapeHtml(tr("手动选工作区…"))}</button>
+            <button type="button" class="mgy-pwa-smart-btn" data-pwa-sn-cancel="1">${escapeHtml(tr("取消 / 返回编辑"))}</button>
+          </div>
+        </div>
+      `;
+    } else if (ph === "AUTO_COUNTDOWN_3S") {
+      const top = state.candidates[0];
+      const ceilSec = Math.max(1, Math.ceil((state.countdownRemainMs || 3000) / 1000));
+      const pct = state.countdownTotalMs > 0 ? Math.max(0, Math.min(100, (state.countdownRemainMs / state.countdownTotalMs) * 100)) : 100;
+      body = `
+        <div class="mgy-pwa-smart-panel">
+          <div class="mgy-pwa-smart-cd-row">
+            <span id="mgy-pwa-smart-cd-lbl">${escapeHtml(trFmt("%ss 后自动进入", ceilSec))}</span>
+          </div>
+          <div class="mgy-pwa-smart-cd-track"><div class="mgy-pwa-smart-cd-fill" id="mgy-pwa-smart-cd-fill" style="width:${pct.toFixed(1)}%;"></div></div>
+          ${top ? renderCandidateHtml(top, 0, false) : ""}
+          <div class="mgy-pwa-smart-actions">
+            <button type="button" class="mgy-pwa-smart-btn" data-pwa-sn-cancel="1">${escapeHtml(tr("取消 / 返回编辑"))}</button>
+            <div style="display:flex;align-items:center;gap:8px;">
+              <button type="button" class="mgy-pwa-smart-btn" data-pwa-sn-pause="1">${escapeHtml(tr("改选 / 暂停"))}</button>
+              <button type="button" class="mgy-pwa-smart-btn is-primary" data-pwa-sn-jump="1">${escapeHtml(tr("立即跳转"))}</button>
+            </div>
+          </div>
+        </div>
+      `;
+    } else if (ph === "DISAMBIGUATING_10S" || ph === "PAUSED") {
+      const isCounting = ph === "DISAMBIGUATING_10S";
+      const ceilSec = Math.max(1, Math.ceil((state.countdownRemainMs || 10000) / 1000));
+      const pct = state.countdownTotalMs > 0 ? Math.max(0, Math.min(100, (state.countdownRemainMs / state.countdownTotalMs) * 100)) : 0;
+      body = `
+        <div class="mgy-pwa-smart-panel">
+          <div class="mgy-pwa-smart-cd-row" style="${isCounting ? "" : "color:var(--ios-secondary-label);"}">
+            <span id="mgy-pwa-smart-cd-lbl">${escapeHtml(isCounting ? trFmt("%ss 后自动选择第 1 项", ceilSec) : tr("倒计时已暂停，请选择目标工作区或对话"))}</span>
+            ${isCounting ? `<button type="button" class="mgy-pwa-smart-btn" data-pwa-sn-pause="1" style="height:26px;font-size:11.5px;">${escapeHtml(tr("改选 / 暂停"))}</button>` : ""}
+          </div>
+          ${isCounting ? `<div class="mgy-pwa-smart-cd-track"><div class="mgy-pwa-smart-cd-fill" id="mgy-pwa-smart-cd-fill" style="width:${pct.toFixed(1)}%;"></div></div>` : ""}
+          <div style="display:flex;flex-direction:column;gap:8px;">
+            ${state.candidates.map((c, idx) => renderCandidateHtml(c, idx, true)).join("")}
+          </div>
+          <div class="mgy-pwa-smart-actions">
+            <button type="button" class="mgy-pwa-smart-btn" data-pwa-sn-more-ws="1">${escapeHtml(tr("其他工作区…"))}</button>
+            <button type="button" class="mgy-pwa-smart-btn" data-pwa-sn-cancel="1">${escapeHtml(tr("取消 / 返回编辑"))}</button>
+          </div>
+          ${state.showAllWorkspaces ? renderWorkspaceListHtml() : ""}
+        </div>
+      `;
+    } else if (ph === "MANUAL_PICK") {
+      body = `
+        <div class="mgy-pwa-smart-panel">
+          <div style="font-size:13px;font-weight:600;color:var(--ios-secondary-label);">${escapeHtml(tr("倒计时已暂停，请选择目标工作区或对话"))}</div>
+          ${renderWorkspaceListHtml()}
+          <div class="mgy-pwa-smart-actions" style="justify-content:flex-end;">
+            <button type="button" class="mgy-pwa-smart-btn" data-pwa-sn-cancel="1">${escapeHtml(tr("取消 / 返回编辑"))}</button>
+          </div>
+        </div>
+      `;
+    } else if (ph === "COMMITTING" || ph === "TRANSITIONING") {
+      body = `
+        <div class="mgy-pwa-smart-panel">
+          <div style="display:flex;align-items:center;gap:10px;padding:8px 0;">
+            <div class="ios-spinner" style="width:18px;height:18px;"></div>
+            <span style="font-size:14px;font-weight:600;color:var(--ios-label);">${escapeHtml(tr("已定位目标，正在无损投递消息…"))}</span>
+          </div>
+        </div>
+      `;
+    }
+
+    streamEl.innerHTML = `<div class="mgy-pwa-smart-wrap">${body}</div>`;
+    if (opts?.preserveScroll) streamEl.scrollTop = prevScroll;
+
+    const searchInp = document.getElementById("mgy-pwa-smart-ws-inp");
+    if (searchInp) {
+      searchInp.addEventListener("focus", () => {
+        if (state.phase === "DISAMBIGUATING_10S" || state.phase === "AUTO_COUNTDOWN_3S") pauseCountdown();
+      });
+      searchInp.addEventListener("input", () => {
+        clearTimer();
+        if (state.phase === "DISAMBIGUATING_10S") state.phase = "PAUSED";
+        state.wsSearch = searchInp.value;
+        renderCurrentCard({ preserveScroll: true });
+        const nextInp = document.getElementById("mgy-pwa-smart-ws-inp");
+        if (nextInp) {
+          nextInp.focus();
+          try { nextInp.setSelectionRange(nextInp.value.length, nextInp.value.length); } catch (_) {}
+        }
+      });
+    }
+    const wsScroll = document.getElementById("mgy-pwa-smart-ws-scroll");
+    if (wsScroll) {
+      wsScroll.addEventListener("scroll", () => {
+        if (state.phase === "DISAMBIGUATING_10S") pauseCountdown();
+      }, { passive: true });
+    }
+  }
+
+  function renderDraftStream(streamEl, draft) {
+    if (!streamEl) return;
+    bindStreamDelegation(streamEl);
+    if (isTriaging() && draft && draft.id && draft.id === state.originDraftId) {
+      renderCurrentCard();
+      return;
+    }
+    streamEl.innerHTML = `
+      <div class="mgy-pwa-smart-wrap">
+        <div class="mgy-pwa-smart-panel">
+          <div class="mgy-pwa-smart-hero-top">
+            <span class="mgy-pwa-smart-hero-ico">
+              <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M12 3l1.9 4.8L18.7 9.7l-4.8 1.9L12 16.4l-1.9-4.8L5.3 9.7l4.8-1.9L12 3z"></path>
+                <path d="M19 16v5"></path>
+                <path d="M16.5 18.5h5"></path>
+              </svg>
+            </span>
+            <div class="mgy-pwa-smart-title">${escapeHtml(tr("智能新建对话"))}</div>
+          </div>
+          <div class="mgy-pwa-smart-desc">${escapeHtml(tr("无需预先选择工作区，输入需求或添加附件后点击发送，将自动匹配最佳工作区或近期对话。"))}</div>
+          <div>
+            <button type="button" class="mgy-pwa-smart-btn" data-pwa-sn-open-sheet="1">${escapeHtml(tr("手动选工作区…"))}</button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  return {
+    isTriaging,
+    startTriage,
+    cancelToEdit,
+    renderDraftStream,
+  };
+})();
+
 
 function closeNewSheet() {
   window.Phase3?.resetNewSheetSubView?.();

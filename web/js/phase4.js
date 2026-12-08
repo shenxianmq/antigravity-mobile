@@ -1573,6 +1573,7 @@
         ? ""
         : `
             <button type="button" class="ios-actionsheet-btn" id="p4-cm-rename">${_esc(_t("重命名会话"))}</button>
+            <button type="button" class="ios-actionsheet-btn" id="p4-cm-move">${_esc(_t("移动到工作区"))}</button>
             <button type="button" class="ios-actionsheet-btn" id="p4-cm-star">${_esc(isStarred ? _t("取消星标") : _t("星标会话"))}</button>
             <button type="button" class="ios-actionsheet-btn" id="p4-cm-pin">${_esc(isPinned ? _t("取消置顶") : _t("置顶会话"))}</button>
             <button type="button" class="ios-actionsheet-btn" id="p4-cm-mute">${_esc(isMuted ? _t("取消静音") : _t("静音通知"))}</button>
@@ -1598,6 +1599,10 @@
         close();
         if (typeof openRenameAlert === "function") openRenameAlert(id, title);
       });
+      document.getElementById("p4-cm-move")?.addEventListener("click", () => {
+        close();
+        this.openMoveWorkspaceSheet(id, title, item);
+      });
       document.getElementById("p4-cm-star")?.addEventListener("click", () => {
         close();
         this.toggleStarConversation(id, !isStarred);
@@ -1618,6 +1623,119 @@
         close();
         if (typeof openDeleteActionSheet === "function") openDeleteActionSheet(id);
       });
+    },
+
+    async openMoveWorkspaceSheet(id, title, item) {
+      if (!id) return;
+      let projects = [];
+      let currentOverride = "";
+      try {
+        const [pRes, mRes] = await Promise.all([
+          fetch("/gateway/projects", { credentials: "same-origin" }),
+          fetch("/gateway/cascade/move", { credentials: "same-origin" }),
+        ]);
+        if (pRes.ok) {
+          const list = await pRes.json();
+          if (Array.isArray(list)) projects = list;
+        }
+        if (mRes.ok) {
+          const md = await mRes.json();
+          if (md && md.overrides && md.overrides[id]) {
+            currentOverride = String(md.overrides[id].projectId || "");
+          }
+        }
+      } catch (_) {}
+
+      const currentPid = String(currentOverride || item?.trajectoryMetadata?.projectId || item?.projectId || "").trim();
+      let overlay = document.getElementById("p4-move-ws-overlay");
+      if (!overlay) {
+        overlay = document.createElement("div");
+        overlay.id = "p4-move-ws-overlay";
+        overlay.className = "ios-actionsheet-overlay hidden";
+        document.body.appendChild(overlay);
+      }
+
+      const standaloneLabel = _t("移至独立会话");
+      const restoreLabel = _t("恢复原始工作区");
+      overlay.innerHTML = `
+        <div class="ios-actionsheet-backdrop" id="p4-move-ws-backdrop"></div>
+        <div class="ios-actionsheet-container" style="max-height:78vh;display:flex;flex-direction:column;">
+          <div class="ios-actionsheet-group" style="display:flex;flex-direction:column;overflow:hidden;">
+            <div class="ios-actionsheet-header" style="flex-direction:column;align-items:stretch;gap:8px;">
+              <span class="actionsheet-title">${_esc(_t("移动到工作区"))}</span>
+              <input type="text" id="p4-move-ws-q" placeholder="${_esc(_t("搜索工作区..."))}" style="width:100%;box-sizing:border-box;padding:7px 10px;border-radius:8px;border:1px solid var(--ios-separator,rgba(128,128,128,0.28));background:var(--ios-bg,transparent);color:var(--ios-label,inherit);font-size:13.5px;outline:none;" />
+            </div>
+            <div id="p4-move-ws-list" style="overflow-y:auto;max-height:46vh;-webkit-overflow-scrolling:touch;"></div>
+          </div>
+          <div class="ios-actionsheet-group">
+            <button type="button" class="ios-actionsheet-btn cancel" id="p4-move-ws-cancel">${_esc(_t("取消"))}</button>
+          </div>
+        </div>`;
+      overlay.classList.remove("hidden");
+      const close = () => overlay.classList.add("hidden");
+      document.getElementById("p4-move-ws-backdrop")?.addEventListener("click", close);
+      document.getElementById("p4-move-ws-cancel")?.addEventListener("click", close);
+
+      const submitMove = async (targetPid, reset, displayName) => {
+        close();
+        try {
+          const res = await fetch("/gateway/cascade/move", {
+            method: "POST",
+            credentials: "same-origin",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ cascadeId: id, projectId: targetPid, reset: !!reset }),
+          });
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          const data = await res.json();
+          if (currentTrajectories && currentTrajectories[id] && !reset) {
+            if (!currentTrajectories[id].trajectoryMetadata) currentTrajectories[id].trajectoryMetadata = {};
+            currentTrajectories[id].trajectoryMetadata.projectId = data.projectId || targetPid;
+            currentTrajectories[id].workspaceName = data.workspaceName || (targetPid === "outside-of-project" ? "Chat" : displayName);
+            currentTrajectories[id].workspaceOverridden = true;
+            if (typeof renderConversationList === "function") {
+              renderConversationList(currentTrajectories, { forceReorder: true });
+            }
+          }
+          if (typeof fetchConversations === "function") {
+            fetchConversations({ force: true }).catch(() => {});
+          }
+          showToast?.(reset ? _t("已恢复原始工作区") : `${_t("已移动到")} ${displayName}`);
+        } catch (_) {
+          showToast?.(_t("移动工作区失败"));
+        }
+      };
+
+      const listEl = document.getElementById("p4-move-ws-list");
+      const inputEl = document.getElementById("p4-move-ws-q");
+      const renderRows = (query) => {
+        const q = String(query || "").trim().toLowerCase();
+        listEl.innerHTML = "";
+        const appendBtn = (label, isCurrent, onClick, extraStyle) => {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "ios-actionsheet-btn";
+          btn.style.cssText = `display:flex;align-items:center;justify-content:space-between;padding:12px 16px;text-align:left;${extraStyle || ""}`;
+          btn.innerHTML = `<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${_esc(label)}</span>${isCurrent ? `<span style="color:#0A84FF;font-weight:700;margin-left:8px;">✓</span>` : ""}`;
+          btn.addEventListener("click", onClick);
+          listEl.appendChild(btn);
+        };
+        for (const p of projects) {
+          if (!p || !p.id) continue;
+          const label = p.alias || p.name || p.id;
+          if (q && !`${label} ${p.path || ""}`.toLowerCase().includes(q)) continue;
+          appendBtn(label, currentPid === p.id, () => submitMove(p.id, false, label));
+        }
+        if (!q || standaloneLabel.toLowerCase().includes(q) || "chat".includes(q)) {
+          const isStandalone = currentPid === "outside-of-project" || (!currentPid && (!item?.workspaceName || item.workspaceName === "Chat"));
+          appendBtn(standaloneLabel, isStandalone, () => submitMove("outside-of-project", false, _t("独立会话")));
+        }
+        if (currentOverride || item?.workspaceOverridden) {
+          appendBtn(restoreLabel, false, () => submitMove("", true, restoreLabel), "color:#0A84FF;");
+        }
+      };
+
+      renderRows("");
+      inputEl?.addEventListener("input", () => renderRows(inputEl.value));
     },
 
     async toggleMuteConversation(id, muted) {
