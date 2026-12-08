@@ -18,6 +18,8 @@ import (
 
 	"antigravity-mobile/internal/cockpit"
 	"antigravity-mobile/internal/procutil"
+	"sort"
+	"unicode"
 )
 
 // AntigravityLocalStore provides direct, zero-RPC read access to Antigravity's local SQLite database
@@ -26,8 +28,33 @@ import (
 // 2. Zero-RPC conversation summaries fallback and metadata hydration (including parent-child hierarchy).
 
 type SearchMatchRange struct {
-	Start int `json:"start"`
-	End   int `json:"end"`
+	StartOffset        int `json:"startOffset"`
+	EndOffsetExclusive int `json:"endOffsetExclusive"`
+}
+
+// UnmarshalJSON accepts canonical startOffset/endOffsetExclusive while tolerating
+// legacy start/end keys from external payloads; MarshalJSON always emits canonical keys.
+func (r *SearchMatchRange) UnmarshalJSON(data []byte) error {
+	var raw struct {
+		StartOffset        *int `json:"startOffset"`
+		EndOffsetExclusive *int `json:"endOffsetExclusive"`
+		Start              *int `json:"start"`
+		End                *int `json:"end"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	if raw.StartOffset != nil {
+		r.StartOffset = *raw.StartOffset
+	} else if raw.Start != nil {
+		r.StartOffset = *raw.Start
+	}
+	if raw.EndOffsetExclusive != nil {
+		r.EndOffsetExclusive = *raw.EndOffsetExclusive
+	} else if raw.End != nil {
+		r.EndOffsetExclusive = *raw.End
+	}
+	return nil
 }
 
 type ConversationSearchResult struct {
@@ -41,6 +68,7 @@ type ConversationSearchResult struct {
 	MatchedStepIndex     int                `json:"matchedStepIndex,omitempty"`
 	IsSideQuestion       bool               `json:"isSideQuestion,omitempty"`
 	ParentConversationID string             `json:"parentConversationId,omitempty"`
+	IsArchived           bool               `json:"isArchived,omitempty"`
 }
 
 type ConversationSearchResponse struct {
@@ -195,8 +223,8 @@ func parseFTSSnippetRanges(marked string) (string, []SearchMatchRange) {
 		matchLen := utf8.RuneCountInString(matched)
 		clean.WriteString(matched)
 		ranges = append(ranges, SearchMatchRange{
-			Start: runeOffset,
-			End:   runeOffset + matchLen,
+			StartOffset:        runeOffset,
+			EndOffsetExclusive: runeOffset + matchLen,
 		})
 		runeOffset += matchLen
 		rem = afterStart[bEnd+len(ftsMarkerEnd):]
@@ -215,94 +243,728 @@ func safeSQLiteDBArg(dbPath string) (string, error) {
 	return clean, nil
 }
 
-func searchConversationsViaSQLiteCLI(ctx context.Context, dbPath, query string, limit int) ([]ConversationSearchResult, error) {
+type rawSearchCandidateRow struct {
+	CID             string `json:"cid"`
+	Title           string `json:"title"`
+	WS              string `json:"ws"`
+	ModTime         string `json:"mod_time"`
+	Archived        int    `json:"archived"`
+	ChunkFirstStep  int    `json:"chunk_first_step"`
+	TitlePos        int    `json:"t_pos"`
+	UserPos         int    `json:"u_pos"`
+	AgentPos        int    `json:"a_pos"`
+	UserByteOffset  int    `json:"u_byte"`
+	AgentByteOffset int    `json:"a_byte"`
+	UserSnip        string `json:"u_snip"`
+	AgentSnip       string `json:"a_snip"`
+	UserOffsets     string `json:"u_offsets"`
+	AgentOffsets    string `json:"a_offsets"`
+	PreviewSnip     string `json:"p_snip"`
+	FromSummary     int    `json:"from_summary"`
+	FromFTS         bool   `json:"-"`
+}
+
+// splitSearchTerms splits a search query into deduplicated non-empty terms
+// supporting both ASCII and full-width Unicode whitespace.
+func splitSearchTerms(query string) []string {
+	raw := strings.FieldsFunc(strings.TrimSpace(query), unicode.IsSpace)
+	seen := make(map[string]struct{}, len(raw))
+	out := make([]string, 0, len(raw))
+	for _, t := range raw {
+		t = strings.TrimSpace(t)
+		if t == "" {
+			continue
+		}
+		key := strings.ToLower(t)
+		if _, ok := seen[key]; ok {
+			continue
+		}
+		seen[key] = struct{}{}
+		out = append(out, t)
+	}
+	return out
+}
+
+func termHasASCIIAlpha(term string) bool {
+	for i := 0; i < len(term); i++ {
+		c := term[i]
+		if (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') {
+			return true
+		}
+	}
+	return false
+}
+
+func termHasNonASCII(term string) bool {
+	for i := 0; i < len(term); i++ {
+		if term[i] >= utf8.RuneSelf {
+			return true
+		}
+	}
+	return false
+}
+
+func queryNeedsHybridScan(terms []string) bool {
+	if len(terms) > 1 {
+		return true
+	}
+	for _, t := range terms {
+		if termHasNonASCII(t) {
+			return true
+		}
+	}
+	return false
+}
+
+// sqlHexText returns an SQLite CAST(X'...' AS TEXT) literal immune to SQL injection and quoting bugs.
+func sqlHexText(s string) string {
+	return fmt.Sprintf("CAST(X'%s' AS TEXT)", hex.EncodeToString([]byte(s)))
+}
+
+// sqlInstrExpr returns an SQLite 1-based char-offset expression for finding term in col.
+// Pure non-ASCII (e.g. CJK) terms avoid lower() overhead for ~2x faster full scans.
+func sqlInstrExpr(col, term string) string {
+	if termHasASCIIAlpha(term) {
+		return fmt.Sprintf("instr(lower(COALESCE(%s, '')), %s)", col, sqlHexText(strings.ToLower(term)))
+	}
+	return fmt.Sprintf("instr(COALESCE(%s, ''), %s)", col, sqlHexText(term))
+}
+
+func sqlFirstTermPosExpr(col string, terms []string) string {
+	maxTerms := len(terms)
+	if maxTerms > 4 {
+		maxTerms = 4
+	}
+	if maxTerms == 0 {
+		return "0"
+	}
+	if maxTerms == 1 {
+		return sqlInstrExpr(col, terms[0])
+	}
+	parts := make([]string, 0, maxTerms+1)
+	for i := 0; i < maxTerms; i++ {
+		parts = append(parts, fmt.Sprintf("NULLIF(%s, 0)", sqlInstrExpr(col, terms[i])))
+	}
+	parts = append(parts, "0")
+	return "COALESCE(" + strings.Join(parts, ", ") + ")"
+}
+
+// parseStepIndexAtByteOffset binary-searches Antigravity's [[stepIndex, byteOffset], ...] JSON array
+// to recover the exact message step index containing matchByteOffset.
+func parseStepIndexAtByteOffset(offsetsJSON string, matchByteOffset int, fallbackStep int) int {
+	if matchByteOffset < 0 {
+		return fallbackStep
+	}
+	trimmed := strings.TrimSpace(offsetsJSON)
+	if trimmed == "" {
+		return fallbackStep
+	}
+	var pairs [][2]int
+	if err := json.Unmarshal([]byte(trimmed), &pairs); err != nil || len(pairs) == 0 {
+		return fallbackStep
+	}
+	// Find largest entry with byteOffset <= matchByteOffset.
+	idx := sort.Search(len(pairs), func(i int) bool {
+		return pairs[i][1] > matchByteOffset
+	})
+	if idx == 0 {
+		return pairs[0][0]
+	}
+	return pairs[idx-1][0]
+}
+
+// computeSnippetMatchRanges finds all non-overlapping Unicode-scalar match ranges
+// for terms inside snippet (case-insensitive for ASCII, exact for non-ASCII).
+func computeSnippetMatchRanges(snippet string, terms []string) []SearchMatchRange {
+	if snippet == "" || len(terms) == 0 {
+		return []SearchMatchRange{}
+	}
+	snipRunes := []rune(snippet)
+	lowerSnip := make([]rune, len(snipRunes))
+	for i, r := range snipRunes {
+		lowerSnip[i] = unicode.ToLower(r)
+	}
+
+	raw := make([]SearchMatchRange, 0, 8)
+	for _, term := range terms {
+		tRunes := []rune(strings.ToLower(term))
+		tLen := len(tRunes)
+		if tLen == 0 || tLen > len(lowerSnip) {
+			continue
+		}
+		for i := 0; i <= len(lowerSnip)-tLen; {
+			matched := true
+			for j := 0; j < tLen; j++ {
+				if lowerSnip[i+j] != tRunes[j] {
+					matched = false
+					break
+				}
+			}
+			if matched {
+				raw = append(raw, SearchMatchRange{
+					StartOffset:        i,
+					EndOffsetExclusive: i + tLen,
+				})
+				i += tLen
+			} else {
+				i++
+			}
+		}
+	}
+	if len(raw) == 0 {
+		return []SearchMatchRange{}
+	}
+	sort.Slice(raw, func(i, j int) bool {
+		if raw[i].StartOffset != raw[j].StartOffset {
+			return raw[i].StartOffset < raw[j].StartOffset
+		}
+		return raw[i].EndOffsetExclusive > raw[j].EndOffsetExclusive
+	})
+	merged := make([]SearchMatchRange, 0, len(raw))
+	for _, r := range raw {
+		if len(merged) == 0 {
+			merged = append(merged, r)
+			continue
+		}
+		last := &merged[len(merged)-1]
+		if r.StartOffset <= last.EndOffsetExclusive {
+			if r.EndOffsetExclusive > last.EndOffsetExclusive {
+				last.EndOffsetExclusive = r.EndOffsetExclusive
+			}
+		} else {
+			merged = append(merged, r)
+		}
+	}
+	return merged
+}
+
+func normalizeSnippetText(raw string, truncatedHead bool) string {
+	s := strings.ReplaceAll(raw, "\r\n", " ")
+	s = strings.ReplaceAll(s, "\n", " ")
+	s = strings.ReplaceAll(s, "\r", " ")
+	s = strings.ReplaceAll(s, "\t", " ")
+	// Collapse excessive whitespace runs so snippets stay compact and readable.
+	var b strings.Builder
+	b.Grow(len(s))
+	prevSpace := false
+	for _, r := range strings.TrimSpace(s) {
+		if unicode.IsSpace(r) {
+			if !prevSpace {
+				b.WriteRune(' ')
+				prevSpace = true
+			}
+		} else {
+			b.WriteRune(r)
+			prevSpace = false
+		}
+	}
+	clean := strings.TrimSpace(b.String())
+	if clean == "" {
+		return ""
+	}
+	runes := []rune(clean)
+	const maxRunes = 160
+	truncatedTail := false
+	if len(runes) > maxRunes {
+		clean = strings.TrimSpace(string(runes[:maxRunes]))
+		truncatedTail = true
+	}
+	if truncatedHead && !strings.HasPrefix(clean, "…") && !strings.HasPrefix(clean, "...") {
+		clean = "…" + clean
+	}
+	if truncatedTail && !strings.HasSuffix(clean, "…") && !strings.HasSuffix(clean, "...") {
+		clean = clean + "…"
+	}
+	return clean
+}
+
+// formatAndRankSearchCandidates deduplicates candidate rows by conversation_id,
+// ranks title > user > agent > workspace/preview and active > archived > recency,
+// computes clean snippets with Unicode-scalar highlight ranges, and recovers exact step indices.
+func formatAndRankSearchCandidates(candidates []rawSearchCandidateRow, terms []string, limit int) []ConversationSearchResult {
+	type scoredHit struct {
+		result      ConversationSearchResult
+		score       int
+		archived    bool
+		modTime     string
+		fromSummary bool
+	}
+	bestByCID := make(map[string]scoredHit, len(candidates))
+
+	for _, c := range candidates {
+		cid := strings.TrimSpace(c.CID)
+		if cid == "" {
+			continue
+		}
+		isSummaryOnly := c.FromSummary != 0
+		if existing, ok := bestByCID[cid]; ok && !existing.fromSummary && isSummaryOnly {
+			// FTS chunk row already holds authoritative archived flag, workspace, and body snippet.
+			continue
+		}
+		title := strings.TrimSpace(c.Title)
+		if title == "" {
+			title = "未命名会话"
+		}
+
+		// Determine highest-signal match source and snippet.
+		var rawSnip string
+		var matchSource string
+		var truncatedHead bool
+		matchedStep := c.ChunkFirstStep
+		score := 10
+
+		switch {
+		case c.UserPos > 0 && strings.TrimSpace(c.UserSnip) != "":
+			rawSnip = c.UserSnip
+			truncatedHead = c.UserPos > 61
+			matchSource = "user"
+			matchedStep = parseStepIndexAtByteOffset(c.UserOffsets, c.UserByteOffset, c.ChunkFirstStep)
+			score = 30
+		case c.AgentPos > 0 && strings.TrimSpace(c.AgentSnip) != "":
+			rawSnip = c.AgentSnip
+			truncatedHead = c.AgentPos > 61
+			matchSource = "agent"
+			matchedStep = parseStepIndexAtByteOffset(c.AgentOffsets, c.AgentByteOffset, c.ChunkFirstStep)
+			score = 25
+		case c.TitlePos > 0:
+			rawSnip = title
+			matchSource = "title"
+			score = 40
+		case strings.TrimSpace(c.PreviewSnip) != "":
+			rawSnip = c.PreviewSnip
+			matchSource = "preview"
+			score = 20
+		case strings.TrimSpace(c.UserSnip) != "":
+			rawSnip = c.UserSnip
+			matchSource = "user"
+			score = 18
+		case strings.TrimSpace(c.AgentSnip) != "":
+			rawSnip = c.AgentSnip
+			matchSource = "agent"
+			score = 16
+		default:
+			rawSnip = title
+			matchSource = "workspace"
+			score = 12
+		}
+
+		// Boost when title also matches alongside body match.
+		if c.TitlePos > 0 {
+			score += 20
+		}
+		if c.FromFTS {
+			score += 3
+		}
+		isArchived := c.Archived != 0
+		if !isArchived {
+			score += 8
+		}
+
+		cleanSnip := normalizeSnippetText(rawSnip, truncatedHead)
+		ranges := computeSnippetMatchRanges(cleanSnip, terms)
+		// If user/agent snippet was empty or had no highlighted match while title matches, fall back to title snippet.
+		if len(ranges) == 0 && c.TitlePos > 0 {
+			titleClean := normalizeSnippetText(title, false)
+			titleRanges := computeSnippetMatchRanges(titleClean, terms)
+			if len(titleRanges) > 0 {
+				cleanSnip = titleClean
+				ranges = titleRanges
+				matchSource = "title"
+			}
+		}
+
+		hit := scoredHit{
+			result: ConversationSearchResult{
+				CascadeID:          cid,
+				Title:              title,
+				WorkspaceName:      strings.TrimSpace(c.WS),
+				LastModifiedTime:   strings.TrimSpace(c.ModTime),
+				Snippet:            cleanSnip,
+				SnippetMatchRanges: ranges,
+				MatchSource:        matchSource,
+				MatchedStepIndex:   matchedStep,
+				IsArchived:         isArchived,
+			},
+			score:       score,
+			archived:    isArchived,
+			modTime:     strings.TrimSpace(c.ModTime),
+			fromSummary: isSummaryOnly,
+		}
+
+		prev, exists := bestByCID[cid]
+		if exists {
+			// Non-summary FTS row always replaces an earlier summary-only fallback row.
+			if prev.fromSummary && !hit.fromSummary {
+				bestByCID[cid] = hit
+				continue
+			}
+			// Preserve archived truth and non-empty workspace across multiple FTS chunks.
+			if prev.archived || hit.archived {
+				hit.archived = true
+				hit.result.IsArchived = true
+				prev.archived = true
+				prev.result.IsArchived = true
+			}
+			if hit.result.WorkspaceName == "" && prev.result.WorkspaceName != "" {
+				hit.result.WorkspaceName = prev.result.WorkspaceName
+			}
+			if prev.result.WorkspaceName == "" && hit.result.WorkspaceName != "" {
+				prev.result.WorkspaceName = hit.result.WorkspaceName
+			}
+		}
+		if !exists || hit.score > prev.score || (hit.score == prev.score && len(hit.result.SnippetMatchRanges) > len(prev.result.SnippetMatchRanges)) || (hit.score == prev.score && hit.modTime > prev.modTime) {
+			bestByCID[cid] = hit
+		} else {
+			bestByCID[cid] = prev
+		}
+	}
+
+	list := make([]scoredHit, 0, len(bestByCID))
+	for _, h := range bestByCID {
+		list = append(list, h)
+	}
+	sort.Slice(list, func(i, j int) bool {
+		if list[i].score != list[j].score {
+			return list[i].score > list[j].score
+		}
+		if list[i].archived != list[j].archived {
+			return !list[i].archived
+		}
+		if list[i].modTime != list[j].modTime {
+			return list[i].modTime > list[j].modTime
+		}
+		return list[i].result.CascadeID < list[j].result.CascadeID
+	})
+
+	if limit > 0 && len(list) > limit {
+		list = list[:limit]
+	}
+	out := make([]ConversationSearchResult, 0, len(list))
+	for _, h := range list {
+		out = append(out, h.result)
+	}
+	return out
+}
+
+func buildFTSCandidatesSQL(matchExpr string, terms []string, rawLimit int) string {
+	titleExpr := "COALESCE(NULLIF(c.title, ''), COALESCE(f.title, ''))"
+	tPos := sqlFirstTermPosExpr(titleExpr, terms)
+	uPos := sqlFirstTermPosExpr("f.user_body", terms)
+	aPos := sqlFirstTermPosExpr("f.agent_body", terms)
+	return fmt.Sprintf(`
+WITH matched AS (
+  SELECT
+    f.conversation_id AS cid,
+    %s AS title,
+    COALESCE(NULLIF(f.project, ''), COALESCE(f.workspace, '')) AS ws,
+    COALESCE(CAST(c.last_modified_time AS TEXT), COALESCE(CAST(f.last_modified_time AS TEXT), '')) AS mod_time,
+    COALESCE(f.archived, 0) AS archived,
+    COALESCE(f.chunk_first_step, 0) AS chunk_first_step,
+    %s AS t_pos,
+    %s AS u_pos,
+    %s AS a_pos,
+    f.user_body AS ub,
+    f.agent_body AS ab,
+    f.user_step_byte_offsets AS u_off,
+    f.agent_step_byte_offsets AS a_off,
+    COALESCE(c.preview, '') AS p_snip
+  FROM conversations_fts f
+  LEFT JOIN conversation_summaries c ON f.conversation_id = c.conversation_id
+  WHERE conversations_fts MATCH %s
+  ORDER BY rank
+  LIMIT %d
+)
+SELECT
+  cid, title, ws, mod_time, archived, chunk_first_step, t_pos, u_pos, a_pos,
+  CASE WHEN u_pos > 0 THEN length(CAST(substr(ub, 1, u_pos - 1) AS BLOB)) ELSE -1 END AS u_byte,
+  CASE WHEN a_pos > 0 THEN length(CAST(substr(ab, 1, a_pos - 1) AS BLOB)) ELSE -1 END AS a_byte,
+  CASE WHEN u_pos > 0 THEN substr(ub, max(1, u_pos - 60), 220) ELSE '' END AS u_snip,
+  CASE WHEN a_pos > 0 THEN substr(ab, max(1, a_pos - 60), 220) ELSE '' END AS a_snip,
+  CASE WHEN u_pos > 0 THEN CAST(u_off AS TEXT) ELSE '' END AS u_offsets,
+  CASE WHEN a_pos > 0 THEN CAST(a_off AS TEXT) ELSE '' END AS a_offsets,
+  substr(p_snip, 1, 200) AS p_snip
+FROM matched`,
+		titleExpr, tPos, uPos, aPos, sqlHexText(matchExpr), rawLimit)
+}
+
+func buildHybridScanSQL(terms []string, rawLimit int) string {
+	titleExpr := "COALESCE(NULLIF(c.title, ''), COALESCE(f.title, ''))"
+	tPos := sqlFirstTermPosExpr(titleExpr, terms)
+	uPos := sqlFirstTermPosExpr("f.user_body", terms)
+	aPos := sqlFirstTermPosExpr("f.agent_body", terms)
+
+	ftsPreds := make([]string, 0, len(terms))
+	sumPreds := make([]string, 0, len(terms))
+	for _, term := range terms {
+		ftsPreds = append(ftsPreds, fmt.Sprintf(
+			"(%s > 0 OR %s > 0 OR %s > 0 OR %s > 0 OR %s > 0)",
+			sqlInstrExpr(titleExpr, term),
+			sqlInstrExpr("f.workspace", term),
+			sqlInstrExpr("f.project", term),
+			sqlInstrExpr("f.user_body", term),
+			sqlInstrExpr("f.agent_body", term),
+		))
+		sumPreds = append(sumPreds, fmt.Sprintf(
+			"(%s > 0 OR %s > 0 OR %s > 0)",
+			sqlInstrExpr("c.title", term),
+			sqlInstrExpr("c.preview", term),
+			sqlInstrExpr("c.workspace_uris", term),
+		))
+	}
+
+	return fmt.Sprintf(`
+WITH fts_hits AS (
+  SELECT
+    f.conversation_id AS cid,
+    %s AS title,
+    COALESCE(NULLIF(f.project, ''), COALESCE(f.workspace, '')) AS ws,
+    COALESCE(CAST(c.last_modified_time AS TEXT), COALESCE(CAST(f.last_modified_time AS TEXT), '')) AS mod_time,
+    COALESCE(f.archived, 0) AS archived,
+    COALESCE(f.chunk_first_step, 0) AS chunk_first_step,
+    %s AS t_pos,
+    %s AS u_pos,
+    %s AS a_pos,
+    f.user_body AS ub,
+    f.agent_body AS ab,
+    f.user_step_byte_offsets AS u_off,
+    f.agent_step_byte_offsets AS a_off,
+    COALESCE(c.preview, '') AS p_snip
+  FROM conversations_fts f
+  LEFT JOIN conversation_summaries c ON f.conversation_id = c.conversation_id
+  WHERE %s
+  ORDER BY (%s > 0) DESC, COALESCE(f.archived, 0) ASC, COALESCE(CAST(c.last_modified_time AS TEXT), COALESCE(CAST(f.last_modified_time AS TEXT), '')) DESC
+  LIMIT %d
+),
+sum_hits AS (
+  SELECT
+    c.conversation_id AS cid,
+    COALESCE(c.title, '') AS title,
+    '' AS ws,
+    COALESCE(CAST(c.last_modified_time AS TEXT), '') AS mod_time,
+    0 AS archived,
+    0 AS chunk_first_step,
+    %s AS t_pos,
+    0 AS u_pos,
+    0 AS a_pos,
+    '' AS ub,
+    '' AS ab,
+    '' AS u_off,
+    '' AS a_off,
+    COALESCE(c.preview, '') AS p_snip
+  FROM conversation_summaries c
+  WHERE %s
+  ORDER BY COALESCE(CAST(c.last_modified_time AS TEXT), '') DESC
+  LIMIT 40
+)
+SELECT
+  cid, title, ws, mod_time, archived, chunk_first_step, t_pos, u_pos, a_pos,
+  CASE WHEN u_pos > 0 THEN length(CAST(substr(ub, 1, u_pos - 1) AS BLOB)) ELSE -1 END AS u_byte,
+  CASE WHEN a_pos > 0 THEN length(CAST(substr(ab, 1, a_pos - 1) AS BLOB)) ELSE -1 END AS a_byte,
+  CASE WHEN u_pos > 0 THEN substr(ub, max(1, u_pos - 60), 220) ELSE '' END AS u_snip,
+  CASE WHEN a_pos > 0 THEN substr(ab, max(1, a_pos - 60), 220) ELSE '' END AS a_snip,
+  CASE WHEN u_pos > 0 THEN CAST(u_off AS TEXT) ELSE '' END AS u_offsets,
+  CASE WHEN a_pos > 0 THEN CAST(a_off AS TEXT) ELSE '' END AS a_offsets,
+  substr(p_snip, 1, 200) AS p_snip,
+  0 AS from_summary
+FROM fts_hits
+UNION ALL
+SELECT
+  cid, title, ws, mod_time, archived, chunk_first_step, t_pos, 0, 0, -1, -1, '', '', '', '', substr(p_snip, 1, 200),
+  1 AS from_summary
+FROM sum_hits`,
+		titleExpr, tPos, uPos, aPos,
+		strings.Join(ftsPreds, " AND "),
+		tPos,
+		rawLimit,
+		sqlFirstTermPosExpr("c.title", terms),
+		strings.Join(sumPreds, " AND "),
+	)
+}
+
+func runSQLiteJSONQuery(ctx context.Context, bin string, roFlag bool, safeDB, sqlQuery string, timeout time.Duration) ([]rawSearchCandidateRow, error) {
+	execCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	args := make([]string, 0, 6)
+	if roFlag {
+		args = append(args, "-readonly")
+	}
+	args = append(args, "-cmd", ".timeout 2000", "-json", safeDB, sqlQuery)
+	cmd := procutil.HideWindow(exec.CommandContext(execCtx, bin, args...))
+	var outBuf, errBuf bytes.Buffer
+	cmd.Stdout = &outBuf
+	cmd.Stderr = &errBuf
+	if runErr := cmd.Run(); runErr != nil {
+		return nil, fmt.Errorf("%w: %s", runErr, strings.TrimSpace(errBuf.String()))
+	}
+	trimmed := bytes.TrimSpace(outBuf.Bytes())
+	if len(trimmed) == 0 {
+		return nil, nil
+	}
+	var rows []rawSearchCandidateRow
+	if err := json.Unmarshal(trimmed, &rows); err != nil {
+		return nil, err
+	}
+	return rows, nil
+}
+
+func runPythonSQLiteJSONQuery(ctx context.Context, pyBin, dbPath, sqlQuery string, timeout time.Duration) ([]rawSearchCandidateRow, error) {
+	const pyScript = `
+import sqlite3, json, sys, time
+
+db_path = sys.argv[1]
+sql_query = sys.argv[2]
+
+def open_db(path):
+    last_err = None
+    for attempt in range(3):
+        for uri_flag, conn_str in [(True, f'file:{path}?mode=ro'), (False, path)]:
+            conn = None
+            try:
+                conn = sqlite3.connect(conn_str, uri=uri_flag, timeout=2.5)
+                conn.row_factory = sqlite3.Row
+                try:
+                    conn.execute('PRAGMA busy_timeout = 2000')
+                    if not uri_flag:
+                        conn.execute('PRAGMA query_only = ON')
+                except Exception:
+                    pass
+                test_cur = conn.cursor()
+                test_cur.execute('SELECT 1 FROM sqlite_master LIMIT 1')
+                test_cur.close()
+                return conn
+            except Exception as e:
+                last_err = e
+                if conn:
+                    try:
+                        conn.close()
+                    except Exception:
+                        pass
+        time.sleep(0.08)
+    raise last_err or sqlite3.OperationalError(f'unable to open database file: {path}')
+
+conn = open_db(db_path)
+try:
+    cur = conn.cursor()
+    cur.execute(sql_query)
+    rows = []
+    for r in cur.fetchall():
+        d = {}
+        for k in r.keys():
+            v = r[k]
+            if isinstance(v, bytes):
+                v = v.decode('utf-8', errors='replace')
+            d[k] = v
+        rows.append(d)
+    sys.stdout.buffer.write(json.dumps(rows, ensure_ascii=False).encode('utf-8'))
+finally:
+    conn.close()
+`
+	execCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	cmd := procutil.HideWindow(exec.CommandContext(execCtx, pyBin, "-c", pyScript, dbPath, sqlQuery))
+	cmd.Env = append(os.Environ(), "PYTHONIOENCODING=utf-8")
+	var outBuf, errBuf bytes.Buffer
+	cmd.Stdout = &outBuf
+	cmd.Stderr = &errBuf
+	if err := cmd.Run(); err != nil {
+		return nil, fmt.Errorf("python sqlite query error: %w (%s)", err, strings.TrimSpace(errBuf.String()))
+	}
+	trimmed := bytes.TrimSpace(outBuf.Bytes())
+	if len(trimmed) == 0 {
+		return nil, nil
+	}
+	var rows []rawSearchCandidateRow
+	if err := json.Unmarshal(trimmed, &rows); err != nil {
+		return nil, err
+	}
+	return rows, nil
+}
+
+func searchConversationsFromDB(ctx context.Context, dbPath, query string, limit int) ([]ConversationSearchResult, error) {
 	safeDB, err := safeSQLiteDBArg(dbPath)
 	if err != nil {
 		return nil, err
 	}
-	bin, roFlag, err := findSQLiteExecutable()
-	if err != nil {
-		return nil, err
-	}
-
-	runMatch := func(matchExpr string) ([]byte, error) {
-		hexMatch := hex.EncodeToString([]byte(matchExpr))
-		hexStart := hex.EncodeToString([]byte(ftsMarkerStart))
-		hexEnd := hex.EncodeToString([]byte(ftsMarkerEnd))
-		sqlQuery := fmt.Sprintf(`SELECT f.conversation_id AS cid, COALESCE(NULLIF(c.title, ''), COALESCE(f.title, '')) AS title, COALESCE(NULLIF(f.project, ''), COALESCE(f.workspace, '')) AS ws, COALESCE(snippet(conversations_fts, 13, CAST(X'%s' AS TEXT), CAST(X'%s' AS TEXT), '...', 12), '') AS snip, COALESCE(f.chunk_first_step, 0) AS step_idx, COALESCE(CAST(c.last_modified_time AS TEXT), '') AS mod_time FROM conversations_fts f LEFT JOIN conversation_summaries c ON f.conversation_id = c.conversation_id WHERE conversations_fts MATCH CAST(X'%s' AS TEXT) ORDER BY rank LIMIT %d`,
-			hexStart, hexEnd, hexMatch, limit)
-
-		execCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
-		defer cancel()
-
-		args := make([]string, 0, 6)
-		if roFlag {
-			args = append(args, "-readonly")
-		}
-		args = append(args, "-cmd", ".timeout 2500", "-json", safeDB, sqlQuery)
-		cmd := procutil.HideWindow(exec.CommandContext(execCtx, bin, args...))
-		var outBuf, errBuf bytes.Buffer
-		cmd.Stdout = &outBuf
-		cmd.Stderr = &errBuf
-		if runErr := cmd.Run(); runErr != nil {
-			return nil, fmt.Errorf("%w: %s", runErr, strings.TrimSpace(errBuf.String()))
-		}
-		return bytes.TrimSpace(outBuf.Bytes()), nil
-	}
-
-	rawJSON, err := runMatch(query)
-	if err != nil {
-		// Retry safely as a quoted FTS5 phrase when user input contains bare FTS operators/quotes.
-		safePhrase := `"` + strings.ReplaceAll(query, `"`, `""`) + `"`
-		rawJSON, err = runMatch(safePhrase)
-		if err != nil {
-			return nil, err
-		}
-	}
-	if len(rawJSON) == 0 {
+	terms := splitSearchTerms(query)
+	if len(terms) == 0 {
 		return []ConversationSearchResult{}, nil
 	}
 
-	var rows []struct {
-		CID     string `json:"cid"`
-		Title   string `json:"title"`
-		WS      string `json:"ws"`
-		Snip    string `json:"snip"`
-		StepIdx int    `json:"step_idx"`
-		ModTime string `json:"mod_time"`
-	}
-	if err := json.Unmarshal(rawJSON, &rows); err != nil {
-		return nil, err
-	}
-	out := make([]ConversationSearchResult, 0, len(rows))
-	for _, r := range rows {
-		title := r.Title
-		if title == "" {
-			title = "未命名会话"
+	bin, roFlag, sqliteErr := findSQLiteExecutable()
+	var pyBin string
+	if sqliteErr != nil {
+		var pyErr error
+		pyBin, pyErr = findPythonExecutable()
+		if pyErr != nil {
+			return nil, fmt.Errorf("neither sqlite3 nor python runtime available: %w", pyErr)
 		}
-		cleanSnip, ranges := parseFTSSnippetRanges(r.Snip)
-		out = append(out, ConversationSearchResult{
-			CascadeID:          r.CID,
-			Title:              title,
-			WorkspaceName:      r.WS,
-			LastModifiedTime:   r.ModTime,
-			Snippet:            cleanSnip,
-			SnippetMatchRanges: ranges,
-			MatchSource:        "conversation_fts",
-			MatchedStepIndex:   r.StepIdx,
-		})
 	}
-	return out, nil
+
+	execQuery := func(sqlQuery string, timeout time.Duration) ([]rawSearchCandidateRow, error) {
+		if sqliteErr == nil {
+			return runSQLiteJSONQuery(ctx, bin, roFlag, safeDB, sqlQuery, timeout)
+		}
+		return runPythonSQLiteJSONQuery(ctx, pyBin, dbPath, sqlQuery, timeout)
+	}
+
+	rawLimit := limit * 5
+	if rawLimit < 80 {
+		rawLimit = 80
+	}
+	if rawLimit > 200 {
+		rawLimit = 200
+	}
+
+	candidates := make([]rawSearchCandidateRow, 0, rawLimit)
+	distinctCIDs := make(map[string]struct{}, limit)
+
+	needHybridFirst := queryNeedsHybridScan(terms)
+	var ftsErr error
+	if !needHybridFirst {
+		// Stage 1: Fast FTS5 path (1-6ms for single ASCII terms).
+		var ftsRows []rawSearchCandidateRow
+		ftsRows, ftsErr = execQuery(buildFTSCandidatesSQL(query, terms, rawLimit), 1500*time.Millisecond)
+		if ftsErr != nil {
+			safePhrase := `"` + strings.ReplaceAll(query, `"`, `""`) + `"`
+			ftsRows, ftsErr = execQuery(buildFTSCandidatesSQL(safePhrase, terms, rawLimit), 1500*time.Millisecond)
+		}
+		if ftsErr == nil && len(ftsRows) > 0 {
+			for i := range ftsRows {
+				ftsRows[i].FromFTS = true
+				if cid := strings.TrimSpace(ftsRows[i].CID); cid != "" {
+					distinctCIDs[cid] = struct{}{}
+				}
+			}
+			candidates = append(candidates, ftsRows...)
+		}
+	}
+
+	// Stage 2: Read-only CJK / multi-term / sparse-FTS hybrid scan over title, workspace, project, user_body, agent_body, and summaries.
+	if needHybridFirst || len(distinctCIDs) < limit {
+		hybridRows, hybErr := execQuery(buildHybridScanSQL(terms, rawLimit), 2500*time.Millisecond)
+		if hybErr == nil && len(hybridRows) > 0 {
+			candidates = append(candidates, hybridRows...)
+		} else if hybErr != nil && (needHybridFirst || ftsErr != nil) {
+			return nil, hybErr
+		}
+	}
+
+	return formatAndRankSearchCandidates(candidates, terms, limit), nil
 }
 
-// SearchConversationsFTS5 performs a full-text search directly against Antigravity's conversations_fts virtual table.
+// SearchConversationsFTS5 performs hybrid full-text search (FTS5 fast path + CJK/multi-term
+// read-only scan with full-field snippet highlights, conversation deduplication, and exact step index recovery).
 func SearchConversationsFTS5(ctx context.Context, query string, limit int) ([]ConversationSearchResult, error) {
 	query = strings.TrimSpace(query)
 	if query == "" {
 		return nil, nil
 	}
-	if limit <= 0 || limit > 50 {
+	if limit <= 0 {
 		limit = 20
+	} else if limit > 100 {
+		limit = 100
 	}
 
 	dbPath := getAntigravityDBPath()
@@ -310,7 +972,8 @@ func SearchConversationsFTS5(ctx context.Context, query string, limit int) ([]Co
 		return nil, fmt.Errorf("antigravity conversation database not found")
 	}
 
-	cacheKey := fmt.Sprintf("%s|%d|%s", dbPath, limit, query)
+	stamp := sqliteDBStamp(dbPath)
+	cacheKey := fmt.Sprintf("%s|%s|%d|%s", dbPath, stamp, limit, query)
 	now := time.Now()
 	localStoreMu.RLock()
 	if entry, ok := searchCache[cacheKey]; ok && now.Sub(entry.at) < searchCacheTTL {
@@ -327,142 +990,33 @@ func SearchConversationsFTS5(ctx context.Context, query string, limit int) ([]Co
 		return nil, ctx.Err()
 	}
 
-	storeCached := func(results []ConversationSearchResult) {
-		localStoreMu.Lock()
-		if len(searchCache) >= 16 {
-			for k, v := range searchCache {
-				if time.Since(v.at) >= searchCacheTTL {
-					delete(searchCache, k)
-				}
-			}
-			if len(searchCache) >= 16 {
-				for k := range searchCache {
-					delete(searchCache, k)
-					break
-				}
-			}
-		}
-		searchCache[cacheKey] = searchCacheEntry{
-			results: append([]ConversationSearchResult(nil), results...),
-			at:      time.Now(),
-		}
-		localStoreMu.Unlock()
-	}
-
-	// Fast path: lightweight `sqlite3 -readonly -json` subprocess before falling back to python3.
-	if cliResults, cliErr := searchConversationsViaSQLiteCLI(ctx, dbPath, query, limit); cliErr == nil {
-		storeCached(cliResults)
-		return cliResults, nil
-	}
-
-	pyBin, err := findPythonExecutable()
+	results, err := searchConversationsFromDB(ctx, dbPath, query, limit)
 	if err != nil {
-		return nil, fmt.Errorf("python runtime required for SQLite FTS5 query: %w", err)
+		slog.Warn("[LocalStore] hybrid search failed", "err", err)
+		return nil, err
 	}
 
-	pyScript := `
-import os, sqlite3, json, sys, time
-
-db_path = sys.argv[1]
-query = sys.argv[2]
-limit = int(sys.argv[3])
-
-def open_db(path):
-    last_err = None
-    for attempt in range(3):
-        for uri_flag, conn_str in [(True, f'file:{path}?mode=ro'), (False, path)]:
-            conn = None
-            try:
-                conn = sqlite3.connect(conn_str, uri=uri_flag, timeout=3.0)
-                try:
-                    conn.execute('PRAGMA busy_timeout = 2500')
-                    if not uri_flag:
-                        conn.execute('PRAGMA query_only = ON')
-                except Exception:
-                    pass
-                test_cur = conn.cursor()
-                test_cur.execute('SELECT 1 FROM sqlite_master LIMIT 1')
-                test_cur.close()
-                return conn
-            except Exception as e:
-                last_err = e
-                if conn:
-                    try:
-                        conn.close()
-                    except Exception:
-                        pass
-        time.sleep(0.1)
-    raise last_err or sqlite3.OperationalError(f'unable to open database file: {path}')
-
-conn = open_db(db_path)
-cur = conn.cursor()
-sql = '''
-SELECT f.conversation_id, COALESCE(NULLIF(c.title, ''), f.title), COALESCE(NULLIF(f.project, ''), f.workspace), 
-       snippet(conversations_fts, 13, '<b>', '</b>', '...', 12),
-       f.chunk_first_step, c.last_modified_time
-FROM conversations_fts f
-LEFT JOIN conversation_summaries c ON f.conversation_id = c.conversation_id
-WHERE conversations_fts MATCH ?
-ORDER BY rank
-LIMIT ?
-'''
-try:
-    cur.execute(sql, (query, limit))
-except sqlite3.OperationalError:
-    safe_query = '"' + query.replace('"', '""') + '"'
-    cur.execute(sql, (safe_query, limit))
-rows = cur.fetchall()
-results = []
-for r in rows:
-    cid, title, ws, snip, step_idx, mod_time = r
-    clean_snip = snip.replace('<b>', '').replace('</b>', '')
-    ranges = []
-    curr = snip
-    offset = 0
-    while '<b>' in curr:
-        b_start = curr.find('<b>')
-        b_end = curr.find('</b>', b_start)
-        if b_end == -1: break
-        start_idx = len(curr[:b_start].replace('<b>', '').replace('</b>', '')) + offset
-        match_len = len(curr[b_start+3:b_end])
-        ranges.append({'start': start_idx, 'end': start_idx + match_len})
-        offset += len(curr[:b_end+4].replace('<b>', '').replace('</b>', ''))
-        curr = curr[b_end+4:]
-        
-    results.append({
-        'cascadeId': cid,
-        'title': title or '未命名会话',
-        'workspaceName': ws or '',
-        'lastModifiedTime': str(mod_time) if mod_time else '',
-        'snippet': clean_snip,
-        'snippetMatchRanges': ranges,
-        'matchSource': 'conversation_fts',
-        'matchedStepIndex': step_idx or 0
-    })
-sys.stdout.buffer.write(json.dumps({'results': results}, ensure_ascii=False).encode('utf-8'))
-`
-
-	execCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
-	defer cancel()
-
-	cmd := procutil.HideWindow(exec.CommandContext(execCtx, pyBin, "-c", pyScript, dbPath, query, fmt.Sprintf("%d", limit)))
-	cmd.Env = append(os.Environ(), "PYTHONIOENCODING=utf-8")
-	var outBuf, errBuf bytes.Buffer
-	cmd.Stdout = &outBuf
-	cmd.Stderr = &errBuf
-
-	if err := cmd.Run(); err != nil {
-		slog.Warn("[LocalStore] FTS5 query failed", "err", err, "stderr", errBuf.String())
-		return nil, fmt.Errorf("fts5 execution error: %v (%s)", err, errBuf.String())
+	localStoreMu.Lock()
+	if len(searchCache) >= 24 {
+		for k, v := range searchCache {
+			if time.Since(v.at) >= searchCacheTTL {
+				delete(searchCache, k)
+			}
+		}
+		if len(searchCache) >= 24 {
+			for k := range searchCache {
+				delete(searchCache, k)
+				break
+			}
+		}
 	}
-
-	var searchResp ConversationSearchResponse
-	if err := json.Unmarshal(outBuf.Bytes(), &searchResp); err != nil {
-		return nil, fmt.Errorf("failed to decode search json: %w", err)
+	searchCache[cacheKey] = searchCacheEntry{
+		results: append([]ConversationSearchResult(nil), results...),
+		at:      time.Now(),
 	}
+	localStoreMu.Unlock()
 
-	storeCached(searchResp.Results)
-	return searchResp.Results, nil
+	return results, nil
 }
 
 // FetchLocalConversationSummaries retrieves conversation summaries directly from conversation_summaries.db.
@@ -1137,10 +1691,10 @@ func fetchSummariesViaSQLiteCLI(ctx context.Context, dbPath string) (map[string]
 }
 
 var (
-	sqliteBinOnce     sync.Once
-	cachedSQLiteBin   string
-	cachedSQLiteRO    bool
-	cachedSQLiteErr   error
+	sqliteBinOnce   sync.Once
+	cachedSQLiteBin string
+	cachedSQLiteRO  bool
+	cachedSQLiteErr error
 )
 
 func findSQLiteExecutable() (string, bool, error) {

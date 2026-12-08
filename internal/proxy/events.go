@@ -91,10 +91,12 @@ type eventsFrame struct {
 	BgTaskSig      string                 `json:"bgTaskSig,omitempty"` // short hash of active background tasks on beat/changed/summaries_delta frames
 	SummariesDelta *SummariesDeltaPayload `json:"summariesDelta,omitempty"`
 	Account        *AccountEventPayload   `json:"account,omitempty"`
-	OrderRev       uint64                 `json:"orderRev,omitempty"`
-	UIPrefsRev     uint64                 `json:"uiPrefsRev,omitempty"`
-	DraftsRev      uint64                 `json:"draftsRev,omitempty"`
-	AccountEpoch   uint64                 `json:"accountEpoch,omitempty"`
+	OrderRev           uint64                 `json:"orderRev,omitempty"`
+	UIPrefsRev         uint64                 `json:"uiPrefsRev,omitempty"`
+	DraftsRev          uint64                 `json:"draftsRev,omitempty"`
+	ProjectsRev        uint64                 `json:"projectsRev,omitempty"`
+	SmartRoutePrefsRev uint64                 `json:"smartRoutePrefsRev,omitempty"`
+	AccountEpoch       uint64                 `json:"accountEpoch,omitempty"`
 }
 
 // desktopState reports whether the desktop language_server is reachable: "ok", "down" or "unknown"
@@ -130,6 +132,8 @@ type eventSub struct {
 	drafts          chan DraftChangeEvent  // real-time cross-device roaming draft updates
 	uiPrefs         chan int64             // capacity 1: coalesced ui_preferences_changed timestamp
 	convOrder       chan int64             // capacity 1: coalesced conversation_order_changed timestamp
+	projects        chan int64             // capacity 1: coalesced projects_changed timestamp
+	smartRoutePrefs chan int64             // capacity 1: coalesced smart_route_prefs_changed timestamp
 }
 
 // eventsHub fans change notifications out to subscribers. The zero value is ready to use.
@@ -143,16 +147,30 @@ type eventsHub struct {
 	hasLastKnownSig bool
 	cancel          context.CancelFunc
 	nudge           chan struct{}
-	orderRev        uint64
-	uiPrefsRev      uint64
-	draftsRev       uint64
-	accountEpoch    uint64
+	orderRev           uint64
+	uiPrefsRev         uint64
+	draftsRev          uint64
+	projectsRev        uint64
+	smartRoutePrefsRev uint64
+	accountEpoch       uint64
 }
 
 func (h *eventsHub) watermarks() (rev, orderRev, uiPrefsRev, draftsRev, accountEpoch uint64) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return h.rev, h.orderRev, h.uiPrefsRev, h.draftsRev, h.accountEpoch
+}
+
+func (h *eventsHub) currentProjectsRev() uint64 {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.projectsRev
+}
+
+func (h *eventsHub) currentSmartRoutePrefsRev() uint64 {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.smartRoutePrefsRev
 }
 
 func (h *eventsHub) currentRev() uint64 {
@@ -184,6 +202,8 @@ func (h *eventsHub) subscribeWithOptions(start func(ctx context.Context, nudge <
 		drafts:          make(chan DraftChangeEvent, 32),
 		uiPrefs:         make(chan int64, 1),
 		convOrder:       make(chan int64, 1),
+		projects:        make(chan int64, 1),
+		smartRoutePrefs: make(chan int64, 1),
 	}
 	h.mu.Lock()
 	if h.subs == nil {
@@ -652,6 +672,28 @@ func (h *eventsHub) NotifyConversationOrderChanged() {
 	}
 }
 
+// NotifyProjectsChanged broadcasts a projects_changed frame (workspace rename / hide / unhide) to all connected subscribers.
+func (h *eventsHub) NotifyProjectsChanged() {
+	ts := time.Now().UnixMilli()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.projectsRev++
+	for s := range h.subs {
+		sendCoalescedTimestamp(s.projects, ts)
+	}
+}
+
+// NotifySmartRoutePrefsChanged broadcasts a smart_route_prefs_changed frame to all connected /gateway/events subscribers.
+func (h *eventsHub) NotifySmartRoutePrefsChanged() {
+	ts := time.Now().UnixMilli()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.smartRoutePrefsRev++
+	for s := range h.subs {
+		sendCoalescedTimestamp(s.smartRoutePrefs, ts)
+	}
+}
+
 // BroadcastDraftEvent fans a roaming draft change out to all connected /gateway/events WebSocket clients.
 func (p *Proxy) BroadcastDraftEvent(ev DraftChangeEvent) {
 	if p == nil || ev.ScopeKey == "" {
@@ -891,17 +933,21 @@ func (p *Proxy) HandleEvents(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	clientRev, orderRev, uiPrefsRev, draftsRev, accountEpoch := p.events.watermarks()
+	projectsRev := p.events.currentProjectsRev()
+	smartRoutePrefsRev := p.events.currentSmartRoutePrefsRev()
 	if err := write(eventsFrame{
-		Type:         "hello",
-		Rev:          clientRev,
-		TS:           time.Now().UnixMilli(),
-		Desktop:      desktop,
-		Unchanged:    helloUnchanged,
-		BgTaskSig:    resolveBgTaskSig(),
-		OrderRev:     orderRev,
-		UIPrefsRev:   uiPrefsRev,
-		DraftsRev:    draftsRev,
-		AccountEpoch: accountEpoch,
+		Type:               "hello",
+		Rev:                clientRev,
+		TS:                 time.Now().UnixMilli(),
+		Desktop:            desktop,
+		Unchanged:          helloUnchanged,
+		BgTaskSig:          resolveBgTaskSig(),
+		OrderRev:           orderRev,
+		UIPrefsRev:         uiPrefsRev,
+		DraftsRev:          draftsRev,
+		ProjectsRev:        projectsRev,
+		SmartRoutePrefsRev: smartRoutePrefsRev,
+		AccountEpoch:       accountEpoch,
 	}); err != nil {
 		return
 	}
@@ -973,6 +1019,18 @@ func (p *Proxy) HandleEvents(w http.ResponseWriter, r *http.Request) {
 		case ts := <-sub.convOrder:
 			rev, ordRev, _, _, _ := p.events.watermarks()
 			if err := write(eventsFrame{Type: "conversation_order_changed", Rev: rev, TS: ts, OrderRev: ordRev}); err != nil {
+				return
+			}
+		case ts := <-sub.projects:
+			rev := p.events.currentRev()
+			projRev := p.events.currentProjectsRev()
+			if err := write(eventsFrame{Type: "projects_changed", Rev: rev, TS: ts, ProjectsRev: projRev}); err != nil {
+				return
+			}
+		case ts := <-sub.smartRoutePrefs:
+			rev := p.events.currentRev()
+			srRev := p.events.currentSmartRoutePrefsRev()
+			if err := write(eventsFrame{Type: "smart_route_prefs_changed", Rev: rev, TS: ts, SmartRoutePrefsRev: srRev}); err != nil {
 				return
 			}
 		case ev := <-sub.drafts:

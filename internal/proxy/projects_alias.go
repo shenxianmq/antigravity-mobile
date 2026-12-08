@@ -45,6 +45,28 @@ func normalizeWorkspaceKey(raw string) string {
 	return cleaned
 }
 
+func resolveWorkspaceAlias(aliases map[string]string, projectID, path, uri string) string {
+	if len(aliases) == 0 {
+		return ""
+	}
+	if pid := strings.TrimSpace(projectID); pid != "" && pid != "outside-of-project" {
+		if a, ok := aliases["project:"+pid]; ok && a != "" {
+			return a
+		}
+	}
+	if pKey := normalizeWorkspaceKey(path); pKey != "" {
+		if a, ok := aliases[pKey]; ok && a != "" {
+			return a
+		}
+	}
+	if uKey := normalizeWorkspaceKey(uri); uKey != "" {
+		if a, ok := aliases[uKey]; ok && a != "" {
+			return a
+		}
+	}
+	return ""
+}
+
 var (
 	cachedAliasesPath  string
 	cachedAliasesMTime time.Time

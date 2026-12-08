@@ -71,7 +71,8 @@ type AuthHandler struct {
 	relayURL             string
 	cfURL                string
 	cloudMode            string // "cloudflare" (default) | "relay_v1" | "relay"
-	relayCloudURL        string // Dual-track E2EE relay URL when running alongside legacy CF tunnel
+	relayCloudURL        string   // Dual-track E2EE relay URL when running alongside legacy CF tunnel
+	extraRelayURLs       []string // Additional enabled relay URLs (multi-relay active-active)
 	forceE2EE            bool   // MGY_FORCE_E2EE=1: advertise external endpoints as type="relay"
 	gatewayID            string
 	gatewayName          string
@@ -426,6 +427,28 @@ func (h *AuthHandler) SetCloudEndpoint(cloudURL, mode string) {
 	h.cloudMode = m
 }
 
+// SetExtraRelayEndpoints records all currently enabled relay URLs (custom + official)
+// so /api/v1/auth/endpoints can advertise the full active relay list to paired mobile clients.
+func (h *AuthHandler) SetExtraRelayEndpoints(urls []string) {
+	clean := make([]string, 0, len(urls))
+	seen := make(map[string]bool, len(urls))
+	for _, raw := range urls {
+		u := strings.TrimRight(strings.TrimSpace(raw), "/")
+		if u == "" {
+			continue
+		}
+		key := strings.ToLower(u)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		clean = append(clean, u)
+	}
+	h.mu.Lock()
+	h.extraRelayURLs = clean
+	h.mu.Unlock()
+}
+
 // SetE2EEIdentity attaches the gateway's persistent P-256 ECDH identity for E2EE pairing and upgrades.
 func (h *AuthHandler) SetE2EEIdentity(id *e2ee.Identity) {
 	h.mu.Lock()
@@ -624,6 +647,7 @@ func (h *AuthHandler) GetEndpointsForDevice(e2eeReady bool) []EndpointInfo {
 	cfURL := h.cfURL
 	cloudMode := h.cloudMode
 	dualRelayURL := h.relayCloudURL
+	extraRelayURLs := append([]string(nil), h.extraRelayURLs...)
 	forceE2EE := h.forceE2EE
 	h.mu.RUnlock()
 
@@ -679,6 +703,19 @@ func (h *AuthHandler) GetEndpointsForDevice(e2eeReady bool) []EndpointInfo {
 			endpoints = append(endpoints, EndpointInfo{
 				Type: "lan",
 				URL:  fmt.Sprintf("http://%s:%d", lan, lanPort),
+			})
+		}
+		// Append any additional enabled relay endpoints (multi-relay active-active).
+		seenRelay := map[string]bool{strings.ToLower(strings.TrimRight(cfURL, "/")): true}
+		for _, extra := range extraRelayURLs {
+			key := strings.ToLower(strings.TrimRight(extra, "/"))
+			if key == "" || seenRelay[key] {
+				continue
+			}
+			seenRelay[key] = true
+			endpoints = append(endpoints, EndpointInfo{
+				Type: "relay",
+				URL:  extra,
 			})
 		}
 		return endpoints

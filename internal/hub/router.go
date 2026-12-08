@@ -1419,6 +1419,7 @@ func (h *Hub) WrapHandler(local http.Handler) http.Handler {
 			(isRPCMethod(path, "StartCascade") && r.Method == http.MethodPost) ||
 			strings.HasPrefix(path, "/gateway/worktree/") ||
 			path == "/gateway/projects/alias" ||
+			path == "/gateway/projects/visibility" ||
 			path == "/gateway/projects/trust" ||
 			path == "/gateway/git/status" ||
 			path == "/gateway/git/commit" ||
