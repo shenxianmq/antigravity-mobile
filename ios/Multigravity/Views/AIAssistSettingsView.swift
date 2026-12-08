@@ -622,6 +622,23 @@ struct AIAssistSettingsView: View {
                             .minimumScaleFactor(0.84)
                     }
                 }
+
+                NavigationLink {
+                    SmartRouteSettingsView()
+                } label: {
+                    HStack(spacing: 8) {
+                        Text(String(localized: "智能对话路由"))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.84)
+                            .layoutPriority(1)
+                        Spacer(minLength: 8)
+                        Text(manager.smartRouteEngineSummaryLabel)
+                            .font(.subheadline)
+                            .foregroundColor(.blue)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.84)
+                    }
+                }
             }
 
             // MARK: - 5. 翻译日志与触发模块诊断
@@ -658,6 +675,7 @@ struct AIAssistSettingsView: View {
         }
         .task {
             await manager.fetchStatus()
+            await manager.fetchSmartRoutePrefs()
             await manager.fetchTranslationLogs(limit: 40)
         }
     }
@@ -2229,6 +2247,514 @@ private struct LifecycleHooksViewerView: View {
         } catch {
             if selectedProjectId == reqProjectId && fetchSeq == reqSeq {
                 errorMessage = error.localizedDescription
+            }
+        }
+    }
+}
+
+// MARK: - 智能新对话路由配置页（默认 Antigravity 内置 Gemini 4 Hydrogen High）
+
+struct SmartRouteSettingsView: View {
+    @State private var manager = AIAssistManager.shared
+    @State private var settings = AppSettings.shared
+
+    @State private var engineMode: String = "builtin"
+    @State private var builtinModel: String = SmartRoutePrefsPayload.defaultBuiltinModelId
+    @State private var customBaseUrl: String = ""
+    @State private var customModel: String = ""
+    @State private var customApiKey: String = ""
+    @State private var autoCountdownSec: Int = 2
+    @State private var disambiguateCountdownSec: Int = 5
+    @State private var showHistoryFolder: Bool = false
+    @State private var isSaving: Bool = false
+    @State private var savedBanner: String? = nil
+
+    private let autoChoices = [-1, 0, 2, 3, 5, 10]
+    private let disambigChoices = [0, 3, 5, 8, 10, 15]
+
+    private var isCustomMode: Bool {
+        engineMode == "openai" || engineMode == "gemini" || engineMode == "anthropic"
+    }
+
+    private func engineModeTitle(_ mode: String) -> String {
+        switch mode {
+        case "builtin": return String(localized: "Antigravity 内置（默认）")
+        case "next_prompt": return String(localized: "跟随提示词建议通道")
+        case "ai_assist": return String(localized: "跟随翻译通道")
+        case "openai": return AIAssistEngineMode.openai.displayTitle
+        case "gemini": return AIAssistEngineMode.gemini.displayTitle
+        case "anthropic": return AIAssistEngineMode.anthropic.displayTitle
+        default: return String(localized: "Antigravity 内置（默认）")
+        }
+    }
+
+    private func autoSecTitle(_ sec: Int) -> String {
+        if sec < 0 { return String(localized: "立即进入") }
+        if sec == 0 { return String(localized: "手动确认") }
+        return "\(sec)s"
+    }
+
+    private func disambigSecTitle(_ sec: Int) -> String {
+        if sec <= 0 { return String(localized: "手动选择") }
+        return "\(sec)s"
+    }
+
+    var body: some View {
+        Form {
+            Section(
+                header: Text(String(localized: "路由推理通道")),
+                footer: Text(String(localized: "智能新对话的后台路由默认使用 Antigravity 内置 Gemini 4 Hydrogen (High)，独立于翻译通道，可自由切换内置模型或自定义外部接口。"))
+            ) {
+                Picker(String(localized: "服务商"), selection: $engineMode) {
+                    Text(engineModeTitle("builtin")).tag("builtin")
+                    Text(engineModeTitle("next_prompt")).tag("next_prompt")
+                    Text(engineModeTitle("ai_assist")).tag("ai_assist")
+                    Text(engineModeTitle("openai")).tag("openai")
+                    Text(engineModeTitle("gemini")).tag("gemini")
+                    Text(engineModeTitle("anthropic")).tag("anthropic")
+                }
+                .disabled(settings.isDemoMode)
+
+                if engineMode == "builtin" {
+                    Picker(String(localized: "路由分配模型"), selection: $builtinModel) {
+                        ForEach(manager.smartRoutePrefs.builtinModels) { item in
+                            Text(item.recommended == true ? "\(item.name) · \(String(localized: "默认推荐"))" : item.name)
+                                .tag(item.id)
+                        }
+                    }
+                    .disabled(settings.isDemoMode)
+                }
+
+                HStack(spacing: 8) {
+                    Text(String(localized: "当前生效模型"))
+                    Spacer()
+                    Text(manager.smartRouteEngineSummaryLabel)
+                        .font(.subheadline)
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+                }
+            }
+
+            if isCustomMode {
+                Section(header: Text(String(localized: "自定义接口"))) {
+                    TextField("Base URL", text: $customBaseUrl)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .keyboardType(.URL)
+                        .font(.system(.subheadline, design: .monospaced))
+                    SecureField(
+                        manager.smartRoutePrefs.hasCustomApiKey && !manager.smartRoutePrefs.maskedApiKey.isEmpty
+                            ? "\(String(localized: "已保存: "))\(manager.smartRoutePrefs.maskedApiKey)"
+                            : "API Key",
+                        text: $customApiKey
+                    )
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .font(.system(.subheadline, design: .monospaced))
+                    TextField("Model ID", text: $customModel)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .font(.system(.subheadline, design: .monospaced))
+                }
+            }
+
+            Section(header: Text(String(localized: "交互与历史"))) {
+                Picker(String(localized: "自动进入倒计时"), selection: $autoCountdownSec) {
+                    ForEach(autoChoices, id: \.self) { sec in
+                        Text(autoSecTitle(sec)).tag(sec)
+                    }
+                }
+                .disabled(settings.isDemoMode)
+
+                Picker(String(localized: "候选确认倒计时"), selection: $disambiguateCountdownSec) {
+                    ForEach(disambigChoices, id: \.self) { sec in
+                        Text(disambigSecTitle(sec)).tag(sec)
+                    }
+                }
+                .disabled(settings.isDemoMode)
+
+                Toggle(String(localized: "显示分配记录文件夹"), isOn: $showHistoryFolder)
+                    .disabled(settings.isDemoMode)
+
+                NavigationLink {
+                    SmartRouteHistoryListView()
+                } label: {
+                    HStack {
+                        Text(String(localized: "查看路由历史与调试明细"))
+                        Spacer()
+                        Image(systemName: "doc.text.magnifyingglass")
+                            .foregroundColor(.blue)
+                    }
+                }
+            }
+
+            Section {
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    save()
+                } label: {
+                    HStack {
+                        Spacer()
+                        if isSaving {
+                            ProgressView()
+                                .padding(.trailing, 6)
+                        }
+                        Text(String(localized: "保存配置"))
+                            .fontWeight(.semibold)
+                        Spacer()
+                    }
+                }
+                .disabled(settings.isDemoMode || isSaving)
+
+                if let banner = savedBanner {
+                    Text(banner)
+                        .font(.caption)
+                        .foregroundColor(.green)
+                }
+                if let err = manager.smartRouteSyncError, !err.isEmpty {
+                    Text(err)
+                        .font(.caption)
+                        .foregroundColor(.red)
+                }
+            }
+        }
+        .navigationTitle(String(localized: "智能对话路由"))
+        .navigationBarTitleDisplayMode(.inline)
+        .task {
+            await manager.fetchSmartRoutePrefs()
+            syncDraftFromManager()
+        }
+        .onAppear {
+            syncDraftFromManager()
+        }
+    }
+
+    private func syncDraftFromManager() {
+        let p = manager.smartRoutePrefs
+        engineMode = p.engineMode
+        builtinModel = p.builtinModel
+        customBaseUrl = p.customBaseUrl
+        customModel = p.customModel
+        autoCountdownSec = p.autoCountdownSec
+        disambiguateCountdownSec = p.disambiguateCountdownSec
+        showHistoryFolder = p.showHistoryFolder
+    }
+
+    private func save() {
+        isSaving = true
+        savedBanner = nil
+        Task {
+            let ok = await manager.updateSmartRoutePrefs(
+                engineMode: engineMode,
+                builtinModel: builtinModel,
+                customBaseUrl: customBaseUrl,
+                customModel: customModel,
+                customApiKey: customApiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : customApiKey,
+                autoCountdownSec: autoCountdownSec,
+                disambiguateCountdownSec: disambiguateCountdownSec,
+                showHistoryFolder: showHistoryFolder
+            )
+            isSaving = false
+            if ok {
+                customApiKey = ""
+                savedBanner = String(localized: "配置已保存并立即生效")
+            }
+        }
+    }
+}
+
+// MARK: - 智能新对话路由历史与原始调试日志
+
+struct SmartRouteHistoryListView: View {
+    @State private var settings = AppSettings.shared
+    @State private var items: [SmartRouteHistoryEntryItem] = []
+    @State private var isLoading: Bool = false
+    @State private var errorMsg: String? = nil
+
+    private let apiClient = APIClient()
+
+    var body: some View {
+        List {
+            if isLoading && items.isEmpty {
+                HStack {
+                    Spacer()
+                    ProgressView()
+                    Spacer()
+                }
+            } else if let err = errorMsg {
+                Text(err)
+                    .font(.footnote)
+                    .foregroundColor(.red)
+            } else if items.isEmpty {
+                Text(String(localized: "暂无路由历史记录"))
+                    .font(.subheadline)
+                    .foregroundColor(.secondary)
+            } else {
+                ForEach(items) { item in
+                    NavigationLink {
+                        SmartRouteHistoryDetailView(summary: item)
+                    } label: {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(item.prompt.replacingOccurrences(of: "\n", with: " ").trimmingCharacters(in: .whitespacesAndNewlines))
+                                .font(.subheadline.weight(.medium))
+                                .lineLimit(2)
+                            HStack(spacing: 6) {
+                                if let dest = item.chosenWorkspaceName ?? item.candidates?.first?.workspaceName, !dest.isEmpty {
+                                    Text(dest)
+                                        .font(.caption)
+                                        .foregroundColor(.blue)
+                                        .lineLimit(1)
+                                }
+                                if let eng = item.engine, !eng.isEmpty {
+                                    Text("· \(eng)")
+                                        .font(.caption2)
+                                        .foregroundColor(.secondary)
+                                        .lineLimit(1)
+                                }
+                                if let ms = item.elapsedMs, ms > 0 {
+                                    Text(String(format: "· %.1fs", Double(ms) / 1000.0))
+                                        .font(.caption2)
+                                        .foregroundColor(.secondary)
+                                }
+                            }
+                        }
+                        .padding(.vertical, 2)
+                    }
+                }
+            }
+        }
+        .navigationTitle(String(localized: "路由历史与调试"))
+        .navigationBarTitleDisplayMode(.inline)
+        .refreshable {
+            await load()
+        }
+        .task {
+            await load()
+        }
+    }
+
+    @MainActor
+    private func load() async {
+        guard let baseURL = settings.serverURL else { return }
+        isLoading = true
+        errorMsg = nil
+        defer { isLoading = false }
+        do {
+            items = try await apiClient.fetchSmartRouteHistory(limit: 40, baseURL: baseURL)
+        } catch {
+            errorMsg = error.localizedDescription
+        }
+    }
+}
+
+struct SmartRouteHistoryDetailView: View {
+    let summary: SmartRouteHistoryEntryItem
+
+    @State private var settings = AppSettings.shared
+    @State private var entry: SmartRouteHistoryEntryItem
+    @State private var isLoadingFull: Bool = false
+    @State private var copiedLabel: String? = nil
+
+    private let apiClient = APIClient()
+
+    init(summary: SmartRouteHistoryEntryItem) {
+        self.summary = summary
+        _entry = State(initialValue: summary)
+    }
+
+    private func dotColor(_ status: String?) -> Color {
+        switch status {
+        case "error": return .red
+        case "warn": return .orange
+        case "fallback": return .blue
+        default: return .green
+        }
+    }
+
+    private func copy(_ text: String, tag: String) {
+        guard !text.isEmpty else { return }
+        UIPasteboard.general.string = text
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        copiedLabel = tag
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 1_400_000_000)
+            if copiedLabel == tag { copiedLabel = nil }
+        }
+    }
+
+    private func debugJSONText() -> String {
+        let enc = JSONEncoder()
+        enc.outputFormatting = [.prettyPrinted, .sortedKeys]
+        if let data = try? enc.encode(entry), let s = String(data: data, encoding: .utf8) {
+            return s
+        }
+        return ""
+    }
+
+    var body: some View {
+        List {
+            Section(header: Text(String(localized: "用户输入"))) {
+                Text(entry.prompt)
+                    .font(.body)
+                    .textSelection(.enabled)
+                if let atts = entry.attachments, !atts.isEmpty {
+                    Text(atts.joined(separator: ", "))
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+            }
+
+            if let steps = entry.debugTrace?.steps, !steps.isEmpty {
+                Section(header: Text(String(localized: "分析与决策流水线"))) {
+                    ForEach(Array(steps.enumerated()), id: \.offset) { _, st in
+                        HStack(alignment: .top, spacing: 8) {
+                            Circle()
+                                .fill(dotColor(st.status))
+                                .frame(width: 8, height: 8)
+                                .padding(.top, 5)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(st.title)
+                                    .font(.subheadline.weight(.medium))
+                                if let d = st.detail, !d.isEmpty {
+                                    Text(d)
+                                        .font(.caption.monospaced())
+                                        .foregroundColor(.secondary)
+                                        .textSelection(.enabled)
+                                }
+                            }
+                        }
+                    }
+                    if let err = entry.debugTrace?.llmError, !err.isEmpty {
+                        Text(err)
+                            .font(.caption.monospaced())
+                            .foregroundColor(.red)
+                            .textSelection(.enabled)
+                    }
+                }
+            }
+
+            if let dropped = entry.debugTrace?.droppedCandidates, !dropped.isEmpty {
+                Section(header: Text(String(localized: "反幻觉校验拦截项"))) {
+                    ForEach(Array(dropped.enumerated()), id: \.offset) { _, d in
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("[\(d.action ?? "?")] pid=\(d.projectId ?? "-") cid=\(d.targetCascadeId ?? "-")")
+                                .font(.caption.monospaced())
+                            Text(d.dropReason)
+                                .font(.caption)
+                                .foregroundColor(.red)
+                        }
+                    }
+                }
+            }
+
+            if let cands = entry.candidates, !cands.isEmpty {
+                Section(header: Text(String(localized: "候选评估"))) {
+                    ForEach(Array(cands.enumerated()), id: \.offset) { idx, c in
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack {
+                                Text("#\(idx + 1) · \(c.action)")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundColor(.blue)
+                                Spacer()
+                                Text("\(c.confidencePercent)%")
+                                    .font(.caption.monospacedDigit().weight(.semibold))
+                            }
+                            Text(c.isContinue ? (c.targetTitle ?? c.workspaceName) : c.workspaceName)
+                                .font(.subheadline.weight(.medium))
+                            if let reason = c.reason, !reason.isEmpty {
+                                Text(reason)
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                            }
+                        }
+                        .padding(.vertical, 2)
+                    }
+                }
+            }
+
+            if let sl = entry.debugTrace?.shortlist, !sl.isEmpty {
+                Section {
+                    DisclosureGroup("\(String(localized: "阶段一召回精筛对话")) (\(sl.count)/\(entry.debugTrace?.indexedConvPool ?? entry.conversationCount ?? sl.count))") {
+                        ForEach(sl) { it in
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack {
+                                    Text("[\(it.source ?? "recent")]")
+                                        .font(.caption2.monospaced().weight(.semibold))
+                                        .foregroundColor(.blue)
+                                    Text(it.title)
+                                        .font(.caption)
+                                        .lineLimit(1)
+                                }
+                                Text("\(it.workspaceName ?? "") · \(it.age ?? "") · \(String(it.cascadeId.prefix(8)))")
+                                    .font(.caption2.monospaced())
+                                    .foregroundColor(.secondary)
+                            }
+                        }
+                    }
+                }
+            }
+
+            Section {
+                DisclosureGroup {
+                    if isLoadingFull && (entry.sentPrompt ?? "").isEmpty {
+                        ProgressView()
+                    } else if let sp = entry.sentPrompt, !sp.isEmpty {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Button(copiedLabel == "prompt" ? String(localized: "已复制") : String(localized: "复制")) {
+                                copy(sp, tag: "prompt")
+                            }
+                            .font(.caption.weight(.semibold))
+                            Text(sp)
+                                .font(.caption2.monospaced())
+                                .foregroundColor(.secondary)
+                                .textSelection(.enabled)
+                        }
+                    } else {
+                        Text("—")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    }
+                } label: {
+                    let ch = entry.debugTrace?.sentPromptChars ?? entry.sentPrompt?.count ?? 0
+                    Text("\(String(localized: "发送给模型的完整原始 Prompt"))\(ch > 0 ? " (\(ch))" : "")")
+                        .font(.subheadline)
+                }
+
+                if let raw = entry.rawReply, !raw.isEmpty {
+                    DisclosureGroup {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Button(copiedLabel == "reply" ? String(localized: "已复制") : String(localized: "复制")) {
+                                copy(raw, tag: "reply")
+                            }
+                            .font(.caption.weight(.semibold))
+                            Text(raw)
+                                .font(.caption2.monospaced())
+                                .foregroundColor(.secondary)
+                                .textSelection(.enabled)
+                        }
+                    } label: {
+                        Text(String(localized: "路由模型原始输出"))
+                            .font(.subheadline)
+                    }
+                }
+            }
+        }
+        .navigationTitle(String(localized: "路由历史与调试"))
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button(copiedLabel == "json" ? String(localized: "已复制") : String(localized: "复制调试 JSON")) {
+                    copy(debugJSONText(), tag: "json")
+                }
+                .font(.caption.weight(.semibold))
+            }
+        }
+        .task {
+            guard let baseURL = settings.serverURL, (entry.sentPrompt ?? "").isEmpty, entry.hasSentPrompt == true || entry.debugTrace == nil else { return }
+            isLoadingFull = true
+            defer { isLoadingFull = false }
+            if let full = try? await apiClient.fetchSmartRouteHistoryDetail(id: entry.id, baseURL: baseURL) {
+                entry = full
             }
         }
     }

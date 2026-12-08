@@ -1249,6 +1249,19 @@ public struct ConversationItem: Identifiable, Hashable, Sendable, Codable {
         return last
     }
 
+    public var decodedWorkspacePath: String? {
+        if let p = draftProject?.path, !p.isEmpty, draftProject?.isPureChat != true {
+            return p
+        }
+        guard let uri = workspaceURI?.trimmingCharacters(in: .whitespacesAndNewlines), !uri.isEmpty else {
+            return nil
+        }
+        if uri.hasPrefix("file://"), let url = URL(string: uri) {
+            return url.path(percentEncoded: false)
+        }
+        return uri.removingPercentEncoding ?? uri
+    }
+
     public var resolvedRepoBucket: GroupingBucket {
         if let repo = resolvedRepoName {
             return GroupingBucket(
@@ -1503,6 +1516,7 @@ public struct LocalDraftSession: Codable, Sendable, Identifiable, Hashable {
         let hasFiles = DraftFileStore.shared.hasFiles(for: id)
         let isRecording = AudioRecorderManager.shared.isRecording && AudioRecorderManager.shared.currentCascadeId == id
         let isPure = project.isPureChat
+        let isSmart = project.isSmartRoute
         let displayTitle: String
         if !firstLine.isEmpty {
             displayTitle = firstLine
@@ -1512,6 +1526,8 @@ public struct LocalDraftSession: Codable, Sendable, Identifiable, Hashable {
             displayTitle = isPure ? String(localized: "[图片] 新对话") : String(localized: "[图片] \(project.name)")
         } else if hasFiles {
             displayTitle = isPure ? String(localized: "[文件] 新对话") : String(localized: "[文件] \(project.name)")
+        } else if isSmart {
+            displayTitle = String(localized: "智能新建对话")
         } else {
             displayTitle = isPure ? (project.isCloud ? String(localized: "云端对话") : String(localized: "新对话")) : project.name
         }
@@ -1520,7 +1536,7 @@ public struct LocalDraftSession: Codable, Sendable, Identifiable, Hashable {
             title: displayTitle,
             status: .idle,
             stepCount: 0,
-            workspaceName: isPure ? "Chat" : project.name,
+            workspaceName: isSmart ? String(localized: "智能新建") : (isPure ? "Chat" : project.name),
             isCloud: project.isCloud,
             createdAt: createdAt,
             lastModified: updatedAt,

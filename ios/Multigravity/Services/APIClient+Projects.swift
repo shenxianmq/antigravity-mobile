@@ -383,5 +383,182 @@ extension APIClient {
         
         return cascadeId
     }
+
+    public struct HiddenWorkspaceEntry: Codable, Identifiable, Equatable, Sendable {
+        public var id: String { key }
+        public let key: String
+        public let projectId: String?
+        public let uri: String?
+        public let path: String?
+        public let name: String?
+        public let hiddenAtMs: Int64?
+
+        public var displayName: String {
+            if let name, !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return name
+            }
+            if let path, !path.isEmpty {
+                return URL(fileURLWithPath: path).lastPathComponent
+            }
+            if let uri, !uri.isEmpty {
+                return uri.split(separator: "/").last.map(String.init) ?? uri
+            }
+            return key
+        }
+    }
+
+    public struct HiddenWorkspacesResponse: Codable, Sendable {
+        public let hidden: [HiddenWorkspaceEntry]
+        public let updatedAtMs: Int64?
+    }
+
+    public struct WorkspaceVisibilityActionResponse: Codable, Sendable {
+        public let ok: Bool
+        public let key: String?
+        public let action: String?
+        public let archivedCount: Int?
+        public let deletedCount: Int?
+        public let hidden: [HiddenWorkspaceEntry]?
+        public let error: String?
+    }
+
+    public func fetchHiddenWorkspaces(baseURL: URL) async throws -> [HiddenWorkspaceEntry] {
+        let endpoint = baseURL.appendingPathComponent("gateway/projects/visibility")
+        var request = URLRequest(url: endpoint)
+        request.httpMethod = "GET"
+        request.timeoutInterval = 10
+
+        let (data, response) = try await transport.send(request: request)
+        guard let httpResp = response as? HTTPURLResponse else {
+            throw APIError.networkError("Invalid response type")
+        }
+        guard (200...299).contains(httpResp.statusCode) else {
+            throw APIError.serverError(statusCode: httpResp.statusCode, message: String(data: data, encoding: .utf8) ?? "")
+        }
+        let decoded = try JSONDecoder().decode(HiddenWorkspacesResponse.self, from: data)
+        return decoded.hidden
+    }
+
+    public func updateWorkspaceVisibility(
+        action: String,
+        key: String? = nil,
+        projectId: String? = nil,
+        uri: String? = nil,
+        path: String? = nil,
+        name: String? = nil,
+        archiveConversations: Bool = false,
+        deleteConversations: Bool = false,
+        confirmDeleteConversations: Bool = false,
+        baseURL: URL
+    ) async throws -> WorkspaceVisibilityActionResponse {
+        let endpoint = baseURL.appendingPathComponent("gateway/projects/visibility")
+        var request = URLRequest(url: endpoint)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 30
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+
+        struct Payload: Encodable {
+            let action: String
+            let key: String?
+            let projectId: String?
+            let uri: String?
+            let path: String?
+            let name: String?
+            let archiveConversations: Bool
+            let deleteConversations: Bool
+            let confirmDeleteConversations: Bool
+        }
+        request.httpBody = try JSONEncoder().encode(Payload(
+            action: action,
+            key: key,
+            projectId: projectId,
+            uri: uri,
+            path: path,
+            name: name,
+            archiveConversations: archiveConversations,
+            deleteConversations: deleteConversations,
+            confirmDeleteConversations: confirmDeleteConversations
+        ))
+
+        let (data, response) = try await transport.send(request: request)
+        guard let httpResp = response as? HTTPURLResponse else {
+            throw APIError.networkError("Invalid response type")
+        }
+        guard (200...299).contains(httpResp.statusCode) else {
+            let msg = (try? JSONDecoder().decode(WorkspaceVisibilityActionResponse.self, from: data))?.error
+                ?? String(data: data, encoding: .utf8)
+                ?? "HTTP \(httpResp.statusCode)"
+            throw APIError.serverError(statusCode: httpResp.statusCode, message: msg)
+        }
+        return try JSONDecoder().decode(WorkspaceVisibilityActionResponse.self, from: data)
+    }
+
+    public func smartRoute(
+        prompt: String,
+        attachments: [SmartRouteAttachmentHintPayload] = [],
+        lang: String? = nil,
+        baseURL: URL
+    ) async throws -> SmartRouteResponsePayload {
+        let endpoint = baseURL.appendingPathComponent("gateway/smart-route")
+        var request = URLRequest(url: endpoint)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 15
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONEncoder().encode(
+            SmartRouteRequestPayload(
+                prompt: prompt,
+                attachments: attachments.isEmpty ? nil : attachments,
+                lang: lang
+            )
+        )
+
+        let (data, response) = try await transport.send(request: request)
+        guard let httpResp = response as? HTTPURLResponse else {
+            throw APIError.networkError("Invalid response type")
+        }
+        guard (200...299).contains(httpResp.statusCode) else {
+            let msg = String(data: data, encoding: .utf8) ?? "HTTP \(httpResp.statusCode)"
+            throw APIError.serverError(statusCode: httpResp.statusCode, message: msg)
+        }
+        return try JSONDecoder().decode(SmartRouteResponsePayload.self, from: data)
+    }
+
+    public func fetchSmartRouteHistory(limit: Int = 40, baseURL: URL) async throws -> [SmartRouteHistoryEntryItem] {
+        var comps = URLComponents(url: baseURL.appendingPathComponent("gateway/smart-route/history"), resolvingAgainstBaseURL: false)
+        comps?.queryItems = [URLQueryItem(name: "limit", value: String(limit))]
+        guard let endpoint = comps?.url else { throw APIError.invalidURL }
+        var request = URLRequest(url: endpoint)
+        request.httpMethod = "GET"
+        request.timeoutInterval = 15
+        let (data, response) = try await transport.send(request: request)
+        guard let httpResp = response as? HTTPURLResponse, (200...299).contains(httpResp.statusCode) else {
+            throw APIError.serverError(statusCode: (response as? HTTPURLResponse)?.statusCode ?? 0, message: "Failed to load routing history")
+        }
+        return try JSONDecoder().decode(SmartRouteHistoryListResponse.self, from: data).items ?? []
+    }
+
+    public func fetchSmartRouteHistoryDetail(id: String, baseURL: URL) async throws -> SmartRouteHistoryEntryItem? {
+        var comps = URLComponents(url: baseURL.appendingPathComponent("gateway/smart-route/history"), resolvingAgainstBaseURL: false)
+        comps?.queryItems = [URLQueryItem(name: "id", value: id)]
+        guard let endpoint = comps?.url else { throw APIError.invalidURL }
+        var request = URLRequest(url: endpoint)
+        request.httpMethod = "GET"
+        request.timeoutInterval = 15
+        let (data, response) = try await transport.send(request: request)
+        guard let httpResp = response as? HTTPURLResponse, (200...299).contains(httpResp.statusCode) else {
+            throw APIError.serverError(statusCode: (response as? HTTPURLResponse)?.statusCode ?? 0, message: "Failed to load routing history detail")
+        }
+        return try JSONDecoder().decode(SmartRouteHistoryDetailResponse.self, from: data).item
+    }
+
+    public func recordSmartRouteHistoryOutcome(_ payload: SmartRouteHistoryOutcomePayload, baseURL: URL) async {
+        let endpoint = baseURL.appendingPathComponent("gateway/smart-route/history")
+        var request = URLRequest(url: endpoint)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 10
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try? JSONEncoder().encode(payload)
+        _ = try? await transport.send(request: request)
+    }
     
 }

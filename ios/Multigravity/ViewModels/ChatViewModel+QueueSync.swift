@@ -507,7 +507,8 @@ extension ChatViewModel {
         slashCommands: [String] = [],
         slashOptions: [SlashCommandOption]? = nil,
         contextItems: [ContextMentionItem]? = nil,
-        clearsDraft: Bool = false
+        clearsDraft: Bool = false,
+        overrideClientMessageId: String? = nil
     ) async -> Bool {
         guard !isSending else { return false }
         let isDraftSend = clearsDraft || customText == nil
@@ -805,7 +806,7 @@ extension ChatViewModel {
         
         // Optimistic update with unique client message id
         let targetDraftKey = self.draftKey
-        let clientMessageId = UUID().uuidString
+        let clientMessageId = (overrideClientMessageId?.isEmpty == false) ? overrideClientMessageId! : UUID().uuidString
         let optId = "optimistic-\(clientMessageId)"
         let optSlashMentions: [SlashCommandMention]? = {
             guard hasSlash else { return nil }

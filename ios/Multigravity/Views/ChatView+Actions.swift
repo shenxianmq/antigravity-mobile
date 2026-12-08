@@ -99,6 +99,16 @@ extension ChatView {
             }
         }
         scrollHUD.enterFollowingBottom(clearEntrySettle: true)
+        if viewModel.isSmartRouteDraft {
+            viewModel.beginSmartRouteTriage(
+                text: text,
+                images: images,
+                files: files,
+                slashes: slashes,
+                contextItems: contextItems
+            )
+            return
+        }
         viewModel.armPostSendStopGuard(duration: 0.65)
         viewModel.clearCurrentDraftForSubmission()
         Task {

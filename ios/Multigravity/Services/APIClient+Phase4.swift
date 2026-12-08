@@ -435,6 +435,36 @@ extension APIClient {
         )
     }
 
+    public func fetchConversationWorkspaceOverrides(baseURL: URL) async throws -> [String: ConversationWorkspaceOverrideEntry] {
+        let resp: MoveCascadeOverridesResponse = try await p4Get(
+            pathAndQuery: "gateway/cascade/move",
+            baseURL: baseURL,
+            timeout: 10
+        )
+        return resp.overrides ?? [:]
+    }
+
+    public func moveConversations(
+        cascadeIds: [String],
+        projectId: String,
+        reset: Bool = false,
+        baseURL: URL
+    ) async throws -> MoveCascadeResponse {
+        var payload: [String: JSONValue] = [
+            "cascadeIds": .array(cascadeIds.map { .string($0) }),
+            "reset": .bool(reset)
+        ]
+        if !reset {
+            payload["projectId"] = .string(projectId)
+        }
+        return try await p4PostJSON(
+            path: "gateway/cascade/move",
+            payload: payload,
+            baseURL: baseURL,
+            timeout: 15
+        )
+    }
+
     // MARK: - 8. Antigravity 2.39.0 Personal Gemini API Key & Remote Tools
 
     public func fetchGeminiApiKeyStatus(baseURL: URL) async throws -> GeminiApiKeyStatusResponse {

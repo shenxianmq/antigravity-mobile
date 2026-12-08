@@ -694,6 +694,55 @@ extension APIClient {
         )
     }
 
+    // MARK: - 多中继节点管理 (/gateway/relays)
+
+    /// 读取网关所有中继节点（含保留的官方中继与用户自定义节点）。
+    public func fetchRelayNodes(baseURL: URL) async throws -> RelaysSnapshotResponse {
+        try await gatewayJSONRequest(
+            method: "GET",
+            path: "gateway/relays",
+            baseURL: baseURL,
+            failurePrefix: String(localized: "获取中继节点列表失败")
+        )
+    }
+
+    /// 新增自定义中继节点（支持纯公网入口 URL 或完整 mgy-relay 控制端+Token）。
+    public func addRelayNode(payload: RelayNodeUpsertPayload, baseURL: URL) async throws -> RelaysSnapshotResponse {
+        let body = try JSONEncoder().encode(payload)
+        return try await gatewayJSONRequest(
+            method: "POST",
+            path: "gateway/relays",
+            bodyData: body,
+            baseURL: baseURL,
+            failurePrefix: String(localized: "添加中继节点失败")
+        )
+    }
+
+    /// 更新中继节点（修改配置或快速启用/禁用，包括内置官方中继热开关）。
+    public func updateRelayNode(payload: RelayNodeUpsertPayload, baseURL: URL) async throws -> RelaysSnapshotResponse {
+        let body = try JSONEncoder().encode(payload)
+        return try await gatewayJSONRequest(
+            method: "PUT",
+            path: "gateway/relays",
+            bodyData: body,
+            baseURL: baseURL,
+            failurePrefix: String(localized: "更新中继节点失败")
+        )
+    }
+
+    /// 删除自定义中继节点（官方保留节点不可删除）。
+    public func deleteRelayNode(id: String, baseURL: URL) async throws -> RelaysSnapshotResponse {
+        struct DeleteBody: Encodable { let id: String }
+        let body = try JSONEncoder().encode(DeleteBody(id: id))
+        return try await gatewayJSONRequest(
+            method: "DELETE",
+            path: "gateway/relays",
+            bodyData: body,
+            baseURL: baseURL,
+            failurePrefix: String(localized: "删除中继节点失败")
+        )
+    }
+
     // MARK: - Roaming UI Preferences (/gateway/ui-preferences)
 
     public struct RoamingUIPreferences: Codable, Sendable, Equatable {

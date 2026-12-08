@@ -191,6 +191,8 @@ public struct GatewayProfile: Codable, Identifiable, Equatable, Sendable {
     public var relayServerURL: String?
     public var customServerURL: String?
     public var activeServerURL: String?
+    public var relayNodes: [RelayNodeItem]
+    public var pinnedRelayNodeId: String?
     public var e2eeRequiredHosts: [String]
     public var cachedPermissionPreset: String
     public var workspaceNotes: [String: String]
@@ -210,6 +212,8 @@ public struct GatewayProfile: Codable, Identifiable, Equatable, Sendable {
         relayServerURL: String? = nil,
         customServerURL: String? = nil,
         activeServerURL: String? = nil,
+        relayNodes: [RelayNodeItem] = [],
+        pinnedRelayNodeId: String? = nil,
         e2eeRequiredHosts: [String] = [],
         cachedPermissionPreset: String = "strict",
         workspaceNotes: [String: String] = [:],
@@ -228,11 +232,43 @@ public struct GatewayProfile: Codable, Identifiable, Equatable, Sendable {
         self.relayServerURL = relayServerURL
         self.customServerURL = customServerURL
         self.activeServerURL = activeServerURL
+        self.relayNodes = relayNodes
+        self.pinnedRelayNodeId = pinnedRelayNodeId
         self.e2eeRequiredHosts = e2eeRequiredHosts
         self.cachedPermissionPreset = cachedPermissionPreset
         self.workspaceNotes = workspaceNotes
         self.createdAt = createdAt
         self.lastUsedAt = lastUsedAt
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, gatewayId, storageNamespace, displayName, isCustomName, platform
+        case rawServerURL, primaryCloudURL, lanServerURL, relayServerURL, customServerURL, activeServerURL
+        case relayNodes, pinnedRelayNodeId
+        case e2eeRequiredHosts, cachedPermissionPreset, workspaceNotes, createdAt, lastUsedAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try c.decode(String.self, forKey: .id)
+        self.gatewayId = try c.decodeIfPresent(String.self, forKey: .gatewayId)
+        self.storageNamespace = try c.decodeIfPresent(String.self, forKey: .storageNamespace) ?? ""
+        self.displayName = try c.decodeIfPresent(String.self, forKey: .displayName) ?? ""
+        self.isCustomName = try c.decodeIfPresent(Bool.self, forKey: .isCustomName) ?? false
+        self.platform = try c.decodeIfPresent(String.self, forKey: .platform)
+        self.rawServerURL = try c.decodeIfPresent(String.self, forKey: .rawServerURL) ?? ""
+        self.primaryCloudURL = try c.decodeIfPresent(String.self, forKey: .primaryCloudURL)
+        self.lanServerURL = try c.decodeIfPresent(String.self, forKey: .lanServerURL)
+        self.relayServerURL = try c.decodeIfPresent(String.self, forKey: .relayServerURL)
+        self.customServerURL = try c.decodeIfPresent(String.self, forKey: .customServerURL)
+        self.activeServerURL = try c.decodeIfPresent(String.self, forKey: .activeServerURL)
+        self.relayNodes = try c.decodeIfPresent([RelayNodeItem].self, forKey: .relayNodes) ?? []
+        self.pinnedRelayNodeId = try c.decodeIfPresent(String.self, forKey: .pinnedRelayNodeId)
+        self.e2eeRequiredHosts = try c.decodeIfPresent([String].self, forKey: .e2eeRequiredHosts) ?? []
+        self.cachedPermissionPreset = try c.decodeIfPresent(String.self, forKey: .cachedPermissionPreset) ?? "strict"
+        self.workspaceNotes = try c.decodeIfPresent([String: String].self, forKey: .workspaceNotes) ?? [:]
+        self.createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
+        self.lastUsedAt = try c.decodeIfPresent(Date.self, forKey: .lastUsedAt) ?? Date()
     }
 
     public var platformIconName: String {
@@ -270,9 +306,18 @@ public struct GatewayProfile: Codable, Identifiable, Equatable, Sendable {
     }
 
     public func candidateURLs(isCellular: Bool, allowVpnLan: Bool = false) -> [URL] {
+        var enabledRelays: [String?] = []
+        if let pinId = pinnedRelayNodeId,
+           let pinned = relayNodes.first(where: { $0.id == pinId && $0.enabled }),
+           !pinned.publicUrl.isEmpty {
+            enabledRelays.append(pinned.publicUrl)
+        }
+        for node in relayNodes where node.enabled && !node.publicUrl.isEmpty {
+            enabledRelays.append(node.publicUrl)
+        }
         let rawList: [String?] = isCellular
-            ? [activeServerURL, customServerURL, lanServerURL, primaryCloudURL, relayServerURL, rawServerURL]
-            : [lanServerURL, activeServerURL, customServerURL, primaryCloudURL, relayServerURL, rawServerURL]
+            ? [activeServerURL, customServerURL, lanServerURL] + enabledRelays + [primaryCloudURL, relayServerURL, rawServerURL]
+            : [lanServerURL, activeServerURL, customServerURL] + enabledRelays + [primaryCloudURL, relayServerURL, rawServerURL]
         var primaryOut: [URL] = []
         var deferredLanOut: [URL] = []
         var seen = Set<String>()
@@ -311,6 +356,7 @@ public nonisolated struct GatewayRequestContext: Sendable {
     public let lanURL: URL?
     public let customURL: URL?
     public let cloudURL: URL?
+    public let extraRelayURLs: [URL]
     public let activeURL: URL?
 
     public var isE2EEReady: Bool {
@@ -342,8 +388,8 @@ public nonisolated struct GatewayRequestContext: Sendable {
 
     public func candidateURLs(isCellular: Bool, allowVpnLan: Bool = false) -> [URL] {
         let ordered: [URL?] = isCellular
-            ? [activeURL, customURL, lanURL, cloudURL]
-            : [lanURL, activeURL, customURL, cloudURL]
+            ? ([activeURL, customURL, lanURL] + extraRelayURLs.map { Optional($0) } + [cloudURL])
+            : ([lanURL, activeURL, customURL] + extraRelayURLs.map { Optional($0) } + [cloudURL])
         var primaryOut: [URL] = []
         var deferredLanOut: [URL] = []
         var seen = Set<String>()
@@ -614,6 +660,16 @@ public final class GatewayProfileStore {
             let clean = NetworkTransport.extractHost(from: h)
             if !clean.isEmpty { hosts.insert(clean) }
         }
+        var extraRelays: [URL] = []
+        for node in p.relayNodes where node.enabled {
+            if let norm = node.normalizedURLString, let u = URL(string: norm) {
+                extraRelays.append(u)
+                if (node.isOfficial || node.isByoRelay), let h = u.host {
+                    let clean = NetworkTransport.extractHost(from: h)
+                    if !clean.isEmpty { hosts.insert(clean) }
+                }
+            }
+        }
         return GatewayRequestContext(
             profileId: p.id,
             gatewayId: p.gatewayId,
@@ -625,6 +681,7 @@ public final class GatewayProfileStore {
             lanURL: p.lanServerURL.flatMap { AppSettings.normalize(raw: $0) },
             customURL: p.customServerURL.flatMap { AppSettings.normalize(raw: $0) },
             cloudURL: (p.primaryCloudURL ?? p.relayServerURL).flatMap { AppSettings.normalize(raw: $0) },
+            extraRelayURLs: extraRelays,
             activeURL: (p.activeServerURL ?? (p.rawServerURL.isEmpty ? nil : p.rawServerURL)).flatMap { AppSettings.normalize(raw: $0) }
         )
     }
@@ -780,6 +837,8 @@ public final class GatewayProfileStore {
         p.relayServerURL = settings.relayServerURL
         p.customServerURL = settings.customServerURL
         p.activeServerURL = settings.activeServerURL
+        p.relayNodes = settings.relayNodes
+        p.pinnedRelayNodeId = settings.pinnedRelayNodeId
         p.platform = settings.gatewayPlatform
         p.workspaceNotes = settings.workspaceNotes
         p.cachedPermissionPreset = settings.cachedPermissionPreset

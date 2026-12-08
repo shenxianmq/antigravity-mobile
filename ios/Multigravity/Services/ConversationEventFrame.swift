@@ -33,13 +33,16 @@ struct ConversationEventFrame: Equatable {
     var orderRev: Int64? = nil
     var uiPrefsRev: Int64? = nil
     var draftsRev: Int64? = nil
+    var projectsRev: Int64? = nil
+    var smartRoutePrefsRev: Int64? = nil
     var accountEpoch: Int64? = nil
 
     /// True for frames that prove the gateway is alive (every frame type does).
     var isHeartbeat: Bool {
         type == "hello" || type == "beat" || type == "changed" || type == "summaries_delta"
             || type == "drafts_changed" || type == "ui_preferences_changed"
-            || type == "conversation_order_changed" || type == "account_switched"
+            || type == "conversation_order_changed" || type == "projects_changed"
+            || type == "smart_route_prefs_changed" || type == "account_switched"
             || type == "quota_changed"
     }
 
@@ -84,6 +87,8 @@ struct ConversationEventFrame: Equatable {
         let orderRev = (obj["orderRev"] as? NSNumber)?.int64Value
         let uiPrefsRev = (obj["uiPrefsRev"] as? NSNumber)?.int64Value
         let draftsRev = (obj["draftsRev"] as? NSNumber)?.int64Value
+        let projectsRev = (obj["projectsRev"] as? NSNumber)?.int64Value
+        let smartRoutePrefsRev = (obj["smartRoutePrefsRev"] as? NSNumber)?.int64Value
         let accountEpoch = (obj["accountEpoch"] as? NSNumber)?.int64Value
         return ConversationEventFrame(
             type: type,
@@ -97,6 +102,8 @@ struct ConversationEventFrame: Equatable {
             orderRev: orderRev,
             uiPrefsRev: uiPrefsRev,
             draftsRev: draftsRev,
+            projectsRev: projectsRev,
+            smartRoutePrefsRev: smartRoutePrefsRev,
             accountEpoch: accountEpoch
         )
     }

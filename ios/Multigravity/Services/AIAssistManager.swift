@@ -286,6 +286,116 @@ public struct AIAssistEngineProfile: Codable, Equatable, Sendable {
     }
 }
 
+public struct SmartRouteBuiltinModelOption: Codable, Equatable, Identifiable, Sendable {
+    public let id: String
+    public let name: String
+    public let provider: String?
+    public let recommended: Bool?
+
+    public init(id: String, name: String, provider: String? = nil, recommended: Bool? = nil) {
+        self.id = id
+        self.name = name
+        self.provider = provider
+        self.recommended = recommended
+    }
+}
+
+public struct SmartRoutePrefsPayload: Codable, Equatable, Sendable {
+    public var showHistoryFolder: Bool
+    public var autoCountdownSec: Int
+    public var disambiguateCountdownSec: Int
+    public var engineMode: String
+    public var builtinModel: String
+    public var customBaseUrl: String
+    public var customModel: String
+    public var hasCustomApiKey: Bool
+    public var maskedApiKey: String
+    public var resolvedEngineLabel: String
+    public var resolvedModelId: String
+    public var resolvedModelName: String
+    public var builtinModels: [SmartRouteBuiltinModelOption]
+
+    public static let defaultBuiltinModelId = "gemini-4-hydrogen-high"
+    public static let defaultBuiltinModelName = "Gemini 4 Hydrogen (High)"
+
+    public static let defaultValue = SmartRoutePrefsPayload(
+        showHistoryFolder: false,
+        autoCountdownSec: 2,
+        disambiguateCountdownSec: 5,
+        engineMode: "builtin",
+        builtinModel: defaultBuiltinModelId,
+        customBaseUrl: "",
+        customModel: "",
+        hasCustomApiKey: false,
+        maskedApiKey: "",
+        resolvedEngineLabel: defaultBuiltinModelName,
+        resolvedModelId: defaultBuiltinModelId,
+        resolvedModelName: defaultBuiltinModelName,
+        builtinModels: [SmartRouteBuiltinModelOption(id: defaultBuiltinModelId, name: defaultBuiltinModelName, provider: "gemini", recommended: true)]
+    )
+
+    public init(
+        showHistoryFolder: Bool = false,
+        autoCountdownSec: Int = 2,
+        disambiguateCountdownSec: Int = 5,
+        engineMode: String = "builtin",
+        builtinModel: String = defaultBuiltinModelId,
+        customBaseUrl: String = "",
+        customModel: String = "",
+        hasCustomApiKey: Bool = false,
+        maskedApiKey: String = "",
+        resolvedEngineLabel: String = defaultBuiltinModelName,
+        resolvedModelId: String = defaultBuiltinModelId,
+        resolvedModelName: String = defaultBuiltinModelName,
+        builtinModels: [SmartRouteBuiltinModelOption] = []
+    ) {
+        self.showHistoryFolder = showHistoryFolder
+        self.autoCountdownSec = autoCountdownSec
+        self.disambiguateCountdownSec = disambiguateCountdownSec
+        self.engineMode = engineMode
+        self.builtinModel = builtinModel
+        self.customBaseUrl = customBaseUrl
+        self.customModel = customModel
+        self.hasCustomApiKey = hasCustomApiKey
+        self.maskedApiKey = maskedApiKey
+        self.resolvedEngineLabel = resolvedEngineLabel
+        self.resolvedModelId = resolvedModelId
+        self.resolvedModelName = resolvedModelName
+        self.builtinModels = builtinModels.isEmpty
+            ? [SmartRouteBuiltinModelOption(id: Self.defaultBuiltinModelId, name: Self.defaultBuiltinModelName, provider: "gemini", recommended: true)]
+            : builtinModels
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case showHistoryFolder, autoCountdownSec, disambiguateCountdownSec
+        case engineMode, builtinModel, customBaseUrl, customModel
+        case hasCustomApiKey, maskedApiKey
+        case resolvedEngineLabel, resolvedModelId, resolvedModelName, builtinModels
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.showHistoryFolder = try c.decodeIfPresent(Bool.self, forKey: .showHistoryFolder) ?? false
+        self.autoCountdownSec = try c.decodeIfPresent(Int.self, forKey: .autoCountdownSec) ?? 2
+        self.disambiguateCountdownSec = try c.decodeIfPresent(Int.self, forKey: .disambiguateCountdownSec) ?? 5
+        let rawMode = (try c.decodeIfPresent(String.self, forKey: .engineMode) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        self.engineMode = rawMode.isEmpty ? "builtin" : rawMode
+        let rawBuiltin = (try c.decodeIfPresent(String.self, forKey: .builtinModel) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        self.builtinModel = rawBuiltin.isEmpty ? Self.defaultBuiltinModelId : rawBuiltin
+        self.customBaseUrl = try c.decodeIfPresent(String.self, forKey: .customBaseUrl) ?? ""
+        self.customModel = try c.decodeIfPresent(String.self, forKey: .customModel) ?? ""
+        self.hasCustomApiKey = try c.decodeIfPresent(Bool.self, forKey: .hasCustomApiKey) ?? false
+        self.maskedApiKey = try c.decodeIfPresent(String.self, forKey: .maskedApiKey) ?? ""
+        self.resolvedModelId = try c.decodeIfPresent(String.self, forKey: .resolvedModelId) ?? self.builtinModel
+        self.resolvedModelName = try c.decodeIfPresent(String.self, forKey: .resolvedModelName) ?? Self.defaultBuiltinModelName
+        self.resolvedEngineLabel = try c.decodeIfPresent(String.self, forKey: .resolvedEngineLabel) ?? self.resolvedModelName
+        let decodedModels = try c.decodeIfPresent([SmartRouteBuiltinModelOption].self, forKey: .builtinModels) ?? []
+        self.builtinModels = decodedModels.isEmpty
+            ? [SmartRouteBuiltinModelOption(id: Self.defaultBuiltinModelId, name: Self.defaultBuiltinModelName, provider: "gemini", recommended: true)]
+            : decodedModels
+    }
+}
+
 public struct AIAssistStatusPayload: Codable, Equatable, Sendable {
     public let prefs: AIAssistPrefsPayload
     public let modelId: String?
@@ -548,6 +658,8 @@ public final class AIAssistManager {
     public static let shared = AIAssistManager()
 
     public private(set) var prefs: AIAssistPrefsPayload = .defaultValue
+    public private(set) var smartRoutePrefs: SmartRoutePrefsPayload = .defaultValue
+    public private(set) var smartRouteSyncError: String? = nil
     public private(set) var modelName: String = "Gemini 3.8 Flash"
     public private(set) var nextPromptModelName: String = "Gemini 3.8 Flash"
     public private(set) var resolvedLangName: String = ""
@@ -720,6 +832,18 @@ public final class AIAssistManager {
         return String(localized: "未配置 API")
     }
 
+    public var smartRouteEngineSummaryLabel: String {
+        let mode = smartRoutePrefs.engineMode.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if mode == "next_prompt" {
+            return String(localized: "跟随提示词建议通道")
+        }
+        if mode == "ai_assist" {
+            return String(localized: "跟随翻译通道")
+        }
+        let lbl = smartRoutePrefs.resolvedEngineLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+        return lbl.isEmpty ? SmartRoutePrefsPayload.defaultBuiltinModelName : lbl
+    }
+
     /// Minimal compatibility fallback when paired with an older gateway that does not yet dispatch `providers`.
     private static func fallbackProviderSpec(for mode: AIAssistEngineMode) -> AIAssistProviderSpec {
         AIAssistProviderSpec(
@@ -777,6 +901,8 @@ public final class AIAssistManager {
 
     public func resetForGatewaySwitch() {
         prefs = .defaultValue
+        smartRoutePrefs = .defaultValue
+        smartRouteSyncError = nil
         resolvedLangName = ""
         isAvailable = true
         isNextPromptAvailable = true
@@ -1927,6 +2053,75 @@ public final class AIAssistManager {
         } catch {
             self.prefs = previous
             self.syncError = String(localized: "同步失败，请检查网关连接")
+        }
+    }
+
+    public func fetchSmartRoutePrefs() async {
+        guard let req = makeRequest(path: "gateway/smart-route/prefs", method: "GET", timeout: 8.0) else { return }
+        do {
+            let (data, resp) = try await NetworkTransport.shared.send(request: req)
+            if let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode),
+               let decoded = try? JSONDecoder().decode(SmartRoutePrefsPayload.self, from: data) {
+                self.smartRoutePrefs = decoded
+                self.smartRouteSyncError = nil
+            }
+        } catch {
+            // Keep existing cached prefs silently when offline.
+        }
+    }
+
+    @discardableResult
+    public func updateSmartRoutePrefs(
+        engineMode: String,
+        builtinModel: String,
+        customBaseUrl: String,
+        customModel: String,
+        customApiKey: String?,
+        autoCountdownSec: Int,
+        disambiguateCountdownSec: Int,
+        showHistoryFolder: Bool
+    ) async -> Bool {
+        self.smartRouteSyncError = nil
+        guard var req = makeRequest(path: "gateway/smart-route/prefs", method: "POST", timeout: 10.0) else {
+            self.smartRouteSyncError = String(localized: "未连接网关")
+            return false
+        }
+        var body: [String: Any] = [
+            "engineMode": engineMode,
+            "builtinModel": builtinModel,
+            "autoCountdownSec": autoCountdownSec,
+            "disambiguateCountdownSec": disambiguateCountdownSec,
+            "showHistoryFolder": showHistoryFolder
+        ]
+        if engineMode == "openai" || engineMode == "gemini" || engineMode == "anthropic" {
+            body["customBaseUrl"] = customBaseUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+            body["customModel"] = customModel.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let k = customApiKey, !k.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                body["customApiKey"] = k.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        }
+        guard let payload = try? JSONSerialization.data(withJSONObject: body) else { return false }
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = payload
+        do {
+            let (respData, resp) = try await NetworkTransport.shared.send(request: req)
+            if let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode),
+               let decoded = try? JSONDecoder().decode(SmartRoutePrefsPayload.self, from: respData) {
+                self.smartRoutePrefs = decoded
+                self.smartRouteSyncError = nil
+                return true
+            }
+            struct ErrorBody: Decodable { let error: String? }
+            if let parsed = try? JSONDecoder().decode(ErrorBody.self, from: respData),
+               let msg = parsed.error, !msg.isEmpty {
+                self.smartRouteSyncError = msg
+            } else {
+                self.smartRouteSyncError = String(localized: "同步失败，请稍后重试")
+            }
+            return false
+        } catch {
+            self.smartRouteSyncError = String(localized: "同步失败，请检查网关连接")
+            return false
         }
     }
 }
