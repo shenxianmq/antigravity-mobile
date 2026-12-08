@@ -229,6 +229,30 @@ public final class ConversationListViewModel {
     /// True during the brief window after unarchiving the last archived item while its row
     /// finishes sliding out before exiting the `.archived` filter, preventing the empty-state flash.
     public var isAutoExitingArchive: Bool = false
+    public var hiddenWorkspaces: [APIClient.HiddenWorkspaceEntry] = [] {
+        didSet { hiddenWorkspacesRevision &+= 1 }
+    }
+    @ObservationIgnored private var hiddenWorkspacesRevision: UInt64 = 0
+
+    public func isHiddenWorkspace(_ item: ConversationItem) -> Bool {
+        guard !hiddenWorkspaces.isEmpty, !item.isPureChat else { return false }
+        let folderKey = item.manualFolderID
+        let pidKey = item.projectID.flatMap { $0.isEmpty ? nil : "project:\($0)" }
+        let decodedPath = item.decodedWorkspacePath?.trimmingCharacters(in: CharacterSet(charactersIn: "/")).lowercased()
+        let rawURI = item.workspaceURI?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        for entry in hiddenWorkspaces {
+            if entry.key == folderKey { return true }
+            if let pidKey, entry.key == pidKey { return true }
+            if let pid = entry.projectId, !pid.isEmpty, item.projectID == pid { return true }
+            if let rawURI, !rawURI.isEmpty, let eURI = entry.uri?.lowercased(), eURI == rawURI { return true }
+            if let decodedPath, !decodedPath.isEmpty,
+               let ePath = entry.path?.trimmingCharacters(in: CharacterSet(charactersIn: "/")).lowercased(),
+               !ePath.isEmpty, ePath == decodedPath {
+                return true
+            }
+        }
+        return false
+    }
     public var isLoading: Bool = false
     /// True while fetching live list updates on top of already-rendered cached conversations.
     public var isSyncingLive: Bool = false
@@ -473,6 +497,7 @@ public final class ConversationListViewModel {
         let serverArchivedCount: Int?
         let deleteTombstoneRevision: UInt64
         let deletedTombstonesRevision: UInt64
+        let hiddenWorkspacesRevision: UInt64
     }
 
     @ObservationIgnored private var _cachedBaseVisibility: (key: BaseVisibilityCacheKey, visible: [ConversationItem], archived: [ConversationItem])? = nil
@@ -483,13 +508,15 @@ public final class ConversationListViewModel {
         let _ = archivedPageItems.count
         let _ = pendingDeleteCascadeIDs.count
         let _ = recentlyDeletedIDs.count
+        let _ = hiddenWorkspaces.count
         let archivedServerCount = serverArchivedCount
         let key = BaseVisibilityCacheKey(
             conversationsRevision: conversationsRevision,
             archivedItemsRevision: archivedItemsRevision,
             serverArchivedCount: archivedServerCount,
             deleteTombstoneRevision: deleteTombstoneRevision,
-            deletedTombstonesRevision: cacheManager.deletedTombstonesRevision
+            deletedTombstonesRevision: cacheManager.deletedTombstonesRevision,
+            hiddenWorkspacesRevision: hiddenWorkspacesRevision
         )
         if let cached = _cachedBaseVisibility, cached.key == key {
             return (cached.visible, cached.archived)
@@ -512,7 +539,7 @@ public final class ConversationListViewModel {
                 if archivedServerCount == nil {
                     localArchived.append(item)
                 }
-            } else {
+            } else if !isHiddenWorkspace(item) {
                 visible.append(item)
             }
         }
@@ -2859,6 +2886,15 @@ public final class ConversationListViewModel {
             guard let self, let url = self.settings.serverURL else { return }
             Task { await self.syncConversationOrderPrefsFromGateway(baseURL: url) }
         }
+        eventsClient.onProjectsChange = { [weak self] in
+            guard let self, let url = self.settings.serverURL else { return }
+            Task { @MainActor in
+                await ProjectCacheManager.shared.fetchAndCacheProjects(baseURL: url)
+                await self.fetchHiddenWorkspaces(baseURL: url)
+                self.conversationsListETag = nil
+                await self.fetchConversations(isBackgroundPoll: true)
+            }
+        }
         eventsClient.onConnectionStateChange = { [weak self] _ in
             guard let self, self.pollTask != nil else { return }
             self.restartPollLoop()
@@ -2898,6 +2934,7 @@ public final class ConversationListViewModel {
         eventsClient.onNeedRouteProbe = nil
         eventsClient.onUIPreferencesChange = nil
         eventsClient.onConversationOrderChange = nil
+        eventsClient.onProjectsChange = nil
         eventsClient.onSummariesDelta = nil
         eventsClient.onAccountSwitched = nil
         eventsClient.onQuotaChanged = nil
@@ -3234,6 +3271,7 @@ public final class ConversationListViewModel {
         contentHits = []
         isSearchingContent = false
         selectedWorkspaceFilter = nil
+        hiddenWorkspaces = []
         expandedBranchParentIDs.removeAll()
         searchCollapsedBranchParentIDs.removeAll()
         manuallyCollapsedActionBranchParentIDs.removeAll()
@@ -3573,9 +3611,128 @@ public final class ConversationListViewModel {
             guard let self else { return }
             async let quotas: Void = self.fetchQuotas()
             async let tasks: Void = self.fetchGlobalBackgroundTasks()
+            async let hidden: Void = self.fetchHiddenWorkspaces(baseURL: baseURL)
             async let catalog: Void = ModelCatalogStore.shared.refreshIfNeeded(settings: self.settings, baseURL: baseURL)
-            _ = await (quotas, tasks, catalog)
+            _ = await (quotas, tasks, hidden, catalog)
         }
+    }
+
+    @MainActor
+    public func fetchHiddenWorkspaces(baseURL: URL? = nil) async {
+        guard settings.isPaired, !settings.isDemoMode, let url = baseURL ?? settings.serverURL else { return }
+        let startEpoch = GatewayRuntimeState.shared.epoch
+        if let list = try? await apiClient.fetchHiddenWorkspaces(baseURL: url),
+           GatewayRuntimeState.shared.epoch == startEpoch {
+            if hiddenWorkspaces != list {
+                hiddenWorkspaces = list
+            }
+        }
+    }
+
+    private func resolvedPathForSection(_ section: WorkspaceSection) -> String? {
+        if let uri = section.workspaceURI, !uri.isEmpty {
+            if uri.hasPrefix("file://"), let u = URL(string: uri) {
+                return u.path(percentEncoded: false)
+            }
+            return uri
+        }
+        let cached = ProjectCacheManager.shared.loadProjects()
+        if let pid = section.projectID, !pid.isEmpty,
+           let matched = cached.first(where: { $0.rawId == pid }) {
+            return matched.path.isEmpty ? matched.uri : matched.path
+        }
+        if let matched = cached.first(where: { !$0.isPureChat && ($0.displayName == section.title || $0.name == section.workspaceName) }) {
+            return matched.path.isEmpty ? matched.uri : matched.path
+        }
+        return nil
+    }
+
+    @MainActor
+    @discardableResult
+    public func hideWorkspace(section: WorkspaceSection, archiveConversations: Bool) async throws -> APIClient.WorkspaceVisibilityActionResponse {
+        guard !section.isPureChat, let url = settings.serverURL else {
+            return APIClient.WorkspaceVisibilityActionResponse(ok: false, key: nil, action: "hide", archivedCount: 0, deletedCount: 0, hidden: nil, error: nil)
+        }
+        let path = resolvedPathForSection(section)
+        let resp = try await apiClient.updateWorkspaceVisibility(
+            action: "hide",
+            projectId: section.projectID,
+            uri: section.workspaceURI,
+            path: path,
+            name: section.title,
+            archiveConversations: archiveConversations,
+            deleteConversations: false,
+            confirmDeleteConversations: false,
+            baseURL: url
+        )
+        if let updated = resp.hidden {
+            hiddenWorkspaces = updated
+        } else {
+            await fetchHiddenWorkspaces(baseURL: url)
+        }
+        if case .workspace(let activeName) = selectedWorkspaceFilter,
+           activeName == section.workspaceName || activeName == section.title {
+            selectedWorkspaceFilter = nil
+        }
+        await ProjectCacheManager.shared.fetchAndCacheProjects(baseURL: url)
+        conversationsListETag = nil
+        await fetchConversations(isBackgroundPoll: false)
+        return resp
+    }
+
+    @MainActor
+    @discardableResult
+    public func deleteWorkspaceConversationsOnly(section: WorkspaceSection) async throws -> APIClient.WorkspaceVisibilityActionResponse {
+        guard !section.isPureChat, let url = settings.serverURL else {
+            return APIClient.WorkspaceVisibilityActionResponse(ok: false, key: nil, action: "delete_sessions", archivedCount: 0, deletedCount: 0, hidden: nil, error: nil)
+        }
+        let path = resolvedPathForSection(section)
+        let resp = try await apiClient.updateWorkspaceVisibility(
+            action: "delete_sessions",
+            projectId: section.projectID,
+            uri: section.workspaceURI,
+            path: path,
+            name: section.title,
+            archiveConversations: false,
+            deleteConversations: true,
+            confirmDeleteConversations: true,
+            baseURL: url
+        )
+        if let updated = resp.hidden {
+            hiddenWorkspaces = updated
+        } else {
+            await fetchHiddenWorkspaces(baseURL: url)
+        }
+        if case .workspace(let activeName) = selectedWorkspaceFilter,
+           activeName == section.workspaceName || activeName == section.title {
+            selectedWorkspaceFilter = nil
+        }
+        await ProjectCacheManager.shared.fetchAndCacheProjects(baseURL: url)
+        conversationsListETag = nil
+        await fetchConversations(isBackgroundPoll: false)
+        return resp
+    }
+
+    @MainActor
+    public func unhideWorkspace(_ entry: APIClient.HiddenWorkspaceEntry) async throws {
+        guard let url = settings.serverURL else { return }
+        let resp = try await apiClient.updateWorkspaceVisibility(
+            action: "unhide",
+            key: entry.key,
+            projectId: entry.projectId,
+            uri: entry.uri,
+            path: entry.path,
+            name: entry.name,
+            baseURL: url
+        )
+        if let updated = resp.hidden {
+            hiddenWorkspaces = updated
+        } else {
+            hiddenWorkspaces.removeAll(where: { $0.key == entry.key })
+        }
+        await ProjectCacheManager.shared.fetchAndCacheProjects(baseURL: url)
+        conversationsListETag = nil
+        await fetchConversations(isBackgroundPoll: false)
     }
 
     @MainActor
@@ -4271,5 +4428,37 @@ public final class ConversationListViewModel {
             self.cacheManager.updateConversationTitle(cascadeId: item.id, newTitle: originalTitle)
             self.errorMessage = String(localized: "重命名会话失败: \(error.localizedDescription)")
         }
+    }
+
+    @MainActor
+    public func fetchMoveTargetProjectsAndOverrides() async -> (projects: [ProjectItem], overrides: [String: ConversationWorkspaceOverrideEntry]) {
+        guard let url = settings.gatewayURL ?? settings.serverURL, settings.isPaired else {
+            return ([], [:])
+        }
+        async let fetchedProjects: [ProjectItem] = (try? await apiClient.fetchProjects(baseURL: url)) ?? []
+        async let fetchedOverrides: [String: ConversationWorkspaceOverrideEntry] = (try? await apiClient.fetchConversationWorkspaceOverrides(baseURL: url)) ?? [:]
+        return await (fetchedProjects, fetchedOverrides)
+    }
+
+    @MainActor
+    public func moveConversationToWorkspace(
+        item: ConversationItem,
+        targetProjectId: String,
+        reset: Bool = false
+    ) async throws -> MoveCascadeResponse {
+        guard !item.isDraft && !item.isSideQuestion else {
+            throw NSError(domain: "Multigravity", code: -1, userInfo: [NSLocalizedDescriptionKey: String(localized: "移动工作区失败")])
+        }
+        guard let url = settings.gatewayURL ?? settings.serverURL, settings.isPaired else {
+            throw NSError(domain: "Multigravity", code: -1, userInfo: [NSLocalizedDescriptionKey: String(localized: "请在设置中配置有效的服务器地址")])
+        }
+        let resp = try await apiClient.moveConversations(
+            cascadeIds: [item.id],
+            projectId: targetProjectId,
+            reset: reset,
+            baseURL: url
+        )
+        await fetchConversations(isBackgroundPoll: false)
+        return resp
     }
 }

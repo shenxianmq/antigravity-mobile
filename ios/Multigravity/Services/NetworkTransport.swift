@@ -432,6 +432,24 @@ public nonisolated final class NetworkTransport: Sendable {
                 }
             }
         }
+        if let rawRelays = defaults.data(forKey: AppSettings.relayNodesDefaultsKey),
+           let nodes = try? JSONDecoder().decode([RelayNodeItem].self, from: rawRelays) {
+            for node in nodes where !node.publicUrl.isEmpty {
+                let h = extractHost(from: node.publicUrl)
+                if !h.isEmpty {
+                    hosts.insert(h)
+                }
+                if let parsed = URL(string: node.publicUrl),
+                   let scheme = parsed.scheme?.lowercased(),
+                   (scheme == "http" || scheme == "https") {
+                    let host = (parsed.host ?? "").trimmingCharacters(in: CharacterSet(charactersIn: "[]")).lowercased()
+                    if !host.isEmpty {
+                        let port = parsed.port ?? (scheme == "https" ? 443 : 80)
+                        origins.insert("\(scheme)://\(host):\(port)")
+                    }
+                }
+            }
+        }
         let finalHosts = hosts
         let finalOrigins = origins
         gatewayConfigCacheLock.withLock { state in

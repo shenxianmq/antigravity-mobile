@@ -356,6 +356,22 @@ public struct ChatView: View {
                         contentArea
                             .environment(\.stepPlanCascadeId, viewModel.cascadeId)
                             .clipped()
+                            .overlay(alignment: .top) {
+                                if (viewModel.isSmartRouteDraft && viewModel.messages.isEmpty) || viewModel.smartRouteState.isActive {
+                                    SmartRouteTriageOverlayView(
+                                        viewModel: viewModel,
+                                        onOpenManualWorkspaceSheet: {
+                                            viewModel.switchSmartRouteToManualPick()
+                                        }
+                                    )
+                                    .onAppear {
+                                        viewModel.setSmartRouteViewVisible(scenePhase == .active)
+                                    }
+                                    .onDisappear {
+                                        viewModel.setSmartRouteViewVisible(false)
+                                    }
+                                }
+                            }
                         errorBanner
                         floatingCards
                             .readableChatWidth(horizontalSizeClass == .regular)
@@ -950,6 +966,7 @@ public struct ChatView: View {
             }
             .onChange(of: scenePhase) { _, newPhase in
                 handleScenePhaseChange(newPhase)
+                viewModel.setSmartRouteViewVisible(newPhase == .active)
             }
             .onReceive(NotificationCenter.default.publisher(for: .audioRecordingDidFinishFromLiveActivity)) { notif in
                 handleLiveActivityRecordingFinished(notif)

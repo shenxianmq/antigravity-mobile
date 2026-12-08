@@ -113,6 +113,12 @@ private enum DemoRouter {
             let alias = (obj["alias"] as? String) ?? ""
             gw.updateProjectAlias(path: p, alias: alias)
             return json(["ok": true])
+        case ("GET", "/gateway/projects/visibility"):
+            return json(["hidden": [] as [Any], "updatedAtMs": Int64(Date().timeIntervalSince1970 * 1000)])
+        case ("POST", "/gateway/projects/visibility"):
+            let obj = bodyJSON(body)
+            let act = (obj["action"] as? String) ?? "hide"
+            return json(["ok": true, "action": act, "hidden": [] as [Any]])
         case ("POST", "/gateway/projects/create"):
             let obj = bodyJSON(body)
             let p = (obj["path"] as? String) ?? ""

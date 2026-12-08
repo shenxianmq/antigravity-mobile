@@ -471,6 +471,27 @@ public struct MuteCascadeResponse: Codable, Sendable {
     public let error: String?
 }
 
+public struct ConversationWorkspaceOverrideEntry: Codable, Hashable, Sendable {
+    public let projectId: String
+    public let updatedAtMs: Int64?
+}
+
+public struct MoveCascadeOverridesResponse: Codable, Sendable {
+    public let ok: Bool?
+    public let overrides: [String: ConversationWorkspaceOverrideEntry]?
+    public let error: String?
+}
+
+public struct MoveCascadeResponse: Codable, Sendable {
+    public let ok: Bool?
+    public let movedCount: Int?
+    public let cascadeIds: [String]?
+    public let projectId: String?
+    public let reset: Bool?
+    public let workspaceName: String?
+    public let error: String?
+}
+
 // MARK: - 8. Antigravity 2.39.0 Personal Gemini API Key & Remote Tools
 
 public struct GeminiApiKeyStatusResponse: Codable, Sendable {

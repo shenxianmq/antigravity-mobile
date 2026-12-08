@@ -124,6 +124,8 @@ public final class AppSettings {
     private let relayServerURLKey = "antigravity.relay_server_url"
     private let customServerURLKey = "antigravity.custom_server_url"
     private let activeServerURLKey = "antigravity.active_server_url"
+    public static let relayNodesDefaultsKey = "antigravity.relay_nodes_v1"
+    public static let pinnedRelayNodeIdDefaultsKey = "antigravity.pinned_relay_node_id_v1"
     private let enableLiveActivityKey = "antigravity.enable_live_activity"
     private let liveActivitySummaryVisibilityKey = QuotaWidgetConstants.liveActivitySummaryVisibilityKey
     private let enablePushNotificationsKey = "antigravity.enable_push_notifications"
@@ -532,6 +534,134 @@ public final class AppSettings {
                 DispatchQueue.main.async {
                     NotificationCenter.default.post(name: .networkRoutingPreferenceChanged, object: nil)
                 }
+            }
+        }
+    }
+
+    /// Managed list of relay/public entry nodes (built-in reserved official relay + user custom nodes).
+    public var relayNodes: [RelayNodeItem] {
+        didSet {
+            if let data = try? JSONEncoder().encode(relayNodes) {
+                UserDefaults.standard.set(data, forKey: Self.relayNodesDefaultsKey)
+            }
+            for node in relayNodes where node.enabled && (node.isOfficial || node.isByoRelay) {
+                if let norm = node.normalizedURLString, let host = URL(string: norm)?.host {
+                    E2EECrypto.shared.markHostRequiresE2EE(host)
+                }
+            }
+            mirrorToActiveGatewayProfileIfNeeded()
+        }
+    }
+
+    /// Optional manually pinned relay node ID. `nil` enables automatic lowest-latency routing.
+    public var pinnedRelayNodeId: String? {
+        didSet {
+            let trimmed = pinnedRelayNodeId?.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let val = trimmed, !val.isEmpty {
+                UserDefaults.standard.set(val, forKey: Self.pinnedRelayNodeIdDefaultsKey)
+            } else {
+                UserDefaults.standard.removeObject(forKey: Self.pinnedRelayNodeIdDefaultsKey)
+            }
+            mirrorToActiveGatewayProfileIfNeeded()
+        }
+    }
+
+    /// True only when the built-in official relay node has been explicitly toggled off.
+    public var isOfficialRelayExplicitlyDisabled: Bool {
+        relayNodes.first(where: { $0.id == RelayNodeItem.officialID })?.enabled == false
+    }
+
+    /// All currently enabled relay nodes with a valid non-empty URL.
+    public var enabledRelayNodes: [RelayNodeItem] {
+        relayNodes.filter { $0.enabled && $0.normalizedURLString != nil }
+    }
+
+    /// Returns the manually pinned relay node if it still exists, is enabled, and has a valid URL.
+    public var pinnedRelayNode: RelayNodeItem? {
+        guard let pinId = pinnedRelayNodeId?.trimmingCharacters(in: .whitespacesAndNewlines), !pinId.isEmpty else {
+            return nil
+        }
+        return relayNodes.first(where: { $0.id == pinId && $0.enabled && $0.normalizedURLString != nil })
+    }
+
+    /// Matches a URL string against any configured relay node (enabled or disabled).
+    public func relayNode(matchingURL raw: String?) -> RelayNodeItem? {
+        guard let targetKey = Self.normalizedEndpointComparisonKey(raw) else { return nil }
+        return relayNodes.first { node in
+            guard let nodeURL = node.normalizedURLString else { return false }
+            return Self.normalizedEndpointComparisonKey(nodeURL) == targetKey
+        }
+    }
+
+    @discardableResult
+    public func migrateLegacyCustomServerURLIfNeeded() -> Bool {
+        guard let rawCustom = customServerURL?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !rawCustom.isEmpty,
+              let norm = Self.normalize(raw: rawCustom)?.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/")),
+              let normKey = Self.normalizedEndpointComparisonKey(norm) else {
+            return false
+        }
+        let alreadyInNodes = relayNodes.contains { node in
+            guard let nodeNorm = node.normalizedURLString else { return false }
+            return Self.normalizedEndpointComparisonKey(nodeNorm) == normKey
+        }
+        if !alreadyInNodes {
+            var next = relayNodes
+            next.append(RelayNodeItem(
+                id: "local-migrated-\(UUID().uuidString.prefix(8).lowercased())",
+                name: String(localized: "自定义节点"),
+                kind: RelayNodeItem.kindDirectURL,
+                builtin: false,
+                fromEnv: false,
+                enabled: true,
+                publicUrl: norm,
+                endpoint: nil,
+                hasToken: false,
+                activeNodeId: nil,
+                status: "ready",
+                lastError: nil,
+                isLocalOnly: true
+            ))
+            self.relayNodes = next
+        }
+        self.customServerURL = nil
+        return true
+    }
+
+    @MainActor
+    public func mergeGatewayRelayNodes(_ serverNodes: [RelayNodeItem]) {
+        _ = migrateLegacyCustomServerURLIfNeeded()
+        var seenURLKeys = Set<String>()
+        var merged: [RelayNodeItem] = []
+        for var node in serverNodes {
+            node.isLocalOnly = false
+            merged.append(node)
+            if let norm = node.normalizedURLString,
+               let key = Self.normalizedEndpointComparisonKey(norm) {
+                seenURLKeys.insert(key)
+            }
+        }
+        for local in relayNodes where local.isLocalOnly {
+            if let norm = local.normalizedURLString,
+               let key = Self.normalizedEndpointComparisonKey(norm),
+               !seenURLKeys.contains(key) {
+                seenURLKeys.insert(key)
+                merged.append(local)
+            }
+        }
+        self.relayNodes = merged
+
+        if let pinId = pinnedRelayNodeId, !pinId.isEmpty {
+            if !merged.contains(where: { $0.id == pinId && $0.enabled }) {
+                self.pinnedRelayNodeId = nil
+            }
+        }
+
+        if let preferred = merged.first(where: { $0.enabled && $0.normalizedURLString != nil && !NetworkTransport.isLocalOrPrivateHost($0.publicUrl) }),
+           let norm = preferred.normalizedURLString {
+            if primaryCloudURL == nil ||
+                (isOfficialRelayExplicitlyDisabled && RelayPoolResolver.shared.isOfficialOrPoolHost(primaryCloudURL ?? "")) {
+                primaryCloudURL = norm
             }
         }
     }
@@ -1335,17 +1465,32 @@ public final class AppSettings {
                 return NetworkStatus.shared.isVerifiedLanEndpoint(raw)
             }
 
-            // Priority 1: Dynamic activeServerURL (if non-LAN or VPN-verified LAN)
+            // Priority 1: Manually pinned relay node (if enabled & non-LAN or verified LAN)
+            if let pinned = pinnedRelayNode,
+               let norm = pinned.normalizedURLString,
+               let url = Self.normalize(raw: norm),
+               canUseOnCellular(norm, url: url) {
+                return url
+            }
+
+            // Priority 2: Dynamic activeServerURL (if non-LAN or VPN-verified LAN)
             if let active = activeServerURL, let url = Self.normalize(raw: active), canUseOnCellular(active, url: url) {
                 return url
             }
             
-            // Priority 2: Custom (if non-LAN or VPN-verified LAN)
+            // Priority 3: Custom (if non-LAN or VPN-verified LAN)
             if let custom = customServerURL, let url = Self.normalize(raw: custom), canUseOnCellular(custom, url: url) {
                 return url
             }
 
-            // Priority 3: LAN slot if it holds a non-LAN address (e.g. Tailscale 100.x) or VPN-verified LAN
+            // Priority 4: First enabled relay node (multi-relay list)
+            for node in enabledRelayNodes {
+                if let norm = node.normalizedURLString, let url = Self.normalize(raw: norm), canUseOnCellular(norm, url: url) {
+                    return url
+                }
+            }
+
+            // Priority 5: LAN slot if it holds a non-LAN address (e.g. Tailscale 100.x) or VPN-verified LAN
             if let lan = lanServerURL, let url = Self.normalize(raw: lan), canUseOnCellular(lan, url: url) {
                 return url
             }
@@ -1515,6 +1660,17 @@ public final class AppSettings {
             }
         }
 
+        // Keep the built-in official relay item's publicUrl up to date if official is present & enabled.
+        if RelayPoolResolver.shared.isOfficialOrPoolHost(newHost),
+           let offIdx = relayNodes.firstIndex(where: { $0.id == RelayNodeItem.officialID }) {
+            if relayNodes[offIdx].enabled && relayNodes[offIdx].publicUrl.caseInsensitiveCompare(clean) != .orderedSame {
+                var next = relayNodes
+                next[offIdx].publicUrl = clean
+                relayNodes = next
+                changed = true
+            }
+        }
+
         let previousCloud = primaryCloudURL?
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
@@ -1523,7 +1679,9 @@ public final class AppSettings {
             changed = true
         }
 
-        if let active = activeServerURL?
+        // Never override an active manual relay pin via background X-Antigravity-Cloud-URL advertisements.
+        if pinnedRelayNode == nil,
+           let active = activeServerURL?
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .trimmingCharacters(in: CharacterSet(charactersIn: "/")),
            !active.isEmpty,
@@ -1533,12 +1691,14 @@ public final class AppSettings {
                 .trimmingCharacters(in: .whitespacesAndNewlines)
                 .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
             let isCustom = (custom != nil && !custom!.isEmpty && active.caseInsensitiveCompare(custom!) == .orderedSame)
+            let isActiveEnabledCustomRelay = relayNode(matchingURL: active).map { !$0.isOfficial && $0.enabled } ?? false
             let isUsingPreviousCloud = (previousCloud != nil && !previousCloud!.isEmpty && active.caseInsensitiveCompare(previousCloud!) == .orderedSame)
             let isUsingOldCloudRoute =
                 !NetworkTransport.isLocalOrPrivateHost(activeHost) &&
                 !isCustom &&
+                !isActiveEnabledCustomRelay &&
                 (E2EECrypto.shared.isRelayHost(activeHost) || RelayPoolResolver.shared.isOfficialOrPoolHost(activeHost))
-            if isUsingPreviousCloud || isUsingOldCloudRoute {
+            if (isUsingPreviousCloud && !isActiveEnabledCustomRelay) || isUsingOldCloudRoute {
                 let newRequiresE2EE = E2EECrypto.shared.isRelayHost(newHost)
                 if !newRequiresE2EE || E2EECrypto.shared.isReady {
                     activeServerURL = clean
@@ -1598,8 +1758,11 @@ public final class AppSettings {
         if self.lanServerURL != profile.lanServerURL { self.lanServerURL = profile.lanServerURL }
         if self.relayServerURL != profile.relayServerURL { self.relayServerURL = profile.relayServerURL }
         if self.customServerURL != profile.customServerURL { self.customServerURL = profile.customServerURL }
+        if self.relayNodes != profile.relayNodes { self.relayNodes = profile.relayNodes }
+        if self.pinnedRelayNodeId != profile.pinnedRelayNodeId { self.pinnedRelayNodeId = profile.pinnedRelayNodeId }
         let nextActiveURL = profile.activeServerURL ?? (profile.rawServerURL.isEmpty ? nil : profile.rawServerURL)
         if self.activeServerURL != nextActiveURL { self.activeServerURL = nextActiveURL }
+        _ = migrateLegacyCustomServerURLIfNeeded()
         if self.gatewayPlatform != profile.platform { self.gatewayPlatform = profile.platform }
         if self.workspaceNotes != profile.workspaceNotes { self.workspaceNotes = profile.workspaceNotes }
         if self.cachedPermissionPreset != profile.cachedPermissionPreset { self.cachedPermissionPreset = profile.cachedPermissionPreset }
@@ -1663,6 +1826,8 @@ public final class AppSettings {
         self.lanServerURL = nil
         self.relayServerURL = nil
         self.customServerURL = nil
+        self.relayNodes = []
+        self.pinnedRelayNodeId = nil
         self.activeServerURL = nil
         self.gatewayPlatform = nil
         self.workspaceNotes = [:]
@@ -1674,6 +1839,8 @@ public final class AppSettings {
         UserDefaults.standard.removeObject(forKey: "antigravity.ipv6_server_url")
         UserDefaults.standard.removeObject(forKey: relayServerURLKey)
         UserDefaults.standard.removeObject(forKey: customServerURLKey)
+        UserDefaults.standard.removeObject(forKey: Self.relayNodesDefaultsKey)
+        UserDefaults.standard.removeObject(forKey: Self.pinnedRelayNodeIdDefaultsKey)
         UserDefaults.standard.removeObject(forKey: activeServerURLKey)
         UserDefaults.standard.removeObject(forKey: gatewayPlatformKey)
         UserDefaults.standard.removeObject(forKey: workspaceNotesKey)
@@ -1693,7 +1860,7 @@ public final class AppSettings {
             customServerURL,
             relayServerURL,
             rawServerURL,
-        ]
+        ] + enabledRelayNodes.map { Optional($0.publicUrl) }
         for raw in rawCandidates {
             guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
                   !trimmed.isEmpty,
@@ -1809,6 +1976,14 @@ public final class AppSettings {
             self.customServerURL = nil
         }
         self.activeServerURL = savedActive
+        if let rawRelaysData = UserDefaults.standard.data(forKey: Self.relayNodesDefaultsKey),
+           let decodedRelays = try? JSONDecoder().decode([RelayNodeItem].self, from: rawRelaysData) {
+            self.relayNodes = decodedRelays
+        } else {
+            self.relayNodes = []
+        }
+        let savedPinnedRelay = UserDefaults.standard.string(forKey: Self.pinnedRelayNodeIdDefaultsKey)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.pinnedRelayNodeId = (savedPinnedRelay?.isEmpty == false) ? savedPinnedRelay : nil
         self.enableLiveActivities = savedLive
         let savedSummaryVisibility: LiveActivitySummaryVisibility
         if let raw = UserDefaults.standard.string(forKey: QuotaWidgetConstants.liveActivitySummaryVisibilityKey),

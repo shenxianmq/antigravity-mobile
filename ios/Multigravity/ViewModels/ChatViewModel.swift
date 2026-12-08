@@ -86,6 +86,14 @@ public final class ChatViewModel {
     public var draftProject: ProjectItem?
     public var draftSession: LocalDraftSession?
     public var originDraftId: String? = nil
+    public let smartRouteState = SmartRouteTriageState()
+    public var isSmartRouteDraft: Bool {
+        cascadeId.isEmpty && (
+            draftProject?.isSmartRoute == true ||
+            draftSession?.project.isSmartRoute == true ||
+            (originDraftId ?? "").hasPrefix("local_draft_smart_")
+        )
+    }
     var isInitializing: Bool = true
     
     public var messages: [ChatMessage] = [] {

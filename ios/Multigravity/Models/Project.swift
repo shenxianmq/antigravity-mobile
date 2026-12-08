@@ -108,6 +108,20 @@ public nonisolated struct ProjectItem: Identifiable, Hashable, Codable, Sendable
         )
     }
     
+    public static var smartRoute: ProjectItem {
+        ProjectItem(
+            rawId: "smart-route-pending",
+            name: String(localized: "智能新建对话"),
+            uri: "",
+            path: String(localized: "发送后自动匹配工作区或相关会话"),
+            isWorkspace: false
+        )
+    }
+
+    public var isSmartRoute: Bool {
+        rawId == "smart-route-pending"
+    }
+
     public var isPureChat: Bool {
         if let rawId, !rawId.isEmpty, rawId != "outside-of-project" {
             return false

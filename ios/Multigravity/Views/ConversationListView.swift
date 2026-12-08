@@ -78,6 +78,8 @@ public struct ConversationListView: View {
     @State private var reorderVisualSyncToken: Int = 0
     @State private var lastReturnedConversationID: String? = nil
     @State private var suppressNextReturnedHighlight: Bool = false
+    @State private var workspaceToRemove: ConversationListViewModel.WorkspaceSection? = nil
+    @State private var conversationToMove: ConversationItem? = nil
     
     public init() {
         _ = SwipeActionAdjuster.activateOnce
@@ -434,6 +436,41 @@ public struct ConversationListView: View {
                     }
                 }
             }
+        }
+        .sheet(item: $workspaceToRemove) { section in
+            WorkspaceRemoveSafetySheet(
+                section: section,
+                onHide: { archiveSessions in
+                    let resp = try await viewModel.hideWorkspace(section: section, archiveConversations: archiveSessions)
+                    UINotificationFeedbackGenerator().notificationOccurred(.success)
+                    let archivedCount = resp.archivedCount ?? 0
+                    if archiveSessions && archivedCount > 0 {
+                        showCopyToast(String(localized: "已隐藏工作区并归档 \(archivedCount) 条会话"))
+                    } else {
+                        showCopyToast(String(localized: "已从列表隐藏工作区，可在设置中恢复"))
+                    }
+                },
+                onDeleteSessionsOnly: {
+                    let resp = try await viewModel.deleteWorkspaceConversationsOnly(section: section)
+                    UINotificationFeedbackGenerator().notificationOccurred(.success)
+                    let deletedCount = resp.deletedCount ?? 0
+                    showCopyToast(String(localized: "已清理 \(deletedCount) 条会话记录，磁盘代码已完整保留"))
+                }
+            )
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
+        }
+        .sheet(item: $conversationToMove) { item in
+            MoveConversationWorkspaceSheet(
+                item: item,
+                viewModel: viewModel,
+                onMoved: { message in
+                    UINotificationFeedbackGenerator().notificationOccurred(.success)
+                    showCopyToast(message)
+                }
+            )
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
         }
         .alert("重命名主机", isPresented: $showGatewayRenameAlert) {
             TextField("输入主机名称", text: $gatewayRenameText)
@@ -874,6 +911,9 @@ public struct ConversationListView: View {
                     renameText = item.title
                     showRenameAlert = true
                 },
+                onMoveWorkspace: (item.isDraft || item.isSideQuestion) ? nil : {
+                    conversationToMove = item
+                },
                 onArchive: item.isSideQuestion ? nil : {
                     presentRowConfirmation(.archive(item))
                 },
@@ -918,6 +958,8 @@ public struct ConversationListView: View {
             || showManualInput
             || shareInbox.showSheet
             || showEasterEgg
+            || workspaceToRemove != nil
+            || conversationToMove != nil
     }
 
     private static func activeRootViewController() -> UIViewController? {
@@ -1367,6 +1409,13 @@ public struct ConversationListView: View {
         openConversation(session.toConversationItem())
     }
 
+    private func handleSmartNewConversationTapped() {
+        dismissHomeDiscoveryTooltips()
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        let session = CacheManager.shared.createLocalDraftSession(project: .smartRoute)
+        openConversation(session.toConversationItem())
+    }
+
     private func handleNewConversationTapped() {
         guard let filter = viewModel.selectedWorkspaceFilter else {
             showNewConversation = true
@@ -1669,13 +1718,22 @@ public struct ConversationListView: View {
                     collapsedNavigationTitleView
                 }
                 ToolbarItem(placement: .topBarTrailing) {
-                    ToolbarNewChatControl(
-                        accessibilityLabel: viewModel.selectedWorkspaceFilter.map { String(localized: "在 \($0.displayName) 新建会话") } ?? String(localized: "新建会话"),
-                        onTap: handleNewConversationTapped,
-                        onLongPress: handleDirectPureChatLongPress
-                    )
-                    .frame(width: 36, height: 36)
-                    .help(viewModel.selectedWorkspaceFilter.map { String(localized: "在 \($0.displayName) 新建会话（长按直接发起纯对话）") } ?? String(localized: "新建会话（长按直接发起纯对话）"))
+                    HStack(spacing: 4) {
+                        ToolbarSmartNewChatControl(
+                            accessibilityLabel: String(localized: "智能新建对话"),
+                            onTap: handleSmartNewConversationTapped
+                        )
+                        .frame(width: 34, height: 36)
+                        .help(String(localized: "智能新建对话"))
+
+                        ToolbarNewChatControl(
+                            accessibilityLabel: viewModel.selectedWorkspaceFilter.map { String(localized: "在 \($0.displayName) 新建会话") } ?? String(localized: "新建会话"),
+                            onTap: handleNewConversationTapped,
+                            onLongPress: handleDirectPureChatLongPress
+                        )
+                        .frame(width: 36, height: 36)
+                        .help(viewModel.selectedWorkspaceFilter.map { String(localized: "在 \($0.displayName) 新建会话（长按直接发起纯对话）") } ?? String(localized: "新建会话（长按直接发起纯对话）"))
+                    }
                 }
             }
             .background {
@@ -3864,6 +3922,15 @@ public struct ConversationListView: View {
                         allCollapsed ? String(localized: "展开全部分组") : String(localized: "折叠全部分组"),
                         systemImage: allCollapsed ? "rectangle.expand.vertical" : "rectangle.compress.vertical"
                     )
+                }
+            }
+
+            if section.supportsProjectActions && !section.isPureChat {
+                Divider()
+                Button(role: .destructive) {
+                    workspaceToRemove = section
+                } label: {
+                    Label(String(localized: "移除工作区…"), systemImage: "eye.slash")
                 }
             }
         }
@@ -6099,6 +6166,7 @@ private struct RowActions: ViewModifier {
     var onMoveUp: (() -> Void)? = nil
     var onMoveDown: (() -> Void)? = nil
     var onRename: (() -> Void)? = nil
+    var onMoveWorkspace: (() -> Void)? = nil
     var onArchive: (() -> Void)? = nil
     var onToggleUnread: (() -> Void)? = nil
     var onToggleIgnoreAttention: (() -> Void)? = nil
@@ -6152,6 +6220,13 @@ private struct RowActions: ViewModifier {
                         onRename()
                     } label: {
                         Label("重命名", systemImage: "pencil")
+                    }
+                }
+                if !item.isSideQuestion, let onMoveWorkspace {
+                    Button {
+                        onMoveWorkspace()
+                    } label: {
+                        Label("移动到工作区", systemImage: "folder")
                     }
                 }
                 if !item.isSideQuestion, let onArchive {
@@ -6682,6 +6757,7 @@ private final class ToolbarHitExpandedButton: UIButton {
 private struct ToolbarIconActionControl: UIViewRepresentable {
     let systemImage: String
     let symbolWeight: UIImage.SymbolWeight
+    var tintColor: UIColor = .systemIndigo
     let accessibilityLabel: String
     let accessibilityHint: String
     let onTap: () -> Void
@@ -6695,7 +6771,7 @@ private struct ToolbarIconActionControl: UIViewRepresentable {
         let button = ToolbarHitExpandedButton(type: .system)
         let config = UIImage.SymbolConfiguration(pointSize: 16, weight: symbolWeight)
         button.setImage(UIImage(systemName: systemImage, withConfiguration: config), for: .normal)
-        button.tintColor = .systemIndigo
+        button.tintColor = tintColor
         button.backgroundColor = .clear
         button.isOpaque = false
         button.accessibilityLabel = accessibilityLabel
@@ -8290,6 +8366,23 @@ private struct ToolbarSettingsControl: View {
 /// 首页右上角「+」原生导航栏按钮：
 /// - 轻点：走原有新建会话逻辑（选工作区或跟随当前筛选）
 /// - 长按（0.35s）：轻震反馈，直接跳过工作区选择弹窗，进入纯对话并默认唤起键盘。
+private struct ToolbarSmartNewChatControl: View {
+    let accessibilityLabel: String
+    let onTap: () -> Void
+
+    var body: some View {
+        ToolbarIconActionControl(
+            systemImage: "sparkles",
+            symbolWeight: .medium,
+            tintColor: .systemBlue,
+            accessibilityLabel: accessibilityLabel,
+            accessibilityHint: String(localized: "发送后自动匹配工作区或相关会话"),
+            onTap: onTap,
+            onLongPress: onTap
+        )
+    }
+}
+
 private struct ToolbarNewChatControl: View {
     let accessibilityLabel: String
     let onTap: () -> Void
@@ -8451,6 +8544,332 @@ private struct RecentlyReturnedCardBorder: ViewModifier {
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                     .strokeBorder(RecentlyReturnedCardStyle.borderColor(for: colorScheme), lineWidth: 0.75)
                     .allowsHitTesting(false)
+            }
+        }
+    }
+}
+
+// MARK: - 工作区移除安全确认 & 跨工作区会话迁移
+
+private struct WorkspaceRemoveSafetySheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let section: ConversationListViewModel.WorkspaceSection
+    let onHide: (Bool) async throws -> Void
+    let onDeleteSessionsOnly: () async throws -> Void
+
+    @State private var archiveConversations: Bool = false
+    @State private var isWorking: Bool = false
+    @State private var showDangerZone: Bool = false
+    @State private var showConfirmDeleteSessions: Bool = false
+    @State private var errorMessage: String? = nil
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    HStack(alignment: .top, spacing: 10) {
+                        Image(systemName: "checkmark.shield.fill")
+                            .font(.system(size: 18, weight: .semibold))
+                            .foregroundStyle(.green)
+                            .padding(.top, 1)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("宿主机代码与目录绝对安全")
+                                .font(.subheadline.weight(.semibold))
+                            Text("以下任何操作都绝不会删除或修改电脑磁盘目录中的源代码与文件。")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .padding(.vertical, 4)
+                }
+
+                Section(header: Text("推荐操作（可恢复）")) {
+                    Toggle(isOn: $archiveConversations) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("同时归档旗下会话")
+                                .font(.subheadline.weight(.medium))
+                            Text("将「\(section.title)」内 \(section.totalConversationCount) 条会话移入归档，随时可取消归档。")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .tint(.indigo)
+
+                    Button {
+                        Task { await performHide() }
+                    } label: {
+                        HStack {
+                            Spacer()
+                            if isWorking {
+                                ProgressView().controlSize(.small)
+                            } else {
+                                Label("从列表隐藏工作区", systemImage: "eye.slash")
+                                    .font(.subheadline.weight(.semibold))
+                            }
+                            Spacer()
+                        }
+                        .padding(.vertical, 4)
+                    }
+                    .disabled(isWorking)
+                }
+
+                Section {
+                    DisclosureGroup("进阶清理（不可恢复）", isExpanded: $showDangerZone) {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text("永久删除该工作区在 Antigravity 中的聊天记录并隐藏工作区，仍完整保留电脑磁盘上的项目代码目录。")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Button(role: .destructive) {
+                                showConfirmDeleteSessions = true
+                            } label: {
+                                Label("仅删聊天记录（保留磁盘代码）", systemImage: "trash")
+                                    .font(.subheadline.weight(.semibold))
+                            }
+                            .disabled(isWorking)
+                        }
+                        .padding(.vertical, 4)
+                    }
+                }
+
+                if let err = errorMessage {
+                    Section {
+                        Text(err)
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                    }
+                }
+            }
+            .navigationTitle("移除「\(section.title)」")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                        .disabled(isWorking)
+                }
+            }
+            .alert("确认仅删除聊天记录？", isPresented: $showConfirmDeleteSessions) {
+                Button("取消", role: .cancel) {}
+                Button("永久删除聊天记录", role: .destructive) {
+                    Task { await performDeleteSessions() }
+                }
+            } message: {
+                Text("将永久删除「\(section.title)」下的全部 \(section.totalConversationCount) 条聊天记录（不可恢复），宿主机磁盘目录中的源代码与文件不会被删除。")
+            }
+        }
+    }
+
+    @MainActor
+    private func performHide() async {
+        isWorking = true
+        errorMessage = nil
+        defer { isWorking = false }
+        do {
+            try await onHide(archiveConversations)
+            dismiss()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    @MainActor
+    private func performDeleteSessions() async {
+        isWorking = true
+        errorMessage = nil
+        defer { isWorking = false }
+        do {
+            try await onDeleteSessionsOnly()
+            dismiss()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+}
+
+private struct MoveConversationWorkspaceSheet: View {
+    let item: ConversationItem
+    let viewModel: ConversationListViewModel
+    let onMoved: (String) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var projects: [ProjectItem] = []
+    @State private var currentOverrideProjectId: String? = nil
+    @State private var isLoading = true
+    @State private var isSubmitting = false
+    @State private var searchText = ""
+    @State private var errorMessage: String? = nil
+
+    private var effectiveProjectId: String {
+        if let ov = currentOverrideProjectId?.trimmingCharacters(in: .whitespacesAndNewlines), !ov.isEmpty {
+            return ov
+        }
+        return item.projectID?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    }
+
+    private var filteredProjects: [ProjectItem] {
+        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let eligible = projects.filter { !$0.isPureChat && !$0.id.isEmpty }
+        guard !q.isEmpty else { return eligible }
+        return eligible.filter {
+            $0.displayName.lowercased().contains(q)
+                || $0.name.lowercased().contains(q)
+                || $0.path.lowercased().contains(q)
+        }
+    }
+
+    private var showStandaloneRow: Bool {
+        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if q.isEmpty { return true }
+        return String(localized: "移至独立会话").lowercased().contains(q)
+            || String(localized: "独立会话").lowercased().contains(q)
+            || "chat".contains(q)
+    }
+
+    private var isCurrentlyStandalone: Bool {
+        effectiveProjectId == "outside-of-project" || (effectiveProjectId.isEmpty && item.isPureChat)
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if let errorMessage {
+                    Section {
+                        Text(errorMessage)
+                            .font(.footnote)
+                            .foregroundColor(Color(red: 1.0, green: 69.0/255.0, blue: 58.0/255.0))
+                    }
+                }
+
+                if isLoading {
+                    HStack {
+                        Spacer()
+                        ProgressView()
+                        Spacer()
+                    }
+                    .listRowBackground(Color.clear)
+                } else {
+                    Section {
+                        ForEach(filteredProjects) { project in
+                            let targetId = project.rawId?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+                                ? (project.rawId ?? project.id)
+                                : project.id
+                            let isCurrent = !targetId.isEmpty && effectiveProjectId == targetId
+                            Button {
+                                performMove(targetProjectId: targetId, reset: false, label: project.displayName)
+                            } label: {
+                                HStack(spacing: 12) {
+                                    Image(systemName: "folder")
+                                        .font(.system(size: 16, weight: .medium))
+                                        .foregroundColor(.secondary)
+                                        .frame(width: 22)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(project.displayName)
+                                            .font(.body)
+                                            .foregroundColor(.primary)
+                                            .lineLimit(1)
+                                        if !project.path.isEmpty {
+                                            Text(project.path)
+                                                .font(.caption)
+                                                .foregroundColor(.secondary)
+                                                .lineLimit(1)
+                                                .truncationMode(.middle)
+                                        }
+                                    }
+                                    Spacer(minLength: 8)
+                                    if isCurrent {
+                                        Image(systemName: "checkmark")
+                                            .font(.system(size: 14, weight: .semibold))
+                                            .foregroundColor(Color(red: 10.0/255.0, green: 132.0/255.0, blue: 1.0))
+                                    }
+                                }
+                            }
+                            .disabled(isSubmitting)
+                        }
+                    }
+
+                    if showStandaloneRow {
+                        Section {
+                            Button {
+                                performMove(
+                                    targetProjectId: "outside-of-project",
+                                    reset: false,
+                                    label: String(localized: "独立会话")
+                                )
+                            } label: {
+                                HStack(spacing: 12) {
+                                    Image(systemName: "bubble.left")
+                                        .font(.system(size: 16, weight: .medium))
+                                        .foregroundColor(.secondary)
+                                        .frame(width: 22)
+                                    Text("移至独立会话")
+                                        .foregroundColor(.primary)
+                                    Spacer(minLength: 8)
+                                    if isCurrentlyStandalone {
+                                        Image(systemName: "checkmark")
+                                            .font(.system(size: 14, weight: .semibold))
+                                            .foregroundColor(Color(red: 10.0/255.0, green: 132.0/255.0, blue: 1.0))
+                                    }
+                                }
+                            }
+                            .disabled(isSubmitting)
+                        }
+                    }
+
+                    if currentOverrideProjectId != nil {
+                        Section {
+                            Button {
+                                performMove(targetProjectId: "", reset: true, label: "")
+                            } label: {
+                                HStack(spacing: 12) {
+                                    Image(systemName: "arrow.uturn.backward")
+                                        .font(.system(size: 16, weight: .medium))
+                                        .foregroundColor(Color(red: 10.0/255.0, green: 132.0/255.0, blue: 1.0))
+                                        .frame(width: 22)
+                                    Text("恢复原始工作区")
+                                        .foregroundColor(Color(red: 10.0/255.0, green: 132.0/255.0, blue: 1.0))
+                                }
+                            }
+                            .disabled(isSubmitting)
+                        }
+                    }
+                }
+            }
+            .searchable(text: $searchText, prompt: Text("搜索工作区..."))
+            .navigationTitle("移动到工作区")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                        .disabled(isSubmitting)
+                }
+            }
+        }
+        .task {
+            let fetched = await viewModel.fetchMoveTargetProjectsAndOverrides()
+            projects = fetched.projects
+            currentOverrideProjectId = fetched.overrides[item.id]?.projectId
+            isLoading = false
+        }
+    }
+
+    private func performMove(targetProjectId: String, reset: Bool, label: String) {
+        guard !isSubmitting else { return }
+        isSubmitting = true
+        errorMessage = nil
+        Task { @MainActor in
+            do {
+                _ = try await viewModel.moveConversationToWorkspace(
+                    item: item,
+                    targetProjectId: targetProjectId,
+                    reset: reset
+                )
+                let toast = reset
+                    ? String(localized: "已恢复原始工作区")
+                    : "\(String(localized: "已移动到")) \(label)"
+                onMoved(toast)
+                dismiss()
+            } catch {
+                errorMessage = String(localized: "移动工作区失败")
+                isSubmitting = false
             }
         }
     }

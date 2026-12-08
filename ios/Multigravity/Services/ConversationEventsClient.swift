@@ -37,6 +37,7 @@ public final class ConversationEventsClient {
     public var onDraftChange: ((DraftChangeEvent) -> Void)?
     public var onUIPreferencesChange: (() -> Void)?
     public var onConversationOrderChange: (() -> Void)?
+    public var onProjectsChange: (() -> Void)?
     public var onConnectionStateChange: ((Bool) -> Void)?
     /// Invoked when the events socket hits relay 502/503 or fails to establish so the owner can
     /// trigger endpoint probing (e.g. fast-switching back to LAN or a healthy relay node).
@@ -62,6 +63,7 @@ public final class ConversationEventsClient {
     private var lastOrderRev: Int64?
     private var lastUIPrefsRev: Int64?
     private var lastDraftsRev: Int64?
+    private var lastProjectsRev: Int64?
     private var lastAccountEpoch: Int64?
     /// Resolves the in-flight `connectOnce` continuation; lets `stop()` end it without polling.
     private var finishCurrent: (@MainActor () -> Void)?
@@ -395,7 +397,23 @@ public final class ConversationEventsClient {
                                 self.lastOrderRev = oRev
                             }
                             self.onConversationOrderChange?()
+                        } else if frame.type == "projects_changed" {
+                            if let pRev = frame.projectsRev, pRev > (self.lastProjectsRev ?? 0) {
+                                self.lastProjectsRev = pRev
+                            }
+                            self.onProjectsChange?()
+                        } else if frame.type == "smart_route_prefs_changed" {
+                            Task { @MainActor in
+                                await AIAssistManager.shared.fetchSmartRoutePrefs()
+                            }
                         } else if frame.type == "hello" {
+                            if let pRev = frame.projectsRev {
+                                let prev = self.lastProjectsRev
+                                self.lastProjectsRev = pRev
+                                if let prev, pRev > prev {
+                                    self.onProjectsChange?()
+                                }
+                            }
                             if let oRev = frame.orderRev {
                                 let prev = self.lastOrderRev
                                 self.lastOrderRev = oRev

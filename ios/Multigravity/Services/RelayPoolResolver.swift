@@ -197,6 +197,42 @@ public nonisolated final class RelayPoolResolver: Sendable {
         let failedOrigin = "https://\(failedHost)\(portSuffix)"
         let expectedGwId = GatewayRuntimeState.shared.activeGatewayId
 
+        // Multi-relay peer failover: probe other enabled relay nodes before contacting the official dispatcher.
+        let (peerRelayURLs, officialDisabled): ([String], Bool) = await MainActor.run {
+            guard GatewayRuntimeState.shared.epoch == reqEpoch else { return ([], false) }
+            let s = AppSettings.shared
+            let peers = s.enabledRelayNodes.compactMap { node -> String? in
+                guard let norm = node.normalizedURLString,
+                      norm.caseInsensitiveCompare(failedOrigin) != .orderedSame else {
+                    return nil
+                }
+                return norm
+            }
+            return (peers, s.isOfficialRelayExplicitlyDisabled)
+        }
+        if !peerRelayURLs.isEmpty,
+           let bestPeer = await Self.probeFastestReachable(
+               candidateURLs: peerRelayURLs,
+               timeout: 3.0,
+               expectedGatewayId: expectedGwId
+           ),
+           GatewayRuntimeState.shared.epoch == reqEpoch,
+           let peerURL = URL(string: bestPeer.urlString) {
+            if let host = peerURL.host, host.lowercased().hasPrefix("r-") {
+                E2EECrypto.shared.markHostRequiresE2EE(host)
+            }
+            let applied: Bool = await MainActor.run {
+                guard GatewayRuntimeState.shared.epoch == reqEpoch else { return false }
+                let cleanPeer = bestPeer.urlString.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                AppSettings.shared.activeServerURL = cleanPeer
+                AppSettings.shared.syncWidgetConfiguration(reloadWidget: false)
+                return true
+            }
+            if applied {
+                return peerURL
+            }
+        }
+
         // Fast path: if `primaryCloudURL` was already hot-updated to a different cloud/relay host
         // (e.g. via X-Antigravity-Cloud-URL or silent E2EE upgrade before legacy CF tunnel retired),
         // verify it directly instead of fanning out across the full pool.
@@ -213,6 +249,9 @@ public nonisolated final class RelayPoolResolver: Sendable {
                   !host.isEmpty,
                   host != failedHost,
                   !NetworkTransport.isLocalOrPrivateHost(host) else {
+                return nil
+            }
+            if officialDisabled && isOfficialOrPoolHost(host) {
                 return nil
             }
             return raw
@@ -260,6 +299,11 @@ public nonisolated final class RelayPoolResolver: Sendable {
             guard GatewayRuntimeState.shared.epoch == reqEpoch else { return false }
             let settings = AppSettings.shared
             let cleanMigrated = migratedStr.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            if let offIdx = settings.relayNodes.firstIndex(where: { $0.id == RelayNodeItem.officialID }) {
+                var next = settings.relayNodes
+                next[offIdx].publicUrl = cleanMigrated
+                settings.relayNodes = next
+            }
             settings.primaryCloudURL = cleanMigrated
             settings.activeServerURL = cleanMigrated
             settings.syncWidgetConfiguration(reloadWidget: false)

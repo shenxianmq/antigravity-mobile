@@ -2569,7 +2569,11 @@ public final class CacheManager: @unchecked Sendable {
         draftText: String = "",
         draftSlashCommands: [SlashCommandOption] = []
     ) -> LocalDraftSession {
+        let draftId = project.isSmartRoute
+            ? "local_draft_smart_\(UUID().uuidString)"
+            : "local_draft_\(UUID().uuidString)"
         let session = LocalDraftSession(
+            id: draftId,
             project: project,
             draftText: draftText,
             draftSlashCommands: draftSlashCommands

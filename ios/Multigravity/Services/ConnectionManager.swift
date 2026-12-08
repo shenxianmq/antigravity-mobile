@@ -159,8 +159,12 @@ public final class ConnectionManager {
     private var lastGatewaySignature: String? = nil
     private var lastVpnSignature: String = ""
     private var hasReceivedInitialPath: Bool = false
+    private var lastRelayNodesSyncDate: Date? = nil
+    private var inFlightRelaySyncTask: Task<Bool, Never>? = nil
 
     private static let lanFastProbeFailureCooldown: TimeInterval = 30.0
+    private static let relaySyncThrottleInterval: TimeInterval = 300.0
+    private static let autoLatencyHysteresisMs: Double = 25.0
     private static let vpnLanFailureCooldown: TimeInterval = 60.0
     private static let lanProbeTimeout: TimeInterval = 1.2
     private static let vpnLanProbeTimeout: TimeInterval = 1.0
@@ -222,6 +226,9 @@ public final class ConnectionManager {
         inFlightProbeTask = nil
         inFlightLanProbeTask?.cancel()
         inFlightLanProbeTask = nil
+        inFlightRelaySyncTask?.cancel()
+        inFlightRelaySyncTask = nil
+        lastRelayNodesSyncDate = nil
         endpointStatuses.removeAll()
         lastFailedLanProbeDate = nil
         lastLanEndpointHealAttemptDate = nil
@@ -263,6 +270,7 @@ public final class ConnectionManager {
     private func runOpportunisticLanProbeIfEligible() async {
         let settings = AppSettings.shared
         guard isAppForeground, settings.isPaired, !settings.isDemoMode else { return }
+        guard settings.pinnedRelayNode == nil else { return }
         guard isConnectedToNetwork, isDirectWifi, !isProbing else { return }
         guard let lan = settings.lanServerURL?.trimmingCharacters(in: .whitespacesAndNewlines),
               !lan.isEmpty,
@@ -394,8 +402,14 @@ public final class ConnectionManager {
             return
         }
         let nonLanCustom = settings.customServerURL?.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let custom = nonLanCustom, !custom.isEmpty, !NetworkTransport.isLanOnlyHost(custom) {
+        if let pinned = settings.pinnedRelayNode,
+           let norm = pinned.normalizedURLString,
+           !NetworkTransport.isLanOnlyHost(norm) {
+            settings.activeServerURL = norm
+        } else if let custom = nonLanCustom, !custom.isEmpty, !NetworkTransport.isLanOnlyHost(custom) {
             settings.activeServerURL = custom
+        } else if let firstRelay = settings.enabledRelayNodes.compactMap(\.normalizedURLString).first(where: { !NetworkTransport.isLanOnlyHost($0) }) {
+            settings.activeServerURL = firstRelay
         } else if let lan = settings.lanServerURL?.trimmingCharacters(in: .whitespacesAndNewlines),
                   !lan.isEmpty, !NetworkTransport.isLanOnlyHost(lan) {
             settings.activeServerURL = lan
@@ -576,6 +590,7 @@ public final class ConnectionManager {
     public func probeLanFastIfNeeded(force: Bool = false, timeout: TimeInterval = 0.65) async -> Bool {
         let settings = AppSettings.shared
         guard settings.isPaired, !settings.isDemoMode else { return false }
+        guard settings.pinnedRelayNode == nil else { return false }
         guard self.isDirectWifi else { return false }
         guard let lan = settings.lanServerURL?.trimmingCharacters(in: .whitespacesAndNewlines),
               !lan.isEmpty,
@@ -709,9 +724,29 @@ public final class ConnectionManager {
         
         let custom = settings.customServerURL?.trimmingCharacters(in: .whitespacesAndNewlines)
         appendCandidateIfAllowed(custom)
-        
+
+        let pinnedNode = settings.pinnedRelayNode
+        let pinnedURL = pinnedNode?.normalizedURLString
+        let cleanPinned = pinnedURL.flatMap { Self.normalizedEndpointKey($0) }
+        if let pinnedURL {
+            appendCandidateIfAllowed(pinnedURL)
+        }
+
+        let enabledRelays = settings.enabledRelayNodes
+        for node in enabledRelays {
+            appendCandidateIfAllowed(node.normalizedURLString)
+        }
+
         let cloud = settings.primaryCloudURL?.trimmingCharacters(in: .whitespacesAndNewlines)
-        appendCandidateIfAllowed(cloud)
+        if settings.relayNodes.isEmpty {
+            appendCandidateIfAllowed(cloud)
+        } else if let cloud, !cloud.isEmpty {
+            let matchesAnyManagedNode = settings.relayNode(matchingURL: cloud) != nil
+            let blockedOfficial = settings.isOfficialRelayExplicitlyDisabled && RelayPoolResolver.shared.isOfficialOrPoolHost(cloud)
+            if !matchesAnyManagedNode && !blockedOfficial {
+                appendCandidateIfAllowed(cloud)
+            }
+        }
 
         if endpointsToTest.isEmpty, !settings.rawServerURL.isEmpty {
             appendCandidateIfAllowed(settings.rawServerURL)
@@ -786,10 +821,13 @@ public final class ConnectionManager {
         // Stateless multi-VPS pool auto-discovery: if all known endpoints are unreachable (e.g. gateway failed over,
         // retired a legacy Cloudflare tunnel, or migrated to a newly added VPS in RELAY_POOL), probe /api/relay/pool
         // and re-lock automatically.
-        let seedCloudURL = [settings.primaryCloudURL, settings.activeServerURL, settings.relayServerURL, settings.rawServerURL]
+        let officialSeedURL = settings.relayNodes
+            .first(where: { $0.id == RelayNodeItem.officialID && $0.enabled })?
+            .normalizedURLString
+        let seedCloudURL = ([officialSeedURL, settings.primaryCloudURL, settings.activeServerURL, settings.relayServerURL, settings.rawServerURL])
             .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .first(where: { !$0.isEmpty && !NetworkTransport.isLocalOrPrivateHost($0) })
-        if reachable.isEmpty && settings.isPaired && E2EECrypto.shared.isReady,
+            .first(where: { !$0.isEmpty && !NetworkTransport.isLocalOrPrivateHost($0) && RelayPoolResolver.shared.isOfficialOrPoolHost($0) })
+        if reachable.isEmpty && settings.isPaired && E2EECrypto.shared.isReady && !settings.isOfficialRelayExplicitlyDisabled,
            let currentCloud = seedCloudURL {
             if let migratedURL = await RelayPoolResolver.shared.resolveReachableCloudURL(
                 currentCloudURL: currentCloud,
@@ -798,6 +836,11 @@ public final class ConnectionManager {
             ) {
                 guard !Task.isCancelled, GatewayRuntimeState.shared.epoch == startEpoch else {
                     return settings.activeServerURL
+                }
+                if let offIdx = settings.relayNodes.firstIndex(where: { $0.id == RelayNodeItem.officialID }) {
+                    var next = settings.relayNodes
+                    next[offIdx].publicUrl = migratedURL
+                    settings.relayNodes = next
                 }
                 settings.primaryCloudURL = migratedURL
                 settings.syncWidgetConfiguration(reloadWidget: false)
@@ -918,10 +961,28 @@ public final class ConnectionManager {
             }
         }
         
+        // 1.5 Pinned relay node takes precedence over auto-selection when reachable
+        if let cleanPinned,
+           let hit = reachable.first(where: { Self.normalizedEndpointKey($0.urlString) == cleanPinned }) {
+            selected = hit.urlString
+        }
+
         // 2. Custom (if configured and reachable; LAN-only hosts allowed on Wi-Fi or verified VPN)
         if selected == nil, let custom = custom, !custom.isEmpty, let cleanCustom = Self.normalizedEndpointKey(custom) {
             if reachable.contains(where: { Self.normalizedEndpointKey($0.urlString) == cleanCustom }) {
                 selected = custom
+            }
+        }
+
+        // 2.5 Lowest-latency enabled relay node (multi-relay pool)
+        if selected == nil && !enabledRelays.isEmpty {
+            let enabledKeys = Set(enabledRelays.compactMap { $0.normalizedURLString }.compactMap { Self.normalizedEndpointKey($0) })
+            let reachableRelays = reachable.filter {
+                guard let k = Self.normalizedEndpointKey($0.urlString) else { return false }
+                return enabledKeys.contains(k)
+            }
+            if let fastest = reachableRelays.min(by: { ($0.latencyMs ?? 99999) < ($1.latencyMs ?? 99999) }) {
+                selected = fastest.urlString
             }
         }
         
@@ -943,6 +1004,18 @@ public final class ConnectionManager {
                 await AcceleratedConnectionPool.shared.evictAll()
                 DiagnosticLogStore.shared.record(tag: "Route", message: "Elected endpoint: \(NetworkTransport.extractHost(from: best)) (reachable=\(reachable.count)/\(endpointsToTest.count))")
             }
+            if !reachable.isEmpty && settings.isPaired && !settings.isDemoMode {
+                let shouldSync: Bool = {
+                    if settings.relayNodes.isEmpty { return true }
+                    guard let last = lastRelayNodesSyncDate else { return true }
+                    return Date().timeIntervalSince(last) >= Self.relaySyncThrottleInterval
+                }()
+                if shouldSync {
+                    Task { @MainActor [weak self] in
+                        _ = await self?.syncRelayNodesFromGateway(triggerProbeIfChanged: false)
+                    }
+                }
+            }
             return best
         }
 
@@ -950,6 +1023,86 @@ public final class ConnectionManager {
             DiagnosticLogStore.shared.record(tag: "Route", message: "Endpoint probe found 0/\(endpointsToTest.count) reachable", level: "WARN")
         }
         return settings.activeServerURL
+    }
+
+    @discardableResult
+    public func syncRelayNodesFromGateway(triggerProbeIfChanged: Bool = true) async -> Bool {
+        let settings = AppSettings.shared
+        guard settings.isPaired, !settings.isDemoMode, let baseURL = settings.serverURL else {
+            return false
+        }
+        if let existing = inFlightRelaySyncTask {
+            return await existing.value
+        }
+        let startEpoch = GatewayRuntimeState.shared.epoch
+        let task = Task<Bool, Never> { @MainActor [weak self] in
+            guard let self else { return false }
+            _ = AppSettings.shared.migrateLegacyCustomServerURLIfNeeded()
+            do {
+                var snap = try await APIClient.shared.fetchRelayNodes(baseURL: baseURL)
+                guard !Task.isCancelled, GatewayRuntimeState.shared.epoch == startEpoch else {
+                    return false
+                }
+                let oldEnabledURLs = Set(AppSettings.shared.enabledRelayNodes.compactMap(\.normalizedURLString).map { $0.lowercased() })
+                AppSettings.shared.mergeGatewayRelayNodes(snap.nodes)
+
+                let pendingLocals = AppSettings.shared.relayNodes.filter { $0.isLocalOnly && $0.normalizedURLString != nil }
+                if !pendingLocals.isEmpty {
+                    var promotedAny = false
+                    for local in pendingLocals {
+                        guard !Task.isCancelled, GatewayRuntimeState.shared.epoch == startEpoch else { break }
+                        do {
+                            let addedSnap = try await APIClient.shared.addRelayNode(
+                                payload: RelayNodeUpsertPayload(
+                                    name: local.name,
+                                    kind: RelayNodeItem.kindDirectURL,
+                                    publicUrl: local.publicUrl,
+                                    enabled: local.enabled
+                                ),
+                                baseURL: baseURL
+                            )
+                            let wasPinned = (AppSettings.shared.pinnedRelayNodeId == local.id)
+                            AppSettings.shared.relayNodes.removeAll { $0.id == local.id }
+                            snap = addedSnap
+                            if wasPinned, let newID = addedSnap.node?.id {
+                                AppSettings.shared.pinnedRelayNodeId = newID
+                            }
+                            promotedAny = true
+                        } catch APIError.serverError(let statusCode, _) where statusCode == 409 {
+                            let wasPinned = (AppSettings.shared.pinnedRelayNodeId == local.id)
+                            AppSettings.shared.relayNodes.removeAll { $0.id == local.id }
+                            if wasPinned,
+                               let localNorm = local.normalizedURLString,
+                               let matched = snap.nodes.first(where: {
+                                   NetworkStatus.normalizedEndpointKey($0.normalizedURLString) == NetworkStatus.normalizedEndpointKey(localNorm)
+                               }) {
+                                AppSettings.shared.pinnedRelayNodeId = matched.id
+                            }
+                            promotedAny = true
+                        } catch {
+                        }
+                    }
+                    if promotedAny {
+                        AppSettings.shared.mergeGatewayRelayNodes(snap.nodes)
+                    }
+                }
+
+                self.lastRelayNodesSyncDate = Date()
+                let newEnabledURLs = Set(AppSettings.shared.enabledRelayNodes.compactMap(\.normalizedURLString).map { $0.lowercased() })
+                if triggerProbeIfChanged && oldEnabledURLs != newEnabledURLs {
+                    _ = await self.probeEndpoints(forceLanProbe: false)
+                }
+                return true
+            } catch {
+                return false
+            }
+        }
+        inFlightRelaySyncTask = task
+        let ok = await task.value
+        if inFlightRelaySyncTask == task {
+            inFlightRelaySyncTask = nil
+        }
+        return ok
     }
     
     /// Tests a single endpoint's reachability and latency.
