@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -18,6 +19,7 @@ import (
 	"time"
 
 	"antigravity-mobile/internal/cockpit"
+	"antigravity-mobile/internal/config"
 	"antigravity-mobile/internal/logx"
 )
 
@@ -293,7 +295,8 @@ func (p *Proxy) cleanupSupersededQueuedMessage(cascadeID, supersedesMsgID, super
 			return
 		}
 		// Retry direct delete in background on transient error.
-		go func(msgID string) {
+		msgID := supersedesMsgID
+		safeGo("cascade.supersedeDirectDelete", func() {
 			for _, wait := range supersedeProbeDelays {
 				time.Sleep(wait)
 				curPort, curToken := p.ActiveUpstream()
@@ -311,7 +314,7 @@ func (p *Proxy) cleanupSupersededQueuedMessage(cascadeID, supersedesMsgID, super
 					return
 				}
 			}
-		}(supersedesMsgID)
+		})
 		return
 	}
 
@@ -341,8 +344,8 @@ func (p *Proxy) cleanupSupersededQueuedMessage(cascadeID, supersedesMsgID, super
 	// Not in upstream yet (e.g. concurrent WHEN_IDLE upload was already mid-flight to upstream):
 	// run bounded background follow-up probes to catch and remove it as soon as it lands.
 	delays := append([]time.Duration(nil), supersedeProbeDelays...)
-	go func(probeDelays []time.Duration) {
-		for _, wait := range probeDelays {
+	safeGo("cascade.supersedeProbeDelete", func() {
+		for _, wait := range delays {
 			time.Sleep(wait)
 			curPort, curToken := p.ActiveUpstream()
 			if curPort <= 0 {
@@ -352,7 +355,7 @@ func (p *Proxy) cleanupSupersededQueuedMessage(cascadeID, supersedesMsgID, super
 				return
 			}
 		}
-	}(delays)
+	})
 }
 
 func (p *Proxy) handleSendUserCascadeMessage(w http.ResponseWriter, r *http.Request, rp http.Handler, reqPath string, port int, token string) {
@@ -1045,18 +1048,80 @@ func (p *Proxy) handleArtifactProxy(w http.ResponseWriter, r *http.Request) {
 	rp := p.activeProxy
 	p.mu.RUnlock()
 
+	fileName := path.Base(strings.TrimSpace(r.URL.Path))
+	if fileName == "" || fileName == "." || fileName == "/" {
+		fileName = "artifact"
+	}
+	forceDownload := r.URL.Query().Get("download") == "1"
+
 	if rp == nil {
 		if fileRes, err := GetFileContent(r.URL.Path, ""); err == nil {
-			w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
+			if strings.TrimSpace(fileRes.Filename) != "" {
+				fileName = fileRes.Filename
+			}
+			applySafeFileServeHeaders(w, fileName, "", forceDownload)
 			w.WriteHeader(http.StatusOK)
-			w.Write([]byte(fileRes.Content))
+			_, _ = w.Write([]byte(fileRes.Content))
 			return
 		}
 		http.Error(w, "Antigravity instance unavailable", http.StatusServiceUnavailable)
 		return
 	}
 
-	rp.ServeHTTP(w, r)
+	sw := &safeArtifactResponseWriter{
+		ResponseWriter: w,
+		fileName:       fileName,
+		forceDownload:  forceDownload,
+	}
+	rp.ServeHTTP(sw, r)
+}
+
+type statusPassThroughWriter struct {
+	http.ResponseWriter
+	statusCode int
+}
+
+func (w *statusPassThroughWriter) WriteHeader(code int) {
+	if w.statusCode == 0 {
+		w.statusCode = code
+	}
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w *statusPassThroughWriter) Write(p []byte) (int, error) {
+	if w.statusCode == 0 {
+		w.statusCode = http.StatusOK
+	}
+	return w.ResponseWriter.Write(p)
+}
+
+func (w *statusPassThroughWriter) Flush() {
+	if f, ok := w.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
+func (w *statusPassThroughWriter) Unwrap() http.ResponseWriter {
+	return w.ResponseWriter
+}
+
+func (p *Proxy) lookupCachedSummaryRaw(cascadeID string) (json.RawMessage, bool) {
+	if cascadeID == "" {
+		return nil, false
+	}
+	if raw, ok := p.summariesHub.LookupEntry(cascadeID); ok {
+		return raw, true
+	}
+	p.allTrajectories.mu.Lock()
+	defer p.allTrajectories.mu.Unlock()
+	if p.allTrajectories.entries != nil {
+		if raw, ok := p.allTrajectories.entries[cascadeID]; ok && len(raw) > 0 {
+			cp := make(json.RawMessage, len(raw))
+			copy(cp, raw)
+			return cp, true
+		}
+	}
+	return nil, false
 }
 
 func (p *Proxy) handleStartCascadeProxy(w http.ResponseWriter, r *http.Request, rp http.Handler, reqPath string) {
@@ -1067,10 +1132,24 @@ func (p *Proxy) handleStartCascadeProxy(w http.ResponseWriter, r *http.Request, 
 	}
 	defer cleanup()
 
+	var startedProjectID string
+	var startedWSURIs []string
 	var rawMap map[string]interface{}
 	if err := json.Unmarshal(bodyBytes, &rawMap); err == nil {
 		if src, ok := rawMap["source"].(string); !ok || src == "" || src == "CORTEX_TRAJECTORY_SOURCE_UNSPECIFIED" {
 			rawMap["source"] = "CORTEX_TRAJECTORY_SOURCE_INTERACTIVE_CASCADE"
+		}
+		if envCfg, ok := rawMap["projectEnvConfig"].(map[string]interface{}); ok && envCfg != nil {
+			if pid, ok := envCfg["projectId"].(string); ok {
+				startedProjectID = strings.TrimSpace(pid)
+			}
+		}
+		if wsList, ok := rawMap["workspaceUris"].([]interface{}); ok {
+			for _, item := range wsList {
+				if u, ok := item.(string); ok && strings.TrimSpace(u) != "" {
+					startedWSURIs = append(startedWSURIs, strings.TrimSpace(u))
+				}
+			}
 		}
 		if modifiedBytes, err := json.Marshal(rawMap); err == nil {
 			bodyBytes = modifiedBytes
@@ -1085,7 +1164,18 @@ func (p *Proxy) handleStartCascadeProxy(w http.ResponseWriter, r *http.Request, 
 	r.Header.Set("Content-Length", strconv.Itoa(len(bodyBytes)))
 	r.URL.Path = reqPath
 
-	rp.ServeHTTP(w, r)
+	sw := &statusPassThroughWriter{ResponseWriter: w}
+	rp.ServeHTTP(sw, r)
+
+	if sw.statusCode >= 200 && sw.statusCode < 300 {
+		if startedProjectID != "" && startedProjectID != "outside-of-project" {
+			defaultProjectActivity.RecordProject(startedProjectID, nil, time.Now().UTC())
+			p.invalidateProjectsListCache()
+		} else if len(startedWSURIs) > 0 {
+			defaultProjectActivity.RecordProject("", startedWSURIs, time.Now().UTC())
+			p.invalidateProjectsListCache()
+		}
+	}
 }
 
 func isBrainDirNotEmptyDeleteError(respBody []byte, cascadeID string) bool {
@@ -1156,6 +1246,9 @@ func (p *Proxy) handleDeleteCascadeTrajectory(w http.ResponseWriter, r *http.Req
 
 	if rec.statusCode >= 200 && rec.statusCode < 300 {
 		if isSafeCascadeID {
+			if rawSummary, ok := p.lookupCachedSummaryRaw(reqData.CascadeID); ok {
+				defaultProjectActivity.RecordRawSummary(reqData.CascadeID, rawSummary)
+			}
 			RecordDeletedCascade(reqData.CascadeID)
 			p.liveTextTranslator.PurgeCascade(reqData.CascadeID)
 			ClearTrajectoryCache(reqData.CascadeID)
@@ -1164,7 +1257,9 @@ func (p *Proxy) handleDeleteCascadeTrajectory(w http.ResponseWriter, r *http.Req
 			ClearAttentionDismissed(reqData.CascadeID, "all")
 			ClearManagedQueueStateForCascade(reqData.CascadeID)
 			p.summariesHub.DeleteEntry(reqData.CascadeID)
+			p.invalidateProjectsListCache()
 			p.notifySideQuestionDeleted(reqData.CascadeID)
+			p.MarkDraftDeletedForCascade(reqData.CascadeID)
 			// Clean up local files only after upstream confirms deletion.
 			cockpit.ArchiveConversationTokens(reqData.CascadeID)
 			for _, agDir := range antigravityHomeCandidates() {
@@ -1299,6 +1394,10 @@ func (p *Proxy) handleUpdateConversationAnnotations(w http.ResponseWriter, r *ht
 		MergeAnnotations *bool `json:"mergeAnnotations,omitempty"`
 	}
 	if err := json.Unmarshal(bodyBytes, &payload); err == nil {
+		if config.GetDisableTurbo() && payload.Annotations.PermissionPreset != nil && isTurboOrAutoRunMode(*payload.Annotations.PermissionPreset) {
+			writeJSONError(w, "turbo mode disabled by host policy", http.StatusForbidden)
+			return
+		}
 		allIDs := payload.CascadeIDs
 		if len(allIDs) == 0 && payload.CascadeID != "" {
 			allIDs = []string{payload.CascadeID}
@@ -1499,6 +1598,7 @@ type InteractionSubmitRequest struct {
 	CascadeID         string             `json:"cascadeId"`
 	TrajectoryID      string             `json:"trajectoryId"`
 	StepIndex         int                `json:"stepIndex"`
+	ExpectedStepIndex *int               `json:"expectedStepIndex,omitempty"`
 	Type              string             `json:"type"` // "permission", "ask_question", "file_permission", "run_command"
 	OptionID          string             `json:"optionId,omitempty"`
 	Scope             int                `json:"scope,omitempty"`
@@ -1526,6 +1626,13 @@ func (p *Proxy) HandleCascadeInteraction(w http.ResponseWriter, r *http.Request)
 	var req InteractionSubmitRequest
 	if err := json.Unmarshal(body, &req); err != nil {
 		writeJSONError(w, "invalid request: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+	if req.ExpectedStepIndex != nil && req.StepIndex != *req.ExpectedStepIndex {
+		writeJSONStatus(w, http.StatusConflict, map[string]string{
+			"error": "pending step index changed; please review before approving",
+			"code":  "step_mismatch",
+		})
 		return
 	}
 
@@ -1706,7 +1813,7 @@ func (p *Proxy) HandleCascadeInteraction(w http.ResponseWriter, r *http.Request)
 	}
 
 	url := fmt.Sprintf("https://127.0.0.1:%d/exa.language_server_pb.LanguageServerService/HandleCascadeUserInteraction", port)
-	upstreamReq, err := http.NewRequest(http.MethodPost, url, bytes.NewReader(bodyBytes))
+	upstreamReq, err := http.NewRequestWithContext(r.Context(), http.MethodPost, url, bytes.NewReader(bodyBytes))
 	if err != nil {
 		writeJSONError(w, "failed to create upstream request: "+err.Error(), http.StatusInternalServerError)
 		return
@@ -1726,13 +1833,14 @@ func (p *Proxy) HandleCascadeInteraction(w http.ResponseWriter, r *http.Request)
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		respBody, _ := io.ReadAll(resp.Body)
+		respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
 		slog.Warn(fmt.Sprintf("[Proxy] HandleCascadeUserInteraction error (%d): %s", resp.StatusCode, string(respBody)))
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(resp.StatusCode)
 		w.Write(respBody)
 		return
 	}
+	drainResponseBody(resp.Body)
 
 	// Invalidate cache immediately so next poll and stream capture the new active state
 	ClearAttentionDismissed(req.CascadeID, "interaction")
@@ -1824,7 +1932,7 @@ func (p *Proxy) handleCascadeTaskStop(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := p.CancelCascadeStep(cascadeID, stepIndex, port, token); err != nil {
+	if err := p.CancelCascadeStepContext(r.Context(), cascadeID, stepIndex, port, token); err != nil {
 		slog.Warn(fmt.Sprintf("[Proxy] CancelCascadeStep failed (cascade: %s, step: %d)", cascadeID, stepIndex), "err", err)
 		writeJSONError(w, "cancel step failed: "+err.Error(), http.StatusInternalServerError)
 		return
@@ -1863,7 +1971,7 @@ func (p *Proxy) HandleCascadeRevertPreview(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	res, err := p.GetRevertPreview(req.CascadeID, req.StepIndex, req.TargetStepIndex, port, token)
+	res, err := p.GetRevertPreviewContext(r.Context(), req.CascadeID, req.StepIndex, req.TargetStepIndex, port, token)
 	if err != nil {
 		slog.Warn(fmt.Sprintf("[Proxy] Revert preview failed for cascade %s (step %d)", shortCascadeID(req.CascadeID), req.StepIndex), "err", err)
 		writeJSONError(w, err.Error(), http.StatusInternalServerError)
@@ -1903,7 +2011,7 @@ func (p *Proxy) HandleCascadeRevertExecute(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	targetIndex, err := p.ExecuteRevert(req.CascadeID, req.StepIndex, req.TargetStepIndex, req.ConversationOnly, port, token)
+	targetIndex, err := p.ExecuteRevertContext(r.Context(), req.CascadeID, req.StepIndex, req.TargetStepIndex, req.ConversationOnly, port, token)
 	if err != nil {
 		slog.Warn(fmt.Sprintf("[Proxy] Revert execute failed for cascade %s (step %d)", shortCascadeID(req.CascadeID), req.StepIndex), "err", err)
 		writeJSONError(w, err.Error(), http.StatusInternalServerError)

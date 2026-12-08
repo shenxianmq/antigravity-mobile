@@ -26,6 +26,7 @@
     selectedQuotaBucket: "gemini_5h",
     cockpitEmailMasked: false,
     shareCardSkinId: "auto",
+    displayCurrency: "auto",
     appLanguage: "system",
   });
 
@@ -48,6 +49,17 @@
     return GATEWAY_DEFAULTS.shareCardSkinId;
   }
 
+  function normalizeDisplayCurrency(v) {
+    const raw = String(v || "").trim();
+    if (!raw || raw.toLowerCase() === "auto" || raw.toLowerCase() === "system") return "auto";
+    const upper = raw.toUpperCase();
+    if ([
+      "USD", "CNY", "JPY", "EUR", "HKD", "TWD", "KRW", "GBP",
+      "SGD", "THB", "VND", "TRY", "BRL", "IDR", "RUB", "CAD",
+    ].includes(upper)) return upper;
+    return GATEWAY_DEFAULTS.displayCurrency;
+  }
+
   function normalizeAppLanguage(v) {
     const low = String(v || "").trim().replace(/_/g, "-").toLowerCase();
     if (!low || low === "system" || low === "auto") return "system";
@@ -62,6 +74,9 @@
     if (low === "ru" || low.startsWith("ru-")) return "ru";
     if (low === "es" || low.startsWith("es-")) return "es";
     if (low === "de" || low.startsWith("de-")) return "de";
+    if (low === "fr" || low.startsWith("fr-")) return "fr";
+    if (low === "id" || low.startsWith("id-") || low === "in" || low.startsWith("in-")) return "id";
+    if (low === "th" || low.startsWith("th-")) return "th";
     return "system";
   }
 
@@ -97,6 +112,7 @@
       selectedQuotaBucket: normalizeQuotaBucket(get("cockpit_selected_quota_bucket", GATEWAY_DEFAULTS.selectedQuotaBucket)),
       cockpitEmailMasked: get("cockpit_email_masked") === "true",
       shareCardSkinId: normalizeShareCardSkin(get("mgy_share_card_skin", GATEWAY_DEFAULTS.shareCardSkinId)),
+      displayCurrency: normalizeDisplayCurrency(get("mgy_display_currency", GATEWAY_DEFAULTS.displayCurrency)),
       appLanguage: normalizeAppLanguage(get("antigravity_language", GATEWAY_DEFAULTS.appLanguage)),
     };
   }
@@ -166,6 +182,16 @@
           try { localStorage.removeItem("mgy_share_card_skin"); } catch (_) {}
         } else {
           set("mgy_share_card_skin", remote.shareCardSkinId);
+        }
+      }
+      if (typeof remote.displayCurrency === "string" && remote.displayCurrency) {
+        const nextCur = normalizeDisplayCurrency(remote.displayCurrency);
+        if (typeof window.applyRemoteCockpitPrefs === "function") {
+          window.applyRemoteCockpitPrefs({ displayCurrency: nextCur });
+        } else if (nextCur === "auto") {
+          try { localStorage.removeItem("mgy_display_currency"); } catch (_) {}
+        } else {
+          set("mgy_display_currency", nextCur);
         }
       }
       if (typeof remote.appLanguage === "string" && remote.appLanguage) {

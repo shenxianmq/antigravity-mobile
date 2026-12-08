@@ -10,7 +10,6 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -713,6 +712,71 @@ func MarkDraftSent(cascadeID string, extraScopeKeys ...string) {
 // and populate exact sent-tombstone fingerprints.
 func MarkDraftSentFromPayload(cascadeID string, payload []byte, extraScopeKeys ...string) {
 	markDraftSentInternal(nil, cascadeID, payload, nil, extraScopeKeys...)
+}
+
+// MarkDraftDeletedForCascade tombstones an active conv:<cascadeId> roaming draft after
+// DeleteCascadeTrajectory succeeds so deleted conversations never linger as orphaned drafts
+// in cross-device draft inboxes. Package-level helper for Hub remote forwarding.
+func MarkDraftDeletedForCascade(cascadeID string) {
+	markDraftDeletedForCascadeInternal(nil, cascadeID)
+}
+
+// MarkDraftDeletedForCascade tombstones an active conv:<cascadeId> roaming draft on this proxy
+// after DeleteCascadeTrajectory succeeds and broadcasts the change over /gateway/events.
+func (p *Proxy) MarkDraftDeletedForCascade(cascadeID string) {
+	markDraftDeletedForCascadeInternal(p, cascadeID)
+}
+
+func markDraftDeletedForCascadeInternal(p *Proxy, cascadeID string) {
+	cid := strings.TrimSpace(cascadeID)
+	if cid == "" {
+		return
+	}
+	scopeKey, ok := normalizeDraftScopeKey("conv:" + cid)
+	if !ok {
+		return
+	}
+
+	draftsMu.Lock()
+	ensureDraftsLoadedLocked()
+	existing := draftsStore[scopeKey]
+	if existing == nil || existing.Deleted {
+		draftsMu.Unlock()
+		return
+	}
+	prevAttIDs := attachmentIDsFromDraft(existing)
+	appendDraftHistoryLocked(existing, "deleted", "Gateway")
+	draftsGlobalRev++
+	tomb := &RoamingDraft{
+		ScopeKey:             scopeKey,
+		Rev:                  existing.Rev + 1,
+		GlobalRev:            draftsGlobalRev,
+		Text:                 "",
+		TextHash:             hashDraftText(""),
+		UpdatedAtMs:          time.Now().UnixMilli(),
+		UpdatedByDeviceID:    "gateway",
+		UpdatedByDeviceLabel: "Gateway",
+		Deleted:              true,
+		DeletedReason:        "deleted",
+	}
+	draftsStore[scopeKey] = tomb
+	for ck := range draftsInFlightSends {
+		if ck.scope == scopeKey && ck.rev <= existing.Rev {
+			delete(draftsInFlightSends, ck)
+		}
+	}
+	orphanIDs := collectUnreferencedAttachmentIDsLocked(prevAttIDs)
+	if err := persistDraftsLocked(); err != nil {
+		slog.Warn("[Drafts] failed to persist cascade-deleted draft tombstone", "err", err)
+	}
+	snap := cloneDraft(tomb)
+	draftsMu.Unlock()
+
+	if len(orphanIDs) > 0 {
+		MarkAttachmentsOrphaned(orphanIDs, time.Now())
+	}
+	slog.Info("[Drafts] cascade deleted tombstone", "scope", scopeKey, "rev", snap.Rev, "globalRev", snap.GlobalRev)
+	emitDraftChange(p, snap)
 }
 
 func utf8Prefix(s string, maxBytes int) string {
@@ -2027,7 +2091,7 @@ func (p *Proxy) HandleAttachmentRead(w http.ResponseWriter, r *http.Request) {
 		if previewBytes, ok := getOrBuildImagePreview(att.Path, ext, fi, f, previewMode); ok {
 			previewName := att.Name + ".jpg"
 			w.Header().Set("Content-Type", "image/jpeg")
-			w.Header().Set("Content-Disposition", fmt.Sprintf("inline; filename=%q; filename*=UTF-8''%s", previewName, url.PathEscape(previewName)))
+			w.Header().Set("Content-Disposition", formatContentDisposition("inline", previewName))
 			w.Header().Set("Content-Security-Policy", "default-src 'none'; img-src 'self'; media-src 'self'; style-src 'none'; script-src 'none'; sandbox")
 			w.Header().Set("ETag", previewETag)
 			w.Header().Set("Cache-Control", "private, max-age=172800, immutable")
@@ -2058,12 +2122,16 @@ func (p *Proxy) HandleAttachmentRead(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", contentType)
 
 	disposition := "attachment"
-	csp := "default-src 'none'; sandbox"
+	csp := safeSandboxCSP
 	if !forceDownload && isSafeInlineAttachment(ext, contentType) {
 		disposition = "inline"
-		csp = "default-src 'none'; img-src 'self'; media-src 'self'; style-src 'none'; script-src 'none'; sandbox"
+		if baseContentType(contentType) == "application/pdf" {
+			csp = safePDFCSP
+		} else {
+			csp = "default-src 'none'; img-src 'self'; media-src 'self'; style-src 'none'; script-src 'none'; sandbox"
+		}
 	}
-	w.Header().Set("Content-Disposition", fmt.Sprintf("%s; filename=%q; filename*=UTF-8''%s", disposition, att.Name, url.PathEscape(att.Name)))
+	w.Header().Set("Content-Disposition", formatContentDisposition(disposition, att.Name))
 	w.Header().Set("Content-Security-Policy", csp)
 	w.Header().Set("ETag", etag)
 	w.Header().Set("Cache-Control", "private, max-age=172800, immutable")

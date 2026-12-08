@@ -15,6 +15,14 @@ public struct GatewayAlertPreferences: Codable, Equatable, Sendable {
     public var quotaBonusReset: Bool
     public var quotaAnomaly: Bool
     public var stallMinutes: Int
+    public var desktopActiveMute: Bool
+    public var desktopIdleSeconds: Int
+    public var desktopActiveMuteApprovals: Bool
+    public var desktopApprovalDelaySeconds: Int
+    public var supportsDesktopActiveMute: Bool
+    public var supportsDesktopApprovalDelay: Bool
+    public var desktopPresenceSupported: Bool
+    public var desktopForegroundSupported: Bool
 
     public static let defaultValue = GatewayAlertPreferences(
         taskCompletion: true,
@@ -24,7 +32,15 @@ public struct GatewayAlertPreferences: Codable, Equatable, Sendable {
         quotaLow: true,
         quotaBonusReset: true,
         quotaAnomaly: true,
-        stallMinutes: 8
+        stallMinutes: 8,
+        desktopActiveMute: false,
+        desktopIdleSeconds: 60,
+        desktopActiveMuteApprovals: false,
+        desktopApprovalDelaySeconds: 30,
+        supportsDesktopActiveMute: true,
+        supportsDesktopApprovalDelay: true,
+        desktopPresenceSupported: true,
+        desktopForegroundSupported: true
     )
 
     public var isCacheMissLive: Bool {
@@ -51,6 +67,16 @@ public struct GatewayAlertPreferences: Codable, Equatable, Sendable {
         case "quota_low": quotaLow = value
         case "quota_bonus_reset": quotaBonusReset = value
         case "quota_anomaly": quotaAnomaly = value
+        case "desktop_active_mute": desktopActiveMute = value
+        case "desktop_active_mute_approvals": desktopActiveMuteApprovals = value
+        default: break
+        }
+    }
+
+    public mutating func apply(key: String, intValue: Int) {
+        switch key {
+        case "desktop_idle_seconds": desktopIdleSeconds = intValue
+        case "desktop_approval_delay_seconds": desktopApprovalDelaySeconds = intValue
         default: break
         }
     }
@@ -64,6 +90,12 @@ public struct GatewayAlertPreferences: Codable, Equatable, Sendable {
         case quotaBonusReset = "quota_bonus_reset"
         case quotaAnomaly = "quota_anomaly"
         case stallMinutes = "stall_minutes"
+        case desktopActiveMute = "desktop_active_mute"
+        case desktopIdleSeconds = "desktop_idle_seconds"
+        case desktopActiveMuteApprovals = "desktop_active_mute_approvals"
+        case desktopApprovalDelaySeconds = "desktop_approval_delay_seconds"
+        case desktopPresenceSupported = "desktop_presence_supported"
+        case desktopForegroundSupported = "desktop_foreground_supported"
     }
 
     public init(
@@ -74,7 +106,15 @@ public struct GatewayAlertPreferences: Codable, Equatable, Sendable {
         quotaLow: Bool,
         quotaBonusReset: Bool,
         quotaAnomaly: Bool,
-        stallMinutes: Int = 8
+        stallMinutes: Int = 8,
+        desktopActiveMute: Bool = false,
+        desktopIdleSeconds: Int = 60,
+        desktopActiveMuteApprovals: Bool = false,
+        desktopApprovalDelaySeconds: Int = 30,
+        supportsDesktopActiveMute: Bool = true,
+        supportsDesktopApprovalDelay: Bool = true,
+        desktopPresenceSupported: Bool = true,
+        desktopForegroundSupported: Bool = true
     ) {
         self.taskCompletion = taskCompletion
         self.taskStall = taskStall
@@ -84,6 +124,14 @@ public struct GatewayAlertPreferences: Codable, Equatable, Sendable {
         self.quotaBonusReset = quotaBonusReset
         self.quotaAnomaly = quotaAnomaly
         self.stallMinutes = stallMinutes
+        self.desktopActiveMute = desktopActiveMute
+        self.desktopIdleSeconds = desktopIdleSeconds
+        self.desktopActiveMuteApprovals = desktopActiveMuteApprovals
+        self.desktopApprovalDelaySeconds = desktopApprovalDelaySeconds
+        self.supportsDesktopActiveMute = supportsDesktopActiveMute
+        self.supportsDesktopApprovalDelay = supportsDesktopApprovalDelay
+        self.desktopPresenceSupported = desktopPresenceSupported
+        self.desktopForegroundSupported = desktopForegroundSupported
     }
 
     public init(from decoder: Decoder) throws {
@@ -96,6 +144,34 @@ public struct GatewayAlertPreferences: Codable, Equatable, Sendable {
         self.quotaBonusReset = try c.decodeIfPresent(Bool.self, forKey: .quotaBonusReset) ?? true
         self.quotaAnomaly = try c.decodeIfPresent(Bool.self, forKey: .quotaAnomaly) ?? true
         self.stallMinutes = try c.decodeIfPresent(Int.self, forKey: .stallMinutes) ?? 8
+        let hasDesktopMuteKey = c.contains(.desktopActiveMute)
+        let hasDesktopApprovalDelayKey = c.contains(.desktopApprovalDelaySeconds)
+        self.supportsDesktopActiveMute = hasDesktopMuteKey
+        self.supportsDesktopApprovalDelay = hasDesktopApprovalDelayKey
+        self.desktopActiveMute = try c.decodeIfPresent(Bool.self, forKey: .desktopActiveMute) ?? false
+        self.desktopIdleSeconds = try c.decodeIfPresent(Int.self, forKey: .desktopIdleSeconds) ?? 60
+        self.desktopActiveMuteApprovals = try c.decodeIfPresent(Bool.self, forKey: .desktopActiveMuteApprovals) ?? false
+        self.desktopApprovalDelaySeconds = try c.decodeIfPresent(Int.self, forKey: .desktopApprovalDelaySeconds) ?? 30
+        self.desktopPresenceSupported = try c.decodeIfPresent(Bool.self, forKey: .desktopPresenceSupported) ?? hasDesktopMuteKey
+        self.desktopForegroundSupported = try c.decodeIfPresent(Bool.self, forKey: .desktopForegroundSupported) ?? hasDesktopApprovalDelayKey
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(taskCompletion, forKey: .taskCompletion)
+        try c.encode(taskStall, forKey: .taskStall)
+        try c.encode(cacheMiss, forKey: .cacheMiss)
+        try c.encode(cacheMissMode, forKey: .cacheMissMode)
+        try c.encode(quotaLow, forKey: .quotaLow)
+        try c.encode(quotaBonusReset, forKey: .quotaBonusReset)
+        try c.encode(quotaAnomaly, forKey: .quotaAnomaly)
+        try c.encode(stallMinutes, forKey: .stallMinutes)
+        try c.encode(desktopActiveMute, forKey: .desktopActiveMute)
+        try c.encode(desktopIdleSeconds, forKey: .desktopIdleSeconds)
+        try c.encode(desktopActiveMuteApprovals, forKey: .desktopActiveMuteApprovals)
+        try c.encode(desktopApprovalDelaySeconds, forKey: .desktopApprovalDelaySeconds)
+        try c.encode(desktopPresenceSupported, forKey: .desktopPresenceSupported)
+        try c.encode(desktopForegroundSupported, forKey: .desktopForegroundSupported)
     }
 }
 
@@ -187,20 +263,64 @@ public final class PushNotificationManager: NSObject {
     public var activeViewingCascadeId: String?
     public var hasBlockingModalPresented: Bool = false
 
+    private struct InFlightTokenRequest {
+        let id: UInt64
+        let signature: String
+    }
+
     /// Buffers a tapped notification's destination during cold launch until ConversationListView mounts.
     private var pendingRoute: NotificationRoute?
     private var activeLiveActivityTokens: [String: (token: String, gatewayId: String?)] = [:] // cascadeId -> (tokenHex, gatewayId)
     private var lastSyncedAlertSignaturesByProfile: [String: String] = [:]
     private var lastSyncedStartSignaturesByProfile: [String: String] = [:]
     private var lastSyncedActivitySignatures: [String: String] = [:]
+    private var inFlightTokenRequests: [String: InFlightTokenRequest] = [:]
+    private var nextPushTokenRequestID: UInt64 = 0
     private var previewPlayer: AVAudioPlayer?
 
-    private static var apnsEnvironment: String {
+    /// Resolves the actual APNs environment from `embedded.mobileprovision`'s
+    /// `Entitlements["aps-environment"]` so local Release/Profile or self-signed builds
+    /// signed with a Development profile report `"sandbox"` instead of falsely claiming
+    /// `"production"`. App Store builds omit `embedded.mobileprovision` and fall back to `#if DEBUG`.
+    private static let resolvedAPNsEnvironment: String = {
+        if let profileURL = Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision"),
+           let data = try? Data(contentsOf: profileURL),
+           let env = parseAPNsEnvironment(fromMobileProvisionData: data) {
+            return env
+        }
         #if DEBUG
         return "sandbox"
         #else
         return "production"
         #endif
+    }()
+
+    private static var apnsEnvironment: String {
+        resolvedAPNsEnvironment
+    }
+
+    nonisolated static func parseAPNsEnvironment(fromMobileProvisionData data: Data) -> String? {
+        guard !data.isEmpty, data.count <= 2 * 1024 * 1024 else { return nil }
+        let startMarker = Data("<plist".utf8)
+        let endMarker = Data("</plist>".utf8)
+        guard let startRange = data.range(of: startMarker),
+              let endRange = data.range(of: endMarker, options: .backwards, in: startRange.lowerBound..<data.endIndex) else {
+            return nil
+        }
+        let plistData = Data(data[startRange.lowerBound..<endRange.upperBound])
+        guard let plist = try? PropertyListSerialization.propertyList(from: plistData, options: [], format: nil) as? [String: Any],
+              let entitlements = plist["Entitlements"] as? [String: Any],
+              let raw = entitlements["aps-environment"] as? String else {
+            return nil
+        }
+        switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "development":
+            return "sandbox"
+        case "production":
+            return "production"
+        default:
+            return nil
+        }
     }
 
     private override init() {
@@ -497,11 +617,22 @@ public final class PushNotificationManager: NSObject {
         }
     }
 
+    private func removeSyncedActivitySignatures(forCascadeId cid: String) {
+        let activitySuffix = ":\(cid)"
+        lastSyncedActivitySignatures = lastSyncedActivitySignatures.filter { key, _ in
+            key != cid && !key.hasSuffix(activitySuffix)
+        }
+        let inFlightSuffix = "|live_activity_update|\(cid)"
+        inFlightTokenRequests = inFlightTokenRequests.filter { key, _ in
+            !key.hasSuffix(inFlightSuffix)
+        }
+    }
+
     public func dropCachedLiveActivityToken(cascadeId: String) {
         let cid = cascadeId.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cid.isEmpty else { return }
         activeLiveActivityTokens.removeValue(forKey: cid)
-        lastSyncedActivitySignatures.removeValue(forKey: cid)
+        removeSyncedActivitySignatures(forCascadeId: cid)
     }
 
     public func clearLiveActivityToken(cascadeId: String, gatewayId: String? = nil) {
@@ -509,7 +640,7 @@ public final class PushNotificationManager: NSObject {
         guard !cid.isEmpty else { return }
         let prevGw = gatewayId ?? activeLiveActivityTokens[cid]?.gatewayId
         activeLiveActivityTokens.removeValue(forKey: cid)
-        lastSyncedActivitySignatures.removeValue(forKey: cid)
+        removeSyncedActivitySignatures(forCascadeId: cid)
 
         let settings = AppSettings.shared
         guard settings.isPaired, !settings.isDemoMode else { return }
@@ -524,6 +655,14 @@ public final class PushNotificationManager: NSObject {
     public func unregisterFromGateway(context: GatewayRequestContext) async {
         lastSyncedAlertSignaturesByProfile.removeValue(forKey: context.profileId)
         lastSyncedStartSignaturesByProfile.removeValue(forKey: context.profileId)
+        let profilePrefix = "\(context.profileId):"
+        lastSyncedActivitySignatures = lastSyncedActivitySignatures.filter { key, _ in
+            !key.hasPrefix(profilePrefix)
+        }
+        let inFlightPrefix = "\(context.profileId)|"
+        inFlightTokenRequests = inFlightTokenRequests.filter { key, _ in
+            !key.hasPrefix(inFlightPrefix)
+        }
         await sendDeletePushToken(context: context, tokenType: nil, cascadeId: nil)
     }
 
@@ -531,6 +670,7 @@ public final class PushNotificationManager: NSObject {
         lastSyncedAlertSignaturesByProfile.removeAll()
         lastSyncedStartSignaturesByProfile.removeAll()
         lastSyncedActivitySignatures.removeAll()
+        inFlightTokenRequests.removeAll()
         activeLiveActivityTokens.removeAll()
         guard let baseURL else { return }
         await sendDeletePushToken(baseURL: baseURL, tokenType: nil, cascadeId: nil, authToken: authToken, deviceId: deviceId)
@@ -649,7 +789,10 @@ public final class PushNotificationManager: NSObject {
         let langCode = Self.currentLanguageCode
         let signature = "\(context.profileId)|\(tokenType)|\(token)|\(Self.apnsEnvironment)|\(settings.enablePushNotifications)|\(settings.enableLiveActivities)|\(settings.notificationCompleteSound)|\(settings.notificationActionSound)|\(settings.notificationErrorSound)|\(langCode)|\(showGatewayLabel)|\(context.displayName)"
 
+        let inFlightKey = "\(context.profileId)|\(tokenType)|\(cascadeId ?? "")"
+
         if !force {
+            if inFlightTokenRequests[inFlightKey]?.signature == signature { return }
             switch tokenType {
             case "alert":
                 if lastSyncedAlertSignaturesByProfile[context.profileId] == signature { return }
@@ -659,6 +802,15 @@ public final class PushNotificationManager: NSObject {
                 if let cid = cascadeId, lastSyncedActivitySignatures["\(context.profileId):\(cid)"] == signature { return }
             default:
                 break
+            }
+        }
+
+        nextPushTokenRequestID &+= 1
+        let requestID = nextPushTokenRequestID
+        inFlightTokenRequests[inFlightKey] = InFlightTokenRequest(id: requestID, signature: signature)
+        defer {
+            if inFlightTokenRequests[inFlightKey]?.id == requestID {
+                inFlightTokenRequests.removeValue(forKey: inFlightKey)
             }
         }
 
@@ -686,7 +838,7 @@ public final class PushNotificationManager: NSObject {
         }
 
         let ok = await sendPushTokenRequest(context: context, body: body)
-        if ok {
+        if ok && inFlightTokenRequests[inFlightKey]?.id == requestID {
             switch tokenType {
             case "alert":
                 lastSyncedAlertSignaturesByProfile[context.profileId] = signature
@@ -798,16 +950,44 @@ public final class PushNotificationManager: NSObject {
     }
 
     public func updateAlertPreference(key: String, value: Bool) async {
+        await postAlertPreferenceFields([key: value]) { prefs in
+            prefs.apply(key: key, value: value)
+        }
+    }
+
+    public func updateAlertPreference(key: String, intValue: Int) async {
+        await postAlertPreferenceFields([key: intValue]) { prefs in
+            prefs.apply(key: key, intValue: intValue)
+        }
+    }
+
+    public func updateDesktopApprovalStrategy(muteApprovals: Bool, delaySeconds: Int?) async {
+        var fields: [String: Any] = ["desktop_active_mute_approvals": muteApprovals]
+        if let delaySeconds {
+            fields["desktop_approval_delay_seconds"] = delaySeconds
+        }
+        await postAlertPreferenceFields(fields) { prefs in
+            prefs.desktopActiveMuteApprovals = muteApprovals
+            if let delaySeconds {
+                prefs.desktopApprovalDelaySeconds = delaySeconds
+            }
+        }
+    }
+
+    private func postAlertPreferenceFields(
+        _ fields: [String: Any],
+        apply: (inout GatewayAlertPreferences) -> Void
+    ) async {
         let previous = self.alertPreferences
         var optimistic = previous
-        optimistic.apply(key: key, value: value)
+        apply(&optimistic)
         self.alertPreferences = optimistic
         self.alertPreferencesSyncError = nil
 
         let settings = AppSettings.shared
         guard settings.isPaired, !settings.isDemoMode, let baseURL = settings.serverURL else { return }
 
-        guard let data = try? JSONSerialization.data(withJSONObject: [key: value]) else { return }
+        guard let data = try? JSONSerialization.data(withJSONObject: fields) else { return }
         var request = URLRequest(url: baseURL.appendingPathComponent("api/v1/push/preferences"))
         request.httpMethod = "POST"
         request.timeoutInterval = 8.0
@@ -822,6 +1002,18 @@ public final class PushNotificationManager: NSObject {
             let (respData, response) = try await NetworkTransport.shared.send(request: request)
             if let httpResp = response as? HTTPURLResponse, (200...299).contains(httpResp.statusCode) {
                 if let decoded = try? JSONDecoder().decode(GatewayAlertPreferences.self, from: respData) {
+                    let hasDesktopKey = fields.keys.contains { $0.hasPrefix("desktop_") }
+                    let hasDelayKey = fields["desktop_approval_delay_seconds"] != nil
+                    if hasDesktopKey && !decoded.supportsDesktopActiveMute {
+                        self.alertPreferences = previous
+                        self.alertPreferencesSyncError = String(localized: "当前网关版本暂不支持此选项，请升级网关")
+                        return
+                    }
+                    if hasDelayKey && !decoded.supportsDesktopApprovalDelay {
+                        self.alertPreferences = decoded
+                        self.alertPreferencesSyncError = String(localized: "当前网关版本暂不支持延时补推，请升级网关")
+                        return
+                    }
                     self.alertPreferences = decoded
                 }
             } else {
@@ -900,6 +1092,46 @@ public final class PushNotificationManager: NSObject {
         return nil
     }
 
+    nonisolated private static func parseNonNegativeStepIndex(_ raw: Any?) -> Int? {
+        guard let raw else { return nil }
+        if raw is Bool { return nil }
+        if let intVal = raw as? Int {
+            return intVal >= 0 ? intVal : nil
+        }
+        if let numVal = raw as? NSNumber {
+            if CFGetTypeID(numVal) == CFBooleanGetTypeID() { return nil }
+            let intVal = numVal.intValue
+            guard numVal.doubleValue == Double(intVal), intVal >= 0 else { return nil }
+            return intVal
+        }
+        if let strVal = raw as? String {
+            let trimmed = strVal.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, let intVal = Int(trimmed), intVal >= 0 else { return nil }
+            return intVal
+        }
+        return nil
+    }
+
+    nonisolated public static func extractExpectedStepIndex(from userInfo: [AnyHashable: Any]) -> Int? {
+        for key in ["expectedStepIndex", "stepIndex", "step_index", "step"] {
+            if let parsed = parseNonNegativeStepIndex(userInfo[key]) {
+                return parsed
+            }
+        }
+        for urlKey in ["url", "deeplink"] {
+            if let urlStr = userInfo[urlKey] as? String,
+               let url = URL(string: urlStr.trimmingCharacters(in: .whitespacesAndNewlines)),
+               let comps = URLComponents(url: url, resolvingAgainstBaseURL: false),
+               let item = comps.queryItems?.first(where: {
+                   $0.name == "step" || $0.name == "stepIndex" || $0.name == "expectedStepIndex" || $0.name == "step_index"
+               }),
+               let parsed = parseNonNegativeStepIndex(item.value) {
+                return parsed
+            }
+        }
+        return nil
+    }
+
     nonisolated private static func extractNotificationRoute(
         from userInfo: [AnyHashable: Any],
         categoryIdentifier: String
@@ -926,7 +1158,12 @@ public final class PushNotificationManager: NSObject {
         return nil
     }
     @MainActor
-    fileprivate func handleQuickAction(actionIdentifier: String, cascadeId: String, gatewayId: String? = nil) async {
+    fileprivate func handleQuickAction(
+        actionIdentifier: String,
+        cascadeId: String,
+        gatewayId: String? = nil,
+        expectedStepIndex: Int? = nil
+    ) async {
         let cid = cascadeId.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cid.isEmpty else { return }
         guard !AppSettings.shared.isDemoMode else {
@@ -960,6 +1197,19 @@ public final class PushNotificationManager: NSObject {
             let snap = try await api.fetchMessages(cascadeId: cid, limit: 5, context: targetCtx)
             if actionIdentifier == Self.actionApproveId {
                 if let interaction = snap.pendingInteraction {
+                    // Guard against TOCTOU step drift between push dispatch and lock-screen action tap.
+                    if let expected = expectedStepIndex, interaction.stepIndex != expected {
+                        await clearDeliveredNotificationsAsync(for: cid, approvalOnly: true)
+                        await postLocalQuickActionNotice(
+                            cascadeId: cid,
+                            gatewayId: targetCtx.gatewayId ?? targetCtx.profileId,
+                            expectedStepIndex: interaction.stepIndex,
+                            title: String(localized: "⚠️ Antigravity 需要审批"),
+                            body: String(localized: "审批内容已更新，请重新确认"),
+                            categoryIdentifier: Self.categoryActionHigh
+                        )
+                        return
+                    }
                     let kind = interaction.type.lowercased()
                     let isHighRisk = interaction.approvalPreview?.riskLevel?.lowercased() == "high"
                     let requiresInAppReview = isHighRisk
@@ -971,6 +1221,7 @@ public final class PushNotificationManager: NSObject {
                         await postLocalQuickActionNotice(
                             cascadeId: cid,
                             gatewayId: targetCtx.gatewayId ?? targetCtx.profileId,
+                            expectedStepIndex: interaction.stepIndex,
                             title: isHighRisk ? String(localized: "🚨 高危操作审批") : String(localized: "⚠️ Antigravity 需要审批"),
                             body: isHighRisk ? String(localized: "高危操作，请打开 App 核验后再允许") : String(localized: "请打开 App 查看完整详情并确认"),
                             categoryIdentifier: isHighRisk ? Self.categoryActionHigh : Self.categoryAction
@@ -986,6 +1237,7 @@ public final class PushNotificationManager: NSObject {
                         cascadeId: cid,
                         trajectoryId: interaction.trajectoryId,
                         stepIndex: interaction.stepIndex,
+                        expectedStepIndex: expectedStepIndex,
                         type: interaction.type,
                         optionId: optId,
                         scope: scopeVal,
@@ -999,6 +1251,20 @@ public final class PushNotificationManager: NSObject {
                     AppReviewManager.shared.recordBackgroundDelight(.remoteQuickApproval, cascadeId: cid)
                     await clearDeliveredNotificationsAsync(for: cid, approvalOnly: true)
                 } else if snap.canProceed {
+                    // Guard against cross-state TOCTOU: an action bound to a specific interaction step
+                    // must not silently proceed a subsequent implementation plan after that step resolved.
+                    if let expected = expectedStepIndex, expected >= 0 {
+                        await clearDeliveredNotificationsAsync(for: cid, approvalOnly: true)
+                        await postLocalQuickActionNotice(
+                            cascadeId: cid,
+                            gatewayId: targetCtx.gatewayId ?? targetCtx.profileId,
+                            expectedStepIndex: nil,
+                            title: String(localized: "⚠️ Antigravity 需要审批"),
+                            body: String(localized: "审批内容已更新，请重新确认"),
+                            categoryIdentifier: Self.categoryActionHigh
+                        )
+                        return
+                    }
                     let uri = (snap.proceedArtifactUri?.isEmpty == false) ? snap.proceedArtifactUri! : "implementation_plan.md"
                     try await api.proceedArtifact(
                         cascadeId: cid,
@@ -1013,11 +1279,25 @@ public final class PushNotificationManager: NSObject {
                 }
             } else if actionIdentifier == Self.actionDenyId {
                 if let interaction = snap.pendingInteraction {
+                    // Guard against TOCTOU step drift before blindly denying a newer step.
+                    if let expected = expectedStepIndex, interaction.stepIndex != expected {
+                        await clearDeliveredNotificationsAsync(for: cid, approvalOnly: true)
+                        await postLocalQuickActionNotice(
+                            cascadeId: cid,
+                            gatewayId: targetCtx.gatewayId ?? targetCtx.profileId,
+                            expectedStepIndex: interaction.stepIndex,
+                            title: String(localized: "⚠️ Antigravity 需要审批"),
+                            body: String(localized: "审批内容已更新，请重新确认"),
+                            categoryIdentifier: Self.categoryActionHigh
+                        )
+                        return
+                    }
                     let denyOpt = interaction.options.first(where: { $0.isDeny == true || $0.id == "5" })
                     try await api.submitInteraction(
                         cascadeId: cid,
                         trajectoryId: interaction.trajectoryId,
                         stepIndex: interaction.stepIndex,
+                        expectedStepIndex: expectedStepIndex,
                         type: interaction.type,
                         optionId: denyOpt?.id ?? "",
                         scope: denyOpt?.scope ?? 1,
@@ -1029,6 +1309,19 @@ public final class PushNotificationManager: NSObject {
                         context: targetCtx
                     )
                 } else if snap.canProceed {
+                    // Guard against cross-state TOCTOU before blindly dismissing a newer proceed prompt.
+                    if let expected = expectedStepIndex, expected >= 0 {
+                        await clearDeliveredNotificationsAsync(for: cid, approvalOnly: true)
+                        await postLocalQuickActionNotice(
+                            cascadeId: cid,
+                            gatewayId: targetCtx.gatewayId ?? targetCtx.profileId,
+                            expectedStepIndex: nil,
+                            title: String(localized: "⚠️ Antigravity 需要审批"),
+                            body: String(localized: "审批内容已更新，请重新确认"),
+                            categoryIdentifier: Self.categoryActionHigh
+                        )
+                        return
+                    }
                     await api.dismissProceed(
                         cascadeId: cid,
                         totalSteps: snap.totalSteps,
@@ -1060,6 +1353,7 @@ public final class PushNotificationManager: NSObject {
     private func postLocalQuickActionNotice(
         cascadeId: String,
         gatewayId: String? = nil,
+        expectedStepIndex: Int? = nil,
         title: String,
         body: String,
         categoryIdentifier: String
@@ -1074,6 +1368,10 @@ public final class PushNotificationManager: NSObject {
             "cascadeId": cascadeId,
             "category": categoryIdentifier,
         ]
+        if let step = expectedStepIndex, step >= 0 {
+            targetURL += "&step=\(step)"
+            info["stepIndex"] = step
+        }
         if let gw = gatewayId, !gw.isEmpty {
             targetURL += "&gw=\(gw)"
             info["gatewayId"] = gw
@@ -1134,6 +1432,7 @@ extension PushNotificationManager: UNUserNotificationCenterDelegate {
         let content = response.notification.request.content
         let actionId = response.actionIdentifier
         let gwId = Self.extractGatewayId(from: content.userInfo)
+        let expectedStepIndex = Self.extractExpectedStepIndex(from: content.userInfo)
         if (actionId == Self.actionApproveId || actionId == Self.actionDenyId),
            let cid = Self.extractCascadeId(from: content.userInfo) {
             DispatchQueue.main.async {
@@ -1141,7 +1440,8 @@ extension PushNotificationManager: UNUserNotificationCenterDelegate {
                     await PushNotificationManager.shared.handleQuickAction(
                         actionIdentifier: actionId,
                         cascadeId: cid,
-                        gatewayId: gwId
+                        gatewayId: gwId,
+                        expectedStepIndex: expectedStepIndex
                     )
                     completionHandler()
                 }

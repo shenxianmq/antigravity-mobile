@@ -1,24 +1,173 @@
 import SwiftUI
 
+/// Marks inline code runs inside SwiftUI `Text` so `InlineCodePillTextRenderer`
+/// can paint continuous rounded neutral capsules per line without breaking wrapping.
+struct InlineCodePillAttribute: TextAttribute {
+    let spanID: Int
+}
+
+/// Renders soft neutral rounded pills behind inline code spans on iOS 18+.
+/// Preserves native CoreText wrapping, multi-line continuation corners, and links.
+struct InlineCodePillTextRenderer: TextRenderer {
+    let isDark: Bool
+
+    func draw(layout: Text.Layout, in ctx: inout GraphicsContext) {
+        let fillColor = isDark
+            ? Color.white.opacity(0.11)
+            : Color.primary.opacity(0.068)
+        let borderColor = isDark
+            ? Color.white.opacity(0.09)
+            : Color.primary.opacity(0.075)
+        let hPad: CGFloat = 3.5
+        let wrapContPad: CGFloat = 2.5
+        let maxCornerRadius: CGFloat = 4.8
+
+        var spanLineBounds: [Int: (firstLine: Int, lastLine: Int)] = [:]
+        for (lineIdx, line) in layout.enumerated() {
+            for run in line {
+                if let attr = run[InlineCodePillAttribute.self] {
+                    if let existing = spanLineBounds[attr.spanID] {
+                        spanLineBounds[attr.spanID] = (
+                            min(existing.firstLine, lineIdx),
+                            max(existing.lastLine, lineIdx)
+                        )
+                    } else {
+                        spanLineBounds[attr.spanID] = (lineIdx, lineIdx)
+                    }
+                }
+            }
+        }
+
+        for (lineIdx, line) in layout.enumerated() {
+            var activeSpanID: Int? = nil
+            var groupMinX: CGFloat = 0
+            var groupMaxX: CGFloat = 0
+            var groupMinY: CGFloat = 0
+            var groupMaxY: CGFloat = 0
+
+            func flushPill() {
+                guard let spanID = activeSpanID else { return }
+                defer { activeSpanID = nil }
+                guard groupMaxX > groupMinX, groupMaxY > groupMinY else { return }
+
+                let bounds = spanLineBounds[spanID] ?? (lineIdx, lineIdx)
+                let isFirstSeg = (lineIdx == bounds.firstLine)
+                let isLastSeg = (lineIdx == bounds.lastLine)
+
+                let left = groupMinX - (isFirstSeg ? hPad : wrapContPad)
+                let right = groupMaxX + (isLastSeg ? hPad : wrapContPad)
+
+                let lineRect = line.typographicBounds.rect
+                let pillTop = max(lineRect.minY - 0.3, groupMinY - 1.2)
+                let pillBottom = min(lineRect.maxY + 0.3, groupMaxY + 1.2)
+                let pillHeight = pillBottom - pillTop
+                guard pillHeight > 1 else { return }
+
+                let r = min(maxCornerRadius, pillHeight * 0.28)
+                let leftR = isFirstSeg ? r : r * 0.35
+                let rightR = isLastSeg ? r : r * 0.35
+                let rect = CGRect(x: left, y: pillTop, width: right - left, height: pillHeight)
+                let radii = RectangleCornerRadii(
+                    topLeading: leftR,
+                    bottomLeading: leftR,
+                    bottomTrailing: rightR,
+                    topTrailing: rightR
+                )
+                let path = UnevenRoundedRectangle(cornerRadii: radii, style: .continuous).path(in: rect)
+                ctx.fill(path, with: .color(fillColor))
+                ctx.stroke(path, with: .color(borderColor), lineWidth: 0.5)
+            }
+
+            for run in line {
+                if let attr = run[InlineCodePillAttribute.self] {
+                    let r = run.typographicBounds.rect
+                    if activeSpanID == attr.spanID {
+                        groupMinX = min(groupMinX, r.minX)
+                        groupMaxX = max(groupMaxX, r.maxX)
+                        groupMinY = min(groupMinY, r.minY)
+                        groupMaxY = max(groupMaxY, r.maxY)
+                    } else {
+                        flushPill()
+                        activeSpanID = attr.spanID
+                        groupMinX = r.minX
+                        groupMaxX = r.maxX
+                        groupMinY = r.minY
+                        groupMaxY = r.maxY
+                    }
+                } else {
+                    flushPill()
+                }
+            }
+            flushPill()
+
+            ctx.draw(line)
+        }
+    }
+}
+
 extension MarkdownContentView {
     // MARK: - Rich Text with File Icons and Inline Code Styler
     
     final class InlineMarkdownCache: @unchecked Sendable {
+        struct Key: Hashable {
+            let text: String
+            let sizeCenti: Int
+            let weight: Font.Weight
+            let schemeTag: Int
+        }
+
         static let shared = InlineMarkdownCache()
         private let lock = NSLock()
         private let maxEntries = 1200
-        private var cache: [Int: AttributedString] = [:]
-        private var insertionOrder: [Int] = []
-        
-        func get(_ key: Int) -> AttributedString? {
+        private var cache: [Key: AttributedString] = [:]
+        private var insertionOrder: [Key] = []
+        /// 1-slot buffer for active streaming frames so intermediate snapshots never evict completed history.
+        private var streamingSlot: (key: Key, value: AttributedString)? = nil
+        private nonisolated(unsafe) var memoryWarningObserver: NSObjectProtocol?
+
+        private init() {
+            memoryWarningObserver = NotificationCenter.default.addObserver(
+                forName: UIApplication.didReceiveMemoryWarningNotification,
+                object: nil,
+                queue: nil
+            ) { [weak self] _ in
+                self?.clearAll()
+            }
+        }
+
+        deinit {
+            if let obs = memoryWarningObserver {
+                NotificationCenter.default.removeObserver(obs)
+            }
+        }
+
+        func clearAll() {
             lock.lock()
-            defer { lock.unlock() }
-            return cache[key]
+            cache.removeAll(keepingCapacity: false)
+            insertionOrder.removeAll(keepingCapacity: false)
+            streamingSlot = nil
+            lock.unlock()
         }
         
-        func set(_ key: Int, value: AttributedString) {
+        func get(_ key: Key, isStreaming: Bool = false) -> AttributedString? {
             lock.lock()
             defer { lock.unlock() }
+            if let hit = cache[key] {
+                return hit
+            }
+            if isStreaming, let slot = streamingSlot, slot.key == key {
+                return slot.value
+            }
+            return nil
+        }
+        
+        func set(_ key: Key, value: AttributedString, isStreaming: Bool = false) {
+            lock.lock()
+            defer { lock.unlock() }
+            if isStreaming {
+                streamingSlot = (key, value)
+                return
+            }
             if cache[key] == nil {
                 if cache.count >= maxEntries {
                     let evictCount = min(300, insertionOrder.count)
@@ -53,16 +202,53 @@ extension MarkdownContentView {
         private let maxEntries = 1000
         private var cache: [Key: Entry] = [:]
         private var insertionOrder: [Key] = []
+        /// 1-slot buffer for active streaming frames so 60Hz snapshots never evict completed history.
+        private var streamingSlot: (key: Key, entry: Entry)? = nil
+        private nonisolated(unsafe) var memoryWarningObserver: NSObjectProtocol?
 
-        func get(_ key: Key) -> Entry? {
-            lock.lock()
-            defer { lock.unlock() }
-            return cache[key]
+        private init() {
+            memoryWarningObserver = NotificationCenter.default.addObserver(
+                forName: UIApplication.didReceiveMemoryWarningNotification,
+                object: nil,
+                queue: nil
+            ) { [weak self] _ in
+                self?.clearAll()
+            }
         }
 
-        func set(_ key: Key, value: Entry) {
+        deinit {
+            if let obs = memoryWarningObserver {
+                NotificationCenter.default.removeObserver(obs)
+            }
+        }
+
+        func clearAll() {
+            lock.lock()
+            cache.removeAll(keepingCapacity: false)
+            insertionOrder.removeAll(keepingCapacity: false)
+            streamingSlot = nil
+            lock.unlock()
+        }
+
+        func get(_ key: Key, isStreaming: Bool = false) -> Entry? {
             lock.lock()
             defer { lock.unlock() }
+            if let hit = cache[key] {
+                return hit
+            }
+            if isStreaming, let slot = streamingSlot, slot.key == key {
+                return slot.entry
+            }
+            return nil
+        }
+
+        func set(_ key: Key, value: Entry, isStreaming: Bool = false) {
+            lock.lock()
+            defer { lock.unlock() }
+            if isStreaming {
+                streamingSlot = (key, value)
+                return
+            }
             if cache[key] == nil {
                 if cache.count >= maxEntries {
                     let evictCount = min(250, insertionOrder.count)
@@ -90,24 +276,108 @@ extension MarkdownContentView {
         }
     }
 
+    private static let leadingOpeningBrackets: Set<Character> = Set("([{\"'（【「『《")
+    private static let trailingClosingPunct: Set<Character> = Set(")]}\"',.;:!?）】。，；：！？、」』》")
+
+    private static func appendAttributedRange(
+        _ range: Range<AttributedString.Index>,
+        in fullAttr: AttributedString,
+        size: CGFloat,
+        into combined: inout Text,
+        nextSpanID: inout Int
+    ) {
+        guard range.lowerBound < range.upperBound else { return }
+        let slice = fullAttr[range]
+        var hasInlineCode = false
+        for run in slice.runs {
+            if run.link == nil, run.inlinePresentationIntent?.contains(.code) == true {
+                hasInlineCode = true
+                break
+            }
+        }
+        guard hasInlineCode else {
+            combined = combined + Text(AttributedString(slice))
+            return
+        }
+
+        let chars = fullAttr.characters
+        var plainStart = range.lowerBound
+
+        func flushPlain(upTo end: AttributedString.Index) {
+            if plainStart < end {
+                combined = combined + Text(AttributedString(fullAttr[plainStart..<end]))
+            }
+        }
+
+        for run in slice.runs {
+            let isInlineCode = (run.link == nil) && (run.inlinePresentationIntent?.contains(.code) == true)
+            guard isInlineCode else { continue }
+
+            flushPlain(upTo: run.range.lowerBound)
+
+            let prevChar: Character? = run.range.lowerBound > chars.startIndex
+                ? chars[chars.index(before: run.range.lowerBound)]
+                : nil
+            let nextChar: Character? = run.range.upperBound < chars.endIndex
+                ? chars[run.range.upperBound]
+                : nil
+
+            // Keep the inline code span itself 100% pure (zero NBSP/WJ inside code) so long wrapped
+            // tokens never orphan an empty spacer line; reserve balanced breathing room outside the span.
+            if let prev = prevChar {
+                if prev.isWhitespace {
+                    combined = combined + Text(" ").font(.system(size: size * 0.35, design: .monospaced))
+                } else if leadingOpeningBrackets.contains(prev) {
+                    combined = combined + Text("\u{00A0}").font(.system(size: size * 0.60, design: .monospaced))
+                } else {
+                    combined = combined + Text(" ").font(.system(size: size * 0.68, design: .monospaced))
+                }
+            }
+
+            let spanID = nextSpanID
+            nextSpanID += 1
+            let codeText = Text(AttributedString(fullAttr[run.range]))
+                .customAttribute(InlineCodePillAttribute(spanID: spanID))
+            combined = combined + codeText
+
+            if let next = nextChar {
+                if next.isWhitespace {
+                    combined = combined + Text(" ").font(.system(size: size * 0.35, design: .monospaced))
+                } else if trailingClosingPunct.contains(next) {
+                    combined = combined + Text("\u{00A0}").font(.system(size: size * 0.60, design: .monospaced))
+                } else {
+                    combined = combined + Text(" ").font(.system(size: size * 0.68, design: .monospaced))
+                }
+            }
+
+            plainStart = run.range.upperBound
+        }
+
+        flushPlain(upTo: range.upperBound)
+    }
+
     private static func buildText(
         from attr: AttributedString,
         icons: [(name: String, index: AttributedString.Index)],
         size: CGFloat
     ) -> Text {
-        guard !icons.isEmpty else { return Text(attr) }
         var combined = Text("")
+        var nextSpanID = 1
+        guard !icons.isEmpty else {
+            appendAttributedRange(attr.startIndex..<attr.endIndex, in: attr, size: size, into: &combined, nextSpanID: &nextSpanID)
+            return combined
+        }
         var currentIndex = attr.startIndex
         let iconOffset: CGFloat = (size <= 13) ? -2.2 : -2.0
         for icon in icons {
             if icon.index > currentIndex {
-                combined = combined + Text(AttributedString(attr[currentIndex..<icon.index]))
+                appendAttributedRange(currentIndex..<icon.index, in: attr, size: size, into: &combined, nextSpanID: &nextSpanID)
             }
             combined = combined + Text(Image(icon.name)).baselineOffset(iconOffset) + Text("\u{2009}")
             if icon.index > currentIndex { currentIndex = icon.index }
         }
         if currentIndex < attr.endIndex {
-            combined = combined + Text(AttributedString(attr[currentIndex..<attr.endIndex]))
+            appendAttributedRange(currentIndex..<attr.endIndex, in: attr, size: size, into: &combined, nextSpanID: &nextSpanID)
         }
         return combined
     }
@@ -117,7 +387,8 @@ extension MarkdownContentView {
         size: CGFloat = 15,
         weight: Font.Weight = .regular,
         colorScheme: ColorScheme? = nil,
-        inlineMathImages: [String: RenderedMathFormula] = [:]
+        inlineMathImages: [String: RenderedMathFormula] = [:],
+        isStreaming: Bool = false
     ) -> Text {
         let hasInlineMathDelimiters = rawText.contains("$") || rawText.contains(#"\("#) || rawText.contains(#"\["#)
         let canUsePreparedCache = inlineMathImages.isEmpty && !hasInlineMathDelimiters
@@ -129,7 +400,7 @@ extension MarkdownContentView {
                 schemeTag: schemeCacheTag(colorScheme)
             )
             : nil
-        if let key = preparedKey, let cached = RichTextPreparedCache.shared.get(key) {
+        if let key = preparedKey, let cached = RichTextPreparedCache.shared.get(key, isStreaming: isStreaming) {
             return buildText(from: cached.attr, icons: cached.icons, size: size)
         }
 
@@ -243,7 +514,7 @@ extension MarkdownContentView {
             text = autoLinkBareLocalPaths(in: text)
         }
         
-        var attr = renderInlineMarkdownNormalized(text, size: size, weight: weight, colorScheme: colorScheme)
+        var attr = renderInlineMarkdownNormalized(text, size: size, weight: weight, colorScheme: colorScheme, isStreaming: isStreaming)
         
         enum InlineOverlayOp {
             case icon(name: String, at: AttributedString.Index)
@@ -356,17 +627,18 @@ extension MarkdownContentView {
                 }
                 return nil
             }.sorted { $0.index < $1.index }
-            RichTextPreparedCache.shared.set(key, value: .init(attr: attr, icons: iconList))
+            RichTextPreparedCache.shared.set(key, value: .init(attr: attr, icons: iconList), isStreaming: isStreaming)
             return buildText(from: attr, icons: iconList, size: size)
         }
 
         if overlayOps.isEmpty {
-            return Text(attr)
+            return buildText(from: attr, icons: [], size: size)
         }
         
         overlayOps.sort { $0.sortIndex < $1.sortIndex }
         
         var combined = Text("")
+        var nextSpanID = 1
         var currentIndex = attr.startIndex
         let iconOffset: CGFloat = (size <= 13) ? -2.2 : -2.0
         
@@ -374,14 +646,14 @@ extension MarkdownContentView {
             switch op {
             case .icon(let iconName, let idx):
                 if idx > currentIndex {
-                    combined = combined + Text(AttributedString(attr[currentIndex..<idx]))
+                    appendAttributedRange(currentIndex..<idx, in: attr, size: size, into: &combined, nextSpanID: &nextSpanID)
                 }
                 combined = combined + Text(Image(iconName)).baselineOffset(iconOffset) + Text("\u{2009}")
                 if idx > currentIndex { currentIndex = idx }
             case .mathImage(let formula, let range):
                 guard range.lowerBound >= currentIndex else { continue }
                 if range.lowerBound > currentIndex {
-                    combined = combined + Text(AttributedString(attr[currentIndex..<range.lowerBound]))
+                    appendAttributedRange(currentIndex..<range.lowerBound, in: attr, size: size, into: &combined, nextSpanID: &nextSpanID)
                 }
                 combined = combined + Text(Image(uiImage: formula.image)).baselineOffset(-formula.baselineFromBottom)
                 currentIndex = range.upperBound
@@ -389,7 +661,7 @@ extension MarkdownContentView {
         }
         
         if currentIndex < attr.endIndex {
-            combined = combined + Text(AttributedString(attr[currentIndex..<attr.endIndex]))
+            appendAttributedRange(currentIndex..<attr.endIndex, in: attr, size: size, into: &combined, nextSpanID: &nextSpanID)
         }
         
         return combined
@@ -930,7 +1202,7 @@ extension MarkdownContentView {
         "md", "markdown",
         "pdf", "pptx", "ppt", "key", "docx", "doc", "xlsx", "xls",
         "numbers", "pages", "ipynb", "html", "htm", "txt", "csv", "json", "log",
-        "rmd", "rmarkdown",
+        "rmd", "rmarkdown", "tex", "latex",
         "png", "jpg", "jpeg", "webp", "gif", "heic", "heif", "bmp", "svg", "ico", "tiff", "tif",
         "mp4", "mov", "m4v", "webm", "avi", "mkv", "3gp", "flv",
         "m4a", "mp3", "wav", "aac", "caf", "flac", "ogg", "oga", "opus", "amr", "wma",
@@ -1777,7 +2049,13 @@ extension MarkdownContentView {
         }.joined()
     }
 
-    private static func renderInlineMarkdownNormalized(_ unwrappedText: String, size: CGFloat = 15, weight: Font.Weight = .regular, colorScheme: ColorScheme? = nil) -> AttributedString {
+    private static func renderInlineMarkdownNormalized(
+        _ unwrappedText: String,
+        size: CGFloat = 15,
+        weight: Font.Weight = .regular,
+        colorScheme: ColorScheme? = nil,
+        isStreaming: Bool = false
+    ) -> AttributedString {
         let displayCleaned = stripWeChatDisplayPrefixes(in: unwrappedText)
         let schemeTag: Int = {
             switch colorScheme {
@@ -1787,13 +2065,13 @@ extension MarkdownContentView {
             @unknown default: return 0
             }
         }()
-        var hasher = Hasher()
-        hasher.combine(displayCleaned)
-        hasher.combine(Int(size * 100))
-        hasher.combine(weight)
-        hasher.combine(schemeTag)
-        let cacheKey = hasher.finalize()
-        if let cached = InlineMarkdownCache.shared.get(cacheKey) {
+        let cacheKey = InlineMarkdownCache.Key(
+            text: displayCleaned,
+            sizeCenti: Int(size * 100),
+            weight: weight,
+            schemeTag: schemeTag
+        )
+        if let cached = InlineMarkdownCache.shared.get(cacheKey, isStreaming: isStreaming) {
             return cached
         }
         
@@ -1803,7 +2081,7 @@ extension MarkdownContentView {
         options.interpretedSyntax = .inlineOnlyPreservingWhitespace
         guard var attr = try? AttributedString(markdown: preprocessedText, options: options) else {
             let fallback = AttributedString(displayCleaned)
-            InlineMarkdownCache.shared.set(cacheKey, value: fallback)
+            InlineMarkdownCache.shared.set(cacheKey, value: fallback, isStreaming: isStreaming)
             return fallback
         }
         
@@ -1835,10 +2113,10 @@ extension MarkdownContentView {
                 }
             } else if let intent = run.inlinePresentationIntent, intent.contains(.code) {
                 attr[run.range].foregroundColor = codeFgColor
-                attr[run.range].font = .system(size: size * 0.9, weight: runWeight, design: .monospaced)
+                attr[run.range].font = .system(size: size * 0.88, weight: runWeight, design: .monospaced)
             }
         }
-        InlineMarkdownCache.shared.set(cacheKey, value: attr)
+        InlineMarkdownCache.shared.set(cacheKey, value: attr, isStreaming: isStreaming)
         return attr
     }
     

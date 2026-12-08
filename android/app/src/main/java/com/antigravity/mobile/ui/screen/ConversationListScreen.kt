@@ -60,12 +60,14 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.LiveHelp
 import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.outlined.Cloud
 import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.flow.distinctUntilChanged
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -144,23 +146,26 @@ fun ConversationListScreen(
     val compat by com.antigravity.mobile.data.model.GatewayCompatStore.state.collectAsStateWithLifecycle()
     val linkSnapshot by viewModel.linkSnapshot.collectAsStateWithLifecycle()
     val isSearchingContent by viewModel.isSearchingContent.collectAsStateWithLifecycle()
-    val quotaData by viewModel.quotaData.collectAsStateWithLifecycle()
-    val isRefreshingQuota by viewModel.isRefreshingQuota.collectAsStateWithLifecycle()
-    val switchingAccountId by viewModel.switchingAccountId.collectAsStateWithLifecycle()
-    val switchAccountError by viewModel.switchAccountError.collectAsStateWithLifecycle()
-    val tokenHistory by viewModel.tokenHistory.collectAsStateWithLifecycle()
-    val isLoadingTokenHistory by viewModel.isLoadingTokenHistory.collectAsStateWithLifecycle()
     val globalBackgroundTasks by viewModel.globalBackgroundTasks.collectAsStateWithLifecycle()
-    val projects by viewModel.projects.collectAsStateWithLifecycle()
-    val isLoadingProjects by viewModel.isLoadingProjects.collectAsStateWithLifecycle()
-    val projectsError by viewModel.projectsError.collectAsStateWithLifecycle()
-    val showWeeklyPaceCursor by viewModel.prefs.weeklyPaceCursorFlow.collectAsStateWithLifecycle()
-    val selectedQuotaBucket by viewModel.prefs.selectedQuotaBucketFlow.collectAsStateWithLifecycle()
-    val isEmailMasked by viewModel.prefs.cockpitEmailMaskedFlow.collectAsStateWithLifecycle()
+    // 1-bit distinctUntilChanged gate so periodic 30s quota updates only recompose QuotaStatusBar, never root/list.
+    val hasQuotaBar by remember(viewModel) {
+        kotlinx.coroutines.flow.combine(
+            viewModel.quotaData,
+            viewModel.prefs.selectedQuotaBucketFlow
+        ) { q, bucket ->
+            q?.currentAccount?.resolvedQuotaDisplay(bucket) != null
+        }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(
+        initialValue = viewModel.quotaData.value?.currentAccount?.resolvedQuotaDisplay(
+            viewModel.prefs.selectedQuotaBucketFlow.value
+        ) != null
+    )
     val conversationSortOrder by viewModel.prefs.conversationSortOrderFlow.collectAsStateWithLifecycle()
     val groupConversationsByWorkspace by viewModel.prefs.groupConversationsByWorkspaceFlow.collectAsStateWithLifecycle()
     val showHomeStatusFilterBar by viewModel.prefs.showHomeStatusFilterBarFlow.collectAsStateWithLifecycle()
     val showConversationBranchBadge by viewModel.prefs.showConversationBranchBadgeFlow.collectAsStateWithLifecycle()
+    val showActiveHostAsHomeTitle by viewModel.prefs.showActiveHostAsHomeTitleFlow.collectAsStateWithLifecycle()
+    val isDemoMode by viewModel.prefs.isDemoModeFlow.collectAsStateWithLifecycle()
     val selectedStatusFilter by viewModel.selectedStatusFilter.collectAsStateWithLifecycle()
     val statusFilterCounts by viewModel.statusFilterCounts.collectAsStateWithLifecycle()
     val isGroupedByWorkspace by viewModel.isGroupedByWorkspace.collectAsStateWithLifecycle()
@@ -170,12 +175,6 @@ fun ConversationListScreen(
     val syncWarningMessage by viewModel.syncWarningMessage.collectAsStateWithLifecycle()
     val textToolbar = LocalTextToolbar.current
     val screenContext = LocalContext.current
-    val appUpdateState by AppUpdateInstaller.state.collectAsStateWithLifecycle()
-    val hasPendingAppUpdate = AppUpdateInstaller.isSupported && (
-        appUpdateState is AppUpdateState.Available ||
-            appUpdateState is AppUpdateState.ReadyToInstall ||
-            appUpdateState is AppUpdateState.NeedsInstallPermission
-        )
     LaunchedEffect(Unit) {
         com.antigravity.mobile.data.service.DiagnosticLogStore.setCurrentScreen("ConversationList")
         textToolbar.hide()
@@ -230,10 +229,6 @@ fun ConversationListScreen(
     var archivingItem by remember { mutableStateOf<ConversationItem?>(null) }
     var longPressedItem by remember { mutableStateOf<ConversationItem?>(null) }
     var showArchivedModal by remember { mutableStateOf(false) }
-    var archivedSearchQuery by remember { mutableStateOf("") }
-    val archivedConversations by viewModel.archivedConversations.collectAsStateWithLifecycle()
-    val archivedHasMore by viewModel.archivedHasMore.collectAsStateWithLifecycle()
-    val isLoadingArchivedPage by viewModel.isLoadingArchivedPage.collectAsStateWithLifecycle()
     var swipedConversationId by remember { mutableStateOf<String?>(null) }
     var editingAliasProject by remember { mutableStateOf<ProjectItem?>(null) }
     var aliasInputText by remember { mutableStateOf("") }
@@ -279,6 +274,18 @@ fun ConversationListScreen(
         gatewayProfiles.firstOrNull { it.id == activeGatewayId } ?: gatewayProfiles.firstOrNull()
     }
     val hasMultipleGateways = gatewayProfiles.size > 1
+    val resolvedHomeLargeTitle = remember(
+        showActiveHostAsHomeTitle,
+        isDemoMode,
+        hasMultipleGateways,
+        activeGateway?.resolvedDisplayName
+    ) {
+        if (showActiveHostAsHomeTitle && !isDemoMode && hasMultipleGateways) {
+            activeGateway?.resolvedDisplayName?.trim()?.takeIf { it.isNotEmpty() } ?: "Multigravity"
+        } else {
+            "Multigravity"
+        }
+    }
     val hasInactivePendingAction = remember(gatewayProfiles, activeGatewayId, gatewaySummaries) {
         val aid = activeGateway?.id
         gatewayProfiles.size > 1 && gatewaySummaries.any { (pid, snap) ->
@@ -551,7 +558,7 @@ fun ConversationListScreen(
     }
 
     LaunchedEffect(Unit) {
-        if (projects.isEmpty()) {
+        if (viewModel.projects.value.isEmpty()) {
             viewModel.loadProjects()
         }
     }
@@ -562,27 +569,32 @@ fun ConversationListScreen(
     val topBarHeight = statusBarTop + 52.dp
     val scrollThresholdPx = with(density) { 48.dp.toPx() }
 
-    val scrollProgress by remember {
-        derivedStateOf {
+    // Isolated scroll progress lambdas: read ONLY inside graphicsLayer / narrow derivedStateOf scopes,
+    // preventing ConversationListScreen root recompositions during scroll.
+    val scrollProgressProvider: () -> Float = remember(listState, scrollThresholdPx) {
+        {
             if (listState.firstVisibleItemIndex > 0) {
                 1f
             } else {
-                val offset = listState.firstVisibleItemScrollOffset
-                (offset / scrollThresholdPx).coerceIn(0f, 1f)
+                (listState.firstVisibleItemScrollOffset / scrollThresholdPx).coerceIn(0f, 1f)
             }
         }
     }
-
-    val inlineTitleAlpha = remember(scrollProgress) {
-        if (scrollProgress < 0.25f) 0f else ((scrollProgress - 0.25f) / 0.75f).coerceIn(0f, 1f)
+    val inlineTitleAlphaProvider: () -> Float = remember(scrollProgressProvider) {
+        {
+            val p = scrollProgressProvider()
+            if (p < 0.25f) 0f else ((p - 0.25f) / 0.75f).coerceIn(0f, 1f)
+        }
     }
-
-    val largeTitleAlpha = remember(scrollProgress) {
-        (1f - scrollProgress * 1.5f).coerceIn(0f, 1f)
+    val largeTitleAlphaProvider: () -> Float = remember(scrollProgressProvider) {
+        {
+            (1f - scrollProgressProvider() * 1.5f).coerceIn(0f, 1f)
+        }
     }
-
-    val topBarDividerAlpha = remember(scrollProgress) {
-        (scrollProgress * 1.2f).coerceIn(0f, 1f)
+    val topBarDividerAlphaProvider: () -> Float = remember(scrollProgressProvider) {
+        {
+            (scrollProgressProvider() * 1.2f).coerceIn(0f, 1f)
+        }
     }
 
     Box(
@@ -692,7 +704,10 @@ fun ConversationListScreen(
                                 viewModel.toggleBranchGroup(parentId, hasAction)
                             },
                             listState = listState,
-                            quotaData = quotaData,
+                            hasQuotaBar = hasQuotaBar,
+                            quotaDataFlow = viewModel.quotaData,
+                            selectedQuotaBucketFlow = viewModel.prefs.selectedQuotaBucketFlow,
+                            showWeeklyPaceCursorFlow = viewModel.prefs.weeklyPaceCursorFlow,
                             linkSnapshot = linkSnapshot,
                             globalBackgroundTasks = globalBackgroundTasks,
                             compat = compat,
@@ -717,7 +732,6 @@ fun ConversationListScreen(
                                 haptic.light()
                                 if (filter == WorkspaceFilter.Archived) {
                                     showArchivedModal = true
-                                    viewModel.loadArchivedConversationsPage(reset = true)
                                 } else {
                                     viewModel.selectWorkspaceFilter(filter)
                                 }
@@ -833,7 +847,8 @@ fun ConversationListScreen(
                                     )
                                 }
                             },
-                            largeTitleAlpha = largeTitleAlpha,
+                            largeTitleText = resolvedHomeLargeTitle,
+                            largeTitleAlphaProvider = largeTitleAlphaProvider,
                             largeTitleDragOffsetX = animatedLargeDragX,
                             topPadding = topBarHeight,
                             onEasterEggTap = handleEasterEggTap,
@@ -884,8 +899,6 @@ fun ConversationListScreen(
                                 }
                             },
                             swipedConversationId = swipedConversationId,
-                            showWeeklyPaceCursor = showWeeklyPaceCursor,
-                            selectedQuotaBucket = selectedQuotaBucket,
                             onSwipedConversationIdChange = { swipedConversationId = it }
                         )
                     }
@@ -974,7 +987,7 @@ fun ConversationListScreen(
                 .fillMaxWidth()
                 .background(colors.background)
                 .statusBarsPadding()
-                .height(52.dp)
+                .heightIn(min = 52.dp)
         ) {
             // Settings Button (Left — tap opens Settings, long-press copies field diagnostic logs)
             Box(
@@ -993,19 +1006,20 @@ fun ConversationListScreen(
                         onLongClick = {
                             dismissHomeDiscoveryTooltips()
                             swipedConversationId = null
-                            haptic.medium()
+                            haptic.light()
+                            android.widget.Toast.makeText(
+                                screenContext,
+                                "正在生成诊断报告...".loc,
+                                android.widget.Toast.LENGTH_SHORT
+                            ).show()
                             p3Scope.launch {
-                                val res = viewModel.copyFieldDiagnosticLogs(screenContext)
-                                val msg = when {
-                                    res.hasCrashReport -> "已复制现场日志（含闪退堆栈）".loc
-                                    res.hasGatewayLogs -> "已复制现场日志（含网关日志）".loc
-                                    else -> "已复制现场日志".loc
-                                }
-                                android.widget.Toast.makeText(
-                                    screenContext,
-                                    msg,
-                                    android.widget.Toast.LENGTH_SHORT
-                                ).show()
+                                val res = viewModel.exportFieldDiagnosticMarkdown(screenContext)
+                                haptic.success()
+                                com.antigravity.mobile.data.service.DiagnosticLogStore.shareDiagnosticMarkdownFile(
+                                    context = screenContext,
+                                    file = res.file,
+                                    chooserTitle = "导出诊断报告 (.md)".loc
+                                )
                             }
                         }
                     ),
@@ -1026,17 +1040,9 @@ fun ConversationListScreen(
                         modifier = Modifier.size(20.dp)
                     )
                 }
-                if (hasPendingAppUpdate) {
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(top = 4.dp, end = 4.dp)
-                            .size(8.dp)
-                            .clip(CircleShape)
-                            .background(colors.accentIndigo)
-                            .border(1.5.dp, colors.background, CircleShape)
-                    )
-                }
+                AppUpdateBadgeDot(
+                    modifier = Modifier.align(Alignment.TopEnd)
+                )
             }
 
             if (showWorkspaceFilterTip && firstCardWorkspaceIconBoundsInRoot.width > 0f && firstCardWorkspaceIconBoundsInRoot.top > 120f) {
@@ -1049,25 +1055,29 @@ fun ConversationListScreen(
                 )
             }
 
-            // Centered Title (Transitions in when scrolling up; switches to [Host ▾] with 2+ gateways)
+            // Centered Title (Transitions in when scrolling up; isolated from root composition)
             val chevronRotation by animateFloatAsState(
                 targetValue = if (gatewayPickerState.isPresented) 180f else 0f,
                 animationSpec = spring(dampingRatio = 0.82f, stiffness = Spring.StiffnessMediumLow),
                 label = "inlineHostChevronRotation"
             )
+            val inlineTitleGestureEnabled by remember(inlineTitleAlphaProvider) {
+                derivedStateOf { inlineTitleAlphaProvider() > 0.5f }
+            }
             Box(
                 modifier = Modifier
                     .align(Alignment.Center)
                     .padding(horizontal = 66.dp)
                     .onGloballyPositioned { inlineTitleBounds = it.boundsInRoot() }
                     .graphicsLayer {
-                        alpha = inlineTitleAlpha
+                        val a = inlineTitleAlphaProvider()
+                        alpha = a
                         translationX = animatedInlineDragX
-                        translationY = (1f - inlineTitleAlpha) * 8.dp.toPx()
+                        translationY = (1f - a) * 8.dp.toPx()
                     }
                     .clip(RoundedCornerShape(10.dp))
                     .heroGatewayLongPressGesture(
-                        enabled = inlineTitleAlpha > 0.5f && viewModel.prefs.isPaired(),
+                        enabled = inlineTitleGestureEnabled && viewModel.prefs.isPaired(),
                         pickerState = gatewayPickerState,
                         anchorRectProvider = { inlineTitleBounds },
                         profileCountProvider = { gatewayProfiles.size },
@@ -1179,13 +1189,14 @@ fun ConversationListScreen(
                 }
             }
 
-            // Bottom hairline border when scrolled
+            // Bottom hairline border when scrolled (pure draw-phase alpha via graphicsLayer)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(0.6.dp)
                     .align(Alignment.BottomCenter)
-                    .background(colors.border.copy(alpha = topBarDividerAlpha))
+                    .graphicsLayer { alpha = topBarDividerAlphaProvider() }
+                    .background(colors.border)
             )
         }
 
@@ -1450,9 +1461,14 @@ fun ConversationListScreen(
                         showSettingsSheet = false
                         onNavigateToPair()
                     },
+                    onAddGateway = {
+                        showSettingsSheet = false
+                        onAddGateway()
+                    },
                     onDismiss = { showSettingsSheet = false },
                     onLoadModels = { viewModel.loadModelCatalog(force = true) },
-                    onSaveFavoriteModels = { f1, f2 -> viewModel.saveFavoriteModels(f1, f2) }
+                    onSaveFavoriteModels = { f1, f2 -> viewModel.saveFavoriteModels(f1, f2) },
+                    onSaveOrchestratorExecutorModel = { id -> viewModel.saveOrchestratorExecutorModel(id) }
                 )
             }
         }
@@ -1552,22 +1568,31 @@ fun ConversationListScreen(
     }
 
     if (showQuotaSheet) {
+        val sheetQuotaData by viewModel.quotaData.collectAsStateWithLifecycle()
+        val sheetIsRefreshingQuota by viewModel.isRefreshingQuota.collectAsStateWithLifecycle()
+        val sheetShowWeeklyPaceCursor by viewModel.prefs.weeklyPaceCursorFlow.collectAsStateWithLifecycle()
+        val sheetSelectedQuotaBucket by viewModel.prefs.selectedQuotaBucketFlow.collectAsStateWithLifecycle()
+        val sheetIsEmailMasked by viewModel.prefs.cockpitEmailMaskedFlow.collectAsStateWithLifecycle()
+        val sheetTokenHistory by viewModel.tokenHistory.collectAsStateWithLifecycle()
+        val sheetIsLoadingTokenHistory by viewModel.isLoadingTokenHistory.collectAsStateWithLifecycle()
+        val sheetSwitchingAccountId by viewModel.switchingAccountId.collectAsStateWithLifecycle()
+        val sheetSwitchAccountError by viewModel.switchAccountError.collectAsStateWithLifecycle()
         AccountQuotaSheet(
-            quotaData = quotaData,
-            isRefreshing = isRefreshingQuota,
-            showWeeklyPaceCursor = showWeeklyPaceCursor,
-            selectedQuotaBucket = selectedQuotaBucket,
+            quotaData = sheetQuotaData,
+            isRefreshing = sheetIsRefreshingQuota,
+            showWeeklyPaceCursor = sheetShowWeeklyPaceCursor,
+            selectedQuotaBucket = sheetSelectedQuotaBucket,
             onSelectQuotaBucket = { viewModel.prefs.selectedQuotaBucket = it },
-            isMasked = isEmailMasked,
-            onToggleMask = { viewModel.prefs.cockpitEmailMasked = !isEmailMasked },
-            tokenHistory = tokenHistory,
-            isLoadingTokenHistory = isLoadingTokenHistory,
+            isMasked = sheetIsEmailMasked,
+            onToggleMask = { viewModel.prefs.cockpitEmailMasked = !sheetIsEmailMasked },
+            tokenHistory = sheetTokenHistory,
+            isLoadingTokenHistory = sheetIsLoadingTokenHistory,
             onLoadTokenHistory = { force -> viewModel.loadTokenHistory(force) },
             onLazyRefresh = { viewModel.refreshQuotas(lazy = true) },
             onRefresh = { viewModel.refreshQuotas(lazy = false) },
             onSwitchAccount = { viewModel.switchCockpitAccount(it) },
-            switchingAccountId = switchingAccountId,
-            switchAccountError = switchAccountError,
+            switchingAccountId = sheetSwitchingAccountId,
+            switchAccountError = sheetSwitchAccountError,
             onDismissSwitchError = { viewModel.clearSwitchAccountError() },
             onDismiss = { showQuotaSheet = false }
         )
@@ -1609,15 +1634,18 @@ fun ConversationListScreen(
     }
 
     if (showNewConvSheet) {
+        val sheetProjects by viewModel.projects.collectAsStateWithLifecycle()
+        val sheetIsLoadingProjects by viewModel.isLoadingProjects.collectAsStateWithLifecycle()
+        val sheetProjectsError by viewModel.projectsError.collectAsStateWithLifecycle()
         NewConversationSheet(
-            projects = projects,
-            isLoading = isLoadingProjects,
-            errorMessage = projectsError,
+            projects = sheetProjects,
+            isLoading = sheetIsLoadingProjects,
+            errorMessage = sheetProjectsError,
             onRefreshProjects = { viewModel.loadProjects() },
             onSelectProject = { project ->
                 showNewConvSheet = false
                 val draftSession = viewModel.createLocalDraftSession(project)
-                val title = if (project.isPureChat) "新对话".loc else project.displayName
+                val title = if (project.isPureChat) (if (project.isCloud) "云端对话".loc else "新对话".loc) else project.displayName
                 onSelectConversation(draftSession.id, title, true, false, com.antigravity.mobile.data.model.ConversationStatus.IDLE, null)
             },
             onEditProjectAlias = { project ->
@@ -2055,188 +2083,12 @@ fun ConversationListScreen(
     }
 
     // Dedicated Modal Sheet for Archived Conversations (prevents in-place main list context switch)
-    LaunchedEffect(showArchivedModal, archivedSearchQuery) {
-        if (!showArchivedModal) return@LaunchedEffect
-        if (archivedSearchQuery.isNotBlank()) {
-            kotlinx.coroutines.delay(220)
-        }
-        viewModel.loadArchivedConversationsPage(reset = true, queryOverride = archivedSearchQuery)
-    }
     if (showArchivedModal) {
-        val filteredArchived = remember(archivedConversations, archivedSearchQuery) {
-            val q = archivedSearchQuery.trim().lowercase()
-            if (q.isEmpty()) archivedConversations
-            else archivedConversations.filter {
-                it.displayTitle.lowercase().contains(q) ||
-                    it.workspaceName.lowercase().contains(q) ||
-                    it.id.lowercase().contains(q)
-            }
-        }
-        AlertDialog(
-            onDismissRequest = {
-                showArchivedModal = false
-                archivedSearchQuery = ""
-            },
-            containerColor = colors.surface,
-            title = {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text(
-                        text = "已归档会话 (%d)".loc(maxOf(archivedCount, archivedConversations.size)),
-                        color = colors.textPrimary,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 16.sp
-                    )
-                    IconButton(
-                        onClick = {
-                            showArchivedModal = false
-                            archivedSearchQuery = ""
-                        },
-                        modifier = Modifier.size(28.dp)
-                    ) {
-                        Icon(Icons.Default.Close, contentDescription = "关闭".loc, tint = colors.textSecondary, modifier = Modifier.size(18.dp))
-                    }
-                }
-            },
-            text = {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 200.dp, max = 460.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    OutlinedTextField(
-                        value = archivedSearchQuery,
-                        onValueChange = { archivedSearchQuery = it },
-                        placeholder = { Text("搜索归档会话".loc, fontSize = 13.sp, color = colors.textMuted) },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedContainerColor = colors.background,
-                            unfocusedContainerColor = colors.background,
-                            focusedBorderColor = colors.accentIndigo,
-                            unfocusedBorderColor = colors.border,
-                            focusedTextColor = colors.textPrimary,
-                            unfocusedTextColor = colors.textPrimary
-                        )
-                    )
-                    when {
-                        isLoadingArchivedPage && archivedConversations.isEmpty() -> {
-                            Box(modifier = Modifier.fillMaxWidth().padding(vertical = 32.dp), contentAlignment = Alignment.Center) {
-                                CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp, color = colors.accentIndigo)
-                            }
-                        }
-                        filteredArchived.isEmpty() -> {
-                            Box(modifier = Modifier.fillMaxWidth().padding(vertical = 32.dp), contentAlignment = Alignment.Center) {
-                                Text(
-                                    text = if (archivedSearchQuery.isBlank()) "暂无归档会话".loc else "未找到匹配的归档会话".loc,
-                                    color = colors.textSecondary,
-                                    fontSize = 13.sp
-                                )
-                            }
-                        }
-                        else -> {
-                            LazyColumn(
-                                modifier = Modifier.fillMaxWidth().weight(1f, fill = false),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                items(filteredArchived, key = { it.id }) { item ->
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .background(colors.background)
-                                            .border(0.6.dp, colors.border, RoundedCornerShape(10.dp))
-                                            .clickable {
-                                                showArchivedModal = false
-                                                archivedSearchQuery = ""
-                                                onSelectConversation(
-                                                    item.id,
-                                                    item.displayTitle,
-                                                    false,
-                                                    false,
-                                                    item.status,
-                                                    item.lastModifiedTime
-                                                )
-                                            }
-                                            .padding(horizontal = 11.dp, vertical = 9.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                            Text(
-                                                text = item.displayTitle,
-                                                color = colors.textPrimary,
-                                                fontSize = 13.5.sp,
-                                                fontWeight = FontWeight.SemiBold,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                            val meta = buildString {
-                                                append(if (item.isPureChat) "独立会话".loc else item.workspaceName)
-                                                val rel = item.relativeTimeString
-                                                if (rel.isNotBlank()) append(" · $rel")
-                                            }
-                                            Text(
-                                                text = meta,
-                                                color = colors.textSecondary,
-                                                fontSize = 11.5.sp,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        }
-                                        Text(
-                                            text = "取消归档".loc,
-                                            color = colors.textPrimary.copy(alpha = 0.82f),
-                                            fontSize = 11.5.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            modifier = Modifier
-                                                .clip(CircleShape)
-                                                .background(colors.surfaceVariant)
-                                                .clickable {
-                                                    haptic.light()
-                                                    viewModel.toggleArchiveConversation(item.id)
-                                                }
-                                                .padding(horizontal = 9.dp, vertical = 4.5.dp)
-                                        )
-                                    }
-                                }
-                                if (archivedHasMore || isLoadingArchivedPage) {
-                                    item(key = "archived_modal_load_more") {
-                                        Box(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .clip(RoundedCornerShape(8.dp))
-                                                .clickable(enabled = !isLoadingArchivedPage) {
-                                                    viewModel.loadArchivedConversationsPage(reset = false)
-                                                }
-                                                .padding(vertical = 10.dp),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            if (isLoadingArchivedPage) {
-                                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 1.8.dp, color = colors.textSecondary)
-                                            } else {
-                                                Text("加载更多".loc, color = colors.textSecondary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    showArchivedModal = false
-                    archivedSearchQuery = ""
-                }) {
-                    Text("完成".loc, color = colors.accentIndigo, fontWeight = FontWeight.SemiBold)
-                }
-            }
+        ArchivedConversationsModalDialog(
+            viewModel = viewModel,
+            archivedCount = archivedCount,
+            onDismiss = { showArchivedModal = false },
+            onSelectConversation = onSelectConversation
         )
     }
 
@@ -2473,7 +2325,10 @@ private fun ConversationListContent(
     manuallyCollapsedActionBranchParentIds: Set<String>,
     onToggleBranchGroup: (parentId: String, hasAction: Boolean) -> Unit,
     listState: LazyListState,
-    quotaData: CockpitQuotaResponse?,
+    hasQuotaBar: Boolean,
+    quotaDataFlow: kotlinx.coroutines.flow.StateFlow<CockpitQuotaResponse?>,
+    selectedQuotaBucketFlow: kotlinx.coroutines.flow.StateFlow<com.antigravity.mobile.data.model.QuotaBucketKind>,
+    showWeeklyPaceCursorFlow: kotlinx.coroutines.flow.StateFlow<Boolean>,
     linkSnapshot: com.antigravity.mobile.data.service.LinkSnapshot?,
     globalBackgroundTasks: List<com.antigravity.mobile.data.model.GlobalBackgroundTaskItem>,
     compat: com.antigravity.mobile.data.model.GatewayCompat,
@@ -2517,7 +2372,8 @@ private fun ConversationListContent(
     contentResults: List<com.antigravity.mobile.data.model.ConversationSearchResult>,
     isSearchingContent: Boolean,
     onSelectContentHit: (com.antigravity.mobile.data.model.ConversationSearchResult) -> Unit,
-    largeTitleAlpha: Float,
+    largeTitleText: String = "Multigravity",
+    largeTitleAlphaProvider: () -> Float,
     largeTitleDragOffsetX: Float = 0f,
     topPadding: Dp,
     onEasterEggTap: () -> Unit,
@@ -2540,8 +2396,6 @@ private fun ConversationListContent(
     onPin: (ConversationItem) -> Unit,
     onArchive: (ConversationItem) -> Unit = {},
     swipedConversationId: String?,
-    showWeeklyPaceCursor: Boolean = true,
-    selectedQuotaBucket: com.antigravity.mobile.data.model.QuotaBucketKind = com.antigravity.mobile.data.model.QuotaBucketKind.GEMINI_5H,
     onSwipedConversationIdChange: (String?) -> Unit
 ) {
     val colors = AntigravityTheme.colors
@@ -2621,7 +2475,6 @@ private fun ConversationListContent(
         }
     }
     val isSearchingBranches = searchQuery.trim().isNotEmpty()
-    val hasQuotaBar = quotaData?.currentAccount?.resolvedQuotaDisplay(selectedQuotaBucket) != null
     val hasSyncWarning = !syncWarningMessage.isNullOrBlank()
     val showWorkbenchToolbar = groupConversationsByWorkspace && selectedWorkspaceFilter == null
     val showStatusFilter = showHomeStatusFilterBar
@@ -2684,35 +2537,42 @@ private fun ConversationListContent(
         }
     }
 
+    val listDensity = LocalDensity.current
+    val searchBarClearance = if (listDensity.fontScale >= 1.35f) 114.dp else 92.dp
     LazyColumn(
         state = listState,
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(
             top = topPadding + 4.dp,
-            bottom = navBottomPadding + 92.dp,
+            bottom = navBottomPadding + searchBarClearance,
             start = 16.dp,
             end = 16.dp
         ),
         verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
         // Large Title Header (matches iOS large title below settings button)
-        item(key = "header_large_title") {
+        item(key = "header_large_title", contentType = "header_large_title") {
             val titleDensity = LocalDensity.current
             val titleHaptic = LocalHapticFeedback.current
+            val largeTitleGestureEnabled by remember(largeTitleAlphaProvider) {
+                derivedStateOf { largeTitleAlphaProvider() > 0.5f }
+            }
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(top = 2.dp, bottom = 2.dp)
                     .graphicsLayer {
-                        alpha = largeTitleAlpha
+                        alpha = largeTitleAlphaProvider()
                     }
             ) {
                 Text(
-                    text = "Multigravity",
+                    text = largeTitleText,
                     fontSize = 34.sp,
                     fontWeight = FontWeight.Bold,
                     letterSpacing = (-0.5).sp,
                     color = colors.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier
                         .onGloballyPositioned { onLargeTitleBoundsChanged(it.boundsInRoot()) }
                         .graphicsLayer {
@@ -2720,7 +2580,7 @@ private fun ConversationListContent(
                         }
                         .clip(RoundedCornerShape(8.dp))
                         .heroGatewayLongPressGesture(
-                            enabled = largeTitleAlpha > 0.5f,
+                            enabled = largeTitleGestureEnabled,
                             pickerState = gatewayPickerState,
                             anchorRectProvider = largeTitleBoundsProvider,
                             profileCountProvider = { gatewayProfilesProvider().size },
@@ -2750,21 +2610,16 @@ private fun ConversationListContent(
             }
         }
 
-        // Quota Status Bar (matches iOS QuotaStatusBarView directly below large title)
-        quotaData?.currentAccount?.let { acc ->
-            if (acc.resolvedQuotaDisplay(selectedQuotaBucket) != null) {
-                item(key = "header_quota") {
-                    QuotaStatusBar(
-                        account = acc,
-                        onTap = onQuotaTap,
-                        selectedBucket = selectedQuotaBucket,
-                        showPaceCursor = showWeeklyPaceCursor,
-                        linkSnapshot = linkSnapshot,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 6.dp)
-                    )
-                }
+        // Quota Status Bar (scoped collector inside header item so quota refreshes never recompose home list)
+        if (hasQuotaBar) {
+            item(key = "header_quota", contentType = "header_quota") {
+                ConversationListQuotaHeaderSlot(
+                    quotaDataFlow = quotaDataFlow,
+                    selectedQuotaBucketFlow = selectedQuotaBucketFlow,
+                    showWeeklyPaceCursorFlow = showWeeklyPaceCursorFlow,
+                    linkSnapshot = linkSnapshot,
+                    onQuotaTap = onQuotaTap
+                )
             }
         }
 
@@ -2795,6 +2650,8 @@ private fun ConversationListContent(
                     modifier = Modifier
                         .padding(top = 6.dp)
                         .animateItem(
+                            fadeInSpec = null,
+                            fadeOutSpec = null,
                             placementSpec = spring(
                                 dampingRatio = Spring.DampingRatioMediumBouncy,
                                 stiffness = Spring.StiffnessLow
@@ -2809,6 +2666,8 @@ private fun ConversationListContent(
                             .fillMaxWidth()
                             .padding(top = 6.dp)
                             .animateItem(
+                                fadeInSpec = null,
+                                fadeOutSpec = null,
                                 placementSpec = spring(
                                     dampingRatio = Spring.DampingRatioMediumBouncy,
                                     stiffness = Spring.StiffnessLow
@@ -2839,6 +2698,9 @@ private fun ConversationListContent(
                                 L10n.AppLang.RU -> if (hiddenPendingApprovalCount == 1) "1 запрос на одобрение в других проектах" else "Ожидают одобрения в других проектах: $hiddenPendingApprovalCount"
                                 L10n.AppLang.ES -> if (hiddenPendingApprovalCount == 1) "1 aprobación pendiente en otros workspaces" else "$hiddenPendingApprovalCount aprobaciones pendientes en otros workspaces"
                                 L10n.AppLang.DE -> if (hiddenPendingApprovalCount == 1) "1 Freigabe in anderen Workspaces" else "$hiddenPendingApprovalCount Freigaben in anderen Workspaces"
+                                L10n.AppLang.FR -> if (hiddenPendingApprovalCount == 1) "1 approbation en attente ailleurs" else "$hiddenPendingApprovalCount approbations en attente ailleurs"
+                                L10n.AppLang.ID -> "$hiddenPendingApprovalCount persetujuan tertunda di Workspace lain"
+                                L10n.AppLang.TH -> "รออนุมัติ $hiddenPendingApprovalCount รายการในเวิร์กสเปซอื่น"
                                 L10n.AppLang.ZH_HANT -> "其他工作區有 $hiddenPendingApprovalCount 個待審核"
                                 L10n.AppLang.ZH -> "其他工作区有 $hiddenPendingApprovalCount 个待审批"
                             },
@@ -2860,6 +2722,9 @@ private fun ConversationListContent(
                                 L10n.AppLang.RU -> "Открыть ›"
                                 L10n.AppLang.ES -> "Ver ›"
                                 L10n.AppLang.DE -> "Zeigen ›"
+                                L10n.AppLang.FR -> "Voir ›"
+                                L10n.AppLang.ID -> "Lihat ›"
+                                L10n.AppLang.TH -> "ดู ›"
                                 L10n.AppLang.ZH_HANT -> "檢視 ›"
                                 L10n.AppLang.ZH -> "查看 ›"
                             },
@@ -3032,7 +2897,7 @@ private fun ConversationListContent(
             }
         } else if (isGroupedByWorkspace) {
             workspaceSections.forEachIndexed { secIdx, section ->
-                item(key = "folder_header_${section.folderId}") {
+                item(key = "folder_header_${section.folderId}", contentType = "folder_header") {
                     WorkspaceFolderHeaderRow(
                         section = section,
                         isHighlighted = highlightedFolderId == section.folderId,
@@ -3042,6 +2907,8 @@ private fun ConversationListContent(
                         modifier = Modifier
                             .padding(top = if (secIdx == 0) 6.dp else 10.dp, bottom = 2.dp)
                             .animateItem(
+                                fadeInSpec = null,
+                                fadeOutSpec = null,
                                 placementSpec = spring(
                                     dampingRatio = Spring.DampingRatioNoBouncy,
                                     stiffness = Spring.StiffnessMediumLow
@@ -3051,7 +2918,11 @@ private fun ConversationListContent(
                 }
 
                 if (!section.isCollapsed) {
-                    items(section.visibleGroups, key = { it.root.id }) { group ->
+                    items(
+                        section.visibleGroups,
+                        key = { it.root.id },
+                        contentType = { if (it.branches.isNotEmpty()) "conv_group_branches" else "conv_row" }
+                    ) { group ->
                         val conversation = group.root
                         val hasDraft = conversation.isDraft || hasDraftFor(conversation.id)
                         val isFirst = conversation.id == firstConversationId
@@ -3062,6 +2933,8 @@ private fun ConversationListContent(
                                 .fillMaxWidth()
                                 .padding(top = 4.dp)
                                 .animateItem(
+                                    fadeInSpec = null,
+                                    fadeOutSpec = null,
                                     placementSpec = spring(
                                         dampingRatio = Spring.DampingRatioNoBouncy,
                                         stiffness = Spring.StiffnessMediumLow
@@ -3186,7 +3059,7 @@ private fun ConversationListContent(
                     }
 
                     if (section.hiddenOverflowCount > 0 || section.isExpandedOverflow) {
-                        item(key = "folder_overflow_${section.folderId}") {
+                        item(key = "folder_overflow_${section.folderId}", contentType = "folder_overflow") {
                             WorkspaceOverflowRow(
                                 section = section,
                                 hasLocalDraft = hasDraftFor,
@@ -3197,6 +3070,8 @@ private fun ConversationListContent(
                                         bottom = if (section.isExpandedOverflow) 4.dp else 6.dp
                                     )
                                     .animateItem(
+                                        fadeInSpec = null,
+                                        fadeOutSpec = null,
                                         placementSpec = spring(
                                             dampingRatio = Spring.DampingRatioNoBouncy,
                                             stiffness = Spring.StiffnessMediumLow
@@ -3208,7 +3083,11 @@ private fun ConversationListContent(
                 }
             }
         } else {
-            items(displayGroups, key = { it.root.id }) { group ->
+            items(
+                displayGroups,
+                key = { it.root.id },
+                contentType = { if (it.branches.isNotEmpty()) "conv_group_branches" else "conv_row" }
+            ) { group ->
                 val conversation = group.root
                 val hasDraft = conversation.isDraft || hasDraftFor(conversation.id)
                 val isFirst = conversation.id == firstConversationId
@@ -3219,6 +3098,8 @@ private fun ConversationListContent(
                         .fillMaxWidth()
                         .padding(top = if (isFirst) 6.dp else 4.5.dp)
                         .animateItem(
+                            fadeInSpec = null,
+                            fadeOutSpec = null,
                             placementSpec = spring(
                                 dampingRatio = Spring.DampingRatioNoBouncy,
                                 stiffness = Spring.StiffnessMediumLow
@@ -3383,7 +3264,7 @@ private fun ConversationListContent(
 
         // 对话内容命中（language_server 全文搜索），与上面的标题/工作区匹配并列
         if (searchQuery.isNotBlank() && (uniqueContentResults.isNotEmpty() || isSearchingContent)) {
-            item(key = "content_hits_header") {
+            item(key = "content_hits_header", contentType = "content_hits_header") {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -3404,7 +3285,11 @@ private fun ConversationListContent(
                     }
                 }
             }
-            items(uniqueContentResults, key = { "hit_${it.cascadeId.trim()}" }) { hit ->
+            items(
+                uniqueContentResults,
+                key = { "hit_${it.cascadeId.trim()}" },
+                contentType = { "content_hit" }
+            ) { hit ->
                 ContentHitCard(
                     hit = hit,
                     onClick = {
@@ -3824,11 +3709,11 @@ private fun BranchGroupDrawer(
             }
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
-            // Fixed-height header row (prevents any vertical height jitter between collapsed & expanded)
+            // Adaptive min-height header row (prevents vertical jitter while avoiding large-font clipping)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(35.dp)
+                    .heightIn(min = 35.dp)
                     .clickable(onClick = onToggle)
                     .drawBehind {
                         if (stemAlpha > 0.01f) {
@@ -3842,12 +3727,13 @@ private fun BranchGroupDrawer(
                                 cap = StrokeCap.Round
                             )
                         }
-                    }
+                    },
+                contentAlignment = Alignment.CenterStart
             ) {
                 Row(
                     modifier = Modifier
-                        .fillMaxSize()
-                        .padding(horizontal = 10.dp),
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
@@ -4788,6 +4674,7 @@ fun ConversationCard(
                     }
                     Text(
                         text = conversation.displayTitle,
+                        modifier = Modifier.weight(1f, fill = false),
                         color = colors.textPrimary,
                         fontSize = 15.5.sp,
                         lineHeight = 21.sp,
@@ -4796,37 +4683,47 @@ fun ConversationCard(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                    if (conversation.isCloud) {
+                        Icon(
+                            imageVector = Icons.Outlined.Cloud,
+                            contentDescription = "云端对话".loc,
+                            tint = colors.textMuted,
+                            modifier = Modifier.size(14.dp)
+                        )
+                    }
                 }
 
                 val hasPrimaryMain = conversation.isWorking || conversation.status.needsAction || conversation.status.isError || conversation.status.isCancelled || conversation.isUnread
-                if (hasPrimaryMain) {
+                if (hasPrimaryMain || hasDraft || conversation.isDraft || conversation.attentionDismissed) {
                     Row(
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        if (hasDraft || conversation.isDraft) {
+                        if (hasPrimaryMain) {
+                            if (hasDraft || conversation.isDraft) {
+                                DraftBadge()
+                            }
+                            if (conversation.isWorking || conversation.status.needsAction || conversation.status.isError || conversation.status.isCancelled) {
+                                StatusBadge(status = conversation.status, hasRunningTasks = conversation.hasRunningTasks, actionKind = conversation.actionKind)
+                            } else if (conversation.isUnread) {
+                                UnreadDot()
+                            }
+                        } else if (hasDraft || conversation.isDraft) {
                             DraftBadge()
-                        }
-                        if (conversation.isWorking || conversation.status.needsAction || conversation.status.isError || conversation.status.isCancelled) {
-                            StatusBadge(status = conversation.status, hasRunningTasks = conversation.hasRunningTasks, actionKind = conversation.actionKind)
-                        } else if (conversation.isUnread) {
-                            UnreadDot()
+                        } else if (conversation.attentionDismissed) {
+                            Text(
+                                text = "已忽略".loc,
+                                color = colors.textSecondary,
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(colors.border.copy(alpha = 0.45f))
+                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
                         }
                     }
-                } else if (hasDraft || conversation.isDraft) {
-                    DraftBadge()
-                } else if (conversation.attentionDismissed) {
-                    Text(
-                        text = "已忽略".loc,
-                        color = colors.textSecondary,
-                        fontSize = 10.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(colors.border.copy(alpha = 0.45f))
-                            .padding(horizontal = 6.dp, vertical = 2.dp)
-                    )
                 }
             }
 
@@ -5144,4 +5041,241 @@ private fun BoxScope.ListEdgeJumpFloatingButton(listState: LazyListState) {
             )
         }
     }
+}
+
+@Composable
+private fun ArchivedConversationsModalDialog(
+    viewModel: ConversationListViewModel,
+    archivedCount: Int,
+    onDismiss: () -> Unit,
+    onSelectConversation: (cascadeId: String, title: String, isNew: Boolean, isUnread: Boolean, status: com.antigravity.mobile.data.model.ConversationStatus, lastModifiedTime: String?) -> Unit
+) {
+    val colors = AntigravityTheme.colors
+    val haptic = rememberHaptic()
+    var archivedSearchQuery by remember { mutableStateOf("") }
+    val archivedConversations by viewModel.archivedConversations.collectAsStateWithLifecycle()
+    val archivedHasMore by viewModel.archivedHasMore.collectAsStateWithLifecycle()
+    val isLoadingArchivedPage by viewModel.isLoadingArchivedPage.collectAsStateWithLifecycle()
+    val usesServerArchivedPagination by viewModel.usesServerArchivedPagination.collectAsStateWithLifecycle()
+    val archivedCompletedQuery by viewModel.archivedCompletedQuery.collectAsStateWithLifecycle()
+
+    LaunchedEffect(archivedSearchQuery, usesServerArchivedPagination) {
+        if (!usesServerArchivedPagination) return@LaunchedEffect
+        if (archivedSearchQuery.isNotBlank()) {
+            kotlinx.coroutines.delay(220)
+        }
+        viewModel.loadArchivedConversationsPage(reset = true, queryOverride = archivedSearchQuery)
+    }
+
+    val filteredArchived = remember(archivedConversations, archivedSearchQuery, usesServerArchivedPagination, archivedCompletedQuery) {
+        val q = archivedSearchQuery.trim().lowercase()
+        if (q.isEmpty()) archivedConversations
+        else if (usesServerArchivedPagination && archivedCompletedQuery.equals(q, ignoreCase = true)) archivedConversations
+        else archivedConversations.filter {
+            it.displayTitle.lowercase().contains(q) ||
+                it.workspaceName.lowercase().contains(q) ||
+                it.id.lowercase().contains(q)
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = colors.surface,
+        title = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "已归档会话 (%d)".loc(maxOf(archivedCount, archivedConversations.size)),
+                    color = colors.textPrimary,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 16.sp
+                )
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.size(28.dp)
+                ) {
+                    Icon(Icons.Default.Close, contentDescription = "关闭".loc, tint = colors.textSecondary, modifier = Modifier.size(18.dp))
+                }
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 200.dp, max = 460.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                OutlinedTextField(
+                    value = archivedSearchQuery,
+                    onValueChange = { archivedSearchQuery = it },
+                    placeholder = { Text("搜索归档会话".loc, fontSize = 13.sp, color = colors.textMuted) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedContainerColor = colors.background,
+                        unfocusedContainerColor = colors.background,
+                        focusedBorderColor = colors.accentIndigo,
+                        unfocusedBorderColor = colors.border,
+                        focusedTextColor = colors.textPrimary,
+                        unfocusedTextColor = colors.textPrimary
+                    )
+                )
+                when {
+                    isLoadingArchivedPage && archivedConversations.isEmpty() -> {
+                        Box(modifier = Modifier.fillMaxWidth().padding(vertical = 32.dp), contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp, color = colors.accentIndigo)
+                        }
+                    }
+                    filteredArchived.isEmpty() -> {
+                        Box(modifier = Modifier.fillMaxWidth().padding(vertical = 32.dp), contentAlignment = Alignment.Center) {
+                            Text(
+                                text = if (archivedSearchQuery.isBlank()) "暂无归档会话".loc else "未找到匹配的归档会话".loc,
+                                color = colors.textSecondary,
+                                fontSize = 13.sp
+                            )
+                        }
+                    }
+                    else -> {
+                        LazyColumn(
+                            modifier = Modifier.fillMaxWidth().weight(1f, fill = false),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            items(filteredArchived, key = { it.id }, contentType = { "archived_row" }) { item ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(colors.background)
+                                        .border(0.6.dp, colors.border, RoundedCornerShape(10.dp))
+                                        .clickable {
+                                            onDismiss()
+                                            onSelectConversation(
+                                                item.id,
+                                                item.displayTitle,
+                                                false,
+                                                false,
+                                                item.status,
+                                                item.lastModifiedTime
+                                            )
+                                        }
+                                        .padding(horizontal = 11.dp, vertical = 9.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Text(
+                                            text = item.displayTitle,
+                                            color = colors.textPrimary,
+                                            fontSize = 13.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        val meta = buildString {
+                                            append(if (item.isPureChat) "独立会话".loc else item.workspaceName)
+                                            val rel = item.relativeTimeString
+                                            if (rel.isNotBlank()) append(" · $rel")
+                                        }
+                                        Text(
+                                            text = meta,
+                                            color = colors.textSecondary,
+                                            fontSize = 11.5.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    Text(
+                                        text = "取消归档".loc,
+                                        color = colors.textPrimary.copy(alpha = 0.82f),
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .background(colors.surfaceVariant)
+                                            .clickable {
+                                                haptic.light()
+                                                viewModel.toggleArchiveConversation(item.id)
+                                            }
+                                            .padding(horizontal = 9.dp, vertical = 4.5.dp)
+                                    )
+                                }
+                            }
+                            if (archivedHasMore || isLoadingArchivedPage) {
+                                item(key = "archived_modal_load_more") {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .clickable(enabled = !isLoadingArchivedPage) {
+                                                viewModel.loadArchivedConversationsPage(reset = false, queryOverride = archivedSearchQuery)
+                                            }
+                                            .padding(vertical = 10.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        if (isLoadingArchivedPage) {
+                                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 1.8.dp, color = colors.textSecondary)
+                                        } else {
+                                            Text("加载更多".loc, color = colors.textSecondary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("完成".loc, color = colors.accentIndigo, fontWeight = FontWeight.SemiBold)
+            }
+        }
+    )
+}
+
+@Composable
+private fun AppUpdateBadgeDot(modifier: Modifier = Modifier) {
+    if (!AppUpdateInstaller.isSupported) return
+    val appUpdateState by AppUpdateInstaller.state.collectAsStateWithLifecycle()
+    val hasPendingAppUpdate = appUpdateState is AppUpdateState.Available ||
+        appUpdateState is AppUpdateState.ReadyToInstall ||
+        appUpdateState is AppUpdateState.NeedsInstallPermission
+    if (!hasPendingAppUpdate) return
+    val colors = AntigravityTheme.colors
+    Box(
+        modifier = modifier
+            .padding(top = 4.dp, end = 4.dp)
+            .size(8.dp)
+            .clip(CircleShape)
+            .background(colors.accentIndigo)
+            .border(1.5.dp, colors.background, CircleShape)
+    )
+}
+
+@Composable
+private fun ConversationListQuotaHeaderSlot(
+    quotaDataFlow: kotlinx.coroutines.flow.StateFlow<CockpitQuotaResponse?>,
+    selectedQuotaBucketFlow: kotlinx.coroutines.flow.StateFlow<com.antigravity.mobile.data.model.QuotaBucketKind>,
+    showWeeklyPaceCursorFlow: kotlinx.coroutines.flow.StateFlow<Boolean>,
+    linkSnapshot: com.antigravity.mobile.data.service.LinkSnapshot?,
+    onQuotaTap: () -> Unit
+) {
+    val quotaData by quotaDataFlow.collectAsStateWithLifecycle()
+    val selectedQuotaBucket by selectedQuotaBucketFlow.collectAsStateWithLifecycle()
+    val showWeeklyPaceCursor by showWeeklyPaceCursorFlow.collectAsStateWithLifecycle()
+    val acc = quotaData?.currentAccount ?: return
+    if (acc.resolvedQuotaDisplay(selectedQuotaBucket) == null) return
+    QuotaStatusBar(
+        account = acc,
+        onTap = onQuotaTap,
+        selectedBucket = selectedQuotaBucket,
+        showPaceCursor = showWeeklyPaceCursor,
+        linkSnapshot = linkSnapshot,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 6.dp)
+    )
 }

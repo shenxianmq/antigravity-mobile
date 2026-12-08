@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"antigravity-mobile/internal/config"
 	"antigravity-mobile/internal/i18n"
 	"antigravity-mobile/internal/updater"
 )
@@ -37,21 +38,67 @@ type GatewaySelfUpdateStatus struct {
 	ReleaseURL         string `json:"releaseUrl,omitempty"`
 }
 
+const (
+	selfUpdateCheckTimeout     = 10 * time.Second
+	selfUpdateCheckedTagMaxAge = 2 * time.Minute
+)
+
+var (
+	selfUpdateJobTimeout     = 4 * time.Minute
+	selfUpdateStaleActiveTTL = 4*time.Minute + 30*time.Second
+)
+
 type gatewaySelfUpdateState struct {
-	mu            sync.Mutex
-	state         string
-	stageKind     string // structured stage key ("checking" | "up_to_date" | "restarting" | "completed_manual" | "")
-	stageMessage  string
-	targetVersion string
-	latestTag     string
-	lastErr       string
-	updatedAt     time.Time
+	mu               sync.Mutex
+	state            string
+	stageKind        string // structured stage key ("checking" | "up_to_date" | "restarting" | "completed_manual" | "")
+	stageMessage     string
+	targetVersion    string
+	latestTag        string
+	checkedLatestTag string
+	checkedLatestAt  time.Time
+	lastRunningCount int
+	lastErr          string
+	updatedAt        time.Time
+}
+
+func (p *Proxy) healStaleSelfUpdateLocked(uiLang string, now time.Time) {
+	if !isSelfUpdateActiveState(p.selfUpdate.state) {
+		return
+	}
+	if p.selfUpdate.updatedAt.IsZero() || now.Sub(p.selfUpdate.updatedAt) <= selfUpdateStaleActiveTTL {
+		return
+	}
+	slog.Warn("[SelfUpdate] 检测到更新任务长时间无进展，自动重置为失败态以允许重试",
+		"stuck_state", p.selfUpdate.state,
+		"idle_for", now.Sub(p.selfUpdate.updatedAt).Round(time.Second))
+	p.selfUpdate.state = "failed"
+	p.selfUpdate.stageKind = ""
+	p.selfUpdate.stageMessage = ""
+	p.selfUpdate.lastErr = i18n.T14For(
+		uiLang,
+		"更新任务长时间无响应已自动终止，请重试",
+		"更新任務長時間無回應已自動終止，請重試",
+		"Update task stopped responding and was automatically reset; please retry",
+		"更新タスクが応答しなくなったため自動リセットしました。再試行してください",
+		"Güncelleme görevi yanıt vermeyi bıraktı ve otomatik olarak sıfırlandı; lütfen tekrar deneyin",
+		"Tác vụ cập nhật không phản hồi và đã tự động đặt lại; vui lòng thử lại",
+		"업데이트 작업이 응답하지 않아 자동으로 초기화되었습니다. 다시 시도해 주세요",
+		"A tarefa de atualização parou de responder e foi redefinida; tente novamente",
+		"Задача обновления перестала отвечать и была сброшена; повторите попытку",
+		"La tarea de actualización dejó de responder y se restableció; inténtalo de nuevo",
+		"Die Aktualisierung reagierte nicht mehr und wurde zurückgesetzt; bitte erneut versuchen",
+		"La tâche de mise à jour ne répondait plus et a été réinitialisée ; veuillez réessayer",
+		"Tugas pembaruan berhenti merespons dan direset otomatis; silakan coba lagi",
+		"งานอัปเดตไม่ตอบสนองและถูกรีเซ็ตโดยอัตโนมัติ กรุณาลองอีกครั้ง",
+	)
+	p.selfUpdate.updatedAt = now
 }
 
 func formatSelfUpdateStageMessage(lang, stageKind, rawMessage, targetVer string) string {
 	switch stageKind {
 	case "checking":
-		return i18n.T11For(
+		return i18n.T14For(
 			lang,
 			"正在检查 mgy 最新版本...",
 			"正在檢查 mgy 最新版本...",
@@ -64,9 +111,12 @@ func formatSelfUpdateStageMessage(lang, stageKind, rawMessage, targetVer string)
 			"Проверка последней версии mgy...",
 			"Comprobando la última versión de mgy...",
 			"Suche nach der neuesten mgy-Version...",
+			"Recherche de la dernière version de mgy...",
+			"Memeriksa versi mgy terbaru...",
+			"กำลังตรวจสอบเวอร์ชันล่าสุดของ mgy...",
 		)
 	case "up_to_date":
-		return i18n.T11For(
+		return i18n.T14For(
 			lang,
 			"当前已是最新版本",
 			"目前已是最新版本",
@@ -79,9 +129,12 @@ func formatSelfUpdateStageMessage(lang, stageKind, rawMessage, targetVer string)
 			"Уже установлена последняя версия",
 			"Ya está actualizado",
 			"Bereits auf dem neuesten Stand",
+			"Déjà à jour",
+			"Sudah versi terbaru",
+			"เป็นเวอร์ชันล่าสุดแล้ว",
 		)
 	case "restarting":
-		return i18n.Sprintf11For(
+		return i18n.Sprintf14For(
 			lang,
 			"已安装 v%s，正在重启网关...",
 			"已安裝 v%s，正在重新啟動閘道...",
@@ -94,10 +147,13 @@ func formatSelfUpdateStageMessage(lang, stageKind, rawMessage, targetVer string)
 			"Установлена версия v%s, перезапуск шлюза...",
 			"v%s instalada, reiniciando el gateway...",
 			"v%s installiert, Gateway wird neu gestartet...",
+			"v%s installée, redémarrage de la passerelle...",
+			"v%s terpasang, memulai ulang gateway...",
+			"ติดตั้ง v%s แล้ว กำลังรีสตาร์ท Gateway...",
 			targetVer,
 		)
 	case "completed_manual":
-		return i18n.Sprintf11For(
+		return i18n.Sprintf14For(
 			lang,
 			"已安装 v%s，请重启网关使新版本生效",
 			"已安裝 v%s，請重新啟動閘道以套用新版本",
@@ -109,7 +165,10 @@ func formatSelfUpdateStageMessage(lang, stageKind, rawMessage, targetVer string)
 			"v%s instalado; reinicie o gateway para aplicar",
 			"Установлена версия v%s; перезапустите шлюз для применения",
 			"v%s instalada; reinicia el gateway para aplicarla",
-			"v%s installiert; bitte starten Sie das Gateway neu, um die Änderung anzuwenden",
+			"v%s installiert; bitte starte das Gateway neu, um die Änderung anzuwenden",
+			"v%s installée ; veuillez redémarrer la passerelle pour l'appliquer",
+			"v%s terpasang; mulai ulang gateway untuk menerapkannya",
+			"ติดตั้ง v%s แล้ว กรุณารีสตาร์ท Gateway เพื่อเริ่มใช้งาน",
 			targetVer,
 		)
 	default:
@@ -247,6 +306,7 @@ func (p *Proxy) handleGatewaySelfUpdateStatus(w http.ResponseWriter, r *http.Req
 	_, restartMode := p.selfRestartConfig()
 
 	p.selfUpdate.mu.Lock()
+	p.healStaleSelfUpdateLocked(uiLang, time.Now())
 	curState := p.selfUpdate.state
 	if curState == "" {
 		curState = "idle"
@@ -264,24 +324,35 @@ func (p *Proxy) handleGatewaySelfUpdateStatus(w http.ResponseWriter, r *http.Req
 	targetVer := p.selfUpdate.targetVersion
 	jobLatestTag := p.selfUpdate.latestTag
 	jobErr := p.selfUpdate.lastErr
+	cachedRunningCount := p.selfUpdate.lastRunningCount
 	p.selfUpdate.mu.Unlock()
 	stageMsg := formatSelfUpdateStageMessage(uiLang, stageKind, rawStageMsg, targetVer)
 
 	var latestTag string
 	var checkErrMsg string
+	runningCount := cachedRunningCount
 	if active {
 		latestTag = jobLatestTag
 	} else {
-		ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
+		ctx, cancel := context.WithTimeout(r.Context(), selfUpdateCheckTimeout)
 		defer cancel()
 		tag, err := p.checkLatestSelfTag(ctx, curVer, forceRefresh)
 		latestTag = strings.TrimSpace(tag)
 		if err != nil {
 			checkErrMsg = err.Error()
+		} else if latestTag != "" {
+			p.selfUpdate.mu.Lock()
+			p.selfUpdate.checkedLatestTag = latestTag
+			p.selfUpdate.checkedLatestAt = time.Now()
+			p.selfUpdate.mu.Unlock()
 		}
 		if latestTag == "" && jobLatestTag != "" {
 			latestTag = jobLatestTag
 		}
+		runningCount = p.safeRunningCount(r.Context())
+		p.selfUpdate.mu.Lock()
+		p.selfUpdate.lastRunningCount = runningCount
+		p.selfUpdate.mu.Unlock()
 	}
 
 	latestVer := updater.NormalizeVersion(latestTag)
@@ -297,6 +368,27 @@ func (p *Proxy) handleGatewaySelfUpdateStatus(w http.ResponseWriter, r *http.Req
 		updateAvailable = updater.IsNewer(latestVer, curVer)
 	}
 
+	if config.GetDisableRemoteUpdate() {
+		capInfo.CanUpdate = false
+		capInfo.Reason = i18n.T14For(
+			uiLang,
+			"宿主机策略已禁用远程更新",
+			"主機策略已停用遠端更新",
+			"Remote update disabled by host policy",
+			"ホストポリシーによりリモート更新は無効化されています",
+			"Uzak güncelleme ana bilgisayar politikasıyla devre dışı bırakıldı",
+			"Cập nhật từ xa đã bị vô hiệu hóa theo chính sách máy chủ",
+			"호스트 정책에 의해 원격 업데이트가 비활성화되었습니다",
+			"Atualização remota desativada pela política do host",
+			"Удалённое обновление отключено политикой хоста",
+			"La actualización remota está desactivada por la política del host",
+			"Remote-Update durch Host-Richtlinie deaktiviert",
+			"Mise à jour à distance désactivée par la politique de l'hôte",
+			"Pembaruan jarak jauh dinonaktifkan oleh kebijakan host",
+			"การอัปเดตระยะไกลถูกปิดใช้งานตามนโยบายของโฮสต์",
+		)
+	}
+
 	resp := GatewaySelfUpdateStatus{
 		OK:                 true,
 		CurrentVersion:     curVer,
@@ -308,7 +400,7 @@ func (p *Proxy) handleGatewaySelfUpdateStatus(w http.ResponseWriter, r *http.Req
 		RestartMode:        restartMode,
 		OS:                 runtime.GOOS,
 		Arch:               runtime.GOARCH,
-		RunningCount:       p.safeRunningCount(r.Context()),
+		RunningCount:       runningCount,
 		State:              curState,
 		StageMessage:       stageMsg,
 		TargetVersion:      targetVer,
@@ -320,16 +412,20 @@ func (p *Proxy) handleGatewaySelfUpdateStatus(w http.ResponseWriter, r *http.Req
 }
 
 func (p *Proxy) handleGatewaySelfUpdateApply(w http.ResponseWriter, r *http.Request) {
+	if config.GetDisableRemoteUpdate() {
+		writeJSONError(w, "remote update disabled by host policy", http.StatusForbidden)
+		return
+	}
 	uiLang := resolveRequestUILang(r)
 	var req struct {
 		Confirm bool `json:"confirm"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 16*1024)).Decode(&req); err != nil {
-		writeRPCError(w, http.StatusBadRequest, i18n.T11For(uiLang, "无效的请求体", "無效的請求內容", "Invalid request body", "リクエストボディが無効です", "Geçersiz istek gövdesi", "Nội dung yêu cầu không hợp lệ", "유효하지 않은 요청 본문입니다", "Corpo da solicitação inválido", "Некорректное тело запроса", "Cuerpo de la solicitud no válido", "Ungültiger Anfragetext"))
+		writeRPCError(w, http.StatusBadRequest, i18n.T14For(uiLang, "无效的请求体", "無效的請求內容", "Invalid request body", "リクエストボディが無効です", "Geçersiz istek gövdesi", "Nội dung yêu cầu không hợp lệ", "유효하지 않은 요청 본문입니다", "Corpo da solicitação inválido", "Некорректное тело запроса", "Cuerpo de la solicitud no válido", "Ungültiger Anfragetext", "Corps de requête invalide", "Isi permintaan tidak valid", "เนื้อหาคำขอไม่ถูกต้อง"))
 		return
 	}
 	if !req.Confirm {
-		writeRPCError(w, http.StatusBadRequest, i18n.T11For(uiLang, "请确认后再执行 mgy 网关更新", "請確認後再執行 mgy 閘道更新", "Please confirm before updating the mgy gateway", "mgy ゲートウェイを更新する前に確認してください", "Lütfen mgy ağ geçidini güncellemeden önce onaylayın", "Vui lòng xác nhận trước khi cập nhật gateway mgy", "mgy 게이트웨이를 업데이트하기 전에 확인해 주세요", "Confirme antes de atualizar o gateway mgy", "Подтвердите перед обновлением шлюза mgy", "Confirma antes de actualizar el gateway mgy", "Bitte bestätigen Sie vor dem Aktualisieren des mgy-Gateways"))
+		writeRPCError(w, http.StatusBadRequest, i18n.T14For(uiLang, "请确认后再执行 mgy 网关更新", "請確認後再執行 mgy 閘道更新", "Please confirm before updating the mgy gateway", "mgy ゲートウェイを更新する前に確認してください", "Lütfen mgy ağ geçidini güncellemeden önce onaylayın", "Vui lòng xác nhận trước khi cập nhật gateway mgy", "mgy 게이트웨이를 업데이트하기 전에 확인해 주세요", "Confirme antes de atualizar o gateway mgy", "Подтвердите перед обновлением шлюза mgy", "Confirma antes de actualizar el Gateway mgy", "Bitte bestätige vor dem Aktualisieren des mgy-Gateways", "Veuillez confirmer avant de mettre à jour la passerelle mgy", "Harap konfirmasi sebelum memperbarui gateway mgy", "กรุณายืนยันก่อนอัปเดต mgy Gateway"))
 		return
 	}
 
@@ -338,7 +434,7 @@ func (p *Proxy) handleGatewaySelfUpdateApply(w http.ResponseWriter, r *http.Requ
 	if !capInfo.CanUpdate {
 		reason := capInfo.Reason
 		if reason == "" {
-			reason = i18n.T11For(
+			reason = i18n.T14For(
 				uiLang,
 				"当前环境不支持远程自动更新，请在电脑端执行 mgy update",
 				"目前環境不支援遠端自動更新，請在電腦端執行 mgy update",
@@ -350,7 +446,10 @@ func (p *Proxy) handleGatewaySelfUpdateApply(w http.ResponseWriter, r *http.Requ
 				"A atualização automática remota não é suportada neste ambiente. Execute `mgy update` no computador.",
 				"Удалённое автообновление не поддерживается в этой среде. Выполните `mgy update` на компьютере.",
 				"La actualización automática remota no es compatible en este entorno. Ejecuta `mgy update` en tu computadora.",
-				"Remote-Auto-Update wird in dieser Umgebung nicht unterstützt. Führen Sie `mgy update` auf Ihrem Computer aus.",
+				"Remote-Auto-Update wird in dieser Umgebung nicht unterstützt. Führe `mgy update` auf deinem Computer aus.",
+				"La mise à jour automatique à distance n'est pas prise en charge dans cet environnement. Exécutez `mgy update` sur votre ordinateur.",
+				"Pembaruan otomatis jarak jauh tidak didukung di lingkungan ini. Jalankan `mgy update` di komputer Anda.",
+				"สภาพแวดล้อมนี้ไม่รองรับการอัปเดตอัตโนมัติจากระยะไกล กรุณารัน `mgy update` บนคอมพิวเตอร์ของคุณ",
 			)
 		}
 		writeRPCError(w, http.StatusBadRequest, reason)
@@ -358,6 +457,8 @@ func (p *Proxy) handleGatewaySelfUpdateApply(w http.ResponseWriter, r *http.Requ
 	}
 
 	p.selfUpdate.mu.Lock()
+	now := time.Now()
+	p.healStaleSelfUpdateLocked(uiLang, now)
 	if isSelfUpdateActiveState(p.selfUpdate.state) {
 		curState := p.selfUpdate.state
 		stageMsg := formatSelfUpdateStageMessage(uiLang, p.selfUpdate.stageKind, p.selfUpdate.stageMessage, p.selfUpdate.targetVersion)
@@ -366,7 +467,7 @@ func (p *Proxy) handleGatewaySelfUpdateApply(w http.ResponseWriter, r *http.Requ
 			"ok":       true,
 			"accepted": true,
 			"state":    curState,
-			"message": firstNonEmpty(stageMsg, i18n.T11For(
+			"message": firstNonEmpty(stageMsg, i18n.T14For(
 				uiLang,
 				"mgy 网关更新正在进行中",
 				"mgy 閘道更新正在進行中",
@@ -379,16 +480,35 @@ func (p *Proxy) handleGatewaySelfUpdateApply(w http.ResponseWriter, r *http.Requ
 				"Обновление шлюза mgy уже выполняется",
 				"La actualización del gateway mgy ya está en curso",
 				"Die Aktualisierung des mgy-Gateways läuft bereits",
+				"La mise à jour de la passerelle mgy est déjà en cours",
+				"Pembaruan gateway mgy sedang berlangsung",
+				"กำลังอัปเดต mgy Gateway อยู่แล้ว",
 			)),
 		})
 		return
 	}
+	var reusedTargetTag string
+	if rawTag := strings.TrimSpace(p.selfUpdate.checkedLatestTag); rawTag != "" &&
+		!strings.EqualFold(rawTag, updater.BetaChannelTag) &&
+		!p.selfUpdate.checkedLatestAt.IsZero() &&
+		now.Sub(p.selfUpdate.checkedLatestAt) <= selfUpdateCheckedTagMaxAge {
+		if validTag, err := updater.EnsureTag(rawTag); err == nil {
+			if curVer == "" || updater.IsNewer(updater.NormalizeVersion(validTag), curVer) {
+				reusedTargetTag = validTag
+			}
+		}
+	}
 	p.selfUpdate.state = "checking"
 	p.selfUpdate.stageKind = "checking"
 	p.selfUpdate.stageMessage = formatSelfUpdateStageMessage(uiLang, "checking", "", "")
-	p.selfUpdate.targetVersion = ""
+	if reusedTargetTag != "" {
+		p.selfUpdate.targetVersion = updater.NormalizeVersion(reusedTargetTag)
+		p.selfUpdate.latestTag = reusedTargetTag
+	} else {
+		p.selfUpdate.targetVersion = ""
+	}
 	p.selfUpdate.lastErr = ""
-	p.selfUpdate.updatedAt = time.Now()
+	p.selfUpdate.updatedAt = now
 	p.selfUpdate.mu.Unlock()
 
 	restartFn, restartMode := p.selfRestartConfig()
@@ -397,8 +517,8 @@ func (p *Proxy) handleGatewaySelfUpdateApply(w http.ResponseWriter, r *http.Requ
 		restartDelay = 600 * time.Millisecond
 	}
 
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Minute)
+	safeGo("selfUpdate.run", func() {
+		ctx, cancel := context.WithTimeout(context.Background(), selfUpdateJobTimeout)
 		defer cancel()
 
 		setStage := func(stage, detail string) {
@@ -412,6 +532,7 @@ func (p *Proxy) handleGatewaySelfUpdateApply(w http.ResponseWriter, r *http.Requ
 
 		res, err := p.runSelfUpdate(ctx, updater.Options{
 			CurrentVersion: curVer,
+			TargetVersion:  reusedTargetTag,
 			Out:            io.Discard,
 			Lang:           uiLang,
 			OnProgress: func(stage, detail string) {
@@ -483,14 +604,14 @@ func (p *Proxy) handleGatewaySelfUpdateApply(w http.ResponseWriter, r *http.Requ
 		p.selfUpdate.lastErr = ""
 		p.selfUpdate.updatedAt = time.Now()
 		p.selfUpdate.mu.Unlock()
-	}()
+	})
 
 	writeJSONStatus(w, http.StatusOK, map[string]interface{}{
 		"ok":          true,
 		"accepted":    true,
 		"state":       "checking",
 		"restartMode": restartMode,
-		"message": i18n.T11For(
+		"message": i18n.T14For(
 			uiLang,
 			"已开始下载并更新 mgy 网关",
 			"已開始下載並更新 mgy 閘道",
@@ -503,6 +624,9 @@ func (p *Proxy) handleGatewaySelfUpdateApply(w http.ResponseWriter, r *http.Requ
 			"Запущена загрузка и обновление шлюза mgy",
 			"Se inició la descarga y actualización del gateway mgy",
 			"Download und Aktualisierung des mgy-Gateways gestartet",
+			"Téléchargement et mise à jour de la passerelle mgy démarrés",
+			"Mulai mengunduh dan memperbarui gateway mgy",
+			"เริ่มดาวน์โหลดและอัปเดต mgy Gateway แล้ว",
 		),
 	})
 }

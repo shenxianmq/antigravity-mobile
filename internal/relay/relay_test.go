@@ -668,6 +668,9 @@ func TestDetectSleepWakeJump(t *testing.T) {
 }
 
 func TestWSNetConnWakeDetection_DeadAndAlive(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping real-time websocket wake detection test in short mode")
+	}
 	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
 
 	t.Run("blackholed_tunnel_recovers_fast_after_wake", func(t *testing.T) {
@@ -1031,6 +1034,13 @@ func TestRelayServer_BufferPoolsAndLargePayloadIntegrity(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatalf("timed out waiting for relay client to connect")
 	}
+	deadline := time.Now().Add(2 * time.Second)
+	for srv.ActiveTunnels() < 1 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if srv.ActiveTunnels() != 1 {
+		t.Fatalf("expected 1 active tunnel, got %d", srv.ActiveTunnels())
+	}
 
 	req, err := http.NewRequest(http.MethodGet, relayHTTP.URL+"/blob", nil)
 	if err != nil {
@@ -1052,6 +1062,9 @@ func TestRelayServer_BufferPoolsAndLargePayloadIntegrity(t *testing.T) {
 }
 
 func TestRelayServer_MaxRequestBodyLimit(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping large relay body limit test in short mode")
+	}
 	secret := "body-limit-secret"
 	var backendHits atomic.Int64
 	localBackend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1200,6 +1213,9 @@ func TestRelayServer_MaxRequestBodyLimit(t *testing.T) {
 }
 
 func TestRelayServer_PerSIDRateLimitSoftThrottleAndHardCap(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping real-time relay rate-limit throttle test in short mode")
+	}
 	secret := "quota-test-secret"
 	blob64K := bytes.Repeat([]byte("z"), 64<<10)
 	localBackend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1553,7 +1569,7 @@ func TestRelayExtractClientIP_TrustedProxyBoundary(t *testing.T) {
 	}
 }
 
-func TestRelayAllowRegisterIP_HardCapAndThrottledSweep(t *testing.T) {
+func TestRelayAllowRegisterIP_HardCapEvictionAndIPv6Prefix(t *testing.T) {
 	srv, err := NewServer(ServerConfig{
 		SigningSecret:   "rate-cap-secret",
 		ControlHosts:    []string{"ctl.tw2.multigravity.app"},
@@ -1568,39 +1584,367 @@ func TestRelayAllowRegisterIP_HardCapAndThrottledSweep(t *testing.T) {
 	srv.rateMu.Lock()
 	srv.lastRateSweep = now
 	for i := 0; i < maxIPRateEntries; i++ {
+		ts := now.Add(-time.Duration(maxIPRateEntries-i) * time.Millisecond)
 		srv.ipRates[fmt.Sprintf("10.%d.%d.%d", (i>>16)&0xff, (i>>8)&0xff, i&0xff)] = &ipBucket{
-			windowStart: now,
+			windowStart: ts,
+			lastSeen:    ts,
 			count:       1,
 		}
 	}
 	srv.rateMu.Unlock()
 
-	// At hard cap within sweep interval, brand-new IPs are rejected and table stays bounded.
-	if srv.allowRegisterIP("198.51.100.250") {
-		t.Fatalf("expected new IP to be rejected when ipRates is at maxIPRateEntries")
+	// At hard cap with non-expired entries, oldest entries are evicted so brand-new legitimate IPs are NEVER globally locked out.
+	if !srv.allowRegisterIP("198.51.100.250") {
+		t.Fatalf("expected new IP to succeed via oldest-entry eviction instead of global lockout")
 	}
 	srv.rateMu.Lock()
 	tableLen := len(srv.ipRates)
 	srv.rateMu.Unlock()
-	if tableLen != maxIPRateEntries {
-		t.Fatalf("expected ipRates capped at %d, got %d", maxIPRateEntries, tableLen)
+	if tableLen > maxIPRateEntries {
+		t.Fatalf("expected ipRates strictly bounded <= %d, got %d", maxIPRateEntries, tableLen)
 	}
 
-	// Existing tracked IP still allowed within its 30/min quota.
-	if !srv.allowRegisterIP("10.0.0.0") {
-		t.Fatalf("expected existing IP within window quota to remain allowed")
+	// Same IPv6 /64 prefix must share a single rate bucket (30/min cap).
+	for i := 0; i < 30; i++ {
+		ipv6 := fmt.Sprintf("2001:db8:abcd:1234::%x", i+1)
+		if !srv.allowRegisterIP(ipv6) {
+			t.Fatalf("expected IPv6 /64 request %d/30 allowed", i+1)
+		}
+	}
+	if srv.allowRegisterIP("2001:db8:abcd:1234::ffff") {
+		t.Fatalf("expected 31st request from same IPv6 /64 prefix to be rate-limited")
+	}
+	if !srv.allowRegisterIP("2001:db8:abcd:9999::1") {
+		t.Fatalf("expected different IPv6 /64 prefix to remain allowed")
 	}
 
-	// Once entries expire and sweep interval elapses, sweep reclaims space and admits new IP.
-	old := time.Now().Add(-2 * time.Minute)
+	// Missing or malformed bearer tokens must be rejected BEFORE polluting ipRates.
 	srv.rateMu.Lock()
-	srv.lastRateSweep = old
-	for _, b := range srv.ipRates {
-		b.windowStart = old
-	}
+	srv.ipRates = make(map[string]*ipBucket)
 	srv.rateMu.Unlock()
 
-	if !srv.allowRegisterIP("198.51.100.250") {
-		t.Fatalf("expected new IP to succeed after expired entries are swept")
+	for _, authHdr := range []string{"", "Bearer garbage", "Bearer notmgyr1.a.b", "Basic abc"} {
+		req := httptest.NewRequest(http.MethodGet, "https://ctl.tw2.multigravity.app"+TunnelUpgradePath, nil)
+		req.Host = "ctl.tw2.multigravity.app"
+		req.RemoteAddr = "198.51.100.77:5555"
+		if authHdr != "" {
+			req.Header.Set("Authorization", authHdr)
+		}
+		rr := httptest.NewRecorder()
+		srv.ServeHTTP(rr, req)
+		if rr.Code != http.StatusUnauthorized {
+			t.Fatalf("auth=%q status = %d, want 401", authHdr, rr.Code)
+		}
+	}
+	srv.rateMu.Lock()
+	afterBadTokens := len(srv.ipRates)
+	srv.rateMu.Unlock()
+	if afterBadTokens != 0 {
+		t.Fatalf("expected missing/malformed tokens not to insert into ipRates, got %d entries", afterBadTokens)
+	}
+}
+
+func TestRelayServer_SelfHostedOfflineIsolationAndStrictAutoHealValidator(t *testing.T) {
+	srv, err := NewServer(ServerConfig{
+		SigningSecret:   "byo-offline-secret",
+		ControlHosts:    []string{"ctl.example.org"},
+		AllowedSuffixes: []string{".example.org", ".tw2.multigravity.app"},
+	})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	defer srv.Close()
+
+	// 1. Self-hosted BYO-Relay r-<8hex>.example.org MUST NOT allow official portal CORS origins.
+	if got := allowedRelayCORSOrigin("r-825a5a50.example.org", "https://825a5a50.multigravity.app"); got != "" {
+		t.Fatalf("self-hosted BYO-Relay must reject official portal CORS origin, got %q", got)
+	}
+
+	// 2. Self-hosted BYO-Relay offline HTML must NOT call official dispatcher or link to multigravity.app.
+	byoReq := httptest.NewRequest(http.MethodGet, "https://r-825a5a50.example.org/", nil)
+	byoReq.Host = "r-825a5a50.example.org"
+	byoReq.Header.Set("Accept", "text/html")
+	byoRR := httptest.NewRecorder()
+	srv.ServeHTTP(byoRR, byoReq)
+	if byoRR.Code != http.StatusServiceUnavailable {
+		t.Fatalf("BYO offline HTML status = %d, want 503", byoRR.Code)
+	}
+	byoBody := byoRR.Body.String()
+	for _, forbidden := range []string{"dispatcher.multigravity.app", "dispatcher.jiuge.space", "multigravity.app", "mgy_handoff"} {
+		if strings.Contains(byoBody, forbidden) {
+			t.Fatalf("self-hosted BYO-Relay offline page must not contain %q", forbidden)
+		}
+	}
+	if !strings.Contains(byoBody, "r-825a5a50.example.org") {
+		t.Fatalf("self-hosted BYO-Relay offline page missing current host")
+	}
+	byoCSP := byoRR.Header().Get("Content-Security-Policy")
+	if !strings.Contains(byoCSP, "script-src 'nonce-") || strings.Contains(byoCSP, "script-src 'unsafe-inline'") || !strings.Contains(byoCSP, "connect-src 'none'") {
+		t.Fatalf("self-hosted BYO-Relay offline page missing strict nonce CSP: %q", byoCSP)
+	}
+	if byoRR.Header().Get("X-Frame-Options") != "DENY" {
+		t.Fatalf("self-hosted BYO-Relay offline page missing X-Frame-Options: DENY")
+	}
+	if !strings.Contains(byoBody, `<script nonce="`) {
+		t.Fatalf("self-hosted BYO-Relay offline page script tag missing nonce attribute")
+	}
+
+	// 3. Official managed relay offline HTML includes strict validateNextRelayURL check and nonce CSP.
+	offReq := httptest.NewRequest(http.MethodGet, "https://r-825a5a50.tw2.multigravity.app/", nil)
+	offReq.Host = "r-825a5a50.tw2.multigravity.app"
+	offReq.Header.Set("Accept", "text/html")
+	offRR := httptest.NewRecorder()
+	srv.ServeHTTP(offRR, offReq)
+	if offRR.Code != http.StatusServiceUnavailable {
+		t.Fatalf("official offline HTML status = %d, want 503", offRR.Code)
+	}
+	offBody := offRR.Body.String()
+	if !strings.Contains(offBody, "validateNextRelayURL") || !strings.Contains(offBody, `u.protocol !== "https:"`) {
+		t.Fatalf("official offline auto-heal HTML missing strict validateNextRelayURL check")
+	}
+	offCSP := offRR.Header().Get("Content-Security-Policy")
+	if !strings.Contains(offCSP, "script-src 'nonce-") || strings.Contains(offCSP, "script-src 'unsafe-inline'") || !strings.Contains(offCSP, "frame-ancestors 'none'") {
+		t.Fatalf("official offline auto-heal HTML missing strict nonce CSP: %q", offCSP)
+	}
+	if offRR.Header().Get("X-Frame-Options") != "DENY" {
+		t.Fatalf("official offline auto-heal HTML missing X-Frame-Options: DENY")
+	}
+	if !strings.Contains(offBody, `<script nonce="`) {
+		t.Fatalf("official offline auto-heal HTML script tag missing nonce attribute")
+	}
+}
+
+func TestRelayServer_PerClientIPStreamCapPreventsTunnelStarvation(t *testing.T) {
+	const secret = "per-ip-stream-secret"
+	srv, err := NewServer(ServerConfig{
+		SigningSecret:            secret,
+		ControlHosts:             []string{"ctl.tw2.multigravity.app"},
+		AllowedSuffixes:          []string{".tw2.multigravity.app"},
+		MaxStreamsPerTunnel:      8,
+		MaxStreamsPerIPPerTunnel: 2,
+		PerTunnelRPS:             -1,
+	})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	defer srv.Close()
+
+	relayHTTP := httptest.NewServer(srv)
+	defer relayHTTP.Close()
+
+	releaseCh := make(chan struct{})
+	startedCh := make(chan struct{}, 8)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/slow" {
+			startedCh <- struct{}{}
+			<-releaseCh
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ok"))
+	}))
+	defer upstream.Close()
+
+	tok, err := SignToken(secret, TokenClaims{
+		ShortID:   "a1b2c3d4",
+		OwnerHash: "0123456789abcdef0123456789abcdef",
+		Domain:    "r-a1b2c3d4.tw2.multigravity.app",
+		Region:    "tw",
+		IssuedAt:  time.Now().Unix(),
+	})
+	if err != nil {
+		t.Fatalf("SignToken: %v", err)
+	}
+
+	connected := make(chan struct{}, 1)
+	wsURL := "ws" + strings.TrimPrefix(relayHTTP.URL, "http") + TunnelUpgradePath
+	cl, err := NewClient(ClientConfig{
+		RelayEndpoint: wsURL,
+		Token:         tok,
+		LocalAddr:     strings.TrimPrefix(upstream.URL, "http://"),
+		PublicURL:     "https://r-a1b2c3d4.tw2.multigravity.app",
+		Subdomain:     "r-a1b2c3d4.tw2.multigravity.app",
+		OnConnected:   func() { select { case connected <- struct{}{}: default: } },
+	})
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer func() {
+		cl.Stop()
+		cancel()
+	}()
+	if err := cl.Start(ctx); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	select {
+	case <-connected:
+	case <-time.After(3 * time.Second):
+		t.Fatalf("timeout waiting for relay tunnel connect")
+	}
+
+	// Attacker IP opens 2 slow streams (reaches per-IP cap of 2).
+	var wg sync.WaitGroup
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			req, _ := http.NewRequest(http.MethodGet, relayHTTP.URL+"/slow", nil)
+			req.Host = "r-a1b2c3d4.tw2.multigravity.app"
+			req.Header.Set("CF-Connecting-IP", "203.0.113.10")
+			resp, err := http.DefaultClient.Do(req)
+			if err == nil {
+				_, _ = io.Copy(io.Discard, resp.Body)
+				_ = resp.Body.Close()
+			}
+		}()
+	}
+	for i := 0; i < 2; i++ {
+		select {
+		case <-startedCh:
+		case <-time.After(3 * time.Second):
+			close(releaseCh)
+			t.Fatalf("timed out waiting for slow stream %d to reach upstream", i+1)
+		}
+	}
+
+	// 3rd concurrent request from the SAME attacker IP must be rejected with 429 tunnel_ip_busy.
+	req3, _ := http.NewRequest(http.MethodGet, relayHTTP.URL+"/fast", nil)
+	req3.Host = "r-a1b2c3d4.tw2.multigravity.app"
+	req3.Header.Set("CF-Connecting-IP", "203.0.113.10")
+	resp3, err := http.DefaultClient.Do(req3)
+	if err != nil {
+		close(releaseCh)
+		t.Fatalf("req3: %v", err)
+	}
+	_ = resp3.Body.Close()
+	if resp3.StatusCode != http.StatusTooManyRequests {
+		close(releaseCh)
+		t.Fatalf("3rd concurrent stream from same IP status = %d, want 429", resp3.StatusCode)
+	}
+
+	// Meanwhile, a DIFFERENT legitimate client IP MUST still succeed!
+	reqOther, _ := http.NewRequest(http.MethodGet, relayHTTP.URL+"/fast", nil)
+	reqOther.Host = "r-a1b2c3d4.tw2.multigravity.app"
+	reqOther.Header.Set("CF-Connecting-IP", "198.51.100.20")
+	respOther, err := http.DefaultClient.Do(reqOther)
+	if err != nil {
+		close(releaseCh)
+		t.Fatalf("reqOther: %v", err)
+	}
+	_ = respOther.Body.Close()
+	if respOther.StatusCode != http.StatusOK {
+		close(releaseCh)
+		t.Fatalf("different legitimate IP status = %d, want 200", respOther.StatusCode)
+	}
+
+	close(releaseCh)
+	wg.Wait()
+}
+
+func TestRelayServer_DefaultStreamCapAndTieredReadTimeout(t *testing.T) {
+	srv, err := NewServer(ServerConfig{
+		SigningSecret:   "test-secret-for-defaults-1234567890",
+		ControlHosts:    []string{"ctl.multigravity.app"},
+		AllowedSuffixes: []string{".multigravity.app"},
+	})
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	defer srv.Close()
+
+	if srv.cfg.MaxStreamsPerIPPerTunnel != 32 {
+		t.Fatalf("default MaxStreamsPerIPPerTunnel = %d, want 32", srv.cfg.MaxStreamsPerIPPerTunnel)
+	}
+
+	smallReq, _ := http.NewRequest(http.MethodPost, "https://r-a1b2c3d4.hk1.multigravity.app/api/v1/e2ee/rpc", nil)
+	smallReq.ContentLength = 4096
+	if got := nonWSReadTimeoutForRequest(smallReq); got != nonWSProxyReadTimeout {
+		t.Fatalf("small request timeout = %v, want %v", got, nonWSProxyReadTimeout)
+	}
+
+	unknownReq, _ := http.NewRequest(http.MethodPost, "https://r-a1b2c3d4.hk1.multigravity.app/api/v1/e2ee/rpc", nil)
+	unknownReq.ContentLength = -1
+	if got := nonWSReadTimeoutForRequest(unknownReq); got != nonWSProxyReadTimeout {
+		t.Fatalf("unknown-length request timeout = %v, want %v", got, nonWSProxyReadTimeout)
+	}
+
+	largeReq, _ := http.NewRequest(http.MethodPost, "https://r-a1b2c3d4.hk1.multigravity.app/api/v1/e2ee/rpc", nil)
+	largeReq.ContentLength = 32 << 20
+	if got := nonWSReadTimeoutForRequest(largeReq); got != nonWSProxyLargeUploadReadTimeout {
+		t.Fatalf("large upload timeout = %v, want %v", got, nonWSProxyLargeUploadReadTimeout)
+	}
+}
+
+func TestRelayOfflineHTML_14LangParity(t *testing.T) {
+	// 1. Official auto-heal offline HTML includes zh-mo, in- -> id, and all 14 locales
+	rrOfficial := httptest.NewRecorder()
+	writeOfflineAutoHealHTML(rrOfficial, "a1b2c3d4", "r-a1b2c3d4.tw2.multigravity.app")
+	officialHTML := rrOfficial.Body.String()
+	for _, want := range []string{
+		`nav.startsWith("zh-mo")`,
+		`nav === "in" || nav.startsWith("in-")`,
+		"Recherche d'un nœud Relay actif",
+		"Mencari node Relay aktif",
+		"กำลังค้นหาโหนด Relay ที่ออนไลน์",
+	} {
+		if !strings.Contains(officialHTML, want) {
+			t.Errorf("writeOfflineAutoHealHTML missing %q", want)
+		}
+	}
+
+	// 2. Self-hosted BYO-Relay offline HTML includes all 14 locales + zh-mo + in- -> id
+	rrSelf := httptest.NewRecorder()
+	writeSelfHostedOfflineHTML(rrSelf, "r-a1b2c3d4.relay.example.com")
+	selfHTML := rrSelf.Body.String()
+	for _, want := range []string{
+		`nav.startsWith("zh-mo")`,
+		`nav === "in" || nav.startsWith("in-")`,
+		"网关暂未在线",
+		"閘道暫未上線",
+		"ゲートウェイがオフラインです",
+		"Gateway Çevrimdışı",
+		"Gateway ngoại tuyến",
+		"게이트웨이 오프라인",
+		"auto-hospedado",
+		"Шлюз не в сети",
+		"Gateway sin conexión",
+		"selbst gehostete Gateway",
+		"passerelle auto-hébergée",
+		"Gateway self-hosted ini sedang offline",
+		"ไม่พบ Gateway ที่ออนไลน์บน Relay ที่โฮสต์เองนี้",
+	} {
+		if !strings.Contains(selfHTML, want) {
+			t.Errorf("writeSelfHostedOfflineHTML missing %q", want)
+		}
+	}
+}
+
+func TestShouldServeOfflineAutoHealHTML_ConversationPaths(t *testing.T) {
+	cases := []struct {
+		method string
+		path   string
+		accept string
+		want   bool
+	}{
+		{http.MethodGet, "/", "text/html,application/xhtml+xml", true},
+		{http.MethodGet, "/desktop", "text/html", true},
+		{http.MethodGet, "/pwa", "text/html", true},
+		{http.MethodGet, "/history", "text/html", true},
+		{http.MethodGet, "/c/57cc0137-5843-411e-86c0-fbc4a47416cb", "text/html,application/xhtml+xml", true},
+		{http.MethodGet, "/c/57cc0137-5843-411e-86c0-fbc4a47416cb", "application/json", false},
+		{http.MethodPost, "/c/57cc0137-5843-411e-86c0-fbc4a47416cb", "text/html", false},
+		{http.MethodGet, "/c/", "text/html", false},
+		{http.MethodGet, "/c/nested/path", "text/html", false},
+		{http.MethodGet, "/c/app.js", "text/html", false},
+		{http.MethodGet, "/api/v1/e2ee/rpc", "text/html", false},
+	}
+	for _, tc := range cases {
+		req := httptest.NewRequest(tc.method, tc.path, nil)
+		if tc.accept != "" {
+			req.Header.Set("Accept", tc.accept)
+		}
+		if got := shouldServeOfflineAutoHealHTML(req); got != tc.want {
+			t.Errorf("shouldServeOfflineAutoHealHTML(%s %s Accept=%q) = %v, want %v", tc.method, tc.path, tc.accept, got, tc.want)
+		}
 	}
 }

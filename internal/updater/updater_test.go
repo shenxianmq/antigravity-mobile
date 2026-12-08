@@ -198,6 +198,8 @@ func TestRun_TarGzUpdateWithChecksumAndSymlink(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("shell script executable verification is Unix-only")
 	}
+	// Explicitly enable mirror-first so this test deterministically exercises mirror-tamper fallback across locales/proxies.
+	t.Setenv("MGY_USE_MIRROR", "1")
 
 	tmpDir := t.TempDir()
 	realBin := filepath.Join(tmpDir, "real-mgy")
@@ -272,9 +274,9 @@ func TestRun_TarGzUpdateWithChecksumAndSymlink(t *testing.T) {
 func TestInspectSelfUpdateCapabilityForLang_FourLocales(t *testing.T) {
 	fakeBin := filepath.Join(t.TempDir(), "mgy")
 	for _, tc := range []struct {
-		lang       string
-		wantDev    string
-		wantGoRun  string
+		lang      string
+		wantDev   string
+		wantGoRun string
 	}{
 		{"zh", "开发版", "临时编译"},
 		{"ja", "開発ビルド", "一時ビルド"},
@@ -282,8 +284,12 @@ func TestInspectSelfUpdateCapabilityForLang_FourLocales(t *testing.T) {
 		{"ru", "сборка для разработки", "временной сборки"},
 		{"es", "compilación de desarrollo", "compilación temporal"},
 		{"de", "Entwicklungs-Build", "temporären Build"},
+		{"fr", "Compilation de développement", "compilation temporaire"},
+		{"id", "build pengembangan", "build sementara"},
+		{"in-ID", "build pengembangan", "build sementara"},
+		{"th", "บิลด์สำหรับนักพัฒนา", "บิลด์ชั่วคราว"},
 		{"en", "development build", "temporary build"},
-		{"fr-FR", "development build", "temporary build"},
+		{"it-IT", "development build", "temporary build"},
 	} {
 		capDev := InspectSelfUpdateCapabilityForLang(fakeBin, "dev", tc.lang)
 		if capDev.CanUpdate || !strings.Contains(capDev.Reason, tc.wantDev) {
@@ -734,6 +740,29 @@ func TestEnforceHTTPSRedirectAndSanitizeHTTPError(t *testing.T) {
 	if err := enforceHTTPSRedirect(httpReq, nil); err == nil {
 		t.Fatalf("expected plaintext http redirect to be rejected")
 	}
+	for _, badRedirect := range []string{
+		"https://127.0.0.1/secret",
+		"https://[::1]/secret",
+		"https://[::ffff:127.0.0.1]/secret",
+		"https://10.0.0.5/internal",
+		"https://172.16.0.1/internal",
+		"https://192.168.1.1/internal",
+		"https://169.254.169.254/latest/meta-data/",
+		"https://[fe80::1]/link-local",
+		"https://[fc00::1]/ula",
+		"https://0.0.0.0/unspec",
+		"https://localhost/admin",
+		"https://sub.localhost./admin",
+		"https://printer.local/status",
+	} {
+		req, err := http.NewRequest(http.MethodGet, badRedirect, nil)
+		if err != nil {
+			t.Fatalf("NewRequest(%q): %v", badRedirect, err)
+		}
+		if err := enforceHTTPSRedirect(req, nil); err == nil {
+			t.Errorf("expected redirect to %q to be rejected", badRedirect)
+		}
+	}
 
 	rawErr := &url.Error{
 		Op:  "Get",
@@ -794,5 +823,483 @@ func TestIsNetworkError(t *testing.T) {
 		HTTPClientFactory: func(_ string, _ time.Duration) *http.Client { return srv.Client() },
 	}); err == nil || !IsNetworkError(err) {
 		t.Fatalf("checksum fetch failure should be classified as network error, got %v", err)
+	}
+}
+
+func TestFetchLatestBetaTag_VersionFileAndAPIFallback(t *testing.T) {
+	// 1. Primary: version.txt on rolling `beta` release
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/org/repo/releases/download/beta/version.txt" {
+			_, _ = w.Write([]byte("v1.3.3-beta.1\n"))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+
+	tag, err := FetchLatestBetaTag(context.Background(), Options{
+		Repo:              "org/repo",
+		GitHubBaseURL:     srv.URL,
+		APIBaseURL:        srv.URL,
+		HTTPClientFactory: func(_ string, _ time.Duration) *http.Client { return srv.Client() },
+	})
+	if err != nil || tag != "v1.3.3-beta.1" {
+		t.Fatalf("FetchLatestBetaTag via version.txt = (%q, %v), want (v1.3.3-beta.1, nil)", tag, err)
+	}
+
+	// 2. Fallback: GitHub Releases API parsing asset filename when version.txt is missing
+	srvAPI := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/repos/org/repo/releases/tags/beta" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"name":"Multigravity Rolling Beta","assets":[{"name":"Multigravity-v1.3.4-beta.2.apk"},{"name":"Multigravity-v1.3.4-beta.2-unsigned.ipa"}]}`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srvAPI.Close()
+
+	tag, err = FetchLatestBetaTag(context.Background(), Options{
+		Repo:              "org/repo",
+		GitHubBaseURL:     srvAPI.URL,
+		APIBaseURL:        srvAPI.URL,
+		HTTPClientFactory: func(_ string, _ time.Duration) *http.Client { return srvAPI.Client() },
+	})
+	if err != nil || tag != "v1.3.4-beta.2" {
+		t.Fatalf("FetchLatestBetaTag via API fallback = (%q, %v), want (v1.3.4-beta.2, nil)", tag, err)
+	}
+}
+
+func TestRun_BetaChannelUpgradeAndAntiDowngrade(t *testing.T) {
+	newBin := []byte("#!/bin/sh\necho beta-bin\n")
+	betaTar := makeTarGz(t, "mgy", newBin)
+	betaSum := sha256.Sum256(betaTar)
+	betaHex := hex.EncodeToString(betaSum[:])
+
+	stableBin := []byte("#!/bin/sh\necho stable-bin\n")
+	stableTar := makeTarGz(t, "mgy", stableBin)
+	stableSum := sha256.Sum256(stableTar)
+	stableHex := hex.EncodeToString(stableSum[:])
+
+	// Scenario A: Beta (v1.3.3-beta.1) is newer than Stable (v1.3.2) -> installs from `releases/download/beta/...`
+	srvBetaNewer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/org/repo/releases/latest":
+			http.Redirect(w, r, "https://github.com/org/repo/releases/tag/v1.3.2", http.StatusFound)
+		case "/org/repo/releases/download/beta/version.txt":
+			_, _ = w.Write([]byte("v1.3.3-beta.1\n"))
+		case "/org/repo/releases/download/beta/checksums.txt":
+			_, _ = fmt.Fprintf(w, "%s  multigravity-linux-amd64.tar.gz\n", betaHex)
+		case "/org/repo/releases/download/beta/multigravity-linux-amd64.tar.gz":
+			_, _ = w.Write(betaTar)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srvBetaNewer.Close()
+
+	target := filepath.Join(t.TempDir(), "mgy")
+	if err := os.WriteFile(target, []byte("old-1.3.2"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	res, err := Run(context.Background(), Options{
+		CurrentVersion:    "1.3.2",
+		Beta:              true,
+		Repo:              "org/repo",
+		GOOS:              "linux",
+		GOARCH:            "amd64",
+		TargetPath:        target,
+		Out:               &bytes.Buffer{},
+		GitHubBaseURL:     srvBetaNewer.URL,
+		APIBaseURL:        srvBetaNewer.URL,
+		MirrorPrefixes:    []string{},
+		SkipVerifyExec:    true,
+		SkipDarwinSign:    true,
+		HTTPClientFactory: func(_ string, _ time.Duration) *http.Client { return srvBetaNewer.Client() },
+	})
+	if err != nil {
+		t.Fatalf("Run(Beta) failed: %v", err)
+	}
+	if !res.Updated || res.Tag != "v1.3.3-beta.1" || res.ReleaseTag != BetaChannelTag {
+		t.Fatalf("unexpected beta result: %+v", res)
+	}
+	gotBytes, err := os.ReadFile(target)
+	if err != nil || !bytes.Equal(gotBytes, newBin) {
+		t.Fatalf("installed binary mismatch: err=%v len=%d", err, len(gotBytes))
+	}
+
+	// TargetVersion="beta" should behave identically and detect already up-to-date on v1.3.3-beta.1.
+	resUpToDate, err := Run(context.Background(), Options{
+		CurrentVersion:    "1.3.3-beta.1",
+		TargetVersion:     "beta",
+		Repo:              "org/repo",
+		GOOS:              "linux",
+		GOARCH:            "amd64",
+		TargetPath:        target,
+		Out:               &bytes.Buffer{},
+		GitHubBaseURL:     srvBetaNewer.URL,
+		APIBaseURL:        srvBetaNewer.URL,
+		MirrorPrefixes:    []string{},
+		SkipVerifyExec:    true,
+		HTTPClientFactory: func(_ string, _ time.Duration) *http.Client { return srvBetaNewer.Client() },
+	})
+	if err != nil || !resUpToDate.UpToDate || resUpToDate.Updated {
+		t.Fatalf("expected up-to-date for TargetVersion=beta on 1.3.3-beta.1, got res=%+v err=%v", resUpToDate, err)
+	}
+
+	// Scenario B: Stable (v1.3.3) has surpassed Beta (v1.3.3-beta.1) -> auto-switches to Stable without downgrading.
+	srvStableNewer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/org/repo/releases/latest":
+			http.Redirect(w, r, "https://github.com/org/repo/releases/tag/v1.3.3", http.StatusFound)
+		case "/org/repo/releases/download/beta/version.txt":
+			_, _ = w.Write([]byte("v1.3.3-beta.1\n"))
+		case "/org/repo/releases/download/v1.3.3/checksums.txt":
+			_, _ = fmt.Fprintf(w, "%s  multigravity-linux-amd64.tar.gz\n", stableHex)
+		case "/org/repo/releases/download/v1.3.3/multigravity-linux-amd64.tar.gz":
+			_, _ = w.Write(stableTar)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srvStableNewer.Close()
+
+	resSwitch, err := Run(context.Background(), Options{
+		CurrentVersion:    "1.3.3-beta.1",
+		Beta:              true,
+		Repo:              "org/repo",
+		GOOS:              "linux",
+		GOARCH:            "amd64",
+		TargetPath:        target,
+		Out:               &bytes.Buffer{},
+		GitHubBaseURL:     srvStableNewer.URL,
+		APIBaseURL:        srvStableNewer.URL,
+		MirrorPrefixes:    []string{},
+		SkipVerifyExec:    true,
+		SkipDarwinSign:    true,
+		HTTPClientFactory: func(_ string, _ time.Duration) *http.Client { return srvStableNewer.Client() },
+	})
+	if err != nil {
+		t.Fatalf("Run(Beta->Stable switch) failed: %v", err)
+	}
+	if !resSwitch.Updated || resSwitch.Tag != "v1.3.3" || resSwitch.ReleaseTag != "v1.3.3" {
+		t.Fatalf("expected auto-switch to stable v1.3.3, got %+v", resSwitch)
+	}
+	gotBytes, err = os.ReadFile(target)
+	if err != nil || !bytes.Equal(gotBytes, stableBin) {
+		t.Fatalf("expected stable binary after switch, err=%v", err)
+	}
+}
+
+func TestBuildDownloadURLs_MirrorPreference(t *testing.T) {
+	origDetect := detectLocalProxyFn
+	t.Cleanup(func() { detectLocalProxyFn = origDetect })
+
+	const ghURL = "https://github.com/org/repo/releases/download/v1.3.3/mgy.tar.gz"
+	mirrors := []string{"https://mirror1.example/", "https://mirror2.example/"}
+	fakeProxy, _ := url.Parse("http://127.0.0.1:7890")
+
+	// 1. Default non-zh locale without proxy -> GitHub official first, mirrors fallback.
+	t.Setenv("MGY_USE_MIRROR", "")
+	detectLocalProxyFn = func() *url.URL { return nil }
+	got := buildDownloadURLs(ghURL, mirrors, "en")
+	if len(got) != 3 || got[0] != ghURL || got[1] != mirrors[0]+ghURL || got[2] != mirrors[1]+ghURL {
+		t.Fatalf("en without proxy: got %v, want official first", got)
+	}
+
+	// 2. zh locale WITH local proxy -> GitHub official first.
+	detectLocalProxyFn = func() *url.URL { return fakeProxy }
+	got = buildDownloadURLs(ghURL, mirrors, "zh")
+	if len(got) != 3 || got[0] != ghURL {
+		t.Fatalf("zh with local proxy: got %v, want official first", got)
+	}
+
+	// 3. zh locale WITHOUT local proxy -> mirrors first, official fallback.
+	detectLocalProxyFn = func() *url.URL { return nil }
+	got = buildDownloadURLs(ghURL, mirrors, "zh")
+	if len(got) != 3 || got[0] != mirrors[0]+ghURL || got[1] != mirrors[1]+ghURL || got[2] != ghURL {
+		t.Fatalf("zh without proxy: got %v, want mirrors first", got)
+	}
+
+	// 4. Explicit MGY_USE_MIRROR=0 overrides zh without proxy -> official first.
+	t.Setenv("MGY_USE_MIRROR", "0")
+	got = buildDownloadURLs(ghURL, mirrors, "zh")
+	if len(got) != 3 || got[0] != ghURL {
+		t.Fatalf("MGY_USE_MIRROR=0: got %v, want official first", got)
+	}
+
+	// 5. Explicit MGY_USE_MIRROR=1 overrides en + proxy -> mirrors first.
+	t.Setenv("MGY_USE_MIRROR", "1")
+	detectLocalProxyFn = func() *url.URL { return fakeProxy }
+	got = buildDownloadURLs(ghURL, mirrors, "en")
+	if len(got) != 3 || got[0] != mirrors[0]+ghURL || got[2] != ghURL {
+		t.Fatalf("MGY_USE_MIRROR=1: got %v, want mirrors first", got)
+	}
+}
+
+func TestRun_StallWatchdogFailsOverAndReportsProgress(t *testing.T) {
+	t.Setenv("MGY_USE_MIRROR", "1")
+
+	tmpDir := t.TempDir()
+	targetBin := filepath.Join(tmpDir, "mgy")
+	if err := os.WriteFile(targetBin, []byte("old-bin"), 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	payload := bytes.Repeat([]byte("A"), 64*1024)
+	goodArchive := makeTarGz(t, "mgy", payload)
+	assetName := "multigravity-linux-amd64.tar.gz"
+	checksumLine := fmt.Sprintf("%s  %s\n", sha256Hex(goodArchive), assetName)
+
+	var (
+		mu         sync.Mutex
+		mirrorHits int
+		directHits int
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/org/repo/releases/download/v1.3.0/checksums.txt":
+			_, _ = w.Write([]byte(checksumLine))
+		case strings.HasPrefix(r.URL.Path, "/stalled/") && strings.HasSuffix(r.URL.Path, "/"+assetName):
+			mu.Lock()
+			mirrorHits++
+			mu.Unlock()
+			w.Header().Set("Content-Length", "1048576")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("partial"))
+			if f, ok := w.(http.Flusher); ok {
+				f.Flush()
+			}
+			<-r.Context().Done()
+		case r.URL.Path == "/org/repo/releases/download/v1.3.0/"+assetName:
+			mu.Lock()
+			directHits++
+			mu.Unlock()
+			w.Header().Set("Content-Length", fmt.Sprintf("%d", len(goodArchive)))
+			_, _ = w.Write(goodArchive)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	var (
+		out      bytes.Buffer
+		progMu   sync.Mutex
+		progress []string
+	)
+	start := time.Now()
+	res, err := Run(context.Background(), Options{
+		CurrentVersion:              "1.2.9",
+		TargetVersion:               "v1.3.0",
+		Repo:                        "org/repo",
+		GOOS:                        "linux",
+		GOARCH:                      "amd64",
+		TargetPath:                  targetBin,
+		Out:                         &out,
+		Lang:                        "zh",
+		GitHubBaseURL:               srv.URL,
+		APIBaseURL:                  srv.URL,
+		MirrorPrefixes:              []string{srv.URL + "/stalled/"},
+		HTTPClientFactory:           func(_ string, _ time.Duration) *http.Client { return srv.Client() },
+		SkipVerifyExec:              true,
+		SkipDarwinSign:              true,
+		DownloadAttemptTimeout:      5 * time.Second,
+		DownloadStallTimeout:        120 * time.Millisecond,
+		DownloadLowSpeedGrace:       10 * time.Second,
+		DownloadMinSpeedBytesPerSec: 1,
+		ProgressInterval:            1 * time.Millisecond,
+		OnProgress: func(stage, detail string) {
+			progMu.Lock()
+			progress = append(progress, stage+": "+detail)
+			progMu.Unlock()
+		},
+	})
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatalf("Run expected stall failover to succeed, got err=%v (elapsed=%s)\noutput:\n%s", err, elapsed, out.String())
+	}
+	if elapsed > 3*time.Second {
+		t.Fatalf("stall failover took too long: %s", elapsed)
+	}
+	if !res.Updated || !res.ChecksumVerified || mirrorHits != 1 || directHits != 1 {
+		t.Fatalf("unexpected failover result: res=%+v mirrorHits=%d directHits=%d", res, mirrorHits, directHits)
+	}
+	if !strings.Contains(out.String(), "download stalled") {
+		t.Errorf("expected stall reason in output, got:\n%s", out.String())
+	}
+	joinedProg := strings.Join(progress, "\n")
+	if !strings.Contains(joinedProg, "%") || !strings.Contains(joinedProg, "(2/2)") {
+		t.Errorf("expected live percentage and fallback notice in progress events, got:\n%s", joinedProg)
+	}
+}
+
+func TestRun_LowSpeedWatchdogFailsOverAndRemembersWorkingSource(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping real-time low-speed download watchdog test in short mode")
+	}
+	origDetect := detectLocalProxyFn
+	detectLocalProxyFn = func() *url.URL { return nil }
+	t.Cleanup(func() { detectLocalProxyFn = origDetect })
+	t.Setenv("MGY_USE_MIRROR", "")
+
+	tmpDir := t.TempDir()
+	targetBin := filepath.Join(tmpDir, "mgy")
+	if err := os.WriteFile(targetBin, []byte("old-bin"), 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	goodArchive := makeTarGz(t, "mgy", []byte("fast-binary-content"))
+	assetName := "multigravity-linux-amd64.tar.gz"
+	checksumLine := fmt.Sprintf("%s  %s\n", sha256Hex(goodArchive), assetName)
+
+	var (
+		mu       sync.Mutex
+		slowHits int
+		fastHits int
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/org/repo/releases/download/v1.3.0/checksums.txt":
+			_, _ = w.Write([]byte(checksumLine))
+		case strings.HasPrefix(r.URL.Path, "/slow/") && strings.HasSuffix(r.URL.Path, "/"+assetName):
+			mu.Lock()
+			slowHits++
+			mu.Unlock()
+			w.WriteHeader(http.StatusOK)
+			ticker := time.NewTicker(15 * time.Millisecond)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-r.Context().Done():
+					return
+				case <-ticker.C:
+					_, _ = w.Write([]byte("0123456789abcdef"))
+					if f, ok := w.(http.Flusher); ok {
+						f.Flush()
+					}
+				}
+			}
+		case strings.HasPrefix(r.URL.Path, "/fast/") && strings.HasSuffix(r.URL.Path, "/"+assetName):
+			mu.Lock()
+			fastHits++
+			mu.Unlock()
+			_, _ = w.Write(goodArchive)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	baseOpts := Options{
+		CurrentVersion:              "1.2.9",
+		TargetVersion:               "v1.3.0",
+		Repo:                        "org/repo",
+		GOOS:                        "linux",
+		GOARCH:                      "amd64",
+		TargetPath:                  targetBin,
+		Lang:                        "zh",
+		GitHubBaseURL:               srv.URL,
+		APIBaseURL:                  srv.URL,
+		MirrorPrefixes:              []string{srv.URL + "/slow/", srv.URL + "/fast/"},
+		HTTPClientFactory:           func(_ string, _ time.Duration) *http.Client { return srv.Client() },
+		SkipVerifyExec:              true,
+		SkipDarwinSign:              true,
+		DownloadAttemptTimeout:      5 * time.Second,
+		DownloadStallTimeout:        5 * time.Second,
+		DownloadLowSpeedGrace:       80 * time.Millisecond,
+		DownloadMinSpeedBytesPerSec: 128 * 1024,
+	}
+
+	var out1 bytes.Buffer
+	opts1 := baseOpts
+	opts1.Out = &out1
+	res1, err := Run(context.Background(), opts1)
+	if err != nil {
+		t.Fatalf("first Run failed: %v\noutput:\n%s", err, out1.String())
+	}
+	if !res1.Updated || slowHits != 1 || fastHits != 1 {
+		t.Fatalf("expected slow->fast failover on first run, got res=%+v slowHits=%d fastHits=%d", res1, slowHits, fastHits)
+	}
+	if !strings.Contains(out1.String(), "download too slow") {
+		t.Errorf("expected low-speed abort reason in output, got:\n%s", out1.String())
+	}
+
+	// Second run in the same process should remember /fast/ and skip /slow/ completely.
+	var out2 bytes.Buffer
+	opts2 := baseOpts
+	opts2.Force = true
+	opts2.Out = &out2
+	if _, err := Run(context.Background(), opts2); err != nil {
+		t.Fatalf("second Run failed: %v", err)
+	}
+	if slowHits != 1 || fastHits != 2 {
+		t.Fatalf("expected remembered fast source on second run (slowHits=1, fastHits=2), got slowHits=%d fastHits=%d", slowHits, fastHits)
+	}
+}
+
+func TestFetchLatestTag_HedgedAPIRaceOnHungRedirect(t *testing.T) {
+	origHedge := latestTagHedgeDelay
+	latestTagHedgeDelay = 40 * time.Millisecond
+	t.Cleanup(func() { latestTagHedgeDelay = origHedge })
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/org/repo/releases/latest":
+			<-r.Context().Done()
+		case "/repos/org/repo/releases/latest":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"tag_name":"v1.5.0"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	start := time.Now()
+	tag, err := FetchLatestTag(context.Background(), Options{
+		Repo:              "org/repo",
+		GitHubBaseURL:     srv.URL,
+		APIBaseURL:        srv.URL,
+		HTTPClientFactory: func(_ string, _ time.Duration) *http.Client { return srv.Client() },
+	})
+	if err != nil || tag != "v1.5.0" {
+		t.Fatalf("FetchLatestTag hedged race = (%q, %v), want (v1.5.0, nil)", tag, err)
+	}
+	if time.Since(start) > 2*time.Second {
+		t.Fatalf("FetchLatestTag waited too long for hung redirect: %s", time.Since(start))
+	}
+}
+
+func TestFetchChecksums_HedgedAPIRaceOnHungChecksumsTxt(t *testing.T) {
+	origHedge := checksumsHedgeDelay
+	checksumsHedgeDelay = 40 * time.Millisecond
+	t.Cleanup(func() { checksumsHedgeDelay = origHedge })
+
+	wantHash := strings.Repeat("d", 64)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/org/repo/releases/download/v1.5.0/checksums.txt":
+			<-r.Context().Done()
+		case "/repos/org/repo/releases/tags/v1.5.0":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = fmt.Fprintf(w, `{"tag_name":"v1.5.0","assets":[{"name":"multigravity-linux-amd64.tar.gz","digest":"sha256:%s"}]}`, wantHash)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	start := time.Now()
+	sums, ok, err := FetchChecksums(context.Background(), "v1.5.0", Options{
+		Repo:              "org/repo",
+		GitHubBaseURL:     srv.URL,
+		APIBaseURL:        srv.URL,
+		HTTPClientFactory: func(_ string, _ time.Duration) *http.Client { return srv.Client() },
+	})
+	if err != nil || !ok || sums["multigravity-linux-amd64.tar.gz"] != wantHash {
+		t.Fatalf("FetchChecksums hedged race = (%v, %v, %v), want %s", sums, ok, err, wantHash)
+	}
+	if time.Since(start) > 2*time.Second {
+		t.Fatalf("FetchChecksums waited too long for hung checksums.txt: %s", time.Since(start))
 	}
 }

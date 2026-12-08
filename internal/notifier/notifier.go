@@ -18,22 +18,90 @@ const (
 	cacheMissAlertCooldown        = 1 * time.Hour
 )
 
-// PushPayload is the unified notification envelope dispatched across APNs and FCM channels.
+// PushMeta carries structured, provider-agnostic context for rich external push cards
+// (Bark Markdown, Feishu Interactive Card, DingTalk ActionCard, Telegram HTML, Generic Webhook).
+// Sensitive fields are scrubbed automatically when MGY_PUSH_REDACT=1 is active.
+type PushMeta struct {
+	EventType       string   `json:"event_type,omitempty"`
+	SessionTitle    string   `json:"session_title,omitempty"`
+	ActionLabel     string   `json:"action_label,omitempty"`
+	CommandOrTarget string   `json:"command_or_target,omitempty"`
+	RiskLevel       string   `json:"risk_level,omitempty"`
+	RiskReasons     []string `json:"risk_reasons,omitempty"`
+	TotalSteps      int      `json:"total_steps,omitempty"`
+	StalledMinutes  int      `json:"stalled_minutes,omitempty"`
+	QuotaLevel      string   `json:"quota_level,omitempty"`
+}
+
+// Clone returns a deep copy of PushMeta, or nil if m is nil.
+func (m *PushMeta) Clone() *PushMeta {
+	if m == nil {
+		return nil
+	}
+	cp := *m
+	if len(m.RiskReasons) > 0 {
+		cp.RiskReasons = append([]string(nil), m.RiskReasons...)
+	}
+	return &cp
+}
+
+// sanitizePushMeta sanitizes credentials/emails in PushMeta and, when redacted is true,
+// strips all session titles, commands/paths, action free-text, and risk reasons while
+// preserving only safe categorical and numeric metadata.
+func sanitizePushMeta(m *PushMeta, redacted bool) *PushMeta {
+	if m == nil {
+		return nil
+	}
+	if redacted {
+		return &PushMeta{
+			EventType:      strings.TrimSpace(m.EventType),
+			RiskLevel:      strings.ToLower(strings.TrimSpace(m.RiskLevel)),
+			TotalSteps:     m.TotalSteps,
+			StalledMinutes: m.StalledMinutes,
+			QuotaLevel:     strings.ToLower(strings.TrimSpace(m.QuotaLevel)),
+		}
+	}
+	out := &PushMeta{
+		EventType:       strings.TrimSpace(m.EventType),
+		SessionTitle:    SanitizePushText(strings.TrimSpace(m.SessionTitle)),
+		ActionLabel:     SanitizePushText(strings.TrimSpace(m.ActionLabel)),
+		CommandOrTarget: SanitizePushText(strings.TrimSpace(m.CommandOrTarget)),
+		RiskLevel:       strings.ToLower(strings.TrimSpace(m.RiskLevel)),
+		TotalSteps:      m.TotalSteps,
+		StalledMinutes:  m.StalledMinutes,
+		QuotaLevel:      strings.ToLower(strings.TrimSpace(m.QuotaLevel)),
+	}
+	if len(m.RiskReasons) > 0 {
+		reasons := make([]string, 0, len(m.RiskReasons))
+		for _, r := range m.RiskReasons {
+			if cleaned := SanitizePushText(strings.TrimSpace(r)); cleaned != "" {
+				reasons = append(reasons, cleaned)
+			}
+		}
+		if len(reasons) > 0 {
+			out.RiskReasons = reasons
+		}
+	}
+	return out
+}
+
+// PushPayload is the unified notification envelope dispatched across APNs, FCM, and external webhook channels.
 type PushPayload struct {
-	Title       string `json:"title"`
-	Body        string `json:"body"`
-	Icon        string `json:"icon,omitempty"`
-	Group       string `json:"group,omitempty"`
-	URL         string `json:"url,omitempty"`
-	Level       string `json:"level,omitempty"` // "active", "timeSensitive", "passive"
-	Sound       string `json:"sound,omitempty"`
-	Badge       int    `json:"badge,omitempty"`
-	Category    string `json:"category,omitempty"`
-	CascadeID   string `json:"cascade_id,omitempty"`
-	GatewayID   string `json:"gateway_id,omitempty"`
-	GatewayName string `json:"gateway_name,omitempty"`
-	Silent      bool   `json:"silent,omitempty"`
-	Action      string `json:"action,omitempty"`
+	Title       string    `json:"title"`
+	Body        string    `json:"body"`
+	Icon        string    `json:"icon,omitempty"`
+	Group       string    `json:"group,omitempty"`
+	URL         string    `json:"url,omitempty"`
+	Level       string    `json:"level,omitempty"` // "active", "timeSensitive", "passive"
+	Sound       string    `json:"sound,omitempty"`
+	Badge       int       `json:"badge,omitempty"`
+	Category    string    `json:"category,omitempty"`
+	CascadeID   string    `json:"cascade_id,omitempty"`
+	GatewayID   string    `json:"gateway_id,omitempty"`
+	GatewayName string    `json:"gateway_name,omitempty"`
+	Silent      bool      `json:"silent,omitempty"`
+	Action      string    `json:"action,omitempty"`
+	Meta        *PushMeta `json:"meta,omitempty"`
 	// Localize optionally renders Title and Body for a specific device language ("zh"/"zh-Hant"/"en"/"ja"/"tr").
 	// Ignored by JSON serialization and legacy senders that read Title/Body directly.
 	Localize func(lang string) (title, body string) `json:"-"`
@@ -52,15 +120,45 @@ type Notifier struct {
 	pushStore        *PushDeviceStore
 	apns             *APNsRelayClient
 	liveActivity     *LiveActivityDispatcher
+	webhook          *WebhookDispatcher
 	dedup            *DedupCache
 	alertPrefs       *AlertPreferencesStore
+	desktopPresence  *DesktopPresenceDetector
 	cacheMissAuditor *CacheMissShadowAuditor
 	gatewayID        string
 	gatewayName      string
 	hubRelaySender   NotificationSender
-	hubLiveUpdate    func(details *proxy.TrajectoryDetails)
-	hubLiveEnd       func(cascadeID, title, state string, totalSteps int)
-	webAlertSink     func(kind, cascadeID, title, body string)
+	hubLiveUpdate      func(details *proxy.TrajectoryDetails)
+	hubLiveEnd         func(cascadeID, title, state string, totalSteps int)
+	webAlertSink       func(kind, cascadeID, title, body string)
+	upstreamIsCLI      func() bool
+	approvalVerifier   func(cascadeID, approvalKey string) (bool, *proxy.TrajectoryDetails)
+	deferredMu         sync.Mutex
+	deferredApprovals  map[string]*deferredApproval
+	inFlightApprovals  map[string]struct{}
+	escalatedApprovals map[string]time.Time
+	nowFunc            func() time.Time
+
+	trajWorkMu          sync.Mutex
+	trajCacheMissQueue  []string
+	trajCacheMissLatest map[string]CacheMissObservation
+	trajCacheMissActive int
+	trajActionQueue     []string
+	trajActionPending   map[string]pendingTrajectoryAction
+	trajActionActive    int
+}
+
+const (
+	maxTrajectoryCacheMissWorkers = 2
+	maxTrajectoryActionWorkers    = 4
+	maxTrajectoryPendingEntries   = 512
+)
+
+type pendingTrajectoryAction struct {
+	dedupKey  string
+	cascadeID string
+	title     string
+	pi        proxy.PendingInteraction
 }
 
 // NewNotifier creates an initialized Notifier instance with configured push senders (e.g. FCM).
@@ -70,6 +168,7 @@ func NewNotifier(cfg config.NotificationConfig) *Notifier {
 		cfg:              cfg,
 		dedup:            NewDedupCache(),
 		alertPrefs:       NewAlertPreferencesStore(""),
+		desktopPresence:  NewDesktopPresenceDetector(),
 		cacheMissAuditor: NewCacheMissShadowAuditor("", ""),
 	}
 	if cfg.FCMEnabled || (cfg.FCMServerKey != "" && cfg.FCMDeviceToken != "") {
@@ -85,6 +184,7 @@ func NewNotifierWithSender(cfg config.NotificationConfig, sender NotificationSen
 		senders:          []NotificationSender{sender},
 		dedup:            NewDedupCache(),
 		alertPrefs:       NewAlertPreferencesStore(""),
+		desktopPresence:  NewDesktopPresenceDetector(),
 		cacheMissAuditor: NewCacheMissShadowAuditor("", ""),
 	}
 }
@@ -134,6 +234,109 @@ func (n *Notifier) SetAlertPreferencesStore(store *AlertPreferencesStore) {
 	n.mu.Unlock()
 }
 
+// SetDesktopPresenceDetector overrides the desktop presence probe (primarily for testing).
+func (n *Notifier) SetDesktopPresenceDetector(detector *DesktopPresenceDetector) {
+	if n == nil || detector == nil {
+		return
+	}
+	n.mu.Lock()
+	n.desktopPresence = detector
+	n.mu.Unlock()
+}
+
+func isApprovalPushCategory(category string) bool {
+	switch category {
+	case "antigravity_action", "antigravity_action_high", "antigravity_proceed":
+		return true
+	default:
+		return false
+	}
+}
+
+func (n *Notifier) shouldSuppressForDesktopActive(payload PushPayload, forwardedFromNode bool) (bool, time.Duration, int) {
+	if n == nil || payload.Silent {
+		return false, 0, 0
+	}
+	return n.shouldSuppressDesktopPush(isApprovalPushCategory(payload.Category), forwardedFromNode)
+}
+
+func (n *Notifier) shouldSuppressLiveActivityStart(cascadeID string, hasPendingAction bool) (bool, time.Duration, int) {
+	if hasPendingAction {
+		if n.isApprovalEscalated(cascadeID) {
+			return false, 0, 0
+		}
+		dec := n.evaluateApprovalDesktopSuppression(false)
+		return dec.suppressed, dec.idle, dec.thresholdS
+	}
+	return n.shouldSuppressDesktopPush(false, false)
+}
+
+func (n *Notifier) shouldSuppressDesktopPush(isApproval bool, forwardedFromNode bool) (bool, time.Duration, int) {
+	if n == nil {
+		return false, 0, 0
+	}
+	if isApproval {
+		dec := n.evaluateApprovalDesktopSuppression(forwardedFromNode)
+		return dec.suppressed, dec.idle, dec.thresholdS
+	}
+	prefs := n.AlertPreferences()
+	if !prefs.DesktopActiveMute {
+		return false, 0, 0
+	}
+	n.mu.RLock()
+	detector := n.desktopPresence
+	n.mu.RUnlock()
+	if detector == nil {
+		return false, 0, 0
+	}
+	thresholdSec := clampDesktopIdleSeconds(prefs.DesktopIdleSeconds)
+	active, idle, supported := detector.IsDesktopActive(time.Duration(thresholdSec) * time.Second)
+	if !supported || !active {
+		return false, idle, thresholdSec
+	}
+	return true, idle, thresholdSec
+}
+
+// DesktopPresenceSupported reports whether the host OS currently supports desktop activity probing.
+func (n *Notifier) DesktopPresenceSupported() bool {
+	if n == nil {
+		return false
+	}
+	n.mu.RLock()
+	detector := n.desktopPresence
+	n.mu.RUnlock()
+	if detector == nil {
+		return false
+	}
+	return detector.IsSupported()
+}
+
+// DesktopForegroundSupported reports whether the host OS currently supports zero-prompt
+// foreground application probing for Antigravity Desktop.
+func (n *Notifier) DesktopForegroundSupported() bool {
+	if n == nil {
+		return false
+	}
+	n.mu.RLock()
+	detector := n.desktopPresence
+	n.mu.RUnlock()
+	if detector == nil {
+		return false
+	}
+	return detector.IsForegroundSupported()
+}
+
+// AlertPreferencesWithCapabilities returns active preferences augmented with host capability flags
+// for API responses without invoking OS presence probes on routine notification dispatch checks.
+func (n *Notifier) AlertPreferencesWithCapabilities() AlertPreferences {
+	prefs := n.AlertPreferences()
+	supported := n.DesktopPresenceSupported()
+	fgSupported := n.DesktopForegroundSupported()
+	prefs.DesktopPresenceSupported = &supported
+	prefs.DesktopForegroundSupported = &fgSupported
+	return prefs
+}
+
 // AlertPreferences returns the active push alert category switches.
 func (n *Notifier) AlertPreferences() AlertPreferences {
 	if n == nil {
@@ -159,7 +362,11 @@ func (n *Notifier) UpdateAlertPreferences(patch AlertPreferencesPatch) (AlertPre
 	}
 	store := n.alertPrefs
 	n.mu.Unlock()
-	return store.Update(patch)
+	updated, err := store.Update(patch)
+	if err == nil && n.HasDeferredApprovals() {
+		go n.CheckDeferredApprovals()
+	}
+	return updated, err
 }
 
 // SetSender updates the notification sender (e.g. for testing or alternative channels).
@@ -237,9 +444,13 @@ func (n *Notifier) SetGatewayIdentity(gatewayID, gatewayName string) {
 	n.gatewayID = gid
 	n.gatewayName = gname
 	la := n.liveActivity
+	wd := n.webhook
 	n.mu.Unlock()
 	if la != nil {
 		la.SetGatewayIdentity(gid, gname)
+	}
+	if wd != nil {
+		wd.SetGatewayIdentity(gid, gname)
 	}
 }
 
@@ -409,10 +620,38 @@ func (n *Notifier) AttachAPNsClient(client *APNsRelayClient, liveActivityEnabled
 		la := NewLiveActivityDispatcher(client, liveActivityEnabled)
 		la.SetGatewayIdentity(n.gatewayID, n.gatewayName)
 		la.SetRedact(n.cfg.PushRedact)
+		la.SetDesktopMuteStartChecker(n.shouldSuppressLiveActivityStart)
 		n.liveActivity = la
 	} else {
 		n.liveActivity = nil
 	}
+}
+
+// AttachWebhookDispatcher attaches an external push channel dispatcher (Bark / Feishu / DingTalk / Telegram / Webhook).
+func (n *Notifier) AttachWebhookDispatcher(d *WebhookDispatcher) {
+	if n == nil {
+		return
+	}
+	n.mu.Lock()
+	n.webhook = d
+	redact := n.cfg.PushRedact
+	gid := n.gatewayID
+	gname := n.gatewayName
+	n.mu.Unlock()
+	if d != nil {
+		d.SetRedact(redact)
+		d.SetGatewayIdentity(gid, gname)
+	}
+}
+
+// WebhookDispatcher returns the attached external push channel dispatcher, if any.
+func (n *Notifier) WebhookDispatcher() *WebhookDispatcher {
+	if n == nil {
+		return nil
+	}
+	n.mu.RLock()
+	defer n.mu.RUnlock()
+	return n.webhook
 }
 
 // Redacted reports whether strict push redaction (MGY_PUSH_REDACT / PUSH_REDACT / APNS_REDACT) is enabled.
@@ -434,6 +673,7 @@ func (n *Notifier) SetPushRedact(enabled bool) {
 	n.cfg.PushRedact = enabled
 	apns := n.apns
 	la := n.liveActivity
+	wd := n.webhook
 	senders := append([]NotificationSender(nil), n.senders...)
 	n.mu.Unlock()
 	if apns != nil {
@@ -441,6 +681,9 @@ func (n *Notifier) SetPushRedact(enabled bool) {
 	}
 	if la != nil {
 		la.SetRedact(enabled)
+	}
+	if wd != nil {
+		wd.SetRedact(enabled)
 	}
 	for _, s := range senders {
 		if fc, ok := s.(*FCMClient); ok {
@@ -534,7 +777,7 @@ func (n *Notifier) DispatchForwardedPush(ctx context.Context, payload PushPayloa
 	if payload.GatewayName == "" {
 		payload.GatewayName = hubGWName
 	}
-	return n.sendToAll(ctx, payload)
+	return n.sendToAllWithOptions(ctx, payload, sendDispatchOptions{forwardedFromNode: true})
 }
 
 // HasLiveActivityTargets reports whether at least one iOS device is subscribed to Live Activity pushes
@@ -550,15 +793,15 @@ func (n *Notifier) HasLiveActivityTargets() bool {
 	return (la != nil && la.IsActive()) || hasHook
 }
 
-// CanActivateDynamically reports whether this Notifier can receive device push registrations at runtime
-// (e.g. APNs iOS or FCM Android clients pairing after gateway startup).
+// CanActivateDynamically reports whether this Notifier can receive device push registrations
+// or external push channel additions at runtime.
 func (n *Notifier) CanActivateDynamically() bool {
 	if n == nil {
 		return false
 	}
 	n.mu.RLock()
 	defer n.mu.RUnlock()
-	return n.apns != nil || n.pushStore != nil || n.hubRelaySender != nil
+	return n.apns != nil || n.pushStore != nil || n.webhook != nil || n.hubRelaySender != nil
 }
 
 // SetWebAlertSink registers a callback invoked with verified non-silent task alerts
@@ -588,6 +831,9 @@ func (n *Notifier) IsEnabled() bool {
 	if n.pushStore != nil && n.pushStore.HasFCMTargets() && len(n.senders) > 0 {
 		return true
 	}
+	if n.webhook != nil && n.webhook.HasEnabledChannels() {
+		return true
+	}
 	return n.apns != nil && n.apns.HasAlertTargets()
 }
 
@@ -608,6 +854,15 @@ func appendGatewayQueryParam(rawURL, gatewayID string) string {
 
 // sendToAll dispatches payload to all active notification senders in parallel.
 func (n *Notifier) sendToAll(ctx context.Context, payload PushPayload) error {
+	return n.sendToAllWithOptions(ctx, payload, sendDispatchOptions{})
+}
+
+func (n *Notifier) preparePayloadForDispatch(payload PushPayload) (
+	PushPayload,
+	[]NotificationSender,
+	NotificationSender,
+	func(kind, cascadeID, title, body string),
+) {
 	payload.Title = SanitizePushText(payload.Title)
 	payload.Body = SanitizePushText(payload.Body)
 
@@ -616,32 +871,18 @@ func (n *Notifier) sendToAll(ctx context.Context, payload PushPayload) error {
 	gwName := n.gatewayName
 	redacted := n.cfg.PushRedact
 	webSink := n.webAlertSink
-	senders := make([]NotificationSender, 0, len(n.senders)+1)
+	mobileSenders := make([]NotificationSender, 0, len(n.senders)+2)
 	if n.cfg.Enabled || (n.pushStore != nil && n.pushStore.HasFCMTargets()) {
-		senders = append(senders, n.senders...)
+		mobileSenders = append(mobileSenders, n.senders...)
 	}
 	if n.apns != nil && n.apns.HasAlertTargets() {
-		senders = append(senders, n.apns)
+		mobileSenders = append(mobileSenders, n.apns)
 	}
-	if n.hubRelaySender != nil {
-		senders = append(senders, n.hubRelaySender)
+	if n.webhook != nil && n.webhook.HasEnabledChannels() {
+		mobileSenders = append(mobileSenders, n.webhook)
 	}
+	relaySender := n.hubRelaySender
 	n.mu.RUnlock()
-
-	if webSink != nil && !payload.Silent {
-		var webKind string
-		switch payload.Category {
-		case "antigravity_complete":
-			webKind = "done"
-		case "antigravity_action", "antigravity_action_high", "antigravity_proceed":
-			webKind = "action"
-		case "antigravity_error", "antigravity_stall":
-			webKind = "error"
-		}
-		if webKind != "" {
-			webSink(webKind, payload.CascadeID, payload.Title, payload.Body)
-		}
-	}
 
 	if payload.GatewayID == "" {
 		payload.GatewayID = gwID
@@ -651,21 +892,88 @@ func (n *Notifier) sendToAll(ctx context.Context, payload PushPayload) error {
 	} else if payload.GatewayName == "" {
 		payload.GatewayName = gwName
 	}
+	if payload.Meta != nil {
+		payload.Meta = sanitizePushMeta(payload.Meta, redacted)
+	}
 	if payload.GatewayID != "" && payload.URL != "" {
 		payload.URL = appendGatewayQueryParam(payload.URL, payload.GatewayID)
 	}
+	return payload, mobileSenders, relaySender, webSink
+}
 
-	if len(senders) == 0 {
-		if webSink != nil {
+func emitWebAlertIfNeeded(webSink func(kind, cascadeID, title, body string), payload PushPayload) {
+	if webSink == nil || payload.Silent {
+		return
+	}
+	var webKind string
+	switch payload.Category {
+	case "antigravity_complete":
+		webKind = "done"
+	case "antigravity_action", "antigravity_action_high", "antigravity_proceed":
+		webKind = "action"
+	case "antigravity_error", "antigravity_stall":
+		webKind = "error"
+	}
+	if webKind != "" {
+		webSink(webKind, payload.CascadeID, payload.Title, payload.Body)
+	}
+}
+
+func (n *Notifier) dispatchSideChannelsOnly(ctx context.Context, payload PushPayload) {
+	prepared, _, relaySender, webSink := n.preparePayloadForDispatch(payload)
+	emitWebAlertIfNeeded(webSink, prepared)
+	if relaySender != nil {
+		if err := relaySender.Send(ctx, prepared); err != nil {
+			slog.Warn("[Notifier] Hub relay forward failed during deferred approval", "cascade_id", shortID(prepared.CascadeID), "err", err)
+		}
+	}
+}
+
+func (n *Notifier) sendToAllWithOptions(ctx context.Context, payload PushPayload, opts sendDispatchOptions) error {
+	payload, mobileSenders, relaySender, webSink := n.preparePayloadForDispatch(payload)
+
+	if !opts.skipSideChannels {
+		emitWebAlertIfNeeded(webSink, payload)
+	}
+
+	if len(mobileSenders) == 0 && (relaySender == nil || opts.skipSideChannels) {
+		if !opts.skipSideChannels && webSink != nil {
 			return nil
 		}
 		return fmt.Errorf("no notification senders configured")
 	}
 
-	var wg sync.WaitGroup
-	errCh := make(chan error, len(senders))
+	// Only suppress direct mobile push senders (APNs/FCM) when desktop is active;
+	// keep Hub relay forwarding intact so upstream Hub web sinks and cluster policies still receive events.
+	dispatchSenders := make([]NotificationSender, 0, len(mobileSenders)+1)
+	if len(mobileSenders) > 0 {
+		if !opts.skipDesktopMute {
+			if suppressed, idle, thresholdSec := n.shouldSuppressForDesktopActive(payload, opts.forwardedFromNode); suppressed {
+				slog.Info(
+					"[Notifier] 🔇 Desktop active; suppressed mobile push",
+					"category", payload.Category,
+					"cascade_id", payload.CascadeID,
+					"idle_s", int(idle.Seconds()),
+					"threshold_s", thresholdSec,
+				)
+			} else {
+				dispatchSenders = append(dispatchSenders, mobileSenders...)
+			}
+		} else {
+			dispatchSenders = append(dispatchSenders, mobileSenders...)
+		}
+	}
+	if relaySender != nil && !opts.skipSideChannels {
+		dispatchSenders = append(dispatchSenders, relaySender)
+	}
+	if len(dispatchSenders) == 0 {
+		return nil
+	}
 
-	for _, s := range senders {
+	var wg sync.WaitGroup
+	errCh := make(chan error, len(dispatchSenders))
+
+	for _, s := range dispatchSenders {
 		wg.Add(1)
 		go func(sender NotificationSender) {
 			defer wg.Done()
@@ -683,7 +991,7 @@ func (n *Notifier) sendToAll(ctx context.Context, payload PushPayload) error {
 		errs = append(errs, err)
 	}
 
-	if len(errs) > 0 && len(errs) == len(senders) {
+	if len(errs) > 0 && len(errs) == len(dispatchSenders) {
 		return fmt.Errorf("all notification senders failed: %w", errs[0])
 	}
 	return nil
@@ -701,7 +1009,8 @@ func (n *Notifier) NotifyAction(cascadeID, title string, pi *proxy.PendingIntera
 	}
 
 	dedupKey := fmt.Sprintf("action:%s:%d:%s", cascadeID, pi.StepIndex, pi.Type)
-	if !n.dedup.TryNotify(dedupKey, 2*time.Hour) {
+	approvalKey := fmt.Sprintf("pi:%d:%s", pi.StepIndex, pi.Type)
+	if n.dedup.IsNotified(dedupKey, 2*time.Hour) || n.isApprovalDeferred(dedupKey) {
 		return nil
 	}
 
@@ -788,29 +1097,111 @@ func (n *Notifier) NotifyAction(cascadeID, title string, pi *proxy.PendingIntera
 	}
 
 	category := "antigravity_action"
-	if isHighRisk {
+	if isHighRisk || redacted {
 		category = "antigravity_action_high"
 	}
 	notifTitle, notifBody := buildActionCopy("")
+
+	eventType := strings.TrimSpace(piCopy.Type)
+	if eventType == "" {
+		eventType = "action"
+	}
+	actionLabel := eventType
+	var cmdOrTarget string
+	switch piCopy.Type {
+	case "workflow_approval":
+		actionLabel = "workflow_approval"
+		if piCopy.WorkflowApproval != nil && strings.TrimSpace(piCopy.WorkflowApproval.Description) != "" {
+			cmdOrTarget = piCopy.WorkflowApproval.Description
+		} else if piCopy.WorkflowApproval != nil && strings.TrimSpace(piCopy.WorkflowApproval.ScriptPath) != "" {
+			cmdOrTarget = piCopy.WorkflowApproval.ScriptPath
+		} else {
+			cmdOrTarget = piCopy.Title
+		}
+	case "permission":
+		actionLower := strings.ToLower(piCopy.Action)
+		if strings.Contains(actionLower, "command") || strings.Contains(actionLower, "run") {
+			actionLabel = "run_command"
+			cmdOrTarget = piCopy.Target
+		} else if strings.Contains(actionLower, "write") || strings.Contains(actionLower, "edit") {
+			actionLabel = "write_file"
+			cmdOrTarget = piCopy.Target
+		} else if strings.Contains(actionLower, "read") {
+			actionLabel = "read_file"
+			cmdOrTarget = piCopy.Target
+		} else {
+			if strings.TrimSpace(piCopy.Action) != "" {
+				actionLabel = strings.TrimSpace(piCopy.Action)
+			}
+			if strings.TrimSpace(piCopy.Target) != "" {
+				cmdOrTarget = piCopy.Target
+			} else {
+				cmdOrTarget = piCopy.Description
+			}
+		}
+	case "ask_question":
+		actionLabel = "ask_question"
+		cmdOrTarget = piCopy.Title
+	case "run_command":
+		actionLabel = "run_command"
+		cmdOrTarget = piCopy.Target
+	case "file_permission":
+		actionLabel = "file_permission"
+		cmdOrTarget = piCopy.Target
+	default:
+		if strings.TrimSpace(piCopy.Action) != "" {
+			actionLabel = strings.TrimSpace(piCopy.Action)
+		}
+		if strings.TrimSpace(piCopy.Target) != "" {
+			cmdOrTarget = piCopy.Target
+		} else {
+			cmdOrTarget = piCopy.Title
+		}
+	}
+	if strings.TrimSpace(cmdOrTarget) == "" && piCopy.ApprovalPreview != nil && strings.TrimSpace(piCopy.ApprovalPreview.DisplayPath) != "" {
+		cmdOrTarget = piCopy.ApprovalPreview.DisplayPath
+	}
+	var riskLevel string
+	var riskReasons []string
+	if piCopy.ApprovalPreview != nil {
+		riskLevel = strings.ToLower(strings.TrimSpace(piCopy.ApprovalPreview.RiskLevel))
+		if len(piCopy.ApprovalPreview.RiskReasons) > 0 {
+			riskReasons = append([]string(nil), piCopy.ApprovalPreview.RiskReasons...)
+		}
+	}
+	metaSession := ""
+	if cleanSessionTitle != "" && cleanSessionTitle != MsgUntitledSession {
+		metaSession = truncateString(cleanSessionTitle, 80)
+	}
+	actionMeta := sanitizePushMeta(&PushMeta{
+		EventType:       eventType,
+		SessionTitle:    metaSession,
+		ActionLabel:     actionLabel,
+		CommandOrTarget: truncateString(strings.TrimSpace(cmdOrTarget), 240),
+		RiskLevel:       riskLevel,
+		RiskReasons:     riskReasons,
+	}, redacted)
+
+	actionURL := fmt.Sprintf("antigravity://cascade/%s?action=review", cascadeID)
+	if piCopy.StepIndex >= 0 {
+		actionURL = fmt.Sprintf("antigravity://cascade/%s?action=review&step=%d", cascadeID, piCopy.StepIndex)
+	}
 
 	payload := PushPayload{
 		Title:     notifTitle,
 		Body:      notifBody,
 		Icon:      n.cfg.IconURL,
 		Group:     n.cfg.Group,
-		URL:       fmt.Sprintf("antigravity://cascade/%s?action=review", cascadeID),
+		URL:       actionURL,
 		Level:     "timeSensitive",
 		Sound:     n.cfg.SoundAction,
 		Category:  category,
 		CascadeID: cascadeID,
+		Meta:      actionMeta,
 		Localize:  buildActionCopy,
 	}
 
-	if err := n.sendToAll(context.Background(), payload); err != nil {
-		n.dedup.Remove(dedupKey)
-		return err
-	}
-	return nil
+	return n.dispatchApprovalPush(dedupKey, cascadeID, approvalKey, payload)
 }
 
 // NotifyProceed sends an alert when an implementation plan has completed and waits for Proceed.
@@ -820,7 +1211,8 @@ func (n *Notifier) NotifyProceed(cascadeID, title string, totalSteps int) error 
 	}
 
 	dedupKey := fmt.Sprintf("proceed:%s:%d", cascadeID, totalSteps)
-	if !n.dedup.TryNotify(dedupKey, 2*time.Hour) {
+	approvalKey := fmt.Sprintf("proceed:%d", totalSteps)
+	if n.dedup.IsNotified(dedupKey, 2*time.Hour) || n.isApprovalDeferred(dedupKey) {
 		return nil
 	}
 
@@ -836,6 +1228,15 @@ func (n *Notifier) NotifyProceed(cascadeID, title string, totalSteps int) error 
 		return msgTitleProceedFor(lang), msgBodyProceedFor(lang, displayTitle)
 	}
 	notifTitle, notifBody := buildProceedCopy("")
+	proceedSession := ""
+	if clean := SanitizePushText(strings.TrimSpace(title)); clean != "" && clean != MsgUntitledSession {
+		proceedSession = truncateString(clean, 80)
+	}
+
+	category := "antigravity_proceed"
+	if redacted {
+		category = "antigravity_action_high"
+	}
 
 	payload := PushPayload{
 		Title:     notifTitle,
@@ -845,23 +1246,30 @@ func (n *Notifier) NotifyProceed(cascadeID, title string, totalSteps int) error 
 		URL:       fmt.Sprintf("antigravity://cascade/%s", cascadeID),
 		Level:     "timeSensitive",
 		Sound:     n.cfg.SoundAction,
-		Category:  "antigravity_proceed",
+		Category:  category,
 		CascadeID: cascadeID,
-		Localize:  buildProceedCopy,
+		Meta: sanitizePushMeta(&PushMeta{
+			EventType:    "proceed",
+			SessionTitle: proceedSession,
+			ActionLabel:  "proceed",
+			TotalSteps:   totalSteps,
+		}, redacted),
+		Localize: buildProceedCopy,
 	}
 
-	if err := n.sendToAll(context.Background(), payload); err != nil {
-		n.dedup.Remove(dedupKey)
-		return err
-	}
-	return nil
+	return n.dispatchApprovalPush(dedupKey, cascadeID, approvalKey, payload)
 }
 
 // NotifyDismissApproval sends a silent background push instructing paired mobile clients
 // to clear already-delivered approval/proceed banners for cascadeID after resolution on desktop or another device.
 func (n *Notifier) NotifyDismissApproval(cascadeID, dismissKey string) error {
 	cascadeID = strings.TrimSpace(cascadeID)
-	if !n.IsEnabled() || cascadeID == "" {
+	if cascadeID == "" {
+		return nil
+	}
+	_, skipSilentPush := n.cancelDeferredApprovalsForCascade(cascadeID, dismissKey)
+	n.clearEscalatedApproval(cascadeID)
+	if skipSilentPush || !n.IsEnabled() {
 		return nil
 	}
 
@@ -912,6 +1320,10 @@ func (n *Notifier) NotifyCompleted(cascadeID, title string, totalSteps int) erro
 		return msgTitleCompletedFor(lang), msgBodyCompletedFor(lang, displayTitle, totalSteps)
 	}
 	notifTitle, notifBody := buildCompletedCopy("")
+	completedSession := ""
+	if clean := SanitizePushText(strings.TrimSpace(title)); clean != "" && clean != MsgUntitledSession {
+		completedSession = truncateString(clean, 80)
+	}
 
 	payload := PushPayload{
 		Title:     notifTitle,
@@ -923,7 +1335,13 @@ func (n *Notifier) NotifyCompleted(cascadeID, title string, totalSteps int) erro
 		Sound:     n.cfg.SoundComplete,
 		Category:  "antigravity_complete",
 		CascadeID: cascadeID,
-		Localize:  buildCompletedCopy,
+		Meta: sanitizePushMeta(&PushMeta{
+			EventType:    "complete",
+			SessionTitle: completedSession,
+			ActionLabel:  "complete",
+			TotalSteps:   totalSteps,
+		}, redacted),
+		Localize: buildCompletedCopy,
 	}
 
 	if err := n.sendToAll(context.Background(), payload); err != nil {
@@ -956,6 +1374,10 @@ func (n *Notifier) NotifyFailed(cascadeID, title string, totalSteps int) error {
 		return msgTitleFailedFor(lang), msgBodyFailedFor(lang, displayTitle)
 	}
 	notifTitle, notifBody := buildFailedCopy("")
+	failedSession := ""
+	if clean := SanitizePushText(strings.TrimSpace(title)); clean != "" && clean != MsgUntitledSession {
+		failedSession = truncateString(clean, 80)
+	}
 
 	payload := PushPayload{
 		Title:     notifTitle,
@@ -967,7 +1389,13 @@ func (n *Notifier) NotifyFailed(cascadeID, title string, totalSteps int) error {
 		Sound:     "failure",
 		Category:  "antigravity_error",
 		CascadeID: cascadeID,
-		Localize:  buildFailedCopy,
+		Meta: sanitizePushMeta(&PushMeta{
+			EventType:    "error",
+			SessionTitle: failedSession,
+			ActionLabel:  "error",
+			TotalSteps:   totalSteps,
+		}, redacted),
+		Localize: buildFailedCopy,
 	}
 
 	if err := n.sendToAll(context.Background(), payload); err != nil {
@@ -980,7 +1408,7 @@ func (n *Notifier) NotifyFailed(cascadeID, title string, totalSteps int) error {
 // NotifyCockpitAlert sends a notification when Cockpit Tools fails to respond after launch retries.
 func (n *Notifier) NotifyCockpitAlert(title, message string) error {
 	rawTitle, rawMessage := title, message
-	return n.notifyCockpitAlert(func(lang string, redacted bool) (string, string) {
+	return n.notifyCockpitAlert("offline", func(lang string, redacted bool) (string, string) {
 		if redacted {
 			return msgTitleCockpitOfflineFor(lang), msgRedactedCockpitBodyFor(lang)
 		}
@@ -1001,7 +1429,11 @@ func (n *Notifier) NotifyCockpitStatus(port int, timedOut bool) error {
 	if port <= 0 {
 		port = 18081
 	}
-	return n.notifyCockpitAlert(func(lang string, redacted bool) (string, string) {
+	actionLabel := "offline"
+	if timedOut {
+		actionLabel = "timeout"
+	}
+	return n.notifyCockpitAlert(actionLabel, func(lang string, redacted bool) (string, string) {
 		if redacted {
 			if timedOut {
 				return msgTitleCockpitTimeoutFor(lang), msgRedactedCockpitBodyFor(lang)
@@ -1015,7 +1447,7 @@ func (n *Notifier) NotifyCockpitStatus(port int, timedOut bool) error {
 	})
 }
 
-func (n *Notifier) notifyCockpitAlert(build func(lang string, redacted bool) (string, string)) error {
+func (n *Notifier) notifyCockpitAlert(actionLabel string, build func(lang string, redacted bool) (string, string)) error {
 	if !n.IsEnabled() {
 		return nil
 	}
@@ -1039,6 +1471,10 @@ func (n *Notifier) notifyCockpitAlert(build func(lang string, redacted bool) (st
 		Level:    "timeSensitive",
 		Sound:    "failure",
 		Category: "cockpit_alert",
+		Meta: sanitizePushMeta(&PushMeta{
+			EventType:   "cockpit",
+			ActionLabel: actionLabel,
+		}, redacted),
 		Localize: buildCockpitCopy,
 	}
 
@@ -1078,8 +1514,16 @@ func (n *Notifier) notifyQuotaAlertWithLevel(level, key, title, body string, cri
 	if !n.dedup.TryNotify(dedupKey, 6*time.Hour) {
 		return nil
 	}
-	if n.Redacted() {
-		normLevel := strings.ToLower(strings.TrimSpace(level))
+	redacted := n.Redacted()
+	normLevel := strings.ToLower(strings.TrimSpace(level))
+	if normLevel == "" {
+		if critical {
+			normLevel = "critical"
+		} else {
+			normLevel = "warn"
+		}
+	}
+	if redacted {
 		title, body = msgRedactedQuotaCopyFor("", normLevel)
 		localize = func(lang string) (string, string) {
 			return msgRedactedQuotaCopyFor(lang, normLevel)
@@ -1094,6 +1538,11 @@ func (n *Notifier) notifyQuotaAlertWithLevel(level, key, title, body string, cri
 		URL:      "antigravity://quota",
 		Level:    "active",
 		Category: "quota_alert",
+		Meta: sanitizePushMeta(&PushMeta{
+			EventType:   "quota",
+			ActionLabel: "quota",
+			QuotaLevel:  normLevel,
+		}, redacted),
 		Localize: localize,
 	}
 	if critical {
@@ -1279,6 +1728,10 @@ func (n *Notifier) sendCacheMissPush(cascadeID, title string, streak int, missTo
 		return msgTitleCacheMissAlertFor(lang), nb
 	}
 	notifTitle, notifBody := buildCacheMissCopy("")
+	cmSession := ""
+	if cleanSessionTitle != "" && cleanSessionTitle != MsgUntitledSession {
+		cmSession = truncateString(cleanSessionTitle, 80)
+	}
 
 	payload := PushPayload{
 		Title:     notifTitle,
@@ -1290,7 +1743,13 @@ func (n *Notifier) sendCacheMissPush(cascadeID, title string, streak int, missTo
 		Sound:     n.cfg.SoundAction,
 		Category:  "cache_miss_alert",
 		CascadeID: cascadeID,
-		Localize:  buildCacheMissCopy,
+		Meta: sanitizePushMeta(&PushMeta{
+			EventType:    "cache_miss",
+			SessionTitle: cmSession,
+			ActionLabel:  "cache_miss",
+			TotalSteps:   streak,
+		}, redacted),
+		Localize: buildCacheMissCopy,
 	}
 
 	if err := n.sendToAll(context.Background(), payload); err != nil {
@@ -1323,6 +1782,10 @@ func (n *Notifier) NotifyStallAlert(cascadeID, title string, stalledMinutes, tot
 		return msgTitleStallAlertFor(lang), nb
 	}
 	notifTitle, notifBody := buildStallCopy("")
+	stallSession := ""
+	if cleanSessionTitle != "" && cleanSessionTitle != MsgUntitledSession {
+		stallSession = truncateString(cleanSessionTitle, 80)
+	}
 
 	payload := PushPayload{
 		Title:     notifTitle,
@@ -1334,7 +1797,14 @@ func (n *Notifier) NotifyStallAlert(cascadeID, title string, stalledMinutes, tot
 		Sound:     n.cfg.SoundAction,
 		Category:  "task_stall_alert",
 		CascadeID: cascadeID,
-		Localize:  buildStallCopy,
+		Meta: sanitizePushMeta(&PushMeta{
+			EventType:      "stall",
+			SessionTitle:   stallSession,
+			ActionLabel:    "stall",
+			TotalSteps:     totalSteps,
+			StalledMinutes: stalledMinutes,
+		}, redacted),
+		Localize: buildStallCopy,
 	}
 
 	if err := n.sendToAll(context.Background(), payload); err != nil {
@@ -1376,11 +1846,7 @@ func (n *Notifier) OnTrajectoryUpdate(details *proxy.TrajectoryDetails) {
 				details.ContextMeter,
 				time.Now(),
 			)
-			go func() {
-				if err := n.ObserveCacheMiss(obs); err != nil {
-					slog.Warn(fmt.Sprintf("[Notifier] Async ObserveCacheMiss error for cascade %s", obs.CascadeID), "err", err)
-				}
-			}()
+			n.enqueueTrajectoryCacheMiss(obs)
 		}
 	}
 
@@ -1391,21 +1857,130 @@ func (n *Notifier) OnTrajectoryUpdate(details *proxy.TrajectoryDetails) {
 	// 1. Check for Pending Interaction (only while the cascade is actively RUNNING and not dismissed)
 	if details.Status == "CASCADE_RUN_STATUS_RUNNING" && hasActiveInteraction(details) {
 		dedupKey := fmt.Sprintf("action:%s:%d:%s", details.CascadeID, details.PendingInteraction.StepIndex, details.PendingInteraction.Type)
-		if !n.dedup.IsNotified(dedupKey, 2*time.Hour) {
-			cascadeID := details.CascadeID
-			title := details.Title
-			pi := *details.PendingInteraction
-			go func() {
-				if err := n.NotifyAction(cascadeID, title, &pi); err != nil {
-					slog.Warn(fmt.Sprintf("[Notifier] Async NotifyAction error for cascade %s", cascadeID), "err", err)
-				}
-			}()
+		if !n.dedup.IsNotified(dedupKey, 2*time.Hour) && !n.isApprovalDeferredOrInFlight(dedupKey) {
+			n.enqueueTrajectoryAction(dedupKey, details.CascadeID, details.Title, *details.PendingInteraction)
 		}
 	}
 
 	// Terminal completion (Completed/Failed) and Plan Proceed notifications are handled
 	// strictly by the background Watcher's state transition engine (detecting RUNNING -> IDLE/COMPLETED).
 	// This avoids spurious notifications when users open or view historical/idle conversations.
+}
+
+func (n *Notifier) enqueueTrajectoryCacheMiss(obs CacheMissObservation) {
+	if n == nil || obs.CascadeID == "" {
+		return
+	}
+	n.trajWorkMu.Lock()
+	if n.trajCacheMissLatest == nil {
+		n.trajCacheMissLatest = make(map[string]CacheMissObservation)
+	}
+	if _, queued := n.trajCacheMissLatest[obs.CascadeID]; !queued {
+		if len(n.trajCacheMissQueue) >= maxTrajectoryPendingEntries {
+			evict := n.trajCacheMissQueue[0]
+			n.trajCacheMissQueue = n.trajCacheMissQueue[1:]
+			delete(n.trajCacheMissLatest, evict)
+		}
+		n.trajCacheMissQueue = append(n.trajCacheMissQueue, obs.CascadeID)
+	}
+	n.trajCacheMissLatest[obs.CascadeID] = obs
+	spawn := n.trajCacheMissActive < maxTrajectoryCacheMissWorkers
+	if spawn {
+		n.trajCacheMissActive++
+	}
+	n.trajWorkMu.Unlock()
+
+	if spawn {
+		go n.runTrajectoryCacheMissWorker()
+	}
+}
+
+func (n *Notifier) runTrajectoryCacheMissWorker() {
+	for {
+		n.trajWorkMu.Lock()
+		if len(n.trajCacheMissQueue) == 0 {
+			n.trajCacheMissActive--
+			n.trajWorkMu.Unlock()
+			return
+		}
+		cid := n.trajCacheMissQueue[0]
+		n.trajCacheMissQueue = n.trajCacheMissQueue[1:]
+		if len(n.trajCacheMissQueue) == 0 {
+			n.trajCacheMissQueue = nil
+		}
+		obs, ok := n.trajCacheMissLatest[cid]
+		delete(n.trajCacheMissLatest, cid)
+		n.trajWorkMu.Unlock()
+
+		if !ok {
+			continue
+		}
+		if err := n.ObserveCacheMiss(obs); err != nil {
+			slog.Warn(fmt.Sprintf("[Notifier] Async ObserveCacheMiss error for cascade %s", obs.CascadeID), "err", err)
+		}
+	}
+}
+
+func (n *Notifier) enqueueTrajectoryAction(dedupKey, cascadeID, title string, pi proxy.PendingInteraction) {
+	if n == nil || dedupKey == "" {
+		return
+	}
+	n.trajWorkMu.Lock()
+	if n.trajActionPending == nil {
+		n.trajActionPending = make(map[string]pendingTrajectoryAction)
+	}
+	if _, queued := n.trajActionPending[dedupKey]; queued {
+		n.trajWorkMu.Unlock()
+		return
+	}
+	if len(n.trajActionQueue) >= maxTrajectoryPendingEntries {
+		evict := n.trajActionQueue[0]
+		n.trajActionQueue = n.trajActionQueue[1:]
+		delete(n.trajActionPending, evict)
+	}
+	n.trajActionPending[dedupKey] = pendingTrajectoryAction{
+		dedupKey:  dedupKey,
+		cascadeID: cascadeID,
+		title:     title,
+		pi:        pi,
+	}
+	n.trajActionQueue = append(n.trajActionQueue, dedupKey)
+	spawn := n.trajActionActive < maxTrajectoryActionWorkers
+	if spawn {
+		n.trajActionActive++
+	}
+	n.trajWorkMu.Unlock()
+
+	if spawn {
+		go n.runTrajectoryActionWorker()
+	}
+}
+
+func (n *Notifier) runTrajectoryActionWorker() {
+	for {
+		n.trajWorkMu.Lock()
+		if len(n.trajActionQueue) == 0 {
+			n.trajActionActive--
+			n.trajWorkMu.Unlock()
+			return
+		}
+		dk := n.trajActionQueue[0]
+		n.trajActionQueue = n.trajActionQueue[1:]
+		if len(n.trajActionQueue) == 0 {
+			n.trajActionQueue = nil
+		}
+		item, ok := n.trajActionPending[dk]
+		delete(n.trajActionPending, dk)
+		n.trajWorkMu.Unlock()
+
+		if !ok {
+			continue
+		}
+		pi := item.pi
+		if err := n.NotifyAction(item.cascadeID, item.title, &pi); err != nil {
+			slog.Warn(fmt.Sprintf("[Notifier] Async NotifyAction error for cascade %s", item.cascadeID), "err", err)
+		}
+	}
 }
 
 // OnCascadeAlertCleared implements proxy.CascadeAlertClearSink to immediately dismiss
@@ -1415,9 +1990,7 @@ func (n *Notifier) OnCascadeAlertCleared(cascadeID, dismissKey, finalStatus stri
 	if n == nil || strings.TrimSpace(cascadeID) == "" {
 		return
 	}
-	if n.IsEnabled() {
-		_ = n.NotifyDismissApproval(cascadeID, dismissKey)
-	}
+	_ = n.NotifyDismissApproval(cascadeID, dismissKey)
 	if la := n.LiveActivity(); la != nil && la.HasStateForCascade(cascadeID) {
 		if strings.TrimSpace(finalStatus) == "" {
 			finalStatus = "COMPLETED"

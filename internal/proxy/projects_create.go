@@ -64,6 +64,8 @@ type CreateCascadeRequest struct {
 	Model         string `json:"model,omitempty"`
 	ProjectID     string `json:"projectId,omitempty"`
 	EnvironmentID string `json:"environmentId,omitempty"`
+	Cloud         bool   `json:"cloud,omitempty"`
+	Backend       string `json:"backend,omitempty"`
 }
 
 // CreateCascadeResponse represents result of starting a new cascade.
@@ -126,8 +128,26 @@ func (p *Proxy) HandleCreateCascade(w http.ResponseWriter, r *http.Request) {
 
 	wsURI := strings.TrimSpace(req.WorkspaceURI)
 	projectID := strings.TrimSpace(req.ProjectID)
+	reqBackend := strings.TrimSpace(req.Backend)
+	isCloudCreate := req.Cloud || isCloudBackendType(reqBackend)
+	if isCloudCreate && !isCloudBackendType(reqBackend) {
+		if activeCloud := p.CloudBackend(); activeCloud != "" {
+			reqBackend = activeCloud
+		} else {
+			reqBackend = backendTypeRemoteAICode
+		}
+	}
+	if isCloudCreate && (strings.HasPrefix(wsURI, "cloud://") || isCloudSandboxHomeURI(wsURI)) {
+		wsURI = ""
+	}
+	if strings.HasPrefix(wsURI, "project://") {
+		if projectID == "" {
+			projectID = strings.TrimSpace(strings.TrimPrefix(wsURI, "project://"))
+		}
+		wsURI = ""
+	}
 	var validWSPath string
-	if wsURI != "" && wsURI != "file://" {
+	if !isCloudCreate && wsURI != "" && wsURI != "file://" {
 		if isRemoteURI(wsURI) {
 			if projectID == "" {
 				projectID = p.FindProjectIDForWorkspaces([]string{wsURI})
@@ -185,7 +205,25 @@ func (p *Proxy) HandleCreateCascade(w http.ResponseWriter, r *http.Request) {
 	// 1. Call StartCascade RPC upstream
 	startPayload := map[string]interface{}{}
 	envID := strings.TrimSpace(req.EnvironmentID)
-	if projectID != "" {
+	if isCloudCreate {
+		// Mirror official Antigravity desktop StartCascade for cloud conversations:
+		// set backend=BACKEND_TYPE_REMOTE_AICODE (or ENTERPRISE), omit projectEnvConfig for
+		// outside-of-project pure cloud chats, and pass projectEnvConfig for cloud projects.
+		startPayload["source"] = "CORTEX_TRAJECTORY_SOURCE_CASCADE_CLIENT"
+		startPayload["workspaceUris"] = []string{}
+		startPayload["backend"] = reqBackend
+		if projectID != "" && projectID != "outside-of-project" {
+			envCfg := map[string]interface{}{
+				"projectId": projectID,
+			}
+			if envID != "" {
+				envCfg["environmentId"] = envID
+			} else {
+				envCfg["defaultProjectEnvironment"] = map[string]interface{}{}
+			}
+			startPayload["projectEnvConfig"] = envCfg
+		}
+	} else if projectID != "" {
 		// When project environment config is provided, language_server strictly requires
 		// workspaceUris to be empty ([]), otherwise it errors with invalid_argument.
 		startPayload["source"] = "CORTEX_TRAJECTORY_SOURCE_CASCADE_CLIENT"
@@ -224,7 +262,7 @@ func (p *Proxy) HandleCreateCascade(w http.ResponseWriter, r *http.Request) {
 	startBytes, _ := json.Marshal(startPayload)
 	startURL := fmt.Sprintf("https://127.0.0.1:%d/exa.language_server_pb.LanguageServerService/StartCascade", port)
 
-	httpReq, err := http.NewRequest(http.MethodPost, startURL, bytes.NewReader(startBytes))
+	httpReq, err := http.NewRequestWithContext(r.Context(), http.MethodPost, startURL, bytes.NewReader(startBytes))
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -275,10 +313,20 @@ func (p *Proxy) HandleCreateCascade(w http.ResponseWriter, r *http.Request) {
 	}
 
 	cascadeID := startResult.CascadeID
+	if isCloudCreate {
+		p.NoteCloudCascade(cascadeID, reqBackend)
+	}
 	if clientMsgID != "" {
 		p.setCascadeDedup(clientMsgID, cascadeID)
 	}
-	slog.Info(fmt.Sprintf("[Proxy] ✨ 新建会话: %s", shortCascadeID(cascadeID)))
+	if projectID != "" && projectID != "outside-of-project" {
+		defaultProjectActivity.RecordProject(projectID, nil, time.Now().UTC())
+		p.invalidateProjectsListCache()
+	} else if !isCloudCreate && wsURI != "" && wsURI != "file://" {
+		defaultProjectActivity.RecordProject("", []string{wsURI}, time.Now().UTC())
+		p.invalidateProjectsListCache()
+	}
+	slog.Info(fmt.Sprintf("[Proxy] ✨ 新建会话: %s (cloud=%t)", shortCascadeID(cascadeID), isCloudCreate))
 
 	// Update lastUserViewTime annotation upstream so desktop client recognizes it immediately.
 	// Explicitly set planExecute to true for Orchestrator cascades and false for regular cascades
@@ -302,7 +350,7 @@ func (p *Proxy) HandleCreateCascade(w http.ResponseWriter, r *http.Request) {
 	}
 	if annBytes, err := json.Marshal(annPayload); err == nil {
 		annURL := fmt.Sprintf("https://127.0.0.1:%d/exa.language_server_pb.LanguageServerService/UpdateConversationAnnotations", port)
-		if annReq, err := http.NewRequest(http.MethodPost, annURL, bytes.NewReader(annBytes)); err == nil {
+		if annReq, err := http.NewRequestWithContext(r.Context(), http.MethodPost, annURL, bytes.NewReader(annBytes)); err == nil {
 			annReq.Header.Set("Content-Type", "application/json")
 			annReq.Header.Set("Connect-Protocol-Version", "1")
 			if token != "" {
@@ -331,7 +379,7 @@ func (p *Proxy) HandleCreateCascade(w http.ResponseWriter, r *http.Request) {
 		}
 
 		var cfgObj interface{}
-		if cfg := p.GetCascadeConfig(cascadeID, port, token); len(cfg) > 0 {
+		if cfg := p.GetCascadeConfigContext(r.Context(), cascadeID, port, token); len(cfg) > 0 {
 			_ = json.Unmarshal(cfg, &cfgObj)
 		}
 		if modelEnum != "" {
@@ -365,7 +413,7 @@ func (p *Proxy) HandleCreateCascade(w http.ResponseWriter, r *http.Request) {
 		msgBytes, _ := json.Marshal(msgPayload)
 		msgURL := fmt.Sprintf("https://127.0.0.1:%d/exa.language_server_pb.LanguageServerService/SendUserCascadeMessage", port)
 
-		msgReq, err := http.NewRequest(http.MethodPost, msgURL, bytes.NewReader(msgBytes))
+		msgReq, err := http.NewRequestWithContext(r.Context(), http.MethodPost, msgURL, bytes.NewReader(msgBytes))
 		if err == nil {
 			msgReq.Header.Set("Content-Type", "application/json")
 			msgReq.Header.Set("Connect-Protocol-Version", "1")
@@ -373,6 +421,7 @@ func (p *Proxy) HandleCreateCascade(w http.ResponseWriter, r *http.Request) {
 				msgReq.Header.Set("x-codeium-csrf-token", token)
 			}
 			if msgResp, err := p.mediumClient.Do(msgReq); err == nil {
+				drainResponseBody(msgResp.Body)
 				msgResp.Body.Close()
 				ClearTrajectoryCache(cascadeID)
 				if verboseRPC {
@@ -387,7 +436,7 @@ func (p *Proxy) HandleCreateCascade(w http.ResponseWriter, r *http.Request) {
 		// uploading media/attachments or starting a voice call) so subsequent requests inherit
 		// the exact model/Orchestrator spec rather than falling back to bare anchors or stale permissions.
 		var cfgObj interface{}
-		if cfg := p.GetCascadeConfig(cascadeID, port, token); len(cfg) > 0 {
+		if cfg := p.GetCascadeConfigContext(r.Context(), cascadeID, port, token); len(cfg) > 0 {
 			_ = json.Unmarshal(cfg, &cfgObj)
 		}
 		canonicalName := canonicalModelName(req.Model)
@@ -402,6 +451,7 @@ func (p *Proxy) HandleCreateCascade(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	p.invalidateAllTrajectories()
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(CreateCascadeResponse{
 		CascadeID: cascadeID,

@@ -5,9 +5,11 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -21,6 +23,7 @@ import (
 	"antigravity-mobile/internal/inspector"
 	"antigravity-mobile/internal/proxy"
 	"antigravity-mobile/internal/relay"
+	"antigravity-mobile/internal/testutil"
 	"antigravity-mobile/web"
 
 	"github.com/gorilla/websocket"
@@ -167,13 +170,23 @@ func TestUnauthorizedAPIRejected(t *testing.T) {
 func TestStaticWebAssetsAccessible(t *testing.T) {
 	router := setupTestRouter(t)
 
-	for _, p := range []string{"/", "/js/core.js", "/js/cockpit.js", "/style.css", "/manifest.json", "/favicon.ico"} {
+	for _, p := range []string{"/", "/js/core.js", "/js/cockpit.js", "/style.css", "/manifest.json", "/manifest-fr.json", "/manifest-id.json", "/manifest-th.json", "/favicon.ico"} {
 		req := httptest.NewRequest(http.MethodGet, p, nil)
 		rr := httptest.NewRecorder()
 		router.ServeHTTP(rr, req)
 
 		if rr.Code != http.StatusOK {
 			t.Errorf("expected 200 for %s, got %d", p, rr.Code)
+		}
+	}
+	for _, p := range []string{"/manifest-fr.json", "/manifest-id.json", "/manifest-th.json"} {
+		req := httptest.NewRequest(http.MethodGet, p, nil)
+		req.RemoteAddr = "192.168.1.100:12345"
+		rr := httptest.NewRecorder()
+		router.ServeHTTP(rr, req)
+
+		if rr.Code != http.StatusOK {
+			t.Errorf("expected 200 for remote unauthenticated %s, got %d", p, rr.Code)
 		}
 	}
 }
@@ -584,6 +597,24 @@ func TestExtractLangFlag(t *testing.T) {
 			expectedLang: "tr",
 			expectedArgs: []string{"pair"},
 		},
+		{
+			name:         "french separated flag",
+			args:         []string{"--lang", "fr", "pair"},
+			expectedLang: "fr",
+			expectedArgs: []string{"pair"},
+		},
+		{
+			name:         "indonesian single dash equals flag",
+			args:         []string{"-lang=id", "help"},
+			expectedLang: "id",
+			expectedArgs: []string{"help"},
+		},
+		{
+			name:         "thai equals flag",
+			args:         []string{"run", "--lang=th"},
+			expectedLang: "th",
+			expectedArgs: []string{"run"},
+		},
 	}
 
 	for _, tc := range tests {
@@ -984,6 +1015,9 @@ func TestRenderDesktopPairingHTML_FourLanguages(t *testing.T) {
 		i18n.LangRu:   `<html lang="ru">`,
 		i18n.LangEs:   `<html lang="es">`,
 		i18n.LangDe:   `<html lang="de">`,
+		i18n.LangFr:   `<html lang="fr">`,
+		i18n.LangId:   `<html lang="id">`,
+		i18n.LangTh:   `<html lang="th">`,
 	} {
 		got := renderDesktopPairingHTML(lang)
 		if !strings.Contains(got, wantHTML) {
@@ -997,6 +1031,9 @@ func TestRenderDesktopPairingHTML_FourLanguages(t *testing.T) {
 			`data-lang="ru">Русский</button>`,
 			`data-lang="es">Español</button>`,
 			`data-lang="de">Deutsch</button>`,
+			`data-lang="fr">Français</button>`,
+			`data-lang="id">Bahasa Indonesia</button>`,
+			`data-lang="th">ภาษาไทย</button>`,
 		} {
 			if !strings.Contains(got, btn) {
 				t.Errorf("pairing HTML for %q missing switcher button %q", lang, btn)
@@ -1025,14 +1062,15 @@ func TestRenderDesktopPairingHTML_FourLanguages(t *testing.T) {
 		`Tarayıcıyı Yeniden Eşleştir`,
 		`var curLang = "tr";`,
 		`<script>window.__MGY_FORCE_E2EE__ = true;</script>`,
-		`<script src="/js/e2ee.js?v=6"></script>`,
+		`<script src="/js/e2ee.js?v=10"></script>`,
+		`readSavedLangCookie`,
 	} {
 		if !strings.Contains(trShell, want) {
 			t.Errorf("tr relay shell HTML missing %q", want)
 		}
 	}
-	if strings.Index(trShell, `window.__MGY_FORCE_E2EE__ = true;`) > strings.Index(trShell, `/js/e2ee.js?v=6`) {
-		t.Errorf("tr relay shell HTML must inject window.__MGY_FORCE_E2EE__ before e2ee.js?v=6")
+	if strings.Index(trShell, `window.__MGY_FORCE_E2EE__ = true;`) > strings.Index(trShell, `/js/e2ee.js?v=10`) {
+		t.Errorf("tr relay shell HTML must inject window.__MGY_FORCE_E2EE__ before e2ee.js?v=10")
 	}
 
 	// Verify Accept-Language: tr-TR resolves to Turkish desktop pairing page.
@@ -1056,6 +1094,10 @@ func TestRenderDesktopPairingHTML_FourLanguages(t *testing.T) {
 		{"ru-RU,ru;q=0.9", "ru", "Сопрячь это устройство", "Подключение к Workbench…"},
 		{"es-ES,es;q=0.9", "es", "Vincular este dispositivo", "Conectando con Workbench…"},
 		{"de-DE,de;q=0.9", "de", "Dieses Gerät koppeln", "Verbindung zur Workbench…"},
+		{"fr-FR,fr;q=0.9", "fr", "Appairer cet appareil", "Connexion au Workbench…"},
+		{"id-ID,id;q=0.9", "id", "Pasangkan Perangkat Ini", "Menghubungkan ke Workbench…"},
+		{"in-ID,in;q=0.9", "id", "Pasangkan Perangkat Ini", "Menghubungkan ke Workbench…"},
+		{"th-TH,th;q=0.9", "th", "จับคู่อุปกรณ์นี้", "กำลังเชื่อมต่อ Workbench…"},
 	} {
 		r := httptest.NewRequest(http.MethodGet, "/desktop", nil)
 		r.Header.Set("Accept-Language", tc.accept)
@@ -1169,7 +1211,7 @@ func TestFormatCLIConflictBanner(t *testing.T) {
 		t.Fatalf("expected empty conflict banner for headless mode, got %q", got)
 	}
 
-	// 2 & 3. Verify all 5 supported languages render dual-process & prevention notices cleanly.
+	// 2 & 3. Verify all 14 supported languages render dual-process & prevention notices cleanly.
 	prevLang := i18n.GetLang()
 	defer i18n.SetLang(prevLang)
 
@@ -1178,7 +1220,7 @@ func TestFormatCLIConflictBanner(t *testing.T) {
 		PID:                  4321,
 		ExternalConflictPIDs: []int{12345},
 	}
-	for _, lang := range []string{"zh", "zh-Hant", "en", "ja", "tr", "vi", "ko", "pt-BR", "ru", "es", "de"} {
+	for _, lang := range []string{"zh", "zh-Hant", "en", "ja", "tr", "vi", "ko", "pt-BR", "ru", "es", "de", "fr", "id", "th"} {
 		i18n.SetLang(lang)
 
 		desc := formatUpstreamBannerDesc(false, managedCur, "", conflictSt)
@@ -1209,8 +1251,7 @@ func TestFormatCLIConflictBanner(t *testing.T) {
 }
 
 func TestStandaloneHubStatusAndVoiceAndStepsRouting(t *testing.T) {
-	tmp := t.TempDir()
-	t.Setenv("HOME", tmp)
+	tmp := testutil.TempHome(t)
 
 	authStore, err := auth.NewAuthStore(filepath.Join(tmp, "devices.json"))
 	if err != nil {
@@ -1272,6 +1313,88 @@ func TestStandaloneHubStatusAndVoiceAndStepsRouting(t *testing.T) {
 	}
 }
 
+func TestCLIHelp_14LangParityAndZeroForbiddenTerms(t *testing.T) {
+	prev := i18n.GetNativeLocale()
+	t.Cleanup(func() { i18n.SetNativeLocale(prev) })
 
+	captureStdout := func(fn func()) string {
+		old := os.Stdout
+		r, w, err := os.Pipe()
+		if err != nil {
+			t.Fatalf("os.Pipe: %v", err)
+		}
+		var (
+			out     []byte
+			readErr error
+		)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			out, readErr = io.ReadAll(r)
+		}()
+		os.Stdout = w
+		func() {
+			defer func() {
+				os.Stdout = old
+				_ = w.Close()
+			}()
+			fn()
+		}()
+		<-done
+		_ = r.Close()
+		if readErr != nil {
+			t.Fatalf("io.ReadAll: %v", readErr)
+		}
+		return string(out)
+	}
 
+	langs := []struct {
+		code        string
+		wantMain    string
+		wantHub     string
+		wantLan     string
+		wantService string
+	}{
+		{i18n.LangZh, "常用子命令", "多机聚合模式", "局域网访问与配对安全策略配置", "开机自动接管与后台守护服务管理"},
+		{i18n.LangZhHant, "常用子指令", "多機聚合模式", "區域網路存取與配對安全策略設定", "開機自動接管與背景守護服務管理"},
+		{i18n.LangEn, "Common Subcommands", "Multi-Host Aggregation", "LAN Access & Pairing Security Policy", "Native Auto-Start Background Service Manager"},
+		{i18n.LangJa, "主なサブコマンド", "マルチホスト集約モード", "LAN アクセス＆ペアリングセキュリティ設定", "自動起動バックグラウンドサービス管理"},
+		{i18n.LangTr, "Temel Alt Komutlar", "Çoklu Ana Bilgisayar Toplama Modu", "Yerel Ağ Erişim ve Eşleştirme Güvenlik Politikası", "Yerel Otomatik Başlayan Arka Plan Servis Yöneticisi"},
+		{i18n.LangVi, "Các lệnh con phổ biến", "Chế độ gộp đa máy chủ", "Chính sách bảo mật truy cập & ghép nối LAN", "Trình quản lý dịch vụ nền tự khởi động gốc"},
+		{i18n.LangKo, "주요 하위 명령", "다중 호스트 통합 모드", "LAN 접속 및 페어링 보안 정책", "네이티브 자동 시작 백그라운드 서비스 관리"},
+		{i18n.LangPtBR, "Subcomandos comuns", "Agregação Multi-Host", "Política de segurança de acesso e pareamento LAN", "Gerenciador de serviço nativo em segundo plano"},
+		{i18n.LangRu, "Основные подкоманды", "Объединение нескольких хостов", "Политика доступа и сопряжения в локальной сети", "Управление фоновым демоном с автозапуском"},
+		{i18n.LangEs, "Subcomandos principales", "Agregación multihost", "Política de acceso y vinculación LAN", "Gestión de daemon en segundo plano"},
+		{i18n.LangDe, "Häufige Unterbefehle", "Multi-Host-Aggregation", "LAN-Zugriffs- und Kopplungsrichtlinie", "Nativer Autostart-Hintergrunddienst"},
+		{i18n.LangFr, "Sous-commandes courantes", "Agrégation multi-hôtes", "Politique d'accès et d'appairage LAN", "Gestionnaire de service d'arrière-plan natif"},
+		{i18n.LangId, "Subperintah Umum", "Agregasi Multi-Host", "Kebijakan Akses & Pemasangan LAN", "Pengelola Layanan Latar Belakang Otomatis Asli"},
+		{i18n.LangTh, "คำสั่งย่อยทั่วไป", "การรวมหลายโฮสต์", "นโยบายการเข้าถึงและการจับคู่ผ่าน LAN", "ตัวจัดการบริการพื้นหลังเริ่มอัตโนมัติของระบบ"},
+	}
 
+	forbidden := []string{"反代", "封号", "封號", "reverse-proxy", "reverse proxy", "account ban"}
+
+	for _, tc := range langs {
+		i18n.SetLang(tc.code)
+		outputs := []struct {
+			name string
+			text string
+			want string
+		}{
+			{"runHelpCmd", captureStdout(runHelpCmd), tc.wantMain},
+			{"printHubHelp", captureStdout(printHubHelp), tc.wantHub},
+			{"runLanHelp", captureStdout(runLanHelp), tc.wantLan},
+			{"runServiceHelp", captureStdout(runServiceHelp), tc.wantService},
+		}
+		for _, o := range outputs {
+			if !strings.Contains(o.text, o.want) {
+				t.Errorf("[%s] %s missing %q", tc.code, o.name, o.want)
+			}
+			lower := strings.ToLower(o.text)
+			for _, bad := range forbidden {
+				if strings.Contains(lower, strings.ToLower(bad)) {
+					t.Errorf("[%s] %s contains forbidden term %q", tc.code, o.name, bad)
+				}
+			}
+		}
+	}
+}

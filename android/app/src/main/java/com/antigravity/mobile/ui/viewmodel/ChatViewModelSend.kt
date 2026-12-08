@@ -202,6 +202,9 @@ internal fun ChatViewModel.saveDraftFor(
     if (targetCid.isBlank()) return
     prefs?.let { p ->
         p.setDraftText(targetCid, text)
+        if (flushRemote) {
+            p.flushPendingDraftWrites()
+        }
         if (imageBytes != null) {
             p.saveDraftImages(targetCid, imageBytes)
             if (imageMetas != null) {
@@ -596,7 +599,9 @@ internal fun ChatViewModel.sendMessage(
                 workspaceUri = wsUri,
                 prompt = initialPrompt,
                 model = model,
-                projectId = pid
+                projectId = pid,
+                cloud = project.isCloud,
+                backend = project.backend
             )
             createRes.onSuccess { newCascadeId ->
                 if (capturedDraftPermMode != null) {
@@ -642,7 +647,7 @@ internal fun ChatViewModel.sendMessage(
                 }
                 ChatScrollBookmarkStore.clear(newCascadeId)
 
-                val title = if (isPure) "新对话".loc else project.name
+                val title = if (isPure) (if (project.isCloud) "云端对话".loc else "新对话".loc) else project.name
                 val wsName = if (isPure) "Chat" else project.name
                 _uiState.value = _uiState.value.copy(
                     cascadeId = newCascadeId,
@@ -665,7 +670,8 @@ internal fun ChatViewModel.sendMessage(
                     workspaceName = wsName,
                     lastModifiedTime = nowIso,
                     isSubagent = false,
-                    isUnread = false
+                    isUnread = false,
+                    isCloud = project.isCloud
                 )
                 onConversationUpdated?.invoke(newConv)
 
@@ -793,6 +799,8 @@ internal fun ChatViewModel.sendMessage(
                             subagents = payload.subagents.orEmpty(),
                             parentConversationId = payload.parentConversationId?.takeIf { it.isNotBlank() },
                             subagentRole = payload.subagentRole,
+                            subagentModel = payload.subagentModel?.takeIf { it.isNotBlank() }
+                                ?: if (payload.parentConversationId.isNullOrBlank()) null else _uiState.value.subagentModel,
                             queuedMessages = syncQueuedMessages(payload.queuedMessages, msgs),
                             isRunning = isRunning,
                             isAwaitingResponse = awaiting,
@@ -1015,7 +1023,9 @@ internal fun ChatViewModel.ensureCascadeForVoiceCall(onReady: (String, String?, 
             workspaceUri = wsUri,
             prompt = "",
             model = _uiState.value.activeModel,
-            projectId = pid
+            projectId = pid,
+            cloud = project.isCloud,
+            backend = project.backend
         )
         createRes.onSuccess { newCascadeId ->
             bindVoiceCascadeId(newCascadeId, project)
@@ -1045,7 +1055,7 @@ internal fun ChatViewModel.bindVoiceCascadeId(newCascadeId: String, projectOverr
     }
     draftSyncManager?.onLocalDraftSent(oldDraftScopeKey, newCascadeId = newCascadeId, sendRemoteTombstone = oldDraftId.startsWith("local_draft_"))
     ChatScrollBookmarkStore.clear(newCascadeId)
-    val title = if (isPure) "新对话".loc else project.name
+    val title = if (isPure) (if (project.isCloud) "云端对话".loc else "新对话".loc) else project.name
     val wsName = if (isPure) "Chat" else project.name
     _uiState.value = _uiState.value.copy(
         cascadeId = newCascadeId,

@@ -366,9 +366,244 @@ function renderQuotaStatusBar(data) {
 
 let isCockpitEmailMasked = localStorage.getItem("cockpit_email_masked") === "true";
 
+// ---------------------------------------------------------------------------
+// Multi-Currency Live FX Formatter & Click-to-Switch Popover (16 currencies)
+// ---------------------------------------------------------------------------
+const DISPLAY_CURRENCY_KEY = "mgy_display_currency";
+const FX_CURRENCIES = [
+  { code: "USD", symbol: "$", zeroDec: false, fallback: 1.0 },
+  { code: "CNY", symbol: "¥", zeroDec: false, fallback: 7.25 },
+  { code: "JPY", symbol: "¥", zeroDec: true, fallback: 154.0 },
+  { code: "EUR", symbol: "€", zeroDec: false, fallback: 0.92 },
+  { code: "HKD", symbol: "HK$", zeroDec: false, fallback: 7.78 },
+  { code: "TWD", symbol: "NT$", zeroDec: false, fallback: 32.5 },
+  { code: "KRW", symbol: "₩", zeroDec: true, fallback: 1380.0 },
+  { code: "GBP", symbol: "£", zeroDec: false, fallback: 0.79 },
+  { code: "SGD", symbol: "S$", zeroDec: false, fallback: 1.34 },
+  { code: "THB", symbol: "฿", zeroDec: false, fallback: 34.5 },
+  { code: "VND", symbol: "₫", zeroDec: true, fallback: 25400.0 },
+  { code: "TRY", symbol: "₺", zeroDec: false, fallback: 35.0 },
+  { code: "BRL", symbol: "R$", zeroDec: false, fallback: 5.80 },
+  { code: "IDR", symbol: "Rp", zeroDec: true, fallback: 16200.0 },
+  { code: "RUB", symbol: "₽", zeroDec: false, fallback: 92.0 },
+  { code: "CAD", symbol: "CA$", zeroDec: false, fallback: 1.39 },
+];
+const FX_CURRENCY_MAP = Object.fromEntries(FX_CURRENCIES.map((c) => [c.code, c]));
+
+function normalizeDisplayCurrencyCode(raw) {
+  const s = String(raw || "").trim();
+  if (!s || s.toLowerCase() === "auto" || s.toLowerCase() === "system") return "auto";
+  const u = s.toUpperCase();
+  return FX_CURRENCY_MAP[u] ? u : "auto";
+}
+
+let selectedDisplayCurrency = normalizeDisplayCurrencyCode(localStorage.getItem(DISPLAY_CURRENCY_KEY) || "auto");
+let lastSelectedInspectorRecord = null;
+
+function defaultCurrencyForActiveLanguage() {
+  const i18n = window.I18n;
+  if (!i18n) return "CNY";
+  if (i18n.isZhHans?.()) return "CNY";
+  if (i18n.isZhHant?.()) return "TWD";
+  if (i18n.isJa?.()) return "JPY";
+  if (i18n.isKo?.()) return "KRW";
+  if (i18n.isDe?.() || i18n.isFr?.() || i18n.isEs?.()) return "EUR";
+  if (i18n.isTh?.()) return "THB";
+  if (i18n.isVi?.()) return "VND";
+  if (i18n.isTr?.()) return "TRY";
+  if (i18n.isPtBR?.()) return "BRL";
+  if (i18n.isId?.()) return "IDR";
+  if (i18n.isRu?.()) return "RUB";
+  return "USD";
+}
+
+function getEffectiveFXRate(code, fxRates, summaryFallback) {
+  const c = FX_CURRENCY_MAP[code] ? code : "USD";
+  if (c === "USD") return 1.0;
+  const live = fxRates && Number(fxRates[c]);
+  if (Number.isFinite(live) && live > 0) return live;
+  if (c === "CNY" && summaryFallback && Number(summaryFallback.estimated_cost_usd) > 0 && Number(summaryFallback.estimated_cost_cny) > 0) {
+    return Number(summaryFallback.estimated_cost_cny) / Number(summaryFallback.estimated_cost_usd);
+  }
+  return FX_CURRENCY_MAP[c].fallback;
+}
+
+function formatCurrencyValue(usdAmount, code, fxRates, opts = {}) {
+  const meta = FX_CURRENCY_MAP[code] || FX_CURRENCY_MAP.USD;
+  const rate = getEffectiveFXRate(meta.code, fxRates, opts.summary);
+  const converted = (Number(usdAmount) || 0) * rate;
+  const fine = Boolean(opts.fine);
+  const abs = Math.abs(converted);
+  let decimals = 2;
+  if (meta.zeroDec) {
+    decimals = fine && abs > 0 && abs < 1 ? 2 : 0;
+  } else if (fine) {
+    decimals = abs >= 10 ? 2 : (abs >= 1 ? 3 : 4);
+  } else if (opts.compactSecondary && abs >= 100) {
+    decimals = 0;
+  } else if (opts.compactSecondary && abs >= 10) {
+    decimals = 1;
+  }
+  const numStr = converted.toLocaleString("en-US", {
+    minimumFractionDigits: decimals,
+    maximumFractionDigits: decimals,
+  });
+  return { text: `${meta.symbol}${numStr}`, numeric: converted, code: meta.code };
+}
+
+function resolveDisplayCurrencyPair(history) {
+  const s = history?.summary || {};
+  const fxRates = history?.fx_rates || null;
+  const usd = Number(s.estimated_cost_usd) || 0;
+  const roiText = (Number(s.monthly_roi_multiple) > 0 && s.plan_tier)
+    ? `${s.plan_tier} ${Number(s.monthly_roi_multiple).toFixed(1)}x`
+    : "";
+
+  if (selectedDisplayCurrency === "auto") {
+    const localCode = defaultCurrencyForActiveLanguage();
+    const primary = formatCurrencyValue(usd, "USD", fxRates, { summary: s });
+    if (localCode !== "USD") {
+      const sec = formatCurrencyValue(usd, localCode, fxRates, { summary: s });
+      return {
+        primaryText: primary.text,
+        primaryNum: primary.numeric,
+        secondaryText: `≈ ${sec.text}${roiText ? ` · ${roiText}` : ""}`,
+        secondaryNum: sec.numeric,
+        activeCode: "USD",
+        secondaryCode: localCode,
+      };
+    }
+    return {
+      primaryText: primary.text,
+      primaryNum: primary.numeric,
+      secondaryText: roiText || "USD",
+      secondaryNum: Number(s.monthly_roi_multiple) || 0,
+      activeCode: "USD",
+      secondaryCode: "USD",
+    };
+  }
+
+  if (selectedDisplayCurrency === "USD") {
+    const primary = formatCurrencyValue(usd, "USD", fxRates, { summary: s });
+    return {
+      primaryText: primary.text,
+      primaryNum: primary.numeric,
+      secondaryText: roiText || "USD",
+      secondaryNum: Number(s.monthly_roi_multiple) || 0,
+      activeCode: "USD",
+      secondaryCode: "USD",
+    };
+  }
+
+  const primary = formatCurrencyValue(usd, selectedDisplayCurrency, fxRates, { summary: s });
+  const usdSec = formatCurrencyValue(usd, "USD", fxRates, { summary: s });
+  return {
+    primaryText: primary.text,
+    primaryNum: primary.numeric,
+    secondaryText: `≈ ${usdSec.text}${roiText ? ` · ${roiText}` : ""}`,
+    secondaryNum: usdSec.numeric,
+    activeCode: selectedDisplayCurrency,
+    secondaryCode: "USD",
+  };
+}
+
+function closeCurrencyPopover() {
+  const existing = document.getElementById("mgy-currency-popover");
+  if (existing) {
+    existing._cleanup?.();
+    existing.remove();
+  }
+}
+
+function setDisplayCurrencyPref(code, { skipSync = false } = {}) {
+  const norm = normalizeDisplayCurrencyCode(code);
+  if (selectedDisplayCurrency === norm) return;
+  selectedDisplayCurrency = norm;
+  try {
+    if (norm === "auto") localStorage.removeItem(DISPLAY_CURRENCY_KEY);
+    else localStorage.setItem(DISPLAY_CURRENCY_KEY, norm);
+  } catch (_) {}
+  if (!skipSync) {
+    window.MgyUIPrefsSync?.patch?.({ displayCurrency: norm });
+  }
+  if (currentTokenHistory) {
+    renderTokenHistory(currentTokenHistory, { animate: true });
+    if (lastSelectedInspectorRecord) {
+      renderInspector(lastSelectedInspectorRecord, { animate: true });
+    }
+  }
+}
+
+function openCurrencyPopover(anchorEl) {
+  const existing = document.getElementById("mgy-currency-popover");
+  if (existing) {
+    closeCurrencyPopover();
+    return;
+  }
+  const tr = typeof t === "function" ? t : (s) => s;
+  const localDef = defaultCurrencyForActiveLanguage();
+  const rect = anchorEl.getBoundingClientRect();
+  const pop = document.createElement("div");
+  pop.id = "mgy-currency-popover";
+  pop.setAttribute("role", "menu");
+  const popW = Math.min(232, window.innerWidth - 24);
+  const left = Math.max(12, Math.min(window.innerWidth - popW - 12, rect.right - popW));
+  const openBelow = rect.bottom + 260 < window.innerHeight;
+  const top = openBelow ? Math.round(rect.bottom + 6) : Math.max(12, Math.round(rect.top - 266));
+  pop.style.cssText = `position:fixed;left:${left}px;top:${top}px;width:${popW}px;max-height:260px;overflow-y:auto;z-index:9600;border-radius:14px;background:var(--ios-surface,#1c1c1e);color:var(--ios-label,#fff);border:0.5px solid var(--ios-separator,rgba(128,128,128,0.28));box-shadow:0 16px 44px rgba(0,0,0,0.42);padding:6px;display:flex;flex-direction:column;gap:2px;`;
+
+  const rowHtml = (code, label, sub) => {
+    const active = selectedDisplayCurrency === code;
+    return `<button type="button" role="menuitemradio" aria-checked="${active ? "true" : "false"}" data-cur-code="${escapeHtml(code)}" style="width:100%;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;border:none;border-radius:9px;background:${active ? "rgba(99,102,241,0.16)" : "transparent"};color:${active ? "var(--ios-blue,#0a84ff)" : "var(--ios-label,#fff)"};font-size:13px;font-weight:${active ? "600" : "500"};cursor:pointer;text-align:left;">
+      <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(label)}</span>
+      <span style="flex-shrink:0;font-size:11.5px;opacity:0.75;font-family:ui-monospace,monospace;">${escapeHtml(sub)}${active ? " ✓" : ""}</span>
+    </button>`;
+  };
+
+  let html = rowHtml("auto", tr("跟随语言"), localDef);
+  FX_CURRENCIES.forEach((c) => {
+    html += rowHtml(c.code, `${c.code}`, c.symbol);
+  });
+  pop.innerHTML = html;
+  document.body.appendChild(pop);
+
+  const onOutside = (e) => {
+    if (!pop.contains(e.target) && !anchorEl.contains(e.target)) {
+      closeCurrencyPopover();
+    }
+  };
+  const timer = setTimeout(() => {
+    document.addEventListener("click", onOutside, true);
+  }, 0);
+  pop._cleanup = () => {
+    clearTimeout(timer);
+    document.removeEventListener("click", onOutside, true);
+  };
+
+  pop.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-cur-code]");
+    if (!btn) return;
+    const code = btn.getAttribute("data-cur-code");
+    closeCurrencyPopover();
+    if (typeof triggerHaptic === "function") triggerHaptic("light");
+    setDisplayCurrencyPref(code);
+  });
+}
+
+window.MgyCurrency = {
+  currencies: FX_CURRENCIES,
+  getPreference: () => selectedDisplayCurrency,
+  setPreference: setDisplayCurrencyPref,
+  defaultForLanguage: defaultCurrencyForActiveLanguage,
+  formatAmount: formatCurrencyValue,
+  resolveSummaryPair: resolveDisplayCurrencyPair,
+  closePopover: closeCurrencyPopover,
+};
+
 window.applyRemoteCockpitPrefs = function (prefs) {
   if (!prefs || typeof prefs !== "object") return;
   let changed = false;
+  let currencyChanged = false;
   if (typeof prefs.selectedQuotaBucket === "string" && QUOTA_BUCKET_TITLES[prefs.selectedQuotaBucket] && selectedQuotaBucket !== prefs.selectedQuotaBucket) {
     selectedQuotaBucket = prefs.selectedQuotaBucket;
     try { localStorage.setItem(QUOTA_BUCKET_KEY, selectedQuotaBucket); } catch (_) {}
@@ -380,9 +615,26 @@ window.applyRemoteCockpitPrefs = function (prefs) {
     document.getElementById("btn-quota-mask")?.classList.toggle("active", isCockpitEmailMasked);
     changed = true;
   }
+  if (typeof prefs.displayCurrency === "string") {
+    const norm = normalizeDisplayCurrencyCode(prefs.displayCurrency);
+    if (selectedDisplayCurrency !== norm) {
+      selectedDisplayCurrency = norm;
+      try {
+        if (norm === "auto") localStorage.removeItem(DISPLAY_CURRENCY_KEY);
+        else localStorage.setItem(DISPLAY_CURRENCY_KEY, norm);
+      } catch (_) {}
+      currencyChanged = true;
+    }
+  }
   if (changed && currentCockpitQuotas) {
     renderQuotaStatusBar(currentCockpitQuotas);
     renderQuotaSheet(currentCockpitQuotas);
+  }
+  if (currencyChanged && currentTokenHistory) {
+    renderTokenHistory(currentTokenHistory, { animate: false });
+    if (lastSelectedInspectorRecord) {
+      renderInspector(lastSelectedInspectorRecord, { animate: false });
+    }
   }
 };
 
@@ -498,7 +750,13 @@ function renderPacedMetricBox(title, titleClass, bucket, tier, options = {}) {
                               ? (pace.windowLabel === "5小时" ? "5 ч" : "7 дн")
                               : (window.I18n?.isDe?.()
                                   ? (pace.windowLabel === "5小时" ? "5 Std." : "7 T.")
-                                  : (pace.windowLabel === "5小时" ? "5h" : "7d"))))))));
+                                  : (window.I18n?.isFr?.()
+                                      ? (pace.windowLabel === "5小时" ? "5 h" : "7 j")
+                                      : (window.I18n?.isId?.()
+                                          ? (pace.windowLabel === "5小时" ? "5 jam" : "7 hari")
+                                          : (window.I18n?.isTh?.()
+                                              ? (pace.windowLabel === "5小时" ? "5 ชม." : "7 วัน")
+                                              : (pace.windowLabel === "5小时" ? "5h" : "7d")))))))))));
     if (window.I18n?.isZhHant?.()) {
       paceTooltip = `\n• 消耗節奏：${statusLoc}\n• 已使用：${pace.used.toFixed(1)}% (${winLoc}均速應耗 ${pace.expectedUsed.toFixed(1)}%)\n• 理論應剩：${pace.expectedRemaining.toFixed(1)}% (白色游標位置)`;
       cursorHtml = `<div class="weekly-pace-cursor ${pace.isOver ? "over-pacing" : ""}" style="left: ${pace.expectedRemaining.toFixed(1)}%;" title="${winLoc}均速基準線: ${pace.expectedRemaining.toFixed(1)}%"></div>`;
@@ -529,6 +787,15 @@ function renderPacedMetricBox(title, titleClass, bucket, tier, options = {}) {
     } else if (window.I18n?.isDe?.()) {
       paceTooltip = `\n• Verbrauchstempo: ${statusLoc}\n• Verbraucht: ${pace.used.toFixed(1)}% (${winLoc} Richtwert: ${pace.expectedUsed.toFixed(1)}%)\n• Erwarteter Rest: ${pace.expectedRemaining.toFixed(1)}% (weiße Markierung)`;
       cursorHtml = `<div class="weekly-pace-cursor ${pace.isOver ? "over-pacing" : ""}" style="left: ${pace.expectedRemaining.toFixed(1)}%;" title="${winLoc} Gleichmäßige Richtlinie: ${pace.expectedRemaining.toFixed(1)}%"></div>`;
+    } else if (window.I18n?.isFr?.()) {
+      paceTooltip = `\n• Rythme : ${statusLoc}\n• Utilisé : ${pace.used.toFixed(1)} % (repère uniforme ${winLoc} : ${pace.expectedUsed.toFixed(1)} %)\n• Restant attendu : ${pace.expectedRemaining.toFixed(1)} % (repère blanc)`;
+      cursorHtml = `<div class="weekly-pace-cursor ${pace.isOver ? "over-pacing" : ""}" style="left: ${pace.expectedRemaining.toFixed(1)}%;" title="Ligne de rythme uniforme (${winLoc}) : ${pace.expectedRemaining.toFixed(1)} %"></div>`;
+    } else if (window.I18n?.isId?.()) {
+      paceTooltip = `\n• Laju pemakaian: ${statusLoc}\n• Terpakai: ${pace.used.toFixed(1)}% (target merata ${winLoc}: ${pace.expectedUsed.toFixed(1)}%)\n• Perkiraan sisa: ${pace.expectedRemaining.toFixed(1)}% (penanda putih)`;
+      cursorHtml = `<div class="weekly-pace-cursor ${pace.isOver ? "over-pacing" : ""}" style="left: ${pace.expectedRemaining.toFixed(1)}%;" title="Garis laju merata (${winLoc}): ${pace.expectedRemaining.toFixed(1)}%"></div>`;
+    } else if (window.I18n?.isTh?.()) {
+      paceTooltip = `\n• อัตราการใช้: ${statusLoc}\n• ใช้ไปแล้ว: ${pace.used.toFixed(1)}% (เกณฑ์เฉลี่ย ${winLoc}: ${pace.expectedUsed.toFixed(1)}%)\n• ควรเหลือประมาณ: ${pace.expectedRemaining.toFixed(1)}% (เส้นมาร์กสีขาว)`;
+      cursorHtml = `<div class="weekly-pace-cursor ${pace.isOver ? "over-pacing" : ""}" style="left: ${pace.expectedRemaining.toFixed(1)}%;" title="เส้นเกณฑ์เฉลี่ย (${winLoc}): ${pace.expectedRemaining.toFixed(1)}%"></div>`;
     } else {
       paceTooltip = `\n• Pace: ${statusLoc}\n• Used: ${pace.used.toFixed(1)}% (${winLoc} even-pace target ${pace.expectedUsed.toFixed(1)}%)\n• Expected remaining: ${pace.expectedRemaining.toFixed(1)}% (white marker)`;
       cursorHtml = `<div class="weekly-pace-cursor ${pace.isOver ? "over-pacing" : ""}" style="left: ${pace.expectedRemaining.toFixed(1)}%;" title="${winLoc} even-pace baseline: ${pace.expectedRemaining.toFixed(1)}%"></div>`;
@@ -561,6 +828,12 @@ function renderPacedMetricBox(title, titleClass, bucket, tier, options = {}) {
       estTooltip = `\n• Uso observado en el ciclo: ~${usedStr}` + (remStr ? `\n• Restante estimado: ~${remStr}` : "");
     } else if (window.I18n?.isDe?.()) {
       estTooltip = `\n• Beobachteter Zyklusverbrauch: ~${usedStr}` + (remStr ? `\n• Geschätzter Rest: ~${remStr}` : "");
+    } else if (window.I18n?.isFr?.()) {
+      estTooltip = `\n• Consommation observée sur le cycle : ~${usedStr}` + (remStr ? `\n• Restant estimé : ~${remStr}` : "");
+    } else if (window.I18n?.isId?.()) {
+      estTooltip = `\n• Pemakaian teramati siklus ini: ~${usedStr}` + (remStr ? `\n• Perkiraan sisa: ~${remStr}` : "");
+    } else if (window.I18n?.isTh?.()) {
+      estTooltip = `\n• ปริมาณที่ใช้ในรอบนี้: ~${usedStr}` + (remStr ? `\n• ประมาณการคงเหลือ: ~${remStr}` : "");
     } else {
       estTooltip = `\n• Observed cycle used: ~${usedStr}` + (remStr ? `\n• Estimated remaining: ~${remStr}` : "");
     }
@@ -906,8 +1179,8 @@ function renderQuotaSheet(data) {
     const isAuto = selectedQuotaBucket === "auto";
     autoBtn.classList.toggle("active", isAuto);
     autoBtn.textContent = window.I18n?.pick
-      ? window.I18n.pick("自动最紧", "自動最緊", "Auto Tightest", "自動最小", "Oto En Dar", "Tự động (thấp nhất)", "자동 최소", "Auto (menor cota)", "Авто (минимум)", "Auto (mínima)", "Auto (knappste)")
-      : (window.I18n?.isZhHant?.() ? "自動最緊" : (window.I18n?.isZhHans?.() ? "自动最紧" : (window.I18n?.isJa?.() ? "自動最小" : (window.I18n?.isTr?.() ? "Oto En Dar" : (window.I18n?.isVi?.() ? "Tự động (thấp nhất)" : (window.I18n?.isKo?.() ? "자동 최소" : (window.I18n?.isPtBR?.() ? "Auto (menor cota)" : (window.I18n?.isRu?.() ? "Авто (минимум)" : (window.I18n?.isEs?.() ? "Auto (mínima)" : (window.I18n?.isDe?.() ? "Auto (knappste)" : "Auto Tightest"))))))))));
+      ? window.I18n.pick("自动最紧", "自動最緊", "Auto Tightest", "自動最小", "Oto En Dar", "Tự động (thấp nhất)", "자동 최소", "Auto (menor cota)", "Авто (минимум)", "Auto (mínima)", "Auto (knappste)", "Auto (le plus bas)", "Otomatis (terketat)", "อัตโนมัติ (น้อยสุด)")
+      : (window.I18n?.isZhHant?.() ? "自動最緊" : (window.I18n?.isZhHans?.() ? "自动最紧" : (window.I18n?.isJa?.() ? "自動最小" : (window.I18n?.isTr?.() ? "Oto En Dar" : (window.I18n?.isVi?.() ? "Tự động (thấp nhất)" : (window.I18n?.isKo?.() ? "자동 최소" : (window.I18n?.isPtBR?.() ? "Auto (menor cota)" : (window.I18n?.isRu?.() ? "Авто (минимум)" : (window.I18n?.isEs?.() ? "Auto (mínima)" : (window.I18n?.isDe?.() ? "Auto (knappste)" : (window.I18n?.isFr?.() ? "Auto (le plus bas)" : (window.I18n?.isId?.() ? "Otomatis (terketat)" : (window.I18n?.isTh?.() ? "อัตโนมัติ (น้อยสุด)" : "Auto Tightest")))))))))))));
   }
 
   const currentContainer = document.getElementById("quota-current-card");
@@ -1037,20 +1310,20 @@ function renderAutoSwitchCard(container, state) {
   if (!container) return;
   const cfg = state?.config || { enabled: false, target_bucket: "gemini_5h", threshold_percent: 10, wait_until_idle: true };
   const st = state?.status || { state: "disabled", reason: "" };
-  const p4 = (zhHans, zhHant, en, ja, tr, vi, ko, ptBR, ru, es, de) => window.I18n?.pick
-    ? window.I18n.pick(zhHans, zhHant, en, ja, tr, vi, ko, ptBR, ru, es, de)
-    : (window.I18n?.isZhHant?.() ? zhHant : (window.I18n?.isZhHans?.() ? zhHans : (window.I18n?.isJa?.() ? ja : (window.I18n?.isTr?.() ? (tr || en) : (window.I18n?.isVi?.() ? (vi || en) : (window.I18n?.isKo?.() ? (ko || en) : (window.I18n?.isPtBR?.() ? (ptBR || en) : (window.I18n?.isRu?.() ? (ru || en) : (window.I18n?.isEs?.() ? (es || en) : (window.I18n?.isDe?.() ? (de || en) : en))))))))));
+  const p4 = (zhHans, zhHant, en, ja, tr, vi, ko, ptBR, ru, es, de, fr, id, th) => window.I18n?.pick
+    ? window.I18n.pick(zhHans, zhHant, en, ja, tr, vi, ko, ptBR, ru, es, de, fr, id, th)
+    : (window.I18n?.isZhHant?.() ? zhHant : (window.I18n?.isZhHans?.() ? zhHans : (window.I18n?.isJa?.() ? ja : (window.I18n?.isTr?.() ? (tr || en) : (window.I18n?.isVi?.() ? (vi || en) : (window.I18n?.isKo?.() ? (ko || en) : (window.I18n?.isPtBR?.() ? (ptBR || en) : (window.I18n?.isRu?.() ? (ru || en) : (window.I18n?.isEs?.() ? (es || en) : (window.I18n?.isDe?.() ? (de || en) : (window.I18n?.isFr?.() ? (fr || en) : (window.I18n?.isId?.() ? (id || en) : (window.I18n?.isTh?.() ? (th || en) : en)))))))))))));
   const wasOpen = Boolean(container.querySelector("details")?.open);
-  const titleText = p4("阈值自动切号", "門檻自動切換帳號", "Threshold Auto-Switch", "しきい値自動切替", "Eşik Oto-Geçiş", "Tự động chuyển theo ngưỡng", "임계값 자동 전환", "Troca automática por limite", "Автопереключение по порогу", "Cambio automático por umbral", "Auto-Wechsel bei Schwellwert");
+  const titleText = p4("阈值自动切号", "門檻自動切換帳號", "Threshold Auto-Switch", "しきい値自動切替", "Eşik Oto-Geçiş", "Tự động chuyển theo ngưỡng", "임계값 자동 전환", "Troca automática por limite", "Автопереключение по порогу", "Cambio automático por umbral", "Auto-Wechsel bei Schwellwert", "Bascule auto par seuil", "Ganti akun otomatis", "สลับบัญชีอัตโนมัติตามเกณฑ์");
   const statusMap = {
-    watching: p4("监控中", "監控中", "Watching", "監視中", "İzleniyor", "Đang theo dõi", "모니터링 중", "Monitorando", "Отслеживание", "Vigilando", "Aktiv"),
-    pending_debounce: p4("防抖确认", "防抖確認", "Pending", "確認中", "Beklemede", "Chờ xác nhận", "확인 대기", "Pendente", "Ожидание", "Pendiente", "Ausstehend"),
-    cooldown: p4("冷却中", "冷卻中", "Cooldown", "クールダウン", "Bekleme", "Đang chờ hồi", "쿨다운", "Espera", "Пауза", "Espera", "Abklingzeit"),
-    waiting_idle: p4("等待空闲", "等待閒置", "Waiting Idle", "待機中", "Boşta Bekliyor", "Chờ nhàn rỗi", "유휴 대기", "Aguardando ociosidade", "Ожидание простоя", "Esperando inactividad", "Warte auf Leerlauf"),
-    no_candidates: p4("无可用备号", "無可用備用帳號", "No Backup", "候補なし", "Yedek Yok", "Không có dự phòng", "백업 없음", "Sem backup", "Нет резерва", "Sin respaldo", "Kein Ersatz"),
-    switched: p4("已切换", "已切換", "Switched", "切替済", "Değiştirildi", "Đã chuyển", "전환됨", "Trocado", "Переключено", "Cambiado", "Gewechselt"),
-    error: p4("切换异常", "切換異常", "Error", "エラー", "Hata", "Lỗi", "오류", "Erro", "Ошибка", "Error", "Fehler"),
-    disabled: p4("已关闭", "已關閉", "Off", "オフ", "Kapalı", "Tắt", "꺼짐", "Desligado", "Выкл", "Desactivado", "Aus"),
+    watching: p4("监控中", "監控中", "Watching", "監視中", "İzleniyor", "Đang theo dõi", "모니터링 중", "Monitorando", "Отслеживание", "Vigilando", "Aktiv", "Surveillance", "Memantau", "กำลังเฝ้าดู"),
+    pending_debounce: p4("防抖确认", "防抖確認", "Pending", "確認中", "Beklemede", "Chờ xác nhận", "확인 대기", "Pendente", "Ожидание", "Pendiente", "Ausstehend", "En attente", "Menunggu", "รอยืนยัน"),
+    cooldown: p4("冷却中", "冷卻中", "Cooldown", "クールダウン", "Bekleme", "Đang chờ hồi", "쿨다운", "Espera", "Пауза", "Espera", "Abklingzeit", "Pause", "Jeda", "พักคูลดาวน์"),
+    waiting_idle: p4("等待空闲", "等待閒置", "Waiting Idle", "待機中", "Boşta Bekliyor", "Chờ nhàn rỗi", "유휴 대기", "Aguardando ociosidade", "Ожидание простоя", "Esperando inactividad", "Warte auf Leerlauf", "Attente d'inactivité", "Menunggu senggang", "รอช่วงว่าง"),
+    no_candidates: p4("无可用备号", "無可用備用帳號", "No Backup", "候補なし", "Yedek Yok", "Không có dự phòng", "백업 없음", "Sem backup", "Нет резерва", "Sin respaldo", "Kein Ersatz", "Aucun secours", "Tanpa cadangan", "ไม่มีบัญชีสำรอง"),
+    switched: p4("已切换", "已切換", "Switched", "切替済", "Değiştirildi", "Đã chuyển", "전환됨", "Trocado", "Переключено", "Cambiado", "Gewechselt", "Basculé", "Beralih", "สลับแล้ว"),
+    error: p4("切换异常", "切換異常", "Error", "エラー", "Hata", "Lỗi", "오류", "Erro", "Ошибка", "Error", "Fehler", "Erreur", "Error", "ผิดพลาด"),
+    disabled: p4("已关闭", "已關閉", "Off", "オフ", "Kapalı", "Tắt", "꺼짐", "Desligado", "Выкл", "Desactivado", "Aus", "Désactivé", "Nonaktif", "ปิด"),
   };
   const statusLabel = statusMap[st.state] || statusMap.disabled;
   const buckets = [
@@ -1069,19 +1342,19 @@ function renderAutoSwitchCard(container, state) {
       </summary>
       <div class="quota-autoswitch-body">
         <label class="quota-autoswitch-row">
-          <span>${p4("启用阈值自动切换", "啟用門檻自動切換", "Enable Auto-Switch", "自動切替を有効にする", "Eşik oto-geçişini etkinleştir", "Bật tự động chuyển theo ngưỡng", "임계값 자동 전환 활성화", "Ativar troca automática", "Включить автопереключение", "Activar cambio automático", "Auto-Wechsel aktivieren")}</span>
+          <span>${p4("启用阈值自动切换", "啟用門檻自動切換", "Enable Auto-Switch", "自動切替を有効にする", "Eşik oto-geçişini etkinleştir", "Bật tự động chuyển theo ngưỡng", "임계값 자동 전환 활성화", "Ativar troca automática", "Включить автопереключение", "Activar cambio automático", "Auto-Wechsel aktivieren", "Activer la bascule auto", "Aktifkan ganti otomatis", "เปิดสลับบัญชีอัตโนมัติ")}</span>
           <input type="checkbox" class="ios-switch-input" data-as-field="enabled"${cfg.enabled ? " checked" : ""} />
         </label>
-        <div class="quota-autoswitch-sublabel">${p4("监控额度维度", "監控額度維度", "Monitored Bucket", "監視バケット", "İzlenen Kota Kovası", "Nhóm hạn mức theo dõi", "모니터링 할당량 버킷", "Bloco de cota monitorado", "Отслеживаемая квота", "Cuota supervisada", "Überwachtes Kontingent")}</div>
+        <div class="quota-autoswitch-sublabel">${p4("监控额度维度", "監控額度維度", "Monitored Bucket", "監視バケット", "İzlenen Kota Kovası", "Nhóm hạn mức theo dõi", "모니터링 할당량 버킷", "Bloco de cota monitorado", "Отслеживаемая квота", "Cuota supervisada", "Überwachtes Kontingent", "Quota surveillé", "Kuota yang dipantau", "โควตาที่เฝ้าดู")}</div>
         <div class="quota-autoswitch-chips">
           ${buckets.map(([k, lbl]) => `<button type="button" class="quota-as-chip ${cfg.target_bucket === k ? "active" : ""}" data-as-bucket="${k}">${escapeHtml(lbl)}</button>`).join("")}
         </div>
-        <div class="quota-autoswitch-sublabel">${p4("剩余低于阈值时切换", "剩餘低於門檻時切換", "Switch Below Remaining (%)", "残量しきい値 (%)", "Kalan eşik altına düşünce geç (%)", "Chuyển khi còn dưới (%)", "잔여량 임계값 미만 시 전환 (%)", "Trocar abaixo de restante (%)", "Переключать при остатке ниже (%)", "Cambiar si queda menos de (%)", "Wechseln unter Rest (%)")}</div>
+        <div class="quota-autoswitch-sublabel">${p4("剩余低于阈值时切换", "剩餘低於門檻時切換", "Switch Below Remaining (%)", "残量しきい値 (%)", "Kalan eşik altına düşünce geç (%)", "Chuyển khi còn dưới (%)", "잔여량 임계값 미만 시 전환 (%)", "Trocar abaixo de restante (%)", "Переключать при остатке ниже (%)", "Cambiar si queda menos de (%)", "Wechseln unter Rest (%)", "Basculer sous le reste (%)", "Beralih jika sisa di bawah (%)", "สลับเมื่อเหลือน้อยกว่า (%)")}</div>
         <div class="quota-autoswitch-chips">
           ${thresholds.map((p) => `<button type="button" class="quota-as-chip ${Math.round(cfg.threshold_percent || 10) === p ? "active-warn" : ""}" data-as-thresh="${p}">≤${p}%</button>`).join("")}
         </div>
         <label class="quota-autoswitch-row">
-          <span>${p4("仅在空闲时切换", "僅在閒置時切換", "Wait Until Idle", "実行完了まで待機", "Boşta olana kadar bekle", "Chờ đến khi nhàn rỗi", "유휴 상태까지 대기", "Aguardar ficar ocioso", "Ждать завершения задач", "Esperar a estar inactivo", "Bis Leerlauf warten")}</span>
+          <span>${p4("仅在空闲时切换", "僅在閒置時切換", "Wait Until Idle", "実行完了まで待機", "Boşta olana kadar bekle", "Chờ đến khi nhàn rỗi", "유휴 상태까지 대기", "Aguardar ficar ocioso", "Ждать завершения задач", "Esperar a estar inactivo", "Bis Leerlauf warten", "Attendre l'inactivité", "Tunggu hingga senggang", "รอให้งานเสร็จก่อนสลับ")}</span>
           <input type="checkbox" class="ios-switch-input" data-as-field="wait_until_idle"${cfg.wait_until_idle !== false ? " checked" : ""} />
         </label>
         ${st.reason ? `<div class="quota-autoswitch-reason">${escapeHtml(st.reason)}</div>` : ""}
@@ -1129,8 +1402,9 @@ function switchQuotaSheetTab(targetTab) {
   if (targetTab === "history") {
     if (realtimeContent) realtimeContent.classList.add("hidden");
     if (historyContent) historyContent.classList.remove("hidden");
+    hydrateTokenHistoryFromCacheIfNeeded();
     if (currentTokenHistory) {
-      renderTokenHistory(currentTokenHistory);
+      renderTokenHistory(currentTokenHistory, { animate: false });
     }
     refreshTokenHistoryIfStale();
   } else {
@@ -1255,6 +1529,13 @@ function initQuotaModule() {
     }
   });
 
+  // Periodic 60s refresh while Token History tab stays visible (aligned with iOS & Android)
+  setInterval(() => {
+    if (document.visibilityState === "visible" && isTokenHistoryTabVisible()) {
+      refreshTokenHistoryIfStale();
+    }
+  }, 60 * 1000);
+
   // Relaxed 60s fallback poll (primary updates are push-driven via WS /gateway/events bgTaskSig + ETag 304)
   setInterval(() => {
     if (document.visibilityState !== "visible") return;
@@ -1335,14 +1616,335 @@ async function fetchGlobalBackgroundTasksBar(opts = {}) {
 // Token History & 52-Week Heatmap Module
 // ==========================================================================
 
-const TOKEN_HISTORY_REFRESH_INTERVAL_MS = 60 * 60 * 1000; // 1 hour
+const TOKEN_HISTORY_REFRESH_INTERVAL_MS = 15 * 1000; // 15s cooldown aligned with gateway incremental cache
+const TOKEN_HISTORY_CACHE_STORAGE_KEY = "mgy.token_history_cache_v1";
 let currentTokenHistory = null;
 let lastTokenHistoryFetchAt = 0;
 let isFetchingTokenHistory = false;
 let selectedHeatCell = null;
+let tokenHistoryCacheHydrated = false;
+
+function hydrateTokenHistoryFromCacheIfNeeded() {
+  if (currentTokenHistory || tokenHistoryCacheHydrated) return false;
+  tokenHistoryCacheHydrated = true;
+  try {
+    const raw = localStorage.getItem(TOKEN_HISTORY_CACHE_STORAGE_KEY);
+    if (!raw) return false;
+    const parsed = JSON.parse(raw);
+    if (parsed && parsed.summary && typeof parsed.summary === "object") {
+      currentTokenHistory = parsed;
+      // Keep lastTokenHistoryFetchAt = 0 so entering the tab still triggers a fresh background fetch.
+      return true;
+    }
+  } catch (_) {}
+  return false;
+}
+
+function persistTokenHistoryCache(data) {
+  if (!data || !data.summary) return;
+  try {
+    localStorage.setItem(TOKEN_HISTORY_CACHE_STORAGE_KEY, JSON.stringify(data));
+  } catch (_) {}
+}
+
+// ==========================================================================
+// Mechanical Odometer Rolling Numbers (aligned with iOS & Android OdometerMath)
+// ==========================================================================
+
+function isAsciiDigitChar(ch) {
+  if (!ch || ch.length !== 1) return false;
+  const code = ch.charCodeAt(0);
+  return code >= 48 && code <= 57;
+}
+
+function tokenizeOdometerText(text) {
+  const chars = Array.from(String(text || ""));
+  const firstDigitIdx = chars.findIndex(isAsciiDigitChar);
+  if (firstDigitIdx < 0) {
+    return { prefix: chars, body: [], hasDigits: false };
+  }
+  return {
+    prefix: chars.slice(0, firstDigitIdx),
+    body: chars.slice(firstDigitIdx),
+    hasDigits: true
+  };
+}
+
+function extractTrailingLetters(body) {
+  const out = [];
+  for (let i = body.length - 1; i >= 0; i--) {
+    if (/[A-Za-z]/.test(body[i])) {
+      out.push(body[i]);
+    } else {
+      break;
+    }
+  }
+  return out.reverse().join("");
+}
+
+function planOdometerTransition(oldText, newText, oldNumeric, newNumeric) {
+  const oldTok = tokenizeOdometerText(oldText);
+  const newTok = tokenizeOdometerText(newText);
+  if (!oldTok.hasDigits || !newTok.hasDigits) {
+    return { direction: 1, prefix: newTok.prefix, slots: [] };
+  }
+
+  let direction = 1;
+  if (typeof oldNumeric === "number" && Number.isFinite(oldNumeric) &&
+      typeof newNumeric === "number" && Number.isFinite(newNumeric) &&
+      oldNumeric !== newNumeric) {
+    direction = newNumeric > oldNumeric ? 1 : -1;
+  } else if (oldText !== newText) {
+    direction = newText > oldText ? 1 : -1;
+  }
+
+  const oldCharByRight = new Map();
+  const oldCount = oldTok.body.length;
+  for (let i = 0; i < oldCount; i++) {
+    oldCharByRight.set(oldCount - 1 - i, oldTok.body[i]);
+  }
+
+  const oldUnit = extractTrailingLetters(oldTok.body);
+  const newUnit = extractTrailingLetters(newTok.body);
+  let hasHigherChange = (oldCount !== newTok.body.length) || (oldUnit !== newUnit);
+
+  const slots = [];
+  let animatedOrder = 0;
+  const newCount = newTok.body.length;
+
+  for (let i = 0; i < newCount; i++) {
+    const ch = newTok.body[i];
+    const rightIdx = newCount - 1 - i;
+    const oldCh = oldCharByRight.get(rightIdx);
+
+    if (isAsciiDigitChar(ch)) {
+      const newDigit = ch.charCodeAt(0) - 48;
+      if (oldCh !== undefined && isAsciiDigitChar(oldCh)) {
+        const oldDigit = oldCh.charCodeAt(0) - 48;
+        const rawDelta = direction >= 0
+          ? (newDigit - oldDigit + 10) % 10
+          : (oldDigit - newDigit + 10) % 10;
+        let steps = 0;
+        if (rawDelta !== 0) {
+          hasHigherChange = true;
+          steps = direction >= 0 ? rawDelta : -rawDelta;
+        } else if (hasHigherChange) {
+          steps = direction >= 0 ? 10 : -10;
+        }
+        const order = steps !== 0 ? animatedOrder++ : -1;
+        slots.push({
+          kind: "digit",
+          rightIdx,
+          oldChar: oldCh,
+          char: ch,
+          startDigit: oldDigit,
+          endDigit: newDigit,
+          steps,
+          order
+        });
+      } else {
+        hasHigherChange = true;
+        const steps = direction >= 0 ? 3 : -3;
+        const startDigit = ((newDigit - steps) % 10 + 10) % 10;
+        const order = animatedOrder++;
+        slots.push({
+          kind: "digit",
+          rightIdx,
+          oldChar: String(startDigit),
+          char: ch,
+          startDigit,
+          endDigit: newDigit,
+          steps,
+          order
+        });
+      }
+    } else {
+      // Reset carry propagation across separate numbers in multi-number strings (e.g. "¥12.3 · Ultra 9.6x").
+      if (ch !== "." && ch !== ",") {
+        hasHigherChange = false;
+      }
+      const changedSymbol = oldCh !== undefined && oldCh !== ch && !isAsciiDigitChar(oldCh);
+      const order = changedSymbol ? animatedOrder++ : -1;
+      slots.push({
+        kind: "symbol",
+        rightIdx,
+        oldChar: changedSymbol ? oldCh : ch,
+        char: ch,
+        steps: changedSymbol ? (direction >= 0 ? 1 : -1) : 0,
+        order
+      });
+    }
+  }
+
+  return { direction, prefix: newTok.prefix, slots };
+}
+
+function odometerDurationMs(steps) {
+  const absSteps = Math.abs(steps);
+  if (absSteps <= 2) return 460;
+  if (absSteps <= 6) return 620;
+  return 760;
+}
+
+function odometerDelayMs(order) {
+  if (order <= 0) return 0;
+  return Math.min(160, order * 32);
+}
+
+function prefersReducedMotion() {
+  try {
+    return Boolean(typeof window !== "undefined" && window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
+  } catch (_) {
+    return false;
+  }
+}
+
+function setOdometerText(el, newText, numericValue = null, opts = {}) {
+  if (!el) return;
+  const textStr = String(newText ?? "");
+  const prevText = el.dataset ? el.dataset.odometerText : undefined;
+  const prevNumRaw = el.dataset ? el.dataset.odometerNum : undefined;
+  const prevNum = prevNumRaw !== undefined && prevNumRaw !== "" ? Number(prevNumRaw) : null;
+
+  if (el._odometerSettleTimer) {
+    clearTimeout(el._odometerSettleTimer);
+    el._odometerSettleTimer = null;
+  }
+
+  if (el.dataset) {
+    el.dataset.odometerText = textStr;
+    el.dataset.odometerNum = (typeof numericValue === "number" && Number.isFinite(numericValue)) ? String(numericValue) : "";
+  }
+
+  const canAnimate = opts.animate !== false
+    && !prefersReducedMotion()
+    && typeof prevText === "string"
+    && prevText !== ""
+    && prevText !== "--"
+    && prevText !== textStr
+    && el.offsetParent !== null;
+
+  if (!canAnimate) {
+    el.classList.remove("odometer-host");
+    el.removeAttribute("aria-label");
+    el.textContent = textStr;
+    return;
+  }
+
+  const plan = planOdometerTransition(prevText, textStr, prevNum, numericValue);
+  const hasAnyMotion = plan.slots.some((s) => s.steps !== 0);
+  if (!hasAnyMotion) {
+    el.classList.remove("odometer-host");
+    el.removeAttribute("aria-label");
+    el.textContent = textStr;
+    return;
+  }
+
+  const frag = document.createDocumentFragment();
+  for (const ch of plan.prefix) {
+    const span = document.createElement("span");
+    span.className = "odometer-static";
+    span.setAttribute("aria-hidden", "true");
+    span.textContent = ch;
+    frag.appendChild(span);
+  }
+
+  const pendingAnimations = [];
+  let maxFinishMs = 0;
+
+  for (const slot of plan.slots) {
+    if (slot.steps === 0) {
+      const span = document.createElement("span");
+      span.className = "odometer-static";
+      span.setAttribute("aria-hidden", "true");
+      span.textContent = slot.char;
+      frag.appendChild(span);
+      continue;
+    }
+
+    const absSteps = Math.abs(slot.steps);
+    const durMs = slot.kind === "symbol" ? 360 : odometerDurationMs(slot.steps);
+    const delayMs = odometerDelayMs(slot.order);
+    if (durMs + delayMs > maxFinishMs) maxFinishMs = durMs + delayMs;
+
+    const slotEl = document.createElement("span");
+    slotEl.className = "odometer-slot is-rolling";
+    slotEl.setAttribute("aria-hidden", "true");
+
+    const stripEl = document.createElement("span");
+    stripEl.className = "odometer-strip";
+
+    const cells = [];
+    if (slot.kind === "digit") {
+      if (slot.steps > 0) {
+        for (let k = 0; k <= absSteps; k++) {
+          cells.push(String((slot.startDigit + k) % 10));
+        }
+      } else {
+        // Decreasing: stack [endDigit ... startDigit] top-to-bottom, start at bottom, roll down to top (0).
+        for (let k = absSteps; k >= 0; k--) {
+          cells.push(String(((slot.startDigit - k) % 10 + 10) % 10));
+        }
+      }
+    } else {
+      if (slot.steps > 0) {
+        cells.push(slot.oldChar, slot.char);
+      } else {
+        cells.push(slot.char, slot.oldChar);
+      }
+    }
+
+    for (const label of cells) {
+      const cellEl = document.createElement("span");
+      cellEl.className = "odometer-cell";
+      cellEl.textContent = label;
+      stripEl.appendChild(cellEl);
+    }
+
+    const startOffsetEm = slot.steps > 0 ? 0 : -(absSteps * 1.18);
+    const endOffsetEm = slot.steps > 0 ? -(absSteps * 1.18) : 0;
+    stripEl.style.transform = `translate3d(0, ${startOffsetEm}em, 0)`;
+    stripEl.style.setProperty("--odo-dur", `${durMs}ms`);
+    stripEl.style.setProperty("--odo-delay", `${delayMs}ms`);
+
+    slotEl.appendChild(stripEl);
+    frag.appendChild(slotEl);
+    pendingAnimations.push({ stripEl, endOffsetEm });
+  }
+
+  el.classList.add("odometer-host");
+  el.setAttribute("aria-label", textStr);
+  el.textContent = "";
+  el.appendChild(frag);
+
+  // Flush initial start positions once, then transition compositor transforms to targets.
+  void el.offsetHeight;
+  for (const item of pendingAnimations) {
+    item.stripEl.classList.add("is-animating");
+    item.stripEl.style.transform = `translate3d(0, ${item.endOffsetEm}em, 0)`;
+  }
+
+  el._odometerSettleTimer = setTimeout(() => {
+    el._odometerSettleTimer = null;
+    if (el.dataset && el.dataset.odometerText === textStr) {
+      el.classList.remove("odometer-host");
+      el.removeAttribute("aria-label");
+      el.textContent = textStr;
+    }
+  }, maxFinishMs + 80);
+}
+
+if (typeof window !== "undefined") {
+  window.MgyOdometer = {
+    tokenizeOdometerText,
+    planOdometerTransition,
+    setOdometerText
+  };
+}
 
 function isTokenHistoryStale() {
   if (!currentTokenHistory) return true;
+  if (lastTokenHistoryFetchAt <= 0) return true;
   const elapsed = Date.now() - lastTokenHistoryFetchAt;
   return elapsed < 0 || elapsed >= TOKEN_HISTORY_REFRESH_INTERVAL_MS;
 }
@@ -1387,8 +1989,12 @@ function formatTokensCompact(n) {
 
 async function fetchTokenHistory(force = false) {
   if (isFetchingTokenHistory) return;
+  const hydrated = hydrateTokenHistoryFromCacheIfNeeded();
+  if (hydrated && currentTokenHistory && isTokenHistoryTabVisible()) {
+    renderTokenHistory(currentTokenHistory, { animate: false });
+  }
   if (!force && !isTokenHistoryStale()) {
-    renderTokenHistory(currentTokenHistory);
+    renderTokenHistory(currentTokenHistory, { animate: false });
     return;
   }
   isFetchingTokenHistory = true;
@@ -1398,7 +2004,8 @@ async function fetchTokenHistory(force = false) {
     const data = await resp.json();
     currentTokenHistory = data;
     lastTokenHistoryFetchAt = Date.now();
-    renderTokenHistory(data);
+    persistTokenHistoryCache(data);
+    renderTokenHistory(data, { animate: true });
   } catch (err) {
     console.warn("[TokenHistory] Failed to load token history:", err);
   } finally {
@@ -1411,80 +2018,80 @@ const GLOBAL_BOOK_TIERS = [
   {
     maxTokens: 200000,
     books: [
-      { tokens: 25000, zh: "《小王子》", zhHant: "《小王子》", en: "The Little Prince", ja: "『星の王子さま』", tr: "Küçük Prens", vi: "Hoàng Tử Bé", ko: "『어린 왕자』", ptBR: "O Pequeno Príncipe", ru: "«Маленький принц»", es: "El Principito", de: "Der kleine Prinz", uZh: "本", uEn1: "copy of", uEnN: "copies of", uJa: "冊", uTr: "adet", uVi: "cuốn", uKo: "권", uPt1: "exemplar de", uPtN: "exemplares de", uRu: "экз.", uEs1: "ejemplar de", uEsN: "ejemplares de", uDe1: "Exemplar von", uDeN: "Exemplare von", oZh: "法国 · 圣埃克苏佩里", oZhHant: "法國 · 聖修伯里", oEn: "France · Antoine de Saint-Exupéry", oJa: "フランス · サン＝テグジュペリ", oTr: "Fransa · Antoine de Saint-Exupéry", oVi: "Pháp · Antoine de Saint-Exupéry", oKo: "프랑스 · 앙투안 드 생텍쥐페리", oPtBR: "França · Antoine de Saint-Exupéry", oRu: "Франция · Антуан де Сент-Экзюпери", oEs: "Francia · Antoine de Saint-Exupéry", oDe: "Frankreich · Antoine de Saint-Exupéry" },
-      { tokens: 30000, zh: "《变形记》", zhHant: "《變形記》", en: "The Metamorphosis", ja: "『変身』", tr: "Dönüşüm", vi: "Hóa Thân", ko: "『변신』", ptBR: "A Metamorfose", ru: "«Превращение»", es: "La metamorfosis", de: "Die Verwandlung", uZh: "本", uEn1: "copy of", uEnN: "copies of", uJa: "冊", uTr: "adet", uVi: "cuốn", uKo: "권", uPt1: "exemplar de", uPtN: "exemplares de", uRu: "экз.", uEs1: "ejemplar de", uEsN: "ejemplares de", uDe1: "Exemplar von", uDeN: "Exemplare von", oZh: "捷克/奥地利 · 卡夫卡", oZhHant: "捷克/奧地利 · 卡夫卡", oEn: "Bohemia · Franz Kafka", oJa: "チェコ · フランツ・カフカ", oTr: "Bohemya · Franz Kafka", oVi: "Bohemia · Franz Kafka", oKo: "보헤미아 · 프란츠 카프카", oPtBR: "Boêmia · Franz Kafka", oRu: "Богемия · Франц Кафка", oEs: "Bohemia · Franz Kafka", oDe: "Böhmen · Franz Kafka" },
-      { tokens: 35000, zh: "《老人与海》", zhHant: "《老人與海》", en: "The Old Man and the Sea", ja: "『老人と海』", tr: "Yaşlı Adam ve Deniz", vi: "Ông Già và Biển Cả", ko: "『노인과 바다』", ptBR: "O Velho e o Mar", ru: "«Старик и море»", es: "El viejo y el mar", de: "Der alte Mann und das Meer", uZh: "本", uEn1: "copy of", uEnN: "copies of", uJa: "冊", uTr: "adet", uVi: "cuốn", uKo: "권", uPt1: "exemplar de", uPtN: "exemplares de", uRu: "экз.", uEs1: "ejemplar de", uEsN: "ejemplares de", uDe1: "Exemplar von", uDeN: "Exemplare von", oZh: "美国 · 海明威", oZhHant: "美國 · 海明威", oEn: "USA · Ernest Hemingway", oJa: "アメリカ · ヘミングウェイ", oTr: "ABD · Ernest Hemingway", oVi: "Mỹ · Ernest Hemingway", oKo: "미국 · 어니스트 헤밍웨이", oPtBR: "EUA · Ernest Hemingway", oRu: "США · Эрнест Хемингуэй", oEs: "EE. UU. · Ernest Hemingway", oDe: "USA · Ernest Hemingway" }
+      { tokens: 25000, zh: "《小王子》", zhHant: "《小王子》", en: "The Little Prince", ja: "『星の王子さま』", tr: "Küçük Prens", vi: "Hoàng Tử Bé", ko: "『어린 왕자』", ptBR: "O Pequeno Príncipe", ru: "«Маленький принц»", es: "El Principito", de: "Der kleine Prinz", fr: "« Le Petit Prince »", id: "Pangeran Cilik", th: "เจ้าชายน้อย", uZh: "本", uEn1: "copy of", uEnN: "copies of", uJa: "冊", uTr: "adet", uVi: "cuốn", uKo: "권", uPt1: "exemplar de", uPtN: "exemplares de", uRu: "экз.", uEs1: "ejemplar de", uEsN: "ejemplares de", uDe1: "Exemplar von", uDeN: "Exemplare von", uFr1: "exemplaire de", uFrN: "exemplaires de", uId: "salinan", uTh: "เล่ม", oZh: "法国 · 圣埃克苏佩里", oZhHant: "法國 · 聖修伯里", oEn: "France · Antoine de Saint-Exupéry", oJa: "フランス · サン＝テグジュペリ", oTr: "Fransa · Antoine de Saint-Exupéry", oVi: "Pháp · Antoine de Saint-Exupéry", oKo: "프랑스 · 앙투안 드 생텍쥐페리", oPtBR: "França · Antoine de Saint-Exupéry", oRu: "Франция · Антуан де Сент-Экзюпери", oEs: "Francia · Antoine de Saint-Exupéry", oDe: "Frankreich · Antoine de Saint-Exupéry", oFr: "France · Antoine de Saint-Exupéry", oId: "Prancis · Antoine de Saint-Exupéry", oTh: "ฝรั่งเศส · อ็องตวน เดอ แซ็งแตกซูเปรี" },
+      { tokens: 30000, zh: "《变形记》", zhHant: "《變形記》", en: "The Metamorphosis", ja: "『変身』", tr: "Dönüşüm", vi: "Hóa Thân", ko: "『변신』", ptBR: "A Metamorfose", ru: "«Превращение»", es: "La metamorfosis", de: "Die Verwandlung", fr: "« La Métamorphose »", id: "Metamorfosis", th: "กลายพันธุ์", uZh: "本", uEn1: "copy of", uEnN: "copies of", uJa: "冊", uTr: "adet", uVi: "cuốn", uKo: "권", uPt1: "exemplar de", uPtN: "exemplares de", uRu: "экз.", uEs1: "ejemplar de", uEsN: "ejemplares de", uDe1: "Exemplar von", uDeN: "Exemplare von", uFr1: "exemplaire de", uFrN: "exemplaires de", uId: "salinan", uTh: "เล่ม", oZh: "捷克/奥地利 · 卡夫卡", oZhHant: "捷克/奧地利 · 卡夫卡", oEn: "Bohemia · Franz Kafka", oJa: "チェコ · フランツ・カフカ", oTr: "Bohemya · Franz Kafka", oVi: "Bohemia · Franz Kafka", oKo: "보헤미아 · 프란츠 카프카", oPtBR: "Boêmia · Franz Kafka", oRu: "Богемия · Франц Кафка", oEs: "Bohemia · Franz Kafka", oDe: "Böhmen · Franz Kafka", oFr: "Bohême · Franz Kafka", oId: "Bohemia · Franz Kafka", oTh: "โบฮีเมีย · ฟรันซ์ คาฟคา" },
+      { tokens: 35000, zh: "《老人与海》", zhHant: "《老人與海》", en: "The Old Man and the Sea", ja: "『老人と海』", tr: "Yaşlı Adam ve Deniz", vi: "Ông Già và Biển Cả", ko: "『노인과 바다』", ptBR: "O Velho e o Mar", ru: "«Старик и море»", es: "El viejo y el mar", de: "Der alte Mann und das Meer", fr: "« Le Vieil Homme et la Mer »", id: "Lelaki Tua dan Laut", th: "เฒ่าผจญทะเล", uZh: "本", uEn1: "copy of", uEnN: "copies of", uJa: "冊", uTr: "adet", uVi: "cuốn", uKo: "권", uPt1: "exemplar de", uPtN: "exemplares de", uRu: "экз.", uEs1: "ejemplar de", uEsN: "ejemplares de", uDe1: "Exemplar von", uDeN: "Exemplare von", uFr1: "exemplaire de", uFrN: "exemplaires de", uId: "salinan", uTh: "เล่ม", oZh: "美国 · 海明威", oZhHant: "美國 · 海明威", oEn: "USA · Ernest Hemingway", oJa: "アメリカ · ヘミングウェイ", oTr: "ABD · Ernest Hemingway", oVi: "Mỹ · Ernest Hemingway", oKo: "미국 · 어니스트 헤밍웨이", oPtBR: "EUA · Ernest Hemingway", oRu: "США · Эрнест Хемингуэй", oEs: "EE. UU. · Ernest Hemingway", oDe: "USA · Ernest Hemingway", oFr: "États-Unis · Ernest Hemingway", oId: "AS · Ernest Hemingway", oTh: "สหรัฐอเมริกา · เออร์เนสต์ เฮมิงเวย์" }
     ]
   },
   {
     maxTokens: 1000000,
     books: [
-      { tokens: 40000, zh: "《动物农场》", zhHant: "《動物農莊》", en: "Animal Farm", ja: "『動物農場』", tr: "Hayvan Çiftliği", vi: "Trại Súc Vật", ko: "『동물농장』", ptBR: "A Revolução dos Bichos", ru: "«Скотный двор»", es: "Rebelión en la granja", de: "Farm der Tiere", uZh: "本", uEn1: "copy of", uEnN: "copies of", uJa: "冊", uTr: "adet", uVi: "cuốn", uKo: "권", uPt1: "exemplar de", uPtN: "exemplares de", uRu: "экз.", uEs1: "ejemplar de", uEsN: "ejemplares de", uDe1: "Exemplar von", uDeN: "Exemplare von", oZh: "英国 · 乔治·奥威尔", oZhHant: "英國 · 喬治·歐威爾", oEn: "UK · George Orwell", oJa: "イギリス · ジョージ・オーウェル", oTr: "Birleşik Krallık · George Orwell", oVi: "Anh · George Orwell", oKo: "영국 · 조지 오웰", oPtBR: "Reino Unido · George Orwell", oRu: "Великобритания · Джордж Оруэлл", oEs: "Reino Unido · George Orwell", oDe: "UK · George Orwell" },
-      { tokens: 55000, zh: "《牧羊少年奇幻之旅》", zhHant: "《牧羊少年奇幻之旅》", en: "The Alchemist", ja: "『アルケミスト』", tr: "Simyacı", vi: "Nhà Giả Kim", ko: "『연금술사』", ptBR: "O Alquimista", ru: "«Алхимик»", es: "El alquimista", de: "Der Alchimist", uZh: "本", uEn1: "copy of", uEnN: "copies of", uJa: "冊", uTr: "adet", uVi: "cuốn", uKo: "권", uPt1: "exemplar de", uPtN: "exemplares de", uRu: "экз.", uEs1: "ejemplar de", uEsN: "ejemplares de", uDe1: "Exemplar von", uDeN: "Exemplare von", oZh: "巴西 · 保罗·柯艾略", oZhHant: "巴西 · 保羅·科爾賀", oEn: "Brazil · Paulo Coelho", oJa: "ブラジル · パウロ・コエーリョ", oTr: "Brezilya · Paulo Coelho", oVi: "Brazil · Paulo Coelho", oKo: "브라질 · 파울로 코엘료", oPtBR: "Brasil · Paulo Coelho", oRu: "Бразилия · Пауло Коэльо", oEs: "Brasil · Paulo Coelho", oDe: "Brasilien · Paulo Coelho" },
-      { tokens: 65000, zh: "《了不起的盖茨比》", zhHant: "《大亨小傳》", en: "The Great Gatsby", ja: "『グレート・ギャツビー』", tr: "Muhteşem Gatsby", vi: "Đại Gia Gatsby", ko: "『위대한 개츠비』", ptBR: "O Grande Gatsby", ru: "«Великий Гэтсби»", es: "El gran Gatsby", de: "Der große Gatsby", uZh: "本", uEn1: "copy of", uEnN: "copies of", uJa: "冊", uTr: "adet", uVi: "cuốn", uKo: "권", uPt1: "exemplar de", uPtN: "exemplares de", uRu: "экз.", uEs1: "ejemplar de", uEsN: "ejemplares de", uDe1: "Exemplar von", uDeN: "Exemplare von", oZh: "美国 · 菲茨杰拉德", oZhHant: "美國 · 費茲傑羅", oEn: "USA · F. Scott Fitzgerald", oJa: "アメリカ · フィッツジェラルド", oTr: "ABD · F. Scott Fitzgerald", oVi: "Mỹ · F. Scott Fitzgerald", oKo: "미국 · F. 스콧 피츠제럴드", oPtBR: "EUA · F. Scott Fitzgerald", oRu: "США · Ф. Скотт Фицджеральд", oEs: "EE. UU. · F. Scott Fitzgerald", oDe: "USA · F. Scott Fitzgerald" }
+      { tokens: 40000, zh: "《动物农场》", zhHant: "《動物農莊》", en: "Animal Farm", ja: "『動物農場』", tr: "Hayvan Çiftliği", vi: "Trại Súc Vật", ko: "『동물농장』", ptBR: "A Revolução dos Bichos", ru: "«Скотный двор»", es: "Rebelión en la granja", de: "Farm der Tiere", fr: "« La Ferme des animaux »", id: "Animal Farm", th: "แอนิมอลฟาร์ม", uZh: "本", uEn1: "copy of", uEnN: "copies of", uJa: "冊", uTr: "adet", uVi: "cuốn", uKo: "권", uPt1: "exemplar de", uPtN: "exemplares de", uRu: "экз.", uEs1: "ejemplar de", uEsN: "ejemplares de", uDe1: "Exemplar von", uDeN: "Exemplare von", uFr1: "exemplaire de", uFrN: "exemplaires de", uId: "salinan", uTh: "เล่ม", oZh: "英国 · 乔治·奥威尔", oZhHant: "英國 · 喬治·歐威爾", oEn: "UK · George Orwell", oJa: "イギリス · ジョージ・オーウェル", oTr: "Birleşik Krallık · George Orwell", oVi: "Anh · George Orwell", oKo: "영국 · 조지 오웰", oPtBR: "Reino Unido · George Orwell", oRu: "Великобритания · Джордж Оруэлл", oEs: "Reino Unido · George Orwell", oDe: "UK · George Orwell", oFr: "Royaume-Uni · George Orwell", oId: "Inggris · George Orwell", oTh: "สหราชอาณาจักร · จอร์จ ออร์เวลล์" },
+      { tokens: 55000, zh: "《牧羊少年奇幻之旅》", zhHant: "《牧羊少年奇幻之旅》", en: "The Alchemist", ja: "『アルケミスト』", tr: "Simyacı", vi: "Nhà Giả Kim", ko: "『연금술사』", ptBR: "O Alquimista", ru: "«Алхимик»", es: "El alquimista", de: "Der Alchimist", fr: "« L'Alchimiste »", id: "Sang Alkemis", th: "ขุมทรัพย์สุดปลายฝัน", uZh: "本", uEn1: "copy of", uEnN: "copies of", uJa: "冊", uTr: "adet", uVi: "cuốn", uKo: "권", uPt1: "exemplar de", uPtN: "exemplares de", uRu: "экз.", uEs1: "ejemplar de", uEsN: "ejemplares de", uDe1: "Exemplar von", uDeN: "Exemplare von", uFr1: "exemplaire de", uFrN: "exemplaires de", uId: "salinan", uTh: "เล่ม", oZh: "巴西 · 保罗·柯艾略", oZhHant: "巴西 · 保羅·科爾賀", oEn: "Brazil · Paulo Coelho", oJa: "ブラジル · パウロ・コエーリョ", oTr: "Brezilya · Paulo Coelho", oVi: "Brazil · Paulo Coelho", oKo: "브라질 · 파울로 코엘료", oPtBR: "Brasil · Paulo Coelho", oRu: "Бразилия · Пауло Коэльо", oEs: "Brasil · Paulo Coelho", oDe: "Brasilien · Paulo Coelho", oFr: "Brésil · Paulo Coelho", oId: "Brasil · Paulo Coelho", oTh: "บราซิล · เปาโล โคเอลโญ" },
+      { tokens: 65000, zh: "《了不起的盖茨比》", zhHant: "《大亨小傳》", en: "The Great Gatsby", ja: "『グレート・ギャツビー』", tr: "Muhteşem Gatsby", vi: "Đại Gia Gatsby", ko: "『위대한 개츠비』", ptBR: "O Grande Gatsby", ru: "«Великий Гэтсби»", es: "El gran Gatsby", de: "Der große Gatsby", fr: "« Gatsby le Magnifique »", id: "The Great Gatsby", th: "รักเธอสุดที่รัก (The Great Gatsby)", uZh: "本", uEn1: "copy of", uEnN: "copies of", uJa: "冊", uTr: "adet", uVi: "cuốn", uKo: "권", uPt1: "exemplar de", uPtN: "exemplares de", uRu: "экз.", uEs1: "ejemplar de", uEsN: "ejemplares de", uDe1: "Exemplar von", uDeN: "Exemplare von", uFr1: "exemplaire de", uFrN: "exemplaires de", uId: "salinan", uTh: "เล่ม", oZh: "美国 · 菲茨杰拉德", oZhHant: "美國 · 費茲傑羅", oEn: "USA · F. Scott Fitzgerald", oJa: "アメリカ · フィッツジェラルド", oTr: "ABD · F. Scott Fitzgerald", oVi: "Mỹ · F. Scott Fitzgerald", oKo: "미국 · F. 스콧 피츠제럴드", oPtBR: "EUA · F. Scott Fitzgerald", oRu: "США · Ф. Скотт Фицджеральд", oEs: "EE. UU. · F. Scott Fitzgerald", oDe: "USA · F. Scott Fitzgerald", oFr: "États-Unis · F. Scott Fitzgerald", oId: "AS · F. Scott Fitzgerald", oTh: "สหรัฐอเมริกา · เอฟ. สก็อตต์ ฟิตซ์เจอรัลด์" }
     ]
   },
   {
     maxTokens: 4000000,
     books: [
-      { tokens: 130000, zh: "《一九八四》", zhHant: "《一九八四》", en: "1984", ja: "『1984年』", tr: "1984", vi: "1984", ko: "『1984』", ptBR: "1984", ru: "«1984»", es: "1984", de: "1984", uZh: "本", uEn1: "copy of", uEnN: "copies of", uJa: "冊", uTr: "adet", uVi: "cuốn", uKo: "권", uPt1: "exemplar de", uPtN: "exemplares de", uRu: "экз.", uEs1: "ejemplar de", uEsN: "ejemplares de", uDe1: "Exemplar von", uDeN: "Exemplare von", oZh: "英国 · 乔治·奥威尔", oZhHant: "英國 · 喬治·歐威爾", oEn: "UK · George Orwell", oJa: "イギリス · ジョージ・オーウェル", oTr: "Birleşik Krallık · George Orwell", oVi: "Anh · George Orwell", oKo: "영국 · 조지 오웰", oPtBR: "Reino Unido · George Orwell", oRu: "Великобритания · Джордж Оруэлл", oEs: "Reino Unido · George Orwell", oDe: "UK · George Orwell" },
-      { tokens: 190000, zh: "《百年孤独》", zhHant: "《百年孤寂》", en: "One Hundred Years of Solitude", ja: "『百年の孤独』", tr: "Yüzyıllık Yalnızlık", vi: "Trăm Năm Cô Đơn", ko: "『백 년의 고독』", ptBR: "Cem Anos de Solidão", ru: "«Сто лет одиночества»", es: "Cien años de soledad", de: "Hundert Jahre Einsamkeit", uZh: "本", uEn1: "copy of", uEnN: "copies of", uJa: "冊", uTr: "adet", uVi: "cuốn", uKo: "권", uPt1: "exemplar de", uPtN: "exemplares de", uRu: "экз.", uEs1: "ejemplar de", uEsN: "ejemplares de", uDe1: "Exemplar von", uDeN: "Exemplare von", oZh: "哥伦比亚 · 加西亚·马尔克斯", oZhHant: "哥倫比亞 · 加西亞·馬奎斯", oEn: "Colombia · Gabriel García Márquez", oJa: "コロンビア · ガルシア＝マルケス", oTr: "Kolombiya · Gabriel García Márquez", oVi: "Colombia · Gabriel García Márquez", oKo: "콜롬비아 · 가브리엘 가르시아 마르케스", oPtBR: "Colômbia · Gabriel García Márquez", oRu: "Колумбия · Габриэль Гарсиа Маркес", oEs: "Colombia · Gabriel García Márquez", oDe: "Kolumbien · Gabriel García Márquez" },
-      { tokens: 250000, zh: "《沙丘》", zhHant: "《沙丘》", en: "Dune", ja: "『デューン』", tr: "Dune", vi: "Xứ Cát", ko: "『듄』", ptBR: "Duna", ru: "«Дюна»", es: "Dune", de: "Der Wüstenplanet", uZh: "本", uEn1: "copy of", uEnN: "copies of", uJa: "冊", uTr: "adet", uVi: "cuốn", uKo: "권", uPt1: "exemplar de", uPtN: "exemplares de", uRu: "экз.", uEs1: "ejemplar de", uEsN: "ejemplares de", uDe1: "Exemplar von", uDeN: "Exemplare von", oZh: "美国 · 弗兰克·赫伯特", oZhHant: "美國 · 法蘭克·赫伯特", oEn: "USA · Frank Herbert", oJa: "アメリカ · フランク・ハーバート", oTr: "ABD · Frank Herbert", oVi: "Mỹ · Frank Herbert", oKo: "미국 · 프랭크 허버트", oPtBR: "EUA · Frank Herbert", oRu: "США · Фрэнк Герберт", oEs: "EE. UU. · Frank Herbert", oDe: "USA · Frank Herbert" }
+      { tokens: 130000, zh: "《一九八四》", zhHant: "《一九八四》", en: "1984", ja: "『1984年』", tr: "1984", vi: "1984", ko: "『1984』", ptBR: "1984", ru: "«1984»", es: "1984", de: "1984", fr: "« 1984 »", id: "1984", th: "1984", uZh: "本", uEn1: "copy of", uEnN: "copies of", uJa: "冊", uTr: "adet", uVi: "cuốn", uKo: "권", uPt1: "exemplar de", uPtN: "exemplares de", uRu: "экз.", uEs1: "ejemplar de", uEsN: "ejemplares de", uDe1: "Exemplar von", uDeN: "Exemplare von", uFr1: "exemplaire de", uFrN: "exemplaires de", uId: "salinan", uTh: "เล่ม", oZh: "英国 · 乔治·奥威尔", oZhHant: "英國 · 喬治·歐威爾", oEn: "UK · George Orwell", oJa: "イギリス · ジョージ・オーウェル", oTr: "Birleşik Krallık · George Orwell", oVi: "Anh · George Orwell", oKo: "영국 · 조지 오웰", oPtBR: "Reino Unido · George Orwell", oRu: "Великобритания · Джордж Оруэлл", oEs: "Reino Unido · George Orwell", oDe: "UK · George Orwell", oFr: "Royaume-Uni · George Orwell", oId: "Inggris · George Orwell", oTh: "สหราชอาณาจักร · จอร์จ ออร์เวลล์" },
+      { tokens: 190000, zh: "《百年孤独》", zhHant: "《百年孤寂》", en: "One Hundred Years of Solitude", ja: "『百年の孤独』", tr: "Yüzyıllık Yalnızlık", vi: "Trăm Năm Cô Đơn", ko: "『백 년의 고독』", ptBR: "Cem Anos de Solidão", ru: "«Сто лет одиночества»", es: "Cien años de soledad", de: "Hundert Jahre Einsamkeit", fr: "« Cent ans de solitude »", id: "Seratus Tahun Kesunyian", th: "หนึ่งร้อยปีแห่งความโดดเดี่ยว", uZh: "本", uEn1: "copy of", uEnN: "copies of", uJa: "冊", uTr: "adet", uVi: "cuốn", uKo: "권", uPt1: "exemplar de", uPtN: "exemplares de", uRu: "экз.", uEs1: "ejemplar de", uEsN: "ejemplares de", uDe1: "Exemplar von", uDeN: "Exemplare von", uFr1: "exemplaire de", uFrN: "exemplaires de", uId: "salinan", uTh: "เล่ม", oZh: "哥伦比亚 · 加西亚·马尔克斯", oZhHant: "哥倫比亞 · 加西亞·馬奎斯", oEn: "Colombia · Gabriel García Márquez", oJa: "コロンビア · ガルシア＝マルケス", oTr: "Kolombiya · Gabriel García Márquez", oVi: "Colombia · Gabriel García Márquez", oKo: "콜롬비아 · 가브리엘 가르시아 마르케스", oPtBR: "Colômbia · Gabriel García Márquez", oRu: "Колумбия · Габриэль Гарсиа Маркес", oEs: "Colombia · Gabriel García Márquez", oDe: "Kolumbien · Gabriel García Márquez", oFr: "Colombie · Gabriel García Márquez", oId: "Kolombia · Gabriel García Márquez", oTh: "โคลอมเบีย · กาเบรียล การ์เซีย มาร์เกซ" },
+      { tokens: 250000, zh: "《沙丘》", zhHant: "《沙丘》", en: "Dune", ja: "『デューン』", tr: "Dune", vi: "Xứ Cát", ko: "『듄』", ptBR: "Duna", ru: "«Дюна»", es: "Dune", de: "Der Wüstenplanet", fr: "« Dune »", id: "Dune", th: "ดูน (Dune)", uZh: "本", uEn1: "copy of", uEnN: "copies of", uJa: "冊", uTr: "adet", uVi: "cuốn", uKo: "권", uPt1: "exemplar de", uPtN: "exemplares de", uRu: "экз.", uEs1: "ejemplar de", uEsN: "ejemplares de", uDe1: "Exemplar von", uDeN: "Exemplare von", uFr1: "exemplaire de", uFrN: "exemplaires de", uId: "salinan", uTh: "เล่ม", oZh: "美国 · 弗兰克·赫伯特", oZhHant: "美國 · 法蘭克·赫伯特", oEn: "USA · Frank Herbert", oJa: "アメリカ · フランク・ハーバート", oTr: "ABD · Frank Herbert", oVi: "Mỹ · Frank Herbert", oKo: "미국 · 프랭크 허버트", oPtBR: "EUA · Frank Herbert", oRu: "США · Фрэнк Герберт", oEs: "EE. UU. · Frank Herbert", oDe: "USA · Frank Herbert", oFr: "États-Unis · Frank Herbert", oId: "AS · Frank Herbert", oTh: "สหรัฐอเมริกา · แฟรงก์ เฮอร์เบิร์ต" }
     ]
   },
   {
     maxTokens: 15000000,
     books: [
-      { tokens: 520000, zh: "《堂吉诃德》", zhHant: "《唐吉訶德》", en: "Don Quixote", ja: "『ドン・キホーテ』", tr: "Don Kişot", vi: "Đôn Ki-hô-tê", ko: "『돈키호테』", ptBR: "Dom Quixote", ru: "«Дон Кихот»", es: "Don Quijote", de: "Don Quijote", uZh: "部", uEn1: "copy of", uEnN: "copies of", uJa: "部", uTr: "adet", uVi: "bộ", uKo: "부", uPt1: "exemplar de", uPtN: "exemplares de", uRu: "экз.", uEs1: "ejemplar de", uEsN: "ejemplares de", uDe1: "Exemplar von", uDeN: "Exemplare von", oZh: "西班牙 · 塞万提斯", oZhHant: "西班牙 · 塞萬提斯", oEn: "Spain · Miguel de Cervantes", oJa: "スペイン · セルバンテス", oTr: "İspanya · Miguel de Cervantes", oVi: "Tây Ban Nha · Miguel de Cervantes", oKo: "스페인 · 미겔 데 세르반테스", oPtBR: "Espanha · Miguel de Cervantes", oRu: "Испания · Мигель де Сервантес", oEs: "España · Miguel de Cervantes", oDe: "Spanien · Miguel de Cervantes" },
-      { tokens: 620000, zh: "《指环王》全套", zhHant: "《魔戒》全套", en: "The Lord of the Rings", ja: "『指輪物語』全巻", tr: "Yüzüklerin Efendisi", vi: "Chúa Tể Những Chiếc Nhẫn", ko: "『반지의 제왕』 전집", ptBR: "O Senhor dos Anéis", ru: "«Властелин колец»", es: "El Señor de los Anillos", de: "Der Herr der Ringe", uZh: "套", uEn1: "set of", uEnN: "sets of", uJa: "セット", uTr: "set", uVi: "bộ", uKo: "세트", uPt1: "coleção de", uPtN: "coleções de", uRu: "компл.", uEs1: "colección de", uEsN: "colecciones de", uDe1: "Ausgabe von", uDeN: "Ausgaben von", oZh: "英国 · 托尔金", oZhHant: "英國 · 托爾金", oEn: "UK · J.R.R. Tolkien", oJa: "イギリス · トールキン", oTr: "Birleşik Krallık · J.R.R. Tolkien", oVi: "Anh · J.R.R. Tolkien", oKo: "영국 · J.R.R. 톨킨", oPtBR: "Reino Unido · J.R.R. Tolkien", oRu: "Великобритания · Дж. Р. Р. Толкин", oEs: "Reino Unido · J.R.R. Tolkien", oDe: "UK · J.R.R. Tolkien" },
-      { tokens: 730000, zh: "《悲惨世界》", zhHant: "《悲慘世界》", en: "Les Misérables", ja: "『レ・ミゼラブル』", tr: "Sefiller", vi: "Những Người Khốn Khổ", ko: "『레 미제라블』", ptBR: "Os Miseráveis", ru: "«Отверженные»", es: "Los miserables", de: "Die Elenden", uZh: "部", uEn1: "copy of", uEnN: "copies of", uJa: "部", uTr: "adet", uVi: "bộ", uKo: "부", uPt1: "exemplar de", uPtN: "exemplares de", uRu: "экз.", uEs1: "ejemplar de", uEsN: "ejemplares de", uDe1: "Exemplar von", uDeN: "Exemplare von", oZh: "法国 · 维克多·雨果", oZhHant: "法國 · 維克多·雨果", oEn: "France · Victor Hugo", oJa: "フランス · ヴィクトル・ユーゴー", oTr: "Fransa · Victor Hugo", oVi: "Pháp · Victor Hugo", oKo: "프랑스 · 빅토르 위고", oPtBR: "França · Victor Hugo", oRu: "Франция · Виктор Гюго", oEs: "Francia · Victor Hugo", oDe: "Frankreich · Victor Hugo" },
-      { tokens: 780000, zh: "《战争与和平》", zhHant: "《戰爭與和平》", en: "War and Peace", ja: "『戦争と平和』", tr: "Savaş ve Barış", vi: "Chiến Tranh và Hòa Bình", ko: "『전쟁과 평화』", ptBR: "Guerra e Paz", ru: "«Война и мир»", es: "Guerra y paz", de: "Krieg und Frieden", uZh: "部", uEn1: "copy of", uEnN: "copies of", uJa: "部", uTr: "adet", uVi: "bộ", uKo: "부", uPt1: "exemplar de", uPtN: "exemplares de", uRu: "экз.", uEs1: "ejemplar de", uEsN: "ejemplares de", uDe1: "Exemplar von", uDeN: "Exemplare von", oZh: "俄国 · 列夫·托尔斯泰", oZhHant: "俄國 · 列夫·托爾斯泰", oEn: "Russia · Leo Tolstoy", oJa: "ロシア · レフ・トルストイ", oTr: "Rusya · Lev Tolstoy", oVi: "Nga · Lev Tolstoy", oKo: "러시아 · 레프 톨스토이", oPtBR: "Rússia · Liev Tolstói", oRu: "Россия · Лев Толстой", oEs: "Rusia · León Tolstói", oDe: "Russland · Leo Tolstoi" },
-      { tokens: 850000, zh: "《三体》全套", zhHant: "《三體》全套", en: "The Three-Body Trilogy", ja: "『三体』三部作", tr: "Üç Cisim Problemi Üçlemesi", vi: "Tam Thể (Trọn bộ)", ko: "『삼체』 3부작", ptBR: "Trilogia O Problema dos Três Corpos", ru: "трилогии «Задача трёх тел»", es: "Trilogía El problema de los tres cuerpos", de: "Die Trisolaris-Trilogie", uZh: "套", uEn1: "set of", uEnN: "sets of", uJa: "セット", uTr: "set", uVi: "bộ", uKo: "세트", uPt1: "coleção de", uPtN: "coleções de", uRu: "компл.", uEs1: "colección de", uEsN: "colecciones de", uDe1: "Ausgabe von", uDeN: "Ausgaben von", oZh: "中国 · 刘慈欣", oZhHant: "中國 · 劉慈欣", oEn: "China · Liu Cixin", oJa: "中国 · 劉慈欣", oTr: "Çin · Liu Cixin", oVi: "Trung Quốc · Lưu Từ Hân", oKo: "중국 · 류츠신", oPtBR: "China · Liu Cixin", oRu: "Китай · Лю Цысинь", oEs: "China · Liu Cixin", oDe: "China · Liu Cixin" }
+      { tokens: 520000, zh: "《堂吉诃德》", zhHant: "《唐吉訶德》", en: "Don Quixote", ja: "『ドン・キホーテ』", tr: "Don Kişot", vi: "Đôn Ki-hô-tê", ko: "『돈키호테』", ptBR: "Dom Quixote", ru: "«Дон Кихот»", es: "Don Quijote", de: "Don Quijote", fr: "« Don Quichotte »", id: "Don Quixote", th: "ดอนกิโฆเต้", uZh: "部", uEn1: "copy of", uEnN: "copies of", uJa: "部", uTr: "adet", uVi: "bộ", uKo: "부", uPt1: "exemplar de", uPtN: "exemplares de", uRu: "экз.", uEs1: "ejemplar de", uEsN: "ejemplares de", uDe1: "Exemplar von", uDeN: "Exemplare von", uFr1: "exemplaire de", uFrN: "exemplaires de", uId: "salinan", uTh: "ชุด", oZh: "西班牙 · 塞万提斯", oZhHant: "西班牙 · 塞萬提斯", oEn: "Spain · Miguel de Cervantes", oJa: "スペイン · セルバンテス", oTr: "İspanya · Miguel de Cervantes", oVi: "Tây Ban Nha · Miguel de Cervantes", oKo: "스페인 · 미겔 데 세르반테스", oPtBR: "Espanha · Miguel de Cervantes", oRu: "Испания · Мигель де Сервантес", oEs: "España · Miguel de Cervantes", oDe: "Spanien · Miguel de Cervantes", oFr: "Espagne · Miguel de Cervantes", oId: "Spanyol · Miguel de Cervantes", oTh: "สเปน · มิเกล เด เซร์บันเตส" },
+      { tokens: 620000, zh: "《指环王》全套", zhHant: "《魔戒》全套", en: "The Lord of the Rings", ja: "『指輪物語』全巻", tr: "Yüzüklerin Efendisi", vi: "Chúa Tể Những Chiếc Nhẫn", ko: "『반지의 제왕』 전집", ptBR: "O Senhor dos Anéis", ru: "«Властелин колец»", es: "El Señor de los Anillos", de: "Der Herr der Ringe", fr: "« Le Seigneur des anneaux »", id: "The Lord of the Rings", th: "เดอะลอร์ดออฟเดอะริงส์", uZh: "套", uEn1: "set of", uEnN: "sets of", uJa: "セット", uTr: "set", uVi: "bộ", uKo: "세트", uPt1: "coleção de", uPtN: "coleções de", uRu: "компл.", uEs1: "colección de", uEsN: "colecciones de", uDe1: "Ausgabe von", uDeN: "Ausgaben von", uFr1: "intégrale de", uFrN: "intégrales de", uId: "set", uTh: "ชุด", oZh: "英国 · 托尔金", oZhHant: "英國 · 托爾金", oEn: "UK · J.R.R. Tolkien", oJa: "イギリス · トールキン", oTr: "Birleşik Krallık · J.R.R. Tolkien", oVi: "Anh · J.R.R. Tolkien", oKo: "영국 · J.R.R. 톨킨", oPtBR: "Reino Unido · J.R.R. Tolkien", oRu: "Великобритания · Дж. Р. Р. Толкин", oEs: "Reino Unido · J.R.R. Tolkien", oDe: "UK · J.R.R. Tolkien", oFr: "Royaume-Uni · J.R.R. Tolkien", oId: "Inggris · J.R.R. Tolkien", oTh: "สหราชอาณาจักร · เจ.อาร์.อาร์. โทลคีน" },
+      { tokens: 730000, zh: "《悲惨世界》", zhHant: "《悲慘世界》", en: "Les Misérables", ja: "『レ・ミゼラブル』", tr: "Sefiller", vi: "Những Người Khốn Khổ", ko: "『레 미제라블』", ptBR: "Os Miseráveis", ru: "«Отверженные»", es: "Los miserables", de: "Die Elenden", fr: "« Les Misérables »", id: "Les Misérables", th: "เหยื่ออธรรม (Les Misérables)", uZh: "部", uEn1: "copy of", uEnN: "copies of", uJa: "部", uTr: "adet", uVi: "bộ", uKo: "부", uPt1: "exemplar de", uPtN: "exemplares de", uRu: "экз.", uEs1: "ejemplar de", uEsN: "ejemplares de", uDe1: "Exemplar von", uDeN: "Exemplare von", uFr1: "exemplaire de", uFrN: "exemplaires de", uId: "salinan", uTh: "ชุด", oZh: "法国 · 维克多·雨果", oZhHant: "法國 · 維克多·雨果", oEn: "France · Victor Hugo", oJa: "フランス · ヴィクトル・ユーゴー", oTr: "Fransa · Victor Hugo", oVi: "Pháp · Victor Hugo", oKo: "프랑스 · 빅토르 위고", oPtBR: "França · Victor Hugo", oRu: "Франция · Виктор Гюго", oEs: "Francia · Victor Hugo", oDe: "Frankreich · Victor Hugo", oFr: "France · Victor Hugo", oId: "Prancis · Victor Hugo", oTh: "ฝรั่งเศส · วิกตอร์ อูโก" },
+      { tokens: 780000, zh: "《战争与和平》", zhHant: "《戰爭與和平》", en: "War and Peace", ja: "『戦争と平和』", tr: "Savaş ve Barış", vi: "Chiến Tranh và Hòa Bình", ko: "『전쟁과 평화』", ptBR: "Guerra e Paz", ru: "«Война и мир»", es: "Guerra y paz", de: "Krieg und Frieden", fr: "« Guerre et Paix »", id: "Perang dan Damai", th: "สงครามและสันติภาพ", uZh: "部", uEn1: "copy of", uEnN: "copies of", uJa: "部", uTr: "adet", uVi: "bộ", uKo: "부", uPt1: "exemplar de", uPtN: "exemplares de", uRu: "экз.", uEs1: "ejemplar de", uEsN: "ejemplares de", uDe1: "Exemplar von", uDeN: "Exemplare von", uFr1: "exemplaire de", uFrN: "exemplaires de", uId: "salinan", uTh: "ชุด", oZh: "俄国 · 列夫·托尔斯泰", oZhHant: "俄國 · 列夫·托爾斯泰", oEn: "Russia · Leo Tolstoy", oJa: "ロシア · レフ・トルストイ", oTr: "Rusya · Lev Tolstoy", oVi: "Nga · Lev Tolstoy", oKo: "러시아 · 레프 톨스토이", oPtBR: "Rússia · Liev Tolstói", oRu: "Россия · Лев Толстой", oEs: "Rusia · León Tolstói", oDe: "Russland · Leo Tolstoi", oFr: "Russie · Léon Tolstoï", oId: "Rusia · Leo Tolstoy", oTh: "รัสเซีย · เลโอ ตอลสตอย" },
+      { tokens: 850000, zh: "《三体》全套", zhHant: "《三體》全套", en: "The Three-Body Trilogy", ja: "『三体』三部作", tr: "Üç Cisim Problemi Üçlemesi", vi: "Tam Thể (Trọn bộ)", ko: "『삼체』 3부작", ptBR: "Trilogia O Problema dos Três Corpos", ru: "трилогии «Задача трёх тел»", es: "Trilogía El problema de los tres cuerpos", de: "Die Trisolaris-Trilogie", fr: "la trilogie « Le Problème à trois corps »", id: "Trilogi The Three-Body Problem", th: "ไตรภาคดาวซานถี่", uZh: "套", uEn1: "set of", uEnN: "sets of", uJa: "セット", uTr: "set", uVi: "bộ", uKo: "세트", uPt1: "coleção de", uPtN: "coleções de", uRu: "компл.", uEs1: "colección de", uEsN: "colecciones de", uDe1: "Ausgabe von", uDeN: "Ausgaben von", uFr1: "coffret de", uFrN: "coffrets de", uId: "set", uTh: "ชุด", oZh: "中国 · 刘慈欣", oZhHant: "中國 · 劉慈欣", oEn: "China · Liu Cixin", oJa: "中国 · 劉慈欣", oTr: "Çin · Liu Cixin", oVi: "Trung Quốc · Lưu Từ Hân", oKo: "중국 · 류츠신", oPtBR: "China · Liu Cixin", oRu: "Китай · Лю Цысинь", oEs: "China · Liu Cixin", oDe: "China · Liu Cixin", oFr: "Chine · Liu Cixin", oId: "Tiongkok · Liu Cixin", oTh: "จีน · หลิว ฉือซิน" }
     ]
   },
   {
     maxTokens: 45000000,
     books: [
-      { tokens: 1700000, zh: "《追忆似水年华》全套", zhHant: "《追憶似水年華》全套", en: "In Search of Lost Time", ja: "『失われた時を求めて』全巻", tr: "Kayıp Zamanın İzinde", vi: "Đi Tìm Thời Gian Đã Mất", ko: "『잃어버린 시간을 찾아서』 전집", ptBR: "Em Busca do Tempo Perdido", ru: "«В поисках утраченного времени»", es: "En busca del tiempo perdido", de: "Auf der Suche nach der verlorenen Zeit", uZh: "套", uEn1: "set of", uEnN: "sets of", uJa: "セット", uTr: "set", uVi: "bộ", uKo: "세트", uPt1: "coleção de", uPtN: "coleções de", uRu: "компл.", uEs1: "colección de", uEsN: "colecciones de", uDe1: "Ausgabe von", uDeN: "Ausgaben von", oZh: "法国 · 马塞尔·普鲁斯特", oZhHant: "法國 · 馬塞爾·普魯斯特", oEn: "France · Marcel Proust", oJa: "フランス · マルセル・プルースト", oTr: "Fransa · Marcel Proust", oVi: "Pháp · Marcel Proust", oKo: "프랑스 · 마르셀 프루스트", oPtBR: "França · Marcel Proust", oRu: "Франция · Марсель Пруст", oEs: "Francia · Marcel Proust", oDe: "Frankreich · Marcel Proust" },
-      { tokens: 2300000, zh: "《冰与火之歌》全套", zhHant: "《冰與火之歌》全套", en: "A Song of Ice and Fire", ja: "『氷と炎の歌』全巻", tr: "Buz ve Ateşin Şarkısı", vi: "Trò Chơi Vương Quyền (Trọn bộ)", ko: "『얼음과 불의 노래』 전집", ptBR: "As Crônicas de Gelo e Fogo", ru: "«Песнь льда и пламени»", es: "Canción de hielo y fuego", de: "Das Lied von Eis und Feuer", uZh: "套", uEn1: "set of", uEnN: "sets of", uJa: "セット", uTr: "set", uVi: "bộ", uKo: "세트", uPt1: "coleção de", uPtN: "coleções de", uRu: "компл.", uEs1: "colección de", uEsN: "colecciones de", uDe1: "Ausgabe von", uDeN: "Ausgaben von", oZh: "美国 · 乔治·R·R·马丁", oZhHant: "美國 · 喬治·R·R·馬丁", oEn: "USA · George R.R. Martin", oJa: "アメリカ · ジョージ・R・R・マーティン", oTr: "ABD · George R.R. Martin", oVi: "Mỹ · George R.R. Martin", oKo: "미국 · 조지 R.R. 마틴", oPtBR: "EUA · George R.R. Martin", oRu: "США · Джордж Р. Р. Мартин", oEs: "EE. UU. · George R.R. Martin", oDe: "USA · George R.R. Martin" }
+      { tokens: 1700000, zh: "《追忆似水年华》全套", zhHant: "《追憶似水年華》全套", en: "In Search of Lost Time", ja: "『失われた時を求めて』全巻", tr: "Kayıp Zamanın İzinde", vi: "Đi Tìm Thời Gian Đã Mất", ko: "『잃어버린 시간을 찾아서』 전집", ptBR: "Em Busca do Tempo Perdido", ru: "«В поисках утраченного времени»", es: "En busca del tiempo perdido", de: "Auf der Suche nach der verlorenen Zeit", fr: "« À la recherche du temps perdu »", id: "Mencari Waktu yang Hilang", th: "การตามหาเวลาที่สูญหาย", uZh: "套", uEn1: "set of", uEnN: "sets of", uJa: "セット", uTr: "set", uVi: "bộ", uKo: "세트", uPt1: "coleção de", uPtN: "coleções de", uRu: "компл.", uEs1: "colección de", uEsN: "colecciones de", uDe1: "Ausgabe von", uDeN: "Ausgaben von", uFr1: "intégrale de", uFrN: "intégrales de", uId: "set", uTh: "ชุด", oZh: "法国 · 马塞尔·普鲁斯特", oZhHant: "法國 · 馬塞爾·普魯斯特", oEn: "France · Marcel Proust", oJa: "フランス · マルセル・プルースト", oTr: "Fransa · Marcel Proust", oVi: "Pháp · Marcel Proust", oKo: "프랑스 · 마르셀 프루스트", oPtBR: "França · Marcel Proust", oRu: "Франция · Марсель Пруст", oEs: "Francia · Marcel Proust", oDe: "Frankreich · Marcel Proust", oFr: "France · Marcel Proust", oId: "Prancis · Marcel Proust", oTh: "ฝรั่งเศส · มาร์แซล พรุสต์" },
+      { tokens: 2300000, zh: "《冰与火之歌》全套", zhHant: "《冰與火之歌》全套", en: "A Song of Ice and Fire", ja: "『氷と炎の歌』全巻", tr: "Buz ve Ateşin Şarkısı", vi: "Trò Chơi Vương Quyền (Trọn bộ)", ko: "『얼음과 불의 노래』 전집", ptBR: "As Crônicas de Gelo e Fogo", ru: "«Песнь льда и пламени»", es: "Canción de hielo y fuego", de: "Das Lied von Eis und Feuer", fr: "« Le Trône de fer »", id: "A Song of Ice and Fire", th: "มหาศึกชิงบัลลังก์", uZh: "套", uEn1: "set of", uEnN: "sets of", uJa: "セット", uTr: "set", uVi: "bộ", uKo: "세트", uPt1: "coleção de", uPtN: "coleções de", uRu: "компл.", uEs1: "colección de", uEsN: "colecciones de", uDe1: "Ausgabe von", uDeN: "Ausgaben von", uFr1: "intégrale de", uFrN: "intégrales de", uId: "set", uTh: "ชุด", oZh: "美国 · 乔治·R·R·马丁", oZhHant: "美國 · 喬治·R·R·馬丁", oEn: "USA · George R.R. Martin", oJa: "アメリカ · ジョージ・R・R・マーティン", oTr: "ABD · George R.R. Martin", oVi: "Mỹ · George R.R. Martin", oKo: "미국 · 조지 R.R. 마틴", oPtBR: "EUA · George R.R. Martin", oRu: "США · Джордж Р. Р. Мартин", oEs: "EE. UU. · George R.R. Martin", oDe: "USA · George R.R. Martin", oFr: "États-Unis · George R.R. Martin", oId: "AS · George R.R. Martin", oTh: "สหรัฐอเมริกา · จอร์จ อาร์.อาร์. มาร์ติน" }
     ]
   },
   {
     maxTokens: 350000000,
     books: [
-      { tokens: 55000000, zh: "《大英百科全书》", zhHant: "《大英百科全書》", en: "Encyclopædia Britannica", ja: "『ブリタニカ百科事典』", tr: "Encyclopædia Britannica", vi: "Bách khoa toàn thư Britannica", ko: "『브리태니커 백과사전』", ptBR: "Encyclopædia Britannica", ru: "Британской энциклопедии", es: "la Encyclopædia Britannica", de: "Encyclopædia Britannica", uZh: "套", uEn1: "set of", uEnN: "sets of", uJa: "セット", uTr: "set", uVi: "bộ", uKo: "세트", uPt1: "coleção da", uPtN: "coleções da", uRu: "компл.", uEs1: "colección de", uEsN: "colecciones de", uDe1: "Ausgabe der", uDeN: "Ausgaben der", oZh: "全球经典参考全书 · 32 卷", oZhHant: "全球經典參考全書 · 32 卷", oEn: "Global Reference Classic · 32 Vols", oJa: "世界定番の百科事典 · 全32巻", oTr: "Küresel Başvuru Klasiği · 32 Cilt", oVi: "Bách khoa toàn thư kinh điển · 32 tập", oKo: "세계 대표 백과사전 · 전 32권", oPtBR: "Clássico de referência global · 32 vols.", oRu: "Мировая энциклопедия · 32 тома", oEs: "Obra de referencia global · 32 vols.", oDe: "Weltberühmtes Nachschlagewerk · 32 Bände" }
+      { tokens: 55000000, zh: "《大英百科全书》", zhHant: "《大英百科全書》", en: "Encyclopædia Britannica", ja: "『ブリタニカ百科事典』", tr: "Encyclopædia Britannica", vi: "Bách khoa toàn thư Britannica", ko: "『브리태니커 백과사전』", ptBR: "Encyclopædia Britannica", ru: "Британской энциклопедии", es: "la Encyclopædia Britannica", de: "Encyclopædia Britannica", fr: "l'Encyclopædia Britannica", id: "Encyclopædia Britannica", th: "สารานุกรมบริแทนนิกา", uZh: "套", uEn1: "set of", uEnN: "sets of", uJa: "セット", uTr: "set", uVi: "bộ", uKo: "세트", uPt1: "coleção da", uPtN: "coleções da", uRu: "компл.", uEs1: "colección de", uEsN: "colecciones de", uDe1: "Ausgabe der", uDeN: "Ausgaben der", uFr1: "édition de", uFrN: "éditions de", uId: "set", uTh: "ชุด", oZh: "全球经典参考全书 · 32 卷", oZhHant: "全球經典參考全書 · 32 卷", oEn: "Global Reference Classic · 32 Vols", oJa: "世界定番の百科事典 · 全32巻", oTr: "Küresel Başvuru Klasiği · 32 Cilt", oVi: "Bách khoa toàn thư kinh điển · 32 tập", oKo: "세계 대표 백과사전 · 전 32권", oPtBR: "Clássico de referência global · 32 vols.", oRu: "Мировая энциклопедия · 32 тома", oEs: "Obra de referencia global · 32 vols.", oDe: "Weltberühmtes Nachschlagewerk · 32 Bände", oFr: "Encyclopédie de référence · 32 vol.", oId: "Ensiklopedia referensi global · 32 jilid", oTh: "สารานุกรมอ้างอิงระดับโลก · 32 เล่ม" }
     ]
   },
   {
     maxTokens: 1200000000,
     books: [
-      { tokens: 400000000, zh: "《永乐大典》", zhHant: "《永樂大典》", en: "Yongle Encyclopedia", ja: "『永楽大典』", tr: "Yongle Ansiklopedisi", vi: "Vĩnh Lạc Đại Điển", ko: "『영락대전』", ptBR: "Enciclopédia Yongle", ru: "«Энциклопедии Юнлэ»", es: "la Enciclopedia Yongle", de: "Yongle-Enzyklopädie", uZh: "部", uEn1: "edition of", uEnN: "editions of", uJa: "部", uTr: "baskı", uVi: "bộ", uKo: "부", uPt1: "edição da", uPtN: "edições da", uRu: "изд.", uEs1: "edición de", uEsN: "ediciones de", uDe1: "Ausgabe der", uDeN: "Ausgaben der", oZh: "中国明代 · 22,877 卷巨型类书", oZhHant: "中國明代 · 22,877 卷巨型類書", oEn: "Ming Dynasty · 22,877-Volume Encyclopedia", oJa: "明代中国 · 全22,877巻の類書", oTr: "Ming Hanedanı · 22.877 Ciltlik Ansiklopedi", oVi: "Nhà Minh · Bộ bách khoa 22.877 quyển", oKo: "중국 명나라 · 22,877권 대백과사전", oPtBR: "Dinastia Ming · Enciclopédia de 22.877 volumes", oRu: "Династия Мин · 22 877 томов", oEs: "Dinastía Ming · Enciclopedia de 22 877 volúmenes", oDe: "Ming-Dynastie · 22.877-bändige Enzyklopädie" }
+      { tokens: 400000000, zh: "《永乐大典》", zhHant: "《永樂大典》", en: "Yongle Encyclopedia", ja: "『永楽大典』", tr: "Yongle Ansiklopedisi", vi: "Vĩnh Lạc Đại Điển", ko: "『영락대전』", ptBR: "Enciclopédia Yongle", ru: "«Энциклопедии Юнлэ»", es: "la Enciclopedia Yongle", de: "Yongle-Enzyklopädie", fr: "l'Encyclopédie de Yongle", id: "Ensiklopedia Yongle", th: "สารานุกรมหย่งเล่อ", uZh: "部", uEn1: "edition of", uEnN: "editions of", uJa: "部", uTr: "baskı", uVi: "bộ", uKo: "부", uPt1: "edição da", uPtN: "edições da", uRu: "изд.", uEs1: "edición de", uEsN: "ediciones de", uDe1: "Ausgabe der", uDeN: "Ausgaben der", uFr1: "édition de", uFrN: "éditions de", uId: "edisi", uTh: "ชุด", oZh: "中国明代 · 22,877 卷巨型类书", oZhHant: "中國明代 · 22,877 卷巨型類書", oEn: "Ming Dynasty · 22,877-Volume Encyclopedia", oJa: "明代中国 · 全22,877巻の類書", oTr: "Ming Hanedanı · 22.877 Ciltlik Ansiklopedi", oVi: "Nhà Minh · Bộ bách khoa 22.877 quyển", oKo: "중국 명나라 · 22,877권 대백과사전", oPtBR: "Dinastia Ming · Enciclopédia de 22.877 volumes", oRu: "Династия Мин · 22 877 томов", oEs: "Dinastía Ming · Enciclopedia de 22 877 volúmenes", oDe: "Ming-Dynastie · 22.877-bändige Enzyklopädie", oFr: "Dynastie Ming · Encyclopédie de 22 877 volumes", oId: "Dinasti Ming · Ensiklopedia 22.877 jilid", oTh: "ราชวงศ์หมิง · สารานุกรม 22,877 ม้วน" }
     ]
   },
   {
     maxTokens: 4000000000,
     books: [
-      { tokens: 1000000000, zh: "《四库全书》", zhHant: "《四庫全書》", en: "Siku Quanshu", ja: "『四庫全書』", tr: "Siku Quanshu", vi: "Tứ Khố Toàn Thư", ko: "『사고전서』", ptBR: "Siku Quanshu", ru: "«Сыку цюаньшу»", es: "Siku Quanshu", de: "Siku Quanshu", uZh: "套", uEn1: "set of", uEnN: "sets of", uJa: "セット", uTr: "set", uVi: "bộ", uKo: "세트", uPt1: "coleção de", uPtN: "coleções de", uRu: "компл.", uEs1: "colección de", uEsN: "colecciones de", uDe1: "Ausgabe des", uDeN: "Ausgaben des", oZh: "中国清代 · 79,338 卷官修丛书", oZhHant: "中國清代 · 79,338 卷官修叢書", oEn: "Qing Dynasty · 79,338-Volume Imperial Library", oJa: "清代中国 · 全79,338巻の叢書", oTr: "Qing Hanedanı · 79.338 Ciltlik İmparatorluk Külliyatı", oVi: "Nhà Thanh · Bộ tùng thư 79.338 quyển", oKo: "중국 청나라 · 79,338권 황실 총서", oPtBR: "Dinastia Qing · Biblioteca Imperial de 79.338 volumes", oRu: "Династия Цин · 79 338 томов", oEs: "Dinastía Qing · Biblioteca Imperial de 79 338 volúmenes", oDe: "Qing-Dynastie · 79.338-bändige Kaiserliche Bibliothek" }
+      { tokens: 1000000000, zh: "《四库全书》", zhHant: "《四庫全書》", en: "Siku Quanshu", ja: "『四庫全書』", tr: "Siku Quanshu", vi: "Tứ Khố Toàn Thư", ko: "『사고전서』", ptBR: "Siku Quanshu", ru: "«Сыку цюаньшу»", es: "Siku Quanshu", de: "Siku Quanshu", fr: "Siku Quanshu", id: "Siku Quanshu", th: "ซื่อคู่ฉวนซู (Siku Quanshu)", uZh: "套", uEn1: "set of", uEnN: "sets of", uJa: "セット", uTr: "set", uVi: "bộ", uKo: "세트", uPt1: "coleção de", uPtN: "coleções de", uRu: "компл.", uEs1: "colección de", uEsN: "colecciones de", uDe1: "Ausgabe des", uDeN: "Ausgaben des", uFr1: "collection du", uFrN: "collections du", uId: "set", uTh: "ชุด", oZh: "中国清代 · 79,338 卷官修丛书", oZhHant: "中國清代 · 79,338 卷官修叢書", oEn: "Qing Dynasty · 79,338-Volume Imperial Library", oJa: "清代中国 · 全79,338巻の叢書", oTr: "Qing Hanedanı · 79.338 Ciltlik İmparatorluk Külliyatı", oVi: "Nhà Thanh · Bộ tùng thư 79.338 quyển", oKo: "중국 청나라 · 79,338권 황실 총서", oPtBR: "Dinastia Qing · Biblioteca Imperial de 79.338 volumes", oRu: "Династия Цин · 79 338 томов", oEs: "Dinastía Qing · Biblioteca Imperial de 79 338 volúmenes", oDe: "Qing-Dynastie · 79.338-bändige Kaiserliche Bibliothek", oFr: "Dynastie Qing · Bibliothèque impériale de 79 338 volumes", oId: "Dinasti Qing · Pustaka Kekaisaran 79.338 jilid", oTh: "ราชวงศ์ชิง · คัมภีร์หลวง 79,338 ม้วน" }
     ]
   },
   {
     maxTokens: 20000000000,
     books: [
-      { tokens: 4500000000, zh: "《古登堡计划》全库", zhHant: "《古騰堡計畫》全庫", en: "Project Gutenberg Archive", ja: "『プロジェクト・グーテンベルク』全書庫", tr: "Project Gutenberg Arşivi", vi: "Project Gutenberg", ko: "프로젝트 구텐베르크 전체 아카이브", ptBR: "Projeto Gutenberg", ru: "архива Project Gutenberg", es: "Proyecto Gutenberg", de: "Project Gutenberg", uZh: "座", uEn1: "archive of", uEnN: "archives of", uJa: "個", uTr: "arşiv", uVi: "kho lưu trữ", uKo: "개", uPt1: "acervo do", uPtN: "acervos do", uRu: "арх.", uEs1: "archivo de", uEsN: "archivos de", uDe1: "Archiv von", uDeN: "Archive von", oZh: "7 万+部人类公版名著全集", oZhHant: "7 萬+部人類公版名著全集", oEn: "70,000+ Public-Domain Classics", oJa: "7万冊超のパブリックドメイン書庫", oTr: "70.000+ Kamu Malı Klasik Eser", oVi: "70.000+ tác phẩm kinh điển phạm vi công cộng", oKo: "7만 권 이상의 퍼블릭 도메인 고전", oPtBR: "70.000+ clássicos em domínio público", oRu: "70 000+ классических книг в общественном достоянии", oEs: "Más de 70 000 clásicos de dominio público", oDe: "70.000+ gemeinfreie Klassiker" },
-      { tokens: 7000000000, zh: "《英文维基百科》全站", zhHant: "《英文維基百科》全站", en: "English Wikipedia", ja: "英語版ウィキペディア", tr: "İngilizce Vikipedi", vi: "Wikipedia tiếng Anh", ko: "영어 위키백과 전체", ptBR: "Wikipédia em inglês", ru: "английской Википедии", es: "Wikipedia en inglés", de: "englischen Wikipedia", uZh: "部", uEn1: "edition of", uEnN: "editions of", uJa: "版", uTr: "baskı", uVi: "bản", uKo: "판", uPt1: "edição da", uPtN: "edições da", uRu: "изд.", uEs1: "edición de", uEsN: "ediciones de", uDe1: "Ausgabe der", uDeN: "Ausgaben der", oZh: "全球开源百科 · 720 万+条目", oZhHant: "全球開源百科 · 720 萬+條目", oEn: "Global Open Encyclopedia · 7.2M+ Articles", oJa: "世界最大の百科事典 · 720万記事超", oTr: "Küresel Açık Ansiklopedi · 7,2M+ Madde", oVi: "Bách khoa toàn thư mở toàn cầu · 7,2 triệu+ bài", oKo: "글로벌 오픈 백과사전 · 720만+ 문서", oPtBR: "Enciclopédia aberta global · 7,2M+ artigos", oRu: "Открытая энциклопедия · 7,2 млн+ статей", oEs: "Enciclopedia abierta global · 7,2M+ artículos", oDe: "Offene Enzyklopädie · 7,2 Mio.+ Artikel" }
+      { tokens: 4500000000, zh: "《古登堡计划》全库", zhHant: "《古騰堡計畫》全庫", en: "Project Gutenberg Archive", ja: "『プロジェクト・グーテンベルク』全書庫", tr: "Project Gutenberg Arşivi", vi: "Project Gutenberg", ko: "프로젝트 구텐베르크 전체 아카이브", ptBR: "Projeto Gutenberg", ru: "архива Project Gutenberg", es: "Proyecto Gutenberg", de: "Project Gutenberg", fr: "Projet Gutenberg", id: "Arsip Project Gutenberg", th: "คลัง Project Gutenberg", uZh: "座", uEn1: "archive of", uEnN: "archives of", uJa: "個", uTr: "arşiv", uVi: "kho lưu trữ", uKo: "개", uPt1: "acervo do", uPtN: "acervos do", uRu: "арх.", uEs1: "archivo de", uEsN: "archivos de", uDe1: "Archiv von", uDeN: "Archive von", uFr1: "archive du", uFrN: "archives du", uId: "arsip", uTh: "คลัง", oZh: "7 万+部人类公版名著全集", oZhHant: "7 萬+部人類公版名著全集", oEn: "70,000+ Public-Domain Classics", oJa: "7万冊超のパブリックドメイン書庫", oTr: "70.000+ Kamu Malı Klasik Eser", oVi: "70.000+ tác phẩm kinh điển phạm vi công cộng", oKo: "7만 권 이상의 퍼블릭 도메인 고전", oPtBR: "70.000+ clássicos em domínio público", oRu: "70 000+ классических книг в общественном достоянии", oEs: "Más de 70 000 clásicos de dominio público", oDe: "70.000+ gemeinfreie Klassiker", oFr: "70 000+ classiques du domaine public", oId: "70.000+ karya klasik domain publik", oTh: "วรรณกรรมสาธารณสมบัติกว่า 70,000 เรื่อง" },
+      { tokens: 7000000000, zh: "《英文维基百科》全站", zhHant: "《英文維基百科》全站", en: "English Wikipedia", ja: "英語版ウィキペディア", tr: "İngilizce Vikipedi", vi: "Wikipedia tiếng Anh", ko: "영어 위키백과 전체", ptBR: "Wikipédia em inglês", ru: "английской Википедии", es: "Wikipedia en inglés", de: "englischen Wikipedia", fr: "Wikipédia en anglais", id: "Wikipedia bahasa Inggris", th: "วิกิพีเดียภาษาอังกฤษ", uZh: "部", uEn1: "edition of", uEnN: "editions of", uJa: "版", uTr: "baskı", uVi: "bản", uKo: "판", uPt1: "edição da", uPtN: "edições da", uRu: "изд.", uEs1: "edición de", uEsN: "ediciones de", uDe1: "Ausgabe der", uDeN: "Ausgaben der", uFr1: "édition de", uFrN: "éditions de", uId: "edisi", uTh: "ฉบับ", oZh: "全球开源百科 · 720 万+条目", oZhHant: "全球開源百科 · 720 萬+條目", oEn: "Global Open Encyclopedia · 7.2M+ Articles", oJa: "世界最大の百科事典 · 720万記事超", oTr: "Küresel Açık Ansiklopedi · 7,2M+ Madde", oVi: "Bách khoa toàn thư mở toàn cầu · 7,2 triệu+ bài", oKo: "글로벌 오픈 백과사전 · 720만+ 문서", oPtBR: "Enciclopédia aberta global · 7,2M+ artigos", oRu: "Открытая энциклопедия · 7,2 млн+ статей", oEs: "Enciclopedia abierta global · 7,2M+ artículos", oDe: "Offene Enzyklopädie · 7,2 Mio.+ Artikel", oFr: "Encyclopédie ouverte · 7,2 M+ articles", oId: "Ensiklopedia terbuka global · 7,2 jt+ artikel", oTh: "สารานุกรมเปิดระดับโลก · 7.2 ล้าน+ บทความ" }
     ]
   },
   {
     maxTokens: 120000000000,
     books: [
-      { tokens: 24000000000, zh: "《全语种维基百科》", zhHant: "《全語種維基百科》", en: "All-Language Wikipedia", ja: "全言語版ウィキペディア", tr: "Tüm Dillerde Vikipedi", vi: "Wikipedia mọi ngôn ngữ", ko: "전 언어 위키백과", ptBR: "Wikipédia em todos os idiomas", ru: "всей многоязычной Википедии", es: "Wikipedia en todos los idiomas", de: "gesamten Wikipedia", uZh: "部", uEn1: "edition of", uEnN: "editions of", uJa: "版", uTr: "baskı", uVi: "bản", uKo: "판", uPt1: "edição da", uPtN: "edições da", uRu: "изд.", uEs1: "edición de", uEsN: "ediciones de", uDe1: "Ausgabe der", uDeN: "Ausgaben der", oZh: "300+ 语言 · 6,600 万+条目知识库", oZhHant: "300+ 語言 · 6,600 萬+條目知識庫", oEn: "300+ Languages · 66M+ Articles", oJa: "300言語超 · 6,600万記事超の知識庫", oTr: "300+ Dil · 66M+ Madde", oVi: "300+ ngôn ngữ · 66 triệu+ bài viết", oKo: "300+ 언어 · 6,600만+ 문서 지식 베이스", oPtBR: "300+ idiomas · 66M+ artigos", oRu: "300+ языков · 66 млн+ статей", oEs: "300+ idiomas · 66M+ artículos", oDe: "300+ Sprachen · 66 Mio.+ Artikel" },
-      { tokens: 28000000000, zh: "《arXiv 学术论文全库》", zhHant: "《arXiv 學術論文全庫》", en: "arXiv Scientific Archive", ja: "arXiv 学術論文全アーカイブ", tr: "arXiv Bilimsel Arşivi", vi: "arXiv", ko: "arXiv 학술 논문 전체 아카이브", ptBR: "arXiv", ru: "научного архива arXiv", es: "arXiv", de: "arXiv", uZh: "座", uEn1: "archive of", uEnN: "archives of", uJa: "基", uTr: "arşiv", uVi: "kho bài báo khoa học", uKo: "개", uPt1: "acervo científico do", uPtN: "acervos científicos do", uRu: "арх.", uEs1: "archivo científico de", uEsN: "archivos científicos de", uDe1: "Archiv von", uDeN: "Archive von", oZh: "全球前沿科研预印本全库", oZhHant: "全球前沿科研預印本全庫", oEn: "Global Open Scientific Preprint Archive", oJa: "世界の最先端科学論文アーカイブ", oTr: "Küresel Açık Bilimsel Ön Baskı Arşivi", oVi: "Kho tiền ấn phẩm khoa học mở toàn cầu", oKo: "글로벌 오픈 과학 프리프린트 아카이브", oPtBR: "Arquivo aberto global de preprints científicos", oRu: "Открытый архив научных препринтов", oEs: "Archivo global abierto de preprints científicos", oDe: "Offenes globales Preprint-Archiv" }
+      { tokens: 24000000000, zh: "《全语种维基百科》", zhHant: "《全語種維基百科》", en: "All-Language Wikipedia", ja: "全言語版ウィキペディア", tr: "Tüm Dillerde Vikipedi", vi: "Wikipedia mọi ngôn ngữ", ko: "전 언어 위키백과", ptBR: "Wikipédia em todos os idiomas", ru: "всей многоязычной Википедии", es: "Wikipedia en todos los idiomas", de: "gesamten Wikipedia", fr: "Wikipédia multilingue", id: "Wikipedia semua bahasa", th: "วิกิพีเดียทุกภาษา", uZh: "部", uEn1: "edition of", uEnN: "editions of", uJa: "版", uTr: "baskı", uVi: "bản", uKo: "판", uPt1: "edição da", uPtN: "edições da", uRu: "изд.", uEs1: "edición de", uEsN: "ediciones de", uDe1: "Ausgabe der", uDeN: "Ausgaben der", uFr1: "édition de", uFrN: "éditions de", uId: "edisi", uTh: "ฉบับ", oZh: "300+ 语言 · 6,600 万+条目知识库", oZhHant: "300+ 語言 · 6,600 萬+條目知識庫", oEn: "300+ Languages · 66M+ Articles", oJa: "300言語超 · 6,600万記事超の知識庫", oTr: "300+ Dil · 66M+ Madde", oVi: "300+ ngôn ngữ · 66 triệu+ bài viết", oKo: "300+ 언어 · 6,600만+ 문서 지식 베이스", oPtBR: "300+ idiomas · 66M+ artigos", oRu: "300+ языков · 66 млн+ статей", oEs: "300+ idiomas · 66M+ artículos", oDe: "300+ Sprachen · 66 Mio.+ Artikel", oFr: "300+ langues · 66 M+ articles", oId: "300+ bahasa · 66 jt+ artikel", oTh: "300+ ภาษา · 66 ล้าน+ บทความ" },
+      { tokens: 28000000000, zh: "《arXiv 学术论文全库》", zhHant: "《arXiv 學術論文全庫》", en: "arXiv Scientific Archive", ja: "arXiv 学術論文全アーカイブ", tr: "arXiv Bilimsel Arşivi", vi: "arXiv", ko: "arXiv 학술 논문 전체 아카이브", ptBR: "arXiv", ru: "научного архива arXiv", es: "arXiv", de: "arXiv", fr: "d'arXiv", id: "Arsip Ilmiah arXiv", th: "คลังงานวิจัย arXiv", uZh: "座", uEn1: "archive of", uEnN: "archives of", uJa: "基", uTr: "arşiv", uVi: "kho bài báo khoa học", uKo: "개", uPt1: "acervo científico do", uPtN: "acervos científicos do", uRu: "арх.", uEs1: "archivo científico de", uEsN: "archivos científicos de", uDe1: "Archiv von", uDeN: "Archive von", uFr1: "archive scientifique", uFrN: "archives scientifiques", uId: "arsip", uTh: "คลัง", oZh: "全球前沿科研预印本全库", oZhHant: "全球前沿科研預印本全庫", oEn: "Global Open Scientific Preprint Archive", oJa: "世界の最先端科学論文アーカイブ", oTr: "Küresel Açık Bilimsel Ön Baskı Arşivi", oVi: "Kho tiền ấn phẩm khoa học mở toàn cầu", oKo: "글로벌 오픈 과학 프리프린트 아카이브", oPtBR: "Arquivo aberto global de preprints científicos", oRu: "Открытый архив научных препринтов", oEs: "Archivo global abierto de preprints científicos", oDe: "Offenes globales Preprint-Archiv", oFr: "Archive ouverte mondiale de prépublications", oId: "Arsip pracetak ilmiah terbuka global", oTh: "คลังบทความวิจัยเปิดระดับโลก" }
     ]
   },
   {
     maxTokens: Infinity,
     books: [
-      { tokens: 70000000000, zh: "《Semantic Scholar 论文库》", zhHant: "《Semantic Scholar 論文庫》", en: "Semantic Scholar Corpus", ja: "Semantic Scholar 論文コーパス", tr: "Semantic Scholar Külliyatı", vi: "Semantic Scholar", ko: "Semantic Scholar 논문 코퍼스", ptBR: "Semantic Scholar", ru: "корпуса Semantic Scholar", es: "Semantic Scholar", de: "Semantic Scholar", uZh: "座", uEn1: "archive of", uEnN: "archives of", uJa: "基", uTr: "arşiv", uVi: "kho tài liệu", uKo: "개", uPt1: "acervo do", uPtN: "acervos do", uRu: "арх.", uEs1: "archivo de", uEsN: "archivos de", uDe1: "Korpus von", uDeN: "Korpora von", oZh: "3,880 万篇全球科研文献全集", oZhHant: "3,880 萬篇全球科研文獻全集", oEn: "38.8M Global Research Papers", oJa: "世界3,880万報の研究論文コーパス", oTr: "38,8M Küresel Araştırma Makalesi", oVi: "38,8 triệu bài báo nghiên cứu toàn cầu", oKo: "3,880만 편의 글로벌 연구 논문", oPtBR: "38,8M de artigos científicos globais", oRu: "38,8 млн научных публикаций со всего мира", oEs: "38,8M de artículos científicos globales", oDe: "38,8 Mio. weltweite Forschungsarbeiten" }
+      { tokens: 70000000000, zh: "《Semantic Scholar 论文库》", zhHant: "《Semantic Scholar 論文庫》", en: "Semantic Scholar Corpus", ja: "Semantic Scholar 論文コーパス", tr: "Semantic Scholar Külliyatı", vi: "Semantic Scholar", ko: "Semantic Scholar 논문 코퍼스", ptBR: "Semantic Scholar", ru: "корпуса Semantic Scholar", es: "Semantic Scholar", de: "Semantic Scholar", fr: "Semantic Scholar", id: "Korpus Semantic Scholar", th: "คลังเอกสาร Semantic Scholar", uZh: "座", uEn1: "archive of", uEnN: "archives of", uJa: "基", uTr: "arşiv", uVi: "kho tài liệu", uKo: "개", uPt1: "acervo do", uPtN: "acervos do", uRu: "арх.", uEs1: "archivo de", uEsN: "archivos de", uDe1: "Korpus von", uDeN: "Korpora von", uFr1: "corpus de", uFrN: "corpus de", uId: "arsip", uTh: "คลัง", oZh: "3,880 万篇全球科研文献全集", oZhHant: "3,880 萬篇全球科研文獻全集", oEn: "38.8M Global Research Papers", oJa: "世界3,880万報の研究論文コーパス", oTr: "38,8M Küresel Araştırma Makalesi", oVi: "38,8 triệu bài báo nghiên cứu toàn cầu", oKo: "3,880만 편의 글로벌 연구 논문", oPtBR: "38,8M de artigos científicos globais", oRu: "38,8 млн научных публикаций со всего мира", oEs: "38,8M de artículos científicos globales", oDe: "38,8 Mio. weltweite Forschungsarbeiten", oFr: "38,8 M d'articles scientifiques mondiaux", oId: "38,8 jt makalah riset global", oTh: "งานวิจัยทั่วโลก 38.8 ล้านฉบับ" }
     ]
   }
 ];
@@ -1512,7 +2119,8 @@ function resolveTokenBookEquivalent(history) {
     formattedCount = String(Math.round(rawCount));
   }
 
-  const isSingle = rawCount < 1.05;
+  const isSingle = formattedCount === "1";
+  const formattedComma = formattedCount.replace(".", ",");
   if (typeof isEn === "function" && isEn()) {
     const period = useLast7d ? "Last 7d" : "Total";
     const unit = isSingle ? book.uEn1 : book.uEnN;
@@ -1560,7 +2168,7 @@ function resolveTokenBookEquivalent(history) {
   if (window.I18n?.isRu?.()) {
     const period = useLast7d ? "За 7 дн" : "Всего";
     return {
-      sentence: `Токены (${period}) ≈ ${formattedCount} ${book.uRu} ${book.ru}`,
+      sentence: `Токены (${period}) ≈ ${formattedComma} ${book.uRu} ${book.ru}`,
       authorOrigin: book.oRu
     };
   }
@@ -1568,7 +2176,7 @@ function resolveTokenBookEquivalent(history) {
     const period = useLast7d ? "Últimos 7d" : "Total";
     const unit = isSingle ? book.uEs1 : book.uEsN;
     return {
-      sentence: `Tokens (${period}) ≈ ${formattedCount} ${unit} ${book.es}`,
+      sentence: `Tokens (${period}) ≈ ${formattedComma} ${unit} ${book.es}`,
       authorOrigin: book.oEs
     };
   }
@@ -1576,8 +2184,30 @@ function resolveTokenBookEquivalent(history) {
     const period = useLast7d ? "Letzte 7 T." : "Gesamt";
     const unit = isSingle ? book.uDe1 : book.uDeN;
     return {
-      sentence: `Token (${period}) ≈ ${formattedCount} ${unit} ${book.de}`,
+      sentence: `Tokens (${period}) ≈ ${formattedComma} ${unit} ${book.de}`,
       authorOrigin: book.oDe
+    };
+  }
+  if (window.I18n?.isFr?.()) {
+    const period = useLast7d ? "7 derniers j" : "Total";
+    const unit = isSingle ? book.uFr1 : book.uFrN;
+    return {
+      sentence: `Tokens (${period}) ≈ ${formattedComma} ${unit} ${book.fr}`,
+      authorOrigin: book.oFr
+    };
+  }
+  if (window.I18n?.isId?.()) {
+    const period = useLast7d ? "7 hari terakhir" : "Total";
+    return {
+      sentence: `Token (${period}) ≈ ${formattedComma} ${book.uId} ${book.id}`,
+      authorOrigin: book.oId
+    };
+  }
+  if (window.I18n?.isTh?.()) {
+    const period = useLast7d ? "7 วันล่าสุด" : "สะสมทั้งหมด";
+    return {
+      sentence: `โทเค็น (${period}) ≈ ${book.th} ${formattedCount} ${book.uTh}`,
+      authorOrigin: book.oTh
     };
   }
   if (window.I18n?.isZhHant?.()) {
@@ -1619,9 +2249,10 @@ function computeTokenCacheHitRate(history) {
   return null;
 }
 
-function renderTokenHistory(data) {
+function renderTokenHistory(data, opts = {}) {
   if (!data || !data.summary) return;
   const s = data.summary;
+  const animate = opts.animate !== false;
 
   const todayEl = document.getElementById("kpi-today-tokens");
   const last7dEl = document.getElementById("kpi-7d-tokens");
@@ -1631,20 +2262,29 @@ function renderTokenHistory(data) {
   const desktopEl = document.getElementById("kpi-desktop-split");
   const cliEl = document.getElementById("kpi-cli-split");
 
-  if (todayEl) todayEl.textContent = formatTokensCompact(s.today_tokens);
-  if (last7dEl) last7dEl.textContent = formatTokensCompact(s.last_7d_tokens);
-  if (totalEl) totalEl.textContent = formatTokensCompact(s.total_tokens);
-  if (costUsdEl) costUsdEl.textContent = "$" + (s.estimated_cost_usd || 0).toFixed(2);
-  if (costCnyEl) {
-    const showCny = Boolean(window.I18n && typeof window.I18n.isZhHans === "function" && window.I18n.isZhHans());
-    const roiText = (s.monthly_roi_multiple > 0 && s.plan_tier)
-      ? `${s.plan_tier} ${Number(s.monthly_roi_multiple).toFixed(1)}x`
-      : "";
-    if (showCny) {
-      costCnyEl.textContent = "≈ ¥" + (s.estimated_cost_cny || 0).toFixed(2) + (roiText ? ` · ${roiText}` : "");
-    } else {
-      costCnyEl.textContent = roiText;
-    }
+  if (todayEl) setOdometerText(todayEl, formatTokensCompact(s.today_tokens), Number(s.today_tokens) || 0, { animate });
+  if (last7dEl) setOdometerText(last7dEl, formatTokensCompact(s.last_7d_tokens), Number(s.last_7d_tokens) || 0, { animate });
+  if (totalEl) setOdometerText(totalEl, formatTokensCompact(s.total_tokens), Number(s.total_tokens) || 0, { animate });
+  const costPair = resolveDisplayCurrencyPair(data);
+  if (costUsdEl) setOdometerText(costUsdEl, costPair.primaryText, costPair.primaryNum, { animate });
+  if (costCnyEl) setOdometerText(costCnyEl, costPair.secondaryText, costPair.secondaryNum, { animate });
+  const costCard = costUsdEl?.closest(".token-kpi-card");
+  if (costCard && !costCard._mgyCurrencyBound) {
+    costCard._mgyCurrencyBound = true;
+    costCard.style.cursor = "pointer";
+    costCard.setAttribute("role", "button");
+    costCard.setAttribute("tabindex", "0");
+    costCard.title = typeof t === "function" ? t("点击切换显示币种") : "点击切换显示币种";
+    costCard.addEventListener("click", (e) => {
+      e.stopPropagation();
+      openCurrencyPopover(costCard);
+    });
+    costCard.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        openCurrencyPopover(costCard);
+      }
+    });
   }
 
   const bookEl = document.getElementById("token-book-easter-egg");
@@ -1676,24 +2316,28 @@ function renderTokenHistory(data) {
 
   const shareBtn = document.getElementById("btn-share-token-report");
   if (shareBtn) {
-    shareBtn.onclick = () => {
+    shareBtn.onclick = async () => {
+      if (!window.MgyShareCard && typeof window.ensureLazyFeature === "function") {
+        await window.ensureLazyFeature("share_card");
+      }
       const eq = resolveTokenBookEquivalent(data);
       window.MgyShareCard?.openTokenHistoryShareCard?.(data, eq);
     };
   }
 
-  renderToken14dBarChart(data);
+  renderToken14dBarChart(data, { animate });
   renderTokenTopModels(data);
 
-  renderHeatmap(data.daily_matrix || []);
+  renderHeatmap(data.daily_matrix || [], { animate });
   maybeRefreshNewChatLaunchpadFromQuota();
 }
 
-function renderToken14dBarChart(data) {
+function renderToken14dBarChart(data, opts = {}) {
   const sec = document.getElementById("token-14d-section");
   const container = document.getElementById("token-14d-bars");
   const cacheEl = document.getElementById("token-14d-cache-rate");
   if (!sec || !container) return;
+  const animate = opts.animate !== false;
   const matrix = Array.isArray(data?.daily_matrix) ? data.daily_matrix : [];
   if (!matrix.length) {
     sec.classList.add("hidden");
@@ -1704,28 +2348,51 @@ function renderToken14dBarChart(data) {
   const hitRate = computeTokenCacheHitRate(data);
   if (cacheEl) {
     const rawCacheLabel = `缓存命中率 ${hitRate}%`;
-    cacheEl.textContent = hitRate !== null ? (typeof t === "function" ? t(rawCacheLabel) : rawCacheLabel) : "";
+    const nextCacheText = hitRate !== null ? (typeof t === "function" ? t(rawCacheLabel) : rawCacheLabel) : "";
+    setOdometerText(cacheEl, nextCacheText, hitRate !== null ? Number(hitRate) : null, { animate });
   }
-  container.innerHTML = last14
-    .map((d, idx) => {
+  const existingCols = container.querySelectorAll(".token-14d-col[data-date]");
+  const canPatchInPlace = existingCols.length === last14.length
+    && last14.every((d, idx) => existingCols[idx].getAttribute("data-date") === String(d.date || ""));
+
+  if (canPatchInPlace) {
+    last14.forEach((d, idx) => {
+      const col = existingCols[idx];
       const total = Number(d.total) || 0;
       const pct = Math.max(4, Math.round((total / maxVal) * 100));
-      const shortDate = String(d.date || "").slice(5);
       const isToday = idx === last14.length - 1;
-      const showDateTick = idx === 0 || isToday || (idx % 4 === 0 && idx < last14.length - 2);
-      return `<button type="button" class="token-14d-col${isToday ? " is-today" : ""}" data-date="${escapeHtml(d.date || "")}" title="${escapeHtml(d.date || "")}: ${total.toLocaleString()} tokens">
-        <div class="token-14d-bar-track"><div class="token-14d-bar-fill" style="height:${pct}%"></div></div>
-        <span class="token-14d-date">${showDateTick ? escapeHtml(shortDate) : ""}</span>
-      </button>`;
-    })
-    .join("");
-  container.onclick = (e) => {
-    const col = e.target.closest(".token-14d-col[data-date]");
-    if (!col) return;
-    const dateStr = col.getAttribute("data-date");
-    const rec = last14.find((r) => r.date === dateStr);
-    if (rec) renderInspector(rec);
-  };
+      col.classList.toggle("is-today", isToday);
+      col.title = `${d.date || ""}: ${total.toLocaleString()} tokens`;
+      const fill = col.querySelector(".token-14d-bar-fill");
+      if (fill) fill.style.height = `${pct}%`;
+    });
+  } else {
+    container.innerHTML = last14
+      .map((d, idx) => {
+        const total = Number(d.total) || 0;
+        const pct = Math.max(4, Math.round((total / maxVal) * 100));
+        const shortDate = String(d.date || "").slice(5);
+        const isToday = idx === last14.length - 1;
+        const showDateTick = idx === 0 || isToday || (idx % 4 === 0 && idx < last14.length - 2);
+        return `<button type="button" class="token-14d-col${isToday ? " is-today" : ""}" data-date="${escapeHtml(d.date || "")}" title="${escapeHtml(d.date || "")}: ${total.toLocaleString()} tokens">
+          <div class="token-14d-bar-track"><div class="token-14d-bar-fill" style="height:${pct}%"></div></div>
+          <span class="token-14d-date">${showDateTick ? escapeHtml(shortDate) : ""}</span>
+        </button>`;
+      })
+      .join("");
+  }
+  container._last14Records = last14;
+  if (!container._has14dClick) {
+    container._has14dClick = true;
+    container.addEventListener("click", (e) => {
+      const col = e.target.closest(".token-14d-col[data-date]");
+      if (!col) return;
+      const dateStr = col.getAttribute("data-date");
+      const list = container._last14Records || [];
+      const rec = list.find((r) => r.date === dateStr);
+      if (rec) renderInspector(rec, { animate: true });
+    });
+  }
   sec.classList.remove("hidden");
 }
 
@@ -1760,10 +2427,11 @@ function renderTokenTopModels(data) {
   sec.classList.remove("hidden");
 }
 
-function renderHeatmap(matrix) {
+function renderHeatmap(matrix, opts = {}) {
   const container = document.getElementById("token-heatmap-grid");
   const scrollWrap = document.getElementById("heatmap-scroll-wrap");
   if (!container) return;
+  const animate = opts.animate !== false;
 
   container.innerHTML = "";
 
@@ -1858,13 +2526,15 @@ function renderHeatmap(matrix) {
   if (last) {
     last.cell.classList.add("active");
     selectedHeatCell = last.cell;
-    renderInspector(last.rec);
+    renderInspector(last.rec, { animate });
   }
 }
 
-function renderInspector(rec) {
+function renderInspector(rec, opts = {}) {
   const card = document.getElementById("token-inspector-card");
   if (!card || !rec) return;
+  lastSelectedInspectorRecord = rec;
+  const animate = opts.animate !== false;
 
   const dateEl = document.getElementById("inspector-date");
   const costEl = document.getElementById("inspector-cost");
@@ -1875,12 +2545,49 @@ function renderInspector(rec) {
 
   const tr = typeof t === "function" ? t : (s) => s;
   if (dateEl) dateEl.textContent = rec.date || tr("当日明细");
-  if (costEl) costEl.textContent = rec.cost_usd ? `${tr("参考 API:")} $${rec.cost_usd.toFixed(4)}` : "$0.00";
-  if (totalEl) totalEl.textContent = (rec.total || 0).toLocaleString() + " Tokens";
-  if (breakdownEl) {
-    breakdownEl.textContent = `${tr("输入")} ${(rec.input || 0).toLocaleString()} · ${tr("缓存")} ${(rec.cache_read || 0).toLocaleString()} · ${tr("输出")} ${(rec.output || 0).toLocaleString()}`;
+  if (costEl) {
+    const activeCode = selectedDisplayCurrency === "auto" ? "USD" : selectedDisplayCurrency;
+    const fxRates = currentTokenHistory?.fx_rates || null;
+    const formatted = rec.cost_usd
+      ? formatCurrencyValue(rec.cost_usd, activeCode, fxRates, { fine: true, summary: currentTokenHistory?.summary })
+      : formatCurrencyValue(0, activeCode, fxRates, { summary: currentTokenHistory?.summary });
+    const costStr = rec.cost_usd ? `${tr("参考 API:")} ${formatted.text}` : formatted.text;
+    setOdometerText(costEl, costStr, formatted.numeric, { animate });
   }
-  if (stepsEl) stepsEl.textContent = tr(`${rec.steps || 0} 轮交互`);
+  if (totalEl) {
+    const totalNum = Number(rec.total) || 0;
+    let tokUnit = "Tokens";
+    if (window.I18n?.isRu?.()) {
+      const m10 = Math.abs(totalNum) % 10;
+      const m100 = Math.abs(totalNum) % 100;
+      tokUnit = (m10 === 1 && m100 !== 11) ? "токен" : (m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14)) ? "токена" : "токенов";
+    } else if (window.I18n?.isEs?.()) {
+      tokUnit = totalNum === 1 ? "token" : "tokens";
+    } else if (window.I18n?.isDe?.()) {
+      tokUnit = totalNum === 1 ? "Token" : "Tokens";
+    } else if (window.I18n?.isFr?.()) {
+      tokUnit = totalNum <= 1 ? "token" : "tokens";
+    } else if (window.I18n?.isId?.()) {
+      tokUnit = "token";
+    } else if (window.I18n?.isTh?.()) {
+      tokUnit = "โทเค็น";
+    } else if (window.I18n?.isPtBR?.()) {
+      tokUnit = totalNum === 1 ? "token" : "tokens";
+    } else if (window.I18n?.isJa?.()) {
+      tokUnit = "トークン";
+    } else if (window.I18n?.isKo?.()) {
+      tokUnit = "토큰";
+    } else if (window.I18n?.isTr?.() || window.I18n?.isVi?.()) {
+      tokUnit = "Token";
+    }
+    setOdometerText(totalEl, `${totalNum.toLocaleString()} ${tokUnit}`, totalNum, { animate });
+  }
+  if (breakdownEl) {
+    breakdownEl.textContent = `${tr("输入")}\u00A0${(rec.input || 0).toLocaleString()} · ${tr("缓存")}\u00A0${(rec.cache_read || 0).toLocaleString()} · ${tr("输出")}\u00A0${(rec.output || 0).toLocaleString()}`;
+  }
+  if (stepsEl) {
+    setOdometerText(stepsEl, tr(`${rec.steps || 0} 轮交互`), Number(rec.steps) || 0, { animate });
+  }
 
   if (modelsContainer) {
     modelsContainer.innerHTML = "";

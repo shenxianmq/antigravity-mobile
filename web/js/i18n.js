@@ -1,5 +1,5 @@
 // Antigravity Mobile PWA - Native Internationalization (i18n) Engine
-// Follows Browser Language automatically: zh-Hant/TW/HK/MO -> zh-Hant, other zh* -> zh-CN, ja* -> ja, tr* -> tr, vi* -> vi, ko* -> ko, pt* -> pt-BR, ru* -> ru, es* -> es, de* -> de, all others -> en.
+// Follows Browser Language automatically: zh-Hant/TW/HK/MO -> zh-Hant, other zh* -> zh-CN, ja* -> ja, tr* -> tr, vi* -> vi, ko* -> ko, pt* -> pt-BR, ru* -> ru, es* -> es, de* -> de, fr* -> fr, id*/in* -> id, th* -> th, all others -> en.
 // Locale dictionaries & dynamic regex rules are split into lazy-loaded JSON packs under /i18n/<lang>.json
 // (embedded pre-compressed as .json.gz in Go) so browsers only download the active language pack.
 (function (root, factory) {
@@ -20,11 +20,14 @@
     root.isRu = root.I18n.isRu;
     root.isEs = root.I18n.isEs;
     root.isDe = root.I18n.isDe;
+    root.isFr = root.I18n.isFr;
+    root.isId = root.I18n.isId;
+    root.isTh = root.I18n.isTh;
     root.isChinese = root.I18n.isZh;
   }
 })(typeof window !== "undefined" ? window : this, function () {
   const STORAGE_KEY = "antigravity_language";
-  const PACK_VERSION = "3";
+  const PACK_VERSION = "9";
 
   const LOCALE_CONFIG = {
     "zh-CN": { manifest: "/manifest.json", cookie: "zh", hasPack: false },
@@ -37,7 +40,10 @@
     "pt-BR": { manifest: "/manifest-pt-br.json", cookie: "pt-BR", hasPack: true },
     ru: { manifest: "/manifest-ru.json", cookie: "ru", hasPack: true },
     es: { manifest: "/manifest-es.json", cookie: "es", hasPack: true },
-    de: { manifest: "/manifest-de.json", cookie: "de", hasPack: true }
+    de: { manifest: "/manifest-de.json", cookie: "de", hasPack: true },
+    fr: { manifest: "/manifest-fr.json", cookie: "fr", hasPack: true },
+    id: { manifest: "/manifest-id.json", cookie: "id", hasPack: true },
+    th: { manifest: "/manifest-th.json", cookie: "th", hasPack: true }
   };
 
   const DICTS = {
@@ -50,7 +56,10 @@
     "pt-BR": Object.create(null),
     ru: Object.create(null),
     es: Object.create(null),
-    de: Object.create(null)
+    de: Object.create(null),
+    fr: Object.create(null),
+    id: Object.create(null),
+    th: Object.create(null)
   };
 
   const DYNAMIC_RULES_BY_LANG = {
@@ -63,8 +72,50 @@
     "pt-BR": [],
     ru: [],
     es: [],
-    de: []
+    de: [],
+    fr: [],
+    id: [],
+    th: []
   };
+
+  // Partitioned rule subset that can match strings without CJK characters (e.g. MB/GB or alternations).
+  // Non-CJK strings test only this tiny list instead of scanning all 211+ CJK-anchored regex rules.
+  const DYNAMIC_NON_CJK_RULES_BY_LANG = {
+    en: [],
+    ja: [],
+    "zh-Hant": [],
+    tr: [],
+    vi: [],
+    ko: [],
+    "pt-BR": [],
+    ru: [],
+    es: [],
+    de: [],
+    fr: [],
+    id: [],
+    th: []
+  };
+
+  const DYNAMIC_CJK_RULES_BY_LANG = {
+    en: [],
+    ja: [],
+    "zh-Hant": [],
+    tr: [],
+    vi: [],
+    ko: [],
+    "pt-BR": [],
+    ru: [],
+    es: [],
+    de: [],
+    fr: [],
+    id: [],
+    th: []
+  };
+
+  const TRANSLATE_CACHE_MAX = 2048;
+  const TRANSLATE_CACHE_MAX_TEXT_LEN = 512;
+  const translateCache = new Map();
+  let translateCacheLang = "";
 
   const loadedPacks = new Set(["zh-CN"]);
   const pendingLoads = new Map();
@@ -75,6 +126,35 @@
   let currentPreference = "system";
   let activeLang = "en";
   let switchSeq = 0;
+
+  function clearTranslateCache() {
+    translateCache.clear();
+    translateCacheLang = "";
+  }
+
+  function canRuleMatchWithoutCjk(re) {
+    if (!re || typeof re.source !== "string") return true;
+    const src = re.source;
+    if (!CJK_CHAR_RE.test(src)) return true;
+    // Defensive: rules with top-level alternations or Unicode escapes may match non-CJK input.
+    if (src.includes("|") || /\\u[0-9a-f]{4}/i.test(src)) return true;
+    return false;
+  }
+
+  function partitionCompiledRules(compiled) {
+    const cjkRules = [];
+    const nonCjkRules = [];
+    for (let i = 0; i < compiled.length; i++) {
+      const rule = compiled[i];
+      const re = Array.isArray(rule) ? rule[0] : rule?.regex;
+      if (canRuleMatchWithoutCjk(re)) {
+        nonCjkRules.push(rule);
+      } else {
+        cjkRules.push(rule);
+      }
+    }
+    return { cjkRules, nonCjkRules };
+  }
 
   function packUrlForLang(lang) {
     return `/i18n/${encodeURIComponent(lang)}.json?v=${PACK_VERSION}`;
@@ -102,9 +182,14 @@
   function registerPack(lang, pack) {
     if (!lang || lang === "zh-CN" || !pack || typeof pack !== "object") return false;
     const dictObj = pack.dict && typeof pack.dict === "object" ? pack.dict : pack;
+    const compiled = compileRules(pack.rules);
+    const { cjkRules, nonCjkRules } = partitionCompiledRules(compiled);
     DICTS[lang] = dictObj;
-    DYNAMIC_RULES_BY_LANG[lang] = compileRules(pack.rules);
+    DYNAMIC_RULES_BY_LANG[lang] = compiled;
+    DYNAMIC_CJK_RULES_BY_LANG[lang] = cjkRules;
+    DYNAMIC_NON_CJK_RULES_BY_LANG[lang] = nonCjkRules;
     loadedPacks.add(lang);
+    clearTranslateCache();
     return true;
   }
 
@@ -213,6 +298,15 @@
     if (lower === "de" || lower.startsWith("de-")) {
       return "de";
     }
+    if (lower === "fr" || lower.startsWith("fr-")) {
+      return "fr";
+    }
+    if (lower === "id" || lower.startsWith("id-") || lower === "in" || lower.startsWith("in-")) {
+      return "id";
+    }
+    if (lower === "th" || lower.startsWith("th-")) {
+      return "th";
+    }
     if (lower === "en" || lower.startsWith("en-")) {
       return "en";
     }
@@ -220,7 +314,7 @@
   }
 
   // Browser language detection:
-  // zh-Hant/TW/HK/MO -> zh-Hant, other zh* -> zh-CN, ja* -> ja, tr* -> tr, vi* -> vi, ko* -> ko, pt* -> pt-BR, ru* -> ru, es* -> es, de* -> de, en* or any other language -> en.
+  // zh-Hant/TW/HK/MO -> zh-Hant, other zh* -> zh-CN, ja* -> ja, tr* -> tr, vi* -> vi, ko* -> ko, pt* -> pt-BR, ru* -> ru, es* -> es, de* -> de, fr* -> fr, id*/in* -> id, th* -> th, en* or any other language -> en.
   function detectSystemLanguage() {
     try {
       const navLangs = (typeof navigator !== "undefined" && navigator.languages && navigator.languages.length)
@@ -254,6 +348,9 @@
       if (activeLang === "ru") return "Только что";
       if (activeLang === "es") return "Ahora mismo";
       if (activeLang === "de") return "Gerade eben";
+      if (activeLang === "fr") return "À l'instant";
+      if (activeLang === "id") return "Baru saja";
+      if (activeLang === "th") return "เมื่อสักครู่";
       return "Just now";
     }
     if (diff < 3600) {
@@ -268,6 +365,9 @@
       if (activeLang === "ru") return `${m} мин назад`;
       if (activeLang === "es") return `hace ${m} min`;
       if (activeLang === "de") return `vor ${m} Min.`;
+      if (activeLang === "fr") return `il y a ${m} min`;
+      if (activeLang === "id") return `${m} mnt lalu`;
+      if (activeLang === "th") return `${m} นาทีที่แล้ว`;
       return `${m}m ago`;
     }
     if (diff < 86400) {
@@ -282,6 +382,9 @@
       if (activeLang === "ru") return `${h} ч назад`;
       if (activeLang === "es") return `hace ${h} h`;
       if (activeLang === "de") return `vor ${h} Std.`;
+      if (activeLang === "fr") return `il y a ${h} h`;
+      if (activeLang === "id") return `${h} jam lalu`;
+      if (activeLang === "th") return `${h} ชม.ที่แล้ว`;
       return `${h}h ago`;
     }
     if (diff < 604800) {
@@ -295,6 +398,9 @@
       if (activeLang === "ru") return `${d} дн назад`;
       if (activeLang === "es") return `hace ${d} d`;
       if (activeLang === "de") return `vor ${d} T.`;
+      if (activeLang === "fr") return `il y a ${d} j`;
+      if (activeLang === "id") return `${d} hari lalu`;
+      if (activeLang === "th") return `${d} วันที่แล้ว`;
       return `${d}d ago`;
     }
     const dt = new Date(dateStr);
@@ -322,6 +428,18 @@
     if (activeLang === "de") {
       const monthsDe = ["Jan", "Feb", "Mär", "Apr", "Mai", "Jun", "Jul", "Aug", "Sep", "Okt", "Nov", "Dez"];
       return `${dt.getDate()}. ${monthsDe[dt.getMonth()]}`;
+    }
+    if (activeLang === "fr") {
+      const monthsFr = ["janv.", "févr.", "mars", "avr.", "mai", "juin", "juil.", "août", "sept.", "oct.", "nov.", "déc."];
+      return `${dt.getDate()} ${monthsFr[dt.getMonth()]}`;
+    }
+    if (activeLang === "id") {
+      const monthsId = ["Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "Nov", "Des"];
+      return `${dt.getDate()} ${monthsId[dt.getMonth()]}`;
+    }
+    if (activeLang === "th") {
+      const monthsTh = ["ม.ค.", "ก.พ.", "มี.ค.", "เม.ย.", "พ.ค.", "มิ.ย.", "ก.ค.", "ส.ค.", "ก.ย.", "ต.ค.", "พ.ย.", "ธ.ค."];
+      return `${dt.getDate()} ${monthsTh[dt.getMonth()]}`;
     }
     if (activeLang === "tr") {
       const monthsTr = ["Oca", "Şub", "Mar", "Nis", "May", "Haz", "Tem", "Ağu", "Eyl", "Eki", "Kas", "Ara"];
@@ -379,7 +497,19 @@
     return activeLang === "de";
   }
 
-  function pick(zhHans, zhHant, en, ja, tr, vi, ko, ptBR, ru, es, de) {
+  function isFr() {
+    return activeLang === "fr";
+  }
+
+  function isId() {
+    return activeLang === "id";
+  }
+
+  function isTh() {
+    return activeLang === "th";
+  }
+
+  function pick(zhHans, zhHant, en, ja, tr, vi, ko, ptBR, ru, es, de, fr, id, th) {
     if (activeLang === "zh-Hant") return zhHant;
     if (activeLang === "zh-CN") return zhHans;
     if (activeLang === "ja") return ja;
@@ -390,19 +520,23 @@
     if (activeLang === "ru") return ru !== undefined ? ru : en;
     if (activeLang === "es") return es !== undefined ? es : en;
     if (activeLang === "de") return de !== undefined ? de : en;
+    if (activeLang === "fr") return fr !== undefined ? fr : en;
+    if (activeLang === "id") return id !== undefined ? id : en;
+    if (activeLang === "th") return th !== undefined ? th : en;
     return en;
   }
 
-  function applyDictAndRules(text, trimmed, dict, rules) {
+  function applyDictAndRules(text, trimmed, dict, rules, nonCjkRules, hasCjk) {
     if (dict && Object.prototype.hasOwnProperty.call(dict, text)) {
       return dict[text];
     }
     if (dict && Object.prototype.hasOwnProperty.call(dict, trimmed)) {
       return text.replace(trimmed, dict[trimmed]);
     }
-    if (rules) {
-      for (let i = 0; i < rules.length; i++) {
-        const rule = rules[i];
+    const candidateRules = hasCjk ? rules : nonCjkRules;
+    if (candidateRules && candidateRules.length > 0) {
+      for (let i = 0; i < candidateRules.length; i++) {
+        const rule = candidateRules[i];
         const re = Array.isArray(rule) ? rule[0] : rule?.regex;
         const repl = Array.isArray(rule) ? rule[1] : rule?.replace;
         if (re && re.test(trimmed)) {
@@ -415,27 +549,61 @@
 
   function translateText(text) {
     if (typeof text !== "string" || activeLang === "zh-CN") return text;
+    if (translateCacheLang !== activeLang) {
+      translateCache.clear();
+      translateCacheLang = activeLang;
+    }
+    const canCache = text.length <= TRANSLATE_CACHE_MAX_TEXT_LEN && loadedPacks.has(activeLang);
+    if (canCache && translateCache.has(text)) {
+      const cached = translateCache.get(text);
+      translateCache.delete(text);
+      translateCache.set(text, cached);
+      return cached;
+    }
+
     const trimmed = text.trim();
+    const hasCjk = trimmed.length > 0 && CJK_CHAR_RE.test(trimmed);
     const dict = DICTS[activeLang] || DICTS.en;
     const rules = DYNAMIC_RULES_BY_LANG[activeLang] || DYNAMIC_RULES_BY_LANG.en;
-    const hit = applyDictAndRules(text, trimmed, dict, rules);
-    if (hit !== null) {
-      return hit;
-    }
-    // English-first fallback: if a non-Chinese language (e.g. Japanese/Turkish) misses a key/pattern,
-    // fall back to English rather than leaking the Chinese source key.
-    // Traditional Chinese stays Chinese rather than leaking English on unmatched runtime strings.
-    if (activeLang !== "zh-Hant" && activeLang !== "en") {
-      if (loadedPacks.has("en")) {
-        const enFallback = applyDictAndRules(text, trimmed, DICTS.en, DYNAMIC_RULES_BY_LANG.en);
-        if (enFallback !== null) {
-          return enFallback;
+    const nonCjkRules = DYNAMIC_NON_CJK_RULES_BY_LANG[activeLang] || DYNAMIC_NON_CJK_RULES_BY_LANG.en;
+    let result = applyDictAndRules(text, trimmed, dict, rules, nonCjkRules, hasCjk);
+    let skipCacheWrite = false;
+
+    if (result === null) {
+      // English-first fallback: if a non-Chinese language (e.g. Japanese/Turkish) misses a key/pattern,
+      // fall back to English rather than leaking the Chinese source key.
+      // Traditional Chinese stays Chinese rather than leaking English on unmatched runtime strings.
+      if (activeLang !== "zh-Hant" && activeLang !== "en") {
+        if (loadedPacks.has("en")) {
+          const enFallback = applyDictAndRules(
+            text,
+            trimmed,
+            DICTS.en,
+            DYNAMIC_RULES_BY_LANG.en,
+            DYNAMIC_NON_CJK_RULES_BY_LANG.en,
+            hasCjk
+          );
+          if (enFallback !== null) {
+            result = enFallback;
+          }
+        } else if (loadedPacks.has(activeLang) && hasCjk) {
+          triggerEnFallbackLoad();
+          skipCacheWrite = true;
         }
-      } else if (loadedPacks.has(activeLang) && CJK_CHAR_RE.test(trimmed)) {
-        triggerEnFallbackLoad();
+      }
+      if (result === null) {
+        result = text;
       }
     }
-    return text;
+
+    if (canCache && !skipCacheWrite) {
+      if (translateCache.size >= TRANSLATE_CACHE_MAX) {
+        const oldestKey = translateCache.keys().next().value;
+        translateCache.delete(oldestKey);
+      }
+      translateCache.set(text, result);
+    }
+    return result;
   }
 
   function t(text, params) {
@@ -510,13 +678,13 @@
     return false;
   }
 
-  function translateTextNode(node, isSourceLang) {
+  function translateTextNode(node, isSourceLang, skipAncestorCheck = false) {
     if (!node || node.nodeType !== Node.TEXT_NODE) return;
     const val = node.nodeValue;
     if (!val || !val.trim()) return;
     const pTag = node.parentElement && node.parentElement.tagName ? node.parentElement.tagName.toLowerCase() : "";
     if (SKIP_TEXT_ONLY_TAGS.has(pTag)) return;
-    if (isInsideSkippedSubtree(node)) return;
+    if (!skipAncestorCheck && isInsideSkippedSubtree(node)) return;
     if (!node._i18nRawText || (node._i18nLastOut !== undefined && val !== node._i18nLastOut)) {
       node._i18nRawText = val;
     }
@@ -527,10 +695,13 @@
     }
   }
 
-  function translateElementAttrs(el, isSourceLang) {
+  const TRANSLATABLE_ATTRS = ["placeholder", "title", "aria-label"];
+
+  function translateElementAttrs(el, isSourceLang, skipAncestorCheck = false) {
     if (!el || el.nodeType !== Node.ELEMENT_NODE) return;
-    if (isInsideSkippedSubtree(el)) return;
-    ["placeholder", "title", "aria-label"].forEach((attr) => {
+    if (!skipAncestorCheck && isInsideSkippedSubtree(el)) return;
+    for (let i = 0; i < TRANSLATABLE_ATTRS.length; i++) {
+      const attr = TRANSLATABLE_ATTRS[i];
       const currentVal = el.getAttribute(attr);
       if (currentVal) {
         const rawKey = "_i18nRaw_" + attr;
@@ -544,7 +715,7 @@
           el.setAttribute(attr, next);
         }
       }
-    });
+    }
   }
 
   function translateDOM(root, force = false) {
@@ -588,7 +759,7 @@
         if (isInsideSkippedSubtree(el)) return;
         const key = el.getAttribute("data-i18n");
         if (key) {
-          if (!el._i18nRawText) el._i18nRawText = el.textContent;
+          if (!el._i18nRawText) el._i18nRawText = key;
           el.textContent = isSourceLang ? el._i18nRawText : (dict[key] || (activeLang === "zh-Hant" ? translateText(el._i18nRawText) : (enDict[key] || translateText(el._i18nRawText))));
         }
         const phKey = el.getAttribute("data-i18n-placeholder");
@@ -611,8 +782,10 @@
       // 2. Scan text nodes & common attributes
       const targetRoot = root === document ? document.body : root;
       if (!targetRoot || typeof document.createTreeWalker !== "function") return;
+      if (targetRoot === document.body && isSkippedElement(targetRoot)) return;
       if (targetRoot.nodeType === Node.ELEMENT_NODE) {
-        translateElementAttrs(targetRoot, isSourceLang);
+        // targetRoot was already verified outside skipped subtrees above.
+        translateElementAttrs(targetRoot, isSourceLang, true);
       }
 
       const walk = document.createTreeWalker(
@@ -628,12 +801,14 @@
         }
       );
 
+      // TreeWalker FILTER_REJECT guarantees no yielded node lies inside a skipped subtree,
+      // so skip redundant O(depth) ancestor selector checks per node.
       let node;
       while ((node = walk.nextNode())) {
         if (node.nodeType === Node.TEXT_NODE) {
-          translateTextNode(node, isSourceLang);
+          translateTextNode(node, isSourceLang, true);
         } else if (node.nodeType === Node.ELEMENT_NODE) {
-          translateElementAttrs(node, isSourceLang);
+          translateElementAttrs(node, isSourceLang, true);
         }
       }
     } finally {
@@ -704,9 +879,11 @@
     return detectSystemLanguage();
   }
 
-  function refreshUIForActiveLang() {
+  function refreshUIForActiveLang(opts) {
     if (typeof document === "undefined") return;
-    translateDOM(document, true);
+    if (!opts || !opts.skipDomIfDone || !initialDomPassDone) {
+      translateDOM(document, true);
+    }
     startDOMObserver();
 
     // Re-render live JS-driven views so dynamic templates update immediately on language switch
@@ -755,16 +932,18 @@
         try {
           if (typeof document !== "undefined") {
             const cookieVal = (LOCALE_CONFIG[currentPreference] && LOCALE_CONFIG[currentPreference].cookie) || "";
+            const secureAttr = typeof location !== "undefined" && location.protocol === "https:" ? "; Secure" : "";
             if (cookieVal) {
-              document.cookie = `mgy_lang=${cookieVal}; Path=/; Max-Age=31536000; SameSite=Lax`;
+              document.cookie = `mgy_lang=${cookieVal}; Path=/; Max-Age=31536000; SameSite=Lax${secureAttr}`;
             } else {
-              document.cookie = "mgy_lang=; Path=/; Max-Age=0; SameSite=Lax";
+              document.cookie = `mgy_lang=; Path=/; Max-Age=0; SameSite=Lax${secureAttr}`;
             }
           }
         } catch (_) {}
       }
     }
     activeLang = resolveActiveLanguage(currentPreference);
+    clearTranslateCache();
     const seq = ++switchSeq;
 
     if (typeof document !== "undefined") {
@@ -790,7 +969,7 @@
     });
   }
 
-  // Persists explicit language selection ("system" | "zh-CN" | "zh-Hant" | "en" | "ja" | "tr" | "vi" | "ko" | "pt-BR" | "ru" | "es" | "de") and re-renders the UI live.
+  // Persists explicit language selection ("system" | "zh-CN" | "zh-Hant" | "en" | "ja" | "tr" | "vi" | "ko" | "pt-BR" | "ru" | "es" | "de" | "fr" | "id" | "th") and re-renders the UI live.
   function setLanguage(pref, opts) {
     return applyLanguageState(pref, true, opts);
   }
@@ -811,6 +990,7 @@
     } catch (_) {}
     currentPreference = normalizePreference(saved);
     activeLang = resolveActiveLanguage(currentPreference);
+    clearTranslateCache();
 
     if (typeof document !== "undefined") {
       document.documentElement.lang = activeLang;
@@ -871,6 +1051,9 @@
     get dictRu() { return DICTS.ru; },
     get dictEs() { return DICTS.es; },
     get dictDe() { return DICTS.de; },
+    get dictFr() { return DICTS.fr; },
+    get dictId() { return DICTS.id; },
+    get dictTh() { return DICTS.th; },
     get dynamicRulesEn() { return DYNAMIC_RULES_BY_LANG.en; },
     get dynamicRulesJa() { return DYNAMIC_RULES_BY_LANG.ja; },
     get dynamicRulesZhHant() { return DYNAMIC_RULES_BY_LANG["zh-Hant"]; },
@@ -881,6 +1064,9 @@
     get dynamicRulesRu() { return DYNAMIC_RULES_BY_LANG.ru; },
     get dynamicRulesEs() { return DYNAMIC_RULES_BY_LANG.es; },
     get dynamicRulesDe() { return DYNAMIC_RULES_BY_LANG.de; },
+    get dynamicRulesFr() { return DYNAMIC_RULES_BY_LANG.fr; },
+    get dynamicRulesId() { return DYNAMIC_RULES_BY_LANG.id; },
+    get dynamicRulesTh() { return DYNAMIC_RULES_BY_LANG.th; },
     init,
     ready,
     loadLanguage: ensureLocaleLoaded,
@@ -905,7 +1091,11 @@
     isRu,
     isEs,
     isDe,
+    isFr,
+    isId,
+    isTh,
     translateDOM,
+    refreshUI: refreshUIForActiveLang,
     formatRelativeTime,
   };
 });

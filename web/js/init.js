@@ -50,8 +50,11 @@ function initApp() {
       const uri = btn.dataset.uri;
       const name = btn.dataset.name || "";
       if (uri) {
+        const cleanTarget = String(name || uri).split("?")[0].split("#")[0];
         if (typeof isWeChatChatArchiveName === "function" && isWeChatChatArchiveName(name) && typeof WeChatArchiveModal !== "undefined") {
           WeChatArchiveModal.open(uri, name);
+        } else if (/\.(md|markdown|rmd|rmarkdown|tex|latex|ipynb|html|htm|r|rprofile)$/i.test(cleanTarget) && typeof window.openMarkdownViewer === "function") {
+          window.openMarkdownViewer(uri, name || uri);
         } else if (/\.(mp4|mov|webm|mkv|m4v|avi|3gp)$/i.test(name) && typeof resolveMediaRawUrl === "function" && typeof window.openVideoPreviewModal === "function") {
           window.openVideoPreviewModal(resolveMediaRawUrl(uri), name);
         } else if (typeof resolveMediaRawUrl === "function") {
@@ -90,7 +93,37 @@ function initApp() {
       if (LocalQueueManager.isManagedQueueEnabled()) {
         LocalQueueManager.toggleQueueMode();
       }
+    } else if (action === "cancel-current-task") {
+      if (typeof cancelCurrentTask === "function") {
+        cancelCurrentTask();
+      }
+    } else if (action === "send-compact-command") {
+      if (typeof sendCompactCommand === "function") {
+        sendCompactCommand();
+      }
+    } else if (action === "trigger-new-session") {
+      document.getElementById("btn-new")?.click();
+    } else if (action === "copy-task-command") {
+      if (typeof copyTaskCommandEl === "function") {
+        copyTaskCommandEl(btn);
+      }
+    } else if (action === "send-task-to-background") {
+      e.stopPropagation();
+      const rawStep = btn.dataset.step;
+      const stepNum = rawStep !== undefined && rawStep !== "" ? Number(rawStep) : undefined;
+      window.Phase3?.sendTaskToBackground?.(stepNum);
+    } else if (action === "open-tools-board") {
+      e.stopPropagation();
+      window.Phase3?.openToolsBoard?.(btn.dataset.tab || "mcp");
+    } else if (action === "retry-load-conversations") {
+      if (typeof loadConversations === "function") {
+        loadConversations(false);
+      }
     }
+  });
+
+  document.getElementById("btn-settings-open-tools")?.addEventListener("click", () => {
+    window.Phase3?.openToolsBoard?.("mcp");
   });
 
   window.openVideoPreviewModal = function openVideoPreviewModal(url, title = "") {
@@ -221,9 +254,16 @@ function initApp() {
   };
 
   if ("serviceWorker" in navigator) {
-    navigator.serviceWorker.register("/sw.js").then((reg) => {
-      reg.update().catch(() => {});
-    }).catch(() => {});
+    const registerSw = () => {
+      navigator.serviceWorker.register("/sw.js").then((reg) => {
+        reg.update().catch(() => {});
+      }).catch(() => {});
+    };
+    if (document.readyState === "complete") {
+      registerSw();
+    } else {
+      window.addEventListener("load", registerSw, { once: true });
+    }
   }
 
   window.addEventListener("hashchange", renderRoute);
@@ -313,10 +353,48 @@ function initApp() {
       openNewSheet();
     });
   }
-  // Lightweight in-memory Web diagnostic ring buffer + one-tap field log export (Settings button & long-press)
+  // Persistent Web diagnostic ring buffer + crash archival + one-tap .md export (Settings button & long-press)
   if (!window.MgyDiagLogs) {
-    const MAX_WEB_DIAG_LOGS = 150;
+    const MAX_WEB_DIAG_LOGS = 200;
+    const STORAGE_PREV_LOGS_KEY = "mgy_diag_prev_session_logs_v1";
+    const STORAGE_CUR_LOGS_KEY = "mgy_diag_cur_session_logs_v1";
+    const STORAGE_REPORTS_KEY = "mgy_diag_local_reports_v1";
+    const STORAGE_PENDING_KEY = "mgy_diag_pending_reports_v1";
     const webLogRing = [];
+    const readJsonStorage = (key, fallback) => {
+      try {
+        const raw = localStorage.getItem(key);
+        if (!raw) return fallback;
+        const parsed = JSON.parse(raw);
+        return parsed ?? fallback;
+      } catch (_) {
+        return fallback;
+      }
+    };
+    const writeJsonStorage = (key, value) => {
+      try {
+        localStorage.setItem(key, JSON.stringify(value));
+      } catch (_) {}
+    };
+    const prevSessionLogs = (() => {
+      const prevCur = readJsonStorage(STORAGE_CUR_LOGS_KEY, []);
+      if (Array.isArray(prevCur) && prevCur.length > 0) {
+        const trimmed = prevCur.slice(-60);
+        writeJsonStorage(STORAGE_PREV_LOGS_KEY, trimmed);
+        writeJsonStorage(STORAGE_CUR_LOGS_KEY, []);
+        return trimmed;
+      }
+      const savedPrev = readJsonStorage(STORAGE_PREV_LOGS_KEY, []);
+      return Array.isArray(savedPrev) ? savedPrev.slice(-60) : [];
+    })();
+    let persistLogTimer = null;
+    const schedulePersistCurLogs = () => {
+      if (persistLogTimer) return;
+      persistLogTimer = setTimeout(() => {
+        persistLogTimer = null;
+        writeJsonStorage(STORAGE_CUR_LOGS_KEY, webLogRing.slice(-80));
+      }, 1000);
+    };
     const sanitizeDiag = (raw) => String(raw || "")
       .replace(/\b(?:agy|multigravity):\/\/pair\?[^\s"']+/gi, "<redacted-pair-uri>")
       .replace(/([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^/\s@:]+:[^/\s@]+@)/g, "$1<redacted>@")
@@ -350,13 +428,80 @@ function initApp() {
       const line = `${ts} [${level}][${tag}] ${sanitizeDiag(msg).replace(/\s+/g, " ").slice(0, 400)}`;
       if (webLogRing.length >= MAX_WEB_DIAG_LOGS) webLogRing.shift();
       webLogRing.push(line);
+      schedulePersistCurLogs();
     };
+
+    let flushingPendingWebReports = false;
+    const flushPendingWebReports = async () => {
+      if (flushingPendingWebReports) return;
+      const pending = readJsonStorage(STORAGE_PENDING_KEY, []);
+      if (!Array.isArray(pending) || pending.length === 0) return;
+      flushingPendingWebReports = true;
+      try {
+        const batch = pending.slice(0, 5);
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 5000);
+        try {
+          const resp = await fetch("/gateway/diagnostics/client-reports", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ reports: batch }),
+            cache: "no-store",
+            signal: ctrl.signal,
+            _mgySkipGlobal401: true
+          });
+          if (resp.ok) {
+            const sentIds = new Set(batch.map((r) => r.id));
+            const remaining = pending.filter((r) => !sentIds.has(r.id));
+            writeJsonStorage(STORAGE_PENDING_KEY, remaining);
+          }
+        } finally {
+          clearTimeout(timer);
+        }
+      } catch (_) {
+      } finally {
+        flushingPendingWebReports = false;
+      }
+    };
+
+    const recordWebCrashReport = (kind, title, summary) => {
+      const id = `web-${kind}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+      const report = {
+        id,
+        created_at: new Date().toISOString(),
+        platform: "Web",
+        os_version: navigator.platform || "unknown",
+        device: sanitizeDiag(navigator.userAgent).slice(0, 80),
+        app_version: "Web PWA",
+        kind,
+        title: sanitizeDiag(title).slice(0, 160),
+        screen: location.pathname || "/",
+        main_thread: true,
+        summary: sanitizeDiag(summary).slice(0, 8000),
+        recent_logs: webLogRing.slice(-40)
+      };
+      const existing = readJsonStorage(STORAGE_REPORTS_KEY, []);
+      const nextReports = [report, ...(Array.isArray(existing) ? existing : [])].slice(0, 8);
+      writeJsonStorage(STORAGE_REPORTS_KEY, nextReports);
+      const pending = readJsonStorage(STORAGE_PENDING_KEY, []);
+      const nextPending = [report, ...(Array.isArray(pending) ? pending : [])].slice(0, 8);
+      writeJsonStorage(STORAGE_PENDING_KEY, nextPending);
+      flushPendingWebReports().catch(() => {});
+    };
+
     window.addEventListener("error", (ev) => {
-      pushWebLog("ERROR", "WindowError", `${ev.message || "error"} @ ${ev.filename || ""}:${ev.lineno || 0}`);
+      const detail = `${ev.message || "error"} @ ${ev.filename || ""}:${ev.lineno || 0}:${ev.colno || 0}`;
+      const stack = ev.error?.stack ? `\n${ev.error.stack}` : "";
+      pushWebLog("ERROR", "WindowError", detail);
+      recordWebCrashReport("error", detail, `${detail}${stack}`);
     });
     window.addEventListener("unhandledrejection", (ev) => {
       const reason = ev.reason?.stack || ev.reason?.message || String(ev.reason || "rejection");
       pushWebLog("ERROR", "UnhandledRejection", reason);
+      recordWebCrashReport("rejection", String(ev.reason?.message || reason).slice(0, 140), reason);
+    });
+    window.addEventListener("pagehide", () => {
+      writeJsonStorage(STORAGE_CUR_LOGS_KEY, webLogRing.slice(-80));
     });
     const origConsoleError = console.error;
     console.error = function (...args) {
@@ -366,14 +511,16 @@ function initApp() {
       return origConsoleError.apply(this, args);
     };
     pushWebLog("INFO", "Lifecycle", `web init ua=${navigator.userAgent}`);
+    setTimeout(() => { flushPendingWebReports().catch(() => {}); }, 2500);
 
     const buildFieldLogsBundle = async () => {
+      await flushPendingWebReports();
       let gwData = null;
       let gwErr = "";
       const ctrl = new AbortController();
-      const timer = setTimeout(() => ctrl.abort(), 3000);
+      const timer = setTimeout(() => ctrl.abort(), 4000);
       try {
-        const resp = await fetch("/gateway/diagnostics/logs?lines=120", {
+        const resp = await fetch("/gateway/diagnostics/logs?lines=120&reports=10", {
           cache: "no-store",
           signal: ctrl.signal,
           _mgySkipGlobal401: true
@@ -388,66 +535,147 @@ function initApp() {
       } finally {
         clearTimeout(timer);
       }
-      const clientLines = webLogRing.slice(-100);
+
+      const clientLines = webLogRing.slice(-120);
       const safeGwLines = Array.isArray(gwData?.lines) ? gwData.lines.map((l) => sanitizeDiag(l)) : [];
       const safeGwReason = gwData?.upstream_reason ? sanitizeDiag(gwData.upstream_reason) : "";
       const safeGwErr = sanitizeDiag(gwErr || "unreachable");
-      const text = [
-        "=== Multigravity Field Diagnostic Logs ===",
-        `Time: ${new Date().toISOString()}`,
-        `Platform: Web (${navigator.platform || "unknown"})`,
-        `UserAgent: ${navigator.userAgent}`,
-        `URL: ${location.origin}${location.pathname}`,
-        gwData
-          ? `Gateway: v${gwData.gateway_version || "?"} (${gwData.os || "?"}/${gwData.arch || "?"}) | uptime=${gwData.uptime_sec || 0}s | upstream=${gwData.upstream_connected ? "connected" : "disconnected"}${safeGwReason ? ` (${safeGwReason})` : ""}`
-          : `Gateway: unavailable (${safeGwErr})`,
-        "",
-        `[Client Recent Logs (${clientLines.length})]`,
-        ...(clientLines.length ? clientLines : ["(empty)"]),
-        "",
-        `[Gateway Recent Logs (${safeGwLines.length}/${gwData?.total_buffered || 0})]`,
-        ...(gwData ? (safeGwLines.length ? safeGwLines : ["(empty)"]) : [`(unavailable: ${safeGwErr})`])
-      ].join("\n");
-      return { text, hasGatewayLogs: safeGwLines.length > 0 };
-    };
+      const localReports = readJsonStorage(STORAGE_REPORTS_KEY, []);
+      const safeLocalReports = Array.isArray(localReports) ? localReports : [];
+      const localIds = new Set(safeLocalReports.map((r) => r.id));
+      const remoteReports = Array.isArray(gwData?.client_reports)
+        ? gwData.client_reports.filter((r) => r && !localIds.has(r.id))
+        : [];
+      const fileLines = [...prevSessionLogs, ...clientLines].filter(
+        (l) => l.includes("[File]") || l.includes("[Attachment]") || l.includes("/api/v1/files/") || l.includes("/api/v1/attachments")
+      );
+      const gwSummary = gwData
+        ? `v${gwData.gateway_version || "?"} (${gwData.os || "?"}/${gwData.arch || "?"}) · uptime=${gwData.uptime_sec || 0}s · upstream=${gwData.upstream_connected ? "connected" : "disconnected"}${safeGwReason ? ` (${safeGwReason})` : ""}`
+        : `unavailable (${safeGwErr})`;
 
-    const execCopyFallback = (text) => {
-      try {
-        const ta = document.createElement("textarea");
-        ta.value = text;
-        ta.setAttribute("readonly", "");
-        ta.style.position = "fixed";
-        ta.style.opacity = "0";
-        document.body.appendChild(ta);
-        ta.focus();
-        ta.select();
-        const ok = document.execCommand("copy");
-        document.body.removeChild(ta);
-        return Boolean(ok);
-      } catch (_) {
-        return false;
+      const out = [
+        "# Multigravity 现场诊断报告",
+        "",
+        "> 已自动脱敏 Token、Cookie、配对链接、私钥与邮箱，可直接转发排障。",
+        "",
+        "## 环境与链路概览",
+        "",
+        "| 项目 | 值 |",
+        "| --- | --- |",
+        `| 导出时间 | \`${new Date().toISOString()}\` |`,
+        `| 平台 | \`Web (${navigator.platform || "unknown"})\` |`,
+        `| UserAgent | \`${sanitizeDiag(navigator.userAgent).replace(/\|/g, "\\|")}\` |`,
+        `| 页面地址 | \`${sanitizeDiag(location.origin + location.pathname)}\` |`,
+        `| 电脑端网关 | \`${gwSummary.replace(/\|/g, "\\|")}\` |`,
+        ""
+      ];
+
+      out.push(`## 本机异常与未捕获错误（${safeLocalReports.length} 条）`, "");
+      if (!safeLocalReports.length) {
+        out.push("_本机近期无未捕获错误记录。_", "");
+      } else {
+        safeLocalReports.slice(0, 8).forEach((rep, idx) => {
+          out.push(`### ${idx + 1}. [${rep.kind || "error"}] ${sanitizeDiag(rep.title || rep.kind || "error")}`, "");
+          out.push(`- 时间：\`${rep.created_at || "-"}\` | 页面：\`${rep.screen || "-"}\` | ID：\`${rep.id || "-"}\``, "");
+          out.push("```text", sanitizeDiag(rep.summary || ""), "```", "");
+        });
       }
+
+      if (remoteReports.length) {
+        out.push(`## 网关留存的其他端近期崩溃记录（${remoteReports.length} 条）`, "");
+        remoteReports.slice(0, 8).forEach((rep, idx) => {
+          const mtLabel = rep.main_thread === true ? "主线程" : (rep.main_thread === false ? "后台线程" : "未知线程");
+          out.push(`### ${idx + 1}. [${rep.platform || "?"}/${rep.kind || "crash"}] ${sanitizeDiag(rep.title || rep.kind || "crash")}`, "");
+          out.push(`- 时间：\`${rep.created_at || rep.received_at || "-"}\` | 设备：\`${rep.device || "-"}\` | 系统：\`${rep.os_version || "-"}\` | 线程：\`${mtLabel}\` | 页面：\`${rep.screen || "-"}\``, "");
+          out.push("```text", sanitizeDiag(rep.summary || ""), "```");
+          if (Array.isArray(rep.recent_logs) && rep.recent_logs.length) {
+            out.push("```text", ...rep.recent_logs.map((l) => sanitizeDiag(l)), "```");
+          }
+          out.push("");
+        });
+      }
+
+      out.push(`## 文件传输与文档加载记录（${fileLines.length} 条）`, "");
+      if (!fileLines.length) {
+        out.push("_近期无文件传输异常或慢请求记录。_", "");
+      } else {
+        out.push("```text", ...fileLines.slice(-50), "```", "");
+      }
+
+      out.push(`## 客户端近期日志（当前会话 · ${clientLines.length} 条）`, "");
+      if (!clientLines.length) {
+        out.push("_(empty)_", "");
+      } else {
+        out.push("```text", ...clientLines, "```", "");
+      }
+
+      if (prevSessionLogs.length) {
+        out.push(`## 上次会话尾部日志（${prevSessionLogs.length} 条）`, "");
+        out.push("```text", ...prevSessionLogs, "```", "");
+      }
+
+      if (gwData) {
+        out.push(`## 电脑端网关近期日志（${safeGwLines.length}/${gwData.total_buffered || 0} 条）`, "");
+        if (!safeGwLines.length) {
+          out.push("_(empty)_", "");
+        } else {
+          out.push("```text", ...safeGwLines, "```", "");
+        }
+      } else {
+        out.push("## 电脑端网关近期日志", "", `_拉取失败：${safeGwErr}_`, "");
+      }
+
+      const d = new Date();
+      const pad2 = (n) => String(n).padStart(2, "0");
+      const stamp = `${d.getFullYear()}${pad2(d.getMonth() + 1)}${pad2(d.getDate())}-${pad2(d.getHours())}${pad2(d.getMinutes())}${pad2(d.getSeconds())}`;
+      return {
+        text: out.join("\n"),
+        fileName: `multigravity-diag-${stamp}.md`,
+        hasGatewayLogs: safeGwLines.length > 0,
+        hasCrashReports: safeLocalReports.length > 0 || remoteReports.length > 0
+      };
     };
 
-    const downloadLogsTxt = (text) => {
+    const downloadLogsMd = (text, fileName) => {
       try {
-        const ts = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
-        const blob = new Blob([text], { type: "text/plain;charset=utf-8" });
+        const name = fileName || `multigravity-diag-${Date.now()}.md`;
+        const blob = new Blob([text], { type: "text/markdown;charset=utf-8" });
         const url = URL.createObjectURL(blob);
         const a = document.createElement("a");
         a.href = url;
-        a.download = `multigravity-diagnostics-${ts}.txt`;
+        a.download = name;
         document.body.appendChild(a);
         a.click();
         a.remove();
-        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        setTimeout(() => URL.revokeObjectURL(url), 1500);
         return true;
       } catch (_) {
         return false;
       }
     };
 
-    const openFieldLogsDialog = (text, hasGatewayLogs) => {
+    const shareOrDownloadLogsMd = async (text, fileName) => {
+      const name = fileName || `multigravity-diag-${Date.now()}.md`;
+      try {
+        if (typeof File === "function" && navigator.share && navigator.canShare) {
+          const mdFile = new File([text], name, { type: "text/markdown" });
+          if (navigator.canShare({ files: [mdFile] })) {
+            await navigator.share({
+              files: [mdFile],
+              title: "Multigravity Diagnostic Report"
+            });
+            return "shared";
+          }
+        }
+      } catch (err) {
+        if (err && err.name === "AbortError") {
+          return "cancelled";
+        }
+      }
+      return downloadLogsMd(text, name) ? "downloaded" : "failed";
+    };
+
+    const openFieldLogsDialog = (text, fileName, hasGatewayLogs) => {
       const tr = (s) => (typeof t === "function" ? t(s) : s);
       const dlg = document.getElementById("dialog-field-logs");
       const ta = document.getElementById("field-logs-textarea");
@@ -459,8 +687,8 @@ function initApp() {
       if (closeBtn) closeBtn.onclick = () => dlg.close();
       if (dlBtn) {
         dlBtn.onclick = () => {
-          if (downloadLogsTxt(text) && typeof showToast === "function") {
-            showToast(tr("已下载诊断日志"), 2200);
+          if (downloadLogsMd(text, fileName) && typeof showToast === "function") {
+            showToast(tr("已导出诊断报告 (.md)"), 2200);
           }
         };
       }
@@ -494,58 +722,37 @@ function initApp() {
       return true;
     };
 
-    let copyingFieldLogs = false;
+    let exportingFieldLogs = false;
+    const exportFieldLogs = async () => {
+      if (exportingFieldLogs) return;
+      exportingFieldLogs = true;
+      const tr = (s) => (typeof t === "function" ? t(s) : s);
+      if (typeof showToast === "function") {
+        showToast(tr("正在生成诊断报告..."), 4000);
+      }
+      try {
+        const bundle = await buildFieldLogsBundle();
+        const outcome = await shareOrDownloadLogsMd(bundle.text, bundle.fileName);
+        if (outcome === "shared" || outcome === "downloaded") {
+          if (typeof showToast === "function") {
+            showToast(tr("已导出诊断报告 (.md)"), 2200);
+          }
+        } else if (outcome === "failed") {
+          if (!openFieldLogsDialog(bundle.text, bundle.fileName, bundle.hasGatewayLogs)) {
+            if (typeof showToast === "function") showToast(tr("复制现场日志失败"), 2200);
+          }
+        }
+      } finally {
+        exportingFieldLogs = false;
+      }
+    };
+
     window.MgyDiagLogs = {
       record: pushWebLog,
       sanitize: sanitizeDiag,
-      recent: (n = 100) => webLogRing.slice(-n),
-      async copyFieldLogs() {
-        if (copyingFieldLogs) return;
-        copyingFieldLogs = true;
-        const tr = (s) => (typeof t === "function" ? t(s) : s);
-        try {
-          // Kick off bundle fetch immediately; on Safari/WebKit, register ClipboardItem Promise
-          // synchronously before awaiting network I/O so transient user activation does not expire.
-          const bundlePromise = buildFieldLogsBundle();
-          let copied = false;
-          if (
-            typeof ClipboardItem === "function" &&
-            navigator.clipboard &&
-            typeof navigator.clipboard.write === "function" &&
-            window.isSecureContext
-          ) {
-            try {
-              const item = new ClipboardItem({
-                "text/plain": bundlePromise.then((b) => new Blob([b.text], { type: "text/plain" }))
-              });
-              await navigator.clipboard.write([item]);
-              copied = true;
-            } catch (_) {}
-          }
-          const bundle = await bundlePromise;
-          if (!copied && navigator.clipboard && typeof navigator.clipboard.writeText === "function" && window.isSecureContext) {
-            try {
-              await navigator.clipboard.writeText(bundle.text);
-              copied = true;
-            } catch (_) {}
-          }
-          if (!copied) {
-            copied = execCopyFallback(bundle.text);
-          }
-          if (copied) {
-            const msg = bundle.hasGatewayLogs ? tr("已复制现场日志（含网关日志）") : tr("已复制现场日志");
-            if (typeof showToast === "function") showToast(msg, 2200);
-          } else if (!openFieldLogsDialog(bundle.text, bundle.hasGatewayLogs)) {
-            if (downloadLogsTxt(bundle.text)) {
-              if (typeof showToast === "function") showToast(tr("已下载诊断日志"), 2200);
-            } else if (typeof showToast === "function") {
-              showToast(tr("复制现场日志失败"), 2200);
-            }
-          }
-        } finally {
-          copyingFieldLogs = false;
-        }
-      }
+      recent: (n = 120) => webLogRing.slice(-n),
+      exportFieldLogs,
+      copyFieldLogs: exportFieldLogs
     };
   }
 
@@ -635,9 +842,13 @@ function initApp() {
     if (!el || typeof PersistentStepsCache === "undefined") return;
     const days = PersistentStepsCache.getRetentionDays();
     const mb = PersistentStepsCache.getMediaMaxMB();
-    const sizeLabel = mb >= 1024 ? `${(mb / 1024).toFixed(mb % 1024 === 0 ? 0 : 1)} GB` : `${mb} MB`;
+    const gbUnit = window.I18n?.isRu?.() ? "ГБ" : (window.I18n?.isFr?.() ? "Go" : "GB");
+    const mbUnit = window.I18n?.isRu?.() ? "МБ" : (window.I18n?.isFr?.() ? "Mo" : "MB");
+    const gbNum = (mb / 1024).toFixed(mb % 1024 === 0 ? 0 : 1);
+    const fmtGb = (window.I18n?.isRu?.() || window.I18n?.isEs?.() || window.I18n?.isDe?.() || window.I18n?.isFr?.() || window.I18n?.isId?.()) ? gbNum.replace(".", ",") : gbNum;
+    const sizeLabel = mb >= 1024 ? `${fmtGb} ${gbUnit}` : `${mb} ${mbUnit}`;
     const dayUnit = window.I18n?.pick
-      ? window.I18n.pick(`${days} 天`, `${days} 天`, `${days}d`, `${days}日`, `${days} gün`, `${days} ngày`, `${days}일`, `${days}d`)
+      ? window.I18n.pick(`${days} 天`, `${days} 天`, `${days}d`, `${days}日`, `${days} gün`, `${days} ngày`, `${days}일`, `${days}d`, `${days} дн.`, `${days} d`, `${days} T.`, `${days} j`, `${days} hari`, `${days} วัน`)
       : `${days} 天`;
     el.textContent = `${dayUnit} · ${sizeLabel}`;
   };
@@ -672,13 +883,85 @@ function initApp() {
     if (e.target === sheetPairing) closePairingSheet();
   });
 
-  if (typeof initPairingScan === "function") initPairingScan();
+  if (typeof initPairingScan === "function") {
+    initPairingScan();
+  } else {
+    document.getElementById("btn-pairing-scan")?.addEventListener("click", async () => {
+      if (await window.ensureLazyFeature?.("scan")) {
+        if (typeof startPairingScan === "function") startPairingScan();
+      }
+    }, { once: true });
+  }
   initContentSearch();
   initMessageActions();
   initSlashCommands();
-  if (typeof initWorkflowTemplates === "function") initWorkflowTemplates();
-  initChangesSheet();
-  initGitSheet();
+  if (typeof initWorkflowTemplates === "function") {
+    initWorkflowTemplates();
+  } else {
+    const wfBtn = document.getElementById("btn-workflow-templates");
+    if (wfBtn) {
+      let wfBootstrapping = false;
+      const onFirstWfInteract = async (ev) => {
+        if (typeof openWorkflowSheet === "function") return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        if (wfBootstrapping) return;
+        wfBootstrapping = true;
+        try {
+          if (await window.ensureLazyFeature?.("workflows")) {
+            if (ev.type === "contextmenu" && typeof openWebWorkflowPicker === "function") {
+              openWebWorkflowPicker(wfBtn, { interactiveTapMode: true });
+            } else if (typeof openWorkflowSheet === "function") {
+              openWorkflowSheet(false);
+            }
+          }
+        } finally {
+          wfBootstrapping = false;
+        }
+      };
+      wfBtn.addEventListener("click", onFirstWfInteract, { once: true });
+      wfBtn.addEventListener("contextmenu", onFirstWfInteract, { once: true });
+    }
+  }
+  if (typeof initChangesSheet === "function") {
+    initChangesSheet();
+  } else {
+    document.getElementById("btn-changes")?.addEventListener("click", async () => {
+      if (await window.ensureLazyFeature?.("changes")) {
+        if (typeof openChangesSheet === "function") openChangesSheet();
+      }
+    }, { once: true });
+  }
+  if (typeof initGitSheet === "function") {
+    initGitSheet();
+  } else {
+    document.getElementById("btn-commit-push")?.addEventListener("click", async () => {
+      if (await window.ensureLazyFeature?.("git")) {
+        if (typeof openGitSheet === "function") openGitSheet();
+      }
+    }, { once: true });
+  }
+  // Lazy-load Hub & Paired Devices modal on first click
+  if (!window.MgyHubDevices) {
+    document.getElementById("nav-brand-header")?.addEventListener("click", async () => {
+      if (window.MgyHubDevices) return;
+      if (await window.ensureLazyFeature?.("hub_devices")) {
+        window.MgyHubDevices?.openHostsAndHubModal?.();
+      }
+    }, { once: true });
+    document.getElementById("btn-open-paired-devices")?.addEventListener("click", async () => {
+      if (window.MgyHubDevices) return;
+      if (await window.ensureLazyFeature?.("hub_devices")) {
+        window.MgyHubDevices?.openPairedDevicesModal?.();
+      }
+    }, { once: true });
+    document.getElementById("btn-open-hub-hosts")?.addEventListener("click", async () => {
+      if (window.MgyHubDevices) return;
+      if (await window.ensureLazyFeature?.("hub_devices")) {
+        window.MgyHubDevices?.openHostsAndHubModal?.();
+      }
+    }, { once: true });
+  }
   initModelSettings();
   initSubagents();
   initBottomStackObserver();
@@ -770,20 +1053,23 @@ function initApp() {
 
   // Font Size Scale in Settings (Antigravity 2.31+)
   const fontSelect = document.getElementById("settings-font-size-scale");
-  const savedFontScale = localStorage.getItem("antigravity_font_scale") || "default";
-  if (savedFontScale === "compact") {
-    document.body.classList.add("font-compact");
-  } else if (savedFontScale === "comfortable") {
-    document.body.classList.add("font-comfortable");
-  }
+  const applyFontScaleClass = (scale) => {
+    document.body.classList.remove("font-compact", "font-comfortable", "font-large");
+    if (scale === "compact") document.body.classList.add("font-compact");
+    else if (scale === "comfortable") document.body.classList.add("font-comfortable");
+    else if (scale === "large") document.body.classList.add("font-large");
+  };
+  const rawSavedFontScale = localStorage.getItem("antigravity_font_scale") || "default";
+  const savedFontScale = ["compact", "default", "comfortable", "large"].includes(rawSavedFontScale)
+    ? rawSavedFontScale
+    : "default";
+  applyFontScaleClass(savedFontScale);
   if (fontSelect) {
     fontSelect.value = savedFontScale;
     fontSelect.addEventListener("change", (e) => {
       const val = e.target.value;
       localStorage.setItem("antigravity_font_scale", val);
-      document.body.classList.remove("font-compact", "font-comfortable");
-      if (val === "compact") document.body.classList.add("font-compact");
-      if (val === "comfortable") document.body.classList.add("font-comfortable");
+      applyFontScaleClass(val);
     });
   }
 
@@ -810,12 +1096,21 @@ function initApp() {
     const savedDl = savedDlRaw === null ? 0 : Number(savedDlRaw);
     syncFileLimitsSelects(savedPrev, savedDl);
   } catch (_) {}
-  fetch("/gateway/file-limits", { credentials: "same-origin" })
-    .then((r) => (r.ok ? r.json() : null))
-    .then((d) => {
-      if (d && typeof d === "object") syncFileLimitsSelects(d.maxPreviewMB, d.maxDownloadMB);
-    })
-    .catch(() => {});
+  (async () => {
+    try {
+      const boot = typeof window.fetchGatewayBootstrap === "function" ? await window.fetchGatewayBootstrap(false) : null;
+      if (boot && boot.fileLimits && typeof boot.fileLimits === "object") {
+        syncFileLimitsSelects(boot.fileLimits.maxPreviewMB, boot.fileLimits.maxDownloadMB);
+        return;
+      }
+    } catch (_) {}
+    fetch("/gateway/file-limits", { credentials: "same-origin" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (d && typeof d === "object") syncFileLimitsSelects(d.maxPreviewMB, d.maxDownloadMB);
+      })
+      .catch(() => {});
+  })();
   if (maxPreviewSelect) {
     maxPreviewSelect.addEventListener("change", (e) => {
       const v = Number(e.target.value) || 20;
@@ -949,8 +1244,8 @@ function initApp() {
 
   const syncWorkbenchUI = () => {
     const tr = (s) => (typeof t === "function" ? t(s) : s);
-    const pick4 = (zhHans, zhHant, en, ja, trL, vi, ko, ptBR) => window.I18n?.pick
-      ? window.I18n.pick(zhHans, zhHant, en, ja, trL, vi, ko, ptBR)
+    const pick4 = (zhHans, zhHant, en, ja, trL, vi, ko, ptBR, ru, es, de, fr, id, th) => window.I18n?.pick
+      ? window.I18n.pick(zhHans, zhHant, en, ja, trL, vi, ko, ptBR, ru, es, de, fr, id, th)
       : zhHans;
     const fc = window.WorkbenchPrefs.folderCollapse();
     const fo = window.WorkbenchPrefs.filterOverflow();
@@ -965,7 +1260,7 @@ function initApp() {
       const cnt = [fc, fo, fl].filter(Boolean).length;
       if (cnt === 0) wbSummaryEl.textContent = tr("已关闭");
       else if (cnt === 3) wbSummaryEl.textContent = tr("已开启");
-      else wbSummaryEl.textContent = pick4(`已开 ${cnt}/3`, `已開 ${cnt}/3`, `${cnt}/3 On`, `${cnt}/3 オン`, `${cnt}/3 Açık`, `Bật ${cnt}/3`, `${cnt}/3 켜짐`, `${cnt}/3 ativos`);
+      else wbSummaryEl.textContent = pick4(`已开 ${cnt}/3`, `已開 ${cnt}/3`, `${cnt}/3 On`, `${cnt}/3 オン`, `${cnt}/3 Açık`, `Bật ${cnt}/3`, `${cnt}/3 켜짐`, `${cnt}/3 ativos`, `Вкл. ${cnt}/3`, `${cnt}/3 activos`, `${cnt}/3 aktiv`, `${cnt}/3 actifs`, `${cnt}/3 aktif`, `เปิด ${cnt}/3`);
     }
   };
 
@@ -984,9 +1279,9 @@ function initApp() {
 
   const syncCompactUI = () => {
     const tr = (s) => (typeof t === "function" ? t(s) : s);
-    const pick4 = (zhHans, zhHant, en, ja, trL, vi, ko, ptBR, ru, es, de) => window.I18n?.pick
-      ? window.I18n.pick(zhHans, zhHant, en, ja, trL, vi, ko, ptBR, ru, es, de)
-      : (window.I18n?.isZhHant?.() ? zhHant : (window.I18n?.isZhHans?.() ? zhHans : (window.I18n?.isJa?.() ? ja : (window.I18n?.isTr?.() ? (trL || en) : (window.I18n?.isVi?.() ? (vi || en) : (window.I18n?.isKo?.() ? (ko || en) : (window.I18n?.isPtBR?.() ? (ptBR || en) : (window.I18n?.isRu?.() ? (ru || en) : (window.I18n?.isEs?.() ? (es || en) : (window.I18n?.isDe?.() ? (de || en) : en))))))))));
+    const pick4 = (zhHans, zhHant, en, ja, trL, vi, ko, ptBR, ru, es, de, fr, id, th) => window.I18n?.pick
+      ? window.I18n.pick(zhHans, zhHant, en, ja, trL, vi, ko, ptBR, ru, es, de, fr, id, th)
+      : (window.I18n?.isZhHant?.() ? zhHant : (window.I18n?.isZhHans?.() ? zhHans : (window.I18n?.isJa?.() ? ja : (window.I18n?.isTr?.() ? (trL || en) : (window.I18n?.isVi?.() ? (vi || en) : (window.I18n?.isKo?.() ? (ko || en) : (window.I18n?.isPtBR?.() ? (ptBR || en) : (window.I18n?.isRu?.() ? (ru || en) : (window.I18n?.isEs?.() ? (es || en) : (window.I18n?.isDe?.() ? (de || en) : (window.I18n?.isFr?.() ? (fr || en) : (window.I18n?.isId?.() ? (id || en) : (window.I18n?.isTh?.() ? (th || en) : en)))))))))))));
     const showTools = window.CompactModePrefs.showToolDetails();
     const showTasks = window.CompactModePrefs.showRunningTasksExpanded();
     const showAlwaysCtx = window.CompactModePrefs.showAlwaysContextMeter();
@@ -1024,7 +1319,7 @@ function initApp() {
         } else if (count === 0) {
           kmSummary.textContent = tr("全部关闭");
         } else {
-          kmSummary.textContent = pick4(`已开 ${count}/5`, `已開 ${count}/5`, `${count}/5 On`, `${count}/5 オン`, `${count}/5 Açık`, `Bật ${count}/5`, `${count}/5 켜짐`, `${count}/5 ativos`, `Вкл. ${count}/5`, `${count}/5 act.`, `${count}/5 ein`);
+          kmSummary.textContent = pick4(`已开 ${count}/5`, `已開 ${count}/5`, `${count}/5 On`, `${count}/5 オン`, `${count}/5 Açık`, `Bật ${count}/5`, `${count}/5 켜짐`, `${count}/5 ativos`, `Вкл. ${count}/5`, `${count}/5 act.`, `${count}/5 ein`, `${count}/5 actifs`, `${count}/5 aktif`, `เปิด ${count}/5`);
         }
       }
     }
@@ -1120,18 +1415,20 @@ function initApp() {
   if (typeof LocalQueueManager !== "undefined" && typeof LocalQueueManager.setManagedQueueEnabled === "function") {
     LocalQueueManager.setManagedQueueEnabled(window.CompactModePrefs.isManagedQueueEnabled());
   }
-  fetch("/gateway/queue-mode", { credentials: "same-origin" })
-    .then((r) => (r.ok ? r.json() : null))
-    .then((d) => {
-      if (d && typeof d.enabled === "boolean") {
-        window.CompactModePrefs.setManagedQueueEnabledLocal(d.enabled);
-        if (typeof LocalQueueManager !== "undefined" && typeof LocalQueueManager.setManagedQueueEnabled === "function") {
-          LocalQueueManager.setManagedQueueEnabled(d.enabled);
+  window.refreshQueueModeFromGateway = () => {
+    fetch("/gateway/queue-mode", { credentials: "same-origin" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (d && typeof d.enabled === "boolean") {
+          window.CompactModePrefs.setManagedQueueEnabledLocal(d.enabled);
+          if (typeof LocalQueueManager !== "undefined" && typeof LocalQueueManager.setManagedQueueEnabled === "function") {
+            LocalQueueManager.setManagedQueueEnabled(d.enabled);
+          }
+          syncCompactUI();
         }
-        syncCompactUI();
-      }
-    })
-    .catch(() => {});
+      })
+      .catch(() => {});
+  };
 
   managedQueueCheckbox?.addEventListener("change", (e) => {
     const enabled = Boolean(e.target.checked);
@@ -1249,9 +1546,9 @@ function initApp() {
   };
 
   const syncAlertPrefsUI = (errorText = "") => {
-    const p4 = (zhHans, zhHant, en, ja, tr, vi, ko, ptBR, ru, es, de) => window.I18n?.pick
-      ? window.I18n.pick(zhHans, zhHant, en, ja, tr, vi, ko, ptBR, ru, es, de)
-      : (window.I18n?.isZhHant?.() ? zhHant : (window.I18n?.isZhHans?.() ? zhHans : (window.I18n?.isJa?.() ? ja : (window.I18n?.isTr?.() ? (tr || en) : (window.I18n?.isVi?.() ? (vi || en) : (window.I18n?.isKo?.() ? (ko || en) : (window.I18n?.isPtBR?.() ? (ptBR || en) : (window.I18n?.isRu?.() ? (ru || en) : (window.I18n?.isEs?.() ? (es || en) : (window.I18n?.isDe?.() ? (de || en) : en))))))))));
+    const p4 = (zhHans, zhHant, en, ja, tr, vi, ko, ptBR, ru, es, de, fr, id, th) => window.I18n?.pick
+      ? window.I18n.pick(zhHans, zhHant, en, ja, tr, vi, ko, ptBR, ru, es, de, fr, id, th)
+      : (window.I18n?.isZhHant?.() ? zhHant : (window.I18n?.isZhHans?.() ? zhHans : (window.I18n?.isJa?.() ? ja : (window.I18n?.isTr?.() ? (tr || en) : (window.I18n?.isVi?.() ? (vi || en) : (window.I18n?.isKo?.() ? (ko || en) : (window.I18n?.isPtBR?.() ? (ptBR || en) : (window.I18n?.isRu?.() ? (ru || en) : (window.I18n?.isEs?.() ? (es || en) : (window.I18n?.isDe?.() ? (de || en) : (window.I18n?.isFr?.() ? (fr || en) : (window.I18n?.isId?.() ? (id || en) : (window.I18n?.isTh?.() ? (th || en) : en)))))))))))));
     const isCacheMissLive = String(currentAlertPrefs.cache_miss_mode || "shadow").toLowerCase() === "live";
     const cacheMissRow = document.getElementById("settings-alert-cache-miss-row");
     if (cacheMissRow) {
@@ -1271,11 +1568,11 @@ function initApp() {
     const summaryEl = document.getElementById("settings-alerts-summary");
     if (summaryEl) {
       if (enabled === visibleAlertKeys.length) {
-        summaryEl.textContent = p4("全部开启", "全部開啟", "All On", "すべてオン", "Tümü Açık", "Bật tất cả", "모두 켜짐", "Tudo ativado", "Все вкл.", "Todo activado", "Alle ein");
+        summaryEl.textContent = p4("全部开启", "全部開啟", "All On", "すべてオン", "Tümü Açık", "Bật tất cả", "모두 켜짐", "Tudo ativado", "Все вкл.", "Todo activado", "Alle ein", "Tout activé", "Semua aktif", "เปิดทั้งหมด");
       } else if (enabled === 0) {
-        summaryEl.textContent = p4("全部关闭", "全部關閉", "All Off", "すべてオフ", "Tümü Kapalı", "Tắt tất cả", "모두 꺼짐", "Tudo desativado", "Все выкл.", "Todo desactivado", "Alle aus");
+        summaryEl.textContent = p4("全部关闭", "全部關閉", "All Off", "すべてオフ", "Tümü Kapalı", "Tắt tất cả", "모두 꺼짐", "Tudo desativado", "Все выкл.", "Todo desactivado", "Alle aus", "Tout désactivé", "Semua mati", "ปิดทั้งหมด");
       } else {
-        summaryEl.textContent = p4(`已开 ${enabled}/${visibleAlertKeys.length}`, `已開 ${enabled}/${visibleAlertKeys.length}`, `${enabled}/${visibleAlertKeys.length} On`, `${enabled}/${visibleAlertKeys.length} オン`, `${enabled}/${visibleAlertKeys.length} Açık`, `Bật ${enabled}/${visibleAlertKeys.length}`, `${enabled}/${visibleAlertKeys.length} 켜짐`, `${enabled}/${visibleAlertKeys.length} ativos`, `Вкл. ${enabled}/${visibleAlertKeys.length}`, `${enabled}/${visibleAlertKeys.length} act.`, `${enabled}/${visibleAlertKeys.length} ein`);
+        summaryEl.textContent = p4(`已开 ${enabled}/${visibleAlertKeys.length}`, `已開 ${enabled}/${visibleAlertKeys.length}`, `${enabled}/${visibleAlertKeys.length} On`, `${enabled}/${visibleAlertKeys.length} オン`, `${enabled}/${visibleAlertKeys.length} Açık`, `Bật ${enabled}/${visibleAlertKeys.length}`, `${enabled}/${visibleAlertKeys.length} 켜짐`, `${enabled}/${visibleAlertKeys.length} ativos`, `Вкл. ${enabled}/${visibleAlertKeys.length}`, `${enabled}/${visibleAlertKeys.length} act.`, `${enabled}/${visibleAlertKeys.length} ein`, `${enabled}/${visibleAlertKeys.length} actifs`, `${enabled}/${visibleAlertKeys.length} aktif`, `เปิด ${enabled}/${visibleAlertKeys.length}`);
       }
     }
     const stallDesc = document.getElementById("settings-alert-stall-desc");
@@ -1292,7 +1589,10 @@ function initApp() {
         `Notificar após ${mins} min sem nova saída ou progresso de etapas`,
         `Уведомлять, если нет вывода или прогресса ${mins} мин`,
         `Notificar tras ${mins} min sin nueva salida ni avance de pasos`,
-        `Benachrichtigen nach ${mins} Min. ohne neue Ausgabe oder Fortschritt`
+        `Benachrichtigen nach ${mins} Min. ohne neue Ausgabe oder Fortschritt`,
+        `Notifier après ${mins} min sans nouvelle sortie ni progression`,
+        `Beri tahu setelah ${mins} mnt tanpa output atau kemajuan langkah`,
+        `แจ้งเตือนเมื่อไม่มีผลลัพธ์หรือความคืบหน้าต่อเนื่อง ${mins} นาที`
       );
     }
     const cacheMissDesc = document.getElementById("settings-alert-cache-miss-desc");
@@ -1308,7 +1608,10 @@ function initApp() {
         "Notificar após 3 falhas consecutivas de cache em contexto grande",
         "Уведомлять после 3 промахов кэша подряд при большом контексте",
         "Notificar tras 3 fallos consecutivos de caché en contexto grande",
-        "Benachrichtigen nach 3 Cache-Misses in Folge bei großem Kontext"
+        "Benachrichtigen nach 3 Cache-Misses in Folge bei großem Kontext",
+        "Notifier après 3 défauts de cache consécutifs sur un grand contexte",
+        "Beri tahu setelah 3 cache miss berturut-turut pada konteks besar",
+        "แจ้งเตือนเมื่อพลาดแคชต่อเนื่อง 3 ขั้นตอนในบริบทขนาดใหญ่"
       );
     }
     const footerEl = document.getElementById("settings-alerts-footer");
@@ -1326,7 +1629,10 @@ function initApp() {
           "As opções sincronizam em tempo real com o gateway local em todos os dispositivos pareados.",
           "Переключатели мгновенно синхронизируются с локальным шлюзом на всех устройствах.",
           "Los ajustes se sincronizan en tiempo real con el gateway local en todos los dispositivos vinculados.",
-          "Einstellungen werden live mit dem lokalen Gateway über alle gekoppelten Geräte synchronisiert."
+          "Einstellungen werden live mit dem lokalen Gateway über alle gekoppelten Geräte synchronisiert.",
+          "Les réglages se synchronisent en direct avec votre Gateway local sur tous vos appareils jumelés.",
+          "Pengaturan disinkronkan langsung ke Gateway lokal di semua perangkat yang dipasangkan.",
+          "การตั้งค่าจะซิงก์แบบเรียลไทม์ไปยัง Gateway ในเครื่องและมีผลทุกอุปกรณ์ที่จับคู่ไว้"
         );
     }
   };
@@ -1343,6 +1649,10 @@ function initApp() {
         }
       } catch (_) {}
       syncAlertPrefsUI();
+      const alertsSub = document.getElementById("settings-sub-alerts");
+      if (alertsSub && !alertsSub.classList.contains("hidden")) {
+        window.PushChannels?.refresh?.();
+      }
     },
     async update(key, value) {
       const prev = { ...currentAlertPrefs };
@@ -1357,7 +1667,7 @@ function initApp() {
         if (!resp || !resp.ok) {
           currentAlertPrefs = prev;
           const errMsg = window.I18n?.pick
-            ? window.I18n.pick("同步失败，请检查网关连接", "同步失敗，請檢查閘道連線", "Sync failed. Check gateway connection.", "同期に失敗しました。接続を確認してください。", "Senkronizasyon başarısız. Ağ geçidi bağlantısını kontrol edin.", "Đồng bộ thất bại. Hãy kiểm tra kết nối Gateway.", "동기화에 실패했어요. 게이트웨이 연결을 확인해 주세요.", "Falha na sincronização. Verifique a conexão com o gateway.")
+            ? window.I18n.pick("同步失败，请检查网关连接", "同步失敗，請檢查閘道連線", "Sync failed. Check gateway connection.", "同期に失敗しました。接続を確認してください。", "Senkronizasyon başarısız. Ağ geçidi bağlantısını kontrol edin.", "Đồng bộ thất bại. Hãy kiểm tra kết nối Gateway.", "동기화에 실패했어요. 게이트웨이 연결을 확인해 주세요.", "Falha na sincronização. Verifique a conexão com o gateway.", "Ошибка синхронизации. Проверьте подключение к шлюзу.", "Error de sincronización. Verifica la conexión con el Gateway.", "Synchronisierung fehlgeschlagen. Prüfe die Gateway-Verbindung.", "Échec de la synchronisation. Vérifiez la connexion au Gateway.", "Sinkronisasi gagal. Periksa koneksi Gateway.", "ซิงก์ไม่สำเร็จ โปรดตรวจสอบการเชื่อมต่อ Gateway")
             : (typeof t === "function" ? t("同步失败，请检查网关连接") : "同步失败，请检查网关连接");
           syncAlertPrefsUI(errMsg);
           return;
@@ -1381,7 +1691,8 @@ function initApp() {
     });
   });
   syncAlertPrefsUI();
-  window.PushAlertPrefs.refresh();
+  // Deferred until Settings opens (openSettingsSheet calls PushAlertPrefs.refresh()) to avoid a cold-boot RTT.
+  window.PushChannels?.init?.();
   window.MgyBrowserAlerts?.bindSettingsUI?.();
 
   // --- AI Assist (Smart Translation, Next-Prompt Suggestions & Custom Inference Engine) ---
@@ -1397,6 +1708,8 @@ function initApp() {
       swarmTranslateEnabled: false,
       nextPromptEnabled: false,
       postCompactRehydrateEnabled: false,
+      postCompactRehydrateScope: "",
+      postCompactRehydratePaths: [],
       engineMode: "openai",
       customBaseUrl: "",
       customModel: "",
@@ -1405,6 +1718,12 @@ function initApp() {
     resolvedLangName: "",
     available: false,
     rehydrateHookInstalled: false,
+    rehydrateProjectsCache: null,
+    rehydrateProjectsLoading: false,
+    rehydrateProjectsError: false,
+    rehydrateScopeFlushing: false,
+    rehydrateScopePending: null,
+    rehydrateScopeCommitted: null,
     hasCustomApiKey: false,
     maskedApiKey: "",
     savedKeySlots: {},
@@ -1518,26 +1837,43 @@ function initApp() {
     const prose = stripNonProseTokensWeb(t);
     if (!prose) return false;
 
-    let han = 0, kana = 0, hangul = 0, latin = 0, otherForeign = 0;
+    let han = 0, kana = 0, hangul = 0, latin = 0, cyrillic = 0, thai = 0, otherForeign = 0;
     for (let i = 0; i < prose.length; i++) {
       const v = prose.charCodeAt(i);
       if ((v >= 0x4E00 && v <= 0x9FFF) || (v >= 0x3400 && v <= 0x4DBF)) han++;
       else if ((v >= 0x3040 && v <= 0x30FF) || (v >= 0x31F0 && v <= 0x31FF)) kana++;
       else if ((v >= 0xAC00 && v <= 0xD7AF) || (v >= 0x1100 && v <= 0x11FF)) hangul++;
       else if ((v >= 0x41 && v <= 0x5A) || (v >= 0x61 && v <= 0x7A)) latin++;
-      else if ((v >= 0x0400 && v <= 0x04FF) || (v >= 0x0600 && v <= 0x06FF) || (v >= 0x0E00 && v <= 0x0E7F) || (v >= 0x0590 && v <= 0x05FF)) otherForeign++;
+      else if (v >= 0x0400 && v <= 0x04FF) cyrillic++;
+      else if (v >= 0x0E00 && v <= 0x0E7F) thai++;
+      else if ((v >= 0x0600 && v <= 0x06FF) || (v >= 0x0590 && v <= 0x05FF)) otherForeign++;
     }
     if (dev.kind === "zh-Hans" || dev.kind === "zh-Hant") {
-      if (kana >= 2 || hangul >= 2 || otherForeign >= 3) return true;
+      if (kana >= 2 || hangul >= 2 || cyrillic >= 3 || thai >= 3 || otherForeign >= 3) return true;
       if (han > 0 && han * 3 >= (han + latin)) return false;
       return latin >= 4;
     }
     if (dev.kind === "ja") {
-      if (hangul >= 2 || otherForeign >= 3) return true;
+      if (hangul >= 2 || cyrillic >= 3 || thai >= 3 || otherForeign >= 3) return true;
       if (kana >= 2 && (kana + han) * 3 >= (kana + han + latin)) return false;
       return latin >= 4 || han >= 2;
     }
-    return latin >= 4 || han >= 2 || kana >= 2 || hangul >= 2 || otherForeign >= 3;
+    if (dev.kind === "ko") {
+      if (kana >= 2 || cyrillic >= 3 || thai >= 3 || otherForeign >= 3) return true;
+      if (hangul >= 2 && hangul * 3 >= (hangul + latin)) return false;
+      return latin >= 4 || han >= 2;
+    }
+    if (dev.kind === "ru") {
+      if (kana >= 2 || hangul >= 2 || thai >= 3 || otherForeign >= 3) return true;
+      if (cyrillic >= 2 && cyrillic * 3 >= (cyrillic + latin)) return false;
+      return latin >= 4 || han >= 2;
+    }
+    if (dev.kind === "th") {
+      if (kana >= 2 || hangul >= 2 || cyrillic >= 3 || otherForeign >= 3) return true;
+      if (thai >= 2 && thai * 3 >= (thai + latin)) return false;
+      return latin >= 4 || han >= 2;
+    }
+    return latin >= 4 || han >= 2 || kana >= 2 || hangul >= 2 || cyrillic >= 3 || thai >= 3 || otherForeign >= 3;
   }
 
   function isStepDetailTranslateActiveWeb() {
@@ -1554,19 +1890,19 @@ function initApp() {
     return String(raw || "").split(/\n\n+/).map((s) => s.trim()).filter(Boolean);
   }
 
-  function stepDetailP4(zhHans, zhHant, en, ja, tr, vi, ko, ptBR, ru, es, de) {
+  function stepDetailP4(zhHans, zhHant, en, ja, tr, vi, ko, ptBR, ru, es, de, fr, id, th) {
     return window.I18n?.pick
-      ? window.I18n.pick(zhHans, zhHant, en, ja, tr, vi, ko, ptBR, ru, es, de)
-      : (window.I18n?.isZhHant?.() ? zhHant : (window.I18n?.isZhHans?.() ? zhHans : (window.I18n?.isJa?.() ? ja : (window.I18n?.isTr?.() ? (tr || en) : (window.I18n?.isVi?.() ? (vi || en) : (window.I18n?.isKo?.() ? (ko || en) : (window.I18n?.isPtBR?.() ? (ptBR || en) : (window.I18n?.isRu?.() ? (ru || en) : (window.I18n?.isEs?.() ? (es || en) : (window.I18n?.isDe?.() ? (de || en) : en))))))))));
+      ? window.I18n.pick(zhHans, zhHant, en, ja, tr, vi, ko, ptBR, ru, es, de, fr, id, th)
+      : (window.I18n?.isZhHant?.() ? zhHant : (window.I18n?.isZhHans?.() ? zhHans : (window.I18n?.isJa?.() ? ja : (window.I18n?.isTr?.() ? (tr || en) : (window.I18n?.isVi?.() ? (vi || en) : (window.I18n?.isKo?.() ? (ko || en) : (window.I18n?.isPtBR?.() ? (ptBR || en) : (window.I18n?.isRu?.() ? (ru || en) : (window.I18n?.isEs?.() ? (es || en) : (window.I18n?.isDe?.() ? (de || en) : (window.I18n?.isFr?.() ? (fr || en) : (window.I18n?.isId?.() ? (id || en) : (window.I18n?.isTh?.() ? (th || en) : en)))))))))))));
   }
 
   function buildStepTrPillInnerHtml(isLoading, hasTr, showOrig) {
     if (isLoading) {
-      return `<span class="step-tr-spin" aria-hidden="true"></span><span>${stepDetailP4("翻译中", "翻譯中", "Translating", "翻訳中", "Çevriliyor", "Đang dịch", "번역 중", "Traduzindo", "Перевод…", "Traduciendo", "Übersetzt…")}</span>`;
+      return `<span class="step-tr-spin" aria-hidden="true"></span><span>${stepDetailP4("翻译中", "翻譯中", "Translating", "翻訳中", "Çevriliyor", "Đang dịch", "번역 중", "Traduzindo", "Перевод…", "Traduciendo", "Übersetzt…", "Traduction…", "Menerjemahkan", "กำลังแปล")}</span>`;
     }
     const label = hasTr
-      ? (showOrig ? stepDetailP4("看译文", "看譯文", "Translated", "翻訳を見る", "Çeviri", "Xem bản dịch", "번역 보기", "Traduzido", "Перевод", "Traducido", "Übersetzt") : stepDetailP4("原文", "原文", "Original", "原文", "Orijinal", "Bản gốc", "원문", "Original", "Оригинал", "Original", "Original"))
-      : stepDetailP4("翻译", "翻譯", "Translate", "翻訳", "Çevir", "Dịch", "번역", "Traduzir", "Перевести", "Traducir", "Übersetzen");
+      ? (showOrig ? stepDetailP4("看译文", "看譯文", "Translated", "翻訳を見る", "Çeviri", "Xem bản dịch", "번역 보기", "Traduzido", "Перевод", "Traducido", "Übersetzt", "Traduit", "Terjemahan", "คำแปล") : stepDetailP4("原文", "原文", "Original", "原文", "Orijinal", "Bản gốc", "원문", "Original", "Оригинал", "Original", "Original", "Original", "Asli", "ต้นฉบับ"))
+      : stepDetailP4("翻译", "翻譯", "Translate", "翻訳", "Çevir", "Dịch", "번역", "Traduzir", "Перевести", "Traducir", "Übersetzen", "Traduire", "Terjemahkan", "แปล");
     return `<svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 8 6 6"/><path d="m4 14 6-6 2-3"/><path d="M2 5h12"/><path d="M7 2h1"/><path d="m22 22-5-10-5 10"/><path d="M14 18h6"/></svg><span>${label}</span>`;
   }
 
@@ -1673,16 +2009,27 @@ function initApp() {
       ? detailsEl.querySelector(":scope > .desktop-thinking-body")
       : detailsEl.querySelector(":scope > .desktop-step-detail-body .desktop-step-markdown");
     if (!bodyEl) return;
-    const raw = bodyEl.dataset.rawText ?? bodyEl.textContent ?? "";
-    if (bodyEl.dataset.rawText === undefined) bodyEl.dataset.rawText = raw;
+    const raw = window.getStepMarkdownRaw?.(bodyEl) ?? bodyEl.dataset.rawText ?? bodyEl.textContent ?? "";
+    if (bodyEl.dataset.rawText === undefined && !bodyEl.getAttribute("data-lazy-md-key")) bodyEl.dataset.rawText = raw;
 
     const pillHost = isThink
       ? detailsEl.querySelector(":scope > summary.desktop-step-summary")
       : detailsEl.querySelector(":scope > .desktop-step-detail-body");
     let pill = detailsEl.querySelector(isThink ? ":scope > summary .step-tr-pill" : ":scope > .desktop-step-detail-body > .step-tr-bar .step-tr-pill");
 
+    const renderStepBody = (nextText) => {
+      if (bodyEl.dataset.renderedText === nextText) return;
+      bodyEl.dataset.renderedText = nextText;
+      bodyEl.innerHTML = typeof renderMarkdown === "function" ? renderMarkdown(nextText) : escapeHtml(nextText);
+      if (typeof window.ensureKatexLoaded === "function" &&
+          !(window.katex && typeof window.katex.renderToString === "function") &&
+          bodyEl.querySelector(".math-display-block:not(.katex-rendered), .math-inline:not(.katex-inline)")) {
+        window.ensureKatexLoaded();
+      }
+    };
+
     if (!active || !needsStepDetailTranslationWeb(raw)) {
-      if (bodyEl.textContent !== raw) bodyEl.textContent = raw;
+      renderStepBody(raw);
       bodyEl.classList.remove("is-translated");
       if (isThink) {
         pill?.remove();
@@ -1693,7 +2040,7 @@ function initApp() {
     }
 
     const { text: renderedText, hasTr, showingTr } = renderTranslatedParagraphsWeb(kind, raw, blockKey);
-    if (bodyEl.textContent !== renderedText) bodyEl.textContent = renderedText;
+    renderStepBody(renderedText);
     bodyEl.classList.toggle("is-translated", showingTr);
 
     const isLoading = (stepDetailActiveOps.get(blockKey) || 0) > 0;
@@ -1724,7 +2071,7 @@ function initApp() {
     if (!detailsEl || !isStepDetailTranslateActiveWeb() || !isDetailsVisiblyExpandedWeb(detailsEl)) return;
     const bodyEl = detailsEl.querySelector(":scope > .desktop-thinking-body");
     if (!bodyEl) return;
-    const raw = bodyEl.dataset.rawText ?? bodyEl.textContent ?? "";
+    const raw = window.getStepMarkdownRaw?.(bodyEl) ?? bodyEl.dataset.rawText ?? bodyEl.textContent ?? "";
     const parts = splitParagraphsWeb(raw);
     if (parts.length === 0) return;
 
@@ -1774,7 +2121,7 @@ function initApp() {
         const liveEl = document.querySelector(`.desktop-thinking-row[data-tr-key="${CSS.escape(blockKey)}"]`);
         if (!liveEl || !isDetailsVisiblyExpandedWeb(liveEl)) return;
         const liveBody = liveEl.querySelector(":scope > .desktop-thinking-body");
-        const liveRaw = liveBody?.dataset.rawText ?? liveBody?.textContent ?? "";
+        const liveRaw = (liveBody && window.getStepMarkdownRaw?.(liveBody)) ?? liveBody?.dataset.rawText ?? liveBody?.textContent ?? "";
         runBatch(splitParagraphsWeb(liveRaw), false, false);
       }, 1800));
       return;
@@ -1792,7 +2139,7 @@ function initApp() {
     if (!detailsEl || !isStepDetailTranslateActiveWeb() || !isDetailsVisiblyExpandedWeb(detailsEl)) return;
     const bodyEl = detailsEl.querySelector(":scope > .desktop-step-detail-body .desktop-step-markdown");
     if (!bodyEl) return;
-    const raw = bodyEl.dataset.rawText ?? bodyEl.textContent ?? "";
+    const raw = window.getStepMarkdownRaw?.(bodyEl) ?? bodyEl.dataset.rawText ?? bodyEl.textContent ?? "";
     const parts = splitParagraphsWeb(raw);
     if (parts.length === 0) return;
 
@@ -1916,6 +2263,9 @@ function initApp() {
     if (pref === "ru") return { kind: "ru", bcp47: "ru", englishName: "Russian", isEnglish: false };
     if (pref === "es") return { kind: "es", bcp47: "es", englishName: "Spanish", isEnglish: false };
     if (pref === "de") return { kind: "de", bcp47: "de", englishName: "German", isEnglish: false };
+    if (pref === "fr") return { kind: "fr", bcp47: "fr", englishName: "French", isEnglish: false };
+    if (pref === "id" || pref === "in") return { kind: "id", bcp47: "id", englishName: "Indonesian", isEnglish: false };
+    if (pref === "th") return { kind: "th", bcp47: "th", englishName: "Thai", isEnglish: false };
 
     const raw = (
       (navigator.languages && navigator.languages[0]) ||
@@ -1956,6 +2306,15 @@ function initApp() {
     if (lower === "de" || lower.startsWith("de-")) {
       return { kind: "de", bcp47: "de", englishName: "German", isEnglish: false };
     }
+    if (lower === "fr" || lower.startsWith("fr-")) {
+      return { kind: "fr", bcp47: "fr", englishName: "French", isEnglish: false };
+    }
+    if (lower === "id" || lower.startsWith("id-") || lower === "in" || lower.startsWith("in-")) {
+      return { kind: "id", bcp47: "id", englishName: "Indonesian", isEnglish: false };
+    }
+    if (lower === "th" || lower.startsWith("th-")) {
+      return { kind: "th", bcp47: "th", englishName: "Thai", isEnglish: false };
+    }
     const base = lower.split("-")[0] || lower;
     let displayName = raw;
     try {
@@ -1970,22 +2329,22 @@ function initApp() {
     return { kind: "other", bcp47: raw || base, englishName: displayName || raw, isEnglish: false };
   }
 
-  function p4AI(zhHans, zhHant, en, ja, tr, vi, ko, ptBR, ru, es, de) {
+  function p4AI(zhHans, zhHant, en, ja, tr, vi, ko, ptBR, ru, es, de, fr, id, th) {
     return window.I18n?.pick
-      ? window.I18n.pick(zhHans, zhHant, en, ja, tr, vi, ko, ptBR, ru, es, de)
-      : (window.I18n?.isZhHant?.() ? zhHant : (window.I18n?.isZhHans?.() ? zhHans : (window.I18n?.isJa?.() ? ja : (window.I18n?.isTr?.() ? (tr || en) : (window.I18n?.isVi?.() ? (vi || en) : (window.I18n?.isKo?.() ? (ko || en) : (window.I18n?.isPtBR?.() ? (ptBR || en) : (window.I18n?.isRu?.() ? (ru || en) : (window.I18n?.isEs?.() ? (es || en) : (window.I18n?.isDe?.() ? (de || en) : en))))))))));
+      ? window.I18n.pick(zhHans, zhHant, en, ja, tr, vi, ko, ptBR, ru, es, de, fr, id, th)
+      : (window.I18n?.isZhHant?.() ? zhHant : (window.I18n?.isZhHans?.() ? zhHans : (window.I18n?.isJa?.() ? ja : (window.I18n?.isTr?.() ? (tr || en) : (window.I18n?.isVi?.() ? (vi || en) : (window.I18n?.isKo?.() ? (ko || en) : (window.I18n?.isPtBR?.() ? (ptBR || en) : (window.I18n?.isRu?.() ? (ru || en) : (window.I18n?.isEs?.() ? (es || en) : (window.I18n?.isDe?.() ? (de || en) : (window.I18n?.isFr?.() ? (fr || en) : (window.I18n?.isId?.() ? (id || en) : (window.I18n?.isTh?.() ? (th || en) : en)))))))))))));
   }
 
   function localizeAIAssistProviderNameWeb(spec) {
     const id = String(spec?.id || "").trim().toLowerCase();
     if (id === "builtin") {
-      return p4AI("Antigravity 内置", "Antigravity 內建", "Antigravity Built-in", "Antigravity 内蔵", "Antigravity Yerleşik", "Tích hợp Antigravity", "Antigravity 내장", "Integrado ao Antigravity", "Встроенный Antigravity", "Integrado en Antigravity", "Antigravity integriert");
+      return p4AI("Antigravity 内置", "Antigravity 內建", "Antigravity Built-in", "Antigravity 内蔵", "Antigravity Yerleşik", "Tích hợp Antigravity", "Antigravity 내장", "Integrado ao Antigravity", "Встроенный Antigravity", "Integrado en Antigravity", "Antigravity integriert", "Antigravity intégré", "Bawaan Antigravity", "Antigravity ในตัว");
     }
     if (id === "gemini") {
-      return p4AI("Gemini 官方 API", "Gemini 官方 API", "Google Gemini API", "Google Gemini API", "Google Gemini API", "Google Gemini API", "Google Gemini API", "Google Gemini API", "Google Gemini API", "Google Gemini API", "Google Gemini API");
+      return p4AI("Gemini 官方 API", "Gemini 官方 API", "Google Gemini API", "Google Gemini API", "Google Gemini API", "Google Gemini API", "Google Gemini API", "Google Gemini API", "Google Gemini API", "Google Gemini API", "Google Gemini API", "Google Gemini API", "Google Gemini API", "Google Gemini API");
     }
     if (id === "openai") {
-      return p4AI("OpenAI 兼容接口", "OpenAI 相容 API", "OpenAI-Compatible API", "OpenAI 互換 API", "OpenAI Uyumlu API", "API tương thích OpenAI", "OpenAI 호환 API", "API compatível com OpenAI", "OpenAI-совместимый API", "API compatible con OpenAI", "OpenAI-kompatible API");
+      return p4AI("OpenAI 兼容接口", "OpenAI 相容 API", "OpenAI-Compatible API", "OpenAI 互換 API", "OpenAI Uyumlu API", "API tương thích OpenAI", "OpenAI 호환 API", "API compatível com OpenAI", "OpenAI-совместимый API", "API compatible con OpenAI", "OpenAI-kompatible API", "API compatible OpenAI", "API Kompatibel OpenAI", "API ที่รองรับ OpenAI");
     }
     if (id === "anthropic") {
       return "Anthropic Claude API";
@@ -2000,7 +2359,7 @@ function initApp() {
     return [
       {
         id: "openai",
-        name: p4AI("OpenAI 兼容接口", "OpenAI 相容 API", "OpenAI-Compatible API", "OpenAI 互換 API", "OpenAI Uyumlu API", "API tương thích OpenAI", "OpenAI 호환 API", "API compatível com OpenAI", "OpenAI-совместимый API", "API compatible con OpenAI", "OpenAI-kompatible API"),
+        name: p4AI("OpenAI 兼容接口", "OpenAI 相容 API", "OpenAI-Compatible API", "OpenAI 互換 API", "OpenAI Uyumlu API", "API tương thích OpenAI", "OpenAI 호환 API", "API compatível com OpenAI", "OpenAI-совместимый API", "API compatible con OpenAI", "OpenAI-kompatible API", "API compatible OpenAI", "API Kompatibel OpenAI", "API ที่รองรับ OpenAI"),
         defaultBaseUrl: "https://api.openai.com/v1",
         defaultModel: "gpt-6-luna",
         keyPlaceholder: "sk-...",
@@ -2011,7 +2370,7 @@ function initApp() {
       },
       {
         id: "gemini",
-        name: p4AI("Gemini 官方 API", "Gemini 官方 API", "Google Gemini API", "Google Gemini API", "Google Gemini API", "Google Gemini API", "Google Gemini API", "Google Gemini API", "Google Gemini API", "Google Gemini API", "Google Gemini API"),
+        name: p4AI("Gemini 官方 API", "Gemini 官方 API", "Google Gemini API", "Google Gemini API", "Google Gemini API", "Google Gemini API", "Google Gemini API", "Google Gemini API", "Google Gemini API", "Google Gemini API", "Google Gemini API", "Google Gemini API", "Google Gemini API", "Google Gemini API"),
         defaultBaseUrl: "https://generativelanguage.googleapis.com",
         defaultModel: "gemini-flash-lite-latest",
         keyPlaceholder: "AIza...",
@@ -2033,7 +2392,7 @@ function initApp() {
       },
       {
         id: "builtin",
-        name: p4AI("Antigravity 内置", "Antigravity 內建", "Antigravity Built-in", "Antigravity 内蔵", "Antigravity Yerleşik", "Tích hợp Antigravity", "Antigravity 내장", "Integrado ao Antigravity", "Встроенный Antigravity", "Integrado en Antigravity", "Antigravity integriert"),
+        name: p4AI("Antigravity 内置", "Antigravity 內建", "Antigravity Built-in", "Antigravity 内蔵", "Antigravity Yerleşik", "Tích hợp Antigravity", "Antigravity 내장", "Integrado ao Antigravity", "Встроенный Antigravity", "Integrado en Antigravity", "Antigravity integriert", "Antigravity intégré", "Bawaan Antigravity", "Antigravity ในตัว"),
         defaultBaseUrl: "",
         defaultModel: "",
         keyPlaceholder: "",
@@ -2126,18 +2485,29 @@ function initApp() {
     if (aiAssistState.usingCustomEngine) {
       const m = String(aiAssistState.prefs.customModel || "").trim();
       if (m) return m;
-      return aiAssistState.modelName || p4AI("自有 API", "自訂 API", "Custom API", "カスタム API", "Özel API", "API tùy chỉnh", "사용자 지정 API", "API própria", "Свой API", "API propia", "Eigene API");
+      return aiAssistState.modelName || p4AI("自有 API", "自訂 API", "Custom API", "カスタム API", "Özel API", "API tùy chỉnh", "사용자 지정 API", "API própria", "Свой API", "API propia", "Eigene API", "API personnalisée", "API Kustom", "API กำหนดเอง");
     }
     if (String(aiAssistState.prefs.engineMode || "").trim().toLowerCase() === "builtin") {
-      return p4AI("Antigravity 内置", "Antigravity 內建", "Antigravity Built-in", "Antigravity 内蔵", "Antigravity Yerleşik", "Tích hợp Antigravity", "Antigravity 내장", "Integrado ao Antigravity", "Встроенный Antigravity", "Integrado en Antigravity", "Antigravity integriert");
+      return p4AI("Antigravity 内置", "Antigravity 內建", "Antigravity Built-in", "Antigravity 内蔵", "Antigravity Yerleşik", "Tích hợp Antigravity", "Antigravity 내장", "Integrado ao Antigravity", "Встроенный Antigravity", "Integrado en Antigravity", "Antigravity integriert", "Antigravity intégré", "Bawaan Antigravity", "Antigravity ในตัว");
     }
-    return p4AI("未配置 API", "未設定 API", "API Not Configured", "API 未設定", "API Yapılandırılmadı", "Chưa cấu hình API", "API 미설정", "API não configurada", "API не настроен", "API sin configurar", "API nicht konfiguriert");
+    return p4AI("未配置 API", "未設定 API", "API Not Configured", "API 未設定", "API Yapılandırılmadı", "Chưa cấu hình API", "API 미설정", "API não configurada", "API не настроен", "API sin configurar", "API nicht konfiguriert", "API non configurée", "API belum diatur", "ยังไม่ตั้งค่า API");
   }
 
   function applyAIAssistStatusResponse(data) {
     if (!data || typeof data !== "object") return;
     if (data.prefs && typeof data.prefs === "object") {
-      aiAssistState.prefs = { ...aiAssistState.prefs, ...data.prefs };
+      aiAssistState.prefs = {
+        ...aiAssistState.prefs,
+        ...data.prefs,
+        // Explicitly default omitempty scope/paths fields when absent so cross-device resets
+        // (e.g. from iOS back to "all" or empty list) always clear stale client state.
+        postCompactRehydrateScope: typeof data.prefs.postCompactRehydrateScope === "string"
+          ? data.prefs.postCompactRehydrateScope
+          : "",
+        postCompactRehydratePaths: Array.isArray(data.prefs.postCompactRehydratePaths)
+          ? data.prefs.postCompactRehydratePaths
+          : [],
+      };
     }
     if (data.modelName) aiAssistState.modelName = data.modelName;
     aiAssistState.resolvedLangName = data.resolvedLangName || "";
@@ -2175,25 +2545,25 @@ function initApp() {
       const nextOn = Boolean(p.nextPromptEnabled);
       const rehydrateOn = Boolean(p.postCompactRehydrateEnabled);
       const count = [titleOn, chapterOn, liveStatusOn, detailOn, swarmOn, nextOn, rehydrateOn].filter(Boolean).length;
-      let label = p4("已关闭", "已關閉", "Off", "オフ", "Kapalı", "Tắt", "꺼짐", "Desativado", "Выкл.", "Desactivado", "Aus");
+      let label = p4("已关闭", "已關閉", "Off", "オフ", "Kapalı", "Tắt", "꺼짐", "Desativado", "Выкл.", "Desactivado", "Aus", "Désactivé", "Nonaktif", "ปิด");
       if (count >= 2) {
-        label = p4(`已开启 ${count} 项`, `已開啟 ${count} 項`, `${count} Enabled`, `${count} 件有効`, `${count} Etkin`, `Đã bật ${count} mục`, `${count}개 켜짐`, `${count} ativos`, `Вкл.: ${count}`, `${count} activados`, `${count} aktiv`);
+        label = p4(`已开启 ${count} 项`, `已開啟 ${count} 項`, `${count} Enabled`, `${count} 件有効`, `${count} Etkin`, `Đã bật ${count} mục`, `${count}개 켜짐`, `${count} ativos`, `Вкл.: ${count}`, `${count} activados`, `${count} aktiv`, `${count} activés`, `${count} aktif`, `เปิด ${count} รายการ`);
       } else if (titleOn) {
-        label = p4("标题翻译", "標題翻譯", "Title Translation", "タイトル翻訳", "Başlık Çevirisi", "Dịch tiêu đề", "제목 번역", "Tradução de títulos", "Перевод заголовков", "Traducción de títulos", "Titelübersetzung");
+        label = p4("标题翻译", "標題翻譯", "Title Translation", "タイトル翻訳", "Başlık Çevirisi", "Dịch tiêu đề", "제목 번역", "Tradução de títulos", "Перевод заголовков", "Traducción de títulos", "Titelübersetzung", "Traduction des titres", "Terjemahan judul", "แปลชื่อแชท");
       } else if (chapterOn) {
-        label = p4("导轨翻译", "大綱翻譯", "Outline Translation", "アウトライン翻訳", "Anahat Çevirisi", "Dịch mục lục", "개요 번역", "Tradução do resumo", "Перевод разделов", "Traducción de esquema", "Gliederung übersetzen");
+        label = p4("导轨翻译", "大綱翻譯", "Outline Translation", "アウトライン翻訳", "Anahat Çevirisi", "Dịch mục lục", "개요 번역", "Tradução do resumo", "Перевод разделов", "Traducción de esquema", "Gliederung übersetzen", "Traduction du plan", "Terjemahan kerangka", "แปลโครงร่าง");
       } else if (liveStatusOn) {
-        label = p4("状态翻译", "狀態翻譯", "Status Translation", "ステータス翻訳", "Durum Çevirisi", "Dịch trạng thái", "상태 번역", "Tradução de status", "Перевод статуса", "Traducción de estado", "Statusübersetzung");
+        label = p4("状态翻译", "狀態翻譯", "Status Translation", "ステータス翻訳", "Durum Çevirisi", "Dịch trạng thái", "상태 번역", "Tradução de status", "Перевод статуса", "Traducción de estado", "Statusübersetzung", "Traduction du statut", "Terjemahan status", "แปลสถานะสด");
       } else if (detailOn) {
-        label = p4("步骤翻译", "步驟翻譯", "Step Translation", "ステップ翻訳", "Adım Çevirisi", "Dịch bước", "단계 번역", "Tradução de etapas", "Перевод шагов", "Traducción de pasos", "Schrittübersetzung");
+        label = p4("步骤翻译", "步驟翻譯", "Step Translation", "ステップ翻訳", "Adım Çevirisi", "Dịch bước", "단계 번역", "Tradução de etapas", "Перевод шагов", "Traducción de pasos", "Schrittübersetzung", "Traduction des étapes", "Terjemahan langkah", "แปลขั้นตอน");
       } else if (swarmOn) {
-        label = p4("蜂群翻译", "蜂群翻譯", "Swarm Translation", "スウォーム翻訳", "Swarm Çevirisi", "Dịch Swarm", "Swarm 번역", "Tradução Swarm", "Перевод Swarm", "Traducción de Swarm", "Swarm-Übersetzung");
+        label = p4("蜂群翻译", "蜂群翻譯", "Swarm Translation", "スウォーム翻訳", "Swarm Çevirisi", "Dịch Swarm", "Swarm 번역", "Tradução Swarm", "Перевод Swarm", "Traducción de Swarm", "Swarm-Übersetzung", "Traduction Swarm", "Terjemahan Swarm", "แปล Swarm");
       } else if (nextOn) {
-        label = p4("提示词建议", "提示詞建議", "Prompt Suggestions", "プロンプト提案", "İstem Önerileri", "Gợi ý prompt", "프롬프트 추천", "Sugestões de prompt", "Подсказки промптов", "Sugerencias de prompt", "Prompt-Vorschläge");
+        label = p4("提示词建议", "提示詞建議", "Prompt Suggestions", "プロンプト提案", "İstem Önerileri", "Gợi ý prompt", "프롬프트 추천", "Sugestões de prompt", "Подсказки промптов", "Sugerencias de prompt", "Prompt-Vorschläge", "Suggestions de prompt", "Saran prompt", "แนะนำพรอมต์");
       } else if (rehydrateOn) {
-        label = p4("压缩后回灌", "壓縮後回填", "Context Rehydration", "圧縮後コンテキスト復元", "Bağlam Yenileme", "Nạp lại ngữ cảnh", "컨텍스트 복원", "Restauração de contexto", "Восстановление контекста", "Restauración de contexto", "Kontext-Wiederherstellung");
+        label = p4("压缩后回灌", "壓縮後回填", "Context Rehydration", "圧縮後コンテキスト復元", "Bağlam Yenileme", "Nạp lại ngữ cảnh", "컨텍스트 복원", "Restauração de contexto", "Восстановление контекста", "Restauración de contexto", "Kontext-Wiederherstellung", "Réhydratation du contexte", "Pemulihan konteks", "กู้คืนบริบท");
       } else if (aiAssistState.usingCustomEngine) {
-        label = p4("自有 API", "自訂 API", "Custom API", "カスタム API", "Özel API", "API tùy chỉnh", "사용자 지정 API", "API própria", "Свой API", "API propia", "Eigene API");
+        label = p4("自有 API", "自訂 API", "Custom API", "カスタム API", "Özel API", "API tùy chỉnh", "사용자 지정 API", "API própria", "Свой API", "API propia", "Eigene API", "API personnalisée", "API Kustom", "API กำหนดเอง");
       }
       summaryEl.textContent = label;
     }
@@ -2346,6 +2716,45 @@ function initApp() {
         if (swarmLbl) swarmLbl.textContent = "Swarm-Ansicht übersetzen";
         if (swarmDesc) swarmDesc.textContent = "Übersetzt englische Swarm-Titel, Ziele, Stränge, Status und Board-Beiträge ins Deutsche";
         if (footer) footer.textContent = "Die Titelübersetzung gilt nur für neue Chats ab Aktivierung. Alle anderen Übersetzungen dienen nur der Anzeige auf dem Gerät.";
+      } else if (dev.kind === "fr") {
+        if (hdr) hdr.textContent = "Traduction intelligente";
+        if (titleLbl) titleLbl.textContent = "Traduction des titres";
+        if (titleDesc) titleDesc.textContent = "Traduit automatiquement en français les titres anglais des nouveaux chats";
+        if (chapterLbl) chapterLbl.textContent = "Traduction du plan";
+        if (chapterDesc) chapterDesc.textContent = "Traduit les titres de chapitres en anglais à l'ouverture du plan de conversation";
+        if (liveStatusLbl) liveStatusLbl.textContent = "Traduction du statut en direct";
+        if (liveStatusDesc) liveStatusDesc.textContent = "Traduit les résumés d'état et listes d'étapes en cours en français";
+        if (detailLbl) detailLbl.textContent = "Traduction des étapes d'exécution";
+        if (detailDesc) detailDesc.textContent = "Traduit les détails des étapes et la réflexion lors du dépliage";
+        if (swarmLbl) swarmLbl.textContent = "Traduction du tableau Swarm";
+        if (swarmDesc) swarmDesc.textContent = "Traduit les titres, objectifs, fils, statuts et messages Swarm en français";
+        if (footer) footer.textContent = "La traduction des titres s'applique uniquement aux nouveaux chats après activation. Les autres traductions sont purement locales à l'affichage.";
+      } else if (dev.kind === "id") {
+        if (hdr) hdr.textContent = "Terjemahan Cerdas";
+        if (titleLbl) titleLbl.textContent = "Terjemahan Judul Chat";
+        if (titleDesc) titleDesc.textContent = "Terjemahkan otomatis judul bahasa Inggris pada chat baru ke bahasa Indonesia";
+        if (chapterLbl) chapterLbl.textContent = "Terjemahan Kerangka Bab";
+        if (chapterDesc) chapterDesc.textContent = "Terjemahkan judul bab bahasa Inggris saat membuka kerangka percakapan";
+        if (liveStatusLbl) liveStatusLbl.textContent = "Terjemahan Status Langsung";
+        if (liveStatusDesc) liveStatusDesc.textContent = "Terjemahkan ringkasan status aktif dan daftar langkah ke bahasa Indonesia";
+        if (detailLbl) detailLbl.textContent = "Terjemahan Langkah Eksekusi";
+        if (detailDesc) detailDesc.textContent = "Terjemahkan detail langkah dan proses berpikir saat diperluas";
+        if (swarmLbl) swarmLbl.textContent = "Terjemahan Papan Swarm";
+        if (swarmDesc) swarmDesc.textContent = "Terjemahkan judul, tujuan, alur, status, dan pesan papan Swarm ke bahasa Indonesia";
+        if (footer) footer.textContent = "Terjemahan judul hanya berlaku untuk chat baru setelah diaktifkan. Terjemahan lainnya hanya tampil lokal tanpa mengubah data asli.";
+      } else if (dev.kind === "th") {
+        if (hdr) hdr.textContent = "การแปลอัจฉริยะ";
+        if (titleLbl) titleLbl.textContent = "แปลชื่อแชท";
+        if (titleDesc) titleDesc.textContent = "แปลชื่อแชทภาษาอังกฤษของแชทใหม่เป็นภาษาไทยโดยอัตโนมัติ";
+        if (chapterLbl) chapterLbl.textContent = "แปลหัวข้อโครงร่าง";
+        if (chapterDesc) chapterDesc.textContent = "แปลชื่อหัวข้อภาษาอังกฤษเป็นภาษาไทยเมื่อเปิดโครงร่างบทสนทนา";
+        if (liveStatusLbl) liveStatusLbl.textContent = "แปลสถานะแบบเรียลไทม์";
+        if (liveStatusDesc) liveStatusDesc.textContent = "แปลสรุปสถานะและรายการขั้นตอนที่กำลังทำงานเป็นภาษาไทย";
+        if (detailLbl) detailLbl.textContent = "แปลขั้นตอนการทำงาน";
+        if (detailDesc) detailDesc.textContent = "แปลรายละเอียดขั้นตอนและกระบวนการคิดภาษาอังกฤษเมื่อขยายดู";
+        if (swarmLbl) swarmLbl.textContent = "แปลหน้ากระดาน Swarm";
+        if (swarmDesc) swarmDesc.textContent = "แปลชื่อ เป้าหมาย เธรด สถานะ และข้อความบนกระดาน Swarm เป็นภาษาไทย";
+        if (footer) footer.textContent = "การแปลชื่อแชทมีผลเฉพาะแชทใหม่หลังเปิดใช้งาน ส่วนการแปลอื่นแสดงผลบนอุปกรณ์เท่านั้นโดยไม่แก้ข้อมูลต้นฉบับ";
       } else {
         const targetName = dev.englishName;
         if (hdr) hdr.textContent = "Smart Translation";
@@ -2409,7 +2818,13 @@ function initApp() {
           "hooks.json içine PreInvocation kancası kuruldu",
           "Hook PreInvocation đã đăng ký trong hooks.json",
           "로컬 hooks.json에 PreInvocation 훅이 등록되었어요",
-          "Hook PreInvocation instalado em hooks.json"
+          "Hook PreInvocation instalado em hooks.json",
+          "Хук PreInvocation установлен в hooks.json",
+          "Hook PreInvocation instalado en hooks.json",
+          "PreInvocation-Hook in hooks.json installiert",
+          "Hook PreInvocation installé dans hooks.json",
+          "Hook PreInvocation terpasang di hooks.json",
+          "ติดตั้ง Hook PreInvocation ใน hooks.json แล้ว"
         );
       } else {
         rehydrateDesc.textContent = p4(
@@ -2420,10 +2835,18 @@ function initApp() {
           "Sıkıştırma sonrası son bağlamı ve düzenlenen dosyaları koru",
           "Giữ lại ngữ cảnh gần đây và các tệp đã sửa sau khi nén",
           "압축 후 최근 컨텍스트와 편집한 파일 요점을 유지해요",
-          "Preserva o contexto recente e arquivos editados após compactar"
+          "Preserva o contexto recente e arquivos editados após compactar",
+          "Сохраняет недавний контекст и изменённые файлы после сжатия",
+          "Conserva el contexto reciente y los archivos editados tras comprimir",
+          "Bewahrt aktuellen Kontext und bearbeitete Dateien nach dem Komprimieren",
+          "Préserve le contexte récent et les fichiers modifiés après compactage",
+          "Pertahankan konteks terbaru & file yang diedit setelah pemadatan",
+          "คงบริบทล่าสุดและไฟล์ที่แก้ไขไว้หลังบีบอัด"
         );
       }
     }
+
+    renderRehydrateScopeWeb(p);
 
     const modelEl = document.getElementById("settings-ai-model-name");
     if (modelEl) {
@@ -2436,7 +2859,7 @@ function initApp() {
       if (syncErrorText) {
         engFooter.textContent = syncErrorText;
       } else if (aiAssistState.usingCustomEngine) {
-        const activeName = aiAssistState.modelName || p4("自定义引擎", "自訂引擎", "Custom", "カスタム", "Özel", "Tùy chỉnh", "사용자 지정", "Personalizado");
+        const activeName = aiAssistState.modelName || p4("自定义引擎", "自訂引擎", "Custom", "カスタム", "Özel", "Tùy chỉnh", "사용자 지정", "Personalizado", "Свой движок", "Personalizado", "Eigene API", "API personnalisée", "Kustom", "กำหนดเอง");
         engFooter.textContent = p4(
           `当前已切换至自有 API 通道（${activeName}），由本机网关直连执行，不占用 Antigravity 额度。`,
           `目前已切換至自訂 API 通道（${activeName}），由本機閘道直連執行，不佔用 Antigravity 額度。`,
@@ -2445,7 +2868,13 @@ function initApp() {
           `Özel API motorunuz (${activeName}) kullanılıyor. Antigravity kotasını harcamadan yerel ağ geçidi üzerinden çalışır.`,
           `Đang dùng động cơ API tùy chỉnh (${activeName}) qua Gateway cục bộ, không tiêu tốn hạn mức Antigravity.`,
           `사용자 지정 API 엔진(${activeName})을 사용 중이에요. Antigravity 할당량을 쓰지 않고 로컬 게이트웨이로 실행돼요.`,
-          `Usando sua API própria (${activeName}) via gateway local, sem consumir cota do Antigravity.`
+          `Usando sua API própria (${activeName}) via gateway local, sem consumir cota do Antigravity.`,
+          `Используется ваш API-движок (${activeName}) через локальный шлюз, без расхода квоты Antigravity.`,
+          `Usando tu motor de API propia (${activeName}) vía Gateway local, sin consumir cuota de Antigravity.`,
+          `Nutzt deine eigene API (${activeName}) über das lokale Gateway, ohne Antigravity-Kontingent zu verbrauchen.`,
+          `Utilise votre API personnalisée (${activeName}) via votre Gateway local, sans consommer le quota Antigravity.`,
+          `Menggunakan mesin API kustom Anda (${activeName}) melalui Gateway lokal tanpa memakai kuota Antigravity.`,
+          `กำลังใช้เอ็นจิน API ที่กำหนดเอง (${activeName}) ผ่าน Gateway ในเครื่องโดยไม่ใช้โควตา Antigravity`
         );
       } else if (!aiAssistState.available) {
         const isBuiltinExplicit = String(aiAssistState.prefs.engineMode || "").trim().toLowerCase() === "builtin";
@@ -2458,7 +2887,13 @@ function initApp() {
             "Bu Antigravity sürümü yerleşik GetModelResponse desteklemiyor. Kendi API anahtarınızı yapılandırmak için yukarı dokunun.",
             "Phiên bản Antigravity này không hỗ trợ GetModelResponse gốc. Nhấn ở trên để cấu hình API Key riêng.",
             "현재 Antigravity 버전은 기본 GetModelResponse를 지원하지 않아요. 위에서 직접 API 키를 설정해 보세요.",
-            "Esta versão do Antigravity não suporta GetModelResponse nativo. Toque acima para configurar sua própria API Key."
+            "Esta versão do Antigravity não suporta GetModelResponse nativo. Toque acima para configurar sua própria API Key.",
+            "Эта версия Antigravity не поддерживает встроенный GetModelResponse. Нажмите выше, чтобы настроить свой API-ключ.",
+            "Esta versión de Antigravity no admite GetModelResponse nativo. Toca arriba para configurar tu propia API Key.",
+            "Diese Antigravity-Version unterstützt kein natives GetModelResponse. Tippe oben, um deinen eigenen API-Key einzurichten.",
+            "Cette version d'Antigravity ne prend pas en charge GetModelResponse natif. Touchez ci-dessus pour configurer votre propre clé API.",
+            "Versi Antigravity ini tidak mendukung GetModelResponse bawaan. Ketuk di atas untuk mengatur API Key Anda sendiri.",
+            "Antigravity เวอร์ชันนี้ไม่รองรับ GetModelResponse ในตัว แตะด้านบนเพื่อตั้งค่า API Key ของคุณเอง"
           )
           : p4(
             "请先点进上方配置自有 API Key 后开启智能翻译（除非手动选择 Antigravity 内置通道，否则不会使用内置接口）。",
@@ -2468,7 +2903,13 @@ function initApp() {
             "Önce kendi API anahtarınızı yapılandırmak için yukarı dokunun. Açıkça seçilmedikçe Antigravity Yerleşik kullanılmaz.",
             "Nhấn ở trên để cấu hình API Key riêng trước khi bật Dịch thông minh (không tự dùng kênh tích hợp trừ khi bạn chọn thủ công).",
             "먼저 위에서 직접 API 키를 설정해 주세요. Antigravity 내장은 직접 선택하지 않으면 사용되지 않아요.",
-            "Toque acima para configurar sua API Key primeiro. O modo integrado ao Antigravity só é usado se selecionado manualmente."
+            "Toque acima para configurar sua API Key primeiro. O modo integrado ao Antigravity só é usado se selecionado manualmente.",
+            "Сначала нажмите выше и настройте свой API-ключ для умного перевода (встроенный канал Antigravity не используется без явного выбора).",
+            "Toca arriba para configurar tu propia API Key primero. El canal integrado de Antigravity solo se usa si lo seleccionas manualmente.",
+            "Tippe zuerst oben, um deinen eigenen API-Key einzurichten. Der integrierte Antigravity-Kanal wird nur bei manueller Auswahl genutzt.",
+            "Touchez ci-dessus pour configurer votre clé API d'abord. Le canal intégré Antigravity n'est utilisé que sur choix explicite.",
+            "Ketuk di atas untuk mengatur API Key Anda terlebih dahulu. Kanal bawaan Antigravity hanya dipakai jika dipilih manual.",
+            "แตะด้านบนเพื่อตั้งค่า API Key ของคุณก่อน ระบบจะไม่ใช้ช่องทางในตัวของ Antigravity เว้นแต่คุณจะเลือกเอง"
           );
       } else {
         engFooter.textContent = p4(
@@ -2479,7 +2920,13 @@ function initApp() {
           "Açıkça seçilen Antigravity Yerleşik kanalı kullanılıyor. Özel Gemini / OpenAI / Anthropic API anahtarı için yukarı dokunun.",
           "Đang dùng kênh tích hợp Antigravity bạn đã chọn. Nhấn ở trên để chuyển sang API Key Gemini / OpenAI / Anthropic riêng.",
           "수동으로 선택한 Antigravity 내장 채널을 사용 중이에요. 위에서 Gemini / OpenAI / Anthropic API 키로 전환할 수 있어요.",
-          "Usando o canal integrado ao Antigravity selecionado manualmente. Toque acima para mudar para sua API Key Gemini / OpenAI / Anthropic."
+          "Usando o canal integrado ao Antigravity selecionado manualmente. Toque acima para mudar para sua API Key Gemini / OpenAI / Anthropic.",
+          "Вручную выбран встроенный канал Antigravity. Нажмите выше, чтобы переключиться на свой API-ключ Gemini / OpenAI / Anthropic.",
+          "Usando el canal integrado de Antigravity seleccionado manualmente. Toca arriba para cambiar a tu API Key de Gemini / OpenAI / Anthropic.",
+          "Der manuell gewählte integrierte Antigravity-Kanal ist aktiv. Tippe oben, um auf deinen eigenen Gemini-, OpenAI- oder Anthropic-API-Key zu wechseln.",
+          "Canal intégré Antigravity sélectionné manuellement. Touchez ci-dessus pour passer à votre clé API Gemini / OpenAI / Anthropic.",
+          "Menggunakan kanal bawaan Antigravity yang dipilih manual. Ketuk di atas untuk beralih ke API Key Gemini / OpenAI / Anthropic sendiri.",
+          "กำลังใช้ช่องทางในตัวของ Antigravity ที่คุณเลือกเอง แตะด้านบนเพื่อเปลี่ยนไปใช้ API Key ของ Gemini / OpenAI / Anthropic"
         );
       }
     }
@@ -2505,15 +2952,15 @@ function initApp() {
     const titleEl = document.getElementById("ai-models-dialog-title");
     const refreshBtn = document.getElementById("btn-ai-remote-models-refresh");
     const searchInput = document.getElementById("ai-remote-models-search");
-    if (titleEl) titleEl.textContent = p4AI("选择可用模型", "選擇可用模型", "Select Model", "モデルを選択", "Model Seç", "Chọn mô hình", "모델 선택", "Selecionar modelo", "Выбор модели", "Seleccionar modelo", "Modell wählen");
+    if (titleEl) titleEl.textContent = p4AI("选择可用模型", "選擇可用模型", "Select Model", "モデルを選択", "Model Seç", "Chọn mô hình", "모델 선택", "Selecionar modelo", "Выбор модели", "Seleccionar modelo", "Modell wählen", "Choisir un modèle", "Pilih Model", "เลือกโมเดล");
     if (refreshBtn) {
       refreshBtn.textContent = aiAssistState.isFetchingModels
-        ? p4AI("拉取中...", "取得中...", "Fetching...", "取得中...", "Getiriliyor...", "Đang tải...", "불러오는 중...", "Buscando...", "Загрузка...", "Obteniendo...", "Lädt...")
-        : p4AI("刷新", "重新整理", "Refresh", "更新", "Yenile", "Làm mới", "새로고침", "Atualizar", "Обновить", "Actualizar", "Aktualisieren");
+        ? p4AI("拉取中...", "取得中...", "Fetching...", "取得中...", "Getiriliyor...", "Đang tải...", "불러오는 중...", "Buscando...", "Загрузка...", "Obteniendo...", "Lädt...", "Chargement...", "Memuat...", "กำลังดึงข้อมูล...")
+        : p4AI("刷新", "重新整理", "Refresh", "更新", "Yenile", "Làm mới", "새로고침", "Atualizar", "Обновить", "Actualizar", "Aktualisieren", "Actualiser", "Muat ulang", "รีเฟรช");
       refreshBtn.disabled = aiAssistState.isFetchingModels;
     }
     if (searchInput) {
-      searchInput.placeholder = p4AI("搜索模型 ID...", "搜尋模型 ID...", "Search model ID...", "モデル ID を検索...", "Model ID ara...", "Tìm ID mô hình...", "모델 ID 검색...", "Buscar ID do modelo...", "Поиск ID модели...", "Buscar ID de modelo...", "Modell-ID suchen...");
+      searchInput.placeholder = p4AI("搜索模型 ID...", "搜尋模型 ID...", "Search model ID...", "モデル ID を検索...", "Model ID ara...", "Tìm ID mô hình...", "모델 ID 검색...", "Buscar ID do modelo...", "Поиск ID модели...", "Buscar ID de modelo...", "Modell-ID suchen...", "Rechercher un ID de modèle...", "Cari ID model...", "ค้นหา ID โมเดล...");
     }
     if (statusEl) {
       statusEl.textContent = aiAssistState.remoteModelsError || "";
@@ -2531,8 +2978,8 @@ function initApp() {
       const empty = document.createElement("div");
       empty.className = "ai-models-empty";
       empty.textContent = aiAssistState.isFetchingModels
-        ? p4AI("正在拉取模型列表...", "正在取得模型清單...", "Fetching models...", "モデル一覧を取得中...", "Modeller getiriliyor...", "Đang tải danh sách mô hình...", "모델 목록을 불러오는 중...", "Buscando modelos...", "Загрузка списка моделей...", "Obteniendo modelos...", "Modelle werden geladen...")
-        : p4AI("无匹配模型", "無符合的模型", "No matching models", "一致するモデルがありません", "Eşleşen model yok", "Không có mô hình khớp", "일치하는 모델이 없어요", "Nenhum modelo encontrado", "Подходящих моделей нет", "No hay modelos coincidentes", "Keine passenden Modelle");
+        ? p4AI("正在拉取模型列表...", "正在取得模型清單...", "Fetching models...", "モデル一覧を取得中...", "Modeller getiriliyor...", "Đang tải danh sách mô hình...", "모델 목록을 불러오는 중...", "Buscando modelos...", "Загрузка списка моделей...", "Obteniendo modelos...", "Modelle werden geladen...", "Chargement des modèles...", "Memuat daftar model...", "กำลังดึงรายการโมเดล...")
+        : p4AI("无匹配模型", "無符合的模型", "No matching models", "一致するモデルがありません", "Eşleşen model yok", "Không có mô hình khớp", "일치하는 모델이 없어요", "Nenhum modelo encontrado", "Подходящих моделей нет", "No hay modelos coincidentes", "Keine passenden Modelle", "Aucun modèle correspondant", "Tidak ada model cocok", "ไม่พบโมเดลที่ตรงกัน");
       listEl.appendChild(empty);
       return;
     }
@@ -2619,7 +3066,7 @@ function initApp() {
         aiAssistState.remoteModels = Array.isArray(data.models) ? data.models : [];
         aiAssistState.remoteModelsSlotKey = targetSlot;
         aiAssistState.remoteModelsError = data?.error || (aiAssistState.remoteModels.length === 0
-          ? p4AI("未获取到可用模型", "未取得可用模型", "No models returned", "利用可能なモデルが見つかりませんでした", "Kullanılabilir model bulunamadı", "Không tìm thấy mô hình khả dụng", "사용 가능한 모델을 찾지 못했어요", "Nenhum modelo retornado", "Модели не найдены", "No se devolvieron modelos", "Keine Modelle zurückgegeben")
+          ? p4AI("未获取到可用模型", "未取得可用模型", "No models returned", "利用可能なモデルが見つかりませんでした", "Kullanılabilir model bulunamadı", "Không tìm thấy mô hình khả dụng", "사용 가능한 모델을 찾지 못했어요", "Nenhum modelo retornado", "Модели не найдены", "No se devolvieron modelos", "Keine Modelle zurückgegeben", "Aucun modèle renvoyé", "Tidak ada model yang dikembalikan", "ไม่พบโมเดลที่ใช้งานได้")
           : "");
         if (openDialogOnSuccess && aiAssistState.remoteModels.length > 0) {
           const dlg = document.getElementById("dialog-ai-remote-models");
@@ -2633,7 +3080,7 @@ function initApp() {
       if (controller.signal.aborted) return;
       aiAssistState.isFetchingModels = false;
       aiAssistState.fetchModelsController = null;
-      aiAssistState.remoteModelsError = err?.message || p4AI("拉取模型列表失败", "取得模型清單失敗", "Failed to fetch models", "モデル一覧の取得に失敗しました", "Modeller getirilemedi", "Không thể tải danh sách mô hình", "모델 목록을 불러오지 못했어요", "Falha ao buscar modelos", "Не удалось загрузить модели", "No se pudieron obtener los modelos", "Modelle konnten nicht geladen werden");
+      aiAssistState.remoteModelsError = err?.message || p4AI("拉取模型列表失败", "取得模型清單失敗", "Failed to fetch models", "モデル一覧の取得に失敗しました", "Modeller getirilemedi", "Không thể tải danh sách mô hình", "모델 목록을 불러오지 못했어요", "Falha ao buscar modelos", "Не удалось загрузить модели", "No se pudieron obtener los modelos", "Modelle konnten nicht geladen werden", "Échec du chargement des modèles", "Gagal memuat daftar model", "ดึงรายการโมเดลไม่สำเร็จ");
     }
     renderAIAssistEngineSubpage();
     renderRemoteModelsDialogList();
@@ -2687,7 +3134,10 @@ function initApp() {
           "Nota: O motor integrado ao Antigravity chama um modelo leve via GetModelResponse RPC local e consome uma pequena parte da sua cota Antigravity. Se preferir evitar uso de cota ou risco à conta, escolha uma API personalizada (compatível com OpenAI, Gemini ou Anthropic).",
           "Примечание: встроенный движок Antigravity вызывает лёгкую модель через локальный GetModelResponse RPC и расходует небольшую часть квоты Antigravity. Если вы хотите экономить квоту, выберите свой API (OpenAI-совместимый, Gemini или Anthropic).",
           "Nota: el motor integrado en Antigravity usa un modelo ligero mediante GetModelResponse RPC local y consume una pequeña parte de tu cuota de Antigravity. Si prefieres no consumir cuota, elige un motor de API propio (compatible con OpenAI, Gemini o Anthropic).",
-          "Hinweis: Antigravity integriert nutzt ein leichtes Modell über den lokalen GetModelResponse-RPC und verbraucht einen kleinen Teil deines Antigravity-Kontingents. Für volle Kontrolle kannst du eine eigene API (OpenAI-kompatibel, Gemini oder Anthropic) wählen."
+          "Hinweis: Antigravity integriert nutzt ein leichtes Modell über den lokalen GetModelResponse-RPC und verbraucht einen kleinen Teil deines Antigravity-Kontingents. Für volle Kontrolle kannst du eine eigene API (OpenAI-kompatibel, Gemini oder Anthropic) wählen.",
+          "Remarque : le moteur intégré Antigravity appelle un modèle léger via le RPC local GetModelResponse et consomme une petite part de votre quota Antigravity. Pour préserver votre quota, choisissez votre propre API (compatible OpenAI, Gemini ou Anthropic).",
+          "Catatan: mesin bawaan Antigravity memanggil model ringan melalui GetModelResponse RPC lokal dan menggunakan sedikit kuota Antigravity Anda. Jika ingin menghemat kuota, pilih API kustom (kompatibel OpenAI, Gemini, atau Anthropic).",
+          "หมายเหตุ: เอ็นจินในตัวของ Antigravity จะเรียกโมเดลขนาดเบาผ่าน GetModelResponse RPC ในเครื่องและใช้โควตา Antigravity เล็กน้อย หากต้องการประหยัดโควตา แนะนำให้เลือกใช้ API กำหนดเอง (รองรับ OpenAI, Gemini หรือ Anthropic)"
         );
       }
     }
@@ -2700,7 +3150,7 @@ function initApp() {
     }
     if (switchBtn) {
       switchBtn.disabled = draft.busy;
-      switchBtn.textContent = p4AI("切换为 Antigravity 内置通道", "切換為 Antigravity 內建通道", "Use Antigravity Built-in", "Antigravity 内蔵を使用する", "Antigravity Yerleşik Kullan", "Dùng kênh tích hợp Antigravity", "Antigravity 내장 사용", "Usar integrado ao Antigravity", "Использовать встроенный Antigravity", "Usar integrado en Antigravity", "Antigravity integriert nutzen");
+      switchBtn.textContent = p4AI("切换为 Antigravity 内置通道", "切換為 Antigravity 內建通道", "Use Antigravity Built-in", "Antigravity 内蔵を使用する", "Antigravity Yerleşik Kullan", "Dùng kênh tích hợp Antigravity", "Antigravity 내장 사용", "Usar integrado ao Antigravity", "Использовать встроенный Antigravity", "Usar integrado en Antigravity", "Antigravity integriert nutzen", "Utiliser Antigravity intégré", "Gunakan bawaan Antigravity", "ใช้ Antigravity ในตัว");
     }
 
     const draftNoteEl = document.getElementById("settings-ai-engine-draft-note");
@@ -2715,8 +3165,11 @@ function initApp() {
         "제공업체를 바꿔도 로컬 초안만 수정되고 자동 저장되지 않아요. 적용하려면 아래 저장 버튼을 눌러 주세요.",
         "Trocar o provedor edita apenas o rascunho local e não salva automaticamente. Clique em Salvar abaixo para aplicar.",
         "Смена провайдера изменяет только локальный черновик. Нажмите «Сохранить» ниже, чтобы применить.",
-        "Cambiar de proveedor solo edita tu borrador local y no guarda automáticamente. Pulsa Guardar abajo para aplicar.",
-        "Ein Anbieterwechsel ändert nur deinen lokalen Entwurf. Tippe unten auf Speichern, um ihn anzuwenden."
+        "Cambiar de proveedor solo edita tu borrador local y no guarda automáticamente. Toca Guardar abajo para aplicar.",
+        "Ein Anbieterwechsel ändert nur deinen lokalen Entwurf. Tippe unten auf Speichern, um ihn anzuwenden.",
+        "Changer de fournisseur ne modifie que votre brouillon local. Touchez Enregistrer ci-dessous pour appliquer.",
+        "Mengganti penyedia hanya mengubah draf lokal dan tidak otomatis tersimpan. Ketuk Simpan di bawah untuk menerapkan.",
+        "การเปลี่ยนผู้ให้บริการจะแก้ไขเฉพาะฉบับร่างในเครื่องเท่านั้น แตะบันทึกด้านล่างเพื่อนำมาใช้งาน"
       );
     }
 
@@ -2761,19 +3214,19 @@ function initApp() {
     const keyClearBtn = document.getElementById("btn-ai-engine-key-clear");
     if (keyBadge) {
       if (slotMasked) {
-        keyBadge.textContent = p4AI(`已保存 ${slotMasked}`, `已儲存 ${slotMasked}`, `Saved ${slotMasked}`, `保存済み ${slotMasked}`, `Kayıtlı ${slotMasked}`, `Đã lưu ${slotMasked}`, `저장됨 ${slotMasked}`, `Salvo ${slotMasked}`, `Сохранено ${slotMasked}`, `Guardado ${slotMasked}`, `Gespeichert ${slotMasked}`);
+        keyBadge.textContent = p4AI(`已保存 ${slotMasked}`, `已儲存 ${slotMasked}`, `Saved ${slotMasked}`, `保存済み ${slotMasked}`, `Kayıtlı ${slotMasked}`, `Đã lưu ${slotMasked}`, `저장됨 ${slotMasked}`, `Salvo ${slotMasked}`, `Сохранено ${slotMasked}`, `Guardado ${slotMasked}`, `Gespeichert ${slotMasked}`, `Enregistré ${slotMasked}`, `Tersimpan ${slotMasked}`, `บันทึกแล้ว ${slotMasked}`);
         keyBadge.classList.add("is-saved");
       } else {
         keyBadge.textContent = spec?.requiresApiKey === false
-          ? p4AI("可选", "選填", "Optional", "任意", "İsteğe bağlı", "Tùy chọn", "선택 사항", "Opcional", "Необязательно", "Opcional", "Optional")
-          : p4AI("本域未保存", "此網域未儲存", "Not saved for host", "このホストは未保存", "Bu host için kayıtlı değil", "Chưa lưu cho máy chủ này", "이 호스트에 미저장", "Não salvo para este host", "Не сохранено для хоста", "No guardado para este host", "Für Host nicht gespeichert");
+          ? p4AI("可选", "選填", "Optional", "任意", "İsteğe bağlı", "Tùy chọn", "선택 사항", "Opcional", "Необязательно", "Opcional", "Optional", "Facultatif", "Opsional", "ไม่บังคับ")
+          : p4AI("本域未保存", "此網域未儲存", "Not saved for host", "このホストは未保存", "Bu host için kayıtlı değil", "Chưa lưu cho máy chủ này", "이 호스트에 미저장", "Não salvo para este host", "Не сохранено для хоста", "No guardado para este host", "Für Host nicht gespeichert", "Non enregistré pour cet hôte", "Belum disimpan untuk host ini", "ยังไม่บันทึกสำหรับโฮสต์นี้");
         keyBadge.classList.remove("is-saved");
       }
     }
     if (keyClearBtn) {
       keyClearBtn.classList.toggle("hidden", !slotMasked);
       keyClearBtn.disabled = draft.busy;
-      keyClearBtn.textContent = p4AI("清除", "清除", "Clear", "消去", "Temizle", "Xóa", "지우기", "Limpar", "Очистить", "Borrar", "Löschen");
+      keyClearBtn.textContent = p4AI("清除", "清除", "Clear", "消去", "Temizle", "Xóa", "지우기", "Limpar", "Очистить", "Borrar", "Löschen", "Effacer", "Hapus", "ล้าง");
     }
 
     const keyInput = document.getElementById("settings-ai-api-key");
@@ -2783,16 +3236,16 @@ function initApp() {
         keyInput.value = draft.apiKey;
       }
       keyInput.placeholder = slotMasked
-        ? p4AI("已保存在本机网关，留空仅在同域名复用", "已儲存在本機閘道，留空僅於同網域沿用", "Saved locally; leave blank for same host", "保存済み（同一ホストは空欄で再利用）", "Yerelde kayıtlı; aynı host için boş bırakın", "Đã lưu cục bộ; để trống để dùng lại cùng máy chủ", "로컬에 저장됨; 같은 호스트는 비워 두면 재사용돼요", "Salvo localmente; deixe em branco para o mesmo host", "Сохранено локально; оставьте пустым для этого хоста", "Guardado localmente; déjalo vacío para el mismo host", "Lokal gespeichert; für denselben Host leer lassen")
+        ? p4AI("已保存在本机网关，留空仅在同域名复用", "已儲存在本機閘道，留空僅於同網域沿用", "Saved locally; leave blank for same host", "保存済み（同一ホストは空欄で再利用）", "Yerelde kayıtlı; aynı host için boş bırakın", "Đã lưu cục bộ; để trống để dùng lại cùng máy chủ", "로컬에 저장됨; 같은 호스트는 비워 두면 재사용돼요", "Salvo localmente; deixe em branco para o mesmo host", "Сохранено локально; оставьте пустым для этого хоста", "Guardado localmente; déjalo vacío para el mismo host", "Lokal gespeichert; für denselben Host leer lassen", "Enregistré localement ; laisser vide pour le même hôte", "Tersimpan lokal; biarkan kosong untuk host yang sama", "บันทึกในเครื่องแล้ว เว้นว่างเพื่อใช้ซ้ำบนโฮสต์เดิม")
         : (spec?.requiresApiKey === false
-          ? p4AI("可选（本地服务通常无需 Key）", "選填（本機服務通常無需 Key）", "Optional for local endpoints", "任意（ローカルサービスでは通常不要）", "Yerel uç noktalar için isteğe bağlı", "Tùy chọn cho dịch vụ cục bộ", "로컬 서비스는 보통 키가 필요 없어요", "Opcional para endpoints locais", "Необязательно для локальных сервисов", "Opcional para endpoints locales", "Optional für lokale Endpunkte")
+          ? p4AI("可选（本地服务通常无需 Key）", "選填（本機服務通常無需 Key）", "Optional for local endpoints", "任意（ローカルサービスでは通常不要）", "Yerel uç noktalar için isteğe bağlı", "Tùy chọn cho dịch vụ cục bộ", "로컬 서비스는 보통 키가 필요 없어요", "Opcional para endpoints locais", "Необязательно для локальных сервисов", "Opcional para endpoints locales", "Optional für lokale Endpunkte", "Facultatif pour les endpoints locaux", "Opsional untuk endpoint lokal", "ไม่บังคับสำหรับบริการในเครื่อง")
           : (spec?.keyPlaceholder || "sk-..."));
     }
     const keyToggleBtn = document.getElementById("btn-ai-key-toggle");
     if (keyToggleBtn) {
       keyToggleBtn.textContent = draft.showKey
-        ? p4AI("隐藏", "隱藏", "Hide", "隠す", "Gizle", "Ẩn", "숨기기", "Ocultar", "Скрыть", "Ocultar", "Ausblenden")
-        : p4AI("显示", "顯示", "Show", "表示", "Göster", "Hiện", "표시", "Mostrar", "Показать", "Mostrar", "Anzeigen");
+        ? p4AI("隐藏", "隱藏", "Hide", "隠す", "Gizle", "Ẩn", "숨기기", "Ocultar", "Скрыть", "Ocultar", "Ausblenden", "Masquer", "Sembunyikan", "ซ่อน")
+        : p4AI("显示", "顯示", "Show", "表示", "Göster", "Hiện", "표시", "Mostrar", "Показать", "Mostrar", "Anzeigen", "Afficher", "Tampilkan", "แสดง");
     }
 
     const urlInput = document.getElementById("settings-ai-base-url");
@@ -2816,7 +3269,7 @@ function initApp() {
       fetchBtn.classList.toggle("hidden", !spec?.supportsModelFetch);
       fetchBtn.disabled = aiAssistState.isFetchingModels;
       if (aiAssistState.isFetchingModels) {
-        fetchBtn.textContent = p4AI("拉取中...", "取得中...", "Fetching...", "取得中...", "Getiriliyor...", "Đang tải...", "불러오는 중...", "Buscando...", "Загрузка...", "Obteniendo...", "Lädt...");
+        fetchBtn.textContent = p4AI("拉取中...", "取得中...", "Fetching...", "取得中...", "Getiriliyor...", "Đang tải...", "불러오는 중...", "Buscando...", "Загрузка...", "Obteniendo...", "Lädt...", "Chargement...", "Memuat...", "กำลังดึงข้อมูล...");
       } else if (hasCachedForSlot) {
         fetchBtn.textContent = p4AI(
           `选择模型 (${aiAssistState.remoteModels.length})`,
@@ -2829,10 +3282,13 @@ function initApp() {
           `Escolher modelo (${aiAssistState.remoteModels.length})`,
           `Выбрать модель (${aiAssistState.remoteModels.length})`,
           `Elegir modelo (${aiAssistState.remoteModels.length})`,
-          `Modell wählen (${aiAssistState.remoteModels.length})`
+          `Modell wählen (${aiAssistState.remoteModels.length})`,
+          `Choisir un modèle (${aiAssistState.remoteModels.length})`,
+          `Pilih model (${aiAssistState.remoteModels.length})`,
+          `เลือกโมเดล (${aiAssistState.remoteModels.length})`
         );
       } else {
-        fetchBtn.textContent = p4AI("拉取可用模型", "取得可用模型", "Fetch Models", "モデル一覧を取得", "Modelleri Getir", "Tải danh sách mô hình", "모델 목록 불러오기", "Buscar modelos", "Загрузить модели", "Obtener modelos", "Modelle laden");
+        fetchBtn.textContent = p4AI("拉取可用模型", "取得可用模型", "Fetch Models", "モデル一覧を取得", "Modelleri Getir", "Tải danh sách mô hình", "모델 목록 불러오기", "Buscar modelos", "Загрузить модели", "Obtener modelos", "Modelle laden", "Charger les modèles", "Ambil model", "ดึงรายการโมเดล");
       }
     }
 
@@ -2868,13 +3324,13 @@ function initApp() {
     const saveTestBtn = document.getElementById("btn-ai-engine-save-test");
     if (saveBtn) {
       saveBtn.disabled = draft.busy;
-      saveBtn.textContent = p4AI("仅保存", "僅儲存", "Save", "保存のみ", "Kaydet", "Lưu", "저장", "Salvar", "Сохранить", "Guardar", "Speichern");
+      saveBtn.textContent = p4AI("仅保存", "僅儲存", "Save", "保存のみ", "Kaydet", "Lưu", "저장", "Salvar", "Сохранить", "Guardar", "Speichern", "Enregistrer", "Simpan", "บันทึก");
     }
     if (saveTestBtn) {
       saveTestBtn.disabled = draft.busy;
       saveTestBtn.textContent = draft.busy
-        ? p4AI("测试中...", "測試中...", "Testing...", "テスト中...", "Test ediliyor...", "Đang kiểm tra...", "테스트 중...", "Testando...", "Проверка...", "Probando...", "Teste...")
-        : p4AI("保存并测试", "儲存並測試", "Save & Test", "保存してテスト", "Kaydet ve Test Et", "Lưu & Kiểm tra", "저장 및 테스트", "Salvar e testar", "Сохранить и тест", "Guardar y probar", "Speichern & testen");
+        ? p4AI("测试中...", "測試中...", "Testing...", "テスト中...", "Test ediliyor...", "Đang kiểm tra...", "테스트 중...", "Testando...", "Проверка...", "Probando...", "Teste...", "Test en cours...", "Menguji...", "กำลังทดสอบ...")
+        : p4AI("保存并测试", "儲存並測試", "Save & Test", "保存してテスト", "Kaydet ve Test Et", "Lưu & Kiểm tra", "저장 및 테스트", "Salvar e testar", "Сохранить и тест", "Guardar y probar", "Speichern & testen", "Enregistrer et tester", "Simpan & Uji", "บันทึกและทดสอบ");
     }
 
     const subFooter = document.getElementById("settings-ai-engine-sub-footer");
@@ -2890,7 +3346,10 @@ function initApp() {
         "As API Keys ficam salvas apenas no gateway local (~/.multigravity/ai_assist_prefs.json, chmod 0600), isoladas por provedor e host, sem retorno em texto puro.",
         "API-ключи хранятся только локально в файле шлюза (~/.multigravity/ai_assist_prefs.json, chmod 0600), изолированно по провайдеру и хосту, и никогда не возвращаются в открытом виде.",
         "Las claves API se guardan solo en el archivo local del gateway (~/.multigravity/ai_assist_prefs.json, chmod 0600), aisladas por proveedor y host, y nunca se devuelven en texto plano.",
-        "API-Schlüssel werden nur lokal im Gateway (~/.multigravity/ai_assist_prefs.json, chmod 0600) getrennt nach Anbieter und Host gespeichert und nie im Klartext zurückgegeben."
+        "API-Schlüssel werden nur lokal im Gateway (~/.multigravity/ai_assist_prefs.json, chmod 0600) getrennt nach Anbieter und Host gespeichert und nie im Klartext zurückgegeben.",
+        "Les clés API sont stockées uniquement dans votre fichier Gateway local (~/.multigravity/ai_assist_prefs.json, chmod 0600), isolées par fournisseur et hôte, et jamais renvoyées en clair.",
+        "API Key hanya disimpan di file Gateway lokal (~/.multigravity/ai_assist_prefs.json, chmod 0600), terpisah per penyedia & host, dan tidak pernah dikirim balik dalam teks biasa.",
+        "API Key จะถูกเก็บไว้ในไฟล์ Gateway ในเครื่องเท่านั้น (~/.multigravity/ai_assist_prefs.json, chmod 0600) แยกตามผู้ให้บริการและโฮสต์ และไม่ส่งกลับเป็นข้อความธรรมดา"
       );
     }
 
@@ -2931,16 +3390,16 @@ function initApp() {
         draft.feedbackLatencyMs = Number(res.data.testLatencyMs) || 0;
         draft.feedbackMsg = res.data.testMessage || (
           res.data.testOk
-            ? p4AI("连接测试成功", "連線測試成功", "Connection verified", "接続テストに成功しました", "Bağlantı doğrulandı", "Kiểm tra kết nối thành công", "연결 테스트에 성공했어요", "Conexão verificada", "Подключение проверено", "Conexión verificada", "Verbindung erfolgreich")
-            : p4AI("连接测试失败", "連線測試失敗", "Connection test failed", "接続テストに失敗しました", "Bağlantı testi başarısız", "Kiểm tra kết nối thất bại", "연결 테스트에 실패했어요", "Falha no teste de conexão", "Ошибка проверки подключения", "Falló la prueba de conexión", "Verbindungstest fehlgeschlagen")
+            ? p4AI("连接测试成功", "連線測試成功", "Connection verified", "接続テストに成功しました", "Bağlantı doğrulandı", "Kiểm tra kết nối thành công", "연결 테스트에 성공했어요", "Conexão verificada", "Подключение проверено", "Conexión verificada", "Verbindung erfolgreich", "Connexion vérifiée", "Koneksi terverifikasi", "ทดสอบการเชื่อมต่อสำเร็จ")
+            : p4AI("连接测试失败", "連線測試失敗", "Connection test failed", "接続テストに失敗しました", "Bağlantı testi başarısız", "Kiểm tra kết nối thất bại", "연결 테스트에 실패했어요", "Falha no teste de conexão", "Ошибка проверки подключения", "Falló la prueba de conexión", "Verbindungstest fehlgeschlagen", "Échec du test de connexion", "Tes koneksi gagal", "ทดสอบการเชื่อมต่อไม่สำเร็จ")
         );
       } else {
         draft.feedbackOk = true;
-        draft.feedbackMsg = p4AI("配置已保存到本机网关", "設定已儲存至本機閘道", "Saved to local gateway", "ローカルゲートウェイに保存しました", "Yerel ağ geçidine kaydedildi", "Đã lưu cấu hình vào Gateway cục bộ", "로컬 게이트웨이에 저장했어요", "Salvo no gateway local", "Сохранено в локальном шлюзе", "Guardado en el gateway local", "Im lokalen Gateway gespeichert");
+        draft.feedbackMsg = p4AI("配置已保存到本机网关", "設定已儲存至本機閘道", "Saved to local gateway", "ローカルゲートウェイに保存しました", "Yerel ağ geçidine kaydedildi", "Đã lưu cấu hình vào Gateway cục bộ", "로컬 게이트웨이에 저장했어요", "Salvo no gateway local", "Сохранено в локальном шлюзе", "Guardado en el gateway local", "Im lokalen Gateway gespeichert", "Enregistré sur le Gateway local", "Disimpan ke Gateway lokal", "บันทึกไปยัง Gateway ในเครื่องแล้ว");
       }
     } else {
       draft.feedbackOk = false;
-      draft.feedbackMsg = res.error || p4AI("保存失败，请检查网关连接", "儲存失敗，請檢查閘道連線", "Save failed. Check gateway connection.", "保存に失敗しました。ゲートウェイ接続を確認してください。", "Kaydetme başarısız. Ağ geçidi bağlantısını kontrol edin.", "Lưu thất bại. Hãy kiểm tra kết nối Gateway.", "저장에 실패했어요. 게이트웨이 연결을 확인해 주세요.", "Falha ao salvar. Verifique a conexão com o gateway.", "Не удалось сохранить. Проверьте подключение к шлюзу.", "Error al guardar. Comprueba la conexión con el gateway.", "Speichern fehlgeschlagen. Gateway-Verbindung prüfen.");
+      draft.feedbackMsg = res.error || p4AI("保存失败，请检查网关连接", "儲存失敗，請檢查閘道連線", "Save failed. Check gateway connection.", "保存に失敗しました。ゲートウェイ接続を確認してください。", "Kaydetme başarısız. Ağ geçidi bağlantısını kontrol edin.", "Lưu thất bại. Hãy kiểm tra kết nối Gateway.", "저장에 실패했어요. 게이트웨이 연결을 확인해 주세요.", "Falha ao salvar. Verifique a conexão com o gateway.", "Не удалось сохранить. Проверьте подключение к шлюзу.", "Error al guardar. Comprueba la conexión con el gateway.", "Speichern fehlgeschlagen. Gateway-Verbindung prüfen.", "Échec de l'enregistrement. Vérifiez la connexion au Gateway.", "Gagal menyimpan. Periksa koneksi Gateway.", "บันทึกไม่สำเร็จ โปรดตรวจสอบการเชื่อมต่อ Gateway");
     }
     renderAIAssistEngineSubpage();
   }
@@ -3169,6 +3628,747 @@ function initApp() {
   document.getElementById("settings-ai-rehydrate")?.addEventListener("change", (e) => {
     window.AIAssist.patch({ postCompactRehydrateEnabled: Boolean(e.target.checked) });
   });
+  document.getElementById("settings-ai-rehydrate-scope")?.addEventListener("change", (e) => {
+    const scope = String(e.target.value || "all").trim().toLowerCase();
+    const paths = Array.isArray(aiAssistState.prefs.postCompactRehydratePaths)
+      ? aiAssistState.prefs.postCompactRehydratePaths
+      : [];
+    queueRehydrateScopePatchWeb(scope, paths);
+  });
+
+  function webI18nT(s) {
+    return window.I18n && typeof window.I18n.t === "function" ? window.I18n.t(s) : s;
+  }
+
+  function isRemoteHubProjectWeb(it) {
+    if (!it || typeof it !== "object") return false;
+    if (typeof it.id === "string" && it.id.startsWith("mgy-node:")) return true;
+    if (typeof it.uri === "string" && /[?&]mgy_node=[^&]+/.test(it.uri)) return true;
+    return false;
+  }
+
+  function renderRehydrateLoadingNoticeWeb(list) {
+    list.textContent = "";
+    const loadingEl = document.createElement("div");
+    loadingEl.className = "compact-subdesc";
+    loadingEl.textContent = webI18nT("正在加载项目列表…");
+    list.appendChild(loadingEl);
+  }
+
+  async function queueRehydrateScopePatchWeb(rawScope, rawPaths) {
+    const scope = rawScope === "include" || rawScope === "exclude" ? rawScope : "all";
+    const paths = Array.isArray(rawPaths) ? Array.from(rawPaths) : [];
+    if (!aiAssistState.rehydrateScopeFlushing) {
+      aiAssistState.rehydrateScopeCommitted = {
+        postCompactRehydrateScope: typeof aiAssistState.prefs.postCompactRehydrateScope === "string"
+          ? aiAssistState.prefs.postCompactRehydrateScope
+          : "",
+        postCompactRehydratePaths: Array.isArray(aiAssistState.prefs.postCompactRehydratePaths)
+          ? [...aiAssistState.prefs.postCompactRehydratePaths]
+          : [],
+      };
+    }
+    aiAssistState.prefs = {
+      ...aiAssistState.prefs,
+      postCompactRehydrateScope: scope === "all" ? "" : scope,
+      postCompactRehydratePaths: paths,
+    };
+    syncAIAssistUI();
+    aiAssistState.rehydrateScopePending = {
+      postCompactRehydrateScope: scope,
+      postCompactRehydratePaths: paths,
+    };
+    if (aiAssistState.rehydrateScopeFlushing) return;
+    aiAssistState.rehydrateScopeFlushing = true;
+    try {
+      while (aiAssistState.rehydrateScopePending) {
+        const payload = aiAssistState.rehydrateScopePending;
+        aiAssistState.rehydrateScopePending = null;
+        const res = await window.AIAssist.patch(payload, { optimistic: false });
+        if (!res || !res.ok) {
+          if (!aiAssistState.rehydrateScopePending && aiAssistState.rehydrateScopeCommitted) {
+            aiAssistState.prefs = {
+              ...aiAssistState.prefs,
+              ...aiAssistState.rehydrateScopeCommitted,
+            };
+            syncAIAssistUI(res?.error || webI18nT("同步失败，请稍后重试"));
+          }
+          if (!aiAssistState.rehydrateScopePending) break;
+          continue;
+        }
+        aiAssistState.rehydrateScopeCommitted = {
+          postCompactRehydrateScope: typeof aiAssistState.prefs.postCompactRehydrateScope === "string"
+            ? aiAssistState.prefs.postCompactRehydrateScope
+            : "",
+          postCompactRehydratePaths: Array.isArray(aiAssistState.prefs.postCompactRehydratePaths)
+            ? [...aiAssistState.prefs.postCompactRehydratePaths]
+            : [],
+        };
+        if (aiAssistState.rehydrateScopePending) {
+          const queued = aiAssistState.rehydrateScopePending;
+          aiAssistState.prefs = {
+            ...aiAssistState.prefs,
+            postCompactRehydrateScope: queued.postCompactRehydrateScope === "all" ? "" : queued.postCompactRehydrateScope,
+            postCompactRehydratePaths: queued.postCompactRehydratePaths,
+          };
+          syncAIAssistUI();
+        }
+      }
+    } finally {
+      aiAssistState.rehydrateScopeFlushing = false;
+      aiAssistState.rehydrateScopeCommitted = null;
+    }
+  }
+
+  async function ensureRehydrateProjectsLoadedWeb(force) {
+    if (aiAssistState.rehydrateProjectsLoading) return;
+    if (!force && aiAssistState.rehydrateProjectsCache !== null) return;
+    aiAssistState.rehydrateProjectsLoading = true;
+    aiAssistState.rehydrateProjectsError = false;
+    try {
+      const res = await fetch("/gateway/projects", { credentials: "same-origin" });
+      if (!res.ok) {
+        // Leave cache null on transient failures so reopening or clicking retry refetches.
+        aiAssistState.rehydrateProjectsError = true;
+        return;
+      }
+      const data = await res.json();
+      const arr = Array.isArray(data) ? data : (Array.isArray(data?.projects) ? data.projects : []);
+      const seen = new Set();
+      aiAssistState.rehydrateProjectsCache = arr.filter((it) => {
+        if (!it || it.isCloud || it.isVirtual || isRemoteHubProjectWeb(it) || typeof it.path !== "string" || !it.path.trim()) return false;
+        if (seen.has(it.path)) return false;
+        seen.add(it.path);
+        return true;
+      });
+    } catch (_) {
+      aiAssistState.rehydrateProjectsError = true;
+    } finally {
+      aiAssistState.rehydrateProjectsLoading = false;
+      renderRehydrateScopeWeb(aiAssistState.prefs);
+    }
+  }
+
+  function renderRehydrateScopeWeb(p) {
+    const scopeRow = document.getElementById("settings-ai-rehydrate-scope-row");
+    const scopeSel = document.getElementById("settings-ai-rehydrate-scope");
+    const wrap = document.getElementById("settings-ai-rehydrate-projects-wrap");
+    const hint = document.getElementById("settings-ai-rehydrate-projects-hint");
+    const list = document.getElementById("settings-ai-rehydrate-projects-list");
+    if (!scopeRow || !scopeSel || !wrap || !list) return;
+
+    const enabled = Boolean(p?.postCompactRehydrateEnabled);
+    scopeRow.classList.toggle("hidden", !enabled);
+    const rawScope = String(p?.postCompactRehydrateScope || "").trim().toLowerCase();
+    const scope = rawScope === "include" || rawScope === "exclude" ? rawScope : "all";
+    scopeSel.value = scope;
+
+    if (!enabled || scope === "all") {
+      wrap.classList.add("hidden");
+      return;
+    }
+    wrap.classList.remove("hidden");
+    if (hint) {
+      hint.textContent = webI18nT(
+        scope === "include"
+          ? "未勾选任何项目时将暂停所有会话的压缩回灌。"
+          : "未勾选任何项目时对所有本地项目生效。"
+      );
+    }
+    const selected = Array.isArray(p?.postCompactRehydratePaths) ? p.postCompactRehydratePaths : [];
+    const selectedSet = new Set(selected);
+
+    if (aiAssistState.rehydrateProjectsCache === null) {
+      list.textContent = "";
+      if (aiAssistState.rehydrateProjectsError) {
+        const errWrap = document.createElement("div");
+        errWrap.style.cssText = "display:flex;align-items:center;justify-content:space-between;gap:8px;padding:4px 2px;";
+        const errText = document.createElement("span");
+        errText.className = "compact-subdesc";
+        errText.textContent = webI18nT("加载项目列表失败");
+        const retryBtn = document.createElement("button");
+        retryBtn.type = "button";
+        retryBtn.style.cssText = "font-size:12px;color:var(--accent-color, #2563eb);background:none;border:none;cursor:pointer;padding:2px 6px;";
+        retryBtn.textContent = webI18nT("重试加载");
+        retryBtn.addEventListener("click", () => {
+          renderRehydrateLoadingNoticeWeb(list);
+          ensureRehydrateProjectsLoadedWeb(true);
+        });
+        errWrap.appendChild(errText);
+        errWrap.appendChild(retryBtn);
+        list.appendChild(errWrap);
+      } else {
+        renderRehydrateLoadingNoticeWeb(list);
+        ensureRehydrateProjectsLoadedWeb(false);
+      }
+      return;
+    }
+
+    const prevScrollTop = list.scrollTop;
+    const items = aiAssistState.rehydrateProjectsCache.map((it) => ({
+      name: (it.alias && String(it.alias).trim()) || it.name || it.path,
+      path: it.path,
+    }));
+    const known = new Set(items.map((it) => it.path));
+    selected.forEach((sp) => {
+      if (!known.has(sp)) {
+        const base = sp.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || sp;
+        items.push({ name: base, path: sp });
+      }
+    });
+
+    list.textContent = "";
+    if (items.length === 0) {
+      const emptyEl = document.createElement("div");
+      emptyEl.className = "compact-subdesc";
+      emptyEl.textContent = webI18nT("暂无本地工作区项目");
+      list.appendChild(emptyEl);
+      return;
+    }
+
+    items.forEach((it) => {
+      const row = document.createElement("label");
+      row.style.cssText = "display:flex;align-items:center;gap:10px;padding:6px 0;cursor:pointer;";
+      const cb = document.createElement("input");
+      cb.type = "checkbox";
+      cb.checked = selectedSet.has(it.path);
+      cb.addEventListener("change", () => {
+        const nextSet = new Set(
+          Array.isArray(aiAssistState.prefs.postCompactRehydratePaths)
+            ? aiAssistState.prefs.postCompactRehydratePaths
+            : []
+        );
+        if (cb.checked) nextSet.add(it.path);
+        else nextSet.delete(it.path);
+        const rawCur = String(aiAssistState.prefs.postCompactRehydrateScope || "").trim().toLowerCase();
+        const activeScope = rawCur === "include" || rawCur === "exclude" ? rawCur : scope;
+        queueRehydrateScopePatchWeb(activeScope, Array.from(nextSet));
+      });
+      const textWrap = document.createElement("div");
+      textWrap.style.cssText = "display:flex;flex-direction:column;min-width:0;flex:1;";
+      const nameEl = document.createElement("span");
+      nameEl.setAttribute("data-i18n-skip", "1");
+      nameEl.style.cssText = "font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;";
+      nameEl.textContent = it.name;
+      const pathEl = document.createElement("span");
+      pathEl.className = "compact-subdesc";
+      pathEl.setAttribute("data-i18n-skip", "1");
+      pathEl.style.cssText = "font-family:monospace;font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;";
+      pathEl.textContent = it.path;
+      textWrap.appendChild(nameEl);
+      textWrap.appendChild(pathEl);
+      row.appendChild(cb);
+      row.appendChild(textWrap);
+      list.appendChild(row);
+    });
+    list.scrollTop = prevScrollTop;
+  }
+
+  // --- Read-Only Lifecycle Hooks Viewer & Safe Toggle (Refs #92) ---
+  (() => {
+    const hooksState = {
+      projectKey: "",
+      hooks: [],
+      warnings: [],
+      globalPath: "",
+      projectsLoaded: false,
+      projectsLoading: false,
+      projects: [],
+      fetchSeq: 0,
+      loading: false,
+    };
+    const tr = (s) => (window.I18n && typeof window.I18n.t === "function" ? window.I18n.t(s) : s);
+
+    function projectKeyOf(p) {
+      return String(p?.id || p?.uri || p?.path || "");
+    }
+
+    function selectedProject() {
+      if (!hooksState.projectKey) return null;
+      return hooksState.projects.find((p) => projectKeyOf(p) === hooksState.projectKey) || null;
+    }
+
+    async function extractGatewayError(res, unsupportedFallbackKey, genericFallbackKey) {
+      if (unsupportedFallbackKey && (res.status === 404 || res.status === 405 || res.status === 501)) {
+        return tr(unsupportedFallbackKey);
+      }
+      try {
+        const errData = await res.json();
+        if (errData && typeof errData.error === "string" && errData.error.trim()) {
+          return errData.error.trim();
+        }
+      } catch (_) {}
+      return genericFallbackKey ? tr(genericFallbackKey) : `HTTP ${res.status}`;
+    }
+
+    function renderWorkspaceSelect() {
+      const sel = document.getElementById("settings-hooks-workspace");
+      if (!sel) return;
+      sel.textContent = "";
+      const optGlobal = document.createElement("option");
+      optGlobal.value = "";
+      optGlobal.textContent = tr("仅全局");
+      sel.appendChild(optGlobal);
+      hooksState.projects.forEach((p) => {
+        const opt = document.createElement("option");
+        opt.value = projectKeyOf(p);
+        opt.textContent = (p.alias && String(p.alias).trim()) || p.name || p.path;
+        sel.appendChild(opt);
+      });
+      if (hooksState.projectKey && !selectedProject()) {
+        hooksState.projectKey = "";
+      }
+      sel.value = hooksState.projectKey;
+    }
+
+    function renderWarnings() {
+      const sec = document.getElementById("settings-hooks-warnings-section");
+      const list = document.getElementById("settings-hooks-warnings-list");
+      if (!sec || !list) return;
+      list.textContent = "";
+      if (!hooksState.warnings.length) {
+        sec.style.display = "none";
+        return;
+      }
+      sec.style.display = "";
+      hooksState.warnings.forEach((w, idx) => {
+        const row = document.createElement("div");
+        row.className = "compact-subcell-page";
+        row.setAttribute("data-i18n-skip", "1");
+        row.style.cssText = "display:flex;flex-direction:column;gap:2px;padding:8px 14px;";
+        if (idx > 0) row.style.borderTop = "0.5px solid var(--ios-separator-subtle, rgba(128,128,128,0.22))";
+        const title = document.createElement("div");
+        title.style.cssText = "font-size:12px;font-weight:600;color:var(--ios-orange-text, #d97706);";
+        const scopeLabel = w.sourceDir ? `${w.scope} (${w.sourceDir})` : w.scope;
+        title.textContent = `${scopeLabel} · ${w.code || "warning"}`;
+        const msg = document.createElement("div");
+        msg.className = "compact-subdesc";
+        msg.textContent = w.message || w.filePath || "";
+        row.appendChild(title);
+        row.appendChild(msg);
+        list.appendChild(row);
+      });
+    }
+
+    function renderGroup(container, list, emptyText, showLoading = false) {
+      if (!container) return;
+      container.textContent = "";
+      if (showLoading && !list.length) {
+        const loadingEl = document.createElement("div");
+        loadingEl.className = "ios-cell";
+        loadingEl.setAttribute("data-i18n-skip", "1");
+        loadingEl.style.color = "var(--text-secondary, #8e8e93)";
+        loadingEl.style.fontSize = "13px";
+        loadingEl.textContent = tr("正在加载 Hooks…");
+        container.appendChild(loadingEl);
+        return;
+      }
+      if (!list.length) {
+        const empty = document.createElement("div");
+        empty.className = "ios-cell";
+        empty.setAttribute("data-i18n-skip", "1");
+        empty.style.color = "var(--text-secondary, #8e8e93)";
+        empty.style.fontSize = "13px";
+        empty.textContent = tr(emptyText);
+        container.appendChild(empty);
+        return;
+      }
+      list.forEach((hook, idx) => {
+        const card = document.createElement("div");
+        card.className = "compact-subcell-page";
+        card.setAttribute("data-i18n-skip", "1");
+        card.style.cssText = "display:flex;flex-direction:column;gap:6px;padding:10px 14px;";
+        if (idx > 0) card.style.borderTop = "0.5px solid var(--ios-separator-subtle, rgba(128,128,128,0.22))";
+
+        const top = document.createElement("div");
+        top.style.cssText = "display:flex;align-items:center;justify-content:space-between;gap:10px;";
+
+        const meta = document.createElement("div");
+        meta.style.cssText = "display:flex;flex-direction:column;gap:2px;min-width:0;flex:1;";
+
+        const titleRow = document.createElement("div");
+        titleRow.style.cssText = "display:flex;align-items:center;gap:6px;flex-wrap:wrap;";
+        const nameEl = document.createElement("span");
+        nameEl.className = "cell-label";
+        nameEl.style.fontWeight = "600";
+        nameEl.textContent = hook.name;
+        titleRow.appendChild(nameEl);
+        if (hook.managed) {
+          const badge = document.createElement("span");
+          badge.textContent = "MGY";
+          badge.style.cssText = "font-size:10px;font-weight:600;color:var(--ios-blue-text, #0055cc);background:rgba(10,132,255,0.14);padding:1px 6px;border-radius:999px;";
+          titleRow.appendChild(badge);
+        }
+        if (hook.readOnly || hook.scope === "plugin") {
+          const roBadge = document.createElement("span");
+          roBadge.className = "status-badge";
+          roBadge.style.cssText = "font-size:10px;padding:1px 6px;background:rgba(99,102,241,0.12);color:#6366f1;";
+          roBadge.textContent = hook.pluginName ? `${tr("插件")}: ${hook.pluginName}` : tr("只读");
+          titleRow.appendChild(roBadge);
+        }
+        if (hook.failMode === "fail_open") {
+          const foBadge = document.createElement("span");
+          foBadge.className = "status-badge";
+          foBadge.style.cssText = "font-size:10px;padding:1px 6px;background:rgba(20,184,166,0.12);color:#0d9488;";
+          foBadge.textContent = "Fail-Open";
+          titleRow.appendChild(foBadge);
+        }
+        if (hook.sourceDir && hook.scope !== "plugin") {
+          const src = document.createElement("span");
+          src.className = "compact-subdesc";
+          src.style.fontFamily = "monospace";
+          src.textContent = hook.sourceDir;
+          titleRow.appendChild(src);
+        }
+        meta.appendChild(titleRow);
+
+        if (Array.isArray(hook.events) && hook.events.length) {
+          const evEl = document.createElement("span");
+          evEl.style.cssText = "font-size:11px;color:#0d9488;";
+          evEl.textContent = hook.events.join(" · ");
+          meta.appendChild(evEl);
+        }
+
+        top.appendChild(meta);
+        if (!hook.readOnly && hook.scope !== "plugin") {
+        const sw = document.createElement("input");
+        sw.type = "checkbox";
+        sw.className = "ios-switch-input";
+        sw.checked = Boolean(hook.enabled);
+        sw.addEventListener("change", async () => {
+          sw.disabled = true;
+          showError("");
+          const reqProjectKey = hooksState.projectKey;
+          const reqFetchSeq = hooksState.fetchSeq;
+          const proj = selectedProject();
+          const body = {
+            scope: hook.scope,
+            sourceDir: hook.sourceDir || undefined,
+            name: hook.name,
+            enabled: Boolean(sw.checked),
+          };
+          if (proj) {
+            body.workspacePath = proj.path;
+            if (proj.uri) body.workspaceUri = proj.uri;
+            if (proj.id) body.projectId = proj.id;
+          }
+          try {
+            const res = await fetch("/gateway/hooks/toggle", {
+              method: "POST",
+              credentials: "same-origin",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify(body),
+            });
+            if (!res.ok) {
+              throw new Error(await extractGatewayError(res, null, "切换 Hook 状态失败"));
+            }
+            const data = await res.json();
+            if (hooksState.projectKey === reqProjectKey && hooksState.fetchSeq === reqFetchSeq) {
+              if (data.globalPath) hooksState.globalPath = data.globalPath;
+              hooksState.hooks = Array.isArray(data.hooks) ? data.hooks : [];
+              hooksState.warnings = Array.isArray(data.warnings) ? data.warnings : [];
+              renderAll();
+            }
+            if (hook.scope === "global" && hook.name === "mgy-post-compact-rehydrate") {
+              window.AIAssist?.refresh?.(true);
+            }
+          } catch (err) {
+            sw.checked = !sw.checked;
+            if (hooksState.projectKey === reqProjectKey && hooksState.fetchSeq === reqFetchSeq) {
+              showError(err?.message || tr("切换 Hook 状态失败"));
+            }
+          } finally {
+            sw.disabled = false;
+          }
+        });
+        top.appendChild(sw);
+        } else {
+          const roTag = document.createElement("span");
+          roTag.className = "compact-subdesc";
+          roTag.textContent = hook.enabled ? tr("已启用") : tr("已停用");
+          top.appendChild(roTag);
+        }
+        card.appendChild(top);
+
+        if (Array.isArray(hook.handlers) && hook.handlers.length) {
+          const details = document.createElement("details");
+          const summary = document.createElement("summary");
+          summary.className = "compact-subdesc";
+          summary.style.cursor = "pointer";
+          summary.textContent = `${hook.handlers.length} ${tr("条命令预览")}`;
+          details.appendChild(summary);
+          hook.handlers.forEach((h) => {
+            const box = document.createElement("div");
+            box.style.cssText = "margin-top:6px;padding:6px 8px;border-radius:8px;background:rgba(128,128,128,0.08);font-family:monospace;font-size:11px;word-break:break-all;";
+            const head = [h.event, h.matcher ? `matcher=${h.matcher}` : "", h.timeoutSec ? `${h.timeoutSec}s` : ""].filter(Boolean).join(" · ");
+            const headEl = document.createElement("div");
+            headEl.style.cssText = "color:var(--ios-blue-text, #0055cc);font-weight:600;margin-bottom:2px;";
+            headEl.textContent = head;
+            const cmdEl = document.createElement("div");
+            cmdEl.textContent = h.commandPreview || "—";
+            box.appendChild(headEl);
+            box.appendChild(cmdEl);
+            details.appendChild(box);
+          });
+          card.appendChild(details);
+        }
+        container.appendChild(card);
+      });
+    }
+
+    function showError(msg) {
+      const el = document.getElementById("settings-hooks-error");
+      if (!el) return;
+      if (msg) {
+        el.textContent = msg;
+        el.style.display = "";
+      } else {
+        el.textContent = "";
+        el.style.display = "none";
+      }
+    }
+
+    function renderAll() {
+      renderWarnings();
+      const gp = document.getElementById("settings-hooks-global-path");
+      if (gp) gp.textContent = hooksState.globalPath || "~/.gemini/config/hooks.json";
+      renderGroup(
+        document.getElementById("settings-hooks-global-list"),
+        hooksState.hooks.filter((h) => h.scope === "global"),
+        "未配置全局 Hook",
+        hooksState.loading && !hooksState.hooks.length
+      );
+      const hasWS = Boolean(selectedProject());
+      const wsSec = document.getElementById("settings-hooks-ws-section");
+      if (wsSec) wsSec.style.display = hasWS ? "" : "none";
+      if (hasWS) {
+        renderGroup(
+          document.getElementById("settings-hooks-ws-list"),
+          hooksState.hooks.filter((h) => h.scope === "workspace"),
+          "当前项目未发现 .agents/hooks.json",
+          hooksState.loading && !hooksState.hooks.length
+        );
+      }
+      const pluginHooks = hooksState.hooks.filter((h) => h.scope === "plugin");
+      const pluginSec = document.getElementById("settings-hooks-plugin-section");
+      if (pluginSec) pluginSec.style.display = pluginHooks.length ? "" : "none";
+      if (pluginHooks.length) {
+        renderGroup(
+          document.getElementById("settings-hooks-plugin-list"),
+          pluginHooks,
+          "",
+          false
+        );
+      }
+    }
+
+    async function loadProjects() {
+      if (hooksState.projectsLoaded || hooksState.projectsLoading) return;
+      hooksState.projectsLoading = true;
+      try {
+        const res = await fetch("/gateway/projects", { credentials: "same-origin" });
+        if (res.ok) {
+          const data = await res.json();
+          const arr = Array.isArray(data) ? data : (Array.isArray(data?.projects) ? data.projects : []);
+          const seen = new Set();
+          hooksState.projects = arr.filter((p) => {
+            const key = projectKeyOf(p);
+            return (
+              p &&
+              !p.isCloud &&
+              !p.isVirtual &&
+              p.id !== "outside-of-project" &&
+              typeof p.path === "string" &&
+              p.path.trim() &&
+              key &&
+              !seen.has(key) &&
+              seen.add(key)
+            );
+          });
+          hooksState.projectsLoaded = true;
+        }
+      } catch (_) {
+      } finally {
+        hooksState.projectsLoading = false;
+      }
+    }
+
+    async function refresh() {
+      const seq = ++hooksState.fetchSeq;
+      hooksState.loading = true;
+      showError("");
+      const refreshBtn = document.getElementById("btn-settings-hooks-refresh");
+      if (refreshBtn) refreshBtn.disabled = true;
+      if (!hooksState.hooks.length) renderAll();
+
+      const proj = selectedProject();
+      const params = new URLSearchParams();
+      if (proj) {
+        params.set("workspacePath", proj.path);
+        if (proj.uri) params.set("workspaceUri", proj.uri);
+        if (proj.id) params.set("projectId", proj.id);
+      }
+      const qs = params.toString() ? `?${params.toString()}` : "";
+      try {
+        const res = await fetch(`/gateway/hooks${qs}`, { credentials: "same-origin" });
+        if (seq !== hooksState.fetchSeq) return;
+        if (!res.ok) {
+          throw new Error(await extractGatewayError(res, "网关暂不支持 Hooks 查看接口", null));
+        }
+        const data = await res.json();
+        if (seq !== hooksState.fetchSeq) return;
+        hooksState.globalPath = data.globalPath || "";
+        hooksState.hooks = Array.isArray(data.hooks) ? data.hooks : [];
+        hooksState.warnings = Array.isArray(data.warnings) ? data.warnings : [];
+        hooksState.loading = false;
+        renderAll();
+      } catch (err) {
+        if (seq !== hooksState.fetchSeq) return;
+        hooksState.loading = false;
+        renderAll();
+        showError(err?.message || tr("网关暂不支持 Hooks 查看接口"));
+      } finally {
+        if (seq === hooksState.fetchSeq && refreshBtn) {
+          refreshBtn.disabled = false;
+        }
+      }
+    }
+
+    async function mount() {
+      await loadProjects();
+      renderWorkspaceSelect();
+      await refresh();
+    }
+
+    document.getElementById("settings-hooks-workspace")?.addEventListener("change", (e) => {
+      hooksState.projectKey = String(e.target.value || "");
+      refresh();
+    });
+    document.getElementById("btn-settings-hooks-refresh")?.addEventListener("click", async () => {
+      if (!hooksState.projectsLoaded) {
+        await loadProjects();
+        renderWorkspaceSelect();
+      }
+      await refresh();
+    });
+    window.addEventListener("mgy:languagechange", () => {
+      renderWorkspaceSelect();
+      renderAll();
+    });
+    window.LifecycleHooks = { mount, refresh };
+  })();
+
+  // --- Antigravity 2.39.0: Settings Search + Personal Gemini API Key (BYOK) ---
+  (() => {
+    const tr = (s) => (typeof t === "function" ? t(s) : s);
+
+    // 1. Settings Search (filters main settings rows & sections live; Cmd/Ctrl+F focuses input)
+    const searchInput = document.getElementById("settings-search-input");
+    const mainBody = document.getElementById("settings-main-body");
+    if (searchInput && mainBody) {
+      const applyFilter = () => {
+        const q = searchInput.value.trim().toLowerCase();
+        const sections = mainBody.querySelectorAll(":scope > .ios-grouped-section");
+        sections.forEach((sec) => {
+          const rows = Array.from(sec.querySelectorAll(":scope > .ios-cell, :scope > .ios-cell-button"));
+          if (!q) {
+            sec.style.display = "";
+            rows.forEach((r) => { r.style.display = ""; });
+            return;
+          }
+          const secText = (sec.textContent || "").toLowerCase();
+          if (rows.length === 0) {
+            sec.style.display = secText.includes(q) ? "" : "none";
+            return;
+          }
+          let matchedRows = 0;
+          rows.forEach((r) => {
+            const hit = (r.textContent || "").toLowerCase().includes(q);
+            r.style.display = hit ? "" : "none";
+            if (hit) matchedRows++;
+          });
+          sec.style.display = (matchedRows > 0 || secText.includes(q)) ? "" : "none";
+        });
+        mainBody.querySelectorAll(":scope > .quota-section-header").forEach((hdr) => {
+          if (!q) {
+            hdr.style.display = "";
+            return;
+          }
+          let next = hdr.nextElementSibling;
+          const visible = next && next.classList.contains("ios-grouped-section") && next.style.display !== "none";
+          hdr.style.display = visible ? "" : "none";
+        });
+      };
+      searchInput.addEventListener("input", applyFilter);
+      document.addEventListener("keydown", (e) => {
+        if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "f") {
+          const sheet = document.getElementById("sheet-settings");
+          if (sheet && !sheet.classList.contains("hidden")) {
+            e.preventDefault();
+            searchInput.focus();
+            searchInput.select();
+          }
+        }
+      });
+    }
+
+    // 2. Personal Gemini API Key (/gateway/account/gemini-api-key)
+    const sec = document.getElementById("settings-gemini-key-section");
+    const badge = document.getElementById("settings-gemini-key-badge");
+    const keyInput = document.getElementById("settings-gemini-key-input");
+    const btnSave = document.getElementById("btn-gemini-key-save");
+    const btnClear = document.getElementById("btn-gemini-key-clear");
+    async function refreshGeminiKeyStatus() {
+      if (!sec || !badge) return;
+      try {
+        const res = await fetch("/gateway/account/gemini-api-key", { credentials: "same-origin" });
+        if (!res.ok) {
+          badge.textContent = tr("不可用");
+          badge.className = "status-badge disconnected";
+          return;
+        }
+        const data = await res.json();
+        if (data.unsupported || data.supported === false) {
+          sec.style.display = "none";
+          return;
+        }
+        sec.style.display = "";
+        const hasKey = Boolean(data.hasApiKey || data.configured || data.isSet || data.maskedKey);
+        badge.textContent = hasKey ? (data.maskedKey ? `${tr("已配置")} (${data.maskedKey})` : tr("已配置")) : tr("未配置");
+        badge.className = hasKey ? "status-badge connected" : "status-badge disconnected";
+      } catch (_) {
+        badge.textContent = tr("不可用");
+      }
+    }
+    async function submitGeminiKey(val) {
+      if (btnSave) btnSave.disabled = true;
+      if (btnClear) btnClear.disabled = true;
+      try {
+        const res = await fetch("/gateway/account/gemini-api-key", {
+          method: "POST",
+          credentials: "same-origin",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ apiKey: val }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || data.ok === false) {
+          throw new Error(data.error || `HTTP ${res.status}`);
+        }
+        if (keyInput) keyInput.value = "";
+        showToast?.(val ? tr("已保存 Gemini API 密钥，请重启 Antigravity 生效") : tr("已清除 Gemini API 密钥"), 3200);
+        await refreshGeminiKeyStatus();
+      } catch (err) {
+        showToast?.(tr("更新 Gemini API 密钥失败: ") + (err?.message || err), 3200);
+      } finally {
+        if (btnSave) btnSave.disabled = false;
+        if (btnClear) btnClear.disabled = false;
+      }
+    }
+    btnSave?.addEventListener("click", () => submitGeminiKey((keyInput?.value || "").trim()));
+    btnClear?.addEventListener("click", () => submitGeminiKey(""));
+    window.refreshGeminiApiKeyStatus = refreshGeminiKeyStatus;
+    document.getElementById("btn-open-settings")?.addEventListener("click", () => refreshGeminiKeyStatus());
+  })();
 
   // --- AI Assist Custom Inference Channel Subpage Event Wiring (draft-only provider switch) ---
   document.getElementById("settings-ai-engine-mode")?.addEventListener("change", (e) => {
@@ -3301,9 +4501,14 @@ function initApp() {
     window.AIAssist?.refresh?.();
     hydrateOpenStepDetailsWeb(document.getElementById("messages-stream"), true);
   });
+  let lastAIAssistVisRefreshAt = Date.now();
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "visible") {
-      window.AIAssist.refresh();
+      const now = Date.now();
+      if (now - lastAIAssistVisRefreshAt >= 30000) {
+        lastAIAssistVisRefreshAt = now;
+        window.AIAssist.refresh();
+      }
     }
   });
   syncAIAssistUI();
@@ -3633,7 +4838,31 @@ function initApp() {
   }
 
   renderRoute();
-  initQuotaModule();
+  if (typeof initQuotaModule === "function") {
+    initQuotaModule();
+  } else {
+    document.getElementById("quota-status-bar")?.addEventListener("click", async () => {
+      if (await window.ensureLazyFeature?.("cockpit")) {
+        if (typeof openQuotaSheet === "function") openQuotaSheet();
+      }
+    }, { once: true });
+    const scheduleIdleLazyModules = () => {
+      const loadDeferred = () => {
+        window.ensureLazyFeature?.("cockpit");
+        window.ensureLazyFeature?.("egg");
+      };
+      if (typeof window.requestIdleCallback === "function") {
+        window.requestIdleCallback(loadDeferred, { timeout: 1200 });
+      } else {
+        setTimeout(loadDeferred, 700);
+      }
+    };
+    if (document.readyState === "complete") {
+      scheduleIdleLazyModules();
+    } else {
+      window.addEventListener("load", scheduleIdleLazyModules, { once: true });
+    }
+  }
   initMarkdownViewer();
   if (window.Phase3 && typeof window.Phase3.init === "function") {
     window.Phase3.init();
@@ -3649,10 +4878,25 @@ function initApp() {
 }
 
 function bootApp() {
-  if (window.I18n && typeof window.I18n.ready === "function") {
-    window.I18n.ready().then(initApp, initApp);
-  } else {
-    initApp();
+  const i18n = window.I18n;
+  const needDeferredI18nRefresh = Boolean(
+    i18n &&
+    typeof i18n.ready === "function" &&
+    typeof i18n.isPackLoaded === "function" &&
+    typeof i18n.getLanguage === "function" &&
+    !i18n.isPackLoaded(i18n.getLanguage())
+  );
+  // Run app boot in parallel with async locale pack loading so non-zh-CN users
+  // do not block routing, initial API fetches, or WebSocket connect behind /i18n/<lang>.json.
+  initApp();
+  if (needDeferredI18nRefresh) {
+    i18n.ready().then(() => {
+      if (typeof i18n.refreshUI === "function") {
+        i18n.refreshUI({ skipDomIfDone: true });
+      } else if (typeof i18n.translateDOM === "function") {
+        i18n.translateDOM(document, true);
+      }
+    }).catch(() => {});
   }
 }
 

@@ -10,16 +10,16 @@ import (
 )
 
 type desktopPairingCopy struct {
-	htmlLang       string
-	pageTitle      string
-	heading        string
-	desc           string
-	placeholder    string
-	submit         string
-	hint           string
-	errEmpty       string
-	errHttpPrefix  string
-	errExpired     string
+	htmlLang      string
+	pageTitle     string
+	heading       string
+	desc          string
+	placeholder   string
+	submit        string
+	hint          string
+	errEmpty      string
+	errHttpPrefix string
+	errExpired    string
 }
 
 func desktopPairingCopyFor(lang string) desktopPairingCopy {
@@ -154,6 +154,45 @@ func desktopPairingCopyFor(lang string) desktopPairingCopy {
 			errHttpPrefix: "Kopplung fehlgeschlagen (HTTP ",
 			errExpired:    "Kopplung fehlgeschlagen. Prüfe, ob der Code abgelaufen ist.",
 		}
+	case i18n.LangFr:
+		return desktopPairingCopy{
+			htmlLang:      "fr",
+			pageTitle:     "Multigravity - Appairage d'appareil",
+			heading:       "Appairer cet appareil",
+			desc:          `L'authentification LAN / distante de la passerelle est activée. Saisissez un code ou un lien d'appairage (<code>agy://pair?...&amp;code=...</code>) pour accéder au Workbench bureau.`,
+			placeholder:   "Code / lien d'appairage",
+			submit:        "Appairer et continuer",
+			hint:          "Le code d'appairage s'affiche dans le terminal exécutant mgy (sous le QR code), ou peut être généré depuis une application mobile déjà appairée.",
+			errEmpty:      "Veuillez saisir un code ou un lien d'appairage valide",
+			errHttpPrefix: "Échec de l'appairage (HTTP ",
+			errExpired:    "Échec de l'appairage. Vérifiez si le code a expiré.",
+		}
+	case i18n.LangId:
+		return desktopPairingCopy{
+			htmlLang:      "id",
+			pageTitle:     "Multigravity - Pemasangan Perangkat",
+			heading:       "Pasangkan Perangkat Ini",
+			desc:          `Autentikasi LAN / akses jarak jauh gateway aktif. Masukkan kode atau tautan pemasangan (<code>agy://pair?...&amp;code=...</code>) untuk melanjutkan ke Workbench desktop.`,
+			placeholder:   "Kode / tautan pemasangan",
+			submit:        "Pasangkan & Lanjutkan",
+			hint:          "Temukan kode pemasangan di terminal yang menjalankan mgy (di bawah kode QR) atau buat kode dari aplikasi seluler yang sudah terpasang.",
+			errEmpty:      "Masukkan kode atau tautan pemasangan yang valid",
+			errHttpPrefix: "Pemasangan gagal (HTTP ",
+			errExpired:    "Pemasangan gagal. Periksa apakah kode sudah kedaluwarsa.",
+		}
+	case i18n.LangTh:
+		return desktopPairingCopy{
+			htmlLang:      "th",
+			pageTitle:     "Multigravity - การจับคู่อุปกรณ์",
+			heading:       "จับคู่อุปกรณ์นี้",
+			desc:          `เกตเวย์เปิดการยืนยันตัวตนผ่าน LAN / ระยะไกลไว้ กรุณากรอกรหัสหรือลิงก์จับคู่ (<code>agy://pair?...&amp;code=...</code>) เพื่อเข้าใช้งาน Workbench บนเดสก์ท็อป`,
+			placeholder:   "รหัส / ลิงก์จับคู่",
+			submit:        "จับคู่และดำเนินการต่อ",
+			hint:          "ดูรหัสจับคู่ได้ในเทอร์มินัลที่รัน mgy (ใต้คิวอาร์โค้ด) หรือสร้างรหัสใหม่จากแอปมือถือที่จับคู่แล้ว",
+			errEmpty:      "กรุณากรอกรหัสหรือลิงก์จับคู่ที่ถูกต้อง",
+			errHttpPrefix: "จับคู่ไม่สำเร็จ (HTTP ",
+			errExpired:    "จับคู่ไม่สำเร็จ กรุณาตรวจสอบว่ารหัสหมดอายุหรือไม่",
+		}
 	default:
 		return desktopPairingCopy{
 			htmlLang:      "en",
@@ -214,7 +253,10 @@ func renderDesktopPairingHTML(lang string) string {
     <button type="button" data-lang="pt-BR">Português (BR)</button>
     <button type="button" data-lang="es">Español</button>
     <button type="button" data-lang="de">Deutsch</button>
+    <button type="button" data-lang="fr">Français</button>
     <button type="button" data-lang="ru">Русский</button>
+    <button type="button" data-lang="id">Bahasa Indonesia</button>
+    <button type="button" data-lang="th">ภาษาไทย</button>
     <button type="button" data-lang="tr">Türkçe</button>
     <button type="button" data-lang="zh">简体中文</button>
     <button type="button" data-lang="zh-Hant">繁體中文</button>
@@ -233,7 +275,7 @@ func renderDesktopPairingHTML(lang string) string {
     if (b.getAttribute("data-lang") === curLang) b.classList.add("active");
     b.addEventListener("click", function () {
       var l = b.getAttribute("data-lang");
-      document.cookie = "mgy_lang=" + l + "; Path=/; Max-Age=31536000; SameSite=Lax";
+      document.cookie = "mgy_lang=" + l + "; Path=/; Max-Age=31536000; SameSite=Lax" + (location.protocol === "https:" ? "; Secure" : "");
       try { localStorage.setItem("antigravity_language", l === "zh" ? "zh-CN" : l); } catch (_) {}
       location.reload();
     });
@@ -241,6 +283,7 @@ func renderDesktopPairingHTML(lang string) string {
   var input = document.getElementById("code"), err = document.getElementById("err"), btn = document.getElementById("btn");
   var qs = new URLSearchParams(location.search);
   var pre = qs.get("pair_code") || qs.get("code");
+  var prePk = (qs.get("pk") || "").trim();
   if (pre) { input.value = pre; history.replaceState({}, "", location.pathname + location.hash); }
   function deviceKey() {
     try {
@@ -256,20 +299,34 @@ func renderDesktopPairingHTML(lang string) string {
   function parse(raw) {
     raw = (raw || "").trim();
     if (raw.indexOf("agy://") === 0) {
-      var m = raw.match(/[?&]code=([A-Za-z0-9_-]+)/);
-      if (m) return m[1];
+      var code = "", pk = "";
+      try {
+        var u = new URL(raw.replace(/^agy:\/\//i, "https://"));
+        code = (u.searchParams.get("code") || "").trim();
+        pk = (u.searchParams.get("pk") || "").trim();
+      } catch (_) {
+        var m = raw.match(/[?&]code=([A-Za-z0-9_-]+)/);
+        if (m) code = m[1];
+        var mPk = raw.match(/[?&]pk=([A-Za-z0-9+/=_-]+)/);
+        if (mPk) pk = mPk[1];
+      }
+      return { code: code, pk: pk };
     }
-    return raw;
+    return { code: raw, pk: "" };
   }
   document.getElementById("f").addEventListener("submit", function (e) {
     e.preventDefault();
-    var code = parse(input.value);
+    var parsed = parse(input.value);
+    var code = parsed.code;
+    var pk = parsed.pk || (pre && code === pre ? prePk : "");
     if (!code) { err.textContent = %q; return; }
     btn.disabled = true; err.textContent = "";
+    var payload = { pairing_code: code, device_name: "Web Browser (Desktop)", platform: "web", device_key: deviceKey() };
+    if (pk) payload.expected_e2ee_pub = pk;
     fetch("/api/v1/auth/pair", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ pairing_code: code, device_name: "Web Browser (Desktop)", platform: "web", device_key: deviceKey() })
+      body: JSON.stringify(payload)
     }).then(function (r) {
       return r.json().catch(function () { return {}; }).then(function (d) {
         if (!r.ok) throw new Error(d.error || (%q + r.status + ")"));
@@ -359,6 +416,21 @@ func renderDesktopRelayShellHTML(lang string) string {
 		loadingDesc = "Desktop-Workbench wird über den Ende-zu-Ende-verschlüsselten (E2EE) Relay-Kanal geladen."
 		retryLabel = "Erneut versuchen"
 		repairLabel = "Browser neu koppeln"
+	case i18n.LangFr:
+		loadingTitle = "Connexion au Workbench…"
+		loadingDesc = "Chargement du Workbench bureau via votre canal Relay chiffré de bout en bout (E2EE)."
+		retryLabel = "Réessayer"
+		repairLabel = "Réappairer le navigateur"
+	case i18n.LangId:
+		loadingTitle = "Menghubungkan ke Workbench…"
+		loadingDesc = "Memuat Workbench desktop melalui saluran Relay terenkripsi ujung-ke-ujung (E2EE) Anda."
+		retryLabel = "Coba lagi"
+		repairLabel = "Pasangkan ulang browser"
+	case i18n.LangTh:
+		loadingTitle = "กำลังเชื่อมต่อ Workbench…"
+		loadingDesc = "กำลังโหลด Workbench บนเดสก์ท็อปผ่านช่องทาง Relay ที่เข้ารหัสแบบต้นทางถึงปลายทาง (E2EE)"
+		retryLabel = "ลองอีกครั้ง"
+		repairLabel = "จับคู่เบราว์เซอร์ใหม่"
 	}
 
 	return fmt.Sprintf(`<!DOCTYPE html>
@@ -370,7 +442,7 @@ func renderDesktopRelayShellHTML(lang string) string {
 <title>%s</title>
 <link rel="icon" type="image/x-icon" href="/favicon.ico?v=4" />
 <script>window.__MGY_FORCE_E2EE__ = true;</script>
-<script src="/js/e2ee.js?v=6"></script>
+<script src="/js/e2ee.js?v=10"></script>
 <style>
   :root { color-scheme: light dark; --bg:#f5f6f8; --card:#fff; --fg:#18181b; --sub:#64748b; --line:#e2e8f0; --accent:#4f46e5; --err:#dc2626; }
   @media (prefers-color-scheme: dark) { :root { --bg:#0f1115; --card:#171a21; --fg:#f1f5f9; --sub:#94a3b8; --line:#272c38; --accent:#6366f1; --err:#f87171; } }
@@ -408,7 +480,10 @@ func renderDesktopRelayShellHTML(lang string) string {
     <button type="button" data-lang="pt-BR">Português (BR)</button>
     <button type="button" data-lang="es">Español</button>
     <button type="button" data-lang="de">Deutsch</button>
+    <button type="button" data-lang="fr">Français</button>
     <button type="button" data-lang="ru">Русский</button>
+    <button type="button" data-lang="id">Bahasa Indonesia</button>
+    <button type="button" data-lang="th">ภาษาไทย</button>
     <button type="button" data-lang="tr">Türkçe</button>
     <button type="button" data-lang="zh">简体中文</button>
     <button type="button" data-lang="zh-Hant">繁體中文</button>
@@ -456,6 +531,7 @@ func renderDesktopRelayShellHTML(lang string) string {
 
   var qs = new URLSearchParams(location.search);
   var pre = qs.get("pair_code") || qs.get("code");
+  var prePk = (qs.get("pk") || "").trim();
   if (pre) { input.value = pre; history.replaceState({}, "", location.pathname + location.hash); }
 
   function showPair(msg) {
@@ -488,10 +564,20 @@ func renderDesktopRelayShellHTML(lang string) string {
   function parse(raw) {
     raw = (raw || "").trim();
     if (raw.indexOf("agy://") === 0) {
-      var m = raw.match(/[?&]code=([A-Za-z0-9_-]+)/);
-      if (m) return m[1];
+      var code = "", pk = "";
+      try {
+        var u = new URL(raw.replace(/^agy:\/\//i, "https://"));
+        code = (u.searchParams.get("code") || "").trim();
+        pk = (u.searchParams.get("pk") || "").trim();
+      } catch (_) {
+        var m = raw.match(/[?&]code=([A-Za-z0-9_-]+)/);
+        if (m) code = m[1];
+        var mPk = raw.match(/[?&]pk=([A-Za-z0-9+/=_-]+)/);
+        if (mPk) pk = mPk[1];
+      }
+      return { code: code, pk: pk };
     }
-    return raw;
+    return { code: raw, pk: "" };
   }
 
   async function ensureSWReady() {
@@ -504,11 +590,31 @@ func renderDesktopRelayShellHTML(lang string) string {
     } catch (_) {}
   }
 
+  function readSavedLangCookie() {
+    try {
+      var parts = (document.cookie || "").split(";");
+      for (var i = 0; i < parts.length; i++) {
+        var part = parts[i].trim();
+        if (part.indexOf("mgy_lang=") !== 0) continue;
+        var val = decodeURIComponent(part.slice(9).trim());
+        if (/^[A-Za-z0-9_-]{1,24}$/.test(val)) return val;
+      }
+    } catch (_) {}
+    return "";
+  }
+
   async function loadDesktopWorkbench() {
     showBoot();
     await ensureSWReady();
     try {
-      var target = "/desktop" + (location.search || "");
+      var reqQs = new URLSearchParams(location.search || "");
+      if (!reqQs.has("lang")) {
+        var savedLang = readSavedLangCookie();
+        if (savedLang && savedLang.toLowerCase() !== "auto" && savedLang.toLowerCase() !== "system") {
+          reqQs.set("lang", savedLang);
+        }
+      }
+      var target = "/desktop" + (reqQs.toString() ? ("?" + reqQs.toString()) : "");
       var r = await window.fetch(target, { headers: { "Accept": "text/html" } });
       if (r.status === 401 || r.status === 403) {
         if (window.__MGY_E2EE__ && window.__MGY_E2EE__.clearCreds) window.__MGY_E2EE__.clearCreds();
@@ -547,14 +653,21 @@ func renderDesktopRelayShellHTML(lang string) string {
 
   pairForm.addEventListener("submit", function (e) {
     e.preventDefault();
-    var code = parse(input.value);
+    var parsed = parse(input.value);
+    var code = parsed.code;
+    var pk = parsed.pk || (pre && code === pre ? prePk : "");
     if (!code) { err.textContent = %q; return; }
     btn.disabled = true; err.textContent = "";
-    window.fetch("/api/v1/auth/pair", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ pairing_code: code, device_name: "Web Browser (Desktop)", platform: "web", device_key: deviceKey() })
-    }).then(function (r) {
+    var payload = { pairing_code: code, device_name: "Web Browser (Desktop)", platform: "web", device_key: deviceKey() };
+    if (pk) payload.expected_e2ee_pub = pk;
+    var pairReq = (window.__MGY_E2EE__ && window.__MGY_E2EE__.e2eePair)
+      ? window.__MGY_E2EE__.e2eePair(payload, pk)
+      : window.fetch("/api/v1/auth/pair", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload)
+        });
+    pairReq.then(function (r) {
       return r.json().catch(function () { return {}; }).then(function (d) {
         if (!r.ok) throw new Error(d.error || (%q + r.status + ")"));
         try { localStorage.setItem("agy_device_id", d.device_id || ""); } catch (_) {}

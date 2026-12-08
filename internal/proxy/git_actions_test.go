@@ -10,10 +10,15 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"antigravity-mobile/internal/testutil"
 )
 
 func requireGit(t *testing.T) {
 	t.Helper()
+	if testing.Short() {
+		t.Skip("skipping git subprocess integration test in short mode")
+	}
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Fatalf("git 不在 PATH 中，无法验证 Git 提交逻辑: %v", err)
 	}
@@ -24,7 +29,7 @@ func requireGit(t *testing.T) {
 func newTestRepo(t *testing.T) string {
 	t.Helper()
 	requireGit(t)
-	t.Setenv("HOME", t.TempDir())
+	testutil.TempHome(t)
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(t.TempDir(), "gitconfig"))
 
@@ -316,8 +321,7 @@ func TestFileURIToLocalPath(t *testing.T) {
 
 func TestHandleGitStatusByWorkspaceURI(t *testing.T) {
 	requireGit(t)
-	home := t.TempDir()
-	t.Setenv("HOME", home)
+	home := testutil.TempHome(t)
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(home, ".gitconfig"))
 

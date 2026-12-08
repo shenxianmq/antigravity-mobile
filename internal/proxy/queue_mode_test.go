@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+
+	"antigravity-mobile/internal/testutil"
 )
 
 func resetQueueCoordForTest(t *testing.T) {
@@ -427,9 +429,13 @@ func TestMergedDispatchLocalizedAttachmentTags(t *testing.T) {
 		{"vi", "[1] (Ảnh1, Ảnh2, Tài liệu1: spec.pdf) Check", "[2] (Video1: clip.mp4) Next"},
 		{"ko", "[1] (이미지1, 이미지2, 문서1: spec.pdf) Check", "[2] (동영상1: clip.mp4) Next"},
 		{"pt-BR", "[1] (Imagem1, Imagem2, Documento1: spec.pdf) Check", "[2] (Vídeo1: clip.mp4) Next"},
-		{"ru", "[1] (Изображение1, Изображение2, Документ1: spec.pdf) Check", "[2] (Видео1: clip.mp4) Next"},
-		{"es", "[1] (Imagen1, Imagen2, Documento1: spec.pdf) Check", "[2] (Video1: clip.mp4) Next"},
-		{"de", "[1] (Bild1, Bild2, Dokument1: spec.pdf) Check", "[2] (Video1: clip.mp4) Next"},
+		{"ru", "[1] (Изображение 1, Изображение 2, Документ 1: spec.pdf) Check", "[2] (Видео 1: clip.mp4) Next"},
+		{"es", "[1] (Imagen 1, Imagen 2, Documento 1: spec.pdf) Check", "[2] (Video 1: clip.mp4) Next"},
+		{"de", "[1] (Bild 1, Bild 2, Dokument 1: spec.pdf) Check", "[2] (Video 1: clip.mp4) Next"},
+		{"fr", "[1] (Image 1, Image 2, Document 1: spec.pdf) Check", "[2] (Vidéo 1: clip.mp4) Next"},
+		{"id", "[1] (Gambar 1, Gambar 2, Dokumen 1: spec.pdf) Check", "[2] (Video 1: clip.mp4) Next"},
+		{"in-ID", "[1] (Gambar 1, Gambar 2, Dokumen 1: spec.pdf) Check", "[2] (Video 1: clip.mp4) Next"},
+		{"th", "[1] (รูปภาพ 1, รูปภาพ 2, เอกสาร 1: spec.pdf) Check", "[2] (วิดีโอ 1: clip.mp4) Next"},
 		{"en", "[1] (Image1, Image2, Document1: spec.pdf) Check", "[2] (Video1: clip.mp4) Next"},
 	}
 	for _, tc := range cases {
@@ -464,7 +470,7 @@ func TestMergedDispatchLocalizedAttachmentTags(t *testing.T) {
 }
 
 func TestManagedQueue_PausedByRevertGuardsDispatchAndPurgesOnDelete(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	testutil.TempHome(t)
 	t.Setenv("MULTIGRAVITY_DATA_DIR", t.TempDir())
 	queueCoordMu.Lock()
 	queueCoordLoaded = false

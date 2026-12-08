@@ -13,6 +13,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"antigravity-mobile/internal/testutil"
 )
 
 func TestDecodeUpstreamTrajectoryStreaming_ParityWithJSONUnmarshal(t *testing.T) {
@@ -105,7 +107,10 @@ func TestDecodeUpstreamTrajectoryStreaming_ParityWithJSONUnmarshal(t *testing.T)
 }
 
 func TestFetchLargeTrajectory_Exceeds64MiB_MessagesAndTitleRecovery(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	if testing.Short() {
+		t.Skip("skipping 64MiB large trajectory stress test in short mode")
+	}
+	testutil.TempHome(t)
 	const (
 		cascadeID  = "cid-ultra-long-4301"
 		totalSteps = 4301
@@ -247,7 +252,7 @@ func TestFetchLargeTrajectory_Exceeds64MiB_MessagesAndTitleRecovery(t *testing.T
 }
 
 func TestFetchUpstreamTrajectory_ExceedsSafetyLimit_ReturnsClearErrorNoLoadRetry(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	testutil.TempHome(t)
 	origMax := maxUpstreamTrajectoryBytes
 	origRaw := maxRawTrajectoryCacheBytes
 	t.Cleanup(func() {
@@ -308,7 +313,7 @@ func TestFetchUpstreamTrajectory_ExceedsSafetyLimit_ReturnsClearErrorNoLoadRetry
 }
 
 func TestGetAllCascadeTrajectories_ProbesOlderUntitledSessionAndBackfillsTitle(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	testutil.TempHome(t)
 	const untitledID = "cid-untitled-older-5th"
 	ClearTrajectoryCache(untitledID)
 	t.Cleanup(func() { ClearTrajectoryCache(untitledID) })
@@ -374,7 +379,7 @@ func TestGetAllCascadeTrajectories_ProbesOlderUntitledSessionAndBackfillsTitle(t
 }
 
 func TestFetchAllTrajectoriesUpstream_ExceedsCapReturnsExplicitError(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	testutil.TempHome(t)
 	orig := maxAllTrajectoriesBody
 	t.Cleanup(func() { maxAllTrajectoriesBody = orig })
 	maxAllTrajectoriesBody = 1024
@@ -391,7 +396,7 @@ func TestFetchAllTrajectoriesUpstream_ExceedsCapReturnsExplicitError(t *testing.
 }
 
 func TestFetchUpstreamTrajectory_TruncatedStepsPagedViaGetCascadeTrajectorySteps(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	testutil.TempHome(t)
 	origRaw := maxRawTrajectoryCacheBytes
 	t.Cleanup(func() { maxRawTrajectoryCacheBytes = origRaw })
 
@@ -511,7 +516,7 @@ func TestFetchUpstreamTrajectory_TruncatedStepsPagedViaGetCascadeTrajectorySteps
 }
 
 func TestFetchUpstreamTrajectory_TruncatedSteps_ProdUIFallbackOnOversizedPage(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	testutil.TempHome(t)
 	const cid = "cid-trunc-produi-fallback"
 	ClearTrajectoryCache(cid)
 	t.Cleanup(func() { ClearTrajectoryCache(cid) })
@@ -572,7 +577,7 @@ func TestFetchUpstreamTrajectory_TruncatedSteps_ProdUIFallbackOnOversizedPage(t 
 }
 
 func TestFetchUpstreamTrajectory_TruncatedSteps_FailureDoesNotPinStaleCache(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	testutil.TempHome(t)
 	const cid = "cid-trunc-transient-fail"
 	ClearTrajectoryCache(cid)
 	t.Cleanup(func() { ClearTrajectoryCache(cid) })
@@ -707,11 +712,13 @@ func TestFetchUpstreamTrajectory_LargeSessionIncrementalTailRefresh(t *testing.T
 	now := time.Now()
 	defaultTrajCache.trajCacheMu.Lock()
 	defaultTrajCache.trajCache[cid] = &trajectoryCacheEntry{
-		fetchedAt:    now.Add(-5 * time.Second),
-		fullSyncedAt: now,
-		port:         port,
-		data:         seedResp,
-		rawJSON:      nil,
+		fetchedAt:          now.Add(-5 * time.Second),
+		port:               port,
+		data:               seedResp,
+		rawJSON:            nil,
+		dirtyFromIdx:       126,
+		expectedTotalSteps: 152,
+		liveStatus:         "CASCADE_RUN_STATUS_RUNNING",
 	}
 	defaultTrajCache.trajCacheMu.Unlock()
 

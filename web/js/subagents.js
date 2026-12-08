@@ -13,14 +13,23 @@ const SubagentManager = {
   byId: new Map(),
   parentId: "", // 非空说明当前会话本身是子代理
   role: "",
+  model: "",
+  _lastFloatingSig: "",
+  _lastReadOnlySig: "",
 
-  // 用 stream / messages 响应里的 subagents、parentConversationId、subagentRole 同步状态
+  // 用 stream / messages 响应里的 subagents、parentConversationId、subagentRole、subagentModel 同步状态
   sync(data) {
     const list = data && Array.isArray(data.subagents) ? data.subagents : [];
     this.list = list;
     this.byId = new Map(list.map((s) => [s.conversationId, s]));
     this.parentId = (data && typeof data.parentConversationId === "string" ? data.parentConversationId : "").trim();
     this.role = (data && data.subagentRole) || "";
+    const resolvedModel =
+      (data && typeof data.subagentModel === "string" && data.subagentModel.trim()) ||
+      (data && data.contextMeter && typeof data.contextMeter.modelName === "string" && data.contextMeter.modelName.trim()) ||
+      (data && typeof data.activeModelName === "string" && data.activeModelName.trim()) ||
+      "";
+    this.model = this.parentId ? resolvedModel : "";
     this.renderFloating();
     this.applyReadOnly(data && data.status === "CASCADE_RUN_STATUS_RUNNING");
   },
@@ -38,11 +47,24 @@ const SubagentManager = {
     const card = document.getElementById("subagents-card");
     if (!card) return;
     const running = this.list.filter((s) => s.status === "running");
+    const lang = window.I18n?.getLanguage?.() || "";
     if (running.length === 0 || this.parentId) {
+      const emptySig = "empty";
+      if (this._lastFloatingSig === emptySig && card.classList.contains("hidden")) {
+        return;
+      }
+      this._lastFloatingSig = emptySig;
       card.classList.add("hidden");
-      card.innerHTML = "";
+      if (card.innerHTML !== "") card.innerHTML = "";
       return;
     }
+    const sig = `${lang}|` + running
+      .map((s) => `${s.conversationId || ""}:${s.role || ""}:${s.typeName || ""}:${s.runtimeModel || ""}:${s.modelTier || ""}:${s.stepCount || 0}`)
+      .join(";");
+    if (this._lastFloatingSig === sig && !card.classList.contains("hidden")) {
+      return;
+    }
+    this._lastFloatingSig = sig;
     card.classList.remove("hidden");
     const tr = (s) => (typeof t === "function" ? t(s) : s);
     const singleHeaderAttrs = running.length === 1
@@ -70,20 +92,40 @@ const SubagentManager = {
     const view = document.getElementById("view-chat");
     const bar = document.getElementById("subagent-bar");
     const readOnly = !!this.parentId;
-    view?.classList.toggle("subagent-readonly", readOnly);
+    if (view && view.classList.contains("subagent-readonly") !== readOnly) {
+      view.classList.toggle("subagent-readonly", readOnly);
+    }
     // 子会话没有列表标题时，导航栏显示它的角色
     const titleEl = document.getElementById("chat-title-text");
     if (readOnly && this.role && titleEl && (!titleEl.textContent || titleEl.textContent === "会话详情")) {
       titleEl.textContent = this.role;
     }
     if (!bar) return;
-    bar.classList.toggle("hidden", !readOnly);
+    const lang = window.I18n?.getLanguage?.() || "";
     if (!readOnly) {
-      bar.innerHTML = "";
+      const emptySig = "ro-off";
+      if (this._lastReadOnlySig === emptySig && bar.classList.contains("hidden")) {
+        return;
+      }
+      this._lastReadOnlySig = emptySig;
+      bar.classList.add("hidden");
+      if (bar.innerHTML !== "") bar.innerHTML = "";
       return;
     }
-    bar.innerHTML = `<div class="subagent-bar-text"><div class="subagent-bar-title">子代理会话 · 只读</div>${this.role ? `<div class="subagent-bar-role">${escapeHtml(this.role)}</div>` : ""}</div>
-      ${isRunning ? '<button type="button" class="subagent-bar-stop" data-act="stop-self" data-feature="subagents">关停</button>' : ""}`;
+    const roSig = `ro-on|${lang}|${this.parentId}|${this.role}|${this.model}|${isRunning ? 1 : 0}`;
+    if (this._lastReadOnlySig === roSig && !bar.classList.contains("hidden")) {
+      return;
+    }
+    this._lastReadOnlySig = roSig;
+    bar.classList.remove("hidden");
+    const tr = (s) => (typeof t === "function" ? t(s) : s);
+    const modelText = this.model
+      ? (typeof formatFullNameToCompact === "function"
+          ? formatFullNameToCompact(this.model).replace("· Orchestrator", "· Orch") || this.model
+          : this.model)
+      : "";
+    bar.innerHTML = `<div class="subagent-bar-text"><div class="subagent-bar-title-row"><div class="subagent-bar-title">${escapeHtml(tr("子代理会话 · 只读"))}</div>${modelText ? `<span class="subagent-bar-model" title="${escapeHtml(this.model)}">${escapeHtml(modelText)}</span>` : ""}</div>${this.role ? `<div class="subagent-bar-role">${escapeHtml(this.role)}</div>` : ""}</div>
+      ${isRunning ? `<button type="button" class="subagent-bar-stop" data-act="stop-self" data-feature="subagents">${escapeHtml(tr("关停"))}</button>` : ""}`;
   },
 
   async stop(conversationId) {
@@ -143,6 +185,20 @@ function subagentModelBadge(s) {
   const tier = subagentRequestedTier(s);
   if (!tier) return "";
   return tier.split(/\s+/).map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(" ");
+}
+
+function subagentGroupModelSummary(subs) {
+  if (!Array.isArray(subs) || subs.length === 0) return "";
+  const seen = [];
+  for (const sub of subs) {
+    const live = SubagentManager.byId.get(sub.conversationId) || {};
+    const merged = { ...sub, ...live, runtimeModel: live.runtimeModel || sub.runtimeModel };
+    const badge = subagentModelBadge(merged);
+    if (badge && !seen.includes(badge)) seen.push(badge);
+  }
+  if (seen.length === 0) return "";
+  if (seen.length <= 2) return seen.join(" / ");
+  return `${seen[0]} +${seen.length - 1}`;
 }
 
 // 消息流里的内联卡片（由 chat.js generateItemHtml 调用）

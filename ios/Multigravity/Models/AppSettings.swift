@@ -146,6 +146,7 @@ public final class AppSettings {
     private let themeModeKey = "antigravity.theme_mode"
     private let appLanguageKey = "antigravity.app_language"
     private let shareCardSkinKey = "antigravity.share_card_skin_id"
+    private let displayCurrencyKey = "antigravity.display_currency"
     private let tokenHistoryChartKey = "antigravity.token_history_chart_type"
     private let fontSizeScaleKey = "antigravity.font_size_scale"
     private let knowledgeModeKey = "antigravity.knowledge_mode_enabled"
@@ -247,9 +248,41 @@ public final class AppSettings {
         set { conversationSortOrder = (newValue == .creationTime) ? .created : .recent }
     }
 
+    public enum ConversationGroupBy: String, CaseIterable, Identifiable, Sendable {
+        case project = "project"
+        case repo = "repo"
+        case environment = "environment"
+        case status = "status"
+        case none = "none"
+
+        public var id: String { rawValue }
+
+        public var displayName: String {
+            switch self {
+            case .project: return String(localized: "项目")
+            case .repo: return "Repo"
+            case .environment: return String(localized: "环境")
+            case .status: return String(localized: "状态")
+            case .none: return String(localized: "无")
+            }
+        }
+
+        public var iconName: String {
+            switch self {
+            case .project: return "folder.fill"
+            case .repo: return "arrow.triangle.branch"
+            case .environment: return "desktopcomputer"
+            case .status: return "circle.dotted.and.circle"
+            case .none: return "list.bullet"
+            }
+        }
+    }
+
+    private let conversationGroupByKey = "antigravity.conversation_group_by"
     private let groupConversationsByWorkspaceKey = "antigravity.group_conversations_by_workspace"
     private let showHomeStatusFilterBarKey = "antigravity.show_home_status_filter_bar"
     private let showConversationBranchBadgeKey = "antigravity.show_conversation_branch_badge"
+    private let showActiveHostAsHomeTitleKey = "antigravity.show_active_host_as_home_title"
     private let useFloatingOverviewHubKey = "antigravity.use_floating_overview_hub"
     private let useGlassAttachmentPopoverKey = "antigravity.use_glass_attachment_popover"
     private let useFloatingComposerKey = "antigravity.use_floating_composer"
@@ -257,10 +290,26 @@ public final class AppSettings {
     private let cacheRetentionDaysKey = "antigravity.cache_retention_days"
     private let mediaCacheMaxMBKey = "antigravity.media_cache_max_mb"
 
-    /// 首页工作区工作台模式（工作区折叠分组 + 顶部工具胶囊 + 左侧工作区抽屉 + 长按拖动排序；本机偏好，默认开启）
+    /// 首页分组依据（对齐 Antigravity 桌面端：项目 / Repo / 环境 / 状态 / 无）
+    public var conversationGroupBy: ConversationGroupBy {
+        didSet {
+            UserDefaults.standard.set(conversationGroupBy.rawValue, forKey: conversationGroupByKey)
+            let grouped = conversationGroupBy != .none
+            if groupConversationsByWorkspace != grouped {
+                groupConversationsByWorkspace = grouped
+            }
+        }
+    }
+
+    /// 首页工作区工作台模式（兼容原有布尔开关；默认开启，开启时自动切回「按项目分组」，关闭时切为「无」）
     public var groupConversationsByWorkspace: Bool {
         didSet {
             UserDefaults.standard.set(groupConversationsByWorkspace, forKey: groupConversationsByWorkspaceKey)
+            if groupConversationsByWorkspace && conversationGroupBy == .none {
+                conversationGroupBy = .project
+            } else if !groupConversationsByWorkspace && conversationGroupBy != .none {
+                conversationGroupBy = .none
+            }
         }
     }
 
@@ -278,7 +327,14 @@ public final class AppSettings {
         }
     }
 
-    /// 对话页任务与工具面板形态：false = 经典底部任务辅助栏，true = 右上角「概览」浮层 Hub（默认开启）
+    /// 多主机首页大标题显示当前活跃主机名（本机偏好，默认关闭；仅在已配对 ≥ 2 台主机且非演示模式时生效）
+    public var showActiveHostAsHomeTitle: Bool {
+        didSet {
+            UserDefaults.standard.set(showActiveHostAsHomeTitle, forKey: showActiveHostAsHomeTitleKey)
+        }
+    }
+
+    /// 对话页任务与工具面板形态：true = 右上角「概览」浮层 Hub（默认开启），false = 经典底部任务辅助栏
     public var useFloatingOverviewHub: Bool {
         didSet {
             UserDefaults.standard.set(useFloatingOverviewHub, forKey: useFloatingOverviewHubKey)
@@ -334,6 +390,7 @@ public final class AppSettings {
         case compact = "compact"
         case standard = "standard"
         case comfortable = "comfortable"
+        case large = "large"
 
         public var id: String { rawValue }
 
@@ -342,6 +399,7 @@ public final class AppSettings {
             case .compact: return String(localized: "紧凑 (90%)")
             case .standard: return String(localized: "标准 (100%)")
             case .comfortable: return String(localized: "舒适 (115%)")
+            case .large: return String(localized: "大号 (130%)")
             }
         }
 
@@ -350,6 +408,7 @@ public final class AppSettings {
             case .compact: return 0.90
             case .standard: return 1.00
             case .comfortable: return 1.15
+            case .large: return 1.30
             }
         }
 
@@ -358,6 +417,7 @@ public final class AppSettings {
             case .compact: return 0.88
             case .standard: return 1.00
             case .comfortable: return 1.12
+            case .large: return 1.24
             }
         }
     }
@@ -616,10 +676,19 @@ public final class AppSettings {
         if low == "de" || low.hasPrefix("de-") {
             return "de"
         }
+        if low == "fr" || low.hasPrefix("fr-") {
+            return "fr"
+        }
+        if low == "id" || low.hasPrefix("id-") || low == "in" || low.hasPrefix("in-") {
+            return "id"
+        }
+        if low == "th" || low.hasPrefix("th-") {
+            return "th"
+        }
         return "system"
     }
 
-    /// 跨端漫游应用语言偏好："system" | "zh-CN" | "zh-Hant" | "en" | "ja" | "tr" | "vi" | "ko" | "pt-BR" | "ru" | "es" | "de"（与 Gateway / Web / Android 对齐）
+    /// 跨端漫游应用语言偏好："system" | "zh-CN" | "zh-Hant" | "en" | "ja" | "tr" | "vi" | "ko" | "pt-BR" | "ru" | "es" | "de" | "fr" | "id" | "th"（与 Gateway / Web / Android 对齐）
     public var appLanguage: String {
         didSet {
             let normalized = Self.normalizeAppLanguage(appLanguage)
@@ -650,6 +719,19 @@ public final class AppSettings {
         didSet {
             UserDefaults.standard.set(shareCardSkinID, forKey: shareCardSkinKey)
             pushRoamingUIPrefPatch(.init(shareCardSkinId: shareCardSkinID))
+        }
+    }
+
+    /// 用量参考费用显示币种；"auto" 表示跟随当前界面语言自动折算本币
+    public var displayCurrency: String {
+        didSet {
+            let norm = DisplayCurrencyFormatter.normalize(displayCurrency)
+            if norm != displayCurrency {
+                displayCurrency = norm
+                return
+            }
+            UserDefaults.standard.set(displayCurrency, forKey: displayCurrencyKey)
+            pushRoamingUIPrefPatch(.init(displayCurrency: displayCurrency))
         }
     }
 
@@ -756,6 +838,7 @@ public final class AppSettings {
                 selectedQuotaBucket: selectedQuotaBucket.rawValue,
                 cockpitEmailMasked: masked,
                 shareCardSkinId: shareCardSkinID,
+                displayCurrency: displayCurrency,
                 appLanguage: appLanguage,
                 ifUnsetOnly: true
             )
@@ -815,6 +898,12 @@ public final class AppSettings {
         }
         if !remote.shareCardSkinId.isEmpty && shareCardSkinID != remote.shareCardSkinId {
             shareCardSkinID = remote.shareCardSkinId
+        }
+        if let rawCur = remote.displayCurrency, !rawCur.isEmpty {
+            let normCur = DisplayCurrencyFormatter.normalize(rawCur)
+            if displayCurrency != normCur {
+                displayCurrency = normCur
+            }
         }
         let normalizedLang = Self.normalizeAppLanguage(remote.appLanguage)
         if appLanguage != normalizedLang {
@@ -898,7 +987,9 @@ public final class AppSettings {
             let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
             for scene in scenes {
                 for window in scene.windows {
-                    window.overrideUserInterfaceStyle = style
+                    if window.overrideUserInterfaceStyle != style {
+                        window.overrideUserInterfaceStyle = style
+                    }
                     if let rootVC = window.rootViewController {
                         Self.clearViewControllerAppearanceOverrides(from: rootVC)
                     }
@@ -1036,6 +1127,89 @@ public final class AppSettings {
             return nil
         }
         return trimmed
+    }
+
+    public struct FixedWebAccessLink: Equatable, Sendable {
+        public let url: URL
+        public let urlString: String
+        public let isPermanentPortal: Bool
+    }
+
+    /// Derives the permanent dedicated web portal URL (`https://<8hex>.multigravity.app`)
+    /// from an official Multigravity E2EE relay endpoint (e.g. `https://r-825a5a50.tw2.multigravity.app`).
+    public static func officialRelayPortalURL(from raw: String?) -> String? {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty else {
+            return nil
+        }
+        let host: String = {
+            if let parsed = normalize(raw: trimmed), let h = parsed.host, !h.isEmpty {
+                return h.trimmingCharacters(in: CharacterSet(charactersIn: "[]")).lowercased()
+            }
+            var s = trimmed.lowercased()
+            if let schemeRange = s.range(of: "://") {
+                s = String(s[schemeRange.upperBound...])
+            }
+            if let slashIdx = s.firstIndex(of: "/") {
+                s = String(s[..<slashIdx])
+            }
+            if let colonIdx = s.firstIndex(of: ":") {
+                s = String(s[..<colonIdx])
+            }
+            return s.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+        }()
+
+        guard host.hasSuffix(".multigravity.app") || host.hasSuffix(".jiuge.space") else {
+            return nil
+        }
+        let labels = host.split(separator: ".")
+        guard let first = labels.first else { return nil }
+        let firstStr = String(first)
+
+        let sid: String
+        if firstStr.hasPrefix("r-") {
+            sid = String(firstStr.dropFirst(2))
+        } else if host.hasSuffix(".multigravity.app") && labels.count == 3 {
+            sid = firstStr
+        } else {
+            return nil
+        }
+        guard sid.count == 8,
+              sid.unicodeScalars.allSatisfy({ ($0 >= "0" && $0 <= "9") || ($0 >= "a" && $0 <= "f") }) else {
+            return nil
+        }
+        return "https://\(sid).multigravity.app"
+    }
+
+    /// Resolves the best fixed Desktop Web / Mobile PWA link for the currently paired gateway.
+    /// Priority: official permanent portal URL > custom/BYO/legacy HTTPS > LAN/active URL.
+    public static func resolveFixedWebAccessLink(
+        primaryCloudURL: String?,
+        relayURL: String?,
+        customURL: String?,
+        lanURL: String?,
+        activeURL: String?,
+        rawURL: String?
+    ) -> FixedWebAccessLink? {
+        for candidate in [primaryCloudURL, relayURL, activeURL, rawURL, customURL] {
+            if let portalStr = officialRelayPortalURL(from: candidate),
+               let portalURL = URL(string: portalStr) {
+                return FixedWebAccessLink(url: portalURL, urlString: portalStr, isPermanentPortal: true)
+            }
+        }
+        for candidate in [customURL, primaryCloudURL, relayURL, lanURL, activeURL, rawURL] {
+            guard let trimmed = candidate?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !trimmed.isEmpty,
+                  let normalizedURL = normalize(raw: trimmed),
+                  let host = normalizedURL.host,
+                  !host.isEmpty else {
+                continue
+            }
+            let cleanStr = normalizedURL.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            guard let finalURL = URL(string: cleanStr) else { continue }
+            return FixedWebAccessLink(url: finalURL, urlString: cleanStr, isPermanentPortal: false)
+        }
+        return nil
     }
 
     /// Unified classifier for active and candidate gateway routes across settings, diagnostics, and status UI.
@@ -1244,7 +1418,10 @@ public final class AppSettings {
     
     public func refreshPairedState() {
         let token = KeychainHelper.shared.read(key: .deviceToken)
-        self.isPaired = isDemoMode || (token != nil && !token!.isEmpty)
+        let nextPaired = isDemoMode || (token != nil && !token!.isEmpty)
+        if self.isPaired != nextPaired {
+            self.isPaired = nextPaired
+        }
         syncWidgetConfiguration()
     }
     
@@ -1256,7 +1433,10 @@ public final class AppSettings {
         primaryCloud: String? = nil
     ) {
         let token = KeychainHelper.shared.read(key: .deviceToken)
-        self.isPaired = isDemoMode || (token != nil && !token!.isEmpty)
+        let nextPaired = isDemoMode || (token != nil && !token!.isEmpty)
+        if self.isPaired != nextPaired {
+            self.isPaired = nextPaired
+        }
         if let lan = lan, !lan.isEmpty {
             self.lanServerURL = lan
         }
@@ -1290,16 +1470,36 @@ public final class AppSettings {
     /// Silently hot-updates `primaryCloudURL` (and `relayServerURL` for `r-*` hosts) when a paired gateway
     /// advertises a migrated cloud/relay endpoint, and switches `activeServerURL` when the device is currently
     /// pinned to the previous cloud/official tunnel route (never clobbering active LAN, Tailscale, or custom routes).
+    /// Never allows a non-E2EE (`trustedByE2EE == false`) update to downgrade an E2EE-paired device or existing
+    /// E2EE route to a non-E2EE cloud URL.
     @MainActor
-    public func applyAdvertisedCloudURL(_ rawCloudURL: String, syncWidget: Bool = true) {
+    public func applyAdvertisedCloudURL(
+        _ rawCloudURL: String,
+        syncWidget: Bool = true,
+        trustedByE2EE: Bool = false
+    ) {
         let clean = rawCloudURL
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         guard !clean.isEmpty,
+              NetworkTransport.isValidAdvertisedCloudURL(clean, trustedByE2EE: trustedByE2EE),
               let parsed = URL(string: clean),
               let newHost = parsed.host?.trimmingCharacters(in: CharacterSet(charactersIn: "[]")).lowercased(),
               !newHost.isEmpty,
               !NetworkTransport.isLocalOrPrivateHost(newHost) else {
+            return
+        }
+
+        // Prevent non-E2EE downgrade of an E2EE-paired device or active E2EE route to a non-E2EE cloud host.
+        let existingRelayHost = relayServerURL.map { NetworkTransport.extractHost(from: $0) } ?? ""
+        let existingCloudHost = primaryCloudURL.map { NetworkTransport.extractHost(from: $0) } ?? ""
+        let existingActiveHost = activeServerURL.map { NetworkTransport.extractHost(from: $0) } ?? ""
+        let hasExistingE2EERoute = E2EECrypto.shared.isReady
+            || (!existingRelayHost.isEmpty && E2EECrypto.shared.isRelayHost(existingRelayHost))
+            || (!existingCloudHost.isEmpty && E2EECrypto.shared.isRelayHost(existingCloudHost))
+            || (!existingActiveHost.isEmpty && E2EECrypto.shared.isRelayHost(existingActiveHost))
+        let newIsE2EEHost = newHost.hasPrefix("r-") || E2EECrypto.shared.isRelayHost(newHost)
+        if !trustedByE2EE && hasExistingE2EERoute && !newIsE2EEHost {
             return
         }
 
@@ -1392,20 +1592,22 @@ public final class AppSettings {
 
         DemoGateway.isEnabled = false
         UserDefaults.standard.removeObject(forKey: demoModeKey)
-        self.isDemoMode = false
-        self.rawServerURL = profile.rawServerURL
-        self.primaryCloudURL = profile.primaryCloudURL
-        self.lanServerURL = profile.lanServerURL
-        self.relayServerURL = profile.relayServerURL
-        self.customServerURL = profile.customServerURL
-        self.activeServerURL = profile.activeServerURL ?? (profile.rawServerURL.isEmpty ? nil : profile.rawServerURL)
-        self.gatewayPlatform = profile.platform
-        self.workspaceNotes = profile.workspaceNotes
-        self.cachedPermissionPreset = profile.cachedPermissionPreset
-        self.lastRemoteUIPrefsUpdatedAtMs = 0
+        if self.isDemoMode != false { self.isDemoMode = false }
+        if self.rawServerURL != profile.rawServerURL { self.rawServerURL = profile.rawServerURL }
+        if self.primaryCloudURL != profile.primaryCloudURL { self.primaryCloudURL = profile.primaryCloudURL }
+        if self.lanServerURL != profile.lanServerURL { self.lanServerURL = profile.lanServerURL }
+        if self.relayServerURL != profile.relayServerURL { self.relayServerURL = profile.relayServerURL }
+        if self.customServerURL != profile.customServerURL { self.customServerURL = profile.customServerURL }
+        let nextActiveURL = profile.activeServerURL ?? (profile.rawServerURL.isEmpty ? nil : profile.rawServerURL)
+        if self.activeServerURL != nextActiveURL { self.activeServerURL = nextActiveURL }
+        if self.gatewayPlatform != profile.platform { self.gatewayPlatform = profile.platform }
+        if self.workspaceNotes != profile.workspaceNotes { self.workspaceNotes = profile.workspaceNotes }
+        if self.cachedPermissionPreset != profile.cachedPermissionPreset { self.cachedPermissionPreset = profile.cachedPermissionPreset }
+        if self.lastRemoteUIPrefsUpdatedAtMs != 0 { self.lastRemoteUIPrefsUpdatedAtMs = 0 }
 
         let token = KeychainHelper.shared.read(key: .deviceToken, profileId: profile.id)
-        self.isPaired = (token != nil && !token!.isEmpty)
+        let nextPaired = (token != nil && !token!.isEmpty)
+        if self.isPaired != nextPaired { self.isPaired = nextPaired }
     }
 
     public func unpair() {
@@ -1519,16 +1721,21 @@ public final class AppSettings {
             isDemoMode: isDemoMode,
             isPaired: isPaired
         )
-        QuotaWidgetStore.shared.saveConfig(config)
-        if isDemoMode {
-            let now = Date()
-            QuotaWidgetStore.shared.saveSnapshot(QuotaWidgetSnapshot.demoPlaceholder(now: now))
-            QuotaWidgetStore.shared.saveConversationsSnapshot(AgentConversationsWidgetSnapshot.demoPlaceholder(now: now))
-        }
-        if reloadWidget {
-            QuotaWidgetStore.shared.reloadWidgetTimelines()
+        let demoMode = isDemoMode
+        Self.widgetSyncQueue.async {
+            QuotaWidgetStore.shared.saveConfig(config)
+            if demoMode {
+                let now = Date()
+                QuotaWidgetStore.shared.saveSnapshot(QuotaWidgetSnapshot.demoPlaceholder(now: now))
+                QuotaWidgetStore.shared.saveConversationsSnapshot(AgentConversationsWidgetSnapshot.demoPlaceholder(now: now))
+            }
+            if reloadWidget {
+                QuotaWidgetStore.shared.reloadWidgetTimelines()
+            }
         }
     }
+
+    private static let widgetSyncQueue = DispatchQueue(label: "com.multigravity.widget_config_sync", qos: .utility)
     
     public init() {
         // Clean up legacy keys
@@ -1551,7 +1758,8 @@ public final class AppSettings {
             KeychainHelper.shared.setActiveProfileId(savedActiveProfileId)
         }
         let token = KeychainHelper.shared.read(key: .deviceToken)
-        self.isPaired = demo || (token != nil && !token!.isEmpty)
+        let initialIsPaired = demo || (token != nil && !token!.isEmpty)
+        self.isPaired = initialIsPaired
         
         let savedURL = UserDefaults.standard.string(forKey: serverURLKey) ?? "http://127.0.0.1:58900"
         let savedCloud = UserDefaults.standard.string(forKey: primaryCloudURLKey)
@@ -1668,13 +1876,15 @@ public final class AppSettings {
         QuotaWidgetStore.shared.saveAppThemeMode(rawValue: resolvedThemeMode)
         self.appLanguage = Self.normalizeAppLanguage(UserDefaults.standard.string(forKey: appLanguageKey))
         self.shareCardSkinID = UserDefaults.standard.string(forKey: shareCardSkinKey) ?? "auto"
+        self.displayCurrency = DisplayCurrencyFormatter.normalize(UserDefaults.standard.string(forKey: displayCurrencyKey))
         self.tokenHistoryChartType = UserDefaults.standard.string(forKey: tokenHistoryChartKey) ?? ""
         let savedScale = UserDefaults.standard.string(forKey: fontSizeScaleKey) ?? "standard"
         self.fontSizeScale = FontSizeScale(rawValue: savedScale) ?? .standard
         let savedSortOrder = UserDefaults.standard.string(forKey: conversationSortOrderKey) ?? ConversationSortOrder.recent.rawValue
         self.conversationSortOrder = ConversationSortOrder(rawValue: savedSortOrder) ?? .recent
         let defaults = UserDefaults.standard
-        if !defaults.bool(forKey: displayOptionsMigratedKey) {
+        let hadDisplayOptionsMigratedV1 = defaults.bool(forKey: displayOptionsMigratedKey)
+        if !hadDisplayOptionsMigratedV1 {
             let legacyCompact = defaults.bool(forKey: knowledgeModeKey)
             let legacyCollapseTools = defaults.object(forKey: compactCollapseToolsKey) == nil
                 ? true
@@ -1706,15 +1916,24 @@ public final class AppSettings {
         self.cachedPermissionPreset = UserDefaults.standard.string(forKey: cachedPermissionPresetKey) ?? "strict"
         self.showInputBarPermissionChip = UserDefaults.standard.bool(forKey: showInputBarPermissionChipKey)
         self.confirmBeforeStop = UserDefaults.standard.bool(forKey: confirmBeforeStopKey)
-        self.groupConversationsByWorkspace = defaults.object(forKey: groupConversationsByWorkspaceKey) == nil
+        let savedGroupedBool = defaults.object(forKey: groupConversationsByWorkspaceKey) == nil
             ? true
             : defaults.bool(forKey: groupConversationsByWorkspaceKey)
+        if let rawGroupBy = defaults.string(forKey: conversationGroupByKey),
+           let parsedGroupBy = ConversationGroupBy(rawValue: rawGroupBy) {
+            self.conversationGroupBy = parsedGroupBy
+            self.groupConversationsByWorkspace = parsedGroupBy != .none
+        } else {
+            self.conversationGroupBy = savedGroupedBool ? .project : .none
+            self.groupConversationsByWorkspace = savedGroupedBool
+        }
         self.showHomeStatusFilterBar = defaults.object(forKey: showHomeStatusFilterBarKey) == nil
             ? true
             : defaults.bool(forKey: showHomeStatusFilterBarKey)
         self.showConversationBranchBadge = defaults.object(forKey: showConversationBranchBadgeKey) == nil
             ? true
             : defaults.bool(forKey: showConversationBranchBadgeKey)
+        self.showActiveHostAsHomeTitle = defaults.bool(forKey: showActiveHostAsHomeTitleKey)
         self.useFloatingOverviewHub = defaults.object(forKey: useFloatingOverviewHubKey) == nil
             ? true
             : defaults.bool(forKey: useFloatingOverviewHubKey)

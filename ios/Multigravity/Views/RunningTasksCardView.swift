@@ -438,6 +438,7 @@ public struct RunningTasksCardView: View {
 private final class TerminalStreamSession {
     var terminals: [TerminalItem] = []
     var selectedTerminalId: String = ""
+    var liveTitle: String? = nil
     var outputText: String = ""
     var isConnected = false
     var errorText: String? = nil
@@ -465,6 +466,7 @@ private final class TerminalStreamSession {
         let ws = GatewayWebSocketTask(request: req)
         wsTask = ws
         isConnected = true
+        liveTitle = nil
         outputText = ""
         ws.resume()
         receiveNext()
@@ -509,6 +511,15 @@ private final class TerminalStreamSession {
         var chunk = raw
         if let data = raw.data(using: .utf8),
            let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            if let typeStr = obj["type"] as? String, typeStr == "title" {
+                if let title = (obj["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty {
+                    liveTitle = title
+                }
+                return
+            }
+            if let title = ((obj["displayTitle"] as? String) ?? (obj["windowTitle"] as? String))?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty {
+                liveTitle = title
+            }
             chunk = (obj["data"] as? String) ?? (obj["output"] as? String) ?? (obj["text"] as? String) ?? raw
         }
         outputText.append(chunk)
@@ -539,7 +550,7 @@ struct InteractiveTerminalPanelView: View {
                         }
                     } label: {
                         HStack(spacing: 4) {
-                            Text(session.terminals.first(where: { $0.effectiveId == session.selectedTerminalId })?.displayTitle ?? String(localized: "选择终端"))
+                            Text(session.liveTitle ?? session.terminals.first(where: { $0.effectiveId == session.selectedTerminalId })?.displayTitle ?? String(localized: "选择终端"))
                                 .font(.system(size: 11, design: .monospaced))
                                 .lineLimit(1)
                             Image(systemName: "chevron.down")
@@ -863,6 +874,30 @@ public struct ChatActivityFloatingHubView: View {
                 return "Tasks \(taskCount)"
             }
             return "Subagenten \(activeSubCount)"
+        case .fr:
+            if taskCount > 0 && activeSubCount > 0 {
+                return "Tâches \(taskCount) · Agents \(activeSubCount)"
+            }
+            if taskCount > 0 {
+                return "Tâches \(taskCount)"
+            }
+            return "Sous-agents \(activeSubCount)"
+        case .id:
+            if taskCount > 0 && activeSubCount > 0 {
+                return "Tugas \(taskCount) · Agen \(activeSubCount)"
+            }
+            if taskCount > 0 {
+                return "Tugas \(taskCount)"
+            }
+            return "Subagent \(activeSubCount)"
+        case .th:
+            if taskCount > 0 && activeSubCount > 0 {
+                return "งาน \(taskCount) · เอเจนต์ \(activeSubCount)"
+            }
+            if taskCount > 0 {
+                return "งาน \(taskCount)"
+            }
+            return "Subagent \(activeSubCount)"
         case .en:
             if taskCount > 0 && activeSubCount > 0 {
                 return "Tasks \(taskCount) · Agents \(activeSubCount)"
@@ -1744,7 +1779,15 @@ public struct ChatActivityFloatingHubView: View {
                     }
                 }
                 HStack(spacing: 5) {
+                    if let model = item.modelBadgeText, !model.isEmpty {
+                        Text(model)
+                            .foregroundColor(.indigo)
+                            .lineLimit(1)
+                    }
                     if !item.statusText.isEmpty {
+                        if let model = item.modelBadgeText, !model.isEmpty {
+                            Text("·")
+                        }
                         Text(item.statusText)
                     }
                     if let n = item.stepCount, n > 0 {
@@ -1753,6 +1796,7 @@ public struct ChatActivityFloatingHubView: View {
                 }
                 .font(.system(size: 10.5))
                 .foregroundColor(.secondary)
+                .lineLimit(1)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
@@ -1929,6 +1973,9 @@ public enum SubagentTypeLocalizer {
             case .ru: return "Браузер"
             case .es: return "Navegador"
             case .de: return "Browser"
+            case .fr: return "Navigateur"
+            case .id: return "Peramban"
+            case .th: return "เบราว์เซอร์"
             case .en: return raw
             }
         case "research":
@@ -1943,6 +1990,9 @@ public enum SubagentTypeLocalizer {
             case .ru: return "Поиск"
             case .es: return "Estudio"
             case .de: return "Recherche"
+            case .fr: return "Recherche"
+            case .id: return "Riset"
+            case .th: return "ค้นคว้า"
             case .en: return raw
             }
         case "self":
@@ -1957,6 +2007,9 @@ public enum SubagentTypeLocalizer {
             case .ru: return "Общий"
             case .es: return "General"
             case .de: return "Allgemein"
+            case .fr: return "Général"
+            case .id: return "Umum"
+            case .th: return "ทั่วไป"
             case .en: return raw
             }
         case "image-generator", "image_generator":
@@ -1971,6 +2024,9 @@ public enum SubagentTypeLocalizer {
             case .ru: return "Фото"
             case .es: return "Imagen"
             case .de: return "Bild"
+            case .fr: return "Image"
+            case .id: return "Gambar"
+            case .th: return "รูปภาพ"
             case .en: return raw
             }
         default:

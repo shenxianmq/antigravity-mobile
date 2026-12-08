@@ -1,6 +1,7 @@
 import SwiftUI
 import QuickLook
 import QuickLookThumbnailing
+import SafariServices
 import WebKit
 import Photos
 import LinkPresentation
@@ -19,6 +20,7 @@ public struct QuickLookPreviewSheet: View {
     @State private var isShowingDocumentPicker: Bool = false
     @State private var toastSuccessMessage: String? = nil
     @State private var toastErrorMessage: String? = nil
+    @State private var showMarkdownSource: Bool = false
     
     public init(url: URL, title: String = "", onDismiss: @escaping () -> Void) {
         self.url = url
@@ -130,6 +132,8 @@ public struct QuickLookPreviewSheet: View {
                         .ignoresSafeArea(edges: .bottom)
                 } else if isNotebook(url: url) {
                     NotebookPreviewView(url: url)
+                } else if isMarkdown(url: url) && !showMarkdownSource {
+                    QuickLookMarkdownPreviewView(url: url)
                 } else if isPDF(url: url) {
                     PdfDocumentPreviewView(url: url)
                         .ignoresSafeArea(edges: .bottom)
@@ -144,7 +148,17 @@ public struct QuickLookPreviewSheet: View {
                 ToolbarItem(placement: .topBarLeading) {
                     saveButton
                 }
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    if isMarkdown(url: url) {
+                        Button {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            showMarkdownSource.toggle()
+                        } label: {
+                            Image(systemName: showMarkdownSource ? "doc.richtext" : "chevron.left.forwardslash.chevron.right")
+                                .font(.system(size: 15, weight: .semibold))
+                        }
+                        .accessibilityLabel(showMarkdownSource ? String(localized: "文档详情") : String(localized: "查看源码"))
+                    }
                     ShareLink(item: url, preview: SharePreview(title)) {
                         Image(systemName: "square.and.arrow.up")
                             .font(.system(size: 16, weight: .semibold))
@@ -161,6 +175,9 @@ public struct QuickLookPreviewSheet: View {
             .presentationDragIndicator(.visible)
         }
         .presentationDragIndicator(.visible)
+        .onChange(of: url) { _, _ in
+            showMarkdownSource = false
+        }
         .overlay(alignment: .center) {
             toastOverlay
         }
@@ -249,6 +266,19 @@ public struct QuickLookPreviewSheet: View {
         if let comps = URLComponents(url: url, resolvingAgainstBaseURL: false),
            let uri = comps.queryItems?.first(where: { $0.name == "uri" })?.value {
             return (uri as NSString).pathExtension.lowercased() == "svg"
+        }
+        return false
+    }
+
+    private func isMarkdown(url: URL) -> Bool {
+        let mdExtensions: Set<String> = ["md", "markdown", "rmd", "rmarkdown", "tex", "latex"]
+        if mdExtensions.contains(url.pathExtension.lowercased()) { return true }
+        if let comps = URLComponents(url: url, resolvingAgainstBaseURL: false),
+           let uri = comps.queryItems?.first(where: { $0.name == "uri" })?.value {
+            let clean = uri.split(separator: "#", maxSplits: 1).first
+                .flatMap { $0.split(separator: "?", maxSplits: 1).first }
+                .map(String.init) ?? uri
+            if mdExtensions.contains((clean as NSString).pathExtension.lowercased()) { return true }
         }
         return false
     }
@@ -454,6 +484,7 @@ public struct NativeVideoPlayerViewer: View {
     @State private var player: AVPlayer? = nil
     @State private var useWebMFallback: Bool = false
     @State private var statusObserver: NSKeyValueObservation? = nil
+    @State private var playbackEndObserver: NSObjectProtocol? = nil
     
     public init(url: URL) {
         self.url = url
@@ -508,7 +539,11 @@ public struct NativeVideoPlayerViewer: View {
         p.actionAtItemEnd = .pause
         self.player = p
         
-        NotificationCenter.default.addObserver(
+        if let existingObserver = playbackEndObserver {
+            NotificationCenter.default.removeObserver(existingObserver)
+            playbackEndObserver = nil
+        }
+        playbackEndObserver = NotificationCenter.default.addObserver(
             forName: .AVPlayerItemDidPlayToEndTime,
             object: item,
             queue: .main
@@ -522,9 +557,12 @@ public struct NativeVideoPlayerViewer: View {
     private func tearDownPlayer() {
         statusObserver?.invalidate()
         statusObserver = nil
+        if let observer = playbackEndObserver {
+            NotificationCenter.default.removeObserver(observer)
+            playbackEndObserver = nil
+        }
         player?.pause()
         player = nil
-        NotificationCenter.default.removeObserver(self, name: .AVPlayerItemDidPlayToEndTime, object: nil)
     }
 }
 
@@ -636,6 +674,81 @@ public struct AVPlayerViewControllerRepresentable: UIViewControllerRepresentable
     public func updateUIViewController(_ uiViewController: AVPlayerViewController, context: Context) {
         if uiViewController.player !== player {
             uiViewController.player = player
+        }
+    }
+}
+
+private struct QuickLookMarkdownPreviewView: View {
+    let url: URL
+    private static let maxRenderedMarkdownBytes = 1_048_576 // 1 MB safety cap
+
+    @State private var markdownText: String? = nil
+    @State private var fallbackToQuickLook: Bool = false
+    @State private var isLoading: Bool = true
+
+    var body: some View {
+        Group {
+            if isLoading {
+                ProgressView()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if fallbackToQuickLook {
+                QuickLookControllerRepresentable(url: url)
+                    .ignoresSafeArea(edges: .bottom)
+            } else if let text = markdownText, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                ScrollView(.vertical, showsIndicators: true) {
+                    MarkdownContentView(content: text)
+                        .environment(\.markdownAllowLazyBlockStack, true)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 14)
+                }
+            } else {
+                VStack(spacing: 8) {
+                    Image(systemName: "doc.text")
+                        .font(.system(size: 32))
+                        .foregroundColor(.secondary)
+                    Text("文档内容为空")
+                        .font(.system(size: 14))
+                        .foregroundColor(.secondary)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .task(id: url) {
+            isLoading = true
+            fallbackToQuickLook = false
+            markdownText = nil
+            guard url.isFileURL else {
+                fallbackToQuickLook = true
+                isLoading = false
+                return
+            }
+            let targetURL = url
+            let isLatexFile = LaTeXDocumentConverter.isLatexDocumentPath(targetURL.path)
+            let maxBytes = Self.maxRenderedMarkdownBytes
+            let loaded: String? = await Task.detached(priority: .userInitiated) {
+                if let attrs = try? FileManager.default.attributesOfItem(atPath: targetURL.path),
+                   let size = attrs[.size] as? NSNumber,
+                   size.intValue > maxBytes {
+                    return nil
+                }
+                let raw: String?
+                if let utf8 = try? String(contentsOf: targetURL, encoding: .utf8) {
+                    raw = utf8
+                } else {
+                    var usedEnc: String.Encoding = .utf8
+                    raw = try? String(contentsOf: targetURL, usedEncoding: &usedEnc)
+                }
+                guard let text = raw else { return nil }
+                return isLatexFile ? LaTeXDocumentConverter.toMarkdown(text) : text
+            }.value
+            if let loaded {
+                markdownText = loaded
+            } else {
+                fallbackToQuickLook = true
+            }
+            isLoading = false
         }
     }
 }
@@ -1177,6 +1290,14 @@ enum MGYWebViewClipboardBridge {
             state = .failed
         }
 
+        override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent) {
+            super.pressesBegan(presses, with: event)
+            if !presses.isEmpty, let wv = trackedWebView {
+                MGYWebViewClipboardBridge.recordUserTouch(on: wv)
+            }
+            state = .failed
+        }
+
         func gestureRecognizer(
             _ gestureRecognizer: UIGestureRecognizer,
             shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
@@ -1204,7 +1325,7 @@ enum MGYWebViewClipboardBridge {
     }
 
     @MainActor
-    private static func hasRecentUserTouch(on webView: WKWebView?) -> Bool {
+    static func hasRecentUserTouch(on webView: WKWebView?) -> Bool {
         guard let webView else { return false }
         guard let lastTouch = lastUserTouchByWebView[ObjectIdentifier(webView)] else { return false }
         return (CFAbsoluteTimeGetCurrent() - lastTouch) <= userTouchWindowSeconds
@@ -1481,6 +1602,61 @@ enum MGYWebViewClipboardBridge {
         })
         presenter.present(alert, animated: true)
     }
+
+    /// Presents an external HTTP(S) link in an in-app SFSafariViewController so untrusted HTML
+    /// cannot silently trigger arbitrary Universal Links to external apps.
+    @MainActor
+    @discardableResult
+    static func presentSafariLink(from webView: WKWebView, url: URL) -> Bool {
+        let safeURL = MarkdownContentView.canonicalWebURL(url)
+        guard let scheme = safeURL.scheme?.lowercased(),
+              (scheme == "http" || scheme == "https"),
+              let host = safeURL.host, !host.isEmpty else {
+            return false
+        }
+        guard allowDialogPresentation(), let presenter = safePresenter(for: webView) else {
+            return false
+        }
+        let configuration = SFSafariViewController.Configuration()
+        configuration.entersReaderIfAvailable = false
+        configuration.barCollapsingEnabled = true
+        let safariVC = SFSafariViewController(url: safeURL, configuration: configuration)
+        safariVC.preferredControlTintColor = UIColor.systemIndigo
+        safariVC.dismissButtonStyle = .done
+        presenter.present(safariVC, animated: true)
+        return true
+    }
+
+    /// Presents an on-demand native confirmation alert showing the exact prompt text before an
+    /// embedded widget is allowed to dispatch a chat message to the active conversation.
+    @MainActor
+    static func presentSendMessageConfirmation(
+        from webView: WKWebView,
+        messageText: String,
+        completionHandler: @escaping (Bool) -> Void
+    ) {
+        let once = OneShotCompletion(completionHandler, fallback: false)
+        guard allowDialogPresentation(), let presenter = safePresenter(for: webView) else {
+            once.resolve(false)
+            return
+        }
+        let trimmed = messageText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let preview: String
+        if trimmed.count > 400 {
+            preview = String(trimmed.prefix(400)) + "… (\(trimmed.count))"
+        } else {
+            preview = trimmed
+        }
+        let title = "\(String(localized: "网页内容提示")) · \(String(localized: "发送消息"))"
+        let alert = UIAlertController(title: title, message: preview, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: String(localized: "取消"), style: .cancel) { _ in
+            once.resolve(false)
+        })
+        alert.addAction(UIAlertAction(title: String(localized: "发送"), style: .default) { _ in
+            once.resolve(true)
+        })
+        presenter.present(alert, animated: true)
+    }
 }
 
 public struct HTMLWebViewRepresentable: UIViewRepresentable {
@@ -1503,24 +1679,31 @@ public struct HTMLWebViewRepresentable: UIViewRepresentable {
             guard let targetURL = navigationAction.request.url else {
                 return .cancel
             }
+            let lowerAbsolute = targetURL.absoluteString.lowercased()
             let scheme = targetURL.scheme?.lowercased() ?? ""
-            if targetURL.absoluteString == "about:blank" || scheme == "about" {
+            let isMainFrame = navigationAction.targetFrame?.isMainFrame ?? true
+            if lowerAbsolute == "about:blank" || lowerAbsolute == "about:srcdoc" {
                 return .allow
             }
             if scheme == "file" || targetURL.isFileURL {
-                if let lastURL, targetURL.standardizedFileURL == lastURL.standardizedFileURL {
+                if isMainFrame, let lastURL, targetURL.standardizedFileURL == lastURL.standardizedFileURL {
                     return .allow
                 }
                 return .cancel
             }
-            let isMainFrame = navigationAction.targetFrame?.isMainFrame ?? true
             if isMainFrame {
-                if navigationAction.navigationType == .linkActivated && (scheme == "http" || scheme == "https") {
-                    await UIApplication.shared.open(targetURL)
+                if navigationAction.navigationType == .linkActivated,
+                   (scheme == "http" || scheme == "https") {
+                    await MainActor.run {
+                        if MGYWebViewClipboardBridge.hasRecentUserTouch(on: webView) {
+                            _ = MGYWebViewClipboardBridge.presentSafariLink(from: webView, url: targetURL)
+                        }
+                    }
                 }
                 return .cancel
             }
-            if scheme == "http" || scheme == "https" || scheme == "data" || scheme == "blob" {
+            // Subframe lock: deny all external http/https subframes; allow only inline data:/blob: frames.
+            if scheme == "data" || scheme == "blob" {
                 return .allow
             }
             return .cancel
@@ -1609,7 +1792,10 @@ public struct HTMLWebViewRepresentable: UIViewRepresentable {
     private func loadDocument(into webView: WKWebView, coordinator: Coordinator) {
         coordinator.lastURL = url
         coordinator.lastIsDark = isDark
-        if let rawHTML = try? String(contentsOf: url, encoding: .utf8) {
+        var detectedEncoding: String.Encoding = .utf8
+        let rawHTML = (try? String(contentsOf: url, encoding: .utf8))
+            ?? (try? String(contentsOf: url, usedEncoding: &detectedEncoding))
+        if let rawHTML {
             let prepared = AntigravityHTMLThemeHelper.prepareStandaloneHTML(rawHTML, isDark: isDark)
             coordinator.isGenerativeUI = prepared.isGenerativeUI
             applyWebViewBackground(webView, isGenerativeUI: prepared.isGenerativeUI, isDark: isDark)

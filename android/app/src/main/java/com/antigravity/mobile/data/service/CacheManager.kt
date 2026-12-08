@@ -6,6 +6,7 @@ import android.util.Log
 import android.util.LruCache
 import com.antigravity.mobile.data.model.CachedChatSession
 import com.antigravity.mobile.data.model.ConversationItem
+import com.antigravity.mobile.data.model.TokenHistoryResponse
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -39,8 +40,18 @@ class CacheManager(context: Context) {
     private var mediaAliasesLoaded = false
     @Volatile
     private var storageNamespace: String = ""
+    @Volatile
+    private var memTokenHistory: TokenHistoryResponse? = null
     private val sessionsDir: File
         get() = sessionsDirFor(storageNamespace)
+
+    private fun namespaceRootDirFor(namespace: String): File {
+        val clean = namespace.trim()
+        return if (clean.isEmpty()) cacheDir else File(File(cacheDir, "profiles"), clean)
+    }
+
+    private fun tokenHistoryFileFor(namespace: String): File =
+        File(namespaceRootDirFor(namespace), "token_history.json")
 
     private fun sessionsDirFor(namespace: String): File {
         val clean = namespace.trim()
@@ -57,6 +68,7 @@ class CacheManager(context: Context) {
         val previousNamespace = storageNamespace
         val snapshot = if (pendingWrites.isNotEmpty()) pendingWrites.entries.map { it.key to it.value } else emptyList()
         storageNamespace = clean
+        memTokenHistory = null
         memSessions.evictAll()
         sessionTitleCache.clear()
         pendingWrites.clear()
@@ -86,6 +98,7 @@ class CacheManager(context: Context) {
     fun clearStorageForNamespace(namespace: String) {
         val clean = namespace.trim()
         if (clean == storageNamespace) {
+            memTokenHistory = null
             memSessions.evictAll()
             sessionTitleCache.clear()
             pendingWrites.clear()
@@ -96,8 +109,11 @@ class CacheManager(context: Context) {
                     val targetDir = if (clean.isEmpty()) File(cacheDir, "sessions") else File(File(cacheDir, "profiles"), clean)
                     if (clean.isEmpty()) {
                         targetDir.listFiles()?.forEach { it.delete() }
+                        tokenHistoryFileFor(clean).delete()
+                        clearJsonCacheForNamespace(appContext, clean)
                     } else {
                         targetDir.deleteRecursively()
+                        clearJsonCacheForNamespace(appContext, clean)
                     }
                 } catch (e: Exception) {
                     Log.w(TAG, "Failed to clear storage for namespace '$clean': ${e.message}")
@@ -318,7 +334,7 @@ class CacheManager(context: Context) {
                     mediaAliasMap[mediaKeyHash(k)] = primaryName
                 }
                 persistMediaAliasesLocked()
-                enforceMediaCacheCapLocked(maxMediaMB = PreferencesManager(appContext).mediaCacheMaxMB)
+                enforceMediaCacheCapLocked(maxMediaMB = PreferencesManager.shared(appContext).mediaCacheMaxMB)
                 dest
             } catch (e: Exception) {
                 Log.w(TAG, "storeMediaFile failed: ${e.message}")
@@ -349,7 +365,7 @@ class CacheManager(context: Context) {
                         mediaAliasMap[mediaKeyHash(k)] = primaryName
                     }
                     persistMediaAliasesLocked()
-                    enforceMediaCacheCapLocked(maxMediaMB = PreferencesManager(appContext).mediaCacheMaxMB)
+                    enforceMediaCacheCapLocked(maxMediaMB = PreferencesManager.shared(appContext).mediaCacheMaxMB)
                 } catch (e: Exception) {
                     Log.w(TAG, "storeMediaBytes failed: ${e.message}")
                 }
@@ -621,10 +637,50 @@ class CacheManager(context: Context) {
         return if (!derived.isNullOrBlank()) item.copy(title = derived) else item
     }
 
+    fun saveTokenHistory(history: TokenHistoryResponse) {
+        val ns = storageNamespace
+        memTokenHistory = history
+        ioScope.launch {
+            fileMutex.withLock {
+                try {
+                    val file = tokenHistoryFileFor(ns)
+                    file.parentFile?.let { if (!it.exists()) it.mkdirs() }
+                    val payload = json.encodeToString(history)
+                    val temp = File(file.parentFile, "${file.name}.tmp")
+                    temp.writeText(payload, Charsets.UTF_8)
+                    if (temp.exists()) {
+                        if (file.exists()) file.delete()
+                        temp.renameTo(file)
+                    }
+                } catch (e: Exception) {
+                    Log.w(TAG, "Failed to save token history cache: ${e.message}")
+                }
+            }
+        }
+    }
+
+    fun loadTokenHistory(): TokenHistoryResponse? {
+        memTokenHistory?.let { return it }
+        val ns = storageNamespace
+        return try {
+            val file = tokenHistoryFileFor(ns)
+            if (!file.exists() || file.length() == 0L) return null
+            val decoded = json.decodeFromString<TokenHistoryResponse>(file.readText(Charsets.UTF_8))
+            if (ns == storageNamespace) {
+                memTokenHistory = decoded
+            }
+            decoded
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to load token history cache: ${e.message}")
+            null
+        }
+    }
+
     /**
      * Clear all cached sessions from memory and disk.
      */
     fun clearAllSessions() {
+        memTokenHistory = null
         memSessions.evictAll()
         sessionTitleCache.clear()
         pendingWrites.clear()
@@ -672,6 +728,57 @@ class CacheManager(context: Context) {
         fun isValidCascadeId(id: String?): Boolean {
             if (id.isNullOrBlank()) return false
             return SAFE_CASCADE_ID_REGEX.matches(id)
+        }
+
+        internal fun jsonCacheDirFor(appContext: Context, namespace: String): File {
+            val root = File(appContext.cacheDir, "AntigravityCache")
+            val clean = namespace.trim()
+            val nsRoot = if (clean.isEmpty()) root else File(File(root, "profiles"), clean)
+            return File(nsRoot, "json_cache")
+        }
+
+        internal fun readJsonCacheFile(appContext: Context, namespace: String, name: String): String? {
+            return try {
+                val file = File(jsonCacheDirFor(appContext, namespace), "$name.json")
+                if (!file.isFile) return null
+                file.readText(Charsets.UTF_8)
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed to read json cache '$name': ${e.message}")
+                null
+            }
+        }
+
+        internal fun writeJsonCacheFile(appContext: Context, namespace: String, name: String, value: String?): Boolean {
+            return try {
+                val dir = jsonCacheDirFor(appContext, namespace)
+                val target = File(dir, "$name.json")
+                if (value == null) {
+                    if (target.exists()) target.delete()
+                    return true
+                }
+                if (!dir.exists()) dir.mkdirs()
+                val tmp = File(dir, "$name.json.tmp")
+                tmp.writeText(value, Charsets.UTF_8)
+                if (tmp.exists()) {
+                    if (target.exists()) target.delete()
+                    if (!tmp.renameTo(target)) {
+                        target.writeText(value, Charsets.UTF_8)
+                        tmp.delete()
+                    }
+                }
+                true
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed to write json cache '$name': ${e.message}")
+                false
+            }
+        }
+
+        internal fun clearJsonCacheForNamespace(appContext: Context, namespace: String) {
+            try {
+                jsonCacheDirFor(appContext, namespace).deleteRecursively()
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed to clear json cache for '$namespace': ${e.message}")
+            }
         }
     }
 }

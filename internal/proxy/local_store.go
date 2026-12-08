@@ -77,26 +77,78 @@ var (
 	summariesCacheTTL     = 3 * time.Second
 	summariesFlights      flightGroup[map[string]map[string]interface{}]
 
-	hierarchyMu    sync.RWMutex
-	hierarchyCache = make(map[string]hierarchyMeta)
+	hierarchyMu                     sync.RWMutex
+	hierarchyCache                  = make(map[string]hierarchyMeta)
+	hierarchyDBStamp                string
+	hierarchyDBStampVal             sqliteDBStampKey
+	hierarchyFlights                flightGroup[map[string]hierarchyMeta]
+	readConversationSummariesPureGo = cockpit.ReadConversationSummariesPureGo
 )
+
+const maxHierarchyCacheEntries = 8192
+
+func pruneHierarchyCacheLocked() {
+	if len(hierarchyCache) < maxHierarchyCacheEntries {
+		return
+	}
+	for cid, meta := range hierarchyCache {
+		if IsDeletedCascade(cid) || meta.parentID == "" {
+			delete(hierarchyCache, cid)
+			if len(hierarchyCache) <= maxHierarchyCacheEntries*3/4 {
+				return
+			}
+		}
+	}
+	for cid := range hierarchyCache {
+		delete(hierarchyCache, cid)
+		if len(hierarchyCache) <= maxHierarchyCacheEntries/2 {
+			return
+		}
+	}
+}
 
 type hierarchyMeta struct {
 	parentID string
 	depth    int
 }
 
-func sqliteDBStamp(dbPath string) string {
+type sqliteDBStampKey struct {
+	dbPath  string
+	dbNano  int64
+	dbSize  int64
+	walNano int64
+	walSize int64
+}
+
+func readSQLiteDBStampKey(dbPath string) (sqliteDBStampKey, bool) {
 	fi, err := os.Stat(dbPath)
 	if err != nil {
-		return ""
+		return sqliteDBStampKey{}, false
 	}
 	var walNano, walSize int64
 	if wfi, werr := os.Stat(dbPath + "-wal"); werr == nil {
 		walNano = wfi.ModTime().UnixNano()
 		walSize = wfi.Size()
 	}
-	return fmt.Sprintf("%s|%d|%d|%d|%d", dbPath, fi.ModTime().UnixNano(), fi.Size(), walNano, walSize)
+	return sqliteDBStampKey{
+		dbPath:  dbPath,
+		dbNano:  fi.ModTime().UnixNano(),
+		dbSize:  fi.Size(),
+		walNano: walNano,
+		walSize: walSize,
+	}, true
+}
+
+func (k sqliteDBStampKey) format() string {
+	return fmt.Sprintf("%s|%d|%d|%d|%d", k.dbPath, k.dbNano, k.dbSize, k.walNano, k.walSize)
+}
+
+func sqliteDBStamp(dbPath string) string {
+	k, ok := readSQLiteDBStampKey(dbPath)
+	if !ok {
+		return ""
+	}
+	return k.format()
 }
 
 // getAntigravityDBPath returns the absolute path to conversation_summaries.db if it exists,
@@ -693,6 +745,9 @@ func seedHierarchyCacheFromSummaries(summaries map[string]map[string]interface{}
 	}
 	hierarchyMu.Lock()
 	defer hierarchyMu.Unlock()
+	if len(hierarchyCache)+len(summaries) >= maxHierarchyCacheEntries {
+		pruneHierarchyCacheLocked()
+	}
 	for cid, s := range summaries {
 		pid, _ := s["parentConversationId"].(string)
 		depth := 0
@@ -701,6 +756,11 @@ func seedHierarchyCacheFromSummaries(summaries map[string]map[string]interface{}
 			depth = d
 		case float64:
 			depth = int(d)
+		}
+		if len(hierarchyCache) >= maxHierarchyCacheEntries {
+			if _, exists := hierarchyCache[cid]; !exists {
+				pruneHierarchyCacheLocked()
+			}
 		}
 		hierarchyCache[cid] = hierarchyMeta{parentID: pid, depth: depth}
 		if pid != "" {
@@ -713,13 +773,15 @@ func seedHierarchyCacheFromSummaries(summaries map[string]map[string]interface{}
 // without spawning Python subprocesses on every list poll:
 //  1. Promotes embedded trajectoryMetadata.parentConversationId directly in memory.
 //  2. Serves immutable parent/depth relationships from hierarchyCache in O(N) memory lookups.
-//  3. Queries SQLite only when an unseen conversationId lacks embedded hierarchy metadata.
+//  3. Gates full SQLite B-tree/WAL scans with sqliteDBStamp(dbPath) + singleflight so unchanged
+//     DB+WAL state incurs zero disk scans even while root conversations are actively running.
 func EnrichSummariesHierarchy(ctx context.Context, summaries map[string]map[string]interface{}) {
 	if len(summaries) == 0 {
 		return
 	}
 
-	var unknownIDs []string
+	var missingIDs []string
+	hasRunningRecheck := false
 	hierarchyMu.RLock()
 	for id, s := range summaries {
 		if pid, ok := s["parentConversationId"].(string); ok && pid != "" {
@@ -740,52 +802,146 @@ func EnrichSummariesHierarchy(ctx context.Context, summaries map[string]map[stri
 				continue
 			}
 			// Never permanently pin a negative lookup for a RUNNING conversation whose SQLite
-			// parentConversationId row may not have flushed yet when first observed.
+			// parentConversationId row may not have flushed yet when first observed; track it
+			// separately so we only re-scan SQLite when the DB+WAL stamp actually changes.
 			if st, _ := s["status"].(string); st != "CASCADE_RUN_STATUS_RUNNING" {
 				if h.depth > 0 {
 					s["nestingDepth"] = h.depth
 				}
 				continue
 			}
+			hasRunningRecheck = true
+			continue
 		}
-		unknownIDs = append(unknownIDs, id)
+		missingIDs = append(missingIDs, id)
 	}
 	hierarchyMu.RUnlock()
 
-	if len(unknownIDs) == 0 {
+	if len(missingIDs) == 0 && !hasRunningRecheck {
 		return
 	}
 
 	dbPath := getAntigravityDBPath()
 	if dbPath == "" {
-		// Cache negative lookup in-memory when no local DB exists (e.g., tests or older Antigravity)
-		hierarchyMu.Lock()
-		for _, id := range unknownIDs {
-			if _, exists := hierarchyCache[id]; !exists {
-				hierarchyCache[id] = hierarchyMeta{}
+		if len(missingIDs) > 0 {
+			// Cache negative lookup in-memory when no local DB exists (e.g., tests or older Antigravity)
+			hierarchyMu.Lock()
+			for _, id := range missingIDs {
+				if _, exists := hierarchyCache[id]; !exists {
+					if len(hierarchyCache) >= maxHierarchyCacheEntries {
+						pruneHierarchyCacheLocked()
+					}
+					hierarchyCache[id] = hierarchyMeta{}
+				}
 			}
+			hierarchyMu.Unlock()
 		}
-		hierarchyMu.Unlock()
 		return
 	}
 
-	if pureRows, pureErr := cockpit.ReadConversationSummariesPureGo(dbPath); pureErr == nil {
-		found := make(map[string]hierarchyMeta, len(pureRows))
-		for _, r := range pureRows {
-			found[r.ConversationID] = hierarchyMeta{
-				parentID: r.ParentConversationID,
-				depth:    r.NestingDepth,
-			}
-			if r.ParentConversationID != "" {
-				registerSubagentLink(r.ParentConversationID, r.ConversationID)
+	curStampVal, hasStampVal := readSQLiteDBStampKey(dbPath)
+	if len(missingIDs) == 0 {
+		hierarchyMu.RLock()
+		unchanged := hasStampVal && hierarchyDBStamp != "" && curStampVal == hierarchyDBStampVal
+		hierarchyMu.RUnlock()
+		if unchanged {
+			return
+		}
+	}
+
+	curStamp := ""
+	if hasStampVal {
+		curStamp = curStampVal.format()
+	}
+
+	flightKey := curStamp
+	if flightKey == "" {
+		flightKey = dbPath
+	}
+	onlyRunningRecheck := len(missingIDs) == 0
+	found, err := hierarchyFlights.do(flightKey, func() (map[string]hierarchyMeta, error) {
+		if onlyRunningRecheck && curStamp != "" {
+			hierarchyMu.RLock()
+			alreadyScanned := curStamp == hierarchyDBStamp
+			hierarchyMu.RUnlock()
+			if alreadyScanned {
+				return nil, nil
 			}
 		}
-		hierarchyMu.Lock()
+
+		if pureRows, pureErr := readConversationSummariesPureGo(dbPath); pureErr == nil {
+			res := make(map[string]hierarchyMeta, len(pureRows))
+			for _, r := range pureRows {
+				res[r.ConversationID] = hierarchyMeta{
+					parentID: r.ParentConversationID,
+					depth:    r.NestingDepth,
+				}
+				if r.ParentConversationID != "" {
+					registerSubagentLink(r.ParentConversationID, r.ConversationID)
+				}
+			}
+			return res, nil
+		}
+
+		// Detached context so one cancelled waiter never aborts a shared singleflight DB scan.
+		if rows, cliErr := fetchHierarchyViaSQLiteCLI(context.Background(), dbPath); cliErr == nil {
+			res := make(map[string]hierarchyMeta, len(rows))
+			for _, r := range rows {
+				res[r.ConversationID] = hierarchyMeta{
+					parentID: r.ParentConversationID,
+					depth:    r.NestingDepth,
+				}
+				if r.ParentConversationID != "" {
+					registerSubagentLink(r.ParentConversationID, r.ConversationID)
+				}
+			}
+			return res, nil
+		}
+
+		// Final fallback if sqlite3 CLI is unavailable.
+		localSummaries, localErr := FetchLocalConversationSummaries(context.Background())
+		if localErr != nil {
+			return nil, localErr
+		}
+		res := make(map[string]hierarchyMeta, len(localSummaries))
+		for cid, loc := range localSummaries {
+			pid, _ := loc["parentConversationId"].(string)
+			depth, _ := loc["nestingDepth"].(int)
+			res[cid] = hierarchyMeta{parentID: pid, depth: depth}
+			if pid != "" {
+				registerSubagentLink(pid, cid)
+			}
+		}
+		return res, nil
+	})
+	if err != nil {
+		return
+	}
+
+	hierarchyMu.Lock()
+	if found != nil {
+		if len(hierarchyCache)+len(found) >= maxHierarchyCacheEntries {
+			pruneHierarchyCacheLocked()
+		}
 		for cid, meta := range found {
+			if len(hierarchyCache) >= maxHierarchyCacheEntries {
+				if _, exists := hierarchyCache[cid]; !exists {
+					pruneHierarchyCacheLocked()
+				}
+			}
 			hierarchyCache[cid] = meta
 		}
-		for _, id := range unknownIDs {
+		if curStamp != "" {
+			hierarchyDBStamp = curStamp
+			hierarchyDBStampVal = curStampVal
+		}
+	}
+	applyFromCache := func(ids []string) {
+		for _, id := range ids {
 			if _, exists := hierarchyCache[id]; !exists {
+				if len(hierarchyCache) >= maxHierarchyCacheEntries {
+					pruneHierarchyCacheLocked()
+				}
 				hierarchyCache[id] = hierarchyMeta{}
 			}
 			if h := hierarchyCache[id]; h.parentID != "" || h.depth > 0 {
@@ -799,67 +955,27 @@ func EnrichSummariesHierarchy(ctx context.Context, summaries map[string]map[stri
 				}
 			}
 		}
-		hierarchyMu.Unlock()
-		return
 	}
-
-	if rows, err := fetchHierarchyViaSQLiteCLI(ctx, dbPath); err == nil {
-		found := make(map[string]hierarchyMeta, len(rows))
-		for _, r := range rows {
-			found[r.ConversationID] = hierarchyMeta{
-				parentID: r.ParentConversationID,
-				depth:    r.NestingDepth,
+	applyFromCache(missingIDs)
+	if hasRunningRecheck {
+		for id, s := range summaries {
+			if s == nil {
+				continue
 			}
-		}
-		hierarchyMu.Lock()
-		for cid, meta := range found {
-			hierarchyCache[cid] = meta
-		}
-		for _, id := range unknownIDs {
-			if _, ok := found[id]; !ok {
-				// Mark known root session so we don't re-query SQLite on every poll before DB flushes it
-				hierarchyCache[id] = hierarchyMeta{}
+			if pid, ok := s["parentConversationId"].(string); ok && pid != "" {
+				continue
 			}
-		}
-		hierarchyMu.Unlock()
-
-		for _, id := range unknownIDs {
-			if meta, ok := found[id]; ok {
-				if s := summaries[id]; s != nil {
-					if meta.parentID != "" {
-						s["parentConversationId"] = meta.parentID
-					}
-					if meta.depth > 0 {
-						s["nestingDepth"] = meta.depth
-					}
+			if h, ok := hierarchyCache[id]; ok && (h.parentID != "" || h.depth > 0) {
+				if h.parentID != "" {
+					s["parentConversationId"] = h.parentID
+				}
+				if h.depth > 0 {
+					s["nestingDepth"] = h.depth
 				}
 			}
 		}
-		return
 	}
-
-	// Final fallback if sqlite3 CLI is unavailable
-	if localSummaries, err := FetchLocalConversationSummaries(ctx); err == nil {
-		hierarchyMu.Lock()
-		for _, id := range unknownIDs {
-			if loc, ok := localSummaries[id]; ok {
-				pid, _ := loc["parentConversationId"].(string)
-				depth, _ := loc["nestingDepth"].(int)
-				hierarchyCache[id] = hierarchyMeta{parentID: pid, depth: depth}
-				if s := summaries[id]; s != nil {
-					if pid != "" {
-						s["parentConversationId"] = pid
-					}
-					if depth > 0 {
-						s["nestingDepth"] = depth
-					}
-				}
-			} else {
-				hierarchyCache[id] = hierarchyMeta{}
-			}
-		}
-		hierarchyMu.Unlock()
-	}
+	hierarchyMu.Unlock()
 }
 
 type sqliteHierarchyRow struct {

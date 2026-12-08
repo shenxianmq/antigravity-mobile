@@ -147,34 +147,53 @@ struct ShareCardQuestion {
 }
 
 extension ChatMessage {
-    /// 用户消息里的图片附件（优先 imageUrls，缩略图来自 imageDataList）。
+    /// 用户消息里的图片附件（优先 imageUrls，零主线程同步解码 `imageDataList`，使用确定性 ID 避免 SwiftUI 重建）。
     var attachmentImages: [IdentifiableImage] {
         let validImageUrls = imageUrls.filter { FileIconResolver.isImage(for: $0) }
         if !validImageUrls.isEmpty {
             var list: [IdentifiableImage] = validImageUrls.enumerated().compactMap { idx, urlString in
                 guard let url = URL(string: urlString) else { return nil }
-                let thumb = idx < imageDataList.count ? UIImage(data: imageDataList[idx]) : nil
-                return IdentifiableImage(image: thumb, url: url)
+                let data = idx < imageDataList.count ? imageDataList[idx] : nil
+                let cachedThumb = data.flatMap { MarkdownImageCache.shared.cachedInlineImage(for: $0) }
+                return IdentifiableImage(
+                    id: "msg:\(id):url:\(idx):\(urlString)",
+                    image: cachedThumb,
+                    url: url,
+                    imageData: data
+                )
             }
             if imageDataList.count > validImageUrls.count {
                 for idx in validImageUrls.count..<imageDataList.count {
-                    if let img = UIImage(data: imageDataList[idx]) {
-                        list.append(IdentifiableImage(image: img))
-                    }
+                    let data = imageDataList[idx]
+                    let cachedImg = MarkdownImageCache.shared.cachedInlineImage(for: data)
+                    list.append(
+                        IdentifiableImage(
+                            id: "msg:\(id):data:\(idx):\(IdentifiableImage.fingerprint(for: data))",
+                            image: cachedImg,
+                            url: nil,
+                            imageData: data
+                        )
+                    )
                 }
             }
             return list
         }
-        return imageDataList.compactMap { data in
-            guard let image = UIImage(data: data) else { return nil }
-            return IdentifiableImage(image: image)
+        return imageDataList.enumerated().map { idx, data in
+            let cachedImg = MarkdownImageCache.shared.cachedInlineImage(for: data)
+            return IdentifiableImage(
+                id: "msg:\(id):data:\(idx):\(IdentifiableImage.fingerprint(for: data))",
+                image: cachedImg,
+                url: nil,
+                imageData: data
+            )
         }
     }
 
     /// 是否有可展示的提问内容（文字、图片或文件）。
     var hasQuestionContent: Bool {
         let parsed = AttachmentRules.parseBlock(content)
-        return !parsed.body.isEmpty || !parsed.files.isEmpty || !attachmentImages.isEmpty
+        let hasImages = !imageDataList.isEmpty || imageUrls.contains(where: { FileIconResolver.isImage(for: $0) })
+        return !parsed.body.isEmpty || !parsed.files.isEmpty || hasImages
     }
 }
 
@@ -446,6 +465,7 @@ struct MessageShareCardSheet: View {
 
     @Environment(\.displayScale) private var displayScale
     @Environment(\.colorScheme) private var systemScheme
+    @Environment(\.currentCascadeId) private var currentCascadeId
 
     @State private var theme: ShareCardTheme = .default
     @State private var includeQuestion = true
@@ -605,7 +625,7 @@ struct MessageShareCardSheet: View {
         defer { isRendering = false }
 
         // 先把正文里的网络图片拉进共享缓存，避免离屏渲染出现空白占位。
-        await Self.preloadMarkdownImages(in: message.content)
+        await Self.preloadMarkdownImages(in: message.content, cascadeId: currentCascadeId)
         var loadedImages: [UIImage] = []
         for item in extraImages {
             if let image = await ImageActions.loadImage(item) { loadedImages.append(image) }
@@ -640,6 +660,7 @@ struct MessageShareCardSheet: View {
 
         let renderer = ImageRenderer(
             content: card
+                .environment(\.currentCascadeId, currentCascadeId)
                 .environment(\.shareCardThemeID, theme.preset.storageKey)
                 .environment(\.shareCardUseNord, theme.preset.id == "nord")
         )
@@ -666,11 +687,11 @@ struct MessageShareCardSheet: View {
         if let image { renderedImage = image }
     }
 
-    private static func preloadMarkdownImages(in content: String) async {
+    private static func preloadMarkdownImages(in content: String, cascadeId: String? = nil) async {
         let blocks = MarkdownBlockCache.shared.blocks(for: content)
         var urls: [URL] = []
         for block in blocks {
-            if case .image(_, _, let raw) = block, let url = resolveImageURL(raw) {
+            if case .image(_, _, let raw) = block, let url = resolveImageURL(raw, cascadeId: cascadeId) {
                 urls.append(url)
             }
         }
@@ -682,9 +703,9 @@ struct MessageShareCardSheet: View {
         }
     }
 
-    private static func resolveImageURL(_ raw: String) -> URL? {
+    private static func resolveImageURL(_ raw: String, cascadeId: String? = nil) -> URL? {
         if let base = AppSettings.shared.gatewayURL {
-            let resolved = APIClient.shared.resolveMediaURL(raw, baseURL: base)
+            let resolved = APIClient.shared.resolveMediaURL(raw, baseURL: base, cascadeId: cascadeId)
             if let url = URL(string: resolved) { return url }
         }
         return URL(string: raw)

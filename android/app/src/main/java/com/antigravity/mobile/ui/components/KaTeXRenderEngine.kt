@@ -2,6 +2,7 @@ package com.antigravity.mobile.ui.components
 
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.ContextWrapper
 import android.graphics.Bitmap
@@ -14,20 +15,27 @@ import android.view.View
 import android.view.ViewGroup
 import android.webkit.JavascriptInterface
 import android.webkit.RenderProcessGoneDetail
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import com.antigravity.mobile.data.service.DiagnosticLogStore
 import com.antigravity.mobile.data.service.MathSymbolProcessor
+import com.antigravity.mobile.ui.util.SafeWebViewContextWrapper
+import com.antigravity.mobile.ui.util.WebViewSafety
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import org.json.JSONObject
+import java.io.ByteArrayInputStream
 import java.lang.ref.WeakReference
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
@@ -53,9 +61,39 @@ data class RenderedMathFormula(
  * theme switching, and share-card exports stay 120fps without embedding WebViews per formula.
  */
 object KaTeXRenderEngine {
-    private data class CacheEntry(val formula: RenderedMathFormula?)
+    private const val MAX_CACHE_BYTES = 24 * 1024 * 1024 // 24 MiB bitmap budget
+    private const val MIN_ENTRY_BYTES = 1024
 
-    private val cache = object : LruCache<String, CacheEntry>(400) {}
+    private data class CacheEntry(
+        val formula: RenderedMathFormula?,
+        val byteSize: Int = estimateEntryBytes(formula)
+    )
+
+    private fun estimateEntryBytes(formula: RenderedMathFormula?): Int {
+        if (formula == null) return MIN_ENTRY_BYTES
+        val bmp = formula.imageBitmap
+        val allocBytes = runCatching { bmp.asAndroidBitmap().allocationByteCount }.getOrNull()
+        val rawBytes = allocBytes ?: (bmp.width * bmp.height * 4)
+        return rawBytes.coerceAtLeast(MIN_ENTRY_BYTES)
+    }
+
+    private val cache = object : LruCache<String, CacheEntry>(MAX_CACHE_BYTES) {
+        override fun sizeOf(key: String, value: CacheEntry): Int =
+            value.byteSize.coerceAtLeast(MIN_ENTRY_BYTES)
+    }
+
+    fun trimMemory(level: Int) {
+        @Suppress("DEPRECATION")
+        when {
+            level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
+                level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN -> {
+                cache.evictAll()
+            }
+            level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW -> {
+                cache.trimToSize(MAX_CACHE_BYTES / 2)
+            }
+        }
+    }
     private val inFlight = ConcurrentHashMap<String, CompletableDeferred<RenderedMathFormula?>>()
     private val renderMutex = Mutex()
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -131,7 +169,10 @@ object KaTeXRenderEngine {
                     }
                 }
             }
-        } catch (_: Exception) {
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            DiagnosticLogStore.recordError("KaTeXRenderEngine", "KaTeX render failed", t)
             null
         } finally {
             inFlight.remove(key)
@@ -163,75 +204,157 @@ object KaTeXRenderEngine {
             pageReadyDeferred = deferred
 
             val appCtx = context.applicationContext
-            val wv = WebView(appCtx).apply {
-                setBackgroundColor(AndroidColor.TRANSPARENT)
-                // Software layer guarantees deterministic synchronous Canvas drawing even offscreen.
-                // Keep WebView at alpha = 1.0f inside an offscreen 1x1 container so drawn pixels stay 100% opaque.
-                setLayerType(View.LAYER_TYPE_SOFTWARE, null)
-                alpha = 1.0f
-                isClickable = false
-                isFocusable = false
-                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-                settings.apply {
-                    javaScriptEnabled = true
-                    domStorageEnabled = false
-                    allowFileAccess = true
-                    @Suppress("DEPRECATION")
-                    allowFileAccessFromFileURLs = true
-                    @Suppress("DEPRECATION")
-                    allowUniversalAccessFromFileURLs = false
-                    cacheMode = WebSettings.LOAD_NO_CACHE
-                    textZoom = 100
-                    useWideViewPort = false
-                    loadWithOverviewMode = false
-                    builtInZoomControls = false
-                    displayZoomControls = false
-                }
-                addJavascriptInterface(JsBridge(), "KaTeXBridge")
-                webViewClient = object : WebViewClient() {
-                    override fun onPageFinished(view: WebView?, url: String?) {
-                        super.onPageFinished(view, url)
-                        deferred.complete(true)
+            val created = WebViewSafety.createSafeWebView(context, "KaTeXRenderEngine")
+            if (created == null) {
+                pageReadyDeferred = null
+                deferred.complete(false)
+                return@withContext null
+            }
+            val wv = try {
+                created.apply {
+                    setBackgroundColor(AndroidColor.TRANSPARENT)
+                    // Software layer guarantees deterministic synchronous Canvas drawing even offscreen.
+                    // Keep WebView at alpha = 1.0f inside an offscreen 1x1 container so drawn pixels stay 100% opaque.
+                    setLayerType(View.LAYER_TYPE_SOFTWARE, null)
+                    alpha = 1.0f
+                    isClickable = false
+                    isFocusable = false
+                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+                    settings.apply {
+                        javaScriptEnabled = true
+                        domStorageEnabled = false
+                        databaseEnabled = false
+                        allowFileAccess = false
+                        allowContentAccess = false
+                        @Suppress("DEPRECATION")
+                        allowFileAccessFromFileURLs = false
+                        @Suppress("DEPRECATION")
+                        allowUniversalAccessFromFileURLs = false
+                        mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                        cacheMode = WebSettings.LOAD_NO_CACHE
+                        textZoom = 100
+                        useWideViewPort = false
+                        loadWithOverviewMode = false
+                        builtInZoomControls = false
+                        displayZoomControls = false
                     }
+                    addJavascriptInterface(JsBridge(), "KaTeXBridge")
+                    webViewClient = object : WebViewClient() {
+                        override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                            // Block all external and script-initiated navigations inside the KaTeX renderer.
+                            return true
+                        }
 
-                    override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
-                        handleRendererCrashLocked(view)
-                        deferred.complete(false)
-                        return true
+                        override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
+                            val reqUrl = request?.url
+                            val rawPath = reqUrl?.encodedPath ?: reqUrl?.path
+                            val resolved = resolveKaTeXAsset(reqUrl?.scheme, reqUrl?.host, rawPath)
+                                ?: return WebResourceResponse(
+                                    "text/plain",
+                                    "UTF-8",
+                                    403,
+                                    "Forbidden",
+                                    emptyMap(),
+                                    ByteArrayInputStream(ByteArray(0))
+                                )
+                            resolved.inlineBody?.let { body ->
+                                return WebResourceResponse(
+                                    resolved.mimeType,
+                                    resolved.encoding,
+                                    200,
+                                    "OK",
+                                    mapOf("Cache-Control" to "no-store"),
+                                    ByteArrayInputStream(body.toByteArray(Charsets.UTF_8))
+                                )
+                            }
+                            val assetPath = resolved.assetPath ?: return WebResourceResponse(
+                                "text/plain",
+                                "UTF-8",
+                                404,
+                                "Not Found",
+                                emptyMap(),
+                                ByteArrayInputStream(ByteArray(0))
+                            )
+                            return try {
+                                val stream = appCtx.assets.open(assetPath)
+                                WebResourceResponse(
+                                    resolved.mimeType,
+                                    resolved.encoding,
+                                    200,
+                                    "OK",
+                                    mapOf("Cache-Control" to "no-store"),
+                                    stream
+                                )
+                            } catch (t: Throwable) {
+                                DiagnosticLogStore.recordError("KaTeXRenderEngine", "Failed to load bundled KaTeX asset: $assetPath", t)
+                                WebResourceResponse(
+                                    "text/plain",
+                                    "UTF-8",
+                                    404,
+                                    "Not Found",
+                                    emptyMap(),
+                                    ByteArrayInputStream(ByteArray(0))
+                                )
+                            }
+                        }
+
+                        override fun onPageFinished(view: WebView?, url: String?) {
+                            super.onPageFinished(view, url)
+                            deferred.complete(true)
+                        }
+
+                        override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
+                            handleRendererCrashLocked(view)
+                            deferred.complete(false)
+                            return true
+                        }
                     }
+                    val initPxW = 1200
+                    val initPxH = 600
+                    layoutParams = FrameLayout.LayoutParams(initPxW, initPxH)
+                    measure(
+                        View.MeasureSpec.makeMeasureSpec(initPxW, View.MeasureSpec.EXACTLY),
+                        View.MeasureSpec.makeMeasureSpec(initPxH, View.MeasureSpec.EXACTLY)
+                    )
+                    layout(0, 0, initPxW, initPxH)
                 }
-                val initPxW = 1200
-                val initPxH = 600
-                layoutParams = FrameLayout.LayoutParams(initPxW, initPxH)
-                measure(
-                    View.MeasureSpec.makeMeasureSpec(initPxW, View.MeasureSpec.EXACTLY),
-                    View.MeasureSpec.makeMeasureSpec(initPxH, View.MeasureSpec.EXACTLY)
+            } catch (t: Throwable) {
+                DiagnosticLogStore.recordError("KaTeXRenderEngine", "KaTeX WebView setup failed", t)
+                WebViewSafety.releaseSafeWebView(created, listOf("KaTeXBridge"), clearTouchListener = false)
+                pageReadyDeferred = null
+                deferred.complete(false)
+                return@withContext null
+            }
+
+            try {
+                val container = FrameLayout(appCtx).apply {
+                    layoutParams = FrameLayout.LayoutParams(1, 1)
+                    translationX = -20000f
+                    clipChildren = true
+                    clipToPadding = true
+                    isClickable = false
+                    isFocusable = false
+                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+                    addView(wv)
+                }
+
+                webView = wv
+                hostContainer = container
+                attachToActivityDecorIfNeeded(context, wv)
+                wv.loadDataWithBaseURL(
+                    KATEX_BASE_URL,
+                    RENDERER_HTML,
+                    "text/html",
+                    "UTF-8",
+                    null
                 )
-                layout(0, 0, initPxW, initPxH)
-            }
-
-            val container = FrameLayout(appCtx).apply {
-                layoutParams = FrameLayout.LayoutParams(1, 1)
-                translationX = -20000f
-                clipChildren = true
-                clipToPadding = true
-                isClickable = false
-                isFocusable = false
-                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-                addView(wv)
-            }
-
-            webView = wv
-            hostContainer = container
-            attachToActivityDecorIfNeeded(context, wv)
-            wv.loadDataWithBaseURL(
-                "file:///android_asset/katex/",
-                RENDERER_HTML,
-                "text/html",
-                "UTF-8",
+                deferred
+            } catch (t: Throwable) {
+                DiagnosticLogStore.recordError("KaTeXRenderEngine", "KaTeX WebView attach/load failed", t)
+                handleRendererCrashLocked(wv)
+                deferred.complete(false)
                 null
-            )
-            deferred
+            }
         } ?: return null
 
         val ok = withTimeoutOrNull(6000L) { ready.await() } == true
@@ -245,9 +368,11 @@ object KaTeXRenderEngine {
         val decor = activity.window?.decorView as? ViewGroup ?: return
         val currentHost = hostDecorRef?.get()
         if (currentHost === decor && container.parent === decor) return
-        (container.parent as? ViewGroup)?.removeView(container)
-        decor.addView(container, 0)
-        hostDecorRef = WeakReference(decor)
+        runCatching {
+            (container.parent as? ViewGroup)?.removeView(container)
+            decor.addView(container, 0)
+            hostDecorRef = WeakReference(decor)
+        }
     }
 
     /** Cleanly tears down a crashed offscreen WebView so the app process survives and next render recreates it. */
@@ -267,13 +392,7 @@ object KaTeXRenderEngine {
             }
         }
         target?.let { wv ->
-            runCatching {
-                wv.stopLoading()
-                wv.removeJavascriptInterface("KaTeXBridge")
-                wv.webViewClient = WebViewClient()
-                (wv.parent as? ViewGroup)?.removeView(wv)
-                wv.destroy()
-            }
+            WebViewSafety.releaseSafeWebView(wv, listOf("KaTeXBridge"), clearTouchListener = false)
         }
         val failed = MeasureResult(false, 0f, 0f, 0f)
         val keys = pendingMeasures.keys.toList()
@@ -285,13 +404,14 @@ object KaTeXRenderEngine {
     /** Detaches the singleton offscreen host container from a destroying Activity's DecorView. */
     fun detachFromActivity(activity: Activity) {
         val container = hostContainer ?: return
-        val decor = activity.window?.decorView as? ViewGroup ?: return
-        if (container.parent === decor) {
+        val decor = activity.window?.decorView as? ViewGroup
+        if (decor != null && container.parent === decor) {
             decor.removeView(container)
         }
-        if (hostDecorRef?.get() === decor) {
+        if (decor == null || hostDecorRef?.get() === decor) {
             hostDecorRef = null
         }
+        (webView?.context as? SafeWebViewContextWrapper)?.detachFromActivity()
     }
 
     private suspend fun renderSingleFormula(
@@ -310,11 +430,20 @@ object KaTeXRenderEngine {
         pendingMeasures[reqId] = measureDeferred
 
         withContext(Dispatchers.Main) {
-            attachToActivityDecorIfNeeded(context, wv)
-            val jsLatex = JSONObject.quote(latex)
-            val jsColor = JSONObject.quote(colorHex)
-            val script = "window.__renderFormula($reqId, $jsLatex, $displayMode, $fontSizeSp, $jsColor);"
-            wv.evaluateJavascript(script, null)
+            runCatching {
+                attachToActivityDecorIfNeeded(context, wv)
+                val script = buildRenderFormulaCall(
+                    reqId = reqId,
+                    latex = latex,
+                    displayMode = displayMode,
+                    fontSizeSp = fontSizeSp,
+                    colorHex = colorHex
+                )
+                wv.evaluateJavascript(script, null)
+            }.onFailure { t ->
+                DiagnosticLogStore.recordError("KaTeXRenderEngine", "KaTeX evaluateJavascript failed", t)
+                measureDeferred.complete(MeasureResult(false, 0f, 0f, 0f))
+            }
         }
 
         val measure = withTimeoutOrNull(4000L) { measureDeferred.await() }
@@ -366,7 +495,9 @@ object KaTeXRenderEngine {
         }
 
         val rawBitmap = withTimeoutOrNull(2500L) { bitmapDeferred.await() } ?: return null
-        val finalBitmap = normalizeBitmapTransparency(rawBitmap, isMonochrome) ?: return null
+        val finalBitmap = withContext(Dispatchers.Default) {
+            normalizeBitmapTransparency(rawBitmap, isMonochrome)
+        } ?: return null
         return RenderedMathFormula(
             imageBitmap = finalBitmap.asImageBitmap(),
             widthDp = targetDpW,
@@ -440,13 +571,153 @@ object KaTeXRenderEngine {
         }
     }
 
-    private const val RENDERER_HTML = """
+    internal const val KATEX_SYNTHETIC_HOST = "katex.local"
+    internal const val KATEX_BASE_ORIGIN = "https://$KATEX_SYNTHETIC_HOST"
+    internal const val KATEX_BASE_URL = "$KATEX_BASE_ORIGIN/"
+    internal const val KATEX_STRICT_CSP_META_TAG =
+        """<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src https://katex.local; style-src https://katex.local 'unsafe-inline'; font-src https://katex.local; img-src 'none'; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none';">"""
+
+    private val SAFE_FONT_PATH_REGEX = Regex("""^/fonts/([A-Za-z0-9_-]+)\.(woff2|woff|ttf)$""")
+
+    internal data class ResolvedKaTeXAsset(
+        val assetPath: String?,
+        val inlineBody: String?,
+        val mimeType: String,
+        val encoding: String?
+    )
+
+    /**
+     * Resolves requests against the synthetic HTTPS origin `https://katex.local/` to strictly
+     * allowlisted bundled KaTeX assets or the in-memory bootstrap script. Any external origin,
+     * non-HTTPS scheme, path traversal, percent-encoding trick, or unmapped path returns `null`
+     * so `shouldInterceptRequest` responds with `403 Forbidden`.
+     */
+    internal fun resolveKaTeXAsset(scheme: String?, host: String?, rawPath: String?): ResolvedKaTeXAsset? {
+        if (!scheme.equals("https", ignoreCase = true)) return null
+        if (!host.equals(KATEX_SYNTHETIC_HOST, ignoreCase = true)) return null
+        val path = rawPath ?: return null
+        if (!path.startsWith("/") || path.contains("..") || path.contains('\\') ||
+            path.contains('%') || path.contains("//") || path.contains('?') ||
+            path.contains('#') || path.any { it.code < 0x20 }
+        ) {
+            return null
+        }
+        return when (path) {
+            "/katex.min.css" -> ResolvedKaTeXAsset(
+                assetPath = "katex/katex.min.css",
+                inlineBody = null,
+                mimeType = "text/css",
+                encoding = "UTF-8"
+            )
+            "/katex.min.js" -> ResolvedKaTeXAsset(
+                assetPath = "katex/katex.min.js",
+                inlineBody = null,
+                mimeType = "application/javascript",
+                encoding = "UTF-8"
+            )
+            "/mhchem.min.js" -> ResolvedKaTeXAsset(
+                assetPath = "katex/mhchem.min.js",
+                inlineBody = null,
+                mimeType = "application/javascript",
+                encoding = "UTF-8"
+            )
+            "/bootstrap.js" -> ResolvedKaTeXAsset(
+                assetPath = null,
+                inlineBody = BOOTSTRAP_JS,
+                mimeType = "application/javascript",
+                encoding = "UTF-8"
+            )
+            else -> {
+                val match = SAFE_FONT_PATH_REGEX.matchEntire(path) ?: return null
+                val fontBase = match.groupValues[1]
+                val ext = match.groupValues[2].lowercase()
+                val mime = when (ext) {
+                    "woff2" -> "font/woff2"
+                    "woff" -> "font/woff"
+                    "ttf" -> "font/ttf"
+                    else -> return null
+                }
+                ResolvedKaTeXAsset(
+                    assetPath = "katex/fonts/$fontBase.$ext",
+                    inlineBody = null,
+                    mimeType = mime,
+                    encoding = null
+                )
+            }
+        }
+    }
+
+    internal fun buildRenderFormulaCall(
+        reqId: Long,
+        latex: String,
+        displayMode: Boolean,
+        fontSizeSp: Float,
+        colorHex: String
+    ): String {
+        val safeFontSize = if (fontSizeSp.isFinite() && fontSizeSp > 0f) fontSizeSp else 14f
+        val jsLatex = escapeJsStringForInlineScript(latex)
+        val jsColor = escapeJsStringForInlineScript(colorHex)
+        return "window.__renderFormula($reqId, $jsLatex, $displayMode, $safeFontSize, $jsColor);"
+    }
+
+    internal const val BOOTSTRAP_JS = """
+window.__renderFormula = async function(reqId, latex, displayMode, fontSizePx, textColorHex) {
+  try {
+    if (typeof katex === 'undefined') {
+      KaTeXBridge.onRendered(reqId, false, 0, 0, 0);
+      return;
+    }
+    const stage = document.getElementById('stage');
+    const formulaEl = document.getElementById('formula');
+    const probe = document.getElementById('baseline-probe');
+    stage.className = displayMode ? 'display-mode' : '';
+    stage.style.fontSize = fontSizePx + 'px';
+    stage.style.color = textColorHex || '#000000';
+    formulaEl.textContent = '';
+    katex.render(latex, formulaEl, {
+      displayMode: !!displayMode,
+      throwOnError: true,
+      strict: 'ignore',
+      trust: false,
+      output: 'html',
+      maxSize: 50,
+      maxExpand: 300
+    });
+    void formulaEl.offsetWidth;
+    if (document.fonts && document.fonts.ready) {
+      try { await document.fonts.ready; } catch (_) {}
+    }
+    await new Promise(function(resolve) {
+      requestAnimationFrame(function() {
+        requestAnimationFrame(resolve);
+      });
+    });
+    if (document.fonts && document.fonts.ready) {
+      try { await document.fonts.ready; } catch (_) {}
+    }
+    const stageRect = stage.getBoundingClientRect();
+    const katexEl = formulaEl.querySelector('.katex-html') || formulaEl;
+    const formulaRect = formulaEl.getBoundingClientRect();
+    const katexRect = katexEl.getBoundingClientRect();
+    const probeRect = probe.getBoundingClientRect();
+    const w = Math.ceil(Math.max(stageRect.width, formulaRect.right, katexRect.right) + 4);
+    const h = Math.ceil(Math.max(stageRect.height, formulaRect.bottom, katexRect.bottom) + 2);
+    const baselineFromBottom = Math.max(0, h - probeRect.bottom);
+    KaTeXBridge.onRendered(reqId, true, w, h, baselineFromBottom);
+  } catch (e) {
+    KaTeXBridge.onRendered(reqId, false, 0, 0, 0);
+  }
+};
+"""
+
+    internal const val RENDERER_HTML = """
 <!DOCTYPE html>
 <html>
 <head>
   <meta charset="utf-8" />
+  $KATEX_STRICT_CSP_META_TAG
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0" />
-  <link rel="stylesheet" href="katex.min.css" />
+  <link rel="stylesheet" href="https://katex.local/katex.min.css" />
   <style>
     * { box-sizing: border-box; }
     html, body {
@@ -486,60 +757,12 @@ object KaTeXRenderEngine {
       overflow: hidden;
     }
   </style>
-  <script src="katex.min.js"></script>
-  <script src="mhchem.min.js"></script>
+  <script src="https://katex.local/katex.min.js"></script>
+  <script src="https://katex.local/mhchem.min.js"></script>
+  <script src="https://katex.local/bootstrap.js"></script>
 </head>
 <body>
   <div id="stage"><span id="formula"></span><span id="baseline-probe"></span></div>
-  <script>
-    window.__renderFormula = async function(reqId, latex, displayMode, fontSizePx, textColorHex) {
-      try {
-        if (typeof katex === 'undefined') {
-          KaTeXBridge.onRendered(reqId, false, 0, 0, 0);
-          return;
-        }
-        const stage = document.getElementById('stage');
-        const formulaEl = document.getElementById('formula');
-        const probe = document.getElementById('baseline-probe');
-        stage.className = displayMode ? 'display-mode' : '';
-        stage.style.fontSize = fontSizePx + 'px';
-        stage.style.color = textColorHex || '#000000';
-        formulaEl.innerHTML = '';
-        katex.render(latex, formulaEl, {
-          displayMode: !!displayMode,
-          throwOnError: true,
-          strict: 'ignore',
-          trust: false,
-          output: 'html',
-          maxSize: 50,
-          maxExpand: 300
-        });
-        void formulaEl.offsetWidth;
-        if (document.fonts && document.fonts.ready) {
-          try { await document.fonts.ready; } catch (_) {}
-        }
-        await new Promise(function(resolve) {
-          requestAnimationFrame(function() {
-            requestAnimationFrame(resolve);
-          });
-        });
-        if (document.fonts && document.fonts.ready) {
-          try { await document.fonts.ready; } catch (_) {}
-        }
-        const stageRect = stage.getBoundingClientRect();
-        const katexEl = formulaEl.querySelector('.katex-html') || formulaEl;
-        const formulaRect = formulaEl.getBoundingClientRect();
-        const katexRect = katexEl.getBoundingClientRect();
-        const probeRect = probe.getBoundingClientRect();
-        const w = Math.ceil(Math.max(stageRect.width, formulaRect.right, katexRect.right) + 4);
-        const h = Math.ceil(Math.max(stageRect.height, formulaRect.bottom, katexRect.bottom) + 2);
-        const baselineFromBottom = Math.max(0, h - probeRect.bottom);
-        KaTeXBridge.onRendered(reqId, true, w, h, baselineFromBottom);
-      } catch (e) {
-        KaTeXBridge.onRendered(reqId, false, 0, 0, 0);
-      }
-    };
-  </script>
 </body>
 </html>
 """

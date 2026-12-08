@@ -54,6 +54,7 @@
         <div class="p4-bv-controls">
           <div class="p4-bv-actions">
             <button type="button" class="p3-mini-btn primary" id="p4-bv-takeover">点击接管</button>
+            <button type="button" class="p3-mini-btn" id="p4-bv-save" title="保存当前画面为图片">保存图片</button>
             <button type="button" class="p3-mini-btn" id="p4-bv-up">↑ 上滚</button>
             <button type="button" class="p3-mini-btn" id="p4-bv-down">↓ 下滚</button>
             <button type="button" class="p3-mini-btn" data-bv-key="Enter">Enter</button>
@@ -91,6 +92,20 @@
         } else {
           await this.ensureBrowserControl();
         }
+      });
+      document.getElementById("p4-bv-save")?.addEventListener("click", () => {
+        const imgEl = document.getElementById("p4-bv-img");
+        if (!imgEl || !imgEl.src || imgEl.classList.contains("hidden")) {
+          showToast?.(_t("暂无可保存的浏览器画面"));
+          return;
+        }
+        const a = document.createElement("a");
+        a.href = imgEl.src;
+        a.download = `antigravity-browser-${Date.now()}.png`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        showToast?.(_t("已保存浏览器图片"));
       });
       document.getElementById("p4-bv-up")?.addEventListener("click", () => {
         this.sendBrowserAction("BROWSER_VIEWER_CONTROL_ACTION_INPUT_EVENT", {
@@ -492,8 +507,9 @@
     },
 
     unmountHostUpdatesSubpage() {
+      this._gwUpdatePollGen = (this._gwUpdatePollGen || 0) + 1;
       if (this._gwUpdatePollTimer) {
-        clearInterval(this._gwUpdatePollTimer);
+        clearTimeout(this._gwUpdatePollTimer);
         this._gwUpdatePollTimer = null;
       }
       this._hostUpdatesReload = null;
@@ -691,20 +707,45 @@
         });
       };
 
-      const startGwPoll = (previousVersion, expectedVersion) => {
+      const stopGwPoll = () => {
+        this._gwUpdatePollGen = (this._gwUpdatePollGen || 0) + 1;
         if (this._gwUpdatePollTimer) {
-          clearInterval(this._gwUpdatePollTimer);
+          clearTimeout(this._gwUpdatePollTimer);
           this._gwUpdatePollTimer = null;
         }
+      };
+
+      const startGwPoll = (previousVersion, expectedVersion) => {
+        stopGwPoll();
+        const gen = this._gwUpdatePollGen;
         let sawRestarting = state.gateway?.state === "restarting";
         let consecutiveErrors = 0;
-        let attempts = 0;
+        let errorStartedAt = 0;
+        const startedAt = Date.now();
+        const baseTimeoutMs = 300000; // 5 min base budget
+        const maxTimeoutMs = 360000;  // extend up to 6 min while live progress keeps advancing
+        const reconnectGraceMs = 90000; // 90s wall-clock reconnect grace during gateway restart
+        let deadline = startedAt + baseTimeoutMs;
+        let lastStageMsg = String(state.gateway?.stageMessage || "");
+        let lastState = String(state.gateway?.state || "");
 
-        this._gwUpdatePollTimer = setInterval(async () => {
-          attempts++;
-          if (attempts > 180) {
-            clearInterval(this._gwUpdatePollTimer);
-            this._gwUpdatePollTimer = null;
+        const scheduleNext = () => {
+          if (this._gwUpdatePollGen !== gen) return;
+          if (Date.now() >= deadline) {
+            stopGwPoll();
+            state.gwWaitingReconnect = false;
+            state.gatewayErr = _t("等待更新超时，请刷新检查当前版本");
+            render();
+            return;
+          }
+          this._gwUpdatePollTimer = setTimeout(tick, 1200);
+        };
+
+        const tick = async () => {
+          this._gwUpdatePollTimer = null;
+          if (this._gwUpdatePollGen !== gen) return;
+          if (Date.now() >= deadline) {
+            stopGwPoll();
             state.gwWaitingReconnect = false;
             state.gatewayErr = _t("等待更新超时，请刷新检查当前版本");
             render();
@@ -712,24 +753,37 @@
           }
           try {
             const r = await fetch("/gateway/self/update");
+            if (this._gwUpdatePollGen !== gen) return;
             if (!r.ok) throw new Error(`HTTP ${r.status}`);
             const st = await r.json();
+            if (this._gwUpdatePollGen !== gen) return;
             consecutiveErrors = 0;
+            errorStartedAt = 0;
             state.gateway = st;
+
+            const curStageMsg = String(st.stageMessage || "");
+            const curState = String(st.state || "");
+            if (isGwBusy(st) && (curStageMsg !== lastStageMsg || curState !== lastState)) {
+              lastStageMsg = curStageMsg;
+              lastState = curState;
+              const extended = Math.min(startedAt + maxTimeoutMs, Date.now() + 90000);
+              if (extended > deadline) deadline = extended;
+            }
 
             if (st.state === "restarting") {
               sawRestarting = true;
               state.gwWaitingReconnect = true;
               render();
+              scheduleNext();
               return;
             }
             if (isGwBusy(st)) {
               render();
+              scheduleNext();
               return;
             }
             if (st.state === "failed") {
-              clearInterval(this._gwUpdatePollTimer);
-              this._gwUpdatePollTimer = null;
+              stopGwPoll();
               state.gwWaitingReconnect = false;
               state.gatewayErr = st.error || _t("mgy 网关更新失败");
               render();
@@ -739,34 +793,39 @@
             const versionChanged = cur && previousVersion && cur !== previousVersion;
             const reachedExpected = expectedVersion && cur === expectedVersion;
             if (sawRestarting || versionChanged || reachedExpected || st.state === "completed") {
-              clearInterval(this._gwUpdatePollTimer);
-              this._gwUpdatePollTimer = null;
+              stopGwPoll();
               state.gwWaitingReconnect = false;
               state.gatewayNotice = cur && (sawRestarting || versionChanged || reachedExpected)
                 ? `${_t("mgy 网关已升级至")} v${cur}`
                 : (st.stageMessage || _t("mgy 网关更新完成"));
               try {
                 const fr = await fetch("/gateway/self/update?refresh=1");
-                if (fr.ok) state.gateway = await fr.json();
+                if (this._gwUpdatePollGen === gen && fr.ok) state.gateway = await fr.json();
               } catch (_) {}
               render();
               this.refreshSettingsDesktopUpdateRow();
+              return;
             }
+            scheduleNext();
           } catch (_) {
+            if (this._gwUpdatePollGen !== gen) return;
             consecutiveErrors++;
-            if (sawRestarting || attempts <= 40) {
-              state.gwWaitingReconnect = true;
+            const now = Date.now();
+            if (!errorStartedAt) errorStartedAt = now;
+            state.gwWaitingReconnect = true;
+            render();
+            if (now - errorStartedAt >= reconnectGraceMs && consecutiveErrors >= 15) {
+              stopGwPoll();
+              state.gwWaitingReconnect = false;
+              state.gatewayErr = _t("网关重启重连超时，请刷新检查状态");
               render();
-              if (consecutiveErrors >= 35) {
-                clearInterval(this._gwUpdatePollTimer);
-                this._gwUpdatePollTimer = null;
-                state.gwWaitingReconnect = false;
-                state.gatewayErr = _t("网关重启重连超时，请刷新检查状态");
-                render();
-              }
+              return;
             }
+            scheduleNext();
           }
-        }, 1200);
+        };
+
+        scheduleNext();
       };
 
       const loadAll = async (forceRefresh) => {
@@ -947,25 +1006,75 @@
           document.getElementById("p4-ssh-add-form")?.classList.add("hidden");
           this.renderRemoteSshSection(container);
         } else {
-          showToast?.(_t("保存远端主机失败"));
+          const errData = await r.json().catch(() => ({}));
+          showToast?.(errData.error || _t("保存远端主机失败"), 3000);
         }
       });
+
+      const parseMultiHop = (rm) => {
+        const rawCandidate = typeof rm?.remoteMultiHopRaw === "string" && rm.remoteMultiHopRaw.trim()
+          ? rm.remoteMultiHopRaw.trim()
+          : (typeof rm?.remoteMultiHop === "string"
+            ? rm.remoteMultiHop.trim()
+            : (typeof rm?.remoteMultiHop?.raw === "string" ? rm.remoteMultiHop.raw.trim() : ""));
+        if (Array.isArray(rm?.remoteMultiHop?.hops) && rm.remoteMultiHop.hops.length > 0) {
+          return { raw: rawCandidate, hops: rm.remoteMultiHop.hops };
+        }
+        if (!rawCandidate) return { raw: "", hops: [] };
+        const hops = rawCandidate.split("|").map((seg) => {
+          const s = seg.trim();
+          if (!s) return null;
+          if (s.includes("://")) {
+            try {
+              const u = new URL(s);
+              return {
+                scheme: u.protocol.replace(/:$/, "").toLowerCase(),
+                host: u.hostname,
+                user: u.username || "",
+                port: u.port ? parseInt(u.port, 10) : 0,
+              };
+            } catch (_) {}
+          }
+          return { host: s };
+        }).filter(Boolean);
+        return { raw: rawCandidate, hops };
+      };
 
       const listEl = document.getElementById("p4-ssh-list");
       try {
         const res = await fetch("/gateway/remotes");
         const data = await res.json().catch(() => ({}));
+        if (!res.ok || data.ok === false) {
+          const msg = data.error || `HTTP ${res.status}`;
+          listEl.innerHTML = `<div class="p3-empty" style="color:var(--error,#ef4444);">${_esc(msg)}</div>`;
+          return;
+        }
+        if (data.connectedError) {
+          showToast?.(data.connectedError, 3000);
+        }
         const remotes = Array.isArray(data.remotes) ? data.remotes : [];
-        const connectedIds = new Set((Array.isArray(data.connected) ? data.connected : []).map((c) => c.remoteId || c.name));
+        const connectedIds = new Set();
+        (Array.isArray(data.connected) ? data.connected : []).forEach((c) => {
+          const parsed = parseMultiHop(c);
+          if (c.remoteId) connectedIds.add(c.remoteId);
+          if (c.name) connectedIds.add(c.name);
+          if (parsed.raw) connectedIds.add(parsed.raw);
+        });
         if (!remotes.length) {
           listEl.innerHTML = `<div class="p3-empty">${_esc(_t("暂未配置 SSH 远端主机"))}</div>`;
           return;
         }
         listEl.innerHTML = remotes.map((rm, idx) => {
           const id = rm.remoteId || rm.name || "";
-          const hop = rm.remoteMultiHop?.hops?.[0];
-          const summary = hop?.host ? `${hop.user ? hop.user + "@" : ""}${hop.host}${hop.port && hop.port !== 22 ? ":" + hop.port : ""}` : (rm.description || "");
-          const isConn = connectedIds.has(id);
+          const parsed = parseMultiHop(rm);
+          const summary = parsed.hops.length
+            ? parsed.hops.map((hop) => hop?.host ? `${hop.user ? hop.user + "@" : ""}${hop.host}${hop.port && hop.port !== 22 ? ":" + hop.port : ""}` : "").filter(Boolean).join(" → ")
+            : (rm.description || parsed.raw || "");
+          const isConn = Boolean(
+            (rm.remoteId && connectedIds.has(rm.remoteId)) ||
+            (parsed.raw && connectedIds.has(parsed.raw)) ||
+            (rm.name && connectedIds.has(rm.name))
+          );
           return `<div class="p3-row">
             <div class="p3-row-main">
               <div class="p3-row-title">${_esc(rm.name || summary || id)} ${isConn ? `<span class="p3-badge" style="color:#16a34a;">${_esc(_t("已连接"))}</span>` : ""}</div>
@@ -995,11 +1104,14 @@
           btn.addEventListener("click", async () => {
             const rm = remotes[Number(btn.getAttribute("data-ssh-conn"))];
             if (!rm) return;
-            const hop = rm.remoteMultiHop?.hops?.[0] || {};
+            const parsed = parseMultiHop(rm);
+            const hop = parsed.hops[0] || {};
+            const payload = { name: rm.name || hop.host, remoteId: rm.remoteId, host: hop.host, user: hop.user, port: hop.port };
+            if (parsed.raw) payload.remoteMultiHop = parsed.raw;
             const r = await fetch("/gateway/remotes/connect", {
               method: "POST",
               headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ name: rm.name || hop.host, remoteId: rm.remoteId, host: hop.host, user: hop.user, port: hop.port }),
+              body: JSON.stringify(payload),
             });
             const d = await r.json().catch(() => ({}));
             if (d.job?.jobId) {
@@ -1009,9 +1121,98 @@
             }
           });
         });
-      } catch (_) {
-        listEl.innerHTML = `<div class="p3-empty">${_esc(_t("暂未配置 SSH 远端主机"))}</div>`;
+      } catch (err) {
+        const msg = err?.message || _t("暂未配置 SSH 远端主机");
+        listEl.innerHTML = `<div class="p3-empty" style="color:var(--error,#ef4444);">${_esc(msg)}</div>`;
       }
+      this.renderCloudRemoteExtras(container);
+    },
+
+    async renderCloudRemoteExtras(container) {
+      if (!container) return;
+      let extrasEl = container.querySelector("#p4-cloud-extras");
+      if (!extrasEl) {
+        extrasEl = document.createElement("div");
+        extrasEl.id = "p4-cloud-extras";
+        extrasEl.style.marginTop = "14px";
+        container.appendChild(extrasEl);
+      }
+      try {
+        const [skRes, plRes] = await Promise.all([
+          fetch("/gateway/remote/skills").then((r) => r.json()).catch(() => ({})),
+          fetch("/gateway/remote/plugins").then((r) => r.json()).catch(() => ({})),
+        ]);
+        const localSkills = Array.isArray(skRes.localSkills) ? skRes.localSkills : [];
+        const plugins = Array.isArray(plRes.plugins) ? plRes.plugins : [];
+        const parts = [];
+        if (typeof activeCascadeId === "string" && activeCascadeId) {
+          parts.push(`
+            <div class="p3-section-header"><span>${_esc(_t("云端会话管理"))}</span></div>
+            <div class="p3-list">
+              <div class="p3-row">
+                <div class="p3-row-main">
+                  <div class="p3-row-title">${_esc(_t("移动到云端项目"))}</div>
+                  <div class="p3-row-sub">${_esc(_t("将当前远程会话移入其他项目、新建项目或退回独立会话"))}</div>
+                </div>
+                <button type="button" class="p3-mini-btn primary" id="p4-btn-move-remote-proj">${_esc(_t("移动"))}</button>
+              </div>
+            </div>`);
+        }
+        if (skRes.supported && localSkills.length) {
+          parts.push(`
+            <div class="p3-section-header" style="margin-top:12px;"><span>${_esc(_t("上传本地 Skill 到云端"))}</span></div>
+            <div class="p3-list">
+              ${localSkills.slice(0, 12).map((sk, idx) => `
+                <div class="p3-row">
+                  <div class="p3-row-main">
+                    <div class="p3-row-title">${_esc(sk.name)}</div>
+                    <div class="p3-row-sub monospaced">${_esc(sk.scope || "")}</div>
+                  </div>
+                  <button type="button" class="p3-mini-btn" data-upload-skill="${idx}">${_esc(_t("上传"))}</button>
+                </div>`).join("")}
+            </div>`);
+        }
+        if (plRes.supported && plugins.length) {
+          parts.push(`
+            <div class="p3-section-header" style="margin-top:12px;"><span>${_esc(_t("云端默认插件"))}</span></div>
+            <div class="p3-list">
+              ${plugins.map((pl) => {
+                const pid = pl.id || pl.pluginId || pl.name || "";
+                const isDef = Boolean(pl.isDefault || pl.default);
+                return `
+                  <div class="p3-row">
+                    <div class="p3-row-main">
+                      <div class="p3-row-title">${_esc(pl.displayName || pl.name || pid)} ${isDef ? `<span class="p3-badge" style="color:#0d9488;">${_esc(_t("默认"))}</span>` : ""}</div>
+                    </div>
+                    <button type="button" class="p3-mini-btn ${isDef ? "" : "primary"}" data-default-rplugin="${_esc(pid)}" data-default-next="${isDef ? "0" : "1"}">${_esc(isDef ? _t("取消默认") : _t("设为默认"))}</button>
+                  </div>`;
+              }).join("")}
+            </div>`);
+        }
+        extrasEl.innerHTML = parts.join("");
+        extrasEl.querySelector("#p4-btn-move-remote-proj")?.addEventListener("click", () => {
+          this.openMoveRemoteProjectDialog(activeCascadeId);
+        });
+        extrasEl.querySelectorAll("[data-upload-skill]").forEach((btn) => {
+          btn.addEventListener("click", async () => {
+            const sk = localSkills[Number(btn.getAttribute("data-upload-skill"))];
+            if (!sk) return;
+            btn.disabled = true;
+            await this.uploadRemoteSkill(sk.path, sk.name);
+            btn.disabled = false;
+          });
+        });
+        extrasEl.querySelectorAll("[data-default-rplugin]").forEach((btn) => {
+          btn.addEventListener("click", async () => {
+            const pid = btn.getAttribute("data-default-rplugin");
+            const next = btn.getAttribute("data-default-next") === "1";
+            btn.disabled = true;
+            await this.setDefaultRemotePlugin(pid, next);
+            btn.disabled = false;
+            this.renderCloudRemoteExtras(container);
+          });
+        });
+      } catch (_) {}
     },
 
     stopSshPoll() {
@@ -1090,6 +1291,81 @@
           inFlight = false;
         }
       }, 950);
+    },
+
+    // --- 5b. Antigravity 2.39.0 Remote Conversation Tools (Move to Project, Remote Skills, Default Remote Plugin) ---
+    async openMoveRemoteProjectDialog(cascadeId, onDone) {
+      if (!cascadeId) return;
+      const target = await window.MgyDialog.prompt(_t("输入目标云端项目 ID（留空则移回独立会话，输入 new:<项目名> 可新建项目）："), "", { title: _t("移动到项目") });
+      if (target === null) return;
+      const trimmed = target.trim();
+      const payload = { cascadeId };
+      if (!trimmed) {
+        payload.standalone = true;
+      } else if (trimmed.toLowerCase().startsWith("new:")) {
+        payload.createProjectName = trimmed.slice(4).trim();
+      } else {
+        payload.projectId = trimmed;
+      }
+      try {
+        const r = await fetch("/gateway/remote/move-project", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        const d = await r.json().catch(() => ({}));
+        if (d.unsupported) {
+          showToast?.(_t("当前宿主机未启用云端项目移动能力"), 2800);
+          return;
+        }
+        if (!r.ok || d.ok === false) throw new Error(d.error || `HTTP ${r.status}`);
+        showToast?.(payload.standalone ? _t("已移回独立会话") : _t("已移动到目标项目"), 2400);
+        onDone?.();
+      } catch (err) {
+        showToast?.(_t("移动到项目失败: ") + (err.message || err), 3000);
+      }
+    },
+
+    async uploadRemoteSkill(skillPath, name) {
+      try {
+        const r = await fetch("/gateway/remote/skills", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ skillPath, name }),
+        });
+        const d = await r.json().catch(() => ({}));
+        if (d.unsupported) {
+          showToast?.(_t("当前宿主机未启用云端 Skill 上传"), 2800);
+          return false;
+        }
+        if (!r.ok || d.ok === false) throw new Error(d.error || `HTTP ${r.status}`);
+        showToast?.(_t("已上传技能到云端"), 2400);
+        return true;
+      } catch (err) {
+        showToast?.(_t("上传远程技能失败: ") + (err.message || err), 3000);
+        return false;
+      }
+    },
+
+    async setDefaultRemotePlugin(pluginId, enabled = true) {
+      try {
+        const r = await fetch("/gateway/remote/plugins", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "set_default", pluginId, enabled }),
+        });
+        const d = await r.json().catch(() => ({}));
+        if (d.unsupported) {
+          showToast?.(_t("当前宿主机未启用云端插件管理"), 2800);
+          return false;
+        }
+        if (!r.ok || d.ok === false) throw new Error(d.error || `HTTP ${r.status}`);
+        showToast?.(_t("已更新默认远程插件"), 2400);
+        return true;
+      } catch (err) {
+        showToast?.(_t("更新远程插件失败: ") + (err.message || err), 3000);
+        return false;
+      }
     },
 
     // --- 6. Worktree PR Create / Update (Embedded in #sheet-git) ---
@@ -1175,12 +1451,23 @@
           overlay.classList.add("hidden");
           const contentEl = document.getElementById("md-viewer-content");
           if (snap && contentEl && typeof renderMarkdown === "function") {
-            contentEl.innerHTML = `<div class="p4-warn-box" style="display:flex;justify-content:space-between;align-items:center;"><span>${_esc(_t(`正在查看历史快照 v${idx + 1}`))}</span><button type="button" class="p3-mini-btn" id="p4-snap-latest">${_esc(_t("返回最新版"))}</button></div>` + renderMarkdown(snap.content || "");
-            document.getElementById("p4-snap-latest")?.addEventListener("click", () => {
-              if (typeof openMarkdownViewer === "function" && typeof currentViewerUri === "string") {
-                openMarkdownViewer(currentViewerUri);
+            const renderSnapshot = () => {
+              contentEl.innerHTML = `<div class="p4-warn-box" style="display:flex;justify-content:space-between;align-items:center;"><span>${_esc(_t(`正在查看历史快照 v${idx + 1}`))}</span><button type="button" class="p3-mini-btn" id="p4-snap-latest">${_esc(_t("返回最新版"))}</button></div>` + renderMarkdown(snap.content || "");
+              if (typeof renderAllMermaidDiagrams === "function") renderAllMermaidDiagrams(contentEl);
+              document.getElementById("p4-snap-latest")?.addEventListener("click", () => {
+                window.__rerenderActiveViewerSnapshot = null;
+                if (typeof openMarkdownViewer === "function" && typeof currentViewerUri === "string") {
+                  openMarkdownViewer(currentViewerUri);
+                }
+              });
+              if (typeof window.ensureKatexLoaded === "function" &&
+                  !(window.katex && typeof window.katex.renderToString === "function") &&
+                  contentEl.querySelector(".math-display-block:not(.katex-rendered), .math-inline:not(.katex-inline)")) {
+                window.ensureKatexLoaded();
               }
-            });
+            };
+            window.__rerenderActiveViewerSnapshot = renderSnapshot;
+            renderSnapshot();
           }
         });
       });

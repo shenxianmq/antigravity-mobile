@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -18,11 +19,19 @@ import (
 // It is an orchestrator over small stage functions; stage order matters because some stages
 // have side effects (config/title caches) and some read on-disk metadata.
 func (p *Proxy) ParseTrajectoryDetails(rawResp *upstreamTrajectoryResp) TrajectoryDetails {
+	details, _ := p.ParseTrajectoryDetailsWithCache(rawResp, nil, nil)
+	return details
+}
+
+// ParseTrajectoryDetailsWithCache parses rawResp while reusing immutable closed-step parse checkpoints
+// from prev when stepHashes match the unchanged prefix [0..lcp-1], avoiding O(N) regex/message rebuilds
+// on every streaming tick.
+func (p *Proxy) ParseTrajectoryDetailsWithCache(rawResp *upstreamTrajectoryResp, stepHashes []uint64, prev *stepParseCache) (TrajectoryDetails, *stepParseCache) {
 	p.warmLiveModels() // 非阻塞：让新枚举尽快能反查成模型 id / 展示名
 	steps := rawResp.Trajectory.Steps
 	totalSteps := len(steps)
 
-	allMessages, totalToolsCount := buildTrajectoryMessages(steps)
+	allMessages, totalToolsCount, nextParseCache := buildTrajectoryMessagesIncremental(steps, stepHashes, prev)
 	cacheMcpAppStepContexts(rawResp.Trajectory.CascadeID, steps)
 	turnOutline := buildTurnOutline(allMessages)
 	duration := trajectoryDuration(steps)
@@ -50,6 +59,25 @@ func (p *Proxy) ParseTrajectoryDetails(rawResp *upstreamTrajectoryResp) Trajecto
 	runningTasks := buildRunningTasks(steps)
 	subagents := p.buildSubagents(steps)
 	parentID, subagentRole := subagentIdentity(rawResp)
+	subagentModel := ""
+	if parentID != "" {
+		if m := strings.TrimSpace(resolveSubagentRuntimeModel(rawResp.Trajectory.CascadeID)); m != "" {
+			subagentModel = m
+		} else if m := peekSubagentLiveModel(rawResp.Trajectory.CascadeID); m != "" {
+			subagentModel = m
+		}
+		if subagentModel == "" {
+			for i := len(steps) - 1; i >= 0; i-- {
+				if _, mn := generatorModelOf(steps[i]); mn != "" {
+					subagentModel = mn
+					break
+				}
+			}
+		}
+		if subagentModel == "" {
+			subagentModel = strings.TrimSpace(activeModelName)
+		}
+	}
 	registerTrajectorySubagentLinks(rawResp.Trajectory.CascadeID, parentID, subagents, allMessages)
 	finalStatus, latestTurnErrorText := resolveFinalStatus(rawResp.Status, steps, lastUserInputIdx)
 	hasError := finalStatus == "CASCADE_RUN_STATUS_ERROR"
@@ -75,6 +103,7 @@ func (p *Proxy) ParseTrajectoryDetails(rawResp *upstreamTrajectoryResp) Trajecto
 		Subagents:          subagents,
 		ParentConversation: parentID,
 		SubagentRole:       subagentRole,
+		SubagentModel:      subagentModel,
 		BranchOrigin:       branchOrigin,
 		ActiveModel:        activeModel,
 		ActiveModelName:    activeModelName,
@@ -103,7 +132,7 @@ func (p *Proxy) ParseTrajectoryDetails(rawResp *upstreamTrajectoryResp) Trajecto
 			applyScheduledTaskFlag(&details, true)
 		}
 	}
-	return details
+	return details, nextParseCache
 }
 
 func (p *Proxy) isScheduledFromTrajectoryMetadata(rawResp *upstreamTrajectoryResp) bool {
@@ -369,9 +398,94 @@ func parseStepTimestamp(raw string) (time.Time, bool) {
 	return time.Time{}, false
 }
 
+const (
+	stepParseCheckpointStride = 16
+	maxStepParseCheckpoints   = 64
+)
+
+type stepParseCheckpoint struct {
+	stepCount               int
+	allMessages             []CascadeMessageItem
+	pendingTools            int
+	toolNames               []string
+	toolDetails             []ToolDetailItem
+	pendingThinking         string
+	pendingThinkingDuration string
+	pendingThinkingBlocks   []ThinkingBlockItem
+	pendingFocus            string
+	pendingToolsStartedAt   string
+	preventToolMerge        bool
+	totalToolsCount         int
+	turnPlan                *StepPlanItem
+	turnPlanAnchorIdx       int
+	turnPlanTimestamp       string
+	turnStartMsgIdx         int
+	turnAnchorTime          time.Time
+	turnArtifacts           []ArtifactItem
+	seenArtifactURIs        map[string]bool
+}
+
+type stepParseCache struct {
+	stepHashes  []uint64
+	checkpoints []stepParseCheckpoint
+}
+
+func cloneCascadeMessagesForMutation(src []CascadeMessageItem) []CascadeMessageItem {
+	if len(src) == 0 {
+		return nil
+	}
+	out := make([]CascadeMessageItem, len(src))
+	copy(out, src)
+	// Clone mutable slices on the trailing tools/error message and the last agent message
+	// so flushTools merges, attempt-error merges, and trailing turnArtifacts attachments never
+	// mutate an immutable checkpoint snapshot.
+	lastIdx := len(out) - 1
+	if last := &out[lastIdx]; last.Type == "tools" {
+		if len(last.ToolNames) > 0 {
+			last.ToolNames = append([]string(nil), last.ToolNames...)
+		}
+		if len(last.ToolDetails) > 0 {
+			last.ToolDetails = append([]ToolDetailItem(nil), last.ToolDetails...)
+		}
+		if len(last.ThinkingBlocks) > 0 {
+			last.ThinkingBlocks = append([]ThinkingBlockItem(nil), last.ThinkingBlocks...)
+		}
+	}
+	for i := lastIdx; i >= 0; i-- {
+		if out[i].Type == "agent" {
+			if len(out[i].Artifacts) > 0 {
+				out[i].Artifacts = append([]ArtifactItem(nil), out[i].Artifacts...)
+			}
+			break
+		}
+	}
+	return out
+}
+
+func longestMatchingHashPrefix(a, b []uint64) int {
+	limit := len(a)
+	if len(b) < limit {
+		limit = len(b)
+	}
+	i := 0
+	for i < limit && a[i] == b[i] {
+		i++
+	}
+	return i
+}
+
 // buildTrajectoryMessages folds raw steps into chat messages: user/agent/error messages, with
 // consecutive tool steps collapsed into a single "tools" capsule. It also returns the tool total.
 func buildTrajectoryMessages(steps []TrajectoryStep) ([]CascadeMessageItem, int) {
+	msgs, total, _ := buildTrajectoryMessagesIncremental(steps, nil, nil)
+	return msgs, total
+}
+
+func buildTrajectoryMessagesIncremental(
+	steps []TrajectoryStep,
+	stepHashes []uint64,
+	prev *stepParseCache,
+) ([]CascadeMessageItem, int, *stepParseCache) {
 	var allMessages []CascadeMessageItem
 	pendingTools := 0
 	var toolNames []string
@@ -394,18 +508,129 @@ func buildTrajectoryMessages(steps []TrajectoryStep) ([]CascadeMessageItem, int)
 	var turnArtifacts []ArtifactItem
 	seenArtifactURIs := make(map[string]bool)
 
+	var keptCheckpoints []stepParseCheckpoint
+	startIdx := 0
+	if prev != nil && len(stepHashes) == len(steps) && len(prev.stepHashes) > 0 && len(prev.checkpoints) > 0 {
+		lcp := longestMatchingHashPrefix(prev.stepHashes, stepHashes)
+		bestIdx := -1
+		for i := range prev.checkpoints {
+			if prev.checkpoints[i].stepCount <= lcp {
+				bestIdx = i
+			} else {
+				break
+			}
+		}
+		if bestIdx >= 0 {
+			cp := prev.checkpoints[bestIdx]
+			startIdx = cp.stepCount
+			allMessages = cloneCascadeMessagesForMutation(cp.allMessages)
+			pendingTools = cp.pendingTools
+			if len(cp.toolNames) > 0 {
+				toolNames = append([]string(nil), cp.toolNames...)
+			}
+			if len(cp.toolDetails) > 0 {
+				toolDetails = append([]ToolDetailItem(nil), cp.toolDetails...)
+			}
+			pendingThinking = cp.pendingThinking
+			pendingThinkingDuration = cp.pendingThinkingDuration
+			if len(cp.pendingThinkingBlocks) > 0 {
+				pendingThinkingBlocks = append([]ThinkingBlockItem(nil), cp.pendingThinkingBlocks...)
+			}
+			pendingFocus = cp.pendingFocus
+			pendingToolsStartedAt = cp.pendingToolsStartedAt
+			preventToolMerge = cp.preventToolMerge
+			totalToolsCount = cp.totalToolsCount
+			if cp.turnPlan != nil {
+				tpCopy := *cp.turnPlan
+				if len(cp.turnPlan.Items) > 0 {
+					tpCopy.Items = append([]StepPlanItemEntry(nil), cp.turnPlan.Items...)
+				}
+				turnPlan = &tpCopy
+			}
+			turnPlanAnchorIdx = cp.turnPlanAnchorIdx
+			turnPlanTimestamp = cp.turnPlanTimestamp
+			turnStartMsgIdx = cp.turnStartMsgIdx
+			turnAnchorTime = cp.turnAnchorTime
+			if len(cp.turnArtifacts) > 0 {
+				turnArtifacts = append([]ArtifactItem(nil), cp.turnArtifacts...)
+			}
+			if len(cp.seenArtifactURIs) > 0 {
+				seenArtifactURIs = make(map[string]bool, len(cp.seenArtifactURIs))
+				for k, v := range cp.seenArtifactURIs {
+					seenArtifactURIs[k] = v
+				}
+			}
+			keptCheckpoints = append(keptCheckpoints, prev.checkpoints[:bestIdx+1]...)
+		}
+	}
+
+	recordCheckpoint := func(stepCount int) {
+		if len(stepHashes) != len(steps) || stepCount <= 0 || stepCount >= len(steps) {
+			return
+		}
+		if len(keptCheckpoints) > 0 && keptCheckpoints[len(keptCheckpoints)-1].stepCount == stepCount {
+			return
+		}
+		var tpCopy *StepPlanItem
+		if turnPlan != nil {
+			cp := *turnPlan
+			if len(turnPlan.Items) > 0 {
+				cp.Items = append([]StepPlanItemEntry(nil), turnPlan.Items...)
+			}
+			tpCopy = &cp
+		}
+		var seenCopy map[string]bool
+		if len(seenArtifactURIs) > 0 {
+			seenCopy = make(map[string]bool, len(seenArtifactURIs))
+			for k, v := range seenArtifactURIs {
+				seenCopy[k] = v
+			}
+		}
+		keptCheckpoints = append(keptCheckpoints, stepParseCheckpoint{
+			stepCount:               stepCount,
+			allMessages:             cloneCascadeMessagesForMutation(allMessages),
+			pendingTools:            pendingTools,
+			toolNames:               append([]string(nil), toolNames...),
+			toolDetails:             append([]ToolDetailItem(nil), toolDetails...),
+			pendingThinking:         pendingThinking,
+			pendingThinkingDuration: pendingThinkingDuration,
+			pendingThinkingBlocks:   append([]ThinkingBlockItem(nil), pendingThinkingBlocks...),
+			pendingFocus:            pendingFocus,
+			pendingToolsStartedAt:   pendingToolsStartedAt,
+			preventToolMerge:        preventToolMerge,
+			totalToolsCount:         totalToolsCount,
+			turnPlan:                tpCopy,
+			turnPlanAnchorIdx:       turnPlanAnchorIdx,
+			turnPlanTimestamp:       turnPlanTimestamp,
+			turnStartMsgIdx:         turnStartMsgIdx,
+			turnAnchorTime:          turnAnchorTime,
+			turnArtifacts:           append([]ArtifactItem(nil), turnArtifacts...),
+			seenArtifactURIs:        seenCopy,
+		})
+		if len(keptCheckpoints) > maxStepParseCheckpoints {
+			// Retain the newest half + keep the earliest boundary stride so long chats stay bounded.
+			trimmed := make([]stepParseCheckpoint, 0, maxStepParseCheckpoints)
+			for i := 0; i < len(keptCheckpoints)-maxStepParseCheckpoints/2; i += 2 {
+				trimmed = append(trimmed, keptCheckpoints[i])
+			}
+			trimmed = append(trimmed, keptCheckpoints[len(keptCheckpoints)-maxStepParseCheckpoints/2:]...)
+			keptCheckpoints = trimmed
+		}
+	}
+
 	addTurnArtifact := func(art ArtifactItem) {
-		norm := strings.TrimSpace(art.URI)
+		norm := normalizeArtifactURI(art.URI)
 		if norm == "" {
 			return
 		}
-		if !strings.HasPrefix(norm, "file://") && filepath.IsAbs(norm) {
-			norm = "file://" + norm
+		dedupKey := normalizeURI(norm)
+		if dedupKey == "" {
+			dedupKey = norm
 		}
-		if seenArtifactURIs[norm] {
+		if seenArtifactURIs[dedupKey] {
 			return
 		}
-		seenArtifactURIs[norm] = true
+		seenArtifactURIs[dedupKey] = true
 		art.URI = norm
 		turnArtifacts = append(turnArtifacts, art)
 	}
@@ -526,8 +751,12 @@ func buildTrajectoryMessages(steps []TrajectoryStep) ([]CascadeMessageItem, int)
 		turnPlanTimestamp = ""
 	}
 
-	for idx, s := range steps {
+	for idx := startIdx; idx < len(steps); idx++ {
+		s := steps[idx]
 		stepType := s.Type
+		if idx > startIdx && (stepType == "CORTEX_STEP_TYPE_USER_INPUT" || idx%stepParseCheckpointStride == 0) {
+			recordCheckpoint(idx)
+		}
 
 		// Extract any artifacts created or edited in this step
 		for _, art := range extractArtifactsFromStep(s) {
@@ -983,7 +1212,14 @@ func buildTrajectoryMessages(steps []TrajectoryStep) ([]CascadeMessageItem, int)
 		}
 	}
 
-	return allMessages, totalToolsCount
+	var nextCache *stepParseCache
+	if len(stepHashes) == len(steps) && len(keptCheckpoints) > 0 {
+		nextCache = &stepParseCache{
+			stepHashes:  stepHashes,
+			checkpoints: keptCheckpoints,
+		}
+	}
+	return allMessages, totalToolsCount, nextCache
 }
 
 // extractAnsweredQuestionFromStep extracts a completed Q&A card from a CORTEX_STEP_TYPE_ASK_QUESTION step
@@ -1181,14 +1417,15 @@ func extractArtifactsFromStep(s TrajectoryStep) []ArtifactItem {
 	seen := make(map[string]bool)
 
 	addArtifact := func(uri, summary string, reqFeedback, userFacing bool, isExplicitArtifact bool) {
-		uri = strings.TrimSpace(uri)
+		uri = normalizeArtifactURI(uri)
 		if uri == "" {
 			return
 		}
-		if !strings.HasPrefix(uri, "file://") && filepath.IsAbs(uri) {
-			uri = "file://" + uri
+		dedupKey := normalizeURI(uri)
+		if dedupKey == "" {
+			dedupKey = uri
 		}
-		if seen[uri] {
+		if seen[dedupKey] {
 			return
 		}
 		lower := strings.ToLower(uri)
@@ -1208,7 +1445,7 @@ func extractArtifactsFromStep(s TrajectoryStep) []ArtifactItem {
 			return
 		}
 
-		filePath := strings.TrimPrefix(uri, "file://")
+		filePath := uriToFilePath(uri)
 		hasDiskMeta := false
 		if filePath != "" {
 			metaPath := filePath + ".metadata.json"
@@ -1239,7 +1476,7 @@ func extractArtifactsFromStep(s TrajectoryStep) []ArtifactItem {
 		if title == "" {
 			return
 		}
-		seen[uri] = true
+		seen[dedupKey] = true
 		results = append(results, ArtifactItem{
 			URI:             uri,
 			Title:           title,
@@ -2473,6 +2710,25 @@ func applyPermissionOptions(pi *PendingInteraction) {
 	applyDenyWriteIn(pi)
 }
 
+// normalizeArtifactURI promotes bare POSIX or Windows absolute paths to file:// URIs
+// while preserving already-prefixed URIs so artifact cards deduplicate consistently across OSes.
+func normalizeArtifactURI(raw string) string {
+	uri := strings.TrimSpace(raw)
+	if uri == "" {
+		return ""
+	}
+	if len(uri) >= len("file://") && strings.EqualFold(uri[:len("file://")], "file://") {
+		return uri
+	}
+	if strings.HasPrefix(uri, "/") {
+		return "file://" + uri
+	}
+	if filepath.IsAbs(uri) || (len(uri) >= 3 && isWindowsDriveLetter(uri[0]) && uri[1] == ':' && (uri[2] == '\\' || uri[2] == '/')) {
+		return filePathToURI(uri)
+	}
+	return uri
+}
+
 // suggestedOutsideDirectoryScope derives a directory-level glob suggestion (e.g. "~/notes/*")
 // for Antigravity 2.35+ outside-project file write prompts so users can approve a folder scope
 // instead of repeatedly approving single files.
@@ -2481,7 +2737,7 @@ func suggestedOutsideDirectoryScope(rawTarget string, workspaceURIs []string, al
 	if clean == "" {
 		return ""
 	}
-	if strings.HasPrefix(clean, "file://") {
+	if len(clean) >= len("file://") && strings.EqualFold(clean[:len("file://")], "file://") {
 		clean = uriToFilePath(clean)
 	}
 	if strings.HasPrefix(clean, "~/") {
@@ -2489,36 +2745,41 @@ func suggestedOutsideDirectoryScope(rawTarget string, workspaceURIs []string, al
 			clean = filepath.Join(home, clean[2:])
 		}
 	}
-	if !filepath.IsAbs(clean) || strings.Contains(clean, "*") {
+	if strings.Contains(clean, "*") {
 		return ""
 	}
-	clean = filepath.Clean(clean)
+	cleanSlash := cleanSlashPath(clean)
+	if !isAbsSlashPath(cleanSlash) {
+		return ""
+	}
 	if !alwaysOutside && len(workspaceURIs) > 0 {
 		for _, ws := range workspaceURIs {
-			wsPath := filepath.Clean(uriToFilePath(ws))
-			if wsPath == "" || wsPath == "." {
+			wsSlash := cleanSlashPath(uriToFilePath(ws))
+			if wsSlash == "" || wsSlash == "." || wsSlash == "/" {
 				continue
 			}
-			if clean == wsPath || strings.HasPrefix(clean, wsPath+string(filepath.Separator)) {
+			if _, _, inside := matchWorkspaceSlashPrefix(cleanSlash, wsSlash); inside {
 				return ""
 			}
 		}
 	}
-	dir := filepath.Dir(clean)
-	if dir == "" || dir == "." || dir == string(filepath.Separator) || dir == clean {
+	dir := path.Dir(cleanSlash)
+	if dir == "" || dir == "." || dir == "/" || dir == cleanSlash {
+		return ""
+	}
+	if isWindowsDriveSlashPath(dir) && len(strings.TrimRight(dir, "/")) == 2 {
 		return ""
 	}
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		cleanHome := filepath.Clean(home)
-		if dir == cleanHome {
-			return ""
-		}
-		if strings.HasPrefix(dir, cleanHome+string(filepath.Separator)) {
-			rel := filepath.ToSlash(strings.TrimPrefix(dir, cleanHome+string(filepath.Separator)))
+		homeSlash := cleanSlashPath(home)
+		if rel, exact, inside := matchWorkspaceSlashPrefix(dir, homeSlash); inside {
+			if exact || rel == "" {
+				return ""
+			}
 			return "~/" + rel + "/*"
 		}
 	}
-	return filepath.ToSlash(dir) + "/*"
+	return dir + "/*"
 }
 
 // applyDirectoryScopedPermissionOptions suggests directory-level scopes for outside-project file prompts.

@@ -122,6 +122,7 @@ type accountEventMsg struct {
 type eventSub struct {
 	wantDelta       bool
 	excludeArchived bool
+	langHint        string
 	wake            chan struct{}          // capacity 1: bursts of changes coalesce into one frame
 	deltas          chan summariesDeltaMsg // incremental summaries_delta frames for ?delta=1 clients
 	accountEvents   chan accountEventMsg   // real-time account_switched / quota_changed broadcasts
@@ -168,13 +169,14 @@ func (h *eventsHub) currentRevAndHasSig() (uint64, bool) {
 
 // subscribe registers a standard subscriber; the first one starts the detector via start.
 func (h *eventsHub) subscribe(start func(ctx context.Context, nudge <-chan struct{})) (*eventSub, func()) {
-	return h.subscribeWithOptions(start, false, false)
+	return h.subscribeWithOptions(start, false, false, "")
 }
 
-func (h *eventsHub) subscribeWithOptions(start func(ctx context.Context, nudge <-chan struct{}), wantDelta bool, excludeArchived bool) (*eventSub, func()) {
+func (h *eventsHub) subscribeWithOptions(start func(ctx context.Context, nudge <-chan struct{}), wantDelta bool, excludeArchived bool, langHint string) (*eventSub, func()) {
 	s := &eventSub{
 		wantDelta:       wantDelta,
 		excludeArchived: excludeArchived,
+		langHint:        strings.TrimSpace(langHint),
 		wake:            make(chan struct{}, 1),
 		deltas:          make(chan summariesDeltaMsg, 8),
 		accountEvents:   make(chan accountEventMsg, 8),
@@ -193,7 +195,10 @@ func (h *eventsHub) subscribeWithOptions(start func(ctx context.Context, nudge <
 		h.cancel = cancel
 		h.nudge = make(chan struct{}, 1)
 		h.hasSig = false // re-baseline: do not report changes that happened while nobody listened
-		go start(ctx, h.nudge)
+		nudgeCh := h.nudge
+		safeGo("events.detector", func() {
+			start(ctx, nudgeCh)
+		})
 	}
 	h.mu.Unlock()
 
@@ -274,10 +279,24 @@ func (h *eventsHub) publishSummariesDelta(rev uint64, delta *SummariesDeltaPaylo
 }
 
 func (h *eventsHub) publishSummariesDeltas(rev uint64, fullDelta *SummariesDeltaPayload, activeDelta *SummariesDeltaPayload) {
+	h.publishSummariesDeltasWithFilter(rev, fullDelta, activeDelta, nil)
+}
+
+func (h *eventsHub) publishSummariesDeltasWithFilter(rev uint64, fullDelta *SummariesDeltaPayload, activeDelta *SummariesDeltaPayload, allowDelta func(langHint string) bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	for s := range h.subs {
 		if !s.wantDelta {
+			continue
+		}
+		if allowDelta != nil && !allowDelta(s.langHint) {
+			// Subscribers whose effective title translation locale differs from the shared delta
+			// (e.g. English clients on a gateway with Chinese live title translation enabled)
+			// wake with "changed" so they fetch their own locale-isolated list.
+			select {
+			case s.wake <- struct{}{}:
+			default:
+			}
 			continue
 		}
 		delta := fullDelta
@@ -501,7 +520,7 @@ func extractAlertMetaFromDetails(kind string, details *TrajectoryDetails) (convT
 				summary = stripMarkdownForAlertSummary(pi.Questions[0].Question, 140)
 			}
 		} else if details.CanProceed && !details.ProceedDismissed {
-			summary = i18n.T11(
+			summary = i18n.T14(
 				"方案已就绪，等待确认 Proceed 继续执行",
 				"方案已就緒，等待確認 Proceed 繼續執行",
 				"Plan is ready — waiting for Proceed confirmation",
@@ -513,6 +532,9 @@ func extractAlertMetaFromDetails(kind string, details *TrajectoryDetails) (convT
 				"План готов — ожидается подтверждение Proceed для продолжения",
 				"El plan está listo — esperando confirmación de Proceed para continuar",
 				"Plan ist bereit — warte auf Proceed-Bestätigung zum Fortfahren",
+				"Le plan est prêt — en attente de confirmation pour continuer",
+				"Rencana siap — menunggu konfirmasi Lanjutkan",
+				"แผนพร้อมแล้ว — รอการยืนยันเพื่อดำเนินการต่อ",
 			)
 		}
 	case "error":
@@ -788,6 +810,7 @@ func (p *Proxy) HandleEvents(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	reqLangHint := extractRequestLangHint(r)
 	deviceID := p.resolveDeviceID(r)
 	sanitizeWebSocketHeaders(r)
 	conn, err := streamUpgrader.Upgrade(w, r, nil)
@@ -802,7 +825,7 @@ func (p *Proxy) HandleEvents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	sub, unsubscribe := p.events.subscribeWithOptions(p.runEventsDetector, wantDelta, excludeArchived)
+	sub, unsubscribe := p.events.subscribeWithOptions(p.runEventsDetector, wantDelta, excludeArchived, reqLangHint)
 	defer unsubscribe()
 
 	var writeMu sync.Mutex
@@ -819,7 +842,7 @@ func (p *Proxy) HandleEvents(w http.ResponseWriter, r *http.Request) {
 	conn.SetPongHandler(func(string) error {
 		return conn.SetReadDeadline(time.Now().Add(eventsReadTimeout))
 	})
-	go func() {
+	safeGo("events.readPump", func() {
 		defer close(closed)
 		for {
 			if _, _, err := conn.ReadMessage(); err != nil {
@@ -827,7 +850,7 @@ func (p *Proxy) HandleEvents(w http.ResponseWriter, r *http.Request) {
 			}
 			_ = conn.SetReadDeadline(time.Now().Add(eventsReadTimeout))
 		}
-	}()
+	})
 
 	helloUnchanged := false
 	if hasSinceRev && sinceRevErr == nil {

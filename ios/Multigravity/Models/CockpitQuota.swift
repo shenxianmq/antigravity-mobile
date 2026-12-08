@@ -395,6 +395,25 @@ public struct CockpitQuotaBucket: Codable, Sendable {
         case estReliable = "est_reliable"
     }
 
+    /// Compact reset display for space-constrained single-line bars (e.g. top `QuotaStatusBarView`):
+    /// localizes status words (`已就绪` / `未知` / `配额充足`) while preserving universal compact
+    /// `d` / `h` / `m` countdown notation (`1h 36m`, `42m`, `<1m`) so the progress bar stays readable.
+    public static func compactResetFriendly(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return trimmed }
+        let lower = trimmed.lowercased()
+        if trimmed == "已就绪" || trimmed == "就绪" || trimmed == "已就緒" || trimmed == "就緒" || lower == "ready" {
+            return String(localized: "已就绪")
+        }
+        if trimmed == "未知" || lower == "unknown" {
+            return String(localized: "未知")
+        }
+        if trimmed == "配额充足" || trimmed == "配額充足" {
+            return String(localized: "配额充足")
+        }
+        return trimmed
+    }
+
     public static func localizedResetFriendly(_ raw: String) -> String {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return trimmed }
@@ -411,7 +430,7 @@ public struct CockpitQuotaBucket: Codable, Sendable {
         let lang = AppUILanguage.current
         guard lang != .en else { return trimmed }
         // Convert Go gateway compact English duration units (e.g. "3d 11h 34m", "7h 3m", "<1m")
-        guard let regex = try? NSRegularExpression(pattern: #"(?:<)?(\d+)\s*([dhm])\b"#) else {
+        guard let regex = Self.compactDurationRegex else {
             return trimmed
         }
         let ns = trimmed as NSString
@@ -450,6 +469,15 @@ public struct CockpitQuotaBucket: Codable, Sendable {
             case (.de, "d"): localizedUnit = "T"
             case (.de, "h"): localizedUnit = "h"
             case (.de, "m"): localizedUnit = "m"
+            case (.fr, "d"): localizedUnit = "j"
+            case (.fr, "h"): localizedUnit = "h"
+            case (.fr, "m"): localizedUnit = "m"
+            case (.id, "d"): localizedUnit = "hr"
+            case (.id, "h"): localizedUnit = "j"
+            case (.id, "m"): localizedUnit = "m"
+            case (.th, "d"): localizedUnit = "วัน"
+            case (.th, "h"): localizedUnit = "ชม."
+            case (.th, "m"): localizedUnit = "น."
             default: localizedUnit = unit
             }
             let replacement = "\(isLessThan ? "<" : "")\(num)\(localizedUnit)"
@@ -460,20 +488,33 @@ public struct CockpitQuotaBucket: Codable, Sendable {
         return out
     }
 
-    public func calculateWeeklyPace(totalWindowHours: Double = 168.0) -> WeeklyPaceInfo? {
-        guard let rt = resetTime?.trimmingCharacters(in: .whitespacesAndNewlines), !rt.isEmpty else { return nil }
-        let cleanRt = rt.components(separatedBy: ".").first ?? rt
-        let isoFmt = ISO8601DateFormatter()
-        isoFmt.formatOptions = [.withFullDate, .withTime, .withColonSeparatorInTime]
-        if let date = isoFmt.date(from: cleanRt) ?? isoFmt.date(from: cleanRt + "Z") {
-            return evaluatePace(date: date, totalWindowHours: totalWindowHours)
-        }
+    private nonisolated static let compactDurationRegex = try? NSRegularExpression(
+        pattern: #"(?:<)?(\d+)\s*([dhm])\b"#
+    )
+    private nonisolated static let paceDateLock = NSLock()
+    private nonisolated(unsafe) static let paceIsoFormatter: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withFullDate, .withTime, .withColonSeparatorInTime]
+        return f
+    }()
+    private nonisolated static let paceFallbackFormatter: DateFormatter = {
         let df = DateFormatter()
         df.locale = Locale(identifier: "en_US_POSIX")
         df.timeZone = TimeZone(secondsFromGMT: 0)
         df.dateFormat = "yyyy-MM-dd'T'HH:mm:ss"
-        if let fallbackDate = df.date(from: cleanRt) {
-            return evaluatePace(date: fallbackDate, totalWindowHours: totalWindowHours)
+        return df
+    }()
+
+    public func calculateWeeklyPace(totalWindowHours: Double = 168.0) -> WeeklyPaceInfo? {
+        guard let rt = resetTime?.trimmingCharacters(in: .whitespacesAndNewlines), !rt.isEmpty else { return nil }
+        let cleanRt = rt.components(separatedBy: ".").first ?? rt
+        Self.paceDateLock.lock()
+        let parsedDate = Self.paceIsoFormatter.date(from: cleanRt)
+            ?? Self.paceIsoFormatter.date(from: cleanRt + "Z")
+            ?? Self.paceFallbackFormatter.date(from: cleanRt)
+        Self.paceDateLock.unlock()
+        if let date = parsedDate {
+            return evaluatePace(date: date, totalWindowHours: totalWindowHours)
         }
         return nil
     }
@@ -769,17 +810,23 @@ public struct TokenHistoryResponse: Codable, Sendable, Equatable {
     public let summary: TokenHistorySummary
     public let dailyMatrix: [DailyTokenRecord]
     public let modelSummary: [ModelTokenBreakdown]?
+    public let fxRates: [String: Double]?
+    public let fxUpdatedAt: Int64?
 
     public init(
         updatedAt: Int64,
         summary: TokenHistorySummary,
         dailyMatrix: [DailyTokenRecord],
-        modelSummary: [ModelTokenBreakdown]? = nil
+        modelSummary: [ModelTokenBreakdown]? = nil,
+        fxRates: [String: Double]? = nil,
+        fxUpdatedAt: Int64? = nil
     ) {
         self.updatedAt = updatedAt
         self.summary = summary
         self.dailyMatrix = dailyMatrix
         self.modelSummary = modelSummary
+        self.fxRates = fxRates
+        self.fxUpdatedAt = fxUpdatedAt
     }
 
     /// 后端下发毫秒级 Unix 时间戳；兼容秒级历史结构并转为本地可格式化 Date
@@ -813,6 +860,159 @@ public struct TokenHistoryResponse: Codable, Sendable, Equatable {
         case updatedAt = "updated_at"
         case dailyMatrix = "daily_matrix"
         case modelSummary = "model_summary"
+        case fxRates = "fx_rates"
+        case fxUpdatedAt = "fx_updated_at"
+    }
+}
+
+public struct DisplayCurrencyMeta: Identifiable, Sendable, Equatable {
+    public var id: String { code }
+    public let code: String
+    public let symbol: String
+    public let zeroDecimal: Bool
+    public let fallbackRate: Double
+}
+
+public enum DisplayCurrencyFormatter {
+    public static let supported: [DisplayCurrencyMeta] = [
+        DisplayCurrencyMeta(code: "USD", symbol: "$", zeroDecimal: false, fallbackRate: 1.0),
+        DisplayCurrencyMeta(code: "CNY", symbol: "¥", zeroDecimal: false, fallbackRate: 7.25),
+        DisplayCurrencyMeta(code: "JPY", symbol: "¥", zeroDecimal: true, fallbackRate: 154.0),
+        DisplayCurrencyMeta(code: "EUR", symbol: "€", zeroDecimal: false, fallbackRate: 0.92),
+        DisplayCurrencyMeta(code: "HKD", symbol: "HK$", zeroDecimal: false, fallbackRate: 7.78),
+        DisplayCurrencyMeta(code: "TWD", symbol: "NT$", zeroDecimal: false, fallbackRate: 32.5),
+        DisplayCurrencyMeta(code: "KRW", symbol: "₩", zeroDecimal: true, fallbackRate: 1380.0),
+        DisplayCurrencyMeta(code: "GBP", symbol: "£", zeroDecimal: false, fallbackRate: 0.79),
+        DisplayCurrencyMeta(code: "SGD", symbol: "S$", zeroDecimal: false, fallbackRate: 1.34),
+        DisplayCurrencyMeta(code: "THB", symbol: "฿", zeroDecimal: false, fallbackRate: 34.5),
+        DisplayCurrencyMeta(code: "VND", symbol: "₫", zeroDecimal: true, fallbackRate: 25400.0),
+        DisplayCurrencyMeta(code: "TRY", symbol: "₺", zeroDecimal: false, fallbackRate: 35.0),
+        DisplayCurrencyMeta(code: "BRL", symbol: "R$", zeroDecimal: false, fallbackRate: 5.80),
+        DisplayCurrencyMeta(code: "IDR", symbol: "Rp", zeroDecimal: true, fallbackRate: 16200.0),
+        DisplayCurrencyMeta(code: "RUB", symbol: "₽", zeroDecimal: false, fallbackRate: 92.0),
+        DisplayCurrencyMeta(code: "CAD", symbol: "CA$", zeroDecimal: false, fallbackRate: 1.39),
+    ]
+
+    private static let byCode: [String: DisplayCurrencyMeta] = Dictionary(uniqueKeysWithValues: supported.map { ($0.code, $0) })
+
+    public static func normalize(_ raw: String?) -> String {
+        let trimmed = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty || trimmed.caseInsensitiveCompare("auto") == .orderedSame || trimmed.caseInsensitiveCompare("system") == .orderedSame {
+            return "auto"
+        }
+        let upper = trimmed.uppercased()
+        return byCode[upper] != nil ? upper : "auto"
+    }
+
+    public static func defaultCurrencyForCurrentLanguage() -> String {
+        switch AppUILanguage.current {
+        case .zhHans: return "CNY"
+        case .zhHant: return "TWD"
+        case .ja: return "JPY"
+        case .ko: return "KRW"
+        case .de, .fr, .es: return "EUR"
+        case .th: return "THB"
+        case .vi: return "VND"
+        case .tr: return "TRY"
+        case .ptBR: return "BRL"
+        case .id: return "IDR"
+        case .ru: return "RUB"
+        case .en: return "USD"
+        }
+    }
+
+    public static func effectivePrimaryCode(preference: String) -> String {
+        let norm = normalize(preference)
+        return norm == "auto" ? "USD" : norm
+    }
+
+    public static func rate(for code: String, fxRates: [String: Double]?, summary: TokenHistorySummary? = nil) -> Double {
+        let meta = byCode[code] ?? supported[0]
+        if meta.code == "USD" { return 1.0 }
+        if let live = fxRates?[meta.code], live.isFinite, live > 0 {
+            return live
+        }
+        if meta.code == "CNY", let s = summary, s.estimatedCostUsd > 0, s.estimatedCostCny > 0 {
+            return s.estimatedCostCny / s.estimatedCostUsd
+        }
+        return meta.fallbackRate
+    }
+
+    public static func format(
+        usdAmount: Double,
+        code: String,
+        fxRates: [String: Double]?,
+        summary: TokenHistorySummary? = nil,
+        fine: Bool = false
+    ) -> (text: String, numeric: Double) {
+        let meta = byCode[code] ?? supported[0]
+        let r = rate(for: meta.code, fxRates: fxRates, summary: summary)
+        let converted = usdAmount * r
+        let absVal = abs(converted)
+        let decimals: Int
+        if meta.zeroDecimal {
+            decimals = (fine && absVal > 0 && absVal < 1) ? 2 : 0
+        } else if fine {
+            decimals = absVal >= 10 ? 2 : 3
+        } else {
+            decimals = 2
+        }
+        let f = NumberFormatter()
+        f.numberStyle = .decimal
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.usesGroupingSeparator = true
+        f.minimumFractionDigits = decimals
+        f.maximumFractionDigits = decimals
+        let numStr = f.string(from: NSNumber(value: converted)) ?? String(format: "%.\(decimals)f", converted)
+        return ("\(meta.symbol)\(numStr)", converted)
+    }
+
+    public static func summaryDisplay(
+        history: TokenHistoryResponse,
+        preference: String
+    ) -> (primaryText: String, primaryNum: Double, secondaryText: String) {
+        let s = history.summary
+        let fx = history.fxRates
+        let norm = normalize(preference)
+        let roiPart: String = {
+            if let roi = s.monthlyRoiMultiple, roi > 0, let tier = s.planTier, !tier.isEmpty {
+                return "\(tier) \(String(format: "%.1fx", roi))"
+            }
+            return ""
+        }()
+
+        if norm == "auto" {
+            let primary = format(usdAmount: s.estimatedCostUsd, code: "USD", fxRates: fx, summary: s)
+            let localCode = defaultCurrencyForCurrentLanguage()
+            if localCode != "USD" {
+                let sec = format(usdAmount: s.estimatedCostUsd, code: localCode, fxRates: fx, summary: s)
+                let sub = roiPart.isEmpty ? "≈ \(sec.text)" : "≈ \(sec.text) · \(roiPart)"
+                return (primary.text, primary.numeric, sub)
+            }
+            if let roi = s.monthlyRoiMultiple, roi > 0,
+               let tier = s.planTier, !tier.isEmpty,
+               let monthUsd = s.thisMonthCostUsd, monthUsd > 0 {
+                let monthFmt = format(usdAmount: monthUsd, code: "USD", fxRates: fx, summary: s)
+                return (primary.text, primary.numeric, String(localized: "本月 \(monthFmt.text) · \(tier) \(String(format: "%.1fx", roi))"))
+            }
+            return (primary.text, primary.numeric, roiPart.isEmpty ? String(localized: "API 估算 (USD)") : roiPart)
+        }
+
+        if norm == "USD" {
+            let primary = format(usdAmount: s.estimatedCostUsd, code: "USD", fxRates: fx, summary: s)
+            if let roi = s.monthlyRoiMultiple, roi > 0,
+               let tier = s.planTier, !tier.isEmpty,
+               let monthUsd = s.thisMonthCostUsd, monthUsd > 0 {
+                let monthFmt = format(usdAmount: monthUsd, code: "USD", fxRates: fx, summary: s)
+                return (primary.text, primary.numeric, String(localized: "本月 \(monthFmt.text) · \(tier) \(String(format: "%.1fx", roi))"))
+            }
+            return (primary.text, primary.numeric, roiPart.isEmpty ? String(localized: "API 估算 (USD)") : roiPart)
+        }
+
+        let primary = format(usdAmount: s.estimatedCostUsd, code: norm, fxRates: fx, summary: s)
+        let usdRef = format(usdAmount: s.estimatedCostUsd, code: "USD", fxRates: fx, summary: s)
+        let sub = roiPart.isEmpty ? "≈ \(usdRef.text)" : "≈ \(usdRef.text) · \(roiPart)"
+        return (primary.text, primary.numeric, sub)
     }
 }
 
@@ -854,6 +1054,9 @@ public struct ContextMeterItem: Codable, Sendable, Equatable {
     public let cacheMissStreak: Int?
     public let cacheMissTokens: Int64?
     public let cacheStatus: String?
+    public let modelName: String?
+    public let requestedModel: String?
+    public let responseModel: String?
     public let lastActivityAt: String?
     public let sessionSteps: Int?
     public let sessionInputTokens: Int64?
@@ -900,6 +1103,9 @@ public struct ContextMeterItem: Codable, Sendable, Equatable {
         cacheMissStreak: Int? = nil,
         cacheMissTokens: Int64? = nil,
         cacheStatus: String? = nil,
+        modelName: String? = nil,
+        requestedModel: String? = nil,
+        responseModel: String? = nil,
         lastActivityAt: String? = nil,
         sessionSteps: Int? = nil,
         sessionInputTokens: Int64? = nil,
@@ -945,6 +1151,9 @@ public struct ContextMeterItem: Codable, Sendable, Equatable {
         self.cacheMissStreak = cacheMissStreak
         self.cacheMissTokens = cacheMissTokens
         self.cacheStatus = cacheStatus
+        self.modelName = modelName
+        self.requestedModel = requestedModel
+        self.responseModel = responseModel
         self.lastActivityAt = lastActivityAt
         self.sessionSteps = sessionSteps
         self.sessionInputTokens = sessionInputTokens
@@ -978,6 +1187,28 @@ public struct ContextMeterItem: Codable, Sendable, Equatable {
     public var hasSessionTotals: Bool {
         (sessionSteps ?? 0) > 0 ||
             (sessionInputTokens ?? 0) + (sessionOutputTokens ?? 0) + (sessionCacheReadTokens ?? 0) + (sessionThinkingTokens ?? 0) > 0
+    }
+
+    /// Formats the actual runtime model (and `configured → actual` routing path when routed/downgraded).
+    public func formattedModelRoute(configuredModelName: String?) -> (text: String, isRouted: Bool)? {
+        guard let actual = modelName?.trimmingCharacters(in: .whitespacesAndNewlines), !actual.isEmpty else {
+            return nil
+        }
+        let req = requestedModel?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cfg = configuredModelName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let source = (req?.isEmpty == false ? req : (cfg?.isEmpty == false ? cfg : nil))
+        let normalize: (String) -> String = {
+            $0.lowercased().split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        }
+        let compact: (String) -> String = { raw in
+            let c = ModelDefaultsLogic.formatFullNameToCompact(raw)
+                .replacingOccurrences(of: "· Orchestrator", with: "· Orch")
+            return c.isEmpty ? raw : c
+        }
+        if let source, normalize(source) != normalize(actual) {
+            return ("\(compact(source)) → \(compact(actual))", true)
+        }
+        return (actual, false)
     }
 
     public var effectiveSessionCacheHitRate: Double? {

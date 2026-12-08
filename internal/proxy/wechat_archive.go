@@ -11,8 +11,8 @@ import (
 	"fmt"
 	"hash/fnv"
 	"io"
+	"math"
 	"net/http"
-	"net/url"
 	"os"
 	"os/exec"
 	"path"
@@ -25,6 +25,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"antigravity-mobile/internal/config"
 	"antigravity-mobile/internal/procutil"
 )
 
@@ -525,7 +526,20 @@ var (
 )
 
 func zipEntryCacheDir() string {
-	return filepath.Join(os.TempDir(), "mgy-zip-cache")
+	return filepath.Join(config.GetDataDir(), "cache", "zip-entries")
+}
+
+func ensurePrivateCacheDir(dir string) error {
+	parent := filepath.Dir(dir)
+	if err := os.MkdirAll(parent, 0o700); err != nil {
+		return err
+	}
+	_ = os.Chmod(parent, 0o700)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	_ = os.Chmod(dir, 0o700)
+	return nil
 }
 
 // CleanupZipEntryCache evicts expired entries (older than ttl), stale temp files, and oldest LRU files
@@ -600,9 +614,9 @@ func maybePruneZipEntryCacheAsync() {
 	lastZipPruneAt = time.Now()
 	zipPruneMu.Unlock()
 
-	go func() {
+	safeGo("wechatArchive.cleanupZipCache", func() {
 		_ = CleanupZipEntryCache(zipEntryCacheDir(), defaultZipCacheTTL, defaultZipCacheMaxBytes)
-	}()
+	})
 }
 
 func materializeZipEntryFile(zipPath string, f *zip.File) (string, error) {
@@ -634,26 +648,35 @@ func materializeZipEntryFile(zipPath string, f *zip.File) (string, error) {
 		if info, err := os.Stat(cachePath); err == nil && info.Mode().IsRegular() && uint64(info.Size()) == f.UncompressedSize64 {
 			return cachePath, nil
 		}
-		if err := os.MkdirAll(dir, 0o700); err != nil {
+		if err := ensurePrivateCacheDir(dir); err != nil {
 			return "", err
 		}
-		tmpPath := fmt.Sprintf("%s.tmp.%d", cachePath, time.Now().UnixNano())
 		src, err := f.Open()
 		if err != nil {
 			return "", err
 		}
 		defer src.Close()
 
-		dst, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+		dst, err := os.CreateTemp(dir, ".zip-entry-*.tmp")
 		if err != nil {
 			return "", err
 		}
+		tmpPath := dst.Name()
+		if err := dst.Chmod(0o600); err != nil {
+			_ = dst.Close()
+			_ = os.Remove(tmpPath)
+			return "", err
+		}
 		n, copyErr := io.Copy(dst, io.LimitReader(src, maxWeChatZipEntryReadBytes+1))
+		syncErr := dst.Sync()
 		closeErr := dst.Close()
-		if copyErr != nil || closeErr != nil {
+		if copyErr != nil || syncErr != nil || closeErr != nil {
 			_ = os.Remove(tmpPath)
 			if copyErr != nil {
 				return "", copyErr
+			}
+			if syncErr != nil {
+				return "", syncErr
 			}
 			return "", closeErr
 		}
@@ -745,7 +768,16 @@ func generateZipVideoThumb(zipPath string, f *zip.File) (string, error) {
 	if info, err := os.Stat(thumbPath); err == nil && info.Size() > 0 {
 		return thumbPath, nil
 	}
-	tmpThumb := fmt.Sprintf("%s.tmp.%d.jpg", thumbPath, time.Now().UnixNano())
+	if err := ensurePrivateCacheDir(filepath.Dir(thumbPath)); err != nil {
+		return "", err
+	}
+	tmpFile, err := os.CreateTemp(filepath.Dir(thumbPath), ".zip-thumb-*.tmp.jpg")
+	if err != nil {
+		return "", err
+	}
+	tmpThumb := tmpFile.Name()
+	_ = tmpFile.Chmod(0o600)
+	_ = tmpFile.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), mediaSubprocessTimeout)
 	cmd := procutil.HideWindow(exec.CommandContext(ctx, ffmpegBin, "-y", "-ss", "0.1", "-i", localPath, "-vframes", "1", "-vf", "scale='min(480,iw)':-2", "-q:v", "4", tmpThumb))
 	runErr := cmd.Run()
@@ -754,6 +786,7 @@ func generateZipVideoThumb(zipPath string, f *zip.File) (string, error) {
 		_ = os.Remove(tmpThumb)
 		return "", runErr
 	}
+	_ = os.Chmod(tmpThumb, 0o600)
 	if err := os.Rename(tmpThumb, thumbPath); err != nil {
 		_ = os.Remove(tmpThumb)
 		return "", err
@@ -879,25 +912,35 @@ func (p *Proxy) HandleZipEntry(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "thumbnail unavailable", http.StatusNotFound)
 			return
 		}
-		w.Header().Set("Content-Type", "image/jpeg")
+		if enforceRawFileTransferLimits(w, r, tfi.Size(), false, false) {
+			return
+		}
+		thumbName := path.Base(normPath) + ".jpg"
+		applySafeFileServeHeaders(w, thumbName, "image/jpeg", false)
 		w.Header().Set("Cache-Control", "private, max-age=604800")
-		http.ServeContent(w, r, path.Base(normPath)+".jpg", tfi.ModTime(), tf)
+		http.ServeContent(w, r, thumbName, tfi.ModTime(), tf)
 		return
 	}
 
 	baseName := path.Base(normPath)
 	ext := strings.ToLower(path.Ext(baseName))
-	if mimeType := mimeForName(baseName); mimeType != "" {
-		w.Header().Set("Content-Type", mimeType)
+	forceDownload := q.Get("download") == "1"
+	explicitCT := safeServeContentTypeForExt(ext)
+	if explicitCT == "" {
+		explicitCT = "application/octet-stream"
 	}
-	switch ext {
-	case ".html", ".htm", ".svg", ".xml", ".xhtml", ".mhtml":
-		w.Header().Set("Content-Security-Policy", "default-src 'none'; sandbox")
-		w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q; filename*=UTF-8''%s", baseName, url.PathEscape(baseName)))
-	default:
-		w.Header().Set("Content-Disposition", fmt.Sprintf("inline; filename=%q; filename*=UTF-8''%s", baseName, url.PathEscape(baseName)))
+
+	declaredSize := int64(entryFile.UncompressedSize64)
+	if entryFile.UncompressedSize64 > uint64(math.MaxInt64) {
+		declaredSize = maxWeChatZipEntryReadBytes + 1
 	}
-	w.Header().Set("Cache-Control", "private, max-age=604800, must-revalidate")
+	if enforceRawFileTransferLimits(w, r, declaredSize, forceDownload, true) {
+		return
+	}
+	if entryFile.UncompressedSize64 > maxWeChatZipEntryReadBytes {
+		http.Error(w, "zip entry exceeds size limit", http.StatusRequestEntityTooLarge)
+		return
+	}
 
 	if entryFile.UncompressedSize64 <= maxWeChatZipEntryMemBytes {
 		src, err := entryFile.Open()
@@ -911,6 +954,15 @@ func (p *Proxy) HandleZipEntry(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "failed to read zip entry", http.StatusInternalServerError)
 			return
 		}
+		if int64(len(payload)) > maxWeChatZipEntryMemBytes {
+			http.Error(w, "zip entry exceeds size limit", http.StatusRequestEntityTooLarge)
+			return
+		}
+		if int64(len(payload)) != declaredSize && enforceRawFileTransferLimits(w, r, int64(len(payload)), forceDownload, true) {
+			return
+		}
+		applySafeFileServeHeaders(w, baseName, explicitCT, forceDownload)
+		w.Header().Set("Cache-Control", "private, max-age=604800, must-revalidate")
 		http.ServeContent(w, r, baseName, entryFile.Modified, bytes.NewReader(payload))
 		return
 	}
@@ -931,5 +983,10 @@ func (p *Proxy) HandleZipEntry(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "failed to stat zip entry", http.StatusInternalServerError)
 		return
 	}
+	if enforceRawFileTransferLimits(w, r, lfi.Size(), forceDownload, true) {
+		return
+	}
+	applySafeFileServeHeaders(w, baseName, explicitCT, forceDownload)
+	w.Header().Set("Cache-Control", "private, max-age=604800, must-revalidate")
 	http.ServeContent(w, r, baseName, lfi.ModTime(), lf)
 }

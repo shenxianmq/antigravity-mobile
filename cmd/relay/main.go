@@ -106,6 +106,7 @@ func main() {
 		Addr:              *listenAddr,
 		Handler:           relaySrv,
 		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       0, // intentionally 0 for long-lived WebSocket tunnels; non-WS requests enforce per-request ResponseController deadlines
 		MaxHeaderBytes:    64 << 10,
 		IdleTimeout:       120 * time.Second,
 		TLSConfig: &tls.Config{
@@ -174,7 +175,7 @@ Subcommands:
 
 Server Flags:
   -listen            HTTPS/HTTP listen address (default ":443", env: MGY_RELAY_LISTEN)
-  -tls-cert          TLS certificate path; empty for plain HTTP behind reverse proxy (env: MGY_RELAY_TLS_CERT)
+  -tls-cert          TLS certificate path; empty for plain HTTP behind a TLS terminator (env: MGY_RELAY_TLS_CERT)
   -tls-key           TLS private key path (env: MGY_RELAY_TLS_KEY)
   -control-hosts     Comma-separated control hostnames (env: MGY_RELAY_CONTROL_HOSTS)
   -allowed-suffixes  Comma-separated allowed tunnel domain suffixes (env: MGY_RELAY_ALLOWED_SUFFIXES)

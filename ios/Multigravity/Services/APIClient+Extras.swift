@@ -1,9 +1,9 @@
 import Foundation
 
-private struct EmptyBody: Encodable {}
+private nonisolated struct EmptyBody: Encodable, Sendable {}
 
 /// 网关统一错误体 {"error": "..."}。
-private struct GatewayErrorBody: Decodable { let error: String? }
+private nonisolated struct GatewayErrorBody: Decodable, Sendable { let error: String? }
 
 extension APIClient {
     // MARK: - 改动 diff / Git / 搜索 / 导出
@@ -628,6 +628,27 @@ extension APIClient {
         )
     }
 
+    public func saveOrchestratorExecutorModel(
+        _ orchestratorExecutorModel: String,
+        baseURL: URL
+    ) async throws -> ModelPreferencesResponse {
+        let body = try JSONEncoder().encode(
+            ModelPreferencesUpdateRequest(
+                favoriteModel1: nil,
+                favoriteModel2: nil,
+                orchestratorExecutorModel: orchestratorExecutorModel,
+                ifUnset: nil
+            )
+        )
+        return try await gatewayJSONRequest(
+            method: "PUT",
+            path: "gateway/model-preferences",
+            bodyData: body,
+            baseURL: baseURL,
+            failurePrefix: String(localized: "保存编排执行模型失败")
+        )
+    }
+
     // MARK: - 文件传输限额 (/gateway/file-limits)
 
     public struct FileTransferLimits: Codable, Equatable, Sendable {
@@ -689,6 +710,7 @@ extension APIClient {
         public let selectedQuotaBucket: String
         public let cockpitEmailMasked: Bool
         public let shareCardSkinId: String
+        public let displayCurrency: String?
         public let appLanguage: String
         public let updatedAtMs: Int64
     }
@@ -707,6 +729,7 @@ extension APIClient {
         public var selectedQuotaBucket: String?
         public var cockpitEmailMasked: Bool?
         public var shareCardSkinId: String?
+        public var displayCurrency: String?
         public var appLanguage: String?
         public var ifUnsetOnly: Bool?
 
@@ -724,6 +747,7 @@ extension APIClient {
             selectedQuotaBucket: String? = nil,
             cockpitEmailMasked: Bool? = nil,
             shareCardSkinId: String? = nil,
+            displayCurrency: String? = nil,
             appLanguage: String? = nil,
             ifUnsetOnly: Bool? = nil
         ) {
@@ -740,6 +764,7 @@ extension APIClient {
             self.selectedQuotaBucket = selectedQuotaBucket
             self.cockpitEmailMasked = cockpitEmailMasked
             self.shareCardSkinId = shareCardSkinId
+            self.displayCurrency = displayCurrency
             self.appLanguage = appLanguage
             self.ifUnsetOnly = ifUnsetOnly
         }

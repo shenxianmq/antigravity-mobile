@@ -4,24 +4,31 @@ import android.util.Base64
 import android.util.Log
 import okhttp3.Headers
 import okhttp3.Interceptor
+import okhttp3.MediaType
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
+import okhttp3.ResponseBody
 import okhttp3.ResponseBody.Companion.toResponseBody
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import okio.Buffer
 import okio.BufferedSink
+import okio.BufferedSource
 import okio.ByteString
 import okio.ByteString.Companion.toByteString
+import okio.ForwardingSource
 import okio.Sink
 import okio.Timeout
 import okio.buffer
+import okio.source
 import org.json.JSONObject
+import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
@@ -42,6 +49,7 @@ import java.security.spec.ECPublicKeySpec
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import java.util.zip.Inflater
 import javax.crypto.Cipher
 import javax.crypto.KeyAgreement
@@ -90,6 +98,8 @@ object E2eeCrypto {
                 }
             }
             return out.toByteArray()
+        } catch (e: java.util.zip.DataFormatException) {
+            throw IOException("E2EE inflate failed: ${e.message}", e)
         } finally {
             inflater.end()
         }
@@ -571,7 +581,7 @@ class E2eeTransportInterceptor(
             E2eeCrypto.shouldEncrypt(url.scheme, url.host, url.encodedPath, prefs)
         }
         if (shouldEnc) {
-            return executeEncrypted(chain, original, forceLegacyJson = false, explicitCtx = ctx, reqEpoch = reqEpoch)
+            return executeEncryptedGuarded(chain, original, forceLegacyJson = false, explicitCtx = ctx, reqEpoch = reqEpoch)
         }
         val resp = chain.proceed(original)
         E2eeCrypto.observeServerCapabilities(resp, url.host)
@@ -588,9 +598,33 @@ class E2eeTransportInterceptor(
                 E2eeCrypto.markHostRequiresE2ee(url.host)
                 GatewayProfileStore.sharedOrNull()?.markActiveE2eeHost(url.host)
             }
-            return executeEncrypted(chain, original, forceLegacyJson = false, explicitCtx = ctx, reqEpoch = reqEpoch)
+            return executeEncryptedGuarded(chain, original, forceLegacyJson = false, explicitCtx = ctx, reqEpoch = reqEpoch)
         }
         return resp
+    }
+
+    private fun executeEncryptedGuarded(
+        chain: Interceptor.Chain,
+        original: Request,
+        forceLegacyJson: Boolean,
+        explicitCtx: com.antigravity.mobile.data.model.GatewayRequestContext? = null,
+        reqEpoch: Long = com.antigravity.mobile.data.model.GatewayRuntimeState.epoch
+    ): Response {
+        return try {
+            executeEncrypted(
+                chain = chain,
+                original = original,
+                forceLegacyJson = forceLegacyJson,
+                explicitCtx = explicitCtx,
+                reqEpoch = reqEpoch
+            )
+        } catch (e: IOException) {
+            throw e
+        } catch (e: Exception) {
+            // OkHttp's AsyncCall rethrows non-IOException Throwables uncaught on Dispatcher worker
+            // threads, killing the app process. Always uphold Interceptor's IOException contract.
+            throw IOException("E2EE transport error: ${e.message ?: e.javaClass.simpleName}", e)
+        }
     }
 
     private fun executeEncrypted(
@@ -784,6 +818,11 @@ class E2eeTransportInterceptor(
             runCatching { tempEncFile?.delete() }
         }
         if (outerResp.code != 200) {
+            if (outerResp.code in 201..299) {
+                val badCode = outerResp.code
+                outerResp.close()
+                throw IOException("Unexpected unencrypted E2EE outer status: $badCode")
+            }
             if (!retriedClockSkew && outerResp.code == 401) {
                 val snippet = try {
                     outerResp.peekBody(512).string()
@@ -827,13 +866,13 @@ class E2eeTransportInterceptor(
         }
         E2eeCrypto.observeServerCapabilities(outerResp, url.host)
         progressTag?.onProgress(0.95f)
-        val encBytes = outerResp.body?.bytes() ?: ByteArray(0)
         val protocol = outerResp.protocol
-        outerResp.close()
-
         val plainBytes = try {
+            val encBytes = outerResp.body?.bytes() ?: ByteArray(0)
+            outerResp.close()
             E2eeCrypto.decrypt(key, encBytes, E2eeCrypto.frameAad(deviceId, "s2c"))
         } catch (e: Exception) {
+            outerResp.close()
             throw IOException("E2EE response decrypt failed: ${e.message}", e)
         }
         if (plainBytes.isEmpty()) {
@@ -842,85 +881,351 @@ class E2eeTransportInterceptor(
 
         val statusCode: Int
         val headersObj: JSONObject?
-        val respBodyBytes: ByteArray
+        val bodyFactory: (MediaType) -> ResponseBody
+        var streamingTempFile: File? = null
 
         val firstByte = plainBytes[0]
-        if (firstByte == E2eeCrypto.FRAME_BIN_RAW || firstByte == E2eeCrypto.FRAME_BIN_FLATE) {
-            val unpacked = if (firstByte == E2eeCrypto.FRAME_BIN_FLATE) {
-                E2eeCrypto.inflateRaw(plainBytes, 1, plainBytes.size - 1)
-            } else {
-                plainBytes.copyOfRange(1, plainBytes.size)
-            }
-            if (unpacked.size < 4) {
+        if (firstByte == E2eeCrypto.FRAME_BIN_RAW) {
+            // Zero-copy slice directly over plainBytes (skipping frame-type byte + 4-byte metaLen + meta JSON).
+            if (plainBytes.size < 5) {
                 throw IOException("E2EE bin2 response too short")
             }
-            val metaLen = ((unpacked[0].toInt() and 0xFF) shl 24) or
-                ((unpacked[1].toInt() and 0xFF) shl 16) or
-                ((unpacked[2].toInt() and 0xFF) shl 8) or
-                (unpacked[3].toInt() and 0xFF)
-            if (metaLen < 2 || 4 + metaLen > unpacked.size) {
+            val metaLen = ((plainBytes[1].toInt() and 0xFF) shl 24) or
+                ((plainBytes[2].toInt() and 0xFF) shl 16) or
+                ((plainBytes[3].toInt() and 0xFF) shl 8) or
+                (plainBytes[4].toInt() and 0xFF)
+            if (metaLen < 2 || 5 + metaLen > plainBytes.size) {
                 throw IOException("E2EE bin2 invalid meta length=$metaLen")
             }
-            val meta = JSONObject(String(unpacked, 4, metaLen, Charsets.UTF_8))
+            val meta = JSONObject(String(plainBytes, 5, metaLen, Charsets.UTF_8))
             statusCode = meta.optInt("s", 200)
             headersObj = meta.optJSONObject("h")
-            respBodyBytes = unpacked.copyOfRange(4 + metaLen, unpacked.size)
+            val bodyOffset = 5 + metaLen
+            val bodyLength = plainBytes.size - bodyOffset
+            bodyFactory = { mediaType ->
+                ByteArraySliceResponseBody(mediaType, plainBytes, bodyOffset, bodyLength)
+            }
+        } else if (firstByte == E2eeCrypto.FRAME_BIN_FLATE) {
+            val compressedLen = plainBytes.size - 1
+            if (compressedLen >= STREAMING_INFLATE_THRESHOLD_BYTES && cacheDir != null) {
+                val streamed = inflateBin2ToTempFile(plainBytes, 1, compressedLen, cacheDir)
+                streamingTempFile = streamed.bodyFile
+                statusCode = streamed.meta.optInt("s", 200)
+                headersObj = streamed.meta.optJSONObject("h")
+                bodyFactory = { mediaType ->
+                    TempFileResponseBody(mediaType, streamed.bodyFile, streamed.bodyLength)
+                }
+            } else {
+                val unpacked = E2eeCrypto.inflateRaw(plainBytes, 1, compressedLen)
+                if (unpacked.size < 4) {
+                    throw IOException("E2EE bin2 response too short")
+                }
+                val metaLen = ((unpacked[0].toInt() and 0xFF) shl 24) or
+                    ((unpacked[1].toInt() and 0xFF) shl 16) or
+                    ((unpacked[2].toInt() and 0xFF) shl 8) or
+                    (unpacked[3].toInt() and 0xFF)
+                if (metaLen < 2 || 4 + metaLen > unpacked.size) {
+                    throw IOException("E2EE bin2 invalid meta length=$metaLen")
+                }
+                val meta = JSONObject(String(unpacked, 4, metaLen, Charsets.UTF_8))
+                statusCode = meta.optInt("s", 200)
+                headersObj = meta.optJSONObject("h")
+                val bodyOffset = 4 + metaLen
+                val bodyLength = unpacked.size - bodyOffset
+                bodyFactory = { mediaType ->
+                    ByteArraySliceResponseBody(mediaType, unpacked, bodyOffset, bodyLength)
+                }
+            }
         } else {
             val decoded = JSONObject(String(plainBytes, Charsets.UTF_8))
             statusCode = decoded.optInt("s", 200)
             headersObj = decoded.optJSONObject("h")
-            respBodyBytes = decoded.optString("b", "").takeIf { it.isNotEmpty() }?.let { b64 ->
+            val respBodyBytes = decoded.optString("b", "").takeIf { it.isNotEmpty() }?.let { b64 ->
                 Base64.decode(b64, Base64.DEFAULT)
             } ?: ByteArray(0)
+            bodyFactory = { mediaType -> respBodyBytes.toResponseBody(mediaType) }
         }
 
-        val respHeadersBuilder = Headers.Builder()
-        var contentType = "application/json; charset=utf-8"
-        headersObj?.let { hObj ->
-            val keys = hObj.keys()
-            while (keys.hasNext()) {
-                val k = keys.next()
-                val v = hObj.optString(k)
-                respHeadersBuilder.add(k, v)
-                if (k.equals("Content-Type", ignoreCase = true) && v.isNotBlank()) {
-                    contentType = v
-                }
-                val isPairingPath = original.url.encodedPath == "/api/v1/auth/pair" ||
-                    original.url.encodedPath == "/api/v1/e2ee/pair"
-                if (!isPairingPath && k.equals("X-Antigravity-Cloud-URL", ignoreCase = true) && v.isNotBlank()) {
-                    if (explicitCtx != null) {
-                        GatewayProfileStore.sharedOrNull()?.updateCloudUrl(explicitCtx.profileId, v)
-                    } else if (com.antigravity.mobile.data.model.GatewayRuntimeState.epoch == reqEpoch) {
-                        ConnectionManager.applyAdvertisedCloudUrl(
-                            rawHeader = v,
-                            prefs = prefs,
-                            trustedByE2ee = true,
-                            connectionManager = connectionManager
-                        )
+        val headerEntries = ArrayList<Pair<String, String>>()
+        try {
+            headersObj?.let { hObj ->
+                val keys = hObj.keys()
+                val canConsumeAdvertisedHeaders = statusCode in 200..299 &&
+                    !ConnectionManager.isExcludedEndpointHealPath(original.url.encodedPath)
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    val v = hObj.optString(k)
+                    headerEntries.add(k to v)
+                    if (canConsumeAdvertisedHeaders && k.equals("X-Antigravity-Cloud-URL", ignoreCase = true) && v.isNotBlank()) {
+                        if (explicitCtx != null) {
+                            GatewayProfileStore.sharedOrNull()?.updateCloudUrl(explicitCtx.profileId, v)
+                        } else if (com.antigravity.mobile.data.model.GatewayRuntimeState.epoch == reqEpoch) {
+                            ConnectionManager.applyAdvertisedCloudUrl(
+                                rawHeader = v,
+                                prefs = prefs,
+                                trustedByE2ee = true,
+                                connectionManager = connectionManager
+                            )
+                        }
+                    }
+                    if (canConsumeAdvertisedHeaders && k.equals("X-Antigravity-Lan-URL", ignoreCase = true) && v.isNotBlank()) {
+                        if (explicitCtx != null) {
+                            GatewayProfileStore.sharedOrNull()?.updateLanUrl(explicitCtx.profileId, v)
+                        } else if (com.antigravity.mobile.data.model.GatewayRuntimeState.epoch == reqEpoch) {
+                            ConnectionManager.applyAdvertisedLanUrl(
+                                rawHeader = v,
+                                prefs = prefs,
+                                connectionManager = connectionManager
+                            )
+                        }
                     }
                 }
-                if (!isPairingPath && k.equals("X-Antigravity-Lan-URL", ignoreCase = true) && v.isNotBlank()) {
-                    if (explicitCtx != null) {
-                        GatewayProfileStore.sharedOrNull()?.updateLanUrl(explicitCtx.profileId, v)
-                    } else if (com.antigravity.mobile.data.model.GatewayRuntimeState.epoch == reqEpoch) {
-                        ConnectionManager.applyAdvertisedLanUrl(
-                            rawHeader = v,
-                            prefs = prefs,
-                            connectionManager = connectionManager
-                        )
+            }
+
+            return buildDecryptedResponseWithBody(
+                original = original,
+                protocol = protocol,
+                statusCode = statusCode,
+                headerEntries = headerEntries,
+                fallbackMediaType = octetMediaType,
+                bodyFactory = bodyFactory
+            )
+        } catch (e: Exception) {
+            try { streamingTempFile?.delete() } catch (_: Exception) {}
+            throw e
+        }
+    }
+
+    internal companion object {
+        private const val STREAMING_INFLATE_THRESHOLD_BYTES = 2 * 1024 * 1024
+        private const val STREAMING_INFLATE_MAX_BYTES = 256L * 1024L * 1024L
+        private const val MAX_BIN2_META_BYTES = 4 * 1024 * 1024
+
+        internal class StreamedBin2RawResult(
+            val metaBytes: ByteArray,
+            val bodyFile: File,
+            val bodyLength: Long
+        )
+
+        private class StreamedBin2InflateResult(
+            val meta: JSONObject,
+            val bodyFile: File,
+            val bodyLength: Long
+        )
+
+        private fun inflateBin2ToTempFile(
+            data: ByteArray,
+            offset: Int,
+            length: Int,
+            cacheDir: File
+        ): StreamedBin2InflateResult {
+            val raw = inflateBin2ToTempFileRaw(data, offset, length, cacheDir)
+            return try {
+                val meta = JSONObject(String(raw.metaBytes, Charsets.UTF_8))
+                StreamedBin2InflateResult(meta, raw.bodyFile, raw.bodyLength)
+            } catch (e: Exception) {
+                try { raw.bodyFile.delete() } catch (_: Exception) {}
+                throw e
+            }
+        }
+
+        internal fun inflateBin2ToTempFileRaw(
+            data: ByteArray,
+            offset: Int,
+            length: Int,
+            cacheDir: File
+        ): StreamedBin2RawResult {
+            val inflater = Inflater(true)
+            val tempFile = File.createTempFile("mgy-e2ee-resp-", ".bin", cacheDir)
+            try {
+                inflater.setInput(data, offset, length)
+                val buf = ByteArray(16 * 1024)
+                val headerBuf = ByteArray(4)
+                var headerRead = 0
+                var metaLen = -1
+                var metaBuf: ByteArray? = null
+                var metaRead = 0
+                var totalInflated = 0L
+                var bodyWritten = 0L
+
+                FileOutputStream(tempFile).use { fos ->
+                    while (!inflater.finished()) {
+                        val n = inflater.inflate(buf)
+                        if (n > 0) {
+                            totalInflated += n
+                            if (totalInflated > STREAMING_INFLATE_MAX_BYTES) {
+                                throw IOException("E2EE inflated payload exceeded limit")
+                            }
+                            var pos = 0
+                            if (headerRead < 4) {
+                                val take = minOf(4 - headerRead, n - pos)
+                                System.arraycopy(buf, pos, headerBuf, headerRead, take)
+                                headerRead += take
+                                pos += take
+                                if (headerRead == 4) {
+                                    metaLen = ((headerBuf[0].toInt() and 0xFF) shl 24) or
+                                        ((headerBuf[1].toInt() and 0xFF) shl 16) or
+                                        ((headerBuf[2].toInt() and 0xFF) shl 8) or
+                                        (headerBuf[3].toInt() and 0xFF)
+                                    if (metaLen < 2 || metaLen > MAX_BIN2_META_BYTES) {
+                                        throw IOException("E2EE bin2 invalid meta length=$metaLen")
+                                    }
+                                    metaBuf = ByteArray(metaLen)
+                                }
+                            }
+                            val mBuf = metaBuf
+                            if (mBuf != null && metaRead < metaLen && pos < n) {
+                                val take = minOf(metaLen - metaRead, n - pos)
+                                System.arraycopy(buf, pos, mBuf, metaRead, take)
+                                metaRead += take
+                                pos += take
+                            }
+                            if (pos < n) {
+                                val bodyChunk = n - pos
+                                fos.write(buf, pos, bodyChunk)
+                                bodyWritten += bodyChunk
+                            }
+                        } else if (inflater.needsInput() || inflater.needsDictionary()) {
+                            break
+                        }
+                    }
+                    fos.flush()
+                }
+                val finalMetaBuf = metaBuf
+                if (headerRead < 4 || finalMetaBuf == null || metaRead < metaLen) {
+                    throw IOException("E2EE bin2 response too short")
+                }
+                return StreamedBin2RawResult(finalMetaBuf, tempFile, bodyWritten)
+            } catch (e: java.util.zip.DataFormatException) {
+                try { tempFile.delete() } catch (_: Exception) {}
+                throw IOException("E2EE inflate failed: ${e.message}", e)
+            } catch (e: Exception) {
+                try { tempFile.delete() } catch (_: Exception) {}
+                throw e
+            } finally {
+                inflater.end()
+            }
+        }
+
+        internal class ByteArraySliceResponseBody(
+            private val mediaType: MediaType?,
+            private val bytes: ByteArray,
+            private val offset: Int,
+            private val length: Int
+        ) : ResponseBody() {
+            override fun contentType(): MediaType? = mediaType
+            override fun contentLength(): Long = length.toLong()
+            override fun source(): BufferedSource =
+                ByteArrayInputStream(bytes, offset, length).source().buffer()
+        }
+
+        internal class TempFileResponseBody(
+            private val mediaType: MediaType?,
+            private val file: File,
+            private val length: Long
+        ) : ResponseBody() {
+            private val closed = AtomicBoolean(false)
+            @Volatile private var activeSource: BufferedSource? = null
+
+            override fun contentType(): MediaType? = mediaType
+            override fun contentLength(): Long = length
+
+            override fun source(): BufferedSource {
+                activeSource?.let { return it }
+                val fis = FileInputStream(file)
+                val wrapping = object : ForwardingSource(fis.source()) {
+                    override fun close() {
+                        try {
+                            super.close()
+                        } finally {
+                            cleanupFile()
+                        }
+                    }
+                }.buffer()
+                activeSource = wrapping
+                return wrapping
+            }
+
+            override fun close() {
+                try {
+                    activeSource?.close()
+                } catch (_: Exception) {
+                } finally {
+                    cleanupFile()
+                }
+            }
+
+            private fun cleanupFile() {
+                if (closed.compareAndSet(false, true)) {
+                    try {
+                        file.delete()
+                    } catch (_: Exception) {
                     }
                 }
             }
         }
 
-        return Response.Builder()
-            .request(original)
-            .protocol(if (protocol == Protocol.HTTP_1_0) Protocol.HTTP_1_1 else protocol)
-            .code(statusCode)
-            .message(if (statusCode in 200..299) "OK" else "HTTP $statusCode")
-            .headers(respHeadersBuilder.build())
-            .body(respBodyBytes.toResponseBody(contentType.toMediaType()))
-            .build()
+        internal fun addDecryptedHeader(builder: Headers.Builder, rawName: String, rawValue: String) {
+            val name = rawName.trim()
+            if (name.isEmpty()) return
+            // Legacy gateways (<= v1.3.2) emitted unescaped UTF-8 inside Content-Disposition
+            // filename="...". Strip CR/LF/NUL control chars and use addUnsafeNonAscii so OkHttp
+            // never throws IllegalArgumentException on non-ASCII response header values.
+            val sanitizedValue = buildString(rawValue.length) {
+                for (ch in rawValue) {
+                    if (ch == '\r' || ch == '\n' || ch == '\u0000') continue
+                    append(ch)
+                }
+            }
+            try {
+                builder.addUnsafeNonAscii(name, sanitizedValue)
+            } catch (_: IllegalArgumentException) {
+                // Skip malformed header names rather than failing or crashing the whole response.
+            }
+        }
+
+        internal fun buildDecryptedResponse(
+            original: Request,
+            protocol: Protocol,
+            statusCode: Int,
+            headerEntries: List<Pair<String, String>>,
+            respBodyBytes: ByteArray,
+            fallbackMediaType: MediaType
+        ): Response = buildDecryptedResponseWithBody(
+            original = original,
+            protocol = protocol,
+            statusCode = statusCode,
+            headerEntries = headerEntries,
+            fallbackMediaType = fallbackMediaType,
+            bodyFactory = { mediaType -> respBodyBytes.toResponseBody(mediaType) }
+        )
+
+        internal fun buildDecryptedResponseWithBody(
+            original: Request,
+            protocol: Protocol,
+            statusCode: Int,
+            headerEntries: List<Pair<String, String>>,
+            fallbackMediaType: MediaType,
+            bodyFactory: (MediaType) -> ResponseBody
+        ): Response {
+            val respHeadersBuilder = Headers.Builder()
+            var contentType = "application/json; charset=utf-8"
+            for ((k, v) in headerEntries) {
+                addDecryptedHeader(respHeadersBuilder, k, v)
+                if (k.equals("Content-Type", ignoreCase = true) && v.isNotBlank()) {
+                    contentType = v
+                }
+            }
+            val mediaType = contentType.toMediaTypeOrNull() ?: fallbackMediaType
+            return Response.Builder()
+                .request(original)
+                .protocol(if (protocol == Protocol.HTTP_1_0) Protocol.HTTP_1_1 else protocol)
+                .code(statusCode)
+                .message(if (statusCode in 200..299) "OK" else "HTTP $statusCode")
+                .headers(respHeadersBuilder.build())
+                .body(bodyFactory(mediaType))
+                .build()
+        }
     }
 }
 
@@ -1000,9 +1305,10 @@ object E2eeWebSocketHelper {
         val outerReq = Request.Builder().url(outerUrl).build()
 
         val s2cSeq = AtomicLong(0L)
-        lateinit var wrapper: E2eeWebSocketWrapper
+        val wrapper = E2eeWebSocketWrapper(request, deviceId, key, E2eeCrypto.supportsWsSeq(url.host))
         val rawWs = client.newWebSocket(outerReq, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
+                wrapper.attachDelegate(webSocket)
                 try {
                     E2eeCrypto.observeServerCapabilities(response, url.host)
                     val useSeq = E2eeCrypto.supportsWsSeq(url.host)
@@ -1029,6 +1335,7 @@ object E2eeWebSocketHelper {
             }
 
             override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+                wrapper.attachDelegate(webSocket)
                 val useSeq = wrapper.useSeq
                 val seq = s2cSeq.getAndIncrement()
                 try {
@@ -1066,10 +1373,12 @@ object E2eeWebSocketHelper {
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
+                wrapper.attachDelegate(webSocket)
                 // E2EE WS strictly carries encrypted binary frames; ignore unexpected plaintext text frames.
             }
 
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                wrapper.attachDelegate(webSocket)
                 if (reason.startsWith("e2ee_replay_clock_skew:")) {
                     reason.removePrefix("e2ee_replay_clock_skew:").toLongOrNull()?.let { ts ->
                         E2eeCrypto.recordClockSkew(url.host, ts)
@@ -1079,6 +1388,7 @@ object E2eeWebSocketHelper {
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                wrapper.attachDelegate(webSocket)
                 if (reason.startsWith("e2ee_replay_clock_skew:")) {
                     reason.removePrefix("e2ee_replay_clock_skew:").toLongOrNull()?.let { ts ->
                         E2eeCrypto.recordClockSkew(url.host, ts)
@@ -1088,29 +1398,38 @@ object E2eeWebSocketHelper {
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                wrapper.attachDelegate(webSocket)
                 listener.onFailure(wrapper, t, response)
             }
         })
-        wrapper = E2eeWebSocketWrapper(rawWs, request, deviceId, key, E2eeCrypto.supportsWsSeq(url.host))
+        wrapper.attachDelegate(rawWs)
         return wrapper
     }
 
     private class E2eeWebSocketWrapper(
-        private val delegate: WebSocket,
         private val originalRequest: Request,
         private val deviceId: String,
         private val key: ByteArray,
         @Volatile var useSeq: Boolean = false
     ) : WebSocket {
+        private val delegateRef = AtomicReference<WebSocket?>(null)
         private val sendLock = Any()
         private var c2sSeq: Long = 0L
 
+        fun attachDelegate(ws: WebSocket) {
+            delegateRef.compareAndSet(null, ws)
+        }
+
         override fun request(): Request = originalRequest
-        override fun queueSize(): Long = delegate.queueSize()
-        override fun cancel() = delegate.cancel()
-        override fun close(code: Int, reason: String?): Boolean = delegate.close(code, reason)
+        override fun queueSize(): Long = delegateRef.get()?.queueSize() ?: 0L
+        override fun cancel() {
+            delegateRef.get()?.cancel()
+        }
+        override fun close(code: Int, reason: String?): Boolean =
+            delegateRef.get()?.close(code, reason) ?: false
 
         override fun send(text: String): Boolean {
+            val ws = delegateRef.get() ?: return false
             val payload = text.toByteArray(Charsets.UTF_8)
             val plain = ByteArray(1 + payload.size)
             plain[0] = 1 // websocket.TextMessage
@@ -1123,11 +1442,12 @@ object E2eeWebSocketHelper {
                     E2eeCrypto.frameAad(deviceId, "ws-c2s")
                 }
                 val enc = E2eeCrypto.encrypt(key, plain, aad)
-                return delegate.send(enc.toByteString())
+                return ws.send(enc.toByteString())
             }
         }
 
         override fun send(bytes: ByteString): Boolean {
+            val ws = delegateRef.get() ?: return false
             val payload = bytes.toByteArray()
             val plain = ByteArray(1 + payload.size)
             plain[0] = 2 // websocket.BinaryMessage
@@ -1140,7 +1460,7 @@ object E2eeWebSocketHelper {
                     E2eeCrypto.frameAad(deviceId, "ws-c2s")
                 }
                 val enc = E2eeCrypto.encrypt(key, plain, aad)
-                return delegate.send(enc.toByteString())
+                return ws.send(enc.toByteString())
             }
         }
     }

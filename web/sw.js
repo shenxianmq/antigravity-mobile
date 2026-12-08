@@ -1,55 +1,47 @@
-const CACHE_NAME = "antigravity-mobile-v148";
+const SW_CACHE_PREFIX = "antigravity-mobile-";
+const CACHE_NAME = "antigravity-mobile-v169";
 const ASSETS = [
-  "/",
   "/index.html",
-  "/style.css?v=99",
-  "/js/i18n.js?v=38",
+  "/style.css?v=110",
+  "/js/boot.js?v=6",
+  "/js/embed_sandbox.html?v=1",
+  "/js/i18n.js?v=46",
   "/js/shared/mgy_dialog.js?v=4",
   "/js/shared/browser_alerts.js?v=5",
   "/js/shared/events_bus.js?v=1",
   "/js/shared/turn_outline.js?v=6",
-  "/js/shared/revert_sheet.js?v=2",
+  "/js/shared/revert_sheet.js?v=3",
   "/js/shared/ai_assist_extras.js?v=5",
-  "/js/shared/share_card.js?v=2",
+  "/js/shared/share_card.js?v=3",
   "/js/shared/composer_extras.js?v=1",
-  "/js/shared/power_ux.js?v=2",
+  "/js/shared/power_ux.js?v=3",
   "/js/shared/hub_devices.js?v=2",
-  "/js/shared/ui_prefs_sync.js?v=7",
+  "/js/shared/ui_prefs_sync.js?v=9",
   "/js/shared/drafts_sync.js?v=6",
-  "/js/e2ee.js?v=6",
-  "/js/error_diagnostics.js?v=7",
-  "/js/core.js?v=53",
-  "/js/nav.js?v=75",
+  "/js/e2ee.js?v=11",
+  "/js/error_diagnostics.js?v=9",
+  "/js/core.js?v=57",
+  "/js/nav.js?v=79",
   "/js/wechat_archive.js?v=3",
-  "/js/chat.js?v=69",
-  "/js/actions.js?v=55",
-  "/js/media.js?v=48",
-  "/js/cockpit.js?v=52",
-  "/js/scan.js?v=2",
-  "/js/msgmenu.js?v=10",
-  "/js/slash.js?v=9",
+  "/js/chat.js?v=75",
+  "/js/actions.js?v=64",
+  "/js/media.js?v=54",
+  "/js/cockpit.js?v=55",
+  "/js/scan.js?v=3",
+  "/js/msgmenu.js?v=12",
+  "/js/slash.js?v=10",
   "/js/workflows.js?v=4",
   "/js/changes.js?v=3",
-  "/js/git.js?v=12",
-  "/js/models.js?v=6",
-  "/js/subagents.js?v=7",
+  "/js/git.js?v=13",
+  "/js/models.js?v=8",
+  "/js/subagents.js?v=8",
   "/js/swarm.js?v=10",
   "/js/egg.js?v=2",
-  "/js/phase3.js?v=25",
-  "/js/v233.js?v=21",
-  "/js/phase4.js?v=7",
-  "/js/init.js?v=74",
-  "/manifest.json",
-  "/manifest-zh-hant.json",
-  "/manifest-en.json",
-  "/manifest-ja.json",
-  "/manifest-tr.json",
-  "/manifest-vi.json",
-  "/manifest-ko.json",
-  "/manifest-pt-br.json",
-  "/manifest-ru.json",
-  "/manifest-es.json",
-  "/manifest-de.json",
+  "/js/phase3.js?v=29",
+  "/js/v233.js?v=25",
+  "/js/phase4.js?v=9",
+  "/js/push_channels.js?v=2",
+  "/js/init.js?v=84",
   "/favicon.ico?v=4",
   "/icons/favicon-32.png?v=4",
   "/icons/apple-touch-icon.png?v=4",
@@ -101,17 +93,36 @@ let swAesKey = null;
 let swAesKeyB64 = null;
 let swClockOffsetMs = 0;
 
+let swDbPromise = null;
+
 function openSwIDB() {
-  return new Promise((resolve, reject) => {
+  if (swDbPromise) return swDbPromise;
+  swDbPromise = new Promise((resolve, reject) => {
     const req = indexedDB.open(SW_IDB_NAME, 1);
     req.onupgradeneeded = () => {
       if (!req.result.objectStoreNames.contains(SW_IDB_STORE)) {
         req.result.createObjectStore(SW_IDB_STORE);
       }
     };
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error);
+    req.onsuccess = () => {
+      const db = req.result;
+      if (db && typeof db === "object") {
+        db.onclose = () => {
+          swDbPromise = null;
+        };
+        db.onversionchange = () => {
+          swDbPromise = null;
+          try { db.close?.(); } catch (_) {}
+        };
+      }
+      resolve(db);
+    };
+    req.onerror = () => {
+      swDbPromise = null;
+      reject(req.error);
+    };
   });
+  return swDbPromise;
 }
 
 async function idbGetKey(key) {
@@ -124,6 +135,7 @@ async function idbGetKey(key) {
       req.onerror = () => resolve(null);
     });
   } catch (_) {
+    swDbPromise = null;
     return null;
   }
 }
@@ -139,7 +151,9 @@ async function idbSetKey(key, value) {
       tx.oncomplete = () => resolve();
       tx.onerror = () => resolve();
     });
-  } catch (_) {}
+  } catch (_) {
+    swDbPromise = null;
+  }
 }
 
 async function idbGetCreds() {
@@ -195,15 +209,23 @@ async function swInflateRaw(u8) {
   return new Uint8Array(await new Response(stream).arrayBuffer());
 }
 
-function shouldBridgeRelayE2EEPath(pathname, method) {
+function shouldBridgeRelayE2EEPath(pathname, method, request) {
   const m = String(method || "GET").toUpperCase();
   if (m !== "GET" && m !== "HEAD") return false;
+  if (pathname.startsWith("/gateway/sidecar-ui/")) {
+    // Do not trap SSE streams inside unary buffered /api/v1/e2ee/rpc (which would hang until
+    // relay timeout); Sidecar SSE is bridged via dedicated E2EE WebSocket /gateway/rpc-mux.
+    const accept = request && request.headers && typeof request.headers.get === "function"
+      ? String(request.headers.get("accept") || "").toLowerCase()
+      : "";
+    if (accept.includes("text/event-stream")) return false;
+    return true;
+  }
   return (
     pathname.startsWith("/static/artifacts/") ||
     pathname.startsWith("/api/v1/files/raw") ||
     pathname.startsWith("/api/v1/files/zip-entry") ||
     pathname.startsWith("/api/v1/attachments/") ||
-    pathname.startsWith("/gateway/sidecar-ui/") ||
     pathname.startsWith("/gateway/artifact-raw")
   );
 }
@@ -336,12 +358,50 @@ self.addEventListener("message", (event) => {
   event.waitUntil(Promise.all(tasks));
 });
 
-self.addEventListener("install", (event) => {
-  event.waitUntil(
-    caches.open(CACHE_NAME)
-      .then((cache) => Promise.allSettled(ASSETS.map((u) => cache.add(new Request(u, { cache: "reload" })))))
-      .catch(() => {})
+async function precacheAssetsIncremental() {
+  const targetCache = await caches.open(CACHE_NAME);
+  let priorCaches = [];
+  try {
+    const allKeys = await caches.keys();
+    const priorKeys = allKeys.filter((k) => k.startsWith(SW_CACHE_PREFIX) && k !== CACHE_NAME);
+    priorCaches = await Promise.all(priorKeys.map((k) => caches.open(k)));
+  } catch (_) {
+    priorCaches = [];
+  }
+
+  await Promise.allSettled(
+    ASSETS.map(async (assetUrl) => {
+      try {
+        const existing = await targetCache.match(assetUrl);
+        if (existing) return;
+
+        // Immutable ?v=N entries can be copied directly from prior SW shell caches with zero network traffic.
+        const isVersioned = assetUrl.includes("?v=");
+        if (isVersioned && priorCaches.length > 0) {
+          for (let i = 0; i < priorCaches.length; i++) {
+            const hit = await priorCaches[i].match(assetUrl);
+            if (hit && hit.ok) {
+              await targetCache.put(assetUrl, hit.clone());
+              return;
+            }
+          }
+        }
+
+        // Let versioned assets reuse HTTP cache on first visit; revalidate unversioned shell assets.
+        const req = isVersioned
+          ? new Request(assetUrl)
+          : new Request(assetUrl, { cache: "no-cache" });
+        const resp = await fetch(req);
+        if (resp && resp.ok) {
+          await targetCache.put(assetUrl, resp);
+        }
+      } catch (_) {}
+    })
   );
+}
+
+self.addEventListener("install", (event) => {
+  event.waitUntil(precacheAssetsIncremental().catch(() => {}));
   self.skipWaiting();
 });
 
@@ -349,7 +409,9 @@ self.addEventListener("activate", (event) => {
   event.waitUntil(
     caches.keys().then((keys) =>
       Promise.all(
-        keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k))
+        keys
+          .filter((k) => k.startsWith(SW_CACHE_PREFIX) && k !== CACHE_NAME)
+          .map((k) => caches.delete(k))
       )
     )
   );
@@ -359,7 +421,7 @@ self.addEventListener("activate", (event) => {
 self.addEventListener("fetch", (event) => {
   const url = new URL(event.request.url);
 
-  if (url.origin === self.location.origin && shouldBridgeRelayE2EEPath(url.pathname, event.request.method)) {
+  if (url.origin === self.location.origin && shouldBridgeRelayE2EEPath(url.pathname, event.request.method, event.request)) {
     if (isSwRelayOrigin(url) || swCredsCache || !swCredsLoaded) {
       event.respondWith(fetchViaRelayE2EE(event.request, url));
       return;
@@ -434,7 +496,13 @@ self.addEventListener("fetch", (event) => {
                                             ? "Sin conexión: no se pudo conectar con el gateway"
                                             : (navLang.startsWith("de")
                                                 ? "Offline: keine Verbindung zum Gateway"
-                                                : "Offline: unable to connect to gateway")))))))));
+                                                : (navLang.startsWith("fr")
+                                                    ? "Hors ligne : impossible de se connecter au Gateway"
+                                                    : ((navLang === "id" || navLang.startsWith("id-") || navLang === "in" || navLang.startsWith("in-"))
+                                                        ? "Offline: tidak dapat terhubung ke gateway"
+                                                        : (navLang.startsWith("th")
+                                                            ? "ออฟไลน์: ไม่สามารถเชื่อมต่อกับ Gateway ได้"
+                                                            : "Offline: unable to connect to gateway"))))))))))));
           return new Response(offlineMsg, {
             status: 503,
             headers: { "Content-Type": "text/html; charset=utf-8" }

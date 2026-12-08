@@ -146,6 +146,61 @@ type CascadeMessageItem struct {
 	IsOverflow bool `json:"isOverflow,omitempty"`
 	// IsScheduledTask is true for the initial automated prompt bubble of a scheduled-task conversation.
 	IsScheduledTask bool `json:"isScheduledTask,omitempty"`
+	// Phase 2 (?delta=2): incremental UTF-16 append deltas (never set for delta=1 or non-delta clients).
+	TextAppend      string `json:"textAppend,omitempty"`
+	TextBaseLen     *int   `json:"textBaseLen,omitempty"`
+	ThinkingAppend  string `json:"thinkingAppend,omitempty"`
+	ThinkingBaseLen *int   `json:"thinkingBaseLen,omitempty"`
+}
+
+// MarshalJSON keeps delta=1 and non-delta output 100% byte-identical (preserving "text":""
+// for older Swift/Kotlin clients) while omitting full "text"/"content" when delta=2 sends
+// an incremental textAppend + textBaseLen frame.
+func (m CascadeMessageItem) MarshalJSON() ([]byte, error) {
+	if m.TextAppend == "" {
+		type plain CascadeMessageItem
+		return json.Marshal(plain(m))
+	}
+	type delta2Message struct {
+		ID               string                `json:"id"`
+		Type             string                `json:"type"`
+		Role             string                `json:"role"`
+		Text             string                `json:"text,omitempty"`
+		Content          string                `json:"content,omitempty"`
+		StepIndex        *int                  `json:"stepIndex,omitempty"`
+		ToolCount        int                   `json:"toolCount,omitempty"`
+		ToolNames        []string              `json:"toolNames,omitempty"`
+		ToolDetails      []ToolDetailItem      `json:"toolDetails,omitempty"`
+		Thinking         string                `json:"thinking,omitempty"`
+		ThinkingDuration string                `json:"thinkingDuration,omitempty"`
+		ThinkingBlocks   []ThinkingBlockItem   `json:"thinkingBlocks,omitempty"`
+		FocusText        string                `json:"focusText,omitempty"`
+		StartedAt        string                `json:"startedAt,omitempty"`
+		Media            []string              `json:"media,omitempty"`
+		ImageURLs        []string              `json:"imageUrls,omitempty"`
+		Artifacts        []ArtifactItem        `json:"artifacts,omitempty"`
+		SlashCommands    []SlashCommandMention `json:"slashCommands,omitempty"`
+		AttemptCount     int                   `json:"attemptCount,omitempty"`
+		MaxAttempts      int                   `json:"maxAttempts,omitempty"`
+		Model            string                `json:"model,omitempty"`
+		ModelName        string                `json:"modelName,omitempty"`
+		Subagent         *SubagentItem         `json:"subagent,omitempty"`
+		Workflow         *WorkflowItem         `json:"workflow,omitempty"`
+		StepPlan         *StepPlanItem         `json:"stepPlan,omitempty"`
+		AnsweredQuestion *AnsweredQuestionItem `json:"answeredQuestion,omitempty"`
+		Timestamp        string                `json:"timestamp,omitempty"`
+		CompletedAt      string                `json:"completedAt,omitempty"`
+		DurationMs       int64                 `json:"durationMs,omitempty"`
+		ClientMessageID  string                `json:"clientMessageId,omitempty"`
+		ErrorKind        string                `json:"errorKind,omitempty"`
+		IsOverflow       bool                  `json:"isOverflow,omitempty"`
+		IsScheduledTask  bool                  `json:"isScheduledTask,omitempty"`
+		TextAppend       string                `json:"textAppend,omitempty"`
+		TextBaseLen      *int                  `json:"textBaseLen,omitempty"`
+		ThinkingAppend   string                `json:"thinkingAppend,omitempty"`
+		ThinkingBaseLen  *int                  `json:"thinkingBaseLen,omitempty"`
+	}
+	return json.Marshal(delta2Message(m))
 }
 
 // QueuedMessageItem represents a pending follow-up user message queued for execution.
@@ -346,6 +401,8 @@ type ContextMeterItem struct {
 	CacheMissTokens        int64                    `json:"cacheMissTokens,omitempty"`
 	CacheStatus            string                   `json:"cacheStatus,omitempty"`
 	ModelName              string                   `json:"modelName,omitempty"`
+	RequestedModel         string                   `json:"requestedModel,omitempty"`
+	ResponseModel          string                   `json:"responseModel,omitempty"`
 	LastActivityAt         string                   `json:"lastActivityAt,omitempty"`
 	SessionSteps               int                      `json:"sessionSteps,omitempty"`
 	SessionInputTokens         int64                    `json:"sessionInputTokens,omitempty"`
@@ -464,6 +521,7 @@ type CascadeMessagesResponse struct {
 	HasRunningSubagents bool                  `json:"hasRunningSubagents,omitempty"`
 	ParentConversation string                 `json:"parentConversationId,omitempty"`
 	SubagentRole       string                 `json:"subagentRole,omitempty"`
+	SubagentModel      string                 `json:"subagentModel,omitempty"`
 	BranchOrigin       *SideQuestionOrigin    `json:"branchOrigin,omitempty"`
 	SideQuestions      []SideQuestionCardItem `json:"sideQuestions,omitempty"`
 	ActiveModel            string             `json:"activeModel,omitempty"`
@@ -491,6 +549,7 @@ type CascadeMessagesResponse struct {
 	ActivePlan           *StepPlanItem          `json:"activePlan,omitempty"`
 	LiveTextTranslations map[string]string      `json:"liveTextTranslations,omitempty"`
 	IsScheduledTask      bool                   `json:"isScheduledTask,omitempty"`
+	IsCloud              bool                   `json:"isCloud,omitempty"`
 }
 
 type TrajectoryMediaItem struct {
@@ -759,10 +818,38 @@ type TrajectoryStepRenderInfo struct {
 }
 
 type TrajectoryPlannerResponse struct {
-	Response         string `json:"response"`
-	Thinking         string `json:"thinking"`
-	RawThinking      string `json:"rawThinking,omitempty"`
-	ThinkingDuration string `json:"thinkingDuration,omitempty"`
+	Response           string `json:"response"`
+	Thinking           string `json:"thinking"`
+	RawThinking        string `json:"rawThinking,omitempty"`
+	ThinkingDuration   string `json:"thinkingDuration,omitempty"`
+	ResponseAppend     string `json:"responseAppend,omitempty"`
+	ResponseBaseLen    *int   `json:"responseBaseLen,omitempty"`
+	ThinkingAppend     string `json:"thinkingAppend,omitempty"`
+	ThinkingBaseLen    *int   `json:"thinkingBaseLen,omitempty"`
+	RawThinkingAppend  string `json:"rawThinkingAppend,omitempty"`
+	RawThinkingBaseLen *int   `json:"rawThinkingBaseLen,omitempty"`
+}
+
+// MarshalJSON preserves exact delta=1 / non-delta JSON keys while omitting full response/thinking
+// fields when delta=2 emits incremental UTF-16 *Append + *BaseLen patches.
+func (p TrajectoryPlannerResponse) MarshalJSON() ([]byte, error) {
+	if p.ResponseAppend == "" && p.ThinkingAppend == "" && p.RawThinkingAppend == "" {
+		type plain TrajectoryPlannerResponse
+		return json.Marshal(plain(p))
+	}
+	type delta2Planner struct {
+		Response           string `json:"response,omitempty"`
+		Thinking           string `json:"thinking,omitempty"`
+		RawThinking        string `json:"rawThinking,omitempty"`
+		ThinkingDuration   string `json:"thinkingDuration,omitempty"`
+		ResponseAppend     string `json:"responseAppend,omitempty"`
+		ResponseBaseLen    *int   `json:"responseBaseLen,omitempty"`
+		ThinkingAppend     string `json:"thinkingAppend,omitempty"`
+		ThinkingBaseLen    *int   `json:"thinkingBaseLen,omitempty"`
+		RawThinkingAppend  string `json:"rawThinkingAppend,omitempty"`
+		RawThinkingBaseLen *int   `json:"rawThinkingBaseLen,omitempty"`
+	}
+	return json.Marshal(delta2Planner(p))
 }
 
 type TrajectoryStep struct {
@@ -1138,6 +1225,7 @@ type TrajectoryDetails struct {
 	HasRunningSubagents bool                  `json:"hasRunningSubagents,omitempty"`
 	ParentConversation string                 `json:"parentConversationId,omitempty"`
 	SubagentRole       string                 `json:"subagentRole,omitempty"`
+	SubagentModel      string                 `json:"subagentModel,omitempty"`
 	BranchOrigin       *SideQuestionOrigin    `json:"branchOrigin,omitempty"`
 	SideQuestions      []SideQuestionCardItem `json:"sideQuestions,omitempty"`
 	ActiveModel        string                 `json:"activeModel,omitempty"`
@@ -1161,4 +1249,5 @@ type TrajectoryDetails struct {
 	ActiveFocusStarted string               `json:"activeFocusStartedAt,omitempty"`
 	ActivePlan         *StepPlanItem        `json:"activePlan,omitempty"`
 	IsScheduledTask    bool                 `json:"isScheduledTask,omitempty"`
+	IsCloud            bool                 `json:"isCloud,omitempty"`
 }

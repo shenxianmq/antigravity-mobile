@@ -502,8 +502,8 @@
     "协同指挥 / 用户反馈": "Command / Feedback",
     "单击打开 Workflow 模板，长按上滑快捷输入": "Tap to open Workflow templates, hold and swipe for quick insert",
     "单击胶囊快速切换": "Tap pill to switch",
-    "占用 &lt; 70% 时隐藏顶栏胶囊，≥ 70% 自动恢复预警": "Hide top capsule when usage < 70%, alert automatically when ≥ 70%",
-    "占用 < 70% 时隐藏顶栏胶囊，≥ 70% 自动恢复预警": "Hide top capsule when usage < 70%, alert automatically when ≥ 70%",
+    "占用 &lt; 70% 时隐藏顶栏胶囊，≥ 70% 自动恢复预警": "Hide top badge when usage < 70%, alert automatically when ≥ 70%",
+    "占用 < 70% 时隐藏顶栏胶囊，≥ 70% 自动恢复预警": "Hide top badge when usage < 70%, alert automatically when ≥ 70%",
     "原图预览": "Original Preview",
     "原文件夹：%@": "Original folder: %@",
     "去配置 ›": "Configure ›",
@@ -1496,6 +1496,7 @@
     "自由描述任务，让 Agent 依据依赖自主规划 parallel / pipeline 阶段": "Describe your goal and let the Agent plan parallel/pipeline stages automatically",
     "自由编排分阶段并行工作流": "Freely compose staged parallel workflows",
     "舒适 (115%)": "Comfortable (115%)",
+    "大号 (130%)": "Large (130%)",
     "舒适 (大字号)": "Comfortable (Large)",
     "节奏充裕 (+%@)": "On Track (+%@)",
     "节奏差值 (实际 - 理论)": "Pace Delta (Actual − Baseline)",
@@ -2378,7 +2379,7 @@
     "安全连接（TLS/SSL）握手失败": "TLS/SSL handshake failed",
     "客户端与目标服务器未能建立安全连接，可能是协议填错或代理证书干扰。": "Could not establish a secure connection—possibly wrong scheme or proxy certificate interference.",
     "局域网直连默认使用 http://，请检查手动填写的地址是否误填了 https://": "Local LAN defaults to http://; check if https:// was entered by mistake.",
-    "若使用自建反向代理，请检查 TLS 证书是否有效且未过期": "If using a custom reverse proxy, verify its TLS certificate is valid.",
+    "若使用自建反向代理，请检查 TLS 证书是否有效且未过期": "If using a custom HTTPS endpoint, verify its TLS certificate is valid.",
     "检查手机端代理/VPN 是否对局域网地址进行了错误劫持": "Check whether a mobile VPN/proxy is intercepting local LAN addresses.",
     "网络连接中断或超时": "Network connection interrupted or timed out",
     "手机当前未能连通目标网关，可能是本地网络切换、代理规则或电脑端不可达。": "Your phone cannot reach the gateway due to network change, proxy rules, or host unavailability.",
@@ -2939,7 +2940,179 @@
     "Claude · Weekly": "Claude · Weekly",
     "用时 %s": "took %s",
     "复制时间": "Copy time",
-    "已复制时间": "Time copied"
+    "已复制时间": "Time copied",
+    "云端对话": "Cloud Conversation",
+    "云端": "Cloud",
+    "在云端环境运行": "Runs in a cloud environment",
+    "正在生成诊断报告...": "Generating diagnostic report...",
+    "已导出诊断报告 (.md)": "Diagnostic Report Exported (.md)",
+    "虚拟项目 · 无关联本地目录": "Virtual project · No local folder",
+    "生效范围": "Project Scope",
+    "全部项目": "All Projects",
+    "仅选中项目": "Selected Only",
+    "排除选中项目": "Exclude Selected",
+    "未勾选任何项目时将暂停所有会话的压缩回灌。": "When none are selected, post-compact rehydration is paused for all sessions.",
+    "未勾选任何项目时对所有本地项目生效。": "When none are selected, rehydration applies to all local projects.",
+    "正在加载项目列表…": "Loading projects…",
+    "加载项目列表失败": "Failed to load projects",
+    "重试加载": "Retry",
+    "暂无本地工作区项目": "No local workspace projects",
+    "生命周期 Hooks": "Lifecycle Hooks",
+    "查看与启停": "Inspect & toggle",
+    "工作区筛选": "Workspace Filter",
+    "仅全局": "Global Only",
+    "刷新 Hooks 列表": "Refresh Hooks",
+    "仅检查全局与工作区根目录 hooks.json（不含插件内置 Hooks）。为保障本机安全，仅支持查看与启停已有 Hook，不支持远程修改 Shell 命令；凭据参数已自动脱敏。": "Inspects global and workspace-root hooks.json only (excludes plugin-bundled hooks). For host security, only inspecting and toggling existing hooks is allowed; remote shell command editing is disabled and credential arguments are redacted.",
+    "扫描告警": "Warnings",
+    "全局 Hooks": "Global Hooks",
+    "项目 Hooks": "Workspace Hooks",
+    "正在加载 Hooks…": "Loading hooks…",
+    "未配置全局 Hook": "No global hooks configured",
+    "当前项目未发现 .agents/hooks.json": "No .agents/hooks.json found in this project",
+    "网关暂不支持 Hooks 查看接口": "Gateway does not support the hooks endpoint yet",
+    "切换 Hook 状态失败": "Failed to toggle hook",
+    "条命令预览": "handler(s) preview",
+    "公式": "Formula",
+    "预览": "Preview",
+    "源码": "Source",
+    "编排执行模型": "Orchestrator Executor",
+    "自动（默认）": "Auto (Default)",
+    "编排执行模型与电脑端 Antigravity 全局同步，若与当前编排模型相同将自动顺延。": "Orchestrator Executor syncs globally with desktop Antigravity and automatically falls back if it matches the planner model.",
+    "图片上传失败": "Image upload failed",
+    "命令运行中": "Running Cmd",
+    "Gemini API 密钥": "Gemini API Key",
+    "Gemini API 密钥请求失败": "Gemini API Key Request Failed",
+    "上传": "Upload",
+    "上传本地 Skill 到云端": "Upload Local Skill to Cloud",
+    "上传远程技能失败:": "Failed to upload remote skill:",
+    "上传远程技能失败: ": "Failed to upload remote skill: ",
+    "不可用": "Unavailable",
+    "个人 Gemini API Key 调用失败，请检查密钥有效性与计费配额。": "Personal Gemini API Key request failed. Please verify your key validity and billing quota.",
+    "个人账号可将本机对话与提交信息路由至 Gemini Developer API，保存后需重启 Antigravity 生效；密钥直传本机服务，网关不落盘。": "Personal accounts can route local chats and commit messages through Gemini Developer API. Restart Antigravity after saving; keys pass directly to the local service and are never stored by the gateway.",
+    "临时切换其他模型分组或启用个人 Gemini API Key": "Temporarily switch to another model group or enable a personal Gemini API Key",
+    "云端会话管理": "Cloud Conversations",
+    "云端默认插件": "Default Cloud Plugin",
+    "保存密钥": "Save Key",
+    "保存当前画面为图片": "Save current view as image",
+    "分叉自": "Forked from",
+    "分叉自原会话": "Forked from original conversation",
+    "前往「设置 → Gemini API 密钥」检查或重新填写个人密钥": "Open Settings → Gemini API Key to verify or re-enter your personal key",
+    "前往额度面板查看 5 小时窗口重置倒计时": "Check the Quota panel for the 5-hour window reset countdown",
+    "取消默认": "Unset Default",
+    "只读": "Read-Only",
+    "将当前远程会话移入其他项目、新建项目或退回独立会话": "Move the current remote session to another project, create one, or return to standalone",
+    "已上传技能到云端": "Skill uploaded to cloud",
+    "已保存 Gemini API 密钥，请重启 Antigravity 生效": "Gemini API key saved. Restart Antigravity to apply.",
+    "已保存浏览器图片": "Browser image saved",
+    "已引用文档到输入框": "Added file reference to composer",
+    "已引用选区到输入框": "Added selection to composer",
+    "已更新默认远程插件": "Default remote plugin updated",
+    "已清除 Gemini API 密钥": "Gemini API key cleared",
+    "已移动到目标项目": "Moved to target project",
+    "已移回独立会话": "Moved back to standalone conversation",
+    "已触发立即执行，正在启动…": "Triggered immediate run, starting…",
+    "已达 5 小时滚动使用上限": "5-Hour Rolling Limit Reached",
+    "已配置": "Configured",
+    "引用到对话": "Add to Chat",
+    "引用选区或文档到对话": "Add selected text or file to chat",
+    "当前宿主机未启用云端 Skill 上传": "Cloud skill upload is not enabled on this host",
+    "当前宿主机未启用云端插件管理": "Cloud plugin management is not enabled on this host",
+    "当前宿主机未启用云端项目移动能力": "Cloud project move is not enabled on this host",
+    "当前模型组已触及 5 小时滚动额度上限，等待窗口重置或切换其他可用模型即可继续。": "This model group hit its 5-hour rolling quota cap. Wait for the window reset or switch to another available model to continue.",
+    "承接自": "Continued from",
+    "插件 Hooks (只读)": "Plugin Hooks (Read-Only)",
+    "搜索设置项…": "Search settings…",
+    "暂无可保存的浏览器画面": "No browser frame available to save",
+    "更新 Gemini API 密钥失败:": "Failed to update Gemini API key:",
+    "更新 Gemini API 密钥失败: ": "Failed to update Gemini API key: ",
+    "更新远程插件失败:": "Failed to update remote plugin:",
+    "更新远程插件失败: ": "Failed to update remote plugin: ",
+    "未配置": "Not configured",
+    "检查中": "Checking",
+    "检查全局、工作区及 Agent Plugins 1.1.0 插件内置 hooks.json（插件钩子仅只读）。自 Antigravity 2.39 起，用户与工作区 PreToolUse 钩子异常默认放行（Fail-Open），凭据参数已自动脱敏。": "Inspect global, workspace, and Agent Plugins 1.1.0 bundled hooks.json (plugin hooks are read-only). Since Antigravity 2.39, user/workspace PreToolUse hook errors default to Fail-Open; credentials are redacted.",
+    "正在启动": "Starting",
+    "沙箱内自动运行命令，敏感操作前询问": "Auto-run safe commands in sandbox; ask before sensitive actions",
+    "点击可快速返回原会话": "Tap to jump back to the original conversation",
+    "确认对应 Google AI Studio 项目的计费与配额状态正常": "Confirm billing and quota status are active for your Google AI Studio project",
+    "移动": "Move",
+    "移动到云端项目": "Move to Cloud Project",
+    "移动到项目": "Move to Project",
+    "移动到项目失败:": "Failed to move to project:",
+    "移动到项目失败: ": "Failed to move to project: ",
+    "粘贴个人 Gemini API Key（留空保存可清除）": "Paste personal Gemini API Key (save empty to clear)",
+    "设为默认": "Set Default",
+    "请求审批": "Request Review",
+    "请求审批 (沙箱)": "Request Review (Sandbox)",
+    "输入目标云端项目 ID（留空则移回独立会话，输入 new:<项目名> 可新建项目）：": "Enter target cloud project ID (leave blank for standalone, or new:<name> to create):",
+    "返回原会话": "Original Chat",
+    "外部推送渠道": "External Push Channels",
+    "外部推送渠道（网关持久化 0600）": "External Push Channels (Gateway Stored 0600)",
+    "添加外部推送渠道": "Add External Push Channel",
+    "编辑推送渠道": "Edit Push Channel",
+    "暂未配置外部推送渠道": "No external push channels configured",
+    "支持 Bark、飞书、钉钉、Telegram 与通用 Webhook，配置以 0600 权限保存于本机网关": "Supports Bark, Feishu / Lark, DingTalk, Telegram, and generic Webhook. Configs are saved on your local gateway with 0600 permissions.",
+    "凭据以 0600 权限保存在本机网关，界面仅展示脱敏摘要；编辑时留空密钥字段将自动保留原凭据。": "Credentials are stored on your local gateway with 0600 permissions and shown masked here. Leave secret fields blank when editing to keep existing values.",
+    "飞书": "Feishu / Lark",
+    "钉钉": "DingTalk",
+    "通用 Webhook": "Generic Webhook",
+    "渠道名称": "Channel Name",
+    "推送地址": "Push URL",
+    "加密密钥": "Encryption Key",
+    "加签密钥": "Signing Secret",
+    "签名密钥": "Signing Key",
+    "通知分组": "Notification Group",
+    "通知语言": "Notification Language",
+    "状态图标": "Status Icons",
+    "自定义图标地址": "Custom Icon URL",
+    "审批自动撤回": "Auto-Recall Approvals",
+    "电脑处理后自动清除过期横幅": "Auto-dismiss stale banners once handled on desktop",
+    "点击跳转": "Tap Action",
+    "Web 基址": "Web Base URL",
+    "订阅事件过滤": "Event Subscription Filter",
+    "发送测试推送": "Send Test Push",
+    "保存渠道": "Save Channel",
+    "环境变量": "Env",
+    "自动撤回": "Auto-Recall",
+    "已加签": "Signed",
+    "Web 跳转": "Web Link",
+    "内置 4 色（可自定义覆写）": "Built-in 4 colors (overridable)",
+    "跟随网关默认": "Gateway Default",
+    "自动适配": "Auto",
+    "原生 App (antigravity://)": "Native App (antigravity://)",
+    "Web 控制台": "Web Console",
+    "不跳转": "No Redirect",
+    "审批 / 提问": "Approval / Question",
+    "方案确认": "Plan Confirmation",
+    "完成 / 失败": "Completed / Failed",
+    "任务卡死": "Task Stalled",
+    "座舱离线": "Cockpit Offline",
+    "全部事件": "All Events",
+    "已配置（留空不变）": "Configured (leave blank to keep)",
+    "清除已存密钥": "Clear stored secret",
+    "可选，32 字节 AES-256-GCM 密钥": "Optional, 32-byte AES-256-GCM key",
+    "可选，填写后支持卡片按钮直达 /#c=<id>": "Optional; enables card button links to /#c=<id>",
+    "可选，留空默认使用内置 4 色状态图标": "Optional; leave blank to use built-in 4-color status icons",
+    "确定删除该推送渠道吗？": "Delete this push channel?",
+    "请填写渠道名称": "Please enter a channel name",
+    "请填写有效的推送地址": "Please enter a valid push URL",
+    "请填写 Bot Token 与 Chat ID": "Please enter both Bot Token and Chat ID",
+    "保存成功": "Saved successfully",
+    "删除失败": "Failed to delete",
+    "环境变量渠道不可在界面删除，可点击测试验证连通性": "Environment-variable channels cannot be deleted in the UI; click Test to verify connectivity.",
+    "测试推送已发送": "Test push sent",
+    "推送渠道同步失败": "Failed to sync push channels",
+    "撤回或编辑重发": "Revert or Edit & Resend",
+    "原提问内容（可直接编辑并重发）": "Original prompt (edit to resend)",
+    "已修改": "Edited",
+    "修改后将撤回此轮并直接重发；不改则撤回至输入框": "Edit to revert and resend directly; leave unchanged to restore to input",
+    "原消息含图片或附件，撤回并重发仅发送文本": "Original message includes images or files; edit & resend sends text only",
+    "将回滚到此轮回复之前": "Will revert to before this reply",
+    "撤回并重发": "Revert & Resend",
+    "正在撤回并重发…": "Reverting & resending…",
+    "已撤回并重发": "Reverted and resent",
+    "已撤回但重发失败，新内容已保留在输入框": "Reverted, but resend failed; your edited text was kept in the input box",
+    "点击切换显示币种": "Click to switch display currency",
+    "跟随语言": "Auto (by language)"
   },
   "rules": [
     [
@@ -2947,12 +3120,24 @@
       "Load $1 earlier steps"
     ],
     [
+      "^1\\s*个附件$",
+      "1 attachment"
+    ],
+    [
       "^(\\d+)\\s*个附件$",
       "$1 attachments"
     ],
     [
+      "^1\\s*张图片$",
+      "1 image"
+    ],
+    [
       "^(\\d+)\\s*张图片$",
       "$1 images"
+    ],
+    [
+      "^1\\s*个文件$",
+      "1 file"
     ],
     [
       "^(\\d+)\\s*个文件$",
@@ -2991,6 +3176,10 @@
       "$1 background tasks running ($2 daemons)"
     ],
     [
+      "^1\\s*个后台任务运行中$",
+      "1 background task running"
+    ],
+    [
       "^(\\d+)\\s*个后台任务运行中$",
       "$1 background tasks running"
     ],
@@ -3019,12 +3208,24 @@
       "$1 workspaces"
     ],
     [
+      "^1\\s*个产物$",
+      "1 artifact"
+    ],
+    [
       "^(\\d+)\\s*个产物$",
       "$1 artifacts"
     ],
     [
+      "^1\\s*个文件变更$",
+      "1 file changed"
+    ],
+    [
       "^(\\d+)\\s*个文件变更$",
       "$1 files changed"
+    ],
+    [
+      "^1\\s*轮交互$",
+      "1 turn"
     ],
     [
       "^(\\d+)\\s*轮交互$",
@@ -3207,6 +3408,10 @@
       "$1 chats"
     ],
     [
+      "^1\\s*步$",
+      "1 step"
+    ],
+    [
       "^(\\d+)\\s*步$",
       "$1 steps"
     ],
@@ -3229,6 +3434,10 @@
     [
       "^查看\\s*Python\\s*编排脚本\\s*\\((\\d+)\\s*行\\)$",
       "View Python orchestration script ($1 lines)"
+    ],
+    [
+      "^需要确认规格\\s*\\(1\\s*个问题\\)$",
+      "Clarification needed (1 question)"
     ],
     [
       "^需要确认规格\\s*\\((\\d+)\\s*个问题\\)$",
@@ -3363,6 +3572,10 @@
       "Agent Permission Presets (applies next turn)"
     ],
     [
+      "^1\\s*个工具$",
+      "1 tool"
+    ],
+    [
       "^(\\d+)\\s*个工具$",
       "$1 tools"
     ],
@@ -3453,6 +3666,10 @@
     [
       "^动态:\\s*(.+)$",
       "Activity: $1"
+    ],
+    [
+      "^1\\s*次协作交流$",
+      "1 interaction"
     ],
     [
       "^(\\d+)\\s*次协作交流$",
@@ -3659,6 +3876,10 @@
       "[$1 img · $2 files]"
     ],
     [
+      "^1 条消息$",
+      "1 msg"
+    ],
+    [
       "^(\\d+) 条消息$",
       "$1 msg"
     ],
@@ -3673,6 +3894,10 @@
     [
       "^(\\d+) 节点 · (\\d+) 链路$",
       "$1 nodes · $2 links"
+    ],
+    [
+      "^1 次协作$",
+      "1 interaction"
     ],
     [
       "^(\\d+) 次协作$",
@@ -3703,12 +3928,36 @@
       "Load more archived chats ($1/$2)"
     ],
     [
+      "^展开其余\\s*1\\s*个会话$",
+      "Show 1 more chat"
+    ],
+    [
       "^展开其余\\s*(\\d+)\\s*个会话$",
       "Show $1 more chats"
     ],
     [
       "^缓存命中率\\s+(\\d+%)$",
       "Cache Hit Rate $1"
+    ],
+    [
+      "^(\\d+)\\s*MB(\\s*\\((?:LAN|Relay)\\))?$",
+      "$1 MB$2"
+    ],
+    [
+      "^(\\d+)\\s*GB(\\s*\\((?:LAN|Relay)\\))?$",
+      "$1 GB$2"
+    ],
+    [
+      "^来自\\s+(.+)\\s+的草稿更新$",
+      "Draft updated from $1"
+    ],
+    [
+      "^文件大小（(\\d+)\\s*MB）超过当前在线预览上限（(\\d+)\\s*MB），已禁止在线预览，请直接下载查看。$",
+      "File size ($1 MB) exceeds the current inline preview limit ($2 MB). Online preview is disabled; please download to view."
+    ],
+    [
+      "^直接下载原文件\\s*\\((\\d+)\\s*MB\\)$",
+      "Download original file ($1 MB)"
     ]
   ]
 }

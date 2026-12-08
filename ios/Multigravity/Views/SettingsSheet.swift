@@ -1,4 +1,5 @@
 import ActivityKit
+import AVFoundation
 import SwiftUI
 import UIKit
 import UserNotifications
@@ -7,6 +8,7 @@ public struct SettingsSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
     @State private var settings = AppSettings.shared
+    @State private var gatewayStore = GatewayProfileStore.shared
     @State private var connectionManager = ConnectionManager.shared
     @State private var pushManager = PushNotificationManager.shared
     @State private var aiAssist = AIAssistManager.shared
@@ -34,66 +36,111 @@ public struct SettingsSheet: View {
     @State private var maxPreviewMB: Int = 20
     @State private var maxDownloadMB: Int = 0
     @State private var localCacheBytes: Int64? = nil
+    @State private var settingsSearchQuery: String = ""
     public let linkMonitor: ConversationEventsClient?
+    public let onAddGateway: (() -> Void)?
     
-    public init(linkMonitor: ConversationEventsClient? = nil) {
+    public init(
+        linkMonitor: ConversationEventsClient? = nil,
+        onAddGateway: (() -> Void)? = nil
+    ) {
         self.linkMonitor = linkMonitor
+        self.onAddGateway = onAddGateway
     }
     
     public var body: some View {
         NavigationStack {
             Form {
+                if !settingsSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    settingsSearchResultsSection
+                }
                 // MARK: - 1. 设备配对与鉴权
-                let gwStore = GatewayProfileStore.shared
-                let showHostInSettings = settings.isPaired && !settings.isDemoMode && gwStore.hasMultipleGateways
+                let gwStore = gatewayStore
+                let hostCount = gwStore.profiles.count
                 let activeHostLabel = gwStore.activeProfile?.resolvedDisplayName ?? settings.gatewayPlatformDisplayName
+                let canManageHosts = settings.isPaired && !settings.isDemoMode
                 Section(
                     header: Text("设备配对"),
-                    footer: Text(settings.isDemoMode
-                                 ? String(localized: "当前为演示模式，数据均为模拟，不会连接任何电脑。")
-                                 : (showHostInSettings
-                                    ? String(localized: "管理当前设备与「\(activeHostLabel)」的配对状态。")
-                                    : String(localized: "管理当前设备与 \(settings.gatewayPlatformDisplayName) 的配对状态。")))
+                    footer: Text(
+                        settings.isDemoMode
+                            ? String(localized: "当前为演示模式，数据均为模拟，不会连接任何电脑。")
+                            : (canManageHosts
+                                ? (hostCount > 1
+                                    ? String(localized: "已配对 \(hostCount) 台主机，当前连接「\(activeHostLabel)」。点击上方可查看设备 ID、切换或添加更多电脑主机。")
+                                    : String(localized: "管理当前设备与「\(activeHostLabel)」的配对状态。点击上方可查看设备 ID、切换或添加更多电脑主机。"))
+                                : String(localized: "请先完成与电脑端网关的扫码或手动配对。"))
+                    )
                 ) {
-                    HStack {
-                        Text("配对状态")
-                        Spacer()
-                        if settings.isPaired {
-                            HStack(spacing: 4) {
-                                Image(systemName: "checkmark.circle.fill")
-                                    .foregroundColor(.green)
-                                    .font(.system(size: 14))
-                                Text(settings.isDemoMode
-                                     ? String(localized: "演示模式")
-                                     : (showHostInSettings
-                                        ? String(localized: "已配对 · \(activeHostLabel)")
-                                        : String(localized: "已配对")))
-                                    .foregroundColor(.secondary)
+                    if canManageHosts {
+                        NavigationLink {
+                            PairedHostsSettingsView(
+                                onAddGateway: {
+                                    if let onAddGateway {
+                                        onAddGateway()
+                                        dismiss()
+                                    } else {
+                                        dismiss()
+                                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                                            NotificationCenter.default.post(name: .requestAddGatewayFromSettings, object: nil)
+                                        }
+                                    }
+                                },
+                                onDismissSettings: {
+                                    dismiss()
+                                }
+                            )
+                        } label: {
+                            HStack(spacing: 8) {
+                                Text("已配对主机")
                                     .lineLimit(1)
-                                    .truncationMode(.tail)
+                                    .layoutPriority(1)
+                                Spacer(minLength: 8)
+                                HStack(spacing: 5) {
+                                    Image(systemName: "checkmark.circle.fill")
+                                        .foregroundColor(.green)
+                                        .font(.system(size: 14))
+                                    Text(activeHostLabel)
+                                        .foregroundColor(.secondary)
+                                        .lineLimit(1)
+                                        .truncationMode(.tail)
+                                    if hostCount > 1 {
+                                        Text("\(hostCount)")
+                                            .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
+                                            .foregroundColor(.secondary)
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 1.5)
+                                            .background(Color(uiColor: .tertiarySystemFill), in: Capsule())
+                                            .fixedSize()
+                                    }
+                                }
                             }
-                        } else {
-                            Text("未配对")
-                                .foregroundColor(.secondary)
                         }
-                    }
-                    
-                    if let id = settings.deviceID {
+                    } else {
                         HStack {
-                            Text("设备 ID")
+                            Text("配对状态")
                             Spacer()
-                            Text(id)
-                                .font(.system(size: 13, design: .monospaced))
-                                .foregroundColor(.secondary)
-                                .lineLimit(1)
-                                .truncationMode(.middle)
+                            if settings.isPaired {
+                                HStack(spacing: 4) {
+                                    Image(systemName: "checkmark.circle.fill")
+                                        .foregroundColor(.green)
+                                        .font(.system(size: 14))
+                                    Text("演示模式")
+                                        .foregroundColor(.secondary)
+                                        .lineLimit(1)
+                                }
+                            } else {
+                                Text("未配对")
+                                    .foregroundColor(.secondary)
+                            }
                         }
                     }
-                    
-                    Button(role: .destructive, action: {
-                        showUnpairAlert = true
-                    }) {
-                        Text(settings.isDemoMode ? String(localized: "退出演示模式") : String(localized: "解除设备配对"))
+
+                    if settings.isPaired {
+                        Button(role: .destructive, action: {
+                            showUnpairAlert = true
+                        }) {
+                            Text(settings.isDemoMode ? String(localized: "退出演示模式") : String(localized: "解除设备配对"))
+                        }
                     }
                 }
                 
@@ -224,6 +271,20 @@ public struct SettingsSheet: View {
                             )
                         }
                     )
+                    if !modelCatalog.orchestratorExecutorOptions.isEmpty {
+                        orchestratorExecutorModelPicker()
+                    }
+                    NavigationLink {
+                        GeminiApiKeySettingsView()
+                    } label: {
+                        HStack(spacing: 8) {
+                            Text("Gemini API 密钥")
+                            Spacer()
+                            Text("BYOK")
+                                .font(.caption.weight(.medium))
+                                .foregroundColor(.secondary)
+                        }
+                    }
                 }
                 
                 // MARK: - 4. 扩展与能力
@@ -677,6 +738,7 @@ public struct SettingsSheet: View {
                     }
                 }
             }
+            .searchable(text: $settingsSearchQuery, placement: .navigationBarDrawer(displayMode: .automatic), prompt: Text("搜索设置项…"))
             .navigationTitle("设置")
             .navigationBarTitleDisplayMode(.inline)
             .presentationDragIndicator(.visible)
@@ -933,7 +995,6 @@ public struct SettingsSheet: View {
         let workbenchCustomized = settings.groupConversationsByWorkspace
             || settings.showHomeStatusFilterBar
             || settings.showConversationBranchBadge
-            || settings.useFloatingOverviewHub
             || settings.useGlassAttachmentPopover
             || settings.useFloatingComposer
             || settings.managedQueueMergeEnabled
@@ -942,6 +1003,7 @@ public struct SettingsSheet: View {
             return String(localized: "自定义")
         }
         let states = [
+            settings.useFloatingOverviewHub,
             settings.showToolExecutionDetails,
             settings.showRunningTasksExpanded,
             settings.showAlwaysContextMeter,
@@ -981,7 +1043,7 @@ public struct SettingsSheet: View {
             return URL(string: "https://multigravity.app/zh-hant.html")
         case .ja:
             return URL(string: "https://multigravity.app/ja.html")
-        case .en, .tr, .vi, .ko, .ptBR, .ru, .es, .de:
+        case .en, .tr, .vi, .ko, .ptBR, .ru, .es, .de, .fr, .id, .th:
             return URL(string: "https://multigravity.app/")
         }
     }
@@ -1136,6 +1198,7 @@ private struct NetworkCandidateRowModel: Identifiable {
 }
 
 private struct NetworkDiagnosticsSettingsView: View {
+    @Environment(\.openURL) private var openURL
     @State private var settings = AppSettings.shared
     @State private var connectionManager = ConnectionManager.shared
     let linkMonitor: ConversationEventsClient?
@@ -1145,6 +1208,8 @@ private struct NetworkDiagnosticsSettingsView: View {
     @State private var isCopyingDiagnostic = false
     @State private var diagnosticHops: [DiagnosticHopResult] = []
     @State private var copiedDiagnostic = false
+    @State private var copiedFixedWebURL = false
+    @State private var fixedWebCopyTask: Task<Void, Never>?
     @State private var nowDate = Date()
 
     private static func normalizedKey(_ raw: String?) -> String? {
@@ -1438,6 +1503,85 @@ private struct NetworkDiagnosticsSettingsView: View {
                     .disabled(isReconnecting)
                 }
 
+                let fixedWebLink = AppSettings.resolveFixedWebAccessLink(
+                    primaryCloudURL: settings.primaryCloudURL,
+                    relayURL: settings.relayServerURL,
+                    customURL: settings.customServerURL,
+                    lanURL: settings.lanServerURL,
+                    activeURL: activeURL?.absoluteString,
+                    rawURL: settings.rawServerURL
+                )
+                if let fixedWebLink {
+                    Section(
+                        header: Text("网页工作台与 PWA"),
+                        footer: Text(
+                            fixedWebLink.isPermanentPortal
+                                ? String(localized: "固定专属公网入口，切换中继节点免重配；电脑浏览器打开进入桌面工作台，手机或平板浏览器打开进入 PWA。")
+                                : String(localized: "使用此地址可在电脑浏览器打开桌面工作台，或在手机或平板浏览器打开 PWA。")
+                        )
+                    ) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack(spacing: 6) {
+                                Image(systemName: "globe")
+                                    .font(.system(size: 13.5, weight: .semibold))
+                                    .foregroundColor(.indigo)
+                                Text("固定访问链接")
+                                    .font(.system(size: 15, weight: .medium))
+                            }
+                            Text(fixedWebLink.urlString)
+                                .font(.system(size: 13, design: .monospaced))
+                                .foregroundColor(.secondary)
+                                .lineLimit(2)
+                                .textSelection(.enabled)
+                        }
+                        .padding(.vertical, 2)
+
+                        HStack(spacing: 0) {
+                            Button {
+                                copyFixedWebLink(fixedWebLink.urlString)
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Spacer()
+                                    Image(systemName: copiedFixedWebURL ? "checkmark" : "doc.on.doc")
+                                        .font(.system(size: 13.5, weight: .semibold))
+                                    Text(copiedFixedWebURL ? String(localized: "已复制") : String(localized: "复制链接"))
+                                        .font(.system(size: 14.5, weight: .medium))
+                                        .lineLimit(1)
+                                        .minimumScaleFactor(0.85)
+                                    Spacer()
+                                }
+                                .foregroundColor(copiedFixedWebURL ? .green : .indigo)
+                                .padding(.vertical, 2)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.borderless)
+
+                            Divider()
+                                .frame(height: 20)
+
+                            Button {
+                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                openURL(fixedWebLink.url)
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Spacer()
+                                    Image(systemName: "safari")
+                                        .font(.system(size: 13.5, weight: .semibold))
+                                    Text("浏览器打开")
+                                        .font(.system(size: 14.5, weight: .medium))
+                                        .lineLimit(1)
+                                        .minimumScaleFactor(0.85)
+                                    Spacer()
+                                }
+                                .foregroundColor(.indigo)
+                                .padding(.vertical, 2)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.borderless)
+                        }
+                    }
+                }
+
                 let candidates = candidateRoutes(activeURL: activeURL)
                 if !candidates.isEmpty {
                     Section(
@@ -1517,17 +1661,17 @@ private struct NetworkDiagnosticsSettingsView: View {
 
                     if !diagnosticHops.isEmpty && !isRunningDiagnostic {
                         Button {
-                            copyDiagnosticReport(route: route)
+                            exportDiagnosticReport(route: route)
                         } label: {
                             HStack(spacing: 6) {
                                 if isCopyingDiagnostic {
                                     ProgressView()
                                         .controlSize(.small)
                                 } else {
-                                    Image(systemName: copiedDiagnostic ? "checkmark" : "doc.on.doc")
+                                    Image(systemName: copiedDiagnostic ? "checkmark" : "square.and.arrow.up")
                                         .font(.system(size: 13.5, weight: .medium))
                                 }
-                                Text(copiedDiagnostic ? String(localized: "已复制诊断报告") : String(localized: "复制诊断报告"))
+                                Text(copiedDiagnostic ? String(localized: "已导出诊断报告") : String(localized: "导出诊断报告 (.md)"))
                                 Spacer()
                             }
                             .foregroundColor(copiedDiagnostic ? .green : (isCopyingDiagnostic ? .secondary : .indigo))
@@ -1548,6 +1692,10 @@ private struct NetworkDiagnosticsSettingsView: View {
                 }
             }
         }
+        .onDisappear {
+            fixedWebCopyTask?.cancel()
+            fixedWebCopyTask = nil
+        }
         .task {
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
@@ -1560,6 +1708,22 @@ private struct NetworkDiagnosticsSettingsView: View {
             let stale = connectionManager.lastProbeDate.map { Date().timeIntervalSince($0) > 15 } ?? true
             if stale {
                 _ = await connectionManager.probeEndpoints()
+            }
+        }
+    }
+
+    private func copyFixedWebLink(_ urlString: String) {
+        UIPasteboard.general.string = urlString
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        fixedWebCopyTask?.cancel()
+        withAnimation(.easeInOut(duration: 0.15)) {
+            copiedFixedWebURL = true
+        }
+        fixedWebCopyTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 1_800_000_000)
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeInOut(duration: 0.2)) {
+                copiedFixedWebURL = false
             }
         }
     }
@@ -1585,18 +1749,23 @@ private struct NetworkDiagnosticsSettingsView: View {
         }
     }
 
-    private func copyDiagnosticReport(route: GatewayRouteDescriptor?) {
+    private func exportDiagnosticReport(route: GatewayRouteDescriptor?) {
         guard !isCopyingDiagnostic else { return }
         let routeSummary = route.map { "\($0.shortLabel) (\($0.hostDisplay)) · \($0.securityLabel)" } ?? ""
         isCopyingDiagnostic = true
         Task { @MainActor in
-            _ = await DiagnosticLogStore.shared.copyFieldLogsToClipboard(
+            let res = await DiagnosticLogStore.shared.exportFieldDiagnosticMarkdownFile(
                 routeSummaryOverride: routeSummary,
                 probeHops: diagnosticHops
             )
             isCopyingDiagnostic = false
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
             copiedDiagnostic = true
+            NativeSharePresenter.shareURL(
+                res.fileURL,
+                title: res.fileURL.lastPathComponent,
+                subject: "Multigravity Diagnostic Report"
+            )
             try? await Task.sleep(nanoseconds: 1_800_000_000)
             copiedDiagnostic = false
         }
@@ -1609,16 +1778,94 @@ private struct NotificationAlertsSettingsView: View {
     @State private var pushManager = PushNotificationManager.shared
     @State private var settings = AppSettings.shared
 
+    private static let presetDesktopIdleSeconds: [Int] = [30, 60, 120, 300, 600]
+
     private var stallThresholdMinutes: Int {
         let m = pushManager.alertPreferences.stallMinutes
         return m > 0 ? m : 8
+    }
+
+    private var effectiveDesktopIdleSeconds: Int {
+        let s = pushManager.alertPreferences.desktopIdleSeconds
+        return s > 0 ? s : 60
+    }
+
+    private var desktopIdleOptions: [Int] {
+        let current = effectiveDesktopIdleSeconds
+        if Self.presetDesktopIdleSeconds.contains(current) {
+            return Self.presetDesktopIdleSeconds
+        }
+        return (Self.presetDesktopIdleSeconds + [current]).sorted()
+    }
+
+    private var isDesktopMuteHostUnsupported: Bool {
+        !settings.isDemoMode && !pushManager.alertPreferences.desktopPresenceSupported
+    }
+
+    private var supportsApprovalDelayPicker: Bool {
+        settings.isDemoMode || pushManager.alertPreferences.supportsDesktopApprovalDelay
+    }
+
+    private var currentApprovalStrategySummary: String {
+        if !pushManager.alertPreferences.desktopActiveMuteApprovals {
+            return String(localized: "立即提醒")
+        }
+        let delay = pushManager.alertPreferences.desktopApprovalDelaySeconds
+        if delay <= 0 {
+            return String(localized: "始终静默")
+        }
+        return Self.approvalDelaySummaryLabel(for: delay)
+    }
+
+    fileprivate static func approvalDelaySummaryLabel(for seconds: Int) -> String {
+        switch seconds {
+        case 15: return String(localized: "15 秒后补推")
+        case 30: return String(localized: "30 秒后补推")
+        case 60: return String(localized: "1 分钟后补推")
+        case 120: return String(localized: "2 分钟后补推")
+        case 300: return String(localized: "5 分钟后补推")
+        default:
+            if seconds >= 60 && seconds % 60 == 0 {
+                let mins = seconds / 60
+                return String(localized: "\(mins) 分钟后补推")
+            }
+            return String(localized: "\(seconds) 秒后补推")
+        }
+    }
+
+    private var taskSectionFooterText: String {
+        let prefs = pushManager.alertPreferences
+        if prefs.desktopActiveMute && prefs.desktopActiveMuteApprovals {
+            if supportsApprovalDelayPicker && prefs.desktopApprovalDelaySeconds > 0 {
+                let summary = Self.approvalDelaySummaryLabel(for: prefs.desktopApprovalDelaySeconds)
+                return String(localized: "已开启在席待审批延时补推（\(summary)），Antigravity 在前台时暂缓，超时未批或离席自动补推。")
+            }
+            return String(localized: "已开启「待审批也一起静默」，人在电脑前时审批与提问也会暂停推送，锁屏或离席后自动恢复。")
+        }
+        return String(localized: "审批请求与 Agent 提问在推送开启时始终提醒，确保离席不漏批。")
+    }
+
+    private func desktopIdleLabel(for seconds: Int) -> String {
+        switch seconds {
+        case 30: return String(localized: "30 秒")
+        case 60: return String(localized: "1 分钟")
+        case 120: return String(localized: "2 分钟")
+        case 300: return String(localized: "5 分钟")
+        case 600: return String(localized: "10 分钟")
+        default:
+            if seconds >= 60 && seconds % 60 == 0 {
+                let mins = seconds / 60
+                return String(localized: "\(mins) 分钟")
+            }
+            return String(localized: "\(seconds) 秒")
+        }
     }
 
     var body: some View {
         Form {
             Section(
                 header: Text("任务与会话提醒"),
-                footer: Text("审批请求与 Agent 提问在推送开启时始终提醒，确保离席不漏批。")
+                footer: Text(taskSectionFooterText)
             ) {
                 alertToggleRow(
                     title: String(localized: "任务完成与失败"),
@@ -1669,6 +1916,74 @@ private struct NotificationAlertsSettingsView: View {
                     key: "quota_anomaly",
                     isOn: pushManager.alertPreferences.quotaAnomaly
                 )
+            }
+
+            if settings.isDemoMode || pushManager.alertPreferences.supportsDesktopActiveMute {
+                Section(
+                    header: Text(String(localized: "电脑在席静音")),
+                    footer: Text(
+                        pushManager.alertPreferencesSyncError
+                            ?? (isDesktopMuteHostUnsupported
+                                ? String(localized: "当前宿主机不支持桌面活跃检测（如无头 Linux 服务器），开启后将自动保持正常推送。")
+                                : (supportsApprovalDelayPicker
+                                    ? String(localized: "电脑未锁屏且有键鼠操作时自动静默；待审批仅在 Antigravity 位于前台时暂缓，超时未批、切离窗口或锁屏将立即补推。")
+                                    : String(localized: "电脑未锁屏且最近有键鼠操作时自动静默；锁屏或离开超时后自动恢复。")))
+                    )
+                ) {
+                    alertToggleRow(
+                        title: String(localized: "电脑活跃时静默手机推送"),
+                        subtitle: String(localized: "人在电脑前时暂停手机推送"),
+                        key: "desktop_active_mute",
+                        isOn: pushManager.alertPreferences.desktopActiveMute
+                    )
+                    .disabled(isDesktopMuteHostUnsupported && !pushManager.alertPreferences.desktopActiveMute)
+
+                    if pushManager.alertPreferences.desktopActiveMute {
+                        Picker(
+                            String(localized: "离开判定时长"),
+                            selection: Binding(
+                                get: { effectiveDesktopIdleSeconds },
+                                set: { newValue in
+                                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                    Task {
+                                        await pushManager.updateAlertPreference(key: "desktop_idle_seconds", intValue: newValue)
+                                    }
+                                }
+                            )
+                        ) {
+                            ForEach(desktopIdleOptions, id: \.self) { seconds in
+                                Text(desktopIdleLabel(for: seconds)).tag(seconds)
+                            }
+                        }
+
+                        if supportsApprovalDelayPicker {
+                            NavigationLink {
+                                DesktopApprovalStrategySettingsView()
+                            } label: {
+                                HStack(spacing: 10) {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(String(localized: "在席待审批"))
+                                        Text(String(localized: "仅 Antigravity 在前台时暂缓，切离或锁屏立即提醒"))
+                                            .font(.caption)
+                                            .foregroundColor(.secondary)
+                                    }
+                                    Spacer(minLength: 8)
+                                    Text(currentApprovalStrategySummary)
+                                        .font(.subheadline)
+                                        .foregroundColor(.secondary)
+                                        .fixedSize(horizontal: true, vertical: false)
+                                }
+                            }
+                        } else {
+                            alertToggleRow(
+                                title: String(localized: "待审批也一起静默"),
+                                subtitle: String(localized: "开启后全部静默；关闭则仍会推送待审批提醒"),
+                                key: "desktop_active_mute_approvals",
+                                isOn: pushManager.alertPreferences.desktopActiveMuteApprovals
+                            )
+                        }
+                    }
+                }
             }
 
             Section(
@@ -1729,6 +2044,165 @@ private struct NotificationAlertsSettingsView: View {
                     .foregroundColor(.secondary)
             }
         }
+    }
+}
+
+private struct DesktopApprovalStrategySettingsView: View {
+    @State private var pushManager = PushNotificationManager.shared
+
+    private struct StrategyOption: Identifiable {
+        let id: String
+        let muteApprovals: Bool
+        let delaySeconds: Int?
+        let title: String
+        let subtitle: String
+        let isRecommended: Bool
+    }
+
+    private static let presetDelaySeconds: [Int] = [15, 30, 60, 120, 300]
+
+    private var options: [StrategyOption] {
+        var list: [StrategyOption] = [
+            StrategyOption(
+                id: "immediate",
+                muteApprovals: false,
+                delaySeconds: nil,
+                title: String(localized: "立即提醒"),
+                subtitle: String(localized: "在电脑前也照常实时推送审批与提问，零延迟"),
+                isRecommended: false
+            ),
+            StrategyOption(
+                id: "delay_15",
+                muteApprovals: true,
+                delaySeconds: 15,
+                title: String(localized: "15 秒后补推"),
+                subtitle: String(localized: "适合盯着屏幕快速确认，15 秒未点即通知手机"),
+                isRecommended: false
+            ),
+            StrategyOption(
+                id: "delay_30",
+                muteApprovals: true,
+                delaySeconds: 30,
+                title: String(localized: "30 秒后补推"),
+                subtitle: String(localized: "足够读完命令并点击允许，漏看半分钟内兜底提醒"),
+                isRecommended: true
+            ),
+            StrategyOption(
+                id: "delay_60",
+                muteApprovals: true,
+                delaySeconds: 60,
+                title: String(localized: "1 分钟后补推"),
+                subtitle: String(localized: "适合细看代码改动或审阅长命令后再审批"),
+                isRecommended: false
+            ),
+            StrategyOption(
+                id: "delay_120",
+                muteApprovals: true,
+                delaySeconds: 120,
+                title: String(localized: "2 分钟后补推"),
+                subtitle: String(localized: "允许短暂切去查资料，减少短时中断"),
+                isRecommended: false
+            ),
+            StrategyOption(
+                id: "delay_300",
+                muteApprovals: true,
+                delaySeconds: 300,
+                title: String(localized: "5 分钟后补推"),
+                subtitle: String(localized: "深度专注模式，仅在长时间未处理时兜底提醒"),
+                isRecommended: false
+            ),
+        ]
+        let curDelay = pushManager.alertPreferences.desktopApprovalDelaySeconds
+        if pushManager.alertPreferences.desktopActiveMuteApprovals,
+           curDelay > 0,
+           !Self.presetDelaySeconds.contains(curDelay) {
+            list.append(
+                StrategyOption(
+                    id: "delay_custom_\(curDelay)",
+                    muteApprovals: true,
+                    delaySeconds: curDelay,
+                    title: NotificationAlertsSettingsView.approvalDelaySummaryLabel(for: curDelay),
+                    subtitle: String(localized: "来自宿主机自定义配置的延时补推间隔"),
+                    isRecommended: false
+                )
+            )
+        }
+        list.append(
+            StrategyOption(
+                id: "always_mute",
+                muteApprovals: true,
+                delaySeconds: 0,
+                title: String(localized: "始终静默（不补推）"),
+                subtitle: String(localized: "在席期间不补推审批，仅锁屏或离席后恢复提醒"),
+                isRecommended: false
+            )
+        )
+        return list
+    }
+
+    private func isSelected(_ opt: StrategyOption) -> Bool {
+        if !opt.muteApprovals {
+            return !pushManager.alertPreferences.desktopActiveMuteApprovals
+        }
+        guard pushManager.alertPreferences.desktopActiveMuteApprovals,
+              let targetDelay = opt.delaySeconds else {
+            return false
+        }
+        return pushManager.alertPreferences.desktopApprovalDelaySeconds == targetDelay
+    }
+
+    var body: some View {
+        Form {
+            Section(
+                header: Text(String(localized: "延时补推间隔")),
+                footer: Text(
+                    pushManager.alertPreferencesSyncError
+                        ?? String(localized: "仅在 Antigravity 位于桌面最前台时暂缓推送；若在电脑端完成审批则静默取消，若切离窗口、锁屏或离开电脑则立即补推，绝不漏批。")
+                )
+            ) {
+                ForEach(options) { opt in
+                    Button {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        Task {
+                            await pushManager.updateDesktopApprovalStrategy(
+                                muteApprovals: opt.muteApprovals,
+                                delaySeconds: opt.delaySeconds
+                            )
+                        }
+                    } label: {
+                        HStack(spacing: 12) {
+                            VStack(alignment: .leading, spacing: 3) {
+                                HStack(spacing: 6) {
+                                    Text(opt.title)
+                                        .foregroundColor(.primary)
+                                    if opt.isRecommended {
+                                        Text(String(localized: "推荐"))
+                                            .font(.caption2.weight(.medium))
+                                            .foregroundColor(.indigo)
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 2)
+                                            .background(Color.indigo.opacity(0.12))
+                                            .clipShape(Capsule())
+                                    }
+                                }
+                                Text(opt.subtitle)
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                            }
+                            Spacer(minLength: 8)
+                            if isSelected(opt) {
+                                Image(systemName: "checkmark")
+                                    .font(.body.weight(.semibold))
+                                    .foregroundColor(.indigo)
+                            }
+                        }
+                        .padding(.vertical, 2)
+                    }
+                }
+            }
+        }
+        .navigationTitle(String(localized: "在席待审批"))
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
 
@@ -2018,7 +2492,6 @@ private struct InterfaceDisplaySettingsView: View {
             settings.groupConversationsByWorkspace,
             settings.showHomeStatusFilterBar,
             settings.showConversationBranchBadge,
-            settings.useFloatingOverviewHub,
             settings.useGlassAttachmentPopover,
             settings.useFloatingComposer
         ]
@@ -2062,7 +2535,7 @@ private struct InterfaceDisplaySettingsView: View {
     var body: some View {
         Form {
             Section(
-                footer: Text("默认关闭以保持极简移动端布局；点进开启后可一键启用或按需勾选工作区折叠分组、状态筛选、分支标签、概览浮层、气泡附件菜单与底部悬浮输入框。")
+                footer: Text("默认关闭以保持极简移动端布局；点进开启后可一键启用或按需勾选工作区折叠分组、状态筛选、分支标签、气泡附件菜单与底部悬浮输入框。")
             ) {
                 NavigationLink {
                     WorkbenchModeSettingsView()
@@ -2082,6 +2555,12 @@ private struct InterfaceDisplaySettingsView: View {
             }
 
             Section("对话界面") {
+                settingsDisplayToggle(
+                    title: "右上角「概览」浮层",
+                    subtitle: "将运行中任务、子代理与工具收纳至右上角「概览」浮层，释放底部正文阅读空间",
+                    isOn: $settings.useFloatingOverviewHub
+                )
+
                 if !settings.useFloatingOverviewHub {
                     settingsDisplayToggle(
                         title: "底部任务辅助栏",
@@ -2168,7 +2647,6 @@ private struct WorkbenchModeSettingsView: View {
                 settings.groupConversationsByWorkspace
                     || settings.showHomeStatusFilterBar
                     || settings.showConversationBranchBadge
-                    || settings.useFloatingOverviewHub
                     || settings.useGlassAttachmentPopover
                     || settings.useFloatingComposer
             },
@@ -2178,7 +2656,6 @@ private struct WorkbenchModeSettingsView: View {
                     settings.groupConversationsByWorkspace = enabled
                     settings.showHomeStatusFilterBar = enabled
                     settings.showConversationBranchBadge = enabled
-                    settings.useFloatingOverviewHub = enabled
                     settings.useGlassAttachmentPopover = enabled
                     if !enabled {
                         settings.useFloatingComposer = false
@@ -2197,11 +2674,19 @@ private struct WorkbenchModeSettingsView: View {
             }
 
             Section("首页列表") {
-                settingsDisplayToggle(
-                    title: "工作区折叠分组与抽屉",
-                    subtitle: "按工作区折叠分组，启用顶部工具胶囊、左侧工作区抽屉与长按拖动排序",
-                    isOn: $settings.groupConversationsByWorkspace
-                )
+                VStack(alignment: .leading, spacing: 4) {
+                    Picker(String(localized: "分组依据"), selection: $settings.conversationGroupBy) {
+                        ForEach(AppSettings.ConversationGroupBy.allCases) { mode in
+                            Label(mode.displayName, systemImage: mode.iconName)
+                                .tag(mode)
+                        }
+                    }
+                    Text(String(localized: "选择「项目 / Repo / 环境 / 状态」时自动启用折叠分组、顶部工具胶囊与左侧快速定位抽屉"))
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.vertical, 2)
                 settingsDisplayToggle(
                     title: "状态快捷筛选条",
                     subtitle: "在首页顶部显示全部、运行中、待处理、异常与已完成快捷筛选胶囊",
@@ -2215,11 +2700,6 @@ private struct WorkbenchModeSettingsView: View {
             }
 
             Section("对话界面") {
-                settingsDisplayToggle(
-                    title: "右上角「概览」浮层",
-                    subtitle: "将运行中任务、子代理与工具收纳至右上角「概览」浮层，释放底部正文阅读空间",
-                    isOn: $settings.useFloatingOverviewHub
-                )
                 settingsDisplayToggle(
                     title: "轻量气泡附件菜单",
                     subtitle: "点 + 弹出轻巧玻璃气泡菜单，通过系统选择器选图，无需完整相册权限",
@@ -2494,13 +2974,21 @@ private struct StableModelMenuButton: UIViewRepresentable {
 
 extension SettingsSheet {
     fileprivate var favoriteModelFooter: String {
+        let base: String
         if modelCatalog.catalog == nil {
             if modelCatalog.isLoading { return String(localized: "正在读取可用模型...") }
             if modelCatalog.loadFailed {
-                return String(localized: "暂时无法读取实时模型列表，可先从内置列表中选择模型；新会话默认使用首选模型，已有会话自动同步电脑端最新模型；短按模型胶囊切换首选与次选，长按可任选模型。")
+                base = String(localized: "暂时无法读取实时模型列表，可先从内置列表中选择模型；新会话默认使用首选模型，已有会话自动同步电脑端最新模型；短按模型胶囊切换首选与次选，长按可任选模型。")
+            } else {
+                base = String(localized: "新会话默认使用首选模型，已有会话自动同步电脑端最新模型；短按模型胶囊切换首选与次选，长按可任选模型。")
             }
+        } else {
+            base = String(localized: "新会话默认使用首选模型，已有会话自动同步电脑端最新模型；短按模型胶囊切换首选与次选，长按可任选模型。")
         }
-        return String(localized: "新会话默认使用首选模型，已有会话自动同步电脑端最新模型；短按模型胶囊切换首选与次选，长按可任选模型。")
+        if !modelCatalog.orchestratorExecutorOptions.isEmpty {
+            return base + "\n" + String(localized: "编排执行模型与电脑端 Antigravity 全局同步，若与当前编排模型相同将自动顺延。")
+        }
+        return base
     }
 
     private func providerSectionTitle(_ key: String) -> String {
@@ -2568,6 +3056,82 @@ extension SettingsSheet {
                 } else {
                     selection.wrappedValue = chosenID
                 }
+            }
+        )
+        .equatable()
+    }
+
+    @ViewBuilder
+    fileprivate func orchestratorExecutorModelPicker() -> some View {
+        let options = modelCatalog.orchestratorExecutorOptions
+        let selectedID = modelCatalog.orchestratorExecutorModel
+        let autoLabel = String(localized: "自动（默认）")
+        let selectedDisplayLabel: String = {
+            if selectedID.isEmpty {
+                return autoLabel
+            }
+            if let opt = options.first(where: { $0.id == selectedID }) {
+                return ModelDefaultsLogic.formatPickerLabel(name: opt.name, tag: opt.tag)
+            }
+            return modelCatalog.resolvedDisplayName(forID: selectedID)
+        }()
+        let missingSelectedLabel: String? = (selectedID.isEmpty || options.contains(where: { $0.id == selectedID }))
+            ? nil
+            : modelCatalog.resolvedDisplayName(forID: selectedID)
+
+        let groupedSections: [FavoriteModelMenuSection] = {
+            var res: [FavoriteModelMenuSection] = [
+                FavoriteModelMenuSection(
+                    id: "auto",
+                    title: "",
+                    items: [FavoriteModelMenuItem(id: "", label: autoLabel)]
+                )
+            ]
+            var bucketOrder: [String] = []
+            var buckets: [String: [ModelOption]] = [:]
+            for opt in options {
+                let kind = ModelDefaultsLogic.providerKind(forID: opt.id).rawValue
+                let key = (opt.provider.isEmpty ? kind : opt.provider.lowercased())
+                let groupKey = (key == "gemini" || key == "claude") ? key : "other"
+                if buckets[groupKey] == nil {
+                    bucketOrder.append(groupKey)
+                    buckets[groupKey] = []
+                }
+                buckets[groupKey]?.append(opt)
+            }
+            for key in bucketOrder {
+                guard let items = buckets[key], !items.isEmpty else { continue }
+                res.append(
+                    FavoriteModelMenuSection(
+                        id: key,
+                        title: providerSectionTitle(key),
+                        items: items.map { opt in
+                            FavoriteModelMenuItem(
+                                id: opt.id,
+                                label: ModelDefaultsLogic.formatPickerLabel(name: opt.name, tag: opt.tag)
+                            )
+                        }
+                    )
+                )
+            }
+            return res
+        }()
+
+        let snapshot = FavoriteModelMenuSnapshot(
+            selectedID: selectedID,
+            missingSelectedLabel: missingSelectedLabel,
+            sections: groupedSections
+        )
+
+        FavoriteModelPickerRow(
+            title: String(localized: "编排执行模型"),
+            subtitle: nil,
+            selectedDisplayLabel: selectedDisplayLabel,
+            snapshot: snapshot,
+            isDisabled: options.isEmpty,
+            onMenuWillDisplay: nil,
+            onSelect: { chosenID in
+                modelCatalog.saveOrchestratorExecutorModel(chosenID, baseURL: settings.serverURL)
             }
         )
         .equatable()
@@ -2691,16 +3255,9 @@ private struct AgentPermissionSettingsView: View {
         [
             PresetOption(
                 id: "strict",
-                title: String(localized: "严格审批"),
-                subtitle: String(localized: "命令与文件修改前均需确认"),
+                title: String(localized: "请求审批 (沙箱)"),
+                subtitle: String(localized: "沙箱内自动运行命令，敏感操作前询问"),
                 icon: "lock.shield",
-                tint: .secondary
-            ),
-            PresetOption(
-                id: "default",
-                title: String(localized: "默认沙箱"),
-                subtitle: String(localized: "安全命令自动执行，其余需确认"),
-                icon: "shield.lefthalf.filled",
                 tint: .teal
             ),
             PresetOption(
@@ -2727,7 +3284,8 @@ private struct AgentPermissionSettingsView: View {
                 footer: Text("同步作用于电脑端所有未单独覆盖权限的会话。进入单个对话后，长按右上角工具按钮可按需单独调整该对话权限。")
             ) {
                 ForEach(presetOptions) { opt in
-                    let isSelected = confirmedPermissionPreset == opt.id
+                    let normalizedConfirmed = (confirmedPermissionPreset == "default" || confirmedPermissionPreset == "sandbox") ? "strict" : confirmedPermissionPreset
+                    let isSelected = normalizedConfirmed == opt.id
                     Button {
                         guard !isSelected else { return }
                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
@@ -2792,6 +3350,618 @@ private struct AgentPermissionSettingsView: View {
             }
         } message: {
             Text("开启后 Agent 将关闭终端沙箱并自动执行命令与工作区外写入（同步作用于桌面端全部会话）。日常离席推荐改用「智能自动 (沙箱)」。")
+        }
+    }
+}
+
+// MARK: - 已配对主机二级管理页
+
+private struct PairedHostsSettingsView: View {
+    @State private var store = GatewayProfileStore.shared
+    @State private var settings = AppSettings.shared
+    let onAddGateway: () -> Void
+    let onDismissSettings: () -> Void
+
+    @State private var gatewayToRename: GatewayProfile? = nil
+    @State private var gatewayRenameText: String = ""
+    @State private var showRenameAlert: Bool = false
+    @State private var gatewayToRemove: GatewayProfile? = nil
+    @State private var showRemoveAlert: Bool = false
+    @State private var copiedToastText: String? = nil
+    @State private var toastTask: Task<Void, Never>? = nil
+
+    private var cameraRestricted: Bool {
+        AVCaptureDevice.authorizationStatus(for: .video) == .restricted
+    }
+
+    var body: some View {
+        let profiles = store.profiles
+        let isMulti = profiles.count > 1
+
+        Form {
+            Section(
+                header: Text(isMulti ? String(localized: "已配对主机（\(profiles.count)）") : String(localized: "已配对主机")),
+                footer: Text(
+                    isMulti
+                        ? String(localized: "轻点主机即可切换当前连接；点击右侧「⋯」可重命名、复制设备 ID 或移除该主机。")
+                        : String(localized: "当前已连接此电脑。点击右侧「⋯」可重命名主机或复制设备 ID。")
+                )
+            ) {
+                if profiles.isEmpty && settings.isPaired {
+                    legacySingleHostRow
+                } else {
+                    ForEach(profiles) { profile in
+                        hostRow(profile: profile)
+                    }
+                }
+            }
+
+            Section(
+                footer: Text(
+                    isMulti
+                        ? String(localized: "绑定多台主机后，在首页长按或左右轻扫顶部标题也可快速切换主机。")
+                        : String(localized: "一台手机可同时配对多台电脑。添加第 2 台主机后，在首页长按或左右轻扫顶部标题即可快速切换。")
+                )
+            ) {
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    onAddGateway()
+                } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: "plus.circle.fill")
+                            .font(.system(size: 18, weight: .semibold))
+                            .foregroundColor(.indigo)
+                        Text("添加新主机")
+                            .font(.system(size: 16, weight: .medium))
+                            .foregroundColor(.indigo)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                            .layoutPriority(1)
+                        Spacer(minLength: 8)
+                        Text(cameraRestricted ? String(localized: "链接配对") : String(localized: "扫码或链接配对"))
+                            .font(.system(size: 13))
+                            .foregroundColor(.secondary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                    }
+                    .padding(.vertical, 2)
+                    .contentShape(Rectangle())
+                }
+            }
+
+            if isMulti {
+                Section(
+                    header: Text("首页显示"),
+                    footer: Text("开启后，首页顶部大标题将直接显示当前活跃主机名称；仅保留 1 台主机时自动恢复为 Multigravity。")
+                ) {
+                    Toggle("首页大标题显示当前主机名", isOn: $settings.showActiveHostAsHomeTitle)
+                        .onChange(of: settings.showActiveHostAsHomeTitle) { _, _ in
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        }
+                }
+            }
+        }
+        .navigationTitle("已配对主机")
+        .navigationBarTitleDisplayMode(.inline)
+        .overlay(alignment: .bottom) {
+            if let toast = copiedToastText {
+                HStack(spacing: 6) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundColor(.green)
+                    Text(toast)
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundColor(.primary)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .background(.ultraThinMaterial, in: Capsule())
+                .overlay(
+                    Capsule()
+                        .stroke(Color.primary.opacity(0.1), lineWidth: 0.75)
+                )
+                .shadow(color: Color.black.opacity(0.12), radius: 10, x: 0, y: 4)
+                .padding(.bottom, 22)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .animation(.spring(response: 0.28, dampingFraction: 0.85), value: copiedToastText)
+        .onAppear {
+            if store.profiles.count > 1 {
+                store.refreshInactiveSummaries(force: false, minInterval: 20.0)
+            }
+        }
+        .onDisappear {
+            toastTask?.cancel()
+            toastTask = nil
+        }
+        .alert("重命名主机", isPresented: $showRenameAlert) {
+            TextField("输入主机名称", text: $gatewayRenameText)
+            Button("取消", role: .cancel) {
+                gatewayToRename = nil
+            }
+            Button("保存") {
+                if let target = gatewayToRename {
+                    store.renameProfile(id: target.id, newName: gatewayRenameText)
+                }
+                gatewayToRename = nil
+            }
+        }
+        .alert("移除主机", isPresented: $showRemoveAlert) {
+            Button("取消", role: .cancel) {
+                gatewayToRemove = nil
+            }
+            Button("移除", role: .destructive) {
+                if let target = gatewayToRemove {
+                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                    if target.id == store.activeProfileId {
+                        let hasRemaining = settings.unpairActiveProfile()
+                        if !hasRemaining {
+                            CacheManager.shared.clearCache()
+                            DocumentCacheManager.shared.clearCache()
+                            NotificationCenter.default.post(
+                                name: .deviceTokenRevoked,
+                                object: nil,
+                                userInfo: ["epoch": GatewayRuntimeState.shared.epoch]
+                            )
+                            onDismissSettings()
+                        }
+                    } else {
+                        store.removeProfile(id: target.id)
+                    }
+                }
+                gatewayToRemove = nil
+            }
+        } message: {
+            if let target = gatewayToRemove {
+                Text(String(localized: "确定移除「\(target.resolvedDisplayName)」吗？将通知该网关解绑此设备并清除该主机的本地缓存。"))
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func hostRow(profile: GatewayProfile) -> some View {
+        let isActive = store.activeProfileId == profile.id
+        let summary = store.summaries[profile.id]
+        let devId = resolvedDeviceId(for: profile, isActive: isActive)
+        let subtitle = hostSubtitle(for: profile)
+
+        HStack(spacing: 10) {
+            Button {
+                guard !isActive else { return }
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                let switched = GatewaySwitcher.shared.switchTo(profileId: profile.id, showToast: true)
+                if switched {
+                    onDismissSettings()
+                }
+            } label: {
+                HStack(spacing: 12) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(isActive ? Color.indigo.opacity(0.16) : Color.primary.opacity(0.06))
+                            .frame(width: 34, height: 34)
+                        Image(systemName: profile.platformIconName)
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundColor(isActive ? .indigo : .secondary)
+                    }
+
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(spacing: 5) {
+                            Text(profile.resolvedDisplayName)
+                                .font(.system(size: 15.5, weight: isActive ? .semibold : .medium))
+                                .foregroundColor(.primary)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                            if isActive {
+                                Image(systemName: "checkmark")
+                                    .font(.system(size: 11, weight: .bold))
+                                    .foregroundColor(.indigo)
+                            }
+                        }
+                        if !subtitle.isEmpty {
+                            Text(subtitle)
+                                .font(.system(size: 12))
+                                .foregroundColor(.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                        }
+                        if let devId, !devId.isEmpty {
+                            Text("\(String(localized: "设备 ID")): \(abbreviatedDeviceId(devId))")
+                                .font(.system(size: 11.5, design: .monospaced))
+                                .foregroundColor(.secondary.opacity(0.85))
+                                .lineLimit(1)
+                        }
+                    }
+
+                    Spacer(minLength: 4)
+
+                    if isActive {
+                        Text("当前")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundColor(.green)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2.5)
+                            .background(Capsule().fill(Color.green.opacity(0.14)))
+                            .fixedSize()
+                    } else {
+                        inactiveStatusView(summary: summary)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            Image(systemName: "ellipsis")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundColor(.secondary)
+                .frame(width: 28, height: 32)
+                .accessibilityHidden(true)
+                .overlay {
+                    Menu {
+                        Button {
+                            gatewayToRename = profile
+                            gatewayRenameText = profile.resolvedDisplayName
+                            showRenameAlert = true
+                        } label: {
+                            Label(String(localized: "重命名主机"), systemImage: "pencil")
+                        }
+
+                        if let devId, !devId.isEmpty {
+                            Button {
+                                copyDeviceId(devId)
+                            } label: {
+                                Label(String(localized: "复制设备 ID"), systemImage: "doc.on.doc")
+                            }
+                        }
+
+                        Divider()
+
+                        Button(role: .destructive) {
+                            gatewayToRemove = profile
+                            showRemoveAlert = true
+                        } label: {
+                            Label(String(localized: "移除此主机"), systemImage: "trash")
+                        }
+                    } label: {
+                        Color.primary.opacity(0.001)
+                            .frame(width: 28, height: 32)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .frame(width: 28, height: 32)
+                    .accessibilityLabel(String(localized: "更多操作"))
+                }
+                .frame(width: 28, height: 32)
+                .fixedSize()
+                .layoutPriority(1)
+        }
+        .padding(.vertical, 3)
+    }
+
+    @ViewBuilder
+    private var legacySingleHostRow: some View {
+        let devId = settings.deviceID
+        HStack(spacing: 12) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(Color.indigo.opacity(0.16))
+                    .frame(width: 34, height: 34)
+                Image(systemName: "desktopcomputer")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundColor(.indigo)
+            }
+            VStack(alignment: .leading, spacing: 3) {
+                Text(settings.gatewayPlatformDisplayName)
+                    .font(.system(size: 15.5, weight: .semibold))
+                    .foregroundColor(.primary)
+                if let devId, !devId.isEmpty {
+                    Text("\(String(localized: "设备 ID")): \(abbreviatedDeviceId(devId))")
+                        .font(.system(size: 11.5, design: .monospaced))
+                        .foregroundColor(.secondary.opacity(0.85))
+                        .lineLimit(1)
+                }
+            }
+            Spacer()
+            if let devId, !devId.isEmpty {
+                Button {
+                    copyDeviceId(devId)
+                } label: {
+                    Image(systemName: "doc.on.doc")
+                        .font(.system(size: 13))
+                        .foregroundColor(.secondary)
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel(String(localized: "复制设备 ID"))
+            }
+        }
+        .padding(.vertical, 3)
+    }
+
+    @ViewBuilder
+    private func inactiveStatusView(summary: GatewaySummarySnapshot?) -> some View {
+        if let summary {
+            if !summary.isReachable {
+                Text("离线")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundColor(.secondary)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(Capsule().fill(Color.primary.opacity(0.06)))
+                    .fixedSize()
+            } else if summary.isRefreshing && summary.updatedAt == .distantPast {
+                ProgressView()
+                    .controlSize(.mini)
+                    .tint(.secondary)
+            } else if summary.actionCount > 0 {
+                Text(String(localized: "\(summary.actionCount) 待确认"))
+                    .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                    .foregroundColor(.orange)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2.5)
+                    .background(Capsule().fill(Color.orange.opacity(0.14)))
+                    .fixedSize()
+            } else if summary.runningCount > 0 {
+                Text(String(localized: "\(summary.runningCount) 工作中"))
+                    .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                    .foregroundColor(.blue)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2.5)
+                    .background(Capsule().fill(Color.blue.opacity(0.14)))
+                    .fixedSize()
+            } else if summary.unreadCount > 0 {
+                Text(String(localized: "\(summary.unreadCount) 未读"))
+                    .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                    .foregroundColor(.indigo)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2.5)
+                    .background(Capsule().fill(Color.indigo.opacity(0.14)))
+                    .fixedSize()
+            } else if summary.updatedAt != .distantPast {
+                Text("空闲")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundColor(.secondary)
+                    .fixedSize()
+            }
+        }
+    }
+
+    private func resolvedDeviceId(for profile: GatewayProfile, isActive: Bool) -> String? {
+        if let id = KeychainHelper.shared.read(key: .deviceID, profileId: profile.id), !id.isEmpty {
+            return id
+        }
+        return isActive ? settings.deviceID : nil
+    }
+
+    private func abbreviatedDeviceId(_ raw: String) -> String {
+        guard raw.count > 18 else { return raw }
+        return "\(raw.prefix(10))...\(raw.suffix(4))"
+    }
+
+    private func hostSubtitle(for profile: GatewayProfile) -> String {
+        let platformLabel: String = {
+            switch profile.platform?.lowercased() {
+            case "darwin", "macos", "mac": return "macOS"
+            case "windows", "win": return "Windows"
+            case "linux": return "Linux"
+            default: return ""
+            }
+        }()
+        let hostText: String = {
+            let candidates = [
+                profile.lanServerURL,
+                profile.customServerURL,
+                profile.activeServerURL,
+                profile.primaryCloudURL,
+                profile.rawServerURL
+            ]
+            for raw in candidates {
+                guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      !trimmed.isEmpty,
+                      let url = AppSettings.normalize(raw: trimmed),
+                      let host = url.host,
+                      !host.isEmpty else {
+                    continue
+                }
+                return host
+            }
+            return ""
+        }()
+        if !platformLabel.isEmpty && !hostText.isEmpty {
+            return "\(platformLabel) · \(hostText)"
+        }
+        return !platformLabel.isEmpty ? platformLabel : hostText
+    }
+
+    private func copyDeviceId(_ id: String) {
+        UIPasteboard.general.string = id
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        toastTask?.cancel()
+        copiedToastText = String(localized: "已复制设备 ID")
+        toastTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 1_800_000_000)
+            guard !Task.isCancelled else { return }
+            copiedToastText = nil
+        }
+    }
+}
+
+extension SettingsSheet {
+    @ViewBuilder
+    fileprivate var settingsSearchResultsSection: some View {
+        let q = settingsSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let entries: [(id: String, title: String, keywords: String)] = [
+            ("perm", String(localized: "Agent 权限模式"), "permission preset request review auto turbo 权限 审批 沙箱"),
+            ("apikey", String(localized: "Gemini API 密钥"), "gemini api key byok 密钥 个人 key"),
+            ("mcp", String(localized: "MCP 工具与技能看板"), "mcp skills plugins automations 技能 插件 定时任务"),
+            ("ai", String(localized: "AI 辅助与生命周期 Hooks"), "ai assist translate hooks 翻译 钩子 回灌"),
+        ].filter { entry in
+            entry.title.lowercased().contains(q) || entry.keywords.lowercased().contains(q)
+        }
+        Section(header: Text("搜索结果")) {
+            if entries.isEmpty {
+                Text("未找到匹配的快捷设置项")
+                    .font(.subheadline)
+                    .foregroundColor(.secondary)
+            } else {
+                ForEach(entries, id: \.id) { item in
+                    switch item.id {
+                    case "perm":
+                        NavigationLink(item.title) {
+                            AgentPermissionSettingsView(
+                                confirmedPermissionPreset: $confirmedPermissionPreset,
+                                onApplyPreset: { applyPermissionPreset($0) }
+                            )
+                        }
+                    case "apikey":
+                        NavigationLink(item.title) {
+                            GeminiApiKeySettingsView()
+                        }
+                    case "mcp":
+                        Button(item.title) { showMcpSkillsSheet = true }
+                            .foregroundColor(.primary)
+                    default:
+                        NavigationLink(item.title) {
+                            AIAssistSettingsView()
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private struct GeminiApiKeySettingsView: View {
+    @State private var settings = AppSettings.shared
+    @State private var status: GeminiApiKeyStatusResponse? = nil
+    @State private var apiKeyInput: String = ""
+    @State private var isLoading: Bool = false
+    @State private var isSaving: Bool = false
+    @State private var feedbackText: String? = nil
+    @State private var errorText: String? = nil
+
+    private var gatewayURL: URL? { settings.gatewayURL ?? settings.serverURL }
+
+    var body: some View {
+        Form {
+            Section(
+                header: Text("个人 Gemini API 密钥"),
+                footer: Text("个人账号可将本机对话与提交信息路由至 Gemini Developer API，保存后需重启 Antigravity 生效；密钥直传本机服务，网关不落盘。")
+            ) {
+                HStack {
+                    Text("当前状态")
+                    Spacer()
+                    if isLoading {
+                        ProgressView().controlSize(.small)
+                    } else if let st = status {
+                        if st.unsupported == true || st.supported == false {
+                            Text("当前版本不支持")
+                                .foregroundColor(.secondary)
+                        } else if st.isConfigured {
+                            Text(st.maskedKey?.isEmpty == false ? "\(String(localized: "已配置")) (\(st.maskedKey!))" : String(localized: "已配置"))
+                                .foregroundColor(.teal)
+                        } else {
+                            Text("未配置")
+                                .foregroundColor(.secondary)
+                        }
+                    } else {
+                        Text("未检测")
+                            .foregroundColor(.secondary)
+                    }
+                }
+
+                SecureField("粘贴个人 Gemini API Key", text: $apiKeyInput)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+
+                Button {
+                    let val = apiKeyInput.trimmingCharacters(in: .whitespacesAndNewlines)
+                    Task { await submitKey(val) }
+                } label: {
+                    HStack {
+                        Spacer()
+                        if isSaving {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Text("保存密钥")
+                                .fontWeight(.semibold)
+                        }
+                        Spacer()
+                    }
+                }
+                .disabled(isSaving || apiKeyInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || status?.unsupported == true)
+
+                if status?.isConfigured == true {
+                    Button(role: .destructive) {
+                        Task { await submitKey("") }
+                    } label: {
+                        HStack {
+                            Spacer()
+                            Text("清除已保存密钥")
+                            Spacer()
+                        }
+                    }
+                    .disabled(isSaving)
+                }
+            }
+
+            if let feedbackText {
+                Section {
+                    Text(feedbackText)
+                        .font(.caption)
+                        .foregroundColor(.teal)
+                }
+            }
+            if let errorText {
+                Section {
+                    Text(errorText)
+                        .font(.caption)
+                        .foregroundColor(.orange)
+                }
+            }
+        }
+        .navigationTitle("Gemini API 密钥")
+        .navigationBarTitleDisplayMode(.inline)
+        .task { await loadStatus() }
+    }
+
+    @MainActor
+    private func loadStatus() async {
+        guard let gw = gatewayURL else { return }
+        isLoading = true
+        defer { isLoading = false }
+        do {
+            status = try await APIClient.shared.fetchGeminiApiKeyStatus(baseURL: gw)
+            errorText = nil
+        } catch {
+            errorText = error.localizedDescription
+        }
+    }
+
+    @MainActor
+    private func submitKey(_ value: String) async {
+        guard let gw = gatewayURL else { return }
+        isSaving = true
+        errorText = nil
+        feedbackText = nil
+        defer { isSaving = false }
+        do {
+            let res = try await APIClient.shared.setGeminiApiKey(value, baseURL: gw)
+            if res.unsupported == true {
+                errorText = String(localized: "当前 Antigravity 版本不支持自带 Gemini API Key")
+                return
+            }
+            apiKeyInput = ""
+            if let updated = res.status {
+                status = updated
+            } else {
+                await loadStatus()
+            }
+            feedbackText = value.isEmpty
+                ? String(localized: "已清除 Gemini API 密钥")
+                : String(localized: "已保存 Gemini API 密钥，请重启 Antigravity 生效")
+        } catch {
+            errorText = error.localizedDescription
         }
     }
 }

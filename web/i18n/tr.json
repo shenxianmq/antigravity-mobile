@@ -278,7 +278,7 @@
     "不支持 16kHz PCM 音频格式": "16kHz PCM ses formatı desteklenmiyor",
     "丢弃失败": "Değişiklikler atılamadı",
     "丢弃改动": "Değişiklikleri At",
-    "两个常用模型均可在全部可用模型与全部思考强度中任选。进入新会话首选常用模型 1；单击输入框上方模型胶囊在两个常用模型间快速切换，长按可从全部模型中单独选择。": "Her iki favori model de tüm kullanılabilir modeller ve akıl yürütme düzeyleri arasından seçilebilir. Yeni sohbetlerde Favori Model 1 kullanılır; ikisi arasında hızlı geçiş için model kapsülüne dokunun veya herhangi bir modeli seçmek için basılı tutun.",
+    "两个常用模型均可在全部可用模型与全部思考强度中任选。进入新会话首选常用模型 1；单击输入框上方模型胶囊在两个常用模型间快速切换，长按可从全部模型中单独选择。": "Her iki favori model de tüm kullanılabilir modeller ve akıl yürütme düzeyleri arasından seçilebilir. Yeni sohbetlerde Favori Model 1 kullanılır; ikisi arasında hızlı geçiş için model düğmesine dokunun veya herhangi bir modeli seçmek için basılı tutun.",
     "严格审批": "Sıkı Onay",
     "个任务正在执行": "görev çalışıyor",
     "个后台任务运行中": "arka plan görevi çalışıyor",
@@ -501,9 +501,9 @@
     "协作消息": "Mesajlar",
     "协同指挥 / 用户反馈": "Komut / Geri Bildirim",
     "单击打开 Workflow 模板，长按上滑快捷输入": "Workflow şablonları için dokunun, hızlı ekleme için basılı tutup kaydırın",
-    "单击胶囊快速切换": "Geçiş için kapsüle dokunun",
-    "占用 &lt; 70% 时隐藏顶栏胶囊，≥ 70% 自动恢复预警": "Kullanım < %70 iken üst kapsülü gizle, ≥ %70 olunca otomatik uyar",
-    "占用 < 70% 时隐藏顶栏胶囊，≥ 70% 自动恢复预警": "Kullanım < %70 iken üst kapsülü gizle, ≥ %70 olunca otomatik uyar",
+    "单击胶囊快速切换": "Geçiş için düğmeye dokunun",
+    "占用 &lt; 70% 时隐藏顶栏胶囊，≥ 70% 自动恢复预警": "Kullanım < %70 iken üst rozeti gizle, ≥ %70 olunca otomatik uyar",
+    "占用 < 70% 时隐藏顶栏胶囊，≥ 70% 自动恢复预警": "Kullanım < %70 iken üst rozeti gizle, ≥ %70 olunca otomatik uyar",
     "原图预览": "Orijinal Önizleme",
     "原文件夹：%@": "Orijinal klasör: %@",
     "去配置 ›": "Yapılandır ›",
@@ -882,7 +882,7 @@
     "当前已有另一个会话正在使用麦克风录音，请先结束该录音后再开启新录音。": "Başka bir sohbet mikrofonla kayıt yapıyor. Yeni kayıt başlatmadan önce mevcut kaydı durdurun.",
     "当前无法连接语音": "Ses Hizmeti Kullanılamıyor",
     "当前是 http 访问，浏览器不允许实时摄像头。请拍下配对二维码，或从相册选择。": "HTTP bağlantısı canlı kamera erişimini engelliyor. Lütfen fotoğraf çekin veya galeriden seçin.",
-    "当前显示内置模型列表；新会话默认使用首选模型，已有会话自动同步电脑端最新模型；短按模型胶囊切换首选与次选，长按可任选模型。": "Yerleşik modeller gösteriliyor. Yeni sohbetler birincil modeli kullanır; mevcut sohbetler masaüstüyle senkronize olur. Birincil/ikincil geçişi için model kapsülüne dokunun, tüm modeller için basılı tutun.",
+    "当前显示内置模型列表；新会话默认使用首选模型，已有会话自动同步电脑端最新模型；短按模型胶囊切换首选与次选，长按可任选模型。": "Yerleşik modeller gösteriliyor. Yeni sohbetler birincil modeli kullanır; mevcut sohbetler masaüstüyle senkronize olur. Birincil/ikincil geçişi için model düğmesine dokunun, tüm modeller için basılı tutun.",
     "当前有正在运行的后台命令或子代理。立即发送将提前触发下一轮对话，可能会导致后台任务被中断或产生冲突。确定仍要立即发送吗？": "Çalışan arka plan görevleri veya subagent'lar var. Hemen göndermek bunları kesintiye uğratabilir veya çakışmaya yol açabilir. Yine de gönderilsin mi?",
     "当前桌面客户端版本%@与网关不兼容，部分基础功能可能无法使用。请升级网关（mgy）。": "Masaüstü sürümü %@ mevcut ağ geçidiyle uyumsuz. Bazı özellikler çalışmayabilir — lütfen `mgy` sürümünü yükseltin.",
     "当前没有正在运行的后台任务": "Çalışan arka plan görevi yok",
@@ -1049,7 +1049,7 @@
     "新会话还没有任何改动": "Yeni sohbette henüz dosya değişikliği yok",
     "新会话还没有关联的工作区": "Yeni sohbete henüz çalışma alanı bağlanmadı",
     "新会话还没有内容可导出": "Henüz dışa aktarılacak içerik yok",
-    "新会话默认使用首选模型，已有会话自动同步电脑端最新模型；短按模型胶囊切换首选与次选，长按可任选模型。": "Yeni sohbetler birincil modelle başlar; mevcut sohbetler masaüstüyle senkronize olur. Birincil/ikincil geçişi için model kapsülüne dokunun veya herhangi bir model seçmek için basılı tutun.",
+    "新会话默认使用首选模型，已有会话自动同步电脑端最新模型；短按模型胶囊切换首选与次选，长按可任选模型。": "Yeni sohbetler birincil modelle başlar; mevcut sohbetler masaüstüyle senkronize olur. Birincil/ikincil geçişi için model düğmesine dokunun veya herhangi bir model seçmek için basılı tutun.",
     "新增": "Yeni",
     "新增 Workflow": "Yeni Workflow",
     "新增 Workflow 模板": "Yeni Workflow Şablonu",
@@ -1121,8 +1121,8 @@
     "暂无活动终端输出": "Aktif terminal çıktısı yok",
     "暂无消息": "Henüz mesaj yok",
     "暂无规则与记忆文件": "Kural veya hafıza dosyası yok",
-    "暂时无法读取实时模型列表，可先从内置列表中选择常用模型；进入新会话首选常用模型 1，单击模型胶囊可在两个常用模型间快速切换。": "Canlı model listesi şu an yüklenemiyor; yerleşik modellerden seçim yapabilirsiniz. Yeni sohbetler Favori 1'i kullanır; model kapsülüne dokunarak ikisi arasında hızlıca geçiş yapabilirsiniz.",
-    "暂时无法读取实时模型列表，可先从内置列表中选择模型；新会话默认使用首选模型，已有会话自动同步电脑端最新模型；短按模型胶囊切换首选与次选，长按可任选模型。": "Canlı model kataloğu kullanılamıyor; yerleşik modellerden seçim yapabilirsiniz. Yeni sohbetler birincil modelinizi kullanır; geçiş yapmak için model kapsülüne dokunun veya herhangi birini seçmek için basılı tutun.",
+    "暂时无法读取实时模型列表，可先从内置列表中选择常用模型；进入新会话首选常用模型 1，单击模型胶囊可在两个常用模型间快速切换。": "Canlı model listesi şu an yüklenemiyor; yerleşik modellerden seçim yapabilirsiniz. Yeni sohbetler Favori 1'i kullanır; model düğmesine dokunarak ikisi arasında hızlıca geçiş yapabilirsiniz.",
+    "暂时无法读取实时模型列表，可先从内置列表中选择模型；新会话默认使用首选模型，已有会话自动同步电脑端最新模型；短按模型胶囊切换首选与次选，长按可任选模型。": "Canlı model kataloğu kullanılamıyor; yerleşik modellerden seçim yapabilirsiniz. Yeni sohbetler birincil modelinizi kullanır; geçiş yapmak için model düğmesine dokunun veya herhangi birini seçmek için basılı tutun.",
     "暂未添加快捷模板": "Hızlı Şablon Yok",
     "暂未配置快捷模板 · 松手去设置": "Hızlı şablon yok · Ayarlamak için bırakın",
     "暂未配置快捷模板 · 点击去设置": "Hızlı şablon yok · Ayarlamak için dokunun",
@@ -1439,7 +1439,7 @@
     "显示余量": "Kalanı Göster",
     "余量窗口": "Kota Penceresi",
     "每周": "Haftalık",
-    "长按模型胶囊上滑时，在每个模型行右侧显示所属额度池（Gemini / Claude）的剩余百分比，低于 20% 标红。": "Model kapsülüne basılı tutup yukarı kaydırdığınızda her model satırında ilgili kota havuzunun (Gemini / Claude) kalan yüzdesi gösterilir. %20 altı kırmızı görünür.",
+    "长按模型胶囊上滑时，在每个模型行右侧显示所属额度池（Gemini / Claude）的剩余百分比，低于 20% 标红。": "Model düğmesine basılı tutup yukarı kaydırdığınızda her model satırında ilgili kota havuzunun (Gemini / Claude) kalan yüzdesi gösterilir. %20 altı kırmızı görünür.",
     "系统": "Sistem",
     "系统朗读中": "Sistem sesiyle okunuyor",
     "系统权限用途": "Sistem İzinleri",
@@ -1496,6 +1496,7 @@
     "自由描述任务，让 Agent 依据依赖自主规划 parallel / pipeline 阶段": "Hedefinizi açıklayın; Agent paralel/işlem hattı aşamalarını otomatik planlasın",
     "自由编排分阶段并行工作流": "Aşamalı paralel workflow'ları özgürce düzenle",
     "舒适 (115%)": "Rahat (%115)",
+    "大号 (130%)": "Büyük (%130)",
     "舒适 (大字号)": "Rahat (Büyük)",
     "节奏充裕 (+%@)": "Dengeli (+%@)",
     "节奏差值 (实际 - 理论)": "Hız Farkı (Gerçek − Referans)",
@@ -2623,16 +2624,16 @@
     "按服务商分组查看模型与余量": "Sağlayıcıya göre modelleri ve kalan kotayı incele",
     "关闭当前弹窗或面板": "Etkin Paneli veya Pencereyi Kapat",
     "退出大纲、长图预览、设置或模态框": "Anahattı, paylaşım kartını, ayarları veya pencereleri kapat",
-    "模型胶囊快切": "Hızlı Model Kapsülü Geçişi",
-    "短按模型胶囊在首选与次选间一键切换；长按或右键打开全模型分组列表。": "Birincil/ikincil model arasında geçiş için model kapsülüne dokunun; tüm gruplanmış modeller için uzun basın veya sağ tıklayın.",
+    "模型胶囊快切": "Hızlı Model Geçişi",
+    "短按模型胶囊在首选与次选间一键切换；长按或右键打开全模型分组列表。": "Birincil/ikincil model arasında geçiş için model düğmesine dokunun; tüm gruplanmış modeller için uzun basın veya sağ tıklayın.",
     "消息气泡操作条": "Mesaj Balonu İşlem Çubuğu",
     "轻点任意消息气泡展开操作条：支持复制、/btw 旁路快问、分叉、撤回、语音播报、分享 7 皮肤长图与导出 Markdown。": "İşlemler için herhangi bir mesaj balonuna dokunun: kopyala, /btw yan soru, dallandır, geri al, sesli okuma, 7 temalı paylaşım kartı ve Markdown dışa aktarma.",
     "工作区分组与排序同步": "Çalışma Alanı Gruplama ve Sıra Senkronizasyonu",
     "工作区折叠、置顶与拖拽排序通过 /gateway/conversation-order 与桌面端、iOS、Android 实时同步。": "Çalışma alanı daraltma, sabitleme ve sürükleme sıralaması /gateway/conversation-order üzerinden Masaüstü, iOS ve Android ile gerçek zamanlı senkronize edilir.",
     "拖放附件与语音片段": "Sürükle-Bırak Ekler ve Ses Klipleri",
-    "将图片、文件或音视频直接拖入聊天区域即可上传；点击麦克风胶囊录制语音附件（音视频支持至 200 MB）。": "Yüklemek için görsel, dosya veya medyayı sohbete sürükleyin; ses eki kaydetmek için mikrofon kapsülüne dokunun (medya 200 MB'a kadar).",
+    "将图片、文件或音视频直接拖入聊天区域即可上传；点击麦克风胶囊录制语音附件（音视频支持至 200 MB）。": "Yüklemek için görsel, dosya veya medyayı sohbete sürükleyin; ses eki kaydetmek için mikrofon düğmesine dokunun (medya 200 MB'a kadar).",
     "蜂群协作图与时间轴回放": "Swarm İş Birliği Grafiği ve Zaman Çizelgesi Oynatma",
-    "蜂群会话中点击顶部蜂群胶囊，在「协作图」内可切换蜂巢总控/提及拓扑，并用回放进度条逐帧回看协作链路。": "Swarm sohbetinde üstteki Swarm kapsülüne dokunarak Kovan/Bahsetme topolojisini değiştirin ve iş birliği zaman çizelgesini kare kare oynatın.",
+    "蜂群会话中点击顶部蜂群胶囊，在「协作图」内可切换蜂巢总控/提及拓扑，并用回放进度条逐帧回看协作链路。": "Swarm sohbetinde üstteki Swarm rozetine dokunarak Kovan/Bahsetme topolojisini değiştirin ve iş birliği zaman çizelgesini kare kare oynatın.",
     "多机集群与多宿主机书签": "Çoklu Düğüm Hub ve Ana Makine Yer İmleri",
     "点击首页顶部 Multigravity 标题可切换 Hub 集群节点或管理跨网多台宿主机网关书签。": "Hub küme düğümlerini değiştirmek veya ağlar arası ana makine ağ geçidi yer imlerini yönetmek için Ana Sayfa üstündeki Multigravity başlığına dokunun.",
     "功能速查与快捷键指南": "İpuçları ve Klavye Kısayolları",
@@ -2728,7 +2729,7 @@
     "提示音": "Bildirim Sesi",
     "文件传输限额": "Dosya Aktarım Sınırları",
     "新对话生成英文标题后自动翻译为简体中文并覆盖": "Yeni oluşturulan sohbetlerin İngilizce başlıklarını otomatik çevir",
-    "新对话默认使用首选模型，已有对话自动同步电脑端最新模型；短按模型按钮切换首选与次选，长按可任选模型。": "Yeni sohbetler varsayılan olarak birincil modelinizi kullanır, mevcut sohbetler Masaüstü ile senkronize olur. Birincil/ikincil geçiş için model kapsülüne dokunun veya tüm modeller için uzun basın.",
+    "新对话默认使用首选模型，已有对话自动同步电脑端最新模型；短按模型按钮切换首选与次选，长按可任选模型。": "Yeni sohbetler varsayılan olarak birincil modelinizi kullanır, mevcut sohbetler Masaüstü ile senkronize olur. Birincil/ikincil geçiş için model düğmesine dokunun veya tüm modeller için uzun basın.",
     "新建对话显示快捷入口": "Yeni Sohbet Başlatıcısını Göster",
     "显示": "Görünüm",
     "智能翻译": "Akıllı Çeviri",
@@ -2752,7 +2753,7 @@
     "长按模型按钮上滑时，在各模型右侧显示剩余百分比（低于 20% 标红）": "Model seçicide her modelin yanında kalan kota yüzdesini göster (%20 altı kırmızı)",
     "顶部始终显示上下文占用": "Bağlam Ölçeri Her Zaman Göster",
     "额度提醒": "Kota Uyarıları",
-    "默认关闭；开启后在模型按钮右侧显示当前对话权限，轻点可单独调整": "Varsayılan olarak kapalıdır; etkinleştirildiğinde model kapsülünün yanında mevcut sohbet izin modunu gösterir",
+    "默认关闭；开启后在模型按钮右侧显示当前对话权限，轻点可单独调整": "Varsayılan olarak kapalıdır; etkinleştirildiğinde model düğmesinin yanında mevcut sohbet izin modunu gösterir",
     "默认展开命令与文件操作详情": "Komut ve Dosya Ayrıntılarını Varsayılan Olarak Genişlet",
     "文件超过当前在线预览上限，已禁止在线预览，请直接下载查看。": "Dosya mevcut çevrimiçi önizleme sınırını aşıyor. Görüntülemek için lütfen orijinal dosyayı indirin.",
     "直接下载原文件": "Orijinal Dosyayı İndir",
@@ -2939,7 +2940,179 @@
     "Claude · Weekly": "Claude · Haftalık",
     "用时 %s": "%s sürdü",
     "复制时间": "Zamanı kopyala",
-    "已复制时间": "Zaman kopyalandı"
+    "已复制时间": "Zaman kopyalandı",
+    "云端对话": "Bulut Sohbeti",
+    "云端": "Bulut",
+    "在云端环境运行": "Bulut ortamında çalışır",
+    "正在生成诊断报告...": "Tanılama raporu oluşturuluyor...",
+    "已导出诊断报告 (.md)": "Tanılama Raporu Dışa Aktarıldı (.md)",
+    "虚拟项目 · 无关联本地目录": "Sanal proje · Yerel klasör yok",
+    "生效范围": "Proje Kapsamı",
+    "全部项目": "Tüm Projeler",
+    "仅选中项目": "Yalnızca Seçilenler",
+    "排除选中项目": "Seçilenleri Hariç Tut",
+    "未勾选任何项目时将暂停所有会话的压缩回灌。": "Hiçbiri seçilmezse tüm oturumlar için sıkıştırma sonrası yenileme duraklatılır.",
+    "未勾选任何项目时对所有本地项目生效。": "Hiçbiri seçilmezse tüm yerel projelerde geçerli olur.",
+    "正在加载项目列表…": "Projeler yükleniyor…",
+    "加载项目列表失败": "Projeler yüklenemedi",
+    "重试加载": "Yeniden dene",
+    "暂无本地工作区项目": "Yerel çalışma alanı projesi yok",
+    "生命周期 Hooks": "Yaşam Döngüsü Hooks",
+    "查看与启停": "İncele ve aç/kapat",
+    "工作区筛选": "Çalışma Alanı",
+    "仅全局": "Yalnızca Genel",
+    "刷新 Hooks 列表": "Hooks Listesini Yenile",
+    "仅检查全局与工作区根目录 hooks.json（不含插件内置 Hooks）。为保障本机安全，仅支持查看与启停已有 Hook，不支持远程修改 Shell 命令；凭据参数已自动脱敏。": "Yalnızca genel ve çalışma alanı kökündeki hooks.json dosyalarını inceler (eklenti içi hook'lar hariç). Ana bilgisayar güvenliği için yalnızca mevcut hook'lar incelenip açılıp kapatılabilir; kabuk komutları uzaktan düzenlenemez ve gizli bilgiler maskelenir.",
+    "扫描告警": "Tarama Uyarıları",
+    "全局 Hooks": "Genel Hooks",
+    "项目 Hooks": "Proje Hooks",
+    "正在加载 Hooks…": "Hooks yükleniyor…",
+    "未配置全局 Hook": "Genel hook yapılandırılmamış",
+    "当前项目未发现 .agents/hooks.json": "Bu projede .agents/hooks.json bulunamadı",
+    "网关暂不支持 Hooks 查看接口": "Ağ geçidi henüz hooks uç noktasını desteklemiyor",
+    "切换 Hook 状态失败": "Hook durumu değiştirilemedi",
+    "条命令预览": "komut önizlemesi",
+    "公式": "Formül",
+    "预览": "Önizleme",
+    "源码": "Kaynak",
+    "编排执行模型": "Orchestrator Yürütücü",
+    "自动（默认）": "Otomatik (Varsayılan)",
+    "编排执行模型与电脑端 Antigravity 全局同步，若与当前编排模型相同将自动顺延。": "Orchestrator Yürütücü masaüstü Antigravity ile global olarak senkronize edilir ve planlayıcı modelle aynıysa otomatik olarak sıradakine geçer.",
+    "图片上传失败": "Görsel yüklenemedi",
+    "命令运行中": "Komut Çalışıyor",
+    "Gemini API 密钥": "Gemini API Anahtarı",
+    "Gemini API 密钥请求失败": "Gemini API Anahtarı İsteği Başarısız",
+    "上传": "Yükle",
+    "上传本地 Skill 到云端": "Yerel Skill'i Buluta Yükle",
+    "上传远程技能失败:": "Uzak beceri yüklenemedi:",
+    "上传远程技能失败: ": "Uzak beceri yüklenemedi: ",
+    "不可用": "Kullanılamıyor",
+    "个人 Gemini API Key 调用失败，请检查密钥有效性与计费配额。": "Kişisel Gemini API Anahtarı çağrısı başarısız oldu. Anahtarın geçerliliğini ve faturalandırma kotasını kontrol edin.",
+    "个人账号可将本机对话与提交信息路由至 Gemini Developer API，保存后需重启 Antigravity 生效；密钥直传本机服务，网关不落盘。": "Kişisel hesaplar yerel sohbetleri ve commit mesajlarını Gemini Developer API'ye yönlendirebilir. Kaydettikten sonra Antigravity'yi yeniden başlatın; anahtarlar ağ geçidinde saklanmaz.",
+    "临时切换其他模型分组或启用个人 Gemini API Key": "Geçici olarak başka bir model grubuna geçin veya kişisel Gemini API Anahtarını etkinleştirin",
+    "云端会话管理": "Bulut Sohbet Yönetimi",
+    "云端默认插件": "Varsayılan Bulut Eklentisi",
+    "保存密钥": "Anahtarı Kaydet",
+    "保存当前画面为图片": "Mevcut görüntüyü resim olarak kaydet",
+    "分叉自": "Çatallandı:",
+    "分叉自原会话": "Orijinal sohbetten çatallandı",
+    "前往「设置 → Gemini API 密钥」检查或重新填写个人密钥": "Kişisel anahtarınızı kontrol etmek veya yeniden girmek için Ayarlar → Gemini API Anahtarı bölümüne gidin",
+    "前往额度面板查看 5 小时窗口重置倒计时": "5 saatlik pencere sıfırlama geri sayımı için Kota panelini kontrol edin",
+    "取消默认": "Varsayılanı Kaldır",
+    "只读": "Salt Okunur",
+    "将当前远程会话移入其他项目、新建项目或退回独立会话": "Mevcut uzak sohbeti başka bir projeye taşıyın, yeni proje oluşturun veya bağımsız sohbete döndürün",
+    "已上传技能到云端": "Skill buluta yüklendi",
+    "已保存 Gemini API 密钥，请重启 Antigravity 生效": "Gemini API anahtarı kaydedildi. Uygulamak için Antigravity'yi yeniden başlatın.",
+    "已保存浏览器图片": "Tarayıcı görseli kaydedildi",
+    "已引用文档到输入框": "Belge giriş alanına eklendi",
+    "已引用选区到输入框": "Seçim giriş alanına eklendi",
+    "已更新默认远程插件": "Varsayılan uzak eklenti güncellendi",
+    "已清除 Gemini API 密钥": "Gemini API anahtarı temizlendi",
+    "已移动到目标项目": "Hedef projeye taşındı",
+    "已移回独立会话": "Bağımsız sohbete geri taşındı",
+    "已触发立即执行，正在启动…": "Anında çalıştırma tetiklendi, başlatılıyor…",
+    "已达 5 小时滚动使用上限": "5 Saatlik Dönemsel Kullanım Sınırına Ulaşıldı",
+    "已配置": "Yapılandırıldı",
+    "引用到对话": "Sohbete Ekle",
+    "引用选区或文档到对话": "Seçili metni veya dosyayı sohbete ekle",
+    "当前宿主机未启用云端 Skill 上传": "Bu ana bilgisayarda bulut Skill yükleme etkin değil",
+    "当前宿主机未启用云端插件管理": "Bu ana bilgisayarda bulut eklenti yönetimi etkin değil",
+    "当前宿主机未启用云端项目移动能力": "Bu ana bilgisayarda bulut proje taşıma etkin değil",
+    "当前模型组已触及 5 小时滚动额度上限，等待窗口重置或切换其他可用模型即可继续。": "Bu model grubu 5 saatlik dönemsel kota sınırına ulaştı. Devam etmek için pencere sıfırlamasını bekleyin veya başka bir modele geçin.",
+    "承接自": "Devam:",
+    "插件 Hooks (只读)": "Eklenti Hooks (Salt Okunur)",
+    "搜索设置项…": "Ayarlarda ara…",
+    "暂无可保存的浏览器画面": "Kaydedilecek tarayıcı görüntüsü yok",
+    "更新 Gemini API 密钥失败:": "Gemini API anahtarı güncellenemedi:",
+    "更新 Gemini API 密钥失败: ": "Gemini API anahtarı güncellenemedi: ",
+    "更新远程插件失败:": "Uzak eklenti güncellenemedi:",
+    "更新远程插件失败: ": "Uzak eklenti güncellenemedi: ",
+    "未配置": "Yapılandırılmadı",
+    "检查中": "Kontrol ediliyor",
+    "检查全局、工作区及 Agent Plugins 1.1.0 插件内置 hooks.json（插件钩子仅只读）。自 Antigravity 2.39 起，用户与工作区 PreToolUse 钩子异常默认放行（Fail-Open），凭据参数已自动脱敏。": "Genel, çalışma alanı ve Agent Plugins 1.1.0 dahili hooks.json dosyalarını inceleyin (eklenti kancaları salt okunurdur). Antigravity 2.39'dan itibaren PreToolUse hataları varsayılan olarak Fail-Open olur ve kimlik bilgileri maskelenir.",
+    "正在启动": "Başlatılıyor",
+    "沙箱内自动运行命令，敏感操作前询问": "Sanal alanda güvenli komutları otomatik çalıştır; hassas işlemlerden önce sor",
+    "点击可快速返回原会话": "Orijinal sohbete hızla dönmek için dokunun",
+    "确认对应 Google AI Studio 项目的计费与配额状态正常": "İlgili Google AI Studio projesinin faturalandırma ve kota durumunun normal olduğunu doğrulayın",
+    "移动": "Taşı",
+    "移动到云端项目": "Bulut Projesine Taşı",
+    "移动到项目": "Projeye Taşı",
+    "移动到项目失败:": "Projeye taşıma başarısız:",
+    "移动到项目失败: ": "Projeye taşıma başarısız: ",
+    "粘贴个人 Gemini API Key（留空保存可清除）": "Kişisel Gemini API Anahtarını yapıştırın (temizlemek için boş kaydedin)",
+    "设为默认": "Varsayılan Yap",
+    "请求审批": "Onay İste",
+    "请求审批 (沙箱)": "Onay İste (Sanal Alan)",
+    "输入目标云端项目 ID（留空则移回独立会话，输入 new:<项目名> 可新建项目）：": "Hedef bulut proje kimliğini girin (bağımsız için boş bırakın, yeni için new:<ad>):",
+    "返回原会话": "Orijinal Sohbete Dön",
+    "外部推送渠道": "Harici Push Kanalları",
+    "外部推送渠道（网关持久化 0600）": "Harici Push Kanalları (Ağ Geçidinde Saklanır 0600)",
+    "添加外部推送渠道": "Harici Push Kanalı Ekle",
+    "编辑推送渠道": "Push Kanalını Düzenle",
+    "暂未配置外部推送渠道": "Yapılandırılmış harici push kanalı yok",
+    "支持 Bark、飞书、钉钉、Telegram 与通用 Webhook，配置以 0600 权限保存于本机网关": "Bark, Feishu / Lark, DingTalk, Telegram ve genel Webhook desteklenir; yapılandırma yerel ağ geçidinde 0600 izinleriyle saklanır",
+    "凭据以 0600 权限保存在本机网关，界面仅展示脱敏摘要；编辑时留空密钥字段将自动保留原凭据。": "Kimlik bilgileri yerel ağ geçidinde 0600 izinleriyle saklanır ve arayüzde maskelenmiş olarak gösterilir. Düzenlerken anahtar alanlarını boş bırakırsanız mevcut kimlik bilgileri korunur.",
+    "飞书": "Feishu / Lark",
+    "钉钉": "DingTalk",
+    "通用 Webhook": "Genel Webhook",
+    "渠道名称": "Kanal Adı",
+    "推送地址": "Push URL'si",
+    "加密密钥": "Şifreleme Anahtarı",
+    "加签密钥": "İmzalama Gizli Anahtarı",
+    "签名密钥": "İmza Anahtarı",
+    "通知分组": "Bildirim Grubu",
+    "通知语言": "Bildirim Dili",
+    "状态图标": "Durum Simgeleri",
+    "自定义图标地址": "Özel Simge URL'si",
+    "审批自动撤回": "Onayları Otomatik Geri Çek",
+    "电脑处理后自动清除过期横幅": "Masaüstünde işlendikten sonra eski bildirim başlıklarını otomatik temizle",
+    "点击跳转": "Tıklama Hedefi",
+    "Web 基址": "Web Temel URL'si",
+    "订阅事件过滤": "Abone Olunan Olay Filtresi",
+    "发送测试推送": "Test Bildirimi Gönder",
+    "保存渠道": "Kanalı Kaydet",
+    "环境变量": "Ortam",
+    "自动撤回": "Oto Geri Çek",
+    "已加签": "İmzalı",
+    "Web 跳转": "Web Bağlantısı",
+    "内置 4 色（可自定义覆写）": "Yerleşik 4 renk (özelleştirilebilir)",
+    "跟随网关默认": "Ağ Geçidi Varsayılanı",
+    "自动适配": "Otomatik",
+    "原生 App (antigravity://)": "Yerel Uygulama (antigravity://)",
+    "Web 控制台": "Web Konsolu",
+    "不跳转": "Yönlendirme Yok",
+    "审批 / 提问": "Onay / Soru",
+    "方案确认": "Plan Onayı",
+    "完成 / 失败": "Tamamlandı / Başarısız",
+    "任务卡死": "Görev Takıldı",
+    "座舱离线": "Cockpit Çevrimdışı",
+    "全部事件": "Tüm Olaylar",
+    "已配置（留空不变）": "Yapılandırıldı (korumak için boş bırakın)",
+    "清除已存密钥": "Kayıtlı anahtarı temizle",
+    "可选，32 字节 AES-256-GCM 密钥": "İsteğe bağlı, 32 baytlık AES-256-GCM anahtarı",
+    "可选，填写后支持卡片按钮直达 /#c=<id>": "İsteğe bağlı; kart düğmelerinin doğrudan /#c=<id> adresine gitmesini sağlar",
+    "可选，留空默认使用内置 4 色状态图标": "İsteğe bağlı; yerleşik 4 renkli durum simgeleri için boş bırakın",
+    "确定删除该推送渠道吗？": "Bu push kanalı silinsin mi?",
+    "请填写渠道名称": "Lütfen bir kanal adı girin",
+    "请填写有效的推送地址": "Lütfen geçerli bir push URL'si girin",
+    "请填写 Bot Token 与 Chat ID": "Lütfen Bot Token ve Chat ID bilgilerini girin",
+    "保存成功": "Başarıyla kaydedildi",
+    "删除失败": "Silinemedi",
+    "环境变量渠道不可在界面删除，可点击测试验证连通性": "Ortam değişkeni kanalları arayüzden silinemez; bağlantıyı doğrulamak için Test Et'e tıklayabilirsiniz",
+    "测试推送已发送": "Test bildirimi gönderildi",
+    "推送渠道同步失败": "Push kanalları senkronize edilemedi",
+    "撤回或编辑重发": "Geri Al veya Düzenleyip Yeniden Gönder",
+    "原提问内容（可直接编辑并重发）": "Orijinal istem (yeniden göndermek için düzenleyin)",
+    "已修改": "Düzenlendi",
+    "修改后将撤回此轮并直接重发；不改则撤回至输入框": "Düzenlerseniz bu tur geri alınıp yeniden gönderilir; değiştirmezseniz giriş kutusuna döner",
+    "原消息含图片或附件，撤回并重发仅发送文本": "Orijinal mesaj görsel veya dosya içeriyor; düzenleyip yeniden gönderme yalnızca metni gönderir",
+    "将回滚到此轮回复之前": "Bu yanıttan öncesine geri alınacak",
+    "撤回并重发": "Geri Al ve Yeniden Gönder",
+    "正在撤回并重发…": "Geri alınıp yeniden gönderiliyor…",
+    "已撤回并重发": "Geri alındı ve yeniden gönderildi",
+    "已撤回但重发失败，新内容已保留在输入框": "Geri alındı ancak yeniden gönderilemedi; düzenlediğiniz metin giriş kutusunda korundu",
+    "点击切换显示币种": "Görüntüleme para birimini değiştirmek için tıklayın",
+    "跟随语言": "Dile göre (Otomatik)"
   },
   "rules": [
     [
@@ -2947,12 +3120,24 @@
       "Önceki $1 adımı yükle"
     ],
     [
+      "^1\\s*个附件$",
+      "1 ek"
+    ],
+    [
       "^(\\d+)\\s*个附件$",
       "$1 ek"
     ],
     [
+      "^1\\s*张图片$",
+      "1 görsel"
+    ],
+    [
       "^(\\d+)\\s*张图片$",
       "$1 görsel"
+    ],
+    [
+      "^1\\s*个文件$",
+      "1 dosya"
     ],
     [
       "^(\\d+)\\s*个文件$",
@@ -2991,6 +3176,10 @@
       "$1 arka plan görevi çalışıyor ($2 daemon)"
     ],
     [
+      "^1\\s*个后台任务运行中$",
+      "1 arka plan görevi çalışıyor"
+    ],
+    [
       "^(\\d+)\\s*个后台任务运行中$",
       "$1 arka plan görevi çalışıyor"
     ],
@@ -3019,12 +3208,24 @@
       "$1 çalışma alanı"
     ],
     [
+      "^1\\s*个产物$",
+      "1 çıktı"
+    ],
+    [
       "^(\\d+)\\s*个产物$",
       "$1 artifact"
     ],
     [
+      "^1\\s*个文件变更$",
+      "1 dosya değişti"
+    ],
+    [
       "^(\\d+)\\s*个文件变更$",
       "$1 dosya değişti"
+    ],
+    [
+      "^1\\s*轮交互$",
+      "1 tur"
     ],
     [
       "^(\\d+)\\s*轮交互$",
@@ -3207,6 +3408,10 @@
       "$1 sohbet"
     ],
     [
+      "^1\\s*步$",
+      "1 adım"
+    ],
+    [
       "^(\\d+)\\s*步$",
       "$1 adım"
     ],
@@ -3229,6 +3434,10 @@
     [
       "^查看\\s*Python\\s*编排脚本\\s*\\((\\d+)\\s*行\\)$",
       "Python orkestrasyon betiğini görüntüle ($1 satır)"
+    ],
+    [
+      "^需要确认规格\\s*\\(1\\s*个问题\\)$",
+      "Netleştirme gerekli (1 soru)"
     ],
     [
       "^需要确认规格\\s*\\((\\d+)\\s*个问题\\)$",
@@ -3363,6 +3572,10 @@
       "Agent İzin Ön Ayarları (sonraki turda geçerli)"
     ],
     [
+      "^1\\s*个工具$",
+      "1 araç"
+    ],
+    [
       "^(\\d+)\\s*个工具$",
       "$1 araç"
     ],
@@ -3453,6 +3666,10 @@
     [
       "^动态:\\s*(.+)$",
       "Etkinlik: $1"
+    ],
+    [
+      "^1\\s*次协作交流$",
+      "1 etkileşim"
     ],
     [
       "^(\\d+)\\s*次协作交流$",
@@ -3659,6 +3876,10 @@
       "[$1 görsel · $2 ek]"
     ],
     [
+      "^1 条消息$",
+      "1 msj"
+    ],
+    [
       "^(\\d+) 条消息$",
       "$1 mesaj"
     ],
@@ -3673,6 +3894,10 @@
     [
       "^(\\d+) 节点 · (\\d+) 链路$",
       "$1 düğüm · $2 bağlantı"
+    ],
+    [
+      "^1 次协作$",
+      "1 etkileşim"
     ],
     [
       "^(\\d+) 次协作$",
@@ -3703,12 +3928,36 @@
       "Daha fazla arşivlenmiş sohbet yükle ($1/$2)"
     ],
     [
+      "^展开其余\\s*1\\s*个会话$",
+      "1 sohbet daha göster"
+    ],
+    [
       "^展开其余\\s*(\\d+)\\s*个会话$",
       "Diğer $1 sohbeti göster"
     ],
     [
       "^缓存命中率\\s+(\\d+%)$",
       "Önbellek İsabet Oranı $1"
+    ],
+    [
+      "^(\\d+)\\s*MB(\\s*\\((?:LAN|Relay)\\))?$",
+      "$1 MB$2"
+    ],
+    [
+      "^(\\d+)\\s*GB(\\s*\\((?:LAN|Relay)\\))?$",
+      "$1 GB$2"
+    ],
+    [
+      "^来自\\s+(.+)\\s+的草稿更新$",
+      "$1 cihazından taslak güncellendi"
+    ],
+    [
+      "^文件大小（(\\d+)\\s*MB）超过当前在线预览上限（(\\d+)\\s*MB），已禁止在线预览，请直接下载查看。$",
+      "Dosya boyutu ($1 MB) mevcut çevrimiçi önizleme sınırını ($2 MB) aşıyor. Önizleme devre dışı; görüntülemek için doğrudan indirin."
+    ],
+    [
+      "^直接下载原文件\\s*\\((\\d+)\\s*MB\\)$",
+      "Orijinal dosyayı indir ($1 MB)"
     ]
   ]
 }

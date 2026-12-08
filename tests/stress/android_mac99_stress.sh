@@ -85,7 +85,7 @@ rsync -az --delete \
   --exclude 'bin' \
   --exclude 'logs' \
   --exclude 'node_modules' \
-  "$REPO_ROOT/go.mod" "$REPO_ROOT/go.sum" "$REPO_ROOT/cmd" "$REPO_ROOT/web" \
+  "$REPO_ROOT/go.mod" "$REPO_ROOT/go.sum" "$REPO_ROOT/cmd" "$REPO_ROOT/web" "$REPO_ROOT/internal" \
   "$MAC99_HOST:$REMOTE_SRC/"
 
 echo "[ANDROID-CHAOS] Running Android Emulator chaos suite on $MAC99_HOST (avd=$AVD_NAME, tablet=$TABLET_MODE, seed=$SEED, monkey=$MONKEY_EVENTS)..."
@@ -173,11 +173,31 @@ if ! boot_emu host; then
   boot_emu swiftshader_indirect
 fi
 
+# Wait briefly for cold-boot post-boot I/O burst to settle before Phase 1
+sleep 3
+for _ in $(seq 1 10); do
+  pm_ok="$(adb shell pm path android 2>/dev/null | tr -d '\r\n' || true)"
+  io_line="$(adb shell cat /proc/pressure/io 2>/dev/null | tr -d '\r' || true)"
+  some10="$(printf '%s\n' "$io_line" | awk '/^some / {for(i=1;i<=NF;i++) if($i~/^avg10=/) {sub("avg10=","",$i); print $i; exit}}')"
+  full10="$(printf '%s\n' "$io_line" | awk '/^full / {for(i=1;i<=NF;i++) if($i~/^avg10=/) {sub("avg10=","",$i); print $i; exit}}')"
+  some10="${some10:-0}"
+  full10="${full10:-0}"
+  if [[ "$pm_ok" == package:* ]] && awk "BEGIN{exit !($full10 < 15.0 && $some10 < 35.0)}"; then
+    break
+  fi
+  sleep 2
+done
+
 # Reverse loopback port so Android connects cleanly to 127.0.0.1:$CHAOS_PORT
 adb reverse "tcp:${CHAOS_PORT}" "tcp:${CHAOS_PORT}"
 
 # Install APK, grant notification & audio permissions, configure layout/animations
-adb install -r "$APK_PATH" >/dev/null
+# If an older APK signed with a different keystore (e.g. local release/debug build) remains on the AVD,
+# uninstall it cleanly before installing the mac99 debug build to prevent INSTALL_FAILED_UPDATE_INCOMPATIBLE.
+if ! adb install -r "$APK_PATH" >/dev/null 2>&1; then
+  adb uninstall "$PKG" >/dev/null 2>&1 || true
+  adb install -r "$APK_PATH" >/dev/null
+fi
 adb shell pm grant "$PKG" android.permission.POST_NOTIFICATIONS >/dev/null 2>&1 || true
 adb shell pm grant "$PKG" android.permission.RECORD_AUDIO >/dev/null 2>&1 || true
 adb shell settings put global window_animation_scale 0.0 || true
@@ -376,18 +396,39 @@ sleep 0.5
 
 # ---- Oracles: Parse logcat, gfxinfo, memory ----
 FATAL_COUNT="$(grep -cE "FATAL EXCEPTION|AndroidRuntime: FATAL|OutOfMemoryError" "$REMOTE_OUT/logcat.txt" 2>/dev/null || true)"
-ANR_COUNT="$(grep -cE "ANR in ${PKG}|Application Not Responding.*${PKG}" "$REMOTE_OUT/logcat.txt" 2>/dev/null || true)"
+ANR_IN_COUNT="$(grep -cE "ANR in ${PKG}([[:space:]]|$|\()" "$REMOTE_OUT/logcat.txt" 2>/dev/null || true)"
+if [[ "${ANR_IN_COUNT:-0}" -gt 0 ]]; then
+  ANR_COUNT="$ANR_IN_COUNT"
+else
+  ANR_COUNT="$(grep -cE "Application Not Responding.*${PKG}" "$REMOTE_OUT/logcat.txt" 2>/dev/null || true)"
+fi
+if [[ "${ANR_COUNT:-0}" -gt 0 ]]; then
+  {
+    echo "=== dumpsys dropbox --print data_app_anr ==="
+    adb shell dumpsys dropbox --print data_app_anr 2>/dev/null | tail -n 250 || true
+    echo "=== /data/anr latest trace ==="
+    LATEST_ANR="$(adb shell "ls -t /data/anr 2>/dev/null | head -n 1" | tr -d '\r\n' || true)"
+    if [[ -n "$LATEST_ANR" ]]; then
+      echo "file: /data/anr/$LATEST_ANR"
+      adb shell "head -n 220 '/data/anr/$LATEST_ANR'" 2>/dev/null || true
+    fi
+  } > "$REMOTE_OUT/anr_traces.txt" 2>/dev/null || true
+fi
 # Count StrictMode violations, severe Choreographer frame skips, and runtime errors attributable to our app PIDs
 APP_PIDS="$(grep -oE "Start proc [0-9]+:${PKG}" "$REMOTE_OUT/logcat.txt" | awk '{split($3,a,":"); print a[1]}' | sort -u | tr '\n' '|' | sed 's/|$//')"
 if [[ -n "$APP_PIDS" ]]; then
-  STRICT_COUNT="$(grep -E "StrictMode\([[:space:]]*(${APP_PIDS})\):" "$REMOTE_OUT/logcat.txt" | grep -c "StrictMode policy violation" 2>/dev/null || true)"
   grep -E "StrictMode\([[:space:]]*(${APP_PIDS})\):" "$REMOTE_OUT/logcat.txt" > "$REMOTE_OUT/strictmode_full.txt" 2>/dev/null || true
+  # Exclude known AOSP Android 14 (API 34) framework-internal @hide InsetsSourceControl SurfaceControl leash leak
+  # (0 app frames, triggered during WindowManager/IME task-switch finalization) while preserving full log in strictmode_full.txt.
+  AOSP_STRICT_IGNORED="$(grep -c "StrictMode policy violation.*Callsite: InsetsSourceControl" "$REMOTE_OUT/strictmode_full.txt" 2>/dev/null || true)"
+  STRICT_COUNT="$(grep "StrictMode policy violation" "$REMOTE_OUT/strictmode_full.txt" 2>/dev/null | grep -cv "Callsite: InsetsSourceControl" || true)"
   head -n 120 "$REMOTE_OUT/strictmode_full.txt" > "$REMOTE_OUT/strictmode_excerpt.txt" 2>/dev/null || true
   SEVERE_JANK_COUNT="$(grep -E "Choreographer\([[:space:]]*(${APP_PIDS})\):" "$REMOTE_OUT/logcat.txt" | grep -cE "Skipped ([3-9][0-9]|[1-9][0-9]{2,}) frames" 2>/dev/null || true)"
   grep -E "Choreographer\([[:space:]]*(${APP_PIDS})\):" "$REMOTE_OUT/logcat.txt" | grep -E "Skipped ([3-9][0-9]|[1-9][0-9]{2,}) frames" > "$REMOTE_OUT/severe_jank.txt" 2>/dev/null || true
   grep -E " E/[^ ]+\([[:space:]]*(${APP_PIDS})\):" "$REMOTE_OUT/logcat.txt" | grep -vE "StrictMode|OpenGLRenderer|emugl|EGL_emulation|libEGL|GraphicBuffer|gralloc|Goldfish|HWUI|SurfaceSyncGroup" > "$REMOTE_OUT/runtime_errors.txt" 2>/dev/null || true
   RUNTIME_ERR_COUNT="$(wc -l < "$REMOTE_OUT/runtime_errors.txt" | tr -d ' ')"
 else
+  AOSP_STRICT_IGNORED=0
   STRICT_COUNT=0
   SEVERE_JANK_COUNT=0
   RUNTIME_ERR_COUNT=0
@@ -423,6 +464,7 @@ cat > "$REMOTE_OUT/android_chaos_report.json" <<JSON
   "fatalCrashes": ${FATAL_COUNT:-0},
   "anrCount": ${ANR_COUNT:-0},
   "strictModeWarnings": ${STRICT_COUNT:-0},
+  "aospFrameworkStrictModeIgnored": ${AOSP_STRICT_IGNORED:-0},
   "severeJankEvents": ${SEVERE_JANK_COUNT:-0},
   "runtimeErrorLines": ${RUNTIME_ERR_COUNT:-0},
   "gfxJankSummary": "$(echo "$JANK_LINE" | sed 's/"/\\"/g')",

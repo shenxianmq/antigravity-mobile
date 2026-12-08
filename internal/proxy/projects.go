@@ -21,6 +21,9 @@ type ProjectItem struct {
 	URI          string     `json:"uri"`
 	Path         string     `json:"path"`
 	IsWorkspace  bool       `json:"isWorkspace"`
+	IsVirtual    bool       `json:"isVirtual,omitempty"`
+	IsCloud      bool       `json:"isCloud,omitempty"`
+	Backend      string     `json:"backend,omitempty"`
 	SessionCount int        `json:"sessionCount"`
 	LastActive   *time.Time `json:"lastActive,omitempty"`
 }
@@ -36,12 +39,19 @@ func cloneProjectItems(src []ProjectItem) []ProjectItem {
 	return out
 }
 
-func (p *Proxy) invalidateProjectsCache() {
+func (p *Proxy) invalidateProjectsListCache() {
 	p.projectsCacheMu.Lock()
 	p.cachedProjectsKey = ""
 	p.cachedProjectsList = nil
 	p.cachedProjectsAt = time.Time{}
 	p.projectsCacheMu.Unlock()
+	if p != nil {
+		p.enrichedList.bumpPerIDGen()
+	}
+}
+
+func (p *Proxy) invalidateProjectsCache() {
+	p.invalidateProjectsListCache()
 	invalidateGeminiConfigCaches()
 	invalidateWorkspaceRootsCache()
 }
@@ -54,12 +64,13 @@ func (p *Proxy) GetProjects() ([]ProjectItem, error) {
 	token := p.activeToken
 	p.mu.RUnlock()
 
-	cacheKey := fmt.Sprintf("%d|%s|%s|%s|%s",
+	cacheKey := fmt.Sprintf("%d|%s|%s|%s|%s|%s",
 		port,
 		os.Getenv("MGY_INCLUDE_WORKSPACE_CACHE"),
 		os.Getenv("HOME"),
 		os.Getenv("APPDATA"),
 		os.Getenv("ANTIGRAVITY_APP_DATA_DIR"),
+		os.Getenv("MULTIGRAVITY_DATA_DIR"),
 	)
 
 	p.projectsCacheMu.RLock()
@@ -99,12 +110,13 @@ func (p *Proxy) buildProjectsList(port int, token string) ([]ProjectItem, error)
 	sessionStats := make(map[string]projectSessionStat)
 	unassignedURIStats := make(map[string]projectSessionStat)
 	projectIDStats := make(map[string]projectSessionStat)
+	sidecarIDs := fetchSidecarProjectIDs()
 
 	if port > 0 {
 		trajectories, err := p.fetchTrajectoriesSummary(port, token)
 		if err == nil {
 			for cid, sum := range trajectories {
-				// Exclude internal subagents from project statistics
+				// Exclude internal subagents and sidecar/automation tasks from project statistics
 				if sum.TrajectoryMetadata != nil {
 					meta := sum.TrajectoryMetadata
 					if meta.ParentConversationID != "" ||
@@ -112,6 +124,9 @@ func (p *Proxy) buildProjectsList(port int, token string) ([]ProjectItem, error)
 						meta.AgentScript != nil ||
 						meta.NestingDepth > 0 ||
 						(meta.RootConversationID != "" && meta.RootConversationID != cid) {
+						continue
+					}
+					if _, _, isSidecar := extractSidecarSourceInfo(meta.SourceMetadata); isSidecar {
 						continue
 					}
 				}
@@ -137,6 +152,9 @@ func (p *Proxy) buildProjectsList(port int, token string) ([]ProjectItem, error)
 				pid := ""
 				if sum.TrajectoryMetadata != nil {
 					if rawPID := strings.TrimSpace(sum.TrajectoryMetadata.ProjectID); rawPID != "" && rawPID != "outside-of-project" {
+						if sidecarIDs[rawPID] {
+							continue
+						}
 						pid = rawPID
 						pstat := projectIDStats[pid]
 						pstat.count++
@@ -149,6 +167,9 @@ func (p *Proxy) buildProjectsList(port int, token string) ([]ProjectItem, error)
 
 				seenNormURIs := make(map[string]bool, len(uris))
 				for _, u := range uris {
+					if isCloudSandboxHomeURI(u) {
+						continue
+					}
 					normalized := normalizeURI(u)
 					if normalized == "" || seenNormURIs[normalized] {
 						continue
@@ -170,6 +191,7 @@ func (p *Proxy) buildProjectsList(port int, token string) ([]ProjectItem, error)
 					}
 				}
 			}
+			defaultProjectActivity.RecordStatsBatch(projectIDStats, unassignedURIStats)
 		}
 	}
 
@@ -179,30 +201,40 @@ func (p *Proxy) buildProjectsList(port int, token string) ([]ProjectItem, error)
 	uriItems := make(map[string][]*ProjectItem)
 
 	mergeProject := func(prj ProjectItem) {
+		pid := strings.TrimSpace(prj.ID)
+		if pid == "outside-of-project" {
+			pid = ""
+		}
 		norm := normalizeURI(prj.URI)
-		if norm == "" {
+		if norm == "" && prj.IsCloud && pid != "" {
+			norm = "cloud://project/" + pid
+		}
+		isVirtual := prj.IsVirtual || (norm == "" && !prj.IsCloud && pid != "")
+		if norm == "" && !isVirtual {
 			return
 		}
-		if prj.Path != "" && isDriveRoot(prj.Path) {
+		if !prj.IsCloud && !isVirtual && prj.Path != "" && isDriveRoot(prj.Path) {
 			return
 		}
 		if prj.Name == "" || prj.Name == "/" || prj.Name == "\\" || prj.Name == "." {
 			return
 		}
-		pid := strings.TrimSpace(prj.ID)
-		if pid == "outside-of-project" {
-			pid = ""
-		}
 
 		if pid != "" {
 			// Antigravity 2.0 projects carry an explicit projectId and may legitimately share
-			// the same folderUri; deduplicate strictly by projectId rather than URI.
+			// the same folderUri (or have no folderUri at all for virtual projects); deduplicate
+			// strictly by projectId rather than URI.
 			if existing, exists := byID[pid]; exists {
 				if prj.Name != "" {
 					existing.Name = prj.Name
 				}
 				if prj.IsWorkspace {
 					existing.IsWorkspace = true
+				}
+				if norm != "" && existing.URI == "" {
+					existing.URI = norm
+					existing.IsVirtual = false
+					uriItems[norm] = append(uriItems[norm], existing)
 				}
 				if prj.Path != "" && (existing.Path == "" || !filepath.IsAbs(existing.Path)) {
 					existing.Path = prj.Path
@@ -216,36 +248,41 @@ func (p *Proxy) buildProjectsList(port int, token string) ([]ProjectItem, error)
 				}
 				return
 			}
-			if existing, exists := unnamedByURI[norm]; exists {
-				existing.ID = pid
-				if prj.Name != "" {
-					existing.Name = prj.Name
+			if norm != "" {
+				if existing, exists := unnamedByURI[norm]; exists {
+					existing.ID = pid
+					if prj.Name != "" {
+						existing.Name = prj.Name
+					}
+					if prj.IsWorkspace {
+						existing.IsWorkspace = true
+					}
+					if prj.Path != "" && (existing.Path == "" || !filepath.IsAbs(existing.Path)) {
+						existing.Path = prj.Path
+					}
+					if prj.LastActive != nil && (existing.LastActive == nil || prj.LastActive.After(*existing.LastActive)) {
+						t := *prj.LastActive
+						existing.LastActive = &t
+					}
+					delete(unnamedByURI, norm)
+					byID[pid] = existing
+					return
 				}
-				if prj.IsWorkspace {
-					existing.IsWorkspace = true
-				}
-				if prj.Path != "" && (existing.Path == "" || !filepath.IsAbs(existing.Path)) {
-					existing.Path = prj.Path
-				}
-				if prj.LastActive != nil && (existing.LastActive == nil || prj.LastActive.After(*existing.LastActive)) {
-					t := *prj.LastActive
-					existing.LastActive = &t
-				}
-				delete(unnamedByURI, norm)
-				byID[pid] = existing
-				return
 			}
 
 			itemCopy := prj
 			itemCopy.ID = pid
 			itemCopy.URI = norm
-			if itemCopy.Path == "" {
+			itemCopy.IsVirtual = isVirtual
+			if itemCopy.Path == "" && norm != "" {
 				itemCopy.Path = uriToPath(norm)
 			}
 			ptr := &itemCopy
 			collected = append(collected, ptr)
 			byID[pid] = ptr
-			uriItems[norm] = append(uriItems[norm], ptr)
+			if norm != "" {
+				uriItems[norm] = append(uriItems[norm], ptr)
+			}
 			return
 		}
 
@@ -307,6 +344,13 @@ func (p *Proxy) buildProjectsList(port int, token string) ([]ProjectItem, error)
 		}
 	}
 
+	// 3b. Load cloud projects from upstream ListProjects(backend) + ReadProjects when cloud is available
+	if cloudProjects := p.fetchCloudProjects(port, token); len(cloudProjects) > 0 {
+		for _, prj := range cloudProjects {
+			mergeProject(prj)
+		}
+	}
+
 	// Strictly align with official Projects managed in the Windows/macOS Antigravity client.
 	// Only fall back to local workspace caches (workspaceStorage / stateDB / trajectories)
 	// when no official projects are configured at all, or if MGY_INCLUDE_WORKSPACE_CACHE is explicitly enabled.
@@ -364,45 +408,62 @@ func (p *Proxy) buildProjectsList(port int, token string) ([]ProjectItem, error)
 
 	// 7. Apply session counts & lastActive once the full project set (and per-URI multiplicity) is known.
 	// When multiple Antigravity 2.0 projects share the same folderUri, aggregate strictly by projectId
-	// to avoid cross-project count/timestamp bleed.
+	// to avoid cross-project count/timestamp bleed. Persisted real-session timestamps keep recently used
+	// projects ranked near the top even after all their conversations are deleted, and always rank ahead
+	// of never-used projects whose LastActive only reflects config file creation/edit mtime.
+	type sortableProject struct {
+		item            ProjectItem
+		hasRealActivity bool
+	}
+	sortable := make([]sortableProject, 0, len(collected))
+	discoveredPaths := make([]string, 0, len(collected))
+
 	for _, prj := range collected {
+		var realActive time.Time
 		if prj.ID != "" {
 			pstat := projectIDStats[prj.ID]
 			count := pstat.count
-			lastActive := pstat.lastActive
+			realActive = pstat.lastActive
 
-			if len(uriItems[prj.URI]) == 1 {
+			foldUnassigned := prj.URI != "" && len(uriItems[prj.URI]) == 1
+			if foldUnassigned {
 				if ustat, ok := unassignedURIStats[prj.URI]; ok {
 					count += ustat.count
-					if ustat.lastActive.After(lastActive) {
-						lastActive = ustat.lastActive
+					if ustat.lastActive.After(realActive) {
+						realActive = ustat.lastActive
 					}
 				}
+			}
+			if remembered, ok := defaultProjectActivity.Lookup(prj.ID, prj.URI, foldUnassigned); ok && remembered.After(realActive) {
+				realActive = remembered
 			}
 
 			if count > prj.SessionCount {
 				prj.SessionCount = count
 			}
-			if !lastActive.IsZero() && (prj.LastActive == nil || lastActive.After(*prj.LastActive)) {
-				t := lastActive
-				prj.LastActive = &t
+		} else {
+			if stat, ok := sessionStats[prj.URI]; ok {
+				if stat.count > prj.SessionCount {
+					prj.SessionCount = stat.count
+				}
+				realActive = stat.lastActive
 			}
-		} else if stat, ok := sessionStats[prj.URI]; ok {
-			if stat.count > prj.SessionCount {
-				prj.SessionCount = stat.count
-			}
-			if !stat.lastActive.IsZero() && (prj.LastActive == nil || stat.lastActive.After(*prj.LastActive)) {
-				t := stat.lastActive
-				prj.LastActive = &t
+			if remembered, ok := defaultProjectActivity.Lookup("", prj.URI, true); ok && remembered.After(realActive) {
+				realActive = remembered
 			}
 		}
-	}
 
-	result := make([]ProjectItem, 0, len(collected))
-	discoveredPaths := make([]string, 0, len(collected))
-	for _, prj := range collected {
-		result = append(result, *prj)
-		if !isRemoteURI(prj.URI) {
+		hasReal := !realActive.IsZero()
+		if hasReal {
+			t := realActive
+			prj.LastActive = &t
+		}
+
+		sortable = append(sortable, sortableProject{
+			item:            *prj,
+			hasRealActivity: hasReal,
+		})
+		if !prj.IsCloud && !prj.IsVirtual && !isRemoteURI(prj.URI) {
 			if prj.Path != "" {
 				discoveredPaths = append(discoveredPaths, prj.Path)
 			} else if prj.URI != "" {
@@ -412,37 +473,58 @@ func (p *Proxy) buildProjectsList(port int, token string) ([]ProjectItem, error)
 	}
 	syncDiscoveredWorkspaceRoots(discoveredPaths)
 
-	sort.Slice(result, func(i, j int) bool {
-		if result[i].LastActive != nil && result[j].LastActive != nil {
-			if !result[i].LastActive.Equal(*result[j].LastActive) {
-				return result[i].LastActive.After(*result[j].LastActive)
+	sort.Slice(sortable, func(i, j int) bool {
+		if sortable[i].hasRealActivity != sortable[j].hasRealActivity {
+			return sortable[i].hasRealActivity
+		}
+		ai, aj := sortable[i].item, sortable[j].item
+		if ai.LastActive != nil && aj.LastActive != nil {
+			if !ai.LastActive.Equal(*aj.LastActive) {
+				return ai.LastActive.After(*aj.LastActive)
 			}
 		}
-		if result[i].LastActive != nil && result[j].LastActive == nil {
+		if ai.LastActive != nil && aj.LastActive == nil {
 			return true
 		}
-		if result[i].LastActive == nil && result[j].LastActive != nil {
+		if ai.LastActive == nil && aj.LastActive != nil {
 			return false
 		}
-		if result[i].SessionCount != result[j].SessionCount {
-			return result[i].SessionCount > result[j].SessionCount
+		if ai.SessionCount != aj.SessionCount {
+			return ai.SessionCount > aj.SessionCount
 		}
-		li, lj := strings.ToLower(result[i].Name), strings.ToLower(result[j].Name)
+		li, lj := strings.ToLower(ai.Name), strings.ToLower(aj.Name)
 		if li != lj {
 			return li < lj
 		}
-		return result[i].ID < result[j].ID
+		return ai.ID < aj.ID
 	})
+
+	result := make([]ProjectItem, len(sortable))
+	for i, sp := range sortable {
+		result[i] = sp.item
+	}
 
 	aliases := loadWorkspaceAliases()
 	if len(aliases) > 0 {
 		for i := range result {
 			normPath := normalizeWorkspaceKey(result[i].Path)
 			normURI := normalizeWorkspaceKey(result[i].URI)
-			if a, ok := aliases[normPath]; ok && a != "" {
-				result[i].Alias = a
-			} else if a, ok := aliases[normURI]; ok && a != "" {
-				result[i].Alias = a
+			if normPath != "" {
+				if a, ok := aliases[normPath]; ok && a != "" {
+					result[i].Alias = a
+					continue
+				}
+			}
+			if normURI != "" {
+				if a, ok := aliases[normURI]; ok && a != "" {
+					result[i].Alias = a
+					continue
+				}
+			}
+			if result[i].ID != "" {
+				if a, ok := aliases[normalizeWorkspaceKey("project:"+result[i].ID)]; ok && a != "" {
+					result[i].Alias = a
+				}
 			}
 		}
 	}
@@ -531,6 +613,7 @@ func (p *Proxy) BuildWorkspaceResolver() func(projectID string, workspaceURIs []
 
 	p.projectsCacheMu.RLock()
 	cachedReadResp := p.lastReadProjectsResp
+	cachedProjects := cloneProjectItems(p.cachedProjectsList)
 	p.projectsCacheMu.RUnlock()
 
 	var readProjects []geminiProjectConfigFile
@@ -600,10 +683,10 @@ func (p *Proxy) BuildWorkspaceResolver() func(projectID string, workspaceURIs []
 		normURI := normalizeURI(uri)
 		cleanPath := ""
 		if path != "" {
-			cleanPath = filepath.Clean(path)
+			cleanPath = canonicalLocalPathKey(path)
 		} else if normURI != "" {
 			if parsed := uriToPath(normURI); parsed != "" {
-				cleanPath = filepath.Clean(parsed)
+				cleanPath = canonicalLocalPathKey(parsed)
 			}
 		}
 		if len(aliases) > 0 {
@@ -614,6 +697,11 @@ func (p *Proxy) BuildWorkspaceResolver() func(projectID string, workspaceURIs []
 			}
 			if normURI != "" {
 				if a, ok := aliases[normalizeWorkspaceKey(normURI)]; ok && a != "" {
+					disp = a
+				}
+			}
+			if id != "" {
+				if a, ok := aliases[normalizeWorkspaceKey("project:"+id)]; ok && a != "" {
 					disp = a
 				}
 			}
@@ -638,11 +726,17 @@ func (p *Proxy) BuildWorkspaceResolver() func(projectID string, workspaceURIs []
 	for _, prj := range cfgProjects {
 		register(prj.ID, prj.Name, prj.URI, prj.Path)
 	}
+	// Register Antigravity 2.0 virtual projects (URI-less custom projects with projectResources: {})
+	// so their conversations resolve their real project name instead of collapsing into "Chat".
+	for pid, vName := range fetchGeminiConfigVirtualProjectNames() {
+		register(pid, vName, "", "")
+	}
 
 	for _, prj := range readProjects {
 		if isPlaceholderID(prj.ID) {
 			continue
 		}
+		hasResources := false
 		if prj.ProjectResources != nil {
 			for _, r := range prj.ProjectResources.Resources {
 				u := r.FolderURI
@@ -650,10 +744,17 @@ func (p *Proxy) BuildWorkspaceResolver() func(projectID string, workspaceURIs []
 					u = r.GitFolder.FolderURI
 				}
 				if u != "" {
+					hasResources = true
 					register(prj.ID, prj.Name, u, "")
 				}
 			}
-		} else if prj.Name != "" {
+		}
+		if !hasResources && prj.Name != "" {
+			register(prj.ID, prj.Name, "", "")
+		}
+	}
+	for _, prj := range cachedProjects {
+		if (prj.IsCloud || prj.IsVirtual) && prj.ID != "" && prj.Name != "" {
 			register(prj.ID, prj.Name, "", "")
 		}
 	}
@@ -729,7 +830,7 @@ func (p *Proxy) BuildWorkspaceResolver() func(projectID string, workspaceURIs []
 				return resolvedWorkspaceInfo{ProjectID: resolvedID, WorkspaceName: e.name}
 			}
 			if tPath := uriToPath(norm); tPath != "" {
-				cleanT := filepath.Clean(tPath)
+				cleanT := canonicalLocalPathKey(tPath)
 				if e, ok := byPath[cleanT]; ok && accept(e) {
 					if resolvedID == "" {
 						resolvedID = e.id
@@ -737,7 +838,7 @@ func (p *Proxy) BuildWorkspaceResolver() func(projectID string, workspaceURIs []
 					return resolvedWorkspaceInfo{ProjectID: resolvedID, WorkspaceName: e.name}
 				}
 				if len(aliases) > 0 {
-					if a, ok := aliases[normalizeWorkspaceKey(cleanT)]; ok && a != "" {
+					if a, ok := aliases[normalizeWorkspaceKey(tPath)]; ok && a != "" {
 						return resolvedWorkspaceInfo{ProjectID: resolvedID, WorkspaceName: a}
 					}
 				}
@@ -783,12 +884,12 @@ func matchProjectIDFromProjects(workspaceURIs []string, projects []ProjectItem, 
 		}
 		targetNorm := normalizeURI(wsURI)
 		targetPath := uriToPath(targetNorm)
-		cleanTarget := filepath.Clean(targetPath)
+		cleanTarget := canonicalLocalPathKey(targetPath)
 		for _, prj := range projects {
 			if prj.ID == "" {
 				continue
 			}
-			if normalizeURI(prj.URI) == targetNorm || uriToPath(prj.URI) == targetPath || (prj.Path != "" && filepath.Clean(prj.Path) == cleanTarget) {
+			if normalizeURI(prj.URI) == targetNorm || sameLocalPath(uriToPath(prj.URI), targetPath) || (prj.Path != "" && canonicalLocalPathKey(prj.Path) == cleanTarget) {
 				return prj.ID
 			}
 		}
@@ -796,7 +897,7 @@ func matchProjectIDFromProjects(workspaceURIs []string, projects []ProjectItem, 
 			if prj.ID == "" {
 				continue
 			}
-			if normalizeURI(prj.URI) == targetNorm || uriToPath(prj.URI) == targetPath || (prj.Path != "" && filepath.Clean(prj.Path) == cleanTarget) {
+			if normalizeURI(prj.URI) == targetNorm || sameLocalPath(uriToPath(prj.URI), targetPath) || (prj.Path != "" && canonicalLocalPathKey(prj.Path) == cleanTarget) {
 				return prj.ID
 			}
 		}

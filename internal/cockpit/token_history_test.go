@@ -1,7 +1,9 @@
 package cockpit
 
 import (
+	"bufio"
 	"encoding/hex"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -11,7 +13,9 @@ import (
 )
 
 func TestCalculateCostUSD(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	tempHome := t.TempDir()
+	t.Setenv("HOME", tempHome)
+	t.Setenv("USERPROFILE", tempHome)
 	t.Setenv("MULTIGRAVITY_DATA_DIR", "")
 	t.Setenv("COCKPIT_DATA_DIR", "")
 	t.Setenv("MGY_DISABLE_PRICING_SYNC", "1")
@@ -171,6 +175,7 @@ func TestParseModelFromUserSettings(t *testing.T) {
 func TestGetTokenHistory_PreservesDeletedSessionsAfterScan(t *testing.T) {
 	tempHome := t.TempDir()
 	t.Setenv("HOME", tempHome)
+	t.Setenv("USERPROFILE", tempHome)
 	t.Setenv("COCKPIT_TOOLS_DATA_DIR", filepath.Join(tempHome, ".cockpit_tools"))
 	t.Setenv("COCKPIT_DATA_DIR", "")
 
@@ -231,6 +236,7 @@ func TestGetTokenHistory_PreservesDeletedSessionsAfterScan(t *testing.T) {
 func TestArchiveConversationTokens_BeforeDelete(t *testing.T) {
 	tempHome := t.TempDir()
 	t.Setenv("HOME", tempHome)
+	t.Setenv("USERPROFILE", tempHome)
 	t.Setenv("COCKPIT_TOOLS_DATA_DIR", filepath.Join(tempHome, ".cockpit_tools"))
 	t.Setenv("COCKPIT_DATA_DIR", "")
 
@@ -265,6 +271,7 @@ func TestArchiveConversationTokens_BeforeDelete(t *testing.T) {
 func TestGetTokenHistory_LargeJSONLLineOver64KB(t *testing.T) {
 	tempHome := t.TempDir()
 	t.Setenv("HOME", tempHome)
+	t.Setenv("USERPROFILE", tempHome)
 	t.Setenv("COCKPIT_TOOLS_DATA_DIR", filepath.Join(tempHome, ".cockpit_tools"))
 	t.Setenv("COCKPIT_DATA_DIR", "")
 
@@ -367,6 +374,7 @@ func TestGetTokenHistory_ResolvesSubagentModelFromConversationDB(t *testing.T) {
 
 	tempHome := t.TempDir()
 	t.Setenv("HOME", tempHome)
+	t.Setenv("USERPROFILE", tempHome)
 	t.Setenv("COCKPIT_TOOLS_DATA_DIR", filepath.Join(tempHome, ".cockpit_tools"))
 	t.Setenv("COCKPIT_DATA_DIR", "")
 
@@ -443,6 +451,7 @@ func TestGetTokenHistory_ResolvesSubagentModelFromConversationDB(t *testing.T) {
 func TestGetTokenHistory_ResolvesSubagentModelFromParentFallback(t *testing.T) {
 	tempHome := t.TempDir()
 	t.Setenv("HOME", tempHome)
+	t.Setenv("USERPROFILE", tempHome)
 	t.Setenv("COCKPIT_TOOLS_DATA_DIR", filepath.Join(tempHome, ".cockpit_tools"))
 	t.Setenv("COCKPIT_DATA_DIR", "")
 
@@ -493,6 +502,7 @@ func TestGetTokenHistory_ResolvesSubagentModelFromParentFallback(t *testing.T) {
 func TestGetTokenHistory_NeverEmitsDefaultAndCleansLegacyDefaultLedger(t *testing.T) {
 	tempHome := t.TempDir()
 	t.Setenv("HOME", tempHome)
+	t.Setenv("USERPROFILE", tempHome)
 	cockpitDir := filepath.Join(tempHome, ".cockpit_tools")
 	t.Setenv("COCKPIT_TOOLS_DATA_DIR", cockpitDir)
 	t.Setenv("COCKPIT_DATA_DIR", "")
@@ -630,6 +640,7 @@ func TestTokenHistory_RejectsUnsafeConversationIdentifiers(t *testing.T) {
 
 	tempHome := t.TempDir()
 	t.Setenv("HOME", tempHome)
+	t.Setenv("USERPROFILE", tempHome)
 	cockpitDir := filepath.Join(tempHome, ".cockpit_tools")
 	t.Setenv("COCKPIT_TOOLS_DATA_DIR", cockpitDir)
 	t.Setenv("COCKPIT_DATA_DIR", "")
@@ -664,6 +675,7 @@ func TestGetTokenHistory_StreamingMemoizesSiblingSubagentsAndBatchSummariesDB(t 
 
 	tempHome := t.TempDir()
 	t.Setenv("HOME", tempHome)
+	t.Setenv("USERPROFILE", tempHome)
 	t.Setenv("COCKPIT_TOOLS_DATA_DIR", filepath.Join(tempHome, ".cockpit_tools"))
 	t.Setenv("COCKPIT_DATA_DIR", "")
 
@@ -795,6 +807,7 @@ func encodeTestGenMetadataBlobWithUsage(slug, modelEnum, displayName, lastStepIn
 func TestGetTokenHistory_TopLevelModelAndPerModelBreakdown(t *testing.T) {
 	tempHome := t.TempDir()
 	t.Setenv("HOME", tempHome)
+	t.Setenv("USERPROFILE", tempHome)
 	t.Setenv("COCKPIT_TOOLS_DATA_DIR", filepath.Join(tempHome, ".cockpit_tools"))
 	t.Setenv("COCKPIT_DATA_DIR", "")
 
@@ -858,6 +871,7 @@ func TestGetTokenHistory_PureGoSQLiteReaderWithoutExternalTools(t *testing.T) {
 
 	tempHome := t.TempDir()
 	t.Setenv("HOME", tempHome)
+	t.Setenv("USERPROFILE", tempHome)
 	t.Setenv("COCKPIT_TOOLS_DATA_DIR", filepath.Join(tempHome, ".cockpit_tools"))
 	t.Setenv("COCKPIT_DATA_DIR", "")
 
@@ -1055,6 +1069,7 @@ func TestResolveConversationRuntimeModel_ReadsLatestAndTracksMtime(t *testing.T)
 
 	tempHome := t.TempDir()
 	t.Setenv("HOME", tempHome)
+	t.Setenv("USERPROFILE", tempHome)
 	ClearRuntimeModelCache()
 	t.Cleanup(ClearRuntimeModelCache)
 
@@ -1091,6 +1106,101 @@ func TestResolveConversationRuntimeModel_ReadsLatestAndTracksMtime(t *testing.T)
 	}
 }
 
+func TestResolveConversationRuntimeModel_TracksWALWithoutCheckpoint(t *testing.T) {
+	sqliteBin, err := exec.LookPath("sqlite3")
+	if err != nil {
+		t.Skip("sqlite3 not available")
+	}
+
+	tempHome := t.TempDir()
+	t.Setenv("HOME", tempHome)
+	t.Setenv("USERPROFILE", tempHome)
+	ClearRuntimeModelCache()
+	t.Cleanup(ClearRuntimeModelCache)
+
+	convID := "subagent-wal-model-1"
+	convDBDir := filepath.Join(tempHome, ".gemini", "antigravity", "conversations")
+	if err := os.MkdirAll(convDBDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	dbPath := filepath.Join(convDBDir, convID+".db")
+
+	// Keep a single sqlite3 session open in WAL mode with autocheckpoint=0 so committed
+	// writes remain strictly inside the -wal companion file while the main .db stays unchanged.
+	cmd := exec.Command(sqliteBin, dbPath)
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start sqlite3: %v", err)
+	}
+	defer func() {
+		_ = stdin.Close()
+		_ = cmd.Wait()
+	}()
+
+	scanner := bufio.NewScanner(stdout)
+	waitForMarker := func(marker string) {
+		t.Helper()
+		for scanner.Scan() {
+			if strings.TrimSpace(scanner.Text()) == marker {
+				return
+			}
+		}
+		t.Fatalf("sqlite3 closed before marker %q (err=%v)", marker, scanner.Err())
+	}
+
+	blob0 := hex.EncodeToString(encodeTestGenMetadataBlob("gemini-flash-worker-agy", "MODEL_PLACEHOLDER_M669", "", "1"))
+	_, _ = io.WriteString(stdin,
+		"PRAGMA journal_mode=WAL;\n"+
+			"PRAGMA wal_autocheckpoint=0;\n"+
+			"CREATE TABLE gen_metadata (idx integer PRIMARY KEY, data blob, size integer NOT NULL DEFAULT 0);\n"+
+			"INSERT INTO gen_metadata (idx, data, size) VALUES (0, X'"+blob0+"', 10);\n"+
+			"SELECT 'READY1';\n")
+	waitForMarker("READY1")
+
+	if got := ResolveConversationRuntimeModel(convID); got != "Gemini 4 Hydrogen (Orchestrator)" {
+		t.Fatalf("initial WAL read got %q, want %q", got, "Gemini 4 Hydrogen (Orchestrator)")
+	}
+
+	walBefore, err := os.Stat(dbPath + "-wal")
+	if err != nil || walBefore.Size() == 0 {
+		t.Fatalf("expected non-empty -wal file while sqlite3 session is open, err=%v", err)
+	}
+
+	blob1 := hex.EncodeToString(encodeTestGenMetadataBlob("gemini-4-neon-xhigh", "MODEL_PLACEHOLDER_M535", "Gemini 4 Neon (XHigh)", "2"))
+	_, _ = io.WriteString(stdin,
+		"INSERT INTO gen_metadata (idx, data, size) VALUES (1, X'"+blob1+"', 10);\n"+
+			"SELECT 'READY2';\n")
+	waitForMarker("READY2")
+
+	walAfter, err := os.Stat(dbPath + "-wal")
+	if err != nil || walAfter.Size() <= walBefore.Size() {
+		t.Fatalf("expected -wal to grow on uncheckpointed insert (before=%d, after=%v, err=%v)", walBefore.Size(), walAfter, err)
+	}
+
+	if got := ResolveConversationRuntimeModel(convID); got != "Gemini 4 Neon (XHigh)" {
+		t.Fatalf("after WAL-only append got %q, want %q", got, "Gemini 4 Neon (XHigh)")
+	}
+}
+
+func TestLookupKnownModelDisplayName_WorkerModels(t *testing.T) {
+	if got := LookupKnownModelDisplayName("MODEL_PLACEHOLDER_M669"); got != "Gemini 4 Hydrogen (Orchestrator)" {
+		t.Fatalf("M669 got %q", got)
+	}
+	if got := LookupKnownModelDisplayName("gemini-flash-worker-agy"); got != "Gemini 4 Hydrogen (Orchestrator)" {
+		t.Fatalf("gemini-flash-worker-agy got %q", got)
+	}
+	if got := LookupKnownModelDisplayName("totally-unknown-model"); got != "" {
+		t.Fatalf("unknown model should return empty string, got %q", got)
+	}
+}
+
 func TestResolveConversationSessionUsage_SumsDeduplicatedStepsAndTracksMtime(t *testing.T) {
 	sqliteBin, err := exec.LookPath("sqlite3")
 	if err != nil {
@@ -1099,6 +1209,7 @@ func TestResolveConversationSessionUsage_SumsDeduplicatedStepsAndTracksMtime(t *
 
 	tempHome := t.TempDir()
 	t.Setenv("HOME", tempHome)
+	t.Setenv("USERPROFILE", tempHome)
 	ClearSessionUsageCache()
 	t.Cleanup(ClearSessionUsageCache)
 

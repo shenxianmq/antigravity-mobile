@@ -97,6 +97,10 @@ public struct OnboardingGuideView: View {
                         Text("欢迎使用 Multigravity")
                             .font(.system(size: 23, weight: .bold))
                             .foregroundColor(.primary)
+                            .multilineTextAlignment(.center)
+                            .lineLimit(2)
+                            .minimumScaleFactor(0.85)
+                            .padding(.horizontal, 16)
                             .contentShape(Rectangle())
                             .onTapGesture {
                                 onEasterEggTap?()
@@ -273,10 +277,13 @@ public struct OnboardingGuideView: View {
                                     .frame(maxWidth: .infinity, alignment: .leading)
                                     .fixedSize(horizontal: false, vertical: true)
                                     .onGeometryChange(for: CGFloat.self) { proxy in
-                                        proxy.size.height
+                                        proxy.size.height.rounded()
                                     } action: { newHeight in
-                                        if newHeight > 0 {
-                                            manualCommandsHeight = newHeight
+                                        guard newHeight > 0, abs(manualCommandsHeight - newHeight) > 1 else { return }
+                                        DispatchQueue.main.async {
+                                            if abs(manualCommandsHeight - newHeight) > 1 {
+                                                manualCommandsHeight = newHeight
+                                            }
                                         }
                                     }
                                     .frame(

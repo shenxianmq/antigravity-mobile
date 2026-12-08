@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -100,20 +101,21 @@ type sidecarProjectInfo struct {
 }
 
 var (
-	geminiCfgCacheMu           sync.RWMutex
-	cachedSidecarProjStamp     string
-	cachedSidecarProjAt        time.Time
-	cachedSidecarProjByID      map[string]sidecarProjectInfo
-	cachedSidecarProjBySID     map[string]sidecarProjectInfo
-	cachedGeminiCfgProjStamp   string
-	cachedGeminiCfgProjAt      time.Time
-	cachedGeminiCfgProjects    []ProjectItem
-	cachedGeminiAutoRootStamp  string
-	cachedGeminiAutoRootAt     time.Time
-	cachedGeminiAutoRoots      []string
-	cachedWSStorageRootStamp   string
-	cachedWSStorageRootAt      time.Time
-	cachedWSStorageAutoRoots   []string
+	geminiCfgCacheMu            sync.RWMutex
+	cachedSidecarProjStamp      string
+	cachedSidecarProjAt         time.Time
+	cachedSidecarProjByID       map[string]sidecarProjectInfo
+	cachedSidecarProjBySID      map[string]sidecarProjectInfo
+	cachedGeminiCfgProjStamp    string
+	cachedGeminiCfgProjAt       time.Time
+	cachedGeminiCfgProjects     []ProjectItem
+	cachedGeminiVirtualProjByID map[string]string
+	cachedGeminiAutoRootStamp   string
+	cachedGeminiAutoRootAt      time.Time
+	cachedGeminiAutoRoots       []string
+	cachedWSStorageRootStamp    string
+	cachedWSStorageRootAt       time.Time
+	cachedWSStorageAutoRoots    []string
 )
 
 func invalidateGeminiConfigCaches() {
@@ -123,6 +125,7 @@ func invalidateGeminiConfigCaches() {
 	cachedSidecarProjBySID = nil
 	cachedGeminiCfgProjStamp = ""
 	cachedGeminiCfgProjects = nil
+	cachedGeminiVirtualProjByID = nil
 	cachedGeminiAutoRootStamp = ""
 	cachedGeminiAutoRoots = nil
 	cachedWSStorageRootStamp = ""
@@ -372,6 +375,7 @@ func fetchProjectsFromGeminiConfig() []ProjectItem {
 	geminiCfgCacheMu.RUnlock()
 
 	items := make([]ProjectItem, 0, 16)
+	virtualNamesByID := make(map[string]string)
 	seenIDs := make(map[string]bool)
 
 	for _, dir := range dirs {
@@ -424,6 +428,23 @@ func fetchProjectsFromGeminiConfig() []ProjectItem {
 			}
 
 			if uri == "" {
+				// Antigravity 2.0 virtual projects (e.g. custom pure-chat projects with empty
+				// projectResources) have no folderUri; include them both in the ID->name map
+				// and in the returned project list so users can start new chats inside them.
+				if vName := strings.TrimSpace(prj.Name); vName != "" && vName != "/" && vName != "\\" && vName != "." {
+					virtualNamesByID[prj.ID] = vName
+					modTime := fi.ModTime()
+					seenIDs[prj.ID] = true
+					items = append(items, ProjectItem{
+						ID:          prj.ID,
+						Name:        vName,
+						URI:         "",
+						Path:        "",
+						IsWorkspace: false,
+						IsVirtual:   true,
+						LastActive:  &modTime,
+					})
+				}
 				continue
 			}
 
@@ -474,9 +495,27 @@ func fetchProjectsFromGeminiConfig() []ProjectItem {
 	cachedGeminiCfgProjStamp = stamp
 	cachedGeminiCfgProjAt = now
 	cachedGeminiCfgProjects = cloneProjectItems(items)
+	cachedGeminiVirtualProjByID = virtualNamesByID
 	geminiCfgCacheMu.Unlock()
 
 	return items
+}
+
+// fetchGeminiConfigVirtualProjectNames returns projectId -> displayName for Antigravity 2.0
+// virtual projects whose config JSON has empty projectResources (no bound local directory).
+func fetchGeminiConfigVirtualProjectNames() map[string]string {
+	// Ensure cache is populated/fresh.
+	_ = fetchProjectsFromGeminiConfig()
+	geminiCfgCacheMu.RLock()
+	defer geminiCfgCacheMu.RUnlock()
+	if len(cachedGeminiVirtualProjByID) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(cachedGeminiVirtualProjByID))
+	for k, v := range cachedGeminiVirtualProjByID {
+		out[k] = v
+	}
+	return out
 }
 
 // fetchAutoWorkspaceRootsFromGeminiConfig collects every local folder path referenced by
@@ -681,6 +720,55 @@ func expandWorkspaceRootCandidates(raw string) []string {
 	return []string{p}
 }
 
+func isSafeCodeWorkspaceTargetPath(p string) bool {
+	return isSafeCodeWorkspaceTargetPathForOS(runtime.GOOS, p)
+}
+
+func isSafeCodeWorkspaceTargetPathForOS(goos, p string) bool {
+	p = strings.TrimSpace(p)
+	if p == "" || strings.ContainsRune(p, 0) {
+		return false
+	}
+	var normPath string
+	if goos == "windows" {
+		if hasUnsafeWindowsPathSyntax(p, goos) {
+			return false
+		}
+		slash := strings.ReplaceAll(p, `\`, "/")
+		switch {
+		case len(slash) >= 3 && isWindowsDriveLetter(slash[0]) && slash[1] == ':' && slash[2] == '/':
+			normPath = slash[:2] + path.Clean(slash[2:])
+		case strings.HasPrefix(slash, "//"):
+			rest := strings.TrimPrefix(slash, "//")
+			if rest == "" || strings.HasPrefix(rest, "/") {
+				return false
+			}
+			cleaned := path.Clean("/" + rest)
+			if cleaned == "/" || strings.HasPrefix(cleaned, "/..") {
+				return false
+			}
+			normPath = "/" + cleaned
+		default:
+			return false
+		}
+	} else {
+		if !strings.HasPrefix(p, "/") {
+			return false
+		}
+		normPath = path.Clean(p)
+	}
+	if isBlockedSensitiveResolvedPath(normPath) {
+		return false
+	}
+	lowerSlash := strings.ToLower(normPath)
+	for _, sysPrefix := range []string{"/etc/", "/private/etc/", "/system/", "/proc/", "/sys/", "/dev/"} {
+		if strings.HasPrefix(lowerSlash, sysPrefix) {
+			return false
+		}
+	}
+	return true
+}
+
 // extractCodeWorkspaceFolderPaths safely reads a VS Code / Antigravity multi-root
 // ".code-workspace" JSON/JSONC file and returns the absolute local paths of its folders.
 // Returned paths are still expected to be validated by normalizeAutoWorkspaceRoot.
@@ -694,17 +782,18 @@ func extractCodeWorkspaceFolderPaths(wsFilePath string) []string {
 	}
 	cleanWS := filepath.Clean(p)
 	resolvedWS := evalSymlinksExistingPrefix(cleanWS)
-	if hasSensitiveDirComponent(resolvedWS) {
+	if !isSafeCodeWorkspaceTargetPath(resolvedWS) {
 		return nil
 	}
-	lowerSlash := strings.ToLower(filepath.ToSlash(resolvedWS))
-	for _, sysPrefix := range []string{"/etc/", "/private/etc/", "/system/", "/proc/", "/sys/", "/dev/"} {
-		if strings.HasPrefix(lowerSlash, sysPrefix) {
-			return nil
-		}
-	}
 
-	data, err := readRegularFileLimitedNoFollow(resolvedWS, maxCodeWorkspaceFileBytes)
+	// Use readRegularFileLimitedNoFollowWithValidator with a target-path validator
+	// instead of readRegularFileLimitedNoFollow: on Windows, openRegularNoFollow defaults to
+	// IsSafeReadableFilePath -> AllowedReadableFileRoots -> allowedWorkspaceRootsWithSeq ->
+	// fetchAutoWorkspaceRootsFromWorkspaceStorage -> extractCodeWorkspaceFolderPaths, causing
+	// infinite recursion (and rejecting legitimate .code-workspace files outside HOME).
+	// Suffix is checked on the requested path above so symlinked .code-workspace aliases
+	// targeting a differently named file remain supported.
+	data, err := readRegularFileLimitedNoFollowWithValidator(resolvedWS, maxCodeWorkspaceFileBytes, isSafeCodeWorkspaceTargetPath)
 	if err != nil || len(data) == 0 {
 		return nil
 	}
@@ -1035,6 +1124,20 @@ func (p *Proxy) fetchOfficialProjects(port int, token string, sessionStats map[s
 					for _, id := range order {
 						if pInfo, exists := projMap[id]; exists {
 							norm := normalizeURI(pInfo.uri)
+							if norm == "" {
+								vName := strings.TrimSpace(pInfo.name)
+								if pInfo.id != "" && pInfo.id != "outside-of-project" && vName != "" && vName != "/" && vName != "\\" && vName != "." {
+									orderedItems = append(orderedItems, ProjectItem{
+										ID:          pInfo.id,
+										Name:        vName,
+										URI:         "",
+										Path:        "",
+										IsWorkspace: false,
+										IsVirtual:   true,
+									})
+								}
+								continue
+							}
 							path := uriToPath(norm)
 							if path == "" || isDriveRoot(path) {
 								continue
@@ -1405,13 +1508,14 @@ func fetchProjectsFromStateDB() []ProjectItem {
 type upstreamTrajectorySummaryItem struct {
 	LastModifiedTime   string `json:"lastModifiedTime"`
 	TrajectoryMetadata *struct {
-		ProjectID            string      `json:"projectId,omitempty"`
-		WorkspaceUris        []string    `json:"workspaceUris"`
-		ParentConversationID string      `json:"parentConversationId,omitempty"`
-		SubagentSpec         interface{} `json:"subagentSpec,omitempty"`
-		AgentScript          interface{} `json:"agentScript,omitempty"`
-		NestingDepth         int         `json:"nestingDepth,omitempty"`
-		RootConversationID   string      `json:"rootConversationId,omitempty"`
+		ProjectID            string                 `json:"projectId,omitempty"`
+		WorkspaceUris        []string               `json:"workspaceUris"`
+		ParentConversationID string                 `json:"parentConversationId,omitempty"`
+		SubagentSpec         interface{}            `json:"subagentSpec,omitempty"`
+		AgentScript          interface{}            `json:"agentScript,omitempty"`
+		NestingDepth         int                    `json:"nestingDepth,omitempty"`
+		RootConversationID   string                 `json:"rootConversationId,omitempty"`
+		SourceMetadata       map[string]interface{} `json:"sourceMetadata,omitempty"`
 	} `json:"trajectoryMetadata"`
 	Workspaces []struct {
 		WorkspaceFolderAbsoluteUri string `json:"workspaceFolderAbsoluteUri"`
@@ -1444,4 +1548,142 @@ func (p *Proxy) fetchTrajectoriesSummary(port int, token string) (map[string]ups
 	}
 
 	return data.TrajectorySummaries, nil
+}
+
+// fetchCloudProjects queries ListProjects(backend) + ReadProjects on upstream when a cloud backend
+// is active, returning cloud projects tagged with IsCloud=true so mobile clients can both display
+// cloud project names and create new cloud conversations inside them.
+func (p *Proxy) fetchCloudProjects(port int, token string) []ProjectItem {
+	if port <= 0 {
+		return nil
+	}
+	cloudBackend := p.CloudBackend()
+	if cloudBackend == "" {
+		return nil
+	}
+	client := p.upstreamClient()
+	if client == nil {
+		return nil
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	listReqBody, _ := json.Marshal(map[string]string{"backend": cloudBackend})
+	listURL := fmt.Sprintf("https://127.0.0.1:%d/exa.language_server_pb.LanguageServerService/ListProjects", port)
+	listReq, err := http.NewRequestWithContext(ctx, http.MethodPost, listURL, bytes.NewReader(listReqBody))
+	if err != nil {
+		return nil
+	}
+	listReq.Header.Set("Content-Type", "application/json")
+	listReq.Header.Set("Connect-Protocol-Version", "1")
+	if token != "" {
+		listReq.Header.Set("x-codeium-csrf-token", token)
+	}
+	listResp, err := client.Do(listReq)
+	if err != nil || listResp == nil {
+		return nil
+	}
+	defer listResp.Body.Close()
+	if listResp.StatusCode != http.StatusOK {
+		return nil
+	}
+
+	var listData struct {
+		ProjectIDs []string `json:"projectIds"`
+	}
+	if err := json.NewDecoder(io.LimitReader(listResp.Body, 1024*1024)).Decode(&listData); err != nil {
+		return nil
+	}
+
+	var ids []string
+	seen := make(map[string]bool)
+	for _, rawID := range listData.ProjectIDs {
+		id := strings.TrimSpace(rawID)
+		if id == "" || id == "outside-of-project" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		ids = append(ids, id)
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+
+	readReqBody, _ := json.Marshal(map[string]interface{}{"ids": ids})
+	readURL := fmt.Sprintf("https://127.0.0.1:%d/exa.language_server_pb.LanguageServerService/ReadProjects", port)
+	readReq, err := http.NewRequestWithContext(ctx, http.MethodPost, readURL, bytes.NewReader(readReqBody))
+	if err != nil {
+		return nil
+	}
+	readReq.Header.Set("Content-Type", "application/json")
+	readReq.Header.Set("Connect-Protocol-Version", "1")
+	if token != "" {
+		readReq.Header.Set("x-codeium-csrf-token", token)
+	}
+	readResp, err := client.Do(readReq)
+	if err != nil || readResp == nil {
+		return nil
+	}
+	defer readResp.Body.Close()
+	if readResp.StatusCode != http.StatusOK {
+		return nil
+	}
+
+	var readData struct {
+		Projects []struct {
+			ID               string `json:"id"`
+			Name             string `json:"name"`
+			IsWorkspaceOnly  bool   `json:"isWorkspaceOnly"`
+			Archived         bool   `json:"archived"`
+			ProjectResources *struct {
+				Resources []struct {
+					FolderURI string `json:"folderUri"`
+					GitFolder *struct {
+						FolderURI string `json:"folderUri"`
+					} `json:"gitFolder"`
+				} `json:"resources"`
+			} `json:"projectResources"`
+		} `json:"projects"`
+	}
+	if err := json.NewDecoder(io.LimitReader(readResp.Body, 4*1024*1024)).Decode(&readData); err != nil {
+		return nil
+	}
+
+	items := make([]ProjectItem, 0, len(readData.Projects))
+	for _, prj := range readData.Projects {
+		if prj.Archived {
+			continue
+		}
+		pid := strings.TrimSpace(prj.ID)
+		name := strings.TrimSpace(prj.Name)
+		if pid == "" || name == "" {
+			continue
+		}
+		uri := "cloud://project/" + pid
+		if prj.ProjectResources != nil {
+			for _, res := range prj.ProjectResources.Resources {
+				if u := strings.TrimSpace(res.FolderURI); u != "" && !isCloudSandboxHomeURI(u) {
+					uri = u
+					break
+				}
+				if res.GitFolder != nil {
+					if u := strings.TrimSpace(res.GitFolder.FolderURI); u != "" && !isCloudSandboxHomeURI(u) {
+						uri = u
+						break
+					}
+				}
+			}
+		}
+		items = append(items, ProjectItem{
+			ID:          pid,
+			Name:        name,
+			URI:         uri,
+			Path:        name,
+			IsWorkspace: prj.IsWorkspaceOnly,
+			IsCloud:     true,
+			Backend:     cloudBackend,
+		})
+	}
+	return items
 }

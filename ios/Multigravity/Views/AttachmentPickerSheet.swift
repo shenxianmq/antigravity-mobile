@@ -375,6 +375,8 @@ struct AttachmentPickerSheet: View {
     var remainingFileSlots: Int = AttachmentRules.maxFilesPerMessage
     /// Called with the selected photos/videos (in selection order); the sheet dismisses itself first.
     let onPhotosPicked: ([PHAsset]) -> Void
+    /// Called when the user finishes quick-editing a photo inside the picker; original album asset is untouched.
+    var onEditedImagesPicked: (([UIImage]) -> Void)? = nil
     let onOpenAudioRecorder: () -> Void
     let onOpenCamera: () -> Void
     let onOpenDocumentScanner: () -> Void
@@ -390,6 +392,8 @@ struct AttachmentPickerSheet: View {
     @State private var hasConfirmedSelection = false
     @State private var slideSession: PhotoSlideSelectionSession? = nil
     @State private var lastSlideEndTime: CFTimeInterval = 0
+    @State private var editingImage: QuickEditableImage? = nil
+    @State private var isLoadingImageForEdit = false
     private let imageManager = PHCachingImageManager()
 
     private struct PhotoSlideSelectionSession {
@@ -442,6 +446,25 @@ struct AttachmentPickerSheet: View {
                 dismiss()
                 onFilesPicked(urls)
             }
+        }
+        .fullScreenCover(item: $editingImage) { item in
+            QuickImageEditorView(
+                image: item.image,
+                confirmTitle: String(localized: "添加"),
+                onCancel: {
+                    editingImage = nil
+                },
+                onComplete: { edited in
+                    guard !hasConfirmedSelection else {
+                        editingImage = nil
+                        return
+                    }
+                    hasConfirmedSelection = true
+                    editingImage = nil
+                    dismiss()
+                    onEditedImagesPicked?([edited])
+                }
+            )
         }
     }
 
@@ -913,6 +936,30 @@ struct AttachmentPickerSheet: View {
         .accessibilityLabel(isDenied ? String(localized: "前往系统设置开启相册权限") : String(localized: "授权访问相册以选择最近照片"))
     }
     
+    private var singleEditableImageAsset: PHAsset? {
+        guard onEditedImagesPicked != nil,
+              selected.count == 1,
+              let id = selected.first,
+              let asset = selectedAssetMap[id],
+              asset.mediaType == .image else {
+            return nil
+        }
+        return asset
+    }
+
+    private func openQuickEditorForSelection() {
+        guard !isLoadingImageForEdit, !hasConfirmedSelection,
+              let asset = singleEditableImageAsset else { return }
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        isLoadingImageForEdit = true
+        Task { @MainActor in
+            let loaded = await PhotoAssetLoader.loadImage(asset, maxDimension: 2048)
+            isLoadingImageForEdit = false
+            guard !hasConfirmedSelection, let img = loaded else { return }
+            editingImage = QuickEditableImage(image: img)
+        }
+    }
+
     private func confirmSelection() {
         guard !hasConfirmedSelection, !selected.isEmpty else { return }
         hasConfirmedSelection = true
@@ -923,26 +970,60 @@ struct AttachmentPickerSheet: View {
     }
 
     private var footer: some View {
-        Button(action: confirmSelection) {
-            Text("添加 (\(selected.count))")
-                .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(.white)
-                .padding(.horizontal, 32)
-                .padding(.vertical, 13)
-                .frame(minWidth: 144, minHeight: 48)
-                .background(Color.indigo.opacity(0.001), in: Capsule())
+        let canQuickEdit = singleEditableImageAsset != nil
+        return GlassEffectContainerCompat(spacing: 10) {
+            HStack(spacing: 10) {
+                if canQuickEdit {
+                    Button(action: openQuickEditorForSelection) {
+                        HStack(spacing: 6) {
+                            if isLoadingImageForEdit {
+                                ProgressView()
+                                    .controlSize(.small)
+                            } else {
+                                Image(systemName: "pencil.tip.crop.circle")
+                                    .font(.system(size: 16, weight: .semibold))
+                            }
+                            Text("编辑")
+                                .font(.system(size: 16, weight: .semibold))
+                        }
+                        .foregroundStyle(.primary)
+                        .padding(.horizontal, 20)
+                        .padding(.vertical, 13)
+                        .frame(minHeight: 48)
+                        .background(Color.primary.opacity(0.001), in: Capsule())
+                        .contentShape(Capsule())
+                        .mgyGlassCapsule()
+                        .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(isLoadingImageForEdit)
+                    .accessibilityLabel(String(localized: "编辑"))
+                    .transition(.scale(scale: 0.88).combined(with: .opacity))
+                }
+
+                Button(action: confirmSelection) {
+                    Text("添加 (\(selected.count))")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, canQuickEdit ? 26 : 32)
+                        .padding(.vertical, 13)
+                        .frame(minWidth: canQuickEdit ? 128 : 144, minHeight: 48)
+                        .background(Color.indigo.opacity(0.001), in: Capsule())
+                        .contentShape(Capsule())
+                        .mgyGlassCapsule(tint: .indigo)
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
                 .contentShape(Capsule())
-                .mgyGlassCapsule(tint: .indigo)
-                .contentShape(Capsule())
-                // Extend the button's own hit target slightly beyond the glass capsule rim
-                // so off-center / edge taps never fall through to underlying photo cells.
-                .padding(.horizontal, 10)
-                .padding(.vertical, 8)
-                .background(Color.black.opacity(0.001), in: Capsule())
-                .contentShape(Capsule())
+            }
+            // Extend the hit target slightly beyond the glass capsule rims
+            // so off-center / edge taps never fall through to underlying photo cells.
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .background(Color.black.opacity(0.001), in: Capsule())
+            .contentShape(Capsule())
         }
-        .buttonStyle(.plain)
-        .contentShape(Capsule())
+        .animation(.spring(response: 0.28, dampingFraction: 0.86), value: canQuickEdit)
     }
     
     private static func topViewController() -> UIViewController? {
@@ -1386,7 +1467,7 @@ enum PhotoAssetLoader {
         return images
     }
     
-    private static func loadImage(_ asset: PHAsset, maxDimension: CGFloat) async -> UIImage? {
+    static func loadImage(_ asset: PHAsset, maxDimension: CGFloat) async -> UIImage? {
         await withCheckedContinuation { cont in
             var hasResumed = false
             let options = PHImageRequestOptions()
@@ -1540,10 +1621,10 @@ struct ChatAttachmentGlassPopover: View {
             VStack(alignment: .leading, spacing: 4) {
                 glassMenuRow(
                     icon: "camera",
-                    title: localized("相机", "相機", "カメラ", "Camera", "Kamera", "Máy ảnh", "카메라", "Câmera", "Камера", "Cámara", "Kamera"),
+                    title: localized("相机", "相機", "カメラ", "Camera", "Kamera", "Máy ảnh", "카메라", "Câmera", "Камера", "Cámara", "Kamera", "Appareil photo", "Kamera", "กล้อง"),
                     isDisabled: remainingImageSlots <= 0,
                     trailingIcon: VNDocumentCameraViewController.isSupported ? "doc.viewfinder" : nil,
-                    trailingAccessibilityLabel: localized("扫描文稿", "掃描文件", "書類スキャン", "Scan Document", "Belge Tara", "Quét tài liệu", "문서 스캔", "Escanear Documento", "Сканировать документ", "Escanear documento", "Dokument scannen"),
+                    trailingAccessibilityLabel: localized("扫描文稿", "掃描文件", "書類スキャン", "Scan Document", "Belge Tara", "Quét tài liệu", "문서 스캔", "Escanear Documento", "Сканировать документ", "Escanear documento", "Dokument scannen", "Numériser un document", "Pindai Dokumen", "สแกนเอกสาร"),
                     onTap: {
                         guard remainingImageSlots > 0 else {
                             UIImpactFeedbackGenerator(style: .rigid).impactOccurred()
@@ -1562,7 +1643,7 @@ struct ChatAttachmentGlassPopover: View {
 
                 glassMenuRow(
                     icon: "photo",
-                    title: localized("照片与视频", "照片與影片", "写真・ビデオ", "Photos & Videos", "Fotoğraf ve Videolar", "Ảnh & Video", "사진 및 동영상", "Fotos e Vídeos", "Фото и видео", "Fotos y videos", "Fotos & Videos"),
+                    title: localized("照片与视频", "照片與影片", "写真・ビデオ", "Photos & Videos", "Fotoğraf ve Videolar", "Ảnh & Video", "사진 및 동영상", "Fotos e Vídeos", "Фото и видео", "Fotos y videos", "Fotos & Videos", "Photos et vidéos", "Foto & Video", "รูปภาพและวิดีโอ"),
                     isDisabled: !canPickMedia,
                     onTap: {
                         guard canPickMedia else {
@@ -1586,7 +1667,7 @@ struct ChatAttachmentGlassPopover: View {
 
                 glassMenuRow(
                     icon: "doc.text",
-                    title: localized("文档与表格", "文件與試算表", "ドキュメント", "Documents", "Belgeler", "Tài liệu", "문서", "Documentos", "Документы", "Documentos", "Dokumente"),
+                    title: localized("文档与表格", "文件與試算表", "ドキュメント", "Documents", "Belgeler", "Tài liệu", "문서", "Documentos", "Документы", "Documentos", "Dokumente", "Documents", "Dokumen", "เอกสาร"),
                     onTap: {
                         openDocumentPicker(types: Self.documentContentTypes)
                     }
@@ -1594,9 +1675,9 @@ struct ChatAttachmentGlassPopover: View {
 
                 glassMenuRow(
                     icon: "curlybraces",
-                    title: localized("代码与媒体", "程式碼與媒體", "コード・メディア", "Code & Media", "Kod ve Medya", "Mã & Đa phương tiện", "코드 및 미디어", "Código e Mídia", "Код и медиа", "Código y multimedia", "Code & Medien"),
+                    title: localized("代码与媒体", "程式碼與媒體", "コード・メディア", "Code & Media", "Kod ve Medya", "Mã & Đa phương tiện", "코드 및 미디어", "Código e Mídia", "Код и медиа", "Código y multimedia", "Code & Medien", "Code et médias", "Kode & Media", "โค้ดและสื่อ"),
                     trailingIcon: "mic",
-                    trailingAccessibilityLabel: localized("录制语音", "錄製語音", "音声録音", "Record Audio", "Ses Kaydet", "Ghi âm", "음성 녹음", "Gravar Áudio", "Записать аудио", "Grabar audio", "Audio aufnehmen"),
+                    trailingAccessibilityLabel: localized("录制语音", "錄製語音", "音声録音", "Record Audio", "Ses Kaydet", "Ghi âm", "음성 녹음", "Gravar Áudio", "Записать аудио", "Grabar audio", "Audio aufnehmen", "Enregistrer un audio", "Rekam Audio", "บันทึกเสียง"),
                     onTap: {
                         openDocumentPicker(types: Self.codeAndMediaContentTypes)
                     },
@@ -1609,9 +1690,9 @@ struct ChatAttachmentGlassPopover: View {
 
                 glassMenuRow(
                     icon: "paperclip",
-                    title: localized("全部文件", "所有檔案", "すべてのファイル", "All Files", "Tüm Dosyalar", "Tất cả tệp", "모든 파일", "Todos os Arquivos", "Все файлы", "Todos los archivos", "Alle Dateien"),
+                    title: localized("全部文件", "所有檔案", "すべてのファイル", "All Files", "Tüm Dosyalar", "Tất cả tệp", "모든 파일", "Todos os Arquivos", "Все файлы", "Todos los archivos", "Alle Dateien", "Tous les fichiers", "Semua File", "ไฟล์ทั้งหมด"),
                     trailingIcon: "at",
-                    trailingAccessibilityLabel: localized("引用上下文", "引用上下文", "コンテキスト参照", "Mention Context", "Bağlam Ekle", "Đính kèm ngữ cảnh", "컨텍스트 참조", "Mencionar Contexto", "Упомянуть контекст", "Mencionar contexto", "Kontext erwähnen"),
+                    trailingAccessibilityLabel: localized("引用上下文", "引用上下文", "コンテキスト参照", "Mention Context", "Bağlam Ekle", "Đính kèm ngữ cảnh", "컨텍스트 참조", "Mencionar Contexto", "Упомянуть контекст", "Mencionar contexto", "Kontext erwähnen", "Mentionner le contexte", "Sebutkan Konteks", "อ้างอิงบริบท"),
                     onTap: {
                         openDocumentPicker(types: [.item])
                     },
@@ -1727,7 +1808,7 @@ struct ChatAttachmentGlassPopover: View {
         )
     }
 
-    private func localized(_ zhHans: String, _ zhHant: String, _ ja: String, _ en: String, _ tr: String? = nil, _ vi: String? = nil, _ ko: String? = nil, _ ptBR: String? = nil, _ ru: String? = nil, _ es: String? = nil, _ de: String? = nil) -> String {
+    private func localized(_ zhHans: String, _ zhHant: String, _ ja: String, _ en: String, _ tr: String? = nil, _ vi: String? = nil, _ ko: String? = nil, _ ptBR: String? = nil, _ ru: String? = nil, _ es: String? = nil, _ de: String? = nil, _ fr: String? = nil, _ id: String? = nil, _ th: String? = nil) -> String {
         switch AppUILanguage.current {
         case .zhHans: return zhHans
         case .zhHant: return zhHant
@@ -1740,6 +1821,9 @@ struct ChatAttachmentGlassPopover: View {
         case .ru: return ru ?? en
         case .es: return es ?? en
         case .de: return de ?? en
+        case .fr: return fr ?? en
+        case .id: return id ?? en
+        case .th: return th ?? en
         }
     }
 }

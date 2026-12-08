@@ -193,12 +193,9 @@ func TestEnrichTrajectoryEntriesSkipsArchivedWithoutEnvelopeMarshal(t *testing.T
 	if err != nil {
 		t.Fatalf("fetchAllTrajectoriesEntriesMaxAge failed: %v", err)
 	}
-	respBytes, perID, archivedCount, err := p.enrichTrajectoryEntries(context.Background(), entries, idx, nil, 59124, "tok-delta", true, false, true, false, false)
+	_, perID, _, archivedCount, err := p.enrichRawTrajectoriesEntries(context.Background(), entries, nil, idx, 59124, "tok-delta", true, false, true, false, "", false)
 	if err != nil {
-		t.Fatalf("enrichTrajectoryEntries failed: %v", err)
-	}
-	if respBytes != nil {
-		t.Fatalf("expected nil respBytes when needRespBytes=false, got %d bytes", len(respBytes))
+		t.Fatalf("enrichRawTrajectoriesEntries failed: %v", err)
 	}
 	if archivedCount != 2 {
 		t.Fatalf("expected archivedCount=2, got %d", archivedCount)

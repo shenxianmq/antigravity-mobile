@@ -1,7 +1,7 @@
 # Multigravity 📱✨
 
 <p align="center">
-  <a href="README.md">简体中文</a> &nbsp;|&nbsp; <a href="README_ZH_HANT.md">繁體中文</a> &nbsp;|&nbsp; <a href="README_EN.md">English</a> &nbsp;|&nbsp; <a href="README_JA.md">日本語</a> &nbsp;|&nbsp; <b>Türkçe</b> &nbsp;|&nbsp; <a href="README_VI.md">Tiếng Việt</a> &nbsp;|&nbsp; <a href="README_KO.md">한국어</a> &nbsp;|&nbsp; <a href="README_PT_BR.md">Português (BR)</a> &nbsp;|&nbsp; <a href="README_RU.md">Русский</a> &nbsp;|&nbsp; <a href="README_ES.md">Español</a> &nbsp;|&nbsp; <a href="README_DE.md">Deutsch</a>
+  <a href="README.md">简体中文</a> &nbsp;|&nbsp; <a href="README_ZH_HANT.md">繁體中文</a> &nbsp;|&nbsp; <a href="README_EN.md">English</a> &nbsp;|&nbsp; <a href="README_JA.md">日本語</a> &nbsp;|&nbsp; <b>Türkçe</b> &nbsp;|&nbsp; <a href="README_VI.md">Tiếng Việt</a> &nbsp;|&nbsp; <a href="README_KO.md">한국어</a> &nbsp;|&nbsp; <a href="README_PT_BR.md">Português (BR)</a> &nbsp;|&nbsp; <a href="README_RU.md">Русский</a> &nbsp;|&nbsp; <a href="README_ES.md">Español</a> &nbsp;|&nbsp; <a href="README_DE.md">Deutsch</a> &nbsp;|&nbsp; <a href="README_FR.md">Français</a> &nbsp;|&nbsp; <a href="README_ID.md">Bahasa Indonesia</a> &nbsp;|&nbsp; <a href="README_TH.md">ไทย</a>
 </p>
 
 > [!TIP]
@@ -15,6 +15,7 @@
 > *Deponun adı `antigravity-mobile`, resmi ürün markası **Multigravity**, genel CLI aracı ise **`mgy`**'dir.*
 
 [![Release](https://img.shields.io/github/v/release/GHSaiMo/antigravity-mobile?color=blue&style=flat-square&logo=github)](https://github.com/GHSaiMo/antigravity-mobile/releases/latest)
+[![Beta Channel](https://img.shields.io/badge/Beta%20Channel-Pre--release-F59E0B?style=flat-square&logo=github)](https://github.com/GHSaiMo/antigravity-mobile/releases/tag/beta)
 [![App Store](https://img.shields.io/badge/App%20Store-iOS%20Official-0D96F6?style=flat-square&logo=apple&logoColor=white)](https://apps.apple.com/app/id6835508934)
 [![TestFlight](https://img.shields.io/badge/TestFlight-Public%20Beta-007AFF?style=flat-square&logo=apple&logoColor=white)](https://testflight.apple.com/join/YM7f4aSK)
 [![Android](https://img.shields.io/badge/Android-APK%20Direct%20Install-3DDC84?style=flat-square&logo=android&logoColor=white)](https://github.com/GHSaiMo/antigravity-mobile/releases/latest)
@@ -33,7 +34,7 @@
 </p>
 
 <p align="center">
-  🌐 <b>Web Sitesi</b>: <a href="https://multigravity.app/tr.html">multigravity.app/tr.html</a> &nbsp;·&nbsp; 🍎 <b>App Store</b>: <a href="https://apps.apple.com/app/id6835508934">iOS için İndir</a> &nbsp;·&nbsp; 🧪 <b>TestFlight</b>: <a href="https://testflight.apple.com/join/YM7f4aSK">Herkese Açık Beta</a> &nbsp;·&nbsp; 📦 <a href="https://github.com/GHSaiMo/antigravity-mobile/releases/latest">Son Sürüm v1.3.2</a> &nbsp;·&nbsp; 𝕏 <a href="https://x.com/MultigravityApp">@MultigravityApp</a> &nbsp;·&nbsp; ✈️ <a href="https://t.me/mgyapp">Telegram</a> &nbsp;·&nbsp; 💬 <a href="#wechat-group">WeChat Grubu</a> &nbsp;·&nbsp; ☕ <a href="#sponsor">Destek Ol</a>
+  🌐 <b>Web Sitesi</b>: <a href="https://multigravity.app/tr.html">multigravity.app/tr.html</a> &nbsp;·&nbsp; 🍎 <b>App Store</b>: <a href="https://apps.apple.com/app/id6835508934">iOS için İndir</a> &nbsp;·&nbsp; 🧪 <b>TestFlight</b>: <a href="https://testflight.apple.com/join/YM7f4aSK">Herkese Açık Beta</a> &nbsp;·&nbsp; 📦 <a href="https://github.com/GHSaiMo/antigravity-mobile/releases/latest">Son Sürüm v1.3.3</a> &nbsp;·&nbsp; ⚡ <a href="https://github.com/GHSaiMo/antigravity-mobile/releases/tag/beta">Beta Kanalı</a> &nbsp;·&nbsp; 𝕏 <a href="https://x.com/MultigravityApp">@MultigravityApp</a> &nbsp;·&nbsp; ✈️ <a href="https://t.me/mgyapp">Telegram</a> &nbsp;·&nbsp; 💬 <a href="#wechat-group">WeChat Grubu</a> &nbsp;·&nbsp; ☕ <a href="#sponsor">Destek Ol</a>
 </p>
 
 > 🎉 **iOS için Multigravity artık Apple App Store'da resmi olarak yayında!**  
@@ -85,15 +86,18 @@ irm https://ghfast.top/https://raw.githubusercontent.com/GHSaiMo/antigravity-mob
 </details>
 
 ### 2. Mobil / Web İstemcisini Kurun veya Açın
-- **iOS**: 🎉 Apple App Store'da resmi olarak yayında! Tek dokunuşla **[App Store](https://apps.apple.com/app/id6835508934)** üzerinden yükleyin (yerel **11 dilde arayüz: Türkçe / English / 简体中文 / 繁體中文 / 日本語 / Tiếng Việt / 한국어 / Português (BR) / Русский / Español / Deutsch**), **[TestFlight Herkese Açık Beta](https://testflight.apple.com/join/YM7f4aSK)** programına katılın ya da [GitHub Releases](https://github.com/GHSaiMo/antigravity-mobile/releases/latest) sayfasından `Multigravity-v1.3.2-unsigned.ipa` dosyasını sideload edin (kaynak koddan derlemek için bkz. [iOS Yerel Derleme ve Cihaz Hata Ayıklama Rehberi](docs/ios_build_guide_tr.md)).
-- **Android**: [GitHub Releases](https://github.com/GHSaiMo/antigravity-mobile/releases/latest) sayfasından `Multigravity-v1.3.2.apk` dosyasını doğrudan indirin (özel release anahtar depomuzla imzalıdır; **Ayarlar → Hakkında → Sürüm** altında SHA-256 doğrulamalı uygulama içi güncellemeleri ve [Obtainium](https://github.com/ImranR98/Obtainium) takibini destekler; mevcut `v1.2.7`–`v1.3.1` kullanıcıları doğrudan üzerine kurabilir, `v1.2.6` ve öncesi kullanıcıların tek seferlik eski sürümü kaldırması gerekir).
+- **iOS**: 🎉 Apple App Store'da resmi olarak yayında! Tek dokunuşla **[App Store](https://apps.apple.com/app/id6835508934)** üzerinden yükleyin (yerel **14 dilde arayüz: Türkçe / English / 简体中文 / 繁體中文 / 日本語 / Tiếng Việt / 한국어 / Português (BR) / Русский / Español / Deutsch / Français / Bahasa Indonesia / ไทย**), **[TestFlight Herkese Açık Beta](https://testflight.apple.com/join/YM7f4aSK)** programına katılın ya da **[Beta Kanalı](https://github.com/GHSaiMo/antigravity-mobile/releases/tag/beta)** üzerinden en güncel `Multigravity-*-unsigned.ipa` dosyasını sideload edin (imzasız IPA yalnızca Beta kanalında yayınlanır; kararlı iOS App Store üzerindedir; kaynak koddan derlemek için bkz. [iOS Yerel Derleme ve Cihaz Hata Ayıklama Rehberi](docs/ios_build_guide_tr.md)).
+- **Android**: [GitHub Releases](https://github.com/GHSaiMo/antigravity-mobile/releases/latest) sayfasından `Multigravity-v1.3.3.apk` dosyasını doğrudan indirin (özel release anahtar depomuzla imzalıdır; **Ayarlar → Hakkında → Sürüm** altında SHA-256 doğrulamalı uygulama içi güncellemeleri ve [Obtainium](https://github.com/ImranR98/Obtainium) takibini destekler; mevcut `v1.2.7`–`v1.3.2` kullanıcıları doğrudan üzerine kurabilir, `v1.2.6` ve öncesi kullanıcıların tek seferlik eski sürümü kaldırması gerekir).
 - **PC Masaüstü Web / Mobil PWA**: Uygulama kurulumu gerekmez. `mgy` konsolunda gösterilen kalıcı özel alt alan adınızı (`https://<8hex>.multigravity.app`) açarak PC'de tam **Masaüstü Çalışma Alanını (PWA olmayan)** kullanabilir veya mobil PWA'yı (`/?view=pwa`) Ana Ekranınıza ekleyebilirsiniz — tamamen E2EE korumalıdır ve yeniden eşleştirme gerekmeden düğüm değişikliklerini otomatik izler.
+- **🧪 Sürekli Beta Kanalı (Ön İzleme / Sideload)**: En güncel ön izleme gateway ikilileri, aynı anahtarla imzalı Android Beta APK ve **imzasız iOS IPA** için kalıcı **[GitHub Beta Channel](https://github.com/GHSaiMo/antigravity-mobile/releases/tag/beta)** sayfasını kullanın. Masaüstünde `mgy update --beta` ile Beta kanalını izleyebilir, kararlı sürüm kullanıcılarını etkilemeden `mgy update` ile her zaman kararlı sürüme dönebilirsiniz.
 
 ### 3. Başlatın ve QR Kodu Tarayarak Eşleştirin
 ```bash
 mgy
 ```
 Ön planda başlatıldığında `mgy`, çok bölgeli E2EE relay havuzuna otomatik bağlanır (**`cloudflared` gerektirmez**), **kalıcı özel alt alan adınızı (`https://<8hex>.multigravity.app`)** gösterir ve mobil tarama ya da PC tarayıcı eşleştirmesi için tek kullanımlık bir QR kod yazdırır. Türkçe CLI çıktısı için `mgy --lang tr` parametresini de kullanabilirsiniz.
+
+- **2. Host veya Headless Linux Sunucusu Ekleme**: Ek makinede `mgy` çalıştırın (veya SSH üzerinden tek satırlık `agy://pair?...` bağlantısı için `mgy pair -uri`). Mobil uygulamadaki sohbet listesinde **üstteki `Multigravity` başlığına uzun basarak** host seçiciyi açın ve **Host Ekle** öğesine dokunun — QR kodu tarayın, alttaki **Eşleştirme Bağlantısını Gir veya Yapıştır** düğmesiyle tam `agy://pair?...` URI'sini tek dokunuşla yapıştırın veya mevcut host eşleştirmesini bozmadan `agy://pair?...` bağlantısını doğrudan açın.
 
 ---
 
@@ -143,7 +147,7 @@ mgy
 ## ✨ Temel Özellikler
 
 ### 1. Tüm Platformlarda Tutarlı Gerçek Zamanlı Akış, Launchpad ve AI Assist Paketi
-- **4 Platform Kapsamı, 11 Dilde Yerel Arayüz ve Bağımsız Çoklu Gateway**: Yerel **iOS** (SwiftUI / Swift 6, **iPhone Duo** katlanabilir ekran uyumu ve Ana Ekran Hızlı Eylemleri ile), yerel **Android** (Jetpack Compose Material 3), derleme gerektirmeyen gömülü **PWA Web** ve **Masaüstü Çalışma Alanı (`/`)** — otomatik **Türkçe / English / 简体中文 / 繁體中文 / 日本語 / Tiếng Việt / 한국어 / Português (BR) / Русский / Español / Deutsch** dil algılaması (diğer yerel ayarlar için temiz İngilizce geri dönüşüyle), **bağımsız çoklu makine geçişi** (başlık çubuğunda yatay kaydırma, ortalanmış makine seçici ve pasif makine onay uyarıları) ve **Ayarlar → Hakkında → Ana Makine Güncellemeleri** altından tek dokunuşla uzaktan **`mgy` gateway kendi kendini güncelleme**.
+- **4 Platform Kapsamı, 14 Dilde Yerel Arayüz ve Bağımsız Çoklu Gateway**: Yerel **iOS** (SwiftUI / Swift 6, **iPhone Duo** katlanabilir ekran uyumu ve Ana Ekran Hızlı Eylemleri ile), yerel **Android** (Jetpack Compose Material 3), derleme gerektirmeyen gömülü **PWA Web** ve **Masaüstü Çalışma Alanı (`/`)** — otomatik **Türkçe / English / 简体中文 / 繁體中文 / 日本語 / Tiếng Việt / 한국어 / Português (BR) / Русский / Español / Deutsch / Français / Bahasa Indonesia / ไทย** dil algılaması (diğer yerel ayarlar için temiz İngilizce geri dönüşüyle), **bağımsız çoklu makine geçişi** (başlık çubuğunda yatay kaydırma, ortalanmış makine seçici ve pasif makine onay uyarıları) ve **Ayarlar → Hakkında → Ana Makine Güncellemeleri** altından tek dokunuşla uzaktan **`mgy` gateway kendi kendini güncelleme**.
 - **İki Durumlu Yeni Sohbet Launchpad ve Hesap Bazlı Model Senkronizasyonu**: Sabitlenmiş slash komutları, istem şablonları, iş akışı başlatıcıları ve cihazlar arası senkronize kısayollarla Kompakt Odak ile Genişletilmiş Keşif görünümleri arasında akıcı geçiş yapın; **hesap başına birincil ve ikincil model tercihlerini** cihazlar arasında senkronize eder.
 - **AI Assist Paketi**: Yerel Antigravity RPC üzerinden durumsuz (ekstra oturum açmadan, cihazlar arası senkronize anahtarlarla) çalışır ve **özel API anahtarları, gateway sağlayıcı katalogları ve canlı uzak `/models` seçimi** sunar: **Akıllı Çeviri** (otomatik çevrilen başlıklar, ana hat bölümleri, **token patlamasını önlemek için açıldığında tembel çevrilen adım/düşünme detayları**, Live Focus ve iOS Live Activity — İngilizce cihazlarda varsayılan KAPALI, Türkçe, Çince, Japonca ve diğer yerel ayarları dinamik hedefler), **Sonraki İstem Önerileri** (dokunarak doldurma ve 1,2 sn basılı tutarak gönderme çubuğu içeren satır içi yonga) ve **Compact Sonrası Yeniden Yükleme** (`/compact` sonrası yakın bağlamı tek seferlik geri getiren hafif yerel `PreInvocation` kancası).
 - **Masaüstüyle Birebir Adım Planı Kartı, Çevrimdışı KaTeX ve İsteğe Bağlı Tam Ekran Düzenleyici**: Yerel **Adım Planı Kartları**, genişletilebilir `Working` ilerleme satırları, **tahribatsız isteğe bağlı tam ekran düzenleyici**, **sohbet sıralama modları**, **manuel kaydırmada otomatik takibi duraklatma**, **tam oturum Tur Özeti, kuyruk penceresi disk önbelleklemesi** ve >64 MiB akış yörüngesi çözümlemesi; 180+ dilde sözdizimi renklendirme, yüksek kontrastlı açık tema satır içi kodu (`#D97706`), kelime düzeyinde satır içi kod diff'leri, **çevrimdışı KaTeX matematik oluşturma (`mhchem` ve gömülü yazı tipleriyle)**, Mermaid otomatik onarım, **çift kademeli HD görsel önizlemeleri**, **etkileşimli HTML artifact önizleme kartları**, tema enjekte edilmiş **MCP Apps (`ui://`) / Generative UI** ve tembel yüklenen PDF önizlemeleri.
@@ -173,7 +177,7 @@ mgy
 
 ### 7. Sıfır Bilgi E2EE, Çok Bölgeli Relay Havuzu ve Güvenli Bildirimler
 - **Kalıcı Özel Alt Alan Adı, Çok Bölgeli E2EE Relay Havuzu ve Yeniden Eşleştirmesiz SSO**: `cloudflared` bağımlılığı olmadan sıfır bilgi çoklu VPS E2EE relay havuzuna kutudan çıktığı gibi bağlanır (kayıp duyarlı çok örnekli RTT ölçümü, histerezis sabitleme, uyku/uyanma hızlı yoklama, otomatik yük devretme) ve merkezi SSO kasası ile düğüm geçişlerinde 503 otomatik onarım sağlayarak **doğrudan PC Masaüstü Çalışma Alanı (PWA olmayan) erişimi için kalıcı alt alan adınızı (`https://<8hex>.multigravity.app`)** sunar; ayrıca **[Kendi Relay'ini Getir (BYO-Relay)](docs/self_hosted_relay_guide_tr.md)**, **[IPv6 Doğrudan Bağlantı (Çift Yığın / Yerel HTTPS)](docs/ipv6_direct_guide_tr.md)**, LAN Wi-Fi ve Tailscale destekler.
-- **Cihaz Bazlı 11 Dilde Bildirim, 3 Modlu Live Activity Gizliliği, Kilit Ekranı Onayları ve 5 Havuzlu Kota Koruyucu**: Yerel **iOS APNs, Kilit Ekranı Hızlı Onayları ve Live Activity** (30 sn rutin APNs hız sınırlama ve **3 modlu Live Activity özet gizliliği: Tümünü Göster / Kilitte Gizle / Tümünü Gizle**) ile **Android FCM**, her **eşleştirilmiş cihazın diline göre** **Türkçe / English / 简体中文 / 繁體中文 / 日本語 / Tiếng Việt / 한국어 / Português (BR) / Русский / Español / Deutsch** olarak yerelleştirilir (diğer dillerde temiz İngilizce geri dönüşü); **bildirim gizleme (`MGY_PUSH_REDACT`)**, özelleştirilebilir bildirim tercihleri, görev duraklama uyarıları, ayrıştırılmış yüksek riskli bildirim başlıkları, masaüstünde çözülen bildirimlerin sessizce temizlenmesi, 5 kota havuzunun tamamı ve görev süresince bilgisayarın boşta uykuya geçmesini engelleme özellikleri dahildir.
+- **Cihaz Bazlı 14 Dilde Bildirim, 3 Modlu Live Activity Gizliliği, Kilit Ekranı Onayları ve 5 Havuzlu Kota Koruyucu**: Yerel **iOS APNs, Kilit Ekranı Hızlı Onayları ve Live Activity** (30 sn rutin APNs hız sınırlama ve **3 modlu Live Activity özet gizliliği: Tümünü Göster / Kilitte Gizle / Tümünü Gizle**) ile **Android FCM**, her **eşleştirilmiş cihazın diline göre** **Türkçe / English / 简体中文 / 繁體中文 / 日本語 / Tiếng Việt / 한국어 / Português (BR) / Русский / Español / Deutsch / Français / Bahasa Indonesia / ไทย** olarak yerelleştirilir (diğer dillerde temiz İngilizce geri dönüşü); **bildirim gizleme (`MGY_PUSH_REDACT`)**, özelleştirilebilir bildirim tercihleri, görev duraklama uyarıları, ayrıştırılmış yüksek riskli bildirim başlıkları, masaüstünde çözülen bildirimlerin sessizce temizlenmesi, 5 kota havuzunun tamamı ve görev süresince bilgisayarın boşta uykuya geçmesini engelleme özellikleri dahildir.
 - **Sıfır Bilgi E2EE v2 ve Yerel Öncelikli Güvenlik**: Tekrar oynatma (replay) ve WebSocket sıra korumalı **E2EE v2** (ECDH P-256 + HKDF-SHA256 + AES-256-GCM), Zorunlu E2EE ve relay yollarında düz metin reddi (`HTTP 426`) uygular; Keychain / EncryptedSharedPreferences depolama, hassas yol kara listeleri ve WebSocket hız sınırlaması ile korunur.
 
 ---
@@ -198,7 +202,7 @@ Mobil İstemciler (iOS / Android / PWA) ──[LAN / Tailscale / Sıfır Bilgi E
 mgy                  # Gateway'i ön planda başlatır ve eşleştirme QR kodunu yazdırır (Türkçe için: mgy --lang tr)
 mgy service install  # Yerel otomatik başlayan arka plan servisini kaydeder (Windows Task Scheduler / macOS launchd / Linux systemd)
 mgy service status   # Servis durumunu ve günlükleri inceler (start / stop / restart / logs -f / uninstall destekler)
-mgy update           # mgy gateway güncellemelerini denetler ve uygular (belirli sürüm destekler, örn. mgy update v1.3.2)
+mgy update           # mgy gateway güncellemelerini denetler ve uygular (belirli sürüm destekler, örn. mgy update v1.3.3)
 mgy pair             # Yeni eşleştirme QR kodu üretir (-copy / -uri / 6 karakterli Hub kodu için -hub destekler)
 mgy hub              # Çoklu makine Hub'ını başlatır (LAN üzerindeki mgy makinelerini otomatik tarar; -headless destekler)
 mgy hub pair <ad>    # Keşfedilen bir LAN mgy makinesini 6 karakterli onay koduyla eşleştirir
@@ -210,7 +214,7 @@ mgy help             # Tüm komut listesini ve başlangıç seçeneklerini göst
 ```
 
 - **Varsayılan Yapılandırma Yolu**: `~/.multigravity/.env` (eski `~/.antigravity-mobile/` dizinini otomatik taşır).
-- **Temel Ortam Değişkenleri**: `MULTIGRAVITY_PORT` (`58900`), `CF_TUNNEL_ENABLED` (`1`), `APNS_ENABLED` (`1`), `MGY_PREVENT_SLEEP` (`1` görev süresince boşta uyku koruması), `MGY_LANG` (`zh` / `zh-Hant` / `en` / `ja` / `tr` / `vi` / `ko` / `pt-BR` / `ru` / `es` / `de` otomatik algılama; CLI'da `--lang tr` ile geçersiz kılınabilir), `MULTIGRAVITY_LOG_LEVEL` (`info`).
+- **Temel Ortam Değişkenleri**: `MULTIGRAVITY_PORT` (`58900`), `CF_TUNNEL_ENABLED` (`1`), `APNS_ENABLED` (`1`), `MGY_PREVENT_SLEEP` (`1` görev süresince boşta uyku koruması), `MGY_LANG` (`zh` / `zh-Hant` / `en` / `ja` / `tr` / `vi` / `ko` / `pt-BR` / `ru` / `es` / `de` / `fr` / `id` / `th` otomatik algılama; CLI'da `--lang tr` ile geçersiz kılınabilir), `MULTIGRAVITY_LOG_LEVEL` (`info`).
 - **İleri Düzey Dokümantasyon**: [Dokümantasyon Merkezine](docs/README.md) göz atın — [Antigravity CLI (`agy`) Entegrasyon ve Sorun Giderme Rehberi](docs/agy_cli_guide_tr.md), [Kendi Sunucunuzda Relay (BYO-Relay) Rehberi](docs/self_hosted_relay_guide_tr.md), [IPv6 Doğrudan Bağlantı Rehberi](docs/ipv6_direct_guide_tr.md), [Çoklu Makine Hub Rehberi](docs/hub_guide_tr.md), [Kurulum, Test ve İşletim Rehberi](docs/installation_and_testing_guide_tr.md), [iOS Yerel Derleme Rehberi](docs/ios_build_guide_tr.md) ve [language_server RPC Notları](docs/ls_rpc_integration_notes.md).
 
 <details>
@@ -305,18 +309,16 @@ Hata bildirimleri, özellik istekleri, tartışmalar ve sürüm duyuruları içi
   <a href="https://ko-fi.com/multigravity">https://ko-fi.com/multigravity</a> &nbsp;·&nbsp; <a href="https://afdian.com/a/multigravity">https://afdian.com/a/multigravity</a>
 </p>
 
-<p align="center">
-  <img src="images/wechat_sponsor.jpg" alt="WeChat Sponsorluk QR Kodu" width="240" />
-</p>
-
 ---
 
 <a id="acknowledgments"></a>
 ## 🙏 Teşekkürler
 
-Değerli fikirleri ve geri bildirimleri için aşağıdaki topluluk katkıda bulunanlarına özel teşekkürler:
+Multigravity'nin ilk kıvılcımdan bugünkü çok platformlu yol arkadaşına uzanan yolculuğu, aşağıdaki toplulukların ve katkı sahiplerinin ilhamı, desteği ve emekleri olmadan mümkün olmazdı:
 
-- **[@tuzkil](https://github.com/tuzkil)**: Anlık bildirim E2EE tasarımı ve çoklu düğüm birleştirme hub'ı (`mgy hub`) için fikir katkısında bulundu.
+- **[@k7airos](https://github.com/k7airos) (Akang · "Zaozao Jishi / 早早集市" topluluğunun kurucusu)**: Eylül 2026'da Multigravity fikrinin filizlendiği teknoloji topluluğunu kurup yaşattığı için teşekkürler — ilk yerel prototip ve ilk açık kaynak sürümden, erken dönem gerçek testlere ve uzaktan ağ erişimi tartışmalarına kadar her adım bu toplulukta şekillendi. Akang ayrıca bu deponun ilk topluluk Pull Request'ini ([#1](https://github.com/GHSaiMo/antigravity-mobile/pull/1)) göndererek iOS hücresel ağında Tailscale/VPN uç noktalarına otomatik geçiş sorununu çözdü.
+- **[@tuzkil](https://github.com/tuzkil) (BBB)**: Anlık bildirim E2EE tasarımı ve çoklu düğüm birleştirme hub'ı (`mgy hub`) için temel tasarım fikirlerine öncülük etti; ayrıca Hub mimarisi ve güvenlik sınırlarına yönelik kapsamlı denetim geri bildirimleri sundu ([#54](https://github.com/GHSaiMo/antigravity-mobile/issues/54)).
+- **[@Miles0liu](https://github.com/Miles0liu) (Baiya)**: Tüm katmanlarda, özellikle de **iOS önyüz kullanıcı deneyimi ve etkileşim detaylarının inceltilmesinde** büyük emek veren temel açık kaynak katkı sahibi — buzlu cam görünümlü yerinde tam ekran yazı alanı, imleç konumuna duyarlı `@` bahsetmeleri, gönderim sonrası yanlışlıkla durdurma koruması, en alta kaydırma düğmesi düzeltmeleri, sohbet bazlı izin modu geçersiz kılmaları, yalnızca açıldığında çalışan adım/düşünce çevirisi, 120Hz sola kaydırma ile saniye hassasiyetinde zaman damgası ve yapay zekâ yanıt süresi, sürükle-bırak sohbet sıralama, iOS 18+ geriye dönük uyumluluğu, `@Observable` çizim iyileştirmeleri ve kendi imzalı derleme parametreleri dâhil; ayrıca cihazlar arası dolaşan taslak motoru, özel AI Assist API desteği, Desktop/Web yerelleştirmesi ve Go ağ geçidinde eşzamanlılık, güvenlik ile performans güçlendirmelerine de yoğun katkı sağladı.
 
 ---
 

@@ -65,6 +65,8 @@ import com.antigravity.mobile.data.service.ShareInbox
 import com.antigravity.mobile.data.model.ConversationStatus
 import com.antigravity.mobile.ui.components.ShareTargetSheet
 import androidx.core.content.IntentCompat
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.lifecycleScope
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.compose.foundation.layout.fillMaxSize
@@ -78,8 +80,42 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+internal enum class PairingEntrySource {
+    EXTERNAL_DEEP_LINK,
+    IN_APP_QR_SCAN
+}
+
+internal sealed interface PairingRoutingDecision {
+    data class RequireConfirmation(val info: PairingInfo) : PairingRoutingDecision
+    data class PairImmediately(val info: PairingInfo, val asAdditionalGateway: Boolean) : PairingRoutingDecision
+    data object InvalidUri : PairingRoutingDecision
+}
+
+/**
+ * Determines whether a pairing URI must present an explicit target-host confirmation dialog
+ * before initiating network pairing:
+ * - External `ACTION_VIEW` deep links (`agy://pair?...`) ALWAYS require user confirmation,
+ *   including when the app is currently unpaired (prevents silent auto-pairing from links).
+ * - In-app QR scans stay one-tap without an extra confirmation dialog.
+ */
+internal fun resolvePairingRouting(
+    source: PairingEntrySource,
+    isPaired: Boolean,
+    uriString: String
+): PairingRoutingDecision {
+    val info = PairingInfo.parseFromUri(uriString) ?: return PairingRoutingDecision.InvalidUri
+    return when (source) {
+        PairingEntrySource.EXTERNAL_DEEP_LINK -> PairingRoutingDecision.RequireConfirmation(info)
+        PairingEntrySource.IN_APP_QR_SCAN -> PairingRoutingDecision.PairImmediately(
+            info = info,
+            asAdditionalGateway = isPaired
+        )
+    }
+}
+
 class MainActivity : ComponentActivity() {
 
+    private lateinit var session: MainSessionViewModel
     private lateinit var prefs: PreferencesManager
     private lateinit var connectionManager: ConnectionManager
     private lateinit var apiClient: ApiClient
@@ -112,7 +148,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
 
         // Initialize Services
-        prefs = PreferencesManager(applicationContext)
+        prefs = PreferencesManager.shared(applicationContext)
         if (BuildConfig.DEBUG) {
             if (intent?.getBooleanExtra("chaos_strict_mode", false) == true) {
                 android.os.StrictMode.setThreadPolicy(
@@ -140,118 +176,36 @@ class MainActivity : ComponentActivity() {
             }
         }
         DemoGateway.isEnabled = prefs.isDemoMode
-        if (prefs.isDemoMode) {
+        if (savedInstanceState == null && prefs.isDemoMode) {
             DemoGateway.reset()
         }
-        gatewayProfileStore = GatewayProfileStore.getOrCreate(applicationContext, prefs)
-        connectionManager = ConnectionManager(applicationContext)
-        connectionManager.startMonitoring(prefs)
-        apiClient = ApiClient(applicationContext, prefs, connectionManager)
-        wsClient = StreamWebSocketClient(prefs, connectionManager)
-        draftSyncManager = DraftSyncManager(apiClient, prefs)
-        cacheManager = CacheManager.shared(applicationContext)
-        cacheManager.pruneRollingCaches(prefs.cacheRetentionDays, prefs.mediaCacheMaxMB)
-        val documentCacheManager = com.antigravity.mobile.data.service.DocumentCacheManager(applicationContext)
-        gatewayProfileStore.attachRuntimeDependencies(
-            cacheManager = cacheManager,
-            documentCacheManager = documentCacheManager,
-            connectionManager = connectionManager,
-            apiClient = apiClient,
-            wsClient = wsClient
-        )
-        // Refresh notification channels & active per-category sound channels on every activity creation
-        com.antigravity.mobile.data.service.NotificationChannelManager.syncSoundChannels(applicationContext, prefs)
-        liveActivityManager = com.antigravity.mobile.data.service.LiveActivityNotificationManager.getOrCreate(
-            context = applicationContext,
-            prefs = prefs,
-            apiClient = apiClient
-        )
 
-        // Initialize Coil SVG and Gateway Auth Header interceptor lazily on Coil's background thread
-        // so MainActivity.onCreate() never triggers synchronous OkHttp/CacheDir disk I/O on Main.
-        coil.Coil.setImageLoader(
-            coil.ImageLoader.Builder(applicationContext)
-                .okHttpClient {
-                    apiClient.okHttpClient.newBuilder()
-                        .addInterceptor { chain ->
-                            val request = chain.request()
-                            val token = prefs.deviceToken
-                            val path = request.url.encodedPath
-                            val isGatewayPath = path.startsWith("/api/v1/files/raw") ||
-                                path.startsWith("/api/v1/files/zip-entry") ||
-                                path.startsWith("/api/v1/attachments/") ||
-                                path.startsWith("/static/")
-                            val isTrustedGatewayOrigin = ApiClient.isConfiguredGatewayOrigin(request.url, prefs)
-                            if (!token.isNullOrBlank() && isGatewayPath && isTrustedGatewayOrigin && request.header("Authorization") == null) {
-                                val newRequest = request.newBuilder()
-                                    .header("Authorization", "Bearer $token")
-                                    .header("x-device-token", token)
-                                    .build()
-                                chain.proceed(newRequest)
-                            } else {
-                                chain.proceed(request)
-                            }
-                        }
-                        .addNetworkInterceptor { chain ->
-                            val netReq = chain.request()
-                            if (!ApiClient.isConfiguredGatewayOrigin(netReq.url, prefs) &&
-                                (netReq.header("Authorization") != null || netReq.header("x-device-token") != null)
-                            ) {
-                                chain.proceed(
-                                    netReq.newBuilder()
-                                        .removeHeader("Authorization")
-                                        .removeHeader("x-device-token")
-                                        .build()
-                                )
-                            } else {
-                                chain.proceed(netReq)
-                            }
-                        }
-                        .build()
-                }
-                .respectCacheHeaders(false)
-                .memoryCache {
-                    coil.memory.MemoryCache.Builder(applicationContext)
-                        .maxSizePercent(0.20)
-                        .build()
-                }
-                .diskCache {
-                    coil.disk.DiskCache.Builder()
-                        .directory(applicationContext.cacheDir.resolve("image_cache"))
-                        .maxSizeBytes(100L * 1024L * 1024L)
-                        .build()
-                }
-                .components {
-                    add(coil.decode.SvgDecoder.Factory())
-                }
-                .build()
-        )
+        // Manage Activity-session services and ViewModels via ViewModelProvider so they survive
+        // configuration changes cleanly and run onCleared() (closing WS scopes, DraftSyncManager,
+        // ConversationEventsClient, and removing ConnectionManager route listeners) when finishing.
+        session = ViewModelProvider(
+            this,
+            MainSessionViewModel.factory(applicationContext)
+        )[MainSessionViewModel::class.java]
+        gatewayProfileStore = session.gatewayProfileStore
+        connectionManager = session.connectionManager
+        apiClient = session.apiClient
+        wsClient = session.wsClient
+        draftSyncManager = session.draftSyncManager
+        cacheManager = session.cacheManager
+        liveActivityManager = requireNotNull(session.liveActivityManager)
 
-        // Initialize ViewModels
-        pairingViewModel = PairingViewModel(apiClient, prefs)
-        conversationListViewModel = ConversationListViewModel(
-            apiClient = apiClient,
-            prefs = prefs,
-            cacheManager = cacheManager,
-            liveActivityManager = liveActivityManager,
-            connectionManager = connectionManager,
-            draftSyncManager = draftSyncManager
-        )
+        val vmFactory = MainViewModelFactory(session)
+        val viewModelProvider = ViewModelProvider(this, vmFactory)
+        pairingViewModel = viewModelProvider[PairingViewModel::class.java]
+        conversationListViewModel = viewModelProvider[ConversationListViewModel::class.java]
+        chatViewModel = viewModelProvider[ChatViewModel::class.java]
+
         pairingViewModel.setPreheatAction {
             conversationListViewModel.loadInitialData()
         }
-        chatViewModel = ChatViewModel(
-            apiClient = apiClient,
-            wsClient = wsClient,
-            prefs = prefs,
-            documentCacheManager = documentCacheManager,
-            liveActivityManager = liveActivityManager,
-            cacheManager = cacheManager,
-            draftSyncManager = draftSyncManager
-        ).apply {
-            onConversationUpdated = { item ->
-                conversationListViewModel.upsertConversation(item)
-            }
+        chatViewModel.onConversationUpdated = { item ->
+            conversationListViewModel.upsertConversation(item)
         }
         liveActivityManager.onBackgroundTaskEnded = { cid, _ ->
             lifecycleScope.launch(Dispatchers.Main) {
@@ -265,15 +219,25 @@ class MainActivity : ComponentActivity() {
         qrScanLauncher = registerForActivityResult(ScanContract()) { result ->
             if (result.contents != null) {
                 val scannedContent = result.contents
-                if (prefs.isPaired()) {
-                    val info = PairingInfo.parseFromUri(scannedContent)
-                    if (info == null) {
-                        Toast.makeText(this, "无法识别配对链接，请扫描正确的 agy://pair 二维码".loc, Toast.LENGTH_LONG).show()
-                    } else {
-                        pairAdditionalGateway(info)
+                when (val decision = resolvePairingRouting(PairingEntrySource.IN_APP_QR_SCAN, prefs.isPaired(), scannedContent)) {
+                    is PairingRoutingDecision.PairImmediately -> {
+                        if (decision.asAdditionalGateway) {
+                            pairAdditionalGateway(decision.info)
+                        } else {
+                            pairingViewModel.pairWithInfo(decision.info)
+                        }
                     }
-                } else {
-                    pairingViewModel.pairWithUri(scannedContent)
+                    is PairingRoutingDecision.RequireConfirmation -> {
+                        dismissAllModals()
+                        pendingDeepLinkPairFlow.value = decision.info
+                    }
+                    PairingRoutingDecision.InvalidUri -> {
+                        if (prefs.isPaired()) {
+                            Toast.makeText(this, "无法识别配对链接，请扫描正确的 agy://pair 二维码".loc, Toast.LENGTH_LONG).show()
+                        } else {
+                            pairingViewModel.pairWithUri(scannedContent)
+                        }
+                    }
                 }
             } else {
                 Toast.makeText(this, "已取消扫码".loc, Toast.LENGTH_SHORT).show()
@@ -358,8 +322,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             val themeMode by prefs.themeModeFlow.collectAsState()
             val appLanguage by prefs.appLanguageFlow.collectAsState()
-            androidx.compose.runtime.key(appLanguage) {
-                AntigravityTheme(themeMode = themeMode) {
+            AntigravityTheme(themeMode = themeMode) {
                 val navController = rememberNavController()
                 activeNavController = navController
                 val dismissModalsTrigger by dismissModalsTriggerFlow.collectAsState()
@@ -379,7 +342,9 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                val startDestination = if (prefs.isPaired()) "conversations" else "pair"
+                // Keep startDestination stable across theme/language recompositions; explicit
+                // navController.navigate(...) handles pairing/unpairing transitions.
+                val startDestination = remember { if (prefs.isPaired()) "conversations" else "pair" }
                 var chatQuotaSheetTab by remember { mutableStateOf<Int?>(null) }
                 var showChatWorkspaceSwitcher by remember { mutableStateOf(false) }
                 var showChatSettingsSheet by remember { mutableStateOf(false) }
@@ -440,6 +405,7 @@ class MainActivity : ComponentActivity() {
                     }
                 ) {
                     composable("pair") {
+                        androidx.compose.runtime.key(appLanguage) {
                         PairingScreen(
                             viewModel = pairingViewModel,
                             onLaunchScanner = { launchScannerOrFallback() },
@@ -461,12 +427,14 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
                         )
+                        }
                     }
 
                     composable("conversations") {
                         androidx.activity.compose.BackHandler(enabled = suppressRootBackAfterChatPop) {
                             // Swallow accidental duplicate Back presses while ChatScreen's popExitTransition settles.
                         }
+                        androidx.compose.runtime.key(appLanguage) {
                         ConversationListScreen(
                             viewModel = conversationListViewModel,
                             onSelectConversation = { cascadeId, title, isNew, isUnread, status, lastModifiedTime ->
@@ -531,6 +499,7 @@ class MainActivity : ComponentActivity() {
                                 navController.navigate("chat/$sideId/$encodedSideTitle?isNew=false&isUnread=false&status=${sideStatus.name}")
                             }
                         )
+                        }
                     }
 
                     composable(
@@ -562,6 +531,7 @@ class MainActivity : ComponentActivity() {
                         } catch (_: Exception) { null }
                         val title = URLDecoder.decode(rawTitle, "UTF-8")
 
+                        androidx.compose.runtime.key(appLanguage) {
                         ChatScreen(
                             cascadeId = cascadeId,
                             initialTitle = title,
@@ -685,8 +655,10 @@ class MainActivity : ComponentActivity() {
                             },
                             dismissModalsTrigger = dismissModalsTrigger
                         )
+                        }
                     }
                 }
+                androidx.compose.runtime.key(appLanguage) {
                 ShareOverlay(navController)
 
                 chatQuotaSheetTab?.let { initialTab ->
@@ -784,13 +756,22 @@ class MainActivity : ComponentActivity() {
                             },
                             onUnpair = {
                                 showChatSettingsSheet = false
-                                navController.navigate("pair") {
-                                    popUpTo(0) { inclusive = true }
+                                wsClient.disconnect(intentional = true)
+                                pairingViewModel.resetState()
+                                conversationListViewModel.unpairActiveGateway {
+                                    navController.navigate("pair") {
+                                        popUpTo(0) { inclusive = true }
+                                    }
                                 }
+                            },
+                            onAddGateway = {
+                                showChatSettingsSheet = false
+                                launchScannerOrFallback()
                             },
                             onDismiss = { showChatSettingsSheet = false },
                             onLoadModels = { conversationListViewModel.loadModelCatalog(force = true) },
-                            onSaveFavoriteModels = { f1, f2 -> conversationListViewModel.saveFavoriteModels(f1, f2) }
+                            onSaveFavoriteModels = { f1, f2 -> conversationListViewModel.saveFavoriteModels(f1, f2) },
+                            onSaveOrchestratorExecutorModel = { id -> conversationListViewModel.saveOrchestratorExecutorModel(id) }
                         )
                     }
                 }
@@ -844,7 +825,11 @@ class MainActivity : ComponentActivity() {
                             androidx.compose.material3.TextButton(
                                 onClick = {
                                     pendingDeepLinkPairFlow.value = null
-                                    pairAdditionalGateway(info)
+                                    if (prefs.isPaired()) {
+                                        pairAdditionalGateway(info)
+                                    } else {
+                                        pairingViewModel.pairWithInfo(info)
+                                    }
                                 }
                             ) {
                                 androidx.compose.material3.Text(
@@ -869,7 +854,7 @@ class MainActivity : ComponentActivity() {
                     )
                 }
                 }
-            }
+                }
             }
         }
     }
@@ -1142,17 +1127,24 @@ class MainActivity : ComponentActivity() {
             ?: intent.getStringExtra(NotificationActionReceiver.EXTRA_GATEWAY_ID)?.trim()?.takeIf { it.isNotEmpty() }
 
         if ((scheme == "agy" || scheme == "multigravity" || scheme == "antigravity") && host == "pair") {
-            val info = PairingInfo.parseFromUri(uri.toString())
-            if (prefs.isPaired()) {
-                // Require explicit confirmation before adding/re-pairing via external BROWSABLE links.
-                if (info != null) {
-                    pendingDeepLinkPairFlow.value = info
-                } else {
+            // Always require explicit confirmation before pairing via external BROWSABLE links,
+            // even when currently unpaired (aligned with iOS ConversationListView.swift).
+            when (val decision = resolvePairingRouting(PairingEntrySource.EXTERNAL_DEEP_LINK, prefs.isPaired(), uri.toString())) {
+                is PairingRoutingDecision.RequireConfirmation -> {
+                    dismissAllModals()
+                    pendingDeepLinkPairFlow.value = decision.info
+                }
+                is PairingRoutingDecision.PairImmediately -> {
+                    if (decision.asAdditionalGateway) {
+                        pairAdditionalGateway(decision.info)
+                    } else {
+                        pairingViewModel.pairWithInfo(decision.info)
+                    }
+                }
+                PairingRoutingDecision.InvalidUri -> {
                     Toast.makeText(this, "无法识别配对链接，请扫描正确的 agy://pair 二维码".loc, Toast.LENGTH_LONG).show()
                 }
-                return
             }
-            pairingViewModel.pairWithUri(uri.toString())
             return
         }
 
@@ -1264,6 +1256,16 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        com.antigravity.mobile.data.service.DiagnosticLogStore.markForegroundActive(applicationContext, true)
+        if (::prefs.isInitialized && ::apiClient.isInitialized && prefs.isPaired()) {
+            lifecycleScope.launch(Dispatchers.IO) {
+                com.antigravity.mobile.data.service.DiagnosticLogStore.flushPendingReportsToGatewayIfNeeded(
+                    applicationContext,
+                    prefs,
+                    apiClient
+                )
+            }
+        }
         if (::prefs.isInitialized) {
             AppReviewManager.attachActivity(this, prefs)
             if (prefs.isPaired()) {
@@ -1275,8 +1277,9 @@ class MainActivity : ComponentActivity() {
             }
         }
         if (::liveActivityManager.isInitialized) {
+            liveActivityManager.setAppForeground(true)
             liveActivityManager.refreshActiveActivitiesNow()
-            liveActivityManager.cleanUpOrphanedActivities()
+            liveActivityManager.cleanUpOrphanedActivitiesAsync()
         }
         if (::connectionManager.isInitialized && ::prefs.isInitialized) {
             connectionManager.setAppForeground(true, prefs)
@@ -1315,6 +1318,9 @@ class MainActivity : ComponentActivity() {
     override fun onPause() {
         AppReviewManager.detachActivity(this)
         super.onPause()
+        if (::prefs.isInitialized) {
+            prefs.flushPendingDraftWrites()
+        }
         if (::draftSyncManager.isInitialized) {
             draftSyncManager.flushAllDirtyNow()
         }
@@ -1322,11 +1328,21 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
+        com.antigravity.mobile.data.service.DiagnosticLogStore.markForegroundActive(applicationContext, false)
         if (::connectionManager.isInitialized) {
             connectionManager.setAppForeground(false)
         }
+        if (::prefs.isInitialized) {
+            prefs.flushPendingDraftWrites()
+        }
         if (::draftSyncManager.isInitialized) {
             draftSyncManager.flushAllDirtyNow()
+        }
+        if (::liveActivityManager.isInitialized) {
+            liveActivityManager.setAppForeground(false)
+        }
+        if (::conversationListViewModel.isInitialized) {
+            conversationListViewModel.flushPendingCacheWrites()
         }
         // Session snapshots are written to disk in batches; persist the latest before the process may be killed.
         if (::cacheManager.isInitialized) {
@@ -1339,29 +1355,199 @@ class MainActivity : ComponentActivity() {
         if (::cacheManager.isInitialized) {
             cacheManager.trimMemory(level)
         }
+        com.antigravity.mobile.ui.components.KaTeXRenderEngine.trimMemory(level)
+        com.antigravity.mobile.ui.components.MermaidRenderEngine.trimMemory(level)
+        @Suppress("DEPRECATION")
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
+            level >= android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN
+        ) {
+            com.antigravity.mobile.ui.components.CodeSyntaxHighlighter.trimMemory()
+            com.antigravity.mobile.ui.components.MarkdownParser.trimMemory()
+        }
     }
 
     override fun onDestroy() {
-        super.onDestroy()
         com.antigravity.mobile.ui.components.KaTeXRenderEngine.detachFromActivity(this)
+        com.antigravity.mobile.ui.components.MermaidRenderEngine.detachFromActivity(this)
         activeNavController = null
         if (::liveActivityManager.isInitialized) {
             liveActivityManager.onBackgroundTaskEnded = null
         }
-        if (::chatViewModel.isInitialized) {
-            chatViewModel.onConversationUpdated = null
+        // When !isChangingConfigurations, super.onDestroy() invokes ViewModelStore.clear(), which
+        // triggers onCleared() on PairingViewModel, ConversationListViewModel (eventsClient.close +
+        // routeChangeListener removal), ChatViewModel, and MainSessionViewModel (wsClient.close +
+        // draftSyncManager.close + connectionManager.stopMonitoring). During configuration changes,
+        // ViewModels and their backing session services stay alive seamlessly.
+        super.onDestroy()
+    }
+}
+
+/**
+ * Activity-session scoped dependency graph managed by [ViewModelProvider] so core services
+ * survive configuration changes alongside [PairingViewModel], [ConversationListViewModel], and
+ * [ChatViewModel], and are torn down cleanly in [onCleared] when the Activity finishes.
+ */
+internal class MainSessionViewModel(
+    appContext: android.content.Context,
+    configureImageLoader: Boolean = true,
+    val prefs: PreferencesManager = PreferencesManager.shared(appContext),
+    enableLiveActivity: Boolean = true
+) : ViewModel() {
+    val gatewayProfileStore: GatewayProfileStore = GatewayProfileStore.getOrCreate(appContext, prefs)
+    val connectionManager: ConnectionManager = ConnectionManager(appContext).apply {
+        startMonitoring(prefs)
+    }
+    val apiClient: ApiClient = ApiClient(appContext, prefs, connectionManager)
+    val wsClient: StreamWebSocketClient = StreamWebSocketClient(prefs, connectionManager)
+    val draftSyncManager: DraftSyncManager = DraftSyncManager(apiClient, prefs)
+    val cacheManager: CacheManager = CacheManager.shared(appContext).apply {
+        pruneRollingCaches(prefs.cacheRetentionDays, prefs.mediaCacheMaxMB)
+    }
+    val documentCacheManager: com.antigravity.mobile.data.service.DocumentCacheManager =
+        com.antigravity.mobile.data.service.DocumentCacheManager(appContext)
+    val liveActivityManager: com.antigravity.mobile.data.service.LiveActivityNotificationManager?
+
+    init {
+        gatewayProfileStore.attachRuntimeDependencies(
+            cacheManager = cacheManager,
+            documentCacheManager = documentCacheManager,
+            connectionManager = connectionManager,
+            apiClient = apiClient,
+            wsClient = wsClient
+        )
+        // LiveActivityNotificationManager.getOrCreate syncs notification channels once on creation.
+        liveActivityManager = if (enableLiveActivity) {
+            com.antigravity.mobile.data.service.LiveActivityNotificationManager.getOrCreate(
+                context = appContext,
+                prefs = prefs,
+                apiClient = apiClient
+            )
+        } else {
+            null
         }
-        if (::conversationListViewModel.isInitialized) {
-            conversationListViewModel.stopAutoRefresh()
+
+        if (configureImageLoader) {
+            // Initialize Coil SVG and Gateway Auth Header interceptor once per Activity session
+            // lazily on Coil's background thread (never on config change or Main Thread disk I/O).
+            coil.Coil.setImageLoader(
+                coil.ImageLoader.Builder(appContext)
+                    .okHttpClient {
+                        apiClient.okHttpClient.newBuilder()
+                            .addInterceptor { chain ->
+                                val request = chain.request()
+                                val token = prefs.deviceToken
+                                val path = request.url.encodedPath
+                                val isGatewayPath = path.startsWith("/api/v1/files/raw") ||
+                                    path.startsWith("/api/v1/files/zip-entry") ||
+                                    path.startsWith("/api/v1/attachments/") ||
+                                    path.startsWith("/static/")
+                                val isTrustedGatewayOrigin = ApiClient.isConfiguredGatewayOrigin(request.url, prefs)
+                                if (!token.isNullOrBlank() && isGatewayPath && isTrustedGatewayOrigin && request.header("Authorization") == null) {
+                                    val newRequest = request.newBuilder()
+                                        .header("Authorization", "Bearer $token")
+                                        .header("x-device-token", token)
+                                        .build()
+                                    chain.proceed(newRequest)
+                                } else {
+                                    chain.proceed(request)
+                                }
+                            }
+                            .addNetworkInterceptor { chain ->
+                                val netReq = chain.request()
+                                if (!ApiClient.isConfiguredGatewayOrigin(netReq.url, prefs) &&
+                                    (netReq.header("Authorization") != null || netReq.header("x-device-token") != null)
+                                ) {
+                                    chain.proceed(
+                                        netReq.newBuilder()
+                                            .removeHeader("Authorization")
+                                            .removeHeader("x-device-token")
+                                            .build()
+                                    )
+                                } else {
+                                    chain.proceed(netReq)
+                                }
+                            }
+                            .build()
+                    }
+                    .respectCacheHeaders(false)
+                    .memoryCache {
+                        coil.memory.MemoryCache.Builder(appContext)
+                            .maxSizePercent(0.20)
+                            .build()
+                    }
+                    .diskCache {
+                        coil.disk.DiskCache.Builder()
+                            .directory(appContext.cacheDir.resolve("image_cache"))
+                            .maxSizeBytes(100L * 1024L * 1024L)
+                            .build()
+                    }
+                    .components {
+                        add(coil.decode.SvgDecoder.Factory())
+                    }
+                    .build()
+            )
         }
-        if (::wsClient.isInitialized) {
-            wsClient.disconnect(intentional = true)
+    }
+
+    override fun onCleared() {
+        wsClient.close()
+        draftSyncManager.close()
+        connectionManager.stopMonitoring()
+        super.onCleared()
+    }
+
+    companion object {
+        fun factory(
+            appContext: android.content.Context,
+            configureImageLoader: Boolean = true,
+            prefs: PreferencesManager? = null,
+            enableLiveActivity: Boolean = true
+        ): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
+            @Suppress("UNCHECKED_CAST")
+            override fun <T : ViewModel> create(modelClass: Class<T>): T {
+                if (modelClass.isAssignableFrom(MainSessionViewModel::class.java)) {
+                    val resolvedCtx = appContext.applicationContext ?: appContext
+                    return MainSessionViewModel(
+                        appContext = resolvedCtx,
+                        configureImageLoader = configureImageLoader,
+                        prefs = prefs ?: PreferencesManager.shared(resolvedCtx),
+                        enableLiveActivity = enableLiveActivity
+                    ) as T
+                }
+                throw IllegalArgumentException("Unknown ViewModel class: ${modelClass.name}")
+            }
         }
-        if (::draftSyncManager.isInitialized) {
-            draftSyncManager.close()
-        }
-        if (::connectionManager.isInitialized) {
-            connectionManager.stopMonitoring()
+    }
+}
+
+internal class MainViewModelFactory(
+    private val session: MainSessionViewModel
+) : ViewModelProvider.Factory {
+    @Suppress("UNCHECKED_CAST")
+    override fun <T : ViewModel> create(modelClass: Class<T>): T {
+        return when {
+            modelClass.isAssignableFrom(PairingViewModel::class.java) ->
+                PairingViewModel(session.apiClient, session.prefs) as T
+            modelClass.isAssignableFrom(ConversationListViewModel::class.java) ->
+                ConversationListViewModel(
+                    apiClient = session.apiClient,
+                    prefs = session.prefs,
+                    cacheManager = session.cacheManager,
+                    liveActivityManager = session.liveActivityManager,
+                    connectionManager = session.connectionManager,
+                    draftSyncManager = session.draftSyncManager
+                ) as T
+            modelClass.isAssignableFrom(ChatViewModel::class.java) ->
+                ChatViewModel(
+                    apiClient = session.apiClient,
+                    wsClient = session.wsClient,
+                    prefs = session.prefs,
+                    documentCacheManager = session.documentCacheManager,
+                    liveActivityManager = session.liveActivityManager,
+                    cacheManager = session.cacheManager,
+                    draftSyncManager = session.draftSyncManager
+                ) as T
+            else -> throw IllegalArgumentException("Unknown ViewModel class: ${modelClass.name}")
         }
     }
 }

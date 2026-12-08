@@ -143,9 +143,10 @@ private data class HubDiffStats(
 )
 
 /**
- * Workbench Module 4: Top-Right Collapsible Overview Floating Hub (`概览` 浮层).
+ * Top-Right Collapsible Overview Floating Hub (`概览` 浮层).
  * Anchored top-end over the chat content area (never blocking the input bar):
- * - Collapsed: compact translucent live pill whenever tasks, subagents, swarm, or pending interactions are active.
+ * - Collapsed: compact live pill whenever tasks or subagents are running (parity with iOS; Swarm and Pending
+ *   Interactions already have dedicated top/bottom banners and remain accessible inside the expanded panel).
  * - Expanded: translucent elevated card over a dismissible scrim with Quick Actions (Review / Files / Git Commit /
  *   Plugins / Background Tasks), Pending Interactions, Swarm summary, Running Tasks with Stop + Send-to-Background
  *   + inline interactive terminal, Subagents (tap to inspect `SubagentDetailBottomSheet` + Stop), Side Questions,
@@ -205,10 +206,7 @@ fun ChatActivityFloatingHub(
     val orderedSubagents = remember(subagents) {
         subagents.filter { it.isRunning } + subagents.filter { !it.isRunning }
     }
-    val hasLiveCollapsedIndicator = runningTasks.isNotEmpty() ||
-        runningSubagents.isNotEmpty() ||
-        isSwarmActive ||
-        pendingInteraction != null
+    val hasLiveCollapsedIndicator = runningTasks.isNotEmpty() || runningSubagents.isNotEmpty()
     val shouldRenderContainer = isExpanded || hasLiveCollapsedIndicator
 
     var isTasksCollapsed by remember(cascadeId) { mutableStateOf(false) }
@@ -217,6 +215,7 @@ fun ChatActivityFloatingHub(
     var isDeliverablesCollapsed by remember(cascadeId) { mutableStateOf(false) }
     var expandedCommandIds by remember(cascadeId) { mutableStateOf(setOf<String>()) }
     var activeTerminalTaskId by remember(cascadeId) { mutableStateOf<String?>(null) }
+    var liveTerminalTitle by remember(cascadeId) { mutableStateOf<String?>(null) }
     var terminalLog by remember(cascadeId) { mutableStateOf("") }
     var terminalInput by remember(cascadeId) { mutableStateOf("") }
     var copiedCommandId by remember(cascadeId) { mutableStateOf<String?>(null) }
@@ -233,12 +232,20 @@ fun ChatActivityFloatingHub(
 
     DisposableEffect(activeTerminalTaskId, isExpanded) {
         val tid = if (isExpanded) activeTerminalTaskId else null
+        liveTerminalTitle = null
         var ws: WebSocket? = null
         if (!tid.isNullOrBlank()) {
             ws = ApiClient.defaultInstance?.openTerminalWebSocket(tid, object : WebSocketListener() {
                 override fun onMessage(webSocket: WebSocket, text: String) {
                     val chunk = try {
                         val obj = JSONObject(text)
+                        if (obj.optString("type") == "title") {
+                            val titleVal = obj.optString("title").trim()
+                            if (titleVal.isNotEmpty()) liveTerminalTitle = titleVal
+                            return
+                        }
+                        val dynTitle = obj.optString("displayTitle").ifBlank { obj.optString("windowTitle") }.trim()
+                        if (dynTitle.isNotEmpty()) liveTerminalTitle = dynTitle
                         obj.optString("output").ifBlank { obj.optString("data").ifBlank { obj.optString("chunk") } }
                     } catch (_: Exception) {
                         text
@@ -1085,6 +1092,29 @@ fun ChatActivityFloatingHub(
                                                                 .padding(8.dp),
                                                             verticalArrangement = Arrangement.spacedBy(6.dp)
                                                         ) {
+                                                            if (!liveTerminalTitle.isNullOrBlank()) {
+                                                                Row(
+                                                                    verticalAlignment = Alignment.CenterVertically,
+                                                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                                                    modifier = Modifier.fillMaxWidth()
+                                                                ) {
+                                                                    Icon(
+                                                                        imageVector = Icons.Default.Terminal,
+                                                                        contentDescription = null,
+                                                                        tint = Color(0xFF14B8A6),
+                                                                        modifier = Modifier.size(11.dp)
+                                                                    )
+                                                                    Text(
+                                                                        text = liveTerminalTitle.orEmpty(),
+                                                                        color = Color(0xFF8BE9FD),
+                                                                        fontSize = 10.sp,
+                                                                        fontWeight = FontWeight.SemiBold,
+                                                                        fontFamily = FontFamily.Monospace,
+                                                                        maxLines = 1,
+                                                                        overflow = TextOverflow.Ellipsis
+                                                                    )
+                                                                }
+                                                            }
                                                             Text(
                                                                 text = terminalLog.ifBlank { "等待终端输出流…".loc },
                                                                 color = Color(0xFFE5E5EA),
@@ -1268,20 +1298,46 @@ fun ChatActivityFloatingHub(
                                                                 }
                                                             }
                                                         }
-                                                        val meta = buildString {
+                                                        val modelBadge = item.modelBadgeText?.takeIf { it.isNotBlank() }
+                                                        val restMeta = buildString {
                                                             append(item.statusText)
                                                             item.stepCount?.takeIf { it > 0 }?.let {
                                                                 if (isNotEmpty()) append(" · ")
                                                                 append("$it 步".loc)
                                                             }
                                                         }
-                                                        if (meta.isNotEmpty()) {
-                                                            Text(
-                                                                text = meta,
-                                                                color = colors.textSecondary,
-                                                                fontSize = 10.5.sp,
-                                                                maxLines = 1
-                                                            )
+                                                        if (modelBadge != null || restMeta.isNotEmpty()) {
+                                                            Row(
+                                                                verticalAlignment = Alignment.CenterVertically,
+                                                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                                            ) {
+                                                                if (modelBadge != null) {
+                                                                    Text(
+                                                                        text = modelBadge,
+                                                                        color = colors.accentIndigo,
+                                                                        fontSize = 10.5.sp,
+                                                                        fontWeight = FontWeight.Medium,
+                                                                        maxLines = 1,
+                                                                        overflow = TextOverflow.Ellipsis,
+                                                                        modifier = Modifier.weight(1f, fill = false)
+                                                                    )
+                                                                }
+                                                                if (modelBadge != null && restMeta.isNotEmpty()) {
+                                                                    Text(
+                                                                        text = "·",
+                                                                        color = colors.textSecondary,
+                                                                        fontSize = 10.5.sp
+                                                                    )
+                                                                }
+                                                                if (restMeta.isNotEmpty()) {
+                                                                    Text(
+                                                                        text = restMeta,
+                                                                        color = colors.textSecondary,
+                                                                        fontSize = 10.5.sp,
+                                                                        maxLines = 1
+                                                                    )
+                                                                }
+                                                            }
                                                         }
                                                     }
                                                     if (!item.isGone) {

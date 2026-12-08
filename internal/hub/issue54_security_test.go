@@ -16,6 +16,7 @@ import (
 	"antigravity-mobile/internal/auth"
 	"antigravity-mobile/internal/config"
 	"antigravity-mobile/internal/notifier"
+	"antigravity-mobile/internal/testutil"
 )
 
 // =========================================================================
@@ -24,7 +25,7 @@ import (
 // =========================================================================
 
 func TestIssue54_RandomNodeTokensReRegisterProtectionAndJoinCodeLifecycle(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	testutil.TempHome(t)
 	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
 
 	h, err := NewHub(Options{
@@ -297,7 +298,7 @@ func TestIssue54_UDPDiscoveryCannotOverwriteExistingNodeWithReplayedClusterHash(
 // =========================================================================
 
 func TestIssue54_CascadeAndTaskRoutingOwnershipProtection(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	testutil.TempHome(t)
 
 	var nodeAOwns atomic.Bool
 	nodeAOwns.Store(true)
@@ -403,8 +404,9 @@ func TestIssue54_CascadeAndTaskRoutingOwnershipProtection(t *testing.T) {
 	}
 
 	// 3. Aggregated search & background tasks from node-b MUST NOT hijack cid-a / task-a.
+	authedHandler := withTestHubAuth(handler)
 	searchRec := httptest.NewRecorder()
-	handler.ServeHTTP(searchRec, httptest.NewRequest(http.MethodPost, "/api/exa.language_server_pb.LanguageServerService/SearchConversations", strings.NewReader(`{"query":"test"}`)))
+	authedHandler.ServeHTTP(searchRec, httptest.NewRequest(http.MethodPost, "/api/exa.language_server_pb.LanguageServerService/SearchConversations", strings.NewReader(`{"query":"test"}`)))
 	if searchRec.Code != http.StatusOK {
 		t.Fatalf("search failed: %d", searchRec.Code)
 	}
@@ -416,7 +418,7 @@ func TestIssue54_CascadeAndTaskRoutingOwnershipProtection(t *testing.T) {
 	}
 
 	bgRec := httptest.NewRecorder()
-	handler.ServeHTTP(bgRec, httptest.NewRequest(http.MethodGet, "/gateway/tasks/background", nil))
+	authedHandler.ServeHTTP(bgRec, httptest.NewRequest(http.MethodGet, "/gateway/tasks/background", nil))
 	if bgRec.Code != http.StatusOK {
 		t.Fatalf("background tasks failed: %d", bgRec.Code)
 	}
@@ -448,7 +450,7 @@ func TestIssue54_CascadeAndTaskRoutingOwnershipProtection(t *testing.T) {
 // =========================================================================
 
 func TestIssue54_StreamingConnectRPCPostDoesNotBuffer(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	testutil.TempHome(t)
 
 	releaseStream := make(chan struct{})
 	remoteNode := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -486,7 +488,7 @@ func TestIssue54_StreamingConnectRPCPostDoesNotBuffer(t *testing.T) {
 	defer h.Stop()
 	h.indexCascade("cid-stream", "m1")
 
-	hubSrv := httptest.NewServer(h.WrapHandler(http.NotFoundHandler()))
+	hubSrv := httptest.NewServer(withTestHubAuth(h.WrapHandler(http.NotFoundHandler())))
 	defer hubSrv.Close()
 
 	// Test BOTH a read-only streaming RPC (StreamTerminalOutput) and a non-readonly streaming POST
@@ -546,7 +548,7 @@ func TestIssue54_StreamingConnectRPCPostDoesNotBuffer(t *testing.T) {
 // =========================================================================
 
 func TestIssue54_DeleteNodeByDisplayNameCleansWatcherStateAndIndices(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	testutil.TempHome(t)
 
 	h, err := NewHub(Options{
 		HubID:            "hub-del",

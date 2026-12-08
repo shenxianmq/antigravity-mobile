@@ -23,6 +23,9 @@ public final class CommitSlidePickerState {
         case .ru: return ["Коммит и Push", "Только коммит"]
         case .es: return ["Commit y Push", "Solo Commit"]
         case .de: return ["Commit & Push", "Nur Commit"]
+        case .fr: return ["Commit et Push", "Commit seul"]
+        case .id: return ["Commit & Push", "Commit Saja"]
+        case .th: return ["Commit และ Push", "Commit เท่านั้น"]
         case .en: return ["Commit and Push", "Commit Only"]
         }
     }
@@ -253,9 +256,15 @@ public struct CommitChipButton: View {
             .animation(.easeOut(duration: 0.12), value: isPressing)
             .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
             .onGeometryChange(for: CGRect.self) { proxy in
-                proxy.frame(in: .named("chatRoot"))
+                let r = proxy.frame(in: .named("chatRoot"))
+                return CGRect(x: r.origin.x.rounded(), y: r.origin.y.rounded(), width: r.size.width.rounded(), height: r.size.height.rounded())
             } action: { newRect in
-                pickerState.anchorRect = newRect
+                guard pickerState.anchorRect != newRect else { return }
+                DispatchQueue.main.async {
+                    if pickerState.anchorRect != newRect {
+                        pickerState.anchorRect = newRect
+                    }
+                }
             }
             .overlay {
                 ChipLongPressSlideGestureOverlay(

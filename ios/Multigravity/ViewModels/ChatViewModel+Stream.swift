@@ -1,34 +1,126 @@
 import Foundation
 import Observation
+import QuartzCore
 import UIKit
 import SwiftUI
+
+/// Frame-fenced coalescer backed by `CADisplayLink` so `ChatViewModel` applies at most ONE
+/// streaming WebSocket snapshot per rendered display frame (and at most ~20Hz for routine deltas),
+/// even when keyboard input, scrolling, or XCTest AX queries stall the main thread past 50ms.
+@MainActor
+final class StreamDisplayLinkFence {
+    private final class WeakProxy: NSObject {
+        weak var owner: StreamDisplayLinkFence?
+        init(_ owner: StreamDisplayLinkFence) { self.owner = owner }
+        @objc func handleVSync(_ link: CADisplayLink) {
+            if let owner {
+                MainActor.assumeIsolated {
+                    owner.onVSync(link)
+                }
+            } else {
+                link.invalidate()
+            }
+        }
+    }
+
+    private var displayLink: CADisplayLink?
+    private var isFrameLocked: Bool = false
+    private var lastApplyAt: CFTimeInterval = 0
+    private var pendingPayload: StreamUpdatePayload?
+    private var pendingUrgent: Bool = false
+    private let coalesceInterval: CFTimeInterval = 0.05
+    var onApply: ((StreamUpdatePayload) -> Void)?
+
+    func enqueue(_ payload: StreamUpdatePayload, isUrgent: Bool) {
+        var merged = payload
+        if merged.messages == nil, let prevMessages = pendingPayload?.messages {
+            merged.messages = prevMessages
+        }
+        let now = CACurrentMediaTime()
+        if !isFrameLocked && pendingPayload == nil && (isUrgent || (now - lastApplyAt) >= coalesceInterval) {
+            applyLocked(merged, now: now)
+            return
+        }
+        pendingPayload = merged
+        pendingUrgent = pendingUrgent || isUrgent
+        ensureDisplayLink()
+    }
+
+    func reset() {
+        displayLink?.invalidate()
+        displayLink = nil
+        isFrameLocked = false
+        pendingPayload = nil
+        pendingUrgent = false
+    }
+
+    deinit {
+        displayLink?.invalidate()
+    }
+
+    private func applyLocked(_ payload: StreamUpdatePayload, now: CFTimeInterval) {
+        isFrameLocked = true
+        lastApplyAt = now
+        ensureDisplayLink()
+        onApply?(payload)
+    }
+
+    private func ensureDisplayLink() {
+        guard displayLink == nil else { return }
+        let proxy = WeakProxy(self)
+        let link = CADisplayLink(target: proxy, selector: #selector(WeakProxy.handleVSync(_:)))
+        if #available(iOS 15.0, *) {
+            link.preferredFrameRateRange = CAFrameRateRange(minimum: 20, maximum: 60, preferred: 60)
+        }
+        link.add(to: .main, forMode: .common)
+        displayLink = link
+    }
+
+    private func onVSync(_ link: CADisplayLink) {
+        isFrameLocked = false
+        guard let next = pendingPayload else {
+            link.invalidate()
+            if displayLink === link {
+                displayLink = nil
+            }
+            return
+        }
+        let now = CACurrentMediaTime()
+        if pendingUrgent || (now - lastApplyAt) >= coalesceInterval {
+            pendingPayload = nil
+            pendingUrgent = false
+            applyLocked(next, now: now)
+        }
+    }
+}
 
 extension ChatViewModel {
     // MARK: - WebSocket Stream Integration
     
     func setupStreamClient() {
+        streamFrameFence.onApply = { [weak self] payload in
+            self?.handleStreamPayload(payload)
+        }
         streamClient.onUpdate = { [weak self] payload in
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                self.handleStreamPayload(payload)
-            }
+            guard let self else { return }
+            self.enqueueStreamPayload(payload)
         }
         
         streamClient.onProgress = { [weak self] payload in
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                self.handleStreamProgress(payload)
-            }
+            guard let self else { return }
+            self.handleStreamProgress(payload)
         }
         
         streamClient.onStatusChange = { [weak self] status in
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                self.handleStreamStatusChange(status)
-            }
+            guard let self else { return }
+            self.handleStreamStatusChange(status)
         }
         
-        NotificationCenter.default.addObserver(
+        if let existing = networkRoutingObserver {
+            NotificationCenter.default.removeObserver(existing)
+            networkRoutingObserver = nil
+        }
+        networkRoutingObserver = NotificationCenter.default.addObserver(
             forName: .networkRoutingPreferenceChanged,
             object: nil,
             queue: .main
@@ -80,6 +172,25 @@ extension ChatViewModel {
             let mb = Double(bytes) / (1024.0 * 1024.0)
             self.loadingStepDetail = String(format: "%.1f MB", mb)
         }
+    }
+
+    /// Coalesce high-frequency streaming `update` frames to at most once per 50ms (~20Hz; `PacedAgentRow`
+    /// already interpolates text at 60Hz via CADisplayLink) and strictly at most once per CoreAnimation
+    /// VSync display frame via `StreamDisplayLinkFence`, preventing multiple `messages` mutations in one
+    /// frame (which triggers SwiftUI `onChange(of: Int)` / `NavigationRequestObserver` re-entrancy faults).
+    func enqueueStreamPayload(_ payload: StreamUpdatePayload) {
+        if streamFrameFence.onApply == nil {
+            streamFrameFence.onApply = { [weak self] latest in
+                self?.handleStreamPayload(latest)
+            }
+        }
+        let isUrgent = payload.type != "update"
+            || payload.hasError == true
+            || payload.status == "CASCADE_RUN_STATUS_ERROR"
+            || payload.pendingInteraction != nil
+            || payload.status != "CASCADE_RUN_STATUS_RUNNING"
+            || self.messages.isEmpty
+        streamFrameFence.enqueue(payload, isUrgent: isUrgent)
     }
 
     func handleStreamPayload(_ payload: StreamUpdatePayload) {
@@ -209,9 +320,7 @@ extension ChatViewModel {
         if let title = payload.title?.trimmingCharacters(in: .whitespacesAndNewlines),
            !title.isEmpty, title != "未命名会话" {
             if self.currentTitle != title && !(payload.messages?.isEmpty == true) {
-                withAnimation(.easeInOut(duration: 0.25)) {
-                    self.currentTitle = title
-                }
+                self.currentTitle = title
                 self.cacheManager.updateConversationTitle(cascadeId: self.cascadeId, newTitle: title)
             }
         }
@@ -226,6 +335,109 @@ extension ChatViewModel {
         }
         
         if let rawMessages = payload.messages {
+            // O(1) tail-only fast path: during 20Hz streaming, if the preceding window is structurally
+            // unchanged and ONLY the last agent message mutated in place, map and patch just that 1 message.
+            let didApplyTailFastPath: Bool = {
+                guard !rawMessages.isEmpty,
+                      !self.messages.isEmpty,
+                      self.pendingOptimisticMessageId == nil,
+                      self.revertedStepFloor == nil,
+                      let lastRaw = rawMessages.last,
+                      let lastMsg = self.messages.last,
+                      lastMsg.id == lastRaw.id,
+                      lastMsg.isAgent else {
+                    return false
+                }
+                let lastSender = ChatMessage.MessageSender.resolve(
+                    type: lastRaw.type,
+                    text: lastRaw.text,
+                    artifacts: lastRaw.artifacts,
+                    toolCount: lastRaw.toolCount,
+                    toolNames: lastRaw.toolNames,
+                    toolDetails: lastRaw.toolDetails
+                )
+                guard lastSender == lastMsg.sender,
+                      lastRaw.timestamp == lastMsg.timestamp else {
+                    return false
+                }
+                let offset = self.messages.count - rawMessages.count
+                guard offset >= 0 else { return false }
+                for idx in 0..<(rawMessages.count - 1) {
+                    let cur = self.messages[offset + idx]
+                    let inc = rawMessages[idx]
+                    if cur.id != inc.id
+                        || cur.content.utf8.count != inc.text.utf8.count
+                        || (cur.thinking?.utf8.count ?? -1) != (inc.thinking?.utf8.count ?? -1)
+                        || cur.toolCount != (inc.toolCount ?? 0)
+                        || cur.artifacts.count != (inc.artifacts?.count ?? 0)
+                        || (cur.toolDetails?.count ?? 0) != (inc.toolDetails?.count ?? 0)
+                        || cur.timestamp != inc.timestamp {
+                        return false
+                    }
+                }
+                let imgDataList: [Data] = {
+                    guard let media = lastRaw.media, !media.isEmpty else { return [] }
+                    if !lastRaw.id.isEmpty,
+                       let cachedMedia = self.decodedStreamMediaCache[lastRaw.id],
+                       cachedMedia.rawMedia == media {
+                        return cachedMedia.decoded
+                    }
+                    let decoded = media.compactMap { Data(base64Encoded: $0, options: .ignoreUnknownCharacters) }
+                    if !lastRaw.id.isEmpty {
+                        if self.decodedStreamMediaCache.count >= 32 {
+                            self.decodedStreamMediaCache.removeAll(keepingCapacity: true)
+                        }
+                        self.decodedStreamMediaCache[lastRaw.id] = (media, decoded)
+                    }
+                    return decoded
+                }()
+                let resolvedImageUrls: [String] = {
+                    let rawList = lastRaw.imageUrls ?? []
+                    if rawList.isEmpty { return [] }
+                    guard let baseURL = self.settings.gatewayURL else { return rawList }
+                    return rawList.map { self.apiClient.resolveMediaURL($0, baseURL: baseURL, cascadeId: self.cascadeId) }
+                }()
+                let updatedLast = ChatMessage(
+                    id: lastRaw.id,
+                    sender: lastSender,
+                    content: lastRaw.text,
+                    thinking: lastRaw.thinking,
+                    toolCount: lastRaw.toolCount ?? 0,
+                    toolNames: lastRaw.toolNames ?? [],
+                    imageDataList: imgDataList,
+                    imageUrls: resolvedImageUrls,
+                    artifacts: lastRaw.artifacts ?? [],
+                    stepIndex: lastRaw.stepIndex ?? (lastRaw.id.hasPrefix("step-") ? Int(lastRaw.id.dropFirst(5)) : nil),
+                    attemptCount: lastRaw.attemptCount,
+                    maxAttempts: lastRaw.maxAttempts,
+                    model: lastRaw.model,
+                    modelName: lastRaw.modelName,
+                    subagent: lastRaw.subagent,
+                    workflow: lastRaw.workflow,
+                    stepPlan: lastRaw.stepPlan,
+                    answeredQuestion: lastRaw.answeredQuestion,
+                    focusText: lastRaw.focusText,
+                    startedAt: lastRaw.startedAt,
+                    timestamp: lastRaw.timestamp,
+                    durationMs: lastRaw.durationMs,
+                    slashCommands: lastRaw.slashCommands,
+                    clientMessageId: lastRaw.clientMessageId,
+                    errorKind: lastRaw.errorKind,
+                    isOverflow: lastRaw.isOverflow,
+                    thinkingDuration: lastRaw.thinkingDuration,
+                    thinkingBlocks: lastRaw.thinkingBlocks,
+                    toolDetails: lastRaw.toolDetails,
+                    isScheduledTask: lastRaw.isScheduledTask
+                )
+                if updatedLast != lastMsg {
+                    self.isApplyingTailOnlyMutation = true
+                    defer { self.isApplyingTailOnlyMutation = false }
+                    self.messages[self.messages.count - 1] = updatedLast
+                }
+                return true
+            }()
+
+            if !didApplyTailFastPath {
             let parsedMessages = rawMessages.map { item -> ChatMessage in
                 let sender = ChatMessage.MessageSender.resolve(
                     type: item.type,
@@ -254,7 +466,7 @@ extension ChatViewModel {
                 let resolvedImageUrls: [String] = {
                     let rawList = item.imageUrls ?? []
                     guard let baseURL = self.settings.gatewayURL else { return rawList }
-                    return rawList.map { self.apiClient.resolveMediaURL($0, baseURL: baseURL) }
+                    return rawList.map { self.apiClient.resolveMediaURL($0, baseURL: baseURL, cascadeId: self.cascadeId) }
                 }()
                 return ChatMessage(
                     id: item.id,
@@ -352,6 +564,7 @@ extension ChatViewModel {
                         self.nextOffset = no
                     }
                 }
+            }
             }
         }
         
@@ -466,6 +679,11 @@ extension ChatViewModel {
         }
         if self.subagentRole != payload.subagentRole {
             self.subagentRole = payload.subagentRole
+        }
+        let incomingSubModel = payload.subagentModel?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedSubModel = (incomingSubModel?.isEmpty == false) ? incomingSubModel : nil
+        if self.subagentModel != normalizedSubModel {
+            self.subagentModel = normalizedSubModel
         }
         
         if let tasks = payload.runningTasks {
@@ -695,6 +913,7 @@ extension ChatViewModel {
     
     @MainActor
     public func handleAppBackground() {
+        lastResumeTime = .distantPast
         guard !cascadeId.isEmpty else {
             disconnectStream()
             return

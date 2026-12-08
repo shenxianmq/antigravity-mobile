@@ -41,7 +41,7 @@ function createMemStorage(initial = {}) {
 // #F5: BYO-Relay custom domain E2EE auto-detection & persistence (e2ee.js + sw.js)
 // =============================================================================
 
-test("Scheme A message timestamps: smart dividers, AI duration, action copy-time pill, and turn outline time", () => {
+test("Scheme A message timestamps: smart dividers, AI duration, swipe time rail, and turn outline time", () => {
   const chatSource = fs.readFileSync(path.join(__dirname, "js/chat.js"), "utf8");
   const msgmenuSource = fs.readFileSync(path.join(__dirname, "js/msgmenu.js"), "utf8");
   const outlineSource = fs.readFileSync(path.join(__dirname, "js/shared/turn_outline.js"), "utf8");
@@ -112,7 +112,8 @@ test("Scheme A message timestamps: smart dividers, AI duration, action copy-time
   const yesterday = new Date(2026, 11, 4, 9, 5, 3).toISOString();
   const lastYear = new Date(2025, 0, 15, 8, 9, 10).toISOString();
 
-  assert.equal(mt.dividerLabel(t1, "", now), "今天 16:20");
+  assert.equal(mt.dividerLabel(t1, "", now), "16:20");
+  assert.equal(mt.dividerLabel(t1, yesterday, now), "16:20");
   assert.equal(mt.dividerLabel(t2, t1, now), "");
   assert.equal(mt.dividerLabel(t3, t2, now), "16:27");
   assert.equal(mt.dividerLabel(yesterday, "", now), "昨天 09:05");
@@ -150,12 +151,16 @@ test("Scheme A message timestamps: smart dividers, AI duration, action copy-time
   assert.equal(items[1]._durationLabel, "用时 57s");
   assert.ok(items[2]._timeDivider.endsWith("16:27"));
 
+  const userHtml = sandbox.generateItemHtml(items[0], false, false, false);
+  assert.ok(!userHtml.includes('data-msg-action="copy-time"'), "user actions must not include copy-time pill");
+  assert.ok(!userHtml.includes("msg-action-time"), "user actions must not include msg-action-time button");
   const agentHtml = sandbox.generateItemHtml(items[1], false, false, false);
   assert.ok(agentHtml.includes("msg-swipe-stage"), "agent row must include swipe stage");
   assert.ok(agentHtml.includes("msg-time-rail"), "agent row must include time rail");
   assert.ok(agentHtml.includes("16:21:02"), "agent time rail must show seconds");
   assert.ok(agentHtml.includes("用时 57s"), "agent time rail must show AI duration");
-  assert.ok(agentHtml.includes('data-msg-action="copy-time"'), "agent actions must include copy-time pill");
+  assert.ok(!agentHtml.includes('data-msg-action="copy-time"'), "agent actions must not include copy-time pill");
+  assert.ok(!agentHtml.includes("msg-action-time"), "agent actions must not include msg-action-time button");
 
   // turn_outline.js preserves timestamp and renders .mgy-outline-turn-time
   sandbox.MgyTurnOutline.update("cid-ts-1", [
@@ -237,14 +242,14 @@ test("Scheme A message timestamps: smart dividers, AI duration, action copy-time
   assert.equal(mt.resolveDurationMs({ type: "agent", timestamp: over1hLater }, t1), null, "fallback > 1h must be suppressed");
   assert.equal(mt.resolveDurationMs({ type: "agent", timestamp: over1hLater, durationMs: 7_200_000 }, t1), 7_200_000, "explicit durationMs up to <24h must still work");
 
-  // P2-6 Desktop canonical 11-lang tookFmt & copied parity
+  // P2-6 Desktop canonical 14-lang tookFmt & copied parity
   assert.ok(
-    desktopToolsSrc.includes('tookFmt: pick11("用时 %s", "耗時 %s", "took %s", "所要 %s", "%s sürdü", "mất %s", "소요 %s", "levou %s", "заняло %s", "tardó %s", "dauerte %s")'),
-    "desktop MGY_TIME_I18N.tookFmt must match canonical 11-language table"
+    desktopToolsSrc.includes('tookFmt: pick14("用时 %s", "耗時 %s", "took %s", "所要 %s", "%s sürdü", "mất %s", "소요 %s", "levou %s", "заняло %s", "tardó %s", "dauerte %s", "durée %s", "durasi %s", "ใช้เวลา %s")'),
+    "desktop MGY_TIME_I18N.tookFmt must match canonical 14-language table"
   );
   assert.ok(
-    desktopToolsSrc.includes('copied: pick11("已复制时间", "已複製時間", "Time copied", "時刻をコピーしました", "Zaman kopyalandı", "Đã sao chép thời gian", "시간을 복사했습니다", "Horário copiado", "Время скопировано", "Hora copiada", "Zeit kopiert")'),
-    "desktop MGY_TIME_I18N.copied must match canonical 11-language table"
+    desktopToolsSrc.includes('copied: pick14("已复制时间", "已複製時間", "Time copied", "時刻をコピーしました", "Zaman kopyalandı", "Đã sao chép thời gian", "시간을 복사했습니다", "Horário copiado", "Время скопировано", "Hora copiada", "Zeit kopiert", "Heure copiée", "Waktu disalin", "คัดลอกเวลาแล้ว")'),
+    "desktop MGY_TIME_I18N.copied must match canonical 14-language table"
   );
 });
 

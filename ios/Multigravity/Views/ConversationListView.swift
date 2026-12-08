@@ -40,11 +40,12 @@ public struct ConversationListView: View {
     @State private var showPairingConfirm = false
     @State private var pairingErrorMessage: String?
     @State private var isPairingInProgress = false
+    @State private var pendingPairingPromptTask: Task<Void, Never>? = nil
     
     @State private var easterEggTapCount: Int = 0
     @State private var lastEasterEggTapTime: Date = .distantPast
     @State private var showEasterEgg = false
-    @State private var firstCardPeekOffset: CGFloat = 0
+    @State private var firstCardPeekState = FirstCardPeekState()
     @State private var firstCardWorkspaceIconRect: CGRect = .zero
     @State private var homeOverlayGlobalOrigin: CGPoint = .zero
     @State private var hasMeasuredHomeOverlayOrigin: Bool = false
@@ -59,13 +60,16 @@ public struct ConversationListView: View {
     @State private var scrollToTopAnimatedToken: Int = 0
     @State private var scrollToBottomToken: Int = 0
     @State private var listEdgeJumpState = ListEdgeJumpState()
+    @State private var workbenchChromePinState = WorkbenchChromePinState()
     @State private var gatewayToRename: GatewayProfile? = nil
     @State private var gatewayRenameText = ""
     @State private var showGatewayRenameAlert = false
     @State private var gatewayToRemove: GatewayProfile? = nil
     @State private var showGatewayRemoveAlert = false
+    @State private var pendingAddGatewayAfterSettings = false
     @State private var copyToastMessage: String? = nil
     @State private var copyToastTask: Task<Void, Never>? = nil
+    @State private var isExportingDiagnosticLogs: Bool = false
     @State private var workspaceDrawer = WorkspaceDrawerController()
     @State private var pendingFolderScrollTargetID: String? = nil
     @State private var pendingFolderScrollAnchor: UnitPoint = .top
@@ -104,20 +108,24 @@ public struct ConversationListView: View {
     }
 
     private func handleCopyFieldDiagnosticLogs() {
+        guard !isExportingDiagnosticLogs else { return }
         dismissHomeDiscoveryTooltips()
-        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        isExportingDiagnosticLogs = true
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        showCopyToast(String(localized: "正在生成诊断报告..."), durationNs: 8_000_000_000)
         Task { @MainActor in
-            let res = await DiagnosticLogStore.shared.copyFieldLogsToClipboard()
-            UINotificationFeedbackGenerator().notificationOccurred(.success)
-            let msg: String
-            if res.hasCrashReport {
-                msg = String(localized: "已复制现场日志（含闪退堆栈）")
-            } else if res.hasGatewayLogs {
-                msg = String(localized: "已复制现场日志（含网关日志）")
-            } else {
-                msg = String(localized: "已复制现场日志")
+            defer { isExportingDiagnosticLogs = false }
+            let res = await DiagnosticLogStore.shared.exportFieldDiagnosticMarkdownFile()
+            copyToastTask?.cancel()
+            withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+                copyToastMessage = nil
             }
-            showCopyToast(msg, durationNs: 2_200_000_000)
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+            NativeSharePresenter.shareURL(
+                res.fileURL,
+                title: res.fileURL.lastPathComponent,
+                subject: "Multigravity Diagnostic Report"
+            )
         }
     }
     
@@ -267,11 +275,16 @@ public struct ConversationListView: View {
             Color.clear
                 .allowsHitTesting(false)
                 .onGeometryChange(for: CGPoint.self) { proxy in
-                    proxy.frame(in: .global).origin
+                    let o = proxy.frame(in: .global).origin
+                    return CGPoint(x: o.x.rounded(), y: o.y.rounded())
                 } action: { newOrigin in
                     if !hasMeasuredHomeOverlayOrigin || abs(homeOverlayGlobalOrigin.y - newOrigin.y) > 0.5 || abs(homeOverlayGlobalOrigin.x - newOrigin.x) > 0.5 {
-                        homeOverlayGlobalOrigin = newOrigin
-                        hasMeasuredHomeOverlayOrigin = true
+                        DispatchQueue.main.async {
+                            if !hasMeasuredHomeOverlayOrigin || abs(homeOverlayGlobalOrigin.y - newOrigin.y) > 0.5 || abs(homeOverlayGlobalOrigin.x - newOrigin.x) > 0.5 {
+                                homeOverlayGlobalOrigin = newOrigin
+                                hasMeasuredHomeOverlayOrigin = true
+                            }
+                        }
                     }
                 }
 
@@ -313,7 +326,12 @@ public struct ConversationListView: View {
         .onGeometryChange(for: AdaptiveLayoutGeometry.self) { proxy in
             AdaptiveLayoutGeometry.measure(from: proxy)
         } action: { newGeometry in
-            layoutGeometry = newGeometry
+            guard layoutGeometry != newGeometry else { return }
+            DispatchQueue.main.async {
+                if layoutGeometry != newGeometry {
+                    layoutGeometry = newGeometry
+                }
+            }
         }
     }
 
@@ -330,9 +348,16 @@ public struct ConversationListView: View {
                 startPairing(info: info)
             }
         }
-        .sheet(isPresented: $showSettings) {
-            SettingsSheet(linkMonitor: viewModel.linkMonitor)
-                .presentationDragIndicator(.visible)
+        .sheet(isPresented: $showSettings, onDismiss: {
+            if pendingAddGatewayAfterSettings {
+                pendingAddGatewayAfterSettings = false
+                openAddGatewayFlow()
+            }
+        }) {
+            SettingsSheet(linkMonitor: viewModel.linkMonitor, onAddGateway: {
+                pendingAddGatewayAfterSettings = true
+            })
+            .presentationDragIndicator(.visible)
         }
         .sheet(isPresented: $showNewConversation, onDismiss: {
             if let item = pendingCreatedConversation {
@@ -480,7 +505,7 @@ public struct ConversationListView: View {
             }
         }
         .alert("请先配对电脑网关", isPresented: $showQuickActionUnpairedAlert) {
-            if AVCaptureDevice.authorizationStatus(for: .video) != .restricted {
+            if showQuickActionUnpairedAlert && AVCaptureDevice.authorizationStatus(for: .video) != .restricted {
                 Button("扫码配对") {
                     showQRScanner = true
                 }
@@ -509,36 +534,48 @@ public struct ConversationListView: View {
         .onChange(of: navigationPath) { oldPath, newPath in
             let viewingId = newPath.last?.id
             PushNotificationManager.shared.activeViewingCascadeId = viewingId
-            if !usesSplitLayout {
-                if !newPath.isEmpty {
-                    // Compact iPhone pushed into ChatView: pause the home list's /gateway/events WS & safety poll
-                    // so only the active conversation's /gateway/cascade/stream WS keeps the radio awake.
-                    viewModel.stopAutoRefresh()
-                } else if !oldPath.isEmpty && settings.isPaired {
-                    viewModel.startAutoRefresh()
-                    Task { await viewModel.fetchConversations(isBackgroundPoll: true) }
-                }
-            }
             if let viewingId, !viewingId.isEmpty {
-                suppressNextReturnedHighlight = false
-                lastReturnedConversationID = nil
-                dismissHomeDiscoveryTooltips()
                 PushNotificationManager.shared.clearDeliveredNotifications(for: viewingId)
-            } else if !oldPath.isEmpty {
-                if suppressNextReturnedHighlight {
-                    suppressNextReturnedHighlight = false
-                } else if !usesSplitLayout, !viewModel.isGroupedByWorkspace, let popped = oldPath.last {
-                    let promotedId = chatSessionStore.peek(sessionKey: popped.id)?.viewModel.cascadeId
-                    let candidate = (promotedId?.isEmpty == false ? promotedId : nil) ?? popped.id
-                    if !candidate.isEmpty {
-                        lastReturnedConversationID = candidate
+            }
+            // Defer ConversationListView @State / ViewModel mutations out of the same frame as
+            // `NavigationStack(path: $navigationPath)` updates to prevent SwiftUI
+            // `Update NavigationRequestObserver tried to update multiple times per frame` faults.
+            DispatchQueue.main.async {
+                guard navigationPath.last?.id == viewingId else { return }
+                if !usesSplitLayout {
+                    if !newPath.isEmpty {
+                        // Compact iPhone pushed into ChatView: pause the home list's /gateway/events WS & safety poll
+                        // so only the active conversation's /gateway/cascade/stream WS keeps the radio awake.
+                        viewModel.stopAutoRefresh()
+                    } else if !oldPath.isEmpty && settings.isPaired {
+                        viewModel.startAutoRefresh()
+                        Task { await viewModel.fetchConversations(isBackgroundPoll: true) }
                     }
                 }
-                if !hasBlockingModalPresented {
-                    DiagnosticLogStore.shared.setCurrentScreen("ConversationList")
-                    // 用户看完刚跑完的会话后心满意足返回列表页：顺势承接未过期的爽点窗口
-                    AppReviewManager.shared.flushPendingPromptIfReady(delay: 0.9)
-                    scheduleHomeDiscoveryTooltipIfNeeded()
+                if let viewingId, !viewingId.isEmpty {
+                    if suppressNextReturnedHighlight {
+                        suppressNextReturnedHighlight = false
+                    }
+                    if lastReturnedConversationID != nil {
+                        lastReturnedConversationID = nil
+                    }
+                    dismissHomeDiscoveryTooltips()
+                } else if !oldPath.isEmpty {
+                    if suppressNextReturnedHighlight {
+                        suppressNextReturnedHighlight = false
+                    } else if !usesSplitLayout, !viewModel.isGroupedByWorkspace, let popped = oldPath.last {
+                        let promotedId = chatSessionStore.peek(sessionKey: popped.id)?.viewModel.cascadeId
+                        let candidate = (promotedId?.isEmpty == false ? promotedId : nil) ?? popped.id
+                        if !candidate.isEmpty && lastReturnedConversationID != candidate {
+                            lastReturnedConversationID = candidate
+                        }
+                    }
+                    if !hasBlockingModalPresented {
+                        DiagnosticLogStore.shared.setCurrentScreen("ConversationList")
+                        // 用户看完刚跑完的会话后心满意足返回列表页：顺势承接未过期的爽点窗口
+                        AppReviewManager.shared.flushPendingPromptIfReady(delay: 0.9)
+                        scheduleHomeDiscoveryTooltipIfNeeded()
+                    }
                 }
             }
         }
@@ -563,13 +600,13 @@ public struct ConversationListView: View {
             viewModel.stopAutoRefresh()
         }
         .onChange(of: scenePhase) { _, newPhase in
-            handleScenePhaseChange(newPhase)
-        }
-        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
-            handleAppDidBecomeActive()
-        }
-        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in
-            viewModel.stopAutoRefresh()
+            if newPhase == .active {
+                DispatchQueue.main.async {
+                    handleAppDidBecomeActive()
+                }
+            } else if newPhase == .background {
+                viewModel.stopAutoRefresh()
+            }
         }
         .onReceive(NotificationCenter.default.publisher(for: .deviceTokenRevoked)) { notif in
             handleTokenRevoked(notif)
@@ -583,6 +620,7 @@ public struct ConversationListView: View {
             chatSessionStore.clearAll()
             AIAssistManager.shared.resetForGatewaySwitch()
             viewModel.resetForGatewaySwitch()
+            workbenchChromePinState.reset()
             scrollToTopToken += 1
             Task {
                 async let projects = ProjectCacheManager.shared.fetchAndCacheProjects()
@@ -632,6 +670,10 @@ public struct ConversationListView: View {
     @ViewBuilder
     private func applyShareAndRoutingModifiers<Content: View>(_ content: Content) -> some View {
         content
+        .onReceive(NotificationCenter.default.publisher(for: .requestAddGatewayFromSettings)) { _ in
+            guard settings.isPaired && !settings.isDemoMode else { return }
+            openAddGatewayFlow()
+        }
         .onReceive(NotificationCenter.default.publisher(for: .startAutomationPromptSession)) { _ in
             let hadModal = dismissAllModals()
             NotificationCenter.default.post(name: .dismissAllPresentedModals, object: nil)
@@ -798,7 +840,7 @@ public struct ConversationListView: View {
     @ViewBuilder
     private func reorderableConversationCard(
         _ item: ConversationItem,
-        peekOffset: CGFloat,
+        isFirstPeekCard: Bool,
         isInWorkspaceFolder: Bool,
         hasDraft: Bool,
         peerIndex: Int,
@@ -806,7 +848,7 @@ public struct ConversationListView: View {
     ) -> some View {
         let canManualMove = !item.isSideQuestion && !item.isDraft && viewModel.canReorderConversations && peerCount >= 2
         let card = conversationCard(for: item, isInWorkspaceFolder: isInWorkspaceFolder, precomputedHasDraft: hasDraft)
-            .offset(x: peekOffset)
+            .modifier(FirstCardPeekOffsetModifier(state: firstCardPeekState, isEnabled: isFirstPeekCard))
             .contentShape(Rectangle())
             .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 14, style: .continuous))
             .onTapGesture {
@@ -937,6 +979,8 @@ public struct ConversationListView: View {
             hadModal = true
         }
         clearRowConfirmation()
+        pendingPairingPromptTask?.cancel()
+        pendingPairingPromptTask = nil
         showPairingConfirm = false
         showQuickActionUnpairedAlert = false
         pendingPairing = nil
@@ -1038,8 +1082,17 @@ public struct ConversationListView: View {
     }
 
     private func openConversation(_ item: ConversationItem, includeSideQuestionParent: Bool = false) {
+        if lastReturnedConversationID != nil {
+            lastReturnedConversationID = nil
+        }
+        if suppressNextReturnedHighlight {
+            suppressNextReturnedHighlight = false
+        }
+        dismissHomeDiscoveryTooltips()
         if usesSplitLayout {
-            navigationPath = [item]
+            if !(navigationPath.count == 1 && navigationPath.first?.id == item.id) {
+                navigationPath = [item]
+            }
         } else if includeSideQuestionParent,
                   let parentItem = resolveParentConversationItem(for: item),
                   navigationPath.last?.id != parentItem.id {
@@ -1281,18 +1334,23 @@ public struct ConversationListView: View {
             return
         }
         let cachedProjects = ProjectCacheManager.shared.loadProjects()
+        let sectionURI = section.workspaceURI?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let sectionPID = section.projectID?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let hasSectionURI = !sectionURI.isEmpty
+        let hasSectionPID = !sectionPID.isEmpty && sectionPID != "outside-of-project"
         let matched = cachedProjects.first(where: { proj in
             guard !proj.isPureChat else { return false }
-            if let pid = section.projectID, !pid.isEmpty, proj.rawId == pid { return true }
-            if let uri = section.workspaceURI, !uri.isEmpty, proj.uri == uri { return true }
+            if hasSectionPID, proj.rawId == sectionPID { return true }
+            if hasSectionURI, proj.uri == sectionURI { return true }
             return proj.name == section.workspaceName || proj.displayName == section.workspaceName
         }) ?? section.groups.compactMap(\.root.draftProject).first(where: { !$0.isPureChat })
-        ?? ((section.workspaceURI != nil || section.projectID != nil) ? ProjectItem(
-            rawId: section.projectID,
+        ?? ((hasSectionURI || hasSectionPID) ? ProjectItem(
+            rawId: hasSectionPID ? sectionPID : nil,
             name: section.workspaceName,
-            uri: section.workspaceURI ?? "",
-            path: (section.workspaceURI.flatMap { URL(string: $0)?.path(percentEncoded: false) }) ?? section.workspaceName,
-            isWorkspace: true
+            uri: sectionURI,
+            path: hasSectionURI ? (URL(string: sectionURI)?.path(percentEncoded: false) ?? "") : "",
+            isWorkspace: hasSectionURI,
+            isVirtual: !hasSectionURI && hasSectionPID
         ) : nil)
 
         if let project = matched {
@@ -1325,6 +1383,21 @@ public struct ConversationListView: View {
                 openConversation(session.toConversationItem())
             } else if let draftProj = viewModel.workspaceFilteredConversations.compactMap(\.draftProject).first(where: { !$0.isPureChat }) {
                 let session = CacheManager.shared.createLocalDraftSession(project: draftProj)
+                openConversation(session.toConversationItem())
+            } else if let sample = viewModel.workspaceFilteredConversations.first(where: { !$0.isPureChat && (($0.projectID?.isEmpty == false && $0.projectID != "outside-of-project") || ($0.workspaceURI?.isEmpty == false)) }) {
+                let sampleURI = sample.workspaceURI?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let samplePID = sample.projectID?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let hasSampleURI = !sampleURI.isEmpty
+                let hasSamplePID = !samplePID.isEmpty && samplePID != "outside-of-project"
+                let synthProject = ProjectItem(
+                    rawId: hasSamplePID ? samplePID : nil,
+                    name: sample.workspaceName,
+                    uri: sampleURI,
+                    path: hasSampleURI ? (URL(string: sampleURI)?.path(percentEncoded: false) ?? "") : "",
+                    isWorkspace: hasSampleURI,
+                    isVirtual: !hasSampleURI && hasSamplePID
+                )
+                let session = CacheManager.shared.createLocalDraftSession(project: synthProject)
                 openConversation(session.toConversationItem())
             } else {
                 showNewConversation = true
@@ -1443,6 +1516,15 @@ public struct ConversationListView: View {
         settings.isPaired && !settings.isDemoMode && gatewayStore.hasMultipleGateways
     }
 
+    private var resolvedHomeLargeTitle: String {
+        guard settings.showActiveHostAsHomeTitle, shouldUseCollapsedHostHeader else {
+            return "Multigravity"
+        }
+        let hostName = gatewayStore.activeProfile?.resolvedDisplayName
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return hostName.isEmpty ? "Multigravity" : hostName
+    }
+
     private var collapsedNavigationTitleView: some View {
         let isMultiHost = shouldUseCollapsedHostHeader
         let titleText = isMultiHost
@@ -1540,7 +1622,7 @@ public struct ConversationListView: View {
                     compatBanner(GatewayCompatStore.shared.compat.bannerText)
                 }
             }
-            .navigationTitle("Multigravity")
+            .navigationTitle(resolvedHomeLargeTitle)
             .modifier(ConversationSearch(
                 text: $viewModel.searchQuery,
                 usesBottomCapsule: usesSplitLayout,
@@ -1578,7 +1660,7 @@ public struct ConversationListView: View {
                         onLongPress: handleCopyFieldDiagnosticLogs
                     )
                     .frame(width: 36, height: 36)
-                    .help(String(localized: "设置（长按一键复制现场日志）"))
+                    .help(String(localized: "设置（长按一键导出诊断报告 .md）"))
                 }
                 // Always keep `.principal` mounted so switching between multi-host and single-host
                 // never sets `navigationItem.titleView = nil` on an expanded large-title navigation bar
@@ -1618,6 +1700,7 @@ public struct ConversationListView: View {
             }
             .background(
                 NavigationBarTapHelper(
+                    expectedLargeTitle: resolvedHomeLargeTitle,
                     scrollToTopToken: scrollToTopToken,
                     scrollToTopAnimatedToken: scrollToTopAnimatedToken,
                     scrollToBottomToken: scrollToBottomToken,
@@ -1722,7 +1805,7 @@ public struct ConversationListView: View {
                 }
             }
             NavigationStack {
-                Group {
+                ZStack {
                     if let item = navigationPath.last {
                         chatDestination(for: item)
                             .id(item.id)
@@ -1737,6 +1820,9 @@ public struct ConversationListView: View {
                         }
                     }
                 }
+                .navigationDestination(for: ConversationItem.self) { pushedItem in
+                    chatDestination(for: pushedItem, forceNonSplitDetail: true)
+                }
                 .toolbar {
                     SidebarToggleToolbarItem(isShown: showSidebar) {
                         withAnimation(.easeInOut(duration: 0.25)) { showSidebar.toggle() }
@@ -1748,7 +1834,7 @@ public struct ConversationListView: View {
     }
     
     @ViewBuilder
-    private func chatDestination(for item: ConversationItem) -> some View {
+    private func chatDestination(for item: ConversationItem, forceNonSplitDetail: Bool = false) -> some View {
         ChatView(
             conversation: item,
             isNewConversation: item.isDraft || item.stepCount == 0,
@@ -1760,7 +1846,7 @@ public struct ConversationListView: View {
             }
         )
             .id(item.id)
-            .environment(\.isSplitDetail, usesSplitLayout)
+            .environment(\.isSplitDetail, forceNonSplitDetail ? false : usesSplitLayout)
             .onAppear {
                 guard !item.isDraft else { return }
                 if let url = AppSettings.shared.gatewayURL {
@@ -1775,8 +1861,10 @@ public struct ConversationListView: View {
                 }
             }
             .onDisappear {
-                draftsVersion += 1
-                viewModel.reloadFromCache()
+                DispatchQueue.main.async {
+                    draftsVersion += 1
+                    viewModel.reloadFromCache()
+                }
             }
     }
     
@@ -1974,7 +2062,7 @@ public struct ConversationListView: View {
 
     private func jumpToWorkspaceFolder(_ section: ConversationListViewModel.WorkspaceSection) {
         UIImpactFeedbackGenerator(style: .medium).impactOccurred(intensity: 0.7)
-        if viewModel.selectedWorkspaceFilter != nil {
+        if viewModel.selectedWorkspaceFilter != nil && viewModel.selectedWorkspaceFilter != .archived {
             clearWorkspaceFilter()
         }
         if !settings.groupConversationsByWorkspace {
@@ -2001,39 +2089,45 @@ public struct ConversationListView: View {
     }
 
     private var listView: some View {
-        let _ = draftsVersion
-        let activeDraftIDs: Set<String> = {
-            var set = CacheManager.shared.activeDraftKeys()
-            for item in viewModel.visibleConversations where item.isDraft {
-                set.insert(item.id)
-            }
-            return set
-        }()
-        let statusCounts = viewModel.computeStatusFilterCounts(activeDraftIDs: activeDraftIDs)
-        let isQueryEmpty = viewModel.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        let filtered = viewModel.filteredConversations
-        let allUnfilteredSections = (viewModel.isGroupedByWorkspace && viewModel.selectedStatusFilter != .all)
-            ? viewModel.makeWorkspaceSections(from: viewModel.workspaceFilteredConversations)
-            : []
-        let workspaceSections = viewModel.isGroupedByWorkspace
-            ? viewModel.makeWorkspaceSections(from: filtered)
-            : []
-        let headerSections = allUnfilteredSections.isEmpty ? workspaceSections : allUnfilteredSections
-        let displayRows = makeDisplayRows(sections: workspaceSections, filteredConversations: filtered, activeDraftIDs: activeDraftIDs)
-        let firstConversationId = displayRows.lazy.compactMap { row -> String? in
-            if case .conversation(let item, _, _, _, _, _) = row { return item.id }
-            return nil
-        }.first
-        let overflowExpandedFolderIDs = Set(workspaceSections.filter { !$0.isCollapsed && $0.isOverflowExpanded }.map(\.id))
-        let showWorkbenchToolbar = settings.groupConversationsByWorkspace && viewModel.selectedWorkspaceFilter == nil
+        let snapshot = viewModel.derivedListSnapshot(draftsVersion: draftsVersion)
+        let activeDraftIDs = snapshot.activeDraftIDs
+        let statusCounts = snapshot.statusCounts
+        let isQueryEmpty = snapshot.isQueryEmpty
+        let filtered = snapshot.filtered
+        let workspaceSections = snapshot.workspaceSections
+        let headerSections = snapshot.headerSections
+        let displayRows = snapshot.displayRows
+        let firstConversationId = snapshot.firstConversationId
+        let overflowExpandedFolderIDs = snapshot.overflowExpandedFolderIDs
+        let showWorkbenchToolbar = viewModel.isGroupedByWorkspace
         let showStatusFilter = settings.showHomeStatusFilterBar
-        let showPinnedWorkbenchChrome = isQueryEmpty && !viewModel.conversations.isEmpty && (showWorkbenchToolbar || showStatusFilter)
+        let showPinnedWorkbenchChrome = isQueryEmpty && (!viewModel.conversations.isEmpty || viewModel.selectedWorkspaceFilter == .archived) && (showWorkbenchToolbar || showStatusFilter)
         let embedsBackgroundTasksInToolbar = showPinnedWorkbenchChrome && showWorkbenchToolbar
 
         return ScrollViewReader { listScrollProxy in
         List {
-            // Section 1: Scrolls away naturally (Quota bar, active workspace filter capsule, sync warnings, background tasks)
+            // Section 1: Scrolls away naturally (Workbench chrome inline row, Quota bar, active workspace filter capsule, sync warnings, background tasks)
+            // Keep the workbench toolbar inside Section 1 instead of `List.safeAreaInset(edge: .top)`:
+            // on iOS 26/27 `UIKit.NavigationBarLargeTitleView` is pulled downward inside the scroll view
+            // during pull-to-refresh, so any top `safeAreaInset` / `safeAreaBar` stays fixed while the
+            // large title slides behind/below it and slices the vertical scroll indicator in half.
+            // Once scrolled past the collapsed navigation bar, `PinnedWorkbenchChromeOverlay` pins it cleanly.
             Section {
+                if showPinnedWorkbenchChrome {
+                    InlineWorkbenchChromeRow(pinState: workbenchChromePinState) {
+                        workbenchChromeContent(
+                            showWorkbenchToolbar: showWorkbenchToolbar,
+                            showStatusFilter: showStatusFilter,
+                            headerSections: headerSections,
+                            statusCounts: statusCounts
+                        )
+                    }
+                    .id("inline-workbench-chrome")
+                    .listRowInsets(EdgeInsets())
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(Color.clear)
+                }
+
                 if viewModel.quotaResponse?.currentAccount?.resolvedQuotaDisplay(preferred: AppSettings.shared.selectedQuotaBucket) != nil {
                     QuotaStatusBarView(account: viewModel.quotaResponse?.currentAccount, linkMonitor: viewModel.linkMonitor) {
                         showAccountQuota = true
@@ -2259,7 +2353,7 @@ public struct ConversationListView: View {
                         let canMoveConv = viewModel.canDragReorderConversations && !item.isDraft && peerCount >= 2
                         reorderableConversationCard(
                             item,
-                            peekOffset: item.id == firstConversationId ? firstCardPeekOffset : 0,
+                            isFirstPeekCard: item.id == firstConversationId,
                             isInWorkspaceFolder: isInWorkspaceFolder,
                             hasDraft: activeDraftIDs.contains(item.id),
                             peerIndex: peerIndex,
@@ -2437,29 +2531,15 @@ public struct ConversationListView: View {
         .listRowSpacing(0)
         .listSectionSpacing(0)
         .environment(\.defaultMinListRowHeight, 0)
-        .safeAreaInset(edge: .top, spacing: 0) {
+        .overlay(alignment: .top) {
             if showPinnedWorkbenchChrome {
-                VStack(alignment: .leading, spacing: 8) {
-                    if showWorkbenchToolbar {
-                        workspaceSectionsToolbar(sections: headerSections)
-                    }
-                    if showStatusFilter {
-                        statusQuickFilterBar(counts: statusCounts)
-                    }
-                }
-                .padding(.horizontal, 16)
-                .padding(.top, 4)
-                .padding(.bottom, 6)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                // Do NOT ignore top safe area — on iOS 26/27 `_UINavigationBarLargeTitleView` is
-                // reparented inside the List's collection view below safeAreaInset in z-order, so
-                // a default `.background(...)` (which ignores all safe-area edges) would paint over
-                // the expanded large title.
-                .background(Color(uiColor: .systemBackground), ignoresSafeAreaEdges: .horizontal)
-                .overlay(alignment: .bottom) {
-                    Rectangle()
-                        .fill(Color.primary.opacity(0.06))
-                        .frame(height: 0.5)
+                PinnedWorkbenchChromeOverlay(pinState: workbenchChromePinState) {
+                    workbenchChromeContent(
+                        showWorkbenchToolbar: showWorkbenchToolbar,
+                        showStatusFilter: showStatusFilter,
+                        headerSections: headerSections,
+                        statusCounts: statusCounts
+                    )
                 }
             }
         }
@@ -2467,18 +2547,12 @@ public struct ConversationListView: View {
         .refreshable {
             await viewModel.pullToRefresh()
         }
-        .onScrollGeometryChange(for: ListScrollMetrics.self) { geo in
-            let minY = -geo.contentInsets.top
-            let visibleH = geo.visibleRect.height
-            let maxY = max(minY, geo.contentSize.height + geo.contentInsets.bottom - visibleH)
-            let rawY = geo.contentOffset.y
-            let distTop = max(0, ((rawY - minY) / 4).rounded() * 4)
-            let distBottom = max(0, ((maxY - rawY) / 4).rounded() * 4)
-            let maxS = max(0, ((maxY - minY) / 4).rounded() * 4)
-            return ListScrollMetrics(distFromTop: distTop, distFromBottom: distBottom, maxScroll: maxS)
-        } action: { oldMetrics, newMetrics in
-            listEdgeJumpState.update(oldMetrics: oldMetrics, newMetrics: newMetrics)
-        }
+        .background(
+            ListScrollMetricsBridge(
+                state: listEdgeJumpState,
+                workbenchPinState: workbenchChromePinState
+            )
+        )
         .safeAreaInset(edge: .bottom, spacing: 0) {
             ListBottomFloatingOverlayView(
                 tracker: overflowCollapseBarState,
@@ -2511,17 +2585,54 @@ public struct ConversationListView: View {
         .onChange(of: viewModel.selectedStatusFilter) { _, _ in
             overflowCollapseBarState.clearAll()
         }
+        .onChange(of: showPinnedWorkbenchChrome) { _, isShown in
+            if !isShown {
+                workbenchChromePinState.reset()
+            }
+        }
         .onChange(of: pendingFolderScrollTargetID) { _, targetID in
             guard let targetID else { return }
             let anchor = pendingFolderScrollAnchor
+            let shouldClearPinnedBar = (anchor == .top) && showPinnedWorkbenchChrome
+            let isFirstSection = workspaceSections.first?.id == targetID
+            let pinnedBarHeight: CGFloat = (showWorkbenchToolbar && showStatusFilter) ? 84 : 44
+            let availableH = max(360, (layoutGeometry.height > 0 ? layoutGeometry.height : 700) - 200)
+            let resolvedAnchor: UnitPoint = shouldClearPinnedBar
+                ? UnitPoint(x: 0.5, y: min(0.24, max(0.06, pinnedBarHeight / availableH)))
+                : anchor
             DispatchQueue.main.async {
                 withAnimation(.snappy(duration: 0.32, extraBounce: 0)) {
-                    listScrollProxy.scrollTo("ws-header-\(targetID)", anchor: anchor)
+                    if shouldClearPinnedBar && isFirstSection {
+                        listScrollProxy.scrollTo("inline-workbench-chrome", anchor: .top)
+                    } else {
+                        listScrollProxy.scrollTo("ws-header-\(targetID)", anchor: resolvedAnchor)
+                    }
                 }
                 pendingFolderScrollTargetID = nil
             }
         }
         }
+    }
+
+    @ViewBuilder
+    private func workbenchChromeContent(
+        showWorkbenchToolbar: Bool,
+        showStatusFilter: Bool,
+        headerSections: [ConversationListViewModel.WorkspaceSection],
+        statusCounts: ConversationListViewModel.StatusFilterCounts
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if showWorkbenchToolbar {
+                workspaceSectionsToolbar(sections: headerSections)
+            }
+            if showStatusFilter {
+                statusQuickFilterBar(counts: statusCounts)
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 4)
+        .padding(.bottom, 6)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func presentRowConfirmation(_ confirmation: ConversationRowConfirmation, delay: TimeInterval = 0) {
@@ -2650,13 +2761,9 @@ public struct ConversationListView: View {
             DiscoveryTooltipStore.shared.markHomeTipShownThisSession()
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) {
                 guard !viewModel.filteredConversations.isEmpty else { return }
-                withAnimation(.spring(response: 0.36, dampingFraction: 0.72)) {
-                    firstCardPeekOffset = -24
-                }
+                firstCardPeekState.offset = -24
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.38) {
-                    withAnimation(.spring(response: 0.42, dampingFraction: 0.76)) {
-                        firstCardPeekOffset = 0
-                    }
+                    firstCardPeekState.offset = 0
                     UserDefaults.standard.set(true, forKey: "has_seen_swipe_gesture_hint")
                 }
             }
@@ -2664,6 +2771,7 @@ public struct ConversationListView: View {
             scheduleHomeDiscoveryTooltipIfNeeded()
         }
         if settings.isPaired {
+            ActivityManager.shared.reconcileActiveActivities()
             ConnectionManager.shared.ensureStarted()
             if shouldKeepListAutoRefreshActive {
                 viewModel.startAutoRefresh()
@@ -2683,25 +2791,6 @@ public struct ConversationListView: View {
         PushNotificationManager.shared.hasBlockingModalPresented = hasBlockingModalPresented
     }
 
-    private func handleScenePhaseChange(_ newPhase: ScenePhase) {
-        if newPhase == .active {
-            if AppSettings.shared.isPaired {
-                ConnectionManager.shared.ensureStarted()
-                if shouldKeepListAutoRefreshActive {
-                    viewModel.startAutoRefresh()
-                }
-                Task {
-                    if shouldKeepListAutoRefreshActive {
-                        await viewModel.resumeActive()
-                    }
-                    await ProjectCacheManager.shared.fetchAndCacheProjects()
-                }
-            }
-        } else if newPhase == .background {
-            viewModel.stopAutoRefresh()
-        }
-    }
-    
     private func handleAppDidBecomeActive() {
         ActivityManager.shared.reconcileActiveActivities()
         handleShareExtensionHandoff()
@@ -2733,6 +2822,7 @@ public struct ConversationListView: View {
         isPairingInProgress = false
         navTitleState.isCollapsed = false
         navTitleState.isPressed = false
+        workbenchChromePinState.reset()
         viewModel.stopAutoRefresh()
         viewModel.conversations.removeAll()
         viewModel.resetBranchExpansionState()
@@ -2779,8 +2869,10 @@ public struct ConversationListView: View {
     
     @MainActor
     private func startPairing(info: PairingInfo) {
-        let hadExistingGateway = settings.isPaired && !settings.isDemoMode && GatewayProfileStore.shared.activeProfile != nil
+        let wasDemoMode = settings.isDemoMode
+        let hadExistingGateway = settings.isPaired && !wasDemoMode && GatewayProfileStore.shared.activeProfile != nil
         showQRScanner = false
+        showManualInput = false
         pendingPairing = nil
         viewModel.errorMessage = nil
         isPairingInProgress = true
@@ -2789,6 +2881,13 @@ public struct ConversationListView: View {
             do {
                 _ = try await PairingService.shared.pair(with: info)
                 settings.refreshPairedState()
+                if wasDemoMode {
+                    dismissAllModals()
+                    if !navigationPath.isEmpty { suppressNextReturnedHighlight = true }
+                    lastReturnedConversationID = nil
+                    navigationPath = []
+                    chatSessionStore.clearAll()
+                }
                 AppReviewManager.shared.recordActiveDayIfEligible()
                 viewModel.startAutoRefresh()
                 await viewModel.fetchConversations()
@@ -2808,6 +2907,32 @@ public struct ConversationListView: View {
     private func confirmPendingPairing() async {
         guard let info = pendingPairing else { return }
         startPairing(info: info)
+    }
+
+    @MainActor
+    private func presentPairingPromptAfterDismissingModals(_ action: @escaping @MainActor () -> Void) {
+        let hadModal = dismissAllModals()
+        let hasPresentedVC = Self.activePresentedViewController() != nil
+        if !hadModal && !hasPresentedVC {
+            action()
+            return
+        }
+        pendingPairingPromptTask = Task { @MainActor in
+            let deadline = Date().addingTimeInterval(0.9)
+            try? await Task.sleep(nanoseconds: 380_000_000)
+            while !Task.isCancelled,
+                  Self.activePresentedViewController() != nil,
+                  Date() < deadline {
+                try? await Task.sleep(nanoseconds: 60_000_000)
+            }
+            guard !Task.isCancelled else { return }
+            if Self.activePresentedViewController() == nil {
+                try? await Task.sleep(nanoseconds: 80_000_000)
+            }
+            guard !Task.isCancelled else { return }
+            pendingPairingPromptTask = nil
+            action()
+        }
     }
     
     /// A document handed over by another app ("用其他应用打开" / share sheet "open in").
@@ -2835,44 +2960,49 @@ public struct ConversationListView: View {
     }
 
     private func handleDeepLink(_ url: URL) {
-        guard url.scheme == "antigravity" || url.scheme == "agy" || url.scheme == "multigravity" else { return }
+        guard let scheme = url.scheme?.lowercased(),
+              scheme == "antigravity" || scheme == "agy" || scheme == "multigravity" else { return }
+        let normalizedHost = url.host?.lowercased()
         let urlComponents = URLComponents(url: url, resolvingAgainstBaseURL: false)
         let gwParam = urlComponents?.queryItems?.first(where: { $0.name == "gw" || $0.name == "gatewayId" })?.value
 
         // Handle multigravity://share?batch=... handoff from ShareExtension
-        if url.host == ShareExtensionHandoff.deepLinkHost {
+        if normalizedHost == ShareExtensionHandoff.deepLinkHost.lowercased() {
             let batchId = urlComponents?.queryItems?.first(where: { $0.name == "batch" })?.value
             handleShareExtensionHandoff(preferredBatchId: batchId)
             return
         }
         
         // Handle agy://pair pairing deep link
-        if url.host == "pair" {
-            switch PairingService.shared.parsePairingURI(url.absoluteString) {
-            case .success(let info):
-                pendingPairing = info
-                showPairingConfirm = true
-            case .failure(let err):
-                pairingErrorMessage = err.localizedDescription
+        if normalizedHost == "pair" {
+            let parseResult = PairingService.shared.parsePairingURI(url.absoluteString)
+            presentPairingPromptAfterDismissingModals {
+                switch parseResult {
+                case .success(let info):
+                    pendingPairing = info
+                    showPairingConfirm = true
+                case .failure(let err):
+                    pairingErrorMessage = err.localizedDescription
+                }
             }
             return
         }
 
         // Handle antigravity://quota deep link (from Lock Screen / Home Screen / CarPlay Quota Widget / Quota Alert)
-        if url.host == "quota" {
+        if normalizedHost == "quota" {
             switchGatewayIfNeeded(gatewayId: gwParam)
             openAccountQuotaSheet()
             return
         }
 
         // Handle Home Screen Quick Actions & Shortcuts URLs (new-chat / new-workspace / camera / scan)
-        if let host = url.host, let quickAction = HomeScreenQuickAction(urlHost: host) {
+        if let host = normalizedHost, let quickAction = HomeScreenQuickAction(urlHost: host) {
             handleQuickAction(quickAction)
             return
         }
         
         // Handle antigravity://conversations or antigravity://home deep link (from Agent Status Widget)
-        if url.host == "conversations" || url.host == "home" {
+        if normalizedHost == "conversations" || normalizedHost == "home" {
             switchGatewayIfNeeded(gatewayId: gwParam)
             dismissAllModals()
             navigationPath = []
@@ -2880,7 +3010,7 @@ public struct ConversationListView: View {
         }
 
         // Handle recording action deep link (e.g. from Dynamic Island / Lock Screen Live Activity)
-        if url.host == "recording" {
+        if normalizedHost == "recording" {
             let action = urlComponents?.queryItems?.first(where: { $0.name == "action" })?.value ?? "stop"
             let rawCid = urlComponents?.queryItems?.first(where: { $0.name == "cascadeId" })?.value ?? ""
             let cascadeId = CacheManager.isValidCascadeId(rawCid) ? rawCid : ""
@@ -2901,7 +3031,7 @@ public struct ConversationListView: View {
         }
         
         let cascadeId: String
-        if url.host == "cascade" {
+        if normalizedHost == "cascade" {
             cascadeId = url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         } else if let host = url.host, !host.isEmpty {
             cascadeId = host
@@ -2968,46 +3098,7 @@ public struct ConversationListView: View {
         }
     }
     
-    private enum ConversationListRow: Identifiable {
-        case workspaceHeader(ConversationListViewModel.WorkspaceSection, isFirstSection: Bool)
-        case workspaceOverflow(ConversationListViewModel.WorkspaceSection)
-        case conversation(
-            ConversationItem,
-            hasAttachedBranches: Bool,
-            isInWorkspaceFolder: Bool,
-            overflowFolderID: String?,
-            peerIndex: Int,
-            peerCount: Int
-        )
-        case branchDrawer(
-            parentId: String,
-            branches: [ConversationItem],
-            isExpanded: Bool,
-            aggregateStatus: BranchAggregateStatus
-        )
-
-        var id: String {
-            switch self {
-            case .workspaceHeader(let section, _):
-                return "ws-header-\(section.id)"
-            case .workspaceOverflow(let section):
-                return "ws-overflow-\(section.id)"
-            case .conversation(let item, _, _, _, _, _):
-                return item.id
-            case .branchDrawer(let parentId, _, _, _):
-                return "btw-drawer-\(parentId)"
-            }
-        }
-    }
-
-    private func aggregateBranchStatus(for branches: [ConversationItem], activeDraftIDs: Set<String>) -> BranchAggregateStatus {
-        if branches.contains(where: { $0.status.needsAction }) { return .action }
-        if branches.contains(where: { $0.status.isError }) { return .error }
-        if branches.contains(where: { $0.isWorking }) { return .working }
-        if branches.contains(where: { $0.isDraft || activeDraftIDs.contains($0.id) }) { return .draft }
-        if branches.contains(where: { $0.isUnread }) { return .unread }
-        return .none
-    }
+    private typealias ConversationListRow = ConversationListViewModel.ListDisplayRow
 
     private func aggregateFolderStatus(
         for groups: [ConversationListViewModel.BranchGroup],
@@ -3036,53 +3127,6 @@ public struct ConversationListView: View {
             return (.unread, unreadCount, workingCount)
         }
         return (.none, 0, 0)
-    }
-
-    private func appendGroupRows(
-        _ groups: [ConversationListViewModel.BranchGroup],
-        allFolderGroups: [ConversationListViewModel.BranchGroup],
-        isInWorkspaceFolder: Bool,
-        overflowFolderID: String? = nil,
-        activeDraftIDs: Set<String>,
-        into rows: inout [ConversationListRow]
-    ) {
-        var peerBucketIDs: [Bool: [String]] = [true: [], false: []]
-        for g in allFolderGroups where !g.root.isDraft {
-            peerBucketIDs[g.root.isPinned, default: []].append(g.root.id)
-        }
-        var peerIndexByID: [String: (index: Int, count: Int)] = [:]
-        for (_, ids) in peerBucketIDs {
-            let cnt = ids.count
-            for (i, id) in ids.enumerated() {
-                peerIndexByID[id] = (i, cnt)
-            }
-        }
-
-        for group in groups {
-            let hasBranches = !group.branches.isEmpty
-            let meta = peerIndexByID[group.root.id] ?? (0, 0)
-            rows.append(.conversation(
-                group.root,
-                hasAttachedBranches: hasBranches,
-                isInWorkspaceFolder: isInWorkspaceFolder,
-                overflowFolderID: overflowFolderID,
-                peerIndex: meta.index,
-                peerCount: meta.count
-            ))
-            if hasBranches {
-                let agg = aggregateBranchStatus(for: group.branches, activeDraftIDs: activeDraftIDs)
-                let isExpanded = viewModel.isBranchGroupExpanded(
-                    parentId: group.root.id,
-                    hasAction: agg == .action
-                )
-                rows.append(.branchDrawer(
-                    parentId: group.root.id,
-                    branches: group.branches,
-                    isExpanded: isExpanded,
-                    aggregateStatus: agg
-                ))
-            }
-        }
     }
 
     private func handleDisplayRowMove(
@@ -3170,104 +3214,25 @@ public struct ConversationListView: View {
         }
     }
 
-    private func makeDisplayRows(
-        sections: [ConversationListViewModel.WorkspaceSection],
-        filteredConversations: [ConversationItem],
-        activeDraftIDs: Set<String>
-    ) -> [ConversationListRow] {
-        if viewModel.isGroupedByWorkspace {
-            var rows: [ConversationListRow] = []
-            rows.reserveCapacity(sections.count * 4)
-            for (idx, section) in sections.enumerated() {
-                rows.append(.workspaceHeader(section, isFirstSection: idx == 0))
-                if !section.isCollapsed {
-                    appendGroupRows(
-                        section.visibleGroups,
-                        allFolderGroups: section.groups,
-                        isInWorkspaceFolder: true,
-                        overflowFolderID: section.isOverflowExpanded ? section.id : nil,
-                        activeDraftIDs: activeDraftIDs,
-                        into: &rows
-                    )
-                    if section.hiddenOverflowCount > 0 || section.isOverflowExpanded {
-                        if !section.isOverflowExpanded,
-                           case .conversation(let lastItem, false, let inFolder, let overflowID, let peerIdx, let peerCnt) = rows.last {
-                            rows[rows.count - 1] = .conversation(
-                                lastItem,
-                                hasAttachedBranches: true,
-                                isInWorkspaceFolder: inFolder,
-                                overflowFolderID: overflowID,
-                                peerIndex: peerIdx,
-                                peerCount: peerCnt
-                            )
-                        }
-                        rows.append(.workspaceOverflow(section))
-                    }
-                }
-            }
-            return rows
-        }
-
-        let groups = ConversationListViewModel.groupConversationsWithBranches(filteredConversations)
-        var rows: [ConversationListRow] = []
-        rows.reserveCapacity(groups.count * 2)
-        // Group peer buckets by folderID + isPinned when ungrouped
-        var byFolder: [String: [ConversationListViewModel.BranchGroup]] = [:]
-        for g in groups {
-            byFolder[g.root.manualFolderID, default: []].append(g)
-        }
-        var peerIndexByID: [String: (index: Int, count: Int)] = [:]
-        for (_, folderGroups) in byFolder {
-            for pinned in [true, false] {
-                let ids = folderGroups.filter { !$0.root.isDraft && $0.root.isPinned == pinned }.map(\.root.id)
-                for (i, id) in ids.enumerated() {
-                    peerIndexByID[id] = (i, ids.count)
-                }
-            }
-        }
-        for group in groups {
-            let hasBranches = !group.branches.isEmpty
-            let meta = peerIndexByID[group.root.id] ?? (0, 0)
-            rows.append(.conversation(
-                group.root,
-                hasAttachedBranches: hasBranches,
-                isInWorkspaceFolder: false,
-                overflowFolderID: nil,
-                peerIndex: meta.index,
-                peerCount: meta.count
-            ))
-            if hasBranches {
-                let agg = aggregateBranchStatus(for: group.branches, activeDraftIDs: activeDraftIDs)
-                let isExpanded = viewModel.isBranchGroupExpanded(
-                    parentId: group.root.id,
-                    hasAction: agg == .action
-                )
-                rows.append(.branchDrawer(
-                    parentId: group.root.id,
-                    branches: group.branches,
-                    isExpanded: isExpanded,
-                    aggregateStatus: agg
-                ))
-            }
-        }
-        return rows
+    private var compactBackgroundTasksPill: some View {
+        compactBackgroundTasksPillView(iconOnlyCount: false)
     }
 
-    private var compactBackgroundTasksPill: some View {
+    private func compactBackgroundTasksPillView(iconOnlyCount: Bool) -> some View {
         let total = viewModel.globalBackgroundTasks.count
         return Button {
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
             showBackgroundTasksSheet = true
         } label: {
-            HStack(spacing: 4.5) {
+            HStack(spacing: iconOnlyCount ? 3.5 : 4.5) {
                 TerminalRunningIndicator(size: 11, color: .indigo)
-                Text(String(localized: "\(total) 后台"))
+                Text(iconOnlyCount ? "\(total)" : String(localized: "\(total) 后台"))
                     .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
                     .foregroundStyle(.indigo)
                     .lineLimit(1)
             }
             .fixedSize(horizontal: true, vertical: false)
-            .padding(.horizontal, 8.5)
+            .padding(.horizontal, iconOnlyCount ? 7 : 8.5)
             .padding(.vertical, 5)
             .background(Color.indigo.opacity(colorScheme == .dark ? 0.16 : 0.11), in: Capsule())
             .overlay(
@@ -3341,10 +3306,144 @@ public struct ConversationListView: View {
         }
     }
 
+    @ViewBuilder
+    private func groupingDisplayMenuContent() -> some View {
+        let currentGroupBy = settings.conversationGroupBy
+        let isCreation = settings.conversationListOrder == .creationTime
+        let isArchivedOnly = viewModel.selectedWorkspaceFilter == .archived
+
+        Menu {
+            ForEach(AppSettings.ConversationGroupBy.allCases) { mode in
+                Button {
+                    guard settings.conversationGroupBy != mode else { return }
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    conversationDragState.reset()
+                    if let active = viewModel.selectedWorkspaceFilter, !active.isArchived {
+                        clearWorkspaceFilter()
+                    }
+                    withAnimation(.snappy(duration: 0.26, extraBounce: 0)) {
+                        settings.conversationGroupBy = mode
+                    }
+                } label: {
+                    Label(
+                        mode.displayName,
+                        systemImage: currentGroupBy == mode ? "checkmark" : mode.iconName
+                    )
+                }
+            }
+        } label: {
+            Label(
+                String(localized: "分组依据：\(currentGroupBy.displayName)"),
+                systemImage: currentGroupBy.iconName
+            )
+        }
+
+        Menu {
+            Button {
+                guard settings.conversationListOrder != .creationTime else { return }
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                withAnimation(.snappy(duration: 0.26, extraBounce: 0)) {
+                    settings.conversationListOrder = .creationTime
+                }
+                viewModel.handleLocalOrderModeChanged()
+            } label: {
+                Label(
+                    String(localized: "手动排序（创建时间）"),
+                    systemImage: isCreation ? "checkmark" : "arrow.up.arrow.down"
+                )
+            }
+
+            Button {
+                guard settings.conversationListOrder != .recentActivity else { return }
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                withAnimation(.snappy(duration: 0.26, extraBounce: 0)) {
+                    settings.conversationListOrder = .recentActivity
+                }
+                viewModel.handleLocalOrderModeChanged()
+            } label: {
+                Label(
+                    String(localized: "最近活动"),
+                    systemImage: !isCreation ? "checkmark" : "clock.arrow.circlepath"
+                )
+            }
+        } label: {
+            Label(
+                isCreation
+                    ? String(localized: "排序方式：手动排序")
+                    : String(localized: "排序方式：最近活动"),
+                systemImage: isCreation ? "arrow.up.arrow.down" : "clock.arrow.circlepath"
+            )
+        }
+
+        Divider()
+
+        Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            if isArchivedOnly {
+                clearWorkspaceFilter()
+            } else {
+                selectWorkspaceFilter(.archived)
+            }
+        } label: {
+            Label(
+                String(localized: "仅已归档"),
+                systemImage: isArchivedOnly ? "checkmark.circle.fill" : "archivebox"
+            )
+        }
+    }
+
+    private func groupCountSummaryText(count: Int, groupBy: AppSettings.ConversationGroupBy) -> String {
+        switch groupBy {
+        case .project:
+            return String(localized: "\(count) 个项目")
+        case .repo:
+            return String(localized: "\(count) 个代码库")
+        case .environment:
+            return String(localized: "\(count) 个环境")
+        case .status:
+            return String(localized: "\(count) 个状态")
+        case .none:
+            return String(localized: "全部会话")
+        }
+    }
+
+    private func sectionHeaderIconName(for section: ConversationListViewModel.WorkspaceSection) -> String {
+        if section.groupBy == .project {
+            return section.isPureChat ? "bubble.left.and.bubble.right.fill" : "folder.fill"
+        }
+        return section.iconName
+    }
+
+    private func sectionHeaderIconColor(for section: ConversationListViewModel.WorkspaceSection) -> Color {
+        switch section.groupBy {
+        case .project:
+            return section.isPinned ? .orange : .indigo
+        case .repo:
+            return section.isPureChat ? .secondary : .teal
+        case .environment:
+            if section.id == "env:cloud" { return .cyan }
+            if section.id == "env:scheduled" { return .orange }
+            if section.id.hasPrefix("env:remote:") { return .teal }
+            return .indigo
+        case .status:
+            switch section.id {
+            case "status:action": return .blue
+            case "status:running": return .green
+            case "status:error": return .red
+            case "status:unread": return .blue
+            default: return .secondary
+            }
+        case .none:
+            return .indigo
+        }
+    }
+
     private func workspaceSectionsToolbar(sections: [ConversationListViewModel.WorkspaceSection]) -> some View {
         let isGrouped = viewModel.isGroupedByWorkspace
+        let groupBy = settings.conversationGroupBy
         let allCollapsed = isGrouped && viewModel.areAllFoldersCollapsed(in: sections)
         let isCreation = settings.conversationListOrder == .creationTime
+        let countSummary = groupCountSummaryText(count: sections.count, groupBy: groupBy)
 
         let leadingControl = Group {
             if isGrouped && sections.count > 1 {
@@ -3356,7 +3455,7 @@ public struct ConversationListView: View {
                         Image(systemName: "sidebar.left")
                             .font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(.indigo)
-                        Text(String(localized: "\(sections.count) 个工作区"))
+                        Text(countSummary)
                             .font(.system(size: 12, weight: .semibold))
                             .foregroundStyle(.primary.opacity(0.88))
                             .lineLimit(1)
@@ -3372,15 +3471,13 @@ public struct ConversationListView: View {
                     .contentShape(Capsule())
                 }
                 .buttonStyle(.borderless)
-                .accessibilityHint(String(localized: "打开左侧工作区快速定位抽屉，也可从屏幕左边缘右滑唤出"))
+                .accessibilityHint(String(localized: "打开左侧分组快速定位抽屉，也可从屏幕左边缘右滑唤出"))
             } else {
                 HStack(spacing: 5) {
-                    Image(systemName: isGrouped ? "folder.fill" : "tray.full.fill")
+                    Image(systemName: isGrouped ? groupBy.iconName : "tray.full.fill")
                         .font(.system(size: 10.5, weight: .semibold))
                         .foregroundStyle(.secondary)
-                    Text(isGrouped
-                         ? String(localized: "\(sections.count) 个工作区")
-                         : String(localized: "全部会话"))
+                    Text(countSummary)
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
@@ -3389,7 +3486,8 @@ public struct ConversationListView: View {
             }
         }
 
-        let collapseControl = Group {
+        @ViewBuilder
+        func collapseControlView(iconOnly: Bool) -> some View {
             if isGrouped && sections.count > 1 && viewModel.selectedStatusFilter == .all {
                 Button {
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
@@ -3401,13 +3499,15 @@ public struct ConversationListView: View {
                     HStack(spacing: 3.5) {
                         Image(systemName: allCollapsed ? "chevron.down.2" : "chevron.up.2")
                             .font(.system(size: 9.5, weight: .bold))
-                        Text(allCollapsed ? String(localized: "展开") : String(localized: "收起"))
-                            .font(.system(size: 11.5, weight: .medium))
-                            .lineLimit(1)
+                        if !iconOnly {
+                            Text(allCollapsed ? String(localized: "展开") : String(localized: "收起"))
+                                .font(.system(size: 11.5, weight: .medium))
+                                .lineLimit(1)
+                        }
                     }
                     .fixedSize(horizontal: true, vertical: false)
                     .foregroundStyle(.secondary)
-                    .padding(.horizontal, 8.5)
+                    .padding(.horizontal, iconOnly ? 7.5 : 8.5)
                     .padding(.vertical, 5)
                     .background(Color(uiColor: .secondarySystemBackground), in: Capsule())
                     .overlay(
@@ -3421,91 +3521,75 @@ public struct ConversationListView: View {
             }
         }
 
-        let sortMenu = Menu {
-            Section(String(localized: "会话列表排序")) {
-                Button {
-                    guard settings.conversationListOrder != .creationTime else { return }
-                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    withAnimation(.snappy(duration: 0.26, extraBounce: 0)) {
-                        settings.conversationListOrder = .creationTime
-                    }
-                } label: {
-                    Label(
-                        String(localized: "创建时间（支持拖动排序）"),
-                        systemImage: isCreation ? "checkmark" : "arrow.up.arrow.down"
-                    )
-                }
-
-                Button {
-                    guard settings.conversationListOrder != .recentActivity else { return }
-                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    withAnimation(.snappy(duration: 0.26, extraBounce: 0)) {
-                        settings.conversationListOrder = .recentActivity
-                    }
-                } label: {
-                    Label(
-                        String(localized: "最近活动"),
-                        systemImage: !isCreation ? "checkmark" : "clock.arrow.circlepath"
-                    )
-                }
-            }
-
-            Divider()
-
-            Button {
-                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                withAnimation(.snappy(duration: 0.26, extraBounce: 0)) {
-                    settings.groupConversationsByWorkspace.toggle()
-                }
+        func sortMenuView(compact: Bool) -> some View {
+            Menu {
+                groupingDisplayMenuContent()
             } label: {
-                Label(
-                    String(localized: "按工作区折叠分组"),
-                    systemImage: settings.groupConversationsByWorkspace ? "checkmark" : "folder"
+                HStack(spacing: compact ? 3.5 : 4) {
+                    Image(systemName: groupBy.iconName)
+                        .font(.system(size: 10, weight: .semibold))
+                    Text("\(groupBy.displayName) · \(isCreation ? String(localized: "手动") : String(localized: "最近"))")
+                        .font(.system(size: compact ? 11 : 11.5, weight: .semibold))
+                        .lineLimit(1)
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 8.5, weight: .bold))
+                }
+                .fixedSize(horizontal: true, vertical: false)
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, compact ? 7.5 : 9)
+                .padding(.vertical, 5)
+                .background(Color(uiColor: .secondarySystemBackground), in: Capsule())
+                .overlay(
+                    Capsule()
+                        .stroke(Color.primary.opacity(0.06), lineWidth: 0.7)
                 )
+                .contentShape(Capsule())
             }
-        } label: {
-            HStack(spacing: 4) {
-                Image(systemName: isCreation ? "arrow.up.arrow.down" : "clock.arrow.circlepath")
-                    .font(.system(size: 10, weight: .semibold))
-                Text(isCreation ? String(localized: "创建时间") : String(localized: "最近活动"))
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .lineLimit(1)
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 8.5, weight: .bold))
-            }
-            .fixedSize(horizontal: true, vertical: false)
-            .foregroundStyle(.secondary)
-            .padding(.horizontal, 9)
-            .padding(.vertical, 5)
-            .background(Color(uiColor: .secondarySystemBackground), in: Capsule())
-            .overlay(
-                Capsule()
-                    .stroke(Color.primary.opacity(0.06), lineWidth: 0.7)
-            )
-            .contentShape(Capsule())
+            .buttonStyle(.borderless)
         }
-        .buttonStyle(.borderless)
 
         return ViewThatFits(in: .horizontal) {
             HStack(spacing: 6) {
                 leadingControl
                 if !viewModel.globalBackgroundTasks.isEmpty {
-                    compactBackgroundTasksPill
+                    compactBackgroundTasksPillView(iconOnlyCount: false)
                 }
                 Spacer(minLength: 4)
-                collapseControl
-                sortMenu
+                collapseControlView(iconOnly: false)
+                sortMenuView(compact: false)
+            }
+            .padding(.vertical, 1)
+
+            HStack(spacing: 5) {
+                leadingControl
+                if !viewModel.globalBackgroundTasks.isEmpty {
+                    compactBackgroundTasksPillView(iconOnlyCount: false)
+                }
+                Spacer(minLength: 4)
+                collapseControlView(iconOnly: true)
+                sortMenuView(compact: false)
+            }
+            .padding(.vertical, 1)
+
+            HStack(spacing: 5) {
+                leadingControl
+                if !viewModel.globalBackgroundTasks.isEmpty {
+                    compactBackgroundTasksPillView(iconOnlyCount: true)
+                }
+                Spacer(minLength: 4)
+                collapseControlView(iconOnly: true)
+                sortMenuView(compact: true)
             }
             .padding(.vertical, 1)
 
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 6) {
+                HStack(spacing: 5) {
                     leadingControl
                     if !viewModel.globalBackgroundTasks.isEmpty {
-                        compactBackgroundTasksPill
+                        compactBackgroundTasksPillView(iconOnlyCount: true)
                     }
-                    collapseControl
-                    sortMenu
+                    collapseControlView(iconOnly: true)
+                    sortMenuView(compact: true)
                 }
                 .padding(.vertical, 1)
             }
@@ -3597,11 +3681,9 @@ public struct ConversationListView: View {
                     .animation(.snappy(duration: 0.24, extraBounce: 0), value: section.isCollapsed)
                     .frame(width: 12, height: 12)
 
-                Image(systemName: section.isPureChat
-                      ? "bubble.left.and.bubble.right.fill"
-                      : "folder.fill")
+                Image(systemName: sectionHeaderIconName(for: section))
                     .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundStyle(section.isPinned ? Color.orange : Color.indigo)
+                    .foregroundStyle(sectionHeaderIconColor(for: section))
 
                 if section.isPinned {
                     Image(systemName: "pin.fill")
@@ -3610,7 +3692,7 @@ public struct ConversationListView: View {
                 }
 
                 Text(section.title)
-                    .font(.system(size: 13.5, weight: .semibold, design: section.isPureChat ? .default : .monospaced))
+                    .font(.system(size: 13.5, weight: .semibold, design: (section.isPureChat || section.groupBy == .status || section.groupBy == .environment) ? .default : .monospaced))
                     .foregroundStyle(.primary)
                     .lineLimit(1)
                     .truncationMode(.tail)
@@ -3659,18 +3741,20 @@ public struct ConversationListView: View {
                 }
             }
 
-            Button {
-                startNewConversation(in: section)
-            } label: {
-                Image(systemName: "plus")
-                    .font(.system(size: 12, weight: .bold))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 26, height: 26)
-                    .background(Color(uiColor: .tertiarySystemFill).opacity(0.85), in: Circle())
-                    .contentShape(Circle())
+            if section.supportsProjectActions {
+                Button {
+                    startNewConversation(in: section)
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 26, height: 26)
+                        .background(Color(uiColor: .tertiarySystemFill).opacity(0.85), in: Circle())
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel(String(localized: "在 \(section.title) 新建会话"))
             }
-            .buttonStyle(.borderless)
-            .accessibilityLabel(String(localized: "在 \(section.title) 新建会话"))
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 2)
@@ -3681,91 +3765,95 @@ public struct ConversationListView: View {
                       : Color.primary.opacity(colorScheme == .dark ? 0.04 : 0.03))
         )
         .contextMenu {
-            Button {
-                startNewConversation(in: section)
-            } label: {
-                Label(String(localized: "在此工作区新建会话"), systemImage: "plus.bubble")
-            }
-
-            Button {
-                let targetFilter: ConversationListViewModel.WorkspaceFilter = section.isPureChat
-                    ? .chat
-                    : .workspace(section.workspaceName)
-                selectWorkspaceFilter(targetFilter)
-            } label: {
-                Label(String(localized: "仅看此工作区"), systemImage: "line.3.horizontal.decrease.circle")
-            }
-
-            Divider()
-
-            Button {
-                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                withAnimation(.snappy(duration: 0.26, extraBounce: 0)) {
-                    viewModel.togglePinFolder(section.id)
+            if section.supportsProjectActions {
+                Button {
+                    startNewConversation(in: section)
+                } label: {
+                    Label(String(localized: "在此工作区新建会话"), systemImage: "plus.bubble")
                 }
-            } label: {
-                Label(
-                    section.isPinned ? String(localized: "取消置顶工作区") : String(localized: "置顶工作区"),
-                    systemImage: section.isPinned ? "pin.slash" : "pin"
-                )
-            }
 
-            if viewModel.canMoveFolder(section.id, down: false, in: allSections) {
+                Button {
+                    let targetFilter: ConversationListViewModel.WorkspaceFilter = section.isPureChat
+                        ? .chat
+                        : .workspace(section.workspaceName)
+                    selectWorkspaceFilter(targetFilter)
+                } label: {
+                    Label(String(localized: "仅看此工作区"), systemImage: "line.3.horizontal.decrease.circle")
+                }
+
+                Divider()
+
                 Button {
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
                     withAnimation(.snappy(duration: 0.26, extraBounce: 0)) {
-                        viewModel.moveFolder(section.id, down: false, in: allSections)
-                    }
-                    let movedID = section.id
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.14) {
-                        pendingFolderScrollAnchor = .center
-                        pendingFolderScrollTargetID = movedID
-                        pulseHighlightedFolder(movedID)
+                        viewModel.togglePinFolder(section.id)
                     }
                 } label: {
-                    Label(String(localized: "上移工作区"), systemImage: "arrow.up")
+                    Label(
+                        section.isPinned ? String(localized: "取消置顶工作区") : String(localized: "置顶工作区"),
+                        systemImage: section.isPinned ? "pin.slash" : "pin"
+                    )
                 }
-            }
 
-            if viewModel.canMoveFolder(section.id, down: true, in: allSections) {
-                Button {
-                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    withAnimation(.snappy(duration: 0.26, extraBounce: 0)) {
-                        viewModel.moveFolder(section.id, down: true, in: allSections)
+                if viewModel.canMoveFolder(section.id, down: false, in: allSections) {
+                    Button {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        withAnimation(.snappy(duration: 0.26, extraBounce: 0)) {
+                            viewModel.moveFolder(section.id, down: false, in: allSections)
+                        }
+                        let movedID = section.id
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.14) {
+                            pendingFolderScrollAnchor = .center
+                            pendingFolderScrollTargetID = movedID
+                            pulseHighlightedFolder(movedID)
+                        }
+                    } label: {
+                        Label(String(localized: "上移工作区"), systemImage: "arrow.up")
                     }
-                    let movedID = section.id
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.14) {
-                        pendingFolderScrollAnchor = .center
-                        pendingFolderScrollTargetID = movedID
-                        pulseHighlightedFolder(movedID)
-                    }
-                } label: {
-                    Label(String(localized: "下移工作区"), systemImage: "arrow.down")
                 }
-            }
 
-            if viewModel.hasCustomFolderOrder {
-                Button {
-                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    withAnimation(.snappy(duration: 0.26, extraBounce: 0)) {
-                        viewModel.resetCustomFolderOrder()
+                if viewModel.canMoveFolder(section.id, down: true, in: allSections) {
+                    Button {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        withAnimation(.snappy(duration: 0.26, extraBounce: 0)) {
+                            viewModel.moveFolder(section.id, down: true, in: allSections)
+                        }
+                        let movedID = section.id
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.14) {
+                            pendingFolderScrollAnchor = .center
+                            pendingFolderScrollTargetID = movedID
+                            pulseHighlightedFolder(movedID)
+                        }
+                    } label: {
+                        Label(String(localized: "下移工作区"), systemImage: "arrow.down")
                     }
-                } label: {
-                    Label(String(localized: "恢复默认工作区顺序"), systemImage: "arrow.counterclockwise.circle")
                 }
-            }
 
-            if settings.conversationListOrder == .creationTime && section.hasCustomOrder {
-                Button {
-                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    viewModel.resetManualOrder(forFolderID: section.id)
-                } label: {
-                    Label(String(localized: "恢复默认创建时间顺序"), systemImage: "arrow.counterclockwise")
+                if viewModel.hasCustomFolderOrder {
+                    Button {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        withAnimation(.snappy(duration: 0.26, extraBounce: 0)) {
+                            viewModel.resetCustomFolderOrder()
+                        }
+                    } label: {
+                        Label(String(localized: "恢复默认工作区顺序"), systemImage: "arrow.counterclockwise.circle")
+                    }
+                }
+
+                if settings.conversationListOrder == .creationTime && section.hasCustomOrder {
+                    Button {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        viewModel.resetManualOrder(forFolderID: section.id)
+                    } label: {
+                        Label(String(localized: "恢复默认创建时间顺序"), systemImage: "arrow.counterclockwise")
+                    }
                 }
             }
 
             if allSections.count > 1 {
-                Divider()
+                if section.supportsProjectActions {
+                    Divider()
+                }
                 Button {
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
                     withAnimation(.snappy(duration: 0.26, extraBounce: 0)) {
@@ -3773,7 +3861,7 @@ public struct ConversationListView: View {
                     }
                 } label: {
                     Label(
-                        allCollapsed ? String(localized: "展开全部工作区") : String(localized: "折叠全部工作区"),
+                        allCollapsed ? String(localized: "展开全部分组") : String(localized: "折叠全部分组"),
                         systemImage: allCollapsed ? "rectangle.expand.vertical" : "rectangle.compress.vertical"
                     )
                 }
@@ -4412,19 +4500,17 @@ public struct ConversationListView: View {
         let indent = CGFloat(min(item.nestingDepth, 3) * 14)
         
         return VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .top, spacing: 6) {
+            HStack(alignment: .center, spacing: 6) {
                 if item.isPinned {
                     Image(systemName: "pin.fill")
                         .font(.system(size: 11, weight: .bold))
                         .foregroundColor(.orange)
-                        .padding(.top, 3)
                 }
                 
                 if item.nestingDepth > 0 || (item.parentConversationId != nil && !item.parentConversationId!.isEmpty) {
                     Image(systemName: "arrow.turn.down.right")
                         .font(.system(size: 13, weight: .bold))
                         .foregroundColor(.indigo)
-                        .padding(.top, 2)
                 }
 
                 if item.hasSwarm {
@@ -4435,7 +4521,6 @@ public struct ConversationListView: View {
                         height: 18
                     )
                     .fixedSize()
-                    .padding(.top, 0.5)
                     .accessibilityLabel(String(localized: "蜂群会话"))
                 }
                 
@@ -4444,7 +4529,15 @@ public struct ConversationListView: View {
                     .lineLimit(1)
                     .truncationMode(.tail)
                     .foregroundColor(.primary)
-                
+
+                if item.isCloud {
+                    Image(systemName: "cloud")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundColor(.secondary)
+                        .fixedSize()
+                        .accessibilityLabel(String(localized: "云端对话"))
+                }
+
                 Spacer(minLength: 4)
                 
                 let hasPrimaryBadge = item.status.needsAction || item.status.isError || item.isWorking || isRecording || item.status == .cancelled || item.isUnread
@@ -4542,7 +4635,6 @@ public struct ConversationListView: View {
                             .frame(width: 6, height: 6)
                     }
                     .frame(width: 16, height: 16)
-                    .padding(.top, 2)
                 } else if hasDraft {
                     Text(ConversationStatusBadgeStrings.draft)
                         .font(.system(size: 11, weight: .bold))
@@ -4570,7 +4662,7 @@ public struct ConversationListView: View {
             
             HStack {
                 HStack(spacing: 4) {
-                    if isInWorkspaceFolder {
+                    if isInWorkspaceFolder && settings.conversationGroupBy == .project {
                         if let pr = item.pullRequest {
                             GitHubPRPillBadge(item: pr, compact: true)
                         } else if settings.showConversationBranchBadge, let branch = item.normalizedBranchName {
@@ -5171,6 +5263,8 @@ private final class NavigationBarHookView: UIView {
     private weak var observedNavBar: UINavigationBar?
     private var boundsObservation: NSKeyValueObservation?
     private var lastReportedCollapsed: Bool? = nil
+    private var isConfigureScheduled: Bool = false
+    private var collapseEvalWorkItem: DispatchWorkItem?
     var lastHandledScrollToTopToken: Int = 0
     var lastHandledScrollToTopAnimatedToken: Int = 0
     var lastHandledScrollToBottomToken: Int = 0
@@ -5180,6 +5274,8 @@ private final class NavigationBarHookView: UIView {
         if window != nil {
             configure()
         } else {
+            collapseEvalWorkItem?.cancel()
+            collapseEvalWorkItem = nil
             boundsObservation?.invalidate()
             boundsObservation = nil
             observedNavBar = nil
@@ -5194,7 +5290,22 @@ private final class NavigationBarHookView: UIView {
     }
 
     deinit {
+        collapseEvalWorkItem?.cancel()
         boundsObservation?.invalidate()
+    }
+
+    private func scheduleCollapseEvaluation(nav: UINavigationController, navBar: UINavigationBar) {
+        collapseEvalWorkItem?.cancel()
+        let work = DispatchWorkItem { [weak self, weak nav, weak navBar] in
+            guard let self else { return }
+            self.collapseEvalWorkItem = nil
+            guard let nav, let navBar else { return }
+            self.evaluateCollapsedState(nav: nav, navBar: navBar)
+        }
+        collapseEvalWorkItem = work
+        // Debounce rapid UINavigationBar bounds changes (e.g. iOS 27 Liquid Glass `.searchable`
+        // activation or slow TSan frames) so `.toolbar` / `glassEffect()` never updates twice per frame.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05, execute: work)
     }
     
     func configure() {
@@ -5213,8 +5324,11 @@ private final class NavigationBarHookView: UIView {
                 return
             }
         }
+        guard !isConfigureScheduled else { return }
+        isConfigureScheduled = true
         DispatchQueue.main.async { [weak self] in
             guard let self = self else { return }
+            self.isConfigureScheduled = false
             guard let nav = self.nearestNavigationController else { return }
             let navBar = nav.navigationBar
             let recognizers = navBar.gestureRecognizers ?? []
@@ -5254,13 +5368,11 @@ private final class NavigationBarHookView: UIView {
                 self.boundsObservation?.invalidate()
                 self.observedNavBar = navBar
                 self.boundsObservation = navBar.observe(\.bounds, options: [.initial, .new]) { [weak self, weak nav] bar, _ in
-                    DispatchQueue.main.async {
-                        guard let self, let nav else { return }
-                        self.evaluateCollapsedState(nav: nav, navBar: bar)
-                    }
+                    guard let self, let nav else { return }
+                    self.scheduleCollapseEvaluation(nav: nav, navBar: bar)
                 }
             } else {
-                self.evaluateCollapsedState(nav: nav, navBar: navBar)
+                self.scheduleCollapseEvaluation(nav: nav, navBar: navBar)
             }
         }
     }
@@ -5352,6 +5464,7 @@ private final class NavigationBarHookView: UIView {
 }
 
 private struct NavigationBarTapHelper: UIViewRepresentable {
+    let expectedLargeTitle: String
     let scrollToTopToken: Int
     let scrollToTopAnimatedToken: Int
     let scrollToBottomToken: Int
@@ -5369,6 +5482,7 @@ private struct NavigationBarTapHelper: UIViewRepresentable {
     
     func makeCoordinator() -> Coordinator {
         Coordinator(
+            expectedLargeTitle: expectedLargeTitle,
             onTap: onTap,
             canOpenCollapsedDropdown: canOpenCollapsedDropdown,
             onCollapsedTitleTap: onCollapsedTitleTap,
@@ -5395,6 +5509,7 @@ private struct NavigationBarTapHelper: UIViewRepresentable {
     }
     
     func updateUIView(_ uiView: NavigationBarHookView, context: Context) {
+        context.coordinator.expectedLargeTitle = expectedLargeTitle
         context.coordinator.onTap = onTap
         context.coordinator.canOpenCollapsedDropdown = canOpenCollapsedDropdown
         context.coordinator.onCollapsedTitleTap = onCollapsedTitleTap
@@ -5417,6 +5532,7 @@ private struct NavigationBarTapHelper: UIViewRepresentable {
         weak var hookView: NavigationBarHookView?
         weak var navigationController: UINavigationController?
 
+        var expectedLargeTitle: String
         var onTap: () -> Void
         var canOpenCollapsedDropdown: () -> Bool
         var onCollapsedTitleTap: (CGRect, CGSize, CGRect) -> Void
@@ -5433,6 +5549,7 @@ private struct NavigationBarTapHelper: UIViewRepresentable {
         private var hasTriggeredHorizontalSwitch = false
 
         init(
+            expectedLargeTitle: String,
             onTap: @escaping () -> Void,
             canOpenCollapsedDropdown: @escaping () -> Bool,
             onCollapsedTitleTap: @escaping (CGRect, CGSize, CGRect) -> Void,
@@ -5445,6 +5562,7 @@ private struct NavigationBarTapHelper: UIViewRepresentable {
             onHorizontalSwipe: @escaping (Int) -> Void,
             onTitleCollapsedChanged: @escaping (Bool) -> Void
         ) {
+            self.expectedLargeTitle = expectedLargeTitle
             self.onTap = onTap
             self.canOpenCollapsedDropdown = canOpenCollapsedDropdown
             self.onCollapsedTitleTap = onCollapsedTitleTap
@@ -5732,13 +5850,20 @@ private struct NavigationBarTapHelper: UIViewRepresentable {
             return true
         }
 
-        private func findLargeTitleLabels(in view: UIView) -> [UILabel] {
+        private func findLargeTitleLabels(in view: UIView, insideLargeTitleContainer: Bool = false) -> [UILabel] {
             var results: [UILabel] = []
-            if let label = view as? UILabel, let text = label.text, text.contains("Multigravity") {
-                results.append(label)
+            let clsName = NSStringFromClass(type(of: view))
+            let inLargeTitle = insideLargeTitleContainer || clsName.contains("NavigationBarLargeTitleView")
+            if let label = view as? UILabel,
+               let rawText = label.text?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !rawText.isEmpty {
+                let target = expectedLargeTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+                if inLargeTitle || (!target.isEmpty && rawText == target) || rawText.contains("Multigravity") {
+                    results.append(label)
+                }
             }
             for subview in view.subviews {
-                results.append(contentsOf: findLargeTitleLabels(in: subview))
+                results.append(contentsOf: findLargeTitleLabels(in: subview, insideLargeTitleContainer: inLargeTitle))
             }
             return results
         }
@@ -6146,12 +6271,20 @@ private struct ConversationSearch: ViewModifier {
                 .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { notif in
                     let docked = ChatBottomBarLayout.isKeyboardDocked(from: notif)
                     if isDockedKeyboardVisible != docked {
-                        isDockedKeyboardVisible = docked
+                        DispatchQueue.main.async {
+                            if isDockedKeyboardVisible != docked {
+                                isDockedKeyboardVisible = docked
+                            }
+                        }
                     }
                 }
                 .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
                     if isDockedKeyboardVisible {
-                        isDockedKeyboardVisible = false
+                        DispatchQueue.main.async {
+                            if isDockedKeyboardVisible {
+                                isDockedKeyboardVisible = false
+                            }
+                        }
                     }
                 }
         } else {
@@ -6640,6 +6773,9 @@ fileprivate enum ConversationStatusBadgeStrings {
         case .ru: return "Нужно действие"
         case .es: return "Acción requerida"
         case .de: return "Aktion nötig"
+        case .fr: return "Action requise"
+        case .id: return "Perlu tindakan"
+        case .th: return "ต้องดำเนินการ"
         case .en: return "Action required"
         }
     }
@@ -6656,6 +6792,9 @@ fileprivate enum ConversationStatusBadgeStrings {
         case .ru: return "Действие"
         case .es: return "Acción"
         case .de: return "Aktion"
+        case .fr: return "Action"
+        case .id: return "Tindakan"
+        case .th: return "รอยืนยัน"
         case .en: return "Action"
         }
     }
@@ -6672,6 +6811,9 @@ fileprivate enum ConversationStatusBadgeStrings {
         case .ru: return "Ошибка"
         case .es: return "Error"
         case .de: return "Fehler"
+        case .fr: return "Erreur"
+        case .id: return "Error"
+        case .th: return "ผิดพลาด"
         case .en: return "Error"
         }
     }
@@ -6688,6 +6830,9 @@ fileprivate enum ConversationStatusBadgeStrings {
         case .ru: return "В работе"
         case .es: return "En curso"
         case .de: return "Aktiv"
+        case .fr: return "En cours"
+        case .id: return "Berjalan"
+        case .th: return "กำลังทำงาน"
         case .en: return "Working"
         }
     }
@@ -6704,6 +6849,9 @@ fileprivate enum ConversationStatusBadgeStrings {
         case .ru: return "Выполняет команду"
         case .es: return "Ejecutando comando"
         case .de: return "Befehl läuft"
+        case .fr: return "Commande en cours"
+        case .id: return "Menjalankan perintah"
+        case .th: return "กำลังรันคำสั่ง"
         case .en: return "Running command"
         }
     }
@@ -6719,6 +6867,9 @@ fileprivate enum ConversationStatusBadgeStrings {
         case .ru: return "ЧЕРНОВИК"
         case .es: return "BORRADOR"
         case .de: return "ENTWURF"
+        case .fr: return "BROUILLON"
+        case .id: return "DRAF"
+        case .th: return "ฉบับร่าง"
         case .en: return "DRAFT"
         }
     }
@@ -6734,6 +6885,9 @@ fileprivate enum ConversationStatusBadgeStrings {
         case .ru: return "Пропущено"
         case .es: return "Ignorado"
         case .de: return "Ignoriert"
+        case .fr: return "Ignoré"
+        case .id: return "Diabaikan"
+        case .th: return "ละเว้นแล้ว"
         case .en: return "Ignored"
         }
     }
@@ -6749,6 +6903,9 @@ fileprivate enum ConversationStatusBadgeStrings {
         case .ru: return "Остановлено"
         case .es: return "Detenido"
         case .de: return "Gestoppt"
+        case .fr: return "Arrêté"
+        case .id: return "Dihentikan"
+        case .th: return "หยุดแล้ว"
         case .en: return "Stopped"
         }
     }
@@ -6765,6 +6922,9 @@ fileprivate enum ConversationStatusBadgeStrings {
         case .ru: return "Очередь \(count)"
         case .es: return "Cola \(count)"
         case .de: return "Wartend \(count)"
+        case .fr: return "File \(count)"
+        case .id: return "Antrean \(count)"
+        case .th: return "คิว \(count)"
         case .en: return "Queue \(count)"
         }
     }
@@ -6783,6 +6943,9 @@ fileprivate enum ConversationStatusBadgeStrings {
             case .ru: return "Одобрить"
             case .es: return "Aprobar"
             case .de: return "Freigeben"
+            case .fr: return "Approuver"
+            case .id: return "Setujui"
+            case .th: return "อนุมัติ"
             case .en: return "Approve"
             }
         case "question":
@@ -6796,6 +6959,9 @@ fileprivate enum ConversationStatusBadgeStrings {
             case .ru: return "Вопрос"
             case .es: return "Pregunta"
             case .de: return "Frage"
+            case .fr: return "Question"
+            case .id: return "Pertanyaan"
+            case .th: return "คำถาม"
             case .en: return "Question"
             }
         case "proceed":
@@ -6810,6 +6976,9 @@ fileprivate enum ConversationStatusBadgeStrings {
             case .ru: return short ? "План" : "Проверить план"
             case .es: return short ? "Plan" : "Revisar plan"
             case .de: return short ? "Plan" : "Plan prüfen"
+            case .fr: return short ? "Plan" : "Voir le plan"
+            case .id: return short ? "Rencana" : "Tinjau rencana"
+            case .th: return short ? "แผน" : "ตรวจแผน"
             case .en: return "Review Plan"
             }
         default:
@@ -6830,6 +6999,11 @@ private struct ArchivedConversationsModalSheet: View {
         let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let all = viewModel.archivedConversations
         guard !q.isEmpty else { return all }
+        // Avoid hiding valid server-matched items (e.g. matched on summary/projectId/workspaceUri/disk title)
+        // once the paginated endpoint has returned results for this query.
+        if viewModel.isArchivedSearchServerMatched(for: q) {
+            return all
+        }
         return all.filter { item in
             item.title.lowercased().contains(q)
                 || item.workspaceName.lowercased().contains(q)
@@ -6879,7 +7053,8 @@ private struct ArchivedConversationsModalSheet: View {
                                     .lineLimit(2)
                                 Spacer(minLength: 4)
                                 Button(String(localized: "重试")) {
-                                    Task { await viewModel.loadArchivedConversationsPage(reset: false, queryOverride: searchText) }
+                                    let shouldResetRetry = !viewModel.archivedHasMore || viewModel.archivedPageItems.isEmpty
+                                    Task { await viewModel.loadArchivedConversationsPage(reset: shouldResetRetry, queryOverride: searchText) }
                                 }
                                 .font(.caption.weight(.semibold))
                             }
@@ -6979,13 +7154,18 @@ private struct ArchivedConversationsModalSheet: View {
             }
             .task(id: searchText) {
                 let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard viewModel.serverArchivedCount != nil else {
+                    viewModel.clearArchivedError()
+                    return
+                }
                 if !q.isEmpty {
                     try? await Task.sleep(nanoseconds: 220_000_000)
                     guard !Task.isCancelled else { return }
                 }
-                if viewModel.archivedConversations.isEmpty || viewModel.serverArchivedCount != nil || !q.isEmpty {
-                    await viewModel.loadArchivedConversationsPage(reset: true, queryOverride: q)
-                }
+                await viewModel.loadArchivedConversationsPage(reset: true, queryOverride: q)
+            }
+            .onDisappear {
+                viewModel.clearArchivedError()
             }
             .confirmationDialog(
                 String(localized: "确定永久删除此归档会话吗？"),
@@ -7102,27 +7282,42 @@ private struct ConversationRowConfirmationDialogModifier: ViewModifier {
     }
 }
 
-fileprivate enum BranchAggregateStatus: Equatable {
-    case action
-    case error
-    case working
-    case draft
-    case unread
-    case none
+fileprivate typealias BranchAggregateStatus = ConversationListViewModel.BranchAggregateStatus
+
+@Observable
+@MainActor
+private final class FirstCardPeekState {
+    var offset: CGFloat = 0
+}
+
+private struct FirstCardPeekOffsetModifier: ViewModifier {
+    let state: FirstCardPeekState
+    let isEnabled: Bool
+
+    func body(content: Content) -> some View {
+        if isEnabled {
+            content
+                .offset(x: state.offset)
+                .animation(.spring(response: 0.38, dampingFraction: 0.74), value: state.offset)
+        } else {
+            content
+        }
+    }
 }
 
 /// 隔离追踪「展开较早会话」行可见性：仅由底部悬浮条观察，绝不触发 `ConversationListView.body` 重绘，保持 120Hz 满帧滚动。
 @Observable
 @MainActor
 private final class OverflowCollapseBarState {
-    private var visibleOverflowRows: [String: Set<String>] = [:]
+    @ObservationIgnored private var visibleOverflowRows: [String: Set<String>] = [:]
+    @ObservationIgnored private var isRecomputeScheduled: Bool = false
     private(set) var activeFolderID: String? = nil
 
     func rowAppeared(folderID: String, rowID: String) {
         var set = visibleOverflowRows[folderID] ?? []
         guard set.insert(rowID).inserted else { return }
         visibleOverflowRows[folderID] = set
-        recomputeActive()
+        scheduleRecomputeActive()
     }
 
     func rowDisappeared(folderID: String, rowID: String) {
@@ -7133,18 +7328,32 @@ private final class OverflowCollapseBarState {
         } else {
             visibleOverflowRows[folderID] = set
         }
-        recomputeActive()
+        scheduleRecomputeActive()
     }
 
     func clear(folderID: String) {
         guard visibleOverflowRows.removeValue(forKey: folderID) != nil else { return }
-        recomputeActive()
+        scheduleRecomputeActive()
     }
 
     func clearAll() {
+        isRecomputeScheduled = false
         guard !visibleOverflowRows.isEmpty || activeFolderID != nil else { return }
         visibleOverflowRows.removeAll()
-        activeFolderID = nil
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.visibleOverflowRows.isEmpty, self.activeFolderID != nil else { return }
+            self.activeFolderID = nil
+        }
+    }
+
+    private func scheduleRecomputeActive() {
+        guard !isRecomputeScheduled else { return }
+        isRecomputeScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.isRecomputeScheduled = false
+            self.recomputeActive()
+        }
     }
 
     private func recomputeActive() {
@@ -7178,6 +7387,336 @@ private struct ListScrollMetrics: Equatable {
     let maxScroll: CGFloat
 }
 
+/// UIKit `UIScrollView` KVO bridge for the sidebar/home `List`, replacing SwiftUI's
+/// `.onScrollGeometryChange` so animated split-column resizes and collection-view self-sizing
+/// never trigger `Geometry action is cycling between duplicate values.` or per-frame faults.
+private struct ListScrollMetricsBridge: UIViewRepresentable {
+    let state: ListEdgeJumpState
+    let workbenchPinState: WorkbenchChromePinState
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(state: state, workbenchPinState: workbenchPinState)
+    }
+
+    func makeUIView(context: Context) -> BridgeView {
+        let view = BridgeView()
+        view.isUserInteractionEnabled = false
+        view.backgroundColor = .clear
+        view.coordinator = context.coordinator
+        return view
+    }
+
+    func updateUIView(_ uiView: BridgeView, context: Context) {
+        context.coordinator.state = state
+        context.coordinator.workbenchPinState = workbenchPinState
+        uiView.coordinator = context.coordinator
+        uiView.scheduleAttachIfNeeded()
+    }
+
+    static func dismantleUIView(_ uiView: BridgeView, coordinator: Coordinator) {
+        coordinator.detach()
+    }
+
+    final class BridgeView: UIView {
+        weak var coordinator: Coordinator?
+        private var isAttachScheduled = false
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            if window != nil {
+                scheduleAttachIfNeeded()
+            } else {
+                coordinator?.detach()
+            }
+        }
+
+        override func didMoveToSuperview() {
+            super.didMoveToSuperview()
+            if superview != nil && window != nil {
+                scheduleAttachIfNeeded()
+            }
+        }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            if coordinator?.needsAttach == true && window != nil {
+                scheduleAttachIfNeeded()
+            }
+        }
+
+        func scheduleAttachIfNeeded() {
+            guard window != nil, coordinator?.needsAttach == true, !isAttachScheduled else { return }
+            isAttachScheduled = true
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.isAttachScheduled = false
+                guard self.window != nil, let coordinator = self.coordinator else { return }
+                if let sv = self.resolveListScrollView() {
+                    coordinator.attach(to: sv)
+                }
+            }
+        }
+
+        private func resolveListScrollView() -> UIScrollView? {
+            var cursor = superview
+            while let current = cursor {
+                if let sv = current as? UIScrollView, sv.isScrollEnabled, sv.bounds.height > 120 {
+                    return sv
+                }
+                cursor = current.superview
+            }
+            guard let rootView = nearestViewController?.view else { return nil }
+            if let cv = Self.findCollectionView(in: rootView) {
+                return cv
+            }
+            return Self.findVerticalScrollView(in: rootView)
+        }
+
+        private static func findCollectionView(in view: UIView) -> UICollectionView? {
+            if let cv = view as? UICollectionView, cv.isScrollEnabled, cv.bounds.height > 120 {
+                return cv
+            }
+            for sub in view.subviews {
+                if let found = findCollectionView(in: sub) {
+                    return found
+                }
+            }
+            return nil
+        }
+
+        private static func findVerticalScrollView(in view: UIView) -> UIScrollView? {
+            if let sv = view as? UIScrollView, sv.isScrollEnabled, sv.bounds.height > 120 {
+                return sv
+            }
+            for sub in view.subviews {
+                if let found = findVerticalScrollView(in: sub) {
+                    return found
+                }
+            }
+            return nil
+        }
+    }
+
+    @MainActor
+    final class Coordinator {
+        var state: ListEdgeJumpState
+        var workbenchPinState: WorkbenchChromePinState
+        private weak var scrollView: UIScrollView?
+        private weak var observedNavBar: UINavigationBar?
+        private var contentOffsetObs: NSKeyValueObservation?
+        private var contentSizeObs: NSKeyValueObservation?
+        private var boundsObs: NSKeyValueObservation?
+        private var navBarBoundsObs: NSKeyValueObservation?
+        private var lastMetrics: ListScrollMetrics? = nil
+        private var lastPinned: Bool = false
+
+        init(state: ListEdgeJumpState, workbenchPinState: WorkbenchChromePinState) {
+            self.state = state
+            self.workbenchPinState = workbenchPinState
+        }
+
+        var needsAttach: Bool {
+            scrollView == nil || scrollView?.window == nil
+        }
+
+        func attach(to sv: UIScrollView) {
+            if scrollView === sv {
+                attachNavBarIfNeeded(for: sv)
+                emitMetrics(from: sv)
+                return
+            }
+            detach()
+            scrollView = sv
+            contentOffsetObs = sv.observe(\.contentOffset, options: [.new]) { [weak self] scrollView, _ in
+                guard Thread.isMainThread else { return }
+                MainActor.assumeIsolated {
+                    self?.emitMetrics(from: scrollView)
+                }
+            }
+            contentSizeObs = sv.observe(\.contentSize, options: [.new]) { [weak self] scrollView, _ in
+                guard Thread.isMainThread else { return }
+                MainActor.assumeIsolated {
+                    self?.emitMetrics(from: scrollView)
+                }
+            }
+            boundsObs = sv.observe(\.bounds, options: [.new]) { [weak self] scrollView, _ in
+                guard Thread.isMainThread else { return }
+                MainActor.assumeIsolated {
+                    self?.emitMetrics(from: scrollView)
+                }
+            }
+            attachNavBarIfNeeded(for: sv)
+            emitMetrics(from: sv)
+        }
+
+        private func attachNavBarIfNeeded(for sv: UIScrollView) {
+            guard let navBar = sv.nearestViewController?.navigationController?.navigationBar else { return }
+            guard observedNavBar !== navBar else { return }
+            navBarBoundsObs?.invalidate()
+            observedNavBar = navBar
+            navBarBoundsObs = navBar.observe(\.bounds, options: [.new]) { [weak self] _, _ in
+                guard Thread.isMainThread else { return }
+                MainActor.assumeIsolated {
+                    guard let self, let sv = self.scrollView else { return }
+                    self.emitMetrics(from: sv)
+                }
+            }
+        }
+
+        func detach() {
+            contentOffsetObs?.invalidate()
+            contentSizeObs?.invalidate()
+            boundsObs?.invalidate()
+            navBarBoundsObs?.invalidate()
+            contentOffsetObs = nil
+            contentSizeObs = nil
+            boundsObs = nil
+            navBarBoundsObs = nil
+            observedNavBar = nil
+            scrollView = nil
+            lastMetrics = nil
+            lastPinned = false
+            workbenchPinState.reset()
+        }
+
+        private func emitMetrics(from sv: UIScrollView) {
+            let visibleH = sv.bounds.height
+            guard visibleH > 1 else { return }
+            let minY = -sv.adjustedContentInset.top
+            let maxY = max(minY, sv.contentSize.height + sv.adjustedContentInset.bottom - visibleH)
+            let rawY = sv.contentOffset.y
+
+            updateWorkbenchPinState(for: sv, rawY: rawY, minY: minY)
+
+            let distTop = max(0, ((rawY - minY) / 4).rounded() * 4)
+            let distBottom = max(0, ((maxY - rawY) / 4).rounded() * 4)
+            let maxS = max(0, ((maxY - minY) / 4).rounded() * 4)
+            let next = ListScrollMetrics(distFromTop: distTop, distFromBottom: distBottom, maxScroll: maxS)
+            if let prev = lastMetrics {
+                guard prev != next else { return }
+                lastMetrics = next
+                state.update(oldMetrics: prev, newMetrics: next)
+            } else {
+                lastMetrics = next
+                state.update(oldMetrics: next, newMetrics: next)
+            }
+        }
+
+        private func updateWorkbenchPinState(for sv: UIScrollView, rawY: CGFloat, minY: CGFloat) {
+            attachNavBarIfNeeded(for: sv)
+            let isNavBarCollapsed: Bool
+            if let navBar = observedNavBar ?? sv.nearestViewController?.navigationController?.navigationBar,
+               navBar.bounds.height > 1 {
+                let contentRowMaxY = navBar.agy_topContentRowMaxY()
+                let effectiveHeight = navBar.agy_effectiveTitleBarHeight()
+                let largeTitleVisible = navBar.agy_visibleLargeTitleContainerFrame(minY: contentRowMaxY) != nil
+                isNavBarCollapsed = !largeTitleVisible && effectiveHeight <= contentRowMaxY + 6
+            } else {
+                isNavBarCollapsed = true
+            }
+
+            let firstRowTopY: CGFloat
+            if let cv = sv as? UICollectionView,
+               cv.numberOfSections > 0,
+               cv.numberOfItems(inSection: 0) > 0,
+               let attrs = cv.layoutAttributesForItem(at: IndexPath(item: 0, section: 0)) {
+                firstRowTopY = attrs.frame.minY
+            } else {
+                firstRowTopY = 0
+            }
+
+            // Position of Section 1 Row 0 relative to `sv`'s top safe area (where the pinned overlay sits).
+            // Negative means the inline row has scrolled above the collapsed navigation bar's bottom edge.
+            let inlineTopRelativeToSafeTop = firstRowTopY - (rawY - minY)
+            let nextPinned: Bool
+            if lastPinned {
+                nextPinned = isNavBarCollapsed && inlineTopRelativeToSafeTop <= 0.5
+            } else {
+                nextPinned = isNavBarCollapsed && inlineTopRelativeToSafeTop < -0.5
+            }
+
+            if nextPinned != lastPinned {
+                lastPinned = nextPinned
+                workbenchPinState.update(isPinned: nextPinned)
+            }
+        }
+    }
+}
+
+/// Isolated pin state for the home workbench chrome (workspace toolbar + optional status filter).
+/// Only observed by `InlineWorkbenchChromeRow` and `PinnedWorkbenchChromeOverlay` so scrolling
+/// never triggers `ConversationListView.body` recomputation.
+@Observable
+@MainActor
+private final class WorkbenchChromePinState {
+    private(set) var isPinned: Bool = false
+    @ObservationIgnored private var pendingPinned: Bool? = nil
+    @ObservationIgnored private var commitWorkItem: DispatchWorkItem? = nil
+
+    func update(isPinned next: Bool) {
+        if pendingPinned == next { return }
+        if pendingPinned == nil && isPinned == next { return }
+        pendingPinned = next
+        guard commitWorkItem == nil else { return }
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.commitWorkItem = nil
+            guard let target = self.pendingPinned else { return }
+            self.pendingPinned = nil
+            if self.isPinned != target {
+                self.isPinned = target
+            }
+        }
+        commitWorkItem = work
+        DispatchQueue.main.async(execute: work)
+    }
+
+    func reset() {
+        commitWorkItem?.cancel()
+        commitWorkItem = nil
+        pendingPinned = nil
+        if isPinned {
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.pendingPinned == nil else { return }
+                self.isPinned = false
+            }
+        }
+    }
+}
+
+private struct InlineWorkbenchChromeRow<Content: View>: View {
+    let pinState: WorkbenchChromePinState
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        content()
+            .opacity(pinState.isPinned ? 0 : 1)
+            .allowsHitTesting(!pinState.isPinned)
+            .accessibilityHidden(pinState.isPinned)
+    }
+}
+
+private struct PinnedWorkbenchChromeOverlay<Content: View>: View {
+    let pinState: WorkbenchChromePinState
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        if pinState.isPinned {
+            content()
+                // Safe to extend behind the collapsed navigation bar because this overlay only
+                // mounts after the large title has collapsed (`pinState.isPinned == true`).
+                // Extending `.top` prevents scrolled cards from bleeding behind iOS 26/27's
+                // translucent Liquid Glass navigation buttons above the pinned bar.
+                .background(Color(uiColor: .systemBackground), ignoresSafeAreaEdges: [.top, .horizontal])
+                .overlay(alignment: .bottom) {
+                    Rectangle()
+                        .fill(Color.primary.opacity(0.08))
+                        .frame(height: 0.5)
+                }
+        }
+    }
+}
+
 /// 隔离追踪首页列表滚动距离与方向：仅由右下角「回到顶部/直达底部」悬浮按钮观察，
 /// 绝不触发 `ConversationListView.body` 重绘，保持 120Hz 满帧滚动。
 @Observable
@@ -7185,8 +7724,32 @@ private struct ListScrollMetrics: Equatable {
 private final class ListEdgeJumpState {
     private(set) var jumpToTopActive: Bool = false
     private(set) var opacity: Double = 0.0
+    @ObservationIgnored private var pendingPair: (old: ListScrollMetrics, new: ListScrollMetrics)? = nil
+    @ObservationIgnored private var commitWorkItem: DispatchWorkItem? = nil
+    @ObservationIgnored private var lastCommitAt: CFTimeInterval = 0
 
     func update(oldMetrics: ListScrollMetrics, newMetrics: ListScrollMetrics) {
+        if let existing = pendingPair {
+            pendingPair = (existing.old, newMetrics)
+        } else {
+            pendingPair = (oldMetrics, newMetrics)
+        }
+        guard commitWorkItem == nil else { return }
+        let elapsed = CACurrentMediaTime() - lastCommitAt
+        let delay = max(0.016, 0.05 - elapsed)
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.commitWorkItem = nil
+            guard let pair = self.pendingPair else { return }
+            self.pendingPair = nil
+            self.lastCommitAt = CACurrentMediaTime()
+            self.commit(oldMetrics: pair.old, newMetrics: pair.new)
+        }
+        commitWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }
+
+    private func commit(oldMetrics: ListScrollMetrics, newMetrics: ListScrollMetrics) {
         let canScroll = newMetrics.maxScroll >= 140
         var nextJumpToTop = jumpToTopActive
         if newMetrics.distFromTop <= 24 {
@@ -7273,7 +7836,6 @@ private struct ListBottomFloatingOverlayView: View {
         let showJustSynced = !showSync && viewModel.showJustSyncedPill && viewModel.syncWarningMessage == nil
         let activeOverflowID: String? = {
             guard viewModel.isGroupedByWorkspace,
-                  viewModel.selectedWorkspaceFilter == nil,
                   let id = tracker.activeFolderID,
                   validOverflowFolderIDs.contains(id) else {
                 return nil
@@ -7488,7 +8050,7 @@ private struct WorkspaceDrawerPanelContent: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 6) {
-                Text(String(localized: "工作区"))
+                Text(sections.first?.groupBy.displayName ?? String(localized: "工作区"))
                     .font(.system(size: 18, weight: .bold))
                     .foregroundStyle(.primary)
                     .lineLimit(1)
@@ -7555,7 +8117,7 @@ private struct WorkspaceDrawerPanelContent: View {
                                                     : Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.06)
                                             )
                                             .frame(width: 30, height: 30)
-                                        Image(systemName: section.isPureChat ? "bubble.left.and.bubble.right.fill" : "folder.fill")
+                                        Image(systemName: section.groupBy == .project ? (section.isPureChat ? "bubble.left.and.bubble.right.fill" : "folder.fill") : section.iconName)
                                             .font(.system(size: 12.5, weight: .semibold))
                                             .foregroundStyle(section.isPinned ? Color.orange : Color.indigo)
                                     }
@@ -7607,18 +8169,20 @@ private struct WorkspaceDrawerPanelContent: View {
                             }
                             .buttonStyle(.plain)
 
-                            Button {
-                                onStartNewConversation(section)
-                            } label: {
-                                Image(systemName: "plus")
-                                    .font(.system(size: 11.5, weight: .bold))
-                                    .foregroundStyle(.secondary)
-                                    .frame(width: 27, height: 27)
-                                    .background(Color.primary.opacity(0.07), in: Circle())
+                            if section.supportsProjectActions {
+                                Button {
+                                    onStartNewConversation(section)
+                                } label: {
+                                    Image(systemName: "plus")
+                                        .font(.system(size: 11.5, weight: .bold))
+                                        .foregroundStyle(.secondary)
+                                        .frame(width: 27, height: 27)
+                                        .background(Color.primary.opacity(0.07), in: Circle())
+                                }
+                                .buttonStyle(.plain)
+                                .padding(.trailing, 9)
+                                .accessibilityLabel(String(localized: "在 \(section.title) 新建会话"))
                             }
-                            .buttonStyle(.plain)
-                            .padding(.trailing, 9)
-                            .accessibilityLabel(String(localized: "在 \(section.title) 新建会话"))
                         }
                         .background(
                             RoundedRectangle(cornerRadius: 14, style: .continuous)
@@ -7716,7 +8280,7 @@ private struct ToolbarSettingsControl: View {
             systemImage: "gearshape",
             symbolWeight: .medium,
             accessibilityLabel: accessibilityLabel,
-            accessibilityHint: String(localized: "轻点打开设置，长按一键复制现场日志"),
+            accessibilityHint: String(localized: "轻点打开设置，长按一键导出诊断报告 (.md)"),
             onTap: onTap,
             onLongPress: onLongPress
         )
@@ -7847,7 +8411,13 @@ private struct OptionalGlobalRectReporter: ViewModifier {
                 Color.clear
                     .allowsHitTesting(false)
                     .onGeometryChange(for: CGRect.self) { proxy in
-                        proxy.frame(in: .global)
+                        let r = proxy.frame(in: .global)
+                        return CGRect(
+                            x: r.origin.x.rounded(),
+                            y: r.origin.y.rounded(),
+                            width: r.size.width.rounded(),
+                            height: r.size.height.rounded()
+                        )
                     } action: { newRect in
                         onChange(newRect)
                     }

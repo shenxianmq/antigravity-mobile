@@ -23,7 +23,28 @@ import (
 
 	"antigravity-mobile/internal/e2ee"
 	"antigravity-mobile/internal/i18n"
+	"antigravity-mobile/internal/logx"
 )
+
+const slowFileTransferThreshold = 2 * time.Second
+
+func diagnosticFileLabel(rawURI string) string {
+	s := strings.TrimSpace(rawURI)
+	if s == "" {
+		return "(empty)"
+	}
+	if idx := strings.IndexAny(s, "?#"); idx >= 0 {
+		s = s[:idx]
+	}
+	if unescaped, err := url.PathUnescape(s); err == nil && unescaped != "" {
+		s = unescaped
+	}
+	base := filepath.Base(strings.ReplaceAll(s, `\`, "/"))
+	if base == "" || base == "." || base == "/" {
+		base = s
+	}
+	return sanitizeShortField(logx.SanitizeDiagnosticLine(base), 96)
+}
 
 var errAccessRestricted = errors.New("access to file is restricted")
 
@@ -1076,16 +1097,33 @@ func invalidateWorkspaceRootsCache() {
 // re-attaching any not-yet-created trailing path segments cleanly. This prevents parent-directory
 // symlink escapes even before a new file or subdirectory is created.
 func evalSymlinksExistingPrefix(p string) string {
+	resolved, _ := evalSymlinksExistingPrefixChecked(p)
+	if resolved != "" {
+		return resolved
+	}
+	clean := filepath.Clean(p)
+	if abs, err := filepath.Abs(clean); err == nil {
+		return abs
+	}
+	return clean
+}
+
+// evalSymlinksExistingPrefixChecked behaves like evalSymlinksExistingPrefix, but returns ok=false
+// (fail-closed) when p or any existing ancestor component is an unresolvable/dangling symlink.
+func evalSymlinksExistingPrefixChecked(p string) (string, bool) {
 	clean := filepath.Clean(p)
 	if abs, err := filepath.Abs(clean); err == nil {
 		clean = abs
 	}
 	if resolved, err := filepath.EvalSymlinks(clean); err == nil {
-		return resolved
+		return resolved, true
 	}
 	cur := clean
 	var tail []string
 	for {
+		if fi, lerr := os.Lstat(cur); lerr == nil && fi.Mode()&os.ModeSymlink != 0 {
+			return "", false
+		}
 		parent := filepath.Dir(cur)
 		base := filepath.Base(cur)
 		if parent == cur {
@@ -1098,10 +1136,10 @@ func evalSymlinksExistingPrefix(p string) string {
 			for i := len(tail) - 1; i >= 0; i-- {
 				out = filepath.Join(out, tail[i])
 			}
-			return out
+			return out, true
 		}
 	}
-	return clean
+	return clean, true
 }
 
 func appendNormalizedRootPrefix(dst []string, raw string) []string {
@@ -1313,25 +1351,231 @@ func resetWorkspaceRootsForTest() {
 // and is not a credential or secret file. Default allowlist is the user's home
 // (agent-generated PPTX/PDF/HTML/images live on Desktop, Downloads, Websites, etc.).
 func IsSafeFilePath(path string) bool {
-	return isSafePathUnderRoots(path, AllowedWorkspaceRoots())
+	return isSafePathUnderRootsWithOptions(path, AllowedWorkspaceRoots(), true)
 }
 
 // IsSafeReadableFilePath validates that the resolved path is within an allowed read-only
 // directory (AllowedReadableFileRoots, including system temp directories in default mode)
 // and is not a credential or secret file.
 func IsSafeReadableFilePath(path string) bool {
-	return isSafePathUnderRoots(path, AllowedReadableFileRoots())
+	return isSafePathUnderRootsWithOptions(path, AllowedReadableFileRoots(), false)
+}
+
+// isWindowsDriveRelativePath reports whether p is a Windows drive-relative rooted path (starts
+// with a single '/' or '\' without a drive letter or UNC '\\' / '//' prefix). On Windows,
+// filepath.Abs anchors such paths (e.g. /etc/passwd or /./etc/passwd) to the current working
+// drive, which would otherwise satisfy a non-system-drive allowlist.
+func isWindowsDriveRelativePath(p, goos string) bool {
+	if goos != "windows" {
+		return false
+	}
+	trimmed := strings.TrimSpace(p)
+	if trimmed == "" {
+		return false
+	}
+	if trimmed[0] != '/' && trimmed[0] != '\\' {
+		return false
+	}
+	if strings.HasPrefix(trimmed, `\\`) || strings.HasPrefix(trimmed, "//") {
+		return false
+	}
+	return true
+}
+
+func systemTempDirPrefixes() []string {
+	tmpDir := strings.TrimSpace(os.TempDir())
+	if tmpDir == "" {
+		return nil
+	}
+	clean := filepath.Clean(tmpDir)
+	out := []string{clean}
+	if resolved := evalSymlinksExistingPrefix(clean); resolved != "" {
+		resolvedClean := filepath.Clean(resolved)
+		if !strings.EqualFold(resolvedClean, clean) {
+			out = append(out, resolvedClean)
+		}
+	}
+	return out
+}
+
+// isPathUnderDirForOS reports whether p is dir itself or lives beneath dir, matching on full
+// directory boundaries so sibling folders such as "...\Temp2" never match "...\Temp".
+func isPathUnderDirForOS(goos, p, dir string) bool {
+	pTrim := strings.TrimSpace(p)
+	dTrim := strings.TrimSpace(dir)
+	if pTrim == "" || dTrim == "" {
+		return false
+	}
+	var normP, normD, sep string
+	if goos == "windows" {
+		sep = `\`
+		normP = strings.ReplaceAll(pTrim, "/", `\`)
+		normD = strings.ReplaceAll(dTrim, "/", `\`)
+	} else {
+		sep = "/"
+		normP = filepath.Clean(pTrim)
+		normD = filepath.Clean(dTrim)
+	}
+	if len(normD) > 1 && !(goos == "windows" && len(normD) == 3 && isWindowsDriveLetter(normD[0]) && normD[1] == ':' && normD[2] == '\\') {
+		normD = strings.TrimRight(normD, sep)
+	}
+	if normD == "" {
+		return false
+	}
+	if !strings.HasSuffix(normD, sep) {
+		normD += sep
+	}
+	return hasPathPrefixForOS(goos, normP, normD, sep)
+}
+
+// isBlockedWorkspaceTempPathForOS blocks Windows paths inside the system temporary directory
+// from being treated as writable workspace paths (on Windows os.TempDir() lives under
+// %USERPROFILE%\AppData\Local\Temp, which the default home root otherwise covers), while leaving
+// Unix/macOS untouched and still permitting temp paths when a configured/discovered root itself
+// resides inside tempDirs.
+func isBlockedWorkspaceTempPathForOS(goos, resolved string, roots, tempDirs []string) bool {
+	if goos != "windows" || strings.TrimSpace(resolved) == "" || len(tempDirs) == 0 {
+		return false
+	}
+	inTemp := false
+	for _, td := range tempDirs {
+		if isPathUnderDirForOS(goos, resolved, td) {
+			inTemp = true
+			break
+		}
+	}
+	if !inTemp {
+		return false
+	}
+	for _, root := range roots {
+		cleanRoot := strings.TrimSpace(root)
+		if cleanRoot == "" {
+			continue
+		}
+		for _, td := range tempDirs {
+			if isPathUnderDirForOS(goos, cleanRoot, td) && isPathUnderDirForOS(goos, resolved, cleanRoot) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// hasUnsafeWindowsPathSyntax reports whether p contains Windows-specific path tricks
+// that can bypass canonicalization or blocklist checks:
+//   - Win32 device/extended prefixes (\\.\, \\?\)
+//   - NTFS Alternate Data Streams (any ':' inside a path segment after optional drive prefix)
+//   - Trailing dots or spaces on any segment other than "." or ".." (Win32 silently strips them)
+//   - Reserved DOS device names (CON, PRN, AUX, NUL, COM1-COM9, LPT1-LPT9, with or without extension)
+func hasUnsafeWindowsPathSyntax(p string, goos string) bool {
+	if goos != "windows" {
+		return false
+	}
+	if strings.ContainsRune(p, 0) {
+		return true
+	}
+	rest := p
+	if len(rest) >= 3 && (rest[0] == '/' || rest[0] == '\\') && isWindowsDriveLetter(rest[1]) && rest[2] == ':' {
+		rest = rest[3:]
+	} else if len(rest) >= 2 && isWindowsDriveLetter(rest[0]) && rest[1] == ':' {
+		rest = rest[2:]
+	} else if strings.HasPrefix(rest, `\\`) || strings.HasPrefix(rest, "//") {
+		after := rest[2:]
+		if strings.HasPrefix(after, `.\`) || strings.HasPrefix(after, "./") ||
+			strings.HasPrefix(after, `?\`) || strings.HasPrefix(after, "?/") {
+			return true
+		}
+		rest = after
+	}
+
+	segs := strings.FieldsFunc(rest, func(r rune) bool {
+		return r == '/' || r == '\\'
+	})
+	for _, seg := range segs {
+		if seg == "" || seg == "." || seg == ".." {
+			continue
+		}
+		if strings.ContainsRune(seg, ':') {
+			return true
+		}
+		last := seg[len(seg)-1]
+		if last == '.' || last == ' ' {
+			return true
+		}
+		stem := seg
+		if dot := strings.IndexByte(stem, '.'); dot >= 0 {
+			stem = stem[:dot]
+		}
+		stem = strings.TrimRight(stem, " ")
+		if isWindowsReservedDeviceName(stem) {
+			return true
+		}
+	}
+	return false
+}
+
+func isWindowsReservedDeviceName(name string) bool {
+	switch strings.ToUpper(name) {
+	case "CON", "PRN", "AUX", "NUL",
+		"COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+		"LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9":
+		return true
+	default:
+		return false
+	}
+}
+
+// stripWindowsExtendedPathPrefix normalizes paths returned by GetFinalPathNameByHandleW
+// (e.g. `\\?\C:\foo` -> `C:\foo`, `\\?\UNC\srv\share\foo` -> `\\srv\share\foo`).
+func stripWindowsExtendedPathPrefix(p string) string {
+	if len(p) >= 8 && strings.EqualFold(p[:8], `\\?\UNC\`) {
+		return `\\` + p[8:]
+	}
+	if strings.HasPrefix(p, `\\?\`) {
+		return p[4:]
+	}
+	return p
+}
+
+// isKeyExtensionPath reports whether p targets a .key file, normalized against
+// Windows NTFS ADS suffixes (e.g. "foo.key::$DATA") and trailing dots/spaces.
+func isKeyExtensionPath(p string) bool {
+	base := strings.ToLower(filepath.Base(strings.ReplaceAll(p, `\`, "/")))
+	if idx := strings.IndexByte(base, ':'); idx >= 0 {
+		base = base[:idx]
+	}
+	base = strings.TrimRight(base, ". ")
+	return strings.HasSuffix(base, ".key")
 }
 
 func isSafePathUnderRoots(path string, roots []string) bool {
+	return isSafePathUnderRootsWithOptions(path, roots, false)
+}
+
+func isSafePathUnderRootsWithOptions(path string, roots []string, blockSystemTemp bool) bool {
 	if strings.TrimSpace(path) == "" || strings.ContainsRune(path, 0) {
 		return false
 	}
-	clean := filepath.Clean(path)
-	resolved := evalSymlinksExistingPrefix(clean)
-
-	if hasSensitiveDirComponent(resolved) || isBlockedWindowsSystemPath(resolved) {
+	if hasUnsafeWindowsPathSyntax(path, runtime.GOOS) || isWindowsDriveRelativePath(path, runtime.GOOS) {
 		return false
+	}
+	clean := filepath.Clean(path)
+	resolved, ok := evalSymlinksExistingPrefixChecked(clean)
+	if !ok {
+		return false
+	}
+	if blockSystemTemp && isBlockedWorkspaceTempPathForOS(runtime.GOOS, resolved, roots, systemTempDirPrefixes()) {
+		return false
+	}
+	return isSafeResolvedPathUnderRoots(resolved, roots)
+}
+
+func isBlockedSensitiveResolvedPath(resolved string) bool {
+	if hasUnsafeWindowsPathSyntax(resolved, runtime.GOOS) {
+		return true
+	}
+	if hasSensitiveDirComponent(resolved) || isBlockedWindowsSystemPath(resolved) {
+		return true
 	}
 	slashPath := strings.ToLower(filepath.ToSlash(resolved))
 	for _, sf := range []string{
@@ -1347,13 +1591,13 @@ func isSafePathUnderRoots(path string, roots []string) bool {
 		"/.gemini/antigravity-cli/agyhub_summaries_proto.pb",
 	} {
 		if strings.HasSuffix(slashPath, sf) {
-			return false
+			return true
 		}
 	}
 
 	base := strings.ToLower(filepath.Base(resolved))
 	if strings.HasPrefix(base, "mcp_config.json") {
-		return false
+		return true
 	}
 	sensitiveNames := []string{
 		"id_rsa", "id_ed25519", "id_ecdsa", "id_dsa",
@@ -1363,23 +1607,23 @@ func isSafePathUnderRoots(path string, roots []string) bool {
 		".pgpass", ".my.cnf", ".vault-token", ".s3cfg", ".boto", "credentials", "credentials.toml",
 		"hosts.yml", "secrets.json", "secrets.yml", "secrets.yaml", "service-account.json",
 		"oauth_creds.json", "jetski-standalone-oauth-token", "antigravity-oauth-token", "google_accounts.json", "mcp_config.json",
-		"auth_store.json", "credentials.db", "credentials.json",
+		"auth_store.json", "e2ee_identity.json", "credentials.db", "credentials.json",
 		"secure-account-storage.key", "cf_tunnel.json", "admin_token",
 		"server.key", "client.key", "ca.key", "tls.key", "ssl.key", "privkey.key",
 		"privkey.pem", "domain.key", "host.key", "cert.key", "root.key",
 	}
 	for _, s := range sensitiveNames {
 		if base == s || strings.HasPrefix(base, ".env.") {
-			return false
+			return true
 		}
 	}
 	if strings.HasPrefix(base, "id_rsa") || strings.HasPrefix(base, "id_ed25519") {
-		return false
+		return true
 	}
 	// .key is not blanket-blocked: Keynote decks use that extension.
 	for _, ext := range []string{".pem", ".p12", ".pfx", ".jks", ".keystore"} {
 		if strings.HasSuffix(base, ext) {
-			return false
+			return true
 		}
 	}
 	if strings.HasSuffix(base, ".key") {
@@ -1390,11 +1634,17 @@ func isSafePathUnderRoots(path string, roots []string) bool {
 		}
 		for _, kw := range sensitiveKeyKeywords {
 			if strings.Contains(base, kw) {
-				return false
+				return true
 			}
 		}
 	}
+	return false
+}
 
+func isSafeResolvedPathUnderRoots(resolved string, roots []string) bool {
+	if isBlockedSensitiveResolvedPath(resolved) {
+		return false
+	}
 	sep := string(filepath.Separator)
 	for _, prefix := range roots {
 		if hasPathPrefixForOS(runtime.GOOS, resolved, prefix, sep) {
@@ -1501,6 +1751,20 @@ func readRegularFileLimitedNoFollow(path string, maxBytes int64) ([]byte, error)
 	if err != nil {
 		return nil, err
 	}
+	return readOpenedRegularFileLimited(f, maxBytes)
+}
+
+// readRegularFileLimitedNoFollowWithValidator opens a regular file without following symlinks,
+// validates the resolved final path with validateFinalPath, and reads at most maxBytes.
+func readRegularFileLimitedNoFollowWithValidator(path string, maxBytes int64, validateFinalPath func(string) bool) ([]byte, error) {
+	f, err := openRegularNoFollowWithValidator(path, validateFinalPath)
+	if err != nil {
+		return nil, err
+	}
+	return readOpenedRegularFileLimited(f, maxBytes)
+}
+
+func readOpenedRegularFileLimited(f *os.File, maxBytes int64) ([]byte, error) {
 	defer f.Close()
 	fi, err := f.Stat()
 	if err != nil {
@@ -1596,7 +1860,7 @@ func readFileContentFromResolvedPath(filePath string) (*FileContentResult, error
 		return nil, fmt.Errorf("file not found")
 	}
 	defer f.Close()
-	if strings.HasSuffix(strings.ToLower(filePath), ".key") && isPrivateKeyFileHeader(f) {
+	if isKeyExtensionPath(filePath) && isPrivateKeyFileHeader(f) {
 		return nil, errAccessRestricted
 	}
 	fi, err := f.Stat()
@@ -1662,9 +1926,12 @@ func (p *Proxy) HandleFileContent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	startedAt := time.Now()
 	q := r.URL.Query()
 	uri := strings.TrimSpace(q.Get("uri"))
 	cascadeID := strings.TrimSpace(q.Get("cascade_id"))
+	fileLabel := diagnosticFileLabel(uri)
+	relay := e2ee.IsRelayTransport(r.Context()) || e2ee.IsE2EEDecrypted(r.Context())
 
 	if uri == "" && cascadeID == "" {
 		http.Error(w, "uri or cascade_id is required", http.StatusBadRequest)
@@ -1690,6 +1957,7 @@ func (p *Proxy) HandleFileContent(w http.ResponseWriter, r *http.Request) {
 			if status < 400 {
 				status = http.StatusBadGateway
 			}
+			slog.Warn("[Files] content ui:// failed", "file", fileLabel, "status", status, "relay", relay, "ms", time.Since(startedAt).Milliseconds(), "err", logx.SanitizeDiagnosticLine(err.Error()))
 			w.Header().Set(HeaderMgyError, "mcp_app_resource_failed")
 			errBytes, _ := json.Marshal(map[string]string{"error": err.Error()})
 			w.Header().Set("Content-Type", "application/json; charset=utf-8")
@@ -1724,6 +1992,9 @@ func (p *Proxy) HandleFileContent(w http.ResponseWriter, r *http.Request) {
 			writeJSONError(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
+		if elapsed := time.Since(startedAt); elapsed >= slowFileTransferThreshold {
+			slog.Warn("[Files] content ui:// slow", "file", fileLabel, "bytes", len(data), "relay", relay, "ms", elapsed.Milliseconds())
+		}
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.Header().Set("Content-Length", strconv.Itoa(len(data)))
 		w.WriteHeader(http.StatusOK)
@@ -1738,6 +2009,7 @@ func (p *Proxy) HandleFileContent(w http.ResponseWriter, r *http.Request) {
 			status = http.StatusForbidden
 			w.Header().Set(HeaderMgyError, ErrCodeFileAccessRestricted)
 		}
+		slog.Warn("[Files] content failed", "file", fileLabel, "status", status, "relay", relay, "ms", time.Since(startedAt).Milliseconds(), "err", logx.SanitizeDiagnosticLine(err.Error()))
 		errBytes, _ := json.Marshal(map[string]string{"error": err.Error()})
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.Header().Set("Content-Length", strconv.Itoa(len(errBytes)))
@@ -1748,6 +2020,7 @@ func (p *Proxy) HandleFileContent(w http.ResponseWriter, r *http.Request) {
 
 	data, err := json.Marshal(result)
 	if err != nil {
+		slog.Warn("[Files] content encode failed", "file", fileLabel, "relay", relay, "ms", time.Since(startedAt).Milliseconds(), "err", logx.SanitizeDiagnosticLine(err.Error()))
 		errBytes, _ := json.Marshal(map[string]string{"error": err.Error()})
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.Header().Set("Content-Length", strconv.Itoa(len(errBytes)))
@@ -1756,6 +2029,9 @@ func (p *Proxy) HandleFileContent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if elapsed := time.Since(startedAt); elapsed >= slowFileTransferThreshold || len(data) >= 2*1024*1024 {
+		slog.Warn("[Files] content slow/large", "file", fileLabel, "bytes", len(data), "relay", relay, "ms", elapsed.Milliseconds())
+	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
 	w.WriteHeader(http.StatusOK)
@@ -1770,9 +2046,12 @@ func (p *Proxy) HandleFileRaw(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	startedAt := time.Now()
 	q := r.URL.Query()
 	uri := strings.TrimSpace(q.Get("uri"))
 	cascadeID := strings.TrimSpace(q.Get("cascade_id"))
+	fileLabel := diagnosticFileLabel(uri)
+	relay := e2ee.IsRelayTransport(r.Context()) || e2ee.IsE2EEDecrypted(r.Context())
 
 	if uri == "" && cascadeID == "" {
 		http.Error(w, "uri or cascade_id is required", http.StatusBadRequest)
@@ -1782,11 +2061,12 @@ func (p *Proxy) HandleFileRaw(w http.ResponseWriter, r *http.Request) {
 	filePath, err := p.resolveFilePathForRequest(r.Context(), uri, cascadeID)
 	if err != nil {
 		if errors.Is(err, errAccessRestricted) {
-			slog.Info("[Files] denied raw download", "uri", uri)
+			slog.Info("[Files] denied raw download", "file", fileLabel, "relay", relay)
 			w.Header().Set(HeaderMgyError, ErrCodeFileAccessRestricted)
 			http.Error(w, "access to file is restricted", http.StatusForbidden)
 			return
 		}
+		slog.Warn("[Files] raw resolve failed", "file", fileLabel, "relay", relay, "ms", time.Since(startedAt).Milliseconds(), "err", logx.SanitizeDiagnosticLine(err.Error()))
 		http.Error(w, fmt.Sprintf("failed to resolve file path: %v", err), http.StatusBadRequest)
 		return
 	}
@@ -1803,11 +2083,12 @@ func (p *Proxy) HandleFileRaw(w http.ResponseWriter, r *http.Request) {
 
 	f, err := openRegularNoFollow(filePath)
 	if err != nil {
+		slog.Warn("[Files] raw open failed", "file", fileLabel, "status", http.StatusNotFound, "relay", relay, "ms", time.Since(startedAt).Milliseconds())
 		http.Error(w, "file not found", http.StatusNotFound)
 		return
 	}
 	defer f.Close()
-	if strings.HasSuffix(strings.ToLower(filePath), ".key") && isPrivateKeyFileHeader(f) {
+	if isKeyExtensionPath(filePath) && isPrivateKeyFileHeader(f) {
 		slog.Info(fmt.Sprintf("[Files] denied raw download of private key header in %s", filePath))
 		w.Header().Set(HeaderMgyError, ErrCodeFileAccessRestricted)
 		http.Error(w, "access to file is restricted", http.StatusForbidden)
@@ -1845,9 +2126,7 @@ func (p *Proxy) HandleFileRaw(w http.ResponseWriter, r *http.Request) {
 		}
 		if previewBytes, ok := getOrBuildImagePreview(filePath, ext, fi, f, previewMode); ok {
 			previewName := strings.TrimSuffix(fileName, filepath.Ext(fileName)) + ".jpg"
-			encodedPreviewName := url.PathEscape(previewName)
-			w.Header().Set("Content-Type", "image/jpeg")
-			w.Header().Set("Content-Disposition", fmt.Sprintf("inline; filename=%q; filename*=UTF-8''%s", previewName, encodedPreviewName))
+			applySafeFileServeHeaders(w, previewName, "image/jpeg", false)
 			w.Header().Set("ETag", previewETag)
 			w.Header().Set("Cache-Control", "private, no-cache")
 			http.ServeContent(w, r, previewName, fi.ModTime(), bytes.NewReader(previewBytes))
@@ -1857,114 +2136,11 @@ func (p *Proxy) HandleFileRaw(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if enforceRawFileTransferLimits(w, r, fi.Size(), forceDownload, true) {
+		slog.Warn("[Files] raw rejected by transfer limit", "file", fileLabel, "bytes", fi.Size(), "relay", relay, "download", forceDownload, "ms", time.Since(startedAt).Milliseconds())
 		return
 	}
 
-	switch ext {
-	case ".pptx":
-		w.Header().Set("Content-Type", "application/vnd.openxmlformats-officedocument.presentationml.presentation")
-	case ".ppt":
-		w.Header().Set("Content-Type", "application/vnd.ms-powerpoint")
-	case ".docx":
-		w.Header().Set("Content-Type", "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
-	case ".doc":
-		w.Header().Set("Content-Type", "application/msword")
-	case ".xlsx":
-		w.Header().Set("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
-	case ".xls":
-		w.Header().Set("Content-Type", "application/vnd.ms-excel")
-	case ".pdf":
-		w.Header().Set("Content-Type", "application/pdf")
-	case ".html", ".htm", ".xhtml", ".mhtml":
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.Header().Set("Content-Security-Policy", "default-src 'none'; sandbox; style-src 'unsafe-inline'; img-src data: https:;")
-	case ".key":
-		w.Header().Set("Content-Type", "application/x-iwork-keynote-sffkey")
-	case ".png":
-		w.Header().Set("Content-Type", "image/png")
-	case ".jpg", ".jpeg":
-		w.Header().Set("Content-Type", "image/jpeg")
-	case ".gif":
-		w.Header().Set("Content-Type", "image/gif")
-	case ".webp":
-		w.Header().Set("Content-Type", "image/webp")
-	case ".svg":
-		w.Header().Set("Content-Type", "image/svg+xml")
-		// SEC-AUDIT L-5: Restrictive CSP for SVG to prevent script execution in older browsers
-		w.Header().Set("Content-Security-Policy", "default-src 'none'; sandbox; style-src 'unsafe-inline'")
-	case ".bmp":
-		w.Header().Set("Content-Type", "image/bmp")
-	case ".ico":
-		w.Header().Set("Content-Type", "image/x-icon")
-	case ".json":
-		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	case ".log", ".txt":
-		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	case ".csv":
-		w.Header().Set("Content-Type", "text/csv; charset=utf-8")
-	case ".md", ".markdown":
-		w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
-	case ".xml":
-		w.Header().Set("Content-Type", "application/xml; charset=utf-8")
-		w.Header().Set("Content-Security-Policy", "default-src 'none'; sandbox")
-	case ".yaml", ".yml":
-		w.Header().Set("Content-Type", "text/yaml; charset=utf-8")
-	case ".zip":
-		w.Header().Set("Content-Type", "application/zip")
-	case ".tar":
-		w.Header().Set("Content-Type", "application/x-tar")
-	case ".gz":
-		w.Header().Set("Content-Type", "application/gzip")
-	case ".mp3":
-		w.Header().Set("Content-Type", "audio/mpeg")
-	case ".wav":
-		w.Header().Set("Content-Type", "audio/wav")
-	case ".m4a":
-		w.Header().Set("Content-Type", "audio/mp4")
-	case ".amr":
-		w.Header().Set("Content-Type", "audio/amr")
-	case ".aac":
-		w.Header().Set("Content-Type", "audio/aac")
-	case ".ogg", ".oga":
-		w.Header().Set("Content-Type", "audio/ogg")
-	case ".opus":
-		w.Header().Set("Content-Type", "audio/opus")
-	case ".flac":
-		w.Header().Set("Content-Type", "audio/flac")
-	case ".caf":
-		w.Header().Set("Content-Type", "audio/x-caf")
-	case ".wma":
-		w.Header().Set("Content-Type", "audio/x-ms-wma")
-	case ".mp4":
-		w.Header().Set("Content-Type", "video/mp4")
-	case ".mov":
-		w.Header().Set("Content-Type", "video/quicktime")
-	case ".webm":
-		w.Header().Set("Content-Type", "video/webm")
-	case ".m4v":
-		w.Header().Set("Content-Type", "video/x-m4v")
-	case ".mkv":
-		w.Header().Set("Content-Type", "video/x-matroska")
-	case ".avi":
-		w.Header().Set("Content-Type", "video/x-msvideo")
-	case ".3gp":
-		w.Header().Set("Content-Type", "video/3gpp")
-	case ".r", ".rmd", ".rmarkdown":
-		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	}
-
-	encodedName := url.PathEscape(fileName)
-	// Force download for potentially dangerous file types to prevent stored XSS (SEC-04)
-	disposition := "inline"
-	if forceDownload {
-		disposition = "attachment"
-	} else {
-		switch ext {
-		case ".html", ".htm", ".svg", ".xml", ".xhtml", ".mhtml":
-			disposition = "attachment"
-		}
-	}
-	w.Header().Set("Content-Disposition", fmt.Sprintf("%s; filename=%q; filename*=UTF-8''%s", disposition, fileName, encodedName))
+	applySafeFileServeHeaders(w, fileName, "", forceDownload)
 
 	etag := buildFileRawETag(filePath, fi, imagePreviewNone)
 	w.Header().Set("ETag", etag)
@@ -1978,6 +2154,105 @@ func (p *Proxy) HandleFileRaw(w http.ResponseWriter, r *http.Request) {
 	}
 
 	http.ServeContent(w, r, fileName, fi.ModTime(), f)
+	if elapsed := time.Since(startedAt); elapsed >= slowFileTransferThreshold {
+		slog.Warn("[Files] raw slow", "file", fileLabel, "bytes", fi.Size(), "relay", relay, "ms", elapsed.Milliseconds())
+	}
+}
+
+// formatContentDisposition builds an RFC 6266 / RFC 5987 compliant Content-Disposition header
+// whose entire value is strictly printable US-ASCII (0x20..0x7E).
+//
+// Putting unescaped UTF-8 into legacy filename="..." violates RFC 6266 / RFC 9110 and causes
+// strict clients (e.g. Android OkHttp Headers.Builder.add over E2EE and browser Fetch Headers.set)
+// to reject or drop the header.
+func formatContentDisposition(disposition, fileName string) string {
+	disp := strings.ToLower(strings.TrimSpace(disposition))
+	if disp != "inline" && disp != "attachment" {
+		disp = "attachment"
+	}
+	cleanName := sanitizeContentDispositionFilename(fileName)
+	asciiFallback := asciiContentDispositionFallback(cleanName)
+	encodedName := encodeRFC5987ValueChars(cleanName)
+	return fmt.Sprintf(`%s; filename="%s"; filename*=UTF-8''%s`, disp, asciiFallback, encodedName)
+}
+
+func sanitizeContentDispositionFilename(name string) string {
+	var b strings.Builder
+	b.Grow(len(name))
+	for _, r := range name {
+		if r < 0x20 || r == 0x7f || r == '/' || r == '\\' {
+			continue
+		}
+		b.WriteRune(r)
+	}
+	out := strings.TrimSpace(b.String())
+	if out == "" {
+		return "file"
+	}
+	return out
+}
+
+func asciiContentDispositionFallback(cleanName string) string {
+	ext := ""
+	stem := cleanName
+	if idx := strings.LastIndexByte(cleanName, '.'); idx > 0 && idx < len(cleanName)-1 {
+		rawExt := cleanName[idx:]
+		var eb strings.Builder
+		eb.WriteByte('.')
+		for i := 1; i < len(rawExt); i++ {
+			c := rawExt[i]
+			if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-' {
+				eb.WriteByte(c)
+			}
+		}
+		if eb.Len() > 1 && eb.Len() <= 16 {
+			ext = eb.String()
+			stem = cleanName[:idx]
+		}
+	}
+
+	var sb strings.Builder
+	sb.Grow(len(stem))
+	prevReplaced := false
+	for _, r := range stem {
+		if r >= 0x20 && r <= 0x7e && r != '"' && r != '\\' && r != '/' && r != ';' {
+			sb.WriteByte(byte(r))
+			prevReplaced = false
+		} else if !prevReplaced {
+			if sb.Len() > 0 && sb.String()[sb.Len()-1] != '_' {
+				sb.WriteByte('_')
+			}
+			prevReplaced = true
+		}
+	}
+	safeStem := strings.Trim(sb.String(), " _.")
+	if safeStem == "" {
+		safeStem = "file"
+	}
+	return safeStem + ext
+}
+
+// encodeRFC5987ValueChars percent-encodes UTF-8 bytes outside RFC 5987 attr-char.
+func encodeRFC5987ValueChars(s string) string {
+	const hexDigits = "0123456789ABCDEF"
+	var b strings.Builder
+	b.Grow(len(s) * 2)
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		isAttrChar := (c >= 'a' && c <= 'z') ||
+			(c >= 'A' && c <= 'Z') ||
+			(c >= '0' && c <= '9') ||
+			c == '!' || c == '#' || c == '$' || c == '&' || c == '+' || c == '-' || c == '.' ||
+			c == '^' || c == '_' || c == '`' || c == '|' || c == '~'
+		if isAttrChar {
+			b.WriteByte(c)
+		} else {
+			b.WriteByte('%')
+			b.WriteByte(hexDigits[c>>4])
+			b.WriteByte(hexDigits[c&0x0f])
+		}
+	}
+	return b.String()
 }
 
 func writeRelayResponseTooLarge(w http.ResponseWriter, r *http.Request, fileSize int64) {
@@ -1990,7 +2265,7 @@ func writeRelayResponseTooLarge(w http.ResponseWriter, r *http.Request, fileSize
 		"error":      "relay_response_too_large",
 		"sizeBytes":  fileSize,
 		"relayMaxMB": int(e2ee.MaxRelayResponseBytes / (1024 * 1024)),
-		"message": i18n.T11For(
+		"message": i18n.T14For(
 			uiLang,
 			"文件超过中继 64MB 限制：免费中继带宽由大家共享，为避免大文件占满通道影响消息响应，请切换局域网或 VPN 直连后预览或下载，感谢理解。",
 			"檔案超過中繼 64MB 限制：免費中繼頻寬由大家共享，為避免大檔案佔滿通道影響訊息回應，請切換區域網路或 VPN 直連後預覽或下載，感謝理解。",
@@ -2002,7 +2277,10 @@ func writeRelayResponseTooLarge(w http.ResponseWriter, r *http.Request, fileSize
 			"O arquivo excede o limite de 64 MB do Relay. A largura de banda do Relay gratuito é compartilhada entre todos os usuários—para manter as respostas rápidas, mude para LAN direta ou VPN pessoal (ex.: Tailscale) para visualizar ou baixar. Obrigado pela compreensão.",
 			"Файл превышает лимит ретранслятора в 64 МБ. Пропускная способность бесплатного ретранслятора общая для всех пользователей — чтобы чаты оставались быстрыми, переключитесь на прямое подключение по локальной сети или личный VPN (например, Tailscale) для предпросмотра или загрузки. Спасибо за понимание.",
 			"El archivo supera el límite de 64 MB del Relay. El ancho de banda del Relay gratuito se comparte entre todos los usuarios; para mantener la fluidez de los chats, cambia a conexión directa por LAN o a una VPN personal (por ejemplo, Tailscale) para previsualizar o descargar. Gracias por tu comprensión.",
-			"Die Datei überschreitet das 64-MB-Relay-Limit. Die kostenlose Relay-Bandbreite wird von allen Nutzern geteilt — wechseln Sie für Vorschau oder Download bitte auf direktes LAN oder ein persönliches VPN (z. B. Tailscale), damit Chats reaktionsschnell bleiben. Vielen Dank für Ihr Verständnis.",
+			"Die Datei überschreitet das 64-MB-Relay-Limit. Die kostenlose Relay-Bandbreite wird von allen Nutzern geteilt — wechsle für Vorschau oder Download bitte auf direktes LAN oder ein persönliches VPN (z. B. Tailscale), damit Chats reaktionsschnell bleiben. Vielen Dank für dein Verständnis.",
+			"Le fichier dépasse la limite de 64 Mo du Relay. La bande passante du Relay gratuit étant partagée, passez en LAN direct ou sur un VPN personnel (ex. Tailscale) pour prévisualiser ou télécharger sans ralentir les chats. Merci de votre compréhension.",
+			"File melebihi batas Relay 64 MB. Bandwidth Relay gratis dipakai bersama — agar chat tetap responsif, beralihlah ke LAN langsung atau VPN pribadi (mis. Tailscale) untuk pratinjau atau mengunduh. Terima kasih atas pengertiannya.",
+			"ไฟล์มีขนาดเกินขีดจำกัด Relay 64 MB เนื่องจากแบนด์วิดท์ Relay ฟรีใช้งานร่วมกัน เพื่อให้แชทยังคงตอบสนองเร็ว กรุณาสลับไปใช้ LAN โดยตรงหรือ VPN ส่วนตัว (เช่น Tailscale) เพื่อดูตัวอย่างหรือดาวน์โหลด ขอบคุณที่เข้าใจ",
 		),
 	})
 }
@@ -2031,7 +2309,7 @@ func enforceRawFileTransferLimits(w http.ResponseWriter, r *http.Request, fileSi
 					"error":        "preview_limit_exceeded",
 					"sizeBytes":    fileSize,
 					"maxPreviewMB": limits.MaxPreviewMB,
-					"message": i18n.Sprintf11For(
+					"message": i18n.Sprintf14For(
 						uiLang,
 						"文件大小 (%d MB) 超过当前在线预览上限 (%d MB)，已禁止预览，请直接下载查看。",
 						"檔案大小 (%d MB) 超過目前線上預覽上限 (%d MB)，已禁止預覽，請直接下載查看。",
@@ -2044,6 +2322,9 @@ func enforceRawFileTransferLimits(w http.ResponseWriter, r *http.Request, fileSi
 						"Размер файла (%d MB) превышает текущий лимит встроенного предпросмотра (%d MB). Предпросмотр отключён; скачайте файл для просмотра.",
 						"El tamaño del archivo (%d MB) supera el límite actual de vista previa en línea (%d MB). La vista previa está desactivada; descárgalo para verlo.",
 						"Die Dateigröße (%d MB) überschreitet das aktuelle Limit für die Inline-Vorschau (%d MB). Die Vorschau ist deaktiviert; bitte zum Ansehen herunterladen.",
+						"La taille du fichier (%d Mo) dépasse la limite d'aperçu en ligne (%d Mo). L'aperçu est désactivé ; téléchargez le fichier pour le consulter.",
+						"Ukuran file (%d MB) melebihi batas pratinjau langsung saat ini (%d MB). Pratinjau dinonaktifkan; silakan unduh untuk melihat.",
+						"ขนาดไฟล์ (%d MB) เกินขีดจำกัดการดูตัวอย่างแบบออนไลน์ปัจจุบัน (%d MB) ปิดการดูตัวอย่างแล้ว กรุณาดาวน์โหลดเพื่อดู",
 						sizeMB,
 						limits.MaxPreviewMB,
 					),
@@ -2063,7 +2344,7 @@ func enforceRawFileTransferLimits(w http.ResponseWriter, r *http.Request, fileSi
 				"error":        "preview_limit_exceeded",
 				"sizeBytes":    fileSize,
 				"maxPreviewMB": limits.MaxPreviewMB,
-				"message": i18n.Sprintf11For(
+				"message": i18n.Sprintf14For(
 					uiLang,
 					"文件大小 (%d MB) 超过当前在线预览上限 (%d MB)，已禁止预览，请直接下载查看。",
 					"檔案大小 (%d MB) 超過目前線上預覽上限 (%d MB)，已禁止預覽，請直接下載查看。",
@@ -2076,6 +2357,9 @@ func enforceRawFileTransferLimits(w http.ResponseWriter, r *http.Request, fileSi
 					"Размер файла (%d MB) превышает текущий лимит встроенного предпросмотра (%d MB). Предпросмотр отключён; скачайте файл для просмотра.",
 					"El tamaño del archivo (%d MB) supera el límite actual de vista previa en línea (%d MB). La vista previa está desactivada; descárgalo para verlo.",
 					"Die Dateigröße (%d MB) überschreitet das aktuelle Limit für die Inline-Vorschau (%d MB). Die Vorschau ist deaktiviert; bitte zum Ansehen herunterladen.",
+					"La taille du fichier (%d Mo) dépasse la limite d'aperçu en ligne (%d Mo). L'aperçu est désactivé ; téléchargez le fichier pour le consulter.",
+					"Ukuran file (%d MB) melebihi batas pratinjau langsung saat ini (%d MB). Pratinjau dinonaktifkan; silakan unduh untuk melihat.",
+					"ขนาดไฟล์ (%d MB) เกินขีดจำกัดการดูตัวอย่างแบบออนไลน์ปัจจุบัน (%d MB) ปิดการดูตัวอย่างแล้ว กรุณาดาวน์โหลดเพื่อดู",
 					sizeMB,
 					limits.MaxPreviewMB,
 				),
@@ -2096,7 +2380,7 @@ func enforceRawFileTransferLimits(w http.ResponseWriter, r *http.Request, fileSi
 					"error":         "download_limit_exceeded",
 					"sizeBytes":     fileSize,
 					"maxDownloadMB": limits.MaxDownloadMB,
-					"message": i18n.Sprintf11For(
+					"message": i18n.Sprintf14For(
 						uiLang,
 						"文件大小 (%d MB) 超过当前设置的单文件下载上限 (%d MB)，可在桌面端设置中心调高或设为不限制。",
 						"檔案大小 (%d MB) 超過目前設定的單檔下載上限 (%d MB)，可在桌面端設定中心調高或設為不限制。",
@@ -2108,7 +2392,10 @@ func enforceRawFileTransferLimits(w http.ResponseWriter, r *http.Request, fileSi
 						"O tamanho do arquivo (%d MB) excede o limite de download configurado (%d MB). Você pode aumentá-lo ou definir como ilimitado na Central de Configurações do Desktop.",
 						"Размер файла (%d MB) превышает настроенный лимит загрузки одного файла (%d MB). Его можно увеличить или снять ограничение в Центре настроек на компьютере.",
 						"El tamaño del archivo (%d MB) supera el límite configurado de descarga por archivo (%d MB). Puedes aumentarlo o dejarlo sin límite en el Centro de configuración de escritorio.",
-						"Die Dateigröße (%d MB) überschreitet das konfigurierte Download-Limit pro Datei (%d MB). Sie können es im Desktop-Einstellungscenter erhöhen oder auf unbegrenzt setzen.",
+						"Die Dateigröße (%d MB) überschreitet das konfigurierte Download-Limit pro Datei (%d MB). Du kannst es im Desktop-Einstellungscenter erhöhen oder auf unbegrenzt setzen.",
+						"La taille du fichier (%d Mo) dépasse la limite de téléchargement configurée (%d Mo). Vous pouvez l'augmenter ou la passer en illimité dans le Centre de paramètres Desktop.",
+						"Ukuran file (%d MB) melebihi batas unduhan per file yang dikonfigurasi (%d MB). Anda dapat menaikkannya atau mengatur tanpa batas di Pusat Pengaturan Desktop.",
+						"ขนาดไฟล์ (%d MB) เกินขีดจำกัดการดาวน์โหลดต่อไฟล์ที่ตั้งไว้ (%d MB) คุณสามารถเพิ่มขีดจำกัดหรือตั้งเป็นไม่จำกัดได้ในศูนย์การตั้งค่าเดสก์ท็อป",
 						sizeMB,
 						limits.MaxDownloadMB,
 					),
@@ -2125,7 +2412,7 @@ func enforceRawFileTransferLimits(w http.ResponseWriter, r *http.Request, fileSi
 					"error":         "download_limit_exceeded",
 					"sizeBytes":     fileSize,
 					"maxDownloadMB": limits.MaxDownloadMB,
-					"message": i18n.Sprintf11For(
+					"message": i18n.Sprintf14For(
 						uiLang,
 						"文件大小 (%d MB) 超过当前设置的单文件下载上限 (%d MB)，可在桌面端设置中心调高（中继最高 64 MB）。",
 						"檔案大小 (%d MB) 超過目前設定的單檔下載上限 (%d MB)，可在桌面端設定中心調高（中繼最高 64 MB）。",
@@ -2137,7 +2424,10 @@ func enforceRawFileTransferLimits(w http.ResponseWriter, r *http.Request, fileSi
 						"O tamanho do arquivo (%d MB) excede o limite de download configurado (%d MB). Você pode aumentá-lo na Central de Configurações do Desktop (até 64 MB via relay).",
 						"Размер файла (%d MB) превышает настроенный лимит загрузки одного файла (%d MB). Его можно увеличить в Центре настроек на компьютере (до 64 MB через ретранслятор).",
 						"El tamaño del archivo (%d MB) supera el límite configurado de descarga por archivo (%d MB). Puedes aumentarlo en el Centro de configuración de escritorio (hasta 64 MB por Relay).",
-						"Die Dateigröße (%d MB) überschreitet das konfigurierte Download-Limit pro Datei (%d MB). Sie können es im Desktop-Einstellungscenter erhöhen (bis zu 64 MB über Relay).",
+						"Die Dateigröße (%d MB) überschreitet das konfigurierte Download-Limit pro Datei (%d MB). Du kannst es im Desktop-Einstellungscenter erhöhen (bis zu 64 MB über Relay).",
+						"La taille du fichier (%d Mo) dépasse la limite de téléchargement configurée (%d Mo). Vous pouvez l'augmenter dans le Centre de paramètres Desktop (jusqu'à 64 Mo via Relay).",
+						"Ukuran file (%d MB) melebihi batas unduhan per file yang dikonfigurasi (%d MB). Anda dapat menaikkannya di Pusat Pengaturan Desktop (maks. 64 MB melalui Relay).",
+						"ขนาดไฟล์ (%d MB) เกินขีดจำกัดการดาวน์โหลดต่อไฟล์ที่ตั้งไว้ (%d MB) คุณสามารถเพิ่มขีดจำกัดได้ในศูนย์การตั้งค่าเดสก์ท็อป (สูงสุด 64 MB ผ่าน Relay)",
 						sizeMB,
 						limits.MaxDownloadMB,
 					),

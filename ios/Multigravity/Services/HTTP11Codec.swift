@@ -5,7 +5,7 @@ import Compression
 /// `NetworkTransport` (Cloudflare Anycast pinning and cleartext relays), which bypass URLSession and
 /// therefore get none of its framing, keep-alive or content decoding for free.
 /// Pure Foundation so it can be compiled and tested on its own.
-enum HTTP11Codec {
+nonisolated enum HTTP11Codec {
     static func buildRequestHead(_ request: URLRequest, url: URL, bareHost: String, keepAlive: Bool, contentLength: Int64) -> Data {
         var path = url.path.isEmpty ? "/" : url.path
         if let query = url.query, !query.isEmpty {
@@ -73,7 +73,7 @@ enum HTTP11Codec {
             case untilClose
         }
 
-        private enum ChunkPhase {
+        private enum ChunkPhase: Equatable {
             case readingSize
             case readingData(remaining: Int)
             case readingTrailers
@@ -92,6 +92,18 @@ enum HTTP11Codec {
         var isUntilClose: Bool {
             if case .untilClose = framing { return true }
             return false
+        }
+
+        var hasTrailingBytes: Bool {
+            guard let start = bodyStart, let framing else { return false }
+            switch framing {
+            case .length(let n):
+                return buffer.count - start > max(0, n)
+            case .chunked:
+                return chunkPhase == .done && chunkCursor < buffer.count
+            case .untilClose:
+                return false
+            }
         }
 
         /// Appends a received chunk and returns true once the response is complete.

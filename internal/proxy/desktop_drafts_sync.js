@@ -2,18 +2,21 @@
   if (window.__MGY_DESKTOP_DRAFTS_SYNC_LOADED__) return;
   window.__MGY_DESKTOP_DRAFTS_SYNC_LOADED__ = true;
 
-  const UI_LANG = String(window.__MGY_DESKTOP_LANG__ || "zh").toLowerCase();
-  const IS_ZH = UI_LANG === "zh" || UI_LANG === "zh-hans";
-  const IS_ZH_HANT = UI_LANG === "zh-hant";
-  const IS_JA = UI_LANG === "ja";
-  const IS_TR = UI_LANG === "tr";
-  const IS_VI = UI_LANG === "vi";
-  const IS_KO = UI_LANG === "ko";
-  const IS_PT_BR = UI_LANG === "pt-br" || UI_LANG === "pt";
-  const IS_RU = UI_LANG === "ru";
-  const IS_ES = UI_LANG === "es";
-  const IS_DE = UI_LANG === "de";
-  const IS_EN = !IS_ZH && !IS_ZH_HANT && !IS_JA && !IS_TR && !IS_VI && !IS_KO && !IS_PT_BR && !IS_RU && !IS_ES && !IS_DE;
+  const UI_LANG = String(window.__MGY_DESKTOP_LANG__ || "zh").toLowerCase().replace(/_/g, "-");
+  const IS_ZH = UI_LANG === "zh" || UI_LANG === "zh-hans" || UI_LANG === "zh-cn";
+  const IS_ZH_HANT = UI_LANG === "zh-hant" || UI_LANG.startsWith("zh-tw") || UI_LANG.startsWith("zh-hk") || UI_LANG.startsWith("zh-mo");
+  const IS_JA = UI_LANG === "ja" || UI_LANG.startsWith("ja-");
+  const IS_TR = UI_LANG === "tr" || UI_LANG.startsWith("tr-");
+  const IS_VI = UI_LANG === "vi" || UI_LANG.startsWith("vi-");
+  const IS_KO = UI_LANG === "ko" || UI_LANG.startsWith("ko-");
+  const IS_PT_BR = UI_LANG === "pt-br" || UI_LANG === "pt" || UI_LANG.startsWith("pt-");
+  const IS_RU = UI_LANG === "ru" || UI_LANG.startsWith("ru-");
+  const IS_ES = UI_LANG === "es" || UI_LANG.startsWith("es-");
+  const IS_DE = UI_LANG === "de" || UI_LANG.startsWith("de-");
+  const IS_FR = UI_LANG === "fr" || UI_LANG.startsWith("fr-");
+  const IS_ID = UI_LANG === "id" || UI_LANG.startsWith("id-") || UI_LANG === "in" || UI_LANG.startsWith("in-");
+  const IS_TH = UI_LANG === "th" || UI_LANG.startsWith("th-");
+  const IS_EN = !IS_ZH && !IS_ZH_HANT && !IS_JA && !IS_TR && !IS_VI && !IS_KO && !IS_PT_BR && !IS_RU && !IS_ES && !IS_DE && !IS_FR && !IS_ID && !IS_TH;
 
   const STORAGE_KEY = "conversation-input-drafts";
   const DEVICE_ID_KEY = "mgy_draft_device_id";
@@ -289,13 +292,13 @@
     refresh: "Aktualisieren",
     close: "Schließen",
     resumeBtn: "In Eingabefeld laden",
-    openConvBtn: "Unterhaltung öffnen",
+    openConvBtn: "Chat öffnen",
     deleteBtn: "Löschen",
     unlinkSession: "Remote-Entwurf trennen",
     resumedPrefix: "Verknüpfter Entwurf",
     scopeSession: "Multi-Entwurf",
-    scopeNew: "Neue Unterhaltung",
-    scopeConv: "Unterhaltung",
+    scopeNew: "Neuer Chat",
+    scopeConv: "Chat",
     attachmentsOnly: "(Nur Anhänge)",
     attachmentsCount: (n) => `${n} ${n === 1 ? "Anhang" : "Anhänge"}`,
     syncedHint: "Geräteübergreifend synchronisiert · Wird beim Senden angehängt",
@@ -317,6 +320,114 @@
     uploadErrTooLarge: "Datei überschreitet das Gateway-Größenlimit",
     uploadErrStorageFull: "Gateway-Anhangspeicher ist voll",
     uploadErrGeneric: (code) => `Upload fehlgeschlagen (${code})`,
+  } : IS_FR ? {
+    inboxBtn: "Brouillons multi-appareils",
+    inboxTitle: "Brouillons multi-appareils",
+    inboxEmpty: "Aucun brouillon synchronisé",
+    inboxCount: (n) => `${n}`,
+    refresh: "Actualiser",
+    close: "Fermer",
+    resumeBtn: "Charger dans l'éditeur",
+    openConvBtn: "Ouvrir la conversation",
+    deleteBtn: "Supprimer",
+    unlinkSession: "Dissocier le brouillon distant",
+    resumedPrefix: "Brouillon lié",
+    scopeSession: "Multi-brouillon",
+    scopeNew: "Nouveau chat",
+    scopeConv: "Conversation",
+    attachmentsOnly: "(Pièces jointes uniquement)",
+    attachmentsCount: (n) => `${n} pièce${n > 1 ? "s" : ""} jointe${n > 1 ? "s" : ""}`,
+    syncedHint: "Synchronisé entre vos appareils · Joint automatiquement à l'envoi",
+    removeAttTip: "Retirer la pièce jointe",
+    previewAttTip: "Afficher l'image complète",
+    conflictTitle: (dev) => `Brouillon mis à jour depuis ${dev || "un autre appareil"}`,
+    conflictCleared: (dev) => `Brouillon effacé sur ${dev || "un autre appareil"}`,
+    useRemoteBtn: "Utiliser la version distante",
+    keepLocalBtn: "Garder le local et écraser",
+    mergeBothBtn: "Fusionner les deux",
+    justNow: "à l'instant",
+    minsAgo: (m) => `il y a ${m} min`,
+    hoursAgo: (h) => `il y a ${h} h`,
+    daysAgo: (d) => `il y a ${d} j`,
+    otherDevice: "un autre appareil",
+    sentCleared: "Brouillon envoyé depuis un autre appareil",
+    uploadingAtt: "Synchronisation de la pièce jointe...",
+    uploadErrPrefix: "Échec de l'envoi de la pièce jointe",
+    uploadErrTooLarge: "Le fichier dépasse la limite de taille de la passerelle",
+    uploadErrStorageFull: "Le stockage de pièces jointes de la passerelle est plein",
+    uploadErrGeneric: (code) => `Échec de l'envoi (${code})`,
+  } : IS_ID ? {
+    inboxBtn: "Draf Lintas Perangkat",
+    inboxTitle: "Draf Lintas Perangkat",
+    inboxEmpty: "Belum ada draf tersinkron",
+    inboxCount: (n) => `${n}`,
+    refresh: "Muat ulang",
+    close: "Tutup",
+    resumeBtn: "Muat ke Kotak Input",
+    openConvBtn: "Buka Chat",
+    deleteBtn: "Hapus",
+    unlinkSession: "Putuskan draf jarak jauh",
+    resumedPrefix: "Draf Terhubung",
+    scopeSession: "Multi-Draf",
+    scopeNew: "Chat Baru",
+    scopeConv: "Percakapan",
+    attachmentsOnly: "(Hanya lampiran)",
+    attachmentsCount: (n) => `${n} lampiran`,
+    syncedHint: "Tersinkron lintas perangkat · Otomatis dilampirkan saat kirim",
+    removeAttTip: "Hapus lampiran",
+    previewAttTip: "Lihat gambar penuh",
+    conflictTitle: (dev) => `Draf diperbarui dari ${dev || "perangkat lain"}`,
+    conflictCleared: (dev) => `Draf dihapus di ${dev || "perangkat lain"}`,
+    useRemoteBtn: "Pakai Versi Jarak Jauh",
+    keepLocalBtn: "Pertahankan Lokal & Timpa",
+    mergeBothBtn: "Gabungkan Keduanya",
+    justNow: "baru saja",
+    minsAgo: (m) => `${m} mnt lalu`,
+    hoursAgo: (h) => `${h} jam lalu`,
+    daysAgo: (d) => `${d} hari lalu`,
+    otherDevice: "perangkat lain",
+    sentCleared: "Draf telah dikirim dari perangkat lain",
+    uploadingAtt: "Menyinkronkan lampiran...",
+    uploadErrPrefix: "Gagal mengunggah lampiran",
+    uploadErrTooLarge: "File melebihi batas ukuran Gateway",
+    uploadErrStorageFull: "Penyimpanan lampiran Gateway penuh",
+    uploadErrGeneric: (code) => `Gagal mengunggah (${code})`,
+  } : IS_TH ? {
+    inboxBtn: "ฉบับร่างข้ามอุปกรณ์",
+    inboxTitle: "ฉบับร่างข้ามอุปกรณ์",
+    inboxEmpty: "ไม่มีฉบับร่างที่ซิงค์ไว้",
+    inboxCount: (n) => `${n}`,
+    refresh: "รีเฟรช",
+    close: "ปิด",
+    resumeBtn: "โหลดลงช่องพิมพ์",
+    openConvBtn: "เปิดแชท",
+    deleteBtn: "ลบ",
+    unlinkSession: "ยกเลิกการเชื่อมฉบับร่างระยะไกล",
+    resumedPrefix: "ฉบับร่างที่เชื่อมไว้",
+    scopeSession: "หลายฉบับร่าง",
+    scopeNew: "แชทใหม่",
+    scopeConv: "การสนทนา",
+    attachmentsOnly: "(มีเฉพาะไฟล์แนบ)",
+    attachmentsCount: (n) => `${n} ไฟล์แนบ`,
+    syncedHint: "ซิงค์ข้ามอุปกรณ์แล้ว · แนบให้อัตโนมัติเมื่อส่ง",
+    removeAttTip: "ลบไฟล์แนบ",
+    previewAttTip: "ดูภาพเต็ม",
+    conflictTitle: (dev) => `อัปเดตฉบับร่างจาก ${dev || "อุปกรณ์อื่น"}`,
+    conflictCleared: (dev) => `ล้างฉบับร่างแล้วบน ${dev || "อุปกรณ์อื่น"}`,
+    useRemoteBtn: "ใช้เวอร์ชันระยะไกล",
+    keepLocalBtn: "เก็บฉบับเครื่องนี้และเขียนทับ",
+    mergeBothBtn: "รวมทั้งสองฉบับ",
+    justNow: "เมื่อสักครู่",
+    minsAgo: (m) => `${m} นาทีที่แล้ว`,
+    hoursAgo: (h) => `${h} ชม. ที่แล้ว`,
+    daysAgo: (d) => `${d} วันที่แล้ว`,
+    otherDevice: "อุปกรณ์อื่น",
+    sentCleared: "ส่งฉบับร่างจากอุปกรณ์อื่นแล้ว",
+    uploadingAtt: "กำลังซิงค์ไฟล์แนบ...",
+    uploadErrPrefix: "อัปโหลดไฟล์แนบไม่สำเร็จ",
+    uploadErrTooLarge: "ไฟล์มีขนาดเกินขีดจำกัดของ Gateway",
+    uploadErrStorageFull: "พื้นที่เก็บไฟล์แนบของ Gateway เต็มแล้ว",
+    uploadErrGeneric: (code) => `อัปโหลดไม่สำเร็จ (${code})`,
   } : IS_JA ? {
     inboxBtn: "クロスデバイス下書き",
     inboxTitle: "クロスデバイス下書き",
@@ -3581,6 +3692,103 @@
     return list;
   }
 
+  const TRAJECTORIES_ENDPOINT = "/exa.language_server_pb.LanguageServerService/GetAllCascadeTrajectories";
+  const REACHABLE_CONVS_TTL_MS = 15000;
+  let reachableCascadeIds = null; // null = not yet loaded (fail-open); Set<string> = authoritative snapshot
+  let reachableCascadeFetchedAt = 0;
+  let reachableCascadeInFlight = false;
+  let reachableCascadeEtag = "";
+
+  function hasSidebarConversationNode(cid) {
+    if (!cid || typeof document === "undefined" || typeof document.querySelector !== "function") return false;
+    try {
+      const escaped = (typeof CSS !== "undefined" && typeof CSS.escape === "function")
+        ? CSS.escape(cid)
+        : cid.replace(/["\\]/g, "\\$&");
+      return Boolean(
+        document.querySelector(`[data-cascade-id="${escaped}"], a[href="/c/${escaped}"]`)
+      );
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function canOpenConversation(cid, activeCid) {
+    const cleanCid = String(cid || "").trim();
+    if (!cleanCid || cleanCid === activeCid) return false;
+    if (hasSidebarConversationNode(cleanCid)) return true;
+    if (reachableCascadeIds === null) return true;
+    return reachableCascadeIds.has(cleanCid);
+  }
+
+  async function refreshReachableConversations(force) {
+    if (reachableCascadeInFlight) return;
+    const now = Date.now();
+    if (!force && reachableCascadeIds !== null && now - reachableCascadeFetchedAt < REACHABLE_CONVS_TTL_MS) {
+      return;
+    }
+    reachableCascadeInFlight = true;
+    try {
+      const headers = {
+        "Content-Type": "application/json",
+        "Connect-Protocol-Version": "1",
+      };
+      if (!force && reachableCascadeEtag) {
+        headers["If-None-Match"] = reachableCascadeEtag;
+      }
+      const res = await nativeFetch(TRAJECTORIES_ENDPOINT, {
+        method: "POST",
+        credentials: "same-origin",
+        headers,
+        body: "{}",
+      });
+      if (!res) return;
+      if (res.status === 304) {
+        reachableCascadeFetchedAt = Date.now();
+        return;
+      }
+      if (!res.ok) return;
+      const nextEtag = (res.headers && typeof res.headers.get === "function" && res.headers.get("ETag")) || "";
+      if (nextEtag) reachableCascadeEtag = nextEtag;
+      const data = await res.json();
+      const sums = data && isPlainObject(data.trajectorySummaries) ? data.trajectorySummaries : null;
+      if (!sums) return;
+      reachableCascadeIds = new Set(Object.keys(sums));
+      reachableCascadeFetchedAt = Date.now();
+      if (inboxPopoverOpen) {
+        renderInboxBadgeAndPopover();
+      }
+    } catch (_) {
+      // Preserve fail-open / previous snapshot on transient errors
+    } finally {
+      reachableCascadeInFlight = false;
+    }
+  }
+
+  function navigateToConversation(cid) {
+    const cleanCid = String(cid || "").trim();
+    if (!cleanCid) return;
+    const targetPath = "/c/" + encodeURIComponent(cleanCid);
+    if (location.pathname === targetPath) return;
+    try {
+      if (typeof history !== "undefined" && typeof history.pushState === "function") {
+        history.pushState(null, "", targetPath);
+        const popEv = (typeof PopStateEvent === "function")
+          ? new PopStateEvent("popstate")
+          : (typeof Event === "function" ? new Event("popstate") : null);
+        if (popEv && typeof window.dispatchEvent === "function") {
+          window.dispatchEvent(popEv);
+        }
+        return;
+      }
+    } catch (_) {}
+    if (typeof location.assign === "function") {
+      location.assign(targetPath);
+    } else {
+      location.href = targetPath;
+    }
+  }
+
   function renderInboxBadgeAndPopover() {
     if (!document.body) return;
     ensureStyles();
@@ -3599,6 +3807,7 @@
         inboxPopoverOpen = !inboxPopoverOpen;
         if (inboxPopoverOpen) {
           pullDraftsFromGateway({ initial: false });
+          refreshReachableConversations(false);
         }
         renderInboxBadgeAndPopover();
       });
@@ -3662,9 +3871,15 @@
     pop.style.display = "flex";
 
     const activeCid = getActiveCascadeId();
-    const popSig = activeCid + "::" + items.map(({ st, text, atts }) =>
-      `${st.scopeKey}@${st.rev}@${st.updatedAtMs}@${text.length}@${attachmentsSignature(atts)}`
-    ).join("||");
+    const hasOtherConvItem = items.some(({ st }) => st.scopeKey.startsWith("conv:") && st.scopeKey.slice(5) !== activeCid);
+    if (hasOtherConvItem && reachableCascadeIds === null) {
+      refreshReachableConversations(false);
+    }
+    const popSig = activeCid + "::" + items.map(({ st, text, atts }) => {
+      const targetCid = st.scopeKey.startsWith("conv:") ? st.scopeKey.slice(5) : "";
+      const openFlag = (targetCid && canOpenConversation(targetCid, activeCid)) ? "1" : "0";
+      return `${st.scopeKey}@${st.rev}@${st.updatedAtMs}@${text.length}@${attachmentsSignature(atts)}@${openFlag}`;
+    }).join("||");
     if (pop.dataset.renderSig === popSig) return;
     pop.dataset.renderSig = popSig;
     pop.innerHTML = `
@@ -3683,7 +3898,8 @@
           const rel = fmtRelTime(st.updatedAtMs);
           const subTitle = (draft && (draft.title || draft.workspaceName)) || (sk.startsWith("conv:") ? sk.slice(5, 13) : "");
           const previewText = text.trim() || T.attachmentsOnly;
-          const isOtherConv = sk.startsWith("conv:") && sk.slice(5) !== activeCid;
+          const targetCid = sk.startsWith("conv:") ? sk.slice(5) : "";
+          const canOpen = Boolean(targetCid) && canOpenConversation(targetCid, activeCid);
           const attHtml = atts.length > 0 ? `
             <div class="mgy-dr-card-atts">
               ${atts.slice(0, 4).map((a) => isImageAttachment(a)
@@ -3704,7 +3920,7 @@
               ${attHtml}
               <div class="mgy-dr-card-actions">
                 <button type="button" class="mgy-dr-btn primary" data-dr-resume="${esc(sk)}">${ICONS.arrowDownLeft}<span>${esc(T.resumeBtn)}</span></button>
-                ${isOtherConv ? `<button type="button" class="mgy-dr-btn" data-dr-open="${esc(sk.slice(5))}">${ICONS.external}<span>${esc(T.openConvBtn)}</span></button>` : ""}
+                ${canOpen ? `<button type="button" class="mgy-dr-btn" data-dr-open="${esc(targetCid)}">${ICONS.external}<span>${esc(T.openConvBtn)}</span></button>` : ""}
                 <button type="button" class="mgy-dr-btn danger-ghost" data-dr-delete="${esc(sk)}" title="${esc(T.deleteBtn)}">${ICONS.trash}</button>
               </div>
             </div>
@@ -3714,7 +3930,10 @@
     `;
 
     const refBtn = pop.querySelector("[data-dr-refresh]");
-    if (refBtn) refBtn.addEventListener("click", () => pullDraftsFromGateway({ initial: false }));
+    if (refBtn) refBtn.addEventListener("click", () => {
+      pullDraftsFromGateway({ initial: false });
+      refreshReachableConversations(true);
+    });
     const clsBtn = pop.querySelector("[data-dr-close]");
     if (clsBtn) clsBtn.addEventListener("click", () => { inboxPopoverOpen = false; renderInboxBadgeAndPopover(); });
 
@@ -3734,7 +3953,7 @@
         if (cid) {
           inboxPopoverOpen = false;
           renderInboxBadgeAndPopover();
-          location.assign("/c/" + encodeURIComponent(cid));
+          navigateToConversation(cid);
         }
       });
     });
@@ -4654,6 +4873,9 @@
       getActiveDrafts: getActiveDraftsSnapshot,
       resumeDraft: resumeRemoteDraftIntoComposer,
       deleteDraft: deleteRemoteDraft,
+      navigateToConversation,
+      canOpenConversation,
+      refreshReachableConversations,
     };
   } catch (_) {}
 

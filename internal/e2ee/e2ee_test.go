@@ -101,6 +101,7 @@ func TestRelayGuardMiddleware_BlocksPlaintextAPIsOnRelay(t *testing.T) {
 		{http.MethodGet, "/api/v1/e2ee/ws"},
 		{http.MethodGet, "/"},
 		{http.MethodGet, "/js/e2ee.js"},
+		{http.MethodGet, "/gateway/desktop-bundle.js"},
 	} {
 		req := httptest.NewRequest(tc.method, tc.path, nil)
 		req = req.WithContext(WithRelayTransport(req.Context()))
@@ -815,7 +816,10 @@ func TestRelayGuardMiddleware_DesktopStaticAssets(t *testing.T) {
 	disabledGuard := RelayGuardMiddlewareWithOptions(inner, RelayGuardOptions{DisableWeb: true})
 
 	desktopPaths := []string{
-		"/desktop", "/pwa", "/main.js", "/jetbox.css", "/compiled_tailwind.css",
+		"/desktop", "/pwa", "/history", "/onboarding",
+		"/c/57cc0137-5843-411e-86c0-fbc4a47416cb",
+		"/c/abc_123",
+		"/main.js", "/jetbox.css", "/compiled_tailwind.css",
 		"/prism_bundle.js", "/diff_worker.js", "/audio_processor.js", "/icon.png", "/symbols-icons/file.svg",
 	}
 	for _, p := range desktopPaths {
@@ -834,12 +838,31 @@ func TestRelayGuardMiddleware_DesktopStaticAssets(t *testing.T) {
 		}
 	}
 
-	// Plaintext desktop RPCs & artifacts MUST still be rejected with 426 on relay transport
+	// Malformed or nested /c/* GET paths MUST still be rejected with 426 on relay transport
+	for _, badGet := range []string{
+		"/c/",
+		"/c/foo/bar",
+		"/c/../gateway/status",
+		"/c/app.js",
+		"/c/.hidden",
+	} {
+		req := httptest.NewRequest(http.MethodGet, badGet, nil)
+		req = req.WithContext(WithRelayTransport(req.Context()))
+		rr := httptest.NewRecorder()
+		allowedGuard.ServeHTTP(rr, req)
+		if rr.Code != http.StatusUpgradeRequired {
+			t.Errorf("expected 426 for unsafe GET path %s, got %d", badGet, rr.Code)
+		}
+	}
+
+	// Plaintext desktop RPCs, artifacts & POST /c/* smuggling MUST still be rejected with 426 on relay transport
 	for _, blocked := range []string{
 		"/exa.language_server_pb.LanguageServerService/GetAllCascadeTrajectories",
 		"/static/artifacts/c1/img.png",
 		"/gateway/rpc-mux",
 		"/api/v1/auth/pair",
+		"/c/StartCascade",
+		"/c/57cc0137-5843-411e-86c0-fbc4a47416cb",
 	} {
 		req := httptest.NewRequest(http.MethodPost, blocked, nil)
 		req = req.WithContext(WithRelayTransport(req.Context()))
@@ -1102,5 +1125,184 @@ func TestHandleRPC_CrossDeviceTokenBinding(t *testing.T) {
 				t.Fatalf("innerCalled = %v, want %v", gotInner, tc.wantInner)
 			}
 		})
+	}
+}
+
+func TestE2EE_HandleRPCAndWS_PropagateLocaleHeaders(t *testing.T) {
+	devID := "dev_locale_test"
+	devToken := "tok_locale_123456"
+	devKey := bytes.Repeat([]byte{0x42}, KeySize)
+
+	var gotAcceptLang, gotCookie string
+	wsUpgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+	wsAcceptLangCh := make(chan string, 2)
+
+	innerMux := http.NewServeMux()
+	innerMux.HandleFunc("/desktop", func(w http.ResponseWriter, r *http.Request) {
+		gotAcceptLang = r.Header.Get("Accept-Language")
+		gotCookie = r.Header.Get("Cookie")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ok"))
+	})
+	innerMux.HandleFunc("/gateway/events", func(w http.ResponseWriter, r *http.Request) {
+		wsAcceptLangCh <- r.Header.Get("Accept-Language")
+		conn, err := wsUpgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		_ = conn.Close()
+	})
+	localSrv := httptest.NewServer(innerMux)
+	defer localSrv.Close()
+
+	h := &Handler{
+		LookupKey: func(id string) ([]byte, bool) {
+			if id == devID {
+				return devKey, true
+			}
+			return nil, false
+		},
+		ValidateToken: func(raw string) (string, bool) {
+			if raw == devToken {
+				return devID, true
+			}
+			return "", false
+		},
+		InnerHandler: innerMux,
+		LocalWSAddr:  func() string { return strings.TrimPrefix(localSrv.URL, "http://") },
+	}
+
+	// 1. When inner request omits Accept-Language, HandleRPC propagates outer browser Accept-Language.
+	plain1, _ := json.Marshal(InnerHTTPRequest{
+		Method:  http.MethodGet,
+		Path:    "/desktop",
+		Headers: map[string]string{"Authorization": "Bearer " + devToken},
+	})
+	enc1, _ := Encrypt(devKey, plain1, FrameAAD(devID, "c2s"))
+	req1 := httptest.NewRequest(http.MethodPost, "/api/v1/e2ee/rpc", bytes.NewReader(enc1))
+	req1.Header.Set(HeaderDeviceID, devID)
+	req1.Header.Set("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8")
+	rr1 := httptest.NewRecorder()
+	h.HandleRPC(rr1, req1)
+	if rr1.Code != http.StatusOK {
+		t.Fatalf("rpc1 status = %d, want 200", rr1.Code)
+	}
+	if gotAcceptLang != "zh-CN,zh;q=0.9,en;q=0.8" {
+		t.Fatalf("inner Accept-Language = %q, want outer zh-CN header", gotAcceptLang)
+	}
+
+	// 2. Explicit inner Accept-Language and Cookie: mgy_lang=zh take precedence over outer header.
+	plain2, _ := json.Marshal(InnerHTTPRequest{
+		Method: http.MethodGet,
+		Path:   "/desktop",
+		Headers: map[string]string{
+			"Authorization":   "Bearer " + devToken,
+			"Accept-Language": "ja-JP,ja;q=0.9",
+			"Cookie":          "mgy_lang=zh",
+		},
+	})
+	enc2, _ := Encrypt(devKey, plain2, FrameAAD(devID, "c2s"))
+	req2 := httptest.NewRequest(http.MethodPost, "/api/v1/e2ee/rpc", bytes.NewReader(enc2))
+	req2.Header.Set(HeaderDeviceID, devID)
+	req2.Header.Set("Accept-Language", "en-US,en;q=0.9")
+	rr2 := httptest.NewRecorder()
+	h.HandleRPC(rr2, req2)
+	if rr2.Code != http.StatusOK {
+		t.Fatalf("rpc2 status = %d, want 200", rr2.Code)
+	}
+	if gotAcceptLang != "ja-JP,ja;q=0.9" || gotCookie != "mgy_lang=zh" {
+		t.Fatalf("inner headers = (Accept-Language=%q, Cookie=%q), want (ja-JP,ja;q=0.9, mgy_lang=zh)", gotAcceptLang, gotCookie)
+	}
+
+	// 3. HandleWS also propagates outer Accept-Language when Frame 0 omits it.
+	outerWS := httptest.NewServer(http.HandlerFunc(h.HandleWS))
+	defer outerWS.Close()
+	wsURL := "ws" + strings.TrimPrefix(outerWS.URL, "http") + "?d=" + devID
+	dialHdr := http.Header{"Accept-Language": []string{"zh-CN,zh;q=0.9"}}
+	wsConn, _, err := websocket.DefaultDialer.Dial(wsURL, dialHdr)
+	if err != nil {
+		t.Fatalf("ws dial: %v", err)
+	}
+	defer wsConn.Close()
+	openJSON, _ := json.Marshal(WSOpenFrame{
+		Path:    "/gateway/events",
+		Headers: map[string]string{"Authorization": "Bearer " + devToken},
+	})
+	encOpen, _ := Encrypt(devKey, openJSON, FrameAAD(devID, "ws-open"))
+	if err := wsConn.WriteMessage(websocket.BinaryMessage, encOpen); err != nil {
+		t.Fatalf("write ws open: %v", err)
+	}
+	select {
+	case gotWSLang := <-wsAcceptLangCh:
+		if gotWSLang != "zh-CN,zh;q=0.9" {
+			t.Fatalf("inner WS Accept-Language = %q, want zh-CN,zh;q=0.9", gotWSLang)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for inner WS handshake")
+	}
+}
+
+func TestHandleRPC_PayloadTooLarge_14LangParity(t *testing.T) {
+	key := make([]byte, KeySize)
+	const devID = "dev_payload_l10n"
+	h := &Handler{
+		LookupKey: func(id string) ([]byte, bool) { return key, id == devID },
+		InnerHandler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusOK)
+		}),
+	}
+	hasHan := func(s string) bool {
+		for _, r := range s {
+			if r >= 0x4e00 && r <= 0x9fff {
+				return true
+			}
+		}
+		return false
+	}
+	cases := []struct {
+		al        string
+		wantSub   string
+		wantNoHan bool
+	}{
+		{"zh-CN", "单文件上限 64MB", false},
+		{"zh-TW", "單檔案上限 64MB", false},
+		{"en-US", "64 MB per-file limit", true},
+		{"ja-JP", "1 ファイルの上限は 64MB", false},
+		{"tr-TR", "dosya başına 64 MB sınırı", true},
+		{"vi-VN", "giới hạn 64 MB mỗi tệp", true},
+		{"ko-KR", "파일당 64 MB 제한", true},
+		{"pt-BR", "limite de 64 MB por arquivo", true},
+		{"ru-RU", "лимит 64 МБ на файл", true},
+		{"es-ES", "límite de 64 MB por archivo", true},
+		{"de-DE", "Limit von 64 MB pro Datei", true},
+		{"fr-FR", "limite de 64 Mo par fichier", true},
+		{"id-ID", "batas 64 MB per file", true},
+		{"in-ID", "batas 64 MB per file", true},
+		{"th-TH", "จำกัดขนาดไฟล์ละ 64 MB", true},
+		{"it-IT", "64 MB per-file limit", true},
+	}
+	for _, tc := range cases {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/e2ee/rpc", bytes.NewReader(nil))
+		req.ContentLength = MaxEncryptedRPCBytes + 1024
+		req.Header.Set(HeaderDeviceID, devID)
+		req.Header.Set("Accept-Language", tc.al)
+		rr := httptest.NewRecorder()
+		h.HandleRPC(rr, req)
+		if rr.Code != http.StatusRequestEntityTooLarge {
+			t.Fatalf("[%s] status = %d, want 413", tc.al, rr.Code)
+		}
+		var body struct {
+			Error   string `json:"error"`
+			Message string `json:"message"`
+		}
+		if err := json.Unmarshal(rr.Body.Bytes(), &body); err != nil {
+			t.Fatalf("[%s] unmarshal: %v", tc.al, err)
+		}
+		if body.Error != "payload_too_large" || !strings.Contains(body.Message, tc.wantSub) {
+			t.Errorf("[%s] got error=%q message=%q, want substring %q", tc.al, body.Error, body.Message, tc.wantSub)
+		}
+		if tc.wantNoHan && hasHan(body.Message) {
+			t.Errorf("[%s] leaked Han chars: %q", tc.al, body.Message)
+		}
 	}
 }

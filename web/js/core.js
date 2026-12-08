@@ -10,12 +10,30 @@ function isNonSessionAuth401Path(rawUrl) {
     return (
       pathname === "/api/v1/auth/pair" ||
       pathname === "/gateway/diagnostics/logs" ||
+      pathname === "/gateway/diagnostics/client-reports" ||
       /^\/gateway\/(?:plugins|mcp|oauth|marketplace|desktop|self)(?:\/|$)/.test(pathname) ||
       /^\/api\/v1\/cockpit(?:\/|$)/.test(pathname)
     );
   } catch (_) {
     return String(rawUrl || "").includes("/api/v1/auth/pair");
   }
+}
+
+function classifyDiagFileTransfer(rawUrl) {
+  try {
+    const u = new URL(rawUrl, window.location.origin);
+    const p = u.pathname || "";
+    if (p.startsWith("/api/v1/files/")) {
+      const uriParam = u.searchParams.get("uri") || "";
+      const cleanUri = uriParam.split("#")[0].split("?")[0];
+      const base = cleanUri.split(/[\\/]/).filter(Boolean).pop() || p;
+      return { tag: "File", op: p.slice("/api/v1/files/".length) || "file", label: base.slice(0, 80) };
+    }
+    if (p === "/api/v1/attachments" || p.startsWith("/api/v1/attachments/")) {
+      return { tag: "Attachment", op: "attachment", label: p.slice("/api/v1/attachments".length) || "upload" };
+    }
+  } catch (_) {}
+  return null;
 }
 
 window.fetch = async function (url, options = {}) {
@@ -25,10 +43,41 @@ window.fetch = async function (url, options = {}) {
     fetchOptions = { ...options };
     delete fetchOptions._mgySkipGlobal401;
   }
-  const response = await originalFetch(url, fetchOptions);
+  const reqUrlStr = typeof url === "string" ? url : (url && typeof url.url === "string" ? url.url : "");
+  const fileDiag = reqUrlStr ? classifyDiagFileTransfer(reqUrlStr) : null;
+  const startedAt = fileDiag ? performance.now() : 0;
+  let response;
+  try {
+    response = await originalFetch(url, fetchOptions);
+  } catch (err) {
+    if (fileDiag && err?.name !== "AbortError") {
+      const ms = Math.round(performance.now() - startedAt);
+      window.MgyDiagLogs?.record?.(
+        "ERROR",
+        fileDiag.tag,
+        `${fileDiag.op} failed file=${fileDiag.label} ms=${ms} | ${err?.message || String(err)}`
+      );
+    }
+    throw err;
+  }
+  if (fileDiag) {
+    const ms = Math.round(performance.now() - startedAt);
+    if (!response.ok) {
+      window.MgyDiagLogs?.record?.(
+        "ERROR",
+        fileDiag.tag,
+        `${fileDiag.op} HTTP ${response.status} file=${fileDiag.label} ms=${ms}`
+      );
+    } else if (ms >= 2000) {
+      window.MgyDiagLogs?.record?.(
+        "WARN",
+        fileDiag.tag,
+        `${fileDiag.op} slow file=${fileDiag.label} ms=${ms}`
+      );
+    }
+  }
 
   // Auto trigger pairing sheet if 401 Unauthorized encountered on protected session API routes
-  const reqUrlStr = typeof url === "string" ? url : (url && typeof url.url === "string" ? url.url : "");
   if (response.status === 401 && !skipGlobal401 && reqUrlStr && !isNonSessionAuth401Path(reqUrlStr)) {
     console.warn("[Auth] 401 Unauthorized received for:", reqUrlStr);
     localStorage.removeItem("agy_paired");
@@ -65,8 +114,84 @@ let pollTimer = null;
 let currentTrajectories = {};
 let availableModels = [];
 let sessionStepsCache = {};
-const MAX_SESSION_STEPS_CACHE = 30;
+const MAX_SESSION_STEPS_CACHE = 10;
 const sessionStepsLRU = [];
+
+// --- CSP-Safe On-Demand Lazy Script Loader (#11.2) ---
+// Keeps secondary modal/feature JS (~400 KB raw) off the critical boot path while
+// preserving strict script-src 'self' CSP and exact sw.js ?v=N Cache-First parity.
+const LAZY_SCRIPT_URLS = {
+  cockpit: "/js/cockpit.js?v=55",
+  phase4: "/js/phase4.js?v=9",
+  workflows: "/js/workflows.js?v=4",
+  hub_devices: "/js/shared/hub_devices.js?v=2",
+  share_card: "/js/shared/share_card.js?v=3",
+  git: "/js/git.js?v=13",
+  changes: "/js/changes.js?v=3",
+  scan: "/js/scan.js?v=3",
+  revert_sheet: "/js/shared/revert_sheet.js?v=3",
+  egg: "/js/egg.js?v=2",
+};
+
+const _lazyScriptLoaded = new Set();
+const _lazyScriptInFlight = new Map();
+const _lazyFeatureInited = new Set();
+
+function loadLazyScript(src) {
+  if (typeof src !== "string" || !src.startsWith("/") || src.startsWith("//")) {
+    return Promise.resolve(false);
+  }
+  if (_lazyScriptLoaded.has(src)) return Promise.resolve(true);
+  if (_lazyScriptInFlight.has(src)) return _lazyScriptInFlight.get(src);
+  if (typeof document === "undefined" || !document.head) return Promise.resolve(false);
+
+  // If already present as a static <script> tag (e.g. test harness), treat as loaded.
+  const basePath = src.split("?")[0];
+  if (typeof document.querySelector === "function" && document.querySelector(`script[src^="${basePath}"]`)) {
+    _lazyScriptLoaded.add(src);
+    return Promise.resolve(true);
+  }
+
+  const p = new Promise((resolve) => {
+    const s = document.createElement("script");
+    s.src = src;
+    s.async = true;
+    s.onload = () => {
+      _lazyScriptLoaded.add(src);
+      _lazyScriptInFlight.delete(src);
+      resolve(true);
+    };
+    s.onerror = () => {
+      _lazyScriptInFlight.delete(src);
+      resolve(false);
+    };
+    document.head.appendChild(s);
+  });
+  _lazyScriptInFlight.set(src, p);
+  return p;
+}
+
+async function ensureLazyFeature(key) {
+  const url = LAZY_SCRIPT_URLS[key];
+  if (!url) return false;
+  const ok = await loadLazyScript(url);
+  if (!ok) return false;
+  if (!_lazyFeatureInited.has(key)) {
+    _lazyFeatureInited.add(key);
+    try {
+      if (key === "cockpit" && typeof initQuotaModule === "function") initQuotaModule();
+      else if (key === "workflows" && typeof initWorkflowTemplates === "function") initWorkflowTemplates();
+      else if (key === "git" && typeof initGitSheet === "function") initGitSheet();
+      else if (key === "changes" && typeof initChangesSheet === "function") initChangesSheet();
+      else if (key === "scan" && typeof initPairingScan === "function") initPairingScan();
+    } catch (_) {}
+  }
+  return true;
+}
+
+window.LAZY_SCRIPT_URLS = LAZY_SCRIPT_URLS;
+window.loadLazyScript = loadLazyScript;
+window.ensureLazyFeature = ensureLazyFeature;
 
 window.getActiveCascadeId = () => activeCascadeId;
 window.getCurrentTrajectories = () => currentTrajectories;
@@ -651,11 +776,19 @@ function resolveUploadImageFilename(file, uploadBlob) {
   return rawName;
 }
 
+function revokeMediaBlobUrl(urlOrItem) {
+  const url = typeof urlOrItem === "string" ? urlOrItem : (urlOrItem && urlOrItem.previewUrl);
+  if (url && String(url).startsWith("blob:")) {
+    try { URL.revokeObjectURL(url); } catch (_) {}
+  }
+}
+
 function clearPendingMedia() {
   for (const img of pendingImages) {
-    if (img && img.previewUrl && String(img.previewUrl).startsWith("blob:")) {
-      try { URL.revokeObjectURL(img.previewUrl); } catch (_) {}
-    }
+    revokeMediaBlobUrl(img);
+  }
+  for (const att of pendingAttachments) {
+    revokeMediaBlobUrl(att);
   }
   pendingImages = [];
   pendingAttachments = [];
@@ -673,8 +806,17 @@ function restoreComposerAttachmentsFromDraft(draft, { preserveUploading = false 
     if (img.uploading && preserveUploading) continue;
     if (img.attachmentId && img.previewUrl && String(img.previewUrl).startsWith("blob:")) {
       prevBlobByAttId.set(img.attachmentId, img.previewUrl);
-    } else if (img.previewUrl && String(img.previewUrl).startsWith("blob:")) {
-      try { URL.revokeObjectURL(img.previewUrl); } catch (_) {}
+    } else {
+      revokeMediaBlobUrl(img);
+    }
+  }
+  for (const att of pendingAttachments) {
+    if (!att) continue;
+    if (att.uploading && preserveUploading) continue;
+    if (att.attachmentId && att.previewUrl && String(att.previewUrl).startsWith("blob:")) {
+      prevBlobByAttId.set(att.attachmentId, att.previewUrl);
+    } else {
+      revokeMediaBlobUrl(att);
     }
   }
 
@@ -706,6 +848,8 @@ function restoreComposerAttachmentsFromDraft(draft, { preserveUploading = false 
         uploading: false,
       });
     } else {
+      const reusedBlob = prevBlobByAttId.get(att.attachmentId) || "";
+      if (reusedBlob) usedBlobAttIds.add(att.attachmentId);
       nextAtts.push({
         id: att.attachmentId,
         attachmentId: att.attachmentId,
@@ -716,6 +860,7 @@ function restoreComposerAttachmentsFromDraft(draft, { preserveUploading = false 
         sha256: att.sha256 || "",
         gatewayPath: att.gatewayPath || "",
         kind: att.kind || "file",
+        previewUrl: reusedBlob,
         estimatedTokens: att.estimatedTokens || 0,
         uploading: false,
       });
@@ -725,7 +870,7 @@ function restoreComposerAttachmentsFromDraft(draft, { preserveUploading = false 
   // Revoke any un-reused blob URLs
   for (const [attId, blobUrl] of prevBlobByAttId.entries()) {
     if (!usedBlobAttIds.has(attId)) {
-      try { URL.revokeObjectURL(blobUrl); } catch (_) {}
+      revokeMediaBlobUrl(blobUrl);
     }
   }
 
@@ -748,7 +893,7 @@ function renderDraftConflictBanner(scopeKey) {
   const sd = conflict.serverDraft;
   const tr = typeof t === "function" ? t : (s) => s;
   const devLabel = sd.updatedByDeviceLabel || tr("其他设备");
-  const titleText = `来自 ${devLabel} 的草稿更新`;
+  const titleText = tr(`来自 ${devLabel} 的草稿更新`);
   const remoteText = String(sd.text || "").trim();
   const remoteAttCount = Array.isArray(sd.attachments) ? sd.attachments.length : 0;
   const snippetParts = [];
@@ -974,6 +1119,7 @@ function removePendingAttachment(id) {
   if (att && att.uploading) {
     cancelledTempUploadIds.add(id);
   }
+  revokeMediaBlobUrl(att);
   pendingAttachments = pendingAttachments.filter(item => item.id !== id);
   renderImagePreviews();
   const attId = att && !att.uploading ? (att.attachmentId || att.id || "") : "";
@@ -1141,7 +1287,8 @@ function handleFilesSelected(files) {
           } else {
             try { URL.revokeObjectURL(previewUrl); } catch (_) {}
           }
-          if (typeof showToast === "function") showToast(`图片上传失败: ${err.message}`, 3200);
+          const imgErrPrefix = typeof t === "function" ? t("图片上传失败") : "图片上传失败";
+          if (typeof showToast === "function") showToast(`${imgErrPrefix}: ${err.message}`, 3200);
         }
       });
       continue;
@@ -1199,6 +1346,7 @@ function handleFilesSelected(files) {
         if (!res.ok || !data.id) throw new Error(data.message || data.error || `HTTP ${res.status}`);
         if (cancelledTempUploadIds.has(tempId)) {
           cancelledTempUploadIds.delete(tempId);
+          revokeMediaBlobUrl(localPreviewUrl);
           return;
         }
         const descriptor = {
@@ -1218,6 +1366,7 @@ function handleFilesSelected(files) {
         if (sameScopeNow && idx >= 0) {
           const dupIdx = pendingAttachments.findIndex((a, j) => j !== idx && (a.attachmentId === data.id || a.id === data.id));
           if (dupIdx >= 0) {
+            revokeMediaBlobUrl(pendingAttachments[idx]?.previewUrl || localPreviewUrl);
             pendingAttachments.splice(idx, 1);
           } else {
             pendingAttachments[idx] = {
@@ -1236,6 +1385,8 @@ function handleFilesSelected(files) {
             };
           }
           renderImagePreviews();
+        } else {
+          revokeMediaBlobUrl(localPreviewUrl);
         }
         if (targetScopeKey && window.MgyDraftsSync) {
           window.MgyDraftsSync.addAttachment(targetScopeKey, descriptor, targetMeta);
@@ -1243,6 +1394,8 @@ function handleFilesSelected(files) {
       })
       .catch((err) => {
         cancelledTempUploadIds.delete(tempId);
+        const failed = pendingAttachments.find((a) => a.id === tempId);
+        revokeMediaBlobUrl(failed?.previewUrl || localPreviewUrl);
         pendingAttachments = pendingAttachments.filter((a) => a.id !== tempId);
         renderImagePreviews();
         if (typeof showToast === "function") showToast(`上传失败: ${err.message}`, 3200);
@@ -1518,19 +1671,30 @@ const GATEWAY_FEATURE = {
   VOICE_CALL: "voice_call",
 };
 
-let gatewayCompat = { version: "", checked: false, coreOk: true, unavailable: [] };
+let gatewayCompat = { version: "", checked: false, coreOk: true, unavailable: [], cloudConversations: false, cloudBackend: "" };
 let lastCompatRefreshAt = 0;
 
 function parseGatewayCompat(data) {
   const c = data && typeof data === "object" ? data.compat : null;
-  if (!c || typeof c !== "object") return { version: "", checked: false, coreOk: true, unavailable: [] };
+  const cloudConversations = Boolean(data && typeof data === "object" && data.cloud_conversations === true);
+  const cloudBackend = (data && typeof data === "object" && typeof data.cloud_backend === "string") ? data.cloud_backend : "";
+  if (!c || typeof c !== "object") {
+    return { version: "", checked: false, coreOk: true, unavailable: [], cloudConversations, cloudBackend };
+  }
   return {
     version: typeof c.version === "string" ? c.version : "",
     checked: c.checked === true,
     coreOk: c.coreOk !== false,
     unavailable: Array.isArray(c.unavailable) ? c.unavailable.filter((x) => typeof x === "string") : [],
+    cloudConversations,
+    cloudBackend,
   };
 }
+
+function isCloudConversationsAvailable() {
+  return Boolean(gatewayCompat && gatewayCompat.cloudConversations);
+}
+window.isCloudConversationsAvailable = isCloudConversationsAvailable;
 
 function isFeatureAvailable(featureId) {
   return !(gatewayCompat.checked && gatewayCompat.unavailable.includes(featureId));
@@ -1568,10 +1732,46 @@ function applyGatewayCompat() {
   }
 }
 
+let _gatewayBootstrapPromise = null;
+let _gatewayBootstrapFetchedAt = 0;
+const GATEWAY_BOOTSTRAP_TTL_MS = 15000;
+
+function fetchGatewayBootstrap(force = false) {
+  const now = Date.now();
+  if (!force && _gatewayBootstrapPromise && (now - _gatewayBootstrapFetchedAt) < GATEWAY_BOOTSTRAP_TTL_MS) {
+    return _gatewayBootstrapPromise;
+  }
+  _gatewayBootstrapFetchedAt = now;
+  const p = fetch("/gateway/bootstrap", { credentials: "same-origin" })
+    .then(async (resp) => {
+      if (!resp || !resp.ok) return null;
+      const data = await resp.json().catch(() => null);
+      if (!data || typeof data !== "object" || data.ok === false) return null;
+      return data;
+    })
+    .catch(() => null);
+  _gatewayBootstrapPromise = p;
+  p.then((data) => {
+    if (!data && _gatewayBootstrapPromise === p) {
+      _gatewayBootstrapPromise = null;
+    }
+  });
+  return p;
+}
+window.fetchGatewayBootstrap = fetchGatewayBootstrap;
+
 async function refreshGatewayCompat(force = false) {
   if (!force && lastCompatRefreshAt > 0) return;
   lastCompatRefreshAt = Date.now();
   try {
+    if (!force) {
+      const boot = await fetchGatewayBootstrap(false);
+      if (boot && boot.status && typeof boot.status === "object") {
+        gatewayCompat = parseGatewayCompat(boot.status);
+        applyGatewayCompat();
+        return;
+      }
+    }
     const resp = await fetch("/gateway/status");
     if (!resp.ok) {
       if (!gatewayCompat.checked) lastCompatRefreshAt = 0;

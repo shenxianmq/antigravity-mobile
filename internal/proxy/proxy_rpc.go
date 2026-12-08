@@ -16,7 +16,55 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"antigravity-mobile/internal/config"
 )
+
+func isTerminalRPCPath(reqPath string) bool {
+	return strings.HasSuffix(reqPath, "/ListTerminals") ||
+		strings.HasSuffix(reqPath, "/CreateTerminal") ||
+		strings.HasSuffix(reqPath, "/SendTerminalInput") ||
+		strings.HasSuffix(reqPath, "/CloseTerminal") ||
+		strings.HasSuffix(reqPath, "/StreamTerminalOutput")
+}
+
+func updatePermissionSettingsRequestsTurbo(body []byte) bool {
+	if len(bytes.TrimSpace(body)) == 0 {
+		return false
+	}
+	var payload struct {
+		Preset   string `json:"preset"`
+		Mode     string `json:"mode"`
+		Settings *struct {
+			PermissionPreset       string `json:"permissionPreset"`
+			AutoExecutionPolicy    string `json:"autoExecutionPolicy"`
+			NonWorkspaceFilePolicy string `json:"nonWorkspaceFileAccessPolicy"`
+		} `json:"settings"`
+	}
+	if err := json.Unmarshal(body, &payload); err != nil {
+		// Fail closed on non-JSON (e.g. binary protobuf) permission mutation when MGY_DISABLE_TURBO=1.
+		return true
+	}
+	if isTurboOrAutoRunMode(payload.Preset) || isTurboOrAutoRunMode(payload.Mode) {
+		return true
+	}
+	if payload.Settings != nil {
+		if isTurboOrAutoRunMode(payload.Settings.PermissionPreset) {
+			return true
+		}
+		execPol := strings.TrimSpace(payload.Settings.AutoExecutionPolicy)
+		if strings.EqualFold(execPol, "CASCADE_COMMANDS_AUTO_EXECUTION_TURBO") ||
+			strings.EqualFold(execPol, "CASCADE_COMMANDS_AUTO_EXECUTION_EAGER") {
+			return true
+		}
+		filePol := strings.TrimSpace(payload.Settings.NonWorkspaceFilePolicy)
+		if strings.EqualFold(filePol, "FILE_ACCESS_POLICY_ALLOW") ||
+			strings.EqualFold(filePol, "AGENT_SETTING_POLICY_ALLOW") {
+			return true
+		}
+	}
+	return false
+}
 
 func (p *Proxy) handleRpcProxy(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
@@ -48,6 +96,33 @@ func (p *Proxy) handleRpcProxy(w http.ResponseWriter, r *http.Request) {
 	reqPath := strings.TrimPrefix(r.URL.Path, "/api")
 	if verboseRPC {
 		slog.Info(fmt.Sprintf("[Proxy] RPC: %s %s", r.Method, reqPath))
+	}
+	if config.GetDisableTerminal() && isTerminalRPCPath(reqPath) {
+		writeJSONError(w, "terminal access disabled by host policy", http.StatusForbidden)
+		return
+	}
+	if config.GetDisableRemoteUpdate() && strings.HasSuffix(reqPath, "/ApplyUpdate") {
+		writeJSONError(w, "remote update disabled by host policy", http.StatusForbidden)
+		return
+	}
+	if strings.HasSuffix(reqPath, "/UpdatePermissionSettings") && r.Method == http.MethodPost {
+		if config.GetDisableTurbo() {
+			rawBody, cleanup, err := readBodyToPool(r.Body, 64*1024)
+			if err != nil {
+				writeJSONError(w, "failed to read request body", http.StatusBadRequest)
+				return
+			}
+			blocked := updatePermissionSettingsRequestsTurbo(rawBody)
+			bodyCopy := append([]byte(nil), rawBody...)
+			cleanup()
+			if blocked {
+				writeJSONError(w, "turbo mode disabled by host policy", http.StatusForbidden)
+				return
+			}
+			r.Body = io.NopCloser(bytes.NewReader(bodyCopy))
+			r.ContentLength = int64(len(bodyCopy))
+		}
+		p.noteUserPermissionMutation()
 	}
 	if strings.HasSuffix(reqPath, "/SearchConversations") && r.Method == http.MethodPost {
 		p.handleSearchConversations(w, r, rp, reqPath)
@@ -118,9 +193,31 @@ func (p *Proxy) handleRpcProxy(w http.ResponseWriter, r *http.Request) {
 	rp.ServeHTTP(w, fwdReq)
 }
 
-// handleGetCascadeNuxes proxies GetCascadeNuxes with a 60s gateway-level cache.
+// copyHeadersCloned copies header entries into dst with freshly allocated []string slices
+// so downstream middleware (e.g. GzipHandler adding Vary) can never race on cached http.Header slices.
+func copyHeadersCloned(dst, src http.Header) {
+	for k, v := range src {
+		dst[k] = append([]string(nil), v...)
+	}
+}
+
+func cloneCachedRPCRequest(r *http.Request, reqPath string, reqBody []byte) (*http.Request, context.CancelFunc) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 15*time.Second)
+	fwdReq := r.Clone(ctx)
+	fwdReq.URL.Path = reqPath
+	if len(reqBody) > 0 {
+		fwdReq.Body = io.NopCloser(bytes.NewReader(reqBody))
+		fwdReq.ContentLength = int64(len(reqBody))
+	} else {
+		fwdReq.Body = http.NoBody
+		fwdReq.ContentLength = 0
+	}
+	return fwdReq, cancel
+}
+
+// handleGetCascadeNuxes proxies GetCascadeNuxes with a 60s gateway-level cache + singleflight.
 // The upstream language_server takes 300-900ms to respond; NUX data is nearly static
-// and caching it eliminates the stall on every desktop workbench initialization.
+// and caching + coalescing eliminates thundering herds on desktop workbench initialization.
 func (p *Proxy) handleGetCascadeNuxes(w http.ResponseWriter, r *http.Request, rp http.Handler, reqPath string) {
 	// Fast path: return cached response if still fresh
 	p.nuxCacheMu.RLock()
@@ -130,39 +227,64 @@ func (p *Proxy) handleGetCascadeNuxes(w http.ResponseWriter, r *http.Request, rp
 	p.nuxCacheMu.RUnlock()
 
 	if len(body) > 0 && time.Since(cachedAt) < nuxCacheTTL {
-		for k, v := range headers {
-			w.Header()[k] = v
-		}
+		copyHeadersCloned(w.Header(), headers)
 		w.Header().Set("X-Gateway-Cache", "HIT")
 		w.WriteHeader(http.StatusOK)
-		w.Write(body)
+		_, _ = w.Write(body)
 		return
 	}
 
-	// Slow path: fetch from upstream and cache the result
-	rec := newBufferedResponseWriter()
-	defer rec.release()
+	var reqBody []byte
+	if r.Body != nil {
+		reqBody, _ = io.ReadAll(io.LimitReader(r.Body, 64*1024))
+	}
 
-	fwdReq := r.Clone(r.Context())
-	fwdReq.URL.Path = reqPath
-	rp.ServeHTTP(rec, fwdReq)
+	flightKey := reqPath
+	res, err := p.nuxFlights.doCtx(r.Context(), flightKey, func() (cachedRPCResponse, error) {
+		p.nuxCacheMu.RLock()
+		curBody := p.nuxCacheBody
+		curHeaders := p.nuxCacheHeaders
+		curAt := p.nuxCachedAt
+		genBefore := p.nuxCacheGen
+		p.nuxCacheMu.RUnlock()
+		if len(curBody) > 0 && time.Since(curAt) < nuxCacheTTL {
+			return cachedRPCResponse{statusCode: http.StatusOK, body: curBody, headers: curHeaders}, nil
+		}
 
-	if rec.statusCode == http.StatusOK && rec.body.Len() > 0 {
+		rec := newBufferedResponseWriter()
+		defer rec.release()
+
+		fwdReq, cancel := cloneCachedRPCRequest(r, reqPath, reqBody)
+		defer cancel()
+		rp.ServeHTTP(rec, fwdReq)
+
 		respBytes := make([]byte, rec.body.Len())
 		copy(respBytes, rec.body.Bytes())
 		savedHeaders := rec.header.Clone()
 
-		p.nuxCacheMu.Lock()
-		p.nuxCacheBody = respBytes
-		p.nuxCacheHeaders = savedHeaders
-		p.nuxCachedAt = time.Now()
-		p.nuxCacheMu.Unlock()
-
-		for k, v := range rec.header {
-			w.Header()[k] = v
+		if rec.statusCode == http.StatusOK && len(respBytes) > 0 {
+			p.nuxCacheMu.Lock()
+			if p.nuxCacheGen == genBefore {
+				p.nuxCacheBody = respBytes
+				p.nuxCacheHeaders = savedHeaders
+				p.nuxCachedAt = time.Now()
+			}
+			p.nuxCacheMu.Unlock()
 		}
-		w.WriteHeader(rec.statusCode)
-		w.Write(respBytes)
+		return cachedRPCResponse{
+			statusCode: rec.statusCode,
+			body:       respBytes,
+			headers:    savedHeaders,
+		}, nil
+	})
+	if err != nil {
+		return
+	}
+
+	if res.statusCode == http.StatusOK && len(res.body) > 0 {
+		copyHeadersCloned(w.Header(), res.headers)
+		w.WriteHeader(res.statusCode)
+		_, _ = w.Write(res.body)
 		return
 	}
 
@@ -173,26 +295,25 @@ func (p *Proxy) handleGetCascadeNuxes(w http.ResponseWriter, r *http.Request, rp
 	p.nuxCacheMu.RUnlock()
 
 	if len(staleBody) > 0 {
-		for k, v := range staleHeaders {
-			w.Header()[k] = v
-		}
+		copyHeadersCloned(w.Header(), staleHeaders)
 		w.Header().Set("X-Gateway-Cache", "STALE")
 		w.WriteHeader(http.StatusOK)
-		w.Write(staleBody)
+		_, _ = w.Write(staleBody)
 		return
 	}
 
 	// No cache at all — pass through whatever upstream returned
-	for k, v := range rec.header {
-		w.Header()[k] = v
+	copyHeadersCloned(w.Header(), res.headers)
+	if res.statusCode == 0 {
+		res.statusCode = http.StatusBadGateway
 	}
-	w.WriteHeader(rec.statusCode)
-	w.Write(rec.body.Bytes())
+	w.WriteHeader(res.statusCode)
+	_, _ = w.Write(res.body)
 }
 
-// handleGetAuthStatus proxies GetAuthStatus with a 60s gateway-level cache.
+// handleGetAuthStatus proxies GetAuthStatus with a 60s gateway-level cache + singleflight.
 // Upstream language_server makes a slow outbound call to Google Auth servers on every call,
-// taking 3.5s - 6.5s. Caching it eliminates the huge initial workbench freeze.
+// taking 3.5s - 6.5s. Caching + coalescing eliminates both the freeze and concurrent stampedes.
 func (p *Proxy) handleGetAuthStatus(w http.ResponseWriter, r *http.Request, rp http.Handler, reqPath string) {
 	// Fast path: return cached response if still fresh
 	p.authStatusCacheMu.RLock()
@@ -202,39 +323,64 @@ func (p *Proxy) handleGetAuthStatus(w http.ResponseWriter, r *http.Request, rp h
 	p.authStatusCacheMu.RUnlock()
 
 	if len(body) > 0 && time.Since(cachedAt) < authStatusCacheTTL {
-		for k, v := range headers {
-			w.Header()[k] = v
-		}
+		copyHeadersCloned(w.Header(), headers)
 		w.Header().Set("X-Gateway-Cache", "HIT")
 		w.WriteHeader(http.StatusOK)
-		w.Write(body)
+		_, _ = w.Write(body)
 		return
 	}
 
-	// Slow path: fetch from upstream and cache the result
-	rec := newBufferedResponseWriter()
-	defer rec.release()
+	var reqBody []byte
+	if r.Body != nil {
+		reqBody, _ = io.ReadAll(io.LimitReader(r.Body, 64*1024))
+	}
 
-	fwdReq := r.Clone(r.Context())
-	fwdReq.URL.Path = reqPath
-	rp.ServeHTTP(rec, fwdReq)
+	flightKey := reqPath
+	res, err := p.authStatusFlights.doCtx(r.Context(), flightKey, func() (cachedRPCResponse, error) {
+		p.authStatusCacheMu.RLock()
+		curBody := p.authStatusCacheBody
+		curHeaders := p.authStatusCacheHeaders
+		curAt := p.authStatusCachedAt
+		genBefore := p.authStatusCacheGen
+		p.authStatusCacheMu.RUnlock()
+		if len(curBody) > 0 && time.Since(curAt) < authStatusCacheTTL {
+			return cachedRPCResponse{statusCode: http.StatusOK, body: curBody, headers: curHeaders}, nil
+		}
 
-	if rec.statusCode == http.StatusOK && rec.body.Len() > 0 {
+		rec := newBufferedResponseWriter()
+		defer rec.release()
+
+		fwdReq, cancel := cloneCachedRPCRequest(r, reqPath, reqBody)
+		defer cancel()
+		rp.ServeHTTP(rec, fwdReq)
+
 		respBytes := make([]byte, rec.body.Len())
 		copy(respBytes, rec.body.Bytes())
 		savedHeaders := rec.header.Clone()
 
-		p.authStatusCacheMu.Lock()
-		p.authStatusCacheBody = respBytes
-		p.authStatusCacheHeaders = savedHeaders
-		p.authStatusCachedAt = time.Now()
-		p.authStatusCacheMu.Unlock()
-
-		for k, v := range rec.header {
-			w.Header()[k] = v
+		if rec.statusCode == http.StatusOK && len(respBytes) > 0 {
+			p.authStatusCacheMu.Lock()
+			if p.authStatusCacheGen == genBefore {
+				p.authStatusCacheBody = respBytes
+				p.authStatusCacheHeaders = savedHeaders
+				p.authStatusCachedAt = time.Now()
+			}
+			p.authStatusCacheMu.Unlock()
 		}
-		w.WriteHeader(rec.statusCode)
-		w.Write(respBytes)
+		return cachedRPCResponse{
+			statusCode: rec.statusCode,
+			body:       respBytes,
+			headers:    savedHeaders,
+		}, nil
+	})
+	if err != nil {
+		return
+	}
+
+	if res.statusCode == http.StatusOK && len(res.body) > 0 {
+		copyHeadersCloned(w.Header(), res.headers)
+		w.WriteHeader(res.statusCode)
+		_, _ = w.Write(res.body)
 		return
 	}
 
@@ -245,20 +391,19 @@ func (p *Proxy) handleGetAuthStatus(w http.ResponseWriter, r *http.Request, rp h
 	p.authStatusCacheMu.RUnlock()
 
 	if len(staleBody) > 0 {
-		for k, v := range staleHeaders {
-			w.Header()[k] = v
-		}
+		copyHeadersCloned(w.Header(), staleHeaders)
 		w.Header().Set("X-Gateway-Cache", "STALE")
 		w.WriteHeader(http.StatusOK)
-		w.Write(staleBody)
+		_, _ = w.Write(staleBody)
 		return
 	}
 
-	for k, v := range rec.header {
-		w.Header()[k] = v
+	copyHeadersCloned(w.Header(), res.headers)
+	if res.statusCode == 0 {
+		res.statusCode = http.StatusBadGateway
 	}
-	w.WriteHeader(rec.statusCode)
-	w.Write(rec.body.Bytes())
+	w.WriteHeader(res.statusCode)
+	_, _ = w.Write(res.body)
 }
 
 // handleGetCascadeTrajectoryRPC intercepts the standard Connect-RPC GetCascadeTrajectory
@@ -338,25 +483,36 @@ func (p *Proxy) handleGetCascadeTrajectoryRPC(w http.ResponseWriter, r *http.Req
 	defaultTrajCache.trajCacheMu.RUnlock()
 
 	if len(respBytes) == 0 {
-		// Large trajectories (> maxRawTrajectoryCacheBytes) do not retain rawJSON in memory.
-		// Forward directly to upstream when activeProxy is available so desktop clients preserve
-		// 100% of unknown proto fields without re-marshaling tens of megabytes in Go.
-		p.mu.RLock()
-		rp := p.activeProxy
-		p.mu.RUnlock()
-		if rp != nil {
-			fwdReq := r.Clone(r.Context())
-			fwdReq.URL.Path = "/exa.language_server_pb.LanguageServerService/GetCascadeTrajectory"
-			fwdReq.Body = io.NopCloser(bytes.NewReader(bodyBytes))
-			fwdReq.ContentLength = int64(len(bodyBytes))
-			rp.ServeHTTP(w, fwdReq)
-			return
-		}
-		var encErr error
-		respBytes, encErr = json.Marshal(rawResp)
-		if encErr != nil {
-			writeJSONError(w, "Failed to encode trajectory response", http.StatusInternalServerError)
-			return
+		// Cloud conversations do not implement upstream GetCascadeTrajectory (501), so encode
+		// the synthesized response directly instead of forwarding raw to upstream.
+		if p.IsCloudCascade(cascadeID) {
+			var encErr error
+			respBytes, encErr = json.Marshal(rawResp)
+			if encErr != nil {
+				writeJSONError(w, "Failed to encode trajectory response", http.StatusInternalServerError)
+				return
+			}
+		} else {
+			// Large trajectories (> maxRawTrajectoryCacheBytes) do not retain rawJSON in memory.
+			// Forward directly to upstream when activeProxy is available so desktop clients preserve
+			// 100% of unknown proto fields without re-marshaling tens of megabytes in Go.
+			p.mu.RLock()
+			rp := p.activeProxy
+			p.mu.RUnlock()
+			if rp != nil {
+				fwdReq := r.Clone(r.Context())
+				fwdReq.URL.Path = "/exa.language_server_pb.LanguageServerService/GetCascadeTrajectory"
+				fwdReq.Body = io.NopCloser(bytes.NewReader(bodyBytes))
+				fwdReq.ContentLength = int64(len(bodyBytes))
+				rp.ServeHTTP(w, fwdReq)
+				return
+			}
+			var encErr error
+			respBytes, encErr = json.Marshal(rawResp)
+			if encErr != nil {
+				writeJSONError(w, "Failed to encode trajectory response", http.StatusInternalServerError)
+				return
+			}
 		}
 	}
 
@@ -551,9 +707,10 @@ func writeJSONError(w http.ResponseWriter, msg string, status int) {
 func (p *Proxy) handleGetAllCascadeTrajectories(w http.ResponseWriter, r *http.Request, port int, token string) {
 	// 1. Ensure historical trajectories on disk are loaded into upstream memory asynchronously
 	if port > 0 && !HasSyncedHistoricalTrajectories(port) {
-		go func(prt int, tok string) {
+		prt, tok := port, token
+		safeGo("rpc.syncHistoricalTrajectories", func() {
 			_ = p.SyncHistoricalTrajectories(prt, tok)
-		}(port, token)
+		})
 	}
 
 	bodyBytes, cleanup, _ := readBodyToPool(r.Body, 5*1024*1024)
@@ -567,6 +724,9 @@ func (p *Proxy) handleGetAllCascadeTrajectories(w http.ResponseWriter, r *http.R
 	isApiClient := strings.HasPrefix(r.URL.Path, "/api/")
 	isWidgetLite := r.Header.Get("X-Widget-Lite") == "1"
 	excludeArchived := isApiClient && !isWidgetLite && (r.Header.Get("X-Exclude-Archived") == "1" || r.URL.Query().Get("excludeArchived") == "1" || r.URL.Query().Get("includeArchived") == "0")
+	reqLangHint := extractRequestLangHint(r)
+	reqTitleLang, _, _ := p.resolveLiveSummaryTitleTargetLang(reqLangHint)
+	defaultDeltaTitleLang, _, _ := p.resolveLiveSummaryTitleTargetLang("")
 	variant := "desktop"
 	if isWidgetLite {
 		variant = "widget"
@@ -575,19 +735,23 @@ func (p *Proxy) handleGetAllCascadeTrajectories(w http.ResponseWriter, r *http.R
 	} else if isApiClient {
 		variant = "api"
 	}
+	cacheVariant := variant
+	if reqTitleLang != "" {
+		cacheVariant = variant + "|tl:" + reqTitleLang
+	}
 	ifNoneMatch := r.Header.Get("If-None-Match")
 
 	var (
-		rawMap       map[string]json.RawMessage
 		rawEntries   map[string]json.RawMessage
-		rawIdx       *allTrajectoriesParsed
+		extraRawMap  map[string]json.RawMessage
+		parsedIdx    *allTrajectoriesParsed
 		cacheKey     enrichedListCacheKey
 		canUseCache  bool
 		usedFallback bool
 	)
 	if trimmed := bytes.TrimSpace(bodyBytes); len(trimmed) == 0 || string(trimmed) == "{}" {
-		// Unfiltered list: reuse shared in-memory per-ID map directly without marshaling
-		// a multi-MB combined envelope only to immediately unmarshal it again.
+		// Unfiltered list: share one upstream call with the Watcher and other clients
+		// and read per-ID raw entries directly without marshaling/unmarshaling a combined envelope.
 		maxAge := allTrajectoriesTTL
 		if p.IsReactiveSummariesLive() {
 			maxAge = 10 * time.Second
@@ -599,8 +763,12 @@ func (p *Proxy) handleGetAllCascadeTrajectories(w http.ResponseWriter, r *http.R
 		if err != nil {
 			// Zero-RPC Fallback to Antigravity 2.26 local SQLite store
 			if localSummaries, lerr := FetchLocalConversationSummaries(listCtx); lerr == nil && len(localSummaries) > 0 {
-				localRaw, _ := json.Marshal(map[string]interface{}{"trajectorySummaries": localSummaries})
-				_ = json.Unmarshal(localRaw, &rawMap)
+				rawEntries = make(map[string]json.RawMessage, len(localSummaries))
+				for id, item := range localSummaries {
+					if b, merr := json.Marshal(item); merr == nil {
+						rawEntries[id] = b
+					}
+				}
 				w.Header().Set("X-Gateway-Fallback", "sqlite")
 				usedFallback = true
 			} else {
@@ -610,7 +778,7 @@ func (p *Proxy) handleGetAllCascadeTrajectories(w http.ResponseWriter, r *http.R
 		} else {
 			if rawSig, okSig := idx.computeListSignature(); okSig {
 				cacheKey = enrichedListCacheKey{
-					variant:         variant,
+					variant:         cacheVariant,
 					port:            port,
 					token:           token,
 					rawListSig:      rawSig,
@@ -637,10 +805,10 @@ func (p *Proxy) handleGetAllCascadeTrajectories(w http.ResponseWriter, r *http.R
 				}
 			}
 			rawEntries = entries
-			rawIdx = idx
-			rawMap = make(map[string]json.RawMessage, 2)
+			parsedIdx = idx
 		}
 	} else {
+		var rawMap map[string]json.RawMessage
 		url := fmt.Sprintf("https://127.0.0.1:%d/exa.language_server_pb.LanguageServerService/GetAllCascadeTrajectories", port)
 		req, err := http.NewRequestWithContext(listCtx, http.MethodPost, url, bytes.NewReader(bodyBytes))
 		if err != nil {
@@ -656,8 +824,12 @@ func (p *Proxy) handleGetAllCascadeTrajectories(w http.ResponseWriter, r *http.R
 		resp, err := p.mediumClient.Do(req)
 		if err != nil {
 			if localSummaries, lerr := FetchLocalConversationSummaries(listCtx); lerr == nil && len(localSummaries) > 0 {
-				localRaw, _ := json.Marshal(map[string]interface{}{"trajectorySummaries": localSummaries})
-				_ = json.Unmarshal(localRaw, &rawMap)
+				rawEntries = make(map[string]json.RawMessage, len(localSummaries))
+				for id, item := range localSummaries {
+					if b, merr := json.Marshal(item); merr == nil {
+						rawEntries[id] = b
+					}
+				}
 				w.Header().Set("X-Gateway-Fallback", "sqlite")
 				usedFallback = true
 			} else {
@@ -667,9 +839,7 @@ func (p *Proxy) handleGetAllCascadeTrajectories(w http.ResponseWriter, r *http.R
 		} else {
 			defer resp.Body.Close()
 			if resp.StatusCode != http.StatusOK {
-				for k, v := range resp.Header {
-					w.Header()[k] = v
-				}
+				copyHeadersCloned(w.Header(), resp.Header)
 				w.WriteHeader(resp.StatusCode)
 				io.Copy(w, resp.Body)
 				return
@@ -678,20 +848,37 @@ func (p *Proxy) handleGetAllCascadeTrajectories(w http.ResponseWriter, r *http.R
 				http.Error(w, err.Error(), http.StatusInternalServerError)
 				return
 			}
+			if summariesRaw, ok := rawMap["trajectorySummaries"]; ok {
+				if err := json.Unmarshal(summariesRaw, &rawEntries); err != nil {
+					respBytes, merr := json.Marshal(rawMap)
+					if merr != nil {
+						http.Error(w, merr.Error(), http.StatusInternalServerError)
+						return
+					}
+					w.Header().Set("Content-Type", "application/json")
+					w.Header().Set("Content-Length", strconv.Itoa(len(respBytes)))
+					w.WriteHeader(http.StatusOK)
+					w.Write(respBytes)
+					return
+				}
+				delete(rawMap, "trajectorySummaries")
+				extraRawMap = rawMap
+			} else {
+				respBytes, merr := json.Marshal(rawMap)
+				if merr != nil {
+					http.Error(w, merr.Error(), http.StatusInternalServerError)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.Header().Set("Content-Length", strconv.Itoa(len(respBytes)))
+				w.WriteHeader(http.StatusOK)
+				w.Write(respBytes)
+				return
+			}
 		}
 	}
 
-	var (
-		respBytes     []byte
-		perID         map[string]json.RawMessage
-		archivedCount int
-		err           error
-	)
-	if rawEntries != nil {
-		respBytes, perID, archivedCount, err = p.enrichTrajectoryEntries(listCtx, rawEntries, rawIdx, rawMap, port, token, isApiClient, isWidgetLite, excludeArchived, true, true)
-	} else {
-		respBytes, perID, archivedCount, err = p.enrichRawTrajectoriesMap(listCtx, rawMap, port, token, isApiClient, isWidgetLite, excludeArchived, true)
-	}
+	respBytes, perID, _, archivedCount, err := p.enrichRawTrajectoriesEntries(listCtx, rawEntries, extraRawMap, parsedIdx, port, token, isApiClient, isWidgetLite, excludeArchived, true, reqLangHint, false)
 	if err != nil {
 		slog.Warn("[Proxy] GetAllCascadeTrajectories: failed to encode response", "err", err)
 		http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -703,7 +890,7 @@ func (p *Proxy) handleGetAllCascadeTrajectories(w http.ResponseWriter, r *http.R
 		// Refresh enrichmentVer in case fast-path inline probe updated SummaryEnrichmentStore.
 		cacheKey.enrichmentVer = defaultSummaryEnrichment.Version()
 		p.enrichedList.put(cacheKey, respBytes, etag, archivedCount)
-		if isApiClient && !isWidgetLite && perID != nil {
+		if isApiClient && !isWidgetLite && perID != nil && reqTitleLang == defaultDeltaTitleLang {
 			if excludeArchived {
 				p.enrichedList.seedActiveDeltaBaseline(p.events.currentRev(), perID, archivedCount)
 			} else {
@@ -726,6 +913,62 @@ func (p *Proxy) handleGetAllCascadeTrajectories(w http.ResponseWriter, r *http.R
 	w.Write(respBytes)
 }
 
+func hashSummaryEnrichmentEntry(h *fnv64, e SummaryEnrichment, ok bool) {
+	if !ok {
+		h.u8(0)
+		return
+	}
+	h.u8(1)
+	h.i64(e.UpdatedAtUnix)
+	h.num(e.StepCount)
+	h.str(e.RawStatus)
+	h.str(e.DerivedStatus)
+	h.flag(e.HasError)
+	h.str(e.ErrorMessage)
+	h.flag(e.NeedsInput)
+	h.str(e.ActionKind)
+	h.flag(e.CanProceed)
+	h.flag(e.HasPendingInteract)
+	h.num(e.RunningTaskCount)
+	h.flag(e.HasRunningTasks)
+	h.flag(e.HasRunningSubagents)
+	h.str(e.FallbackTitle)
+	if e.BranchOrigin != nil {
+		h.u8(1)
+		h.str(e.BranchOrigin.ParentCascadeID)
+		h.str(e.BranchOrigin.ParentTitle)
+		h.num(e.BranchOrigin.ForkStepIndex)
+		h.flag(e.BranchOrigin.IsSideQuestion)
+	} else {
+		h.u8(0)
+	}
+}
+
+func extractSummaryWorkspaceURIsFast(s map[string]interface{}) []string {
+	var wsURIs []string
+	if meta, _ := s["trajectoryMetadata"].(map[string]interface{}); meta != nil {
+		if uris, ok := meta["workspaceUris"].([]interface{}); ok {
+			for _, u := range uris {
+				if us, ok := u.(string); ok && us != "" {
+					wsURIs = append(wsURIs, us)
+				}
+			}
+		}
+	}
+	if len(wsURIs) == 0 {
+		if wss, ok := s["workspaces"].([]interface{}); ok {
+			for _, w := range wss {
+				if wm, ok := w.(map[string]interface{}); ok {
+					if uri, ok := wm["workspaceFolderAbsoluteUri"].(string); ok && uri != "" {
+						wsURIs = append(wsURIs, uri)
+					}
+				}
+			}
+		}
+	}
+	return wsURIs
+}
+
 func (p *Proxy) enrichRawTrajectoriesMap(
 	listCtx context.Context,
 	rawMap map[string]json.RawMessage,
@@ -735,160 +978,176 @@ func (p *Proxy) enrichRawTrajectoriesMap(
 	isWidgetLite bool,
 	excludeArchived bool,
 	allowFastPathWait bool,
+	langHint string,
 ) ([]byte, map[string]json.RawMessage, int, error) {
 	summariesRaw, ok := rawMap["trajectorySummaries"]
 	if !ok {
 		respBytes, err := json.Marshal(rawMap)
 		return respBytes, nil, 0, err
 	}
-
-	var summaries map[string]map[string]interface{}
-	if err := json.Unmarshal(summariesRaw, &summaries); err != nil {
+	var rawEntries map[string]json.RawMessage
+	if err := json.Unmarshal(summariesRaw, &rawEntries); err != nil {
 		respBytes, merr := json.Marshal(rawMap)
 		return respBytes, nil, 0, merr
 	}
-	return p.enrichDecodedSummariesMap(listCtx, summaries, rawMap, port, token, isApiClient, isWidgetLite, excludeArchived, allowFastPathWait, true, 0)
-}
-
-// enrichTrajectoryEntries enriches a per-ID raw summary map directly from p.allTrajectories.entries.
-// When excludeArchived is true and idx is available, already-archived non-subagent root sessions are
-// counted and skipped BEFORE json.Unmarshal, eliminating >90% of JSON decoding work on large histories.
-func (p *Proxy) enrichTrajectoryEntries(
-	listCtx context.Context,
-	entries map[string]json.RawMessage,
-	idx *allTrajectoriesParsed,
-	rawMap map[string]json.RawMessage,
-	port int,
-	token string,
-	isApiClient bool,
-	isWidgetLite bool,
-	excludeArchived bool,
-	allowFastPathWait bool,
-	needRespBytes bool,
-) ([]byte, map[string]json.RawMessage, int, error) {
-	if rawMap == nil {
-		rawMap = make(map[string]json.RawMessage, 2)
+	var extra map[string]json.RawMessage
+	if len(rawMap) > 1 {
+		extra = make(map[string]json.RawMessage, len(rawMap)-1)
+		for k, v := range rawMap {
+			if k != "trajectorySummaries" {
+				extra[k] = v
+			}
+		}
 	}
-	var (
-		diskConvIDs   map[string]struct{}
-		hasDiskConvs  bool
-		matchedOnDisk bool
-		agDir         string
-		now           time.Time
+	respBytes, perID, _, archivedCount, err := p.enrichRawTrajectoriesEntries(
+		listCtx, rawEntries, extra, nil, port, token, isApiClient, isWidgetLite, excludeArchived, allowFastPathWait, langHint, false,
 	)
-	if excludeArchived && idx != nil && len(idx.metaByID) > 0 {
-		if convDir := resolveAntigravitySubPath("conversations"); convDir != "" {
-			if ids, ok := loadCachedDiskConvIDs(convDir); ok {
-				diskConvIDs = ids
-				hasDiskConvs = true
-				agDir = filepath.Dir(convDir)
-				now = time.Now()
-				for id := range entries {
-					if _, ok := diskConvIDs[id]; ok {
-						matchedOnDisk = true
-						break
-					}
-				}
-			}
-		}
-	}
-
-	summaries := make(map[string]map[string]interface{}, len(entries))
-	skippedArchived := 0
-	for id, raw := range entries {
-		if IsDeletedCascade(id) {
-			continue
-		}
-		if excludeArchived && idx != nil {
-			if meta, ok := idx.metaByID[id]; ok && meta.Archived && !meta.IsSubagent && !meta.IsSideQuestion && !meta.HasSideQuestions && !defaultBtwTracker.isSideQuestion(id) {
-				if hasDiskConvs && isDeletedZombieSummaryEntry(id, meta.Status, meta.StepCount, meta.LastModifiedTime, meta.CreatedTime, diskConvIDs, matchedOnDisk, agDir, now) {
-					continue
-				}
-				skippedArchived++
-				continue
-			}
-		}
-		var m map[string]interface{}
-		if err := json.Unmarshal(raw, &m); err != nil || m == nil {
-			continue
-		}
-		summaries[id] = m
-	}
-
-	return p.enrichDecodedSummariesMap(listCtx, summaries, rawMap, port, token, isApiClient, isWidgetLite, excludeArchived, allowFastPathWait, needRespBytes, skippedArchived)
+	return respBytes, perID, archivedCount, err
 }
 
-func (p *Proxy) enrichDecodedSummariesMap(
+func (p *Proxy) enrichRawTrajectoriesEntries(
 	listCtx context.Context,
-	summaries map[string]map[string]interface{},
-	rawMap map[string]json.RawMessage,
+	rawEntries map[string]json.RawMessage,
+	extraRawMap map[string]json.RawMessage,
+	idx *allTrajectoriesParsed,
 	port int,
 	token string,
 	isApiClient bool,
 	isWidgetLite bool,
 	excludeArchived bool,
 	allowFastPathWait bool,
-	needRespBytes bool,
-	preSkippedArchived int,
-) ([]byte, map[string]json.RawMessage, int, error) {
+	langHint string,
+	wantActiveSplit bool,
+) ([]byte, map[string]json.RawMessage, map[string]json.RawMessage, int, error) {
+	var sigByID map[string]uint64
+	if idx != nil {
+		sigByID = idx.sigByID
+	}
+	parsedEntries := decodeRawSummariesCached(rawEntries, sigByID)
 
-	// Enrich hierarchy metadata (parent-child relationship) with zero-subprocess memory cache + sqlite3 fast path
-	EnrichSummariesHierarchy(listCtx, summaries)
+	// Resolve hierarchy metadata from SQLite/cache without cloning all 500+ raw maps unnecessarily:
+	// first build a lightweight map only for IDs lacking parentConversationId so EnrichSummariesHierarchy
+	// can populate hierarchyCache (gated by Phase 1 sqliteDBStamp + singleflight).
+	hierarchyByID := make(map[string]hierarchyMeta)
+	needHierarchy := make(map[string]map[string]interface{})
+	hierarchyMu.RLock()
+	for id, cs := range parsedEntries {
+		if cs.parentID != "" {
+			continue
+		}
+		if h, ok := hierarchyCache[id]; ok {
+			if h.parentID != "" || h.depth > 0 {
+				hierarchyByID[id] = h
+			}
+			if cs.status == "CASCADE_RUN_STATUS_RUNNING" {
+				needHierarchy[id] = shallowCopySummaryMap(cs.data)
+			}
+		} else {
+			needHierarchy[id] = shallowCopySummaryMap(cs.data)
+		}
+	}
+	hierarchyMu.RUnlock()
+	if len(needHierarchy) > 0 {
+		EnrichSummariesHierarchy(listCtx, needHierarchy)
+		for id, m := range needHierarchy {
+			pid := extractSummaryParentID(m)
+			depth := summaryStepCount(m["nestingDepth"])
+			if pid != "" || depth > 0 {
+				hierarchyByID[id] = hierarchyMeta{parentID: pid, depth: depth}
+			}
+		}
+	}
 
-	// Filter out half-deleted in-memory zombies (e.g. desktop DeleteCascadeTrajectory failed
-	// on "unlinkat brain/<id>: directory not empty" after already removing conversations/<id>.db).
-	filterDeletedZombieSummaries(summaries)
+	// Build zombie-filtered ID set without mutating shared cached raw maps.
+	zombieCheck := make(map[string]map[string]interface{}, len(parsedEntries))
+	for id, cs := range parsedEntries {
+		zombieCheck[id] = cs.data
+	}
+	filterDeletedZombieSummaries(zombieCheck)
 
-	// Snapshot raw upstream statuses, modification times, and subagent lineage before filtering
-	// so multi-level subagent chains and swarm members propagate accurately up to their visible
-	// root conversation, while Step 1 cache freshness checks still compare against raw values.
-	rawStatuses := make(map[string]string, len(summaries))
-	rawTerminationReasons := make(map[string]string, len(summaries))
-	rawModTimes := make(map[string]time.Time, len(summaries))
+	rawStatuses := make(map[string]string, len(zombieCheck))
+	rawTerminationReasons := make(map[string]string, len(zombieCheck))
+	rawModTimes := make(map[string]time.Time, len(zombieCheck))
 	subagentIDs := make(map[string]bool)
 	subagentParents := make(map[string]string)
 	subagentRoots := make(map[string]string)
-	for id, s := range summaries {
-		if s == nil {
+	sideParentByID := make(map[string]string)
+	sideTitleByID := make(map[string]string)
+	sideForkStepByID := make(map[string]int)
+
+	for id := range zombieCheck {
+		cs := parsedEntries[id]
+		if cs == nil {
 			continue
 		}
-		if st, ok := s["status"].(string); ok {
-			rawStatuses[id] = st
+		if cs.status != "" {
+			rawStatuses[id] = cs.status
 		}
-		if reason, ok := s["latestExecutorTerminationReason"].(string); ok {
-			rawTerminationReasons[id] = reason
+		if cs.terminationReason != "" {
+			rawTerminationReasons[id] = cs.terminationReason
 		}
-		if modStr, ok := s["lastModifiedTime"].(string); ok && modStr != "" {
-			if t, err := parseTime(modStr); err == nil {
-				rawModTimes[id] = t
-			}
+		if !cs.modTime.IsZero() {
+			rawModTimes[id] = cs.modTime
 		}
-		if isSubagentTrajectoryMap(s, id) {
+		hMeta := hierarchyByID[id]
+		isSub := cs.isSubagent || hMeta.parentID != "" || hMeta.depth > 0
+		if isSub {
 			subagentIDs[id] = true
-			if pid := extractSummaryParentID(s); pid != "" {
+			pid := cs.parentID
+			if pid == "" {
+				pid = hMeta.parentID
+			}
+			if pid != "" {
 				subagentParents[id] = pid
 				registerSubagentLink(pid, id)
 			}
-			if st, _ := s["status"].(string); st != "" {
-				noteSubagentRunStatus(id, st)
+			if cs.status != "" {
+				noteSubagentRunStatus(id, cs.status)
 			}
-			if rid := extractSummaryRootID(s); rid != "" {
-				subagentRoots[id] = rid
+			if cs.rootID != "" {
+				subagentRoots[id] = cs.rootID
+			}
+		}
+		if !IsDeletedCascade(id) {
+			if !cs.archived {
+				rawPreset := cs.permissionPreset
+				if rawPreset == "" {
+					rawPreset = readAnnotationPermissionPreset(id)
+				}
+				ObserveUpstreamCascadePermissionPreset(id, rawPreset)
+			}
+			for _, sid := range cs.sideChildIDs {
+				sideParentByID[sid] = id
+			}
+			for sid, title := range cs.sideTitles {
+				sideTitleByID[sid] = title
 			}
 		}
 	}
-	// Merge in-memory subagent parent links so newly spawned nested subagents (subagent-of-subagent)
-	// whose SQLite metadata has not yet flushed still propagate running state up to the root conversation.
 	for pid, children := range snapshotSubagentLinks() {
 		for _, cid := range children {
 			if subagentParents[cid] == "" {
 				subagentParents[cid] = pid
 			}
-			if _, exists := summaries[cid]; exists {
+			if _, exists := zombieCheck[cid]; exists {
 				subagentIDs[cid] = true
 			}
 		}
 	}
+	for sid, entry := range defaultBtwTracker.snapshotAll() {
+		if entry.ParentCascadeID != "" && sideParentByID[sid] == "" {
+			sideParentByID[sid] = entry.ParentCascadeID
+		}
+		if sideTitleByID[sid] == "" {
+			if t := strings.TrimSpace(firstNonEmpty(entry.Title, entry.Question)); t != "" {
+				sideTitleByID[sid] = t
+			}
+		}
+		if entry.ForkStepIndex != nil && *entry.ForkStepIndex >= 0 {
+			sideForkStepByID[sid] = *entry.ForkStepIndex
+		}
+	}
+
 	resolveVisibleAncestor := func(id string) string {
 		cur := id
 		visited := map[string]bool{id: true}
@@ -899,7 +1158,7 @@ func (p *Proxy) enrichDecodedSummariesMap(
 			}
 			visited[next] = true
 			if !subagentIDs[next] {
-				if _, exists := summaries[next]; exists && !IsDeletedCascade(next) {
+				if _, exists := zombieCheck[next]; exists && !IsDeletedCascade(next) {
 					return next
 				}
 				break
@@ -907,7 +1166,7 @@ func (p *Proxy) enrichDecodedSummariesMap(
 			cur = next
 		}
 		if root := subagentRoots[id]; root != "" && !subagentIDs[root] {
-			if _, exists := summaries[root]; exists && !IsDeletedCascade(root) {
+			if _, exists := zombieCheck[root]; exists && !IsDeletedCascade(root) {
 				return root
 			}
 		}
@@ -918,6 +1177,241 @@ func (p *Proxy) enrichDecodedSummariesMap(
 	subagentAncestors := make(map[string]bool)
 	waitingSubagentParents := make(map[string]bool)
 	subagentLatestModTime := make(map[string]time.Time)
+	for id := range subagentIDs {
+		if IsDeletedCascade(id) {
+			continue
+		}
+		cs := parsedEntries[id]
+		if cs == nil {
+			continue
+		}
+		ancestor := resolveVisibleAncestor(id)
+		if ancestor == "" {
+			continue
+		}
+		subagentAncestors[ancestor] = true
+		if waitingSteps, _ := cs.data["waitingSteps"].([]interface{}); len(waitingSteps) > 0 {
+			waitingSubagentParents[ancestor] = true
+		}
+		if cs.status == "CASCADE_RUN_STATUS_RUNNING" {
+			runningSubagentParents[ancestor] = true
+		}
+		if !cs.modTime.IsZero() {
+			if prev, exists := subagentLatestModTime[ancestor]; !exists || cs.modTime.After(prev) {
+				subagentLatestModTime[ancestor] = cs.modTime
+			}
+		}
+	}
+
+	// Snapshot trajCache entries once; entries in hot RAM trajCache (<=50) bypass per-ID cache so
+	// fresh in-memory TrajectoryDetails always take precedence.
+	defaultTrajCache.trajCacheMu.RLock()
+	type snapEntry struct {
+		cid       string
+		fetchedAt time.Time
+		data      *upstreamTrajectoryResp
+	}
+	inTrajCache := make(map[string]snapEntry, len(defaultTrajCache.trajCache))
+	for cid, entry := range defaultTrajCache.trajCache {
+		if entry != nil && entry.data != nil {
+			inTrajCache[cid] = snapEntry{
+				cid:       cid,
+				fetchedAt: entry.fetchedAt,
+				data:      entry.data,
+			}
+		}
+	}
+	defaultTrajCache.trajCacheMu.RUnlock()
+
+	reqTitleLang, _, titleTransActive := p.resolveLiveSummaryTitleTargetLang(langHint)
+	perIDVariant := "desktop"
+	if isWidgetLite {
+		perIDVariant = "widget"
+	} else if isApiClient {
+		perIDVariant = "api"
+	}
+	if reqTitleLang != "" {
+		perIDVariant += "|tl:" + reqTitleLang
+	}
+	perIDGlobalGen := p.enrichedList.currentPerIDGen()
+	autoTitleEnabled := !isEnglishLangTag(langHint) && p.AIAssistPrefs().TitleTranslateEnabled && p.IsAIAssistAvailable()
+	now := time.Now()
+
+	reusedPerID := make(map[string]*perIDEnrichedSummaryEntry, len(zombieCheck))
+	dirtySummaries := make(map[string]map[string]interface{})
+	dirtyEnrichSigs := make(map[string]uint64)
+	dirtyRawHashes := make(map[string]uint64)
+	archivedCount := 0
+	inspectedFresh := make(map[string]bool, len(zombieCheck))
+	reusedMetaByID := make(map[string]*perIDEnrichedSummaryEntry)
+
+	computeEnrichSig := func(id string, cs *cachedRawSummary) (uint64, bool) {
+		h := newFNV64()
+		h.i64(int64(perIDGlobalGen))
+		h.flag(IsCascadeMuted(id))
+		h.num(p.GetSummaryQueuedCount(id))
+		h.flag(IsProceedDismissed(id, cs.stepCount))
+		h.flag(IsErrorDismissed(id, cs.stepCount))
+		h.flag(IsInteractionDismissed(id, cs.stepCount))
+		h.flag(p.IsCloudCascade(id))
+
+		isArch := cs.archived
+		if !isArch {
+			if diskArch, found := readAnnotationArchived(id); found && diskArch {
+				isArch = true
+			}
+		}
+		h.flag(isArch)
+
+		if !isArch {
+			h.flag(subagentAncestors[id] && HasActiveTeamworkExecution(id, rawStatuses, rawTerminationReasons))
+			if diskStar, found := readAnnotationStarred(id); found && diskStar {
+				h.u8(1)
+			} else {
+				h.u8(0)
+			}
+			if cs.permissionPreset == "" {
+				h.str(readAnnotationPermissionPreset(id))
+			}
+			modStr, _ := cs.data["lastModifiedTime"].(string)
+			se, seOK := defaultSummaryEnrichment.GetFresh(id, cs.stepCount, modStr, cs.status)
+			hashSummaryEnrichmentEntry(&h, se, seOK)
+
+			if sw := InspectSwarmCoordinatorForList(id, rawStatuses, rawModTimes); sw != nil && sw.HasSwarm {
+				h.u8(1)
+				h.num(sw.TotalMembers)
+				h.num(sw.WorkingCount)
+				h.i64(sw.LatestActivityTime.UnixNano())
+			} else {
+				h.u8(0)
+			}
+
+			if !isCloudSummaryMap(cs.data) && !p.IsCloudCascade(id) {
+				if wsURIs := extractSummaryWorkspaceURIsFast(cs.data); len(wsURIs) > 0 {
+					br, pr, repoRoot, needsWarmup := cachedWorkspacePullRequest(wsURIs, port)
+					h.str(br)
+					if pr != nil {
+						h.u8(1)
+						h.num(pr.Number)
+						h.str(pr.State)
+						h.str(pr.Title)
+					} else {
+						h.u8(0)
+					}
+					if needsWarmup && p.insp != nil {
+						p.scheduleWorkspacePRWarmup(repoRoot, br, port, token)
+					}
+				}
+			}
+
+			if titleTransActive && reqTitleLang != "" {
+				// Fold cached live translation for this summary's effective title into signature.
+				var effTitle string
+				if ann, ok := cs.data["annotations"].(map[string]interface{}); ok && ann != nil {
+					if t, ok := ann["title"].(string); ok {
+						effTitle = strings.TrimSpace(t)
+					}
+				}
+				if sm, ok := cs.data["summary"].(string); ok {
+					sm = strings.TrimSpace(sm)
+					if effTitle == "" || isAutoTruncatedSummaryTitle(effTitle, sm) {
+						effTitle = sm
+					}
+				}
+				if effTitle != "" {
+					if tr, hit := p.lookupLiveTextTranslation(liveTextKindStep, reqTitleLang, effTitle); hit {
+						h.str(tr)
+					} else if titleNeedsTranslation(effTitle, reqTitleLang) {
+						// Translation missing: fall through to dirty path so translation gets scheduled.
+						return 0, false
+					}
+				}
+			}
+		}
+
+		if !cs.hasTitle {
+			h.str(readAnnotationTitle(id))
+			defaultTrajCache.cascadeTitlesMu.RLock()
+			h.str(defaultTrajCache.cascadeTitles[id])
+			defaultTrajCache.cascadeTitlesMu.RUnlock()
+		}
+		return uint64(h), true
+	}
+
+	// Partition entries into O(1) per-ID cache hits vs O(|delta|) dirty entries to enrich.
+	for id := range zombieCheck {
+		if IsDeletedCascade(id) || subagentIDs[id] {
+			continue
+		}
+		cs := parsedEntries[id]
+		if cs == nil {
+			continue
+		}
+		_, hotInTraj := inTrajCache[id]
+		canTryPerID := !cs.isSideQuestion &&
+			!hotInTraj &&
+			!runningSubagentParents[id] &&
+			!waitingSubagentParents[id] &&
+			subagentLatestModTime[id].IsZero() &&
+			!autoTitleEnabled
+
+		if canTryPerID {
+			if enrichSig, okSig := computeEnrichSig(id, cs); okSig {
+				if hit, okHit := p.enrichedList.getPerID(id, perIDVariant, port, cs.rawHash, enrichSig, now); okHit {
+					if hit.filteredOut {
+						continue
+					}
+					if hit.isArchived {
+						if excludeArchived {
+							archivedCount++
+							continue
+						}
+						if len(hit.marshaled) > 0 {
+							archivedCount++
+							reusedPerID[id] = hit
+							reusedMetaByID[id] = hit
+							if hit.inspectedFresh {
+								inspectedFresh[id] = true
+							}
+							continue
+						}
+					} else if len(hit.marshaled) > 0 {
+						reusedPerID[id] = hit
+						reusedMetaByID[id] = hit
+						if hit.inspectedFresh {
+							inspectedFresh[id] = true
+						}
+						continue
+					}
+				}
+				dirtyEnrichSigs[id] = enrichSig
+				dirtyRawHashes[id] = cs.rawHash
+			}
+		}
+
+		p.enrichedList.perIDMisses.Add(1)
+		var decoded map[string]interface{}
+		if raw := rawEntries[id]; len(raw) > 0 {
+			if err := json.Unmarshal(raw, &decoded); err != nil || decoded == nil {
+				continue
+			}
+		} else {
+			continue
+		}
+		if hMeta, hasH := hierarchyByID[id]; hasH {
+			if hMeta.parentID != "" {
+				decoded["parentConversationId"] = hMeta.parentID
+			}
+			if hMeta.depth > 0 {
+				decoded["nestingDepth"] = hMeta.depth
+			}
+		}
+		dirtySummaries[id] = decoded
+	}
+
+	// For side-question branches whose parent hit perIDCache, pull parent's summary map from
+	// parsedEntries/dirtySummaries cleanly when inheriting parent title/workspace/projectId.
+	var summaries = dirtySummaries
 	sidecarProjectIDs := fetchSidecarProjectIDs()
 	resolveWorkspace := p.BuildWorkspaceResolver()
 	var (
@@ -938,101 +1432,40 @@ func (p *Proxy) enrichDecodedSummariesMap(
 		return matchProjectIDFromProjects(wsURIs, fallbackProjects, fallbackCfgProjects)
 	}
 
-	// Pre-index side-question parentage and semantic titles from parent annotations and in-memory tracker.
-	sideParentByID := make(map[string]string)
-	sideTitleByID := make(map[string]string)
-	sideForkStepByID := make(map[string]int)
-	for parentID, s := range summaries {
-		if IsDeletedCascade(parentID) || s == nil {
-			continue
-		}
-		ann, ok := s["annotations"].(map[string]interface{})
-		if !ok || ann == nil {
-			// Clear any stale observed permissionPreset when upstream has no annotations
-			// (skip disk reads for archived historical sessions).
-			if !isSummaryArchived(s) {
-				ObserveUpstreamCascadePermissionPreset(parentID, readAnnotationPermissionPreset(parentID))
-			}
+	for id, s := range summaries {
+		if s == nil {
 			continue
 		}
 		if !isSummaryArchived(s) {
-			rawPreset, _ := ann["permissionPreset"].(string)
-			if strings.TrimSpace(rawPreset) == "" {
-				rawPreset = readAnnotationPermissionPreset(parentID)
-				if rawPreset != "" {
-					ann["permissionPreset"] = rawPreset
+			ann, ok := s["annotations"].(map[string]interface{})
+			if ok && ann != nil {
+				rawPreset, _ := ann["permissionPreset"].(string)
+				if strings.TrimSpace(rawPreset) == "" {
+					if diskPreset := readAnnotationPermissionPreset(id); diskPreset != "" {
+						ann["permissionPreset"] = diskPreset
+					}
 				}
 			}
-			ObserveUpstreamCascadePermissionPreset(parentID, rawPreset)
-		}
-		if rawIDs, ok := ann["sideQuestionCascadeIds"].([]interface{}); ok {
-			for _, rawID := range rawIDs {
-				if sid, ok := rawID.(string); ok && strings.TrimSpace(sid) != "" {
-					sideParentByID[strings.TrimSpace(sid)] = parentID
-				}
-			}
-		}
-		if rawTitles, ok := ann["sideQuestionTitles"].(map[string]interface{}); ok {
-			for sid, rawTitle := range rawTitles {
-				if t, ok := rawTitle.(string); ok && strings.TrimSpace(t) != "" {
-					sideTitleByID[strings.TrimSpace(sid)] = strings.TrimSpace(t)
-				}
-			}
-		}
-	}
-	for sid, entry := range defaultBtwTracker.snapshotAll() {
-		if entry.ParentCascadeID != "" && sideParentByID[sid] == "" {
-			sideParentByID[sid] = entry.ParentCascadeID
-		}
-		if sideTitleByID[sid] == "" {
-			if t := strings.TrimSpace(firstNonEmpty(entry.Title, entry.Question)); t != "" {
-				sideTitleByID[sid] = t
-			}
-		}
-		if entry.ForkStepIndex != nil && *entry.ForkStepIndex >= 0 {
-			sideForkStepByID[sid] = *entry.ForkStepIndex
 		}
 	}
 
 	var keptSideQuestionIDs []string
-	archivedCount := preSkippedArchived
 	untitledIDs := make(map[string]bool)
 	rawTitlesForTranslate := make(map[string]rawSummaryTitles, len(summaries))
-	// Enrich missing titles, filter out subagent sessions, deleted sessions, and stale abandoned drafts
+	dirtyFilteredOut := make(map[string]bool)
+	dirtyArchived := make(map[string]bool)
+
+	// Enrich ONLY the dirty/missed entries (O(|delta|) instead of O(N))!
 	for id, s := range summaries {
-		// Filter out recently deleted sessions (tombstone protection against upstream sync delays)
 		if IsDeletedCascade(id) {
 			delete(summaries, id)
 			continue
 		}
-
-		// Filter out internal subagent sessions completely while recording running/waiting subagents
-		// and propagating their latest modification timestamp up to the visible ancestor.
 		if isSubagentTrajectoryMap(s, id) || subagentIDs[id] {
-			ancestor := resolveVisibleAncestor(id)
-			if ancestor != "" {
-				subagentAncestors[ancestor] = true
-				status, _ := s["status"].(string)
-				waitingSteps, _ := s["waitingSteps"].([]interface{})
-				if len(waitingSteps) > 0 {
-					waitingSubagentParents[ancestor] = true
-				}
-				if status == "CASCADE_RUN_STATUS_RUNNING" {
-					runningSubagentParents[ancestor] = true
-				}
-				if modT, ok := rawModTimes[id]; ok && !modT.IsZero() {
-					if prev, exists := subagentLatestModTime[ancestor]; !exists || modT.After(prev) {
-						subagentLatestModTime[ancestor] = modT
-					}
-				}
-			}
 			delete(summaries, id)
 			continue
 		}
 
-		// For mobile/PWA /api/ clients (excluding compact widgets), keep /btw side-question branches
-		// in the list with explicit branch metadata so clients render them indented under their parent.
-		// Desktop workbench (/exa.language_server_pb...) and widgets keep them filtered out.
 		isSideQ := isSideQuestionTrajectoryMap(s, id)
 		if isSideQ {
 			if !isApiClient || isWidgetLite {
@@ -1062,9 +1495,15 @@ func (p *Proxy) enrichDecodedSummariesMap(
 			keptSideQuestionIDs = append(keptSideQuestionIDs, id)
 		}
 
-		// Backfill archived state from disk .pbtxt when upstream omits the field.
+		// Backfill archived state from top-level archived flag or disk .pbtxt when upstream omits annotations.archived.
 		if ann, ok := s["annotations"].(map[string]interface{}); !ok || ann == nil || ann["archived"] == nil {
-			if diskArchived, found := readAnnotationArchived(id); found && diskArchived {
+			if topArchived, ok := s["archived"].(bool); ok && topArchived {
+				if ann == nil {
+					ann = make(map[string]interface{})
+				}
+				ann["archived"] = true
+				s["annotations"] = ann
+			} else if diskArchived, found := readAnnotationArchived(id); found && diskArchived {
 				if ann == nil {
 					ann = make(map[string]interface{})
 				}
@@ -1074,6 +1513,7 @@ func (p *Proxy) enrichDecodedSummariesMap(
 		}
 
 		if isSummaryArchived(s) {
+			dirtyArchived[id] = true
 			if !isSideQ {
 				archivedCount++
 			}
@@ -1106,8 +1546,7 @@ func (p *Proxy) enrichDecodedSummariesMap(
 			s["annotations"] = ann
 		}
 
-		// Capture raw upstream title fields before SanitizeTitle truncates them to 36 runes for mobile UI,
-		// so auto-translation sees the full untruncated title and does not mistake truncation for manual renaming.
+		// Capture raw upstream title fields before SanitizeTitle truncates them to 36 runes for mobile UI.
 		var rawTitle rawSummaryTitles
 		if ann, ok := s["annotations"].(map[string]interface{}); ok && ann != nil {
 			if t, ok := ann["title"].(string); ok {
@@ -1122,14 +1561,15 @@ func (p *Proxy) enrichDecodedSummariesMap(
 			}
 		}
 
-		// Enrich missing title (authoritative sources first: annotations -> disk .pbtxt -> upstream summary;
-		// in-memory cascadeTitles is last-resort fallback so a prompt-derived fallback never shadows upstream summary).
 		hasTitle := false
 		if ann, ok := s["annotations"].(map[string]interface{}); ok {
 			if t, ok := ann["title"].(string); ok && strings.TrimSpace(t) != "" && t != "未命名会话" {
 				cleanTitle := SanitizeTitle(t)
 				if cleanTitle != "" {
 					ann["title"] = cleanTitle
+					if sm, _ := s["summary"].(string); strings.TrimSpace(sm) == "" {
+						s["summary"] = cleanTitle
+					}
 					setCachedCascadeTitle(id, cleanTitle)
 					hasTitle = true
 				}
@@ -1190,37 +1630,18 @@ func (p *Proxy) enrichDecodedSummariesMap(
 			}
 		}
 
-		// Resolve projectId and display name (workspaceName).
-		// Scheduled-task trajectories retain their own independent task folder name & projectId
-		// (matching Antigravity desktop) and are tagged with isScheduledTask=true.
-		// Regular conversations backfill missing / outside-of-project projectIds from workspaceUris.
 		meta, _ := s["trajectoryMetadata"].(map[string]interface{})
 		curPID, _ := meta["projectId"].(string)
 		var sourceMeta map[string]interface{}
 		if meta != nil {
 			sourceMeta, _ = meta["sourceMetadata"].(map[string]interface{})
 		}
-		var wsURIs []string
-		if meta != nil {
-			if uris, ok := meta["workspaceUris"].([]interface{}); ok {
-				for _, u := range uris {
-					if us, ok := u.(string); ok && us != "" {
-						wsURIs = append(wsURIs, us)
-					}
-				}
-			}
+		wsURIs := extractSummaryWorkspaceURIsFast(s)
+		isCloud := isCloudSummaryMap(s) || p.IsCloudCascade(id)
+		if isCloud {
+			s["cloud"] = true
 		}
-		if len(wsURIs) == 0 {
-			if wss, ok := s["workspaces"].([]interface{}); ok {
-				for _, w := range wss {
-					if wm, ok := w.(map[string]interface{}); ok {
-						if uri, ok := wm["workspaceFolderAbsoluteUri"].(string); ok && uri != "" {
-							wsURIs = append(wsURIs, uri)
-						}
-					}
-				}
-			}
-		}
+
 		wsRes := resolveWorkspace(curPID, wsURIs, sourceMeta)
 		setCachedCascadeScheduled(id, wsRes.IsScheduledTask)
 		if wsRes.IsScheduledTask {
@@ -1235,6 +1656,8 @@ func (p *Proxy) enrichDecodedSummariesMap(
 			if wsRes.WorkspaceName != "" {
 				s["workspaceName"] = wsRes.WorkspaceName
 			}
+		} else if isCloud && (curPID == "" || curPID == "outside-of-project") && areAllCloudSandboxHomeURIs(wsURIs) {
+			s["workspaceName"] = "Chat"
 		} else {
 			resolvedPID, resolvedWSName := wsRes.ProjectID, wsRes.WorkspaceName
 			if (curPID == "" || curPID == "outside-of-project" || sidecarProjectIDs[curPID]) && len(wsURIs) > 0 {
@@ -1256,7 +1679,17 @@ func (p *Proxy) enrichDecodedSummariesMap(
 				s["workspaceName"] = resolvedWSName
 			}
 		}
-		if len(wsURIs) > 0 && !isSummaryArchived(s) {
+		repoName, envKind, envName := resolveSessionGroupingMetadata(s, wsURIs, isCloud, wsRes.IsScheduledTask)
+		if repoName != "" {
+			s["repoName"] = repoName
+		}
+		if envKind != "" {
+			s["environmentKind"] = envKind
+		}
+		if envName != "" {
+			s["environmentName"] = envName
+		}
+		if len(wsURIs) > 0 && !isSummaryArchived(s) && !isCloud {
 			br, pr, repoRoot, needsWarmup := cachedWorkspacePullRequest(wsURIs, port)
 			if br != "" {
 				s["currentBranch"] = br
@@ -1269,16 +1702,10 @@ func (p *Proxy) enrichDecodedSummariesMap(
 			}
 		}
 
-		// Filter out stale empty drafts (0 steps, not running, older than 15 minutes, no custom title)
 		status, _ := s["status"].(string)
-		stepCount := 0
-		if sc, ok := s["stepCount"].(float64); ok {
-			stepCount = int(sc)
-		} else if sc, ok := s["stepCount"].(int); ok {
-			stepCount = sc
-		}
+		stepCount := summaryStepCount(s["stepCount"])
 
-		if stepCount == 0 && status != "CASCADE_RUN_STATUS_RUNNING" && !hasTitle {
+		if !isCloud && !isSummaryArchived(s) && stepCount == 0 && status != "CASCADE_RUN_STATUS_RUNNING" && !hasTitle {
 			isRecent := false
 			if modStr, ok := s["lastModifiedTime"].(string); ok {
 				if t, err := parseTime(modStr); err == nil && time.Since(t) < 15*time.Minute {
@@ -1286,21 +1713,17 @@ func (p *Proxy) enrichDecodedSummariesMap(
 				}
 			}
 			if !isRecent {
+				dirtyFilteredOut[id] = true
 				delete(summaries, id)
 			}
-		} else if !hasTitle && stepCount > 0 {
-			isArchived := false
-			if ann, ok := s["annotations"].(map[string]interface{}); ok && ann != nil {
-				isArchived, _ = ann["archived"].(bool)
-			}
-			if !isArchived {
+		} else if !hasTitle && (stepCount > 0 || isCloud) {
+			if !isSummaryArchived(s) {
 				untitledIDs[id] = true
 			}
 		}
 	}
 
-	// Inherit resolved parent title, projectId, and workspaceName onto kept side-question branches
-	// so project tabs and indented branch rows always stay attached to their parent conversation.
+	// Inherit resolved parent title, projectId, and workspaceName onto kept side-question branches.
 	for _, sid := range keptSideQuestionIDs {
 		s := summaries[sid]
 		if s == nil {
@@ -1311,6 +1734,14 @@ func (p *Proxy) enrichDecodedSummariesMap(
 			continue
 		}
 		parent := summaries[pid]
+		if parent == nil {
+			if rp, ok := reusedPerID[pid]; ok && rp != nil && len(rp.marshaled) > 0 {
+				var dec map[string]interface{}
+				if json.Unmarshal(rp.marshaled, &dec) == nil {
+					parent = dec
+				}
+			}
+		}
 		if parent == nil {
 			continue
 		}
@@ -1369,15 +1800,14 @@ func (p *Proxy) enrichDecodedSummariesMap(
 	}
 
 	// Non-blocking auto-translation check for newly generated recent conversation titles.
-	p.maybeAutoTranslateSummaries(summaries, rawTitlesForTranslate)
-	p.ApplyLiveSummaryTitleTranslations(summaries)
+	if !isEnglishLangTag(langHint) && len(summaries) > 0 {
+		p.maybeAutoTranslateSummaries(summaries, rawTitlesForTranslate)
+	}
+	if len(summaries) > 0 {
+		p.ApplyLiveSummaryTitleTranslationsForLang(summaries, langHint)
+	}
 
-	// 1. Fast enrichment projection:
-	// First apply zero-RPC executor termination error state directly from Antigravity's summary
-	// payload (latestExecutorTerminationReason == EXECUTOR_TERMINATION_REASON_ERROR), then apply
-	// lightweight persistent SummaryEnrichmentStore entries (versioned by stepCount +
-	// lastModifiedTime, never evicted by a 60s idle wall-clock), then inspect full-trajectory RAM cache.
-	inspectedFresh := make(map[string]bool, len(summaries))
+	// 1. Fast enrichment projection on dirty entries.
 	for cid, s := range summaries {
 		if s == nil || isSummaryArchived(s) {
 			continue
@@ -1403,29 +1833,9 @@ func (p *Proxy) enrichDecodedSummariesMap(
 		}
 	}
 
-	defaultTrajCache.trajCacheMu.RLock()
-	type snapEntry struct {
-		cid       string
-		fetchedAt time.Time
-		data      *upstreamTrajectoryResp
-	}
-	var snapshots []snapEntry
-	for cid, entry := range defaultTrajCache.trajCache {
-		if entry != nil && entry.data != nil {
-			snapshots = append(snapshots, snapEntry{
-				cid:       cid,
-				fetchedAt: entry.fetchedAt,
-				data:      entry.data,
-			})
-		}
-	}
-	defaultTrajCache.trajCacheMu.RUnlock()
-
-	for _, sn := range snapshots {
+	for _, sn := range inTrajCache {
 		if s := summaries[sn.cid]; s != nil {
 			if !isTrajectorySnapshotFreshForSummary(s, rawStatuses[sn.cid], sn.fetchedAt, sn.data) {
-				// Only drop the stale RAM trajectory entry; do NOT wipe SummaryEnrichmentStore
-				// or annotation caches unless the cascade is explicitly mutated.
 				defaultTrajCache.trajCacheMu.Lock()
 				if cur, ok := defaultTrajCache.trajCache[sn.cid]; ok && cur.data == sn.data {
 					delete(defaultTrajCache.trajCache, sn.cid)
@@ -1442,8 +1852,7 @@ func (p *Proxy) enrichDecodedSummariesMap(
 		}
 	}
 
-	// Propagate subagent modification timestamps and swarm coordinator state AFTER Step 1's
-	// trajCache freshness check so parent snapshots are never unnecessarily evicted.
+	// Propagate subagent modification timestamps and swarm coordinator state AFTER Step 1's trajCache check.
 	for parentID, subMod := range subagentLatestModTime {
 		if parent := summaries[parentID]; parent != nil {
 			bumpSummaryLastModifiedTime(parent, subMod)
@@ -1474,35 +1883,45 @@ func (p *Proxy) enrichDecodedSummariesMap(
 		}
 	}
 
-	// 2. Priority-ordered candidates that need live upstream probing:
-	// Run for BOTH mobile/PWA (/api/...) AND desktop workbench (/exa.language_server_pb...) clients
-	// (only compact WidgetKit lite responses skip probing) so unread errored conversations surface
-	// red error badges immediately on Web without opening them.
+	// 2. Priority-ordered candidates that need live upstream probing (spans both dirty & reused non-archived entries).
 	var orderedCandidates []probeCandidate
 	candidateSeen := make(map[string]bool)
 	addCandidate := func(cid string, prio int) {
 		if cid == "" || candidateSeen[cid] || inspectedFresh[cid] {
 			return
 		}
-		s := summaries[cid]
-		if s == nil {
+		var stepCount int
+		var modStr string
+		var wasUntitled bool
+		if s := summaries[cid]; s != nil {
+			stepCount = summaryStepCount(s["stepCount"])
+			modStr, _ = s["lastModifiedTime"].(string)
+			wasUntitled = untitledIDs[cid]
+		} else if rm := reusedMetaByID[cid]; rm != nil {
+			cs := parsedEntries[cid]
+			if cs == nil {
+				return
+			}
+			stepCount = cs.stepCount
+			modStr, _ = cs.data["lastModifiedTime"].(string)
+			wasUntitled = rm.wasUntitled
+		} else {
 			return
 		}
 		candidateSeen[cid] = true
-		modStr, _ := s["lastModifiedTime"].(string)
 		orderedCandidates = append(orderedCandidates, probeCandidate{
 			cid:         cid,
 			priority:    prio,
-			stepCount:   summaryStepCount(s["stepCount"]),
+			stepCount:   stepCount,
 			modTime:     modStr,
 			modParsed:   rawModTimes[cid],
 			rawStatus:   rawStatuses[cid],
-			wasUntitled: untitledIDs[cid],
+			wasUntitled: wasUntitled,
 		})
 	}
 
 	if !isWidgetLite {
-		// P1: Uncached RUNNING sessions (live pending approvals / background tasks)
+		// P1: Uncached RUNNING sessions
 		for id, s := range summaries {
 			if isSummaryArchived(s) || inspectedFresh[id] {
 				continue
@@ -1511,13 +1930,16 @@ func (p *Proxy) enrichDecodedSummariesMap(
 				addCandidate(id, 1)
 			}
 		}
+		for id, rm := range reusedMetaByID {
+			if rm.isArchived || inspectedFresh[id] {
+				continue
+			}
+			if rawStatuses[id] == "CASCADE_RUN_STATUS_RUNNING" {
+				addCandidate(id, 1)
+			}
+		}
 
-		// P2: Recent uncached UNREAD non-archived sessions (sorted by lastModifiedTime DESC, capped).
-		// Note: error state for unloaded sessions is already resolved in 0ms above via
-		// latestExecutorTerminationReason == EXECUTOR_TERMINATION_REASON_ERROR, so P2 skips sessions
-		// already marked hasError=true and focuses on recent unread sessions (last 14 days, max 20)
-		// that may still have pending approval prompts or step-level errors, avoiding LoadTrajectory
-		// storms across months-old unread history.
+		// P2: Recent uncached UNREAD non-archived sessions (last 14 days, max 20)
 		type unreadItem struct {
 			id string
 			t  time.Time
@@ -1529,6 +1951,17 @@ func (p *Proxy) enrichDecodedSummariesMap(
 				continue
 			}
 			if isSummaryLikelyUnread(s, rawStatuses[id]) {
+				mt := rawModTimes[id]
+				if mt.IsZero() || mt.After(unreadCutoff) {
+					unreadRecent = append(unreadRecent, unreadItem{id: id, t: mt})
+				}
+			}
+		}
+		for id, rm := range reusedMetaByID {
+			if rm.isArchived || inspectedFresh[id] || candidateSeen[id] || rm.hasError {
+				continue
+			}
+			if rm.isLikelyUnread {
 				mt := rawModTimes[id]
 				if mt.IsZero() || mt.After(unreadCutoff) {
 					unreadRecent = append(unreadRecent, unreadItem{id: id, t: mt})
@@ -1548,15 +1981,10 @@ func (p *Proxy) enrichDecodedSummariesMap(
 		}
 
 		// P3: Uncached non-running sessions with implementation_plan.md.metadata.json requestFeedback==true
-		// (and no walkthrough.md yet). Cache key is checked BEFORE resolveAntigravitySubPath to avoid
-		// repeated EvalSymlinks + os.Stat syscalls on 500+ sessions.
 		if primaryHome := resolveAntigravityHomeDir(); primaryHome != "" {
-			for cid, s := range summaries {
-				if isSummaryArchived(s) || s["needsInput"] == true || inspectedFresh[cid] || candidateSeen[cid] {
-					continue
-				}
-				if status, _ := s["status"].(string); status == "CASCADE_RUN_STATUS_RUNNING" {
-					continue
+			checkPlanMeta := func(cid string, isArch, needsIn bool, status string) {
+				if isArch || needsIn || inspectedFresh[cid] || candidateSeen[cid] || status == "CASCADE_RUN_STATUS_RUNNING" {
+					return
 				}
 				walkthroughStatKey := "stat:" + primaryHome + "\x00" + cid
 				defaultTrajCache.metadataCacheMu.RLock()
@@ -1575,7 +2003,7 @@ func (p *Proxy) enrichDecodedSummariesMap(
 					})
 				}
 				if walkthroughExists {
-					continue
+					return
 				}
 				planMetaKey := "planmeta:" + primaryHome + "\x00" + cid
 				defaultTrajCache.metadataCacheMu.RLock()
@@ -1596,15 +2024,20 @@ func (p *Proxy) enrichDecodedSummariesMap(
 					addCandidate(cid, 3)
 				}
 			}
+			for cid, s := range summaries {
+				st, _ := s["status"].(string)
+				checkPlanMeta(cid, isSummaryArchived(s), s["needsInput"] == true, st)
+			}
+			for cid, rm := range reusedMetaByID {
+				checkPlanMeta(cid, rm.isArchived, rm.needsInput, rawStatuses[cid])
+			}
 		}
 
-		// P4: Top 5 most recently modified non-archived sessions + Top 3 untitled sessions.
-		// Sort across ALL non-archived sessions first (without excluding inspectedFresh) so once
-		// the global Top 5 are cached in SummaryEnrichmentStore, probing converges to 0 instead of
-		// sliding endlessly down historical read sessions.
+		// P4: Top 5 most recently modified non-archived sessions + Top 3 untitled sessions + Top 8 cloud missing steps.
 		type recentItem struct {
-			id string
-			t  time.Time
+			id         string
+			t          time.Time
+			needsInput bool
 		}
 		var recentItems []recentItem
 		for id, s := range summaries {
@@ -1612,7 +2045,15 @@ func (p *Proxy) enrichDecodedSummariesMap(
 				continue
 			}
 			if t, ok := rawModTimes[id]; ok && !t.IsZero() {
-				recentItems = append(recentItems, recentItem{id: id, t: t})
+				recentItems = append(recentItems, recentItem{id: id, t: t, needsInput: s["needsInput"] == true})
+			}
+		}
+		for id, rm := range reusedMetaByID {
+			if rm.isArchived {
+				continue
+			}
+			if t, ok := rawModTimes[id]; ok && !t.IsZero() {
+				recentItems = append(recentItems, recentItem{id: id, t: t, needsInput: rm.needsInput})
 			}
 		}
 		if len(recentItems) > 0 {
@@ -1623,35 +2064,65 @@ func (p *Proxy) enrichDecodedSummariesMap(
 				return recentItems[i].id < recentItems[j].id
 			})
 			for i := 0; i < len(recentItems) && i < 5; i++ {
-				if summaries[recentItems[i].id]["needsInput"] == true {
+				if recentItems[i].needsInput {
 					continue
 				}
 				addCandidate(recentItems[i].id, 4)
 			}
 		}
 
-		if len(untitledIDs) > 0 {
-			var untitledRecent []recentItem
-			for id := range untitledIDs {
-				if summaries[id] == nil {
-					continue
-				}
+		var untitledRecent []recentItem
+		for id := range untitledIDs {
+			if summaries[id] != nil {
 				untitledRecent = append(untitledRecent, recentItem{id: id, t: rawModTimes[id]})
 			}
-			if len(untitledRecent) > 0 {
-				sort.Slice(untitledRecent, func(i, j int) bool {
-					if !untitledRecent[i].t.Equal(untitledRecent[j].t) {
-						return untitledRecent[i].t.After(untitledRecent[j].t)
-					}
-					return untitledRecent[i].id < untitledRecent[j].id
-				})
-				for i := 0; i < len(untitledRecent) && i < 3; i++ {
-					addCandidate(untitledRecent[i].id, 4)
+		}
+		for id, rm := range reusedMetaByID {
+			if rm.wasUntitled && !rm.isArchived {
+				untitledRecent = append(untitledRecent, recentItem{id: id, t: rawModTimes[id]})
+			}
+		}
+		if len(untitledRecent) > 0 {
+			sort.Slice(untitledRecent, func(i, j int) bool {
+				if !untitledRecent[i].t.Equal(untitledRecent[j].t) {
+					return untitledRecent[i].t.After(untitledRecent[j].t)
 				}
+				return untitledRecent[i].id < untitledRecent[j].id
+			})
+			for i := 0; i < len(untitledRecent) && i < 3; i++ {
+				addCandidate(untitledRecent[i].id, 4)
 			}
 		}
 
-		// Deterministic sort: priority ASC (P1 -> P2 -> P3 -> P4), then lastModifiedTime DESC, then cid ASC.
+		var cloudMissingSteps []recentItem
+		for id, s := range summaries {
+			if isSummaryArchived(s) || inspectedFresh[id] || candidateSeen[id] {
+				continue
+			}
+			if isCloudSummaryMap(s) && summaryStepCount(s["stepCount"]) == 0 {
+				cloudMissingSteps = append(cloudMissingSteps, recentItem{id: id, t: rawModTimes[id]})
+			}
+		}
+		for id, rm := range reusedMetaByID {
+			if rm.isArchived || inspectedFresh[id] || candidateSeen[id] {
+				continue
+			}
+			if rm.isCloud && parsedEntries[id] != nil && parsedEntries[id].stepCount == 0 {
+				cloudMissingSteps = append(cloudMissingSteps, recentItem{id: id, t: rawModTimes[id]})
+			}
+		}
+		if len(cloudMissingSteps) > 0 {
+			sort.Slice(cloudMissingSteps, func(i, j int) bool {
+				if !cloudMissingSteps[i].t.Equal(cloudMissingSteps[j].t) {
+					return cloudMissingSteps[i].t.After(cloudMissingSteps[j].t)
+				}
+				return cloudMissingSteps[i].id < cloudMissingSteps[j].id
+			})
+			for i := 0; i < len(cloudMissingSteps) && i < 8; i++ {
+				addCandidate(cloudMissingSteps[i].id, 4)
+			}
+		}
+
 		sort.Slice(orderedCandidates, func(i, j int) bool {
 			if orderedCandidates[i].priority != orderedCandidates[j].priority {
 				return orderedCandidates[i].priority < orderedCandidates[j].priority
@@ -1663,11 +2134,8 @@ func (p *Proxy) enrichDecodedSummariesMap(
 		})
 	}
 
+	probeUpdated := make(map[string]bool)
 	if len(orderedCandidates) > 0 {
-		// Never synchronously block the HTTP conversation-list response waiting on upstream full-trajectory
-		// fetches. Launch a bounded, priority-ordered background probe; if the local upstream completes
-		// within the tiny 45ms fast-path grace window, enrich inline immediately, otherwise return Step 1
-		// cached data right away and let the background worker persist into SummaryEnrichmentStore + notify.
 		if done, collect := p.probeTrajectoryCandidatesAsync(orderedCandidates, port, token); done != nil && allowFastPathWait {
 			timer := time.NewTimer(trajBgProbeFastPathWait)
 			select {
@@ -1675,18 +2143,27 @@ func (p *Proxy) enrichDecodedSummariesMap(
 				timer.Stop()
 			case <-timer.C:
 			}
-			// Always apply any fast-completing candidates that finished within the grace window,
-			// even if slower siblings in the same batch are still finishing in the background.
 			for cid, details := range collect() {
-				if s := summaries[cid]; s != nil {
+				s := summaries[cid]
+				if s == nil {
+					if rm := reusedPerID[cid]; rm != nil && len(rm.marshaled) > 0 {
+						var dec map[string]interface{}
+						if json.Unmarshal(rm.marshaled, &dec) == nil && dec != nil {
+							s = dec
+							summaries[cid] = s
+							delete(reusedPerID, cid)
+						}
+					}
+				}
+				if s != nil {
 					applyTrajectoryDetailsToSummary(s, cid, details, untitledIDs)
+					probeUpdated[cid] = true
 				}
 			}
 		}
 	}
 
-	// Stamp canonical single-source-of-truth status, unread (14d cold-start window),
-	// mutually exclusive triageBucket, activeTier, and queuedCount onto every summary entry.
+	// Stamp canonical single-source-of-truth state onto dirty summaries.
 	canonicalNow := time.Now()
 	for cid, s := range summaries {
 		if s == nil {
@@ -1697,39 +2174,116 @@ func (p *Proxy) enrichDecodedSummariesMap(
 
 	if isWidgetLite {
 		summaries = compactSummariesForWidget(summaries)
-		rawMap = map[string]json.RawMessage{}
+		extraRawMap = nil
 	}
 
-	if !needRespBytes {
-		perID := make(map[string]json.RawMessage, len(summaries))
-		for id, s := range summaries {
-			b, err := json.Marshal(s)
-			if err != nil {
-				return nil, nil, 0, err
-			}
-			perID[id] = json.RawMessage(b)
+	// Marshal ONLY the dirty entries and merge with O(1) reused cached entries.
+	perID := make(map[string]json.RawMessage, len(reusedPerID)+len(summaries))
+	var activePerID map[string]json.RawMessage
+	if wantActiveSplit {
+		activePerID = make(map[string]json.RawMessage, len(reusedPerID)+len(summaries))
+	}
+	for id, ent := range reusedPerID {
+		perID[id] = ent.marshaled
+		if wantActiveSplit && !ent.isArchived {
+			activePerID[id] = ent.marshaled
 		}
-		return nil, perID, archivedCount, nil
 	}
 
-	perID, summariesJSON, err := marshalSummariesByID(summaries)
-	if err != nil {
-		return nil, nil, 0, err
+	var toCache []*perIDEnrichedSummaryEntry
+	for id, s := range summaries {
+		b, merr := json.Marshal(s)
+		if merr != nil {
+			return nil, nil, nil, 0, merr
+		}
+		rawMsg := json.RawMessage(b)
+		perID[id] = rawMsg
+		isArch := isSummaryArchived(s)
+		if wantActiveSplit && !isArch {
+			activePerID[id] = rawMsg
+		}
+		if enrichSig, hasSig := dirtyEnrichSigs[id]; hasSig && !probeUpdated[id] {
+			toCache = append(toCache, &perIDEnrichedSummaryEntry{
+				key: perIDEnrichedSummaryKey{
+					id:        id,
+					variant:   perIDVariant,
+					port:      port,
+					rawHash:   dirtyRawHashes[id],
+					enrichSig: enrichSig,
+				},
+				marshaled:      rawMsg,
+				isArchived:     isArch,
+				inspectedFresh: inspectedFresh[id],
+				hasError:       s["hasError"] == true,
+				needsInput:     s["needsInput"] == true,
+				isLikelyUnread: !isArch && isSummaryLikelyUnread(s, rawStatuses[id]),
+				wasUntitled:    untitledIDs[id],
+				isCloud:        isCloudSummaryMap(s),
+				cachedAt:       canonicalNow,
+			})
+		}
 	}
-	rawMap["trajectorySummaries"] = summariesJSON
+	for id := range dirtyFilteredOut {
+		if enrichSig, hasSig := dirtyEnrichSigs[id]; hasSig {
+			toCache = append(toCache, &perIDEnrichedSummaryEntry{
+				key: perIDEnrichedSummaryKey{
+					id:        id,
+					variant:   perIDVariant,
+					port:      port,
+					rawHash:   dirtyRawHashes[id],
+					enrichSig: enrichSig,
+				},
+				filteredOut: true,
+				cachedAt:    canonicalNow,
+			})
+		}
+	}
+	if excludeArchived {
+		for id := range dirtyArchived {
+			if _, inOut := summaries[id]; inOut {
+				continue
+			}
+			if enrichSig, hasSig := dirtyEnrichSigs[id]; hasSig {
+				toCache = append(toCache, &perIDEnrichedSummaryEntry{
+					key: perIDEnrichedSummaryKey{
+						id:        id,
+						variant:   perIDVariant,
+						port:      port,
+						rawHash:   dirtyRawHashes[id],
+						enrichSig: enrichSig,
+					},
+					isArchived: true,
+					cachedAt:   canonicalNow,
+				})
+			}
+		}
+	}
+	if len(toCache) > 0 {
+		p.enrichedList.putPerIDBatch(toCache)
+	}
+
+	summariesJSON := assembleSummariesObjectJSON(perID)
+	outMap := make(map[string]json.RawMessage, len(extraRawMap)+2)
+	for k, v := range extraRawMap {
+		outMap[k] = v
+	}
+	outMap["trajectorySummaries"] = summariesJSON
 	if isApiClient && !isWidgetLite {
-		rawMap["archivedCount"] = json.RawMessage(strconv.Itoa(archivedCount))
+		outMap["archivedCount"] = json.RawMessage(strconv.Itoa(archivedCount))
 	}
-	respBytes, err := json.Marshal(rawMap)
+	respBytes, err := json.Marshal(outMap)
 	if err != nil {
-		return nil, nil, 0, err
+		return nil, nil, nil, 0, err
 	}
-	return respBytes, perID, archivedCount, nil
+	return respBytes, perID, activePerID, archivedCount, nil
 }
 
 func applyTrajectoryDetailsToSummary(s map[string]interface{}, cid string, details TrajectoryDetails, untitledIDs map[string]bool) {
 	if s == nil {
 		return
+	}
+	if summaryStepCount(s["stepCount"]) == 0 && details.TotalSteps > 0 {
+		s["stepCount"] = details.TotalSteps
 	}
 	if untitledIDs[cid] && applyFallbackSummaryTitle(s, details.Title) {
 		delete(untitledIDs, cid)
@@ -1896,9 +2450,16 @@ func (p *Proxy) probeTrajectoryCandidatesAsync(ordered []probeCandidate, port in
 		return details, true, listChanged
 	}
 
-	go func() {
+	safeGo("proxyRPC.bgProbeBatch", func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 		defer cancel()
+
+		doneClosed := false
+		defer func() {
+			if !doneClosed {
+				close(done)
+			}
+		}()
 
 		var (
 			wg        sync.WaitGroup
@@ -1906,8 +2467,9 @@ func (p *Proxy) probeTrajectoryCandidatesAsync(ordered []probeCandidate, port in
 		)
 
 		for _, cand := range batch {
+			c := cand
 			wg.Add(1)
-			go func(c probeCandidate) {
+			safeGo("proxyRPC.bgProbeOne", func() {
 				defer wg.Done()
 				details, ok, listChanged := probeOne(ctx, c)
 				if !ok {
@@ -1919,10 +2481,11 @@ func (p *Proxy) probeTrajectoryCandidatesAsync(ordered []probeCandidate, port in
 					anySignal = true
 				}
 				changedMu.Unlock()
-			}(cand)
+			})
 		}
 
 		wg.Wait()
+		doneClosed = true
 		close(done)
 		if anySignal {
 			p.notifyEnrichedListChanged()
@@ -1930,7 +2493,8 @@ func (p *Proxy) probeTrajectoryCandidatesAsync(ordered []probeCandidate, port in
 
 		// Drain remaining P1/P2 (running/unread) candidates in bounded waves off the hot path.
 		if len(overflow) > 0 {
-			go func(rem []probeCandidate) {
+			rem := overflow
+			safeGo("proxyRPC.bgProbeOverflow", func() {
 				drainCtx, drainCancel := context.WithTimeout(context.Background(), 20*time.Second)
 				defer drainCancel()
 				for offset := 0; offset < len(rem); offset += trajBgProbeMaxBatch {
@@ -1964,8 +2528,9 @@ func (p *Proxy) probeTrajectoryCandidatesAsync(ordered []probeCandidate, port in
 						wChanged bool
 					)
 					for _, cand := range wave {
+						c := cand
 						wwg.Add(1)
-						go func(c probeCandidate) {
+						safeGo("proxyRPC.bgProbeWaveOne", func() {
 							defer wwg.Done()
 							_, ok, changed := probeOne(drainCtx, c)
 							if ok && changed {
@@ -1973,16 +2538,16 @@ func (p *Proxy) probeTrajectoryCandidatesAsync(ordered []probeCandidate, port in
 								wChanged = true
 								wMu.Unlock()
 							}
-						}(cand)
+						})
 					}
 					wwg.Wait()
 					if wChanged {
 						p.notifyEnrichedListChanged()
 					}
 				}
-			}(overflow)
+			})
 		}
-	}()
+	})
 
 	collect := func() map[string]TrajectoryDetails {
 		changedMu.Lock()
@@ -2026,6 +2591,7 @@ func compactSummariesForWidget(summaries map[string]map[string]interface{}) map[
 		"status",
 		"workspaceName",
 		"isScheduledTask",
+		"cloud",
 		"workspaces",
 		"needsInput",
 		"hasError",
@@ -2163,6 +2729,18 @@ func bumpSummaryLastModifiedTime(s map[string]interface{}, candidate time.Time) 
 
 // isSubagentTrajectoryMap checks if a trajectory summary map belongs to an internal subagent.
 func isSubagentTrajectoryMap(s map[string]interface{}, id string) bool {
+	if s == nil || isSideQuestionTrajectoryMap(s, id) {
+		return false
+	}
+	if parent, ok := s["parentConversationId"].(string); ok && strings.TrimSpace(parent) != "" {
+		return true
+	}
+	if depth, ok := s["nestingDepth"].(float64); ok && depth > 0 {
+		return true
+	}
+	if depth, ok := s["nestingDepth"].(int); ok && depth > 0 {
+		return true
+	}
 	meta, ok := s["trajectoryMetadata"].(map[string]interface{})
 	if !ok || meta == nil {
 		return false
@@ -2305,6 +2883,34 @@ func isDeletedZombieSummaryEntry(
 	return true
 }
 
+func isCloudSummaryMap(s map[string]interface{}) bool {
+	if s == nil {
+		return false
+	}
+	v, _ := s["cloud"].(bool)
+	return v
+}
+
+func isCloudSandboxHomeURI(raw string) bool {
+	u := strings.TrimRight(strings.TrimSpace(raw), "/")
+	return u == "file:///home/antigravity" || u == "/home/antigravity"
+}
+
+func areAllCloudSandboxHomeURIs(uris []string) bool {
+	if len(uris) == 0 {
+		return true
+	}
+	for _, u := range uris {
+		if strings.TrimSpace(u) == "" {
+			continue
+		}
+		if !isCloudSandboxHomeURI(u) {
+			return false
+		}
+	}
+	return true
+}
+
 func filterDeletedZombieSummaries(summaries map[string]map[string]interface{}) {
 	if len(summaries) == 0 {
 		return
@@ -2329,7 +2935,10 @@ func filterDeletedZombieSummaries(summaries map[string]map[string]interface{}) {
 
 	now := time.Now()
 	for id, s := range summaries {
-		if s == nil {
+		if s == nil || isCloudSummaryMap(s) {
+			continue
+		}
+		if _, ok := diskConvIDs[id]; ok {
 			continue
 		}
 		status, _ := s["status"].(string)
@@ -2366,12 +2975,50 @@ func isGrpcWebFramed(data []byte) bool {
 	return idx == len(data)
 }
 
+var (
+	fileTypePrefixBytes      = []byte(`"FILE_TYPE_`)
+	fileTypeDirSuffix        = []byte(`DIRECTORY"`)
+	fileTypeFileSuffix       = []byte(`FILE"`)
+	fileTypeSymlinkSuffix    = []byte(`SYMLINK"`)
+	fileTypeUnspecifiedSuf   = []byte(`UNSPECIFIED"`)
+)
+
+// replaceFileTypeEnums replaces all four proto FILE_TYPE_* JSON enum strings with their
+// numeric values in a single linear pass and at most one allocation.
 func replaceFileTypeEnums(body []byte) []byte {
-	body = bytes.ReplaceAll(body, []byte(`"FILE_TYPE_DIRECTORY"`), []byte(`2`))
-	body = bytes.ReplaceAll(body, []byte(`"FILE_TYPE_FILE"`), []byte(`1`))
-	body = bytes.ReplaceAll(body, []byte(`"FILE_TYPE_SYMLINK"`), []byte(`3`))
-	body = bytes.ReplaceAll(body, []byte(`"FILE_TYPE_UNSPECIFIED"`), []byte(`0`))
-	return body
+	idx := bytes.Index(body, fileTypePrefixBytes)
+	if idx < 0 {
+		return body
+	}
+	out := make([]byte, 0, len(body))
+	pos := 0
+	for {
+		out = append(out, body[pos:pos+idx]...)
+		start := pos + idx
+		rest := body[start+len(fileTypePrefixBytes):]
+		switch {
+		case bytes.HasPrefix(rest, fileTypeDirSuffix):
+			out = append(out, '2')
+			pos = start + len(fileTypePrefixBytes) + len(fileTypeDirSuffix)
+		case bytes.HasPrefix(rest, fileTypeFileSuffix):
+			out = append(out, '1')
+			pos = start + len(fileTypePrefixBytes) + len(fileTypeFileSuffix)
+		case bytes.HasPrefix(rest, fileTypeSymlinkSuffix):
+			out = append(out, '3')
+			pos = start + len(fileTypePrefixBytes) + len(fileTypeSymlinkSuffix)
+		case bytes.HasPrefix(rest, fileTypeUnspecifiedSuf):
+			out = append(out, '0')
+			pos = start + len(fileTypePrefixBytes) + len(fileTypeUnspecifiedSuf)
+		default:
+			out = append(out, fileTypePrefixBytes...)
+			pos = start + len(fileTypePrefixBytes)
+		}
+		idx = bytes.Index(body[pos:], fileTypePrefixBytes)
+		if idx < 0 {
+			out = append(out, body[pos:]...)
+			return out
+		}
+	}
 }
 
 // normalizeFileTypes transforms proto enum string values ("FILE_TYPE_DIRECTORY", etc.)

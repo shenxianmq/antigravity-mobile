@@ -156,7 +156,7 @@ class StartupInitializationTest {
         val prefs = PreferencesManager(fakeCtx)
 
         assertTrue(prefs.isWorkbenchModeActive)
-        assertEquals(5, prefs.enabledWorkbenchModuleCount)
+        assertEquals(4, prefs.enabledWorkbenchModuleCount)
         assertTrue(prefs.groupConversationsByWorkspaceFlow.value)
         assertTrue(prefs.showHomeStatusFilterBarFlow.value)
         assertTrue(prefs.showConversationBranchBadgeFlow.value)
@@ -170,8 +170,17 @@ class StartupInitializationTest {
         assertFalse(prefs.confirmBeforeStopFlow.value)
         assertFalse(prefs.showInputBarPermissionChipFlow.value)
 
+        // Workbench master switch must stay independent from Floating Overview Hub
+        prefs.useFloatingOverviewHub = false
+        prefs.setAllWorkbenchModulesEnabled(true)
+        assertTrue(prefs.isWorkbenchModeActive)
+        assertEquals(4, prefs.enabledWorkbenchModuleCount)
+        assertFalse(prefs.useFloatingOverviewHubFlow.value)
+        assertFalse(prefs.useFloatingComposerFlow.value)
         prefs.useFloatingComposer = true
-        assertEquals(6, prefs.enabledWorkbenchModuleCount)
+        assertEquals(5, prefs.enabledWorkbenchModuleCount)
+        prefs.useFloatingOverviewHub = true
+        assertEquals(5, prefs.enabledWorkbenchModuleCount)
         prefs.managedQueueMergeEnabled = true
         prefs.confirmBeforeStop = true
         prefs.showInputBarPermissionChip = true
@@ -187,11 +196,13 @@ class StartupInitializationTest {
         prefs.setAllWorkbenchModulesEnabled(false)
         assertFalse(prefs.isWorkbenchModeActive)
         assertEquals(0, prefs.enabledWorkbenchModuleCount)
+        assertTrue(prefs.useFloatingOverviewHubFlow.value)
         assertFalse(prefs.useFloatingComposerFlow.value)
         assertTrue(prefs.confirmBeforeStopFlow.value)
         assertTrue(prefs.showInputBarPermissionChipFlow.value)
         assertEquals("tr", prefs.appLanguageFlow.value)
 
+        prefs.useFloatingOverviewHub = false
         prefs.clear()
 
         assertEquals("system", prefs.appLanguage)
@@ -199,7 +210,7 @@ class StartupInitializationTest {
         assertEquals("system", com.antigravity.mobile.ui.util.L10n.getLanguagePreference())
 
         assertTrue(prefs.isWorkbenchModeActive)
-        assertEquals(5, prefs.enabledWorkbenchModuleCount)
+        assertEquals(4, prefs.enabledWorkbenchModuleCount)
         assertTrue(prefs.groupConversationsByWorkspaceFlow.value)
         assertTrue(prefs.showHomeStatusFilterBarFlow.value)
         assertTrue(prefs.showConversationBranchBadgeFlow.value)
@@ -219,6 +230,50 @@ class StartupInitializationTest {
         assertTrue(prefs.weeklyPaceCursorFlow.value)
         assertTrue(prefs.modelPickerQuotaEnabledFlow.value)
         assertFalse(prefs.cockpitEmailMaskedFlow.value)
+    }
+
+    @Test
+    fun `legacy install upgrades preserve floating overview hub off while fresh installs stay on`() {
+        // 1. Existing install (already ran display_options_migrated_v1, never touched overview hub) -> stays OFF
+        val legacyCtx = FakeAppContext(tempFolder.newFolder("legacy-upgrade"))
+        legacyCtx.standardPrefs.edit()
+            .putBoolean("display_options_migrated_v1", true)
+            .apply()
+        val legacyPrefs = PreferencesManager(legacyCtx)
+        assertFalse(legacyPrefs.useFloatingOverviewHub)
+        assertFalse(legacyPrefs.useFloatingOverviewHubFlow.value)
+        assertTrue(legacyCtx.standardPrefs.contains(PreferencesManager.KEY_USE_FLOATING_OVERVIEW_HUB))
+
+        // 2. Existing install where user had already opted in -> stays ON
+        val optedInCtx = FakeAppContext(tempFolder.newFolder("legacy-opted-in"))
+        optedInCtx.standardPrefs.edit()
+            .putBoolean("display_options_migrated_v1", true)
+            .putBoolean(PreferencesManager.KEY_USE_FLOATING_OVERVIEW_HUB, true)
+            .apply()
+        val optedInPrefs = PreferencesManager(optedInCtx)
+        assertTrue(optedInPrefs.useFloatingOverviewHub)
+        assertTrue(optedInPrefs.useFloatingOverviewHubFlow.value)
+
+        // 3. Very old install (pre-v1 migration, only has gateway_base_url) -> stays OFF
+        val ancientCtx = FakeAppContext(tempFolder.newFolder("ancient-upgrade"))
+        ancientCtx.standardPrefs.edit()
+            .putString("gateway_base_url", "https://example.invalid")
+            .apply()
+        val ancientPrefs = PreferencesManager(ancientCtx)
+        assertFalse(ancientPrefs.useFloatingOverviewHub)
+        assertFalse(ancientPrefs.useFloatingOverviewHubFlow.value)
+
+        // 4. Fresh install defaults ON and stays ON across subsequent restarts even after pairing
+        val freshCtx = FakeAppContext(tempFolder.newFolder("fresh-install-restart"))
+        val firstRun = PreferencesManager(freshCtx)
+        assertTrue(firstRun.useFloatingOverviewHub)
+        assertTrue(firstRun.useFloatingOverviewHubFlow.value)
+        freshCtx.standardPrefs.edit()
+            .putString("gateway_base_url", "https://example.invalid")
+            .apply()
+        val secondRun = PreferencesManager(freshCtx)
+        assertTrue(secondRun.useFloatingOverviewHub)
+        assertTrue(secondRun.useFloatingOverviewHubFlow.value)
     }
 
     @Test

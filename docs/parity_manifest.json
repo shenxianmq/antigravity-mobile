@@ -273,10 +273,10 @@
     "/gateway/account/gemini-api-key": {
       "category": "account",
       "desktop_web": "native_upstream",
-      "web_pwa": "planned",
-      "ios": "planned",
-      "android": "planned",
-      "note": "Antigravity 2.38.0+ BYOK Gemini API key status/configuration bridge (GetGeminiApiKeyStatus/SetGeminiApiKey); Desktop Web uses native Antigravity Settings UI, while mobile/PWA UI entry is intentionally deferred pending explicit UX design."
+      "web_pwa": "supported",
+      "ios": "supported",
+      "android": "supported",
+      "note": "Antigravity 2.38.0+/2.39.0 Personal Gemini API Key (BYOK) status and configuration bridge (GetGeminiApiKeyStatus/SetGeminiApiKey) across Web PWA, iOS, and Android Settings."
     },
     "/gateway/ai-assist/logs": {
       "category": "ai_assist",
@@ -369,6 +369,14 @@
       "ios": "supported",
       "android": "supported",
       "note": "Desktop Web uses native Antigravity Automations UI."
+    },
+    "/gateway/bootstrap": {
+      "category": "gateway",
+      "desktop_web": "exempt",
+      "web_pwa": "supported",
+      "ios": "planned",
+      "android": "planned",
+      "note": "Optional single-RTT cold-boot aggregator combining /gateway/status, /gateway/models, and /gateway/file-limits; consumed by Web PWA with transparent fallback, planned for iOS/Android, exempt on Desktop Web."
     },
     "/gateway/browser": {
       "category": "browser_agent",
@@ -624,6 +632,14 @@
       "android": "exempt",
       "note": "Combined, ETag-cached Desktop Web enhancement script bundle served exclusively to Desktop Web."
     },
+    "/gateway/diagnostics/client-reports": {
+      "category": "diagnostics",
+      "desktop_web": "exempt",
+      "web_pwa": "supported",
+      "ios": "supported",
+      "android": "supported",
+      "note": "Redacted client crash, hang, and abnormal-exit archival endpoint synced on next launch across Web PWA, iOS, and Android."
+    },
     "/gateway/diagnostics/logs": {
       "category": "diagnostics",
       "desktop_web": "exempt",
@@ -748,6 +764,22 @@
       "ios": "supported",
       "android": "supported",
       "note": "Desktop Web has native GitHub PR integration."
+    },
+    "/gateway/hooks": {
+      "category": "ai_assist",
+      "desktop_web": "native_upstream",
+      "web_pwa": "supported",
+      "ios": "supported",
+      "android": "supported",
+      "note": "Antigravity lifecycle hooks inspector across global, workspace-root, and Agent Plugins 1.1.0 read-only plugin hooks.json (command previews redacted; Fail-Open badge on user/workspace PreToolUse). Desktop Web uses native Agent Hooks Configuration UI."
+    },
+    "/gateway/hooks/toggle": {
+      "category": "ai_assist",
+      "desktop_web": "native_upstream",
+      "web_pwa": "supported",
+      "ios": "supported",
+      "android": "supported",
+      "note": "Boolean-only enabled toggle on existing global/workspace-root hooks.json entries (plugin hooks remain read-only; no remote command editing). Desktop Web uses native Agent Hooks Configuration UI."
     },
     "/gateway/hub/filter": {
       "category": "hub",
@@ -988,6 +1020,30 @@
       "ios": "supported",
       "android": "supported",
       "note": "Desktop Web has native Workspace Trust prompt."
+    },
+    "/gateway/remote/move-project": {
+      "category": "workspace",
+      "desktop_web": "native_upstream",
+      "web_pwa": "supported",
+      "ios": "supported",
+      "android": "supported",
+      "note": "Antigravity 2.39.0 remote conversation move-to-project / create-cloud-project / standalone action (auto-hidden when upstream reports unsupported)."
+    },
+    "/gateway/remote/plugins": {
+      "category": "workspace",
+      "desktop_web": "native_upstream",
+      "web_pwa": "supported",
+      "ios": "supported",
+      "android": "supported",
+      "note": "Antigravity 2.39.0 remote cloud plugins listing, SetDefaultRemotePlugin, and DisconnectRemotePlugin (auto-hidden when upstream reports unsupported)."
+    },
+    "/gateway/remote/skills": {
+      "category": "workspace",
+      "desktop_web": "native_upstream",
+      "web_pwa": "supported",
+      "ios": "supported",
+      "android": "supported",
+      "note": "Antigravity 2.39.0 remote skill candidates listing, UploadRemoteSkill, and DeleteRemoteSkill (auto-hidden when upstream reports unsupported)."
     },
     "/gateway/remotes": {
       "category": "workspace",

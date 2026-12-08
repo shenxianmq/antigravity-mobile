@@ -52,6 +52,7 @@
     activeTerminalId: "",
     terminalLogs: {},
     narrationAudio: null,
+    narrationBlobUrl: "",
     dictateWs: null,
     dictateCtx: null,
     dictateStream: null,
@@ -83,8 +84,12 @@
       if (typeof activeCascadeId === "string" && activeCascadeId) {
         this.fetchConversationPermissions(activeCascadeId);
       }
+      this._lastPermVisRefreshAt = Date.now();
       document.addEventListener("visibilitychange", () => {
         if (document.visibilityState !== "visible") return;
+        const now = Date.now();
+        if (now - (this._lastPermVisRefreshAt || 0) < 30000) return;
+        this._lastPermVisRefreshAt = now;
         if (typeof activeCascadeId === "string" && activeCascadeId) {
           this.fetchConversationPermissions(activeCascadeId);
         } else {
@@ -112,8 +117,16 @@
       return "strict";
     },
 
+    isConsolidatedPermissions() {
+      return Boolean(this.conversationPermissionState?.consolidatedPresets || this.globalPermissionState?.consolidatedPresets || this.permissionState?.consolidatedPresets);
+    },
+
     permissionModeLabel(mode) {
-      switch (this.canonicalPermissionMode(mode)) {
+      const m = this.canonicalPermissionMode(mode);
+      if (this.isConsolidatedPermissions() && (m === "strict" || m === "default")) {
+        return tr("请求审批 (沙箱)");
+      }
+      switch (m) {
         case "default": return tr("默认沙箱");
         case "auto": return tr("智能自动 (沙箱)");
         case "turbo": return tr("全自动 (无沙箱)");
@@ -122,7 +135,11 @@
     },
 
     permissionCompactLabel(mode) {
-      switch (this.canonicalPermissionMode(mode)) {
+      const m = this.canonicalPermissionMode(mode);
+      if (this.isConsolidatedPermissions() && (m === "strict" || m === "default")) {
+        return tr("请求审批");
+      }
+      switch (m) {
         case "default": return tr("默认沙箱");
         case "auto": return tr("智能自动");
         case "turbo": return "Turbo";
@@ -378,9 +395,21 @@
         summaryEl.textContent = this.permissionModeLabel(globalMode);
       }
 
-      // 2. Settings subpage radio rows + chip toggle
+      // 2. Settings subpage radio rows + chip toggle (Antigravity 2.39.0: hide legacy default row when consolidated)
+      const consolidated = this.isConsolidatedPermissions();
+      const effectiveGlobal = consolidated && globalMode === "default" ? "strict" : globalMode;
       document.querySelectorAll("#settings-perm-options-list .perm-option-row").forEach((row) => {
-        const active = row.getAttribute("data-global-perm") === globalMode;
+        const permId = row.getAttribute("data-global-perm");
+        if (permId === "default") {
+          row.classList.toggle("hidden", consolidated);
+        }
+        if (permId === "strict") {
+          const lbl = row.querySelector(".cell-label");
+          const desc = row.querySelector(".compact-subdesc");
+          if (lbl) lbl.textContent = consolidated ? tr("请求审批 (沙箱)") : tr("严格审批");
+          if (desc) desc.textContent = consolidated ? tr("沙箱内自动运行命令，敏感操作前询问") : tr("命令与文件修改前均需确认");
+        }
+        const active = permId === effectiveGlobal;
         row.classList.toggle("active", active);
         row.setAttribute("aria-checked", active ? "true" : "false");
       });
@@ -433,12 +462,19 @@
       const isOverridden = this.isCurrentConversationOverridden();
       const globalCompact = this.permissionCompactLabel(globalMode);
 
-      const presets = [
-        { id: "strict", title: tr("严格审批"), sub: tr("命令与文件修改前均需确认") },
-        { id: "default", title: tr("默认沙箱"), sub: tr("安全命令自动执行，其余需确认") },
-        { id: "auto", title: tr("智能自动 (沙箱)"), sub: tr("在终端沙箱保护下自动推进") },
-        { id: "turbo", title: tr("全自动 (无沙箱)"), sub: tr("关闭终端沙箱并自动放行命令与跨区写入") },
-      ];
+      const consolidated = this.isConsolidatedPermissions();
+      const presets = consolidated
+        ? [
+            { id: "strict", title: tr("请求审批 (沙箱)"), sub: tr("沙箱内自动运行命令，敏感操作前询问") },
+            { id: "auto", title: tr("智能自动 (沙箱)"), sub: tr("在终端沙箱保护下自动推进") },
+            { id: "turbo", title: tr("全自动 (无沙箱)"), sub: tr("关闭终端沙箱并自动放行命令与跨区写入") },
+          ]
+        : [
+            { id: "strict", title: tr("严格审批"), sub: tr("命令与文件修改前均需确认") },
+            { id: "default", title: tr("默认沙箱"), sub: tr("安全命令自动执行，其余需确认") },
+            { id: "auto", title: tr("智能自动 (沙箱)"), sub: tr("在终端沙箱保护下自动推进") },
+            { id: "turbo", title: tr("全自动 (无沙箱)"), sub: tr("关闭终端沙箱并自动放行命令与跨区写入") },
+          ];
       const isTurnRunning = typeof isCascadeRunning === "function" && activeCascadeId && isCascadeRunning(activeCascadeId);
       const runningHint = isTurnRunning ? `<div style="font-size:11px;color:#f59e0b;margin-top:2px;font-weight:500;">${escapeHtml(tr("运行中 · 切换下轮生效"))}</div>` : "";
       const followTitle = tr("跟随全局默认 (%s)").replace("%s", globalCompact);
@@ -732,7 +768,7 @@
           }
           const rawList = Array.isArray(data.states) ? data.states : (Array.isArray(data.servers) ? data.servers : (Array.isArray(data) ? data : []));
           if (rawList.length === 0) {
-            body.innerHTML = `<div class="sheet-state"><p>${escapeHtml(tr("暂无已配置的 MCP 服务器"))}</p></div>`;
+            body.innerHTML = `<div class="sheet-state"><p data-i18n="暂无已配置的 MCP 服务器">${escapeHtml(tr("暂无已配置的 MCP 服务器"))}</p></div>`;
             return;
           }
           const formatEndpoint = (spec) => {
@@ -839,6 +875,9 @@
               const d = await r.json().catch(() => ({}));
               const hasValidUrl = typeof d.authUrl === "string" && /^https?:\/\//i.test(d.authUrl.trim());
               if (r.ok && hasValidUrl) {
+                if (!window.Phase4?.openOAuthHybrid && typeof window.ensureLazyFeature === "function") {
+                  await window.ensureLazyFeature("phase4");
+                }
                 window.Phase4?.openOAuthHybrid?.({
                   title: `MCP OAuth · ${serverName}`,
                   startResponse: d,
@@ -1095,6 +1134,9 @@
               const d = await r.json().catch(() => ({}));
               const hasValidUrl = typeof d.authUrl === "string" && /^https?:\/\//i.test(d.authUrl.trim());
               if (r.ok && hasValidUrl) {
+                if (!window.Phase4?.openOAuthHybrid && typeof window.ensureLazyFeature === "function") {
+                  await window.ensureLazyFeature("phase4");
+                }
                 window.Phase4?.openOAuthHybrid?.({
                   title: typeof t === "function" ? t(`${pv.name || provider} 登录`) : `${pv.name || provider} 登录`,
                   startResponse: d,
@@ -1184,12 +1226,25 @@
             });
           });
           const installedIds = new Set(list.filter((pl) => pl.installed !== false).map((pl) => pl.id || pl.name));
-          window.Phase4?.renderMarketplaceSection?.(
-            document.getElementById("p4-marketplace-mount"),
-            installedIds,
-            () => this.renderToolsTab(false),
-            { marketplaceDisabled: Boolean(data.marketplaceDisabled) }
-          );
+          if (!window.Phase4?.renderMarketplaceSection && typeof window.ensureLazyFeature === "function") {
+            window.ensureLazyFeature("phase4").then((ok) => {
+              if (ok) {
+                window.Phase4?.renderMarketplaceSection?.(
+                  document.getElementById("p4-marketplace-mount"),
+                  installedIds,
+                  () => this.renderToolsTab(false),
+                  { marketplaceDisabled: Boolean(data.marketplaceDisabled) }
+                );
+              }
+            });
+          } else {
+            window.Phase4?.renderMarketplaceSection?.(
+              document.getElementById("p4-marketplace-mount"),
+              installedIds,
+              () => this.renderToolsTab(false),
+              { marketplaceDisabled: Boolean(data.marketplaceDisabled) }
+            );
+          }
           return;
         }
 
@@ -1245,6 +1300,7 @@
                 <div class="p3-row-main">
                   <div class="p3-row-title">
                     <span>${escapeHtml(sc.name || sc.id)}</span>
+                    ${(sc.starting || (this._startingAutomations && this._startingAutomations[sc.id] > Date.now())) ? `<span class="p3-badge" style="background:rgba(59,130,246,0.14);color:#3b82f6;">⟳ ${escapeHtml(tr("正在启动"))}</span>` : ""}
                     ${hasErr ? `<span class="p3-badge p3-auto-err-badge">异常</span>` : ""}
                   </div>
                   <div class="p3-row-sub p3-auto-meta">
@@ -1367,6 +1423,8 @@
               e.stopPropagation();
               const sidecarId = btn.getAttribute("data-auto-run");
               btn.disabled = true;
+              this._startingAutomations = this._startingAutomations || {};
+              this._startingAutomations[sidecarId] = Date.now() + 45000;
               const r = await fetch("/gateway/automations/manage", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
@@ -1375,10 +1433,11 @@
               const d = await r.json().catch(() => ({}));
               btn.disabled = false;
               if (!r.ok) {
+                delete this._startingAutomations[sidecarId];
                 showToast?.("立即运行失败: " + (d.error || r.status));
                 return;
               }
-              showToast?.("已触发立即执行");
+              showToast?.(tr("已触发立即执行，正在启动…"));
               this.renderToolsTab(false);
             });
           });
@@ -1578,6 +1637,17 @@
       ws.onmessage = (ev) => {
         try {
           const msg = JSON.parse(ev.data);
+          // Antigravity 2.39.0: update terminal header dynamically from live program titles.
+          const liveTitle = msg.type === "title" ? msg.title : (msg.displayTitle || msg.windowTitle || "");
+          if (liveTitle && typeof liveTitle === "string") {
+            this.terminalTitles = this.terminalTitles || {};
+            this.terminalTitles[terminalId] = liveTitle;
+            const lbl = document.getElementById("p3-term-active-label");
+            if (lbl && this.activeTerminalId === terminalId) {
+              lbl.innerHTML = `${escapeHtml(liveTitle)} <span class="monospaced" style="opacity:.55;font-size:11px;">(${escapeHtml(terminalId.slice(0, 8))})</span>`;
+            }
+            if (msg.type === "title") return;
+          }
           const chunk = msg.output || msg.data || msg.chunk || "";
           if (chunk) {
             this.terminalLogs[terminalId] = ((this.terminalLogs[terminalId] || "") + chunk).slice(-8000);
@@ -1654,7 +1724,10 @@
     async _refreshDiscoveredProjectsList(createdProject) {
       if (createdProject && Array.isArray(discoveredProjects)) {
         discoveredProjects = discoveredProjects.filter(
-          (p) => p.id !== createdProject.id && p.uri !== createdProject.uri && p.path !== createdProject.path
+          (p) =>
+            p.id !== createdProject.id &&
+            (!createdProject.uri || p.uri !== createdProject.uri) &&
+            (!createdProject.path || p.path !== createdProject.path)
         );
         discoveredProjects.unshift(createdProject);
         renderNewProjectsList?.(discoveredProjects);
@@ -2193,20 +2266,24 @@
         const proj = Array.isArray(discoveredProjects) ? discoveredProjects[idx] : null;
         if (!proj) return;
         const _t = (s) => (typeof t === "function" ? t(s) : s);
+        const isVirtualProj = Boolean(proj.isVirtual || (!proj.isCloud && !proj.uri && !proj.path && proj.id && proj.id !== "outside-of-project"));
+        const noteKey = proj.path || proj.uri || (proj.id ? `project:${proj.id}` : "");
+        const actions = [];
+        if (!proj.isCloud && !isVirtualProj && (proj.uri || proj.path)) {
+          actions.push({ id: "worktree", label: _t("在独立 Git Worktree 开启新会话") });
+        }
+        actions.push({ id: "alias", label: _t("设置工作区备注别名") });
         const choice = window.MgyDialog
           ? await window.MgyDialog.actionSheet({
               title: proj.name,
-              subtitle: proj.path || proj.uri || "",
-              actions: [
-                { id: "worktree", label: _t("在独立 Git Worktree 开启新会话") },
-                { id: "alias", label: _t("设置工作区备注别名") },
-              ],
+              subtitle: proj.path || proj.uri || (isVirtualProj ? _t("虚拟项目 · 无关联本地目录") : ""),
+              actions,
             })
           : null;
         if (choice === "worktree") {
           this.createWorktreeSession(proj);
         } else if (choice === "alias") {
-          const cur = proj.alias || this.workspaceNotes[proj.uri || proj.path] || "";
+          const cur = proj.alias || (noteKey && this.workspaceNotes[noteKey]) || "";
           const note = window.MgyDialog
             ? await window.MgyDialog.prompt(_t("留空将清除备注别名，自动同步至多端"), cur, {
                 title: _t(`为「${proj.name}」设置备注`),
@@ -2215,7 +2292,7 @@
             : null;
           if (note !== null) {
             const trimmed = note.trim();
-            const targetPath = proj.path || proj.uri || "";
+            const targetPath = noteKey;
             try {
               const res = await fetch("/gateway/projects/alias", {
                 method: "POST",
@@ -2225,8 +2302,10 @@
               });
               if (!res.ok) throw new Error(`HTTP ${res.status}`);
               proj.alias = trimmed;
-              if (trimmed) this.workspaceNotes[proj.uri || proj.path] = trimmed;
-              else delete this.workspaceNotes[proj.uri || proj.path];
+              if (noteKey) {
+                if (trimmed) this.workspaceNotes[noteKey] = trimmed;
+                else delete this.workspaceNotes[noteKey];
+              }
               localStorage.setItem("agy_workspace_notes", JSON.stringify(this.workspaceNotes));
               renderNewProjectsList?.(discoveredProjects);
               showToast?.(trimmed ? _t("工作区别名已同步保存") : _t("已清除工作区别名"));
@@ -2371,15 +2450,23 @@
     syncExpandInputButton() {
       const inputEl = document.getElementById("chat-input");
       const btn = document.getElementById("btn-expand-input");
-      const wrapper = inputEl?.closest(".textfield-wrapper");
       if (!inputEl || !btn) return;
       const val = inputEl.value || "";
+      const wrapper = inputEl.closest(".textfield-wrapper");
+      if (!val) {
+        if (!btn.classList.contains("hidden")) btn.classList.add("hidden");
+        if (wrapper?.classList.contains("has-expand-btn")) wrapper.classList.remove("has-expand-btn");
+        const countEl = document.getElementById("composer-expand-count");
+        if (countEl && countEl.textContent) countEl.textContent = "";
+        return;
+      }
       const shouldShow = !this.isComposerExpanded && (val.includes("\n") || val.length >= 38 || inputEl.scrollHeight > 54);
       btn.classList.toggle("hidden", !shouldShow);
       wrapper?.classList.toggle("has-expand-btn", shouldShow);
       const countEl = document.getElementById("composer-expand-count");
       if (countEl) {
-        countEl.textContent = val.length > 0 ? `${val.length}` : "";
+        const nextCount = `${val.length}`;
+        if (countEl.textContent !== nextCount) countEl.textContent = nextCount;
       }
     },
 
@@ -2830,7 +2917,6 @@
     renderSuggestedResponses() {
       const bar = document.getElementById("suggested-responses-bar");
       if (!bar) return;
-      this.syncSuggestedChipMaxWidth();
       const inputEl = document.getElementById("chat-input");
       const hasDraft = Boolean(inputEl && inputEl.value.trim().length > 0);
       const hasStagedDraft = Boolean(
@@ -2857,10 +2943,17 @@
         ? this.suggestedResponses.filter((text) => text && text.trim().length > 0 && text !== this.dismissedPredictedSuggestion)
         : [];
       if (visible.length === 0) {
-        bar.classList.add("hidden");
-        bar.innerHTML = "";
+        if (!bar.classList.contains("hidden")) bar.classList.add("hidden");
+        if (bar.innerHTML) bar.innerHTML = "";
+        this._lastSuggestRenderSig = "empty";
         return;
       }
+      const nextSig = `${isPredicted ? "p" : "n"}|${visible.join("\x1f")}`;
+      if (nextSig === this._lastSuggestRenderSig && !bar.classList.contains("hidden")) {
+        return;
+      }
+      this._lastSuggestRenderSig = nextSig;
+      this.syncSuggestedChipMaxWidth();
       bar.classList.remove("hidden");
       const sparkleSvg = isPredicted
         ? `<svg class="p3-suggest-sparkle" width="12" height="12" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2l2.2 6.8L21 11l-6.8 2.2L12 20l-2.2-6.8L3 11l6.8-2.2L12 2z"/></svg>`
@@ -3285,14 +3378,26 @@
         const url = URL.createObjectURL(blob);
         const audio = new Audio(url);
         this.narrationAudio = audio;
+        this.narrationBlobUrl = url;
         if (title) title.textContent = typeof t === "function" ? t("🔊 正在语音播报") : "🔊 正在语音播报";
         document.getElementById("btn-narr-toggle").textContent = typeof t === "function" ? t("暂停") : "暂停";
         audio.onended = () => {
-          URL.revokeObjectURL(url);
           this.stopNarration();
         };
-        await audio.play();
+        audio.onerror = () => {
+          this.stopNarration();
+        };
+        try {
+          await audio.play();
+        } catch (playErr) {
+          this.stopNarration();
+          throw playErr;
+        }
       } catch (_) {
+        if (this.narrationBlobUrl) {
+          try { URL.revokeObjectURL(this.narrationBlobUrl); } catch (_) {}
+          this.narrationBlobUrl = "";
+        }
         // Browser speechSynthesis fallback
         if (typeof speechSynthesis !== "undefined") {
           const u = new SpeechSynthesisUtterance(cleaned);
@@ -3314,7 +3419,13 @@
                                         ? "ru-RU"
                                         : (window.I18n?.isEs?.()
                                             ? "es-ES"
-                                            : (window.I18n?.isDe?.() ? "de-DE" : "en-US")))))))));
+                                            : (window.I18n?.isDe?.()
+                                                ? "de-DE"
+                                                : (window.I18n?.isFr?.()
+                                                    ? "fr-FR"
+                                                    : (window.I18n?.isId?.()
+                                                        ? "id-ID"
+                                                        : (window.I18n?.isTh?.() ? "th-TH" : "en-US"))))))))))));
           if (title) title.textContent = typeof t === "function" ? t("🔊 系统朗读中") : "🔊 系统朗读中";
           u.onend = () => this.stopNarration();
           speechSynthesis.speak(u);
@@ -3328,7 +3439,12 @@
     stopNarration() {
       if (this.narrationAudio) {
         try { this.narrationAudio.pause(); } catch (_) {}
+        try { this.narrationAudio.removeAttribute?.("src"); } catch (_) {}
         this.narrationAudio = null;
+      }
+      if (this.narrationBlobUrl) {
+        try { URL.revokeObjectURL(this.narrationBlobUrl); } catch (_) {}
+        this.narrationBlobUrl = "";
       }
       if (typeof speechSynthesis !== "undefined") {
         try { speechSynthesis.cancel(); } catch (_) {}
@@ -3839,6 +3955,9 @@
       const isRu = window.I18n?.isRu?.();
       const isEs = window.I18n?.isEs?.();
       const isDe = window.I18n?.isDe?.();
+      const isFr = window.I18n?.isFr?.();
+      const isId = window.I18n?.isId?.();
+      const isTh = window.I18n?.isTh?.();
       const dayNames = isZhHantLang
         ? ["週日", "週一", "週二", "週三", "週四", "週五", "週六"]
         : (isZhHansLang
@@ -3859,27 +3978,33 @@
                         ? ["Dom", "Lun", "Mar", "Mié", "Jue", "Vie", "Sáb"]
                         : (isDe
                           ? ["So", "Mo", "Di", "Mi", "Do", "Fr", "Sa"]
-                          : ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"])))))))));
+                          : (isFr
+                            ? ["Dim", "Lun", "Mar", "Mer", "Jeu", "Ven", "Sam"]
+                            : (isId
+                              ? ["Min", "Sen", "Sel", "Rab", "Kam", "Jum", "Sab"]
+                              : (isTh
+                                ? ["อา.", "จ.", "อ.", "พ.", "พฤ.", "ศ.", "ส."]
+                                : ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]))))))))))));
       let label = expr;
       if (d.preset === "hourly") {
-        label = isZhHantLang ? "每小時" : (isZhHansLang ? "每小时" : (isJapanese ? "毎時" : (isTurkish ? "Saatlik" : (isVietnamese ? "Mỗi giờ" : (isKorean ? "매시간" : (isPtBR ? "A cada hora" : (isRu ? "Каждый час" : (isEs ? "Cada hora" : (isDe ? "Stündlich" : "Hourly")))))))));
+        label = isZhHantLang ? "每小時" : (isZhHansLang ? "每小时" : (isJapanese ? "毎時" : (isTurkish ? "Saatlik" : (isVietnamese ? "Mỗi giờ" : (isKorean ? "매시간" : (isPtBR ? "A cada hora" : (isRu ? "Каждый час" : (isEs ? "Cada hora" : (isDe ? "Stündlich" : (isFr ? "Toutes les heures" : (isId ? "Setiap jam" : (isTh ? "ทุกชั่วโมง" : "Hourly"))))))))))));
       } else if (d.preset === "daily") {
-        label = (isZhHantLang || isZhHansLang) ? `每天 ${timeStr}` : (isJapanese ? `毎日 ${timeStr}` : (isTurkish ? `Her gün ${timeStr}` : (isVietnamese ? `Hằng ngày ${timeStr}` : (isKorean ? `매일 ${timeStr}` : (isPtBR ? `Diariamente ${timeStr}` : (isRu ? `Ежедневно ${timeStr}` : (isEs ? `Diariamente ${timeStr}` : (isDe ? `Täglich ${timeStr}` : `Daily ${timeStr}`))))))));
+        label = (isZhHantLang || isZhHansLang) ? `每天 ${timeStr}` : (isJapanese ? `毎日 ${timeStr}` : (isTurkish ? `Her gün ${timeStr}` : (isVietnamese ? `Hằng ngày ${timeStr}` : (isKorean ? `매일 ${timeStr}` : (isPtBR ? `Diariamente ${timeStr}` : (isRu ? `Ежедневно ${timeStr}` : (isEs ? `Diariamente ${timeStr}` : (isDe ? `Täglich ${timeStr}` : (isFr ? `Tous les jours ${timeStr}` : (isId ? `Setiap hari ${timeStr}` : (isTh ? `ทุกวัน ${timeStr}` : `Daily ${timeStr}`)))))))))));
       } else if (d.preset === "weekdays") {
-        label = (isZhHantLang || isZhHansLang) ? `工作日 ${timeStr}` : (isJapanese ? `平日 ${timeStr}` : (isTurkish ? `Hafta içi ${timeStr}` : (isVietnamese ? `Ngày làm việc ${timeStr}` : (isKorean ? `평일 ${timeStr}` : (isPtBR ? `Dias úteis ${timeStr}` : (isRu ? `По будням ${timeStr}` : (isEs ? `Días laborables ${timeStr}` : (isDe ? `Werktags ${timeStr}` : `Weekdays ${timeStr}`))))))));
+        label = (isZhHantLang || isZhHansLang) ? `工作日 ${timeStr}` : (isJapanese ? `平日 ${timeStr}` : (isTurkish ? `Hafta içi ${timeStr}` : (isVietnamese ? `Ngày làm việc ${timeStr}` : (isKorean ? `평일 ${timeStr}` : (isPtBR ? `Dias úteis ${timeStr}` : (isRu ? `По будням ${timeStr}` : (isEs ? `Días laborables ${timeStr}` : (isDe ? `Werktags ${timeStr}` : (isFr ? `Jours ouvrés ${timeStr}` : (isId ? `Hari kerja ${timeStr}` : (isTh ? `วันทำงาน ${timeStr}` : `Weekdays ${timeStr}`)))))))))));
       } else if (d.preset === "weekly") {
         const wDay = d.weekday % 7;
         label = (isZhHantLang || isZhHansLang)
           ? `每${dayNames[wDay]} ${timeStr}`
-          : (isJapanese ? `毎週${dayNames[wDay]} ${timeStr}` : (isTurkish ? `Her ${dayNames[wDay]} ${timeStr}` : (isVietnamese ? `Mỗi ${dayNames[wDay]} ${timeStr}` : (isKorean ? `매주 ${dayNames[wDay]} ${timeStr}` : (isPtBR ? `${(wDay === 0 || wDay === 6) ? "Todo" : "Toda"} ${dayNames[wDay]} ${timeStr}` : (isRu ? `Кажд. ${dayNames[wDay]} ${timeStr}` : (isEs ? `Cada ${dayNames[wDay]} ${timeStr}` : (isDe ? `Jeden ${dayNames[wDay]} ${timeStr}` : `Every ${dayNames[wDay]} ${timeStr}`))))))));
+          : (isJapanese ? `毎週${dayNames[wDay]} ${timeStr}` : (isTurkish ? `Her ${dayNames[wDay]} ${timeStr}` : (isVietnamese ? `Mỗi ${dayNames[wDay]} ${timeStr}` : (isKorean ? `매주 ${dayNames[wDay]} ${timeStr}` : (isPtBR ? `${(wDay === 0 || wDay === 6) ? "Todo" : "Toda"} ${dayNames[wDay]} ${timeStr}` : (isRu ? `По ${dayNames[wDay]} ${timeStr}` : (isEs ? `Cada ${dayNames[wDay].toLowerCase()} ${timeStr}` : (isDe ? `Jeden ${dayNames[wDay]} ${timeStr}` : (isFr ? `Chaque ${dayNames[wDay].toLowerCase()} ${timeStr}` : (isId ? `Setiap ${dayNames[wDay]} ${timeStr}` : (isTh ? `ทุกวัน${dayNames[wDay]} ${timeStr}` : `Every ${dayNames[wDay]} ${timeStr}`)))))))))));
       } else if (d.customKind === "every_hours") {
-        label = isZhHantLang ? `每 ${d.everyHours} 小時` : (isZhHansLang ? `每 ${d.everyHours} 小时` : (isJapanese ? `${d.everyHours} 時間ごと` : (isTurkish ? `Her ${d.everyHours} sa` : (isVietnamese ? `Mỗi ${d.everyHours} giờ` : (isKorean ? `${d.everyHours}시간마다` : (isPtBR ? `A cada ${d.everyHours}h` : (isRu ? `Каждые ${d.everyHours} ч` : (isEs ? `Cada ${d.everyHours} h` : (isDe ? `Alle ${d.everyHours} Std.` : `Every ${d.everyHours}h`)))))))));
+        label = isZhHantLang ? `每 ${d.everyHours} 小時` : (isZhHansLang ? `每 ${d.everyHours} 小时` : (isJapanese ? `${d.everyHours} 時間ごと` : (isTurkish ? `Her ${d.everyHours} sa` : (isVietnamese ? `Mỗi ${d.everyHours} giờ` : (isKorean ? `${d.everyHours}시간마다` : (isPtBR ? `A cada ${d.everyHours}h` : (isRu ? `Каждые ${d.everyHours} ч` : (isEs ? `Cada ${d.everyHours} h` : (isDe ? `Alle ${d.everyHours} Std.` : (isFr ? `Toutes les ${d.everyHours} h` : (isId ? `Setiap ${d.everyHours} jam` : (isTh ? `ทุก ${d.everyHours} ชม.` : `Every ${d.everyHours}h`))))))))))));
       } else if (d.customKind === "multi_days") {
         const sep = (isZhHantLang || isZhHansLang) ? "、" : (isJapanese ? "・" : ", ");
         const days = d.weekdays.map((x) => dayNames[x % 7]).join(sep);
         label = (isZhHantLang || isZhHansLang) ? `每${days} ${timeStr}` : (isJapanese ? `毎週${days} ${timeStr}` : (isKorean ? `매주 ${days} ${timeStr}` : `${days} ${timeStr}`));
       } else if (d.customKind === "monthly") {
-        label = (isZhHantLang || isZhHansLang) ? `每月 ${d.dayOfMonth} 日 ${timeStr}` : (isJapanese ? `毎月 ${d.dayOfMonth} 日 ${timeStr}` : (isTurkish ? `Her ayın ${d.dayOfMonth}. günü ${timeStr}` : (isVietnamese ? `Ngày ${d.dayOfMonth} hằng tháng ${timeStr}` : (isKorean ? `매월 ${d.dayOfMonth}일 ${timeStr}` : (isPtBR ? `Todo dia ${d.dayOfMonth} ${timeStr}` : (isRu ? `${d.dayOfMonth}-го числа ${timeStr}` : (isEs ? `Día ${d.dayOfMonth} cada mes ${timeStr}` : (isDe ? `Monatlich am ${d.dayOfMonth}. ${timeStr}` : `Monthly day ${d.dayOfMonth} ${timeStr}`))))))));
+        label = (isZhHantLang || isZhHansLang) ? `每月 ${d.dayOfMonth} 日 ${timeStr}` : (isJapanese ? `毎月 ${d.dayOfMonth} 日 ${timeStr}` : (isTurkish ? `Her ayın ${d.dayOfMonth}. günü ${timeStr}` : (isVietnamese ? `Ngày ${d.dayOfMonth} hằng tháng ${timeStr}` : (isKorean ? `매월 ${d.dayOfMonth}일 ${timeStr}` : (isPtBR ? `Todo dia ${d.dayOfMonth} ${timeStr}` : (isRu ? `${d.dayOfMonth}-го числа ${timeStr}` : (isEs ? `Día ${d.dayOfMonth} cada mes ${timeStr}` : (isDe ? `Monatlich am ${d.dayOfMonth}. ${timeStr}` : (isFr ? `Le ${d.dayOfMonth} du mois ${timeStr}` : (isId ? `Tgl ${d.dayOfMonth} tiap bulan ${timeStr}` : (isTh ? `ทุกวันที่ ${d.dayOfMonth} ${timeStr}` : `Monthly day ${d.dayOfMonth} ${timeStr}`)))))))))));
       } else {
         label = d.rawCron || expr;
       }
@@ -3906,6 +4031,9 @@
       const isRu = window.I18n?.isRu?.();
       const isEs = window.I18n?.isEs?.();
       const isDe = window.I18n?.isDe?.();
+      const isFr = window.I18n?.isFr?.();
+      const isId = window.I18n?.isId?.();
+      const isTh = window.I18n?.isTh?.();
       const dayLabels = isChinese
         ? ["日", "一", "二", "三", "四", "五", "六"]
         : (isJapanese
@@ -3924,7 +4052,13 @@
                       ? ["Do", "Lu", "Ma", "Mi", "Ju", "Vi", "Sá"]
                       : (isDe
                         ? ["So", "Mo", "Di", "Mi", "Do", "Fr", "Sa"]
-                        : ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"]))))))));
+                        : (isFr
+                          ? ["Di", "Lu", "Ma", "Me", "Je", "Ve", "Sa"]
+                          : (isId
+                            ? ["Mi", "Sn", "Sl", "Rb", "Km", "Jm", "Sb"]
+                            : (isTh
+                              ? ["อา", "จ", "อ", "พ", "พฤ", "ศ", "ส"]
+                              : ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"])))))))))));
       const rawCronPh = typeof t === "function" ? t("如 0 9 * * 1-5") : "如 0 9 * * 1-5";
       const tzPh = typeof t === "function" ? t("如 Asia/Shanghai") : "如 Asia/Shanghai";
       const needTime = draft.preset === "daily" || draft.preset === "weekdays" || draft.preset === "weekly" || (draft.preset === "custom" && (draft.customKind === "multi_days" || draft.customKind === "monthly"));
@@ -4717,8 +4851,11 @@
           showToast?.("发送失败");
         }
       });
-      document.getElementById("btn-sa-live-browser")?.addEventListener("click", () => {
+      document.getElementById("btn-sa-live-browser")?.addEventListener("click", async () => {
         sd.classList.add("hidden");
+        if (!window.Phase4?.openBrowserViewer && typeof window.ensureLazyFeature === "function") {
+          await window.ensureLazyFeature("phase4");
+        }
         window.Phase4?.openBrowserViewer?.({ initialUrl: browserUrlForLive });
       });
       document.getElementById("btn-sa-skip")?.addEventListener("click", async () => {

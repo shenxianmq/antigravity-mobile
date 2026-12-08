@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"antigravity-mobile/internal/inspector"
+	"antigravity-mobile/internal/testutil"
 	"github.com/gorilla/websocket"
 )
 
@@ -149,6 +150,9 @@ func TestClearTrajectoryCacheDiscardsInFlightFetch(t *testing.T) {
 }
 
 func TestMarkCascadeMutatedBypassesIdleTrajectoryTTL(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping real-time idle trajectory TTL test in short mode")
+	}
 	const cid = "cascade-mutated-ttl-test"
 	var calls atomic.Int32
 	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -191,7 +195,7 @@ func TestMarkCascadeMutatedBypassesIdleTrajectoryTTL(t *testing.T) {
 }
 
 func TestStreamTouchForcesFreshFetchOnIdleStream(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	testutil.TempHome(t)
 	const cid = "cascade-touch-fresh-test"
 	var version atomic.Int32
 	version.Store(1)

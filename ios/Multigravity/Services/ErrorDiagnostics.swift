@@ -1,7 +1,7 @@
 import Foundation
 
 /// Actionable, user-friendly diagnostic model translated from raw HTTP / gateway / upstream errors.
-public struct FriendlyErrorGuide: Identifiable, Sendable, Equatable {
+public nonisolated struct FriendlyErrorGuide: Identifiable, Sendable, Equatable {
     public enum Category: String, Sendable, Equatable {
         case gatewayOffline = "gateway_offline"
         case upstreamNotConnected = "upstream_not_connected"
@@ -15,6 +15,8 @@ public struct FriendlyErrorGuide: Identifiable, Sendable, Equatable {
         case authExpired = "auth_expired"
         case notFound = "not_found"
         case payloadTooLarge = "payload_too_large"
+        case rollingLimit5h = "rolling_limit_5h"
+        case apiKeyError = "api_key_error"
         case rateLimited = "rate_limited"
         case gatewayTimeout = "gateway_timeout"
         case networkUnavailable = "network_unavailable"
@@ -88,7 +90,7 @@ public struct FriendlyErrorGuide: Identifiable, Sendable, Equatable {
     }
 }
 
-public struct DiagnosticHopResult: Identifiable, Sendable, Equatable {
+public nonisolated struct DiagnosticHopResult: Identifiable, Sendable, Equatable {
     public enum Status: Sendable, Equatable {
         case pending
         case running
@@ -112,7 +114,7 @@ public struct DiagnosticHopResult: Identifiable, Sendable, Equatable {
     }
 }
 
-public struct StructuredErrorContext: Sendable {
+public nonisolated struct StructuredErrorContext: Sendable {
     public let statusCode: Int?
     public let mgyError: String?
     public let upstreamReason: String?
@@ -140,7 +142,7 @@ public struct StructuredErrorContext: Sendable {
     }
 }
 
-public enum ErrorDiagnostics {
+public nonisolated enum ErrorDiagnostics {
     /// Structured error codes returned by `/api/v1/cockpit/switch` whose gateway-localized
     /// error strings already carry actionable user guidance and must not be overwritten.
     public static let cockpitSwitchErrorCodes: Set<String> = [
@@ -166,7 +168,9 @@ public enum ErrorDiagnostics {
         "tunnel_busy",
         "upstream_context_overflow",
         "context_overflow",
+        "upstream_five_hour_limit",
         "upstream_rate_limited",
+        "gemini_api_key_error",
         "upstream_auth_expired",
         "upstream_invalid_argument",
         "upstream_failed_precondition",
@@ -442,6 +446,12 @@ public enum ErrorDiagnostics {
             lower.contains("antigravity no está abierto") ||
             lower.contains("antigravity ist nicht geöffnet") ||
             lower.contains("antigravity läuft nicht") ||
+            lower.contains("antigravity n'est pas ouvert") ||
+            lower.contains("antigravity n’est pas ouvert") ||
+            lower.contains("antigravity belum dibuka") ||
+            lower.contains("antigravity tidak terbuka") ||
+            lower.contains("antigravity ยังไม่ได้เปิด") ||
+            lower.contains("ยังไม่ได้เปิด antigravity") ||
             lower.contains("权限隔离") ||
             lower.contains("權限隔離") ||
             lower.contains("privilege") ||
@@ -463,6 +473,12 @@ public enum ErrorDiagnostics {
             lower.contains("privilegios") ||
             lower.contains("rechteisolation") ||
             lower.contains("berechtigungsisolation") ||
+            lower.contains("isolation des privilèges") ||
+            lower.contains("isolation de privilèges") ||
+            lower.contains("isolasi hak akses") ||
+            lower.contains("isolasi izin") ||
+            lower.contains("การแยกสิทธิ์") ||
+            lower.contains("สิทธิ์ไม่ตรงกัน") ||
             lower.contains("等待服务就绪") ||
             lower.contains("等待服務就緒") ||
             lower.contains("servisin hazır olması bekleniyor") ||
@@ -476,19 +492,25 @@ public enum ErrorDiagnostics {
             lower.contains("esperando servicio") ||
             lower.contains("warte auf dienst") ||
             lower.contains("dienst startet") ||
+            lower.contains("en attente du service") ||
+            lower.contains("attente de disponibilité du service") ||
+            lower.contains("menunggu layanan siap") ||
+            lower.contains("menunggu layanan") ||
+            lower.contains("กำลังรอให้บริการพร้อม") ||
+            lower.contains("รอบริการพร้อม") ||
             lower.contains("antigravity upstream not connected") ||
             lower.contains("language_server is not connected") ||
             lower.contains("language_server not connected") {
             let checks: [String]
             let resolvedReason: String
-            if reason == "ls_access_denied" || lower.contains("ls_access_denied") || lower.contains("权限隔离") || lower.contains("權限隔離") || lower.contains("privilege") || lower.contains("権限分離") || lower.contains("権限の分離") || lower.contains("権限隔離") || lower.contains("権限不一致") || lower.contains("権限の不一致") || lower.contains("実行権限が一致していません") || lower.contains("分離実行") || lower.contains("yetki izolasyonu") || lower.contains("cách ly quyền") || lower.contains("권한 격리") || lower.contains("isolamento de privilégio") || lower.contains("privilégio") || lower.contains("изоляция прав") || lower.contains("несовпадение прав") || lower.contains("aislamiento de privilegios") || lower.contains("privilegios") || lower.contains("rechteisolation") || lower.contains("berechtigungsisolation") {
+            if reason == "ls_access_denied" || lower.contains("ls_access_denied") || lower.contains("权限隔离") || lower.contains("權限隔離") || lower.contains("privilege") || lower.contains("権限分離") || lower.contains("権限の分離") || lower.contains("権限隔離") || lower.contains("権限不一致") || lower.contains("権限の不一致") || lower.contains("実行権限が一致していません") || lower.contains("分離実行") || lower.contains("yetki izolasyonu") || lower.contains("cách ly quyền") || lower.contains("권한 격리") || lower.contains("isolamento de privilégio") || lower.contains("privilégio") || lower.contains("изоляция прав") || lower.contains("несовпадение прав") || lower.contains("aislamiento de privilegios") || lower.contains("privilegios") || lower.contains("rechteisolation") || lower.contains("berechtigungsisolation") || lower.contains("isolation des privilèges") || lower.contains("isolation de privilèges") || lower.contains("isolasi hak akses") || lower.contains("isolasi izin") || lower.contains("การแยกสิทธิ์") || lower.contains("สิทธิ์ไม่ตรงกัน") {
                 resolvedReason = "ls_access_denied"
                 checks = [
                     String(localized: "检测到电脑端 Antigravity 与 mgy 运行权限不一致（如管理员权限启动）"),
                     String(localized: "请用普通权限重启 Antigravity，或以相同权限重新启动 mgy 网关"),
                     String(localized: "重启完成后点击下方「重试」即可恢复")
                 ]
-            } else if reason == "ls_not_ready" || lower.contains("ls_not_ready") || lower.contains("等待服务就绪") || lower.contains("等待服務就緒") || lower.contains("warming up") || lower.contains("waiting for service") || lower.contains("起動処理") || lower.contains("servisin hazır olması") || lower.contains("chờ dịch vụ") || lower.contains("서비스 준비 대기") || lower.contains("aguardando o serviço") || lower.contains("aguardando serviço") || lower.contains("ожидание готовности сервиса") || lower.contains("ожидание запуска сервиса") || lower.contains("esperando a que el servicio") || lower.contains("esperando servicio") || lower.contains("warte auf dienst") || lower.contains("dienst startet") {
+            } else if reason == "ls_not_ready" || lower.contains("ls_not_ready") || lower.contains("等待服务就绪") || lower.contains("等待服務就緒") || lower.contains("warming up") || lower.contains("waiting for service") || lower.contains("起動処理") || lower.contains("servisin hazır olması") || lower.contains("chờ dịch vụ") || lower.contains("서비스 준비 대기") || lower.contains("aguardando o serviço") || lower.contains("aguardando serviço") || lower.contains("ожидание готовности сервиса") || lower.contains("ожидание запуска сервиса") || lower.contains("esperando a que el servicio") || lower.contains("esperando servicio") || lower.contains("warte auf dienst") || lower.contains("dienst startet") || lower.contains("en attente du service") || lower.contains("attente de disponibilité du service") || lower.contains("menunggu layanan siap") || lower.contains("menunggu layanan") || lower.contains("กำลังรอให้บริการพร้อม") || lower.contains("รอบริการพร้อม") {
                 resolvedReason = "ls_not_ready"
                 checks = [
                     String(localized: "已检测到电脑端 Antigravity 进程，服务仍在初始化中"),
@@ -790,10 +812,19 @@ public enum ErrorDiagnostics {
             lower.contains("64mb sınırı") ||
             lower.contains("64 mb sınırı") ||
             lower.contains("лимит relay 64") ||
+            lower.contains("лимит релея") ||
             lower.contains("лимит 64 мб") ||
             lower.contains("превышает 64") ||
             lower.contains("límite de 64") ||
             lower.contains("supera los 64") ||
+            (lower.contains("64") && (lower.contains("реле") || lower.contains("ретрансляц") || lower.contains("relé") || lower.contains("retransmis") || lower.contains("relais") || lower.contains("relay") || lower.contains("รีเลย์"))) ||
+            lower.contains("limite de 64 mo") ||
+            lower.contains("dépasse 64 mo") ||
+            lower.contains("batas 64 mb") ||
+            lower.contains("batas 64mb") ||
+            lower.contains("melebihi 64") ||
+            lower.contains("เกินขีดจำกัด 64") ||
+            lower.contains("เกิน 64 mb") ||
             lower.contains("64-mb-limit") ||
             lower.contains("64 mb-limit") ||
             lower.contains("64mb-limit") ||
@@ -840,6 +871,51 @@ public enum ErrorDiagnostics {
                 checks: customSummary != nil ? [] : [
                     String(localized: "请压缩文件、分批发送，或减少单条消息携带的图片数量"),
                     String(localized: "如在电脑同一 Wi-Fi 下，切换为局域网直连后再传输大文件")
+                ],
+                primaryAction: .dismiss,
+                secondaryAction: nil,
+                technicalDetail: techDetail,
+                showsLinkDiagnostics: false
+            )
+        }
+
+        // 10b. Personal Gemini API Key error (Antigravity 2.39.0: surface real API error directly)
+        if code == "gemini_api_key_error" ||
+            lower.contains("api_key_invalid") ||
+            lower.contains("api key not valid") ||
+            lower.contains("invalid api key") ||
+            lower.contains("generativelanguage.googleapis.com") {
+            return FriendlyErrorGuide(
+                category: .apiKeyError,
+                severity: .critical,
+                title: String(localized: "Gemini API 密钥请求失败"),
+                summary: rawMessage.isEmpty
+                    ? String(localized: "个人 Gemini API Key 调用失败，请检查密钥有效性与计费配额。")
+                    : rawMessage,
+                checks: [
+                    String(localized: "前往「设置 → Gemini API 密钥」检查或重新填写个人密钥"),
+                    String(localized: "确认对应 Google AI Studio 项目的计费与配额状态正常")
+                ],
+                primaryAction: .openSettings,
+                secondaryAction: .dismiss,
+                technicalDetail: techDetail,
+                showsLinkDiagnostics: false
+            )
+        }
+
+        // 10c. Rolling 5-hour usage limit (Antigravity 2.39.0: show reset guidance instead of upgrade prompt)
+        if code == "upstream_five_hour_limit" ||
+            lower.contains("5-hour") ||
+            lower.contains("5 hour") ||
+            lower.contains("five-hour") {
+            return FriendlyErrorGuide(
+                category: .rollingLimit5h,
+                severity: .warning,
+                title: String(localized: "已达 5 小时滚动使用上限"),
+                summary: String(localized: "当前模型组已触及 5 小时滚动额度上限，等待窗口重置或切换其他可用模型即可继续。"),
+                checks: [
+                    String(localized: "前往额度面板查看 5 小时窗口重置倒计时"),
+                    String(localized: "临时切换其他模型分组或启用个人 Gemini API Key")
                 ],
                 primaryAction: .dismiss,
                 secondaryAction: nil,
@@ -920,7 +996,10 @@ public enum ErrorDiagnostics {
             lower.contains("certificado") ||
             lower.contains("сертификат") ||
             lower.contains("рукопожати") ||
-            lower.contains("zertifikat") {
+            lower.contains("zertifikat") ||
+            lower.contains("certificat") ||
+            lower.contains("sertifikat") ||
+            lower.contains("ใบรับรอง") {
             return FriendlyErrorGuide(
                 category: .networkUnavailable,
                 severity: .critical,
@@ -928,7 +1007,7 @@ public enum ErrorDiagnostics {
                 summary: String(localized: "客户端与目标服务器未能建立安全连接，可能是协议填错或代理证书干扰。"),
                 checks: [
                     String(localized: "局域网直连默认使用 http://，请检查手动填写的地址是否误填了 https://"),
-                    String(localized: "若使用自建反向代理，请检查 TLS 证书是否有效且未过期"),
+                    String(localized: "若使用自建 HTTPS 端点，请检查 TLS 证书是否有效且未过期"),
                     String(localized: "检查手机端代理/VPN 是否对局域网地址进行了错误劫持")
                 ],
                 primaryAction: .openSettings,
@@ -982,7 +1061,19 @@ public enum ErrorDiagnostics {
             lower.contains("no se pudo conectar") ||
             lower.contains("zeitüberschreitung") ||
             lower.contains("keine verbindung") ||
-            lower.contains("verbindung fehlgeschlagen") {
+            lower.contains("verbindung fehlgeschlagen") ||
+            lower.contains("délai dépassé") ||
+            lower.contains("hors ligne") ||
+            lower.contains("connexion impossible") ||
+            lower.contains("impossible de se connecter") ||
+            lower.contains("waktu habis") ||
+            lower.contains("luring") ||
+            lower.contains("tidak dapat terhubung") ||
+            lower.contains("koneksi terputus") ||
+            lower.contains("หมดเวลา") ||
+            lower.contains("ออฟไลน์") ||
+            lower.contains("ไม่สามารถเชื่อมต่อ") ||
+            lower.contains("เชื่อมต่อไม่ได้") {
             return FriendlyErrorGuide(
                 category: .networkUnavailable,
                 severity: .critical,
@@ -1518,10 +1609,15 @@ public enum LinkDiagnosticRunner {
                 "Device pairing is valid (do NOT re-pair or run `mgy clear`). Check `mgy version` and update via `mgy update` (fixes Windows `file:///X:/` drive path handling).",
                 "Inspect `mgy service logs` for `[Files] denied` to see the exact blocked path, and confirm it sits inside `$HOME`, a registered workspace, temp dir, or `ALLOWED_WORKSPACE_ROOTS` (and is not a sensitive secret/config path)."
             ]
-        case .rateLimited, .upstreamOverloaded, .policyBlocked:
+        case .rollingLimit5h, .rateLimited, .upstreamOverloaded, .policyBlocked:
             return [
-                "Inspect `mgy service logs` to distinguish upstream model quota/rate-limit, enterprise policy block, or relay anti-abuse throttling.",
-                "Advise waiting, switching model/account, or checking upstream policy instead of changing gateway pairing config."
+                "Inspect `mgy service logs` to distinguish rolling 5-hour quota limits, upstream model rate-limits, enterprise policy blocks, or relay anti-abuse throttling.",
+                "Advise waiting for the 5-hour window reset, switching model/account, or checking upstream policy instead of changing gateway pairing config."
+            ]
+        case .apiKeyError:
+            return [
+                "The user configured a personal Gemini API key (BYOK). Inspect the exact Gemini Developer API error message returned upstream.",
+                "Verify API key validity and billing/quota status in Google AI Studio; do NOT tell the user to re-pair the gateway."
             ]
         case .accountSwitchFailed:
             return [

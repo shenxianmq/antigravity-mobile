@@ -464,6 +464,22 @@ func stepDetailNeedsTranslation(raw, targetLang string) bool {
 			return false
 		}
 		return c.latin >= 4 || c.han >= 2
+	case "ru", "uk", "bg", "sr":
+		if c.kana >= 2 || c.hangul >= 2 || c.arabic >= 3 || c.thai >= 3 || c.hebrew >= 3 {
+			return true
+		}
+		if c.cyrillic >= 2 && c.cyrillic*3 >= (c.cyrillic+c.latin) {
+			return false
+		}
+		return c.latin >= 4 || c.han >= 2
+	case "th":
+		if c.kana >= 2 || c.hangul >= 2 || c.cyrillic >= 3 || c.arabic >= 3 || c.hebrew >= 3 {
+			return true
+		}
+		if c.thai >= 2 && c.thai*3 >= (c.thai+c.latin) {
+			return false
+		}
+		return c.latin >= 4 || c.han >= 2
 	default:
 		return c.latin >= 4 || c.han >= 2 || c.kana >= 2 || c.hangul >= 2 || c.cyrillic >= 3 || c.arabic >= 3 || c.thai >= 3 || c.hebrew >= 3
 	}
@@ -975,7 +991,8 @@ func (p *Proxy) HandleAIAssistTranslate(w http.ResponseWriter, r *http.Request) 
 	}
 	doneCh := make(chan batchOutcome, 1)
 
-	go func() {
+	safeGo("stepDetail.translateBatch", func() {
+		sentOutcome := false
 		defer func() {
 			sd.mu.Lock()
 			for _, slot := range pending {
@@ -985,6 +1002,9 @@ func (p *Proxy) HandleAIAssistTranslate(w http.ResponseWriter, r *http.Request) 
 				}
 			}
 			sd.mu.Unlock()
+			if !sentOutcome {
+				doneCh <- batchOutcome{}
+			}
 		}()
 
 		const maxChunkItems = 4
@@ -1152,8 +1172,9 @@ func (p *Proxy) HandleAIAssistTranslate(w http.ResponseWriter, r *http.Request) 
 			})
 		}
 
+		sentOutcome = true
 		doneCh <- batchOutcome{translations: batchTranslations}
-	}()
+	})
 
 	select {
 	case out := <-doneCh:
