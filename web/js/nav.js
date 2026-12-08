@@ -102,6 +102,7 @@ function renderRoute() {
   const convView = document.getElementById("view-conversations");
   const chatView = document.getElementById("view-chat");
   const settingsBtn = document.getElementById("btn-settings");
+  const smartNewBtn = document.getElementById("btn-smart-new");
   const newBtn = document.getElementById("btn-new");
   const backBtn = document.getElementById("btn-back");
   const brandHeader = document.getElementById("nav-brand-header");
@@ -194,6 +195,7 @@ function renderRoute() {
 
     // Nav Bar configuration for Chat View
     if (settingsBtn) settingsBtn.classList.add("hidden");
+    if (smartNewBtn) smartNewBtn.classList.add("hidden");
     if (newBtn) newBtn.classList.add("hidden");
     document.getElementById("btn-chat-tools")?.classList.remove("hidden");
     window.MgyDiscoveryTips?.onRouteChanged?.(true);
@@ -379,6 +381,7 @@ function renderRoute() {
     chatView.classList.add("active");
 
     if (settingsBtn) settingsBtn.classList.add("hidden");
+    if (smartNewBtn) smartNewBtn.classList.add("hidden");
     if (newBtn) newBtn.classList.add("hidden");
     document.getElementById("btn-chat-tools")?.classList.remove("hidden");
     window.MgyDiscoveryTips?.onRouteChanged?.(true);
@@ -513,6 +516,7 @@ function renderRoute() {
 
     // Nav Bar configuration for List View
     if (settingsBtn) settingsBtn.classList.remove("hidden");
+    if (smartNewBtn) smartNewBtn.classList.remove("hidden");
     if (newBtn) newBtn.classList.remove("hidden");
     document.getElementById("btn-chat-tools")?.classList.add("hidden");
     window.MgyDiscoveryTips?.onRouteChanged?.(false);
@@ -752,6 +756,11 @@ function handleListEventFrame(frame, { isLeader = true } = {}) {
       lastHelloOrderRev = frame.orderRev;
     }
     if (typeof syncMobileWebOrderModeFromGateway === "function") syncMobileWebOrderModeFromGateway();
+  } else if (frame.type === "projects_changed") {
+    if (typeof fetchHiddenWorkspacesFromGateway === "function") fetchHiddenWorkspacesFromGateway(true);
+    if (typeof loadConversations === "function" && isConversationListActive()) scheduleListRefresh();
+  } else if (frame.type === "smart_route_prefs_changed") {
+    window.MgyAIAssistExtras?.refreshSmartRouteSummary?.(true);
   } else if (frame.type === "summaries_delta" && frame.summariesDelta) {
     if (!applyConversationSummariesDelta(frame.summariesDelta)) {
       if (document.visibilityState !== "visible") {
@@ -3085,6 +3094,55 @@ function renderRoamingDraftCardHtml(draft) {
 }
 
 let lastListRenderSig = "";
+let hiddenWorkspacesState = { loaded: false, items: [] };
+
+function normalizeWebHiddenKey(raw) {
+  const s = String(raw || "").trim();
+  if (!s) return "";
+  if (s.startsWith("file://")) {
+    try { return decodeURIComponent(s.slice(7)).replace(/\/+$/, ""); }
+    catch (_) { return s.slice(7).replace(/\/+$/, ""); }
+  }
+  return s.replace(/\/+$/, "");
+}
+
+function isConversationInHiddenWorkspace(item) {
+  const list = hiddenWorkspacesState.items;
+  if (!Array.isArray(list) || list.length === 0 || !item) return false;
+  const key = typeof getCanonicalFolderKey === "function" ? getCanonicalFolderKey(item) : "";
+  if (key === "chat") return false;
+  const pid = String(item.trajectoryMetadata?.projectId || item.projectId || "").trim();
+  const wsUri = item.workspaceUris?.[0] || item.workspaces?.[0]?.workspaceFolderAbsoluteUri || "";
+  const normUri = normalizeWebHiddenKey(wsUri);
+  for (const h of list) {
+    if (!h) continue;
+    if (key && h.key === key) return true;
+    if (pid && pid !== "outside-of-project" && (h.projectId === pid || h.key === `project:${pid}`)) return true;
+    const hUri = normalizeWebHiddenKey(h.uri || h.path || "");
+    if (normUri && hUri && normUri === hUri) return true;
+  }
+  return false;
+}
+
+async function fetchHiddenWorkspacesFromGateway(forceRender = false) {
+  try {
+    const res = await fetch("/gateway/projects/visibility", { credentials: "same-origin" });
+    if (!res.ok) return;
+    const data = await res.json();
+    hiddenWorkspacesState.loaded = true;
+    hiddenWorkspacesState.items = Array.isArray(data?.hidden) ? data.hidden : [];
+    const summaryEl = document.getElementById("settings-hidden-ws-summary");
+    if (summaryEl) {
+      const cnt = hiddenWorkspacesState.items.length;
+      const _t = (s) => (typeof t === "function" ? t(s) : s);
+      summaryEl.textContent = cnt > 0 ? `${cnt}` : _t("管理与恢复");
+    }
+    if (forceRender && typeof currentTrajectories === "object" && currentTrajectories) {
+      renderConversationList(currentTrajectories, { forceReorder: true });
+    }
+  } catch (_) {}
+}
+window.fetchHiddenWorkspacesFromGateway = fetchHiddenWorkspacesFromGateway;
 
 function buildConversationListSignature({
   items,
@@ -3100,6 +3158,7 @@ function buildConversationListSignature({
   const lang = window.I18n?.getLanguage?.() || "";
   const parts = [
     lang,
+    (hiddenWorkspacesState.items || []).map((h) => h.key).join(","),
     useFolders ? "1" : "0",
     sortOrder || "",
     query || "",
@@ -3188,9 +3247,14 @@ function renderConversationList(summaries, { forceReorder = false } = {}) {
     }
   }
 
+  if (!hiddenWorkspacesState.loaded) {
+    hiddenWorkspacesState.loaded = true;
+    fetchHiddenWorkspacesFromGateway(true);
+  }
   const allNonSubagents = Object.entries(summaries)
     .filter(([, info]) => !isSubagentSummary(info))
-    .map(([id, info]) => ({ id, ...info }));
+    .map(([id, info]) => ({ id, ...info }))
+    .filter((it) => it.annotations?.archived || !isConversationInHiddenWorkspace(it));
 
   const activeItems = allNonSubagents.filter((it) => !it.isSideQuestion && !it.annotations?.archived);
   const localArchivedItems = allNonSubagents.filter((it) => !it.isSideQuestion && Boolean(it.annotations?.archived));
@@ -4363,10 +4427,164 @@ function toggleWorkspaceFolderPin(key) {
   renderConversationList(currentTrajectories || {}, { forceReorder: true });
 }
 
+function openRemoveWorkspaceSafetyModal({ key, name, wsUri, projectId }) {
+  const _t = (s) => (typeof t === "function" ? t(s) : s);
+  let path = "";
+  if (wsUri && wsUri.startsWith("file://")) {
+    try { path = decodeURIComponent(wsUri.slice(7)); } catch (_) { path = wsUri.slice(7); }
+  } else if (wsUri) {
+    path = wsUri;
+  }
+  const existing = document.getElementById("mgy-ws-remove-modal");
+  if (existing) existing.remove();
+  const overlay = document.createElement("div");
+  overlay.id = "mgy-ws-remove-modal";
+  overlay.className = "ios-actionsheet-overlay";
+  overlay.innerHTML = `
+    <div class="ios-actionsheet-backdrop" data-rm-close="1"></div>
+    <div class="ios-actionsheet-container" style="max-width:440px;margin:0 auto;">
+      <div class="ios-actionsheet-group" style="padding:14px 16px;text-align:left;">
+        <div style="font-size:15px;font-weight:700;margin-bottom:8px;">${escapeHtml(_t("移除工作区"))}「${escapeHtml(name || key)}」？</div>
+        <div style="padding:9px 11px;border-radius:10px;background:color-mix(in srgb,var(--ios-green,#30d158) 14%,transparent);border:1px solid color-mix(in srgb,var(--ios-green,#30d158) 32%,transparent);color:var(--ios-green,#30d158);font-size:12.5px;line-height:1.45;margin-bottom:10px;">
+          ${escapeHtml(_t("安全承诺：此操作绝不会删除或修改宿主机磁盘上的任何代码或文件。"))}
+        </div>
+        <label style="display:flex;align-items:center;gap:8px;padding:9px 10px;border-radius:10px;background:var(--ios-secondary-bg);font-size:13px;cursor:pointer;margin-bottom:10px;">
+          <input type="checkbox" id="mgy-rm-archive-chk" style="width:16px;height:16px;" />
+          <span>${escapeHtml(_t("同时将该工作区下的会话移入归档（可随时恢复）"))}</span>
+        </label>
+        <div style="font-size:11.5px;color:var(--ios-secondary-label);margin-bottom:12px;">
+          ${escapeHtml(_t("隐藏后可随时在设置「已隐藏工作区」中一键恢复，或进行二次确认清理历史对话记录。"))}
+        </div>
+        <div style="display:flex;gap:8px;">
+          <button type="button" data-rm-close="1" style="flex:1;height:38px;border-radius:10px;border:0.5px solid var(--ios-separator);background:var(--ios-secondary-bg);color:var(--ios-label);font-weight:600;cursor:pointer;">${escapeHtml(_t("取消"))}</button>
+          <button type="button" id="mgy-rm-confirm" style="flex:1;height:38px;border-radius:10px;border:0;background:var(--ios-red,#ff453a);color:#fff;font-weight:650;cursor:pointer;">${escapeHtml(_t("从列表隐藏"))}</button>
+        </div>
+      </div>
+    </div>`;
+  document.body.appendChild(overlay);
+  const close = () => overlay.remove();
+  overlay.querySelectorAll("[data-rm-close]").forEach((el) => el.addEventListener("click", close));
+  overlay.querySelector("#mgy-rm-confirm")?.addEventListener("click", async () => {
+    const archiveConversations = Boolean(overlay.querySelector("#mgy-rm-archive-chk")?.checked);
+    close();
+    try {
+      const res = await fetch("/gateway/projects/visibility", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "hide",
+          key,
+          projectId: projectId || (key.startsWith("project:") ? key.slice(8) : ""),
+          uri: wsUri || "",
+          path,
+          name: name || "",
+          archiveConversations,
+        }),
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      if (Array.isArray(data?.hidden)) hiddenWorkspacesState.items = data.hidden;
+      if (typeof showToast === "function") showToast(_t("工作区已从列表隐藏（磁盘代码未受影响）"));
+      if (typeof loadConversations === "function") loadConversations(true);
+    } catch (err) {
+      if (typeof showToast === "function") showToast(_t("移除工作区失败: ") + (err?.message || ""));
+    }
+  });
+}
+
+function openHiddenWorkspacesManageSheet() {
+  const _t = (s) => (typeof t === "function" ? t(s) : s);
+  const items = Array.isArray(hiddenWorkspacesState.items) ? hiddenWorkspacesState.items : [];
+  const existing = document.getElementById("mgy-ws-hidden-modal");
+  if (existing) existing.remove();
+  const overlay = document.createElement("div");
+  overlay.id = "mgy-ws-hidden-modal";
+  overlay.className = "ios-actionsheet-overlay";
+  const rowsHtml = items.length === 0
+    ? `<div style="padding:18px 0;text-align:center;color:var(--ios-secondary-label);font-size:13px;">${escapeHtml(_t("暂无已隐藏工作区"))}</div>`
+    : items.map((h) => `
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 0;border-bottom:0.5px solid var(--ios-separator);">
+          <div style="min-width:0;flex:1;">
+            <div style="font-size:13.5px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(h.name || h.key)}</div>
+            <div style="font-size:11px;color:var(--ios-secondary-label);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(h.path || h.uri || h.key)}</div>
+          </div>
+          <button type="button" data-unhide-key="${escapeHtml(h.key)}" style="padding:5px 10px;border-radius:8px;border:0;background:var(--ios-blue,#0a84ff);color:#fff;font-size:12px;font-weight:600;cursor:pointer;">${escapeHtml(_t("恢复"))}</button>
+          <button type="button" data-purge-key="${escapeHtml(h.key)}" style="padding:5px 9px;border-radius:8px;border:0.5px solid color-mix(in srgb,var(--ios-red,#ff453a) 40%,transparent);background:color-mix(in srgb,var(--ios-red,#ff453a) 12%,transparent);color:var(--ios-red,#ff453a);font-size:11.5px;font-weight:600;cursor:pointer;">${escapeHtml(_t("删记录"))}</button>
+        </div>`).join("");
+  overlay.innerHTML = `
+    <div class="ios-actionsheet-backdrop" data-hm-close="1"></div>
+    <div class="ios-actionsheet-container" style="max-width:460px;margin:0 auto;">
+      <div class="ios-actionsheet-group" style="padding:14px 16px;text-align:left;max-height:72vh;overflow-y:auto;">
+        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;">
+          <strong style="font-size:15px;">${escapeHtml(_t("已隐藏工作区"))}</strong>
+          <button type="button" data-hm-close="1" style="border:0;background:transparent;color:var(--ios-blue);font-weight:600;cursor:pointer;">${escapeHtml(_t("完成"))}</button>
+        </div>
+        ${rowsHtml}
+      </div>
+    </div>`;
+  document.body.appendChild(overlay);
+  const close = () => overlay.remove();
+  overlay.querySelectorAll("[data-hm-close]").forEach((el) => el.addEventListener("click", close));
+  overlay.querySelectorAll("[data-unhide-key]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const k = btn.getAttribute("data-unhide-key");
+      const entry = items.find((x) => x.key === k);
+      if (!entry) return;
+      const res = await fetch("/gateway/projects/visibility", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "unhide", key: entry.key, projectId: entry.projectId || "", uri: entry.uri || "", path: entry.path || "" }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (Array.isArray(data?.hidden)) hiddenWorkspacesState.items = data.hidden;
+        close();
+        if (typeof showToast === "function") showToast(_t("已恢复显示工作区"));
+        if (typeof loadConversations === "function") loadConversations(true);
+      }
+    });
+  });
+  overlay.querySelectorAll("[data-purge-key]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const k = btn.getAttribute("data-purge-key");
+      const entry = items.find((x) => x.key === k);
+      if (!entry) return;
+      const confirmMsg = _t(`二次确认：仅永久删除工作区「${entry.name || entry.key}」下的历史对话记录，绝不删除磁盘项目代码目录。确定继续？`);
+      const ok = window.MgyDialog?.confirm
+        ? await window.MgyDialog.confirm(confirmMsg, { title: _t("清理历史对话记录"), confirmText: _t("确认删除"), destructive: true })
+        : window.confirm(confirmMsg);
+      if (!ok) return;
+      const res = await fetch("/gateway/projects/visibility", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "delete_sessions",
+          key: entry.key,
+          projectId: entry.projectId || "",
+          uri: entry.uri || "",
+          path: entry.path || "",
+          confirmDeleteConversations: true,
+        }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        close();
+        if (typeof showToast === "function") showToast(_t(`已清理 ${Number(data?.affectedConversations || 0)} 条对话记录（磁盘代码未受影响）`));
+        if (typeof loadConversations === "function") loadConversations(true);
+      }
+    });
+  });
+}
+window.openHiddenWorkspacesManageSheet = openHiddenWorkspacesManageSheet;
+
 function openWorkspaceFolderActionSheet(listEl, key, name) {
   if (!window.MgyDialog?.actionSheet || !listEl || !key) return;
   const pinnedSet = new Set(gatewayOrderState.pinnedFolderIds || []);
   const isPinned = pinnedSet.has(key);
+  const isChat = key === "chat";
   const peerKeys = Array.from(listEl.querySelectorAll(".conv-ws-folder[data-ws-folder-key]"))
     .map((el) => el.getAttribute("data-ws-folder-key"))
     .filter((k) => Boolean(k) && pinnedSet.has(k) === isPinned);
@@ -4376,6 +4594,9 @@ function openWorkspaceFolderActionSheet(listEl, key, name) {
   if (idx > 0) actions.push({ id: "up", label: _t("上移工作区") });
   if (idx >= 0 && idx < peerKeys.length - 1) actions.push({ id: "down", label: _t("下移工作区") });
   actions.push({ id: "pin", label: _t(isPinned ? "取消置顶工作区" : "置顶工作区") });
+  if (!isChat) {
+    actions.push({ id: "remove", label: _t("移除工作区…"), destructive: true });
+  }
   window.MgyDialog.actionSheet({
     title: name || key,
     subtitle: _t(isPinned ? "已置顶工作区" : "工作区排序与管理"),
@@ -4384,6 +4605,20 @@ function openWorkspaceFolderActionSheet(listEl, key, name) {
     if (choice === "up") reorderWorkspaceFolderKeys(listEl, key, -1);
     else if (choice === "down") reorderWorkspaceFolderKeys(listEl, key, 1);
     else if (choice === "pin") toggleWorkspaceFolderPin(key);
+    else if (choice === "remove") {
+      let wsUri = "";
+      let projectId = key.startsWith("project:") ? key.slice(8) : "";
+      if (typeof currentTrajectories === "object" && currentTrajectories) {
+        for (const info of Object.values(currentTrajectories)) {
+          if (info && typeof getCanonicalFolderKey === "function" && getCanonicalFolderKey(info) === key) {
+            wsUri = info.workspaceUris?.[0] || info.workspaces?.[0]?.workspaceFolderAbsoluteUri || "";
+            if (!projectId) projectId = String(info.trajectoryMetadata?.projectId || info.projectId || "").trim();
+            break;
+          }
+        }
+      }
+      openRemoveWorkspaceSafetyModal({ key, name, wsUri, projectId });
+    }
   });
 }
 

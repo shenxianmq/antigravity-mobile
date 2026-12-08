@@ -264,11 +264,221 @@ function userRowEditableText(row) {
   return messageRowText(row);
 }
 
+let activeInlineSelState = null;
+
+function tokenizeInlineSelectionText(rawText, mode) {
+  const clean = String(rawText || "").replace(/\r\n/g, "\n").trim();
+  if (!clean) return [];
+  const tokenRegex = /(https?:\/\/[^\s"'<>()]+|\/(?:[A-Za-z0-9._~-]+\/)+[A-Za-z0-9._~-]+|`[^`\n]+`)/g;
+  const out = [];
+  let seq = 0;
+  const pushPiece = (text, isCode) => {
+    const trimmed = text.trim();
+    if (!trimmed) return;
+    out.push({ id: `s${seq++}`, text: trimmed, isCode: Boolean(isCode) });
+  };
+  const lines = clean.split("\n");
+  for (const line of lines) {
+    const tLine = line.trim();
+    if (!tLine) continue;
+    if (/^(?:\$\s+|docker\s+|git\s+|npm\s+|pnpm\s+|go\s+|make\s+|curl\s+|python3?\s+|export\s+|cd\s+|kubectl\s+)/.test(tLine)) {
+      pushPiece(tLine, true);
+      continue;
+    }
+    let lastIdx = 0;
+    let match;
+    tokenRegex.lastIndex = 0;
+    while ((match = tokenRegex.exec(tLine)) !== null) {
+      const before = tLine.slice(lastIdx, match.index);
+      if (before.trim()) {
+        if (mode === "word") {
+          for (const seg of (before.match(/[^\u3002\uff01\uff1f\uff0c\uff1b\uff1a,.!?;:\s]+[\u3002\uff01\uff1f\uff0c\uff1b\uff1a,.!?;:]?|[\u3002\uff01\uff1f\uff0c\uff1b\uff1a,.!?;:]/g) || [])) {
+            if (seg.trim()) pushPiece(seg, false);
+          }
+        } else {
+          for (const sent of (before.match(/[^\u3002\uff01\uff1f.!?]+[\u3002\uff01\uff1f.!?]?|[\u3002\uff01\uff1f.!?]/g) || [])) {
+            if (sent.trim()) pushPiece(sent, false);
+          }
+        }
+      }
+      const rawTok = match[0];
+      pushPiece(rawTok.startsWith("`") && rawTok.endsWith("`") ? rawTok.slice(1, -1) : rawTok, true);
+      lastIdx = match.index + rawTok.length;
+    }
+    const tail = tLine.slice(lastIdx);
+    if (tail.trim()) {
+      if (mode === "word") {
+        for (const seg of (tail.match(/[^\u3002\uff01\uff1f\uff0c\uff1b\uff1a,.!?;:\s]+[\u3002\uff01\uff1f\uff0c\uff1b\uff1a,.!?;:]?|[\u3002\uff01\uff1f\uff0c\uff1b\uff1a,.!?;:]/g) || [])) {
+          if (seg.trim()) pushPiece(seg, false);
+        }
+      } else {
+        for (const sent of (tail.match(/[^\u3002\uff01\uff1f.!?]+[\u3002\uff01\uff1f.!?]?|[\u3002\uff01\uff1f.!?]/g) || [])) {
+          if (sent.trim()) pushPiece(sent, false);
+        }
+      }
+    }
+  }
+  return out;
+}
+
+function exitInlineTextSelectionMode() {
+  if (!activeInlineSelState) return;
+  const { row, bodyEl, originalHtml, stream } = activeInlineSelState;
+  activeInlineSelState = null;
+  if (bodyEl && bodyEl.isConnected) {
+    bodyEl.innerHTML = originalHtml;
+  }
+  row?.classList.remove("is-inline-selecting");
+  stream?.classList.remove("has-inline-sel");
+  const dock = document.getElementById("mgy-inline-sel-dock");
+  if (dock) dock.classList.add("hidden");
+}
+
+function renderInlineTextSelectionBody() {
+  if (!activeInlineSelState) return;
+  const st = activeInlineSelState;
+  const tr = typeof t === "function" ? t : (s) => s;
+  const esc = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  const segHtml = `
+    <div class="mgy-inline-sel-head">
+      <div class="mgy-inline-sel-seg">
+        <button type="button" data-sel-mode="chunk" class="${st.mode === "chunk" ? "active" : ""}">${esc(tr("按句段"))}</button>
+        <button type="button" data-sel-mode="word" class="${st.mode === "word" ? "active" : ""}">${esc(tr("按词块"))}</button>
+        <button type="button" data-sel-mode="free" class="${st.mode === "free" ? "active" : ""}">${esc(tr("自由拖选"))}</button>
+      </div>
+      <span style="font-size:11px;color:var(--ios-secondary-label);">${esc(tr(st.mode === "free" ? "拖动选择文字" : "轻点词块多选"))}</span>
+    </div>`;
+
+  if (st.mode === "free") {
+    st.bodyEl.innerHTML = `<div class="mgy-inline-sel-wrap">${segHtml}<div class="mgy-sel-free-box">${esc(st.plainText)}</div></div>`;
+  } else {
+    st.chunks = tokenizeInlineSelectionText(st.plainText, st.mode);
+    const chipsHtml = st.chunks.map((c) => {
+      const sel = st.selectedIds.has(c.id) ? " is-selected" : "";
+      const code = c.isCode ? " is-code" : "";
+      return `<button type="button" class="mgy-sel-chip${code}${sel}" data-sel-chip="${esc(c.id)}">${esc(c.text)}</button>`;
+    }).join("");
+    st.bodyEl.innerHTML = `<div class="mgy-inline-sel-wrap">${segHtml}<div class="mgy-sel-chips">${chipsHtml}</div></div>`;
+  }
+
+  let dock = document.getElementById("mgy-inline-sel-dock");
+  if (!dock) {
+    dock = document.createElement("div");
+    dock.id = "mgy-inline-sel-dock";
+    dock.className = "mgy-inline-sel-dock hidden";
+    document.body.appendChild(dock);
+  }
+  const picked = st.chunks.filter((c) => st.selectedIds.has(c.id));
+  const charCount = picked.reduce((acc, c) => acc + c.text.length, 0);
+  const metaText = st.mode === "free"
+    ? tr("原地原生选区（不遮挡上下文）")
+    : (picked.length > 0 ? tr("已选 %d 项 · %d 字").replace("%d", String(picked.length)).replace("%d", String(charCount)) : tr("轻点句段、路径或命令即可选中"));
+  dock.innerHTML = `
+    <div class="mgy-inline-sel-dock-meta">
+      <span>${esc(metaText)}</span>
+      <span style="color:var(--ios-blue);font-weight:600;">${esc(tr("选择文本"))}</span>
+    </div>
+    <div class="mgy-inline-sel-dock-btns">
+      <button type="button" data-sel-dock="all">${esc(tr("全选"))}</button>
+      <button type="button" class="primary" data-sel-dock="copy">${esc(tr("复制选中"))}</button>
+      <button type="button" data-sel-dock="done">${esc(tr("完成"))}</button>
+    </div>`;
+  dock.classList.remove("hidden");
+
+  dock.querySelector('[data-sel-dock="all"]')?.addEventListener("click", () => {
+    if (!activeInlineSelState) return;
+    if (activeInlineSelState.mode === "free") {
+      const box = activeInlineSelState.bodyEl.querySelector(".mgy-sel-free-box");
+      if (box && window.getSelection) {
+        const range = document.createRange();
+        range.selectNodeContents(box);
+        const sel = window.getSelection();
+        sel.removeAllRanges();
+        sel.addRange(range);
+      }
+      return;
+    }
+    activeInlineSelState.selectedIds = new Set(activeInlineSelState.chunks.map((c) => c.id));
+    renderInlineTextSelectionBody();
+  });
+  dock.querySelector('[data-sel-dock="copy"]')?.addEventListener("click", async () => {
+    if (!activeInlineSelState) return;
+    let textToCopy = "";
+    if (activeInlineSelState.mode === "free") {
+      const selStr = window.getSelection?.()?.toString()?.trim() || "";
+      textToCopy = selStr || activeInlineSelState.plainText;
+    } else {
+      textToCopy = activeInlineSelState.chunks
+        .filter((c) => activeInlineSelState.selectedIds.has(c.id))
+        .map((c) => c.text)
+        .join("\n");
+    }
+    if (!textToCopy) {
+      showToast(tr("请先轻点要复制的内容"));
+      return;
+    }
+    const ok = await copyTextToClipboard(textToCopy);
+    showToast(ok ? tr("已复制选中文本") : tr("复制失败，请长按文字手动选择"));
+    if (ok) exitInlineTextSelectionMode();
+  });
+  dock.querySelector('[data-sel-dock="done"]')?.addEventListener("click", () => exitInlineTextSelectionMode());
+}
+
+function enterInlineTextSelectionMode(row) {
+  if (!row) return;
+  exitInlineTextSelectionMode();
+  const stream = document.getElementById("messages-stream");
+  const bodyEl = row.querySelector(".agent-message-body") || row.querySelector(".scheduled-task-body") || row.querySelector(".bubble");
+  if (!bodyEl) return;
+  const plainText = messageRowText(row);
+  if (!plainText) return;
+  activeInlineSelState = {
+    row,
+    stream,
+    bodyEl,
+    originalHtml: bodyEl.innerHTML,
+    plainText,
+    mode: "chunk",
+    chunks: [],
+    selectedIds: new Set(),
+  };
+  row.classList.add("is-inline-selecting");
+  stream?.classList.add("has-inline-sel");
+  renderInlineTextSelectionBody();
+}
+
 function initMessageActions() {
   const stream = document.getElementById("messages-stream");
   if (!stream) return;
 
   stream.addEventListener("click", async (e) => {
+    if (activeInlineSelState) {
+      const modeBtn = e.target.closest("[data-sel-mode]");
+      if (modeBtn) {
+        e.stopPropagation();
+        activeInlineSelState.mode = modeBtn.getAttribute("data-sel-mode") || "chunk";
+        activeInlineSelState.selectedIds = new Set();
+        renderInlineTextSelectionBody();
+        return;
+      }
+      const chipBtn = e.target.closest("[data-sel-chip]");
+      if (chipBtn) {
+        e.stopPropagation();
+        const cid = chipBtn.getAttribute("data-sel-chip");
+        if (cid) {
+          if (activeInlineSelState.selectedIds.has(cid)) activeInlineSelState.selectedIds.delete(cid);
+          else activeInlineSelState.selectedIds.add(cid);
+          renderInlineTextSelectionBody();
+        }
+        return;
+      }
+      if (e.target.closest(".mgy-sel-free-box")) return;
+      if (!e.target.closest(".is-inline-selecting")) {
+        exitInlineTextSelectionMode();
+      }
+      return;
+    }
+
     const timeRail = e.target.closest(".msg-time-rail[data-full-time]");
     if (timeRail) {
       e.stopPropagation();
@@ -289,6 +499,10 @@ function initMessageActions() {
       if (action === "copy" && row) {
         const ok = await copyTextToClipboard(messageRowText(row));
         showToast(ok ? (typeof t === "function" ? t("已复制") : "已复制") : (typeof t === "function" ? t("复制失败，请长按文字手动选择") : "复制失败，请长按文字手动选择"));
+      } else if (action === "select-text" && row) {
+        row.classList.remove("actions-open");
+        enterInlineTextSelectionMode(row);
+        return;
       } else if (action === "export") {
         exportConversationMarkdown();
       } else if (action === "share-card" && row) {
@@ -396,6 +610,7 @@ function initMessageActions() {
 function buildMessageActionsHtml(kind) {
   const icon = {
     copy: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>',
+    selectText: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7V4h3"></path><path d="M20 7V4h-3"></path><path d="M4 17v3h3"></path><path d="M20 17v3h-3"></path><line x1="8" y1="12" x2="16" y2="12"></line></svg>',
     export: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>',
     shareCard: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect><circle cx="8.5" cy="8.5" r="1.5"></circle><polyline points="21 15 16 10 5 21"></polyline></svg>',
     fork: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="18" r="3"></circle><circle cx="6" cy="6" r="3"></circle><circle cx="18" cy="6" r="3"></circle><path d="M18 9v2c0 .6-.4 1-1 1H7c-.6 0-1-.4-1-1V9"></path><path d="M12 12v3"></path></svg>',
@@ -408,6 +623,7 @@ function buildMessageActionsHtml(kind) {
   const tr = typeof t === "function" ? t : (s) => s;
   let html = "";
   html += `<button type="button" class="msg-action-btn" data-msg-action="copy">${icon.copy}<span>${tr("复制")}</span></button>`;
+  html += `<button type="button" class="msg-action-btn" data-msg-action="select-text">${icon.selectText}<span>${tr("选择文本")}</span></button>`;
   html += `<button type="button" class="msg-action-btn" data-msg-action="btw">${icon.btw}<span>${tr("旁路提问")}</span></button>`;
   if (kind === "user") {
     html += `<button type="button" class="msg-action-btn" data-msg-action="revert" data-feature="revert">${icon.revert}<span>${tr("撤回")}</span></button>`;
