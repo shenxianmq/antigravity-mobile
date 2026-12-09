@@ -2501,3 +2501,92 @@ func TestLiveSummaryTitleTranslations_LocaleIsolationAndCachePartition(t *testin
 		t.Fatal("expected en-US delta subscriber to be woken with changed fallback")
 	}
 }
+
+func TestTranslationLeakedPromptAndDirectMT(t *testing.T) {
+	// 1. Prompt leak & placeholder corruption MUST be rejected across all validators
+	src := "Checking gateway cache eviction behavior."
+	badOutputs := []string{
+		"将 JSON 数组中的每个技术推理段落或工具摘要翻译成自然,准确,简洁的简体中文 (zh-Hans)。规则:1. 保留代码标识符,文件名,@mentions,状态标签(例如[done],[stall]),CLI标志,API名称,模型名称(例如Carbon,Turbo,Gemini,Claude),以及原始形式的路径。2. 保留任何占位符,如[[MG],[[[MG]],[[[MG]],[[[MG]]",
+		"将以下技术文本翻译成自然、准确、简洁的简体中文(zh-Hans ) 。保留代码标识符、文件名。",
+		"将以下部分翻译成中文,无需额外解释。检查网关缓存驱逐行为。",
+		"让我们先检查 @ @ XBT0@@ 中的网关缓存驱逐逻辑。",
+		"检查[[[MGY_0]]文件并继续执行。",
+	}
+	for _, bad := range badOutputs {
+		if isTranslationAcceptable(src, bad, "zh-Hans") {
+			t.Errorf("expected isTranslationAcceptable to reject leaked/corrupted output: %q", bad)
+		}
+		if isStepDetailTranslationAcceptable(src, bad, "zh-Hans") {
+			t.Errorf("expected isStepDetailTranslationAcceptable to reject leaked/corrupted output: %q", bad)
+		}
+	}
+
+	// Valid translation with intact [[MGY_0]] placeholder MUST still pass
+	origPH := "Check the [[MGY_0]] file and run [[MGY_1]]."
+	if !isStepDetailTranslationAcceptable(origPH, "检查 [[MGY_0]] 文件并运行 [[MGY_1]]。", "zh-Hans") {
+		t.Fatal("expected intact [[MGY_*]] translation to pass")
+	}
+
+	// 2. hy-mt2-dev MUST send bare source text (no JSON/Rules prompt wrapper)
+	var receivedPrompts []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Model    string `json:"model"`
+			Messages []struct {
+				Role    string `json:"role"`
+				Content string `json:"content"`
+			} `json:"messages"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if len(req.Messages) > 0 {
+			receivedPrompts = append(receivedPrompts, req.Messages[0].Content)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"正在检查网关缓存驱逐行为。"}}]}`))
+	}))
+	defer srv.Close()
+
+	t.Setenv("HOME", t.TempDir())
+
+	p := &Proxy{}
+	on := true
+	mode := AIAssistEngineOpenAI
+	baseURL := srv.URL + "/v1"
+	model := "hy-mt2-dev"
+	key := "sk-test-hymt-123456"
+	if _, err := p.aiAssistPrefs.Update(AIAssistPrefsPatch{
+		StepDetailTranslateEnabled: &on,
+		EngineMode:                 &mode,
+		CustomBaseURL:              &baseURL,
+		CustomModel:                &model,
+		CustomAPIKey:               &key,
+	}); err != nil {
+		t.Fatalf("update prefs: %v", err)
+	}
+	if !p.prefersDirectMTTranslation("zh-Hans") {
+		t.Fatal("expected prefersDirectMTTranslation to be true for hy-mt2-dev -> zh-Hans")
+	}
+	if p.prefersDirectMTTranslation("ja") {
+		t.Fatal("expected prefersDirectMTTranslation to be false for non-zh/en targetLang")
+	}
+
+	body := `{"targetLang":"zh-Hans","items":[{"id":"t1","kind":"thought","text":"Checking gateway cache eviction behavior."}]}`
+	rec := httptest.NewRecorder()
+	p.HandleAIAssistTranslate(rec, httptest.NewRequest(http.MethodPost, "/gateway/ai-assist/translate", strings.NewReader(body)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if len(receivedPrompts) != 1 || receivedPrompts[0] != "Checking gateway cache eviction behavior." {
+		t.Fatalf("expected bare source text sent to hy-mt2-dev, got %#v", receivedPrompts)
+	}
+	var resp AIAssistTranslateResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if got := resp.Translations["t1"]; got != "正在检查网关缓存驱逐行为。" {
+		t.Fatalf("unexpected translation: %q", got)
+	}
+}

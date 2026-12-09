@@ -3,6 +3,7 @@ package proxy
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sort"
@@ -466,28 +467,49 @@ func (p *Proxy) scheduleSwarmTranslationBatch(coordID, cascadeID, module string,
 		var lastCallErr error
 		usedFallback := false
 
-		for start := 0; start < len(toTranslate); start += swarmTranslateChunkSize {
-			end := start + swarmTranslateChunkSize
-			if end > len(toTranslate) {
-				end = len(toTranslate)
+		if p.prefersDirectMTTranslation(targetLang) {
+			for i, item := range toTranslate {
+				ctx, cancel := context.WithTimeout(context.Background(), liveTextSingleTimeout)
+				rawResp, mdlSpec, err := p.CallLSModelResponse(ctx, redactSensitiveForAI(item), nil)
+				cancel()
+				if mdlSpec.ID != "" {
+					usedModel = mdlSpec
+				}
+				if err != nil {
+					lastCallErr = err
+					if errors.Is(err, errCustomAIAssistCircuitOpen) {
+						break
+					}
+					continue
+				}
+				if cleaned := cleanLiveTranslatedOutput(rawResp, swarmTextMaxOutputRunes); isTranslationAcceptable(item, cleaned, targetLang) {
+					accepted[i] = cleaned
+				}
 			}
-			chunkItems := toTranslate[start:end]
-			chunkIdx := make([]int, len(chunkItems))
-			for j := range chunkItems {
-				chunkIdx[j] = start + j
+		} else {
+			for start := 0; start < len(toTranslate); start += swarmTranslateChunkSize {
+				end := start + swarmTranslateChunkSize
+				if end > len(toTranslate) {
+					end = len(toTranslate)
+				}
+				chunkItems := toTranslate[start:end]
+				chunkIdx := make([]int, len(chunkItems))
+				for j := range chunkItems {
+					chunkIdx[j] = start + j
+				}
+				ctx, cancel := context.WithTimeout(context.Background(), swarmTranslateBatchTimeout)
+				prompt := buildSwarmBatchTranslatePrompt(chunkItems, targetLang, targetLangName)
+				rawResp, mdlSpec, err := p.CallLSModelResponse(ctx, prompt, nil)
+				cancel()
+				if mdlSpec.ID != "" {
+					usedModel = mdlSpec
+				}
+				if err != nil {
+					lastCallErr = err
+					continue
+				}
+				extractBatch(rawResp, chunkIdx)
 			}
-			ctx, cancel := context.WithTimeout(context.Background(), swarmTranslateBatchTimeout)
-			prompt := buildSwarmBatchTranslatePrompt(chunkItems, targetLang, targetLangName)
-			rawResp, mdlSpec, err := p.CallLSModelResponse(ctx, prompt, nil)
-			cancel()
-			if mdlSpec.ID != "" {
-				usedModel = mdlSpec
-			}
-			if err != nil {
-				lastCallErr = err
-				continue
-			}
-			extractBatch(rawResp, chunkIdx)
 		}
 
 		var missingIdx []int
