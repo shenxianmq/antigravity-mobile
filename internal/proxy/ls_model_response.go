@@ -223,6 +223,28 @@ func (p *Proxy) activeCustomAIAssistConfig() (mode, apiKey, baseURL, modelID, di
 	return resolveCustomProviderConfig(prefs.EngineMode, secret, prefs.CustomBaseURL, prefs.CustomModel)
 }
 
+// prefersDirectMTTranslation reports whether the active translation backend is a dedicated
+// machine-translation hub alias (such as hy-mt2-dev / hy-mt2-general) that wraps bare source
+// text server-side and may fall back to a non-LLM NMT engine that cannot follow JSON/rule prompts.
+func (p *Proxy) prefersDirectMTTranslation(targetLang string) bool {
+	if p == nil {
+		return false
+	}
+	mode, _, _, modelID, _, active := p.activeCustomAIAssistConfig()
+	if !active || mode != AIAssistEngineOpenAI {
+		return false
+	}
+	m := strings.ToLower(strings.TrimSpace(modelID))
+	if m != "hy-mt2-dev" && m != "hy-mt2-general" {
+		return false
+	}
+	base := strings.ToLower(strings.TrimSpace(targetLang))
+	if idx := strings.IndexByte(base, '-'); idx > 0 {
+		base = base[:idx]
+	}
+	return base == "zh" || base == "en"
+}
+
 // activeCustomNextPromptConfig resolves an independent custom API provider/key/endpoint/model for Next-Prompt suggestions.
 func (p *Proxy) activeCustomNextPromptConfig() (mode, apiKey, baseURL, modelID, displayName string, active bool) {
 	if p == nil {

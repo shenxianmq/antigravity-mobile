@@ -665,6 +665,9 @@ func isStepDetailTranslationAcceptable(orig, translated, targetLang string) bool
 	if tr == "" {
 		return false
 	}
+	if looksLikeCorruptedOrLeakedTranslation(orig, tr) {
+		return false
+	}
 	// Reject leaked JSON/fence garbage
 	if strings.HasPrefix(tr, "```") || strings.Contains(tr, "```json") {
 		return false
@@ -1013,57 +1016,82 @@ func (p *Proxy) HandleAIAssistTranslate(w http.ResponseWriter, r *http.Request) 
 		usedFallback := false
 		accepted := make(map[int]string, len(pending))
 
-		for start := 0; start < len(texts); start += maxChunkItems {
-			end := start + maxChunkItems
-			if end > len(texts) {
-				end = len(texts)
-			}
-			chunkTexts := texts[start:end]
-			chunkPrompt := buildStepDetailBatchPrompt(chunkTexts, targetLang, targetLangName)
-
-			primaryCtx, primaryCancel := context.WithTimeout(context.Background(), stepDetailTranslateTimeout)
-			rawResp, chunkModel, primaryErr := p.CallLSModelResponse(primaryCtx, chunkPrompt, nil)
-			primaryCancel()
-			usedModel = chunkModel
-
-			if primaryErr == nil {
-				chunkAccepted := 0
-				for relIdx, tr := range parseStepDetailBatchResponse(rawResp, len(chunkTexts)) {
-					absIdx := start + relIdx
-					if absIdx >= start && absIdx < end && isStepDetailTranslationAcceptable(pending[absIdx].text, tr, targetLang) {
-						accepted[absIdx] = strings.TrimSpace(tr)
-						chunkAccepted++
-					}
+		if p.prefersDirectMTTranslation(targetLang) {
+			for i, singleText := range texts {
+				singleCtx, singleCancel := context.WithTimeout(context.Background(), stepDetailTranslateTimeout)
+				sResp, sModel, sErr := p.CallLSModelResponse(singleCtx, redactSensitiveForAI(singleText), nil)
+				singleCancel()
+				if sModel.ID != "" {
+					usedModel = sModel
 				}
-				// Compact MT models (e.g. Hy-MT2-1.8B) occasionally emit unescaped quotes in multi-item JSON arrays;
-				// retry missing items individually with a direct plain-text translation prompt before giving up.
-				if chunkAccepted < len(chunkTexts) {
-					for relIdx, singleText := range chunkTexts {
+				if sErr != nil {
+					lastErr = sErr
+					if errors.Is(sErr, errCustomAIAssistCircuitOpen) {
+						break
+					}
+					continue
+				}
+				tr := strings.TrimSpace(stripOuterMarkdownFence(sResp))
+				if isStepDetailTranslationAcceptable(singleText, tr, targetLang) {
+					accepted[i] = tr
+				}
+			}
+			if len(accepted) == 0 && lastErr == nil {
+				lastErr = fmt.Errorf("empty/unacceptable direct MT translation output")
+			}
+		} else {
+			for start := 0; start < len(texts); start += maxChunkItems {
+				end := start + maxChunkItems
+				if end > len(texts) {
+					end = len(texts)
+				}
+				chunkTexts := texts[start:end]
+				chunkPrompt := buildStepDetailBatchPrompt(chunkTexts, targetLang, targetLangName)
+
+				primaryCtx, primaryCancel := context.WithTimeout(context.Background(), stepDetailTranslateTimeout)
+				rawResp, chunkModel, primaryErr := p.CallLSModelResponse(primaryCtx, chunkPrompt, nil)
+				primaryCancel()
+				usedModel = chunkModel
+
+				if primaryErr == nil {
+					chunkAccepted := 0
+					for relIdx, tr := range parseStepDetailBatchResponse(rawResp, len(chunkTexts)) {
 						absIdx := start + relIdx
-						if _, already := accepted[absIdx]; already {
-							continue
+						if absIdx >= start && absIdx < end && isStepDetailTranslationAcceptable(pending[absIdx].text, tr, targetLang) {
+							accepted[absIdx] = strings.TrimSpace(tr)
+							chunkAccepted++
 						}
-						singleCtx, singleCancel := context.WithTimeout(context.Background(), stepDetailTranslateTimeout)
-						sResp, sModel, sErr := p.CallLSModelResponse(singleCtx, buildSingleItemDirectPrompt(singleText, targetLang, targetLangName), nil)
-						singleCancel()
-						if sErr == nil {
-							usedModel = sModel
-							for _, tr := range parseStepDetailBatchResponse(sResp, 1) {
-								if isStepDetailTranslationAcceptable(singleText, tr, targetLang) {
-									accepted[absIdx] = strings.TrimSpace(tr)
-									chunkAccepted++
+					}
+					// Compact MT models (e.g. Hy-MT2-1.8B) occasionally emit unescaped quotes in multi-item JSON arrays;
+					// retry missing items individually with a direct plain-text translation prompt before giving up.
+					if chunkAccepted < len(chunkTexts) {
+						for relIdx, singleText := range chunkTexts {
+							absIdx := start + relIdx
+							if _, already := accepted[absIdx]; already {
+								continue
+							}
+							singleCtx, singleCancel := context.WithTimeout(context.Background(), stepDetailTranslateTimeout)
+							sResp, sModel, sErr := p.CallLSModelResponse(singleCtx, buildSingleItemDirectPrompt(singleText, targetLang, targetLangName), nil)
+							singleCancel()
+							if sErr == nil {
+								usedModel = sModel
+								for _, tr := range parseStepDetailBatchResponse(sResp, 1) {
+									if isStepDetailTranslationAcceptable(singleText, tr, targetLang) {
+										accepted[absIdx] = strings.TrimSpace(tr)
+										chunkAccepted++
+									}
 								}
 							}
 						}
 					}
-				}
-				if chunkAccepted == 0 {
-					lastErr = fmt.Errorf("empty/unparseable batch translation output")
-				}
-			} else {
-				lastErr = primaryErr
-				if errors.Is(primaryErr, errCustomAIAssistCircuitOpen) {
-					break
+					if chunkAccepted == 0 {
+						lastErr = fmt.Errorf("empty/unparseable batch translation output")
+					}
+				} else {
+					lastErr = primaryErr
+					if errors.Is(primaryErr, errCustomAIAssistCircuitOpen) {
+						break
+					}
 				}
 			}
 		}
