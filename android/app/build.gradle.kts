@@ -7,6 +7,18 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+// Conditionally activate the Google Services plugin only when a private google-services.json
+// is present (injected via CI secrets or placed locally for release/Play builds), so open-source
+// contributors and PR checks build cleanly without Firebase credentials.
+val hasGoogleServicesConfig = listOf(
+    "google-services.json",
+    "src/direct/google-services.json",
+    "src/play/google-services.json"
+).any { file(it).exists() }
+if (hasGoogleServicesConfig) {
+    apply(plugin = "com.google.gms.google-services")
+}
+
 val localProps = Properties().apply {
     val f = rootProject.file("local.properties")
     if (f.exists()) {
@@ -48,8 +60,8 @@ android {
         applicationId = "com.antigravity.mobile"
         minSdk = 26
         targetSdk = 36
-        versionCode = 72
-        versionName = "1.3.4-beta.2"
+        versionCode = 73
+        versionName = "1.3.4-beta.3"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {

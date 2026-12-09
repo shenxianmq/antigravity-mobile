@@ -3052,6 +3052,8 @@
     "暂未配置外部推送渠道": "Chưa cấu hình kênh đẩy bên ngoài nào",
     "支持 Bark、飞书、钉钉、Telegram 与通用 Webhook，配置以 0600 权限保存于本机网关": "Hỗ trợ Bark, Feishu / Lark, DingTalk, Telegram và Webhook chung; cấu hình được lưu trên Gateway cục bộ với quyền 0600",
     "凭据以 0600 权限保存在本机网关，界面仅展示脱敏摘要；编辑时留空密钥字段将自动保留原凭据。": "Thông tin xác thực được lưu trên Gateway cục bộ với quyền 0600 và chỉ hiển thị dạng che mờ; khi sửa, để trống các ô khóa sẽ tự động giữ nguyên thông tin cũ.",
+    "外部渠道启用时关闭 App 通知": "Tắt thông báo ứng dụng khi kênh ngoài đang bật",
+    "有匹配当前事件的已启用外部渠道时暂停 APNs / FCM 推送，避免重复提醒；外部渠道关闭或未订阅该事件时自动恢复": "Tạm dừng thông báo đẩy APNs / FCM khi có kênh ngoài đang bật khớp sự kiện để tránh trùng lặp. Tự động khôi phục khi kênh ngoài tắt hoặc chưa đăng ký sự kiện đó.",
     "飞书": "Feishu / Lark",
     "钉钉": "DingTalk",
     "通用 Webhook": "Webhook chung",
@@ -3112,7 +3114,47 @@
     "已撤回并重发": "Đã hoàn tác và gửi lại",
     "已撤回但重发失败，新内容已保留在输入框": "Đã hoàn tác nhưng gửi lại thất bại; nội dung đã sửa được giữ trong ô nhập",
     "点击切换显示币种": "Nhấn để đổi đơn vị tiền tệ hiển thị",
-    "跟随语言": "Theo ngôn ngữ"
+    "跟随语言": "Theo ngôn ngữ",
+    "测试版 (Beta)": "Thử nghiệm (Beta)",
+    "正式版": "Ổn định",
+    "当前网关版本较旧，不支持远程自更新接口 (HTTP 404)": "Phiên bản gateway hiện tại quá cũ, chưa hỗ trợ API tự cập nhật từ xa (HTTP 404)",
+    "请帮我排查并升级本机的 Multigravity (mgy) 网关。": "Hãy giúp tôi kiểm tra sự cố và nâng cấp Multigravity (mgy) gateway trên máy này.",
+    "当前环境": "Môi trường hiện tại",
+    "目标通道与版本": "Kênh & phiên bản mục tiêu",
+    "目标通道": "Kênh mục tiêu",
+    "宿主机环境": "Hệ điều hành máy chủ",
+    "错误或限制": "Lỗi hoặc giới hạn",
+    "建议升级命令": "Lệnh nâng cấp đề xuất",
+    "执行要求": "Yêu cầu thực hiện",
+    "先检查 mgy 当前安装路径与运行托管方式（mgy service status、launchd / systemd / Windows 服务 / tmux 或前台终端），并定位上述报错或无法一键更新的原因。": "Trước tiên kiểm tra đường dẫn cài đặt và cách chạy mgy (`mgy service status`, launchd / systemd / Windows Service / tmux hoặc terminal trực tiếp), và xác định nguyên nhân lỗi trên.",
+    "执行合适的升级命令升级 mgy；若需要管理员/sudo 密码或交互确认，请先暂停并告知我，不要卡死在终端提示。": "Chạy lệnh nâng cấp phù hợp cho mgy; nếu cần mật khẩu quản trị/sudo hoặc xác nhận tương tác, hãy dừng lại và báo tôi thay vì bị treo ở terminal.",
+    "升级完成后，请以原本的托管方式通过异步延迟 1-2 秒的方式重启 mgy（切勿直接杀掉进程后不拉起），重启期间手机会短暂断连数秒后自动重连。": "Sau khi nâng cấp, hãy khởi động lại mgy theo đúng cách quản lý ban đầu bằng lệnh tách nền trễ 1–2 giây (tuyệt đối không tắt tiến trình mà không khởi động lại). Điện thoại sẽ tự kết nối lại sau vài giây.",
+    "若升级失败或新版本启动异常，请先排查根因；必要时协助回滚至原版本": "Nếu nâng cấp thất bại hoặc bản mới khởi động bất thường, hãy tìm nguyên nhân gốc trước và hỗ trợ hạ về phiên bản cũ nếu cần",
+    "已复制升级排查指令": "Đã sao chép hướng dẫn nâng cấp",
+    "更新通道": "Kênh cập nhật",
+    "升级并重启 mgy 网关 (Beta)": "Cập nhật & khởi động lại gateway mgy (Beta)",
+    "转发给 Agent 协助升级/排查": "Chuyển cho Agent hỗ trợ nâng cấp/xử lý",
+    "复制升级命令": "Sao chép lệnh nâng cấp",
+    "已复制升级命令": "Đã sao chép lệnh nâng cấp",
+    "外观与界面": "Giao diện & Hiển thị",
+    "调整外观模式、字号缩放与语言，并按首页列表、对话界面与输入交互分别自定义体验。": "Điều chỉnh giao diện, cỡ chữ, ngôn ngữ và tùy biến riêng Danh sách trang chủ, Giao diện trò chuyện và Nhập liệu & Tương tác.",
+    "输入与交互": "Nhập liệu & Tương tác",
+    "列表展示": "Hiển thị danh sách",
+    "以可折叠工作区文件夹组织会话列表": "Sắp xếp hội thoại theo các thư mục không gian làm việc có thể thu gọn",
+    "顶部与配额": "Đầu trang & Hạn mức",
+    "消息与顶栏": "Tin nhắn & Thanh trên",
+    "模型余量": "Hạn mức mô hình",
+    "输入栏": "Thanh nhập liệu",
+    "发送与停止": "Gửi & Dừng",
+    "前往 Antigravity 桌面端设置检查或重新填写个人密钥": "Kiểm tra hoặc nhập lại khóa cá nhân trong cài đặt Antigravity trên máy tính",
+    "当前会话历史累计已达模型物理窗口上限，无法继续接收新的上下文。建议立即压缩或新开对话。": "Lịch sử cuộc trò chuyện đã chạm giới hạn cửa sổ ngữ cảnh của mô hình và không thể nhận thêm ngữ cảnh mới. Hãy nén ngay hoặc mở cuộc trò chuyện mới.",
+    "首页界面": "Giao diện trang chủ",
+    "标题与配额": "Tiêu đề & Hạn mức",
+    "列表分组": "Nhóm danh sách",
+    "状态筛选": "Lọc trạng thái",
+    "分支标签": "Nhãn nhánh",
+    "在首页会话卡片上显示当前所属分支（如 main）": "Hiển thị nhãn nhánh Git hiện tại (vd: main) trên thẻ cuộc trò chuyện ở trang chủ",
+    "调整外观模式、字号缩放与语言，并按首页界面、对话界面与输入交互分别自定义体验。": "Điều chỉnh giao diện, cỡ chữ, ngôn ngữ và tùy biến riêng Giao diện trang chủ, Giao diện trò chuyện và Nhập liệu & Tương tác."
   },
   "rules": [
     [
@@ -3958,6 +4000,22 @@
     [
       "^直接下载原文件\\s*\\((\\d+)\\s*MB\\)$",
       "Tải tệp gốc ($1 MB)"
+    ],
+    [
+      "^分叉自「(.+)」第\\s*(\\d+)\\s*轮$",
+      "Rẽ nhánh từ \"$1\" · Lượt $2"
+    ],
+    [
+      "^分叉自「(.+)」$",
+      "Rẽ nhánh từ \"$1\""
+    ],
+    [
+      "^分叉自主会话第\\s*(\\d+)\\s*轮$",
+      "Rẽ nhánh từ phiên chính · Lượt $1"
+    ],
+    [
+      "^为「(.+)」设置备注$",
+      "Đặt bí danh cho \"$1\""
     ]
   ]
 }

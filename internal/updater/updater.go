@@ -60,6 +60,30 @@ var DefaultMirrorPrefixes = []string{
 }
 
 var (
+	// ErrInvalidVersion indicates a malformed version/tag argument passed to updater.Run or EnsureTag.
+	ErrInvalidVersion = errors.New("invalid version")
+	// ErrBinaryLocked indicates the target executable (or its Windows .old backup) is locked by a running process.
+	ErrBinaryLocked = errors.New("binary locked")
+	// ErrPermissionDenied indicates the target install directory cannot be written due to OS permissions.
+	ErrPermissionDenied = errors.New("permission denied")
+)
+
+type sentinelWrappedError struct {
+	sentinel error
+	err      error
+}
+
+func (e *sentinelWrappedError) Error() string   { return e.err.Error() }
+func (e *sentinelWrappedError) Unwrap() []error { return []error{e.sentinel, e.err} }
+
+func wrapSentinelError(sentinel, err error) error {
+	if err == nil {
+		return nil
+	}
+	return &sentinelWrappedError{sentinel: sentinel, err: err}
+}
+
+var (
 	repoPattern           = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
 	sha256HexRe           = regexp.MustCompile(`^[0-9a-fA-F]{64}$`)
 	releaseTagRe          = regexp.MustCompile(`/releases/tag/([^/?#]+)`)
@@ -1093,10 +1117,11 @@ func IsWinGetManagedPath(execPath string) bool {
 
 // SelfUpdateCapability reports whether the running mgy binary can safely self-update in place.
 type SelfUpdateCapability struct {
-	CanUpdate  bool
-	Reason     string
-	TargetPath string
-	Dir        string
+	CanUpdate     bool
+	Reason        string
+	TargetPath    string
+	Dir           string
+	InstallMethod string // "standalone" | "homebrew" | "winget" | "dev" | "go_run" | "readonly" | "unsupported"
 }
 
 // InspectSelfUpdateCapability checks platform support, binary path, and directory writability
@@ -1110,27 +1135,31 @@ func InspectSelfUpdateCapabilityForLang(targetPathOverride, currentVersion, lang
 	l := i18n.ResolveLang(lang)
 	if _, err := assetCandidatesForLang(runtime.GOOS, runtime.GOARCH, l); err != nil {
 		return SelfUpdateCapability{
-			CanUpdate: false,
-			Reason:    err.Error(),
+			CanUpdate:     false,
+			Reason:        err.Error(),
+			InstallMethod: "unsupported",
 		}
 	}
 	targetPath, err := ResolveExecutablePath(targetPathOverride)
 	if err != nil {
 		return SelfUpdateCapability{
-			CanUpdate: false,
-			Reason:    err.Error(),
+			CanUpdate:     false,
+			Reason:        err.Error(),
+			InstallMethod: "unsupported",
 		}
 	}
 	targetDir := filepath.Dir(targetPath)
 	cap := SelfUpdateCapability{
-		CanUpdate:  true,
-		TargetPath: targetPath,
-		Dir:        targetDir,
+		CanUpdate:     true,
+		TargetPath:    targetPath,
+		Dir:           targetDir,
+		InstallMethod: "standalone",
 	}
 
 	slashPath := filepath.ToSlash(targetPath)
 	if strings.Contains(slashPath, "/go-build") {
 		cap.CanUpdate = false
+		cap.InstallMethod = "go_run"
 		cap.Reason = i18n.T14For(l,
 			"当前为临时编译运行实例（go run），请在电脑端手动更新",
 			"目前為暫時編譯執行執行個體（go run），請在電腦端手動更新",
@@ -1151,6 +1180,7 @@ func InspectSelfUpdateCapabilityForLang(targetPathOverride, currentVersion, lang
 	}
 	if strings.EqualFold(strings.TrimSpace(currentVersion), "dev") {
 		cap.CanUpdate = false
+		cap.InstallMethod = "dev"
 		cap.Reason = i18n.T14For(l,
 			"当前为开发版构建，请在电脑端手动更新",
 			"目前為開發版建置，請在電腦端手動更新",
@@ -1171,6 +1201,7 @@ func InspectSelfUpdateCapabilityForLang(targetPathOverride, currentVersion, lang
 	}
 	if IsHomebrewManagedPath(targetPath) {
 		cap.CanUpdate = false
+		cap.InstallMethod = "homebrew"
 		cap.Reason = i18n.T14For(l,
 			"当前由 Homebrew 管理安装，请在电脑端执行 `brew upgrade mgy` 升级",
 			"目前由 Homebrew 管理安裝，請在電腦端執行 `brew upgrade mgy` 升級",
@@ -1191,6 +1222,7 @@ func InspectSelfUpdateCapabilityForLang(targetPathOverride, currentVersion, lang
 	}
 	if IsWinGetManagedPath(targetPath) {
 		cap.CanUpdate = false
+		cap.InstallMethod = "winget"
 		cap.Reason = i18n.T14For(l,
 			"当前由 WinGet 管理安装，请在电脑端执行 `winget upgrade GHSaiMo.Multigravity` 升级",
 			"目前由 WinGet 管理安裝，請在電腦端執行 `winget upgrade GHSaiMo.Multigravity` 升級",
@@ -1211,6 +1243,7 @@ func InspectSelfUpdateCapabilityForLang(targetPathOverride, currentVersion, lang
 	}
 	if err := checkDirWritable(targetDir); err != nil {
 		cap.CanUpdate = false
+		cap.InstallMethod = "readonly"
 		if runtime.GOOS != "windows" {
 			cap.Reason = i18n.Sprintf14For(l,
 				"目录 %s 无写入权限，请在电脑端执行 sudo mgy update",
@@ -1447,8 +1480,10 @@ func Run(ctx context.Context, opts Options) (*Result, error) {
 
 	// Fail fast before downloading if the install directory is not writable.
 	if err := checkDirWritable(targetDir); err != nil {
+		permDenied := isOSPermissionDeniedErrno(err)
+		var outErr error
 		if o.GOOS != "windows" {
-			return nil, fmt.Errorf(i18n.T14For(l,
+			outErr = fmt.Errorf(i18n.T14For(l,
 				"目标目录 %s 无写入权限 (%v)，请检查权限或使用 sudo mgy update 重试",
 				"目標目錄 %s 無寫入權限 (%v)，請檢查權限或使用 sudo mgy update 重試",
 				"target directory %s is not writable (%v); check permissions or retry with sudo mgy update",
@@ -1464,23 +1499,28 @@ func Run(ctx context.Context, opts Options) (*Result, error) {
 				"direktori tujuan %s tidak dapat ditulis (%v); periksa izin atau coba lagi dengan sudo mgy update",
 				"โฟลเดอร์ปลายทาง %s ไม่มีสิทธิ์เขียน (%v) โปรดตรวจสอบสิทธิ์หรือลองใหม่ด้วย sudo mgy update",
 			), targetDir, err)
+		} else {
+			outErr = fmt.Errorf(i18n.T14For(l,
+				"目标目录 %s 无写入权限: %w",
+				"目標目錄 %s 無寫入權限: %w",
+				"target directory %s is not writable: %w",
+				"対象ディレクトリ %s に書き込み権限がありません: %w",
+				"hedef dizin %s yazılabilir değil: %w",
+				"thư mục đích %s không có quyền ghi: %w",
+				"대상 디렉터리 %s에 쓰기 권한이 없어요: %w",
+				"o diretório de destino %s não tem permissão de gravação: %w",
+				"нет прав на запись в каталог %s: %w",
+				"el directorio de destino %s no tiene permisos de escritura: %w",
+				"Zielverzeichnis %s ist nicht beschreibbar: %w",
+				"le répertoire cible %s n'est pas accessible en écriture : %w",
+				"direktori tujuan %s tidak dapat ditulis: %w",
+				"โฟลเดอร์ปลายทาง %s ไม่มีสิทธิ์เขียน: %w",
+			), targetDir, err)
 		}
-		return nil, fmt.Errorf(i18n.T14For(l,
-			"目标目录 %s 无写入权限: %w",
-			"目標目錄 %s 無寫入權限: %w",
-			"target directory %s is not writable: %w",
-			"対象ディレクトリ %s に書き込み権限がありません: %w",
-			"hedef dizin %s yazılabilir değil: %w",
-			"thư mục đích %s không có quyền ghi: %w",
-			"대상 디렉터리 %s에 쓰기 권한이 없어요: %w",
-			"o diretório de destino %s não tem permissão de gravação: %w",
-			"нет прав на запись в каталог %s: %w",
-			"el directorio de destino %s no tiene permisos de escritura: %w",
-			"Zielverzeichnis %s ist nicht beschreibbar: %w",
-			"le répertoire cible %s n'est pas accessible en écriture : %w",
-			"direktori tujuan %s tidak dapat ditulis: %w",
-			"โฟลเดอร์ปลายทาง %s ไม่มีสิทธิ์เขียน: %w",
-		), targetDir, err)
+		if permDenied {
+			return nil, wrapSentinelError(ErrPermissionDenied, outErr)
+		}
+		return nil, outErr
 	}
 
 	// Best-effort cleanup of leftover backup from a previous Windows self-update.
@@ -2468,9 +2508,31 @@ func verifyBinaryExecutable(ctx context.Context, binPath string) error {
 	return nil
 }
 
+// IsBinaryLockedError reports whether err indicates the target executable or its Windows
+// .old backup is locked/busy by another running process.
+func IsBinaryLockedError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, ErrBinaryLocked) || isOSBinaryLockErrno(err) {
+		return true
+	}
+	lower := strings.ToLower(err.Error())
+	return strings.Contains(lower, "text file busy") ||
+		strings.Contains(lower, "being used by another process") ||
+		strings.Contains(lower, "sharing violation") ||
+		strings.Contains(lower, "lock violation")
+}
+
 func replaceBinary(stagedPath, targetPath, goos string) error {
 	if goos != "windows" {
 		if err := os.Rename(stagedPath, targetPath); err != nil {
+			if IsBinaryLockedError(err) {
+				return wrapSentinelError(ErrBinaryLocked, err)
+			}
+			if isOSPermissionDeniedErrno(err) {
+				return wrapSentinelError(ErrPermissionDenied, err)
+			}
 			return err
 		}
 		_ = os.Chmod(targetPath, 0755)
@@ -2479,13 +2541,15 @@ func replaceBinary(stagedPath, targetPath, goos string) error {
 
 	// Windows: a running .exe cannot be overwritten directly, but it can be renamed away.
 	oldPath := targetPath + ".old"
-	_ = os.Remove(oldPath)
+	oldRemoveErr := os.Remove(oldPath)
+	oldStillExists := oldRemoveErr != nil && !os.IsNotExist(oldRemoveErr)
+	oldLocked := oldStillExists && (IsBinaryLockedError(oldRemoveErr) || isWindowsFileLocked(oldPath))
 
 	hadExisting := false
 	if _, err := os.Stat(targetPath); err == nil {
 		hadExisting = true
 		if err := os.Rename(targetPath, oldPath); err != nil {
-			return fmt.Errorf(i18n.T14(
+			outErr := fmt.Errorf(i18n.T14(
 				"无法备份旧版可执行文件: %w",
 				"無法備份舊版執行檔: %w",
 				"failed to back up previous binary: %w",
@@ -2501,12 +2565,25 @@ func replaceBinary(stagedPath, targetPath, goos string) error {
 				"gagal mencadangkan file biner sebelumnya: %w",
 				"สำรองไฟล์ไบนารีเดิมไม่สำเร็จ: %w",
 			), err)
+			if oldLocked || IsBinaryLockedError(err) {
+				return wrapSentinelError(ErrBinaryLocked, outErr)
+			}
+			if isOSPermissionDeniedErrno(err) || (oldStillExists && isOSPermissionDeniedErrno(oldRemoveErr)) {
+				return wrapSentinelError(ErrPermissionDenied, outErr)
+			}
+			return outErr
 		}
 	}
 
 	if err := os.Rename(stagedPath, targetPath); err != nil {
 		if hadExisting {
 			_ = os.Rename(oldPath, targetPath)
+		}
+		if IsBinaryLockedError(err) {
+			return wrapSentinelError(ErrBinaryLocked, err)
+		}
+		if isOSPermissionDeniedErrno(err) {
+			return wrapSentinelError(ErrPermissionDenied, err)
 		}
 		return err
 	}

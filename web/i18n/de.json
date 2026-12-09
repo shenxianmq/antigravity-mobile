@@ -3052,6 +3052,8 @@
     "暂未配置外部推送渠道": "Keine externen Push-Kanäle konfiguriert",
     "支持 Bark、飞书、钉钉、Telegram 与通用 Webhook，配置以 0600 权限保存于本机网关": "Unterstützt Bark, Feishu / Lark, DingTalk, Telegram und allgemeine Webhook-Endpunkte; gespeichert auf dem lokalen Gateway mit 0600-Rechten",
     "凭据以 0600 权限保存在本机网关，界面仅展示脱敏摘要；编辑时留空密钥字段将自动保留原凭据。": "Zugangsdaten werden mit 0600-Rechten auf dem lokalen Gateway gespeichert und hier nur maskiert angezeigt. Schlüsselfelder beim Bearbeiten leer lassen, um vorhandene Zugangsdaten zu behalten.",
+    "外部渠道启用时关闭 App 通知": "App-Push bei aktiven externen Kanälen stummschalten",
+    "有匹配当前事件的已启用外部渠道时暂停 APNs / FCM 推送，避免重复提醒；外部渠道关闭或未订阅该事件时自动恢复": "Pausiert APNs-/FCM-Push-Benachrichtigungen, wenn ein aktiver externer Kanal zum Ereignis passt, um doppelte Hinweise zu vermeiden. Wird automatisch fortgesetzt, wenn externe Kanäle deaktiviert oder nicht abonniert sind.",
     "飞书": "Feishu / Lark",
     "钉钉": "DingTalk",
     "通用 Webhook": "Allgemeiner Webhook",
@@ -3112,7 +3114,47 @@
     "已撤回并重发": "Zurückgesetzt und erneut gesendet",
     "已撤回但重发失败，新内容已保留在输入框": "Zurückgesetzt, aber erneutes Senden fehlgeschlagen; der bearbeitete Text bleibt im Eingabefeld",
     "点击切换显示币种": "Klicken, um die Anzeigewährung zu wechseln",
-    "跟随语言": "Nach Sprache"
+    "跟随语言": "Nach Sprache",
+    "测试版 (Beta)": "Beta",
+    "正式版": "Stabil",
+    "当前网关版本较旧，不支持远程自更新接口 (HTTP 404)": "Die aktuelle Gateway-Version ist älter und unterstützt die Remote-Update-API nicht (HTTP 404)",
+    "请帮我排查并升级本机的 Multigravity (mgy) 网关。": "Bitte hilf mir, das lokale Multigravity-(mgy)-Gateway zu prüfen und zu aktualisieren.",
+    "当前环境": "Aktuelle Umgebung",
+    "目标通道与版本": "Zielkanal & Version",
+    "目标通道": "Zielkanal",
+    "宿主机环境": "Host-Umgebung",
+    "错误或限制": "Fehler oder Einschränkung",
+    "建议升级命令": "Empfohlener Update-Befehl",
+    "执行要求": "Anforderungen",
+    "先检查 mgy 当前安装路径与运行托管方式（mgy service status、launchd / systemd / Windows 服务 / tmux 或前台终端），并定位上述报错或无法一键更新的原因。": "Prüfe zuerst Installationspfad und Betriebsart von mgy (`mgy service status`, launchd / systemd / Windows-Dienst / tmux / Terminal) und analysiere die obige Fehlermeldung.",
+    "执行合适的升级命令升级 mgy；若需要管理员/sudo 密码或交互确认，请先暂停并告知我，不要卡死在终端提示。": "Führe den passenden Update-Befehl für mgy aus; falls ein Admin-/sudo-Passwort oder eine interaktive Bestätigung nötig ist, pausiere und gib mir Bescheid, statt im Terminal zu hängen.",
+    "升级完成后，请以原本的托管方式通过异步延迟 1-2 秒的方式重启 mgy（切勿直接杀掉进程后不拉起），重启期间手机会短暂断连数秒后自动重连。": "Starte mgy nach dem Update auf dieselbe Betriebsart über einen asynchronen, um 1–2 s verzögerten Befehl neu (beende den Prozess niemals ohne Neustart). Die App verbindet sich nach wenigen Sekunden automatisch wieder.",
+    "若升级失败或新版本启动异常，请先排查根因；必要时协助回滚至原版本": "Falls das Update fehlschlägt oder die neue Version nicht sauber startet, ermittle zuerst die Ursache und hilf bei Bedarf beim Rollback auf die vorherige Version",
+    "已复制升级排查指令": "Update-Anweisung kopiert",
+    "更新通道": "Update-Kanal",
+    "升级并重启 mgy 网关 (Beta)": "mgy-Gateway aktualisieren & neu starten (Beta)",
+    "转发给 Agent 协助升级/排查": "An Agent zum Aktualisieren/Prüfen senden",
+    "复制升级命令": "Update-Befehl kopieren",
+    "已复制升级命令": "Update-Befehl kopiert",
+    "外观与界面": "Darstellung & Oberfläche",
+    "调整外观模式、字号缩放与语言，并按首页列表、对话界面与输入交互分别自定义体验。": "Passe Darstellung, Schriftgröße und Sprache an und konfiguriere Startseiten-Liste, Chat-Ansicht sowie Eingabe & Interaktion separat.",
+    "输入与交互": "Eingabe & Interaktion",
+    "列表展示": "Listenanzeige",
+    "以可折叠工作区文件夹组织会话列表": "Ordnet Unterhaltungen in einklappbare Workspace-Ordner",
+    "顶部与配额": "Kopfzeile & Kontingent",
+    "消息与顶栏": "Nachrichten & obere Leiste",
+    "模型余量": "Modellkontingent",
+    "输入栏": "Eingabeleiste",
+    "发送与停止": "Senden & Stoppen",
+    "前往 Antigravity 桌面端设置检查或重新填写个人密钥": "Überprüfe oder gib deinen persönlichen Schlüssel in den Antigravity-Desktop-Einstellungen erneut ein",
+    "当前会话历史累计已达模型物理窗口上限，无法继续接收新的上下文。建议立即压缩或新开对话。": "Der Gesprächsverlauf hat das Kontextlimit des Modells erreicht und kann keinen neuen Kontext mehr aufnehmen. Jetzt komprimieren oder einen neuen Chat starten.",
+    "首页界面": "Start-Ansicht",
+    "标题与配额": "Titel & Kontingent",
+    "列表分组": "Liste gruppieren",
+    "状态筛选": "Statusfilter",
+    "分支标签": "Branch-Badge",
+    "在首页会话卡片上显示当前所属分支（如 main）": "Aktuelles Git-Branch-Badge (z. B. main) auf Chat-Karten anzeigen",
+    "调整外观模式、字号缩放与语言，并按首页界面、对话界面与输入交互分别自定义体验。": "Passe Darstellung, Schriftgröße und Sprache an und konfiguriere Start-Ansicht, Chat-Ansicht sowie Eingabe & Interaktion separat."
   },
   "rules": [
     [
@@ -3958,6 +4000,22 @@
     [
       "^直接下载原文件\\s*\\((\\d+)\\s*MB\\)$",
       "Originaldatei herunterladen ($1 MB)"
+    ],
+    [
+      "^分叉自「(.+)」第\\s*(\\d+)\\s*轮$",
+      "Abgezweigt von \"$1\" · Runde $2"
+    ],
+    [
+      "^分叉自「(.+)」$",
+      "Abgezweigt von \"$1\""
+    ],
+    [
+      "^分叉自主会话第\\s*(\\d+)\\s*轮$",
+      "Abgezweigt vom Haupt-Chat · Runde $1"
+    ],
+    [
+      "^为「(.+)」设置备注$",
+      "Alias für \"$1\" festlegen"
     ]
   ]
 }

@@ -16,7 +16,7 @@ function plain(val) {
   return JSON.parse(JSON.stringify(val));
 }
 
-function loadPushChannels({ translateFn = (s) => s, fetchMock = null } = {}) {
+function loadPushChannels({ translateFn = (s) => s, fetchMock = null, lang = "en" } = {}) {
   const sandbox = {
     console,
     Date,
@@ -37,6 +37,7 @@ function loadPushChannels({ translateFn = (s) => s, fetchMock = null } = {}) {
     setTimeout,
     clearTimeout,
     t: translateFn,
+    I18n: { getLanguage: () => lang },
     fetch: fetchMock || (() => Promise.resolve({ ok: true, json: async () => ({ channels: [] }) })),
     document: {
       getElementById: () => null,
@@ -493,7 +494,8 @@ test("buildChannelRowElement is strictly XSS-safe (never uses innerHTML) and iso
   assert.equal(tested, "ch-xss");
   assert.deepEqual(toggled, ["ch-xss", false]);
 
-  // Env channel switch must be disabled (read-only) while test button remains active
+  // Env channel switch is toggleable while config/delete remain read-only
+  let envToggled = null;
   const envRow = PC.buildChannelRowElement(
     {
       id: "env-bark",
@@ -503,11 +505,16 @@ test("buildChannelRowElement is strictly XSS-safe (never uses innerHTML) and iso
       source: "env",
       url_masked: "https://api.day.app/****",
     },
-    {},
+    {
+      onToggle: (ch, val) => { envToggled = [ch.id, val]; },
+    },
     mockDoc
   );
   const envToggle = findNode(envRow, (n) => n.className === "ios-switch-input");
-  assert.equal(envToggle.disabled, true);
+  assert.equal(envToggle.disabled, false);
+  envToggle.checked = false;
+  envToggle.dispatch("change", { stopPropagation: () => {} });
+  assert.deepEqual(envToggled, ["env-bark", false]);
 });
 
 test("static contract guards: zero innerHTML in push_channels.js, zero magenta hex in .push-ch-* CSS, script order in index.html", () => {
@@ -529,7 +536,7 @@ test("static contract guards: zero innerHTML in push_channels.js, zero magenta h
   assert.ok(indexHtml.includes('id="push-channels-list"'));
   assert.ok(indexHtml.includes('id="btn-add-push-channel"'));
   assert.ok(indexHtml.includes('id="push-channel-dialog"'));
-  const pushScriptIdx = indexHtml.indexOf('<script defer src="/js/push_channels.js?v=2"></script>');
+  const pushScriptIdx = indexHtml.indexOf('<script defer src="/js/push_channels.js?v=4"></script>');
   const initScriptIdx = indexHtml.indexOf('<script defer src="/js/init.js?');
   assert.ok(pushScriptIdx > 0 && initScriptIdx > pushScriptIdx, "push_channels.js must load right before init.js");
 
@@ -557,6 +564,10 @@ test("REST refresh, inline toggleChannelEnabled, and testChannelById wire correc
           }),
         };
       }
+      if (String(url) === "/api/v1/push/channels/env1" && opts.method === "PUT") {
+        const parsed = JSON.parse(opts.body);
+        return { ok: true, status: 200, json: async () => ({ channel: { id: "env1", type: "feishu", name: "Env Feishu", source: "env", has_url: true, ...parsed } }) };
+      }
       if (String(url) === "/api/v1/push/channels/c1" && opts.method === "PUT") {
         if (putShouldFail) {
           return { ok: false, status: 403, json: async () => ({ error: "forbidden on lan" }) };
@@ -574,18 +585,21 @@ test("REST refresh, inline toggleChannelEnabled, and testChannelById wire correc
   const loaded = await PC.refresh();
   assert.equal(loaded.length, 2);
 
-  // Toggling an env channel is rejected client-side without sending a PUT
+  // Toggling an env channel sends minimal toggle-only PUT {enabled}
   const envToggleRes = await PC.toggleChannelEnabled("env1", false);
-  assert.equal(envToggleRes, false);
-  assert.equal(calls.length, 1);
+  assert.equal(envToggleRes, true);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].method, "PUT");
+  assert.equal(calls[1].url, "/api/v1/push/channels/env1");
+  assert.deepEqual(calls[1].body, { enabled: false });
 
   // Toggling a store channel calls PUT without secret fields
   const okToggle = await PC.toggleChannelEnabled("c1", false);
   assert.equal(okToggle, true);
-  assert.equal(calls[1].method, "PUT");
-  assert.equal(calls[1].url, "/api/v1/push/channels/c1");
-  assert.equal(calls[1].body.enabled, false);
-  assert.equal("url" in calls[1].body, false);
+  assert.equal(calls[2].method, "PUT");
+  assert.equal(calls[2].url, "/api/v1/push/channels/c1");
+  assert.equal(calls[2].body.enabled, false);
+  assert.equal("url" in calls[2].body, false);
 
   // Failed PUT rolls back cached enabled state
   putShouldFail = true;
@@ -612,4 +626,81 @@ test("init() defers network fetch when Alerts subpage is hidden on boot", async 
   });
   await PC.init();
   assert.equal(fetchCount, 0, "init() should not fetch channels while Alerts subpage is hidden");
+});
+
+test("mute_app_push_when_external_active toggle is opt-in, hidden by default for legacy gateways, and wired via PushAlertPrefs", () => {
+  const initSource = fs.readFileSync(path.join(__dirname, "js/init.js"), "utf8");
+
+  // HTML structure inside #settings-sub-alerts
+  const alertsStart = indexHtml.indexOf('id="settings-sub-alerts"');
+  const alertsEnd = indexHtml.indexOf('id="settings-sub-ai-assist"');
+  assert.ok(alertsStart > 0 && alertsEnd > alertsStart, "expected #settings-sub-alerts section");
+  const alertsHtml = indexHtml.slice(alertsStart, alertsEnd);
+  assert.ok(
+    alertsHtml.includes('id="settings-alert-mute-app-external-wrap" class="ios-grouped-section compact-subpanel hidden"'),
+    "mute toggle wrapper must start hidden for backward compatibility with older gateways"
+  );
+  assert.ok(
+    alertsHtml.includes('id="settings-alert-mute-app-external" data-alert-key="mute_app_push_when_external_active"'),
+    "mute toggle checkbox must use data-alert-key=mute_app_push_when_external_active"
+  );
+  assert.ok(alertsHtml.includes('data-i18n="外部渠道启用时关闭 App 通知"'));
+  assert.ok(
+    alertsHtml.includes('data-i18n="有匹配当前事件的已启用外部渠道时暂停 APNs / FCM 推送，避免重复提醒；外部渠道关闭或未订阅该事件时自动恢复"')
+  );
+
+  // init.js keeps alertKeys count pure (does not mix opt-in mute switch into category summary count)
+  const alertKeysMatch = initSource.match(/const alertKeys = \[([\s\S]*?)\];/);
+  assert.ok(alertKeysMatch, "expected alertKeys array in web/js/init.js");
+  assert.equal(
+    alertKeysMatch[1].includes("mute_app_push_when_external_active"),
+    false,
+    "mute_app_push_when_external_active must not be included in alertKeys summary list"
+  );
+  // Backward-compat presence check and default-false checkbox sync
+  assert.match(initSource, /muteAppPushSupported\s*=\s*typeof data\.mute_app_push_when_external_active === "boolean"/);
+  assert.match(initSource, /muteAppWrap\.classList\.toggle\("hidden",\s*!muteAppPushSupported\)/);
+  assert.match(initSource, /muteAppInput\.checked\s*=\s*currentAlertPrefs\.mute_app_push_when_external_active === true/);
+});
+
+test("provider avatar badges and empty-name fallback localize across zh-CN, zh-Hant, and non-ZH locales", () => {
+  const dict = { "飞书": "Feishu / Lark", "钉钉": "DingTalk", "通用 Webhook": "Generic Webhook", "编辑": "Edit", "测试": "Test", "全部事件": "All events" };
+  const enPC = loadPushChannels({ lang: "en", translateFn: (k) => dict[k] || k });
+  assert.equal(enPC.getProviderBadge("feishu"), "FS");
+  assert.equal(enPC.getProviderBadge("dingtalk"), "DT");
+  assert.equal(enPC.getProviderBadge("bark"), "B");
+  assert.equal(enPC.getProviderBadge("telegram"), "TG");
+  assert.equal(enPC.getProviderBadge("webhook"), "WH");
+
+  const zhHansPC = loadPushChannels({ lang: "zh-CN" });
+  assert.equal(zhHansPC.getProviderBadge("feishu"), "飞");
+  assert.equal(zhHansPC.getProviderBadge("dingtalk"), "钉");
+
+  const zhHantPC = loadPushChannels({ lang: "zh-Hant" });
+  assert.equal(zhHantPC.getProviderBadge("feishu"), "飛");
+  assert.equal(zhHantPC.getProviderBadge("dingtalk"), "釘");
+
+  // Empty channel name falls back to translated provider label, never raw Chinese
+  const mockDoc = createMockDocument();
+  const feishuRow = enPC.buildChannelRowElement(
+    { id: "f1", type: "feishu", name: "", enabled: true, source: "store", url_masked: "https://open.feishu.cn/***" },
+    {},
+    mockDoc
+  );
+  const avatarNode = findNode(feishuRow, (n) => n.className === "push-ch-avatar provider-feishu");
+  const nameNode = findNode(feishuRow, (n) => n.className === "push-ch-name");
+  const toggleNode = findNode(feishuRow, (n) => n.className === "ios-switch-input");
+  assert.equal(avatarNode.textContent, "FS");
+  assert.equal(nameNode.textContent, "Feishu / Lark");
+  assert.equal(toggleNode.getAttribute("aria-label"), "Feishu / Lark");
+
+  const dingRow = enPC.buildChannelRowElement(
+    { id: "d1", type: "dingtalk", name: "", enabled: true, source: "store", url_masked: "https://oapi.dingtalk.com/***" },
+    {},
+    mockDoc
+  );
+  const dingAvatar = findNode(dingRow, (n) => n.className === "push-ch-avatar provider-dingtalk");
+  const dingName = findNode(dingRow, (n) => n.className === "push-ch-name");
+  assert.equal(dingAvatar.textContent, "DT");
+  assert.equal(dingName.textContent, "DingTalk");
 });

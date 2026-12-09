@@ -703,7 +703,7 @@ func readAnnotationFields(cascadeID string) annotationFieldsCacheEntry {
 	if targetPath != "" {
 		if b, err := os.ReadFile(targetPath); err == nil && len(b) > 0 {
 			if m := titleRegex.FindSubmatch(b); len(m) > 1 {
-				parsed.title = string(m[1])
+				parsed.title = unquotePbtxtString(string(m[1]))
 			}
 			if m := archivedRegex.FindSubmatch(b); len(m) >= 2 {
 				parsed.hasArchived = true
@@ -804,11 +804,22 @@ func writeFileAtomicWithSync(path string, data []byte, perm os.FileMode, syncFil
 	return nil
 }
 
+func annotationFilePathInDir(baseDir, cascadeID string) string {
+	if baseDir != "" {
+		return filepath.Join(baseDir, "annotations", cascadeID+".pbtxt")
+	}
+	return resolveAntigravitySubPath("annotations", cascadeID+".pbtxt")
+}
+
 func writeAnnotationTitle(cascadeID, title string) {
+	writeAnnotationTitleInDir("", cascadeID, title)
+}
+
+func writeAnnotationTitleInDir(baseDir, cascadeID, title string) {
 	if cascadeID == "" || !cascadeIDRe.MatchString(cascadeID) || strings.TrimSpace(title) == "" || title == "未命名会话" {
 		return
 	}
-	p := resolveAntigravitySubPath("annotations", cascadeID+".pbtxt")
+	p := annotationFilePathInDir(baseDir, cascadeID)
 	if p == "" {
 		return
 	}
@@ -823,7 +834,7 @@ func writeAnnotationTitle(cascadeID, title string) {
 	} else {
 		s := string(b)
 		if titleRegex.MatchString(s) {
-			newContent := titleRegex.ReplaceAllString(s, fmt.Sprintf("title: %q", title))
+			newContent := titleRegex.ReplaceAllLiteralString(s, fmt.Sprintf("title: %q", title))
 			_ = writeFileAtomic(p, []byte(newContent), 0600)
 		} else {
 			newContent := fmt.Sprintf("title: %q\n%s", title, s)
@@ -836,10 +847,14 @@ func writeAnnotationTitle(cascadeID, title string) {
 var archivedRegex = regexp.MustCompile(`archived:\s*(true|false)`)
 
 func writeAnnotationArchived(cascadeID string, archived bool) {
+	writeAnnotationArchivedInDir("", cascadeID, archived)
+}
+
+func writeAnnotationArchivedInDir(baseDir, cascadeID string, archived bool) {
 	if cascadeID == "" || !cascadeIDRe.MatchString(cascadeID) {
 		return
 	}
-	p := resolveAntigravitySubPath("annotations", cascadeID+".pbtxt")
+	p := annotationFilePathInDir(baseDir, cascadeID)
 	if p == "" {
 		return
 	}
@@ -871,10 +886,14 @@ func readAnnotationArchived(cascadeID string) (bool, bool) {
 var pinnedRegex = regexp.MustCompile(`pinned:\s*(true|false)`)
 
 func writeAnnotationPinned(cascadeID string, pinned bool) {
+	writeAnnotationPinnedInDir("", cascadeID, pinned)
+}
+
+func writeAnnotationPinnedInDir(baseDir, cascadeID string, pinned bool) {
 	if cascadeID == "" || !cascadeIDRe.MatchString(cascadeID) {
 		return
 	}
-	p := resolveAntigravitySubPath("annotations", cascadeID+".pbtxt")
+	p := annotationFilePathInDir(baseDir, cascadeID)
 	if p == "" {
 		return
 	}
@@ -902,10 +921,14 @@ func writeAnnotationPinned(cascadeID string, pinned bool) {
 var starredRegex = regexp.MustCompile(`starred:\s*(true|false)`)
 
 func writeAnnotationStarred(cascadeID string, starred bool) {
+	writeAnnotationStarredInDir("", cascadeID, starred)
+}
+
+func writeAnnotationStarredInDir(baseDir, cascadeID string, starred bool) {
 	if cascadeID == "" || !cascadeIDRe.MatchString(cascadeID) {
 		return
 	}
-	p := resolveAntigravitySubPath("annotations", cascadeID+".pbtxt")
+	p := annotationFilePathInDir(baseDir, cascadeID)
 	if p == "" {
 		return
 	}
@@ -941,10 +964,14 @@ func readAnnotationPermissionPreset(cascadeID string) string {
 }
 
 func writeAnnotationPermissionPreset(cascadeID, upPreset string) {
+	writeAnnotationPermissionPresetInDir("", cascadeID, upPreset)
+}
+
+func writeAnnotationPermissionPresetInDir(baseDir, cascadeID, upPreset string) {
 	if cascadeID == "" || !cascadeIDRe.MatchString(cascadeID) {
 		return
 	}
-	p := resolveAntigravitySubPath("annotations", cascadeID+".pbtxt")
+	p := annotationFilePathInDir(baseDir, cascadeID)
 	if p == "" {
 		return
 	}

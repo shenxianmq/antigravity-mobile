@@ -92,6 +92,12 @@ type searchCacheEntry struct {
 	at      time.Time
 }
 
+type summariesCacheEntry struct {
+	data  map[string]map[string]interface{}
+	at    time.Time
+	stamp string
+}
+
 var (
 	localStoreMu   sync.RWMutex
 	searchCache    = make(map[string]searchCacheEntry)
@@ -102,6 +108,7 @@ var (
 	cachedSummariesAt     time.Time
 	cachedSummariesStamp  string
 	cachedSummariesDBPath string
+	cachedSummariesByPath = make(map[string]*summariesCacheEntry)
 	summariesCacheTTL     = 3 * time.Second
 	summariesFlights      flightGroup[map[string]map[string]interface{}]
 
@@ -109,6 +116,7 @@ var (
 	hierarchyCache                  = make(map[string]hierarchyMeta)
 	hierarchyDBStamp                string
 	hierarchyDBStampVal             sqliteDBStampKey
+	hierarchyDBStampByPath          = make(map[string]sqliteDBStampKey)
 	hierarchyFlights                flightGroup[map[string]hierarchyMeta]
 	readConversationSummariesPureGo = cockpit.ReadConversationSummariesPureGo
 )
@@ -957,6 +965,11 @@ func searchConversationsFromDB(ctx context.Context, dbPath, query string, limit 
 // SearchConversationsFTS5 performs hybrid full-text search (FTS5 fast path + CJK/multi-term
 // read-only scan with full-field snippet highlights, conversation deduplication, and exact step index recovery).
 func SearchConversationsFTS5(ctx context.Context, query string, limit int) ([]ConversationSearchResult, error) {
+	return SearchConversationsFTS5ForDB(ctx, getAntigravityDBPath(), query, limit)
+}
+
+// SearchConversationsFTS5ForDB performs a full-text search against a specific conversation_summaries.db path.
+func SearchConversationsFTS5ForDB(ctx context.Context, dbPath, query string, limit int) ([]ConversationSearchResult, error) {
 	query = strings.TrimSpace(query)
 	if query == "" {
 		return nil, nil
@@ -967,7 +980,6 @@ func SearchConversationsFTS5(ctx context.Context, query string, limit int) ([]Co
 		limit = 100
 	}
 
-	dbPath := getAntigravityDBPath()
 	if dbPath == "" {
 		return nil, fmt.Errorf("antigravity conversation database not found")
 	}
@@ -1022,19 +1034,60 @@ func SearchConversationsFTS5(ctx context.Context, query string, limit int) ([]Co
 // FetchLocalConversationSummaries retrieves conversation summaries directly from conversation_summaries.db.
 // It returns a map compatible with LanguageServer's GetAllCascadeTrajectories response.
 func FetchLocalConversationSummaries(ctx context.Context) (map[string]map[string]interface{}, error) {
-	dbPath := getAntigravityDBPath()
+	return FetchLocalConversationSummariesForDB(ctx, getAntigravityDBPath())
+}
 
-	localStoreMu.RLock()
-	if dbPath != "" && cachedSummariesMap != nil && cachedSummariesDBPath == dbPath && time.Since(cachedSummariesAt) < summariesCacheTTL {
-		res := cachedSummariesMap
-		localStoreMu.RUnlock()
-		return res, nil
+func getSummariesCacheEntryLocked(dbPath string) *summariesCacheEntry {
+	if cachedSummariesMap == nil {
+		// Honor test/manual resets that clear cachedSummariesMap = nil.
+		return nil
 	}
+	if entry, ok := cachedSummariesByPath[dbPath]; ok && entry != nil && entry.data != nil {
+		return entry
+	}
+	if cachedSummariesDBPath == dbPath && cachedSummariesMap != nil {
+		return &summariesCacheEntry{
+			data:  cachedSummariesMap,
+			at:    cachedSummariesAt,
+			stamp: cachedSummariesStamp,
+		}
+	}
+	return nil
+}
+
+func storeSummariesCacheEntryLocked(dbPath string, res map[string]map[string]interface{}, stamp string, now time.Time) {
+	if cachedSummariesMap == nil {
+		clear(cachedSummariesByPath)
+	}
+	if cachedSummariesByPath == nil || len(cachedSummariesByPath) >= 8 {
+		cachedSummariesByPath = make(map[string]*summariesCacheEntry)
+	}
+	cachedSummariesByPath[dbPath] = &summariesCacheEntry{
+		data:  res,
+		at:    now,
+		stamp: stamp,
+	}
+	cachedSummariesMap = res
+	cachedSummariesAt = now
+	cachedSummariesStamp = stamp
+	cachedSummariesDBPath = dbPath
+}
+
+// FetchLocalConversationSummariesForDB retrieves conversation summaries from a specific conversation_summaries.db path.
+func FetchLocalConversationSummariesForDB(ctx context.Context, dbPath string) (map[string]map[string]interface{}, error) {
+	localStoreMu.RLock()
 	var fallbackCache map[string]map[string]interface{}
 	var prevStamp string
-	if dbPath != "" && cachedSummariesDBPath == dbPath {
-		fallbackCache = cachedSummariesMap
-		prevStamp = cachedSummariesStamp
+	if dbPath != "" {
+		if entry := getSummariesCacheEntryLocked(dbPath); entry != nil {
+			if time.Since(entry.at) < summariesCacheTTL {
+				res := entry.data
+				localStoreMu.RUnlock()
+				return res, nil
+			}
+			fallbackCache = entry.data
+			prevStamp = entry.stamp
+		}
 	}
 	localStoreMu.RUnlock()
 
@@ -1045,8 +1098,12 @@ func FetchLocalConversationSummaries(ctx context.Context) (map[string]map[string
 	curStamp := sqliteDBStamp(dbPath)
 	if fallbackCache != nil && curStamp != "" && curStamp == prevStamp {
 		localStoreMu.Lock()
-		if cachedSummariesMap != nil && cachedSummariesDBPath == dbPath && cachedSummariesStamp == curStamp {
-			cachedSummariesAt = time.Now()
+		if entry := getSummariesCacheEntryLocked(dbPath); entry != nil && entry.stamp == curStamp {
+			now := time.Now()
+			entry.at = now
+			if cachedSummariesDBPath == dbPath {
+				cachedSummariesAt = now
+			}
 		}
 		localStoreMu.Unlock()
 		return fallbackCache, nil
@@ -1055,24 +1112,21 @@ func FetchLocalConversationSummaries(ctx context.Context) (map[string]map[string
 	return summariesFlights.do(dbPath, func() (map[string]map[string]interface{}, error) {
 		stamp := sqliteDBStamp(dbPath)
 		localStoreMu.RLock()
-		if cachedSummariesMap != nil && cachedSummariesDBPath == dbPath && (time.Since(cachedSummariesAt) < summariesCacheTTL || (stamp != "" && stamp == cachedSummariesStamp)) {
-			res := cachedSummariesMap
-			localStoreMu.RUnlock()
-			return res, nil
-		}
 		var fb map[string]map[string]interface{}
-		if cachedSummariesDBPath == dbPath {
-			fb = cachedSummariesMap
+		if entry := getSummariesCacheEntryLocked(dbPath); entry != nil {
+			if time.Since(entry.at) < summariesCacheTTL || (stamp != "" && stamp == entry.stamp) {
+				res := entry.data
+				localStoreMu.RUnlock()
+				return res, nil
+			}
+			fb = entry.data
 		}
 		localStoreMu.RUnlock()
 
 		if pureRes, pureErr := fetchSummariesViaPureGo(dbPath); pureErr == nil && pureRes != nil {
 			finalStamp := sqliteDBStamp(dbPath)
 			localStoreMu.Lock()
-			cachedSummariesMap = pureRes
-			cachedSummariesAt = time.Now()
-			cachedSummariesStamp = finalStamp
-			cachedSummariesDBPath = dbPath
+			storeSummariesCacheEntryLocked(dbPath, pureRes, finalStamp, time.Now())
 			localStoreMu.Unlock()
 			seedHierarchyCacheFromSummaries(pureRes)
 			return pureRes, nil
@@ -1081,10 +1135,7 @@ func FetchLocalConversationSummaries(ctx context.Context) (map[string]map[string
 		if sqliteRes, sqliteErr := fetchSummariesViaSQLiteCLI(ctx, dbPath); sqliteErr == nil && sqliteRes != nil {
 			finalStamp := sqliteDBStamp(dbPath)
 			localStoreMu.Lock()
-			cachedSummariesMap = sqliteRes
-			cachedSummariesAt = time.Now()
-			cachedSummariesStamp = finalStamp
-			cachedSummariesDBPath = dbPath
+			storeSummariesCacheEntryLocked(dbPath, sqliteRes, finalStamp, time.Now())
 			localStoreMu.Unlock()
 			seedHierarchyCacheFromSummaries(sqliteRes)
 			return sqliteRes, nil
@@ -1209,10 +1260,7 @@ sys.stdout.buffer.write(json.dumps(summaries, ensure_ascii=False).encode('utf-8'
 
 		finalStamp := sqliteDBStamp(dbPath)
 		localStoreMu.Lock()
-		cachedSummariesMap = res
-		cachedSummariesAt = time.Now()
-		cachedSummariesStamp = finalStamp
-		cachedSummariesDBPath = dbPath
+		storeSummariesCacheEntryLocked(dbPath, res, finalStamp, time.Now())
 		localStoreMu.Unlock()
 		seedHierarchyCacheFromSummaries(res)
 
@@ -1330,6 +1378,11 @@ func seedHierarchyCacheFromSummaries(summaries map[string]map[string]interface{}
 //  3. Gates full SQLite B-tree/WAL scans with sqliteDBStamp(dbPath) + singleflight so unchanged
 //     DB+WAL state incurs zero disk scans even while root conversations are actively running.
 func EnrichSummariesHierarchy(ctx context.Context, summaries map[string]map[string]interface{}) {
+	EnrichSummariesHierarchyForDB(ctx, getAntigravityDBPath(), summaries)
+}
+
+// EnrichSummariesHierarchyForDB enriches parentConversationId and nestingDepth using a specific SQLite DB path.
+func EnrichSummariesHierarchyForDB(ctx context.Context, dbPath string, summaries map[string]map[string]interface{}) {
 	if len(summaries) == 0 {
 		return
 	}
@@ -1375,7 +1428,6 @@ func EnrichSummariesHierarchy(ctx context.Context, summaries map[string]map[stri
 		return
 	}
 
-	dbPath := getAntigravityDBPath()
 	if dbPath == "" {
 		if len(missingIDs) > 0 {
 			// Cache negative lookup in-memory when no local DB exists (e.g., tests or older Antigravity)
@@ -1396,7 +1448,14 @@ func EnrichSummariesHierarchy(ctx context.Context, summaries map[string]map[stri
 	curStampVal, hasStampVal := readSQLiteDBStampKey(dbPath)
 	if len(missingIDs) == 0 {
 		hierarchyMu.RLock()
-		unchanged := hasStampVal && hierarchyDBStamp != "" && curStampVal == hierarchyDBStampVal
+		unchanged := false
+		if hasStampVal && hierarchyDBStamp != "" {
+			if prevVal, ok := hierarchyDBStampByPath[dbPath]; ok {
+				unchanged = curStampVal == prevVal
+			} else if curStampVal == hierarchyDBStampVal {
+				unchanged = true
+			}
+		}
 		hierarchyMu.RUnlock()
 		if unchanged {
 			return
@@ -1416,7 +1475,14 @@ func EnrichSummariesHierarchy(ctx context.Context, summaries map[string]map[stri
 	found, err := hierarchyFlights.do(flightKey, func() (map[string]hierarchyMeta, error) {
 		if onlyRunningRecheck && curStamp != "" {
 			hierarchyMu.RLock()
-			alreadyScanned := curStamp == hierarchyDBStamp
+			alreadyScanned := false
+			if hierarchyDBStamp != "" {
+				if prevVal, ok := hierarchyDBStampByPath[dbPath]; ok {
+					alreadyScanned = curStampVal == prevVal
+				} else if curStamp == hierarchyDBStamp {
+					alreadyScanned = true
+				}
+			}
 			hierarchyMu.RUnlock()
 			if alreadyScanned {
 				return nil, nil
@@ -1453,7 +1519,7 @@ func EnrichSummariesHierarchy(ctx context.Context, summaries map[string]map[stri
 		}
 
 		// Final fallback if sqlite3 CLI is unavailable.
-		localSummaries, localErr := FetchLocalConversationSummaries(context.Background())
+		localSummaries, localErr := FetchLocalConversationSummariesForDB(context.Background(), dbPath)
 		if localErr != nil {
 			return nil, localErr
 		}
@@ -1486,6 +1552,13 @@ func EnrichSummariesHierarchy(ctx context.Context, summaries map[string]map[stri
 			hierarchyCache[cid] = meta
 		}
 		if curStamp != "" {
+			if hierarchyDBStamp == "" {
+				clear(hierarchyDBStampByPath)
+			}
+			if hierarchyDBStampByPath == nil || len(hierarchyDBStampByPath) >= 8 {
+				hierarchyDBStampByPath = make(map[string]sqliteDBStampKey)
+			}
+			hierarchyDBStampByPath[dbPath] = curStampVal
 			hierarchyDBStamp = curStamp
 			hierarchyDBStampVal = curStampVal
 		}

@@ -25,34 +25,34 @@ class SettingsNavStackTest {
 
     @Test
     fun pushAndPopStepByStepThroughL3ToL2ToL1ToDismiss() {
-        // L1 -> L2 (界面显示) -> L3 (工作台模式)
+        // L1 -> L2 (智能辅助) -> L3 (推理通道)
         val l1 = SettingsNavStack()
-        val l2 = l1.push(SettingsSubpage.COMPACT)
-        assertEquals(listOf(SettingsSubpage.MAIN, SettingsSubpage.COMPACT), l2.entries)
+        val l2 = l1.push(SettingsSubpage.AI_ASSIST)
+        assertEquals(listOf(SettingsSubpage.MAIN, SettingsSubpage.AI_ASSIST), l2.entries)
         assertEquals(SettingsSubpage.MAIN, l2.parent)
         assertTrue(l2.canPop)
 
-        val l3 = l2.push(SettingsSubpage.WORKBENCH_MODE)
+        val l3 = l2.push(SettingsSubpage.AI_ASSIST_ENGINE)
         assertEquals(
-            listOf(SettingsSubpage.MAIN, SettingsSubpage.COMPACT, SettingsSubpage.WORKBENCH_MODE),
+            listOf(SettingsSubpage.MAIN, SettingsSubpage.AI_ASSIST, SettingsSubpage.AI_ASSIST_ENGINE),
             l3.entries
         )
-        assertEquals(SettingsSubpage.WORKBENCH_MODE, l3.current)
-        assertEquals(SettingsSubpage.COMPACT, l3.parent)
+        assertEquals(SettingsSubpage.AI_ASSIST_ENGINE, l3.current)
+        assertEquals(SettingsSubpage.AI_ASSIST, l3.parent)
         assertEquals(3, l3.depth)
-        assertEquals(SettingsSubpage.COMPACT.title, l3.backLabelFor(2))
+        assertEquals(SettingsSubpage.AI_ASSIST.title, l3.backLabelFor(2))
         assertEquals(SettingsSubpage.MAIN.title, l3.backLabelFor(1))
 
         // First back press: pops L3 -> L2 (MUST NOT dismiss sheet or jump to MAIN)
         val popL3 = l3.pop()
         assertFalse(popL3.shouldDismissSheet)
-        assertEquals(SettingsSubpage.WORKBENCH_MODE, popL3.poppedPage)
-        assertEquals(listOf(SettingsSubpage.MAIN, SettingsSubpage.COMPACT), popL3.nextStack.entries)
+        assertEquals(SettingsSubpage.AI_ASSIST_ENGINE, popL3.poppedPage)
+        assertEquals(listOf(SettingsSubpage.MAIN, SettingsSubpage.AI_ASSIST), popL3.nextStack.entries)
 
         // Second back press: pops L2 -> L1 (MUST NOT dismiss sheet)
         val popL2 = popL3.nextStack.pop()
         assertFalse(popL2.shouldDismissSheet)
-        assertEquals(SettingsSubpage.COMPACT, popL2.poppedPage)
+        assertEquals(SettingsSubpage.AI_ASSIST, popL2.poppedPage)
         assertEquals(listOf(SettingsSubpage.MAIN), popL2.nextStack.entries)
         assertTrue(popL2.nextStack.isAtRoot)
 
@@ -83,15 +83,23 @@ class SettingsNavStackTest {
 
     @Test
     fun duplicatePushIsNoOpAndPushingAncestorUnwindsWithoutDuplicates() {
-        val l2 = SettingsNavStack().push(SettingsSubpage.COMPACT)
-        assertEquals(l2, l2.push(SettingsSubpage.COMPACT))
+        val homeStack = SettingsNavStack().push(SettingsSubpage.HOME_LIST)
+        assertEquals(homeStack, homeStack.push(SettingsSubpage.HOME_LIST))
+        assertEquals(SettingsSubpage.MAIN.title, homeStack.backLabelFor(1))
 
-        val l3 = l2.push(SettingsSubpage.WORKBENCH_MODE)
-        assertEquals(l3, l3.push(SettingsSubpage.WORKBENCH_MODE))
+        val chatStack = SettingsNavStack().push(SettingsSubpage.CHAT_INTERFACE)
+        assertEquals(chatStack, chatStack.push(SettingsSubpage.CHAT_INTERFACE))
+
+        val inputStack = SettingsNavStack().push(SettingsSubpage.INPUT_INTERACTION)
+        assertEquals(inputStack, inputStack.push(SettingsSubpage.INPUT_INTERACTION))
+
+        val l2 = SettingsNavStack().push(SettingsSubpage.AI_ASSIST)
+        val l3 = l2.push(SettingsSubpage.AI_ASSIST_ENGINE)
+        assertEquals(l3, l3.push(SettingsSubpage.AI_ASSIST_ENGINE))
 
         // Pushing an ancestor unwinds back to that ancestor instead of creating duplicate keys
-        val unwoundToL2 = l3.push(SettingsSubpage.COMPACT)
-        assertEquals(listOf(SettingsSubpage.MAIN, SettingsSubpage.COMPACT), unwoundToL2.entries)
+        val unwoundToL2 = l3.push(SettingsSubpage.AI_ASSIST)
+        assertEquals(listOf(SettingsSubpage.MAIN, SettingsSubpage.AI_ASSIST), unwoundToL2.entries)
 
         val unwoundToMain = l3.push(SettingsSubpage.MAIN)
         assertEquals(listOf(SettingsSubpage.MAIN), unwoundToMain.entries)
@@ -131,5 +139,64 @@ class SettingsNavStackTest {
         assertEquals(0, full.desktopApprovalDelaySeconds)
         assertTrue(full.isDesktopForegroundSupported)
         assertEquals(5, full.visibleTotalCount)
+    }
+
+    @Test
+    fun externalPushChannelsL3AndEditorL4PopStepByStepAndDecodeExternalMuteCapability() {
+        val stack = SettingsNavStack()
+            .push(SettingsSubpage.NOTIFICATION_ALERTS)
+            .push(SettingsSubpage.EXTERNAL_PUSH_CHANNELS)
+            .push(SettingsSubpage.EXTERNAL_PUSH_CHANNEL_EDITOR)
+
+        assertEquals(4, stack.depth)
+        assertEquals(SettingsSubpage.EXTERNAL_PUSH_CHANNEL_EDITOR, stack.current)
+        assertEquals(SettingsSubpage.EXTERNAL_PUSH_CHANNELS, stack.parent)
+        assertEquals(SettingsSubpage.EXTERNAL_PUSH_CHANNELS.title, stack.backLabelFor(3))
+        assertEquals(SettingsSubpage.NOTIFICATION_ALERTS.title, stack.backLabelFor(2))
+        assertEquals(SettingsSubpage.MAIN.title, stack.backLabelFor(1))
+
+        val popL4 = stack.pop()
+        assertFalse(popL4.shouldDismissSheet)
+        assertEquals(SettingsSubpage.EXTERNAL_PUSH_CHANNEL_EDITOR, popL4.poppedPage)
+        assertEquals(SettingsSubpage.EXTERNAL_PUSH_CHANNELS, popL4.nextStack.current)
+
+        val popL3 = popL4.nextStack.pop()
+        assertFalse(popL3.shouldDismissSheet)
+        assertEquals(SettingsSubpage.EXTERNAL_PUSH_CHANNELS, popL3.poppedPage)
+        assertEquals(SettingsSubpage.NOTIFICATION_ALERTS, popL3.nextStack.current)
+
+        val popL2 = popL3.nextStack.pop()
+        assertFalse(popL2.shouldDismissSheet)
+        assertEquals(SettingsSubpage.NOTIFICATION_ALERTS, popL2.poppedPage)
+        assertEquals(SettingsSubpage.MAIN, popL2.nextStack.current)
+
+        val popL1 = popL2.nextStack.pop()
+        assertTrue(popL1.shouldDismissSheet)
+
+        // Legacy gateway without mute_app_push_when_external_active
+        val legacy = com.antigravity.mobile.data.service.ApiClient.AlertPreferencesPayload.decodeFromJson(
+            """{"task_completion":true,"desktop_active_mute":false}"""
+        )
+        assertFalse(legacy.supportsMuteAppPushWhenExternalActive)
+        assertFalse(legacy.muteAppPushWhenExternalActive)
+
+        // New gateway with explicit default OFF
+        val supportedOff = com.antigravity.mobile.data.service.ApiClient.AlertPreferencesPayload.decodeFromJson(
+            """{"task_completion":true,"mute_app_push_when_external_active":false}"""
+        )
+        assertTrue(supportedOff.supportsMuteAppPushWhenExternalActive)
+        assertFalse(supportedOff.muteAppPushWhenExternalActive)
+
+        // New gateway with opt-in ON + optimistic withUpdated parity
+        val supportedOn = com.antigravity.mobile.data.service.ApiClient.AlertPreferencesPayload.decodeFromJson(
+            """{"task_completion":true,"mute_app_push_when_external_active":true}"""
+        )
+        assertTrue(supportedOn.supportsMuteAppPushWhenExternalActive)
+        assertTrue(supportedOn.muteAppPushWhenExternalActive)
+        assertEquals(5, supportedOn.visibleTotalCount)
+
+        val toggled = supportedOff.withUpdated("mute_app_push_when_external_active", true)
+        assertTrue(toggled.muteAppPushWhenExternalActive)
+        assertEquals(supportedOff.enabledCount, toggled.enabledCount)
     }
 }

@@ -190,6 +190,9 @@ fun ConversationListScreen(
     var showBackgroundTasksSheet by remember { mutableStateOf(false) }
     var showNewConvSheet by remember { mutableStateOf(false) }
     var showSettingsSheet by remember { mutableStateOf(false) }
+    var openSettingsHostUpdates by remember { mutableStateOf(false) }
+    val gwVersionMismatch by com.antigravity.mobile.data.service.GatewayVersionGuard.activeMismatch.collectAsState()
+    val showGwVersionMismatchAlert by com.antigravity.mobile.data.service.GatewayVersionGuard.shouldPresentAlert.collectAsState()
     var showWorkspaceDrawer by remember { mutableStateOf(false) }
     var highlightedFolderId by remember { mutableStateOf<String?>(null) }
     var pendingScrollToFolderId by remember { mutableStateOf<String?>(null) }
@@ -370,6 +373,10 @@ fun ConversationListScreen(
         longPressedItem != null ||
         longPressedFolderSection != null
     val successConversationCount = (uiState as? ConversationListUiState.Success)?.conversations?.size ?: 0
+    DisposableEffect(hasBlockingHomeOverlay) {
+        com.antigravity.mobile.data.service.GatewayVersionGuard.canPresentAlertProvider = { !hasBlockingHomeOverlay }
+        onDispose {}
+    }
     LaunchedEffect(
         successConversationCount > 0,
         searchQuery.isEmpty(),
@@ -545,6 +552,12 @@ fun ConversationListScreen(
                     // Don't trust an old green dot after the app was suspended.
                     viewModel.reconnectEventsIfStale()
                     gwStore?.refreshInactiveSummaries(force = false, minIntervalMs = 45_000L)
+                    com.antigravity.mobile.data.service.GatewayVersionGuard.checkIfNeeded(
+                        context = screenContext,
+                        prefs = viewModel.prefs,
+                        force = false,
+                        allowAlert = true
+                    )
                 }
                 androidx.lifecycle.Lifecycle.Event.ON_STOP, androidx.lifecycle.Lifecycle.Event.ON_PAUSE -> {
                     viewModel.stopAutoRefresh()
@@ -562,6 +575,17 @@ fun ConversationListScreen(
     LaunchedEffect(Unit) {
         if (viewModel.projects.value.isEmpty()) {
             viewModel.loadProjects()
+        }
+    }
+
+    LaunchedEffect(activeGatewayId) {
+        if (!activeGatewayId.isNullOrBlank()) {
+            com.antigravity.mobile.data.service.GatewayVersionGuard.checkIfNeeded(
+                context = screenContext,
+                prefs = viewModel.prefs,
+                force = true,
+                allowAlert = true
+            )
         }
     }
 
@@ -751,10 +775,26 @@ fun ConversationListScreen(
                                 dismissHomeDiscoveryTooltips()
                                 swipedConversationId = null
                                 haptic.light()
-                                viewModel.prefs.groupConversationsByWorkspace = !groupConversationsByWorkspace
+                                val nextGrouped = !groupConversationsByWorkspace
+                                if (nextGrouped && selectedWorkspaceFilter != null && selectedWorkspaceFilter != WorkspaceFilter.Archived) {
+                                    viewModel.clearWorkspaceFilter()
+                                }
+                                viewModel.prefs.groupConversationsByWorkspace = nextGrouped
                             },
                             showHomeStatusFilterBar = showHomeStatusFilterBar,
+                            onToggleStatusFilterBar = {
+                                dismissHomeDiscoveryTooltips()
+                                swipedConversationId = null
+                                haptic.light()
+                                viewModel.prefs.showHomeStatusFilterBar = !showHomeStatusFilterBar
+                            },
                             showConversationBranchBadge = showConversationBranchBadge,
+                            onToggleBranchBadge = {
+                                dismissHomeDiscoveryTooltips()
+                                swipedConversationId = null
+                                haptic.light()
+                                viewModel.prefs.showConversationBranchBadge = !showConversationBranchBadge
+                            },
                             selectedStatusFilter = selectedStatusFilter,
                             statusFilterCounts = statusFilterCounts,
                             onSelectStatusFilter = { filter ->
@@ -1489,8 +1529,10 @@ fun ConversationListScreen(
                     onReconnectEvents = { viewModel.reconnectEvents() },
                     onRunLinkProbe = { viewModel.runLinkProbe() },
                     onThemeModeChange = { viewModel.prefs.themeMode = it },
+                    openHostUpdatesDirectly = openSettingsHostUpdates,
                     onCreateAutomationWithPrompt = {
                         showSettingsSheet = false
+                        openSettingsHostUpdates = false
                         val automationCmd = com.antigravity.mobile.data.model.SlashCommandOption(
                             name = "automation",
                             title = "automation",
@@ -1505,20 +1547,111 @@ fun ConversationListScreen(
                         )
                         onSelectConversation(draftSession.id, "新对话".loc, true, false, com.antigravity.mobile.data.model.ConversationStatus.IDLE, null)
                     },
+                    onHandoffGatewayUpgradeToAgent = { promptText ->
+                        showSettingsSheet = false
+                        openSettingsHostUpdates = false
+                        val draftSession = viewModel.createLocalDraftSession(
+                            project = ProjectItem.PURE_CHAT,
+                            draftText = promptText
+                        )
+                        onSelectConversation(draftSession.id, "新对话".loc, true, false, com.antigravity.mobile.data.model.ConversationStatus.IDLE, null)
+                    },
                     onUnpair = {
                         showSettingsSheet = false
+                        openSettingsHostUpdates = false
                         onNavigateToPair()
                     },
                     onAddGateway = {
                         showSettingsSheet = false
+                        openSettingsHostUpdates = false
                         onAddGateway()
                     },
-                    onDismiss = { showSettingsSheet = false },
+                    onDismiss = {
+                        showSettingsSheet = false
+                        openSettingsHostUpdates = false
+                        com.antigravity.mobile.data.service.GatewayVersionGuard.checkIfNeeded(
+                            context = screenContext,
+                            prefs = viewModel.prefs,
+                            force = false,
+                            allowAlert = false
+                        )
+                    },
                     onLoadModels = { viewModel.loadModelCatalog(force = true) },
                     onSaveFavoriteModels = { f1, f2 -> viewModel.saveFavoriteModels(f1, f2) },
                     onSaveOrchestratorExecutorModel = { id -> viewModel.saveOrchestratorExecutorModel(id) }
                 )
             }
+        }
+
+        val activeMismatch = gwVersionMismatch
+        if (showGwVersionMismatchAlert && activeMismatch != null) {
+            val hostPrefix = if (activeMismatch.gatewayName.isNotBlank()) "${activeMismatch.gatewayName} · " else ""
+            AlertDialog(
+                onDismissRequest = {
+                    com.antigravity.mobile.data.service.GatewayVersionGuard.snooze24Hours(screenContext)
+                },
+                containerColor = colors.surface,
+                title = {
+                    Text(
+                        text = "电脑端网关版本落后".loc,
+                        fontSize = 16.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = colors.textPrimary
+                    )
+                },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(
+                            text = "%s当前网关 v%s 低于手机端 v%s。版本不匹配可能导致部分新功能缺失或接口异常，建议升级电脑端 mgy 网关。".loc(
+                                hostPrefix,
+                                activeMismatch.gatewayVersion,
+                                activeMismatch.clientVersion
+                            ),
+                            fontSize = 13.5.sp,
+                            lineHeight = 19.sp,
+                            color = colors.textSecondary
+                        )
+                    }
+                },
+                confirmButton = {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Button(
+                            onClick = {
+                                com.antigravity.mobile.data.service.GatewayVersionGuard.dismissAlertForNavigation()
+                                openSettingsHostUpdates = true
+                                showSettingsSheet = true
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(11.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = colors.accentIndigo)
+                        ) {
+                            Text("前往升级".loc, fontWeight = FontWeight.SemiBold)
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            TextButton(
+                                onClick = {
+                                    com.antigravity.mobile.data.service.GatewayVersionGuard.muteCurrentMismatch(screenContext)
+                                }
+                            ) {
+                                Text("此版本不再提醒".loc, fontSize = 12.5.sp, color = colors.textMuted)
+                            }
+                            TextButton(
+                                onClick = {
+                                    com.antigravity.mobile.data.service.GatewayVersionGuard.snooze24Hours(screenContext)
+                                }
+                            ) {
+                                Text("稍后再说（24小时后提醒）".loc, fontSize = 12.5.sp, color = colors.textSecondary)
+                            }
+                        }
+                    }
+                }
+            )
         }
     }
 
@@ -2777,7 +2910,9 @@ private fun ConversationListContent(
     groupConversationsByWorkspace: Boolean = false,
     onToggleGrouping: () -> Unit = {},
     showHomeStatusFilterBar: Boolean = false,
+    onToggleStatusFilterBar: () -> Unit = {},
     showConversationBranchBadge: Boolean = false,
+    onToggleBranchBadge: () -> Unit = {},
     selectedStatusFilter: StatusQuickFilter = StatusQuickFilter.ALL,
     statusFilterCounts: StatusFilterCounts = StatusFilterCounts(),
     onSelectStatusFilter: (StatusQuickFilter) -> Unit = {},
@@ -3048,7 +3183,13 @@ private fun ConversationListContent(
                     selectedQuotaBucketFlow = selectedQuotaBucketFlow,
                     showWeeklyPaceCursorFlow = showWeeklyPaceCursorFlow,
                     linkSnapshot = linkSnapshot,
-                    onQuotaTap = onQuotaTap
+                    showHomeStatusFilterBar = showHomeStatusFilterBar,
+                    groupConversationsByWorkspace = groupConversationsByWorkspace,
+                    showConversationBranchBadge = showConversationBranchBadge,
+                    onQuotaTap = onQuotaTap,
+                    onToggleStatusFilterBar = onToggleStatusFilterBar,
+                    onToggleGrouping = onToggleGrouping,
+                    onToggleBranchBadge = onToggleBranchBadge
                 )
             }
         }
@@ -5691,21 +5832,110 @@ private fun ConversationListQuotaHeaderSlot(
     selectedQuotaBucketFlow: kotlinx.coroutines.flow.StateFlow<com.antigravity.mobile.data.model.QuotaBucketKind>,
     showWeeklyPaceCursorFlow: kotlinx.coroutines.flow.StateFlow<Boolean>,
     linkSnapshot: com.antigravity.mobile.data.service.LinkSnapshot?,
-    onQuotaTap: () -> Unit
+    showHomeStatusFilterBar: Boolean,
+    groupConversationsByWorkspace: Boolean,
+    showConversationBranchBadge: Boolean,
+    onQuotaTap: () -> Unit,
+    onToggleStatusFilterBar: () -> Unit,
+    onToggleGrouping: () -> Unit,
+    onToggleBranchBadge: () -> Unit
 ) {
     val quotaData by quotaDataFlow.collectAsStateWithLifecycle()
     val selectedQuotaBucket by selectedQuotaBucketFlow.collectAsStateWithLifecycle()
     val showWeeklyPaceCursor by showWeeklyPaceCursorFlow.collectAsStateWithLifecycle()
     val acc = quotaData?.currentAccount ?: return
     if (acc.resolvedQuotaDisplay(selectedQuotaBucket) == null) return
-    QuotaStatusBar(
-        account = acc,
-        onTap = onQuotaTap,
-        selectedBucket = selectedQuotaBucket,
-        showPaceCursor = showWeeklyPaceCursor,
-        linkSnapshot = linkSnapshot,
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(top = 6.dp)
-    )
+    val colors = AntigravityTheme.colors
+    val haptic = rememberHaptic()
+    var quickFilterMenuExpanded by remember { mutableStateOf(false) }
+
+    Box(modifier = Modifier.fillMaxWidth()) {
+        QuotaStatusBar(
+            account = acc,
+            onTap = onQuotaTap,
+            onLongPress = {
+                haptic.medium()
+                quickFilterMenuExpanded = true
+            },
+            selectedBucket = selectedQuotaBucket,
+            showPaceCursor = showWeeklyPaceCursor,
+            linkSnapshot = linkSnapshot,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 6.dp)
+        )
+        DropdownMenu(
+            expanded = quickFilterMenuExpanded,
+            onDismissRequest = { quickFilterMenuExpanded = false },
+            containerColor = colors.surface,
+            shape = RoundedCornerShape(12.dp)
+        ) {
+            DropdownMenuItem(
+                text = {
+                    Text(
+                        text = "列表分组".loc,
+                        color = if (groupConversationsByWorkspace) colors.accentIndigo else colors.textPrimary,
+                        fontWeight = if (groupConversationsByWorkspace) FontWeight.SemiBold else FontWeight.Normal,
+                        fontSize = 14.sp
+                    )
+                },
+                leadingIcon = {
+                    Icon(
+                        imageVector = if (groupConversationsByWorkspace) Icons.Default.Check else Icons.Default.Folder,
+                        contentDescription = null,
+                        tint = if (groupConversationsByWorkspace) colors.accentIndigo else colors.textSecondary,
+                        modifier = Modifier.size(17.dp)
+                    )
+                },
+                onClick = {
+                    quickFilterMenuExpanded = false
+                    onToggleGrouping()
+                }
+            )
+            DropdownMenuItem(
+                text = {
+                    Text(
+                        text = "状态筛选".loc,
+                        color = if (showHomeStatusFilterBar) colors.accentIndigo else colors.textPrimary,
+                        fontWeight = if (showHomeStatusFilterBar) FontWeight.SemiBold else FontWeight.Normal,
+                        fontSize = 14.sp
+                    )
+                },
+                leadingIcon = {
+                    Icon(
+                        imageVector = if (showHomeStatusFilterBar) Icons.Default.Check else Icons.Default.FilterList,
+                        contentDescription = null,
+                        tint = if (showHomeStatusFilterBar) colors.accentIndigo else colors.textSecondary,
+                        modifier = Modifier.size(17.dp)
+                    )
+                },
+                onClick = {
+                    quickFilterMenuExpanded = false
+                    onToggleStatusFilterBar()
+                }
+            )
+            DropdownMenuItem(
+                text = {
+                    Text(
+                        text = "分支标签".loc,
+                        color = if (showConversationBranchBadge) colors.accentIndigo else colors.textPrimary,
+                        fontWeight = if (showConversationBranchBadge) FontWeight.SemiBold else FontWeight.Normal,
+                        fontSize = 14.sp
+                    )
+                },
+                leadingIcon = {
+                    Icon(
+                        imageVector = if (showConversationBranchBadge) Icons.Default.Check else Icons.Default.CallSplit,
+                        contentDescription = null,
+                        tint = if (showConversationBranchBadge) colors.accentIndigo else colors.textSecondary,
+                        modifier = Modifier.size(17.dp)
+                    )
+                },
+                onClick = {
+                    quickFilterMenuExpanded = false
+                    onToggleBranchBadge()
+                }
+            )
+        }
+    }
 }

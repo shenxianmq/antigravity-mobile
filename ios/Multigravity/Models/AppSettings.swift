@@ -159,6 +159,7 @@ public final class AppSettings {
     private let showRunningTasksExpandedKey = "antigravity.show_running_tasks_expanded"
     private let showAlwaysContextMeterKey = "antigravity.show_always_context_meter"
     private let displayOptionsMigratedKey = "antigravity.display_options_migrated_v1"
+    private let taskAssistCollapseMigratedKey = "antigravity.task_assist_collapse_migrated_v1"
     private let newChatLaunchpadEnabledKey = "antigravity.new_chat_launchpad_enabled"
     private let conversationSortOrderKey = "antigravity.conversation_sort_order"
     private let gatewayPlatformKey = "antigravity.gateway_platform"
@@ -281,7 +282,9 @@ public final class AppSettings {
     }
 
     private let conversationGroupByKey = "antigravity.conversation_group_by"
+    private let lastActiveConversationGroupByKey = "antigravity.last_active_conversation_group_by"
     private let groupConversationsByWorkspaceKey = "antigravity.group_conversations_by_workspace"
+    private let sortProjectFoldersByRecentActivityKey = "antigravity.sort_project_folders_by_recent_activity"
     private let showHomeStatusFilterBarKey = "antigravity.show_home_status_filter_bar"
     private let showConversationBranchBadgeKey = "antigravity.show_conversation_branch_badge"
     private let showActiveHostAsHomeTitleKey = "antigravity.show_active_host_as_home_title"
@@ -292,10 +295,24 @@ public final class AppSettings {
     private let cacheRetentionDaysKey = "antigravity.cache_retention_days"
     private let mediaCacheMaxMBKey = "antigravity.media_cache_max_mb"
 
+    /// 上一次启用的非「无」分组依据，便于通过快捷开关关闭分组后再次开启时原样恢复（默认「项目」）
+    public var lastActiveConversationGroupBy: ConversationGroupBy {
+        didSet {
+            if lastActiveConversationGroupBy == .none {
+                lastActiveConversationGroupBy = .project
+                return
+            }
+            UserDefaults.standard.set(lastActiveConversationGroupBy.rawValue, forKey: lastActiveConversationGroupByKey)
+        }
+    }
+
     /// 首页分组依据（对齐 Antigravity 桌面端：项目 / Repo / 环境 / 状态 / 无）
     public var conversationGroupBy: ConversationGroupBy {
         didSet {
             UserDefaults.standard.set(conversationGroupBy.rawValue, forKey: conversationGroupByKey)
+            if conversationGroupBy != .none && lastActiveConversationGroupBy != conversationGroupBy {
+                lastActiveConversationGroupBy = conversationGroupBy
+            }
             let grouped = conversationGroupBy != .none
             if groupConversationsByWorkspace != grouped {
                 groupConversationsByWorkspace = grouped
@@ -303,15 +320,32 @@ public final class AppSettings {
         }
     }
 
-    /// 首页工作区工作台模式（兼容原有布尔开关；默认开启，开启时自动切回「按项目分组」，关闭时切为「无」）
+    /// 首页工作区工作台模式（兼容原有布尔开关；默认开启，开启时自动恢复上次分组依据，关闭时切为「无」）
     public var groupConversationsByWorkspace: Bool {
         didSet {
             UserDefaults.standard.set(groupConversationsByWorkspace, forKey: groupConversationsByWorkspaceKey)
             if groupConversationsByWorkspace && conversationGroupBy == .none {
-                conversationGroupBy = .project
+                conversationGroupBy = lastActiveConversationGroupBy == .none ? .project : lastActiveConversationGroupBy
             } else if !groupConversationsByWorkspace && conversationGroupBy != .none {
                 conversationGroupBy = .none
             }
+        }
+    }
+
+    /// 快捷开启或关闭首页列表分组；开启时自动恢复最近一次使用的分组依据（首次默认「项目」）
+    public func setConversationGroupingEnabled(_ enabled: Bool) {
+        if enabled {
+            let target = lastActiveConversationGroupBy == .none ? .project : lastActiveConversationGroupBy
+            conversationGroupBy = target
+        } else {
+            conversationGroupBy = .none
+        }
+    }
+
+    /// 按项目分组且选择「最近活动」排序时，允许解除项目顺序锁定并按最近活动动态排序（本机偏好，默认关闭）
+    public var sortProjectFoldersByRecentActivity: Bool {
+        didSet {
+            UserDefaults.standard.set(sortProjectFoldersByRecentActivity, forKey: sortProjectFoldersByRecentActivityKey)
         }
     }
 
@@ -992,8 +1026,9 @@ public final class AppSettings {
         if showToolExecutionDetails != remote.showToolDetails {
             showToolExecutionDetails = remote.showToolDetails
         }
-        if showRunningTasksExpanded != remote.showRunningTasksExpanded {
-            showRunningTasksExpanded = remote.showRunningTasksExpanded
+        // Retired single-line collapse preference: ignore remote false so bottom task bar always stays expanded.
+        if !showRunningTasksExpanded {
+            showRunningTasksExpanded = true
         }
         if showAlwaysContextMeter != remote.showAlwaysContextMeter {
             showAlwaysContextMeter = remote.showAlwaysContextMeter
@@ -1046,7 +1081,7 @@ public final class AppSettings {
     }
 
     public var shouldCollapseRunningTasks: Bool {
-        !showRunningTasksExpanded
+        false
     }
 
     /// 是否展示新建对话启动台（默认关闭）
@@ -2080,7 +2115,7 @@ public final class AppSettings {
         self.showToolExecutionDetails = defaults.object(forKey: showToolDetailsKey) == nil
             ? true
             : defaults.bool(forKey: showToolDetailsKey)
-        self.showRunningTasksExpanded = defaults.object(forKey: showRunningTasksExpandedKey) == nil
+        let savedShowRunningTasksExpanded = defaults.object(forKey: showRunningTasksExpandedKey) == nil
             ? true
             : defaults.bool(forKey: showRunningTasksExpandedKey)
         self.showAlwaysContextMeter = defaults.object(forKey: showAlwaysContextMeterKey) == nil
@@ -2094,14 +2129,25 @@ public final class AppSettings {
         let savedGroupedBool = defaults.object(forKey: groupConversationsByWorkspaceKey) == nil
             ? true
             : defaults.bool(forKey: groupConversationsByWorkspaceKey)
+        let savedLastActiveGroupBy: ConversationGroupBy
+        if let raw = defaults.string(forKey: lastActiveConversationGroupByKey),
+           let parsed = ConversationGroupBy(rawValue: raw),
+           parsed != .none {
+            savedLastActiveGroupBy = parsed
+        } else {
+            savedLastActiveGroupBy = .project
+        }
         if let rawGroupBy = defaults.string(forKey: conversationGroupByKey),
            let parsedGroupBy = ConversationGroupBy(rawValue: rawGroupBy) {
+            self.lastActiveConversationGroupBy = parsedGroupBy != .none ? parsedGroupBy : savedLastActiveGroupBy
             self.conversationGroupBy = parsedGroupBy
             self.groupConversationsByWorkspace = parsedGroupBy != .none
         } else {
-            self.conversationGroupBy = savedGroupedBool ? .project : .none
+            self.lastActiveConversationGroupBy = savedLastActiveGroupBy
+            self.conversationGroupBy = savedGroupedBool ? savedLastActiveGroupBy : .none
             self.groupConversationsByWorkspace = savedGroupedBool
         }
+        self.sortProjectFoldersByRecentActivity = defaults.bool(forKey: sortProjectFoldersByRecentActivityKey)
         self.showHomeStatusFilterBar = defaults.object(forKey: showHomeStatusFilterBarKey) == nil
             ? true
             : defaults.bool(forKey: showHomeStatusFilterBarKey)
@@ -2109,9 +2155,25 @@ public final class AppSettings {
             ? true
             : defaults.bool(forKey: showConversationBranchBadgeKey)
         self.showActiveHostAsHomeTitle = defaults.bool(forKey: showActiveHostAsHomeTitleKey)
-        self.useFloatingOverviewHub = defaults.object(forKey: useFloatingOverviewHubKey) == nil
-            ? true
-            : defaults.bool(forKey: useFloatingOverviewHubKey)
+        var resolvedOverviewHub: Bool
+        if defaults.object(forKey: useFloatingOverviewHubKey) != nil {
+            resolvedOverviewHub = defaults.bool(forKey: useFloatingOverviewHubKey)
+        } else {
+            resolvedOverviewHub = true
+        }
+        // One-time migration: single-line task-bar collapse is retired.
+        // Existing users who had bottom task bar collapsed migrate to Floating Overview Hub;
+        // users with expanded bottom task bar stay on bottom task bar (always expanded).
+        if !defaults.bool(forKey: taskAssistCollapseMigratedKey) {
+            if !resolvedOverviewHub && !savedShowRunningTasksExpanded {
+                resolvedOverviewHub = true
+            }
+            defaults.set(true, forKey: showRunningTasksExpandedKey)
+            defaults.set(true, forKey: taskAssistCollapseMigratedKey)
+        }
+        defaults.set(resolvedOverviewHub, forKey: useFloatingOverviewHubKey)
+        self.useFloatingOverviewHub = resolvedOverviewHub
+        self.showRunningTasksExpanded = true
         self.useGlassAttachmentPopover = defaults.object(forKey: useGlassAttachmentPopoverKey) == nil
             ? true
             : defaults.bool(forKey: useGlassAttachmentPopoverKey)

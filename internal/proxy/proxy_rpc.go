@@ -762,7 +762,7 @@ func (p *Proxy) handleGetAllCascadeTrajectories(w http.ResponseWriter, r *http.R
 		}
 		if err != nil {
 			// Zero-RPC Fallback to Antigravity 2.26 local SQLite store
-			if localSummaries, lerr := FetchLocalConversationSummaries(listCtx); lerr == nil && len(localSummaries) > 0 {
+			if localSummaries, lerr := FetchLocalConversationSummariesForDB(listCtx, p.getAntigravityDBPath()); lerr == nil && len(localSummaries) > 0 {
 				rawEntries = make(map[string]json.RawMessage, len(localSummaries))
 				for id, item := range localSummaries {
 					if b, merr := json.Marshal(item); merr == nil {
@@ -823,7 +823,7 @@ func (p *Proxy) handleGetAllCascadeTrajectories(w http.ResponseWriter, r *http.R
 
 		resp, err := p.mediumClient.Do(req)
 		if err != nil {
-			if localSummaries, lerr := FetchLocalConversationSummaries(listCtx); lerr == nil && len(localSummaries) > 0 {
+			if localSummaries, lerr := FetchLocalConversationSummariesForDB(listCtx, p.getAntigravityDBPath()); lerr == nil && len(localSummaries) > 0 {
 				rawEntries = make(map[string]json.RawMessage, len(localSummaries))
 				for id, item := range localSummaries {
 					if b, merr := json.Marshal(item); merr == nil {
@@ -1048,7 +1048,7 @@ func (p *Proxy) enrichRawTrajectoriesEntries(
 	}
 	hierarchyMu.RUnlock()
 	if len(needHierarchy) > 0 {
-		EnrichSummariesHierarchy(listCtx, needHierarchy)
+		EnrichSummariesHierarchyForDB(listCtx, p.getAntigravityDBPath(), needHierarchy)
 		for id, m := range needHierarchy {
 			pid := extractSummaryParentID(m)
 			depth := summaryStepCount(m["nestingDepth"])
@@ -1063,7 +1063,7 @@ func (p *Proxy) enrichRawTrajectoriesEntries(
 	for id, cs := range parsedEntries {
 		zombieCheck[id] = cs.data
 	}
-	filterDeletedZombieSummaries(zombieCheck)
+	filterDeletedZombieSummariesForDir(zombieCheck, p.resolveAntigravitySubPath("conversations"))
 
 	rawStatuses := make(map[string]string, len(zombieCheck))
 	rawTerminationReasons := make(map[string]string, len(zombieCheck))
@@ -2006,7 +2006,7 @@ func (p *Proxy) enrichRawTrajectoriesEntries(
 		}
 
 		// P3: Uncached non-running sessions with implementation_plan.md.metadata.json requestFeedback==true
-		if primaryHome := resolveAntigravityHomeDir(); primaryHome != "" {
+		if primaryHome := p.resolveAntigravityHomeDir(); primaryHome != "" {
 			checkPlanMeta := func(cid string, isArch, needsIn bool, status string) {
 				if isArch || needsIn || inspectedFresh[cid] || candidateSeen[cid] || status == "CASCADE_RUN_STATUS_RUNNING" {
 					return
@@ -2019,7 +2019,7 @@ func (p *Proxy) enrichRawTrajectoriesEntries(
 				if statCached && time.Since(statEntry.fetchedAt) < metadataCacheTTL {
 					walkthroughExists = statEntry.requestFeedback
 				} else {
-					walkthroughFile := resolveAntigravitySubPath("brain", cid, "walkthrough.md")
+					walkthroughFile := p.resolveAntigravitySubPath("brain", cid, "walkthrough.md")
 					_, serr := os.Stat(walkthroughFile)
 					walkthroughExists = serr == nil
 					setMetadataCacheEntry(walkthroughStatKey, &metadataCacheEntry{
@@ -2038,7 +2038,7 @@ func (p *Proxy) enrichRawTrajectoriesEntries(
 				if metaCached && time.Since(metaEntry.fetchedAt) < metadataCacheTTL {
 					hasReqFeedback = metaEntry.requestFeedback
 				} else {
-					metaFile := resolveAntigravitySubPath("brain", cid, "implementation_plan.md.metadata.json")
+					metaFile := p.resolveAntigravitySubPath("brain", cid, "implementation_plan.md.metadata.json")
 					hasReqFeedback = readMetadataRequestFeedback(metaFile)
 					setMetadataCacheEntry(planMetaKey, &metadataCacheEntry{
 						requestFeedback: hasReqFeedback,
@@ -2937,10 +2937,13 @@ func areAllCloudSandboxHomeURIs(uris []string) bool {
 }
 
 func filterDeletedZombieSummaries(summaries map[string]map[string]interface{}) {
+	filterDeletedZombieSummariesForDir(summaries, resolveAntigravitySubPath("conversations"))
+}
+
+func filterDeletedZombieSummariesForDir(summaries map[string]map[string]interface{}, convDir string) {
 	if len(summaries) == 0 {
 		return
 	}
-	convDir := resolveAntigravitySubPath("conversations")
 	if convDir == "" {
 		return
 	}
@@ -3361,7 +3364,7 @@ func (p *Proxy) handleSearchConversations(w http.ResponseWriter, r *http.Request
 			fetchLimit = 50
 		}
 		// Primary Path: local read-only hybrid search (FTS5 fast path + CJK/multi-term full-field scan)
-		if results, err := SearchConversationsFTS5(r.Context(), query, fetchLimit); err == nil && len(results) > 0 {
+		if results, err := SearchConversationsFTS5ForDB(r.Context(), p.getAntigravityDBPath(), query, fetchLimit); err == nil && len(results) > 0 {
 			enrichSearchResultsWithSideQuestions(results)
 			if isProto || req.Filters != nil {
 				archivedOnly := req.Filters != nil && req.Filters.ArchivedOnly

@@ -6190,7 +6190,6 @@
       <div class="mgy-sc-sec-hint">${esc(pick("以下选项保存在网关，会实时同步到您的手机 App 和 /pwa 页面；当前电脑端界面由官方工作台控制，不受影响。", "以下選項儲存在閘道，會即時同步到手機 App 與 /pwa 頁面；目前電腦端介面不受影響。", "Saved on the gateway and synced to iOS, Android & /pwa. The official Desktop Web layout is unaffected.", "ゲートウェイに保存され、iOS・Android・/pwa へ同期されます（PC Web のレイアウトには影響しません）。", "Ağ geçidinde saklanır ve iOS, Android ile /pwa ile eşitlenir. Resmi Masaüstü Web düzenini etkilemez.", "Lưu trên cổng kết nối và đồng bộ tức thì tới iOS, Android và /pwa. Giao diện Desktop Web chính thức không bị ảnh hưởng.", "게이트웨이에 저장되어 iOS, Android 및 /pwa와 실시간 동기화됩니다. 공식 데스크톱 웹 레이아웃에는 영향을 주지 않습니다.", "Salvo no gateway e sincronizado com iOS, Android e /pwa. O layout oficial do Desktop Web não é afetado.", "Сохраняется в шлюзе и синхронизируется с iOS, Android и /pwa. На интерфейс Desktop Web не влияет.", "Se guarda en el gateway y se sincroniza con iOS, Android y /pwa. No afecta al diseño de Desktop Web.", "Im Gateway gespeichert und mit iOS, Android & /pwa synchronisiert. Das offizielle Desktop-Web-Layout bleibt unverändert.", "Enregistré sur la passerelle et synchronisé avec iOS, Android et /pwa. L'interface officielle Desktop Web n'est pas affectée.", "Disimpan di Gateway dan disinkronkan ke iOS, Android & /pwa. Tata letak resmi Desktop Web tidak terpengaruh.", "บันทึกไว้ที่ Gateway และซิงค์ไปยัง iOS, Android และ /pwa แบบเรียลไทม์ โดยไม่กระทบหน้า Desktop Web ทางการ"))}</div>
       <div class="mgy-sc-card">
         ${swRow("showToolDetails", pick("默认展开命令与文件操作详情", "預設展開命令與檔案操作詳情", "Expand Tool & Command Details", "コマンド・ファイル操作詳細を展開", "Araç ve Komut Ayrıntılarını Genişlet", "Mở rộng chi tiết công cụ & lệnh", "도구 및 명령 세부 정보 펼치기", "Expandir detalhes de ferramentas e comandos", "Раскрывать детали инструментов и команд", "Expandir detalles de herramientas y comandos", "Tool- & Befehlsdetails standardmäßig ausklappen", "Déplier les détails des outils et commandes", "Bentangkan Detail Alat & Perintah", "ขยายรายละเอียดเครื่องมือและคำสั่ง"), pick("关闭后检索、读写与命令步骤收起为单行摘要", "關閉後檢索與命令步驟收起為單行摘要", "Collapse search & command steps to a single summary line when off", "オフ時は単一行サマリーに折り畳み", "Kapalıyken arama ve komut adımlarını tek satır özete daraltır", "Khi tắt, các bước tìm kiếm và lệnh thu gọn thành một dòng tóm tắt", "끄면 검색 및 명령 단계를 한 줄 요약으로 접습니다", "Quando desativado, recolhe etapas de busca e comandos em uma linha", "Когда выключено, шаги поиска и команд сворачиваются в одну строку", "Si se desactiva, contrae los pasos de búsqueda y comandos a una sola línea", "Wenn deaktiviert, werden Such- und Befehlsschritte einzeilig zusammengefasst", "Une fois désactivé, réduit les étapes de recherche et de commande sur une seule ligne", "Jika nonaktif, langkah pencarian & perintah diringkas menjadi satu baris", "เมื่อปิด จะยุบขั้นตอนค้นหาและคำสั่งเหลือเพียงสรุปบรรทัดเดียว"), p.showToolDetails)}
-        ${swRow("showRunningTasksExpanded", pick("默认展开底部运行中任务栏", "預設展開底部執行中任務列", "Expand Running Tasks Bar", "実行中タスクバーを展開", "Çalışan Görevler Çubuğunu Genişlet", "Mở rộng thanh tác vụ đang chạy", "실행 중인 작업 표시줄 펼치기", "Expandir barra de tarefas em execução", "Раскрывать панель активных задач", "Expandir barra de tareas en ejecución", "Leiste laufender Aufgaben ausklappen", "Déplier la barre des tâches en cours", "Bentangkan Bilah Tugas Berjalan", "ขยายแถบงานที่กำลังทำงาน"), pick("完整展示运行中任务；关闭后折叠并保留终止按钮", "完整展示執行中任務；關閉後摺疊並保留終止按鈕", "Show full running tasks panel; collapse with stop button when off", "実行中タスクをフル表示", "Çalışan görevleri açık gösterir; kapalıyken durdurma düğmesiyle daraltır", "Hiển thị đầy đủ tác vụ đang chạy; khi tắt sẽ thu gọn kèm nút dừng", "실행 중인 작업을 모두 표시하고, 끄면 중지 버튼만 남기고 접어요", "Exibe o painel completo de tarefas; desativado, recolhe com botão parar", "Показывает полную панель задач; при выключении сворачивает с кнопкой остановки", "Muestra el panel completo de tareas; al desactivar, se contrae con el botón de detener", "Zeigt laufende Aufgaben vollständig an; deaktiviert eingeklappt mit Stopp-Taste", "Affiche le panneau complet des tâches ; replié avec le bouton d'arrêt si désactivé", "Tampilkan panel tugas penuh; saat nonaktif, ciutkan dengan tombol hentikan", "แสดงแผงงานที่กำลังทำแบบเต็ม หากปิดจะยุบลงโดยคงปุ่มหยุดไว้"), p.showRunningTasksExpanded)}
         ${swRow("showAlwaysContextMeter", pick("顶部始终显示上下文占用", "頂部始終顯示上下文佔用", "Always Show Context Usage", "コンテキスト残量を常時表示", "Bağlam Kullanımını Her Zaman Göster", "Luôn hiển thị mức dùng ngữ cảnh", "상단에 컨텍스트 사용량 항상 표시", "Sempre mostrar uso de contexto", "Всегда показывать заполнение контекста", "Mostrar siempre el uso de contexto", "Kontextauslastung immer anzeigen", "Toujours afficher l'usage du contexte", "Selalu Tampilkan Penggunaan Konteks", "แสดงการใช้บริบทด้านบนเสมอ"), pick("关闭后仅在占用 ≥ 70% 或缓存预警时显示", "關閉後僅在佔用 ≥ 70% 或快取預警時顯示", "Only show at ≥ 70% or cache warning when off", "オフ時は70%以上または警告時のみ表示", "Kapalıyken yalnızca ≥ %70 kullanımda veya önbellek uyarısında gösterilir", "Khi tắt, chỉ hiển thị khi ≥ 70% hoặc có cảnh báo cache", "끄면 사용량 70% 이상이거나 캐시 경고 시에만 표시해요", "Quando desativado, exibe apenas em ≥ 70% ou alerta de cache", "Когда выключено, показывается только при ≥ 70% или предупреждении кэша", "Si se desactiva, solo aparece al ≥ 70% o con alerta de caché", "Wenn deaktiviert, erst ab ≥ 70 % oder bei Cache-Warnung sichtbar", "Si désactivé, s'affiche uniquement à ≥ 70 % ou en cas d'alerte cache", "Jika nonaktif, hanya tampil saat ≥ 70% atau ada peringatan cache", "เมื่อปิด จะแสดงเฉพาะเมื่อใช้ ≥ 70% หรือมีคำเตือนแคช"), p.showAlwaysContextMeter)}
         ${swRow("newChatLaunchpadEnabled", pick("新建对话显示快捷入口", "新建對話顯示快捷入口", "Show New-Chat Quick Launch", "新規チャットランチャーを表示", "Yeni Sohbet Başlatıcısını Göster", "Hiển thị lối tắt khi tạo hội thoại mới", "새 대화 빠른 실행 표시", "Mostrar atalhos em nova conversa", "Быстрый старт в новом чате", "Mostrar accesos rápidos en nuevo chat", "Schnellstart bei neuem Chat anzeigen", "Afficher les raccourcis dans un nouveau chat", "Tampilkan Pintasan Chat Baru", "แสดงทางลัดในแชทใหม่"), pick("展示快捷指令与常用模板；关闭后直达空白输入框", "展示快捷指令與常用範本；關閉後直達空白輸入框", "Show quick prompts & templates on new chat", "クイックプロンプトとテンプレートを表示", "Yeni sohbette hızlı istemleri ve şablonları gösterir", "Hiển thị lời nhắc nhanh và mẫu khi mở hội thoại mới", "새 대화에서 빠른 프롬프트와 템플릿을 표시해요", "Exibe prompts rápidos e modelos ao abrir uma nova conversa", "Показывает быстрые промпты и шаблоны в новом чате", "Muestra prompts rápidos y plantillas al abrir un nuevo chat", "Zeigt Schnell-Prompts und Vorlagen in neuen Chats", "Affiche des prompts rapides et modèles à l'ouverture d'un nouveau chat", "Tampilkan prompt cepat & templat saat membuka chat baru", "แสดงคำสั่งด่วนและเทมเพลตเมื่อเริ่มแชทใหม่ หากปิดจะเข้าช่องพิมพ์ทันที"), p.newChatLaunchpadEnabled)}
         ${swRow("groupByWorkspace", pick("对话按工作区分组", "對話按工作區分組", "Group Conversations by Workspace", "ワークスペース別にグループ化", "Sohbetleri Çalışma Alanına Göre Grupla", "Nhóm hội thoại theo Workspace", "워크스페이스별 대화 그룹화", "Agrupar conversas por workspace", "Группировать чаты по рабочим областям", "Agrupar chats por espacio de trabajo", "Chats nach Workspace gruppieren", "Grouper les conversations par workspace", "Kelompokkan Percakapan per Workspace", "จัดกลุ่มแชทตาม Workspace"), pick("在 PWA 与手机端以可折叠工作区文件夹组织对话", "在 PWA 與手機端以可摺疊工作區資料夾組織對話", "Organize conversations into collapsible workspace folders", "折りたたみ可能なワークスペース別に整理", "Sohbetleri daraltılabilir çalışma alanı klasörlerinde düzenler", "Sắp xếp hội thoại theo các thư mục Workspace có thể thu gọn", "접을 수 있는 워크스페이스 폴더별로 대화를 정리해요", "Organiza conversas em pastas recolhíveis por workspace", "Организует чаты в сворачиваемые папки рабочих областей", "Organiza los chats en carpetas plegables por espacio de trabajo", "Ordnet Chats in einklappbare Workspace-Ordner", "Organise les conversations dans des dossiers de workspace repliables", "Atur percakapan ke dalam folder workspace yang dapat diciutkan", "จัดระเบียบแชทเป็นโฟลเดอร์ Workspace ที่พับเก็บได้บน PWA และมือถือ"), p.groupByWorkspace)}
@@ -6481,15 +6480,28 @@
     });
   }
 
-  async function loadSelfUpdateStatus(refresh) {
+  async function loadSelfUpdateStatus(refresh, channelOverride) {
     if (cockpitState.loadingSelfUpdate) return;
+    if (channelOverride === "stable" || channelOverride === "beta") {
+      cockpitState.selfUpdateChannel = channelOverride;
+    }
     cockpitState.loadingSelfUpdate = true;
     const m0 = getLiveCockpitModal();
     if (m0 && cockpitState.tab === "system") renderCockpitBody(m0, { resetScroll: false });
     try {
-      const res = await fetch(`/gateway/self/update${refresh ? "?refresh=1" : ""}`, { credentials: "same-origin" });
+      const params = [];
+      if (refresh) params.push("refresh=1");
+      if (cockpitState.selfUpdateChannel === "beta" || cockpitState.selfUpdateChannel === "stable") {
+        params.push("channel=" + encodeURIComponent(cockpitState.selfUpdateChannel));
+      }
+      const qs = params.length ? "?" + params.join("&") : "";
+      const res = await fetch(`/gateway/self/update${qs}`, { credentials: "same-origin" });
       if (res.ok) {
-        cockpitState.selfUpdate = await res.json();
+        const st = await res.json();
+        cockpitState.selfUpdate = st;
+        if (!cockpitState.selfUpdateChannel && (st.channel === "beta" || st.channel === "stable")) {
+          cockpitState.selfUpdateChannel = st.channel;
+        }
       }
     } catch (_) {
     } finally {
@@ -6508,14 +6520,24 @@
     const m0 = getLiveCockpitModal();
     if (m0 && cockpitState.tab === "system") renderCockpitBody(m0, { resetScroll: false });
     try {
+      const ch = cockpitState.selfUpdateChannel || (cockpitState.selfUpdate && cockpitState.selfUpdate.channel) || "stable";
       const res = await fetch("/gateway/self/update/apply", {
         method: "POST",
         credentials: "same-origin",
         headers: { "Content-Type": "application/json" },
-        body: "{}"
+        body: JSON.stringify({ confirm: true, channel: ch })
       });
       if (res.ok) {
-        cockpitState.selfUpdate = await res.json();
+        const applyRes = await res.json();
+        if (cockpitState.selfUpdate) {
+          cockpitState.selfUpdate = Object.assign({}, cockpitState.selfUpdate, {
+            state: applyRes.state || "checking",
+            stageMessage: applyRes.message || "",
+            error: applyRes.error || ""
+          });
+        } else {
+          cockpitState.selfUpdate = applyRes;
+        }
       }
     } catch (_) {
     } finally {
@@ -6603,6 +6625,9 @@
     }
     const verText = `v${String(st.currentVersion || "").replace(/^v/i, "")}` + (st.latestVersion ? ` → v${String(st.latestVersion).replace(/^v/i, "")}` : "");
     const statusMsg = st.stageMessage || st.error || st.checkError || (st.updateAvailable ? newVerLbl : upToDateLbl);
+    const activeCh = cockpitState.selfUpdateChannel || st.channel || (String(st.currentVersion || "").includes("-") ? "beta" : "stable");
+    const stableLbl = pick14("正式版", "正式版", "Stable", "安定版", "Kararlı", "Ổn định", "정식", "Estável", "Стабильная", "Estable", "Stabil", "Stable", "Stabil", "เสถียร");
+    const betaLbl = "Beta";
     const canApply = Boolean(st.updateAvailable && st.canSelfUpdate && !cockpitState.applyingSelfUpdate && (st.state === "idle" || st.state === "failed" || !st.state));
     return `
       <div class="mgy-sc-sec-title">${esc(secTitle)}</div>
@@ -6613,7 +6638,11 @@
             <div class="mgy-sc-row-desc" style="font-variant-numeric:tabular-nums;">${esc(verText)} · ${esc(statusMsg)}</div>
             ${st.updateAvailable && !st.canSelfUpdate && st.cannotUpdateReason ? `<div style="font-size:11.5px;color:var(--mgy-orange);margin-top:4px;">${esc(st.cannotUpdateReason)}</div>` : ""}
           </div>
-          <div style="display:inline-flex;gap:6px;flex-shrink:0;">
+          <div style="display:inline-flex;align-items:center;gap:6px;flex-shrink:0;flex-wrap:wrap;">
+            <span style="display:inline-flex;border:1px solid var(--mgy-border);border-radius:8px;overflow:hidden;">
+              <button data-su-channel="stable" type="button" class="mgy-sc-btn sm${activeCh === "stable" ? " primary" : ""}" style="border:0;border-radius:0;" ${cockpitState.loadingSelfUpdate ? "disabled" : ""}>${esc(stableLbl)}</button>
+              <button data-su-channel="beta" type="button" class="mgy-sc-btn sm${activeCh === "beta" ? " primary" : ""}" style="border:0;border-radius:0;" ${cockpitState.loadingSelfUpdate ? "disabled" : ""}>${esc(betaLbl)}</button>
+            </span>
             <button data-su-check type="button" class="mgy-sc-btn sm" ${cockpitState.loadingSelfUpdate ? "disabled" : ""}>${cockpitState.loadingSelfUpdate ? "…" : esc(checkLbl)}</button>
             ${canApply ? `<button data-su-apply type="button" class="mgy-sc-btn primary sm">${esc(applyLbl)}</button>` : ""}
           </div>
@@ -7223,14 +7252,12 @@
         const bk = resolveDesktopBookEquiv(th);
         const curPref = getDesktopDisplayCurrencyPref();
         const fxRates = th.fx_rates || null;
-        const primaryCode = curPref === "auto" ? "USD" : curPref;
         const localAutoCode = desktopDefaultCurrency();
+        const primaryCode = curPref === "auto" ? localAutoCode : curPref;
         const primaryCostStr = fmtDesktopCurrency(s.estimated_cost_usd, primaryCode, fxRates, s);
         const roiPart = s.monthly_roi_multiple ? `${Number(s.monthly_roi_multiple).toFixed(1)}x` : "";
         let secondaryCostStr = "";
-        if (curPref === "auto" && localAutoCode !== "USD") {
-          secondaryCostStr = `≈ ${fmtDesktopCurrency(s.estimated_cost_usd, localAutoCode, fxRates, s)}${roiPart ? ` · ${roiPart}` : ""}`;
-        } else if (curPref !== "auto" && curPref !== "USD") {
+        if (primaryCode !== "USD") {
           secondaryCostStr = `≈ ${fmtDesktopCurrency(s.estimated_cost_usd, "USD", fxRates, s)}${roiPart ? ` · ${roiPart}` : ""}`;
         } else if (roiPart) {
           secondaryCostStr = roiPart;
@@ -7318,6 +7345,12 @@
       bindNotificationControlEvents(bodyEl, () => renderCockpitBody(modal, { resetScroll: false }));
       const suCheck = bodyEl.querySelector("[data-su-check]");
       if (suCheck) suCheck.addEventListener("click", () => loadSelfUpdateStatus(true));
+      bodyEl.querySelectorAll("[data-su-channel]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const ch = btn.getAttribute("data-su-channel");
+          if (ch === "stable" || ch === "beta") loadSelfUpdateStatus(true, ch);
+        });
+      });
       const suApply = bodyEl.querySelector("[data-su-apply]");
       if (suApply) suApply.addEventListener("click", () => applySelfUpdate());
     } else if (tab === "accounts") {
