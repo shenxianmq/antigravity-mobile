@@ -1079,6 +1079,17 @@ func (p *Proxy) HasActiveDeviceStream(deviceID, cascadeID string) bool {
 	return p.deviceStreams[deviceID][cascadeID] > 0
 }
 
+// HasAnyActiveDeviceStream reports whether at least one remote client currently holds
+// an open live stream WebSocket to any conversation.
+func (p *Proxy) HasAnyActiveDeviceStream() bool {
+	if p == nil {
+		return false
+	}
+	p.deviceStreamsMu.RLock()
+	defer p.deviceStreamsMu.RUnlock()
+	return len(p.deviceStreams) > 0
+}
+
 // streamingHTTPClient returns a timeout-free HTTP client suitable for long-lived Connect streams,
 // falling back to a cloned mediumClient/shortClient transport in struct-literal unit tests.
 func (p *Proxy) streamingHTTPClient() *http.Client {

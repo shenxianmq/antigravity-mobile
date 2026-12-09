@@ -4878,7 +4878,7 @@ func buildRouterWithOptions(
 				_ = store.UpdateGatewayLabel(deviceID, req.ShowGatewayLabel, req.GatewayLabel)
 			}
 
-			slog.Info(fmt.Sprintf("[PushToken] 📱 Registered iOS %s token (%s)", tokenType, config.RedactFCMKey(pushToken)),
+			slog.Debug(fmt.Sprintf("[PushToken] 📱 Registered iOS %s token (%s)", tokenType, config.RedactFCMKey(pushToken)),
 				"device_id", deviceID, "env", req.APNSEnv)
 			writeJSON(w, http.StatusOK, map[string]any{
 				"status":     "ok",
@@ -4953,7 +4953,7 @@ func buildRouterWithOptions(
 			return
 		}
 
-		slog.Info(fmt.Sprintf("[PushToken] 📱 Registered %s push token: %s", respPlatform, config.RedactFCMKey(pushToken)), "device_id", deviceID)
+		slog.Debug(fmt.Sprintf("[PushToken] 📱 Registered %s push token: %s", respPlatform, config.RedactFCMKey(pushToken)), "device_id", deviceID)
 		writeJSON(w, http.StatusOK, map[string]string{
 			"status":    "ok",
 			"platform":  respPlatform,

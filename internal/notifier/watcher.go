@@ -22,9 +22,11 @@ const (
 	defaultCacheGuardInterval     = 15 * time.Second
 	defaultSwarmIdleGrace         = 8 * time.Second
 	swarmRecentActivityWindow     = 15 * time.Minute
-	defaultReactiveScanMinGap     = 800 * time.Millisecond
-	defaultSteadyDetailInterval   = 3 * time.Second
-	steadyDetailCacheMaxAge       = 2 * time.Second
+	defaultReactiveScanMinGap        = 800 * time.Millisecond
+	defaultSteadyDetailInterval      = 3 * time.Second
+	steadyDetailCacheMaxAge          = 2 * time.Second
+	defaultSleepGuardStallTimeout    = 45 * time.Minute
+	defaultSleepGuardApprovalTimeout = 10 * time.Minute
 )
 
 type sessionTrackingState struct {
@@ -71,6 +73,7 @@ type Watcher struct {
 	reactiveScanMinGap      time.Duration
 	steadyDetailInterval    time.Duration
 	steadyDetailCacheMaxAge time.Duration
+	sleepGuardStallTimeout  time.Duration
 	nowFunc                 func() time.Time
 }
 
@@ -232,6 +235,56 @@ func (w *Watcher) SetOnActivityChange(fn func(active bool)) {
 	w.mu.Lock()
 	w.onActivity = fn
 	w.mu.Unlock()
+}
+
+func (w *Watcher) effectiveSleepGuardStallTimeout() time.Duration {
+	if w != nil && w.sleepGuardStallTimeout > 0 {
+		return w.sleepGuardStallTimeout
+	}
+	return defaultSleepGuardStallTimeout
+}
+
+// hasActiveSleepGuardSession reports whether at least one active session is still making
+// recent progress (or a remote client is actively streaming), preventing stalled overnight
+// or unattended approval-waiting sessions from pinning macOS caffeinate indefinitely.
+func (w *Watcher) hasActiveSleepGuardSession(now time.Time) bool {
+	if w == nil {
+		return false
+	}
+	if w.proxy != nil && w.proxy.HasAnyActiveDeviceStream() {
+		return true
+	}
+	stallLimit := w.effectiveSleepGuardStallTimeout()
+	w.mu.RLock()
+	defer w.mu.RUnlock()
+	for _, st := range w.knownSessions {
+		if st.lastStatus == "CASCADE_RUN_STATUS_RUNNING" {
+			if st.pendingApprovalKey != "" && !st.pendingApprovalSince.IsZero() && now.Sub(st.pendingApprovalSince) >= defaultSleepGuardApprovalTimeout {
+				continue
+			}
+			lastAct := st.lastProgressAt
+			if lastAct.IsZero() {
+				lastAct = st.lastUpdated
+			}
+			if lastAct.IsZero() || now.Sub(lastAct) < stallLimit {
+				return true
+			}
+		} else if st.waitingForBackground {
+			lastAct := st.waitingBgSince
+			if st.swarmLastModNano > 0 {
+				if workerAt := time.Unix(0, st.swarmLastModNano); workerAt.After(lastAct) {
+					lastAct = workerAt
+				}
+			}
+			if lastAct.IsZero() {
+				lastAct = st.lastUpdated
+			}
+			if lastAct.IsZero() || now.Sub(lastAct) < stallLimit {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (w *Watcher) notifyActivity(active bool) {
@@ -782,7 +835,7 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 			}
 			w.mu.Unlock()
 		}
-		w.notifyActivity(runningCount > 0)
+		w.notifyActivity(runningCount > 0 && w.hasActiveSleepGuardSession(now))
 		if w.notifier != nil && w.notifier.HasDeferredApprovals() {
 			_ = w.dispatchAlert(func() {
 				w.notifier.CheckDeferredApprovals()
@@ -1275,7 +1328,9 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 						setPending("")
 					}
 					curBgSig := progressSignatureForDetails(steps, details)
-					if nextWaitingBgSince.IsZero() || steps > job.prevSteps || (nextWaitingBgSig != "" && curBgSig != nextWaitingBgSig) {
+					curSwarmModNano := swarmStateModNano(job.swarmState)
+					swarmAdvanced := curSwarmModNano > 0 && curSwarmModNano != job.prevSwarmLastModNano
+					if nextWaitingBgSince.IsZero() || steps > job.prevSteps || swarmAdvanced || (nextWaitingBgSig != "" && curBgSig != nextWaitingBgSig) {
 						nextWaitingBgSince = now
 						nextWaitingBgSig = curBgSig
 					} else if nextWaitingBgSig == "" {
@@ -1441,7 +1496,7 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 		}
 		w.mu.Unlock()
 	}
-	w.notifyActivity(runningCount > 0)
+	w.notifyActivity(runningCount > 0 && w.hasActiveSleepGuardSession(now))
 
 	if w.notifier != nil && w.notifier.HasDeferredApprovals() {
 		_ = w.dispatchAlert(func() {

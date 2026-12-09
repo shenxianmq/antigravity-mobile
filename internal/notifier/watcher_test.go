@@ -1686,3 +1686,66 @@ func TestWatcherSteadyStateDetailFetchThrottling(t *testing.T) {
 		t.Fatalf("expected keepalive detail fetch after 3s elapsed, got %d", got)
 	}
 }
+
+func TestWatcherSleepGuardReleasesOnStalledOrApprovalWaitingSession(t *testing.T) {
+	now := time.Date(2026, 12, 9, 3, 10, 0, 0, time.UTC)
+	w := &Watcher{
+		knownSessions: map[string]*sessionTrackingState{
+			"sess-running": {
+				lastStatus:     "CASCADE_RUN_STATUS_RUNNING",
+				lastProgressAt: now,
+				lastUpdated:    now,
+			},
+		},
+		sleepGuardStallTimeout: 45 * time.Minute,
+	}
+
+	if !w.hasActiveSleepGuardSession(now.Add(10 * time.Minute)) {
+		t.Fatal("expected active sleep guard while session made recent progress")
+	}
+	if w.hasActiveSleepGuardSession(now.Add(46 * time.Minute)) {
+		t.Fatal("expected sleep guard to release after 45m without progress")
+	}
+
+	// Unattended approval wait >10m must also release sleep guard even if status is RUNNING.
+	w.knownSessions["sess-running"].lastProgressAt = now.Add(20 * time.Minute)
+	w.knownSessions["sess-running"].pendingApprovalKey = "approval-1"
+	w.knownSessions["sess-running"].pendingApprovalSince = now
+	if w.hasActiveSleepGuardSession(now.Add(15 * time.Minute)) {
+		t.Fatal("expected sleep guard to release when session waits unattended on approval >10m")
+	}
+
+	// Background task waiting within 45m stays active, past 45m releases.
+	w.knownSessions = map[string]*sessionTrackingState{
+		"sess-bg": {
+			lastStatus:           "CASCADE_RUN_STATUS_IDLE",
+			waitingForBackground: true,
+			waitingBgSince:       now,
+			lastUpdated:          now.Add(50 * time.Minute),
+		},
+	}
+	if !w.hasActiveSleepGuardSession(now.Add(30 * time.Minute)) {
+		t.Fatal("expected active sleep guard during 30m background task")
+	}
+	if w.hasActiveSleepGuardSession(now.Add(46 * time.Minute)) {
+		t.Fatal("expected sleep guard to release after 45m stalled background wait")
+	}
+
+	// Swarm parent idle >45m while worker keeps advancing lastModifiedTime -> must stay active.
+	w.knownSessions = map[string]*sessionTrackingState{
+		"sess-swarm": {
+			lastStatus:           "CASCADE_RUN_STATUS_IDLE",
+			waitingForBackground: true,
+			waitingBgSince:       now,
+			swarmLastModNano:     now.Add(50 * time.Minute).UnixNano(),
+			lastUpdated:          now.Add(55 * time.Minute),
+		},
+	}
+	if !w.hasActiveSleepGuardSession(now.Add(55 * time.Minute)) {
+		t.Fatal("expected sleep guard to stay active while swarm worker advances lastModifiedTime")
+	}
+	// Once both parent and worker stop advancing past 45m -> must release.
+	if w.hasActiveSleepGuardSession(now.Add(96 * time.Minute)) {
+		t.Fatal("expected sleep guard to release after both parent and swarm worker stall past 45m")
+	}
+}

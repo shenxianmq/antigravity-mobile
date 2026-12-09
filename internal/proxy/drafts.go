@@ -1182,7 +1182,7 @@ func markDraftSentInternal(p *Proxy, cascadeID string, payload []byte, hydratedM
 		MarkAttachmentsSent(sentAttachmentIDs)
 	}
 	for _, d := range changed {
-		slog.Info("[Drafts] sent tombstone", "scope", d.ScopeKey, "rev", d.Rev, "globalRev", d.GlobalRev)
+		slog.Debug("[Drafts] sent tombstone", "scope", d.ScopeKey, "rev", d.Rev, "globalRev", d.GlobalRev)
 		emitDraftChange(p, d)
 	}
 }
@@ -1885,7 +1885,7 @@ func (p *Proxy) handleDraftsPut(w http.ResponseWriter, r *http.Request) {
 	if len(orphanIDs) > 0 {
 		MarkAttachmentsOrphaned(orphanIDs, time.Now())
 	}
-	slog.Info("[Drafts] saved", "scope", scopeKey, "rev", snap.Rev, "globalRev", gRev, "device", deviceLabel, "textLen", len(snap.Text), "atts", len(snap.Attachments), "force", req.Force)
+	slog.Debug("[Drafts] saved", "scope", scopeKey, "rev", snap.Rev, "globalRev", gRev, "device", deviceLabel, "textLen", len(snap.Text), "atts", len(snap.Attachments), "force", req.Force)
 	emitDraftChange(p, snap)
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")

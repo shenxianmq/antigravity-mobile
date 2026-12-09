@@ -1,6 +1,7 @@
 package cockpit
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/binary"
 	"errors"
@@ -10,18 +11,25 @@ import (
 	"os"
 	"sort"
 	"strings"
+	"sync"
 )
 
 const (
 	sqliteMagicHeader    = "SQLite format 3\x00"
 	walMagicLE           = 0x377f0682
 	walMagicBE           = 0x377f0683
-	maxSQLitePayload     = 16 << 20  // 16 MiB safety cap per row
-	maxSQLitePages       = 1 << 20   // 1M pages guard
+	maxSQLitePayload     = 16 << 20 // 16 MiB safety cap per row
+	maxSQLitePages       = 1 << 20  // 1M pages guard
 	maxOverflowHops      = 65536
-	maxCachedSQLitePages = 4096      // ~16 MiB cap per short-lived reader handle
-	maxContiguousWALRead = 256 << 20 // 256 MiB cap for single-read contiguous WAL load
+	maxCachedSQLitePages = 4096    // ~16 MiB cap per short-lived reader handle
+	walStreamBufSize     = 256 << 10
 )
+
+var walReaderPool = sync.Pool{
+	New: func() any {
+		return bufio.NewReaderSize(nil, walStreamBufSize)
+	},
+}
 
 var errSQLiteStopWalk = errors.New("sqlite stop btree walk")
 
@@ -147,8 +155,8 @@ func walChecksum(data []byte, bigEndian bool, s0, s1 uint32) (uint32, uint32) {
 }
 
 // loadSQLiteWALPages reads committed frames from a SQLite WAL file without acquiring locks.
-// Reads the WAL in a single contiguous buffer and slices committed pages directly from it
-// to eliminate per-frame pread syscalls and per-frame page heap allocations.
+// Streams frames through a pooled 256 KiB reader and reuses per-page buffers in-place so
+// multi-megabyte (e.g. 31 MiB) WAL files never allocate or pin a full-file heap buffer.
 func loadSQLiteWALPages(walPath string, expectedPageSize int) map[uint32][]byte {
 	f, err := os.Open(walPath)
 	if err != nil {
@@ -161,35 +169,30 @@ func loadSQLiteWALPages(walPath string, expectedPageSize int) map[uint32][]byte 
 		return nil
 	}
 
-	frameSize := int64(24 + expectedPageSize)
-	if st.Size() <= maxContiguousWALRead {
-		walBuf := make([]byte, st.Size())
-		n, readErr := io.ReadFull(f, walBuf)
-		if readErr != nil && readErr != io.EOF && readErr != io.ErrUnexpectedEOF {
-			return nil
-		}
-		walBuf = walBuf[:n]
-		if len(walBuf) < 32 {
-			return nil
-		}
-		return parseSQLiteWALBuffer(walBuf, expectedPageSize)
-	}
+	br := walReaderPool.Get().(*bufio.Reader)
+	br.Reset(f)
+	defer func() {
+		br.Reset(nil)
+		walReaderPool.Put(br)
+	}()
 
-	// Fallback streaming path for unusually large (>256 MiB) WAL files.
 	var hdr [32]byte
-	if _, err := f.ReadAt(hdr[:], 0); err != nil {
+	if _, err := io.ReadFull(br, hdr[:]); err != nil {
 		return nil
 	}
 	bigEndian, salt1, salt2, s0, s1, ok := parseSQLiteWALHeader(hdr[:], expectedPageSize)
 	if !ok {
 		return nil
 	}
+
+	frameSize := 24 + expectedPageSize
 	committed := make(map[uint32][]byte)
 	pending := make(map[uint32][]byte)
+	var freePages [][]byte
 	frameBuf := make([]byte, frameSize)
 
-	for offset := int64(32); offset+frameSize <= st.Size(); offset += frameSize {
-		if _, err := f.ReadAt(frameBuf, offset); err != nil {
+	for {
+		if _, err := io.ReadFull(br, frameBuf); err != nil {
 			break
 		}
 		fSalt1 := binary.BigEndian.Uint32(frameBuf[8:12])
@@ -206,12 +209,27 @@ func loadSQLiteWALPages(walPath string, expectedPageSize int) map[uint32][]byte 
 		}
 		pageNum := binary.BigEndian.Uint32(frameBuf[0:4])
 		dbSizeAfterCommit := binary.BigEndian.Uint32(frameBuf[4:8])
-		pageCopy := make([]byte, expectedPageSize)
-		copy(pageCopy, frameBuf[24:])
-		pending[pageNum] = pageCopy
+		if dst, exists := pending[pageNum]; exists && len(dst) == expectedPageSize {
+			copy(dst, frameBuf[24:])
+		} else {
+			var pageCopy []byte
+			if n := len(freePages); n > 0 {
+				pageCopy = freePages[n-1]
+				freePages = freePages[:n-1]
+			} else {
+				pageCopy = make([]byte, expectedPageSize)
+			}
+			copy(pageCopy, frameBuf[24:])
+			pending[pageNum] = pageCopy
+		}
 		if dbSizeAfterCommit > 0 {
 			for pNum, pBytes := range pending {
-				committed[pNum] = pBytes
+				if existing, exists := committed[pNum]; exists && len(existing) == expectedPageSize {
+					copy(existing, pBytes)
+					freePages = append(freePages, pBytes)
+				} else {
+					committed[pNum] = pBytes
+				}
 			}
 			clear(pending)
 		}

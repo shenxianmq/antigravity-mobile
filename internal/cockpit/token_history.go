@@ -925,9 +925,23 @@ type subagentChildrenDBStamp struct {
 	modTime int64
 }
 
+const (
+	// sessionUsageLargeWALThreshold gates the minimum revalidation cooldown on WAL byte size
+	// so small/checkpointed DBs invalidate immediately on mtime change, while active multi-MB
+	// SQLite WAL conversations are not rescanned on every sub-second stream tick.
+	sessionUsageLargeWALThreshold          int64 = 1 << 20 // 1 MiB
+	sessionUsageLargeWALRevalidateInterval       = 10 * time.Second
+)
+
+type sessionUsageFlight struct {
+	done chan struct{}
+	res  *ConversationSessionUsage
+}
+
 var (
-	sessionUsageCacheMu sync.Mutex
-	sessionUsageCache   = make(map[string]sessionUsageCacheEntry)
+	sessionUsageCacheMu  sync.Mutex
+	sessionUsageCache    = make(map[string]sessionUsageCacheEntry)
+	sessionUsageInFlight = make(map[string]*sessionUsageFlight)
 
 	subagentChildrenCacheMu sync.Mutex
 	subagentChildrenBySrc   = make(map[string]map[string][]string)
@@ -952,20 +966,26 @@ func ClearSubagentChildrenCache() {
 	subagentChildrenCacheMu.Unlock()
 }
 
-func statSQLiteWithWAL(dbPath string) (size int64, modTime int64, ok bool) {
+func statSQLiteWithWALDetail(dbPath string) (size int64, walSize int64, modTime int64, ok bool) {
 	st, err := os.Stat(dbPath)
 	if err != nil || st.IsDir() {
-		return 0, 0, false
+		return 0, 0, 0, false
 	}
 	size = st.Size()
 	modTime = st.ModTime().UnixNano()
 	if walSt, walErr := os.Stat(dbPath + "-wal"); walErr == nil && !walSt.IsDir() {
-		size += walSt.Size()
+		walSize = walSt.Size()
+		size += walSize
 		if wm := walSt.ModTime().UnixNano(); wm > modTime {
 			modTime = wm
 		}
 	}
-	return size, modTime, true
+	return size, walSize, modTime, true
+}
+
+func statSQLiteWithWAL(dbPath string) (size int64, modTime int64, ok bool) {
+	size, _, modTime, ok = statSQLiteWithWALDetail(dbPath)
+	return size, modTime, ok
 }
 
 // LookupDirectSubagentChildren returns direct child subagent conversation IDs whose parentConversationId
@@ -1071,12 +1091,13 @@ func ResolveConversationSessionUsageWithFallbackModel(convID, fallbackModel stri
 	now := time.Now()
 
 	var dbPath string
-	var fileSize, modTime int64
+	var fileSize, walSize, modTime int64
 	for _, src := range []string{"desktop", "cli"} {
 		for _, cand := range conversationDBCandidates(convID, src) {
-			if s, m, ok := statSQLiteWithWAL(cand); ok {
+			if s, ws, m, ok := statSQLiteWithWALDetail(cand); ok {
 				dbPath = cand
 				fileSize = s
+				walSize = ws
 				modTime = m
 				break
 			}
@@ -1099,17 +1120,39 @@ func ResolveConversationSessionUsageWithFallbackModel(convID, fallbackModel stri
 				sessionUsageCacheMu.Unlock()
 				return res
 			}
-		} else if ent.dbPath == dbPath && ent.size == fileSize && ent.modTime == modTime && ent.fallbackModel == normFallback {
-			if ent.usage != nil || now.Sub(ent.checkedAt) < runtimeModelNegativeTTL {
+		} else if ent.dbPath == dbPath && ent.fallbackModel == normFallback {
+			if ent.size == fileSize && ent.modTime == modTime {
+				if ent.usage != nil || now.Sub(ent.checkedAt) < runtimeModelNegativeTTL {
+					res := cloneConversationSessionUsage(ent.usage)
+					sessionUsageCacheMu.Unlock()
+					return res
+				}
+			} else if walSize >= sessionUsageLargeWALThreshold && ent.usage != nil && now.Sub(ent.checkedAt) < sessionUsageLargeWALRevalidateInterval {
 				res := cloneConversationSessionUsage(ent.usage)
 				sessionUsageCacheMu.Unlock()
 				return res
 			}
 		}
 	}
+	if fl, busy := sessionUsageInFlight[cacheKey]; busy {
+		sessionUsageCacheMu.Unlock()
+		<-fl.done
+		return cloneConversationSessionUsage(fl.res)
+	}
+	fl := &sessionUsageFlight{done: make(chan struct{})}
+	sessionUsageInFlight[cacheKey] = fl
 	sessionUsageCacheMu.Unlock()
 
 	var resolved *ConversationSessionUsage
+	defer func() {
+		fl.res = cloneConversationSessionUsage(resolved)
+		sessionUsageCacheMu.Lock()
+		if sessionUsageInFlight[cacheKey] == fl {
+			delete(sessionUsageInFlight, cacheKey)
+		}
+		sessionUsageCacheMu.Unlock()
+		close(fl.done)
+	}()
 	if dbPath != "" {
 		if blobs, err := queryGenMetadataBlobs(dbPath); err == nil && len(blobs) > 0 {
 			seenCalls := make(map[string]bool, len(blobs))
