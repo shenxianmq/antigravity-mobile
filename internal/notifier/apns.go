@@ -301,7 +301,7 @@ func (c *APNsRelayClient) Send(ctx context.Context, payload PushPayload) error {
 				errCh <- fmt.Errorf("apns alert rejected (%d %s)", resp.Status, resp.Reason)
 				return
 			}
-			slog.Info(fmt.Sprintf("[APNs] 🚀 推送成功: %s", targetTitle), "device_id", t.DeviceID, "env", t.Env)
+			slog.Debug(fmt.Sprintf("[APNs] 🚀 推送成功: %s", targetTitle), "device_id", t.DeviceID, "env", t.Env)
 		}(target)
 	}
 
@@ -385,7 +385,7 @@ func (c *APNsRelayClient) sendBackground(ctx context.Context, targets []APNsAler
 				errCh <- fmt.Errorf("apns background %s rejected (%d %s)", action, resp.Status, resp.Reason)
 				return
 			}
-			slog.Info("[APNs] 🧹 静默推送成功", "action", action, "cascade_id", shortID(cascadeID), "device_id", t.DeviceID, "env", t.Env)
+			slog.Debug("[APNs] 🧹 静默推送成功", "action", action, "cascade_id", shortID(cascadeID), "device_id", t.DeviceID, "env", t.Env)
 		}(target)
 	}
 

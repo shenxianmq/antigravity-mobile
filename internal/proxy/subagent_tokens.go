@@ -40,10 +40,16 @@ var (
 )
 
 type subagentOverlayCacheEntry struct {
-	keySig     uint64
-	item       ContextMeterItem
-	cachedAt   time.Time
-	hasRunning bool
+	keySig      uint64
+	activeCount int
+	subSteps    int
+	subInp      int64
+	subOut      int64
+	subCache    int64
+	subThink    int64
+	subCost     float64
+	cachedAt    time.Time
+	hasRunning  bool
 }
 
 const (
@@ -626,24 +632,67 @@ func (p *Proxy) resolveSingleSubagentUsageCtx(ctx context.Context, subID string,
 	return localUsage, needsRefresh
 }
 
-func computeSubagentOverlayKeySig(port int, base *ContextMeterItem, descendants []string) uint64 {
+func computeSubagentOverlayKeySig(port int, fallbackModel string, descendants []string) uint64 {
 	h := newFNV64()
 	h.num(port)
-	h.i64(base.UsedTokens)
-	h.i64(base.MaxTokens)
-	h.num(base.SessionSteps)
-	h.i64(base.SessionInputTokens)
-	h.i64(base.SessionOutputTokens)
-	h.i64(base.SessionCacheReadTokens)
-	h.i64(base.SessionThinkingTokens)
-	h.i64(base.SessionTotalTokens)
-	h.str(base.ModelName)
-	h.str(base.LastActivityAt)
+	h.str(fallbackModel)
 	h.num(len(descendants))
 	for _, id := range descendants {
 		h.str(id)
 	}
 	return uint64(h)
+}
+
+func applySubagentOverlayTotals(base *ContextMeterItem, activeCount, subSteps int, subInp, subOut, subCache, subThink int64, subCost float64) *ContextMeterItem {
+	subTotal := subInp + subOut + subCache
+	if activeCount == 0 && subSteps == 0 && subTotal == 0 {
+		return base
+	}
+	cp := *base
+	mainSteps := cp.SessionSteps
+	mainInp := cp.SessionInputTokens
+	mainOut := cp.SessionOutputTokens
+	mainCache := cp.SessionCacheReadTokens
+	mainThink := cp.SessionThinkingTokens
+	mainTotal := cp.SessionTotalTokens
+	if mainTotal == 0 && (mainInp+mainOut+mainCache) > 0 {
+		mainTotal = mainInp + mainOut + mainCache
+	}
+	mainCost := cp.SessionCostUSD
+
+	cp.MainSessionSteps = mainSteps
+	cp.MainSessionInputTokens = mainInp
+	cp.MainSessionOutputTokens = mainOut
+	cp.MainSessionCacheReadTokens = mainCache
+	cp.MainSessionThinkingTokens = mainThink
+	cp.MainSessionTotalTokens = mainTotal
+	cp.MainSessionCostUSD = mainCost
+
+	cp.SubagentCount = activeCount
+	cp.SubagentSteps = subSteps
+	cp.SubagentInputTokens = subInp
+	cp.SubagentOutputTokens = subOut
+	cp.SubagentCacheReadTokens = subCache
+	cp.SubagentThinkingTokens = subThink
+	cp.SubagentTotalTokens = subTotal
+	cp.SubagentCostUSD = math.Round(subCost*10000) / 10000
+
+	cp.SessionSteps = mainSteps + subSteps
+	cp.SessionInputTokens = mainInp + subInp
+	cp.SessionOutputTokens = mainOut + subOut
+	cp.SessionCacheReadTokens = mainCache + subCache
+	cp.SessionThinkingTokens = mainThink + subThink
+	cp.SessionTotalTokens = mainTotal + subTotal
+	cp.SessionCostUSD = math.Round((mainCost+subCost)*10000) / 10000
+
+	if promptTotal := cp.SessionInputTokens + cp.SessionCacheReadTokens; promptTotal > 0 {
+		rate := float64(cp.SessionCacheReadTokens) / float64(promptTotal) * 100.0
+		rounded := float64(int(rate*10+0.5)) / 10
+		cp.SessionCacheHitRate = &rounded
+	} else {
+		cp.SessionCacheHitRate = nil
+	}
+	return &cp
 }
 
 func (p *Proxy) refreshSubagentUsagesParallel(
@@ -735,7 +784,8 @@ func (p *Proxy) overlaySubagentSessionUsage(cascadeID string, port int, token st
 	if anyRunning {
 		overlayTTL = subagentActiveCacheTTL
 	}
-	keySig := computeSubagentOverlayKeySig(port, base, descendants)
+	fallbackModel := strings.TrimSpace(base.ModelName)
+	keySig := computeSubagentOverlayKeySig(port, fallbackModel, descendants)
 
 	now := time.Now()
 	var hasPrevOverlay bool
@@ -743,14 +793,12 @@ func (p *Proxy) overlaySubagentSessionUsage(cascadeID string, port int, token st
 	if ent, ok := subagentOverlayCache[cascadeID]; ok {
 		hasPrevOverlay = true
 		if ent.keySig == keySig && now.Sub(ent.cachedAt) < overlayTTL {
-			cp := ent.item
 			subagentOverlayMu.RUnlock()
-			return &cp
+			return applySubagentOverlayTotals(base, ent.activeCount, ent.subSteps, ent.subInp, ent.subOut, ent.subCache, ent.subThink, ent.subCost)
 		}
 	}
 	subagentOverlayMu.RUnlock()
 
-	fallbackModel := strings.TrimSpace(base.ModelName)
 	var subSteps int
 	var subInp, subOut, subCache, subThink int64
 	var subCost float64
@@ -796,54 +844,9 @@ func (p *Proxy) overlaySubagentSessionUsage(cascadeID string, port int, token st
 		subCost += u.EstimatedCostUSD
 	}
 
-	subTotal := subInp + subOut + subCache
-	if activeCount == 0 && subSteps == 0 && subTotal == 0 {
+	cp := applySubagentOverlayTotals(base, activeCount, subSteps, subInp, subOut, subCache, subThink, subCost)
+	if cp == base {
 		return base
-	}
-
-	cp := *base
-	mainSteps := cp.SessionSteps
-	mainInp := cp.SessionInputTokens
-	mainOut := cp.SessionOutputTokens
-	mainCache := cp.SessionCacheReadTokens
-	mainThink := cp.SessionThinkingTokens
-	mainTotal := cp.SessionTotalTokens
-	if mainTotal == 0 && (mainInp+mainOut+mainCache) > 0 {
-		mainTotal = mainInp + mainOut + mainCache
-	}
-	mainCost := cp.SessionCostUSD
-
-	cp.MainSessionSteps = mainSteps
-	cp.MainSessionInputTokens = mainInp
-	cp.MainSessionOutputTokens = mainOut
-	cp.MainSessionCacheReadTokens = mainCache
-	cp.MainSessionThinkingTokens = mainThink
-	cp.MainSessionTotalTokens = mainTotal
-	cp.MainSessionCostUSD = mainCost
-
-	cp.SubagentCount = activeCount
-	cp.SubagentSteps = subSteps
-	cp.SubagentInputTokens = subInp
-	cp.SubagentOutputTokens = subOut
-	cp.SubagentCacheReadTokens = subCache
-	cp.SubagentThinkingTokens = subThink
-	cp.SubagentTotalTokens = subTotal
-	cp.SubagentCostUSD = math.Round(subCost*10000) / 10000
-
-	cp.SessionSteps = mainSteps + subSteps
-	cp.SessionInputTokens = mainInp + subInp
-	cp.SessionOutputTokens = mainOut + subOut
-	cp.SessionCacheReadTokens = mainCache + subCache
-	cp.SessionThinkingTokens = mainThink + subThink
-	cp.SessionTotalTokens = mainTotal + subTotal
-	cp.SessionCostUSD = math.Round((mainCost+subCost)*10000) / 10000
-
-	if promptTotal := cp.SessionInputTokens + cp.SessionCacheReadTokens; promptTotal > 0 {
-		rate := float64(cp.SessionCacheReadTokens) / float64(promptTotal) * 100.0
-		rounded := float64(int(rate*10+0.5)) / 10
-		cp.SessionCacheHitRate = &rounded
-	} else {
-		cp.SessionCacheHitRate = nil
 	}
 
 	subagentOverlayMu.Lock()
@@ -869,12 +872,18 @@ func (p *Proxy) overlaySubagentSessionUsage(cascadeID string, port int, token st
 		}
 	}
 	subagentOverlayCache[cascadeID] = subagentOverlayCacheEntry{
-		keySig:     keySig,
-		item:       cp,
-		cachedAt:   now,
-		hasRunning: anyRunning,
+		keySig:      keySig,
+		activeCount: activeCount,
+		subSteps:    subSteps,
+		subInp:      subInp,
+		subOut:      subOut,
+		subCache:    subCache,
+		subThink:    subThink,
+		subCost:     subCost,
+		cachedAt:    now,
+		hasRunning:  anyRunning,
 	}
 	subagentOverlayMu.Unlock()
 
-	return &cp
+	return cp
 }

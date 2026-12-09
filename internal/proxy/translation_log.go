@@ -359,7 +359,7 @@ func (p *Proxy) recordTranslationLog(entry TranslationLogEntry) {
 			"err", entry.Error,
 		)
 	case "ok", "fallback_ok":
-		slog.Info("[TranslateLog]",
+		slog.Debug("[TranslateLog]",
 			"module", entry.Module,
 			"client", entry.Client,
 			"category", entry.Category,

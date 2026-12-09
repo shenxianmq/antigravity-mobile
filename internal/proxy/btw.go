@@ -1334,26 +1334,38 @@ func (p *Proxy) collectSideQuestionEntries(ctx context.Context, parentID string,
 		items = append(items, it)
 	}
 
-	var parsed struct {
-		Summaries map[string]parsedSummaryForBtw `json:"trajectorySummaries"`
-	}
+	var rawEntries map[string]json.RawMessage
 	hasSummaries := false
 	if port > 0 {
-		if raw, err := p.fetchAllTrajectoriesRaw(ctx, port, token); err == nil {
-			if json.Unmarshal(raw, &parsed) == nil {
-				hasSummaries = true
-			}
+		if entries, _, err := p.fetchAllTrajectoriesEntriesMaxAge(ctx, port, token, allTrajectoriesTTL); err == nil {
+			rawEntries = entries
+			hasSummaries = true
 		}
+	}
+	decodeBtwSummary := func(cid string) (parsedSummaryForBtw, bool) {
+		var s parsedSummaryForBtw
+		rawEntry, ok := rawEntries[cid]
+		if !ok || len(rawEntry) == 0 {
+			return s, false
+		}
+		if json.Unmarshal(rawEntry, &s) != nil {
+			return s, false
+		}
+		return s, true
 	}
 
 	if hasSummaries {
-		if parentSum, ok := parsed.Summaries[parentID]; ok {
+		decodedSides := make(map[string]parsedSummaryForBtw)
+		if parentSum, ok := decodeBtwSummary(parentID); ok {
 			for _, sid := range parentSum.Annotations.SideQuestionCascadeIDs {
 				if sid == "" || IsDeletedCascade(sid) {
 					continue
 				}
 				title := strings.TrimSpace(parentSum.Annotations.SideQuestionTitles[sid])
-				sideSum, hasSum := parsed.Summaries[sid]
+				sideSum, hasSum := decodeBtwSummary(sid)
+				if hasSum {
+					decodedSides[sid] = sideSum
+				}
 				if idx, exists := seen[sid]; exists {
 					if hasSum && sideSum.Status != "" {
 						items[idx].Status = sideSum.Status
@@ -1380,7 +1392,10 @@ func (p *Proxy) collectSideQuestionEntries(ctx context.Context, parentID string,
 			}
 		}
 		for i := range items {
-			sideSum, hasSum := parsed.Summaries[items[i].CascadeID]
+			sideSum, hasSum := decodedSides[items[i].CascadeID]
+			if !hasSum {
+				sideSum, hasSum = decodeBtwSummary(items[i].CascadeID)
+			}
 			if hasSum && sideSum.Status != "" {
 				items[i].Status = sideSum.Status
 			}

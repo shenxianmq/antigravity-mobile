@@ -275,7 +275,13 @@ func (p *Proxy) FetchGlobalBackgroundTasks(ctx context.Context, port int, token 
 		return []GlobalBackgroundTaskItem{}, nil
 	}
 
-	metaMap := p.lookupConversationMetaForTasks(ctx, port, token)
+	wantedIDs := make(map[string]struct{}, len(rawTasks))
+	for _, t := range rawTasks {
+		if t.ConversationID != "" {
+			wantedIDs[t.ConversationID] = struct{}{}
+		}
+	}
+	metaMap := p.lookupConversationMetaForTasks(ctx, port, token, wantedIDs)
 	for i := range rawTasks {
 		if m, ok := metaMap[rawTasks[i].ConversationID]; ok {
 			rawTasks[i].ConversationTitle = m.title
@@ -401,31 +407,37 @@ type taskConvMeta struct {
 	workspace string
 }
 
-func (p *Proxy) lookupConversationMetaForTasks(ctx context.Context, port int, token string) map[string]taskConvMeta {
-	out := make(map[string]taskConvMeta)
-	raw, err := p.fetchAllTrajectoriesRaw(ctx, port, token)
-	if err != nil {
+func (p *Proxy) lookupConversationMetaForTasks(ctx context.Context, port int, token string, wantedIDs map[string]struct{}) map[string]taskConvMeta {
+	out := make(map[string]taskConvMeta, len(wantedIDs))
+	if len(wantedIDs) == 0 {
 		return out
 	}
-	var env struct {
-		TrajectorySummaries map[string]struct {
-			Summary            string `json:"summary"`
-			TrajectoryMetadata *struct {
-				ProjectID      string                 `json:"projectId"`
-				WorkspaceUris  []string               `json:"workspaceUris"`
-				SourceMetadata map[string]interface{} `json:"sourceMetadata"`
-			} `json:"trajectoryMetadata"`
-			Workspaces []struct {
-				WorkspaceFolderAbsoluteUri string `json:"workspaceFolderAbsoluteUri"`
-			} `json:"workspaces"`
-		} `json:"trajectorySummaries"`
-	}
-	if json.Unmarshal(raw, &env) != nil {
+	entries, _, err := p.fetchAllTrajectoriesEntriesMaxAge(ctx, port, token, allTrajectoriesTTL)
+	if err != nil || len(entries) == 0 {
 		return out
+	}
+	type taskSummaryEntry struct {
+		Summary            string `json:"summary"`
+		TrajectoryMetadata *struct {
+			ProjectID      string                 `json:"projectId"`
+			WorkspaceUris  []string               `json:"workspaceUris"`
+			SourceMetadata map[string]interface{} `json:"sourceMetadata"`
+		} `json:"trajectoryMetadata"`
+		Workspaces []struct {
+			WorkspaceFolderAbsoluteUri string `json:"workspaceFolderAbsoluteUri"`
+		} `json:"workspaces"`
 	}
 
 	resolveWorkspace := p.BuildWorkspaceResolver()
-	for cid, s := range env.TrajectorySummaries {
+	for cid := range wantedIDs {
+		rawEntry, ok := entries[cid]
+		if !ok || len(rawEntry) == 0 {
+			continue
+		}
+		var s taskSummaryEntry
+		if json.Unmarshal(rawEntry, &s) != nil {
+			continue
+		}
 		// Keep the historical priority: live workspaces[] first, then trajectoryMetadata.workspaceUris.
 		var wsURIs []string
 		var pid string

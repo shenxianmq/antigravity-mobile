@@ -24,6 +24,8 @@ import (
 const (
 	liveTextCacheMaxEntries         = 1500
 	liveTextFailBackoff             = 5 * time.Minute
+	liveTextStepPlanBackoffBase     = 30 * time.Second
+	liveTextStepPlanBackoffMax      = 5 * time.Minute
 	liveTextBatchTimeout            = 15 * time.Second
 	liveTextSingleTimeout           = 12 * time.Second
 	liveTextChapterTranslateTimeout = 6 * time.Second
@@ -54,16 +56,36 @@ type liveTextCacheEntry struct {
 }
 
 type liveTextTranslatorState struct {
-	mu             sync.Mutex
-	loaded         bool
-	cachePath      string
-	cache          map[string]liveTextCacheEntry
-	inFlight       map[string]chan struct{}
-	failBackoff    map[string]time.Time
-	cascadeVersion map[string]uint64
-	prefsVersion   uint64
-	dirty          bool
-	flushTimer     *time.Timer
+	mu                       sync.Mutex
+	loaded                   bool
+	cachePath                string
+	cache                    map[string]liveTextCacheEntry
+	inFlight                 map[string]chan struct{}
+	failBackoff              map[string]time.Time
+	stepPlanConsecutiveFails int
+	stepPlanBackoffUntil     time.Time
+	cascadeVersion           map[string]uint64
+	prefsVersion             uint64
+	dirty                    bool
+	flushTimer               *time.Timer
+}
+
+func (lt *liveTextTranslatorState) recordStepPlanFailureLocked(now time.Time) {
+	lt.stepPlanConsecutiveFails++
+	shift := lt.stepPlanConsecutiveFails - 1
+	if shift > 4 {
+		shift = 4
+	}
+	delay := liveTextStepPlanBackoffBase << shift
+	if delay > liveTextStepPlanBackoffMax {
+		delay = liveTextStepPlanBackoffMax
+	}
+	lt.stepPlanBackoffUntil = now.Add(delay)
+}
+
+func (lt *liveTextTranslatorState) resetStepPlanBackoffLocked() {
+	lt.stepPlanConsecutiveFails = 0
+	lt.stepPlanBackoffUntil = time.Time{}
 }
 
 func liveTextCacheFilePath() string {
@@ -187,6 +209,7 @@ func (p *Proxy) clearLiveTextTranslateBackoff() {
 	lt := &p.liveTextTranslator
 	lt.mu.Lock()
 	lt.failBackoff = make(map[string]time.Time)
+	lt.resetStepPlanBackoffLocked()
 	lt.mu.Unlock()
 }
 
@@ -862,6 +885,10 @@ func (p *Proxy) scheduleStepPlanTranslationBatch(cascadeID string, items []strin
 	lt := &p.liveTextTranslator
 	lt.mu.Lock()
 	lt.ensureLoadedLocked()
+	if now.Before(lt.stepPlanBackoffUntil) {
+		lt.mu.Unlock()
+		return nil
+	}
 
 	var toTranslate []string
 	var toKeys []string
@@ -930,31 +957,52 @@ func (p *Proxy) scheduleStepPlanTranslationBatch(cascadeID string, items []strin
 		const maxLiveChunk = 6
 		var usedModel AIAssistModelInfo
 		var lastCallErr error
-		for start := 0; start < len(toTranslate); start += maxLiveChunk {
-			end := start + maxLiveChunk
-			if end > len(toTranslate) {
-				end = len(toTranslate)
-			}
-			chunkItems := toTranslate[start:end]
-			chunkIdx := make([]int, len(chunkItems))
-			for j := range chunkItems {
-				chunkIdx[j] = start + j
-			}
-			ctx, cancel := context.WithTimeout(context.Background(), liveTextBatchTimeout)
-			prompt := buildStepPlanBatchTranslatePrompt(chunkItems, targetLang, targetLangName)
-			rawResp, mdlSpec, err := p.CallLSModelResponse(ctx, prompt, nil)
-			cancel()
-			if mdlSpec.ID != "" {
-				usedModel = mdlSpec
-			}
-			if err != nil {
-				lastCallErr = err
-				if errors.Is(err, errCustomAIAssistCircuitOpen) {
-					break
+		if p.prefersDirectMTTranslation(targetLang) {
+			for i, item := range toTranslate {
+				ctx, cancel := context.WithTimeout(context.Background(), liveTextSingleTimeout)
+				rawResp, mdlSpec, err := p.CallLSModelResponse(ctx, redactSensitiveForAI(item), nil)
+				cancel()
+				if mdlSpec.ID != "" {
+					usedModel = mdlSpec
 				}
-				continue
+				if err != nil {
+					lastCallErr = err
+					if errors.Is(err, errCustomAIAssistCircuitOpen) {
+						break
+					}
+					continue
+				}
+				if cleaned := cleanLiveTranslatedOutput(rawResp, liveTextMaxStepOutputRunes); isTranslationAcceptable(item, cleaned, targetLang) {
+					accepted[i] = cleaned
+				}
 			}
-			extractBatch(rawResp, chunkIdx)
+		} else {
+			for start := 0; start < len(toTranslate); start += maxLiveChunk {
+				end := start + maxLiveChunk
+				if end > len(toTranslate) {
+					end = len(toTranslate)
+				}
+				chunkItems := toTranslate[start:end]
+				chunkIdx := make([]int, len(chunkItems))
+				for j := range chunkItems {
+					chunkIdx[j] = start + j
+				}
+				ctx, cancel := context.WithTimeout(context.Background(), liveTextBatchTimeout)
+				prompt := buildStepPlanBatchTranslatePrompt(chunkItems, targetLang, targetLangName)
+				rawResp, mdlSpec, err := p.CallLSModelResponse(ctx, prompt, nil)
+				cancel()
+				if mdlSpec.ID != "" {
+					usedModel = mdlSpec
+				}
+				if err != nil {
+					lastCallErr = err
+					if errors.Is(err, errCustomAIAssistCircuitOpen) {
+						break
+					}
+					continue
+				}
+				extractBatch(rawResp, chunkIdx)
+			}
 		}
 
 		if len(accepted) == 0 && lastCallErr != nil {
@@ -983,10 +1031,12 @@ func (p *Proxy) scheduleStepPlanTranslationBatch(cascadeID string, items []strin
 				})
 			}
 			lt.mu.Lock()
-			backoffUntil := time.Now().Add(liveTextFailBackoff)
+			failNow := time.Now()
+			backoffUntil := failNow.Add(liveTextFailBackoff)
 			for _, k := range toKeys {
 				lt.setFailBackoffLocked(k, backoffUntil)
 			}
+			lt.recordStepPlanFailureLocked(failNow)
 			lt.mu.Unlock()
 			return
 		}
@@ -1034,7 +1084,10 @@ func (p *Proxy) scheduleStepPlanTranslationBatch(cascadeID string, items []strin
 			}
 		}
 		if updated {
+			lt.resetStepPlanBackoffLocked()
 			lt.bumpCascadeVersionLocked(cascadeID)
+		} else {
+			lt.recordStepPlanFailureLocked(time.Now())
 		}
 		lt.mu.Unlock()
 
@@ -1209,6 +1262,9 @@ func (p *Proxy) scheduleFocusTranslation(cascadeID, focus, targetLang, targetLan
 		defer cancel()
 
 		prompt := buildFocusTranslatePrompt(orig, targetLang, targetLangName)
+		if p.prefersDirectMTTranslation(targetLang) {
+			prompt = redactSensitiveForAI(orig)
+		}
 		rawResp, usedModel, err := p.CallLSModelResponse(ctx, prompt, nil)
 		if err != nil {
 			slog.Debug("[LiveTextTranslate] focus failed", "cascade_id", shortCascadeID(cascadeID), "err", err)
@@ -1504,16 +1560,43 @@ func (p *Proxy) TranslateChapterTitles(ctx context.Context, chapters []CascadeCh
 			}
 
 			startedAt := time.Now()
-			primaryCtx, primaryCancel := context.WithTimeout(ctx, liveTextChapterTranslateTimeout)
-			rawResp, usedModel, primaryErr := p.CallLSModelResponse(primaryCtx, buildChapterTitleBatchTranslatePrompt(texts, targetLang, targetLangName), nil)
-			primaryCancel()
+			var rawResp string
+			var usedModel AIAssistModelInfo
+			var primaryErr error
+			accepted := make(map[int]string, len(pending))
+			if p.prefersDirectMTTranslation(targetLang) {
+				for i, text := range texts {
+					singleCtx, singleCancel := context.WithTimeout(ctx, liveTextSingleTimeout)
+					sResp, sModel, sErr := p.CallLSModelResponse(singleCtx, redactSensitiveForAI(text), nil)
+					singleCancel()
+					if sModel.ID != "" {
+						usedModel = sModel
+					}
+					if sErr != nil {
+						primaryErr = sErr
+						if ctx.Err() != nil || errors.Is(sErr, context.Canceled) || errors.Is(sErr, errCustomAIAssistCircuitOpen) {
+							break
+						}
+						continue
+					}
+					if cleaned := cleanLiveTranslatedOutput(sResp, liveTextMaxChapterOutputRunes); isTranslationAcceptable(text, cleaned, targetLang) {
+						accepted[i] = cleaned
+					}
+				}
+				if ctx.Err() != nil || errors.Is(primaryErr, context.Canceled) {
+					return
+				}
+			} else {
+				primaryCtx, primaryCancel := context.WithTimeout(ctx, liveTextChapterTranslateTimeout)
+				rawResp, usedModel, primaryErr = p.CallLSModelResponse(primaryCtx, buildChapterTitleBatchTranslatePrompt(texts, targetLang, targetLangName), nil)
+				primaryCancel()
 
-			// Never poison failBackoff when caller canceled/disconnected.
-			if ctx.Err() != nil || errors.Is(primaryErr, context.Canceled) {
-				return
+				// Never poison failBackoff when caller canceled/disconnected.
+				if ctx.Err() != nil || errors.Is(primaryErr, context.Canceled) {
+					return
+				}
 			}
 
-			accepted := make(map[int]string, len(pending))
 			extractBatch := func(resp string, indices []int) {
 				parsed, parseErr := parseBatchTitleJSON(resp)
 				if parseErr != nil {
@@ -1537,7 +1620,7 @@ func (p *Proxy) TranslateChapterTitles(ctx context.Context, chapters []CascadeCh
 				}
 			}
 
-			if primaryErr == nil {
+			if primaryErr == nil && rawResp != "" {
 				allIdx := make([]int, len(pending))
 				for i := range pending {
 					allIdx[i] = i
