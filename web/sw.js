@@ -1,16 +1,16 @@
 const SW_CACHE_PREFIX = "antigravity-mobile-";
-const CACHE_NAME = "antigravity-mobile-v169";
+const CACHE_NAME = "antigravity-mobile-v180";
 const ASSETS = [
   "/index.html",
-  "/style.css?v=110",
-  "/js/boot.js?v=6",
+  "/style.css?v=113",
+  "/js/boot.js?v=10",
   "/js/embed_sandbox.html?v=1",
-  "/js/i18n.js?v=46",
+  "/js/i18n.js?v=50",
   "/js/shared/mgy_dialog.js?v=4",
   "/js/shared/browser_alerts.js?v=5",
   "/js/shared/events_bus.js?v=1",
   "/js/shared/turn_outline.js?v=6",
-  "/js/shared/revert_sheet.js?v=3",
+  "/js/shared/revert_sheet.js?v=4",
   "/js/shared/ai_assist_extras.js?v=5",
   "/js/shared/share_card.js?v=3",
   "/js/shared/composer_extras.js?v=1",
@@ -20,28 +20,28 @@ const ASSETS = [
   "/js/shared/drafts_sync.js?v=6",
   "/js/e2ee.js?v=11",
   "/js/error_diagnostics.js?v=9",
-  "/js/core.js?v=57",
-  "/js/nav.js?v=79",
+  "/js/core.js?v=61",
+  "/js/nav.js?v=81",
   "/js/wechat_archive.js?v=3",
-  "/js/chat.js?v=75",
-  "/js/actions.js?v=64",
+  "/js/chat.js?v=76",
+  "/js/actions.js?v=65",
   "/js/media.js?v=54",
-  "/js/cockpit.js?v=55",
+  "/js/cockpit.js?v=58",
   "/js/scan.js?v=3",
-  "/js/msgmenu.js?v=12",
+  "/js/msgmenu.js?v=13",
   "/js/slash.js?v=10",
   "/js/workflows.js?v=4",
-  "/js/changes.js?v=3",
-  "/js/git.js?v=13",
+  "/js/changes.js?v=4",
+  "/js/git.js?v=14",
   "/js/models.js?v=8",
   "/js/subagents.js?v=8",
   "/js/swarm.js?v=10",
   "/js/egg.js?v=2",
-  "/js/phase3.js?v=29",
-  "/js/v233.js?v=25",
-  "/js/phase4.js?v=9",
-  "/js/push_channels.js?v=2",
-  "/js/init.js?v=84",
+  "/js/phase3.js?v=30",
+  "/js/v233.js?v=27",
+  "/js/phase4.js?v=10",
+  "/js/push_channels.js?v=4",
+  "/js/init.js?v=88",
   "/favicon.ico?v=4",
   "/icons/favicon-32.png?v=4",
   "/icons/apple-touch-icon.png?v=4",
@@ -225,8 +225,7 @@ function shouldBridgeRelayE2EEPath(pathname, method, request) {
     pathname.startsWith("/static/artifacts/") ||
     pathname.startsWith("/api/v1/files/raw") ||
     pathname.startsWith("/api/v1/files/zip-entry") ||
-    pathname.startsWith("/api/v1/attachments/") ||
-    pathname.startsWith("/gateway/artifact-raw")
+    pathname.startsWith("/api/v1/attachments/")
   );
 }
 

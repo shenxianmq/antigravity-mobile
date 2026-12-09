@@ -78,7 +78,8 @@ public enum MarkdownParser {
             }
             
             // HTML <style>...</style> Block
-            if trimmed.lowercased().hasPrefix("<style") {
+            if Self.isStyleTagStart(trimmed) {
+                let startIndex = i
                 var styleLines: [String] = []
                 var endFound = false
                 while i < lines.count {
@@ -97,6 +98,7 @@ public enum MarkdownParser {
                     blockIdx += 1
                     continue
                 }
+                i = startIndex
             }
             
             // Fenced code block or Carousel
@@ -234,6 +236,7 @@ public enum MarkdownParser {
             let isOuterPipeTable = trimmed.hasPrefix("|") && trimmed.hasSuffix("|") && trimmed.contains("|")
             let isPipeLessTable = !isOuterPipeTable && trimmed.contains("|") && (i + 1 < lines.count) && isTableSeparatorLine(lines[i + 1])
             if isOuterPipeTable || isPipeLessTable {
+                let startIndex = i
                 var tableLines: [String] = []
                 while i < lines.count {
                     let tLine = lines[i].trimmingCharacters(in: .whitespaces)
@@ -297,6 +300,7 @@ public enum MarkdownParser {
                     blockIdx += 1
                     continue
                 }
+                i = startIndex
             }
             
             // Bullet or list (- , * , + , • )
@@ -985,6 +989,16 @@ public enum MarkdownParser {
     
     private static func isBulletListItem(_ trimmed: String) -> Bool {
         trimmed.hasPrefix("- ") || trimmed.hasPrefix("* ") || trimmed.hasPrefix("+ ") || trimmed.hasPrefix("• ")
+    }
+
+    /// Returns `true` only when `trimmed` opens an HTML `<style>` block (`<style>`, `<style ...>`,
+    /// or bare `<style` at EOL), excluding prefix lookalikes such as `<styled-components>`,
+    /// `<stylesheet>`, or self-closing `<style/>`.
+    static func isStyleTagStart(_ trimmed: String) -> Bool {
+        let lower = trimmed.lowercased()
+        guard lower.hasPrefix("<style") else { return false }
+        guard let next = lower.dropFirst(6).first else { return true }
+        return next == ">" || next.isWhitespace
     }
     
     private static func isTableSeparatorLine(_ rawLine: String) -> Bool {

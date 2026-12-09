@@ -3052,6 +3052,8 @@
     "暂未配置外部推送渠道": "Aucun canal push externe configuré",
     "支持 Bark、飞书、钉钉、Telegram 与通用 Webhook，配置以 0600 权限保存于本机网关": "Prend en charge Bark, Feishu / Lark, DingTalk, Telegram et Webhook générique ; configuration enregistrée sur le Gateway local avec droits 0600",
     "凭据以 0600 权限保存在本机网关，界面仅展示脱敏摘要；编辑时留空密钥字段将自动保留原凭据。": "Les identifiants sont enregistrés sur le Gateway local avec les droits 0600 et affichés masqués ici ; laissez les champs de clé vides lors de la modification pour conserver les valeurs existantes.",
+    "外部渠道启用时关闭 App 通知": "Couper les push de l'app si un canal externe est actif",
+    "有匹配当前事件的已启用外部渠道时暂停 APNs / FCM 推送，避免重复提醒；外部渠道关闭或未订阅该事件时自动恢复": "Met en pause les notifications APNs / FCM lorsqu'un canal externe activé correspond à l'événement afin d'éviter les doublons. Reprend automatiquement si les canaux externes sont désactivés ou non abonnés.",
     "飞书": "Feishu / Lark",
     "钉钉": "DingTalk",
     "通用 Webhook": "Webhook générique",
@@ -3112,7 +3114,47 @@
     "已撤回并重发": "Annulé et renvoyé",
     "已撤回但重发失败，新内容已保留在输入框": "Annulé, mais le renvoi a échoué ; le texte modifié a été conservé dans le champ de saisie",
     "点击切换显示币种": "Cliquer pour changer la devise d'affichage",
-    "跟随语言": "Selon la langue"
+    "跟随语言": "Selon la langue",
+    "测试版 (Beta)": "Bêta (Beta)",
+    "正式版": "Stable",
+    "当前网关版本较旧，不支持远程自更新接口 (HTTP 404)": "La version actuelle de la passerelle est ancienne et ne prend pas en charge l'API de mise à jour à distance (HTTP 404)",
+    "请帮我排查并升级本机的 Multigravity (mgy) 网关。": "Aide-moi à diagnostiquer et mettre à jour la passerelle locale Multigravity (mgy).",
+    "当前环境": "Environnement actuel",
+    "目标通道与版本": "Canal et version cibles",
+    "目标通道": "Canal cible",
+    "宿主机环境": "Environnement hôte",
+    "错误或限制": "Erreur ou limitation",
+    "建议升级命令": "Commande de mise à jour suggérée",
+    "执行要求": "Consignes d'exécution",
+    "先检查 mgy 当前安装路径与运行托管方式（mgy service status、launchd / systemd / Windows 服务 / tmux 或前台终端），并定位上述报错或无法一键更新的原因。": "Vérifie d'abord le chemin d'installation et le mode d'exécution de mgy (`mgy service status`, launchd / systemd / service Windows / tmux / terminal) puis identifie la cause de l'erreur ci-dessus.",
+    "执行合适的升级命令升级 mgy；若需要管理员/sudo 密码或交互确认，请先暂停并告知我，不要卡死在终端提示。": "Exécute la commande de mise à jour adaptée pour mgy ; si un mot de passe admin/sudo ou une confirmation interactive est nécessaire, arrête-toi et préviens-moi sans rester bloqué.",
+    "升级完成后，请以原本的托管方式通过异步延迟 1-2 秒的方式重启 mgy（切勿直接杀掉进程后不拉起），重启期间手机会短暂断连数秒后自动重连。": "Après la mise à jour, redémarre mgy avec le même mode de gestion via une commande détachée différée de 1 à 2 s (ne tue jamais le processus sans le relancer). Le mobile se reconnectera automatiquement en quelques secondes.",
+    "若升级失败或新版本启动异常，请先排查根因；必要时协助回滚至原版本": "Si la mise à jour échoue ou que la nouvelle version démarre mal, identifie d'abord la cause et aide à revenir à la version précédente si nécessaire",
+    "已复制升级排查指令": "Instruction de mise à jour copiée",
+    "更新通道": "Canal de mise à jour",
+    "升级并重启 mgy 网关 (Beta)": "Mettre à jour et redémarrer mgy (Beta)",
+    "转发给 Agent 协助升级/排查": "Demander à l'Agent de mettre à jour / diagnostiquer",
+    "复制升级命令": "Copier la commande de mise à jour",
+    "已复制升级命令": "Commande de mise à jour copiée",
+    "外观与界面": "Apparence et interface",
+    "调整外观模式、字号缩放与语言，并按首页列表、对话界面与输入交互分别自定义体验。": "Ajustez l'apparence, la taille de police et la langue, et personnalisez séparément Liste d'accueil, Vue de chat et Saisie et interaction.",
+    "输入与交互": "Saisie et interaction",
+    "列表展示": "Affichage de la liste",
+    "以可折叠工作区文件夹组织会话列表": "Organise les conversations dans des dossiers de workspace repliables",
+    "顶部与配额": "En-tête et quota",
+    "消息与顶栏": "Messages et barre supérieure",
+    "模型余量": "Quota des modèles",
+    "输入栏": "Barre de saisie",
+    "发送与停止": "Envoi et arrêt",
+    "前往 Antigravity 桌面端设置检查或重新填写个人密钥": "Vérifiez ou ressaisissez votre clé personnelle dans les réglages d'Antigravity sur ordinateur",
+    "当前会话历史累计已达模型物理窗口上限，无法继续接收新的上下文。建议立即压缩或新开对话。": "L'historique de la conversation a atteint la limite de contexte du modèle et ne peut plus accepter de nouveau contexte. Compressez maintenant ou démarrez un nouveau chat.",
+    "首页界面": "Vue d'accueil",
+    "标题与配额": "Titre et quota",
+    "列表分组": "Regrouper la liste",
+    "状态筛选": "Filtre d'état",
+    "分支标签": "Badge de branche",
+    "在首页会话卡片上显示当前所属分支（如 main）": "Afficher le badge de branche Git (ex. main) sur les cartes de chat",
+    "调整外观模式、字号缩放与语言，并按首页界面、对话界面与输入交互分别自定义体验。": "Ajustez l'apparence, la taille de police et la langue, et personnalisez séparément Vue d'accueil, Vue de chat et Saisie et interaction."
   },
   "rules": [
     [
@@ -3958,6 +4000,22 @@
     [
       "^直接下载原文件\\s*\\((\\d+)\\s*MB\\)$",
       "Télécharger le fichier d'origine ($1 Mo)"
+    ],
+    [
+      "^分叉自「(.+)」第\\s*(\\d+)\\s*轮$",
+      "Bifurqué depuis \"$1\" · Tour $2"
+    ],
+    [
+      "^分叉自「(.+)」$",
+      "Bifurqué depuis \"$1\""
+    ],
+    [
+      "^分叉自主会话第\\s*(\\d+)\\s*轮$",
+      "Bifurqué depuis le chat principal · Tour $1"
+    ],
+    [
+      "^为「(.+)」设置备注$",
+      "Définir un alias pour \"$1\""
     ]
   ]
 }

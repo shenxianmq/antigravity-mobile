@@ -235,6 +235,30 @@ func TestGetUpstreamLaunchConfig(t *testing.T) {
 	}
 }
 
+func TestGetDualUpstream(t *testing.T) {
+	t.Setenv("MGY_DUAL_UPSTREAM", "")
+	t.Setenv("MULTIGRAVITY_DUAL_UPSTREAM", "")
+
+	if GetDualUpstream() {
+		t.Fatalf("expected default GetDualUpstream() = false")
+	}
+
+	t.Setenv("MULTIGRAVITY_DUAL_UPSTREAM", "1")
+	if !GetDualUpstream() {
+		t.Fatalf("expected MULTIGRAVITY_DUAL_UPSTREAM=1 to enable dual upstream")
+	}
+
+	t.Setenv("MGY_DUAL_UPSTREAM", "0")
+	if GetDualUpstream() {
+		t.Fatalf("expected MGY_DUAL_UPSTREAM=0 to take precedence over MULTIGRAVITY_DUAL_UPSTREAM")
+	}
+
+	t.Setenv("MGY_DUAL_UPSTREAM", "true")
+	if !GetDualUpstream() {
+		t.Fatalf("expected MGY_DUAL_UPSTREAM=true to enable dual upstream")
+	}
+}
+
 func TestLoadDotEnv_SecurityPrecedenceAndChmodBoundary(t *testing.T) {
 	root := t.TempDir()
 	dataDir := filepath.Join(root, "data")
@@ -439,5 +463,50 @@ func TestPushChannelsConfigAndEnvChannels(t *testing.T) {
 	wh := byType["webhook"]
 	if wh.Secret != "wh-sec" || wh.WebBaseURL != "https://web.example.com" {
 		t.Fatalf("unexpected webhook env config: %+v", wh)
+	}
+}
+
+func TestPushRelayFallbackAndFCMDefaults(t *testing.T) {
+	for _, k := range []string{
+		"APNS_RELAY_URL", "PUSH_RELAY_URL", "APNS_RELAY_FALLBACK_URL", "PUSH_RELAY_FALLBACK_URL",
+		"APNS_RELAY_AUTH_TOKEN", "FCM_RELAY_URL", "FCM_RELAY_FALLBACK_URL", "FCM_RELAY_AUTH_TOKEN",
+		"FCM_ENABLE", "FCM_ENABLED", "FCM_SERVER_KEY", "FCM_DEVICE_TOKEN", "FCM_ENDPOINT",
+	} {
+		t.Setenv(k, "")
+	}
+
+	// 1. Official default primary gets automatic push-cf fallback for both APNs & FCM.
+	cfg := GetNotificationConfig()
+	if cfg.APNSRelayURL != DefaultAPNSRelayURL || cfg.APNSRelayFallbackURL != DefaultPushRelayFallbackURL {
+		t.Fatalf("unexpected default APNs relay config: primary=%q fallback=%q", cfg.APNSRelayURL, cfg.APNSRelayFallbackURL)
+	}
+	if cfg.FCMRelayURL != DefaultAPNSRelayURL || cfg.FCMRelayFallbackURL != DefaultPushRelayFallbackURL {
+		t.Fatalf("unexpected default FCM relay config: primary=%q fallback=%q", cfg.FCMRelayURL, cfg.FCMRelayFallbackURL)
+	}
+	if cfg.FCMEndpoint != "" || cfg.FCMDisabled {
+		t.Fatalf("expected empty legacy FCMEndpoint and FCMDisabled=false by default, got endpoint=%q disabled=%v", cfg.FCMEndpoint, cfg.FCMDisabled)
+	}
+
+	// 2. Custom self-hosted primary MUST NOT leak traffic to official Cloudflare fallback.
+	t.Setenv("APNS_RELAY_URL", "https://my-private-push.example.com/")
+	t.Setenv("APNS_RELAY_AUTH_TOKEN", "priv-tok")
+	cfgCustom := GetNotificationConfig()
+	if cfgCustom.APNSRelayURL != "https://my-private-push.example.com" || cfgCustom.APNSRelayFallbackURL != "" {
+		t.Fatalf("custom primary must disable default fallback: primary=%q fallback=%q", cfgCustom.APNSRelayURL, cfgCustom.APNSRelayFallbackURL)
+	}
+	if cfgCustom.FCMRelayURL != "https://my-private-push.example.com" || cfgCustom.FCMRelayFallbackURL != "" || cfgCustom.FCMRelayAuthToken != "priv-tok" {
+		t.Fatalf("FCM should inherit custom relay + auth without fallback: %+v", cfgCustom)
+	}
+
+	// 3. Explicit PUSH_RELAY_FALLBACK_URL=off disables fallback even on official primary; FCM_ENABLED=0 marks FCMDisabled.
+	t.Setenv("APNS_RELAY_URL", "https://push.jiuge.space")
+	t.Setenv("PUSH_RELAY_FALLBACK_URL", "off")
+	t.Setenv("FCM_ENABLED", "0")
+	cfgOff := GetNotificationConfig()
+	if cfgOff.APNSRelayFallbackURL != "" || cfgOff.FCMRelayFallbackURL != "" {
+		t.Fatalf("expected fallback disabled when PUSH_RELAY_FALLBACK_URL=off, got apns=%q fcm=%q", cfgOff.APNSRelayFallbackURL, cfgOff.FCMRelayFallbackURL)
+	}
+	if !cfgOff.FCMDisabled || cfgOff.FCMEnabled {
+		t.Fatalf("expected FCMDisabled=true when FCM_ENABLED=0, got %+v", cfgOff)
 	}
 }

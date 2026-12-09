@@ -213,8 +213,36 @@ func TestPushChannelsRESTAPI_CRUD_Test_SSRF_And_LANRejection(t *testing.T) {
 		t.Fatalf("expected 2 live test deliveries, got %d", atomic.LoadInt32(&testHits))
 	}
 
-	// 9. Env channel: visible in GET, 403 on PUT/DELETE and draft /test override, 200 on /{id}/test
+	// 9. Env channel: visible in GET, toggle-only PUT succeeds, config PUT/DELETE/draft /test return 403, /{id}/test returns 200
 	t.Setenv("WEBHOOK_URL", receiver.URL+"/env-hook")
+	envMutateRR := doReq(http.MethodPut, "/api/v1/push/channels/env-webhook", map[string]any{
+		"name":    "Renamed Env",
+		"enabled": false,
+	}, pairedToken, "")
+	if envMutateRR.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 mutating env channel config, got %d %s", envMutateRR.Code, envMutateRR.Body.String())
+	}
+	envToggleOffRR := doReq(http.MethodPut, "/api/v1/push/channels/env-webhook", map[string]any{
+		"enabled": false,
+	}, pairedToken, "")
+	if envToggleOffRR.Code != http.StatusOK || !strings.Contains(envToggleOffRR.Body.String(), `"enabled":false`) {
+		t.Fatalf("expected 200 toggling env channel off, got %d %s", envToggleOffRR.Code, envToggleOffRR.Body.String())
+	}
+	envListAfterOff := doReq(http.MethodGet, "/api/v1/push/channels", nil, pairedToken, "")
+	if envListAfterOff.Code != http.StatusOK || !strings.Contains(envListAfterOff.Body.String(), `"id":"env-webhook"`) || !strings.Contains(envListAfterOff.Body.String(), `"enabled":false`) {
+		t.Fatalf("expected GET channels to reflect disabled env-webhook, got %d %s", envListAfterOff.Code, envListAfterOff.Body.String())
+	}
+	// Connectivity test still works even while disabled
+	envTestRR := doReq(http.MethodPost, "/api/v1/push/channels/env-webhook/test", nil, pairedToken, "")
+	if envTestRR.Code != http.StatusOK {
+		t.Fatalf("expected 200 testing disabled env channel, got %d %s", envTestRR.Code, envTestRR.Body.String())
+	}
+	envToggleOnRR := doReq(http.MethodPut, "/api/v1/push/channels/env-webhook", map[string]any{
+		"enabled": true,
+	}, pairedToken, "")
+	if envToggleOnRR.Code != http.StatusOK || !strings.Contains(envToggleOnRR.Body.String(), `"enabled":true`) {
+		t.Fatalf("expected 200 toggling env channel back on, got %d %s", envToggleOnRR.Code, envToggleOnRR.Body.String())
+	}
 	envDelRR := doReq(http.MethodDelete, "/api/v1/push/channels/env-webhook", nil, pairedToken, "")
 	if envDelRR.Code != http.StatusForbidden {
 		t.Fatalf("expected 403 deleting env channel, got %d %s", envDelRR.Code, envDelRR.Body.String())
@@ -227,14 +255,32 @@ func TestPushChannelsRESTAPI_CRUD_Test_SSRF_And_LANRejection(t *testing.T) {
 	if envDraftRR.Code != http.StatusForbidden {
 		t.Fatalf("expected 403 overriding env channel via /test draft, got %d %s", envDraftRR.Code, envDraftRR.Body.String())
 	}
-	envTestRR := doReq(http.MethodPost, "/api/v1/push/channels/env-webhook/test", nil, pairedToken, "")
-	if envTestRR.Code != http.StatusOK {
-		t.Fatalf("expected 200 testing env channel, got %d %s", envTestRR.Code, envTestRR.Body.String())
-	}
 
 	// 10. DELETE stored channel succeeds
 	delRR := doReq(http.MethodDelete, "/api/v1/push/channels/"+chID, nil, pairedToken, "")
 	if delRR.Code != http.StatusOK || !strings.Contains(delRR.Body.String(), chID) {
 		t.Fatalf("DELETE channel failed: %d %s", delRR.Code, delRR.Body.String())
+	}
+
+	// 11. GET/POST /api/v1/push/preferences exposes and updates mute_app_push_when_external_active
+	prefsGet := doReq(http.MethodGet, "/api/v1/push/preferences", nil, pairedToken, "")
+	if prefsGet.Code != http.StatusOK || !strings.Contains(prefsGet.Body.String(), `"mute_app_push_when_external_active":false`) {
+		t.Fatalf("expected mute_app_push_when_external_active=false in GET preferences, got %d %s", prefsGet.Code, prefsGet.Body.String())
+	}
+	prefsLanPost := doReq(http.MethodPost, "/api/v1/push/preferences", map[string]any{
+		"mute_app_push_when_external_active": true,
+	}, "", "192.168.1.99:40000")
+	if prefsLanPost.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for lan-* on POST /api/v1/push/preferences, got %d %s", prefsLanPost.Code, prefsLanPost.Body.String())
+	}
+	prefsPost := doReq(http.MethodPost, "/api/v1/push/preferences", map[string]any{
+		"mute_app_push_when_external_active": true,
+	}, pairedToken, "")
+	if prefsPost.Code != http.StatusOK || !strings.Contains(prefsPost.Body.String(), `"mute_app_push_when_external_active":true`) {
+		t.Fatalf("expected mute_app_push_when_external_active=true after POST, got %d %s", prefsPost.Code, prefsPost.Body.String())
+	}
+	prefsGetAfter := doReq(http.MethodGet, "/api/v1/push/preferences", nil, pairedToken, "")
+	if prefsGetAfter.Code != http.StatusOK || !strings.Contains(prefsGetAfter.Body.String(), `"mute_app_push_when_external_active":true`) {
+		t.Fatalf("expected mute_app_push_when_external_active=true on subsequent GET, got %d %s", prefsGetAfter.Code, prefsGetAfter.Body.String())
 	}
 }

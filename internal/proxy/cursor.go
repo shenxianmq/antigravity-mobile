@@ -261,7 +261,7 @@ func parseAnnotationFile(path string) (string, time.Time) {
 	title := ""
 	m := titleRegex.FindSubmatch(b)
 	if len(m) > 1 {
-		title = strings.TrimSpace(string(m[1]))
+		title = strings.TrimSpace(unquotePbtxtString(string(m[1])))
 	}
 
 	var viewTime time.Time
@@ -445,7 +445,7 @@ func (p *Proxy) startDesktopFocusWatcherWithInterval(ctx context.Context, interv
 		if activeID, _ := p.ActiveStream(); activeID != "" {
 			return
 		}
-		annDir := resolveAntigravitySubPath("annotations")
+		annDir := p.resolveAntigravitySubPath("annotations")
 		if annDir == "" {
 			return
 		}

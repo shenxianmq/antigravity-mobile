@@ -3052,6 +3052,8 @@
     "暂未配置外部推送渠道": "No external push channels configured",
     "支持 Bark、飞书、钉钉、Telegram 与通用 Webhook，配置以 0600 权限保存于本机网关": "Supports Bark, Feishu / Lark, DingTalk, Telegram, and generic Webhook. Configs are saved on your local gateway with 0600 permissions.",
     "凭据以 0600 权限保存在本机网关，界面仅展示脱敏摘要；编辑时留空密钥字段将自动保留原凭据。": "Credentials are stored on your local gateway with 0600 permissions and shown masked here. Leave secret fields blank when editing to keep existing values.",
+    "外部渠道启用时关闭 App 通知": "Mute App Push When External Active",
+    "有匹配当前事件的已启用外部渠道时暂停 APNs / FCM 推送，避免重复提醒；外部渠道关闭或未订阅该事件时自动恢复": "Pause APNs / FCM push notifications when an enabled external channel matches the event to avoid duplicates. Automatically resumes if external channels are off or unsubscribed.",
     "飞书": "Feishu / Lark",
     "钉钉": "DingTalk",
     "通用 Webhook": "Generic Webhook",
@@ -3112,7 +3114,47 @@
     "已撤回并重发": "Reverted and resent",
     "已撤回但重发失败，新内容已保留在输入框": "Reverted, but resend failed; your edited text was kept in the input box",
     "点击切换显示币种": "Click to switch display currency",
-    "跟随语言": "Auto (by language)"
+    "跟随语言": "Auto (by language)",
+    "测试版 (Beta)": "Beta",
+    "正式版": "Stable",
+    "当前网关版本较旧，不支持远程自更新接口 (HTTP 404)": "Current gateway version is older and does not support remote self-update API (HTTP 404)",
+    "请帮我排查并升级本机的 Multigravity (mgy) 网关。": "Please help me troubleshoot and upgrade the local Multigravity (mgy) gateway.",
+    "当前环境": "Current Environment",
+    "目标通道与版本": "Target Channel & Version",
+    "目标通道": "Target Channel",
+    "宿主机环境": "Host OS / Arch",
+    "错误或限制": "Error / Limitation",
+    "建议升级命令": "Suggested Upgrade Command",
+    "执行要求": "Instructions",
+    "先检查 mgy 当前安装路径与运行托管方式（mgy service status、launchd / systemd / Windows 服务 / tmux 或前台终端），并定位上述报错或无法一键更新的原因。": "First inspect how mgy is installed and managed (`mgy service status`, launchd / systemd / Windows Service / tmux / foreground terminal), and diagnose the error or limitation above.",
+    "执行合适的升级命令升级 mgy；若需要管理员/sudo 密码或交互确认，请先暂停并告知我，不要卡死在终端提示。": "Run the appropriate upgrade command for mgy. If admin/sudo password or interactive confirmation is required, pause and tell me instead of hanging at a prompt.",
+    "升级完成后，请以原本的托管方式通过异步延迟 1-2 秒的方式重启 mgy（切勿直接杀掉进程后不拉起），重启期间手机会短暂断连数秒后自动重连。": "After upgrading, restart mgy using the same management method via an asynchronous 1–2s delayed detached command (never kill mgy without restarting it). Mobile will reconnect automatically after a brief disconnect.",
+    "若升级失败或新版本启动异常，请先排查根因；必要时协助回滚至原版本": "If the upgrade fails or the new version does not start cleanly, diagnose the root cause first and help roll back to the previous version if needed",
+    "已复制升级排查指令": "Upgrade prompt copied",
+    "更新通道": "Update Channel",
+    "升级并重启 mgy 网关 (Beta)": "Update & Restart mgy Gateway (Beta)",
+    "转发给 Agent 协助升级/排查": "Ask Agent to Upgrade / Troubleshoot",
+    "复制升级命令": "Copy Upgrade Command",
+    "已复制升级命令": "Upgrade command copied",
+    "外观与界面": "Appearance & Interface",
+    "调整外观模式、字号缩放与语言，并按首页列表、对话界面与输入交互分别自定义体验。": "Adjust appearance, font size, and language, and customize Home List, Chat View, and Input & Interaction separately.",
+    "输入与交互": "Input & Interaction",
+    "列表展示": "List Display",
+    "以可折叠工作区文件夹组织会话列表": "Organize conversations into collapsible workspace folders",
+    "顶部与配额": "Header & Quota",
+    "消息与顶栏": "Messages & Top Bar",
+    "模型余量": "Model Quota",
+    "输入栏": "Input Bar",
+    "发送与停止": "Send & Stop",
+    "前往 Antigravity 桌面端设置检查或重新填写个人密钥": "Check or re-enter your personal key in Antigravity desktop settings",
+    "当前会话历史累计已达模型物理窗口上限，无法继续接收新的上下文。建议立即压缩或新开对话。": "Conversation history has reached the model's context window limit and can no longer accept new context. Compact now or start a new chat.",
+    "首页界面": "Home View",
+    "标题与配额": "Title & Quota",
+    "列表分组": "List Grouping",
+    "状态筛选": "Status Filter",
+    "分支标签": "Branch Badge",
+    "在首页会话卡片上显示当前所属分支（如 main）": "Show the current Git branch badge (e.g. main) on home conversation cards",
+    "调整外观模式、字号缩放与语言，并按首页界面、对话界面与输入交互分别自定义体验。": "Adjust appearance, font size, and language, and customize Home View, Chat View, and Input & Interaction separately."
   },
   "rules": [
     [
@@ -3958,6 +4000,22 @@
     [
       "^直接下载原文件\\s*\\((\\d+)\\s*MB\\)$",
       "Download original file ($1 MB)"
+    ],
+    [
+      "^分叉自「(.+)」第\\s*(\\d+)\\s*轮$",
+      "Forked from \"$1\" · Turn $2"
+    ],
+    [
+      "^分叉自「(.+)」$",
+      "Forked from \"$1\""
+    ],
+    [
+      "^分叉自主会话第\\s*(\\d+)\\s*轮$",
+      "Forked from main session · Turn $1"
+    ],
+    [
+      "^为「(.+)」设置备注$",
+      "Set Alias for \"$1\""
     ]
   ]
 }

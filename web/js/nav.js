@@ -117,9 +117,17 @@ function renderRoute() {
   const isSplitDesktop = window.innerWidth >= 900;
 
   // Determine target scope before flushing so we only flush on actual scope leave/switch
+  const decodeHashCascadeId = (rawHash) => {
+    const raw = rawHash.slice(3);
+    try {
+      return decodeURIComponent(raw);
+    } catch (_) {
+      return raw;
+    }
+  };
   let incomingScopeKey = "";
   if (hash.startsWith("#c=")) {
-    const cid = hash.slice(3);
+    const cid = decodeHashCascadeId(hash);
     incomingScopeKey = window.MgyDraftsSync ? window.MgyDraftsSync.scopeForConversation(cid) : (cid ? `conv:${cid}` : "");
   } else if (isDraftHash(hash)) {
     let parsedScope = "";
@@ -139,7 +147,7 @@ function renderRoute() {
   // Persist & immediately flush current composer draft (text + attachments), capture reading bookmark & flush deferred steps cache before leaving the scope
   const previousCascadeId = activeCascadeId;
   const chatInput = document.getElementById("chat-input");
-  const leavingCascade = activeCascadeId && (!hash.startsWith("#c=") || hash.slice(3) !== activeCascadeId);
+  const leavingCascade = activeCascadeId && (!hash.startsWith("#c=") || decodeHashCascadeId(hash) !== activeCascadeId);
   if (leavingCascade && typeof saveCurrentChatScrollBookmark === "function") {
     saveCurrentChatScrollBookmark(activeCascadeId);
   }
@@ -158,7 +166,7 @@ function renderRoute() {
   }
 
   if (hash.startsWith("#c=")) {
-    const newCascadeId = hash.slice(3);
+    const newCascadeId = decodeHashCascadeId(hash);
     const targetScopeKey = incomingScopeKey || `conv:${newCascadeId}`;
     const changed = activeCascadeId !== newCascadeId || lastRenderedScopeKey !== targetScopeKey;
     if (changed && typeof WebVoiceCallManager !== "undefined" && WebVoiceCallManager.isInCall) {
@@ -215,8 +223,9 @@ function renderRoute() {
       Phase3.onConversationChanged?.(newCascadeId, false);
     }
 
-    // Title resolution
-    const summary = currentTrajectories[activeCascadeId];
+    // Title resolution (fallback to archivedPageState when opened from Archived modal)
+    const summary = currentTrajectories[activeCascadeId]
+      || (Array.isArray(archivedPageState?.items) ? archivedPageState.items.find((x) => x && x.id === activeCascadeId) : null);
     const title = formatConversationTitle(summary?.annotations, summary?.summary, typeof t === "function" ? t("会话详情") : "会话详情");
     const wsUri = summary?.workspaceUris?.[0] || summary?.workspaces?.[0]?.workspaceFolderAbsoluteUri || "";
     const wsName = summary?.workspaceName || wsUri.split("/").filter(Boolean).pop() || "";
@@ -1377,6 +1386,7 @@ function setGroupByWorkspace(enabled, opts = {}) {
   } catch (_) {}
   const chk = document.getElementById("settings-group-by-workspace");
   if (chk) chk.checked = !!enabled;
+  window.syncSettingsSummaries?.();
   if (typeof currentTrajectories !== "undefined" && currentTrajectories) {
     renderConversationList(currentTrajectories, { forceReorder: true });
   }
@@ -2335,6 +2345,7 @@ async function loadConversations(quiet = false) {
     } else if (!quiet && listEl && listEl.querySelector(".err-diag-state, .loading-state")) {
       const _t = (s) => (typeof t === "function" ? t(s) : s);
       listEl.innerHTML = `<div class="loading-state"><div class="ios-spinner"></div><p>${escapeHtml(_t("重试中…"))}</p></div>`;
+      resetConversationListPatchState(listEl);
     }
     refreshGatewayCompat();
     try {
@@ -2400,6 +2411,7 @@ async function loadConversations(quiet = false) {
           </div>
         `;
       }
+      resetConversationListPatchState(listEl);
     }
   })();
 
@@ -2443,9 +2455,11 @@ function formatConvPrBadge(info) {
     const num = pr.number ? `#${Number(pr.number)}` : "PR";
     return `<span class="conv-pr-pill ${tone}" title="${escapeHtml(pr.title || "")}">${escapeHtml(num)} · ${escapeHtml(st)}</span>`;
   }
-  const br = String(info.currentBranch || "").trim();
-  if (br && br !== "HEAD") {
-    return `<span class="conv-branch-pill" title="${escapeHtml(br)}"><span class="conv-branch-icon" aria-hidden="true">⎇</span><span class="conv-branch-text">${escapeHtml(br)}</span></span>`;
+  if (window.WorkbenchPrefs?.branchBadge?.()) {
+    const br = String(info.currentBranch || "").trim();
+    if (br && br !== "HEAD") {
+      return `<span class="conv-branch-pill" title="${escapeHtml(br)}"><span class="conv-branch-icon" aria-hidden="true">⎇</span><span class="conv-branch-text">${escapeHtml(br)}</span></span>`;
+    }
   }
   return "";
 }
@@ -3171,6 +3185,7 @@ function buildConversationListSignature({
     String(totalDraftCount),
     window.WorkbenchPrefs?.folderCollapse?.() ? "1" : "0",
     window.WorkbenchPrefs?.filterOverflow?.() ? "1" : "0",
+    window.WorkbenchPrefs?.branchBadge?.() ? "1" : "0",
     window.WorkbenchPrefs?.isFloatingComposerEnabled?.() ? "1" : "0",
     Array.from(collapsedWsFolders).sort().join(","),
     Array.from(expandedBranchParentIds).sort().join(","),
@@ -3227,6 +3242,13 @@ function buildConversationListSignature({
     ].join("\x1f"));
   }
   return parts.join("\x1e");
+}
+
+function resetConversationListPatchState(listEl) {
+  if (!listEl) return;
+  listEl._lastListLayoutKey = null;
+  listEl._lastArchivedBanner = null;
+  listEl._lastArchivedFooter = null;
 }
 
 function renderConversationList(summaries, { forceReorder = false } = {}) {
@@ -3400,6 +3422,7 @@ function renderConversationList(summaries, { forceReorder = false } = {}) {
     if (showArchivedOnly && archivedPageState.loading) {
       lastListRenderSig = `arch-loading|${query}`;
       listEl.innerHTML = archivedBannerHtml + `<div class="loading-state"><div class="ios-spinner"></div><p>${escapeHtml(_tr("正在加载归档会话…"))}</p></div>`;
+      resetConversationListPatchState(listEl);
       attachConversationCardInteractions();
       return;
     }
@@ -3426,6 +3449,7 @@ function renderConversationList(summaries, { forceReorder = false } = {}) {
         <p>${showArchivedOnly ? "暂无已归档会话" : (showDraftsOnly ? "暂无草稿" : "暂无匹配会话")}</p>
       </div>
     ` + archivedFooterHtml;
+    resetConversationListPatchState(listEl);
     attachConversationCardInteractions();
     return;
   }
@@ -3590,61 +3614,70 @@ function renderConversationList(summaries, { forceReorder = false } = {}) {
     });
     layoutKey = layoutParts.join("||");
 
-    const canPatchInPlace = !forceReorder && layoutKey === listEl._lastListLayoutKey && listEl._lastArchivedBanner === archivedBannerHtml && listEl._lastArchivedFooter === archivedFooterHtml && listEl.childElementCount > 0;
+    const hasNonListState = Boolean(listEl.querySelector(".no-match-state, .loading-state, .err-diag-state"));
+    const canPatchInPlace = !forceReorder && layoutKey === listEl._lastListLayoutKey && !hasNonListState && listEl._lastArchivedBanner === archivedBannerHtml && listEl._lastArchivedFooter === archivedFooterHtml && listEl.childElementCount > 0;
     if (canPatchInPlace) {
       // Patch only changed conversation slots / roaming draft cards / folder counts in-place (zero list rebuild!).
       const existingSlots = new Map();
       listEl.querySelectorAll(".conv-draggable-slot[data-drag-conv-id]").forEach((el) => {
         existingSlots.set(el.getAttribute("data-drag-conv-id"), el);
       });
-      for (const spec of folderSpecs) {
-        if (!spec.collapsed) {
-          for (const g of spec.visibleGroups) {
-            const hasBranches = g.branches.length > 0;
-            const rootHtml = renderConversationCardHtml(g.root, {
-              isAttachedBranchChild: false,
-              isLastBranchChild: false,
-              hasAttachedBranches: hasBranches,
-            });
-            const autoExpandBranch = isSearching || activeStatusFilter !== "all";
-            const inner = hasBranches
-              ? `<div class="conv-branch-group">${rootHtml}${renderBranchDrawerHtml(g.root.id, g.branches, isBranchGroupExpanded(g.root.id, getBranchAggregateStatus(g.branches) === "action", autoExpandBranch), getBranchAggregateStatus(g.branches))}</div>`
-              : rootHtml;
-            const slotEl = existingSlots.get(g.root.id);
-            if (slotEl && slotEl._lastSlotInner !== inner) {
-              slotEl.innerHTML = inner;
-              slotEl._lastSlotInner = inner;
+      const expectedVisibleSlots = folderSpecs.reduce((n, spec) => n + (spec.collapsed ? 0 : spec.visibleGroups.length), 0);
+      const existingFolderCount = listEl.querySelectorAll(".conv-ws-folder").length;
+      const existingDraftCount = visibleRoamingDrafts.length > 0 ? listEl.querySelectorAll(".roaming-draft-card[data-draft-scope]").length : 0;
+      const domMatchesFolderLayout = existingFolderCount === folderSpecs.length
+        && existingSlots.size === expectedVisibleSlots
+        && existingDraftCount === visibleRoamingDrafts.length;
+      if (domMatchesFolderLayout) {
+        for (const spec of folderSpecs) {
+          if (!spec.collapsed) {
+            for (const g of spec.visibleGroups) {
+              const hasBranches = g.branches.length > 0;
+              const rootHtml = renderConversationCardHtml(g.root, {
+                isAttachedBranchChild: false,
+                isLastBranchChild: false,
+                hasAttachedBranches: hasBranches,
+              });
+              const autoExpandBranch = isSearching || activeStatusFilter !== "all";
+              const inner = hasBranches
+                ? `<div class="conv-branch-group">${rootHtml}${renderBranchDrawerHtml(g.root.id, g.branches, isBranchGroupExpanded(g.root.id, getBranchAggregateStatus(g.branches) === "action", autoExpandBranch), getBranchAggregateStatus(g.branches))}</div>`
+                : rootHtml;
+              const slotEl = existingSlots.get(g.root.id);
+              if (slotEl && slotEl._lastSlotInner !== inner) {
+                slotEl.innerHTML = inner;
+                slotEl._lastSlotInner = inner;
+              }
             }
           }
         }
-      }
-      if (visibleRoamingDrafts.length > 0) {
-        const draftElMap = new Map();
-        listEl.querySelectorAll(".roaming-draft-card[data-draft-scope]").forEach((el) => {
-          draftElMap.set(el.getAttribute("data-draft-scope"), el);
-        });
-        for (const d of visibleRoamingDrafts) {
-          const nextDraftHtml = renderRoamingDraftCardHtml(d);
-          const el = draftElMap.get(d.scopeKey);
-          if (el && el._lastDraftHtml !== nextDraftHtml) {
-            const tmp = document.createElement("div");
-            tmp.innerHTML = nextDraftHtml.trim();
-            const rep = tmp.firstElementChild;
-            if (rep) {
-              rep._lastDraftHtml = nextDraftHtml;
-              el.replaceWith(rep);
+        if (visibleRoamingDrafts.length > 0) {
+          const draftElMap = new Map();
+          listEl.querySelectorAll(".roaming-draft-card[data-draft-scope]").forEach((el) => {
+            draftElMap.set(el.getAttribute("data-draft-scope"), el);
+          });
+          for (const d of visibleRoamingDrafts) {
+            const nextDraftHtml = renderRoamingDraftCardHtml(d);
+            const el = draftElMap.get(d.scopeKey);
+            if (el && el._lastDraftHtml !== nextDraftHtml) {
+              const tmp = document.createElement("div");
+              tmp.innerHTML = nextDraftHtml.trim();
+              const rep = tmp.firstElementChild;
+              if (rep) {
+                rep._lastDraftHtml = nextDraftHtml;
+                el.replaceWith(rep);
+              }
             }
           }
         }
+        updateWsStickyCollapseBar();
+        updateListEdgeJumpButton();
+        scheduleWebActiveTasksPrefetch(summaries);
+        if (useFolders) lastReturnedCascadeId = "";
+        syncSplitSelectedCard(activeCascadeId, !activeCascadeId && activeDraftSession?.draftScopeKey ? activeDraftSession.draftScopeKey : "");
+        syncReturnedConversationCard(useFolders);
+        updateAppBadgeFromList(items);
+        return;
       }
-      updateWsStickyCollapseBar();
-      updateListEdgeJumpButton();
-      scheduleWebActiveTasksPrefetch(summaries);
-      if (useFolders) lastReturnedCascadeId = "";
-      syncSplitSelectedCard(activeCascadeId, !activeCascadeId && activeDraftSession?.draftScopeKey ? activeDraftSession.draftScopeKey : "");
-      syncReturnedConversationCard(useFolders);
-      updateAppBadgeFromList(items);
-      return;
     }
 
     bodyHtml = folderSpecs.map(({ f, collapsed, isPinned, orderedGroups, isOverflowExpanded, visibleGroups, hiddenCount }) => {
@@ -3698,55 +3731,60 @@ function renderConversationList(summaries, { forceReorder = false } = {}) {
   } else {
     const orderedFlat = applyManualGroupOrder(groups, "__flat__");
     layoutKey = `L|${archivedBannerHtml.length}|${archivedFooterHtml.length}|${draftIdsKey}|${orderedFlat.map((g) => g.root.id).join(",")}`;
-    const canPatchFlat = !forceReorder && layoutKey === listEl._lastListLayoutKey && listEl._lastArchivedBanner === archivedBannerHtml && listEl._lastArchivedFooter === archivedFooterHtml && listEl.childElementCount > 0;
+    const hasNonListStateFlat = Boolean(listEl.querySelector(".no-match-state, .loading-state, .err-diag-state"));
+    const canPatchFlat = !forceReorder && layoutKey === listEl._lastListLayoutKey && !hasNonListStateFlat && listEl._lastArchivedBanner === archivedBannerHtml && listEl._lastArchivedFooter === archivedFooterHtml && listEl.childElementCount > 0;
     if (canPatchFlat) {
       const existingSlots = new Map();
       listEl.querySelectorAll(".conv-draggable-slot[data-drag-conv-id]").forEach((el) => {
         existingSlots.set(el.getAttribute("data-drag-conv-id"), el);
       });
-      for (const g of orderedFlat) {
-        const hasBranches = g.branches.length > 0;
-        const rootHtml = renderConversationCardHtml(g.root, {
-          isAttachedBranchChild: false,
-          isLastBranchChild: false,
-          hasAttachedBranches: hasBranches,
-        });
-        const autoExpandBranch = isSearching || activeStatusFilter !== "all";
-        const inner = hasBranches
-          ? `<div class="conv-branch-group">${rootHtml}${renderBranchDrawerHtml(g.root.id, g.branches, isBranchGroupExpanded(g.root.id, getBranchAggregateStatus(g.branches) === "action", autoExpandBranch), getBranchAggregateStatus(g.branches))}</div>`
-          : rootHtml;
-        const slotEl = existingSlots.get(g.root.id);
-        if (slotEl && slotEl._lastSlotInner !== inner) {
-          slotEl.innerHTML = inner;
-          slotEl._lastSlotInner = inner;
+      const existingDraftCount = visibleRoamingDrafts.length > 0 ? listEl.querySelectorAll(".roaming-draft-card[data-draft-scope]").length : 0;
+      const domMatchesFlatLayout = existingSlots.size === orderedFlat.length && existingDraftCount === visibleRoamingDrafts.length;
+      if (domMatchesFlatLayout) {
+        for (const g of orderedFlat) {
+          const hasBranches = g.branches.length > 0;
+          const rootHtml = renderConversationCardHtml(g.root, {
+            isAttachedBranchChild: false,
+            isLastBranchChild: false,
+            hasAttachedBranches: hasBranches,
+          });
+          const autoExpandBranch = isSearching || activeStatusFilter !== "all";
+          const inner = hasBranches
+            ? `<div class="conv-branch-group">${rootHtml}${renderBranchDrawerHtml(g.root.id, g.branches, isBranchGroupExpanded(g.root.id, getBranchAggregateStatus(g.branches) === "action", autoExpandBranch), getBranchAggregateStatus(g.branches))}</div>`
+            : rootHtml;
+          const slotEl = existingSlots.get(g.root.id);
+          if (slotEl && slotEl._lastSlotInner !== inner) {
+            slotEl.innerHTML = inner;
+            slotEl._lastSlotInner = inner;
+          }
         }
-      }
-      if (visibleRoamingDrafts.length > 0) {
-        const draftElMap = new Map();
-        listEl.querySelectorAll(".roaming-draft-card[data-draft-scope]").forEach((el) => {
-          draftElMap.set(el.getAttribute("data-draft-scope"), el);
-        });
-        for (const d of visibleRoamingDrafts) {
-          const nextDraftHtml = renderRoamingDraftCardHtml(d);
-          const el = draftElMap.get(d.scopeKey);
-          if (el && el._lastDraftHtml !== nextDraftHtml) {
-            const tmp = document.createElement("div");
-            tmp.innerHTML = nextDraftHtml.trim();
-            const rep = tmp.firstElementChild;
-            if (rep) {
-              rep._lastDraftHtml = nextDraftHtml;
-              el.replaceWith(rep);
+        if (visibleRoamingDrafts.length > 0) {
+          const draftElMap = new Map();
+          listEl.querySelectorAll(".roaming-draft-card[data-draft-scope]").forEach((el) => {
+            draftElMap.set(el.getAttribute("data-draft-scope"), el);
+          });
+          for (const d of visibleRoamingDrafts) {
+            const nextDraftHtml = renderRoamingDraftCardHtml(d);
+            const el = draftElMap.get(d.scopeKey);
+            if (el && el._lastDraftHtml !== nextDraftHtml) {
+              const tmp = document.createElement("div");
+              tmp.innerHTML = nextDraftHtml.trim();
+              const rep = tmp.firstElementChild;
+              if (rep) {
+                rep._lastDraftHtml = nextDraftHtml;
+                el.replaceWith(rep);
+              }
             }
           }
         }
+        updateWsStickyCollapseBar();
+        updateListEdgeJumpButton();
+        scheduleWebActiveTasksPrefetch(summaries);
+        syncSplitSelectedCard(activeCascadeId, !activeCascadeId && activeDraftSession?.draftScopeKey ? activeDraftSession.draftScopeKey : "");
+        syncReturnedConversationCard(useFolders);
+        updateAppBadgeFromList(items);
+        return;
       }
-      updateWsStickyCollapseBar();
-      updateListEdgeJumpButton();
-      scheduleWebActiveTasksPrefetch(summaries);
-      syncSplitSelectedCard(activeCascadeId, !activeCascadeId && activeDraftSession?.draftScopeKey ? activeDraftSession.draftScopeKey : "");
-      syncReturnedConversationCard(useFolders);
-      updateAppBadgeFromList(items);
-      return;
     }
     slotInnerByKey = new Map();
     bodyHtml = orderedFlat.map((g) => {
@@ -4977,9 +5015,8 @@ function renderArchivedConversationsModalBody() {
     row.addEventListener("click", (ev) => {
       if (ev.target.closest("[data-arch-unarchive]")) return;
       const cid = row.getAttribute("data-arch-open");
-      const title = row.getAttribute("data-arch-title") || "";
       modal.classList.add("hidden");
-      if (cid) navigateTo(`#chat/${encodeURIComponent(cid)}`, title);
+      if (cid) navigateTo(`#c=${encodeURIComponent(cid)}`);
     });
   });
   listEl.querySelectorAll("[data-arch-unarchive]").forEach((btn) => {

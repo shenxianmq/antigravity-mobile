@@ -72,7 +72,7 @@ public struct RunningTasksCardView: View {
         self.onStop = onStop
         self.onSendToBackground = onSendToBackground
         self.onToggleExpand = onToggleExpand
-        _isCardExpanded = State(initialValue: !AppSettings.shared.shouldCollapseRunningTasks)
+        _isCardExpanded = State(initialValue: true)
     }
     
     public var body: some View {
@@ -98,7 +98,7 @@ public struct RunningTasksCardView: View {
                 
                 Spacer()
 
-                if isCardExpanded || !settings.shouldCollapseRunningTasks {
+                if isCardExpanded {
                     Button {
                         withAnimation(.easeInOut(duration: 0.2)) {
                             showTerminalPanel.toggle()
@@ -195,13 +195,8 @@ public struct RunningTasksCardView: View {
         .shadow(color: Color.black.opacity(0.12), radius: 10, x: 0, y: 4)
         .padding(.horizontal, 12)
         .padding(.bottom, 6)
-        .onChange(of: settings.shouldCollapseRunningTasks) { _, shouldCollapse in
-            withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
-                isCardExpanded = !shouldCollapse
-            }
-        }
         .onChange(of: cascadeId) { _, _ in
-            isCardExpanded = !settings.shouldCollapseRunningTasks
+            isCardExpanded = true
         }
         .task(id: "\(cascadeId)#\(items.compactMap(\.toolSummary).joined(separator: "|"))") {
             let assist = AIAssistManager.shared
@@ -444,6 +439,7 @@ private final class TerminalStreamSession {
     var errorText: String? = nil
 
     private var wsTask: GatewayWebSocketTask?
+    private var connectionGeneration: UInt64 = 0
 
     func refreshTerminals() async {
         guard let gwUrl = AppSettings.shared.gatewayURL else { return }
@@ -460,19 +456,22 @@ private final class TerminalStreamSession {
     func connect(terminalId: String) {
         disconnect()
         selectedTerminalId = terminalId
+        errorText = nil
         guard !terminalId.isEmpty, let gwUrl = AppSettings.shared.gatewayURL else { return }
         let q = terminalId.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? terminalId
         guard let req = APIClient.shared.authorizedWebSocketRequest(pathAndQuery: "gateway/terminal/stream?terminalId=\(q)", baseURL: gwUrl) else { return }
+        let gen = connectionGeneration
         let ws = GatewayWebSocketTask(request: req)
         wsTask = ws
         isConnected = true
         liveTitle = nil
         outputText = ""
         ws.resume()
-        receiveNext()
+        receiveNext(task: ws, generation: gen)
     }
 
     func disconnect() {
+        connectionGeneration &+= 1
         isConnected = false
         wsTask?.cancel()
         wsTask = nil
@@ -486,11 +485,11 @@ private final class TerminalStreamSession {
         }
     }
 
-    private func receiveNext() {
-        guard isConnected, let ws = wsTask else { return }
-        ws.receive { [weak self] result in
-            Task { @MainActor in
-                guard let self, self.isConnected else { return }
+    private func receiveNext(task ws: GatewayWebSocketTask, generation gen: UInt64) {
+        guard isConnected, wsTask === ws, connectionGeneration == gen else { return }
+        ws.receive { [weak self, weak ws] result in
+            Task { @MainActor [weak self, weak ws] in
+                guard let self, let ws, self.isConnected, self.wsTask === ws, self.connectionGeneration == gen else { return }
                 switch result {
                 case .success(let msg):
                     if case .string(let str) = msg {
@@ -498,7 +497,7 @@ private final class TerminalStreamSession {
                     } else if case .data(let data) = msg, let str = String(data: data, encoding: .utf8) {
                         self.appendOutput(str)
                     }
-                    self.receiveNext()
+                    self.receiveNext(task: ws, generation: gen)
                 case .failure(let err):
                     self.errorText = err.localizedDescription
                     self.isConnected = false

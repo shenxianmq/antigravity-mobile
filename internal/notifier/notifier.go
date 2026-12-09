@@ -171,7 +171,7 @@ func NewNotifier(cfg config.NotificationConfig) *Notifier {
 		desktopPresence:  NewDesktopPresenceDetector(),
 		cacheMissAuditor: NewCacheMissShadowAuditor("", ""),
 	}
-	if cfg.FCMEnabled || (cfg.FCMServerKey != "" && cfg.FCMDeviceToken != "") {
+	if !cfg.FCMDisabled && (cfg.FCMEnabled || (cfg.FCMServerKey != "" && cfg.FCMDeviceToken != "")) {
 		n.senders = append(n.senders, NewFCMClient(cfg))
 	}
 	return n
@@ -269,6 +269,35 @@ func (n *Notifier) shouldSuppressLiveActivityStart(cascadeID string, hasPendingA
 		return dec.suppressed, dec.idle, dec.thresholdS
 	}
 	return n.shouldSuppressDesktopPush(false, false)
+}
+
+// evaluateLiveActivityDesktopRoutine reports whether routine (priority=5) Live Activity progress
+// pushes should be paused (when DesktopActiveMute is enabled and desktop is active) or relaxed to
+// the slow cadence (when Antigravity Desktop itself is actively in the foreground).
+func (n *Notifier) evaluateLiveActivityDesktopRoutine() (muted bool, antigravityForeground bool, idle time.Duration, thresholdSec int) {
+	if n == nil {
+		return false, false, 0, 0
+	}
+	prefs := n.AlertPreferences()
+	thresholdSec = clampDesktopIdleSeconds(prefs.DesktopIdleSeconds)
+	n.mu.RLock()
+	detector := n.desktopPresence
+	n.mu.RUnlock()
+	if detector == nil {
+		return false, false, 0, thresholdSec
+	}
+	snap := detector.Snapshot()
+	if !snap.Supported || snap.ScreenLocked {
+		return false, false, snap.IdleDuration, thresholdSec
+	}
+	active := snap.IdleDuration < time.Duration(thresholdSec)*time.Second
+	if !active {
+		return false, false, snap.IdleDuration, thresholdSec
+	}
+	if prefs.DesktopActiveMute {
+		return true, snap.ForegroundSupported && snap.ForegroundIsAntigravity, snap.IdleDuration, thresholdSec
+	}
+	return false, snap.ForegroundSupported && snap.ForegroundIsAntigravity, snap.IdleDuration, thresholdSec
 }
 
 func (n *Notifier) shouldSuppressDesktopPush(isApproval bool, forwardedFromNode bool) (bool, time.Duration, int) {
@@ -405,6 +434,9 @@ func (n *Notifier) UpdateFCMDeviceTokenWithLang(token, lang string) {
 	if token == "" {
 		return
 	}
+	if n.cfg.FCMDisabled {
+		return
+	}
 	for _, s := range n.senders {
 		if fcm, ok := s.(*FCMClient); ok {
 			fcm.SetDeviceToken(token)
@@ -478,7 +510,7 @@ func (n *Notifier) AttachPushStore(store *PushDeviceStore) {
 			break
 		}
 	}
-	if fcmClient == nil && (n.cfg.FCMEnabled || store.HasFCMTargets()) {
+	if fcmClient == nil && !n.cfg.FCMDisabled && (n.cfg.FCMEnabled || store.HasFCMTargets()) {
 		fcmCfg := n.cfg
 		fcmCfg.FCMEnabled = true
 		fcmClient = NewFCMClient(fcmCfg)
@@ -575,13 +607,13 @@ func (n *Notifier) UpsertFCMDeviceWithSounds(
 			break
 		}
 	}
-	if fcmClient == nil && (cleanToken != "" || hasTargets) {
+	if fcmClient == nil && !n.cfg.FCMDisabled && (cleanToken != "" || hasTargets) {
 		fcmCfg := n.cfg
 		fcmCfg.FCMEnabled = true
 		n.cfg.Enabled = true
 		fcmClient = NewFCMClient(fcmCfg)
 		n.senders = append(n.senders, fcmClient)
-	} else if fcmClient != nil && (cleanToken != "" || hasTargets) {
+	} else if fcmClient != nil && !n.cfg.FCMDisabled && (cleanToken != "" || hasTargets) {
 		n.cfg.Enabled = true
 	}
 	n.mu.Unlock()
@@ -621,6 +653,7 @@ func (n *Notifier) AttachAPNsClient(client *APNsRelayClient, liveActivityEnabled
 		la.SetGatewayIdentity(n.gatewayID, n.gatewayName)
 		la.SetRedact(n.cfg.PushRedact)
 		la.SetDesktopMuteStartChecker(n.shouldSuppressLiveActivityStart)
+		la.SetDesktopMuteRoutineChecker(n.evaluateLiveActivityDesktopRoutine)
 		n.liveActivity = la
 	} else {
 		n.liveActivity = nil
@@ -862,6 +895,7 @@ func (n *Notifier) preparePayloadForDispatch(payload PushPayload) (
 	[]NotificationSender,
 	NotificationSender,
 	func(kind, cascadeID, title, body string),
+	bool,
 ) {
 	payload.Title = SanitizePushText(payload.Title)
 	payload.Body = SanitizePushText(payload.Body)
@@ -871,16 +905,16 @@ func (n *Notifier) preparePayloadForDispatch(payload PushPayload) (
 	gwName := n.gatewayName
 	redacted := n.cfg.PushRedact
 	webSink := n.webAlertSink
-	mobileSenders := make([]NotificationSender, 0, len(n.senders)+2)
-	if n.cfg.Enabled || (n.pushStore != nil && n.pushStore.HasFCMTargets()) {
-		mobileSenders = append(mobileSenders, n.senders...)
+	includeAppSenders := n.cfg.Enabled || (n.pushStore != nil && n.pushStore.HasFCMTargets())
+	var fcmSenders []NotificationSender
+	if includeAppSenders && len(n.senders) > 0 {
+		fcmSenders = append([]NotificationSender(nil), n.senders...)
 	}
+	var apnsSender *APNsRelayClient
 	if n.apns != nil && n.apns.HasAlertTargets() {
-		mobileSenders = append(mobileSenders, n.apns)
+		apnsSender = n.apns
 	}
-	if n.webhook != nil && n.webhook.HasEnabledChannels() {
-		mobileSenders = append(mobileSenders, n.webhook)
-	}
+	webhook := n.webhook
 	relaySender := n.hubRelaySender
 	n.mu.RUnlock()
 
@@ -898,7 +932,25 @@ func (n *Notifier) preparePayloadForDispatch(payload PushPayload) (
 	if payload.GatewayID != "" && payload.URL != "" {
 		payload.URL = appendGatewayQueryParam(payload.URL, payload.GatewayID)
 	}
-	return payload, mobileSenders, relaySender, webSink
+
+	hasExternal := webhook != nil && webhook.HasEnabledChannels()
+	muteAppPush := hasExternal &&
+		!payload.Silent &&
+		n.AlertPreferences().MuteAppPushWhenExternalActive &&
+		webhook.HasEnabledChannelForPayload(payload)
+
+	mobileSenders := make([]NotificationSender, 0, len(fcmSenders)+2)
+	if !muteAppPush {
+		mobileSenders = append(mobileSenders, fcmSenders...)
+		if apnsSender != nil {
+			mobileSenders = append(mobileSenders, apnsSender)
+		}
+	}
+	if hasExternal {
+		mobileSenders = append(mobileSenders, webhook)
+	}
+	appPushMuted := muteAppPush && (len(fcmSenders) > 0 || apnsSender != nil)
+	return payload, mobileSenders, relaySender, webSink, appPushMuted
 }
 
 func emitWebAlertIfNeeded(webSink func(kind, cascadeID, title, body string), payload PushPayload) {
@@ -920,7 +972,7 @@ func emitWebAlertIfNeeded(webSink func(kind, cascadeID, title, body string), pay
 }
 
 func (n *Notifier) dispatchSideChannelsOnly(ctx context.Context, payload PushPayload) {
-	prepared, _, relaySender, webSink := n.preparePayloadForDispatch(payload)
+	prepared, _, relaySender, webSink, _ := n.preparePayloadForDispatch(payload)
 	emitWebAlertIfNeeded(webSink, prepared)
 	if relaySender != nil {
 		if err := relaySender.Send(ctx, prepared); err != nil {
@@ -930,7 +982,7 @@ func (n *Notifier) dispatchSideChannelsOnly(ctx context.Context, payload PushPay
 }
 
 func (n *Notifier) sendToAllWithOptions(ctx context.Context, payload PushPayload, opts sendDispatchOptions) error {
-	payload, mobileSenders, relaySender, webSink := n.preparePayloadForDispatch(payload)
+	payload, mobileSenders, relaySender, webSink, appPushMuted := n.preparePayloadForDispatch(payload)
 
 	if !opts.skipSideChannels {
 		emitWebAlertIfNeeded(webSink, payload)
@@ -957,9 +1009,25 @@ func (n *Notifier) sendToAllWithOptions(ctx context.Context, payload PushPayload
 					"threshold_s", thresholdSec,
 				)
 			} else {
+				if appPushMuted {
+					slog.Info(
+						"[Notifier] 🔕 External push channel active for event; muted App native push (APNs/FCM)",
+						"category", payload.Category,
+						"event_group", eventGroupForPayload(payload),
+						"cascade_id", shortID(payload.CascadeID),
+					)
+				}
 				dispatchSenders = append(dispatchSenders, mobileSenders...)
 			}
 		} else {
+			if appPushMuted {
+				slog.Info(
+					"[Notifier] 🔕 External push channel active for event; muted App native push (APNs/FCM)",
+					"category", payload.Category,
+					"event_group", eventGroupForPayload(payload),
+					"cascade_id", shortID(payload.CascadeID),
+				)
+			}
 			dispatchSenders = append(dispatchSenders, mobileSenders...)
 		}
 	}

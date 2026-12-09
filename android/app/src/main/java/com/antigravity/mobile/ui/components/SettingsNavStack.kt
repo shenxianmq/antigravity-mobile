@@ -8,13 +8,16 @@ internal enum class SettingsSubpage {
     PAIRED_HOSTS,
     NETWORK_DIAGNOSTICS,
     RELAY_NODES,
-    COMPACT,
-    WORKBENCH_MODE,
+    HOME_LIST,
+    CHAT_INTERFACE,
+    INPUT_INTERACTION,
     HIDDEN_WORKSPACES,
     FILES_AND_STORAGE,
     AGENT_PERMISSIONS,
     NOTIFICATION_ALERTS,
     DESKTOP_APPROVAL_STRATEGY,
+    EXTERNAL_PUSH_CHANNELS,
+    EXTERNAL_PUSH_CHANNEL_EDITOR,
     NOTIFICATION_SOUNDS,
     AI_ASSIST,
     AI_ASSIST_ENGINE,
@@ -31,27 +34,13 @@ internal enum class SettingsSubpage {
             PAIRED_HOSTS -> "已配对主机".loc
             NETWORK_DIAGNOSTICS -> "网络连接与诊断".loc
             RELAY_NODES -> "中继节点管理".loc
-            COMPACT -> "界面显示".loc
-            WORKBENCH_MODE -> "工作台模式".loc
+            HOME_LIST -> "首页界面".loc
+            CHAT_INTERFACE -> "对话界面".loc
+            INPUT_INTERACTION -> "输入与交互".loc
             HIDDEN_WORKSPACES -> "已隐藏工作区".loc
             FILES_AND_STORAGE -> "文件与存储".loc
             AGENT_PERMISSIONS -> "Agent 权限模式".loc
-            NOTIFICATION_ALERTS -> when (L10n.currentLang) {
-                L10n.AppLang.EN -> "Alert Types"
-                L10n.AppLang.JA -> "通知項目"
-                L10n.AppLang.TR -> "Bildirim Türleri"
-                L10n.AppLang.VI -> "Loại cảnh báo"
-                L10n.AppLang.KO -> "알림 유형"
-                L10n.AppLang.PT_BR -> "Tipos de Alerta"
-                L10n.AppLang.RU -> "Типы уведомлений"
-                L10n.AppLang.ES -> "Tipos de alerta"
-                L10n.AppLang.DE -> "Hinweistypen"
-                L10n.AppLang.FR -> "Types d'alertes"
-                L10n.AppLang.ID -> "Jenis Notifikasi"
-                L10n.AppLang.TH -> "ประเภทการแจ้งเตือน"
-                L10n.AppLang.ZH_HANT -> "提醒內容"
-                L10n.AppLang.ZH -> "提醒内容"
-            }
+            NOTIFICATION_ALERTS -> "提醒内容".loc
             DESKTOP_APPROVAL_STRATEGY -> when (L10n.currentLang) {
                 L10n.AppLang.EN -> "Approvals While Active"
                 L10n.AppLang.JA -> "在席時の承認通知"
@@ -68,6 +57,8 @@ internal enum class SettingsSubpage {
                 L10n.AppLang.ZH_HANT -> "在席待審核"
                 L10n.AppLang.ZH -> "在席待审批"
             }
+            EXTERNAL_PUSH_CHANNELS -> "外部推送渠道".loc
+            EXTERNAL_PUSH_CHANNEL_EDITOR -> "编辑推送渠道".loc
             NOTIFICATION_SOUNDS -> "通知提示音".loc
             AI_ASSIST -> when (L10n.currentLang) {
                 L10n.AppLang.EN -> "AI Assist"
