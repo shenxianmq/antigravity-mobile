@@ -45,9 +45,10 @@ type AIAssistPrefs struct {
 	PostCompactRehydrateScope    string   `json:"postCompactRehydrateScope,omitempty"` // ""/"all", "include", "exclude"
 	PostCompactRehydratePaths    []string `json:"postCompactRehydratePaths,omitempty"` // normalized absolute workspace root paths
 
-	EngineMode    string `json:"engineMode,omitempty"`    // ""/"openai" (default custom API), "gemini", "anthropic", or explicit "builtin"
-	CustomBaseURL string `json:"customBaseUrl,omitempty"` // Optional custom endpoint URL
-	CustomModel   string `json:"customModel,omitempty"`   // Optional custom model ID
+	EngineMode          string `json:"engineMode,omitempty"`          // ""/"openai" (default custom API), "gemini", "anthropic", or explicit "builtin"
+	CustomBaseURL       string `json:"customBaseUrl,omitempty"`       // Optional custom endpoint URL
+	CustomModel         string `json:"customModel,omitempty"`         // Optional custom model ID
+	TranslationProtocol string `json:"translationProtocol,omitempty"` // ""/"auto", "chat_json", or "direct_mt" (explicit NMT capability declaration)
 
 	NextPromptEngineMode    string `json:"nextPromptEngineMode,omitempty"`    // "" (inherit translation engine), "builtin", "gemini", "openai", "anthropic"
 	NextPromptCustomBaseURL string `json:"nextPromptCustomBaseUrl,omitempty"` // Optional custom endpoint URL for Next-Prompt suggestions
@@ -69,10 +70,11 @@ type AIAssistPrefsPatch struct {
 	PostCompactRehydrateScope    *string   `json:"postCompactRehydrateScope,omitempty"`
 	PostCompactRehydratePaths    *[]string `json:"postCompactRehydratePaths,omitempty"`
 
-	EngineMode     *string `json:"engineMode,omitempty"`
-	CustomBaseURL  *string `json:"customBaseUrl,omitempty"`
-	CustomModel    *string `json:"customModel,omitempty"`
-	CustomAPIKey   *string `json:"customApiKey,omitempty"` // "" clears key for target (provider, origin) slot; non-empty saves to slot; nil preserves slot
+	EngineMode          *string `json:"engineMode,omitempty"`
+	CustomBaseURL       *string `json:"customBaseUrl,omitempty"`
+	CustomModel         *string `json:"customModel,omitempty"`
+	TranslationProtocol *string `json:"translationProtocol,omitempty"`
+	CustomAPIKey        *string `json:"customApiKey,omitempty"` // "" clears key for target (provider, origin) slot; non-empty saves to slot; nil preserves slot
 	TestConnection *bool   `json:"testConnection,omitempty"`
 	TestTarget     *string `json:"testTarget,omitempty"` // ""/"translate" or "next_prompt"
 
@@ -698,6 +700,14 @@ func applyAIAssistPrefsPatch(dst *AIAssistPrefs, keys map[string]string, profile
 			m := strings.TrimSpace(*patch.CustomModel)
 			if len(m) <= 128 {
 				dst.CustomModel = m
+			}
+		}
+		if patch.TranslationProtocol != nil {
+			switch strings.ToLower(strings.TrimSpace(*patch.TranslationProtocol)) {
+			case "", "auto":
+				dst.TranslationProtocol = ""
+			case "direct_mt", "chat_json":
+				dst.TranslationProtocol = strings.ToLower(strings.TrimSpace(*patch.TranslationProtocol))
 			}
 		}
 		if patch.CustomAPIKey != nil && keys != nil {

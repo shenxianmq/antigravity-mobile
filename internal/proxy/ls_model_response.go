@@ -223,15 +223,23 @@ func (p *Proxy) activeCustomAIAssistConfig() (mode, apiKey, baseURL, modelID, di
 	return resolveCustomProviderConfig(prefs.EngineMode, secret, prefs.CustomBaseURL, prefs.CustomModel)
 }
 
-// prefersDirectMTTranslation reports whether the active translation backend is a dedicated
-// machine-translation hub alias (such as hy-mt2-dev / hy-mt2-general) that wraps bare source
-// text server-side and may fall back to a non-LLM NMT engine that cannot follow JSON/rule prompts.
+// prefersDirectMTTranslation reports whether the active translation backend should use
+// bare-text direct machine translation instead of JSON/rule chat prompts.
+// Explicit `AIAssistPrefs.TranslationProtocol` ("direct_mt" / "chat_json") always takes
+// precedence over built-in model-name heuristics, supporting custom NMT aliases and any target language.
 func (p *Proxy) prefersDirectMTTranslation(targetLang string) bool {
 	if p == nil {
 		return false
 	}
 	mode, _, _, modelID, _, active := p.activeCustomAIAssistConfig()
 	if !active || mode != AIAssistEngineOpenAI {
+		return false
+	}
+	prefs := p.AIAssistPrefs()
+	switch strings.ToLower(strings.TrimSpace(prefs.TranslationProtocol)) {
+	case "direct_mt":
+		return true
+	case "chat_json":
 		return false
 	}
 	m := strings.ToLower(strings.TrimSpace(modelID))
