@@ -76,17 +76,17 @@ func TestTrajectoryCacheRawJSONByteBudgetEviction(t *testing.T) {
 	tc := NewTrajectoryCache()
 	now := time.Now()
 	tc.trajCache["oldest"] = &trajectoryCacheEntry{
-		fetchedAt: now.Add(-3 * time.Minute),
+		fetchedAt: now.Add(-6 * time.Second),
 		data:      &upstreamTrajectoryResp{NumTotalSteps: 1},
 		rawJSON:   make([]byte, 600),
 	}
 	tc.trajCache["middle"] = &trajectoryCacheEntry{
-		fetchedAt: now.Add(-2 * time.Minute),
+		fetchedAt: now.Add(-4 * time.Second),
 		data:      &upstreamTrajectoryResp{NumTotalSteps: 2},
 		rawJSON:   make([]byte, 600),
 	}
 	tc.trajCache["newest"] = &trajectoryCacheEntry{
-		fetchedAt: now.Add(-1 * time.Minute),
+		fetchedAt: now.Add(-2 * time.Second),
 		data:      &upstreamTrajectoryResp{NumTotalSteps: 3},
 		rawJSON:   make([]byte, 600),
 	}

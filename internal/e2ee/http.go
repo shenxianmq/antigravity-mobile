@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"path"
 	"strconv"
 	"strings"
 	"sync"
@@ -198,6 +199,14 @@ type InnerHTTPReqMeta struct {
 }
 
 func decodeInnerHTTPRequest(plainBytes []byte) (method, path string, headers map[string]string, body []byte, tsMs int64, reqID string, errStatus int, errCode string) {
+	return decodeInnerHTTPRequestWithBudget(plainBytes, nil, nil)
+}
+
+// decodeInnerHTTPRequestWithBudget decodes a decrypted inner HTTP request envelope.
+// When first == FrameTypeBinFlate and the decompressed payload exceeds largeRPCBodyThreshold,
+// reserveExtra (if non-nil) is invoked before buffering past 1 MiB so tiny deflate bombs cannot
+// bypass MaxConcurrentLargeRPCs / MaxInflightLargeRPCBytes.
+func decodeInnerHTTPRequestWithBudget(plainBytes []byte, reserveExtra func(bytes int64) bool, releaseExtra func()) (method, path string, headers map[string]string, body []byte, tsMs int64, reqID string, errStatus int, errCode string) {
 	if len(plainBytes) == 0 {
 		return "", "", nil, nil, 0, "", http.StatusBadRequest, "invalid_inner_request"
 	}
@@ -206,13 +215,44 @@ func decodeInnerHTTPRequest(plainBytes []byte) (method, path string, headers map
 		var unpacked []byte
 		if first == FrameTypeBinFlate {
 			fr := flate.NewReader(bytes.NewReader(plainBytes[1:]))
-			var err error
-			unpacked, err = io.ReadAll(io.LimitReader(fr, MaxEncryptedRPCBytes+1))
-			_ = fr.Close()
-			if err != nil {
-				return "", "", nil, nil, 0, "", http.StatusBadRequest, "invalid_inner_request"
+			if reserveExtra != nil {
+				prefix, pErr := io.ReadAll(io.LimitReader(fr, largeRPCBodyThreshold+1))
+				if pErr != nil {
+					_ = fr.Close()
+					return "", "", nil, nil, 0, "", http.StatusBadRequest, "invalid_inner_request"
+				}
+				if int64(len(prefix)) <= largeRPCBodyThreshold {
+					unpacked = prefix
+				} else {
+					if !reserveExtra(MaxEncryptedRPCBytes) {
+						_ = fr.Close()
+						return "", "", nil, nil, 0, "", http.StatusTooManyRequests, "e2ee_rpc_busy"
+					}
+					buf := bytes.NewBuffer(prefix)
+					remLimit := int64(MaxEncryptedRPCBytes+1) - int64(len(prefix))
+					_, rErr := buf.ReadFrom(io.LimitReader(fr, remLimit))
+					_ = fr.Close()
+					if rErr != nil {
+						if releaseExtra != nil {
+							releaseExtra()
+						}
+						return "", "", nil, nil, 0, "", http.StatusBadRequest, "invalid_inner_request"
+					}
+					unpacked = buf.Bytes()
+				}
+			} else {
+				var err error
+				unpacked, err = io.ReadAll(io.LimitReader(fr, MaxEncryptedRPCBytes+1))
+				_ = fr.Close()
+				if err != nil {
+					return "", "", nil, nil, 0, "", http.StatusBadRequest, "invalid_inner_request"
+				}
 			}
+			_ = fr.Close()
 			if len(unpacked) > MaxEncryptedRPCBytes {
+				if releaseExtra != nil {
+					releaseExtra()
+				}
 				return "", "", nil, nil, 0, "", http.StatusRequestEntityTooLarge, "payload_too_large"
 			}
 		} else {
@@ -258,6 +298,8 @@ const maxE2EECompressBytes = 32 << 20 // 32 MiB: keep large conversation lists d
 func isRestrictedInnerHeader(name string) bool {
 	lower := strings.ToLower(strings.TrimSpace(name))
 	switch lower {
+	case "x-mgy-queue-aware", "x-mgy-draft-scope", "x-mgy-lang":
+		return false
 	case "accept-encoding", "cf-connecting-ip", "cf-ipcountry", "cf-ray",
 		"x-forwarded-for", "x-forwarded-proto", "x-forwarded-host", "x-real-ip", "forwarded":
 		return true
@@ -599,13 +641,59 @@ func IsSafeDesktopSPARoutePath(path string) bool {
 	return false
 }
 
-func isRelayStaticWebPath(method, path string) bool {
+// IsCanonicalCleanPath reports whether p is a canonical absolute URL path with no
+// backslashes, control characters, empty interior segments ("//"), or dot-segments ("." / "..").
+func IsCanonicalCleanPath(p string) bool {
+	if !strings.HasPrefix(p, "/") || strings.ContainsAny(p, "\\\r\n\x00") || strings.Contains(p, "//") {
+		return false
+	}
+	for _, seg := range strings.Split(p[1:], "/") {
+		if seg == "." || seg == ".." {
+			return false
+		}
+	}
+	return true
+}
+
+// validateInnerE2EEPath parses and validates an inner HTTP/WS request target decrypted from an
+// E2EE envelope. It rejects non-relative URLs, control characters, path backslashes, dot-segment
+// traversals, and any canonical or percent-decoded path targeting /api/v1/e2ee/* to prevent
+// recursive re-entry or loopback self-dial amplification.
+func validateInnerE2EEPath(rawPath string) (*url.URL, bool) {
+	if !strings.HasPrefix(rawPath, "/") || strings.HasPrefix(rawPath, "//") || strings.ContainsAny(rawPath, "\r\n\x00") {
+		return nil, false
+	}
+	rawPathOnly := rawPath
+	if idx := strings.IndexAny(rawPathOnly, "?#"); idx >= 0 {
+		rawPathOnly = rawPathOnly[:idx]
+	}
+	if strings.ContainsRune(rawPathOnly, '\\') {
+		return nil, false
+	}
+	parsed, err := url.Parse(rawPath)
+	if err != nil || parsed.Scheme != "" || parsed.Host != "" || parsed.User != nil || parsed.Opaque != "" {
+		return nil, false
+	}
+	if !IsCanonicalCleanPath(parsed.Path) {
+		return nil, false
+	}
+	cleaned := strings.ToLower(path.Clean(parsed.Path))
+	if cleaned == "/api/v1/e2ee" || strings.HasPrefix(cleaned, "/api/v1/e2ee/") {
+		return nil, false
+	}
+	return parsed, true
+}
+
+func isRelayStaticWebPath(method, p string) bool {
+	if !IsCanonicalCleanPath(p) {
+		return false
+	}
 	// Read-only static PWA & Desktop Workbench shell assets so browsers can bootstrap Web Crypto E2EE.
 	// Note: `/desktop` and SPA routes (`/c/<id>`, `/settings`, etc.) on relay transport only serve
 	// the unprivileged static E2EE bootstrap shell (or static PWA `index.html`); authenticated
 	// Desktop Workbench HTML (with CSRF config) is fetched strictly inside `/api/v1/e2ee/rpc`.
 	if method == http.MethodGet || method == http.MethodHead {
-		switch path {
+		switch p {
 		case "/", "/index.html", "/desktop", "/pwa", "/style.css", "/sw.js", "/favicon.ico",
 			"/manifest.json", "/manifest-en.json", "/manifest-ja.json", "/manifest-zh-hant.json", "/manifest-tr.json", "/manifest-vi.json", "/manifest-ko.json", "/manifest-pt-br.json", "/manifest-ru.json", "/manifest-es.json", "/manifest-de.json", "/manifest-fr.json", "/manifest-id.json", "/manifest-th.json", "/mermaid.min.js",
 			"/main.js", "/jetbox.css", "/compiled_tailwind.css", "/prism_bundle.js",
@@ -613,10 +701,10 @@ func isRelayStaticWebPath(method, path string) bool {
 			"/gateway/desktop-bundle.js":
 			return true
 		}
-		if IsSafeDesktopSPARoutePath(path) {
+		if IsSafeDesktopSPARoutePath(p) {
 			return true
 		}
-		if strings.HasPrefix(path, "/js/") || strings.HasPrefix(path, "/i18n/") || strings.HasPrefix(path, "/icons/") || strings.HasPrefix(path, "/symbols-icons/") {
+		if strings.HasPrefix(p, "/js/") || strings.HasPrefix(p, "/i18n/") || strings.HasPrefix(p, "/icons/") || strings.HasPrefix(p, "/symbols-icons/") {
 			return true
 		}
 	}
@@ -629,6 +717,10 @@ func isRelayAllowedPath(method, path string) bool {
 
 // HandleRPC decrypts an encrypted HTTP request envelope, runs it through InnerHandler, and encrypts the response.
 func (h *Handler) HandleRPC(w http.ResponseWriter, r *http.Request) {
+	if IsE2EEDecrypted(r.Context()) {
+		writeE2EEError(w, http.StatusBadRequest, "nested_e2ee_forbidden")
+		return
+	}
 	if r.Method != http.MethodPost {
 		writeE2EEError(w, http.StatusMethodNotAllowed, "method_not_allowed")
 		return
@@ -705,14 +797,12 @@ func (h *Handler) HandleRPC(w http.ResponseWriter, r *http.Request) {
 			}
 			reservedLargeBytes = MaxEncryptedRPCBytes
 			_ = rc.SetReadDeadline(time.Now().Add(e2eeRPCLargeReadTimeout))
+			buf := bytes.NewBuffer(prefix)
 			remLimit := int64(MaxEncryptedRPCBytes+1) - int64(len(prefix))
-			rest, rErr := io.ReadAll(io.LimitReader(r.Body, remLimit))
-			if rErr != nil {
+			if _, rErr := buf.ReadFrom(io.LimitReader(r.Body, remLimit)); rErr != nil {
 				err = rErr
 			} else {
-				encBody = make([]byte, len(prefix)+len(rest))
-				copy(encBody, prefix)
-				copy(encBody[len(prefix):], rest)
+				encBody = buf.Bytes()
 			}
 		}
 	} else {
@@ -735,22 +825,49 @@ func (h *Handler) HandleRPC(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Decrypt in-place into encBody[NonceSize:] to eliminate a second full-payload allocation.
+	// Hold any large-body reservation until innerBody is consumed by InnerHandler.ServeHTTP,
+	// because plainBytes and FrameTypeBinRaw's innerBody alias encBody's backing array.
 	plainBytes, err := DecryptWithAEADInPlace(aead, encBody, FrameAAD(deviceID, "c2s"))
 	encBody = nil
-	releaseLargeBudget()
 	if err != nil {
+		releaseLargeBudget()
 		h.recordDecryptFailure(r, deviceID)
 		writeE2EEError(w, http.StatusUnauthorized, "e2ee_decrypt_failed")
 		return
 	}
 
-	innerMethod, innerPath, innerHeaders, innerBody, tsMs, reqID, errStatus, errCode := decodeInnerHTTPRequest(plainBytes)
+	var reserveFlate func(int64) bool
+	if h.rpcLargeBudget != nil {
+		reserveFlate = func(need int64) bool {
+			if reservedLargeBytes > 0 {
+				if need <= reservedLargeBytes {
+					return true
+				}
+				delta := need - reservedLargeBytes
+				if !h.rpcLargeBudget.grow(delta) {
+					return false
+				}
+				reservedLargeBytes += delta
+				return true
+			}
+			if !h.rpcLargeBudget.acquire(need) {
+				return false
+			}
+			reservedLargeBytes = need
+			return true
+		}
+	}
+	innerMethod, innerPath, innerHeaders, innerBody, tsMs, reqID, errStatus, errCode := decodeInnerHTTPRequestWithBudget(plainBytes, reserveFlate, nil)
 	plainBytes = nil
 	if errCode != "" {
+		releaseLargeBudget()
+		if errStatus == http.StatusTooManyRequests {
+			w.Header().Set("Retry-After", "1")
+		}
 		writeE2EEError(w, errStatus, errCode)
 		return
 	}
-	if !strings.HasPrefix(innerPath, "/") || strings.HasPrefix(innerPath, "//") || strings.HasPrefix(innerPath, "/api/v1/e2ee/") {
+	if _, pathOK := validateInnerE2EEPath(innerPath); !pathOK {
 		writeE2EEError(w, http.StatusBadRequest, "invalid_inner_path")
 		return
 	}
@@ -772,6 +889,7 @@ func (h *Handler) HandleRPC(w http.ResponseWriter, r *http.Request) {
 			case ErrReplayClockSkew:
 				w.Header().Set("Content-Type", "application/json; charset=utf-8")
 				w.Header().Set("Cache-Control", "no-store")
+				w.Header().Set("X-Mgy-Error", ErrReplayClockSkew)
 				w.Header().Set(HeaderE2EECaps, SupportedCaps)
 				w.WriteHeader(http.StatusUnauthorized)
 				_ = json.NewEncoder(w).Encode(map[string]any{
@@ -801,7 +919,7 @@ func (h *Handler) HandleRPC(w http.ResponseWriter, r *http.Request) {
 		baseCtx = context.WithoutCancel(baseCtx)
 	}
 	innerCtx := WithE2EEDecrypted(baseCtx, deviceID)
-	innerReq, err := http.NewRequestWithContext(innerCtx, upperMethod, "http://"+r.Host+innerPath, bytes.NewReader(innerBody))
+	innerReq, err := http.NewRequestWithContext(innerCtx, upperMethod, "http://localhost"+innerPath, bytes.NewReader(innerBody))
 	if err != nil {
 		writeE2EEError(w, http.StatusBadRequest, "build_inner_request_failed")
 		return
@@ -821,14 +939,16 @@ func (h *Handler) HandleRPC(w http.ResponseWriter, r *http.Request) {
 			innerReq.Header.Set("Accept-Language", al)
 		}
 	}
-	if cfIP := strings.TrimSpace(r.Header.Get("CF-Connecting-IP")); cfIP != "" {
-		innerReq.Header.Set("CF-Connecting-IP", cfIP)
-	}
-	if cfRay := strings.TrimSpace(r.Header.Get("CF-Ray")); cfRay != "" {
-		innerReq.Header.Set("CF-Ray", cfRay)
-	}
-	if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
-		innerReq.Header.Set("X-Forwarded-For", xff)
+	if isTrustedOuterProxyHop(r) {
+		if cfIP := strings.TrimSpace(r.Header.Get("CF-Connecting-IP")); cfIP != "" {
+			innerReq.Header.Set("CF-Connecting-IP", cfIP)
+		}
+		if cfRay := strings.TrimSpace(r.Header.Get("CF-Ray")); cfRay != "" {
+			innerReq.Header.Set("CF-Ray", cfRay)
+		}
+		if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
+			innerReq.Header.Set("X-Forwarded-For", xff)
+		}
 	}
 	innerReq.Header.Set("X-Forwarded-Proto", "https")
 
@@ -837,9 +957,11 @@ func (h *Handler) HandleRPC(w http.ResponseWriter, r *http.Request) {
 		maxRespBytes = MaxRelayResponseBytes
 	}
 	rec := newBufferedResponseWriterWithBudget(maxRespBytes, h.rpcLargeBudget, largeRPCBodyThreshold)
+	rec.parentHeldSlot = reservedLargeBytes > 0
 	defer rec.releaseBudget()
 	h.InnerHandler.ServeHTTP(rec, innerReq)
 	innerBody = nil
+	releaseLargeBudget()
 	if rec.budgetBusy {
 		rec.releaseBudget()
 		w.Header().Set("Retry-After", "1")
@@ -929,6 +1051,10 @@ type EncryptedPairEnvelope struct {
 // HandleEncryptedPair processes an end-to-end encrypted initial pairing request over relay_v1
 // using the gateway's P-256 public key embedded in the QR code (`&pk=...`).
 func (h *Handler) HandleEncryptedPair(w http.ResponseWriter, r *http.Request) {
+	if IsE2EEDecrypted(r.Context()) {
+		writeE2EEError(w, http.StatusBadRequest, "nested_e2ee_forbidden")
+		return
+	}
 	if r.Method != http.MethodPost {
 		writeE2EEError(w, http.StatusMethodNotAllowed, "method_not_allowed")
 		return
@@ -1045,6 +1171,7 @@ type bufferedResponseWriter struct {
 	budget          *largeBodyBudget
 	budgetThreshold int64
 	reservedBytes   int64
+	parentHeldSlot  bool
 	budgetBusy      bool
 }
 
@@ -1064,7 +1191,11 @@ func newBufferedResponseWriterWithBudget(maxBytes int, budget *largeBodyBudget, 
 
 func (b *bufferedResponseWriter) releaseBudget() {
 	if b.reservedBytes > 0 && b.budget != nil {
-		b.budget.release(b.reservedBytes)
+		if b.parentHeldSlot {
+			b.budget.releaseBytesOnly(b.reservedBytes)
+		} else {
+			b.budget.release(b.reservedBytes)
+		}
 		b.reservedBytes = 0
 	}
 }
@@ -1099,7 +1230,13 @@ func (b *bufferedResponseWriter) Write(p []byte) (int, error) {
 					reserve = cl
 				}
 			}
-			if !b.budget.acquire(reserve) {
+			ok := false
+			if b.parentHeldSlot {
+				ok = b.budget.grow(reserve)
+			} else {
+				ok = b.budget.acquire(reserve)
+			}
+			if !ok {
 				b.budgetBusy = true
 				b.body = bytes.Buffer{}
 				return 0, io.ErrShortWrite

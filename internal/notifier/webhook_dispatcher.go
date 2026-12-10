@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"regexp"
 	"strconv"
@@ -37,7 +38,7 @@ type WebhookDispatcherOptions struct {
 }
 
 // WebhookDispatcher dispatches notifications across configured external push channels
-// (Bark, Feishu, DingTalk, Telegram, Generic JSON Webhook) with SSRF protection,
+// (Bark, Feishu, DingTalk, Telegram, Discord, Slack, Generic JSON Webhook) with SSRF protection,
 // per-channel localization, event filtering, redaction, and bounded parallel fan-out.
 type WebhookDispatcher struct {
 	store  *WebhookChannelStore
@@ -214,7 +215,7 @@ func ValidateWebhookURL(rawURL string, opts *WebhookDispatcherOptions) error {
 		return fmt.Errorf("access to cloud metadata host %q is forbidden", host)
 	}
 
-	if ip := net.ParseIP(host); ip != nil {
+	if ip, ok := parseWebhookIP(host); ok {
 		if isBlockedSSRFIP(ip) {
 			return fmt.Errorf("access to link-local, metadata, or reserved IP %q is forbidden", host)
 		}
@@ -249,6 +250,17 @@ func isBlockedMetadataHost(host string) bool {
 	return strings.HasSuffix(host, ".metadata.google.internal")
 }
 
+// parseWebhookIP parses IPv4, IPv6, IPv4-mapped IPv6, and IPv6 literals with
+// RFC 6874 zone identifiers (e.g. "fe80::1%en0", "::1%lo0", "fd00:ec2::254%eth0"),
+// which net.ParseIP rejects with nil.
+func parseWebhookIP(host string) (net.IP, bool) {
+	addr, err := netip.ParseAddr(host)
+	if err != nil {
+		return nil, false
+	}
+	return net.IP(addr.Unmap().AsSlice()), true
+}
+
 func normalizeIP(ip net.IP) net.IP {
 	if ip == nil {
 		return nil
@@ -264,6 +276,14 @@ func isLoopbackIP(ip net.IP) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
+var (
+	awsIMDSv2IPv6  = net.ParseIP("fd00:ec2::254")
+	proxyFromEnvFn = http.ProxyFromEnvironment
+	lookupIPAddrFn = func(ctx context.Context, host string) ([]net.IPAddr, error) {
+		return net.DefaultResolver.LookupIPAddr(ctx, host)
+	}
+)
+
 func isBlockedSSRFIP(ip net.IP) bool {
 	ip = normalizeIP(ip)
 	if ip == nil {
@@ -277,10 +297,19 @@ func isBlockedSSRFIP(ip net.IP) bool {
 		if ip4[0] == 169 && ip4[1] == 254 {
 			return true
 		}
+		// 100.100.100.200 Alibaba Cloud metadata endpoint
+		if ip4[0] == 100 && ip4[1] == 100 && ip4[2] == 100 && ip4[3] == 200 {
+			return true
+		}
 		// 0.0.0.0/8 "this network"
 		if ip4[0] == 0 {
 			return true
 		}
+		return false
+	}
+	// fd00:ec2::254 AWS EC2 IMDSv2 IPv6 endpoint
+	if awsIMDSv2IPv6 != nil && ip.Equal(awsIMDSv2IPv6) {
+		return true
 	}
 	return false
 }
@@ -419,15 +448,50 @@ func (d *WebhookDispatcher) safeProxyFunc() func(*http.Request) (*url.URL, error
 		if host == "localhost" || strings.HasSuffix(host, ".localhost") {
 			return nil, nil
 		}
-		if ip := net.ParseIP(host); ip != nil {
+		if ip, ok := parseWebhookIP(host); ok {
 			if isBlockedSSRFIP(ip) {
 				return nil, fmt.Errorf("blocked dial to forbidden IP %q", ip.String())
 			}
 			if isPrivateOrTailscaleIP(ip) || isSelfHostIP(ip) {
 				return nil, nil
 			}
+			return proxyFromEnvFn(req)
 		}
-		return http.ProxyFromEnvironment(req)
+		proxyURL, proxyErr := proxyFromEnvFn(req)
+		if proxyErr != nil || proxyURL == nil {
+			return proxyURL, proxyErr
+		}
+		// Before forwarding a hostname through HTTP_PROXY/HTTPS_PROXY, resolve it locally so
+		// DNS names pointing at cloud metadata or loopback/private/self-host IPs cannot bypass
+		// safeDialContext via an upstream proxy.
+		lookupCtx := req.Context()
+		if lookupCtx == nil {
+			lookupCtx = context.Background()
+		}
+		if _, hasDeadline := lookupCtx.Deadline(); !hasDeadline {
+			var cancel context.CancelFunc
+			lookupCtx, cancel = context.WithTimeout(lookupCtx, 5*time.Second)
+			defer cancel()
+		}
+		ips, err := lookupIPAddrFn(lookupCtx, host)
+		if err != nil {
+			return nil, fmt.Errorf("blocked proxied webhook to unresolvable host %q: %w", host, err)
+		}
+		if len(ips) == 0 {
+			return nil, fmt.Errorf("no IP addresses resolved for %q", host)
+		}
+		for _, ipAddr := range ips {
+			if isBlockedSSRFIP(ipAddr.IP) {
+				return nil, fmt.Errorf("resolved host %q to forbidden IP %s", host, ipAddr.IP.String())
+			}
+		}
+		for _, ipAddr := range ips {
+			if isPrivateOrTailscaleIP(ipAddr.IP) || isSelfHostIP(ipAddr.IP) {
+				// Bypass proxy so safeDialContext enforces local port & SSRF protections directly.
+				return nil, nil
+			}
+		}
+		return proxyURL, nil
 	}
 }
 
@@ -446,7 +510,7 @@ func (d *WebhookDispatcher) safeDialContext(dialer *net.Dialer) func(ctx context
 			return nil, fmt.Errorf("blocked dial to cloud metadata host %q", cleanHost)
 		}
 
-		if ip := net.ParseIP(cleanHost); ip != nil {
+		if ip, ok := parseWebhookIP(cleanHost); ok {
 			if isBlockedSSRFIP(ip) {
 				return nil, fmt.Errorf("blocked dial to forbidden IP %q", ip.String())
 			}
@@ -458,7 +522,7 @@ func (d *WebhookDispatcher) safeDialContext(dialer *net.Dialer) func(ctx context
 			return dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), portStr))
 		}
 
-		ips, err := net.DefaultResolver.LookupIPAddr(ctx, cleanHost)
+		ips, err := lookupIPAddrFn(ctx, cleanHost)
 		if err != nil {
 			return nil, err
 		}
@@ -595,6 +659,10 @@ func (d *WebhookDispatcher) sendToChannel(ctx context.Context, ch PushChannel, p
 		return d.sendDingTalk(ctx, ch, localizedPayload, lang)
 	case PushChannelTypeTelegram:
 		return d.sendTelegram(ctx, ch, localizedPayload, lang)
+	case PushChannelTypeDiscord:
+		return d.sendDiscord(ctx, ch, localizedPayload, lang)
+	case PushChannelTypeSlack:
+		return d.sendSlack(ctx, ch, localizedPayload, lang)
 	case PushChannelTypeWebhook:
 		return d.sendGenericWebhook(ctx, ch, localizedPayload, lang)
 	default:
@@ -631,7 +699,22 @@ func (d *WebhookDispatcher) prepareChannelPayload(ch PushChannel, payload PushPa
 func matchesChannelEvents(ch PushChannel, payload PushPayload) bool {
 	if payload.Silent {
 		if payload.Action == "dismiss_approval" {
-			return ch.Type == PushChannelTypeBark && ch.EffectiveAutoRecall() && strings.TrimSpace(payload.CascadeID) != ""
+			if ch.Type != PushChannelTypeBark || !ch.EffectiveAutoRecall() || strings.TrimSpace(payload.CascadeID) == "" {
+				return false
+			}
+			if len(ch.Events) == 0 {
+				return true
+			}
+			for _, ev := range ch.Events {
+				if strings.EqualFold(ev, "action") ||
+					strings.EqualFold(ev, "proceed") ||
+					strings.EqualFold(ev, "antigravity_action") ||
+					strings.EqualFold(ev, "antigravity_action_high") ||
+					strings.EqualFold(ev, "antigravity_proceed") {
+					return true
+				}
+			}
+			return false
 		}
 		return false
 	}
@@ -716,7 +799,7 @@ func resolveAppURL(payload PushPayload) string {
 }
 
 // resolveClickURL resolves the destination click URL according to provider safety rules and channel click_mode.
-// Feishu, DingTalk, and Telegram strictly receive ONLY valid http(s):// Web URLs (never antigravity://).
+// Feishu, DingTalk, Telegram, Discord, and Slack strictly receive ONLY valid http(s):// Web URLs (never antigravity://).
 func resolveClickURL(ch PushChannel, payload PushPayload) string {
 	mode := ch.EffectiveClickMode()
 	if mode == ClickModeNone {
@@ -735,8 +818,8 @@ func resolveClickURL(ch PushChannel, payload PushPayload) string {
 			}
 			return resolveWebURL(ch, payload)
 		}
-	case PushChannelTypeFeishu, PushChannelTypeDingTalk, PushChannelTypeTelegram:
-		// Action buttons in chat apps must only receive explicit http(s) Web URLs.
+	case PushChannelTypeFeishu, PushChannelTypeDingTalk, PushChannelTypeTelegram, PushChannelTypeDiscord, PushChannelTypeSlack:
+		// Action buttons and embed/message links in chat apps must only receive explicit http(s) Web URLs.
 		return resolveWebURL(ch, payload)
 	default: // generic webhook
 		switch mode {

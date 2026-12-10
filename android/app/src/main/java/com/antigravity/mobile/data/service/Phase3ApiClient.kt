@@ -31,16 +31,23 @@ import kotlin.coroutines.resumeWithException
 
 private val p3JsonMediaType = "application/json; charset=utf-8".toMediaType()
 
+@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 private suspend fun Call.awaitP3(): Response = suspendCancellableCoroutine { cont ->
     cont.invokeOnCancellation {
         try { cancel() } catch (_: Throwable) {}
     }
     enqueue(object : Callback {
         override fun onResponse(call: Call, response: Response) {
-            if (cont.isCancelled) response.close() else cont.resume(response)
+            if (cont.isCancelled) {
+                response.close()
+            } else {
+                cont.resume(response) { response.close() }
+            }
         }
         override fun onFailure(call: Call, e: IOException) {
-            cont.resumeWithException(e)
+            if (!cont.isCancelled) {
+                cont.resumeWithException(e)
+            }
         }
     })
 }
@@ -122,6 +129,8 @@ internal suspend fun ApiClient.p3Delete(path: String): Result<String> = withCont
             if (resp.isSuccessful) Result.success(body)
             else Result.failure(RuntimeException("HTTP ${resp.code}: ${body.take(180)}"))
         }
+    } catch (e: CancellationException) {
+        throw e
     } catch (e: Exception) {
         Result.failure(e)
     }
@@ -203,6 +212,8 @@ suspend fun ApiClient.fetchLocalDirs(
                 Result.failure(RuntimeException(errMsg))
             }
         }
+    } catch (ce: CancellationException) {
+        throw ce
     } catch (e: Exception) {
         Result.failure(e)
     }
@@ -236,6 +247,8 @@ suspend fun ApiClient.createLocalDir(
                 Result.failure(RuntimeException(errMsg))
             }
         }
+    } catch (ce: CancellationException) {
+        throw ce
     } catch (e: Exception) {
         Result.failure(e)
     }
@@ -278,6 +291,8 @@ suspend fun ApiClient.startCloneGitHubRepo(
                 Result.failure(RuntimeException(errMsg))
             }
         }
+    } catch (ce: CancellationException) {
+        throw ce
     } catch (e: Exception) {
         Result.failure(e)
     }
@@ -301,6 +316,8 @@ suspend fun ApiClient.fetchCloneGitHubRepoStatus(jobId: String): Result<CloneRep
                 Result.failure(RuntimeException(errMsg))
             }
         }
+    } catch (ce: CancellationException) {
+        throw ce
     } catch (e: Exception) {
         Result.failure(e)
     }
@@ -343,6 +360,8 @@ suspend fun ApiClient.createProjectWorkspace(
                 Result.failure(RuntimeException(errMsg))
             }
         }
+    } catch (ce: CancellationException) {
+        throw ce
     } catch (e: Exception) {
         Result.failure(e)
     }
@@ -635,6 +654,8 @@ suspend fun ApiClient.synthesizeNarrationAudio(text: String): Result<ByteArray> 
             if (resp.isSuccessful && bytes != null && bytes.isNotEmpty()) Result.success(bytes)
             else Result.failure(RuntimeException("语音合成失败: HTTP %d".loc(resp.code)))
         }
+    } catch (e: CancellationException) {
+        throw e
     } catch (e: Exception) {
         Result.failure(e)
     }

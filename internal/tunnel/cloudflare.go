@@ -498,7 +498,9 @@ func (t *CloudflareTunnel) supervise(ctx context.Context, binPath string) {
 	}
 }
 
-// Stop terminates the running cloudflared process gracefully with fallback to Kill.
+// Stop terminates the running cloudflared process and waits briefly for it to exit so
+// self-restart (Unix syscall.Exec or Windows Task Scheduler Job Object handoff) never leaves
+// an orphaned cloudflared child holding the tunnel or blocking scheduled task completion.
 func (t *CloudflareTunnel) Stop() {
 	t.mu.Lock()
 	t.stopping = true
@@ -514,21 +516,41 @@ func (t *CloudflareTunnel) Stop() {
 	t.running = false
 	t.mu.Unlock()
 
-	_ = proc.Signal(os.Interrupt)
-	go func() {
+	// Windows does not support os.Process.Signal(os.Interrupt) (returns EWINDOWS); terminate directly.
+	if runtime.GOOS == "windows" {
+		_ = proc.Kill()
 		if doneCh != nil {
-			timer := time.NewTimer(2500 * time.Millisecond)
+			timer := time.NewTimer(2 * time.Second)
 			defer timer.Stop()
 			select {
 			case <-doneCh:
-				return
 			case <-timer.C:
 			}
-		} else {
-			time.Sleep(2500 * time.Millisecond)
+		}
+		return
+	}
+
+	if err := proc.Signal(os.Interrupt); err != nil {
+		_ = proc.Kill()
+	}
+	if doneCh != nil {
+		timer := time.NewTimer(2500 * time.Millisecond)
+		select {
+		case <-doneCh:
+			timer.Stop()
+			return
+		case <-timer.C:
 		}
 		_ = proc.Kill()
-	}()
+		killTimer := time.NewTimer(500 * time.Millisecond)
+		defer killTimer.Stop()
+		select {
+		case <-doneCh:
+		case <-killTimer.C:
+		}
+		return
+	}
+	_ = proc.Kill()
 }
 
 // isValidCloudflared checks whether a cloudflared executable exists, is >= 5MB, and can execute `--version`.
@@ -1007,14 +1029,32 @@ func RegisterOrFetchTunnelWithOptions(ctx context.Context, workerURL, inviteCode
 		req.Header.Set("X-Invite-Code", inviteCode)
 	}
 
-	client := &http.Client{Timeout: 15 * time.Second}
+	origURL, _ := url.Parse(registerURL)
+	client := &http.Client{
+		Timeout: 15 * time.Second,
+		CheckRedirect: func(nextReq *http.Request, via []*http.Request) error {
+			if len(via) >= 5 {
+				return fmt.Errorf("too many redirects")
+			}
+			if origURL == nil || nextReq == nil || nextReq.URL == nil {
+				return fmt.Errorf("invalid redirect")
+			}
+			if strings.EqualFold(origURL.Scheme, "https") && !strings.EqualFold(nextReq.URL.Scheme, "https") {
+				return fmt.Errorf("refusing HTTPS to %s redirect", nextReq.URL.Scheme)
+			}
+			if !strings.EqualFold(nextReq.URL.Host, origURL.Host) {
+				return fmt.Errorf("refusing cross-origin redirect to %s", nextReq.URL.Host)
+			}
+			return nil
+		},
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("request worker failed: %w", err)
 	}
 	defer resp.Body.Close()
 
-	respData, err := io.ReadAll(resp.Body)
+	respData, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
 		return nil, fmt.Errorf("read worker response: %w", err)
 	}

@@ -9,6 +9,7 @@ public nonisolated final class KeychainHelper: Sendable {
     
     private let serviceName = "com.antigravity.mobile.auth"
     private let memoryCache = OSAllocatedUnfairLock(initialState: [String: String?]())
+    private let ioLock = NSLock()
     private let activeProfileLock = OSAllocatedUnfairLock(initialState: Optional<String>.none)
     
     private init() {}
@@ -130,9 +131,13 @@ public nonisolated final class KeychainHelper: Sendable {
 
     private func saveRaw(account: String, value: String) -> Bool {
         guard let data = value.data(using: .utf8) else { return false }
-        let ok = save(key: account, data: data)
+        ioLock.lock()
+        defer { ioLock.unlock() }
+        let (ok, invalidatedExisting) = save(key: account, data: data)
         if ok {
             memoryCache.withLock { $0[account] = .some(value) }
+        } else if invalidatedExisting {
+            memoryCache.withLock { _ = $0.removeValue(forKey: account) }
         }
         return ok
     }
@@ -141,40 +146,74 @@ public nonisolated final class KeychainHelper: Sendable {
         if let cached = memoryCache.withLock({ $0[account] }) {
             return cached
         }
-        let val: String?
-        if let data = read(key: account) {
-            val = String(data: data, encoding: .utf8)
-        } else {
-            val = nil
+        ioLock.lock()
+        defer { ioLock.unlock() }
+        if let cached = memoryCache.withLock({ $0[account] }) {
+            return cached
         }
-        memoryCache.withLock { $0[account] = .some(val) }
-        return val
+        let (data, status) = readWithStatus(key: account)
+        if status == errSecSuccess, let data {
+            let val = String(data: data, encoding: .utf8)
+            memoryCache.withLock { $0[account] = .some(val) }
+            return val
+        }
+        if status == errSecItemNotFound {
+            memoryCache.withLock { $0[account] = .some(nil) }
+        }
+        // Do not poison memoryCache on transient errors (e.g. errSecInteractionNotAllowed before first unlock).
+        return nil
     }
 
     private func deleteRaw(account: String) -> Bool {
+        ioLock.lock()
+        defer { ioLock.unlock() }
         let ok = delete(key: account)
-        memoryCache.withLock { $0[account] = .some(nil) }
+        if ok {
+            memoryCache.withLock { $0[account] = .some(nil) }
+        } else {
+            memoryCache.withLock { _ = $0.removeValue(forKey: account) }
+        }
         return ok
     }
     
     // MARK: - Internal SecItem primitives
     
-    private func save(key: String, data: Data) -> Bool {
-        // Query to check if the item already exists
+    private func save(key: String, data: Data) -> (ok: Bool, invalidatedExisting: Bool) {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: serviceName,
             kSecAttrAccount as String: key
         ]
-        
+        let attributesToUpdate: [String: Any] = [
+            kSecValueData as String: data,
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        ]
+        let updateStatus = SecItemUpdate(query as CFDictionary, attributesToUpdate as CFDictionary)
+        if updateStatus == errSecSuccess {
+            return (true, false)
+        }
+        if updateStatus == errSecItemNotFound {
+            var insertQuery = query
+            insertQuery[kSecValueData as String] = data
+            insertQuery[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+            return (SecItemAdd(insertQuery as CFDictionary, nil) == errSecSuccess, false)
+        }
+        // Never delete existing credentials on transient lock/interaction errors (e.g. pre-first-unlock).
+        if updateStatus == errSecInteractionNotAllowed
+            || updateStatus == errSecAuthFailed
+            || updateStatus == errSecUserCanceled {
+            return (false, false)
+        }
+        // Fallback when accessibility attributes prevent in-place SecItemUpdate on an existing item.
         _ = SecItemDelete(query as CFDictionary)
         var insertQuery = query
         insertQuery[kSecValueData as String] = data
         insertQuery[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        return SecItemAdd(insertQuery as CFDictionary, nil) == errSecSuccess
+        let added = SecItemAdd(insertQuery as CFDictionary, nil) == errSecSuccess
+        return (added, !added)
     }
     
-    private func read(key: String) -> Data? {
+    private func readWithStatus(key: String) -> (Data?, OSStatus) {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: serviceName,
@@ -186,9 +225,9 @@ public nonisolated final class KeychainHelper: Sendable {
         var result: AnyObject?
         let status = SecItemCopyMatching(query as CFDictionary, &result)
         if status == errSecSuccess, let data = result as? Data {
-            return data
+            return (data, status)
         }
-        return nil
+        return (nil, status)
     }
     
     private func delete(key: String) -> Bool {

@@ -19,6 +19,7 @@ import (
 const (
 	defaultBarkAPIBase         = "https://api.day.app"
 	defaultStatusIconBaseURL   = "https://raw.githubusercontent.com/GHSaiMo/antigravity-mobile/main/web/icons"
+	defaultStatusIconVersion   = "2" // Must stay aligned with web/index.html & web/sw.js (?v=) to bust Bark's permanent Kingfisher disk cache.
 	barkMaxPlainJSONBytes      = 3200
 	barkMaxEncryptedOuterBytes = 3400
 )
@@ -49,6 +50,7 @@ type barkEncryptedRequest struct {
 	DeviceKey  string `json:"device_key,omitempty"`
 	Ciphertext string `json:"ciphertext"`
 	IV         string `json:"iv"`
+	ID         string `json:"id,omitempty"`
 }
 
 // parseBarkEndpoints resolves Bark URL / bare device key / comma-separated multi-device specs
@@ -184,18 +186,21 @@ func pushStatusIconKind(category string) string {
 }
 
 // resolveBarkIconURL chooses the Bark notification icon in order:
-// 1) Explicit ch.IconURL
-// 2) <ch.WebBaseURL>/icons/push-<kind>.png
-// 3) Official GitHub raw URL for the 4 built-in status icons.
+// 1) Explicit ch.IconURL (returned verbatim)
+// 2) <ch.WebBaseURL>/icons/push-<kind>.png?v=<defaultStatusIconVersion>
+// 3) Official GitHub raw URL for the 4 built-in status icons (?v=<defaultStatusIconVersion>).
+// Bark's iOS NotificationServiceExtension caches icons on disk with StorageExpiration.never
+// keyed by full URL string, so the version query parameter is required to bust stale caches
+// whenever built-in status PNGs are updated.
 func resolveBarkIconURL(ch PushChannel, category string) string {
 	if custom := strings.TrimSpace(ch.IconURL); custom != "" {
 		return custom
 	}
 	kind := pushStatusIconKind(category)
 	if base := strings.TrimRight(strings.TrimSpace(ch.WebBaseURL), "/"); base != "" && validateDisplayHTTPURL(base, "web_base_url") == nil {
-		return fmt.Sprintf("%s/icons/push-%s.png", base, kind)
+		return fmt.Sprintf("%s/icons/push-%s.png?v=%s", base, kind, defaultStatusIconVersion)
 	}
-	return fmt.Sprintf("%s/push-%s.png", defaultStatusIconBaseURL, kind)
+	return fmt.Sprintf("%s/push-%s.png?v=%s", defaultStatusIconBaseURL, kind, defaultStatusIconVersion)
 }
 
 // barkRecallID derives a deterministic, privacy-safe APNs/Bark notification ID (<= 64 chars)
@@ -464,9 +469,39 @@ func marshalBarkWireBody(req barkPushRequest, ep barkEndpoint, encKey string) ([
 
 	buildOnce := func(r barkPushRequest) ([]byte, error) {
 		if encrypt {
+			// Bark silent recall (delete="1") must stay unencrypted on the outer JSON:
+			// bark-server only sets apns-push-type=background + content-available=1 when outer
+			// "delete"=="1", and Bark iOS handles it in AppDelegate.didReceiveRemoteNotification
+			// (outside NotificationServiceExtension / CiphertextProcessor). Encrypting delete="1"
+			// causes bark-server to hit IsEmptyAlert() and deliver a visible "Empty Message" alert.
+			// Fail-closed E2EE: only allow pure recall payloads carrying the privacy-safe hash ID.
+			if strings.TrimSpace(r.Delete) == "1" {
+				recallID := strings.TrimSpace(r.ID)
+				if recallID == "" {
+					return nil, fmt.Errorf("bark encrypted recall requires non-empty id")
+				}
+				if strings.TrimSpace(r.Title) != "" || strings.TrimSpace(r.Subtitle) != "" ||
+					strings.TrimSpace(r.Body) != "" || strings.TrimSpace(r.Markdown) != "" ||
+					strings.TrimSpace(r.URL) != "" || strings.TrimSpace(r.Group) != "" ||
+					strings.TrimSpace(r.Icon) != "" {
+					return nil, fmt.Errorf("bark encrypted recall must not carry plaintext content fields")
+				}
+				recall := barkPushRequest{
+					ID:     recallID,
+					Delete: "1",
+				}
+				if ep.IsPushPath && ep.DeviceKey != "" {
+					recall.DeviceKey = ep.DeviceKey
+				}
+				return json.Marshal(recall)
+			}
 			// Do not embed device_key inside encrypted ciphertext; attach it on the outer JSON when posting to /push.
+			// Keep ID in both inner (for Bark ArchiveProcessor after CiphertextProcessor replaces userInfo)
+			// and outer (for bark-server apns-collapse-id so iOS removeDeliveredNotifications matches).
+			trimmedID := strings.TrimSpace(r.ID)
 			inner := r
 			inner.DeviceKey = ""
+			inner.ID = trimmedID
 			innerBytes, err := json.Marshal(inner)
 			if err != nil {
 				return nil, err
@@ -478,6 +513,7 @@ func marshalBarkWireBody(req barkPushRequest, ep barkEndpoint, encKey string) ([
 			outer := barkEncryptedRequest{
 				Ciphertext: ct,
 				IV:         iv,
+				ID:         trimmedID,
 			}
 			if ep.IsPushPath && ep.DeviceKey != "" {
 				outer.DeviceKey = ep.DeviceKey

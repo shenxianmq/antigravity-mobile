@@ -31,7 +31,7 @@ import (
 
 const (
 	TunnelUpgradePath        = "/_mgy_tunnel"
-	RelayVersion             = "1.2.2"
+	RelayVersion             = "1.2.3"
 	HeaderPoolMaxConns       = "X-Mgy-Relay-Pool-Max"
 	defaultMaxConnsPerTunnel = 4
 	relayWSReadBufferSize    = 16 << 10 // TLS records cap at 16 KiB; avoids 64 KiB idle per-conn bloat
@@ -92,9 +92,11 @@ type ServerConfig struct {
 	MaxRequestBodyBytes           int64   // per-request HTTP body cap (default 80 MiB; WebSocket exempt)
 	PerTunnelRateBytesPerSec      int64   // sustained per-SID bandwidth cap (default 2.5 MB/s = 20 Mbps)
 	PerTunnelBurstBytes           int64   // burst allowance per SID (default 16 MiB)
-	PerTunnelDailySoftBytes       int64   // rolling 24h bytes triggering automatic soft-throttle (default 2 GiB)
-	PerTunnelDailyHardBytes       int64   // rolling 24h bytes triggering hard 429 cutoff (default 10 GiB)
-	PerTunnelThrottledBytesPerSec int64   // downgraded bandwidth when soft-throttled (default 256 KiB/s)
+	PerTunnelDailySoftBytes       int64         // rolling 24h bytes triggering automatic soft-throttle (default 2 GiB)
+	PerTunnelDailyHardBytes       int64         // rolling 24h bytes triggering hard 429 cutoff (default 10 GiB)
+	PerTunnelThrottledBytesPerSec int64         // downgraded bandwidth when soft-throttled (default 256 KiB/s)
+	PerIPDailySoftBytes           int64         // rolling 24h bytes aggregated per gateway source IP triggering soft-throttle (default 6 GiB; <0 disables)
+	PerIPDailyHardBytes           int64         // rolling 24h bytes aggregated per gateway source IP triggering hard 429 cutoff (default 20 GiB; <0 disables)
 	PerTunnelRPS                  float64       // sustained per-SID HTTP request rate limit (default 30 req/s)
 	PerTunnelRPSBurst             int           // per-SID request burst allowance (default 60)
 	SIDStatsSweepInterval         time.Duration // optional background idle sidStats eviction cadence (default 10m; <0 disables background ticker)
@@ -114,6 +116,7 @@ type trackedStreamConn struct {
 	net.Conn
 	tc        *tunnelConn
 	quota     *sidQuotaState
+	ipQuota   *ipQuotaState
 	closed    chan struct{}
 	closeOnce sync.Once
 
@@ -170,19 +173,52 @@ func (c *trackedStreamConn) paceBytes(total int64, dl time.Time) error {
 		if step > ratePaceChunkSize {
 			step = ratePaceChunkSize
 		}
-		if err := c.quota.accountAndPace(step, c.closed, dl); err != nil {
-			return err
+		if c.quota != nil {
+			if err := c.quota.accountAndPace(step, c.closed, dl); err != nil {
+				if c.ipQuota != nil {
+					c.ipQuota.accountOnly(step)
+				}
+				return err
+			}
+		}
+		if c.ipQuota != nil {
+			if err := c.ipQuota.accountAndPace(step, c.closed, dl); err != nil {
+				return err
+			}
 		}
 		rem -= step
 	}
 	return nil
 }
 
+func (c *trackedStreamConn) effectiveBatchThreshold() int64 {
+	thresh := int64(streamAccountBatchBytes)
+	if c.quota != nil {
+		if t := c.quota.batchThresholdBytes(); t < thresh {
+			thresh = t
+		}
+	}
+	if c.ipQuota != nil {
+		if t := c.ipQuota.batchThresholdBytes(); t < thresh {
+			thresh = t
+		}
+	}
+	if thresh < 1 {
+		thresh = 1
+	}
+	return thresh
+}
+
+func (c *trackedStreamConn) isHardCappedFast() bool {
+	return (c.quota != nil && c.quota.hardCapped.Load()) ||
+		(c.ipQuota != nil && c.ipQuota.hardCapped.Load())
+}
+
 // accountStreamBytes batches per-stream accounting updates to avoid taking shared
-// SID daily/bandwidth mutexes on every tiny Read/Write chunk, flushing whenever
+// SID/IP daily/bandwidth mutexes on every tiny Read/Write chunk, flushing whenever
 // accumulated bytes reach >= threshold (16 KiB default) or idle >= 250ms.
 func (c *trackedStreamConn) accountStreamBytes(n int64, dl time.Time, force bool) error {
-	if c.quota == nil {
+	if c.quota == nil && c.ipQuota == nil {
 		return nil
 	}
 	if n > 0 {
@@ -193,7 +229,7 @@ func (c *trackedStreamConn) accountStreamBytes(n int64, dl time.Time, force bool
 		if pending <= 0 {
 			return nil
 		}
-		if !c.quota.hardCapped.Load() && pending < c.quota.batchThresholdBytes() {
+		if !c.isHardCappedFast() && pending < c.effectiveBatchThreshold() {
 			nowNs := time.Now().UnixNano()
 			lastNs := c.lastFlushUnixNano.Load()
 			if lastNs == 0 {
@@ -214,17 +250,22 @@ func (c *trackedStreamConn) accountStreamBytes(n int64, dl time.Time, force bool
 }
 
 func (c *trackedStreamConn) flushPendingAccountingOnly() {
-	if c.quota == nil {
+	if c.quota == nil && c.ipQuota == nil {
 		return
 	}
 	if rem := c.pendingBytes.Swap(0); rem > 0 {
-		c.quota.accountOnly(rem)
+		if c.quota != nil {
+			c.quota.accountOnly(rem)
+		}
+		if c.ipQuota != nil {
+			c.ipQuota.accountOnly(rem)
+		}
 	}
 }
 
 func (c *trackedStreamConn) Read(p []byte) (int, error) {
 	n, err := c.Conn.Read(p)
-	if c.quota != nil {
+	if c.quota != nil || c.ipQuota != nil {
 		if n > 0 {
 			if qerr := c.accountStreamBytes(int64(n), c.getReadDeadline(), false); qerr != nil {
 				return n, qerr
@@ -238,14 +279,14 @@ func (c *trackedStreamConn) Read(p []byte) (int, error) {
 }
 
 func (c *trackedStreamConn) Write(p []byte) (int, error) {
-	if c.quota == nil || len(p) == 0 {
+	if (c.quota == nil && c.ipQuota == nil) || len(p) == 0 {
 		return c.Conn.Write(p)
 	}
 	dl := c.getWriteDeadline()
-	thresh := c.quota.batchThresholdBytes()
-	// Fast path for small writes (< threshold) when SID is not hard-capped:
+	thresh := c.effectiveBatchThreshold()
+	// Fast path for small writes (< threshold) when neither SID nor IP is hard-capped:
 	// write directly and batch byte accounting until >= threshold or idle flush.
-	if int64(len(p)) < thresh && !c.quota.hardCapped.Load() {
+	if int64(len(p)) < thresh && !c.isHardCappedFast() {
 		n, err := c.Conn.Write(p)
 		if n > 0 {
 			if qerr := c.accountStreamBytes(int64(n), dl, err != nil); qerr != nil {
@@ -291,6 +332,7 @@ type tunnelGroup struct {
 	ownerHash    string
 	sem          chan struct{}
 	quota        *sidQuotaState
+	ipQuota      atomic.Pointer[ipQuotaState]
 	proxy        *httputil.ReverseProxy
 	maxStreamsIP int
 
@@ -393,10 +435,11 @@ func (g *tunnelGroup) openStream(ctx context.Context) (net.Conn, error) {
 		if err == nil {
 			cand.tc.active.Add(1)
 			return &trackedStreamConn{
-				Conn:   stream,
-				tc:     cand.tc,
-				quota:  g.quota,
-				closed: make(chan struct{}),
+				Conn:    stream,
+				tc:      cand.tc,
+				quota:   g.quota,
+				ipQuota: g.ipQuota.Load(),
+				closed:  make(chan struct{}),
 			}, nil
 		}
 		lastErr = err
@@ -435,9 +478,19 @@ type Server struct {
 	lastSIDSweep     time.Time
 	sidSweepInterval time.Duration
 
+	ipQuotaCfg  ipQuotaConfig
+	ipStatsMu   sync.Mutex
+	ipStats     map[string]*ipQuotaState
+	lastIPSweep time.Time
+
 	closeOnce sync.Once
 	stopCh    chan struct{}
+	closed    bool
 }
+
+type relayResponseControllerKey struct{}
+
+const maxSIDQuotaEntries = 8192
 
 type ipBucket struct {
 	windowStart time.Time
@@ -487,6 +540,12 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 	if cfg.PerTunnelThrottledBytesPerSec == 0 {
 		cfg.PerTunnelThrottledBytesPerSec = defaultPerTunnelThrottledBytesPerSec
 	}
+	if cfg.PerIPDailySoftBytes == 0 {
+		cfg.PerIPDailySoftBytes = defaultPerIPDailySoftBytes
+	}
+	if cfg.PerIPDailyHardBytes == 0 {
+		cfg.PerIPDailyHardBytes = defaultPerIPDailyHardBytes
+	}
 	if cfg.PerTunnelRPS == 0 {
 		cfg.PerTunnelRPS = defaultPerTunnelRPS
 	}
@@ -518,6 +577,12 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 		throttledBurst: throttledBurst,
 		rps:            cfg.PerTunnelRPS,
 		rpsBurst:       cfg.PerTunnelRPSBurst,
+	}
+	ipQuotaCfg := ipQuotaConfig{
+		dailySoftBytes: cfg.PerIPDailySoftBytes,
+		dailyHardBytes: cfg.PerIPDailyHardBytes,
+		throttledRate:  cfg.PerTunnelThrottledBytesPerSec,
+		throttledBurst: throttledBurst,
 	}
 	logger := cfg.Logger
 	if logger == nil {
@@ -622,6 +687,8 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 		quotaCfg:         quotaCfg,
 		sidStats:         make(map[string]*sidQuotaState),
 		sidSweepInterval: sidSweepInterval,
+		ipQuotaCfg:       ipQuotaCfg,
+		ipStats:          make(map[string]*ipQuotaState),
 		stopCh:           make(chan struct{}),
 	}
 	if sidSweepInterval > 0 {
@@ -667,6 +734,7 @@ func (s *Server) Close() {
 		}
 	})
 	s.mu.Lock()
+	s.closed = true
 	groups := make([]*tunnelGroup, 0, len(s.tunnels))
 	for _, g := range s.tunnels {
 		groups = append(groups, g)
@@ -863,11 +931,70 @@ func (s *Server) sweepIdleSIDStatsLocked(now time.Time) int {
 	return evicted
 }
 
-// sweepIdleSIDStats evicts disconnected/idle SID quota entries independently of /healthz scraping.
+// sweepIdleSIDStats evicts disconnected/idle SID and IP quota entries independently of /healthz scraping.
 func (s *Server) sweepIdleSIDStats(now time.Time) int {
 	s.sidStatsMu.Lock()
-	defer s.sidStatsMu.Unlock()
-	return s.sweepIdleSIDStatsLocked(now)
+	evicted := s.sweepIdleSIDStatsLocked(now)
+	s.sidStatsMu.Unlock()
+
+	s.ipStatsMu.Lock()
+	evicted += s.sweepIdleIPStatsLocked(now)
+	s.ipStatsMu.Unlock()
+	return evicted
+}
+
+func (s *Server) sweepIdleIPStatsLocked(now time.Time) int {
+	s.lastIPSweep = now
+	evicted := 0
+	evictSec := int64(sidQuotaIdleEvictWindow.Seconds())
+	for key, st := range s.ipStats {
+		if now.Unix()-st.lastActiveUnix.Load() <= evictSec {
+			continue
+		}
+		if st.daily.sum(now) == 0 {
+			delete(s.ipStats, key)
+			evicted++
+		}
+	}
+	return evicted
+}
+
+func (s *Server) getOrCreateIPQuota(rawIP string) *ipQuotaState {
+	if s.ipQuotaCfg.dailySoftBytes <= 0 && s.ipQuotaCfg.dailyHardBytes <= 0 {
+		return nil
+	}
+	ipKey := normalizeRateLimitIP(rawIP)
+	if ipKey == "" {
+		return nil
+	}
+	now := time.Now()
+	s.ipStatsMu.Lock()
+	defer s.ipStatsMu.Unlock()
+	if st, ok := s.ipStats[ipKey]; ok {
+		st.lastActiveUnix.Store(now.Unix())
+		return st
+	}
+	if len(s.ipStats) >= maxIPQuotaEntries {
+		s.sweepIdleIPStatsLocked(now)
+		// If still at hard cap after idle eviction, evict the oldest inactive zero/low entry.
+		if len(s.ipStats) >= maxIPQuotaEntries {
+			var oldestKey string
+			var oldestUnix int64
+			for k, v := range s.ipStats {
+				u := v.lastActiveUnix.Load()
+				if oldestKey == "" || u < oldestUnix {
+					oldestKey = k
+					oldestUnix = u
+				}
+			}
+			if oldestKey != "" {
+				delete(s.ipStats, oldestKey)
+			}
+		}
+	}
+	st := newIPQuotaState(ipKey, s.ipQuotaCfg, s.logger, now)
+	s.ipStats[ipKey] = st
+	return st
 }
 
 func (s *Server) getOrCreateSIDQuota(key, sid string) *sidQuotaState {
@@ -878,7 +1005,23 @@ func (s *Server) getOrCreateSIDQuota(key, sid string) *sidQuotaState {
 		st.lastActiveUnix.Store(now.Unix())
 		return st
 	}
-	if len(s.sidStats) > 4096 && now.Sub(s.lastSIDSweep) >= defaultSIDStatsSweepInterval {
+	if len(s.sidStats) >= maxSIDQuotaEntries {
+		s.sweepIdleSIDStatsLocked(now)
+		if len(s.sidStats) >= maxSIDQuotaEntries {
+			var oldestKey string
+			var oldestUnix int64
+			for k, v := range s.sidStats {
+				u := v.lastActiveUnix.Load()
+				if oldestKey == "" || u < oldestUnix {
+					oldestKey = k
+					oldestUnix = u
+				}
+			}
+			if oldestKey != "" {
+				delete(s.sidStats, oldestKey)
+			}
+		}
+	} else if len(s.sidStats) > 4096 && now.Sub(s.lastSIDSweep) >= defaultSIDStatsSweepInterval {
 		s.sweepIdleSIDStatsLocked(now)
 	}
 	st := newSIDQuotaState(sid, s.quotaCfg, s.logger, now)
@@ -886,43 +1029,118 @@ func (s *Server) getOrCreateSIDQuota(key, sid string) *sidQuotaState {
 	return st
 }
 
-func (s *Server) quotaMetrics(now time.Time) (throttled int, topMB float64) {
-	s.sidStatsMu.Lock()
-	defer s.sidStatsMu.Unlock()
+type relayQuotaSnapshot struct {
+	throttledTunnels       int
+	topTunnelMB            float64
+	activeThrottledTunnels int
+	activeTopTunnelMB      float64
+	throttledIPs           int
+	activeThrottledIPs     int
+	topIPMB                float64
+}
+
+func (s *Server) quotaMetrics(now time.Time) relayQuotaSnapshot {
+	// Snapshot live tunnel quota pointers without holding s.mu while iterating stats maps.
+	activeSIDs := make(map[*sidQuotaState]*ipQuotaState)
+	activeIPs := make(map[*ipQuotaState]struct{})
+	s.mu.RLock()
+	for _, g := range s.tunnels {
+		if g == nil || !g.hasLiveConn() {
+			continue
+		}
+		ipq := g.ipQuota.Load()
+		if g.quota != nil {
+			activeSIDs[g.quota] = ipq
+		}
+		if ipq != nil {
+			activeIPs[ipq] = struct{}{}
+		}
+	}
+	s.mu.RUnlock()
+
+	var snap relayQuotaSnapshot
 	var maxBytes int64
+	var activeMaxBytes int64
+
+	s.sidStatsMu.Lock()
 	for key, st := range s.sidStats {
 		isThrottled, sum := st.isSoftThrottled(now)
 		if isThrottled {
-			throttled++
+			snap.throttledTunnels++
 		}
 		if sum > maxBytes {
 			maxBytes = sum
+		}
+		if ipq, isLive := activeSIDs[st]; isLive {
+			if sum > activeMaxBytes {
+				activeMaxBytes = sum
+			}
+			ipThrottled := false
+			if ipq != nil {
+				ipThrottled, _ = ipq.isSoftThrottled(now)
+			}
+			if isThrottled || ipThrottled {
+				snap.activeThrottledTunnels++
+			}
 		}
 		if sum == 0 && now.Unix()-st.lastActiveUnix.Load() > int64(sidQuotaIdleEvictWindow.Seconds()) {
 			delete(s.sidStats, key)
 		}
 	}
 	s.lastSIDSweep = now
-	if maxBytes > 0 {
-		topMB = round1(float64(maxBytes) / (1024 * 1024))
+	s.sidStatsMu.Unlock()
+
+	var maxIPBytes int64
+	s.ipStatsMu.Lock()
+	for key, st := range s.ipStats {
+		isThrottled, sum := st.isSoftThrottled(now)
+		if isThrottled {
+			snap.throttledIPs++
+			if _, isLive := activeIPs[st]; isLive {
+				snap.activeThrottledIPs++
+			}
+		}
+		if sum > maxIPBytes {
+			maxIPBytes = sum
+		}
+		if sum == 0 && now.Unix()-st.lastActiveUnix.Load() > int64(sidQuotaIdleEvictWindow.Seconds()) {
+			delete(s.ipStats, key)
+		}
 	}
-	return throttled, topMB
+	s.lastIPSweep = now
+	s.ipStatsMu.Unlock()
+
+	if maxBytes > 0 {
+		snap.topTunnelMB = round1(float64(maxBytes) / (1024 * 1024))
+	}
+	if activeMaxBytes > 0 {
+		snap.activeTopTunnelMB = round1(float64(activeMaxBytes) / (1024 * 1024))
+	}
+	if maxIPBytes > 0 {
+		snap.topIPMB = round1(float64(maxIPBytes) / (1024 * 1024))
+	}
+	return snap
 }
 
 func (s *Server) handleHealthz(w http.ResponseWriter, _ *http.Request) {
-	throttled, topMB := s.quotaMetrics(time.Now())
+	qm := s.quotaMetrics(time.Now())
 	writeRelayJSON(w, http.StatusOK, map[string]any{
-		"status":                  "ok",
-		"service":                 "mgy-relay",
-		"version":                 RelayVersion,
-		"active_tunnels":          s.ActiveTunnels(),
-		"active_conns":            s.ActiveConns(),
-		"active_streams":          s.activeStreams.Load(),
-		"total_streams":           s.totalStreams.Load(),
-		"uptime_sec":              int64(time.Since(s.startedAt).Seconds()),
-		"throttled_tunnels":       throttled,
-		"top_tunnel_bytes_24h_mb": topMB,
-		"legacy_cf_tunnels":       s.LegacyCFTunnels(),
+		"status":                         "ok",
+		"service":                        "mgy-relay",
+		"version":                        RelayVersion,
+		"active_tunnels":                 s.ActiveTunnels(),
+		"active_conns":                   s.ActiveConns(),
+		"active_streams":                 s.activeStreams.Load(),
+		"total_streams":                  s.totalStreams.Load(),
+		"uptime_sec":                     int64(time.Since(s.startedAt).Seconds()),
+		"throttled_tunnels":              qm.throttledTunnels,
+		"top_tunnel_bytes_24h_mb":        qm.topTunnelMB,
+		"active_throttled_tunnels":       qm.activeThrottledTunnels,
+		"active_top_tunnel_bytes_24h_mb": qm.activeTopTunnelMB,
+		"throttled_ips":                  qm.throttledIPs,
+		"active_throttled_ips":           qm.activeThrottledIPs,
+		"top_ip_bytes_24h_mb":            qm.topIPMB,
+		"legacy_cf_tunnels":              s.LegacyCFTunnels(),
 	})
 }
 
@@ -1010,6 +1228,11 @@ func (s *Server) handleTunnelConnect(w http.ResponseWriter, r *http.Request) {
 	//   evicting same-slot reconnects and previous process generations automatically.
 	var toClose []*tunnelConn
 	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		_ = sess.Close()
+		return
+	}
 	g := s.tunnels[claims.Domain]
 	if g != nil && subtle.ConstantTimeCompare([]byte(g.ownerHash), []byte(claims.OwnerHash)) != 1 {
 		s.mu.Unlock()
@@ -1025,6 +1248,7 @@ func (s *Server) handleTunnelConnect(w http.ResponseWriter, r *http.Request) {
 		g = s.newTunnelGroup(claims)
 		s.tunnels[claims.Domain] = g
 	}
+	g.ipQuota.Store(s.getOrCreateIPQuota(clientIP))
 	g.mu.Lock()
 	if slotID == "" {
 		toClose = append(toClose, g.conns...)
@@ -1142,6 +1366,14 @@ func (s *Server) newTunnelGroup(claims *TokenClaims) *tunnelGroup {
 		ModifyResponse: func(resp *http.Response) error {
 			if resp == nil || resp.Request == nil {
 				return nil
+			}
+			if rc, ok := resp.Request.Context().Value(relayResponseControllerKey{}).(*http.ResponseController); ok && rc != nil {
+				if resp.StatusCode == http.StatusSwitchingProtocols {
+					_ = rc.SetReadDeadline(time.Time{})
+					_ = rc.SetWriteDeadline(time.Time{})
+				} else if strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream") {
+					_ = rc.SetWriteDeadline(time.Time{})
+				}
 			}
 			if isRelayCORSPath(resp.Request.URL.Path) {
 				if allowedOrigin := allowedRelayCORSOrigin(resp.Request.Host, resp.Request.Header.Get("Origin")); allowedOrigin != "" {
@@ -1264,17 +1496,31 @@ func (s *Server) handlePublicProxy(w http.ResponseWriter, r *http.Request, host 
 		return
 	}
 
-	if g.quota != nil {
+	if g.quota != nil || g.ipQuota.Load() != nil {
 		now := time.Now()
-		if g.quota.isHardCapped(now) {
+		sidCapped := g.quota != nil && g.quota.isHardCapped(now)
+		ipq := g.ipQuota.Load()
+		ipCapped := ipq != nil && ipq.isHardCapped(now)
+		if sidCapped || ipCapped {
 			applyPublicCORS()
-			w.Header().Set("Retry-After", strconv.Itoa(g.quota.retryAfterSeconds(now)))
+			retryAfter := 60
+			if sidCapped {
+				if sec := g.quota.retryAfterSeconds(now); sec > retryAfter {
+					retryAfter = sec
+				}
+			}
+			if ipCapped {
+				if sec := ipq.retryAfterSeconds(now); sec > retryAfter {
+					retryAfter = sec
+				}
+			}
+			w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
 			writeRelayJSON(w, http.StatusTooManyRequests, map[string]string{
 				"error": "tunnel_quota_exceeded",
 			})
 			return
 		}
-		if !g.quota.allowRequest(now) {
+		if g.quota != nil && !g.quota.allowRequest(now) {
 			applyPublicCORS()
 			w.Header().Set("Retry-After", "1")
 			writeRelayJSON(w, http.StatusTooManyRequests, map[string]string{
@@ -1305,26 +1551,31 @@ func (s *Server) handlePublicProxy(w http.ResponseWriter, r *http.Request, host 
 		return
 	}
 
+	rc := http.NewResponseController(w)
 	if !wsUpgrade {
-		// Bound slow-body uploads (and non-SSE response drains) on plain HTTP requests without
-		// imposing server-wide ReadTimeout that would break long-lived WebSocket tunnels.
-		// Large uploads (> 1 MiB, e.g. 30-64 MiB E2EE attachments over cellular) receive an extended
-		// read deadline so slow-uplink legitimate users are not cut off mid-upload.
-		rc := http.NewResponseController(w)
+		// Bound slow-body uploads and response drains on plain HTTP requests without imposing a
+		// server-wide ReadTimeout that would break long-lived WebSocket tunnels.
+		// Never trust client Accept: text/event-stream to skip write deadlines; ModifyResponse
+		// clears the write deadline only after the upstream actually confirms text/event-stream.
 		_ = rc.SetReadDeadline(time.Now().Add(nonWSReadTimeoutForRequest(r)))
-		isSSE := strings.Contains(strings.ToLower(r.Header.Get("Accept")), "text/event-stream")
-		if !isSSE {
-			_ = rc.SetWriteDeadline(time.Now().Add(nonWSProxyWriteTimeout))
-		}
+		_ = rc.SetWriteDeadline(time.Now().Add(nonWSProxyWriteTimeout))
 		defer func() {
 			_ = rc.SetReadDeadline(time.Time{})
-			if !isSSE {
-				_ = rc.SetWriteDeadline(time.Time{})
-			}
+			_ = rc.SetWriteDeadline(time.Time{})
 		}()
 		if s.cfg.MaxRequestBodyBytes > 0 && r.Body != nil {
 			r.Body = http.MaxBytesReader(w, r.Body, s.cfg.MaxRequestBodyBytes)
 		}
+		r = r.WithContext(context.WithValue(r.Context(), relayResponseControllerKey{}, rc))
+	} else {
+		// Enforce handshake deadlines until the upstream confirms 101 Switching Protocols in ModifyResponse.
+		_ = rc.SetReadDeadline(time.Now().Add(nonWSProxyReadTimeout))
+		_ = rc.SetWriteDeadline(time.Now().Add(nonWSProxyWriteTimeout))
+		defer func() {
+			_ = rc.SetReadDeadline(time.Time{})
+			_ = rc.SetWriteDeadline(time.Time{})
+		}()
+		r = r.WithContext(context.WithValue(r.Context(), relayResponseControllerKey{}, rc))
 	}
 
 	s.activeStreams.Add(1)
@@ -1775,13 +2026,39 @@ func writeOfflineAutoHealHTML(w http.ResponseWriter, sid, currentHost string) {
     }
     return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
   }
-  function getCredsHandoffHash() {
+  function b64DecodeFlexible(str) {
+    let s = String(str || "").trim().replace(/-/g, "+").replace(/_/g, "/");
+    const rem = s.length %% 4;
+    if (rem > 0) s += "=".repeat(4 - rem);
+    const bin = atob(s);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  }
+  function publicKeysEqual(a, b) {
+    if (typeof a !== "string" || typeof b !== "string") return false;
+    const ta = a.trim(), tb = b.trim();
+    if (!ta || !tb) return false;
+    try {
+      const ba = b64DecodeFlexible(ta), bb = b64DecodeFlexible(tb);
+      if (!ba.length || ba.length !== bb.length) return false;
+      let diff = 0;
+      for (let i = 0; i < ba.length; i++) diff |= ba[i] ^ bb[i];
+      return diff === 0;
+    } catch (_) { return false; }
+  }
+  function getPinnedPub() {
+    try {
+      return (localStorage.getItem("agy_e2ee_pinned_pub") || localStorage.getItem("agy_e2ee_gw_pub") || "").trim();
+    } catch (_) { return ""; }
+  }
+  function getCredsHandoffHash(pinnedPub) {
     try {
       const d = localStorage.getItem("agy_e2ee_device_id");
       const k = localStorage.getItem("agy_e2ee_key_b64");
       const b = localStorage.getItem("agy_e2ee_bearer");
-      if (d && k && b) {
-        const enc = new TextEncoder().encode(JSON.stringify({ d, k, b, s: SID, p: PORTAL_URL }));
+      if (d && k && b && pinnedPub) {
+        const enc = new TextEncoder().encode(JSON.stringify({ d, k, b, g: pinnedPub, s: SID, p: PORTAL_URL }));
         return "#mgy_handoff=" + b64UrlEncode(enc);
       }
     } catch (_) {}
@@ -1798,7 +2075,7 @@ func writeOfflineAutoHealHTML(w http.ResponseWriter, sid, currentHost string) {
     }
     return [];
   }
-  async function probe(origin) {
+  async function probe(origin, pinnedPub) {
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), 4500);
     try {
@@ -1806,7 +2083,9 @@ func writeOfflineAutoHealHTML(w http.ResponseWriter, sid, currentHost string) {
       if (!r.ok) throw new Error("status");
       const j = await r.json();
       if (!j || j.status !== "ok") throw new Error("not ok");
-      return origin;
+      const pub = typeof j.e2ee_pub === "string" ? j.e2ee_pub.trim() : "";
+      if (pinnedPub && (!pub || !publicKeysEqual(pub, pinnedPub))) throw new Error("e2ee_pub mismatch");
+      return { origin, e2ee_pub: pub };
     } finally {
       clearTimeout(timer);
     }
@@ -1829,6 +2108,7 @@ func writeOfflineAutoHealHTML(w http.ResponseWriter, sid, currentHost string) {
     document.getElementById("actions").classList.add("hidden");
     document.getElementById("title").textContent = copy.searching;
     document.getElementById("desc").textContent = copy.searchDesc;
+    const pinnedPub = getPinnedPub();
     const nodes = await fetchPool();
     const origins = [];
     const seen = new Set();
@@ -1843,11 +2123,18 @@ func writeOfflineAutoHealHTML(w http.ResponseWriter, sid, currentHost string) {
     }
     try {
       if (origins.length > 0) {
-        const live = await Promise.any(origins.map(probe));
-        const safeLive = validateNextRelayURL(live);
+        const found = await Promise.any(origins.map((o) => probe(o, pinnedPub)));
+        const safeLive = validateNextRelayURL(found && found.origin);
         if (safeLive) {
-          const target = safeLive + location.pathname + location.search + getCredsHandoffHash();
-          location.replace(target);
+          if (pinnedPub && found.e2ee_pub && publicKeysEqual(found.e2ee_pub, pinnedPub)) {
+            const target = safeLive + location.pathname + location.search + getCredsHandoffHash(pinnedPub);
+            location.replace(target);
+            return;
+          }
+          // Without a verified local gateway pubkey pin, never send #mgy_handoff directly to a peer origin;
+          // bounce through the permanent portal so the portal verifies its pinned e2ee_pub first.
+          const nextDest = safeLive + location.pathname + location.search;
+          location.replace(PORTAL_URL + "/?next=" + encodeURIComponent(nextDest));
           return;
         }
       }

@@ -8,16 +8,19 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"antigravity-mobile/internal/cockpit"
@@ -228,6 +231,10 @@ type Proxy struct {
 	// rescanFlights coalesces concurrent on-demand upstream rescans when activePort == 0.
 	rescanFlights flightGroup[*inspector.InstanceInfo]
 
+	// Debounces background rescans triggered by upstream transport errors (e.g. freshly killed LS).
+	upstreamErrRescanMu     sync.Mutex
+	lastUpstreamErrRescanAt time.Time
+
 	// upstreamLaunch manages remote/auto desktop & CLI launch coordination, singleflight, and cooldown.
 	upstreamLaunch upstreamLaunchState
 
@@ -340,17 +347,26 @@ type Proxy struct {
 	oauthLoopbackNow     func() time.Time
 	oauthLoopbackClient  *http.Client
 
+	// Guarded custom AI Assist HTTP client (bound to this Proxy's protected local ports) and
+	// optional sibling proxies in dual-mode so neither proxy can SSRF the other's language_server.
+	aiAssistClientOnce sync.Once
+	aiAssistClient     *http.Client
+	siblingProxiesMu   sync.RWMutex
+	siblingProxies     []*Proxy
+
 	// AI Assist (stateless GetModelResponse: conversation title, step-plan & focus translation, next-prompt suggestions)
-	aiAssistPrefs        aiAssistPrefsStore
-	conversationOrder    conversationOrderPrefsStore
-	titleTranslator      titleTranslatorState
-	liveTextTranslator   liveTextTranslatorState
-	stepDetailTranslator stepDetailTranslatorState
-	translationLogs      translationLogStore
-	nextPrompt           nextPromptEngine
-	smartRoute           smartRouteState
-	lsModelResponseHook func(ctx context.Context, prompt, modelEnum string) (string, error)
-	titleWriteHook      func(ctx context.Context, cascadeID, title string) error
+	aiAssistPrefs          aiAssistPrefsStore
+	conversationOrder      conversationOrderPrefsStore
+	titleTranslator        titleTranslatorState
+	liveTextTranslator     liveTextTranslatorState
+	stepDetailTranslator   stepDetailTranslatorState
+	translationLogs        translationLogStore
+	nextPrompt             nextPromptEngine
+	smartRoute             smartRouteState
+	aiAssistRateGuard      aiAssistRateLimiter
+	builtinPrimaryRejected atomic.Bool
+	lsModelResponseHook    func(ctx context.Context, prompt, modelEnum string) (string, error)
+	titleWriteHook         func(ctx context.Context, cascadeID, title string) error
 }
 
 const activeUserStatusTTL = 30 * time.Second
@@ -423,6 +439,70 @@ func (p *Proxy) isGatewayListenPort(port int) bool {
 	defer p.gatewayListenPortsMu.RUnlock()
 	_, ok := p.gatewayListenPorts[port]
 	return ok
+}
+
+// AddSiblingProxy registers a peer Proxy instance (e.g. CLI proxy in dual-mode) so SSRF checks
+// protect all active local language_server ports across both proxies.
+func (p *Proxy) AddSiblingProxy(other *Proxy) {
+	if p == nil || other == nil || other == p {
+		return
+	}
+	p.siblingProxiesMu.Lock()
+	defer p.siblingProxiesMu.Unlock()
+	for _, existing := range p.siblingProxies {
+		if existing == other {
+			return
+		}
+	}
+	p.siblingProxies = append(p.siblingProxies, other)
+}
+
+// isProtectedLocalPort reports whether port belongs to the gateway itself (HTTP or TLS) or any
+// discovered/active Antigravity language_server instance. Legitimate local inference servers such
+// as Ollama (11434) or LM Studio (1234) return false.
+func (p *Proxy) isProtectedLocalPort(port int, reqHost string) bool {
+	if port <= 0 || port > 65535 {
+		return false
+	}
+	if _, reqPortStr, splitErr := net.SplitHostPort(strings.TrimSpace(reqHost)); splitErr == nil {
+		if gwPort, perr := strconv.Atoi(reqPortStr); perr == nil && gwPort > 0 && port == gwPort {
+			return true
+		}
+	}
+	if p == nil {
+		return false
+	}
+	if p.isGatewayListenPort(port) {
+		return true
+	}
+	if lsPort, _ := p.ActiveUpstream(); lsPort > 0 && port == lsPort {
+		return true
+	}
+	if p.insp != nil {
+		if cur := p.insp.Current(); cur != nil && cur.Port > 0 && port == cur.Port {
+			return true
+		}
+	}
+	p.siblingProxiesMu.RLock()
+	siblings := p.siblingProxies
+	p.siblingProxiesMu.RUnlock()
+	for _, sib := range siblings {
+		if sib == nil {
+			continue
+		}
+		if sib.isGatewayListenPort(port) {
+			return true
+		}
+		if lsPort, _ := sib.ActiveUpstream(); lsPort > 0 && port == lsPort {
+			return true
+		}
+		if sib.insp != nil {
+			if cur := sib.insp.Current(); cur != nil && cur.Port > 0 && port == cur.Port {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // SetNotificationSink registers a sink to receive real-time trajectory updates.
@@ -579,7 +659,8 @@ func (p *Proxy) ensureActiveUpstream(ctx context.Context) (int, string, *httputi
 }
 
 // triggerBackgroundRescan kicks off a non-blocking singleflight ForceScan when disconnected
-// (used by SQLite-backed list reads so the list renders immediately while warming upstream).
+// (used by SQLite-backed list reads and status polls so clients recover immediately without
+// waiting out exponential backoff, and without triggering auto-launch).
 func (p *Proxy) triggerBackgroundRescan() {
 	if p.insp == nil {
 		return
@@ -603,6 +684,88 @@ func (p *Proxy) triggerBackgroundRescan() {
 			}
 		}
 	})
+}
+
+// triggerBackgroundRescanOnUpstreamError triggers a debounced singleflight ForceScan when a
+// proxied request or WebSocket dial encounters a dead/restarted upstream port (for example right
+// after a computer-side account switch before the 5s Inspector poll notices the old process exited).
+func (p *Proxy) triggerBackgroundRescanOnUpstreamError(failedPort int) {
+	if p == nil || p.insp == nil {
+		return
+	}
+	now := time.Now()
+	p.upstreamErrRescanMu.Lock()
+	if !p.lastUpstreamErrRescanAt.IsZero() && now.Sub(p.lastUpstreamErrRescanAt) < 1500*time.Millisecond {
+		p.upstreamErrRescanMu.Unlock()
+		return
+	}
+	p.lastUpstreamErrRescanAt = now
+	p.upstreamErrRescanMu.Unlock()
+
+	safeGo("proxy.errorRescan", func() {
+		info, _ := p.rescanFlights.do("err-force", func() (*inspector.InstanceInfo, error) {
+			if br, ok := p.insp.(inspector.BackoffResetter); ok {
+				br.ResetBackoff()
+			}
+			return p.triggerForceScan(), nil
+		})
+		if info != nil && info.IsHealthy && info.Port > 0 {
+			p.mu.RLock()
+			curPort, curToken := p.activePort, p.activeToken
+			p.mu.RUnlock()
+			if curPort != info.Port || curToken != info.CSRFToken {
+				p.updateUpstream(*info)
+			}
+			return
+		}
+		if failedPort > 0 {
+			p.mu.RLock()
+			stillSame := p.activePort == failedPort
+			p.mu.RUnlock()
+			if stillSame {
+				p.updateUpstream(inspector.InstanceInfo{Port: failedPort, IsHealthy: false})
+			}
+		}
+	})
+}
+
+// probeUserStatusAfterReconnect retries GetActiveUserStatus briefly after connecting to a new
+// language_server instance so transient post-boot OAuth hydration errors do not suppress external
+// account-switch detection and account_switched broadcasts.
+func (p *Proxy) probeUserStatusAfterReconnect(ctx context.Context, port int, token string) {
+	if p == nil || p.shortClient == nil || port <= 0 {
+		return
+	}
+	delays := []time.Duration{
+		0,
+		250 * time.Millisecond,
+		600 * time.Millisecond,
+		1200 * time.Millisecond,
+		2000 * time.Millisecond,
+		2500 * time.Millisecond,
+	}
+	for _, d := range delays {
+		if d > 0 {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(d):
+			}
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		p.mu.RLock()
+		curPort, curToken := p.activePort, p.activeToken
+		p.mu.RUnlock()
+		if curPort != port || curToken != token {
+			return
+		}
+		email, _, err := p.GetActiveUserStatus()
+		if err == nil && strings.TrimSpace(email) != "" {
+			return
+		}
+	}
 }
 
 // SetTestUpstream configures active port and token for testing.
@@ -768,6 +931,7 @@ func (p *Proxy) InvalidateAllAccountCaches(email, reason string) uint64 {
 		return epoch
 	}
 	invalidateAdminControlsCache(p)
+	p.builtinPrimaryRejected.Store(false)
 	p.cancelPendingPermissionRestore()
 	p.invalidateDesktopRPCCaches()
 	p.userStatusMu.Lock()
@@ -814,6 +978,7 @@ func (p *Proxy) FinalizeAccountSwitch(ctx context.Context, fallbackIdentifier, r
 	cockpit.InvalidateQuotaCache()
 	ClearDesktopStaticCache()
 	invalidateAdminControlsCache(p)
+	p.builtinPrimaryRejected.Store(false)
 	p.cancelPendingPermissionRestore()
 	startPermGen := p.currentPermissionMutationGen()
 	p.RefreshLiveModelsAfterSwitch(ctx)
@@ -843,6 +1008,40 @@ func (p *Proxy) FinalizeAccountSwitch(ctx context.Context, fallbackIdentifier, r
 	}
 	p.BroadcastAccountSwitched(resolvedEmail, epoch, reason)
 	return resolvedEmail, epoch
+}
+
+// SyncSiblingAccountSwitch synchronizes a sibling proxy (such as the local CLI proxy in -dual mode)
+// after an account switch finalized on the primary proxy, clearing per-proxy caches and broadcasting
+// account_switched with the exact same AccountEpoch without double-bumping the global epoch.
+func (p *Proxy) SyncSiblingAccountSwitch(ctx context.Context, email string, epoch uint64, reason string) {
+	if p == nil {
+		return
+	}
+	doneOwned := p.BeginOwnedAccountSwitch()
+	defer doneOwned()
+	invalidateAdminControlsCache(p)
+	p.builtinPrimaryRejected.Store(false)
+	p.cancelPendingPermissionRestore()
+	p.invalidateDesktopRPCCaches()
+	trimmed := strings.TrimSpace(email)
+	p.userStatusMu.Lock()
+	p.cachedUserEmail = ""
+	p.cachedUserName = ""
+	p.cachedUserPort = 0
+	p.cachedUserAt = time.Time{}
+	if strings.Contains(trimmed, "@") {
+		p.lastObservedAccountEmail = strings.ToLower(trimmed)
+	} else {
+		p.lastObservedAccountEmail = ""
+	}
+	p.userStatusMu.Unlock()
+	if port, _ := p.ActiveUpstream(); port > 0 {
+		p.RefreshLiveModelsAfterSwitch(ctx)
+	}
+	p.summariesHub.OnAccountSwitched(p)
+	p.invalidateProjectsCache()
+	p.invalidateAllTrajectories()
+	p.BroadcastAccountSwitched(trimmed, epoch, reason)
 }
 
 // NewProxy creates a new reverse proxy backed by the inspector.
@@ -1209,11 +1408,18 @@ func (p *Proxy) updateUpstream(info inspector.InstanceInfo) {
 		if prevWarmCancel != nil {
 			prevWarmCancel()
 		}
+		if p.transport != nil {
+			p.transport.CloseIdleConnections()
+		}
 		p.invalidateDesktopRPCCaches()
 		if wasConnected {
 			p.invalidateAllTrajectories()
 			p.invalidateProjectsCache()
 			p.invalidateDesktopRemoteUpdateCache()
+			safeGo("proxy.upstreamDisconnectedHubs", func() {
+				p.agentStateHub.OnUpstreamChanged(p, 0)
+				p.summariesHub.OnUpstreamChanged(p, 0)
+			})
 		}
 		return
 	}
@@ -1234,7 +1440,14 @@ func (p *Proxy) updateUpstream(info inspector.InstanceInfo) {
 
 	targetURL, _ := url.Parse(fmt.Sprintf("https://127.0.0.1:%d", info.Port))
 	rp := httputil.NewSingleHostReverseProxy(targetURL)
-	rp.Transport = p.transport
+	if p.transport != nil {
+		rp.Transport = p.transport
+	} else if p.mediumClient != nil && p.mediumClient.Transport != nil {
+		rp.Transport = p.mediumClient.Transport
+	}
+	token := info.CSRFToken
+	port := info.Port
+
 	rp.FlushInterval = -1 // Flush immediately to deliver streaming responses without buffering
 	rp.ErrorHandler = func(rw http.ResponseWriter, req *http.Request, err error) {
 		if errors.Is(err, context.Canceled) || errors.Is(req.Context().Err(), context.Canceled) {
@@ -1242,13 +1455,12 @@ func (p *Proxy) updateUpstream(info inspector.InstanceInfo) {
 			return
 		}
 		slog.Warn(fmt.Sprintf("[Proxy] Upstream proxy error for %s %s", req.Method, req.URL.Path), "err", err)
+		p.triggerBackgroundRescanOnUpstreamError(port)
 		rw.Header().Set(HeaderMgyError, ErrCodeUpstreamProxyError)
 		rw.WriteHeader(http.StatusBadGateway)
 	}
 
 	originalDirector := rp.Director
-	token := info.CSRFToken
-	port := info.Port
 
 	rp.Director = func(req *http.Request) {
 		originalDirector(req)
@@ -1331,10 +1543,12 @@ func (p *Proxy) updateUpstream(info inspector.InstanceInfo) {
 	}
 
 	prevPort, prevToken := p.activePort, p.activeToken
+	wasEverConnected := p.lastConnectedPort != 0
 	sameProcessInstance := p.lastConnectedPort == port &&
 		p.lastConnectedToken == token &&
 		(info.PID == 0 || p.lastConnectedPID == 0 || p.lastConnectedPID == info.PID)
 	upstreamSwitched := prevPort != 0 && (prevPort != port || prevToken != token)
+	reconnectedNewInstance := wasEverConnected && !sameProcessInstance
 	endpointChanged := prevPort != port || prevToken != token
 
 	p.activeProxy = rp
@@ -1371,18 +1585,24 @@ func (p *Proxy) updateUpstream(info inspector.InstanceInfo) {
 	p.invalidateProjectsCache()
 	p.onUpstreamConnectedResetLaunch()
 	if upstreamSwitched || !sameProcessInstance {
+		p.builtinPrimaryRejected.Store(false)
 		gen := liveModels.invalidate()
 		if p.mediumClient != nil {
 			safeGo("proxy.ensureLiveModels", func() {
 				p.ensureLiveModelsForGen(warmCtx, gen)
 			})
 		}
-		if upstreamSwitched {
+		if upstreamSwitched || reconnectedNewInstance {
+			if p.transport != nil {
+				p.transport.CloseIdleConnections()
+			}
 			ClearDesktopStaticCache()
 			cockpit.InvalidateQuotaCache()
+			p.events.requestCheck()
 			if p.shortClient != nil {
+				probePort, probeToken := port, token
 				safeGo("proxy.refreshUserStatus", func() {
-					_, _, _ = p.GetActiveUserStatus()
+					p.probeUserStatusAfterReconnect(warmCtx, probePort, probeToken)
 				})
 			}
 		}
@@ -1879,9 +2099,52 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	http.NotFound(w, r)
 }
 
+// validateUpstreamProxySubpath ensures reverse-proxied subpaths (such as /voice/* and
+// /static/artifacts/*) stay strictly confined under prefix without traversal, raw-path
+// percent-encoding tricks (%2e/%2f/%5c/%00), backslashes, or non-canonical segments.
+func validateUpstreamProxySubpath(u *url.URL, prefix string) (string, bool) {
+	if u == nil || prefix == "" || !strings.HasPrefix(prefix, "/") || !strings.HasSuffix(prefix, "/") {
+		return "", false
+	}
+	rawPath := u.RawPath
+	if rawPath != "" {
+		if strings.ContainsAny(rawPath, "\x00\r\n\\") {
+			return "", false
+		}
+		lowerRaw := strings.ToLower(rawPath)
+		if strings.Contains(lowerRaw, "%2e") ||
+			strings.Contains(lowerRaw, "%2f") ||
+			strings.Contains(lowerRaw, "%5c") ||
+			strings.Contains(lowerRaw, "%00") {
+			return "", false
+		}
+	}
+	p := u.Path
+	if p == "" || strings.ContainsAny(p, "\x00\r\n\\") || strings.Contains(p, "//") {
+		return "", false
+	}
+	for _, seg := range strings.Split(p, "/") {
+		if seg == "." || seg == ".." {
+			return "", false
+		}
+	}
+	if path.Clean(p) != p {
+		return "", false
+	}
+	if !strings.HasPrefix(p, prefix) || len(p) <= len(prefix) {
+		return "", false
+	}
+	return p, true
+}
+
 // handleVoiceHTTPProxy proxies non-WebSocket /voice/* HTTP endpoints (such as /voice/chats)
 // directly to the active Antigravity language_server.
 func (p *Proxy) handleVoiceHTTPProxy(w http.ResponseWriter, r *http.Request) {
+	cleanPath, ok := validateUpstreamProxySubpath(r.URL, "/voice/")
+	if !ok {
+		http.Error(w, "Invalid voice path", http.StatusBadRequest)
+		return
+	}
 	p.mu.RLock()
 	rp := p.activeProxy
 	p.mu.RUnlock()
@@ -1892,7 +2155,10 @@ func (p *Proxy) handleVoiceHTTPProxy(w http.ResponseWriter, r *http.Request) {
 		p.writeUpstreamUnavailable(w)
 		return
 	}
-	rp.ServeHTTP(w, r)
+	fwdReq := r.Clone(r.Context())
+	fwdReq.URL.Path = cleanPath
+	fwdReq.URL.RawPath = ""
+	rp.ServeHTTP(w, fwdReq)
 }
 
 // SetActiveStream records the currently connected active cascade stream on mobile.
@@ -2076,8 +2342,23 @@ func (p *Proxy) buildStatusPayload(r *http.Request) GatewayStatus {
 	}
 }
 
+func (p *Proxy) maybeWakeStatusBackgroundRescan(status string) {
+	if status == "connected" || p.insp == nil {
+		return
+	}
+	if r, ok := p.insp.(inspector.InitialScanReporter); ok && !r.HasCompletedInitialScan() {
+		return
+	}
+	// Wake a non-blocking singleflight ForceScan (never auto-launches Antigravity) so clients
+	// polling /gateway/status or /gateway/bootstrap after a computer-side restart/account switch
+	// recover immediately instead of waiting out Inspector's 40s exponential backoff.
+	p.triggerBackgroundRescan()
+}
+
 func (p *Proxy) handleStatus(w http.ResponseWriter, r *http.Request) {
-	data, err := json.Marshal(p.buildStatusPayload(r))
+	payload := p.buildStatusPayload(r)
+	p.maybeWakeStatusBackgroundRescan(payload.Status)
+	data, err := json.Marshal(payload)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -2115,6 +2396,7 @@ func (p *Proxy) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 	})
 	limitsResp := GetActiveFileTransferPrefs()
 	wg.Wait()
+	p.maybeWakeStatusBackgroundRescan(statusResp.Status)
 
 	data, err := json.Marshal(GatewayBootstrapResponse{
 		OK:         true,

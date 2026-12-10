@@ -27,8 +27,9 @@ type UIPreferences struct {
 	ConfirmBeforeStop          bool   `json:"confirmBeforeStop"`
 	GroupByWorkspace           bool   `json:"groupByWorkspace"`
 
-	SelectedQuotaBucket string `json:"selectedQuotaBucket"` // "auto" | "gemini_5h" | "gemini_weekly" | "claude_5h" | "claude_weekly"
-	CockpitEmailMasked  bool   `json:"cockpitEmailMasked"`
+	SelectedQuotaBucket      string `json:"selectedQuotaBucket"` // "auto" | "gemini_5h" | "gemini_weekly" | "claude_5h" | "claude_weekly"
+	CockpitEmailMasked       bool   `json:"cockpitEmailMasked"`
+	ShowDesktopSidebarFilter bool   `json:"showDesktopSidebarFilter"`
 
 	ShareCardSkinID string `json:"shareCardSkinId"` // "auto" | "default-dark" | "default-light" | "solarized-light" | "nord" | "tokyo-night" | "catppuccin-dark" | "everforest-dark"
 	DisplayCurrency string `json:"displayCurrency"` // "auto" | "USD" | "CNY" | "JPY" | "EUR" | "HKD" | "TWD" | "KRW" | "GBP" | "SGD" | "THB" | "VND" | "TRY" | "BRL" | "IDR" | "RUB" | "CAD"
@@ -50,8 +51,9 @@ type UIPreferencesPatch struct {
 	ConfirmBeforeStop          *bool   `json:"confirmBeforeStop,omitempty"`
 	GroupByWorkspace           *bool   `json:"groupByWorkspace,omitempty"`
 
-	SelectedQuotaBucket *string `json:"selectedQuotaBucket,omitempty"`
-	CockpitEmailMasked  *bool   `json:"cockpitEmailMasked,omitempty"`
+	SelectedQuotaBucket      *string `json:"selectedQuotaBucket,omitempty"`
+	CockpitEmailMasked       *bool   `json:"cockpitEmailMasked,omitempty"`
+	ShowDesktopSidebarFilter *bool   `json:"showDesktopSidebarFilter,omitempty"`
 
 	ShareCardSkinID *string `json:"shareCardSkinId,omitempty"`
 	DisplayCurrency *string `json:"displayCurrency,omitempty"`
@@ -74,6 +76,7 @@ func defaultUIPreferences() UIPreferences {
 		GroupByWorkspace:           true,
 		SelectedQuotaBucket:        "gemini_5h",
 		CockpitEmailMasked:         false,
+		ShowDesktopSidebarFilter:   true,
 		ShareCardSkinID:            "auto",
 		DisplayCurrency:            "auto",
 		AppLanguage:                "system",
@@ -82,11 +85,29 @@ func defaultUIPreferences() UIPreferences {
 }
 
 var (
-	uiPrefsMu     sync.Mutex
-	uiPrefsLoaded bool
-	uiPrefsPath   string
-	uiPrefsState  = defaultUIPreferences()
+	uiPrefsMu      sync.Mutex
+	uiPrefsLoaded  bool
+	uiPrefsPath    string
+	uiPrefsState   = defaultUIPreferences()
+	uiPrefsSinkMu  sync.RWMutex
+	hubUIPrefsSink func(updatedAtMs int64)
 )
+
+// SetHubUIPreferencesChangeSink registers the Hub-level broadcaster notified on every UI-preferences mutation.
+func SetHubUIPreferencesChangeSink(fn func(updatedAtMs int64)) {
+	uiPrefsSinkMu.Lock()
+	hubUIPrefsSink = fn
+	uiPrefsSinkMu.Unlock()
+}
+
+func emitUIPreferencesHubChange(updatedAtMs int64) {
+	uiPrefsSinkMu.RLock()
+	sink := hubUIPrefsSink
+	uiPrefsSinkMu.RUnlock()
+	if sink != nil {
+		sink(updatedAtMs)
+	}
+}
 
 func uiPrefsFilePath() string {
 	return filepath.Join(config.GetDataDir(), "ui_preferences.json")
@@ -237,6 +258,9 @@ func applyPatchToUIPrefs(dst *UIPreferences, patch UIPreferencesPatch) {
 	if patch.CockpitEmailMasked != nil {
 		dst.CockpitEmailMasked = *patch.CockpitEmailMasked
 	}
+	if patch.ShowDesktopSidebarFilter != nil {
+		dst.ShowDesktopSidebarFilter = *patch.ShowDesktopSidebarFilter
+	}
 	if patch.ShareCardSkinID != nil {
 		dst.ShareCardSkinID = normalizeShareCardSkin(*patch.ShareCardSkinID)
 	}
@@ -248,27 +272,18 @@ func applyPatchToUIPrefs(dst *UIPreferences, patch UIPreferencesPatch) {
 	}
 }
 
-func saveUIPrefsLocked() error {
+func saveUIPrefsLocked(next UIPreferences) error {
 	if uiPrefsPath == "" {
 		return nil
 	}
 	if err := os.MkdirAll(filepath.Dir(uiPrefsPath), 0o700); err != nil {
 		return err
 	}
-	data, err := json.MarshalIndent(uiPrefsState, "", "  ")
+	data, err := json.MarshalIndent(next, "", "  ")
 	if err != nil {
 		return err
 	}
-	tmp := uiPrefsPath + ".tmp"
-	if err := os.WriteFile(tmp, append(data, '\n'), 0o600); err != nil {
-		return err
-	}
-	_ = os.Chmod(tmp, 0o600)
-	if err := os.Rename(tmp, uiPrefsPath); err != nil {
-		_ = os.Remove(tmp)
-		return err
-	}
-	return nil
+	return writeFileAtomicSync(uiPrefsPath, append(data, '\n'), 0o600)
 }
 
 // GetActiveUIPreferences returns the current roaming UI preferences snapshot.
@@ -299,27 +314,32 @@ func (p *Proxy) ApplyUIPreferencesPatch(patch UIPreferencesPatch) (UIPreferences
 	}
 
 	before := uiPrefsState
-	applyPatchToUIPrefs(&uiPrefsState, patch)
-	changed := uiPrefsState != before || uiPrefsState.UpdatedAtMs == 0
+	next := before
+	applyPatchToUIPrefs(&next, patch)
+	changed := next != before || next.UpdatedAtMs == 0
 
 	if changed {
 		nowMs := time.Now().UnixMilli()
-		if nowMs <= uiPrefsState.UpdatedAtMs {
-			nowMs = uiPrefsState.UpdatedAtMs + 1
+		if nowMs <= next.UpdatedAtMs {
+			nowMs = next.UpdatedAtMs + 1
 		}
-		uiPrefsState.UpdatedAtMs = nowMs
-		if err := saveUIPrefsLocked(); err != nil {
+		next.UpdatedAtMs = nowMs
+		if err := saveUIPrefsLocked(next); err != nil {
 			uiPrefsMu.Unlock()
 			return UIPreferences{}, false, err
 		}
+		uiPrefsState = next
 	}
 
 	out := uiPrefsState
 	uiPrefsMu.Unlock()
 
-	if changed && p != nil {
-		p.events.NotifyUIPreferencesChanged()
-		p.events.requestCheck()
+	if changed {
+		if p != nil {
+			p.events.NotifyUIPreferencesChanged()
+			p.events.requestCheck()
+		}
+		emitUIPreferencesHubChange(out.UpdatedAtMs)
 	}
 	return out, changed, nil
 }

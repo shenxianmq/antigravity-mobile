@@ -83,6 +83,45 @@ class VoiceCallManager(private val context: Context) {
             }
         }
 
+        internal fun readVarint(bytes: ByteArray, idx: IntArray): Long? {
+            var result = 0L
+            var shift = 0
+            while (idx[0] < bytes.size) {
+                val b = bytes[idx[0]].toInt() and 0xFF
+                idx[0]++
+                result = result or ((b and 0x7F).toLong() shl shift)
+                if ((b and 0x80) == 0) return result
+                shift += 7
+                if (shift >= 64) return null
+            }
+            return null
+        }
+
+        internal fun extractFirstStringField(bytes: ByteArray): String? {
+            val idx = intArrayOf(0)
+            while (idx[0] < bytes.size) {
+                val tag = readVarint(bytes, idx) ?: break
+                val field = (tag ushr 3).toInt()
+                val wt = (tag and 0x07L).toInt()
+                when (wt) {
+                    0 -> readVarint(bytes, idx)
+                    1 -> idx[0] += 8
+                    5 -> idx[0] += 4
+                    2 -> {
+                        val rawLen = readVarint(bytes, idx) ?: return null
+                        if (rawLen < 0L || rawLen > (bytes.size - idx[0]).toLong()) return null
+                        val len = rawLen.toInt()
+                        if (field == 1) {
+                            return bytes.copyOfRange(idx[0], idx[0] + len).toString(Charsets.UTF_8)
+                        }
+                        idx[0] += len
+                    }
+                    else -> return null
+                }
+            }
+            return null
+        }
+
         /** 语音连接失败后，用户点「一键排查」时发送给智能体的预设提示词（按当前语言选择 zh / en / ja，三端保持一致）。 */
         val TROUBLESHOOT_PROMPT: String
             get() = troubleshootPrompt(L10n.currentLang)
@@ -593,15 +632,44 @@ class VoiceCallManager(private val context: Context) {
     private val _liveTranscriptRole = MutableStateFlow(VoiceTranscriptRole.USER)
     val liveTranscriptRole: StateFlow<VoiceTranscriptRole> = _liveTranscriptRole.asStateFlow()
 
+    private val _liveSessionLines = MutableStateFlow<List<com.antigravity.mobile.data.model.VoiceChatLineItem>>(emptyList())
+    val liveSessionLines: StateFlow<List<com.antigravity.mobile.data.model.VoiceChatLineItem>> = _liveSessionLines.asStateFlow()
+
+    private val _activeCallCascadeId = MutableStateFlow("")
+    val activeCallCascadeId: StateFlow<String> = _activeCallCascadeId.asStateFlow()
+
+    private val _lastEndedCascadeId = MutableStateFlow("")
+    val lastEndedCascadeId: StateFlow<String> = _lastEndedCascadeId.asStateFlow()
+
+    private val _lastEndedVoiceChat = MutableStateFlow<com.antigravity.mobile.data.model.VoiceChatItem?>(null)
+    val lastEndedVoiceChat: StateFlow<com.antigravity.mobile.data.model.VoiceChatItem?> = _lastEndedVoiceChat.asStateFlow()
+
+    private var callStartedAtMs: Long = 0L
+    private var lastTranscriptLineAtMs: Long = 0L
+    private var lastEndedClearJob: Job? = null
+
     var onCascadeBound: ((String) -> Unit)? = null
 
     private var webSocket: WebSocket? = null
+    @Volatile
+    private var callGeneration: Long = 0L
     @Volatile
     private var isSocketReady = false
     @Volatile
     private var isIntentionallyClosed = false
     private var activeCascadeId = ""
 
+    private class ManagedAudioRecord(
+        val record: AudioRecord,
+        val echoCanceler: AcousticEchoCanceler?,
+        val noiseSuppressor: NoiseSuppressor?
+    ) {
+        var reading: Boolean = false
+        var releasePending: Boolean = false
+        var released: Boolean = false
+    }
+
+    private var managedAudioRecord: ManagedAudioRecord? = null
     private var audioRecord: AudioRecord? = null
     private var audioTrack: AudioTrack? = null
     private var echoCanceler: AcousticEchoCanceler? = null
@@ -672,9 +740,18 @@ class VoiceCallManager(private val context: Context) {
             return false
         }
 
+        val gen = ++callGeneration
         isIntentionallyClosed = false
         isSocketReady = false
         activeCascadeId = cascadeId
+        _activeCallCascadeId.value = cascadeId
+        callStartedAtMs = System.currentTimeMillis()
+        lastTranscriptLineAtMs = 0L
+        lastEndedClearJob?.cancel()
+        lastEndedClearJob = null
+        _lastEndedCascadeId.value = ""
+        _lastEndedVoiceChat.value = null
+        _liveSessionLines.value = emptyList()
         _isInCall.value = true
         _callState.value = VoiceCallState.CONNECTING
         _durationSeconds.value = 0
@@ -699,7 +776,7 @@ class VoiceCallManager(private val context: Context) {
             return false
         }
 
-        connectWebSocket(baseUrl, cascadeId, modelIdOrEnum, deviceToken)
+        connectWebSocket(baseUrl, cascadeId, modelIdOrEnum, deviceToken, callGen = gen)
         startDurationTimer()
         return true
     }
@@ -710,6 +787,7 @@ class VoiceCallManager(private val context: Context) {
             !audioPipelineActive &&
             webSocket == null &&
             audioRecord == null &&
+            managedAudioRecord == null &&
             audioTrack == null &&
             echoCanceler == null &&
             noiseSuppressor == null &&
@@ -720,6 +798,7 @@ class VoiceCallManager(private val context: Context) {
         ) {
             return
         }
+        callGeneration++
         isIntentionallyClosed = true
         isSocketReady = false
 
@@ -737,12 +816,39 @@ class VoiceCallManager(private val context: Context) {
         } catch (_: Exception) {}
         webSocket = null
 
+        val wasInCall = _isInCall.value
+        val endedCascadeId = activeCascadeId
+        val endedLines = _liveSessionLines.value
+        val endedStartMs = callStartedAtMs
+        val endedDurSec = _durationSeconds.value.coerceAtLeast(1)
+
         teardownAudioPipeline()
 
         _isInCall.value = false
         _isAgentSpeaking.value = false
         _liveTranscriptText.value = ""
+        _liveSessionLines.value = emptyList()
+        lastTranscriptLineAtMs = 0L
         _soundLevels.value = List(18) { 0.12f }
+
+        if (wasInCall && endedCascadeId.isNotBlank() && endedLines.isNotEmpty()) {
+            val startedIso = if (endedStartMs > 0L) formatIsoUtc(endedStartMs) else null
+            val stoppedIso = formatIsoUtc(System.currentTimeMillis())
+            _lastEndedCascadeId.value = endedCascadeId
+            _lastEndedVoiceChat.value = com.antigravity.mobile.data.model.VoiceChatItem(
+                startedAt = startedIso,
+                stoppedAt = stoppedIso,
+                durationSec = endedDurSec,
+                summaryPending = true,
+                lines = endedLines
+            )
+            lastEndedClearJob?.cancel()
+            lastEndedClearJob = scope.launch {
+                delay(25_000L)
+                _lastEndedCascadeId.value = ""
+                _lastEndedVoiceChat.value = null
+            }
+        }
 
         synchronized(jitterLock) {
             jitterFlushJob?.cancel()
@@ -753,6 +859,7 @@ class VoiceCallManager(private val context: Context) {
         }
         _callState.value = VoiceCallState.IDLE
         activeCascadeId = ""
+        _activeCallCascadeId.value = ""
     }
 
     /** Releases owned coroutines and OkHttp resources for non-singleton instances. */
@@ -921,36 +1028,54 @@ class VoiceCallManager(private val context: Context) {
             return null
         }
 
-        if (AcousticEchoCanceler.isAvailable()) {
-            echoCanceler = AcousticEchoCanceler.create(record.audioSessionId)?.apply { enabled = true }
-        }
-        if (NoiseSuppressor.isAvailable()) {
-            noiseSuppressor = NoiseSuppressor.create(record.audioSessionId)?.apply { enabled = true }
-        }
+        val aec = if (AcousticEchoCanceler.isAvailable()) {
+            AcousticEchoCanceler.create(record.audioSessionId)?.apply { enabled = true }
+        } else null
+        val ns = if (NoiseSuppressor.isAvailable()) {
+            NoiseSuppressor.create(record.audioSessionId)?.apply { enabled = true }
+        } else null
 
         record.startRecording()
+        echoCanceler = aec
+        noiseSuppressor = ns
         audioRecord = record
+        managedAudioRecord = ManagedAudioRecord(record, aec, ns)
         return record
     }
 
+    private fun releaseManagedAudioRecordResources(managed: ManagedAudioRecord) {
+        try {
+            managed.echoCanceler?.release()
+        } catch (_: Exception) {}
+        try {
+            managed.noiseSuppressor?.release()
+        } catch (_: Exception) {}
+        try {
+            managed.record.stop()
+        } catch (_: Exception) {}
+        try {
+            managed.record.release()
+        } catch (_: Exception) {}
+    }
+
     private fun releaseAudioRecordLocked() {
-        try {
-            echoCanceler?.release()
-        } catch (_: Exception) {}
-        echoCanceler = null
-
-        try {
-            noiseSuppressor?.release()
-        } catch (_: Exception) {}
-        noiseSuppressor = null
-
-        try {
-            audioRecord?.stop()
-        } catch (_: Exception) {}
-        try {
-            audioRecord?.release()
-        } catch (_: Exception) {}
+        val managed = managedAudioRecord
+        managedAudioRecord = null
         audioRecord = null
+        echoCanceler = null
+        noiseSuppressor = null
+        if (managed != null && !managed.released) {
+            // Stop unblocks any in-flight AudioRecord.read(); defer release() if capture thread is reading.
+            try {
+                managed.record.stop()
+            } catch (_: Exception) {}
+            if (managed.reading) {
+                managed.releasePending = true
+            } else {
+                managed.released = true
+                releaseManagedAudioRecordResources(managed)
+            }
+        }
     }
 
     private fun createAndStartAudioTrackLocked(audioManager: AudioManager?): AudioTrack {
@@ -1091,8 +1216,16 @@ class VoiceCallManager(private val context: Context) {
             val silenceBuf = ByteArray(CHUNK_BYTES)
             var consecutiveErrors = 0
             while (isActive && _isInCall.value && audioPipelineActive) {
-                val record = synchronized(audioRecordLock) { audioRecord }
-                if (record == null || record.state != AudioRecord.STATE_INITIALIZED) {
+                val managed = synchronized(audioRecordLock) {
+                    val m = managedAudioRecord
+                    if (m != null && !m.releasePending && !m.released && m.record.state == AudioRecord.STATE_INITIALIZED) {
+                        m.reading = true
+                        m
+                    } else {
+                        null
+                    }
+                }
+                if (managed == null) {
                     delay(150)
                     if (isActive && _isInCall.value && audioPipelineActive) {
                         recreateAudioRecord()
@@ -1101,19 +1234,38 @@ class VoiceCallManager(private val context: Context) {
                 }
                 var offset = 0
                 var fatalReadError = false
-                while (offset < CHUNK_BYTES && isActive && _isInCall.value && audioPipelineActive) {
-                    val read = try {
-                        record.read(frameBuf, offset, CHUNK_BYTES - offset)
-                    } catch (_: Exception) {
-                        AudioRecord.ERROR_INVALID_OPERATION
-                    }
-                    if (read <= 0) {
-                        if (read == AudioRecord.ERROR_DEAD_OBJECT || read == AudioRecord.ERROR_INVALID_OPERATION) {
-                            fatalReadError = true
+                try {
+                    while (offset < CHUNK_BYTES && isActive && _isInCall.value && audioPipelineActive) {
+                        val shouldStopRead = synchronized(audioRecordLock) {
+                            managed.releasePending || managed.released
                         }
-                        break
+                        if (shouldStopRead) break
+                        val read = try {
+                            managed.record.read(frameBuf, offset, CHUNK_BYTES - offset)
+                        } catch (_: Exception) {
+                            AudioRecord.ERROR_INVALID_OPERATION
+                        }
+                        if (read <= 0) {
+                            if (read == AudioRecord.ERROR_DEAD_OBJECT || read == AudioRecord.ERROR_INVALID_OPERATION) {
+                                fatalReadError = true
+                            }
+                            break
+                        }
+                        offset += read
                     }
-                    offset += read
+                } finally {
+                    val deferredRelease = synchronized(audioRecordLock) {
+                        managed.reading = false
+                        if (managed.releasePending && !managed.released) {
+                            managed.released = true
+                            managed
+                        } else {
+                            null
+                        }
+                    }
+                    if (deferredRelease != null) {
+                        releaseManagedAudioRecordResources(deferredRelease)
+                    }
                 }
                 if (fatalReadError) {
                     consecutiveErrors++
@@ -1184,7 +1336,8 @@ class VoiceCallManager(private val context: Context) {
         baseUrl: String,
         cascadeId: String,
         modelIdOrEnum: String?,
-        deviceToken: String?
+        deviceToken: String?,
+        callGen: Long
     ) {
         val cleanBase = baseUrl.trimEnd('/')
         val wsBase = when {
@@ -1214,8 +1367,12 @@ class VoiceCallManager(private val context: Context) {
             reqBuilder.header("x-device-token", token)
         }
 
-        webSocket = E2eeWebSocketHelper.openWebSocket(client, reqBuilder.build(), prefs, object : WebSocketListener() {
+        val openedWs = E2eeWebSocketHelper.openWebSocket(client, reqBuilder.build(), prefs, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
+                if (callGen != callGeneration) {
+                    runCatching { webSocket.close(1000, "stale") }
+                    return
+                }
                 isSocketReady = true
                 if (_callState.value == VoiceCallState.CONNECTING) {
                     _callState.value = VoiceCallState.LISTENING
@@ -1226,13 +1383,16 @@ class VoiceCallManager(private val context: Context) {
             }
 
             override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
-                handleServerProtobufFrame(bytes.toByteArray())
+                if (callGen != callGeneration) return
+                handleServerProtobufFrame(bytes.toByteArray(), callGen)
             }
 
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
                 webSocket.close(1000, null)
+                if (callGen != callGeneration) return
                 if (!isIntentionallyClosed) {
                     scope.launch {
+                        if (callGen != callGeneration) return@launch
                         _failureEvents.tryEmit(VoiceFailureEvent())
                         endCall()
                     }
@@ -1241,8 +1401,10 @@ class VoiceCallManager(private val context: Context) {
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                 Log.w("VoiceCallManager", "Voice WS failure: ${t.message}")
+                if (callGen != callGeneration) return
                 if (!isIntentionallyClosed) {
                     scope.launch {
+                        if (callGen != callGeneration) return@launch
                         _callState.value = VoiceCallState.FAILED
                         _failureEvents.tryEmit(VoiceFailureEvent())
                         endCall()
@@ -1250,6 +1412,11 @@ class VoiceCallManager(private val context: Context) {
                 }
             }
         })
+        if (callGen == callGeneration) {
+            webSocket = openedWs
+        } else {
+            runCatching { openedWs.close(1000, "stale") }
+        }
     }
 
     private fun enqueuePcm24k(pcmBytes: ByteArray) {
@@ -1414,11 +1581,100 @@ class VoiceCallManager(private val context: Context) {
         val normalized = VoiceTranscriptCleaner.normalizeCJKSpacing(trimmed)
         _liveTranscriptRole.value = role
         _liveTranscriptText.value = normalized
+        appendLiveSessionLine(normalized, role)
         transcriptClearJob?.cancel()
         transcriptClearJob = scope.launch {
             delay(3200)
             _liveTranscriptText.value = ""
         }
+    }
+
+    private fun formatIsoUtc(epochMs: Long): String {
+        val sdf = java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", java.util.Locale.US)
+        sdf.timeZone = java.util.TimeZone.getTimeZone("UTC")
+        return sdf.format(java.util.Date(epochMs))
+    }
+
+    private fun appendLiveSessionLine(text: String, role: VoiceTranscriptRole) {
+        val roleKey = if (role == VoiceTranscriptRole.USER) "user" else "ai"
+        val now = System.currentTimeMillis()
+        val ts = formatIsoUtc(now)
+        val cur = _liveSessionLines.value.toMutableList()
+        val last = cur.lastOrNull()
+        if (last != null && last.role == roleKey) {
+            if (text == last.text) {
+                lastTranscriptLineAtMs = now
+                return
+            }
+            if (text.startsWith(last.text) || last.text.startsWith(text)) {
+                val merged = if (text.length >= last.text.length) text else last.text
+                cur[cur.lastIndex] = last.copy(text = merged)
+                _liveSessionLines.value = cur
+                lastTranscriptLineAtMs = now
+                return
+            }
+            if (lastTranscriptLineAtMs > 0L && (now - lastTranscriptLineAtMs) < 4000L && (last.text.length + text.length) < 420) {
+                val joined = VoiceTranscriptCleaner.normalizeCJKSpacing("${last.text} $text")
+                cur[cur.lastIndex] = last.copy(text = joined)
+                _liveSessionLines.value = cur
+                lastTranscriptLineAtMs = now
+                return
+            }
+        }
+        cur.add(com.antigravity.mobile.data.model.VoiceChatLineItem(role = roleKey, text = text, time = ts))
+        if (cur.size > 120) {
+            _liveSessionLines.value = cur.takeLast(120)
+        } else {
+            _liveSessionLines.value = cur
+        }
+        lastTranscriptLineAtMs = now
+    }
+
+    fun pendingVoiceBubbleItem(
+        cascadeId: String,
+        existingMessages: List<com.antigravity.mobile.data.model.GatewayMessageItem>
+    ): Pair<com.antigravity.mobile.data.model.VoiceChatItem, Boolean>? {
+        if (cascadeId.isBlank()) return null
+        if (_isInCall.value && _activeCallCascadeId.value == cascadeId && _liveSessionLines.value.isNotEmpty()) {
+            val vc = com.antigravity.mobile.data.model.VoiceChatItem(
+                startedAt = if (callStartedAtMs > 0L) formatIsoUtc(callStartedAtMs) else null,
+                stoppedAt = null,
+                durationSec = _durationSeconds.value.coerceAtLeast(0),
+                summaryPending = false,
+                lines = _liveSessionLines.value
+            )
+            return vc to true
+        }
+        val ended = _lastEndedVoiceChat.value
+        if (!_isInCall.value && _lastEndedCascadeId.value == cascadeId && ended != null) {
+            val endedStartMs = ended.startedAt?.let { parseIsoEpochMs(it) }
+            val alreadyPersisted = existingMessages.any { msg ->
+                val serverVc = msg.voiceChat ?: return@any false
+                val sStartMs = serverVc.startedAt?.let { parseIsoEpochMs(it) }
+                if (sStartMs != null && endedStartMs != null) {
+                    kotlin.math.abs(sStartMs - endedStartMs) <= 45_000L
+                } else {
+                    true
+                }
+            }
+            if (alreadyPersisted) return null
+            return ended to false
+        }
+        return null
+    }
+
+    private fun parseIsoEpochMs(raw: String): Long? {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return null
+        val patterns = listOf("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", "yyyy-MM-dd'T'HH:mm:ss'Z'")
+        for (pat in patterns) {
+            runCatching {
+                val sdf = java.text.SimpleDateFormat(pat, java.util.Locale.US)
+                sdf.timeZone = java.util.TimeZone.getTimeZone("UTC")
+                return sdf.parse(trimmed)?.time
+            }
+        }
+        return null
     }
 
     // Protobuf wire helpers
@@ -1463,7 +1719,7 @@ class VoiceCallManager(private val context: Context) {
         out.write(v.toInt() and 0x7F)
     }
 
-    private fun handleServerProtobufFrame(bytes: ByteArray) {
+    private fun handleServerProtobufFrame(bytes: ByteArray, callGen: Long) {
         val idx = intArrayOf(0)
         while (idx[0] < bytes.size) {
             val tag = readVarint(bytes, idx) ?: break
@@ -1475,14 +1731,15 @@ class VoiceCallManager(private val context: Context) {
                 1 -> idx[0] += 8
                 5 -> idx[0] += 4
                 2 -> {
-                    val len = readVarint(bytes, idx)?.toInt() ?: return
-                    if (len < 0 || idx[0] + len > bytes.size) return
+                    val rawLen = readVarint(bytes, idx) ?: return
+                    if (rawLen < 0L || rawLen > (bytes.size - idx[0]).toLong()) return
+                    val len = rawLen.toInt()
                     val slice = bytes.copyOfRange(idx[0], idx[0] + len)
                     idx[0] += len
 
                     when (fieldNumber) {
                         1 -> enqueuePcm24k(slice)
-                        2 -> handleSessionStatus(slice)
+                        2 -> handleSessionStatus(slice, callGen)
                         7 -> extractFirstStringField(slice)?.let {
                             updateLiveTranscript(it, VoiceTranscriptRole.AI)
                         }
@@ -1500,7 +1757,7 @@ class VoiceCallManager(private val context: Context) {
         }
     }
 
-    private fun handleSessionStatus(bytes: ByteArray) {
+    private fun handleSessionStatus(bytes: ByteArray, callGen: Long) {
         val idx = intArrayOf(0)
         var stateVal = 0
         var failureReason = 0
@@ -1520,8 +1777,9 @@ class VoiceCallManager(private val context: Context) {
                 1 -> idx[0] += 8
                 5 -> idx[0] += 4
                 2 -> {
-                    val len = readVarint(bytes, idx)?.toInt() ?: return
-                    if (len < 0 || idx[0] + len > bytes.size) return
+                    val rawLen = readVarint(bytes, idx) ?: return
+                    if (rawLen < 0L || rawLen > (bytes.size - idx[0]).toLong()) return
+                    val len = rawLen.toInt()
                     val slice = bytes.copyOfRange(idx[0], idx[0] + len)
                     idx[0] += len
                     if (field == 3) {
@@ -1534,9 +1792,15 @@ class VoiceCallManager(private val context: Context) {
             }
         }
 
+        if (callGen != callGeneration) return
+
         if (returnedCascadeId.isNotEmpty() && returnedCascadeId != activeCascadeId) {
             activeCascadeId = returnedCascadeId
-            scope.launch { onCascadeBound?.invoke(returnedCascadeId) }
+            _activeCallCascadeId.value = returnedCascadeId
+            scope.launch {
+                if (callGen != callGeneration) return@launch
+                onCascadeBound?.invoke(returnedCascadeId)
+            }
         }
 
         if (failureReason == 5) {
@@ -1553,55 +1817,21 @@ class VoiceCallManager(private val context: Context) {
             3 -> _callState.value = VoiceCallState.RECONNECTING
             4 -> {
                 isIntentionallyClosed = true
-                scope.launch { endCall() }
+                scope.launch {
+                    if (callGen != callGeneration) return@launch
+                    endCall()
+                }
             }
             5 -> {
                 // Prevent a trailing WebSocket close frame from emitting a second generic failure event.
                 isIntentionallyClosed = true
                 scope.launch {
+                    if (callGen != callGeneration) return@launch
                     _callState.value = VoiceCallState.FAILED
                     _failureEvents.tryEmit(VoiceFailureEvent(reasonCode = failureReason, message = messageText))
                     endCall()
                 }
             }
         }
-    }
-
-    private fun extractFirstStringField(bytes: ByteArray): String? {
-        val idx = intArrayOf(0)
-        while (idx[0] < bytes.size) {
-            val tag = readVarint(bytes, idx) ?: break
-            val field = (tag ushr 3).toInt()
-            val wt = (tag and 0x07L).toInt()
-            when (wt) {
-                0 -> readVarint(bytes, idx)
-                1 -> idx[0] += 8
-                5 -> idx[0] += 4
-                2 -> {
-                    val len = readVarint(bytes, idx)?.toInt() ?: return null
-                    if (len < 0 || idx[0] + len > bytes.size) return null
-                    if (field == 1) {
-                        return bytes.copyOfRange(idx[0], idx[0] + len).toString(Charsets.UTF_8)
-                    }
-                    idx[0] += len
-                }
-                else -> return null
-            }
-        }
-        return null
-    }
-
-    private fun readVarint(bytes: ByteArray, idx: IntArray): Long? {
-        var result = 0L
-        var shift = 0
-        while (idx[0] < bytes.size) {
-            val b = bytes[idx[0]].toInt() and 0xFF
-            idx[0]++
-            result = result or ((b and 0x7F).toLong() shl shift)
-            if ((b and 0x80) == 0) return result
-            shift += 7
-            if (shift >= 64) return null
-        }
-        return null
     }
 }

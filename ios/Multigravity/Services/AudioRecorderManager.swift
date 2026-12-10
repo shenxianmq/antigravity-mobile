@@ -1,6 +1,9 @@
 import Foundation
 import Observation
 import AVFoundation
+#if canImport(UIKit)
+import UIKit
+#endif
 
 extension Notification.Name {
     public static let audioRecordingDidFinishFromLiveActivity = Notification.Name("audioRecordingDidFinishFromLiveActivity")
@@ -46,6 +49,32 @@ public final class AudioRecorderManager: NSObject, AVAudioRecorderDelegate {
     
     public override init() {
         super.init()
+        #if canImport(UIKit)
+        NotificationCenter.default.addObserver(
+            forName: UIApplication.didEnterBackgroundNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.pauseForBackgroundIfNeeded()
+            }
+        }
+        #endif
+    }
+
+    private func pauseForBackgroundIfNeeded() {
+        if isStartingRecording && !isRecording {
+            startGeneration &+= 1
+            isStartingRecording = false
+            return
+        }
+        guard isRecording, !isPaused, let recorder = audioRecorder else { return }
+        if recorder.isRecording {
+            duration = max(duration, recorder.currentTime)
+            recorder.pause()
+        }
+        isPaused = true
+        ActivityManager.shared.updateRecordingActivity(isPaused: true, pausedDuration: duration)
     }
     
     public func startRecording(
@@ -119,7 +148,15 @@ public final class AudioRecorderManager: NSObject, AVAudioRecorderDelegate {
                 }
                 let transfer = UncheckedAudioRecorderTransfer(recorder)
                 DispatchQueue.main.async {
-                    guard let self, self.startGeneration == gen else {
+                    #if canImport(UIKit)
+                    let isBackgrounded = UIApplication.shared.applicationState == .background
+                    #else
+                    let isBackgrounded = false
+                    #endif
+                    guard let self, self.startGeneration == gen, !isBackgrounded else {
+                        if let self, self.startGeneration == gen {
+                            self.isStartingRecording = false
+                        }
                         queue.async {
                             transfer.recorder.stop()
                             try? FileManager.default.removeItem(at: fileURL)
@@ -187,7 +224,17 @@ public final class AudioRecorderManager: NSObject, AVAudioRecorderDelegate {
             isPaused = true
             ActivityManager.shared.updateRecordingActivity(isPaused: true, pausedDuration: duration)
         } else {
-            recorder.record()
+            do {
+                try AVAudioSession.sharedInstance().setActive(true)
+            } catch {
+                print("Failed to reactivate audio session: \(error)")
+                return
+            }
+            guard recorder.record() else {
+                isPaused = true
+                ActivityManager.shared.updateRecordingActivity(isPaused: true, pausedDuration: duration)
+                return
+            }
             isPaused = false
             ActivityManager.shared.updateRecordingActivity(isPaused: false, pausedDuration: duration)
         }

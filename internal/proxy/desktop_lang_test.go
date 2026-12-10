@@ -546,6 +546,11 @@ func TestDesktopAIAssistScriptContracts(t *testing.T) {
 		`const IS_TH = UI_LANG_NORM === "th"`,
 		"mgy-ai-builtin-notice",
 		"GetModelResponse",
+		// Cost & storm-prevention contracts (local zero-token templates, 10m backoff, true tail debounce)
+		"RE_LOCAL_DURATION_LABEL",
+		"RE_LOCAL_COUNT_LABEL",
+		"FAIL_BACKOFF_MS",
+		"st.lastTailText",
 	} {
 		if !strings.Contains(js, want) {
 			t.Fatalf("desktop_ai_assist.js missing expected contract %q", want)
@@ -553,5 +558,8 @@ func TestDesktopAIAssistScriptContracts(t *testing.T) {
 	}
 	if strings.Contains(js, "opacity: 0.72;") {
 		t.Fatal("desktop_ai_assist.js must NOT keep low-contrast opacity: 0.72 on .mgy-dock-qcd (T1-004)")
+	}
+	if strings.Contains(js, "desktop.agent_reply") {
+		t.Fatal("desktop_ai_assist.js must NOT auto-translate final agent reply bubbles (desktop.agent_reply)")
 	}
 }

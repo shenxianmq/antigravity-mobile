@@ -11,12 +11,16 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import android.widget.Toast
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
@@ -47,7 +51,9 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -77,6 +83,7 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.zIndex
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -89,11 +96,13 @@ data class ImageViewerItem(
 
 data class ImageViewerData(
     val items: List<ImageViewerItem> = emptyList(),
-    val initialIndex: Int = 0
+    val initialIndex: Int = 0,
+    val isEditableDraft: Boolean = false
 ) {
     constructor(bitmap: Bitmap? = null, url: String? = null, title: String? = null, bytes: ByteArray? = null) : this(
         items = listOf(ImageViewerItem(bitmap = bitmap, url = url, title = title, bytes = bytes)),
-        initialIndex = 0
+        initialIndex = 0,
+        isEditableDraft = false
     )
 
     val bitmap: Bitmap? get() = items.getOrNull(initialIndex)?.bitmap
@@ -106,12 +115,15 @@ data class ImageViewerData(
 @Composable
 fun ImageViewerSheet(
     data: ImageViewerData,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    onReplaceImage: ((index: Int, edited: Bitmap) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
     val haptic = rememberHaptic()
     var showSaveSheet by remember { mutableStateOf(false) }
+    var editingTarget by remember { mutableStateOf<Pair<Int, Bitmap>?>(null) }
+    var isLoadingForEdit by remember { mutableStateOf(false) }
 
     DisposableEffect(Unit) {
         com.antigravity.mobile.data.service.DiagnosticLogStore.setCurrentScreen("ImageViewer")
@@ -150,15 +162,38 @@ fun ImageViewerSheet(
     }
 
     Dialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = {
+            if (editingTarget != null) {
+                editingTarget = null
+            } else {
+                onDismiss()
+            }
+        },
         properties = DialogProperties(
             usePlatformDefaultWidth = false,
             decorFitsSystemWindows = false
         )
     ) {
+        ConfigureFullScreenDarkDialogWindow(opaqueBlackBackground = editingTarget != null)
+        val viewerView = LocalView.current
+        val viewerLocScratch = remember(viewerView) { IntArray(2) }
+        var viewerPositionKey by remember { mutableStateOf(0L) }
+        val viewerSafePadding = rememberDialogSafeSystemBarsPadding(positionKey = viewerPositionKey)
+
         Box(
             modifier = Modifier
                 .fillMaxSize()
+                .onGloballyPositioned { coords ->
+                    viewerView.getLocationOnScreen(viewerLocScratch)
+                    val size = coords.size
+                    val key = ((viewerLocScratch[0].toLong() and 0xFFFFL) shl 48) or
+                        ((viewerLocScratch[1].toLong() and 0xFFFFL) shl 32) or
+                        ((size.width.toLong() and 0xFFFFL) shl 16) or
+                        (size.height.toLong() and 0xFFFFL)
+                    if (key != viewerPositionKey) {
+                        viewerPositionKey = key
+                    }
+                }
                 .background(Color.Black.copy(alpha = bgAlpha))
                 .draggable(
                     state = rememberDraggableState { delta ->
@@ -167,7 +202,7 @@ fun ImageViewerSheet(
                         }
                     },
                     orientation = Orientation.Vertical,
-                    enabled = (scaleAnim.value <= 1.01f),
+                    enabled = (scaleAnim.value <= 1.01f && editingTarget == null),
                     onDragStopped = { velocity ->
                         if (kotlin.math.abs(dismissOffsetY.value) > 180f || kotlin.math.abs(velocity) > 800f) {
                             onDismiss()
@@ -389,6 +424,89 @@ fun ImageViewerSheet(
                             Text("图片加载失败".loc, color = Color.White.copy(alpha = 0.7f), fontSize = 14.sp)
                         }
                     }
+                }
+            }
+
+            // Floating "编辑" pill for composer draft previews (aligned with iOS FullScreenGalleryViewController)
+            val showEditPill = data.isEditableDraft &&
+                onReplaceImage != null &&
+                editingTarget == null &&
+                scaleAnim.value <= 1.05f &&
+                abs(dismissOffsetY.value) <= 12f
+            AnimatedVisibility(
+                visible = showEditPill,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = viewerSafePadding.calculateBottomPadding() + 22.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .heightIn(min = 44.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xCC1C1C1E))
+                        .border(0.75.dp, Color.White.copy(alpha = 0.22f), CircleShape)
+                        .clickable(enabled = !isLoadingForEdit) {
+                            val pageIndex = pagerState.currentPage
+                            val currentItem = effectiveItems.getOrNull(pageIndex) ?: return@clickable
+                            haptic.light()
+                            isLoadingForEdit = true
+                            coroutineScope.launch {
+                                val resolved = resolveBitmap(context, currentItem)
+                                isLoadingForEdit = false
+                                if (resolved != null && !resolved.isRecycled) {
+                                    editingTarget = pageIndex to resolved
+                                } else {
+                                    Toast.makeText(context, "图片加载失败".loc, Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        }
+                        .padding(horizontal = 18.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (isLoadingForEdit) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            color = Color.White,
+                            strokeWidth = 2.dp
+                        )
+                    } else {
+                        Icon(
+                            imageVector = QuickEditCropBrushIcon,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(17.dp)
+                        )
+                    }
+                    Text(
+                        text = "编辑".loc,
+                        color = Color.White,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1
+                    )
+                }
+            }
+
+            // In-place Quick Image Editor overlay (avoids nested modal/dialog flicker)
+            editingTarget?.let { (targetIndex, targetBitmap) ->
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .zIndex(10f)
+                ) {
+                    QuickImageEditorContent(
+                        bitmap = targetBitmap,
+                        confirmTitle = "完成".loc,
+                        onCancel = { editingTarget = null },
+                        onComplete = { edited ->
+                            editingTarget = null
+                            onReplaceImage?.invoke(targetIndex, edited)
+                            onDismiss()
+                        }
+                    )
                 }
             }
 

@@ -33,20 +33,39 @@ function Get-UiLang([string]$ExplicitLang) {
         if ($n) { return $n }
     }
 
+    # On Windows, Git Bash / MSYS2 / WSL / VS Code frequently inject LANG=en_US.UTF-8 or C.UTF-8
+    # even on Chinese/Japanese desktops. Honor explicit non-English POSIX locales (zh/ja) right
+    # away, but defer English/C/POSIX values to Windows OS language settings below.
     foreach ($locVal in @($env:LC_ALL, $env:LC_MESSAGES, $env:LANG, $env:LANGUAGE)) {
         if ([string]::IsNullOrWhiteSpace($locVal)) { continue }
         $first = ($locVal -split ':')[0].Trim().ToLowerInvariant()
         if ($first -in @("utf-8", "utf8")) { continue }
-        if ($first -match '^(c|posix|c\.)') { return "en" }
+        if ($first -match '^(c|posix|c\.)') { continue }
         $n = Normalize-MgyLang $first
-        if ($n) { return $n }
-        return "en"
+        if ($n -and $n -ne "en") { return $n }
     }
 
     try {
-        $uiCulture = [System.Globalization.CultureInfo]::CurrentUICulture.Name
-        $n = Normalize-MgyLang $uiCulture
-        if ($n) { return $n }
+        $n = Normalize-MgyLang ([System.Globalization.CultureInfo]::CurrentUICulture.Name)
+        if ($n -and $n -ne "en") { return $n }
+    } catch {}
+
+    try {
+        $winLangs = @(Get-WinUserLanguageList -ErrorAction Stop)
+        if ($winLangs.Count -gt 0 -and $winLangs[0].LanguageTag) {
+            $n = Normalize-MgyLang ([string]$winLangs[0].LanguageTag)
+            if ($n -and $n -ne "en") { return $n }
+        }
+    } catch {}
+
+    try {
+        $n = Normalize-MgyLang ([System.Globalization.CultureInfo]::CurrentCulture.Name)
+        if ($n -and $n -ne "en") { return $n }
+    } catch {}
+
+    try {
+        $n = Normalize-MgyLang ([System.Globalization.CultureInfo]::InstalledUICulture.Name)
+        if ($n -and $n -ne "en") { return $n }
     } catch {}
 
     return "en"
@@ -204,16 +223,27 @@ if (Test-Path $mgyDataDir) {
     }
 }
 
-# 6. 清理源码工程构建产物 bin/ 目录（如存在）
-if ($PSScriptRoot) {
+# 6. 清理源码工程构建产物 bin/ 目录下的 mgy/gateway 可执行文件（仅限本仓库 scripts/ 目录内运行时）
+if ($PSScriptRoot -and ((Split-Path -Leaf $PSScriptRoot) -ieq "scripts")) {
     $repoRoot = Split-Path -Parent $PSScriptRoot
+    $goModPath = Join-Path $repoRoot "go.mod"
+    $isMgyRepo = (Test-Path $goModPath) -and [bool]((Get-Content $goModPath -TotalCount 5 -ErrorAction SilentlyContinue) -match '^module\s+antigravity-mobile\b')
     $projectBin = Join-Path $repoRoot "bin"
-    if (Test-Path $projectBin) {
-        Remove-Item $projectBin -Recurse -Force -ErrorAction SilentlyContinue
-        Write-Host (Get-Msg `
-            "✅ 已清理工程构建产物: $projectBin" `
-            "✅ Cleaned project build output: $projectBin" `
-            "✅ プロジェクトのビルド成果物を削除しました: $projectBin") -ForegroundColor Green
+    if ($isMgyRepo -and (Test-Path $projectBin)) {
+        $removedAny = $false
+        foreach ($binName in @("mgy.exe", "gateway.exe")) {
+            $binPath = Join-Path $projectBin $binName
+            if (Test-Path $binPath) {
+                Remove-Item $binPath -Force -ErrorAction SilentlyContinue
+                $removedAny = $true
+            }
+        }
+        if ($removedAny) {
+            Write-Host (Get-Msg `
+                "✅ 已清理工程构建产物: $projectBin" `
+                "✅ Cleaned project build output: $projectBin" `
+                "✅ プロジェクトのビルド成果物を削除しました: $projectBin") -ForegroundColor Green
+        }
     }
 }
 

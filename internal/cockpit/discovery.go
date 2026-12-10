@@ -42,6 +42,7 @@ func InvalidatePortCache() {
 	cachedReportExpiry = time.Time{}
 	cachedWsPort = 0
 	cachedWsExpiry = time.Time{}
+	invalidateCockpitConfigCache()
 }
 
 // VerifyReportPort tests whether a given TCP port responds to Cockpit's /report HTTP query.
@@ -56,13 +57,14 @@ func VerifyReportPort(port int, _ string, timeout time.Duration) bool {
 	}
 
 	reqURL := fmt.Sprintf("http://127.0.0.1:%d/report?format=yaml", port)
-	client := &http.Client{Timeout: timeout}
-	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, reqURL, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
 	if err != nil {
 		return false
 	}
 
-	resp, err := client.Do(req)
+	resp, err := cockpitLoopbackHTTPClient.Do(req)
 	if err != nil {
 		return false
 	}
@@ -70,6 +72,7 @@ func VerifyReportPort(port int, _ string, timeout time.Duration) bool {
 
 	// Cockpit Tools responds with 401 Unauthorized when token is omitted/invalid
 	if resp.StatusCode == http.StatusUnauthorized {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 512))
 		return true
 	}
 
@@ -104,33 +107,51 @@ func VerifyWsPort(port int, timeout time.Duration) bool {
 	return true
 }
 
+// parseWindowsNetstatListeningPortsForPID parses `netstat -ano` output and returns
+// unique TCP listening ports strictly owned by pid (exact field match on column 5).
+func parseWindowsNetstatListeningPortsForPID(netstatOutput string, pid int) []int {
+	if pid <= 0 {
+		return nil
+	}
+	pidStr := strconv.Itoa(pid)
+	var ports []int
+	seen := make(map[int]bool)
+	for _, line := range strings.Split(netstatOutput, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 5 || !strings.EqualFold(fields[0], "TCP") || !strings.EqualFold(fields[3], "LISTENING") || fields[4] != pidStr {
+			continue
+		}
+		localAddr := fields[1]
+		idx := strings.LastIndex(localAddr, ":")
+		if idx == -1 {
+			continue
+		}
+		if p, convErr := strconv.Atoi(localAddr[idx+1:]); convErr == nil && p > 0 && p <= 65535 && !seen[p] {
+			seen[p] = true
+			ports = append(ports, p)
+		}
+	}
+	return ports
+}
+
 // GetListeningPortsForPID extracts all TCP listening ports for a given process PID.
 func GetListeningPortsForPID(pid int) []int {
 	if pid <= 0 {
 		return nil
 	}
 
-	var output []byte
-	var err error
-
 	if runtime.GOOS == "windows" {
 		out, runErr := runCmdTimeout(5*time.Second, "netstat", "-ano")
-		if runErr == nil {
-			pidStr := strconv.Itoa(pid)
-			var matchedLines []string
-			for _, line := range strings.Split(string(out), "\n") {
-				if strings.Contains(line, pidStr) && strings.Contains(strings.ToUpper(line), "LISTENING") {
-					matchedLines = append(matchedLines, line)
-				}
-			}
-			output = []byte(strings.Join(matchedLines, "\n"))
-		}
-	} else {
-		// macOS / Linux: use lsof
-		output, err = runCmdTimeout(5*time.Second, "lsof", "-nP", "-a", "-iTCP", "-sTCP:LISTEN", "-p", strconv.Itoa(pid))
-		if err != nil || len(output) == 0 {
+		if runErr != nil || len(out) == 0 {
 			return nil
 		}
+		return parseWindowsNetstatListeningPortsForPID(string(out), pid)
+	}
+
+	// macOS / Linux: use lsof
+	output, err := runCmdTimeout(5*time.Second, "lsof", "-nP", "-a", "-iTCP", "-sTCP:LISTEN", "-p", strconv.Itoa(pid))
+	if err != nil || len(output) == 0 {
+		return nil
 	}
 
 	matches := listenPortRegex.FindAllStringSubmatch(string(output), -1)

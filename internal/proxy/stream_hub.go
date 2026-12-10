@@ -36,6 +36,7 @@ type cascadeStreamSnapshot struct {
 	errMsg              string
 	rawResp             *upstreamTrajectoryResp
 	stepHashes          []uint64
+	stepLightHashes     []uint64
 	details             TrajectoryDetails
 	desktopModel        string
 	desktopModelName    string
@@ -301,6 +302,7 @@ func (s *cascadeStreamSlot) deliverLatestToUnseeded(rawResp *upstreamTrajectoryR
 	if rawResp != nil && s.latest.rawResp != rawResp {
 		cp := *s.latest
 		cp.rawResp = rawResp
+		cp.stepHashes, cp.stepLightHashes = cachedStepHashesPairForTrajectory(rawResp)
 		cp.fetchedAt = time.Now()
 		s.latest = &cp
 	}
@@ -362,13 +364,14 @@ func (s *cascadeStreamSlot) run() {
 		}
 
 		recentlyMutated := isCascadeRecentlyMutated(cascadeID)
+		voiceActiveOrPending := IsCascadeRecentlyVoiceActive(cascadeID) || HasPendingVoiceSummary(cascadeID)
 		maxAge := 340 * time.Millisecond
 		if forceFreshNext {
 			maxAge = 0
 			forceFreshNext = false
 		} else if firstFetch {
 			lastSummarySig, haveSummarySig = p.cascadeSummarySignature(cascadeID, port, token)
-		} else if recentlyMutated {
+		} else if recentlyMutated || voiceActiveOrPending {
 			maxAge = 250 * time.Millisecond
 		} else if lastDetails.Status != "" && lastDetails.Status != "CASCADE_RUN_STATUS_RUNNING" && len(lastDetails.QueuedMessages) == 0 {
 			maxAge = 15 * time.Second
@@ -435,9 +438,12 @@ func (s *cascadeStreamSlot) run() {
 		}
 		firstFetchErrCount = 0
 
+		if voiceActiveOrPending && !firstFetch {
+			_ = p.fetchUpstreamVoiceChats(s.ctx, cascadeID, port, token, 900*time.Millisecond)
+		}
 		subFrame := p.newSubagentFrameView()
 		cmSig := p.contextMeterCacheSignature(cascadeID)
-		rawSig := rawTrajectorySignature(rawResp) + "|" + p.subagentLiveSignatureWithView(rawResp, subFrame) + "|" + p.sideQuestionLiveSignature(cascadeID) + "|" + GetSwarmSignature(cascadeID) + "|" + desktopModel + "|" + p.liveStreamAuxSignature(cascadeID) + "|" + p.proceedDismissedSignature(cascadeID, len(rawResp.Trajectory.Steps)) + "|" + p.nextPromptSignature(cascadeID) + "|" + p.liveTextTranslateSignature(cascadeID) + "|" + cmSig
+		rawSig := rawTrajectorySignature(rawResp) + "|" + p.subagentLiveSignatureWithView(rawResp, subFrame) + "|" + p.sideQuestionLiveSignature(cascadeID) + "|" + GetSwarmSignature(cascadeID) + "|" + desktopModel + "|" + p.liveStreamAuxSignature(cascadeID) + "|" + p.proceedDismissedSignature(cascadeID, len(rawResp.Trajectory.Steps)) + "|" + p.nextPromptSignature(cascadeID) + "|" + p.liveTextTranslateSignature(cascadeID) + "|" + cmSig + "|" + p.voiceChatsSignature(cascadeID)
 		if !firstFetch && rawSig == lastRawSig && (time.Since(lastTitleLookupTime) < 2*time.Second || cachedStreamTitle != "") {
 			s.deliverLatestToUnseeded(rawResp)
 			if lastDetails.Status == "CASCADE_RUN_STATUS_RUNNING" || len(lastDetails.QueuedMessages) > 0 {
@@ -448,6 +454,8 @@ func (s *cascadeStreamSlot) run() {
 				}
 			} else if recentlyMutated {
 				resetTickerSafe(ticker, 300*time.Millisecond)
+			} else if voiceActiveOrPending {
+				resetTickerSafe(ticker, 1000*time.Millisecond)
 			} else {
 				resetTickerSafe(ticker, 2000*time.Millisecond)
 			}
@@ -467,6 +475,7 @@ func (s *cascadeStreamSlot) run() {
 		t2 := time.Now()
 		prevQueuedCount := len(lastDetails.QueuedMessages)
 		details := p.ParseTrajectoryDetailsCached(rawResp)
+		p.enrichDetailsWithVoiceChats(s.ctx, cascadeID, port, token, &details, firstFetch)
 		if !details.IsScheduledTask && details.ParentConversation == "" {
 			parentBranchID := ""
 			if details.BranchOrigin != nil {
@@ -602,10 +611,12 @@ func (s *cascadeStreamSlot) run() {
 		lastDetails = details
 		firstFetch = false
 
+		stepHashes, stepLightHashes := cachedStepHashesPairForTrajectory(rawResp)
 		snap := &cascadeStreamSnapshot{
 			fetchedAt:           time.Now(),
 			rawResp:             rawResp,
-			stepHashes:          cachedStepHashesForTrajectory(rawResp),
+			stepHashes:          stepHashes,
+			stepLightHashes:     stepLightHashes,
 			details:             details,
 			desktopModel:        desktopModel,
 			desktopModelName:    desktopModelName,
@@ -629,6 +640,8 @@ func (s *cascadeStreamSlot) run() {
 			}
 		} else if recentlyMutated {
 			resetTickerSafe(ticker, 300*time.Millisecond)
+		} else if voiceActiveOrPending || HasPendingVoiceSummary(cascadeID) {
+			resetTickerSafe(ticker, 1000*time.Millisecond)
 		} else {
 			resetTickerSafe(ticker, 2000*time.Millisecond)
 		}

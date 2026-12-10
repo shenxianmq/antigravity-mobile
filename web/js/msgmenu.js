@@ -289,7 +289,7 @@ function ensureMessageActionsVisible(stream, row) {
 }
 
 // 点击这些元素时不展开操作条（它们有自己的行为）
-const MESSAGE_ACTION_IGNORE = "a, button, summary, details, input, textarea, select, img, video, .code-copy-btn, .artifact-preview-card, .thumbnail-card, .msg-time-rail, [data-action]";
+const MESSAGE_ACTION_IGNORE = "a, button, summary, details, input, textarea, select, img, video, code.inline-code, mark.md-highlight, .code-copy-btn, .artifact-preview-card, .thumbnail-card, .msg-time-rail, [data-action]";
 
 function messageRowText(row) {
   const scheduledBody = row.querySelector(".scheduled-task-body");
@@ -490,6 +490,103 @@ function enterInlineTextSelectionMode(row) {
   renderInlineTextSelectionBody();
 }
 
+function getMessageRowTranslateId(row) {
+  if (!row) return "";
+  return row.id || row.getAttribute("data-id") || row.getAttribute("data-msg-id") || row.getAttribute("data-step-index") || "";
+}
+
+function renderAgentBodyMarkdown(bodyEl, markdown) {
+  if (!bodyEl) return;
+  if (typeof getCachedMarkdown === "function") {
+    bodyEl.innerHTML = getCachedMarkdown(markdown, { streaming: false });
+  } else if (typeof renderMarkdown === "function") {
+    bodyEl.innerHTML = renderMarkdown(markdown);
+  } else {
+    bodyEl.textContent = markdown;
+  }
+  if (typeof window.ensureKatexLoaded === "function" &&
+      !(window.katex && typeof window.katex.renderToString === "function") &&
+      bodyEl.querySelector(".math-display-block:not(.katex-rendered), .math-inline:not(.katex-inline)")) {
+    window.ensureKatexLoaded();
+  }
+  if (typeof renderAllMermaidDiagrams === "function") {
+    renderAllMermaidDiagrams(bodyEl);
+  }
+  if (typeof hydrateAllAgentEmbeds === "function") {
+    hydrateAllAgentEmbeds(bodyEl);
+  }
+}
+
+function syncTranslateReplyActionButton(row) {
+  if (!row || row.classList.contains("user")) return;
+  const btn = row.querySelector('.msg-action-btn[data-msg-action="translate-reply"]');
+  if (!btn) return;
+  const bodyEl = row.querySelector(".agent-message-body");
+  const isStreaming = Boolean(bodyEl && bodyEl.querySelector(".agent-md-tail"));
+  const rawMd = messageRowRawMarkdown(row);
+  const avail = Boolean(window.AIAssist?.isManualTranslateAvailable?.());
+  const msgId = getMessageRowTranslateId(row);
+  const cachedTr = avail && rawMd ? window.AIAssist?.getCachedManualAgentReply?.(msgId, rawMd) : null;
+  const st = row.dataset.mgyManualTrState || "";
+  const busy = row.dataset.mgyManualTrBusy === "1";
+  const canShow = !isStreaming && avail && Boolean(rawMd) && (
+    busy || Boolean(cachedTr) || st === "translated" || st === "original" || Boolean(window.AIAssist?.needsStepDetailTranslation?.(rawMd))
+  );
+  btn.classList.toggle("hidden", !canShow);
+  btn.disabled = busy;
+  if (!canShow) return;
+  const tr = typeof t === "function" ? t : (s) => s;
+  const labelEl = btn.querySelector("span");
+  if (labelEl) {
+    if (busy) labelEl.textContent = tr("正在翻译…");
+    else if (st === "translated") labelEl.textContent = tr("查看原文");
+    else if (cachedTr || st === "original") labelEl.textContent = tr("查看译文");
+    else labelEl.textContent = tr("翻译此条");
+  }
+}
+
+async function handleTranslateReplyAction(row) {
+  if (!row || row.classList.contains("user")) return;
+  const bodyEl = row.querySelector(".agent-message-body");
+  const rawMd = messageRowRawMarkdown(row);
+  if (!bodyEl || !rawMd || !window.AIAssist?.isManualTranslateAvailable?.()) return;
+  if (row.dataset.mgyManualTrBusy === "1") return;
+  const msgId = getMessageRowTranslateId(row);
+  const cachedTr = window.AIAssist.getCachedManualAgentReply?.(msgId, rawMd);
+  if (row.dataset.mgyManualTrState === "translated") {
+    renderAgentBodyMarkdown(bodyEl, rawMd);
+    row.dataset.mgyManualTrState = "original";
+    syncTranslateReplyActionButton(row);
+    return;
+  }
+  if (cachedTr) {
+    renderAgentBodyMarkdown(bodyEl, cachedTr);
+    row.dataset.mgyManualTrState = "translated";
+    syncTranslateReplyActionButton(row);
+    return;
+  }
+  row.dataset.mgyManualTrBusy = "1";
+  syncTranslateReplyActionButton(row);
+  showToast("正在翻译…");
+  try {
+    const cid = typeof activeCascadeId !== "undefined" ? activeCascadeId : "";
+    const tr = await window.AIAssist.translateAgentReplyManually?.(rawMd, msgId, cid);
+    if (!row.isConnected) return;
+    if (tr) {
+      const liveBody = row.querySelector(".agent-message-body");
+      renderAgentBodyMarkdown(liveBody, tr);
+      row.dataset.mgyManualTrState = "translated";
+    } else {
+      showToast("翻译失败，请稍后重试");
+    }
+  } finally {
+    delete row.dataset.mgyManualTrBusy;
+    if (row.isConnected) {
+      syncTranslateReplyActionButton(row);
+    }
+  }
+}
+
 function initMessageActions() {
   const stream = document.getElementById("messages-stream");
   if (!stream) return;
@@ -546,6 +643,8 @@ function initMessageActions() {
         row.classList.remove("actions-open");
         enterInlineTextSelectionMode(row);
         return;
+      } else if (action === "translate-reply" && row) {
+        handleTranslateReplyAction(row);
       } else if (action === "export" && row) {
         exportMessageMarkdown(row);
       } else if (action === "share-card" && row) {
@@ -605,8 +704,8 @@ function initMessageActions() {
       closeMessageActions();
       return;
     }
-    if (bubble.classList.contains("scheduled-task-bubble")) {
-      if (e.target.closest("a, button, img, video, .thumbnail-card, .slash-skill-link")) return;
+    if (bubble.classList.contains("scheduled-task-bubble") || bubble.classList.contains("voice-call-bubble")) {
+      if (e.target.closest("a, button, img, video, code.inline-code, mark.md-highlight, .thumbnail-card, .slash-skill-link")) return;
       const sel = window.getSelection && window.getSelection();
       if (sel && !sel.isCollapsed && sel.toString().length > 0) return;
       const expanded = bubble.classList.toggle("expanded");
@@ -629,13 +728,14 @@ function initMessageActions() {
     if (!row || !row.querySelector(".msg-actions")) return;
     const willOpen = !row.classList.contains("actions-open");
     closeMessageActions(row);
+    if (willOpen) syncTranslateReplyActionButton(row);
     row.classList.toggle("actions-open", willOpen);
     if (willOpen) ensureMessageActionsVisible(stream, row);
   });
 
   stream.addEventListener("keydown", (e) => {
     if (e.key !== "Enter" && e.key !== " ") return;
-    const bubble = e.target.closest?.(".scheduled-task-bubble");
+    const bubble = e.target.closest?.(".scheduled-task-bubble, .voice-call-bubble");
     if (!bubble) return;
     e.preventDefault();
     const expanded = bubble.classList.toggle("expanded");
@@ -659,6 +759,7 @@ function buildMessageActionsHtml(kind) {
     fork: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="18" r="3"></circle><circle cx="6" cy="6" r="3"></circle><circle cx="18" cy="6" r="3"></circle><path d="M18 9v2c0 .6-.4 1-1 1H7c-.6 0-1-.4-1-1V9"></path><path d="M12 12v3"></path></svg>',
     revert: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7v6h6"></path><path d="M21 17a9 9 0 0 0-9-9 9 9 0 0 0-6 2.3L3 13"></path></svg>',
     narrate: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon><path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path></svg>',
+    translate: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 8 6 6"></path><path d="m4 14 6-6 2-3"></path><path d="M2 5h12"></path><path d="M7 2h1"></path><path d="m22 22-5-10-5 10"></path><path d="M14 18h6"></path></svg>',
     btw: typeof window.renderSideQuestionIconHtml === "function"
       ? window.renderSideQuestionIconHtml(14)
       : '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 16a2 2 0 0 1-2 2H7.5L3 21.5V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path><path d="M9.75 8.2a2.3 2.3 0 0 1 4.45.8c0 1.4-2.2 1.7-2.2 2.75"></path><circle cx="12" cy="15" r="1.05" fill="currentColor" stroke="none"></circle></svg>',
@@ -672,6 +773,7 @@ function buildMessageActionsHtml(kind) {
     html += `<button type="button" class="msg-action-btn" data-msg-action="revert" data-feature="revert">${icon.revert}<span>${tr("撤回")}</span></button>`;
   }
   if (kind === "agent") {
+    html += `<button type="button" class="msg-action-btn hidden" data-msg-action="translate-reply">${icon.translate}<span>${tr("翻译此条")}</span></button>`;
     html += `<button type="button" class="msg-action-btn" data-msg-action="fork">${icon.fork}<span>${tr("分叉")}</span></button>`;
     html += `<button type="button" class="msg-action-btn" data-msg-action="revert" data-feature="revert">${icon.revert}<span>${tr("撤回")}</span></button>`;
     html += `<button type="button" class="msg-action-btn" data-msg-action="narrate">${icon.narrate}<span>${tr("语音播报")}</span></button>`;

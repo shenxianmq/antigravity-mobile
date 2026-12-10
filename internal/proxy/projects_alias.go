@@ -31,8 +31,13 @@ func normalizeWorkspaceKey(raw string) string {
 	if raw == "" {
 		return ""
 	}
+	if strings.HasPrefix(raw, "project:") {
+		return raw
+	}
 	if len(raw) >= len("file://") && strings.EqualFold(raw[:len("file://")], "file://") {
 		raw = uriToPath(raw)
+	} else if strings.Contains(raw, "://") {
+		return strings.TrimRight(raw, "/")
 	}
 	if runtime.GOOS == "windows" {
 		raw = stripWindowsLeadingSlashForOS(runtime.GOOS, raw)
@@ -117,8 +122,17 @@ func loadWorkspaceAliases() map[string]string {
 	if store.Aliases == nil {
 		store.Aliases = make(map[string]string)
 	}
-	normalized := make(map[string]string, len(store.Aliases))
-	for k, v := range store.Aliases {
+	normalized := normalizeAliasesMap(store.Aliases)
+	cachedAliasesPath = filePath
+	cachedAliasesMTime = fi.ModTime()
+	cachedAliasesSize = fi.Size()
+	cachedAliasesMap = cloneAliasesMap(normalized)
+	return cloneAliasesMap(normalized)
+}
+
+func normalizeAliasesMap(src map[string]string) map[string]string {
+	normalized := make(map[string]string, len(src))
+	for k, v := range src {
 		normalized[k] = v
 		if nk := normalizeWorkspaceKey(k); nk != "" && nk != k {
 			if _, exists := normalized[nk]; !exists {
@@ -126,11 +140,7 @@ func loadWorkspaceAliases() map[string]string {
 			}
 		}
 	}
-	cachedAliasesPath = filePath
-	cachedAliasesMTime = fi.ModTime()
-	cachedAliasesSize = fi.Size()
-	cachedAliasesMap = cloneAliasesMap(normalized)
-	return cloneAliasesMap(normalized)
+	return normalized
 }
 
 func saveWorkspaceAlias(rawKey string, alias string) error {
@@ -185,12 +195,7 @@ func saveWorkspaceAlias(rawKey string, alias string) error {
 		return fmt.Errorf("failed to encode workspace aliases: %w", err)
 	}
 
-	tmpFile := filePath + ".tmp"
-	if err := os.WriteFile(tmpFile, buf, 0644); err != nil {
-		return fmt.Errorf("failed to write temp aliases file: %w", err)
-	}
-
-	if err := os.Rename(tmpFile, filePath); err != nil {
+	if err := writeFileAtomicSync(filePath, buf, 0644); err != nil {
 		return fmt.Errorf("failed to replace aliases file: %w", err)
 	}
 
@@ -198,7 +203,7 @@ func saveWorkspaceAlias(rawKey string, alias string) error {
 		cachedAliasesPath = filePath
 		cachedAliasesMTime = fi.ModTime()
 		cachedAliasesSize = fi.Size()
-		cachedAliasesMap = cloneAliasesMap(store.Aliases)
+		cachedAliasesMap = normalizeAliasesMap(store.Aliases)
 	} else {
 		cachedAliasesMap = nil
 	}
@@ -208,8 +213,9 @@ func saveWorkspaceAlias(rawKey string, alias string) error {
 
 // UpdateProjectAliasRequest represents payload to set/clear workspace alias.
 type UpdateProjectAliasRequest struct {
-	Path  string `json:"path"`
-	Alias string `json:"alias"`
+	ProjectID string `json:"projectId"`
+	Path      string `json:"path"`
+	Alias     string `json:"alias"`
 }
 
 // HandleProjectAlias handles POST /gateway/projects/alias.
@@ -225,18 +231,23 @@ func (p *Proxy) HandleProjectAlias(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	targetPath := strings.TrimSpace(req.Path)
-	if targetPath == "" {
+	projectID := strings.TrimSpace(req.ProjectID)
+	targetKey := strings.TrimSpace(req.Path)
+	if projectID != "" && projectID != "outside-of-project" {
+		targetKey = "project:" + projectID
+	}
+	if targetKey == "" {
 		http.Error(w, "Path cannot be empty", http.StatusBadRequest)
 		return
 	}
 
-	if err := saveWorkspaceAlias(targetPath, req.Alias); err != nil {
-		slog.Warn(fmt.Sprintf("[Proxy] Failed to save workspace alias for %s", targetPath), "err", err)
+	if err := saveWorkspaceAlias(targetKey, req.Alias); err != nil {
+		slog.Warn(fmt.Sprintf("[Proxy] Failed to save workspace alias for %s", targetKey), "err", err)
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
 	p.invalidateProjectsCache()
+	p.events.NotifyProjectsChanged()
 
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)

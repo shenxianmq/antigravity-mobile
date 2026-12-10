@@ -12,22 +12,136 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"regexp"
 	"strconv"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"antigravity-mobile/internal/i18n"
 )
 
+// ErrAIAssistRateLimited is returned when the gateway's sliding-window quota guard trips
+// to protect user subscription/API balances against runaway request bursts.
+var ErrAIAssistRateLimited = errors.New("AI Assist rate limit reached (paused briefly to protect quota)")
+
+type aiAssistBypassRateLimitKey struct{}
+
+func withAIAssistBypassRateLimit(ctx context.Context) context.Context {
+	return context.WithValue(ctx, aiAssistBypassRateLimitKey{}, true)
+}
+
+func isAIAssistBypassRateLimit(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	v, _ := ctx.Value(aiAssistBypassRateLimitKey{}).(bool)
+	return v
+}
+
+// AIAssistTokenUsage records token consumption returned by custom LLM providers.
+type AIAssistTokenUsage struct {
+	PromptTokens     int `json:"promptTokens,omitempty"`
+	CompletionTokens int `json:"completionTokens,omitempty"`
+	ReasoningTokens  int `json:"reasoningTokens,omitempty"`
+	CachedTokens     int `json:"cachedTokens,omitempty"`
+	TotalTokens      int `json:"totalTokens,omitempty"`
+}
+
+func (u *AIAssistTokenUsage) Add(other AIAssistTokenUsage) {
+	u.PromptTokens += other.PromptTokens
+	u.CompletionTokens += other.CompletionTokens
+	u.ReasoningTokens += other.ReasoningTokens
+	u.CachedTokens += other.CachedTokens
+	u.TotalTokens += other.TotalTokens
+}
+
 // AIAssistModelInfo describes the lightweight model used for stateless GetModelResponse calls.
 type AIAssistModelInfo struct {
-	ID          string `json:"id"`
-	Enum        string `json:"enum"`
-	Name        string `json:"name"`
-	ServedModel string `json:"servedModel,omitempty"`
+	ID          string             `json:"id"`
+	Enum        string             `json:"enum"`
+	Name        string             `json:"name"`
+	ServedModel string             `json:"servedModel,omitempty"`
+	Usage       AIAssistTokenUsage `json:"usage,omitempty"`
+}
+
+const (
+	defaultAIAssistMaxCallsPerMin  = 60
+	defaultAIAssistMaxCallsPerHour = 600
+)
+
+type aiAssistRateLimiter struct {
+	mu            sync.Mutex
+	timestamps    []time.Time
+	lastWarnAt    time.Time
+	maxPerMin     int  // optional test override; 0 uses env/default
+	maxPerHour    int  // optional test override; 0 uses env/default
+	enforceOnHook bool // test-only: enforce even when lsModelResponseHook is set
+}
+
+func resolveEnvPositiveInt(key string, fallback int) int {
+	raw := strings.TrimSpace(os.Getenv(key))
+	if raw == "" {
+		return fallback
+	}
+	if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+		return n
+	}
+	return fallback
+}
+
+func (rl *aiAssistRateLimiter) allow(now time.Time) bool {
+	rl.mu.Lock()
+	defer rl.mu.Unlock()
+
+	maxMin := rl.maxPerMin
+	if maxMin <= 0 {
+		maxMin = resolveEnvPositiveInt("MGY_AI_ASSIST_MAX_CALLS_PER_MIN", defaultAIAssistMaxCallsPerMin)
+	}
+	maxHour := rl.maxPerHour
+	if maxHour <= 0 {
+		maxHour = resolveEnvPositiveInt("MGY_AI_ASSIST_MAX_CALLS_PER_HOUR", defaultAIAssistMaxCallsPerHour)
+	}
+
+	hourCutoff := now.Add(-time.Hour)
+	minCutoff := now.Add(-time.Minute)
+
+	// Prune entries older than 1 hour in place.
+	keep := rl.timestamps[:0]
+	inLastMin := 0
+	for _, ts := range rl.timestamps {
+		if ts.After(hourCutoff) {
+			keep = append(keep, ts)
+			if ts.After(minCutoff) {
+				inLastMin++
+			}
+		}
+	}
+	rl.timestamps = keep
+
+	if inLastMin >= maxMin || len(rl.timestamps) >= maxHour {
+		if rl.lastWarnAt.IsZero() || now.Sub(rl.lastWarnAt) >= time.Minute {
+			rl.lastWarnAt = now
+			slog.Warn("[AIAssist] Rate guard tripped to protect quota",
+				"calls_last_min", inLastMin, "limit_min", maxMin,
+				"calls_last_hour", len(rl.timestamps), "limit_hour", maxHour)
+		}
+		return false
+	}
+
+	rl.timestamps = append(rl.timestamps, now)
+	return true
+}
+
+// preferredBuiltinFlashModels lists genuine lightweight Flash/Flash-Lite models tried BEFORE
+// ever falling back to heavier Gemini 4 models (which consume primary subscription quota).
+var preferredBuiltinFlashModels = []AIAssistModelInfo{
+	{ID: "gemini-3.5-flash-lite", Enum: "MODEL_PLACEHOLDER_M198", Name: "Gemini 3.5 Flash Lite"},
+	{ID: "gemini-3.1-flash-lite", Enum: "MODEL_PLACEHOLDER_M50", Name: "Gemini 3.1 Flash Lite"},
+	{ID: "gemini-3-flash", Enum: "MODEL_PLACEHOLDER_M18", Name: "Gemini 3 Flash"},
 }
 
 // preferredAIAssistModels orders candidate lightweight models from fastest/cheapest to heavier fallback.
@@ -38,6 +152,11 @@ var preferredAIAssistModels = []AIAssistModelInfo{
 	{ID: "gemini-3.8-flash-low", Enum: "MODEL_PLACEHOLDER_M320", Name: "Gemini 3.8 Flash (Low)"},
 	{ID: "gemini-4-hydrogen-low", Enum: "MODEL_PLACEHOLDER_M527", Name: "Gemini 4 Hydrogen (Low)"},
 }
+
+// customThinkingParamFallback caches per-(mode|host|model) HTTP-400 capability downgrades
+// so we never repeat a failed thinking-disable parameter round-trip.
+// Values: 1 = downgrade reasoning_effort minimal->low, 2 = omit thinking/reasoning disable param.
+var customThinkingParamFallback sync.Map
 
 // preferredAIAssistFallbackModels orders stronger non-Lite fallback models used when a Flash Lite
 // model echoes untranslated source text or returns malformed batch JSON.
@@ -51,20 +170,7 @@ var (
 	// Bound concurrent stateless GetModelResponse calls so bursts never saturate the local language_server.
 	lsModelResponseSem   = make(chan struct{}, 2)
 	customAIAssistSem    = make(chan struct{}, 4)
-	customAIAssistClient = &http.Client{
-		Timeout: 25 * time.Second,
-		// Strictly disable HTTP redirects so 302 responses can never bounce into internal/metadata hosts
-		// or forward x-goog-api-key / x-api-key headers to third-party origins.
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
-		Transport: &http.Transport{
-			Proxy:               http.ProxyFromEnvironment,
-			MaxIdleConns:        16,
-			MaxIdleConnsPerHost: 8,
-			IdleConnTimeout:     60 * time.Second,
-		},
-	}
+	customAIAssistClient = newGuardedAIAssistClient(nil)
 
 	reBearerSecret = regexp.MustCompile(`(?i)Bearer\s+[A-Za-z0-9._~+/=-]{12,}`)
 	reTokenSecret  = regexp.MustCompile(`\b(?:ya29\.[A-Za-z0-9_-]{16,}|AIza[A-Za-z0-9_-]{20,}|sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{16,}|xox[baprs]-[A-Za-z0-9-]{12,}|1//[A-Za-z0-9_-]{16,})\b`)
@@ -96,8 +202,208 @@ func isLocalhostEndpointURL(rawURL string) bool {
 	return host == "localhost" || host == "127.0.0.1" || host == "::1" || strings.HasSuffix(host, ".local")
 }
 
+var (
+	awsIPv6IMDS = net.ParseIP("fd00:ec2::254")
+	aliIMDS     = net.ParseIP("100.100.100.200")
+	oracleIMDS  = net.ParseIP("192.0.0.192")
+)
+
+func normalizeAIAssistHost(raw string) string {
+	return strings.ToLower(strings.TrimRight(strings.TrimSpace(raw), "."))
+}
+
+func isBlockedMetadataHost(host string) bool {
+	switch normalizeAIAssistHost(host) {
+	case "metadata.google.internal", "metadata.goog", "metadata", "instance-data",
+		"metadata.aws.internal", "metadata.azure.internal":
+		return true
+	default:
+		return false
+	}
+}
+
+func isBlockedAIAssistIP(ip net.IP) bool {
+	if ip == nil {
+		return false
+	}
+	if ip4 := ip.To4(); ip4 != nil {
+		ip = ip4
+		if ip4[0] == 169 && ip4[1] == 254 {
+			return true
+		}
+		if ip4.Equal(aliIMDS) || ip4.Equal(oracleIMDS) {
+			return true
+		}
+	} else if ip.Equal(awsIPv6IMDS) {
+		return true
+	}
+	return ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() || ip.IsMulticast()
+}
+
+func isLoopbackAIAssistHost(host string) bool {
+	h := normalizeAIAssistHost(host)
+	if h == "" {
+		return false
+	}
+	if h == "localhost" || strings.HasSuffix(h, ".localhost") {
+		return true
+	}
+	if ip := net.ParseIP(h); ip != nil {
+		return ip.IsLoopback() || ip.IsUnspecified()
+	}
+	return false
+}
+
+func defaultPortForScheme(scheme string) int {
+	if strings.EqualFold(scheme, "https") {
+		return 443
+	}
+	return 80
+}
+
+func checkAIAssistResolvedIPs(ips []net.IPAddr, port int, isProtectedPort func(int) bool) error {
+	for _, ipa := range ips {
+		ip := ipa.IP
+		if isBlockedAIAssistIP(ip) {
+			return fmt.Errorf("access to blocked IP address %s is forbidden", ip.String())
+		}
+		if ip.IsLoopback() && isProtectedPort != nil && isProtectedPort(port) {
+			return fmt.Errorf("access to protected internal service port %d is forbidden", port)
+		}
+	}
+	return nil
+}
+
+func newGuardedAIAssistClient(isProtectedPort func(int) bool) *http.Client {
+	dialer := &net.Dialer{
+		Timeout:   10 * time.Second,
+		KeepAlive: 30 * time.Second,
+	}
+	return &http.Client{
+		Timeout: 25 * time.Second,
+		// Strictly disable HTTP redirects so 302 responses can never bounce into internal/metadata hosts
+		// or forward x-goog-api-key / x-api-key headers to third-party origins.
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+		Transport: &http.Transport{
+			Proxy: func(req *http.Request) (*url.URL, error) {
+				if req == nil || req.URL == nil {
+					return nil, nil
+				}
+				host := normalizeAIAssistHost(req.URL.Hostname())
+				if isBlockedMetadataHost(host) {
+					return nil, fmt.Errorf("access to cloud metadata host %q is forbidden", host)
+				}
+				port := defaultPortForScheme(req.URL.Scheme)
+				if portStr := req.URL.Port(); portStr != "" {
+					if pn, err := strconv.Atoi(portStr); err == nil && pn > 0 && pn <= 65535 {
+						port = pn
+					}
+				}
+				if ip := net.ParseIP(host); ip != nil {
+					if isBlockedAIAssistIP(ip) {
+						return nil, fmt.Errorf("access to blocked IP %q is forbidden", host)
+					}
+					if ip.IsLoopback() {
+						if isProtectedPort != nil && isProtectedPort(port) {
+							return nil, fmt.Errorf("access to protected internal service port %d is forbidden", port)
+						}
+						return nil, nil
+					}
+					if ip.IsPrivate() {
+						return nil, nil
+					}
+				}
+				if isLoopbackAIAssistHost(host) {
+					if isProtectedPort != nil && isProtectedPort(port) {
+						return nil, fmt.Errorf("access to protected internal service port %d is forbidden", port)
+					}
+					return nil, nil
+				}
+				proxyURL, err := http.ProxyFromEnvironment(req)
+				if err != nil || proxyURL == nil {
+					return proxyURL, err
+				}
+				// Before handing off to an upstream HTTP_PROXY, resolve the target hostname
+				// locally so DNS names pointing to metadata or protected loopback ports cannot
+				// bypass DialContext checks via the proxy.
+				lookupCtx, cancel := context.WithTimeout(req.Context(), 3*time.Second)
+				ips, lookupErr := net.DefaultResolver.LookupIPAddr(lookupCtx, host)
+				cancel()
+				if lookupErr == nil && len(ips) > 0 {
+					if chkErr := checkAIAssistResolvedIPs(ips, port, isProtectedPort); chkErr != nil {
+						return nil, chkErr
+					}
+					for _, ipa := range ips {
+						if ipa.IP.IsLoopback() {
+							return nil, nil
+						}
+					}
+				}
+				return proxyURL, nil
+			},
+			DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+				host, portStr, err := net.SplitHostPort(addr)
+				if err != nil {
+					return nil, err
+				}
+				port, err := strconv.Atoi(portStr)
+				if err != nil || port <= 0 || port > 65535 {
+					return nil, fmt.Errorf("invalid target port %q", portStr)
+				}
+				normHost := normalizeAIAssistHost(host)
+				if isBlockedMetadataHost(normHost) {
+					return nil, fmt.Errorf("access to cloud metadata host %q is forbidden", normHost)
+				}
+				var ips []net.IPAddr
+				if ip := net.ParseIP(normHost); ip != nil {
+					ips = []net.IPAddr{{IP: ip}}
+				} else {
+					resolved, lookupErr := net.DefaultResolver.LookupIPAddr(ctx, normHost)
+					if lookupErr != nil {
+						return nil, lookupErr
+					}
+					if len(resolved) == 0 {
+						return nil, fmt.Errorf("no IP addresses resolved for %q", normHost)
+					}
+					ips = resolved
+				}
+				if chkErr := checkAIAssistResolvedIPs(ips, port, isProtectedPort); chkErr != nil {
+					return nil, chkErr
+				}
+				// Pin dial strictly to the already-validated IP literal(s) to prevent DNS rebinding.
+				var lastErr error
+				for _, ipa := range ips {
+					conn, dialErr := dialer.DialContext(ctx, network, net.JoinHostPort(ipa.IP.String(), portStr))
+					if dialErr == nil {
+						return conn, nil
+					}
+					lastErr = dialErr
+				}
+				return nil, lastErr
+			},
+			MaxIdleConns:        16,
+			MaxIdleConnsPerHost: 8,
+			IdleConnTimeout:     60 * time.Second,
+		},
+	}
+}
+
+func (p *Proxy) aiAssistHTTPClient() *http.Client {
+	if p == nil {
+		return customAIAssistClient
+	}
+	p.aiAssistClientOnce.Do(func() {
+		p.aiAssistClient = newGuardedAIAssistClient(func(port int) bool {
+			return p.isProtectedLocalPort(port, "")
+		})
+	})
+	return p.aiAssistClient
+}
+
 // validateAIAssistBaseURL prevents SSRF against cloud metadata services, link-local addresses,
-// the gateway's own loopback admin-local port, and Antigravity language_server ports,
+// the gateway's own loopback admin-local port(s), and Antigravity language_server ports,
 // while still allowing legitimate local inference servers such as Ollama (11434) or LM Studio (1234).
 func (p *Proxy) validateAIAssistBaseURL(rawURL, reqHost string, lang string) error {
 	trimmed := strings.TrimSpace(rawURL)
@@ -115,50 +421,46 @@ func (p *Proxy) validateAIAssistBaseURL(rawURL, reqHost string, lang string) err
 	if u.User != nil {
 		return fmt.Errorf("%s", i18n.T14For(lang, "Base URL 不允许内嵌用户名或密码", "Base URL 不允許內嵌使用者名稱或密碼", "Credentials must not be embedded in Base URL", "Base URL に認証情報を埋め込むことはできません", "Base URL içine kimlik bilgisi gömülemez", "Base URL không được chứa thông tin đăng nhập", "Base URL에는 사용자 이름이나 비밀번호를 포함할 수 없습니다", "Credenciais não podem ser incorporadas na Base URL", "Учётные данные нельзя встраивать в Base URL", "No se pueden incluir credenciales en la URL base", "Zugangsdaten dürfen nicht in der Base-URL eingebettet sein", "Les identifiants ne doivent pas être inclus dans la Base URL", "Kredensial tidak boleh disematkan dalam Base URL", "ไม่อนุญาตให้ฝังข้อมูลรับรองใน Base URL"))
 	}
-	host := strings.ToLower(strings.TrimSpace(u.Hostname()))
+	if u.RawQuery != "" || u.Fragment != "" {
+		return fmt.Errorf("%s", i18n.T14For(lang, "Base URL 包含不受支持的路径片段", "Base URL 包含不受支援的路徑片段", "Base URL contains an unsupported path segment", "Base URL に無効なパスが含まれています", "Base URL desteklenmeyen bir yol parçası içeriyor", "Base URL chứa phân đoạn đường dẫn không được hỗ trợ", "Base URL에 지원되지 않는 경로 세그먼트가 포함되어 있습니다", "A Base URL contém um segmento de caminho não suportado", "Base URL содержит неподдерживаемый сегмент пути", "La URL base contiene un segmento de ruta no compatible", "Die Base-URL enthält ein nicht unterstütztes Pfadsegment", "La Base URL contient un segment de chemin non pris en charge", "Base URL berisi segmen jalur yang tidak didukung", "Base URL มีส่วนของเส้นทางที่ไม่รองรับ"))
+	}
+	host := normalizeAIAssistHost(u.Hostname())
 	if host == "" {
 		return fmt.Errorf("%s", i18n.T14For(lang, "Base URL 缺少主机名", "Base URL 缺少主機名稱", "Base URL is missing a host", "Base URL にホスト名がありません", "Base URL ana bilgisayar adı içermiyor", "Base URL thiếu tên máy chủ", "Base URL에 호스트 이름이 없습니다", "A Base URL não contém um nome de host", "В Base URL отсутствует имя хоста", "Falta el host en la URL base", "In der Base-URL fehlt ein Hostname", "La Base URL ne contient pas d'hôte", "Base URL tidak memiliki nama host", "Base URL ขาดชื่อโฮสต์"))
 	}
 	if strings.Contains(u.Path, "..") || strings.Contains(trimmed, ":generateContent") {
 		return fmt.Errorf("%s", i18n.T14For(lang, "Base URL 包含不受支持的路径片段", "Base URL 包含不受支援的路徑片段", "Base URL contains an unsupported path segment", "Base URL に無効なパスが含まれています", "Base URL desteklenmeyen bir yol parçası içeriyor", "Base URL chứa phân đoạn đường dẫn không được hỗ trợ", "Base URL에 지원되지 않는 경로 세그먼트가 포함되어 있습니다", "A Base URL contém um segmento de caminho não suportado", "Base URL содержит неподдерживаемый сегмент пути", "La URL base contiene un segmento de ruta no compatible", "Die Base-URL enthält ein nicht unterstütztes Pfadsegment", "La Base URL contient un segment de chemin non pris en charge", "Base URL berisi segmen jalur yang tidak didukung", "Base URL มีส่วนของเส้นทางที่ไม่รองรับ"))
 	}
-	switch host {
-	case "metadata.google.internal", "metadata.goog", "metadata", "instance-data":
+	if isBlockedMetadataHost(host) {
 		return fmt.Errorf("%s", i18n.T14For(lang, "出于安全限制，禁止访问云元数据地址", "出於安全限制，禁止存取雲端中繼資料位址", "Access to cloud metadata hosts is forbidden", "セキュリティ上の理由によりメタデータアドレスへのアクセスは禁止されています", "Bulut meta veri adreslerine erişim yasaktır", "Cấm truy cập máy chủ siêu dữ liệu đám mây", "보안상 클라우드 메타데이터 호스트 접근이 금지되어 있습니다", "O acesso a hosts de metadados de nuvem é proibido", "Доступ к хостам облачных метаданных запрещён", "El acceso a hosts de metadatos en la nube está prohibido", "Der Zugriff auf Cloud-Metadaten-Hosts ist nicht zulässig", "L'accès aux hôtes de métadonnées cloud est interdit", "Akses ke host metadata cloud dilarang", "ไม่อนุญาตให้เข้าถึงโฮสต์เมตาดาต้าของคลาวด์"))
 	}
-	if ip := net.ParseIP(host); ip != nil {
-		if ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() || ip.IsMulticast() {
-			return fmt.Errorf("%s", i18n.T14For(lang, "出于安全限制，禁止访问链路本地或保留 IP 地址", "出於安全限制，禁止存取連結本地或保留 IP 位址", "Access to link-local or reserved IP addresses is forbidden", "リンクローカルまたは予約済み IP へのアクセスは禁止されています", "Bağlantı yerel veya ayrılmış IP adreslerine erişim yasaktır", "Cấm truy cập địa chỉ IP link-local hoặc địa chỉ dành riêng", "보안상 링크-로컬 또는 예약된 IP 주소 접근이 금지되어 있습니다", "O acesso a endereços IP link-local ou reservados é proibido", "Доступ к link-local и зарезервированным IP-адресам запрещён", "El acceso a direcciones IP link-local o reservadas está prohibido", "Der Zugriff auf Link-Local- oder reservierte IP-Adressen ist nicht zulässig", "L'accès aux adresses IP link-local ou réservées est interdit", "Akses ke alamat IP link-local atau cadangan dilarang", "ไม่อนุญาตให้เข้าถึงที่อยู่ IP แบบ link-local หรือ IP ที่สงวนไว้"))
-		}
+	if ip := net.ParseIP(host); ip != nil && isBlockedAIAssistIP(ip) {
 		if ip4 := ip.To4(); ip4 != nil && ip4[0] == 169 && ip4[1] == 254 {
 			return fmt.Errorf("%s", i18n.T14For(lang, "出于安全限制，禁止访问云元数据地址 (169.254.x.x)", "出於安全限制，禁止存取雲端中繼資料位址 (169.254.x.x)", "Access to cloud metadata range (169.254.x.x) is forbidden", "クラウドメタデータ範囲 (169.254.x.x) へのアクセスは禁止されています", "Bulut meta veri aralığına (169.254.x.x) erişim yasaktır", "Cấm truy cập dải địa chỉ siêu dữ liệu đám mây (169.254.x.x)", "보안상 클라우드 메타데이터 대역(169.254.x.x) 접근이 금지되어 있습니다", "O acesso à faixa de metadados de nuvem (169.254.x.x) é proibido", "Доступ к диапазону облачных метаданных (169.254.x.x) запрещён", "El acceso al rango de metadatos en la nube (169.254.x.x) está prohibido", "Der Zugriff auf den Cloud-Metadatenbereich (169.254.x.x) ist nicht zulässig", "L'accès à la plage de métadonnées cloud (169.254.x.x) est interdit", "Akses ke rentang metadata cloud (169.254.x.x) dilarang", "ไม่อนุญาตให้เข้าถึงช่วงเมตาดาต้าของคลาวด์ (169.254.x.x)"))
 		}
+		return fmt.Errorf("%s", i18n.T14For(lang, "出于安全限制，禁止访问链路本地或保留 IP 地址", "出於安全限制，禁止存取連結本地或保留 IP 位址", "Access to link-local or reserved IP addresses is forbidden", "リンクローカルまたは予約済み IP へのアクセスは禁止されています", "Bağlantı yerel veya ayrılmış IP adreslerine erişim yasaktır", "Cấm truy cập địa chỉ IP link-local hoặc địa chỉ dành riêng", "보안상 링크-로컬 또는 예약된 IP 주소 접근이 금지되어 있습니다", "O acesso a endereços IP link-local ou reservados é proibido", "Доступ к link-local и зарезервированным IP-адресам запрещён", "El acceso a direcciones IP link-local o reservadas está prohibido", "Der Zugriff auf Link-Local- oder reservierte IP-Adressen ist nicht zulässig", "L'accès aux adresses IP link-local ou réservées est interdit", "Akses ke alamat IP link-local atau cadangan dilarang", "ไม่อนุญาตให้เข้าถึงที่อยู่ IP แบบ link-local หรือ IP ที่สงวนไว้"))
 	}
 
-	isLoopback := host == "localhost" || host == "127.0.0.1" || host == "::1"
-	if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
-		isLoopback = true
-	}
-	if isLoopback {
-		portNum := 0
-		if portStr := u.Port(); portStr != "" {
-			pn, perr := strconv.Atoi(portStr)
-			if perr != nil || pn <= 0 || pn > 65535 {
-				return fmt.Errorf("%s", i18n.T14For(lang, "Base URL 端口号无效", "Base URL 連接埠號無效", "Invalid port in Base URL", "Base URL のポート番号が無効です", "Base URL içinde geçersiz port", "Số cổng trong Base URL không hợp lệ", "Base URL의 포트 번호가 올바르지 않습니다", "Porta inválida na Base URL", "Некорректный порт в Base URL", "Puerto no válido en la URL base", "Ungültiger Port in der Base-URL", "Port invalide dans la Base URL", "Port tidak valid dalam Base URL", "หมายเลขพอร์ตใน Base URL ไม่ถูกต้อง"))
-			}
-			portNum = pn
+	portNum := defaultPortForScheme(scheme)
+	if portStr := u.Port(); portStr != "" {
+		pn, perr := strconv.Atoi(portStr)
+		if perr != nil || pn <= 0 || pn > 65535 {
+			return fmt.Errorf("%s", i18n.T14For(lang, "Base URL 端口号无效", "Base URL 連接埠號無效", "Invalid port in Base URL", "Base URL のポート番号が無効です", "Base URL içinde geçersiz port", "Số cổng trong Base URL không hợp lệ", "Base URL의 포트 번호가 올바르지 않습니다", "Porta inválida na Base URL", "Некорректный порт в Base URL", "Puerto no válido en la URL base", "Ungültiger Port in der Base-URL", "Port invalide dans la Base URL", "Port tidak valid dalam Base URL", "หมายเลขพอร์ตใน Base URL ไม่ถูกต้อง"))
 		}
-		// Block Multigravity gateway's own listening port (prevents loopback admin-local SSRF bypass).
+		portNum = pn
+	}
+
+	if isLoopbackAIAssistHost(host) {
 		if _, reqPortStr, splitErr := net.SplitHostPort(reqHost); splitErr == nil {
 			if gwPort, perr := strconv.Atoi(reqPortStr); perr == nil && gwPort > 0 && portNum == gwPort {
 				return fmt.Errorf("%s", i18n.T14For(lang, "出于安全限制，禁止指向网关自身端口", "出於安全限制，禁止指向閘道自身連接埠", "Pointing Base URL to the gateway's own port is forbidden", "ゲートウェイ自身のポートを Base URL に指定することはできません", "Base URL'nin ağ geçidinin kendi portuna yönlendirilmesi yasaktır", "Cấm trỏ Base URL tới chính cổng của gateway", "보안상 게이트웨이 자체 포트로 Base URL을 지정할 수 없습니다", "Não é permitido apontar a Base URL para a própria porta do gateway", "Запрещено указывать собственный порт шлюза в Base URL", "No se permite apuntar la URL base al propio puerto del gateway", "Die Base-URL darf nicht auf den eigenen Port des Gateways verweisen", "Il est interdit de diriger la Base URL vers le propre port de la passerelle", "Dilarang mengarahkan Base URL ke port gateway itu sendiri", "ไม่อนุญาตให้ชี้ Base URL ไปยังพอร์ตของ Gateway เอง"))
 			}
 		}
-		// Block Antigravity language_server port(s).
-		if p != nil {
-			if lsPort, _ := p.ActiveUpstream(); lsPort > 0 && portNum == lsPort {
-				return fmt.Errorf("%s", i18n.T14For(lang, "出于安全限制，禁止指向受保护的内部服务端口", "出於安全限制，禁止指向受保護的內部服務連接埠", "Pointing Base URL to a protected internal service port is forbidden", "保護された内部サービスポートを Base URL に指定することはできません", "Base URL'nin korunan bir dahili hizmet portuna yönlendirilmesi yasaktır", "Cấm trỏ Base URL tới cổng dịch vụ nội bộ được bảo vệ", "보안상 보호된 내부 서비스 포트로 Base URL을 지정할 수 없습니다", "Não é permitido apontar a Base URL para uma porta de serviço interno protegida", "Запрещено указывать защищённый порт внутренней службы в Base URL", "No se permite apuntar la URL base a un puerto de servicio interno protegido", "Die Base-URL darf nicht auf einen geschützten internen Dienst-Port verweisen", "Il est interdit de diriger la Base URL vers un port de service interne protégé", "Dilarang mengarahkan Base URL ke port layanan internal yang dilindungi", "ไม่อนุญาตให้ชี้ Base URL ไปยังพอร์ตบริการภายในที่ได้รับการปกป้อง"))
-			}
+		if p != nil && p.isGatewayListenPort(portNum) {
+			return fmt.Errorf("%s", i18n.T14For(lang, "出于安全限制，禁止指向网关自身端口", "出於安全限制，禁止指向閘道自身連接埠", "Pointing Base URL to the gateway's own port is forbidden", "ゲートウェイ自身のポートを Base URL に指定することはできません", "Base URL'nin ağ geçidinin kendi portuna yönlendirilmesi yasaktır", "Cấm trỏ Base URL tới chính cổng của gateway", "보안상 게이트웨이 자체 포트로 Base URL을 지정할 수 없습니다", "Não é permitido apontar a Base URL para a própria porta do gateway", "Запрещено указывать собственный порт шлюза в Base URL", "No se permite apuntar la URL base al propio puerto del gateway", "Die Base-URL darf nicht auf den eigenen Port des Gateways verweisen", "Il est interdit de diriger la Base URL vers le propre port de la passerelle", "Dilarang mengarahkan Base URL ke port gateway itu sendiri", "ไม่อนุญาตให้ชี้ Base URL ไปยังพอร์ตของ Gateway เอง"))
+		}
+		if p != nil && p.isProtectedLocalPort(portNum, reqHost) {
+			return fmt.Errorf("%s", i18n.T14For(lang, "出于安全限制，禁止指向受保护的内部服务端口", "出於安全限制，禁止指向受保護的內部服務連接埠", "Pointing Base URL to a protected internal service port is forbidden", "保護された内部サービスポートを Base URL に指定することはできません", "Base URL'nin korunan bir dahili hizmet portuna yönlendirilmesi yasaktır", "Cấm trỏ Base URL tới cổng dịch vụ nội bộ được bảo vệ", "보안상 보호된 내부 서비스 포트로 Base URL을 지정할 수 없습니다", "Não é permitido apontar a Base URL para uma porta de serviço interno protegida", "Запрещено указывать защищённый порт внутренней службы в Base URL", "No se permite apuntar la URL base a un puerto de servicio interno protegido", "Die Base-URL darf nicht auf einen geschützten internen Dienst-Port verweisen", "Il est interdit de diriger la Base URL vers un port de service interne protégé", "Dilarang mengarahkan Base URL ke port layanan internal yang dilindungi", "ไม่อนุญาตให้ชี้ Base URL ไปยังพอร์ตบริการภายในที่ได้รับการปกป้อง"))
 		}
 	}
 	return nil
@@ -286,41 +588,79 @@ func (p *Proxy) resolveBuiltinAIAssistModel(ctx context.Context) AIAssistModelIn
 		}
 	}
 
+	primaryRejected := p != nil && p.builtinPrimaryRejected.Load()
+
 	liveModels.mu.RLock()
 	defer liveModels.mu.RUnlock()
-	if len(liveModels.byID) > 0 {
-		for _, cand := range preferredAIAssistModels {
-			if opt, ok := liveModels.byID[strings.ToLower(cand.ID)]; ok && strings.TrimSpace(opt.Enum) != "" {
-				if isUnavailableModelTag(opt.Tag) {
-					continue
-				}
-				name := strings.TrimSpace(opt.Name)
-				if name == "" {
-					name = cand.Name
-				}
-				return AIAssistModelInfo{
-					ID:   opt.ID,
-					Enum: opt.Enum,
-					Name: name,
+	isUsable := func(id string, opt ModelOption) bool {
+		if strings.TrimSpace(opt.Enum) == "" || isUnavailableModelTag(opt.Tag) || isRetiredEnum(opt.Enum) {
+			return false
+		}
+		if liveModels.unavailableIDs[strings.ToLower(strings.TrimSpace(id))] {
+			return false
+		}
+		return true
+	}
+
+	// 1. Always prefer genuine lightweight Flash/Flash-Lite models (checking internalByID first
+	// because Antigravity marks utility Flash Lite models as isInternal=true).
+	if len(liveModels.internalByID) > 0 || len(liveModels.byID) > 0 {
+		for _, cand := range preferredBuiltinFlashModels {
+			key := strings.ToLower(cand.ID)
+			if primaryRejected && cand.Enum == preferredAIAssistModels[0].Enum {
+				continue
+			}
+			for _, tbl := range []map[string]ModelOption{liveModels.internalByID, liveModels.byID} {
+				if opt, ok := tbl[key]; ok && isUsable(opt.ID, opt) {
+					name := strings.TrimSpace(opt.Name)
+					if name == "" {
+						name = cand.Name
+					}
+					return AIAssistModelInfo{ID: opt.ID, Enum: opt.Enum, Name: name}
 				}
 			}
 		}
-		// Secondary dynamic scan: any non-unavailable Gemini Flash Lite / Flash Low model in catalog.
-		for _, opt := range liveModels.byID {
-			if opt.Provider != "gemini" || strings.TrimSpace(opt.Enum) == "" || isUnavailableModelTag(opt.Tag) || isRetiredEnum(opt.Enum) {
-				continue
-			}
-			lower := strings.ToLower(opt.ID)
-			if strings.Contains(lower, "flash-lite") && !strings.Contains(lower, "tab_") && !strings.Contains(lower, "image") {
-				name := strings.TrimSpace(opt.Name)
-				if name == "" {
-					name = opt.ID
+		// 2. Secondary dynamic scan across BOTH internal and public catalogs for any flash-lite model.
+		for _, tbl := range []map[string]ModelOption{liveModels.internalByID, liveModels.byID} {
+			for _, opt := range tbl {
+				if opt.Provider != "gemini" || !isUsable(opt.ID, opt) {
+					continue
 				}
-				return AIAssistModelInfo{ID: opt.ID, Enum: opt.Enum, Name: name}
+				if primaryRejected && opt.Enum == preferredAIAssistModels[0].Enum {
+					continue
+				}
+				lower := strings.ToLower(opt.ID)
+				if strings.Contains(lower, "flash-lite") && !strings.Contains(lower, "tab_") && !strings.Contains(lower, "image") {
+					name := strings.TrimSpace(opt.Name)
+					if name == "" {
+						name = opt.ID
+					}
+					return AIAssistModelInfo{ID: opt.ID, Enum: opt.Enum, Name: name}
+				}
 			}
 		}
 	}
-	return preferredAIAssistModels[0]
+
+	// 3. Keep the built-in Flash Lite enum (MODEL_PLACEHOLDER_M198) unless upstream explicitly
+	// rejected it — never silently upgrade to Gemini 4 Hydrogen just because Hydrogen is in the
+	// user's chat picker while Flash Lite is hidden/internal.
+	if !primaryRejected {
+		return preferredAIAssistModels[0]
+	}
+
+	// 4. Only after primary Flash Lite was explicitly rejected by upstream, pick the lightest
+	// available non-unavailable fallback from the catalog.
+	for _, cand := range preferredAIAssistModels[1:] {
+		key := strings.ToLower(cand.ID)
+		if opt, ok := liveModels.byID[key]; ok && isUsable(opt.ID, opt) {
+			name := strings.TrimSpace(opt.Name)
+			if name == "" {
+				name = cand.Name
+			}
+			return AIAssistModelInfo{ID: opt.ID, Enum: opt.Enum, Name: name}
+		}
+	}
+	return preferredAIAssistFallbackModels[0]
 }
 
 // ResolveAIAssistModel selects the custom model if a custom API Key is active, otherwise the lightest
@@ -388,7 +728,11 @@ func (p *Proxy) ResolveAIAssistFallbackModel(ctx context.Context, excludeEnum st
 			if cand.Enum == excludeEnum {
 				continue
 			}
-			if opt, ok := liveModels.byID[strings.ToLower(cand.ID)]; ok && strings.TrimSpace(opt.Enum) != "" {
+			key := strings.ToLower(cand.ID)
+			if liveModels.unavailableIDs[key] {
+				continue
+			}
+			if opt, ok := liveModels.byID[key]; ok && strings.TrimSpace(opt.Enum) != "" {
 				if isUnavailableModelTag(opt.Tag) || opt.Enum == excludeEnum {
 					continue
 				}
@@ -471,7 +815,7 @@ func (p *Proxy) TestAIAssistConnectionForLang(ctx context.Context, reqHost strin
 			return "", AIAssistModelInfo{Name: displayName}, fmt.Errorf("%s", i18n.T14For(lang, "该域名尚未保存 API Key，请先填写有效的 API Key", "此網域尚未儲存 API Key，請先填寫有效的 API Key", "No saved API key for this host. Please enter a valid API key", "このホストの API Key が未保存です。有効な API Key を入力してください", "Bu ana bilgisayar için kayıtlı API Key yok. Lütfen geçerli bir API Key girin", "Chưa lưu API Key cho máy chủ này. Vui lòng nhập API Key hợp lệ", "이 호스트에 저장된 API 키가 없습니다. 유효한 API 키를 입력하세요", "Nenhuma chave de API salva para este host. Informe uma chave de API válida", "Для этого хоста нет сохранённого API-ключа. Введите действительный API-ключ", "No hay ninguna clave de API guardada para este host. Ingresa una clave de API válida", "Für diesen Host ist kein API-Schlüssel gespeichert. Bitte gib einen gültigen API-Schlüssel ein", "Aucune clé API enregistrée pour cet hôte. Veuillez saisir une clé API valide", "Belum ada API Key tersimpan untuk host ini. Masukkan API Key yang valid", "ยังไม่มี API Key ที่บันทึกไว้สำหรับโฮสต์นี้ กรุณากรอก API Key ที่ถูกต้อง"))
 		}
 	}
-	return p.CallLSModelResponse(withBypassCustomAIAssistCircuit(ctx), "Reply with the single word OK.", nil)
+	return p.CallLSModelResponse(withBypassCustomAIAssistCircuit(withAIAssistBypassRateLimit(ctx)), "Reply with the single word OK.", nil)
 }
 
 func (p *Proxy) TestNextPromptConnectionForLang(ctx context.Context, reqHost string, lang string) (string, AIAssistModelInfo, error) {
@@ -483,7 +827,7 @@ func (p *Proxy) TestNextPromptConnectionForLang(ctx context.Context, reqHost str
 		return p.TestAIAssistConnectionForLang(ctx, reqHost, lang)
 	}
 	if npMode == AIAssistEngineBuiltin {
-		return p.callBuiltinLSModelResponse(ctx, "Reply with the single word OK.", nil)
+		return p.callBuiltinLSModelResponse(withAIAssistBypassRateLimit(ctx), "Reply with the single word OK.", nil)
 	}
 	if mode, _, baseURL, _, displayName, active := p.activeCustomNextPromptConfig(); mode != "" && mode != AIAssistEngineBuiltin {
 		if err := p.validateAIAssistBaseURL(baseURL, reqHost, lang); err != nil {
@@ -493,7 +837,7 @@ func (p *Proxy) TestNextPromptConnectionForLang(ctx context.Context, reqHost str
 			return "", AIAssistModelInfo{Name: displayName}, fmt.Errorf("%s", i18n.T14For(lang, "该域名尚未保存 API Key，请先填写有效的 API Key", "此網域尚未儲存 API Key，請先填寫有效的 API Key", "No saved API key for this host. Please enter a valid API key", "このホストの API Key が未保存です。有効な API Key を入力してください", "Bu alan adı için kayıtlı API anahtarı yok. Lütfen geçerli bir API anahtarı girin", "Chưa lưu API Key cho máy chủ này. Vui lòng nhập API Key hợp lệ", "이 호스트에 저장된 API 키가 없습니다. 유효한 API 키를 입력하세요", "Nenhuma chave de API salva para este host. Informe uma chave de API válida", "Для этого хоста нет сохранённого API-ключа. Введите действительный API-ключ", "No hay ninguna clave de API guardada para este host. Ingresa una clave de API válida", "Für diesen Host ist kein API-Schlüssel gespeichert. Bitte gib einen gültigen API-Schlüssel ein", "Aucune clé API enregistrée pour cet hôte. Veuillez saisir une clé API valide", "Belum ada API Key tersimpan untuk host ini. Masukkan API Key yang valid", "ยังไม่มี API Key ที่บันทึกไว้สำหรับโฮสต์นี้ กรุณากรอก API Key ที่ถูกต้อง"))
 		}
 	}
-	return p.CallNextPromptModelResponse(withBypassCustomAIAssistCircuit(ctx), "Reply with the single word OK.")
+	return p.CallNextPromptModelResponse(withBypassCustomAIAssistCircuit(withAIAssistBypassRateLimit(ctx)), "Reply with the single word OK.")
 }
 
 func preferredThinkingLevelForBuiltinModel(model AIAssistModelInfo) string {
@@ -506,6 +850,19 @@ func preferredThinkingLevelForBuiltinModel(model AIAssistModelInfo) string {
 	// Reasoning/thinking models (Gemini 4 Hydrogen/Carbon/Neon, Claude 5.5, etc.) reject MINIMAL
 	// with HTTP 400, whereas LOW succeeds immediately (~1.4-2.0s) with high JSON compliance.
 	return "GET_MODEL_RESPONSE_THINKING_LEVEL_LOW"
+}
+
+func (p *Proxy) checkAIAssistRateLimit(ctx context.Context) error {
+	if p == nil || isAIAssistBypassRateLimit(ctx) {
+		return nil
+	}
+	if p.lsModelResponseHook != nil && !p.aiAssistRateGuard.enforceOnHook {
+		return nil
+	}
+	if !p.aiAssistRateGuard.allow(time.Now()) {
+		return ErrAIAssistRateLimited
+	}
+	return nil
 }
 
 func (p *Proxy) callBuiltinLSModelResponse(ctx context.Context, prompt string, modelOverride *AIAssistModelInfo) (string, AIAssistModelInfo, error) {
@@ -522,6 +879,10 @@ func (p *Proxy) callBuiltinLSModelResponseWithThinking(ctx context.Context, prom
 		model = *modelOverride
 	} else {
 		model = p.resolveBuiltinAIAssistModel(ctx)
+	}
+
+	if err := p.checkAIAssistRateLimit(ctx); err != nil {
+		return "", model, err
 	}
 
 	if p != nil && p.lsModelResponseHook != nil {
@@ -561,6 +922,29 @@ func (p *Proxy) callBuiltinLSModelResponseWithThinking(ctx context.Context, prom
 	}
 	if err != nil {
 		return "", model, err
+	}
+	// If upstream explicitly rejects the default internal Flash Lite enum (e.g. account/version
+	// doesn't expose M198), remember the rejection for this upstream session and retry once with
+	// the next available built-in model so translation keeps working seamlessly.
+	if modelOverride == nil && model.Enum == preferredAIAssistModels[0].Enum &&
+		(status == http.StatusBadRequest || status == http.StatusNotFound || status == http.StatusForbidden || status == http.StatusUnprocessableEntity) {
+		p.builtinPrimaryRejected.Store(true)
+		if fb := p.ResolveAIAssistFallbackModel(ctx, model.Enum); fb != nil {
+			reqBody["model"] = fb.Enum
+			if supportsV238ModelResp {
+				reqBody["thinkingLevel"] = "GET_MODEL_RESPONSE_THINKING_LEVEL_MINIMAL"
+			}
+			fbRaw, fbStatus, fbErr := p.callUpstreamRPCLong(ctx, "GetModelResponse", reqBody)
+			if fbErr == nil && fbStatus == http.StatusBadRequest && supportsV238ModelResp {
+				delete(reqBody, "thinkingLevel")
+				fbRaw, fbStatus, fbErr = p.callUpstreamRPCLong(ctx, "GetModelResponse", reqBody)
+			}
+			if fbErr == nil && fbStatus == http.StatusOK {
+				model = *fb
+				rawResp = fbRaw
+				status = fbStatus
+			}
+		}
 	}
 	if status != http.StatusOK {
 		return "", model, fmt.Errorf("GetModelResponse HTTP %d: %s", status, strings.TrimSpace(string(rawResp)))
@@ -764,13 +1148,17 @@ func (p *Proxy) CallLSModelResponse(ctx context.Context, prompt string, modelOve
 			if err := p.validateAIAssistBaseURL(baseURL, "", i18n.LangEn); err != nil {
 				return "", customInfo, err
 			}
+			if err := p.checkAIAssistRateLimit(ctx); err != nil {
+				return "", customInfo, err
+			}
 			select {
 			case customAIAssistSem <- struct{}{}:
 				defer func() { <-customAIAssistSem }()
 			case <-ctx.Done():
 				return "", customInfo, ctx.Err()
 			}
-			reply, err := callCustomAIAssistEndpoint(ctx, mode, apiKey, baseURL, modelID, prompt)
+			reply, usage, err := callCustomAIAssistEndpointWithUsage(ctx, p.aiAssistHTTPClient(), mode, apiKey, baseURL, modelID, prompt)
+			customInfo.Usage = usage
 			if err != nil {
 				if errors.Is(err, errCustomAIAssistCircuitOpen) {
 					return "", customInfo, err
@@ -813,13 +1201,17 @@ func (p *Proxy) CallNextPromptModelResponse(ctx context.Context, prompt string) 
 	if err := p.validateAIAssistBaseURL(baseURL, "", i18n.LangEn); err != nil {
 		return "", customInfo, err
 	}
+	if err := p.checkAIAssistRateLimit(ctx); err != nil {
+		return "", customInfo, err
+	}
 	select {
 	case customAIAssistSem <- struct{}{}:
 		defer func() { <-customAIAssistSem }()
 	case <-ctx.Done():
 		return "", customInfo, ctx.Err()
 	}
-	reply, err := callCustomAIAssistEndpoint(ctx, mode, apiKey, baseURL, modelID, prompt)
+	reply, usage, err := callCustomAIAssistEndpointWithUsage(ctx, p.aiAssistHTTPClient(), mode, apiKey, baseURL, modelID, prompt)
+	customInfo.Usage = usage
 	if err != nil {
 		if errors.Is(err, errCustomAIAssistCircuitOpen) {
 			return "", customInfo, err
@@ -899,11 +1291,52 @@ func redactCustomAIAssistError(err error, apiKey string) string {
 	return msg
 }
 
-func desiredAIAssistMaxTokens(prompt string) int {
-	if len([]rune(prompt)) > 1500 {
-		return 4096
+// splitSystemAndUserPrompt separates static instruction prefixes from dynamic payloads so
+// OpenAI, DeepSeek, Gemini, and Anthropic endpoints maximize automatic prompt/prefix caching.
+func splitSystemAndUserPrompt(prompt string) (systemPrompt, userPayload string) {
+	for _, sep := range []string{
+		"\n\nInput JSON:\n",
+		"\n\nInput:\n",
+		"\n\nStatus: ",
+		"\n\nTitle: ",
+		"\n\nConfirmed recent user goals:\n",
+		"\n\nTask checklist state:\n",
+		"\n\nEarlier trimmed turns:\n",
+		"\n\n[REAL_USER] Last user request:\n",
+	} {
+		if idx := strings.Index(prompt, sep); idx > 0 {
+			sys := strings.TrimSpace(prompt[:idx])
+			usr := strings.TrimSpace(prompt[idx+2:])
+			if sys != "" && usr != "" {
+				return sys, usr
+			}
+		}
 	}
-	return 2048
+	if idx := strings.Index(prompt, ":\n\n"); idx > 0 {
+		sys := strings.TrimSpace(prompt[:idx+1])
+		usr := strings.TrimSpace(prompt[idx+3:])
+		if sys != "" && usr != "" {
+			return sys, usr
+		}
+	}
+	return "", strings.TrimSpace(prompt)
+}
+
+// desiredAIAssistMaxTokens computes a tight output-token cap proportional to the dynamic user
+// payload rather than blindly allocating 2048-4096 tokens for every 5-word phrase.
+func desiredAIAssistMaxTokens(userPayload string, isReasoning bool) int {
+	runes := utf8.RuneCountInString(userPayload)
+	budget := runes*2 + 256
+	if isReasoning && budget < 512 {
+		budget = 512
+	}
+	if budget < 256 {
+		budget = 256
+	}
+	if budget > 4096 {
+		budget = 4096
+	}
+	return budget
 }
 
 func isOpenAIReasoningFamily(modelID string) bool {
@@ -918,6 +1351,83 @@ func isOpenAIReasoningFamily(modelID string) bool {
 		strings.HasPrefix(lower, "gpt-5") ||
 		strings.HasPrefix(lower, "gpt-6") ||
 		strings.Contains(lower, "reasoner")
+}
+
+func isOpenAIMinimalEffortModel(modelID string) bool {
+	lower := strings.ToLower(strings.TrimSpace(modelID))
+	if idx := strings.LastIndex(lower, "/"); idx >= 0 {
+		lower = lower[idx+1:]
+	}
+	return strings.HasPrefix(lower, "gpt-5") || strings.HasPrefix(lower, "gpt-6")
+}
+
+func isOpenAILowEffortOnlyModel(modelID string) bool {
+	lower := strings.ToLower(strings.TrimSpace(modelID))
+	if idx := strings.LastIndex(lower, "/"); idx >= 0 {
+		lower = lower[idx+1:]
+	}
+	return strings.HasPrefix(lower, "o1") || strings.HasPrefix(lower, "o3") || strings.HasPrefix(lower, "o4")
+}
+
+func thinkingFallbackCacheKey(mode, baseURL, modelID string) string {
+	host := ""
+	if u, err := url.Parse(strings.TrimSpace(baseURL)); err == nil {
+		host = strings.ToLower(strings.TrimSpace(u.Host))
+	}
+	return strings.ToLower(mode) + "|" + host + "|" + strings.ToLower(strings.TrimSpace(modelID))
+}
+
+func getThinkingFallbackLevel(key string) int {
+	if v, ok := customThinkingParamFallback.Load(key); ok {
+		if n, ok := v.(int); ok {
+			return n
+		}
+	}
+	return 0
+}
+
+func applyOpenAIThinkingDisable(payload map[string]interface{}, baseURL, modelID string, fallbackLevel int) bool {
+	if fallbackLevel >= 2 {
+		return false
+	}
+	host := ""
+	if u, err := url.Parse(strings.TrimSpace(baseURL)); err == nil {
+		host = strings.ToLower(strings.TrimSpace(u.Hostname()))
+	}
+	lowerModel := strings.ToLower(strings.TrimSpace(modelID))
+
+	// OpenRouter supports standardized reasoning suppression across upstream models.
+	if host == "openrouter.ai" || strings.HasSuffix(host, ".openrouter.ai") {
+		payload["reasoning"] = map[string]interface{}{"effort": "none", "exclude": true}
+		return true
+	}
+	// OpenAI GPT-5 / GPT-6 family (e.g. gpt-6-luna): use minimal effort first, downgrade to low on HTTP 400.
+	if isOpenAIMinimalEffortModel(modelID) {
+		if fallbackLevel == 0 {
+			payload["reasoning_effort"] = "minimal"
+		} else {
+			payload["reasoning_effort"] = "low"
+		}
+		return true
+	}
+	// OpenAI o1 / o3 / o4 family: lowest supported reasoning_effort is "low".
+	if isOpenAILowEffortOnlyModel(modelID) {
+		payload["reasoning_effort"] = "low"
+		return true
+	}
+	// DashScope (Alibaba Qwen3) & SiliconFlow: disable hidden thinking on hybrid thinking models.
+	if strings.Contains(host, "dashscope.aliyuncs.com") || strings.Contains(host, "siliconflow.") {
+		if !strings.Contains(lowerModel, "reasoner") && !strings.Contains(lowerModel, "-r1") {
+			payload["enable_thinking"] = false
+			return true
+		}
+	}
+	// Zhipu GLM-4.5 / GLM-5+: disable hidden thinking mode for fast translation.
+	if strings.Contains(host, "bigmodel.cn") {
+		payload["thinking"] = map[string]interface{}{"type": "disabled"}
+		return true
+	}
+	return false
 }
 
 func stripReasoningThinkTags(s string) string {
@@ -1058,6 +1568,16 @@ func isCustomEndpointUnavailableErr(err error) bool {
 }
 
 func callCustomAIAssistEndpoint(ctx context.Context, mode, apiKey, baseURL, modelID, prompt string) (string, error) {
+	out, _, err := callCustomAIAssistEndpointWithUsage(ctx, customAIAssistClient, mode, apiKey, baseURL, modelID, prompt)
+	return out, err
+}
+
+func callCustomAIAssistEndpointWithClient(ctx context.Context, client *http.Client, mode, apiKey, baseURL, modelID, prompt string) (string, error) {
+	out, _, err := callCustomAIAssistEndpointWithUsage(ctx, client, mode, apiKey, baseURL, modelID, prompt)
+	return out, err
+}
+
+func callCustomAIAssistEndpointWithUsage(ctx context.Context, client *http.Client, mode, apiKey, baseURL, modelID, prompt string) (string, AIAssistTokenUsage, error) {
 	circuitKey := customAIAssistCircuitKey(mode, baseURL, modelID)
 	bypass := bypassCustomAIAssistCircuit(ctx)
 	if !bypass {
@@ -1066,155 +1586,234 @@ func callCustomAIAssistEndpoint(ctx context.Context, mode, apiKey, baseURL, mode
 			if secs < 1 {
 				secs = 1
 			}
-			return "", fmt.Errorf("%w (retry in %ds)", errCustomAIAssistCircuitOpen, secs)
+			return "", AIAssistTokenUsage{}, fmt.Errorf("%w (retry in %ds)", errCustomAIAssistCircuitOpen, secs)
 		}
 	}
 
-	reply, err := callCustomAIAssistEndpointRaw(ctx, mode, apiKey, baseURL, modelID, prompt)
+	reply, usage, err := callCustomAIAssistEndpointWithUsageRaw(ctx, client, mode, apiKey, baseURL, modelID, prompt)
 	if err == nil {
 		recordCustomAIAssistSuccess(circuitKey)
-		return reply, nil
+		return reply, usage, nil
 	}
 	if !bypass && (ctx == nil || ctx.Err() == nil) && isCustomEndpointUnavailableErr(err) {
 		recordCustomAIAssistUnavailable(circuitKey, baseURL, modelID, err)
 	}
-	return "", err
+	return "", usage, err
 }
 
-func callCustomAIAssistEndpointRaw(ctx context.Context, mode, apiKey, baseURL, modelID, prompt string) (string, error) {
-	maxTokens := desiredAIAssistMaxTokens(prompt)
+func callCustomAIAssistEndpointWithUsageRaw(ctx context.Context, client *http.Client, mode, apiKey, baseURL, modelID, prompt string) (string, AIAssistTokenUsage, error) {
+	if client == nil {
+		client = customAIAssistClient
+	}
+	sysPrompt, userPayload := splitSystemAndUserPrompt(prompt)
+	isReasoning := mode == AIAssistEngineOpenAI && isOpenAIReasoningFamily(modelID)
+	maxTokens := desiredAIAssistMaxTokens(userPayload, isReasoning)
+	fbKey := thinkingFallbackCacheKey(mode, baseURL, modelID)
 
 	switch mode {
 	case AIAssistEngineGemini:
 		endpoint := resolveGeminiGenerateURL(baseURL, modelID)
-		payload := map[string]interface{}{
-			"contents": []map[string]interface{}{
-				{
-					"role": "user",
-					"parts": []map[string]string{
-						{"text": prompt},
-					},
-				},
-			},
-			"generationConfig": map[string]interface{}{
+		for attempt := 0; attempt < 2; attempt++ {
+			fbLevel := getThinkingFallbackLevel(fbKey)
+			genCfg := map[string]interface{}{
 				"temperature":     0.2,
 				"maxOutputTokens": maxTokens,
-			},
-		}
-		bodyBytes, err := json.Marshal(payload)
-		if err != nil {
-			return "", err
-		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(bodyBytes))
-		if err != nil {
-			return "", err
-		}
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("x-goog-api-key", apiKey)
-
-		resp, err := customAIAssistClient.Do(req)
-		if err != nil {
-			return "", err
-		}
-		defer resp.Body.Close()
-		respBytes, err := io.ReadAll(io.LimitReader(resp.Body, 512*1024))
-		if err != nil {
-			return "", err
-		}
-		if resp.StatusCode >= 300 && resp.StatusCode < 400 {
-			return "", fmt.Errorf("Gemini API HTTP %d: redirects are not allowed", resp.StatusCode)
-		}
-		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			return "", fmt.Errorf("Gemini API HTTP %d: %s", resp.StatusCode, truncateHTTPErrorSnippet(respBytes, apiKey))
-		}
-		var parsed struct {
-			Candidates []struct {
-				Content struct {
-					Parts []struct {
-						Text    string `json:"text"`
-						Thought bool   `json:"thought"`
-					} `json:"parts"`
-				} `json:"content"`
-			} `json:"candidates"`
-		}
-		if err := json.Unmarshal(respBytes, &parsed); err != nil {
-			return "", fmt.Errorf("parse Gemini response: %w", err)
-		}
-		var sb strings.Builder
-		if len(parsed.Candidates) > 0 {
-			for _, part := range parsed.Candidates[0].Content.Parts {
-				if part.Thought {
-					continue
-				}
-				sb.WriteString(part.Text)
 			}
+			attachedThinkingCfg := false
+			if fbLevel < 2 {
+				// Disable hidden thinking tokens (Gemini 2.5/3.x Flash/Flash-Lite bill thought tokens as output).
+				genCfg["thinkingConfig"] = map[string]interface{}{"thinkingBudget": 0}
+				attachedThinkingCfg = true
+			}
+			payload := map[string]interface{}{
+				"contents": []map[string]interface{}{
+					{
+						"role": "user",
+						"parts": []map[string]string{
+							{"text": userPayload},
+						},
+					},
+				},
+				"generationConfig": genCfg,
+			}
+			if sysPrompt != "" {
+				payload["systemInstruction"] = map[string]interface{}{
+					"parts": []map[string]string{{"text": sysPrompt}},
+				}
+			}
+			bodyBytes, err := json.Marshal(payload)
+			if err != nil {
+				return "", AIAssistTokenUsage{}, err
+			}
+			req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(bodyBytes))
+			if err != nil {
+				return "", AIAssistTokenUsage{}, err
+			}
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("x-goog-api-key", apiKey)
+
+			resp, err := client.Do(req)
+			if err != nil {
+				return "", AIAssistTokenUsage{}, err
+			}
+			respBytes, readErr := io.ReadAll(io.LimitReader(resp.Body, 512*1024))
+			_ = resp.Body.Close()
+			if readErr != nil {
+				return "", AIAssistTokenUsage{}, readErr
+			}
+			if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+				return "", AIAssistTokenUsage{}, fmt.Errorf("Gemini API HTTP %d: redirects are not allowed", resp.StatusCode)
+			}
+			if (resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnprocessableEntity) && attachedThinkingCfg && attempt == 0 {
+				customThinkingParamFallback.Store(fbKey, 2)
+				continue
+			}
+			if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+				return "", AIAssistTokenUsage{}, fmt.Errorf("Gemini API HTTP %d: %s", resp.StatusCode, truncateHTTPErrorSnippet(respBytes, apiKey))
+			}
+			var parsed struct {
+				Candidates []struct {
+					Content struct {
+						Parts []struct {
+							Text    string `json:"text"`
+							Thought bool   `json:"thought"`
+						} `json:"parts"`
+					} `json:"content"`
+				} `json:"candidates"`
+				UsageMetadata struct {
+					PromptTokenCount        int `json:"promptTokenCount"`
+					CandidatesTokenCount    int `json:"candidatesTokenCount"`
+					ThoughtsTokenCount      int `json:"thoughtsTokenCount"`
+					CachedContentTokenCount int `json:"cachedContentTokenCount"`
+					TotalTokenCount         int `json:"totalTokenCount"`
+				} `json:"usageMetadata"`
+			}
+			if err := json.Unmarshal(respBytes, &parsed); err != nil {
+				return "", AIAssistTokenUsage{}, fmt.Errorf("parse Gemini response: %w", err)
+			}
+			usage := AIAssistTokenUsage{
+				PromptTokens:     parsed.UsageMetadata.PromptTokenCount,
+				CompletionTokens: parsed.UsageMetadata.CandidatesTokenCount,
+				ReasoningTokens:  parsed.UsageMetadata.ThoughtsTokenCount,
+				CachedTokens:     parsed.UsageMetadata.CachedContentTokenCount,
+				TotalTokens:      parsed.UsageMetadata.TotalTokenCount,
+			}
+			var sb strings.Builder
+			if len(parsed.Candidates) > 0 {
+				for _, part := range parsed.Candidates[0].Content.Parts {
+					if part.Thought {
+						continue
+					}
+					sb.WriteString(part.Text)
+				}
+			}
+			out := strings.TrimSpace(sb.String())
+			if out == "" {
+				return "", usage, fmt.Errorf("Gemini API returned empty content")
+			}
+			return out, usage, nil
 		}
-		out := strings.TrimSpace(sb.String())
-		if out == "" {
-			return "", fmt.Errorf("Gemini API returned empty content")
-		}
-		return out, nil
 
 	case AIAssistEngineOpenAI:
 		endpoint := resolveOpenAIChatCompletionsURL(baseURL)
-		payload := map[string]interface{}{
-			"model": modelID,
-			"messages": []map[string]string{
-				{"role": "user", "content": prompt},
-			},
+		msgs := make([]map[string]string, 0, 2)
+		if sysPrompt != "" {
+			msgs = append(msgs, map[string]string{"role": "system", "content": sysPrompt})
 		}
-		if isOpenAIReasoningFamily(modelID) {
-			payload["max_completion_tokens"] = maxTokens
-		} else {
-			payload["temperature"] = 0.2
-			payload["max_tokens"] = maxTokens
-		}
-		bodyBytes, err := json.Marshal(payload)
-		if err != nil {
-			return "", err
-		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(bodyBytes))
-		if err != nil {
-			return "", err
-		}
-		req.Header.Set("Content-Type", "application/json")
-		if apiKey != "" {
-			req.Header.Set("Authorization", "Bearer "+apiKey)
-		}
+		msgs = append(msgs, map[string]string{"role": "user", "content": userPayload})
 
-		resp, err := customAIAssistClient.Do(req)
-		if err != nil {
-			return "", err
+		for attempt := 0; attempt < 3; attempt++ {
+			fbLevel := getThinkingFallbackLevel(fbKey)
+			payload := map[string]interface{}{
+				"model":    modelID,
+				"messages": msgs,
+			}
+			if isReasoning {
+				payload["max_completion_tokens"] = maxTokens
+			} else {
+				payload["temperature"] = 0.2
+				payload["max_tokens"] = maxTokens
+			}
+			attachedThinkingParam := applyOpenAIThinkingDisable(payload, baseURL, modelID, fbLevel)
+
+			bodyBytes, err := json.Marshal(payload)
+			if err != nil {
+				return "", AIAssistTokenUsage{}, err
+			}
+			req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(bodyBytes))
+			if err != nil {
+				return "", AIAssistTokenUsage{}, err
+			}
+			req.Header.Set("Content-Type", "application/json")
+			if apiKey != "" {
+				req.Header.Set("Authorization", "Bearer "+apiKey)
+			}
+
+			resp, err := client.Do(req)
+			if err != nil {
+				return "", AIAssistTokenUsage{}, err
+			}
+			respBytes, readErr := io.ReadAll(io.LimitReader(resp.Body, 512*1024))
+			_ = resp.Body.Close()
+			if readErr != nil {
+				return "", AIAssistTokenUsage{}, readErr
+			}
+			if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+				return "", AIAssistTokenUsage{}, fmt.Errorf("OpenAI API HTTP %d: redirects are not allowed", resp.StatusCode)
+			}
+			if (resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnprocessableEntity) && attachedThinkingParam {
+				nextLevel := 2
+				if isOpenAIMinimalEffortModel(modelID) && fbLevel == 0 {
+					nextLevel = 1
+				}
+				customThinkingParamFallback.Store(fbKey, nextLevel)
+				continue
+			}
+			if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+				return "", AIAssistTokenUsage{}, fmt.Errorf("OpenAI API HTTP %d: %s", resp.StatusCode, truncateHTTPErrorSnippet(respBytes, apiKey))
+			}
+			var parsed struct {
+				Choices []struct {
+					Message struct {
+						Content json.RawMessage `json:"content"`
+					} `json:"message"`
+				} `json:"choices"`
+				Usage struct {
+					PromptTokens            int `json:"prompt_tokens"`
+					CompletionTokens        int `json:"completion_tokens"`
+					TotalTokens             int `json:"total_tokens"`
+					PromptCacheHitTokens    int `json:"prompt_cache_hit_tokens"`
+					PromptTokensDetails     struct {
+						CachedTokens int `json:"cached_tokens"`
+					} `json:"prompt_tokens_details"`
+					CompletionTokensDetails struct {
+						ReasoningTokens int `json:"reasoning_tokens"`
+					} `json:"completion_tokens_details"`
+				} `json:"usage"`
+			}
+			if err := json.Unmarshal(respBytes, &parsed); err != nil {
+				return "", AIAssistTokenUsage{}, fmt.Errorf("parse OpenAI response: %w", err)
+			}
+			cachedTok := parsed.Usage.PromptTokensDetails.CachedTokens
+			if parsed.Usage.PromptCacheHitTokens > cachedTok {
+				cachedTok = parsed.Usage.PromptCacheHitTokens
+			}
+			usage := AIAssistTokenUsage{
+				PromptTokens:     parsed.Usage.PromptTokens,
+				CompletionTokens: parsed.Usage.CompletionTokens,
+				ReasoningTokens:  parsed.Usage.CompletionTokensDetails.ReasoningTokens,
+				CachedTokens:     cachedTok,
+				TotalTokens:      parsed.Usage.TotalTokens,
+			}
+			if len(parsed.Choices) == 0 {
+				return "", usage, fmt.Errorf("OpenAI API returned empty choices")
+			}
+			out := extractOpenAIMessageText(parsed.Choices[0].Message.Content)
+			if out == "" {
+				return "", usage, fmt.Errorf("OpenAI API returned empty content")
+			}
+			return out, usage, nil
 		}
-		defer resp.Body.Close()
-		respBytes, err := io.ReadAll(io.LimitReader(resp.Body, 512*1024))
-		if err != nil {
-			return "", err
-		}
-		if resp.StatusCode >= 300 && resp.StatusCode < 400 {
-			return "", fmt.Errorf("OpenAI API HTTP %d: redirects are not allowed", resp.StatusCode)
-		}
-		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			return "", fmt.Errorf("OpenAI API HTTP %d: %s", resp.StatusCode, truncateHTTPErrorSnippet(respBytes, apiKey))
-		}
-		var parsed struct {
-			Choices []struct {
-				Message struct {
-					Content json.RawMessage `json:"content"`
-				} `json:"message"`
-			} `json:"choices"`
-		}
-		if err := json.Unmarshal(respBytes, &parsed); err != nil {
-			return "", fmt.Errorf("parse OpenAI response: %w", err)
-		}
-		if len(parsed.Choices) == 0 {
-			return "", fmt.Errorf("OpenAI API returned empty choices")
-		}
-		out := extractOpenAIMessageText(parsed.Choices[0].Message.Content)
-		if out == "" {
-			return "", fmt.Errorf("OpenAI API returned empty content")
-		}
-		return out, nil
 
 	case AIAssistEngineAnthropic:
 		endpoint := resolveAnthropicMessagesURL(baseURL)
@@ -1222,44 +1821,58 @@ func callCustomAIAssistEndpointRaw(ctx context.Context, mode, apiKey, baseURL, m
 			"model":      modelID,
 			"max_tokens": maxTokens,
 			"messages": []map[string]string{
-				{"role": "user", "content": prompt},
+				{"role": "user", "content": userPayload},
 			},
+		}
+		if sysPrompt != "" {
+			payload["system"] = sysPrompt
 		}
 		bodyBytes, err := json.Marshal(payload)
 		if err != nil {
-			return "", err
+			return "", AIAssistTokenUsage{}, err
 		}
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(bodyBytes))
 		if err != nil {
-			return "", err
+			return "", AIAssistTokenUsage{}, err
 		}
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("x-api-key", apiKey)
 		req.Header.Set("anthropic-version", "2023-06-01")
 
-		resp, err := customAIAssistClient.Do(req)
+		resp, err := client.Do(req)
 		if err != nil {
-			return "", err
+			return "", AIAssistTokenUsage{}, err
 		}
 		defer resp.Body.Close()
 		respBytes, err := io.ReadAll(io.LimitReader(resp.Body, 512*1024))
 		if err != nil {
-			return "", err
+			return "", AIAssistTokenUsage{}, err
 		}
 		if resp.StatusCode >= 300 && resp.StatusCode < 400 {
-			return "", fmt.Errorf("Anthropic API HTTP %d: redirects are not allowed", resp.StatusCode)
+			return "", AIAssistTokenUsage{}, fmt.Errorf("Anthropic API HTTP %d: redirects are not allowed", resp.StatusCode)
 		}
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			return "", fmt.Errorf("Anthropic API HTTP %d: %s", resp.StatusCode, truncateHTTPErrorSnippet(respBytes, apiKey))
+			return "", AIAssistTokenUsage{}, fmt.Errorf("Anthropic API HTTP %d: %s", resp.StatusCode, truncateHTTPErrorSnippet(respBytes, apiKey))
 		}
 		var parsed struct {
 			Content []struct {
 				Type string `json:"type"`
 				Text string `json:"text"`
 			} `json:"content"`
+			Usage struct {
+				InputTokens          int `json:"input_tokens"`
+				OutputTokens         int `json:"output_tokens"`
+				CacheReadInputTokens int `json:"cache_read_input_tokens"`
+			} `json:"usage"`
 		}
 		if err := json.Unmarshal(respBytes, &parsed); err != nil {
-			return "", fmt.Errorf("parse Anthropic response: %w", err)
+			return "", AIAssistTokenUsage{}, fmt.Errorf("parse Anthropic response: %w", err)
+		}
+		usage := AIAssistTokenUsage{
+			PromptTokens:     parsed.Usage.InputTokens,
+			CompletionTokens: parsed.Usage.OutputTokens,
+			CachedTokens:     parsed.Usage.CacheReadInputTokens,
+			TotalTokens:      parsed.Usage.InputTokens + parsed.Usage.OutputTokens,
 		}
 		var sb strings.Builder
 		for _, block := range parsed.Content {
@@ -1269,10 +1882,10 @@ func callCustomAIAssistEndpointRaw(ctx context.Context, mode, apiKey, baseURL, m
 		}
 		out := strings.TrimSpace(sb.String())
 		if out == "" {
-			return "", fmt.Errorf("Anthropic API returned empty content")
+			return "", usage, fmt.Errorf("Anthropic API returned empty content")
 		}
-		return out, nil
+		return out, usage, nil
 	}
 
-	return "", fmt.Errorf("unsupported AI Assist engine mode: %s", mode)
+	return "", AIAssistTokenUsage{}, fmt.Errorf("unsupported AI Assist engine mode: %s", mode)
 }

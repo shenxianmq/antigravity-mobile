@@ -291,7 +291,7 @@ func applyScheduledTaskFlag(details *TrajectoryDetails, isScheduled bool) {
 		rawText = firstMsg.Content
 	}
 	body, fileNames := splitAttachmentBlock(rawText)
-	if isVoiceTurnMessage(body, fileNames) || strings.TrimSpace(body) == "" {
+	if firstMsg.VoiceChat != nil || firstMsg.isVoiceTurn || isVoiceTurnMessage(body, fileNames) || strings.TrimSpace(body) == "" {
 		return
 	}
 
@@ -826,7 +826,7 @@ func buildTrajectoryMessagesIncremental(
 				var lines []string
 				lines = append(lines, attachmentHeader)
 				for _, rawURI := range nonImageMediaFiles {
-					filePath := strings.TrimPrefix(rawURI, "file://")
+					filePath := uriToFilePath(rawURI)
 					base := filepath.Base(filePath)
 					ext := strings.TrimPrefix(strings.ToLower(filepath.Ext(base)), ".")
 					sizeStr := "已上传"
@@ -873,6 +873,7 @@ func buildTrajectoryMessagesIncremental(
 					SlashCommands:   slashCommands,
 					Timestamp:       userTS,
 					ClientMessageID: s.UserInput.ResolvedClientMessageID(),
+					isVoiceTurn:     s.UserInput.HasTag("voice_turn"),
 				})
 			} else if isSystemApproval {
 				// System approval/Proceed resumes the turn after human review; advance turnAnchorTime so
@@ -966,6 +967,62 @@ func buildTrajectoryMessagesIncremental(
 					Role:        "assistant",
 					Text:        respText,
 					Content:     respText,
+					StepIndex:   &stepIdx,
+					ImageURLs:   imgURLs,
+					Artifacts:   msgArtifacts,
+					Model:       modelID,
+					ModelName:   modelName,
+					Timestamp:   agentTS,
+					CompletedAt: completedAt,
+					DurationMs:  durationMs,
+				})
+			}
+		} else if stepType == "CORTEX_STEP_TYPE_NOTIFY_USER" && s.NotifyUser != nil {
+			notifyText := CleanInternalSystemMessage(s.NotifyUser.NotificationContent)
+			if notifyText != "" {
+				flushTools()
+				pendingFocus = ""
+				modelID, modelName := generatorModelOf(s)
+				imgURLs := extractImageURLsFromText(notifyText)
+				for _, art := range extractArtifactsFromText(notifyText) {
+					addTurnArtifact(art)
+				}
+				var msgArtifacts []ArtifactItem
+				if len(turnArtifacts) > 0 {
+					msgArtifacts = append([]ArtifactItem(nil), turnArtifacts...)
+					turnArtifacts = nil
+					seenArtifactURIs = make(map[string]bool)
+				}
+				stepIdx := idx
+				completedAt := strings.TrimSpace(s.Metadata.CompletedAt)
+				agentTS := completedAt
+				if agentTS == "" {
+					agentTS = strings.TrimSpace(s.Metadata.CreatedAt)
+				}
+				var durationMs int64
+				if !isStepActiveStatus(s.Status) || completedAt != "" {
+					if endT, okEnd := parseStepTimestamp(agentTS); okEnd {
+						startT := turnAnchorTime
+						if startT.IsZero() {
+							if createdT, okCr := parseStepTimestamp(s.Metadata.CreatedAt); okCr {
+								startT = createdT
+							}
+						}
+						if !startT.IsZero() && endT.After(startT) {
+							d := endT.Sub(startT).Milliseconds()
+							if d > 0 && d < 24*60*60*1000 {
+								durationMs = d
+							}
+						}
+						turnAnchorTime = endT
+					}
+				}
+				allMessages = append(allMessages, CascadeMessageItem{
+					ID:          fmt.Sprintf("step-%d", idx),
+					Type:        "agent",
+					Role:        "assistant",
+					Text:        notifyText,
+					Content:     notifyText,
 					StepIndex:   &stepIdx,
 					ImageURLs:   imgURLs,
 					Artifacts:   msgArtifacts,
@@ -1401,7 +1458,7 @@ func formatArtifactTitle(uri string) string {
 
 // isBrainArtifactURI reports whether a file URI points to an artifact within the brain directory.
 func isBrainArtifactURI(uri string) bool {
-	lower := strings.ToLower(strings.TrimSpace(uri))
+	lower := strings.ReplaceAll(strings.ToLower(strings.TrimSpace(uri)), "\\", "/")
 	if lower == "" || strings.Contains(lower, "/scratch/") {
 		return false
 	}
@@ -1650,7 +1707,7 @@ func extractArtifactsFromText(text string) []ArtifactItem {
 			continue
 		}
 
-		filePath := strings.TrimPrefix(uri, "file://")
+		filePath := uriToFilePath(uri)
 		metaPath := filePath + ".metadata.json"
 		meta, hasMeta := readCachedArtifactMetadata(metaPath)
 		if !hasMeta {
@@ -2073,14 +2130,13 @@ func detectProceed(rawResp *upstreamTrajectoryResp, steps []TrajectoryStep, last
 					uri = ca.ActionSpec.CreateFile.Path.AbsoluteURI
 				}
 
-				isScratch := strings.Contains(uri, "/scratch/")
-				isWalkthrough := strings.Contains(uri, "walkthrough.md")
-				isPlan := strings.Contains(uri, "implementation_plan.md")
+				normURI := strings.ReplaceAll(strings.ToLower(strings.TrimSpace(uri)), "\\", "/")
+				isScratch := strings.Contains(normURI, "/scratch/")
+				isWalkthrough := strings.Contains(normURI, "walkthrough.md")
+				isPlan := strings.Contains(normURI, "implementation_plan.md")
 
 				isArtifact := (ca.IsArtifactFile ||
-					strings.Contains(uri, "/brain/") ||
-					strings.Contains(uri, ".gemini/antigravity/brain") ||
-					strings.Contains(uri, ".gemini/antigravity-cli/brain") ||
+					isBrainArtifactURI(uri) ||
 					isPlan) && !isScratch
 
 				if isArtifact {
@@ -2090,10 +2146,7 @@ func detectProceed(rawResp *upstreamTrajectoryResp, steps []TrajectoryStep, last
 							reqFeedback = true
 						}
 
-						filePath := uri
-						if strings.HasPrefix(filePath, "file://") {
-							filePath = strings.TrimPrefix(filePath, "file://")
-						}
+						filePath := uriToFilePath(uri)
 
 						isCreateFile := (ca.ActionSpec != nil && ca.ActionSpec.CreateFile != nil) ||
 							(ca.ActionResult != nil && ca.ActionResult.Edit != nil && ca.ActionResult.Edit.CreateFile)

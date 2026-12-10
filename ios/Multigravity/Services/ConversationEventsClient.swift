@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import os
 import UIKit
 
 /// Listens for conversation-list change hints and gateway heartbeats from `/gateway/events`.
@@ -229,6 +230,10 @@ public final class ConversationEventsClient {
         components.queryItems = queryItems
 
         let isSecure = components.scheme?.lowercased() == "https" || components.scheme?.lowercased() == "wss"
+        if !isSecure && !NetworkTransport.isLocalOrPrivateHost(hostStr) {
+            print("[EventsWS] Refusing cleartext ws:// to non-private host")
+            return false
+        }
         components.scheme = isSecure ? "wss" : "ws"
         guard let wsURL = components.url else { return false }
 
@@ -249,11 +254,16 @@ public final class ConversationEventsClient {
         return await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
             var opened = false
             var finished = false
+            let attemptAuthRejected = OSAllocatedUnfairLock(initialState: false)
 
             let finish: @MainActor () -> Void = { [weak self] in
                 guard !finished else { return }
                 finished = true
+                let rejected = attemptAuthRejected.withLock { $0 }
                 if let self, self.generation == gen {
+                    if rejected {
+                        self.currentAuthRejected = true
+                    }
                     self.finishCurrent = nil
                     self.tearDown()
                     self.setConnected(false)
@@ -302,13 +312,16 @@ public final class ConversationEventsClient {
                     }
                 },
                 onAuthRejected: { [weak self] in
+                    attemptAuthRejected.withLock { $0 = true }
                     Task { @MainActor [weak self] in
-                        self?.currentAuthRejected = true
+                        guard let self, self.generation == gen else { return }
+                        self.currentAuthRejected = true
                     }
                 },
                 onRelayUnavailable: { [weak self] in
                     Task { @MainActor [weak self] in
-                        self?.onNeedRouteProbe?()
+                        guard let self, self.generation == gen else { return }
+                        self.onNeedRouteProbe?()
                     }
                 }
             )

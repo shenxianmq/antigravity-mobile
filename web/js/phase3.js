@@ -1628,8 +1628,12 @@
         label.innerHTML = `${escapeHtml(termPrefix)}: <span class="monospaced">${escapeHtml(terminalId)}</span>`;
       }
       if (this.activeTerminalWs) {
-        try { this.activeTerminalWs.close(); } catch (_) {}
+        const oldWs = this.activeTerminalWs;
         this.activeTerminalWs = null;
+        oldWs.onmessage = null;
+        oldWs.onerror = null;
+        oldWs.onclose = null;
+        try { oldWs.close(); } catch (_) {}
       }
       const ticketParam = await this.acquireWsTicketQueryParam("&");
       if (mySeq !== this._termStreamSeq || this.activeTerminalId !== terminalId) return;
@@ -1637,6 +1641,7 @@
       const ws = new WebSocket(`${proto}//${location.host}/gateway/terminal/stream?terminalId=${encodeURIComponent(terminalId)}${ticketParam}`);
       this.activeTerminalWs = ws;
       ws.onmessage = (ev) => {
+        if (this.activeTerminalWs !== ws) return;
         try {
           const msg = JSON.parse(ev.data);
           // Antigravity 2.39.0: update terminal header dynamically from live program titles.
@@ -1653,10 +1658,12 @@
           const chunk = msg.output || msg.data || msg.chunk || "";
           if (chunk) {
             this.terminalLogs[terminalId] = ((this.terminalLogs[terminalId] || "") + chunk).slice(-8000);
-            const pre = document.getElementById("p3-term-log");
-            if (pre) {
-              pre.textContent = this.terminalLogs[terminalId];
-              pre.scrollTop = pre.scrollHeight;
+            if (this.activeTerminalId === terminalId) {
+              const pre = document.getElementById("p3-term-log");
+              if (pre) {
+                pre.textContent = this.terminalLogs[terminalId];
+                pre.scrollTop = pre.scrollHeight;
+              }
             }
           }
         } catch (_) {}
@@ -3642,6 +3649,10 @@
             reply(false, null, "Cross-session context update denied");
             return;
           }
+          if (this.contextItems.length >= 32) {
+            reply(false, null, "Context item limit reached");
+            return;
+          }
           this.contextItems.push({
             id: "embed-" + Date.now(),
             type: "file",
@@ -3664,7 +3675,8 @@
           const reqUri = params.appUri || params.uri ? String(params.appUri || params.uri).trim() : "";
           if (reqUri) {
             const reqNs = parseEmbedNs(reqUri);
-            if (!reqNs || (reqNs.explicitServerName && reqNs.explicitServerName.toLowerCase() !== boundServer.toLowerCase())) {
+            const reqNsServer = (reqNs && (reqNs.explicitServerName || reqNs.serverName)) || "";
+            if (!reqNs || (reqNsServer && reqNsServer.toLowerCase() !== boundServer.toLowerCase())) {
               reply(false, null, "Cross-app MCP URI denied");
               return;
             }
@@ -3707,7 +3719,8 @@
           }
           const reqUri = String(params.uri).trim();
           const reqNs = parseEmbedNs(reqUri);
-          if (!reqNs || (reqNs.explicitServerName && reqNs.explicitServerName.toLowerCase() !== boundServer.toLowerCase())) {
+          const reqNsServer = (reqNs && (reqNs.explicitServerName || reqNs.serverName)) || "";
+          if (!reqNs || (reqNsServer && reqNsServer.toLowerCase() !== boundServer.toLowerCase())) {
             reply(false, null, "Invalid or cross-server MCP resource URI");
             return;
           }
@@ -4757,12 +4770,28 @@
     },
 
     openSidecarSheet(title, url) {
+      const rawUrl = String(url || "").trim();
+      const rawPathPart = rawUrl.split(/[?#]/)[0];
+      if (!rawUrl || /(?:^|\/)\.\.(?:\/|$)|%2e|%5c|%00|\\/i.test(rawPathPart)) return;
+      let safeUrl = "";
+      try {
+        const parsed = new URL(rawUrl, location.origin);
+        if (
+          parsed.origin === location.origin &&
+          parsed.pathname.startsWith("/gateway/sidecar-ui/") &&
+          !parsed.pathname.includes("..") &&
+          !/%2e|%5c|%00/i.test(parsed.pathname)
+        ) {
+          safeUrl = parsed.pathname + parsed.search + parsed.hash;
+        }
+      } catch (_) {}
+      if (!safeUrl) return;
       this.ensureOverlays();
       const sc = document.getElementById("sheet-sidecar-web");
       const ttl = document.getElementById("sidecar-web-title");
       const frame = document.getElementById("sidecar-web-frame");
       if (ttl) ttl.textContent = title || "Sidecar 界面";
-      if (frame) frame.src = url;
+      if (frame) frame.src = safeUrl;
       sc?.classList.remove("hidden");
     },
 
@@ -4781,6 +4810,7 @@
       const body = document.getElementById("subagent-detail-body");
       if (!sd || !body || !sub?.conversationId) return;
 
+      const openSeq = (this._subagentDetailSeq = (this._subagentDetailSeq || 0) + 1);
       const cid = sub.conversationId;
       const isBrowser = (sub.typeName || "").toLowerCase().includes("browser");
       if (ttl) ttl.textContent = subagentDisplayName?.(sub) || "子代理协作";
@@ -4794,6 +4824,7 @@
           const bRes = await fetch(`/gateway/subagent/browser?cascadeId=${encodeURIComponent(cid)}`);
           bData = await bRes.json().catch(() => ({}));
         } catch (_) {}
+        if (this._subagentDetailSeq !== openSeq || sd.classList.contains("hidden")) return;
         browserUrlForLive = bData.url || "";
         const imgSrc = bData.imageBase64
           ? (bData.imageBase64.startsWith("data:") ? bData.imageBase64 : `data:image/png;base64,${bData.imageBase64}`)

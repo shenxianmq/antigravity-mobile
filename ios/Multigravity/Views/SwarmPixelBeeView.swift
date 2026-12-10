@@ -311,8 +311,11 @@ private struct HexagonGridOverlay: View {
 }
 
 private enum PixelBeeSpriteCache {
-    private static let lock = NSLock()
-    private static var cache: [String: UIImage] = [:]
+    private static let cache: NSCache<NSString, UIImage> = {
+        let c = NSCache<NSString, UIImage>()
+        c.countLimit = 96
+        return c
+    }()
 
     // Non-magenta hue palette preserving exact desktop bee hues where non-magenta
     private static let paletteHues: [Double] = [12, 150, 206, 40, 196, 228, 96, 28, 165, 175, 350, 60]
@@ -347,18 +350,13 @@ private enum PixelBeeSpriteCache {
 
     static func image(name: String, pose: PixelBeePose, frame: Int) -> UIImage {
         let f = pose == .working ? (frame % 2) : 0
-        let key = "\(name)|\(pose.rawValue)|\(f)"
-        lock.lock()
-        if let existing = cache[key] {
-            lock.unlock()
+        let key = "\(name)|\(pose.rawValue)|\(f)" as NSString
+        if let existing = cache.object(forKey: key) {
             return existing
         }
-        lock.unlock()
 
         let rendered = renderBee(name: name, pose: pose, frame: f)
-        lock.lock()
-        cache[key] = rendered
-        lock.unlock()
+        cache.setObject(rendered, forKey: key)
         return rendered
     }
 
@@ -731,12 +729,15 @@ enum SwarmHelpers {
         return result
     }
 
+    private nonisolated static let leadingMentionsRegex = try? NSRegularExpression(
+        pattern: #"^(?:\s*@[A-Za-z0-9_\-\.]+[,:]?)+\s*"#
+    )
+
     static func stripLeadingMentions(_ text: String) -> String {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.hasPrefix("@") else { return text }
         // Strip consecutive leading @mention tokens followed by whitespace/comma/colon
-        let pattern = #"^(?:\s*@[A-Za-z0-9_\-\.]+[,:]?)+\s*"#
-        if let regex = try? NSRegularExpression(pattern: pattern) {
+        if let regex = leadingMentionsRegex {
             let range = NSRange(trimmed.startIndex..<trimmed.endIndex, in: trimmed)
             let stripped = regex.stringByReplacingMatches(in: trimmed, range: range, withTemplate: "")
             if !stripped.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -883,13 +884,20 @@ struct SwarmMarkdownBodyView: View {
     @State private var aiAssist = AIAssistManager.shared
     @State private var translatedMarkdown: String? = nil
 
+    private var targetTranslationSource: String {
+        collapsed ? SwarmHelpers.collapsedMarkdownPreview(markdown) : markdown
+    }
+
     private var displayedMarkdown: String {
         guard aiAssist.isSwarmTranslateActive else { return markdown }
         if let tr = translatedMarkdown, !tr.isEmpty {
             return tr
         }
-        if let cached = aiAssist.cachedSwarmMarkdownTranslation(markdown) {
-            return cached
+        if let cachedFull = aiAssist.cachedSwarmMarkdownTranslation(markdown) {
+            return cachedFull
+        }
+        if collapsed, let cachedPreview = aiAssist.cachedSwarmMarkdownTranslation(targetTranslationSource) {
+            return cachedPreview
         }
         return markdown
     }
@@ -921,16 +929,25 @@ struct SwarmMarkdownBodyView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
-        .task(id: "\(markdown)|\(aiAssist.isSwarmTranslateActive)") {
+        .task(id: "\(markdown)|\(collapsed)|\(aiAssist.isSwarmTranslateActive)") {
             guard aiAssist.isSwarmTranslateActive else {
                 translatedMarkdown = nil
                 return
             }
-            if let cached = aiAssist.cachedSwarmMarkdownTranslation(markdown) {
-                translatedMarkdown = cached
+            if let cachedFull = aiAssist.cachedSwarmMarkdownTranslation(markdown) {
+                translatedMarkdown = cachedFull
+                if !collapsed {
+                    // Still allow any partially uncached lines in full body to finish below.
+                } else {
+                    return
+                }
+            }
+            let sourceToTranslate = targetTranslationSource
+            if collapsed, let cachedPreview = aiAssist.cachedSwarmMarkdownTranslation(sourceToTranslate) {
+                translatedMarkdown = cachedPreview
             }
             if let tr = await aiAssist.translateSwarmMarkdownOnDemand(
-                markdown,
+                sourceToTranslate,
                 sourceModule: "ios.swarm_board",
                 cascadeId: currentCascadeId
             ) {
