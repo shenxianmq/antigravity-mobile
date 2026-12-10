@@ -658,11 +658,12 @@ data class LocalDraftSession(
             isSmart -> "智能新建对话".loc
             else -> if (isPure) (if (project.isCloud) "云端对话".loc else "新对话".loc) else project.name
         }
-        val isoFmt = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).apply {
-            timeZone = TimeZone.getTimeZone("UTC")
-        }
-        val nowIso = isoFmt.format(Date(updatedAtEpochMs))
-        val createdIso = isoFmt.format(Date(createdAtEpochMs))
+        val nowIso = Instant.ofEpochMilli(updatedAtEpochMs)
+            .truncatedTo(java.time.temporal.ChronoUnit.SECONDS)
+            .toString()
+        val createdIso = Instant.ofEpochMilli(createdAtEpochMs)
+            .truncatedTo(java.time.temporal.ChronoUnit.SECONDS)
+            .toString()
 
         return ConversationItem(
             id = id,

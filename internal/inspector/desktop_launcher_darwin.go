@@ -14,8 +14,11 @@ var darwinOpenRunner = func(ctx context.Context, args ...string) ([]byte, error)
 	return exec.CommandContext(ctx, "open", args...).CombinedOutput()
 }
 
-func probeDesktopLaunchCapabilityOS() DesktopLaunchCapability {
-	appPath := DetectDesktopAppPath()
+func probeDesktopLaunchCapabilityOS(strictTarget string) DesktopLaunchCapability {
+	appPath := strictTarget
+	if appPath == "" {
+		appPath = DetectDesktopAppPath()
+	}
 	if appPath == "" {
 		return DesktopLaunchCapability{
 			CanLaunch: false,
@@ -54,8 +57,11 @@ func classifyDarwinOpenError(err error, out string) error {
 	return fmt.Errorf("open Antigravity.app: %w", err)
 }
 
-func launchDesktopAppOS(opts DesktopLaunchOptions) error {
-	appPath := DetectDesktopAppPath()
+func launchDesktopAppOS(opts DesktopLaunchOptions, strictTarget string) error {
+	appPath := strictTarget
+	if appPath == "" {
+		appPath = DetectDesktopAppPath()
+	}
 	if appPath == "" {
 		return ErrDesktopAppNotFound
 	}

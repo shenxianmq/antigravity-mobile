@@ -163,12 +163,22 @@ public final class KaTeXRenderEngine: NSObject, WKNavigationDelegate {
             guard let self else { return }
             while !self.pendingQueue.isEmpty {
                 let job = self.pendingQueue.removeFirst()
-                let result = await self.executeJob(job)
-                let costBytes: Int = {
-                    guard let cg = result?.image.cgImage else { return 256 }
-                    return max(256, cg.width * cg.height * 4)
-                }()
-                self.cache.setObject(RenderedMathCacheEntry(result), forKey: job.cacheKey as NSString, cost: costBytes)
+                let outcome = await self.executeJob(job)
+                let result: RenderedMathFormula?
+                switch outcome {
+                case .success(let rendered):
+                    result = rendered
+                    let costBytes: Int = {
+                        guard let cg = rendered.image.cgImage else { return 256 }
+                        return max(256, cg.width * cg.height * 4)
+                    }()
+                    self.cache.setObject(RenderedMathCacheEntry(rendered), forKey: job.cacheKey as NSString, cost: costBytes)
+                case .permanentFailure:
+                    result = nil
+                    self.cache.setObject(RenderedMathCacheEntry(nil), forKey: job.cacheKey as NSString, cost: 256)
+                case .transientFailure:
+                    result = nil
+                }
                 let waiters = self.inFlightWaiters.removeValue(forKey: job.cacheKey) ?? []
                 for waiter in waiters {
                     waiter.resume(returning: result)
@@ -251,8 +261,14 @@ public final class KaTeXRenderEngine: NSObject, WKNavigationDelegate {
         window.insertSubview(container, at: 0)
     }
 
-    private func executeJob(_ job: RenderJob) async -> RenderedMathFormula? {
-        guard let wv = await ensureWebViewReady() else { return nil }
+    private enum JobOutcome {
+        case success(RenderedMathFormula)
+        case permanentFailure
+        case transientFailure
+    }
+
+    private func executeJob(_ job: RenderJob) async -> JobOutcome {
+        guard let wv = await ensureWebViewReady() else { return .transientFailure }
         attachToHostWindowIfNeeded(wv)
 
         let js = """
@@ -270,15 +286,18 @@ public final class KaTeXRenderEngine: NSObject, WKNavigationDelegate {
         do {
             rawResponse = try await wv.callAsyncJavaScript(js, arguments: args, in: nil, contentWorld: .page)
         } catch {
-            return nil
+            return .transientFailure
         }
 
         guard let dict = rawResponse as? [String: Any],
-              let ok = dict["ok"] as? Bool, ok,
+              let ok = dict["ok"] as? Bool else {
+            return .transientFailure
+        }
+        guard ok,
               let widthNum = dict["width"] as? Double,
               let heightNum = dict["height"] as? Double,
               widthNum > 1, heightNum > 1 else {
-            return nil
+            return .permanentFailure
         }
 
         let originX = CGFloat((dict["left"] as? Double) ?? 0)
@@ -303,20 +322,34 @@ public final class KaTeXRenderEngine: NSObject, WKNavigationDelegate {
         snapConfig.afterScreenUpdates = true
 
         guard let whiteSnap = try? await wv.takeSnapshot(configuration: snapConfig) else {
-            return nil
+            return .transientFailure
         }
 
         let finalImage: UIImage
         if job.isMonochrome {
-            if let masked = autoreleasepool(invoking: { Self.extractTemplateAlphaMask(fromWhiteBgImage: whiteSnap) }) {
-                finalImage = masked
+            let maskedCG: CGImage?
+            if let whiteCG = whiteSnap.cgImage {
+                maskedCG = await Task.detached(priority: .userInitiated) {
+                    autoreleasepool { Self.extractTemplateAlphaMaskCG(fromWhiteBgCG: whiteCG) }
+                }.value
+            } else {
+                maskedCG = nil
+            }
+            if let maskedCG {
+                finalImage = UIImage(cgImage: maskedCG, scale: whiteSnap.scale, orientation: .up).withRenderingMode(.alwaysTemplate)
             } else {
                 try? await Task.sleep(nanoseconds: 60_000_000)
                 guard let retrySnap = try? await wv.takeSnapshot(configuration: snapConfig),
-                      let maskedRetry = autoreleasepool(invoking: { Self.extractTemplateAlphaMask(fromWhiteBgImage: retrySnap) }) else {
-                    return nil
+                      let retryCG = retrySnap.cgImage else {
+                    return .transientFailure
                 }
-                finalImage = maskedRetry
+                let maskedRetryCG = await Task.detached(priority: .userInitiated) {
+                    autoreleasepool { Self.extractTemplateAlphaMaskCG(fromWhiteBgCG: retryCG) }
+                }.value
+                guard let maskedRetryCG else {
+                    return .transientFailure
+                }
+                finalImage = UIImage(cgImage: maskedRetryCG, scale: retrySnap.scale, orientation: .up).withRenderingMode(.alwaysTemplate)
             }
         } else {
             // Exact two-matte alpha extraction for colored formulas (\color / \textcolor)
@@ -328,8 +361,16 @@ public final class KaTeXRenderEngine: NSObject, WKNavigationDelegate {
             wv.backgroundColor = .white
             wv.scrollView.backgroundColor = .white
             if let blackSnap,
-               let exact = autoreleasepool(invoking: { Self.extractColoredTransparentImage(whiteBg: whiteSnap, blackBg: blackSnap) }) {
-                finalImage = exact
+               let whiteCG = whiteSnap.cgImage,
+               let blackCG = blackSnap.cgImage {
+                let exactCG = await Task.detached(priority: .userInitiated) {
+                    autoreleasepool { Self.extractColoredTransparentCG(whiteCG: whiteCG, blackCG: blackCG) }
+                }.value
+                if let exactCG {
+                    finalImage = UIImage(cgImage: exactCG, scale: whiteSnap.scale, orientation: .up).withRenderingMode(.alwaysOriginal)
+                } else {
+                    finalImage = whiteSnap.withRenderingMode(.alwaysOriginal)
+                }
             } else {
                 finalImage = whiteSnap.withRenderingMode(.alwaysOriginal)
             }
@@ -343,21 +384,20 @@ public final class KaTeXRenderEngine: NSObject, WKNavigationDelegate {
             hostContainer?.frame = compactRect
         }
 
-        return RenderedMathFormula(
+        return .success(RenderedMathFormula(
             image: finalImage,
             width: targetWidth,
             height: targetHeight,
             baselineFromBottom: CGFloat(max(0, min(baselineNum, Double(targetHeight)))),
             isMonochrome: job.isMonochrome
-        )
+        ))
     }
 
     // MARK: - Lossless Alpha Extraction
 
     /// Converts a black-glyph-on-white-background WKWebView snapshot into a crisp transparent
-    /// `.alwaysTemplate` UIImage preserving full anti-aliased glyph coverage.
-    private static func extractTemplateAlphaMask(fromWhiteBgImage image: UIImage) -> UIImage? {
-        guard let cg = image.cgImage else { return nil }
+    /// CGImage preserving full anti-aliased glyph coverage (runs off MainActor).
+    private nonisolated static func extractTemplateAlphaMaskCG(fromWhiteBgCG cg: CGImage) -> CGImage? {
         let width = cg.width
         let height = cg.height
         guard width > 0, height > 0 else { return nil }
@@ -375,11 +415,11 @@ public final class KaTeXRenderEngine: NSObject, WKNavigationDelegate {
             bytesPerRow: bytesPerRow,
             space: colorSpace,
             bitmapInfo: bitmapInfo
-        ) else {
+        ), let whiteColor = CGColor(colorSpace: colorSpace, components: [1, 1, 1, 1]) else {
             return nil
         }
 
-        ctx.setFillColor(UIColor.white.cgColor)
+        ctx.setFillColor(whiteColor)
         ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
         ctx.draw(cg, in: CGRect(x: 0, y: 0, width: width, height: height))
 
@@ -404,16 +444,15 @@ public final class KaTeXRenderEngine: NSObject, WKNavigationDelegate {
             idx += 4
         }
 
-        guard visiblePixels > 0, let outCG = ctx.makeImage() else {
+        guard visiblePixels > 0 else {
             return nil
         }
-        return UIImage(cgImage: outCG, scale: image.scale, orientation: .up).withRenderingMode(.alwaysTemplate)
+        return ctx.makeImage()
     }
 
-    /// Exact difference-matting alpha recovery from white-matte and black-matte snapshots:
+    /// Exact difference-matting alpha recovery from white-matte and black-matte snapshots (runs off MainActor):
     /// C_black = C_fg * alpha (already premultiplied RGB), alpha = 1 - (C_white - C_black).
-    private static func extractColoredTransparentImage(whiteBg: UIImage, blackBg: UIImage) -> UIImage? {
-        guard let wCG = whiteBg.cgImage, let bCG = blackBg.cgImage else { return nil }
+    private nonisolated static func extractColoredTransparentCG(whiteCG wCG: CGImage, blackCG bCG: CGImage) -> CGImage? {
         let width = wCG.width
         let height = wCG.height
         guard width > 0, height > 0, bCG.width == width, bCG.height == height else { return nil }
@@ -426,15 +465,17 @@ public final class KaTeXRenderEngine: NSObject, WKNavigationDelegate {
         let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
 
         guard let wCtx = CGContext(data: &wBuf, width: width, height: height, bitsPerComponent: 8, bytesPerRow: bytesPerRow, space: colorSpace, bitmapInfo: bitmapInfo),
-              let bCtx = CGContext(data: &bBuf, width: width, height: height, bitsPerComponent: 8, bytesPerRow: bytesPerRow, space: colorSpace, bitmapInfo: bitmapInfo) else {
+              let bCtx = CGContext(data: &bBuf, width: width, height: height, bitsPerComponent: 8, bytesPerRow: bytesPerRow, space: colorSpace, bitmapInfo: bitmapInfo),
+              let whiteColor = CGColor(colorSpace: colorSpace, components: [1, 1, 1, 1]),
+              let blackColor = CGColor(colorSpace: colorSpace, components: [0, 0, 0, 1]) else {
             return nil
         }
         let rect = CGRect(x: 0, y: 0, width: width, height: height)
-        wCtx.setFillColor(UIColor.white.cgColor)
+        wCtx.setFillColor(whiteColor)
         wCtx.fill(rect)
         wCtx.draw(wCG, in: rect)
 
-        bCtx.setFillColor(UIColor.black.cgColor)
+        bCtx.setFillColor(blackColor)
         bCtx.fill(rect)
         bCtx.draw(bCG, in: rect)
 
@@ -462,40 +503,16 @@ public final class KaTeXRenderEngine: NSObject, WKNavigationDelegate {
             idx += 4
         }
 
-        guard visiblePixels > 0, let outCG = bCtx.makeImage() else {
+        guard visiblePixels > 0 else {
             return nil
         }
-        return UIImage(cgImage: outCG, scale: whiteBg.scale, orientation: .up).withRenderingMode(.alwaysOriginal)
+        return bCtx.makeImage()
     }
 
     // MARK: - WKNavigationDelegate
 
-    public func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        isPageLoaded = true
-        let waiters = pageReadyWaiters
-        pageReadyWaiters.removeAll()
-        for waiter in waiters {
-            waiter.resume(returning: true)
-        }
-    }
-
-    public func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-        let waiters = pageReadyWaiters
-        pageReadyWaiters.removeAll()
-        for waiter in waiters {
-            waiter.resume(returning: false)
-        }
-    }
-
-    public func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-        let waiters = pageReadyWaiters
-        pageReadyWaiters.removeAll()
-        for waiter in waiters {
-            waiter.resume(returning: false)
-        }
-    }
-
-    public func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+    private func teardownWebViewAndFailWaiters() {
+        self.webView?.navigationDelegate = nil
         self.webView?.removeFromSuperview()
         self.hostContainer?.removeFromSuperview()
         self.webView = nil
@@ -506,6 +523,52 @@ public final class KaTeXRenderEngine: NSObject, WKNavigationDelegate {
         for waiter in waiters {
             waiter.resume(returning: false)
         }
+    }
+
+    public func webView(
+        _ webView: WKWebView,
+        decidePolicyFor navigationAction: WKNavigationAction
+    ) async -> WKNavigationActionPolicy {
+        guard webView === self.webView,
+              navigationAction.targetFrame?.isMainFrame == true,
+              let targetURL = navigationAction.request.url else {
+            return .cancel
+        }
+        if targetURL.absoluteString.lowercased() == "about:blank" {
+            return .allow
+        }
+        if navigationAction.navigationType == .other,
+           targetURL.isFileURL,
+           let allowedPath = Self.katexBundleDirectoryURL()?.resolvingSymlinksInPath().standardizedFileURL.path,
+           targetURL.resolvingSymlinksInPath().standardizedFileURL.path == allowedPath {
+            return .allow
+        }
+        return .cancel
+    }
+
+    public func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        guard webView === self.webView else { return }
+        isPageLoaded = true
+        let waiters = pageReadyWaiters
+        pageReadyWaiters.removeAll()
+        for waiter in waiters {
+            waiter.resume(returning: true)
+        }
+    }
+
+    public func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        guard webView === self.webView else { return }
+        teardownWebViewAndFailWaiters()
+    }
+
+    public func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        guard webView === self.webView else { return }
+        teardownWebViewAndFailWaiters()
+    }
+
+    public func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        guard webView === self.webView else { return }
+        teardownWebViewAndFailWaiters()
     }
 
     // MARK: - Bundle Assets & Renderer HTML

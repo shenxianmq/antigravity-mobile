@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"fmt"
+	"hash/maphash"
 	"sort"
 	"strings"
 	"sync"
@@ -76,7 +77,16 @@ func (h *fnv64) u8(b byte) {
 	*h = (*h ^ fnv64(b)) * fnv64(fnvPrime64)
 }
 
+var streamHashSeed = maphash.MakeSeed()
+
 func (h *fnv64) str(s string) {
+	if len(s) >= 32 {
+		v := (uint64(*h) ^ 0xff) * fnvPrime64
+		*h = fnv64(v)
+		h.num(len(s))
+		h.i64(int64(maphash.String(streamHashSeed, s)))
+		return
+	}
 	v := uint64(*h)
 	for i := 0; i < len(s); i++ {
 		v = (v ^ uint64(s[i])) * fnvPrime64
@@ -86,6 +96,13 @@ func (h *fnv64) str(s string) {
 }
 
 func (h *fnv64) bytes(b []byte) {
+	if len(b) >= 32 {
+		v := (uint64(*h) ^ 0xff) * fnvPrime64
+		*h = fnv64(v)
+		h.num(len(b))
+		h.i64(int64(maphash.Bytes(streamHashSeed, b)))
+		return
+	}
 	v := uint64(*h)
 	for i := 0; i < len(b); i++ {
 		v = (v ^ uint64(b[i])) * fnvPrime64
@@ -267,6 +284,28 @@ func hashMessageItemMode(m *CascadeMessageItem, includeTextAndThinking bool) uin
 	h.i64(m.DurationMs)
 	h.str(m.ClientMessageID)
 	h.flag(m.IsScheduledTask)
+	if m.VoiceChat != nil {
+		h.u8(1)
+		h.str(m.VoiceChat.StartedAt)
+		h.str(m.VoiceChat.StoppedAt)
+		h.num(m.VoiceChat.DurationSec)
+		h.str(m.VoiceChat.Summary)
+		h.flag(m.VoiceChat.SummaryPending)
+		h.num(len(m.VoiceChat.SummaryPoints))
+		for _, pt := range m.VoiceChat.SummaryPoints {
+			h.str(pt)
+		}
+		h.num(len(m.VoiceChat.Lines))
+		for i := range m.VoiceChat.Lines {
+			ln := &m.VoiceChat.Lines[i]
+			h.str(ln.Role)
+			h.str(ln.Text)
+			h.str(ln.Time)
+			h.num(ln.SpokenChars)
+		}
+	} else {
+		h.u8(0)
+	}
 	return uint64(h)
 }
 
@@ -309,6 +348,18 @@ func hashStepMode(s *TrajectoryStep, includePlannerText bool) uint64 {
 		h.str(s.TaskDetails.LogURI)
 		h.str(s.TaskDetails.Description)
 		h.flag(s.TaskDetails.IsDaemon)
+	} else {
+		h.u8(0)
+	}
+	if s.NotifyUser != nil {
+		h.u8(1)
+		h.str(s.NotifyUser.NotificationContent)
+		h.flag(s.NotifyUser.IsBlocking)
+		h.flag(s.NotifyUser.ShouldAutoProceed)
+		h.num(len(s.NotifyUser.ReviewAbsoluteUris))
+		for _, u := range s.NotifyUser.ReviewAbsoluteUris {
+			h.str(u)
+		}
 	} else {
 		h.u8(0)
 	}
@@ -680,6 +731,23 @@ func (d *streamDeltaState) applyWithStepHashes(p *StreamUpdatePayload, precomput
 		newMsgSigs[m.ID] = sig
 		ids = append(ids, m.ID)
 
+		// Fast path for unchanged messages: reuse the immutable previous delta=2 baseline in O(1)
+		// instead of running a second full hashMessageItemNonText pass over all unchanged messages.
+		if prevSig, ok := d.msgSigs[m.ID]; ok && prevSig == sig {
+			if isDelta2 {
+				if prevBase, hasPrev := d.prevMsgs[m.ID]; hasPrev {
+					newPrevMsgs[m.ID] = prevBase
+				} else if len(m.Text) >= delta2MinBaseBytes || len(m.Thinking) >= delta2MinBaseBytes {
+					newPrevMsgs[m.ID] = deltaMsgBaseline{
+						text:        m.Text,
+						thinking:    m.Thinking,
+						nonTextHash: hashMessageItemNonText(m),
+					}
+				}
+			}
+			continue
+		}
+
 		var nonTextHash uint64
 		hasNonTextHash := false
 		if isDelta2 && (len(m.Text) >= delta2MinBaseBytes || len(m.Thinking) >= delta2MinBaseBytes) {
@@ -692,43 +760,41 @@ func (d *streamDeltaState) applyWithStepHashes(p *StreamUpdatePayload, precomput
 			}
 		}
 
-		if prevSig, ok := d.msgSigs[m.ID]; !ok || prevSig != sig {
-			wire := *m
-			if !isInit && isDelta2 {
-				if prevBase, hasPrev := d.prevMsgs[m.ID]; hasPrev {
-					if !hasNonTextHash {
-						nonTextHash = hashMessageItemNonText(m)
-					}
-					if nonTextHash == prevBase.nonTextHash {
-						textApp := len(prevBase.text) >= delta2MinBaseBytes &&
-							len(m.Text) > len(prevBase.text) &&
-							strings.HasPrefix(m.Text, prevBase.text) &&
-							(m.Content == m.Text || m.Content == "")
-						thinkApp := len(prevBase.thinking) >= delta2MinBaseBytes &&
-							len(m.Thinking) > len(prevBase.thinking) &&
-							strings.HasPrefix(m.Thinking, prevBase.thinking)
-						textOK := textApp || m.Text == prevBase.text
-						thinkOK := thinkApp || m.Thinking == prevBase.thinking
-						if textOK && thinkOK && (textApp || thinkApp) {
-							if textApp {
-								bl := utf16Len(prevBase.text)
-								wire.TextAppend = m.Text[len(prevBase.text):]
-								wire.TextBaseLen = &bl
-								wire.Text = ""
-								wire.Content = ""
-							}
-							if thinkApp {
-								bl := utf16Len(prevBase.thinking)
-								wire.ThinkingAppend = m.Thinking[len(prevBase.thinking):]
-								wire.ThinkingBaseLen = &bl
-								wire.Thinking = ""
-							}
+		wire := *m
+		if !isInit && isDelta2 {
+			if prevBase, hasPrev := d.prevMsgs[m.ID]; hasPrev {
+				if !hasNonTextHash {
+					nonTextHash = hashMessageItemNonText(m)
+				}
+				if nonTextHash == prevBase.nonTextHash {
+					textApp := len(prevBase.text) >= delta2MinBaseBytes &&
+						len(m.Text) > len(prevBase.text) &&
+						strings.HasPrefix(m.Text, prevBase.text) &&
+						(m.Content == m.Text || m.Content == "")
+					thinkApp := len(prevBase.thinking) >= delta2MinBaseBytes &&
+						len(m.Thinking) > len(prevBase.thinking) &&
+						strings.HasPrefix(m.Thinking, prevBase.thinking)
+					textOK := textApp || m.Text == prevBase.text
+					thinkOK := thinkApp || m.Thinking == prevBase.thinking
+					if textOK && thinkOK && (textApp || thinkApp) {
+						if textApp {
+							bl := utf16Len(prevBase.text)
+							wire.TextAppend = m.Text[len(prevBase.text):]
+							wire.TextBaseLen = &bl
+							wire.Text = ""
+							wire.Content = ""
+						}
+						if thinkApp {
+							bl := utf16Len(prevBase.thinking)
+							wire.ThinkingAppend = m.Thinking[len(prevBase.thinking):]
+							wire.ThinkingBaseLen = &bl
+							wire.Thinking = ""
 						}
 					}
 				}
 			}
-			changed = append(changed, wire)
 		}
+		changed = append(changed, wire)
 	}
 
 	var newStepSigs []uint64
@@ -949,22 +1015,22 @@ func (s *streamResumeStore) save(
 	if prevRev > 0 {
 		delete(s.entries, prevRev)
 	}
-	if len(s.entries) >= maxStreamResumeEntries {
-		var oldestKey uint64
-		var oldestAt time.Time
-		for k, v := range s.entries {
-			if now.Sub(v.savedAt) > streamResumeTTL {
-				delete(s.entries, k)
-				continue
-			}
-			if oldestKey == 0 || v.savedAt.Before(oldestAt) {
-				oldestKey = k
-				oldestAt = v.savedAt
-			}
+	// Proactively prune expired baselines on every save (at most maxStreamResumeEntries=64)
+	// so disconnected sessions never pin full message/planner strings waiting for the cap.
+	var oldestKey uint64
+	var oldestAt time.Time
+	for k, v := range s.entries {
+		if now.Sub(v.savedAt) > streamResumeTTL {
+			delete(s.entries, k)
+			continue
 		}
-		if len(s.entries) >= maxStreamResumeEntries && oldestKey != 0 {
-			delete(s.entries, oldestKey)
+		if oldestKey == 0 || v.savedAt.Before(oldestAt) {
+			oldestKey = k
+			oldestAt = v.savedAt
 		}
+	}
+	if len(s.entries) >= maxStreamResumeEntries && oldestKey != 0 {
+		delete(s.entries, oldestKey)
 	}
 	s.entries[rev] = &streamResumeEntry{
 		cascadeID:      cascadeID,
@@ -1027,4 +1093,24 @@ func (s *streamResumeStore) lookupStepsOffset(rev uint64) (int, bool) {
 		return entry.stepsOffset, true
 	}
 	return 0, false
+}
+
+// sweepExpired deletes all stream resume entries older than streamResumeTTL.
+func (s *streamResumeStore) sweepExpired(now time.Time) int {
+	if s == nil {
+		return 0
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	removed := 0
+	for k, v := range s.entries {
+		if v == nil || now.Sub(v.savedAt) > streamResumeTTL {
+			delete(s.entries, k)
+			removed++
+		}
+	}
+	return removed
 }

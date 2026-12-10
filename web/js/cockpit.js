@@ -1540,7 +1540,9 @@ function openQuotaQuickFilterMenu(anchorEl) {
   const scrollWrap = document.getElementById("conversations-scroll-wrap");
   const onScroll = () => closeQuotaQuickFilterMenu();
 
-  setTimeout(() => {
+  let disposed = false;
+  const attachTimer = setTimeout(() => {
+    if (disposed) return;
     document.addEventListener("pointerdown", onOutsidePointer, true);
     document.addEventListener("keydown", onKeyDown, true);
     scrollWrap?.addEventListener("scroll", onScroll, { passive: true });
@@ -1548,6 +1550,8 @@ function openQuotaQuickFilterMenu(anchorEl) {
   }, 0);
 
   quotaQuickFilterCleanup = () => {
+    disposed = true;
+    clearTimeout(attachTimer);
     document.removeEventListener("pointerdown", onOutsidePointer, true);
     document.removeEventListener("keydown", onKeyDown, true);
     scrollWrap?.removeEventListener("scroll", onScroll);
@@ -1555,7 +1559,10 @@ function openQuotaQuickFilterMenu(anchorEl) {
   };
 }
 
+let _quotaModuleInitialized = false;
 function initQuotaModule() {
+  if (_quotaModuleInitialized) return;
+  _quotaModuleInitialized = true;
   const statusBar = document.getElementById("quota-status-bar");
   if (statusBar) {
     let longPressTimer = null;

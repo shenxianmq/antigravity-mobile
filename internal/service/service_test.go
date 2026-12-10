@@ -368,6 +368,7 @@ func TestEncodePowerShellCommandAndTaskStateCOMScript(t *testing.T) {
 		"New-Object -ComObject Schedule.Service",
 		"$folder.GetTask('My''Task')",
 		"Write-Output ([int]$task.State)",
+		"Write-Output 'ACCESS_DENIED'",
 		"Write-Output 'NOT_FOUND'",
 	} {
 		if !strings.Contains(script, want) {
@@ -407,6 +408,7 @@ func TestParseWindowsTaskStateOutput(t *testing.T) {
 		{name: "numeric queued", raw: "2", wantState: "Queued", wantRunning: false, wantOK: true},
 		{name: "numeric unknown", raw: "0", wantState: "Unknown", wantRunning: false, wantOK: true},
 		{name: "explicit not found", raw: "NOT_FOUND\r\n", wantState: "", wantRunning: false, wantOK: true},
+		{name: "access denied triggers fallback", raw: "ACCESS_DENIED\r\n", wantState: "", wantRunning: false, wantOK: false},
 		{name: "clixml noise around state", raw: "#< CLIXML\r\n<Objs></Objs>\r\n4\r\n", wantState: "Running", wantRunning: true, wantOK: true},
 		{name: "text running", raw: "Running\r\n", wantState: "Running", wantRunning: true, wantOK: true},
 		{name: "text ready lower", raw: "ready", wantState: "Ready", wantRunning: false, wantOK: true},
@@ -422,5 +424,70 @@ func TestParseWindowsTaskStateOutput(t *testing.T) {
 					tc.raw, gotState, gotRunning, gotOK, tc.wantState, tc.wantRunning, tc.wantOK)
 			}
 		})
+	}
+}
+
+func TestRenderLinuxUnit_EscapesDollarInExecStartOnly(t *testing.T) {
+	cfg := InstallConfig{
+		BinaryPath: "/home/dev$user/.local/bin/mgy",
+		DataDir:    "/home/dev$user/.multigravity",
+		LogPath:    "/home/dev$user/.multigravity/logs/service$1.log",
+		Mode:       "node",
+		Name:       "Node $HOME ${USER}",
+		HubURL:     "http://192.168.50.10:58900",
+	}
+	unit, err := RenderLinuxUnit(cfg, "/home/dev$user")
+	if err != nil {
+		t.Fatalf("RenderLinuxUnit: %v", err)
+	}
+
+	var execLine, envLine string
+	for _, line := range strings.Split(unit, "\n") {
+		if strings.HasPrefix(line, "ExecStart=") {
+			execLine = line
+		}
+		if strings.HasPrefix(line, "Environment=") {
+			envLine = line
+		}
+	}
+	if execLine == "" || envLine == "" {
+		t.Fatalf("missing ExecStart or Environment line in unit:\n%s", unit)
+	}
+
+	for _, want := range []string{
+		`"/home/dev$$user/.local/bin/mgy"`,
+		`"Node $$HOME $${USER}"`,
+		`"/home/dev$$user/.multigravity/logs/service$$1.log"`,
+	} {
+		if !strings.Contains(execLine, want) {
+			t.Fatalf("ExecStart missing escaped dollar token %q:\n%s", want, execLine)
+		}
+	}
+	// Environment= must NOT double '$' -> '$$'.
+	wantEnv := `Environment="PATH=/home/dev$user/.local/bin:/usr/local/bin:/usr/bin:/bin"`
+	if envLine != wantEnv {
+		t.Fatalf("Environment line = %q, want %q", envLine, wantEnv)
+	}
+}
+
+func TestBuildWindowsTaskGrantUserExecuteACLScript(t *testing.T) {
+	script := BuildWindowsTaskGrantUserExecuteACLScript("O'BrienTask", `PC\O'Brien`)
+	for _, want := range []string{
+		"New-Object -ComObject Schedule.Service",
+		".GetTask('O''BrienTask')",
+		"NTAccount('PC\\O''Brien')",
+		"GetSecurityDescriptor(0x4)",
+		"CommonSecurityDescriptor($false, $false, $sddl)",
+		"AddAccess([System.Security.AccessControl.AccessControlType]::Allow, $sid, 0x1200A9,",
+		"SetSecurityDescriptor($newSddl, 0)",
+		"MGY_ACL_OK",
+	} {
+		if !strings.Contains(script, want) {
+			t.Fatalf("ACL grant script missing %q:\n%s", want, script)
+		}
+	}
+	// Security guard: must only grant Read+Execute (0x1200A9), never FullControl/Write.
+	if strings.Contains(script, "0x1F01FF") || strings.Contains(script, "FullControl") {
+		t.Fatalf("ACL grant script must not grant FullControl/Write:\n%s", script)
 	}
 }

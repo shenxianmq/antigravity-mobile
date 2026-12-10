@@ -2213,7 +2213,9 @@ test("#11.14 e2ee.js bypasses /i18n/ static packs, uses zero-copy subarray(1), a
   MockNativeWS.CLOSED = 3;
 
   const storage = new Map([
-    ["agy_e2ee_creds_v1", JSON.stringify({ deviceId: "dev1", keyB64, bearer: "tok" })],
+    ["agy_e2ee_device_id", "dev1"],
+    ["agy_e2ee_key_b64", keyB64],
+    ["agy_e2ee_bearer", "tok"],
   ]);
   const sandbox = {
     console,
@@ -2739,7 +2741,9 @@ test("Quota status bar sits above sticky workbench/filter chrome and supports lo
   const homeSubIdx = indexHtml.indexOf('id="settings-sub-home-list"');
   const titleQuotaIdx = indexHtml.indexOf('data-i18n="标题与配额"', homeSubIdx);
   const listDisplayIdx = indexHtml.indexOf('data-i18n="列表展示"', homeSubIdx);
+  const quotaHintIdx = indexHtml.indexOf('data-i18n="在首页长按或右键配额条，也可快速开关「列表分组」「状态筛选」与「分支标签」。"', listDisplayIdx);
   assert.ok(homeSubIdx > 0 && titleQuotaIdx > homeSubIdx && listDisplayIdx > titleQuotaIdx, "标题与配额 must precede 列表展示 inside settings-sub-home-list");
+  assert.ok(quotaHintIdx > listDisplayIdx, "quota bar long-press/right-click hint must appear beneath 列表展示 inside settings-sub-home-list");
   assert.match(indexHtml, /data-i18n="首页界面"/);
 
   assert.match(initSrc, /window\.WorkbenchPrefs\.setFilterOverflow\s*=/);
@@ -2752,4 +2756,44 @@ test("Quota status bar sits above sticky workbench/filter chrome and supports lo
   assert.match(cockpitSrc, /window\.WorkbenchPrefs\?\.setBranchBadge\?\./);
   assert.match(cockpitSrc, /window\.setGroupByWorkspace\?\./);
   assert.match(cockpitSrc, /tr\("列表分组"\)[\s\S]*tr\("状态筛选"\)[\s\S]*tr\("分支标签"\)/);
+});
+
+test("Translation storm prevention: Web negative backoff/in-flight coalescing, Swarm 12-item chunks, and Desktop zero-token local templates", () => {
+  const initSrc = fs.readFileSync(path.join(__dirname, "js", "init.js"), "utf8");
+  const swarmSrc = fs.readFileSync(path.join(__dirname, "js", "swarm.js"), "utf8");
+  const desktopAiSrc = fs.readFileSync(path.join(repoRoot, "internal/proxy/desktop_ai_assist.js"), "utf8");
+
+  // 1. Web init.js: 5-min negative backoff, in-flight promise coalescing, 2800ms tail debounce
+  assert.match(initSrc, /const STEP_DETAIL_CACHE_MAX = 1200;/);
+  assert.match(initSrc, /const STEP_DETAIL_FAIL_BACKOFF_MS = 5 \* 60 \* 1000;/);
+  assert.match(initSrc, /const stepDetailFailedUntil = new Map\(\);/);
+  assert.match(initSrc, /const stepDetailInFlightPromises = new Map\(\);/);
+  assert.match(initSrc, /stepDetailFailedUntil\.clear\(\);/);
+  assert.match(initSrc, /stepDetailInFlightPromises\.clear\(\);/);
+  assert.match(initSrc, /runBatch\(splitParagraphsWeb\(liveRaw\), false, false\);\s*\}, 2800\)\);/);
+
+  // 2. Web swarm.js: negative backoff + 12-item chunks
+  assert.match(swarmSrc, /const swarmBoardFailedUntil = new Map\(\);/);
+  assert.match(swarmSrc, /const SWARM_TR_FAIL_BACKOFF_MS = 5 \* 60 \* 1000;/);
+  assert.match(swarmSrc, /for \(let start = 0; start < items\.length; start \+= 12\)/);
+
+  // 3. Desktop AI Assist: zero-token duration/count/status templates + true 2800ms tail debounce + 45s title kick throttle
+  assert.match(desktopAiSrc, /const MAX_CACHE_ENTRIES = 3000;/);
+  assert.match(desktopAiSrc, /const FAIL_BACKOFF_MS = 10 \* 60 \* 1000;/);
+  assert.match(desktopAiSrc, /if \(!force && now - lastTitleKickAt < 45000\) return;/);
+  assert.match(desktopAiSrc, /st\.lastTailText !== tailText \|\| !st\.tailTimer/);
+
+  // Execute extracted local tool-label translator helper directly in a VM sandbox to verify 0-token outputs
+  const helperStart = desktopAiSrc.indexOf("const LOCAL_FILE_VERB_RE =");
+  const helperEnd = desktopAiSrc.indexOf("function isElementNearViewport(");
+  assert.ok(helperStart > 0 && helperEnd > helperStart, "must locate tryLocalToolLabelTranslate helper block");
+  const sandbox = {};
+  vm.runInNewContext(`${desktopAiSrc.slice(helperStart, helperEnd)}\nthis.tryLocalToolLabelTranslate = tryLocalToolLabelTranslate;`, sandbox);
+  assert.equal(sandbox.tryLocalToolLabelTranslate("Worked for 12s", "zh-Hans"), "已工作 12s");
+  assert.equal(sandbox.tryLocalToolLabelTranslate("Thought for 5s", "zh-Hans"), "已思考 5s");
+  assert.equal(sandbox.tryLocalToolLabelTranslate("Analyzed 4 files", "zh-Hans"), "已分析 4 个文件");
+  assert.equal(sandbox.tryLocalToolLabelTranslate("Ran 3 commands", "zh-Hans"), "已运行 3 条命令");
+  assert.equal(sandbox.tryLocalToolLabelTranslate("Working...", "zh-Hans"), "工作中…");
+  assert.equal(sandbox.tryLocalToolLabelTranslate("Generating…", "ja"), "生成中…");
+  assert.equal(sandbox.tryLocalToolLabelTranslate("Reading proxy.go", "zh-Hans"), "正在读取 proxy.go");
 });

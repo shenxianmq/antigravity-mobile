@@ -63,6 +63,13 @@ type SlashCommandsResponse struct {
 	Commands []SlashCommandOption `json:"commands"`
 }
 
+type slashCommandsSnapshotValue struct {
+	options          []SlashCommandOption
+	infoByName       map[string]json.RawMessage
+	systemInfoByName map[string]json.RawMessage
+	syntheticNames   map[string]bool
+}
+
 type slashCommandCache struct {
 	mu               sync.Mutex
 	fetchedAt        time.Time
@@ -70,6 +77,7 @@ type slashCommandCache struct {
 	infoByName       map[string]json.RawMessage // authoritative SlashCommandInfo per command name (hidden ones included)
 	systemInfoByName map[string]json.RawMessage // visible upstream system commands (lowercased key) eligible for plain-text leading /cmd upgrade
 	syntheticNames   map[string]bool            // gateway-synthesized menu entries absent from upstream GetSlashCommands
+	flights          flightGroup[slashCommandsSnapshotValue]
 }
 
 func (c *slashCommandCache) fresh() bool {
@@ -233,30 +241,77 @@ func (p *Proxy) slashCommandsSnapshotFull(ctx context.Context, force bool) ([]Sl
 
 func (p *Proxy) slashCommandsSnapshotAll(ctx context.Context, force bool) ([]SlashCommandOption, map[string]json.RawMessage, map[string]json.RawMessage, map[string]bool, error) {
 	p.slashCache.mu.Lock()
-	defer p.slashCache.mu.Unlock()
-	if !force && p.slashCache.fresh() {
-		return p.slashCache.options, p.slashCache.infoByName, p.slashCache.systemInfoByName, p.slashCache.syntheticNames, nil
+	cached := slashCommandsSnapshotValue{
+		options:          p.slashCache.options,
+		infoByName:       p.slashCache.infoByName,
+		systemInfoByName: p.slashCache.systemInfoByName,
+		syntheticNames:   p.slashCache.syntheticNames,
+	}
+	hasCached := p.slashCache.infoByName != nil
+	isFresh := p.slashCache.fresh()
+	p.slashCache.mu.Unlock()
+
+	if !force && isFresh {
+		return cached.options, cached.infoByName, cached.systemInfoByName, cached.syntheticNames, nil
 	}
 	port, token := p.ActiveUpstream()
 	if port == 0 {
-		if p.slashCache.infoByName != nil {
-			return p.slashCache.options, p.slashCache.infoByName, p.slashCache.systemInfoByName, p.slashCache.syntheticNames, nil // 上游暂时不可用：继续用旧缓存
+		if hasCached {
+			return cached.options, cached.infoByName, cached.systemInfoByName, cached.syntheticNames, nil // 上游暂时不可用：继续用旧缓存
 		}
 		return nil, nil, nil, nil, fmt.Errorf("no active Antigravity upstream")
 	}
-	ctx, cancel := context.WithTimeout(ctx, slashCommandsTimeout)
-	defer cancel()
-	raw, err := p.fetchSlashCommands(ctx, port, token)
+
+	// Never hold p.slashCache.mu across upstream HTTP I/O: coalesce concurrent refreshes via
+	// flightGroup.doCtx so fresh readers never block behind a slow force refresh and cancelled
+	// callers return promptly without aborting sibling waiters.
+	flightKey := fmt.Sprintf("slash:%d", port)
+	val, err := p.slashCache.flights.doCtx(ctx, flightKey, func() (slashCommandsSnapshotValue, error) {
+		fetchCtx, cancel := context.WithTimeout(context.Background(), slashCommandsTimeout)
+		defer cancel()
+		raw, fetchErr := p.fetchSlashCommands(fetchCtx, port, token)
+		if fetchErr != nil {
+			return slashCommandsSnapshotValue{}, fetchErr
+		}
+		opts, infoByName, sysInfoByName, synNames := buildSlashCommandTablesFull(raw)
+		next := slashCommandsSnapshotValue{
+			options:          opts,
+			infoByName:       infoByName,
+			systemInfoByName: sysInfoByName,
+			syntheticNames:   synNames,
+		}
+		p.slashCache.mu.Lock()
+		p.slashCache.options = next.options
+		p.slashCache.infoByName = next.infoByName
+		p.slashCache.systemInfoByName = next.systemInfoByName
+		p.slashCache.syntheticNames = next.syntheticNames
+		p.slashCache.fetchedAt = time.Now()
+		p.slashCache.mu.Unlock()
+		return next, nil
+	})
 	if err != nil {
+		// If the caller's own context expired/cancelled, propagate that immediately.
+		if ctx != nil && ctx.Err() != nil {
+			return nil, nil, nil, nil, err
+		}
+		p.slashCache.mu.Lock()
 		if p.slashCache.infoByName != nil {
+			cached = slashCommandsSnapshotValue{
+				options:          p.slashCache.options,
+				infoByName:       p.slashCache.infoByName,
+				systemInfoByName: p.slashCache.systemInfoByName,
+				syntheticNames:   p.slashCache.syntheticNames,
+			}
+			hasCached = true
+		}
+		p.slashCache.mu.Unlock()
+		if hasCached {
 			slog.Warn("[Slash] refresh failed, serving cached commands", "err", err)
-			return p.slashCache.options, p.slashCache.infoByName, p.slashCache.systemInfoByName, p.slashCache.syntheticNames, nil
+			return cached.options, cached.infoByName, cached.systemInfoByName, cached.syntheticNames, nil
 		}
 		return nil, nil, nil, nil, err
 	}
-	p.slashCache.options, p.slashCache.infoByName, p.slashCache.systemInfoByName, p.slashCache.syntheticNames = buildSlashCommandTablesFull(raw)
-	p.slashCache.fetchedAt = time.Now()
-	return p.slashCache.options, p.slashCache.infoByName, p.slashCache.systemInfoByName, p.slashCache.syntheticNames, nil
+	return val.options, val.infoByName, val.systemInfoByName, val.syntheticNames, nil
 }
 
 func localizeSlashCommandsForLang(options []SlashCommandOption, lang string) []SlashCommandOption {
@@ -357,16 +412,38 @@ func (p *Proxy) HandleSlashCommands(w http.ResponseWriter, r *http.Request) {
 	w.Write(data)
 }
 
-// slashCommandName extracts the command name from an items[] element, if it is a slash-command item.
-func slashCommandName(itemMap map[string]interface{}) (name string, slash map[string]interface{}, ok bool) {
-	inner, _ := itemMap["item"].(map[string]interface{})
-	slash, _ = inner["slashCommand"].(map[string]interface{})
-	if slash == nil {
-		return "", nil, false
+// extractSlashCommandItem inspects an items[] element for either camelCase ("slashCommand")
+// or proto3 snake_case ("slash_command") slash-command payloads.
+func extractSlashCommandItem(itemMap map[string]interface{}) (name string, inner map[string]interface{}, slash map[string]interface{}, isSlash bool, malformed bool) {
+	inner, _ = itemMap["item"].(map[string]interface{})
+	if inner == nil {
+		return "", nil, nil, false, false
+	}
+	rawCamel, hasCamel := inner["slashCommand"]
+	rawSnake, hasSnake := inner["slash_command"]
+	if !hasCamel && !hasSnake {
+		return "", inner, nil, false, false
+	}
+	if hasCamel && hasSnake {
+		return "", inner, nil, true, true
+	}
+	raw := rawCamel
+	if !hasCamel {
+		raw = rawSnake
+	}
+	slash, ok := raw.(map[string]interface{})
+	if !ok || slash == nil {
+		return "", inner, nil, true, true
 	}
 	info, _ := slash["info"].(map[string]interface{})
 	name, _ = info["name"].(string)
-	return strings.TrimSpace(name), slash, true
+	return strings.TrimSpace(name), inner, slash, true, false
+}
+
+// slashCommandName extracts the command name from an items[] element, if it is a slash-command item.
+func slashCommandName(itemMap map[string]interface{}) (name string, slash map[string]interface{}, ok bool) {
+	name, _, slash, isSlash, _ := extractSlashCommandItem(itemMap)
+	return name, slash, isSlash
 }
 
 // extractLeadingSlashCommand parses a leading "/<cmd>" token from plain user text.
@@ -438,9 +515,12 @@ func (p *Proxy) expandSlashCommandsForLang(ctx context.Context, rawMap map[strin
 		if !ok {
 			continue
 		}
-		name, slash, isSlash := slashCommandName(m)
+		name, inner, slash, isSlash, malformed := extractSlashCommandItem(m)
 		if !isSlash {
 			continue
+		}
+		if malformed {
+			return false, fmt.Errorf("invalid_argument: malformed slash command item")
 		}
 		if name == "" {
 			return false, fmt.Errorf("invalid_argument: slash command name is required")
@@ -519,6 +599,8 @@ func (p *Proxy) expandSlashCommandsForLang(ctx context.Context, rawMap map[strin
 			return false, err
 		}
 		slash["info"] = decoded
+		inner["slashCommand"] = slash
+		delete(inner, "slash_command")
 		cockpit.RecordSlashCommandUsage(name)
 	}
 	rawMap["items"] = items

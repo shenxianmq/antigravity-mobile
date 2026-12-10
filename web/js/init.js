@@ -58,7 +58,10 @@ function initApp() {
         } else if (/\.(mp4|mov|webm|mkv|m4v|avi|3gp)$/i.test(name) && typeof resolveMediaRawUrl === "function" && typeof window.openVideoPreviewModal === "function") {
           window.openVideoPreviewModal(resolveMediaRawUrl(uri), name);
         } else if (typeof resolveMediaRawUrl === "function") {
-          window.open(resolveMediaRawUrl(uri), "_blank", "noopener");
+          const rawOpenUrl = resolveMediaRawUrl(uri);
+          if (typeof isSafeURL !== "function" || isSafeURL(rawOpenUrl)) {
+            window.open(rawOpenUrl, "_blank", "noopener,noreferrer");
+          }
         }
       }
     } else if (action === "stop-task") {
@@ -126,8 +129,11 @@ function initApp() {
     window.Phase3?.openToolsBoard?.("mcp");
   });
 
+  let videoPreviewOpenSeq = 0;
   window.openVideoPreviewModal = function openVideoPreviewModal(url, title = "") {
     if (!url) return;
+    if (typeof isSafeURL === "function" && !isSafeURL(url) && !String(url).startsWith("blob:")) return;
+    const openSeq = ++videoPreviewOpenSeq;
     let overlay = document.getElementById("mgy-video-preview-modal");
     if (!overlay) {
       overlay = document.createElement("div");
@@ -142,6 +148,7 @@ function initApp() {
       `;
       document.body.appendChild(overlay);
       const closeModal = () => {
+        videoPreviewOpenSeq++;
         const v = overlay.querySelector("video");
         if (v) {
           v.pause();
@@ -207,8 +214,15 @@ function initApp() {
     const titleEl = overlay.querySelector(".mgy-video-preview-title");
     const vidEl = overlay.querySelector("video");
     if (titleEl) titleEl.textContent = title || (typeof t === "function" ? t("视频") : "视频");
+    overlay.classList.remove("hidden");
     if (vidEl) {
       const assignSrc = (srcUrl, isBlob = false) => {
+        if (openSeq !== videoPreviewOpenSeq || overlay.classList.contains("hidden")) {
+          if (isBlob && srcUrl && String(srcUrl).startsWith("blob:")) {
+            try { URL.revokeObjectURL(srcUrl); } catch (_) {}
+          }
+          return;
+        }
         if (vidEl.dataset.mgyBlobUrl) {
           try { URL.revokeObjectURL(vidEl.dataset.mgyBlobUrl); } catch (_) {}
           delete vidEl.dataset.mgyBlobUrl;
@@ -219,9 +233,12 @@ function initApp() {
       };
       if (typeof caches !== "undefined" && !url.startsWith("blob:") && !url.startsWith("data:")) {
         caches.open("mgy-media-cache-v1").then(async (cache) => {
+          if (openSeq !== videoPreviewOpenSeq || overlay.classList.contains("hidden")) return;
           const hit = await cache.match(url);
+          if (openSeq !== videoPreviewOpenSeq || overlay.classList.contains("hidden")) return;
           if (hit) {
             const blob = await hit.blob();
+            if (openSeq !== videoPreviewOpenSeq || overlay.classList.contains("hidden")) return;
             assignSrc(URL.createObjectURL(blob), true);
             return;
           }
@@ -250,7 +267,6 @@ function initApp() {
         assignSrc(url, false);
       }
     }
-    overlay.classList.remove("hidden");
   };
 
   if ("serviceWorker" in navigator) {
@@ -1816,10 +1832,13 @@ function initApp() {
   };
 
   // --- On-demand Step & Thinking Translation (bounded LRU cache + split sealed/tail scheduler) ---
-  const STEP_DETAIL_CACHE_MAX = 400;
+  const STEP_DETAIL_CACHE_MAX = 1200;
   const STEP_DETAIL_CHUNK_MAX_ITEMS = 12;
   const STEP_DETAIL_CHUNK_MAX_CHARS = 6500;
+  const STEP_DETAIL_FAIL_BACKOFF_MS = 5 * 60 * 1000;
   const stepDetailCache = new Map();
+  const stepDetailFailedUntil = new Map(); // cacheKey -> epoch ms
+  const stepDetailInFlightPromises = new Map(); // cacheKey -> Promise<void>
   const stepDetailShowOriginal = new Map(); // blockKey -> bool
   const stepDetailInFlightSealed = new Set(); // cacheKey
   const stepDetailTailTimers = new Map(); // blockKey -> timerId
@@ -1950,6 +1969,205 @@ function initApp() {
     return !dev.isEnglish && Boolean(aiAssistState.available) && Boolean(aiAssistState.prefs.swarmTranslateEnabled);
   }
 
+  function isManualTranslateAvailableWeb() {
+    const dev = resolveWebTitleTargetLanguage();
+    return !dev.isEnglish && Boolean(aiAssistState.available);
+  }
+
+  const manualAgentReplyCache = new Map();
+  const MANUAL_AGENT_REPLY_CACHE_MAX = 100;
+
+  window.clearInitMemoryCaches = function clearInitMemoryCaches() {
+    stepDetailCache.clear();
+    stepDetailFailedUntil.clear();
+    stepDetailInFlightPromises.clear();
+    stepDetailShowOriginal.clear();
+    stepDetailInFlightSealed.clear();
+    for (const timerId of stepDetailTailTimers.values()) {
+      clearTimeout(timerId);
+    }
+    stepDetailTailTimers.clear();
+    stepDetailActiveOps.clear();
+    manualAgentReplyCache.clear();
+  };
+
+  function manualReplyCacheKeyWeb(msgId, lang, raw) {
+    return `${String(msgId || "")}|${String(lang || "").toLowerCase()}|${stepDetailHashKey("manual_reply", lang, raw)}`;
+  }
+
+  function splitMarkdownPrefixAndCoreWeb(line) {
+    let idx = 0;
+    const len = line.length;
+    const consumeSpaces = () => {
+      while (idx < len && (line[idx] === " " || line[idx] === "\t")) idx++;
+    };
+    consumeSpaces();
+    while (idx < len && line[idx] === ">") {
+      idx++;
+      consumeSpaces();
+    }
+    let hashEnd = idx;
+    let hashCount = 0;
+    while (hashEnd < len && line[hashEnd] === "#" && hashCount < 6) {
+      hashEnd++;
+      hashCount++;
+    }
+    if (hashCount > 0 && hashEnd < len && (line[hashEnd] === " " || line[hashEnd] === "\t")) {
+      idx = hashEnd;
+      consumeSpaces();
+      return [line.slice(0, idx), line.slice(idx)];
+    }
+    if (idx < len && (line[idx] === "-" || line[idx] === "*" || line[idx] === "+")) {
+      const next = idx + 1;
+      if (next < len && (line[next] === " " || line[next] === "\t")) {
+        idx = next;
+        consumeSpaces();
+        const rem = line.slice(idx);
+        if (rem.startsWith("[ ] ") || rem.startsWith("[x] ") || rem.startsWith("[X] ")) {
+          idx += 4;
+          consumeSpaces();
+        }
+        return [line.slice(0, idx), line.slice(idx)];
+      }
+    }
+    let numEnd = idx;
+    let digits = 0;
+    while (numEnd < len && line[numEnd] >= "0" && line[numEnd] <= "9" && digits < 6) {
+      numEnd++;
+      digits++;
+    }
+    if (digits > 0 && numEnd < len && (line[numEnd] === "." || line[numEnd] === ")")) {
+      const after = numEnd + 1;
+      if (after < len && (line[after] === " " || line[after] === "\t")) {
+        idx = after;
+        consumeSpaces();
+        return [line.slice(0, idx), line.slice(idx)];
+      }
+    }
+    return [line.slice(0, idx), line.slice(idx)];
+  }
+
+  function buildMarkdownLinePlansWeb(markdown) {
+    const rawLines = String(markdown || "").split("\n");
+    const plans = [];
+    const items = [];
+    let inFence = false;
+    let activeFence = "";
+    for (let i = 0; i < rawLines.length; i++) {
+      const line = rawLines[i];
+      const trimmed = line.trim();
+      if (trimmed.startsWith("```") || trimmed.startsWith("~~~")) {
+        const marker = trimmed.startsWith("```") ? "```" : "~~~";
+        if (!inFence) {
+          inFence = true;
+          activeFence = marker;
+        } else if (trimmed.startsWith(activeFence)) {
+          inFence = false;
+          activeFence = "";
+        }
+        plans.push({ type: "pass", line });
+        continue;
+      }
+      if (inFence || !trimmed || /^[-*_ ]{3,}$/.test(trimmed) || (trimmed.startsWith("![") && trimmed.endsWith(")")) || (trimmed.startsWith("|") && trimmed.endsWith("|") && trimmed.length >= 3)) {
+        plans.push({ type: "pass", line });
+        continue;
+      }
+      const [prefix, core] = splitMarkdownPrefixAndCoreWeb(line);
+      const cleanCore = core.trim();
+      if (cleanCore && needsStepDetailTranslationWeb(cleanCore)) {
+        const id = `ln_${i}`;
+        plans.push({ type: "prose", prefix, id, original: line });
+        items.push({ id, kind: "manual_reply", text: cleanCore });
+      } else {
+        plans.push({ type: "pass", line });
+      }
+    }
+    return { plans, items };
+  }
+
+  function assembleMarkdownPlansWeb(plans, resolved) {
+    let anyApplied = false;
+    const out = plans.map((p) => {
+      if (p.type === "prose") {
+        const tr = String(resolved[p.id] || "").trim();
+        if (tr) {
+          anyApplied = true;
+          return p.prefix + tr;
+        }
+        return p.original;
+      }
+      return p.line;
+    });
+    return anyApplied ? out.join("\n") : null;
+  }
+
+  function getCachedManualAgentReplyWeb(msgId, raw) {
+    if (!raw || !isManualTranslateAvailableWeb()) return null;
+    const lang = resolveWebTitleTargetLanguage().bcp47;
+    const key = manualReplyCacheKeyWeb(msgId, lang, raw);
+    return manualAgentReplyCache.get(key) || null;
+  }
+
+  async function translateAgentReplyManuallyWeb(raw, msgId, cascadeId) {
+    if (!raw || !isManualTranslateAvailableWeb()) return null;
+    const lang = resolveWebTitleTargetLanguage().bcp47;
+    const key = manualReplyCacheKeyWeb(msgId, lang, raw);
+    if (manualAgentReplyCache.has(key)) {
+      return manualAgentReplyCache.get(key);
+    }
+    const { plans, items } = buildMarkdownLinePlansWeb(raw);
+    if (!items.length) return null;
+    const resolved = {};
+    const chunks = [];
+    let cur = [];
+    let curChars = 0;
+    for (const u of items) {
+      if (cur.length > 0 && (cur.length >= STEP_DETAIL_CHUNK_MAX_ITEMS || curChars + u.text.length > STEP_DETAIL_CHUNK_MAX_CHARS)) {
+        chunks.push(cur);
+        cur = [];
+        curChars = 0;
+      }
+      cur.push(u);
+      curChars += u.text.length;
+    }
+    if (cur.length > 0) chunks.push(cur);
+
+    for (const chunk of chunks) {
+      if (!isManualTranslateAvailableWeb()) break;
+      try {
+        const resp = await fetch("/gateway/ai-assist/translate", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            items: chunk,
+            targetLang: lang,
+            force: false,
+            client: "web",
+            sourceModule: "web.agent_reply_manual",
+            cascadeId: cascadeId || "",
+          }),
+        });
+        if (!resp || !resp.ok) continue;
+        const data = await resp.json();
+        const map = data?.translations || {};
+        for (const [id, tr] of Object.entries(map)) {
+          const cleanTr = String(tr || "").trim();
+          if (cleanTr) resolved[id] = cleanTr;
+        }
+      } catch (_) {}
+    }
+    const assembled = assembleMarkdownPlansWeb(plans, resolved);
+    if (assembled) {
+      if (manualAgentReplyCache.has(key)) manualAgentReplyCache.delete(key);
+      manualAgentReplyCache.set(key, assembled);
+      if (manualAgentReplyCache.size > MANUAL_AGENT_REPLY_CACHE_MAX) {
+        const oldest = manualAgentReplyCache.keys().next().value;
+        manualAgentReplyCache.delete(oldest);
+      }
+    }
+    return assembled;
+  }
+
   function splitParagraphsWeb(raw) {
     return String(raw || "").split(/\n\n+/).map((s) => s.trim()).filter(Boolean);
   }
@@ -1996,8 +2214,12 @@ function initApp() {
   async function translateStepDetailsOnDemandWeb(items, force = false) {
     if (!isStepDetailTranslateActiveWeb() || !Array.isArray(items) || items.length === 0) return {};
     const lang = resolveWebTitleTargetLanguage().bcp47;
+    const now = Date.now();
     const resolved = {};
     const uncached = [];
+    const awaiting = [];
+    const seenKeys = new Map(); // cacheKey -> first uncached entry (to dedup within one call)
+
     for (const entry of items) {
       const clean = String(entry?.text || "").trim();
       if (!needsStepDetailTranslationWeb(clean)) continue;
@@ -2005,50 +2227,103 @@ function initApp() {
       const hit = stepDetailCache.get(cKey);
       if (hit) {
         resolved[entry.id] = hit;
-      } else {
-        uncached.push({ id: entry.id, kind: entry.kind, text: clean, cacheKey: cKey });
+        continue;
       }
-    }
-    if (uncached.length === 0) return resolved;
-
-    const chunks = [];
-    let cur = [];
-    let curChars = 0;
-    for (const u of uncached) {
-      if (cur.length > 0 && (cur.length >= STEP_DETAIL_CHUNK_MAX_ITEMS || curChars + u.text.length > STEP_DETAIL_CHUNK_MAX_CHARS)) {
-        chunks.push(cur);
-        cur = [];
-        curChars = 0;
-      }
-      cur.push(u);
-      curChars += u.text.length;
-    }
-    if (cur.length > 0) chunks.push(cur);
-
-    for (const chunk of chunks) {
-      if (!isStepDetailTranslateActiveWeb()) break;
-      const keyById = new Map();
-      const reqItems = chunk.map((u) => {
-        keyById.set(u.id, u.cacheKey);
-        return { id: u.id, kind: u.kind, text: u.text };
-      });
-      try {
-        const resp = await fetch("/gateway/ai-assist/translate", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ items: reqItems, targetLang: lang, force: Boolean(force) }),
-        });
-        if (!resp || !resp.ok) continue;
-        const data = await resp.json();
-        const map = data?.translations || {};
-        for (const [id, tr] of Object.entries(map)) {
-          const cleanTr = String(tr || "").trim();
-          if (!cleanTr) continue;
-          resolved[id] = cleanTr;
-          const cKey = keyById.get(id);
-          if (cKey) stepDetailCacheSet(cKey, cleanTr);
+      if (!force) {
+        const failUntil = stepDetailFailedUntil.get(cKey) || 0;
+        if (now < failUntil) continue;
+        const inflight = stepDetailInFlightPromises.get(cKey);
+        if (inflight) {
+          awaiting.push({ id: entry.id, cacheKey: cKey, promise: inflight });
+          continue;
         }
-      } catch (_) {}
+      }
+      if (seenKeys.has(cKey)) {
+        seenKeys.get(cKey).extraIds.push(entry.id);
+        continue;
+      }
+      const itemRec = { id: entry.id, extraIds: [], kind: entry.kind, text: clean, cacheKey: cKey };
+      seenKeys.set(cKey, itemRec);
+      uncached.push(itemRec);
+    }
+
+    if (uncached.length > 0) {
+      const deferredResolvers = new Map();
+      for (const u of uncached) {
+        let done;
+        const p = new Promise((res) => { done = res; });
+        stepDetailInFlightPromises.set(u.cacheKey, p);
+        deferredResolvers.set(u.cacheKey, done);
+      }
+
+      const chunks = [];
+      let cur = [];
+      let curChars = 0;
+      for (const u of uncached) {
+        if (cur.length > 0 && (cur.length >= STEP_DETAIL_CHUNK_MAX_ITEMS || curChars + u.text.length > STEP_DETAIL_CHUNK_MAX_CHARS)) {
+          chunks.push(cur);
+          cur = [];
+          curChars = 0;
+        }
+        cur.push(u);
+        curChars += u.text.length;
+      }
+      if (cur.length > 0) chunks.push(cur);
+
+      try {
+        for (const chunk of chunks) {
+          if (!isStepDetailTranslateActiveWeb()) break;
+          const recById = new Map();
+          const reqItems = chunk.map((u) => {
+            recById.set(u.id, u);
+            return { id: u.id, kind: u.kind, text: u.text };
+          });
+          let okMap = null;
+          try {
+            const resp = await fetch("/gateway/ai-assist/translate", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ items: reqItems, targetLang: lang, force: Boolean(force) }),
+            });
+            if (resp && resp.ok) {
+              const data = await resp.json();
+              okMap = data?.translations || {};
+            }
+          } catch (_) {}
+
+          const failExp = Date.now() + STEP_DETAIL_FAIL_BACKOFF_MS;
+          for (const u of chunk) {
+            const tr = okMap ? String(okMap[u.id] || "").trim() : "";
+            if (tr) {
+              resolved[u.id] = tr;
+              for (const eid of u.extraIds) resolved[eid] = tr;
+              stepDetailCacheSet(u.cacheKey, tr);
+              stepDetailFailedUntil.delete(u.cacheKey);
+            } else {
+              stepDetailFailedUntil.set(u.cacheKey, failExp);
+            }
+          }
+        }
+      } finally {
+        for (const [cKey, done] of deferredResolvers.entries()) {
+          stepDetailInFlightPromises.delete(cKey);
+          try { done(); } catch (_) {}
+        }
+        if (stepDetailFailedUntil.size > 600) {
+          const ts = Date.now();
+          for (const [fk, exp] of stepDetailFailedUntil.entries()) {
+            if (exp <= ts) stepDetailFailedUntil.delete(fk);
+          }
+        }
+      }
+    }
+
+    if (awaiting.length > 0) {
+      await Promise.all(awaiting.map((a) => a.promise.catch(() => {})));
+      for (const a of awaiting) {
+        const tr = stepDetailCache.get(a.cacheKey);
+        if (tr) resolved[a.id] = tr;
+      }
     }
     return resolved;
   }
@@ -2146,10 +2421,12 @@ function initApp() {
     const runBatch = async (paras, markSealed, force) => {
       const toSend = [];
       const sealedKeys = [];
+      const nowTs = Date.now();
       paras.forEach((p, idx) => {
         if (!needsStepDetailTranslationWeb(p)) return;
         const cKey = stepDetailHashKey("thought", lang, p);
         if (stepDetailCache.has(cKey)) return;
+        if (!force && nowTs < (stepDetailFailedUntil.get(cKey) || 0)) return;
         if (stepDetailInFlightSealed.has(cKey)) return;
         if (markSealed) {
           stepDetailInFlightSealed.add(cKey);
@@ -2187,7 +2464,7 @@ function initApp() {
         const liveBody = liveEl.querySelector(":scope > .desktop-thinking-body");
         const liveRaw = (liveBody && window.getStepMarkdownRaw?.(liveBody)) ?? liveBody?.dataset.rawText ?? liveBody?.textContent ?? "";
         runBatch(splitParagraphsWeb(liveRaw), false, false);
-      }, 1800));
+      }, 2800));
       return;
     }
 
@@ -3477,6 +3754,15 @@ function initApp() {
     },
     isSwarmTranslateActive() {
       return isSwarmTranslateActiveWeb();
+    },
+    isManualTranslateAvailable() {
+      return isManualTranslateAvailableWeb();
+    },
+    getCachedManualAgentReply(msgId, raw) {
+      return getCachedManualAgentReplyWeb(msgId, raw);
+    },
+    translateAgentReplyManually(raw, msgId, cascadeId) {
+      return translateAgentReplyManuallyWeb(raw, msgId, cascadeId);
     },
     needsStepDetailTranslation(raw) {
       return needsStepDetailTranslationWeb(raw);

@@ -29,7 +29,7 @@ public final class VoiceCallManager {
                - 如需重新授權，先結束 Antigravity，將 jetski-standalone-oauth-token 檔案重新命名或移走，再重新啟動並登入以拉取完整 Scope
             2. 網路、防火牆與代理長連線：
                - 語音依賴對 *.googleapis.com 的雙向串流長連線（HTTP/2 / gRPC bidi stream）
-               - 檢查目前網路、VPN 或防火牆是否攔截了該長連線；如本機使用代理工具（如 Clash / Sing-box 等），確認已開啟 TUN 模式或支援 HTTP/2 與 gRPC 轉發
+               - 檢查目前網路、VPN、防火牆或代理是否攔截或中斷了 HTTP/2 與 gRPC 長連線
                - 檢查日誌中是否出現 context canceled while waiting for connections 或連線逾時特徵
             3. 系統麥克風：
                - 確認系統麥克風權限已授予桌面用戶端，且預設輸入裝置正常、未被其他程式佔用
@@ -412,17 +412,25 @@ public final class VoiceCallManager {
     public private(set) var soundLevels: [CGFloat] = Array(repeating: 0.12, count: 18)
     public private(set) var liveTranscriptText: String = ""
     public private(set) var liveTranscriptRole: TranscriptRole = .user
+    public private(set) var liveSessionLines: [VoiceChatLineItem] = []
+    public private(set) var liveSessionStartedAt: Date? = nil
+    public private(set) var lastEndedCascadeId: String = ""
+    public private(set) var lastEndedVoiceChat: VoiceChatItem? = nil
 
     @ObservationIgnored public var onCascadeBound: ((String) -> Void)?
+    @ObservationIgnored private var lastTranscriptLineAt: Date? = nil
+    @ObservationIgnored private var lastEndedClearTask: Task<Void, Never>? = nil
 
     @ObservationIgnored private var webSocketTask: GatewayWebSocketTask?
     @ObservationIgnored private var isSocketReady: Bool = false
     @ObservationIgnored private var isIntentionallyClosed: Bool = false
+    @ObservationIgnored private var socketGeneration: UInt64 = 0
 
     @ObservationIgnored private var audioEngine: AVAudioEngine?
     @ObservationIgnored private var playerNode: AVAudioPlayerNode?
     @ObservationIgnored private var playbackFormat: AVAudioFormat?
     @ObservationIgnored private var pendingPlaybackBuffers: Int = 0
+    @ObservationIgnored private var playbackGeneration: UInt64 = 0
 
     // Jitter Buffer for smooth audio playback against network jitter
     private static let minJitterBytes: Int = 7200   // ~150ms @ 24kHz 16-bit mono
@@ -476,8 +484,16 @@ public final class VoiceCallManager {
         isSpeakerMuted = false
         isAgentSpeaking = false
         liveTranscriptText = ""
+        liveSessionLines = []
+        lastTranscriptLineAt = nil
+        lastEndedClearTask?.cancel()
+        lastEndedClearTask = nil
+        lastEndedCascadeId = ""
+        lastEndedVoiceChat = nil
         soundLevels = Array(repeating: 0.12, count: 18)
-        callStartedAt = Date()
+        let started = Date()
+        callStartedAt = started
+        liveSessionStartedAt = started
 
         jitterFlushTask?.cancel()
         jitterFlushTask = nil
@@ -504,6 +520,8 @@ public final class VoiceCallManager {
         let wasInCall = isInCall
         UIApplication.shared.isIdleTimerDisabled = false
         isIntentionallyClosed = true
+        socketGeneration &+= 1
+        playbackGeneration &+= 1
         isSocketReady = false
 
         jitterFlushTask?.cancel()
@@ -529,10 +547,41 @@ public final class VoiceCallManager {
 
         teardownAudioEngine()
 
+        let endedCascadeId = activeCascadeId
+        let endedLines = liveSessionLines
+        let endedStart = callStartedAt
+        let endedDurationSec = max(1, Int(round(duration)))
+
         isInCall = false
         isAgentSpeaking = false
         liveTranscriptText = ""
+        liveSessionLines = []
+        lastTranscriptLineAt = nil
         soundLevels = Array(repeating: 0.12, count: 18)
+
+        if wasInCall && !endedCascadeId.isEmpty && !endedLines.isEmpty {
+            let iso = ISO8601DateFormatter()
+            iso.formatOptions = [.withInternetDateTime]
+            let startedISO = endedStart.map { iso.string(from: $0) }
+            let stoppedISO = iso.string(from: Date())
+            lastEndedCascadeId = endedCascadeId
+            lastEndedVoiceChat = VoiceChatItem(
+                startedAt: startedISO,
+                stoppedAt: stoppedISO,
+                durationSec: endedDurationSec,
+                summary: nil,
+                summaryPoints: nil,
+                summaryPending: true,
+                lines: endedLines
+            )
+            lastEndedClearTask?.cancel()
+            lastEndedClearTask = Task { [weak self] in
+                try? await Task.sleep(nanoseconds: 25_000_000_000)
+                guard let self, !Task.isCancelled else { return }
+                self.lastEndedCascadeId = ""
+                self.lastEndedVoiceChat = nil
+            }
+        }
         if !preserveFailure {
             callState = .idle
             lastFailureReasonCode = 0
@@ -582,7 +631,14 @@ public final class VoiceCallManager {
         }
 
         let scheme = components.scheme?.lowercased()
-        components.scheme = (scheme == "https") ? "wss" : "ws"
+        let isSecure = (scheme == "https" || scheme == "wss")
+        components.scheme = isSecure ? "wss" : "ws"
+
+        if !isSecure && !NetworkTransport.isLocalOrPrivateHost(components.host ?? "") {
+            callState = .failed(String(localized: "无效的网关地址"))
+            endCall(preserveFailure: true)
+            return
+        }
 
         var path = components.path
         if !path.hasSuffix("/") {
@@ -627,24 +683,26 @@ public final class VoiceCallManager {
             request.setValue(token, forHTTPHeaderField: "x-device-token")
         }
 
+        socketGeneration &+= 1
+        let gen = socketGeneration
         let task = GatewayWebSocketTask(
             request: request,
             requestTimeout: 15,
             resourceTimeout: 3600,
             waitsForConnectivity: false,
             onOpen: { [weak self] in
-                Task { @MainActor in
-                    self?.handleSocketDidOpen()
+                Task { @MainActor [weak self] in
+                    self?.handleSocketDidOpen(generation: gen)
                 }
             },
             onClose: { [weak self] in
-                Task { @MainActor in
-                    self?.handleSocketDidClose()
+                Task { @MainActor [weak self] in
+                    self?.handleSocketDidClose(generation: gen)
                 }
             },
             onFail: { [weak self] error in
-                Task { @MainActor in
-                    self?.handleSocketDidFail(error: error)
+                Task { @MainActor [weak self] in
+                    self?.handleSocketDidFail(error: error, generation: gen)
                 }
             }
         )
@@ -656,7 +714,7 @@ public final class VoiceCallManager {
         connectionWatchdogTask?.cancel()
         connectionWatchdogTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: 10_000_000_000)
-            guard let self, !Task.isCancelled else { return }
+            guard let self, !Task.isCancelled, self.socketGeneration == gen else { return }
             if !self.isSocketReady && !self.isIntentionallyClosed {
                 self.callState = .failed(String(localized: "语音连接超时"))
                 self.endCall(preserveFailure: true)
@@ -664,8 +722,8 @@ public final class VoiceCallManager {
         }
     }
 
-    func handleSocketDidOpen() {
-        guard !isIntentionallyClosed else { return }
+    func handleSocketDidOpen(generation gen: UInt64) {
+        guard !isIntentionallyClosed, self.socketGeneration == gen else { return }
         connectionWatchdogTask?.cancel()
         connectionWatchdogTask = nil
         isSocketReady = true
@@ -677,13 +735,15 @@ public final class VoiceCallManager {
         }
     }
 
-    func handleSocketDidClose() {
+    func handleSocketDidClose(generation gen: UInt64) {
+        guard self.socketGeneration == gen else { return }
         if !isIntentionallyClosed {
             endCall()
         }
     }
 
-    func handleSocketDidFail(error: Error) {
+    func handleSocketDidFail(error: Error, generation gen: UInt64) {
+        guard self.socketGeneration == gen else { return }
         if !isIntentionallyClosed {
             print("[VoiceCall] WS failed: \(error)")
             callState = .failed(String(localized: "语音连接中断"))
@@ -942,16 +1002,17 @@ public final class VoiceCallManager {
         pushSoundLevel(visualLevel)
 
         pendingPlaybackBuffers += 1
+        let playbackGen = playbackGeneration
         player.scheduleBuffer(buffer) { [weak self] in
             Task { @MainActor [weak self] in
-                guard let self else { return }
+                guard let self, self.playbackGeneration == playbackGen else { return }
                 self.pendingPlaybackBuffers = max(0, self.pendingPlaybackBuffers - 1)
                 if self.pendingPlaybackBuffers == 0 {
                     self.isJitterBuffering = true
                     self.agentSpeakingDecayTask?.cancel()
                     self.agentSpeakingDecayTask = Task { [weak self] in
                         try? await Task.sleep(nanoseconds: 250_000_000)
-                        guard let self, !Task.isCancelled else { return }
+                        guard let self, !Task.isCancelled, self.playbackGeneration == playbackGen else { return }
                         if self.pendingPlaybackBuffers == 0 && self.isAgentSpeaking {
                             self.isAgentSpeaking = false
                         }
@@ -962,6 +1023,9 @@ public final class VoiceCallManager {
     }
 
     private func clearPlaybackQueue() {
+        playbackGeneration &+= 1
+        agentSpeakingDecayTask?.cancel()
+        agentSpeakingDecayTask = nil
         jitterFlushTask?.cancel()
         jitterFlushTask = nil
         jitterBuffer.removeAll()
@@ -1004,6 +1068,7 @@ public final class VoiceCallManager {
         let normalized = VoiceTranscriptCleaner.normalizeCJKSpacing(trimmed)
         liveTranscriptRole = role
         liveTranscriptText = normalized
+        appendLiveSessionLine(text: normalized, role: role)
 
         transcriptClearTask?.cancel()
         transcriptClearTask = Task { [weak self] in
@@ -1011,6 +1076,95 @@ public final class VoiceCallManager {
             guard let self, !Task.isCancelled else { return }
             self.liveTranscriptText = ""
         }
+    }
+
+    private func appendLiveSessionLine(text: String, role: TranscriptRole) {
+        let roleKey = (role == .user) ? "user" : "ai"
+        let now = Date()
+        let iso = ISO8601DateFormatter()
+        iso.formatOptions = [.withInternetDateTime]
+        let ts = iso.string(from: now)
+
+        if let last = liveSessionLines.last, last.role == roleKey {
+            if text == last.text {
+                lastTranscriptLineAt = now
+                return
+            }
+            if text.hasPrefix(last.text) || last.text.hasPrefix(text) {
+                let merged = text.count >= last.text.count ? text : last.text
+                liveSessionLines[liveSessionLines.count - 1] = VoiceChatLineItem(
+                    role: roleKey,
+                    text: merged,
+                    time: last.time ?? ts
+                )
+                lastTranscriptLineAt = now
+                return
+            }
+            if let prevAt = lastTranscriptLineAt, now.timeIntervalSince(prevAt) < 4.0, last.text.count + text.count < 420 {
+                let joined = VoiceTranscriptCleaner.normalizeCJKSpacing("\(last.text) \(text)")
+                liveSessionLines[liveSessionLines.count - 1] = VoiceChatLineItem(
+                    role: roleKey,
+                    text: joined,
+                    time: last.time ?? ts
+                )
+                lastTranscriptLineAt = now
+                return
+            }
+        }
+
+        liveSessionLines.append(VoiceChatLineItem(role: roleKey, text: text, time: ts))
+        if liveSessionLines.count > 120 {
+            liveSessionLines.removeFirst(liveSessionLines.count - 120)
+        }
+        lastTranscriptLineAt = now
+    }
+
+    /// Returns a live or recently-ended Plan A VoiceChatItem for the given cascade while the server
+    /// is still persisting /voice/chats, returning nil once server history already contains it.
+    public func pendingVoiceBubbleItem(for cascadeId: String, existingMessages: [ChatMessage]) -> (voiceChat: VoiceChatItem, isLive: Bool)? {
+        guard !cascadeId.isEmpty else { return nil }
+        if isInCall && activeCascadeId == cascadeId && !liveSessionLines.isEmpty {
+            let iso = ISO8601DateFormatter()
+            iso.formatOptions = [.withInternetDateTime]
+            let vc = VoiceChatItem(
+                startedAt: liveSessionStartedAt.map { iso.string(from: $0) },
+                stoppedAt: nil,
+                durationSec: max(0, Int(round(duration))),
+                summary: nil,
+                summaryPoints: nil,
+                summaryPending: false,
+                lines: liveSessionLines
+            )
+            return (vc, true)
+        }
+        if !isInCall && lastEndedCascadeId == cascadeId, let ended = lastEndedVoiceChat {
+            // Hide local bridge once persisted server voice-chat bubble covers this call window.
+            let endedStart = ended.startedAt.flatMap { Self.parseISODate($0) }
+            let alreadyPersisted = existingMessages.contains { msg in
+                guard let serverVC = msg.voiceChat else { return false }
+                guard let sStart = serverVC.startedAt.flatMap({ Self.parseISODate($0) }),
+                      let eStart = endedStart else {
+                    return true
+                }
+                return abs(sStart.timeIntervalSince(eStart)) <= 45
+            }
+            if alreadyPersisted {
+                return nil
+            }
+            return (ended, false)
+        }
+        return nil
+    }
+
+    private static func parseISODate(_ raw: String) -> Date? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let f1 = ISO8601DateFormatter()
+        f1.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let d = f1.date(from: trimmed) { return d }
+        let f2 = ISO8601DateFormatter()
+        f2.formatOptions = [.withInternetDateTime]
+        return f2.date(from: trimmed)
     }
 
     // MARK: - Protobuf Wire Encoding / Decoding (exa.remote_agent_proxy_pb)
@@ -1111,13 +1265,16 @@ public final class VoiceCallManager {
             case 0: // Varint
                 _ = Self.readVarint(bytes, offset: &offset)
             case 1: // 64-bit
+                guard count - offset >= 8 else { return }
                 offset += 8
             case 5: // 32-bit
+                guard count - offset >= 4 else { return }
                 offset += 4
             case 2: // Length-delimited
-                guard let lenU64 = Self.readVarint(bytes, offset: &offset) else { return }
-                let length = Int(lenU64)
-                guard length >= 0, offset + length <= count else { return }
+                guard let lenU64 = Self.readVarint(bytes, offset: &offset),
+                      let length = Int(exactly: lenU64),
+                      length >= 0,
+                      length <= count - offset else { return }
                 let subSlice = Data(bytes[offset..<(offset + length)])
                 offset += length
 
@@ -1162,13 +1319,14 @@ public final class VoiceCallManager {
             switch wt {
             case 0:
                 if let v = Self.readVarint(bytes, offset: &offset) {
-                    if field == 1 { stateVal = Int(v) }
-                    else if field == 2 { failureReason = Int(v) }
+                    if field == 1 { stateVal = Int(truncatingIfNeeded: v) }
+                    else if field == 2 { failureReason = Int(truncatingIfNeeded: v) }
                 }
             case 2:
-                guard let lenU64 = Self.readVarint(bytes, offset: &offset) else { return }
-                let len = Int(lenU64)
-                guard len >= 0, offset + len <= bytes.count else { return }
+                guard let lenU64 = Self.readVarint(bytes, offset: &offset),
+                      let len = Int(exactly: lenU64),
+                      len >= 0,
+                      len <= bytes.count - offset else { return }
                 let slice = Data(bytes[offset..<(offset + len)])
                 offset += len
                 if field == 3 {
@@ -1177,8 +1335,10 @@ public final class VoiceCallManager {
                     returnedCascadeId = String(data: slice, encoding: .utf8) ?? ""
                 }
             case 1:
+                guard bytes.count - offset >= 8 else { return }
                 offset += 8
             case 5:
+                guard bytes.count - offset >= 4 else { return }
                 offset += 4
             default:
                 return
@@ -1226,13 +1386,16 @@ public final class VoiceCallManager {
             case 0:
                 _ = readVarint(bytes, offset: &offset)
             case 1:
+                guard bytes.count - offset >= 8 else { return nil }
                 offset += 8
             case 5:
+                guard bytes.count - offset >= 4 else { return nil }
                 offset += 4
             case 2:
-                guard let lenU64 = readVarint(bytes, offset: &offset) else { return nil }
-                let len = Int(lenU64)
-                guard len >= 0, offset + len <= bytes.count else { return nil }
+                guard let lenU64 = readVarint(bytes, offset: &offset),
+                      let len = Int(exactly: lenU64),
+                      len >= 0,
+                      len <= bytes.count - offset else { return nil }
                 if field == 1 {
                     return String(data: Data(bytes[offset..<(offset + len)]), encoding: .utf8)
                 }

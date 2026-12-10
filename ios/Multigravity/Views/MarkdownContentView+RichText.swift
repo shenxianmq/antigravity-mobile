@@ -1,4 +1,6 @@
+import Foundation
 import SwiftUI
+import UIKit
 
 /// Marks inline code runs inside SwiftUI `Text` so `InlineCodePillTextRenderer`
 /// can paint continuous rounded neutral capsules per line without breaking wrapping.
@@ -114,6 +116,7 @@ extension MarkdownContentView {
             let sizeCenti: Int
             let weight: Font.Weight
             let schemeTag: Int
+            let enableInlineCopyLinks: Bool
         }
 
         static let shared = InlineMarkdownCache()
@@ -190,6 +193,7 @@ extension MarkdownContentView {
             let sizeCenti: Int
             let weight: Font.Weight
             let schemeTag: Int
+            let enableInlineCopyLinks: Bool
         }
 
         struct Entry {
@@ -279,6 +283,12 @@ extension MarkdownContentView {
     private static let leadingOpeningBrackets: Set<Character> = Set("([{\"'（【「『《")
     private static let trailingClosingPunct: Set<Character> = Set(")]}\"',.;:!?）】。，；：！？、」』》")
 
+    private static func isStyledInlineCodeRun(link: URL?, intent: InlinePresentationIntent?) -> Bool {
+        guard intent?.contains(.code) == true else { return false }
+        guard let link else { return true }
+        return InlineCopyActionRegistry.isInternalCopyURL(link, kind: .code)
+    }
+
     private static func appendAttributedRange(
         _ range: Range<AttributedString.Index>,
         in fullAttr: AttributedString,
@@ -290,7 +300,7 @@ extension MarkdownContentView {
         let slice = fullAttr[range]
         var hasInlineCode = false
         for run in slice.runs {
-            if run.link == nil, run.inlinePresentationIntent?.contains(.code) == true {
+            if Self.isStyledInlineCodeRun(link: run.link, intent: run.inlinePresentationIntent) {
                 hasInlineCode = true
                 break
             }
@@ -310,7 +320,7 @@ extension MarkdownContentView {
         }
 
         for run in slice.runs {
-            let isInlineCode = (run.link == nil) && (run.inlinePresentationIntent?.contains(.code) == true)
+            let isInlineCode = Self.isStyledInlineCodeRun(link: run.link, intent: run.inlinePresentationIntent)
             guard isInlineCode else { continue }
 
             flushPlain(upTo: run.range.lowerBound)
@@ -388,7 +398,8 @@ extension MarkdownContentView {
         weight: Font.Weight = .regular,
         colorScheme: ColorScheme? = nil,
         inlineMathImages: [String: RenderedMathFormula] = [:],
-        isStreaming: Bool = false
+        isStreaming: Bool = false,
+        enableInlineCopyLinks: Bool = true
     ) -> Text {
         let hasInlineMathDelimiters = rawText.contains("$") || rawText.contains(#"\("#) || rawText.contains(#"\["#)
         let canUsePreparedCache = inlineMathImages.isEmpty && !hasInlineMathDelimiters
@@ -397,10 +408,13 @@ extension MarkdownContentView {
                 rawText: rawText,
                 sizeCenti: Int(size * 100),
                 weight: weight,
-                schemeTag: schemeCacheTag(colorScheme)
+                schemeTag: schemeCacheTag(colorScheme),
+                enableInlineCopyLinks: enableInlineCopyLinks
             )
             : nil
-        if let key = preparedKey, let cached = RichTextPreparedCache.shared.get(key, isStreaming: isStreaming) {
+        if let key = preparedKey,
+           let cached = RichTextPreparedCache.shared.get(key, isStreaming: isStreaming),
+           (!enableInlineCopyLinks || InlineCopyActionRegistry.shared.allInternalCopyLinksAlive(in: cached.attr)) {
             return buildText(from: cached.attr, icons: cached.icons, size: size)
         }
 
@@ -411,12 +425,13 @@ extension MarkdownContentView {
             let fallback: String
         }
         
+        let sanitizedRawText = InlineCopyActionRegistry.stripSpoofedInternalLinks(in: rawText)
         var extractedMath: [ExtractedInlineMath] = []
-        var text = rawText
+        var text = sanitizedRawText
         if hasInlineMathDelimiters {
-            let segments = MathSymbolProcessor.splitInlineMathPreservingCodeSpans(in: rawText)
+            let segments = MathSymbolProcessor.splitInlineMathPreservingCodeSpans(in: sanitizedRawText)
             var rebuilt = ""
-            rebuilt.reserveCapacity(rawText.count)
+            rebuilt.reserveCapacity(sanitizedRawText.count)
             for seg in segments {
                 switch seg {
                 case .text(let s):
@@ -440,12 +455,12 @@ extension MarkdownContentView {
                 }
             }
             text = rebuilt
-        } else if rawText.contains("\\") {
-            if rawText.contains("`") {
-                let codeSegs = splitCodeSpans(in: rawText)
+        } else if sanitizedRawText.contains("\\") {
+            if sanitizedRawText.contains("`") {
+                let codeSegs = splitCodeSpans(in: sanitizedRawText)
                 text = codeSegs.map { $0.isCode ? $0.content : MathSymbolProcessor.processBareLatex($0.content) }.joined()
             } else {
-                text = MathSymbolProcessor.processBareLatex(rawText)
+                text = MathSymbolProcessor.processBareLatex(sanitizedRawText)
             }
         }
         
@@ -514,7 +529,18 @@ extension MarkdownContentView {
             text = autoLinkBareLocalPaths(in: text)
         }
         
-        var attr = renderInlineMarkdownNormalized(text, size: size, weight: weight, colorScheme: colorScheme, isStreaming: isStreaming)
+        let inlineMathCopyFallbacks: [String: String] = extractedMath.isEmpty
+            ? [:]
+            : Dictionary(uniqueKeysWithValues: extractedMath.map { ($0.token, $0.fallback) })
+        var attr = renderInlineMarkdownNormalized(
+            text,
+            size: size,
+            weight: weight,
+            colorScheme: colorScheme,
+            isStreaming: isStreaming,
+            enableInlineCopyLinks: enableInlineCopyLinks,
+            inlineMathCopyFallbacks: inlineMathCopyFallbacks
+        )
         
         enum InlineOverlayOp {
             case icon(name: String, at: AttributedString.Index)
@@ -594,7 +620,8 @@ extension MarkdownContentView {
             func finishCurrentLink() {
                 guard let url = currentLinkUrl, let startIdx = currentLinkStartIndex else { return }
                 let linkText = currentLinkRunsText.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !Self.isExternalWebURL(url),
+                if !InlineCopyActionRegistry.isInternalCopyURL(url),
+                   !Self.isExternalWebURL(url),
                    let icon = FileIconResolver.resolveIcon(for: linkText) ?? FileIconResolver.resolveIcon(for: url.absoluteString) {
                     overlayOps.append(.icon(name: icon, at: startIdx))
                 }
@@ -604,7 +631,7 @@ extension MarkdownContentView {
             }
             
             for run in attr.runs {
-                if let link = run.link {
+                if let link = run.link, !InlineCopyActionRegistry.isInternalCopyURL(link) {
                     if let activeUrl = currentLinkUrl, activeUrl == link {
                         currentLinkRunsText += String(attr[run.range].characters)
                     } else {
@@ -734,9 +761,32 @@ extension MarkdownContentView {
     static let markdownHighlightRegex = try? NSRegularExpression(
         pattern: #"(?<!=)==([^=\n]+)==(?!=)"#
     )
+    /// Private-use sentinels delimiting `==highlight==` and `<mark>` spans across Markdown parsing.
+    static let highlightStartMarker: Character = "\u{E016}"
+    static let highlightEndMarker: Character = "\u{E017}"
+    private static let highlightStartMarkerString = "\u{E016}"
+    private static let highlightEndMarkerString = "\u{E017}"
+
+    private static func wrapHighlightMatches(in input: String, using regex: NSRegularExpression) -> String {
+        let ns = input as NSString
+        let matches = regex.matches(in: input, range: NSRange(location: 0, length: ns.length))
+        guard !matches.isEmpty else { return input }
+        var out = input
+        for m in matches.reversed() {
+            let inner = ns.substring(with: m.range(at: 1))
+            let replacement: String
+            if inner.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                replacement = inner
+            } else {
+                replacement = "\(highlightStartMarkerString)\(inner)\(highlightEndMarkerString)"
+            }
+            out = (out as NSString).replacingCharacters(in: m.range, with: replacement)
+        }
+        return out
+    }
     
     /// Splits text into inline code segments (wrapped in backticks) and regular markdown text segments.
-    public static func splitCodeSpans(in text: String) -> [(content: String, isCode: Bool)] {
+    public nonisolated static func splitCodeSpans(in text: String) -> [(content: String, isCode: Bool)] {
         guard text.contains("`") else {
             return [(content: text, isCode: false)]
         }
@@ -828,7 +878,7 @@ extension MarkdownContentView {
                     out = regex.stringByReplacingMatches(in: out, options: [], range: NSRange(location: 0, length: (out as NSString).length), withTemplate: "`$2`")
                 }
                 if let regex = htmlMarkRegex {
-                    out = regex.stringByReplacingMatches(in: out, options: [], range: NSRange(location: 0, length: (out as NSString).length), withTemplate: "**$1**")
+                    out = wrapHighlightMatches(in: out, using: regex)
                 }
                 if let regex = htmlUnderlineRegex {
                     out = regex.stringByReplacingMatches(in: out, options: [], range: NSRange(location: 0, length: (out as NSString).length), withTemplate: "$2")
@@ -859,7 +909,7 @@ extension MarkdownContentView {
                 }
             }
             if out.contains("=="), let regex = markdownHighlightRegex {
-                out = regex.stringByReplacingMatches(in: out, options: [], range: NSRange(location: 0, length: (out as NSString).length), withTemplate: "**$1**")
+                out = wrapHighlightMatches(in: out, using: regex)
             }
             if out.contains("&") {
                 out = out
@@ -1211,7 +1261,7 @@ extension MarkdownContentView {
 
     private static let bareLocalPathStopChars: Set<Character> = [
         "<", ">", "\"", "'", "`", "]", "}",
-        "\u{E010}", "\u{E011}", "\u{E014}", "\u{E015}", "\u{E020}", "\u{E021}",
+        "\u{E010}", "\u{E011}", "\u{E014}", "\u{E015}", "\u{E016}", "\u{E017}", "\u{E020}", "\u{E021}",
         "（", "）", "【", "】", "「", "」", "『", "』", "《", "》",
         "，", "。", "；", "：", "、", "！", "？", "“", "”", "‘", "’"
     ]
@@ -1223,7 +1273,8 @@ extension MarkdownContentView {
     private static let bareLocalPathAllowedBefore: Set<Character> = [
         "(", "[", "{", "（", "【", "「", "『", "《",
         ":", "：", ",", "，", "、", ";", "；",
-        "—", "–", "=", ">", "\"", "'", "“", "‘", "*", "~"
+        "—", "–", "=", ">", "\"", "'", "“", "‘", "*", "~",
+        "\u{E016}"
     ]
 
     private static let bareLocalPathURLAllowed: CharacterSet = {
@@ -1519,7 +1570,7 @@ extension MarkdownContentView {
 
     private static let bareWebURLStopChars: Set<Character> = [
         "<", ">", "\"", "'", "`",
-        "\u{E010}", "\u{E011}", "\u{E014}", "\u{E015}", "\u{E020}", "\u{E021}",
+        "\u{E010}", "\u{E011}", "\u{E014}", "\u{E015}", "\u{E016}", "\u{E017}", "\u{E020}", "\u{E021}",
         "（", "）", "【", "】", "「", "」", "『", "』", "《", "》",
         "，", "。", "；", "：", "、", "！", "？", "“", "”", "‘", "’"
     ]
@@ -1973,11 +2024,31 @@ extension MarkdownContentView {
         }
         return UIColor(red: 217.0/255.0, green: 119.0/255.0, blue: 6.0/255.0, alpha: 1.0)
     })
+    /// Soft amber highlight background for `==highlight==` and `<mark>` spans (zero magenta)
+    static let darkHighlightBackgroundColor = Color(red: 1.0, green: 0.84, blue: 0.04).opacity(0.24)
+    static let lightHighlightBackgroundColor = Color(red: 1.0, green: 0.84, blue: 0.04).opacity(0.32)
+    static let adaptiveHighlightBackgroundColor = Color(uiColor: UIColor { traits in
+        let alpha: CGFloat = traits.userInterfaceStyle == .dark ? 0.24 : 0.32
+        return UIColor(red: 1.0, green: 0.84, blue: 0.04, alpha: alpha)
+    })
 
-    public static func renderInlineMarkdown(_ text: String, size: CGFloat = 15, weight: Font.Weight = .regular, colorScheme: ColorScheme? = nil) -> AttributedString {
-        let textWithBreaks = replaceHtmlBreaks(in: text)
+    public static func renderInlineMarkdown(
+        _ text: String,
+        size: CGFloat = 15,
+        weight: Font.Weight = .regular,
+        colorScheme: ColorScheme? = nil,
+        enableInlineCopyLinks: Bool = true
+    ) -> AttributedString {
+        let sanitized = InlineCopyActionRegistry.stripSpoofedInternalLinks(in: text)
+        let textWithBreaks = replaceHtmlBreaks(in: sanitized)
         let unwrappedText = unwrapBacktickBold(in: textWithBreaks)
-        return renderInlineMarkdownNormalized(unwrappedText, size: size, weight: weight, colorScheme: colorScheme)
+        return renderInlineMarkdownNormalized(
+            unwrappedText,
+            size: size,
+            weight: weight,
+            colorScheme: colorScheme,
+            enableInlineCopyLinks: enableInlineCopyLinks
+        )
     }
 
     /// Strips `<16-hex>-` prefixes from WeChat chat archive display references in link labels,
@@ -2054,9 +2125,31 @@ extension MarkdownContentView {
         size: CGFloat = 15,
         weight: Font.Weight = .regular,
         colorScheme: ColorScheme? = nil,
-        isStreaming: Bool = false
+        isStreaming: Bool = false,
+        enableInlineCopyLinks: Bool = true,
+        inlineMathCopyFallbacks: [String: String] = [:]
     ) -> AttributedString {
-        let displayCleaned = stripWeChatDisplayPrefixes(in: unwrappedText)
+        let sanitizedInput = InlineCopyActionRegistry.stripSpoofedInternalLinks(in: unwrappedText)
+        let displayCleaned = stripWeChatDisplayPrefixes(in: sanitizedInput)
+        func resolveMathPlaceholders(_ raw: String) -> String {
+            guard !inlineMathCopyFallbacks.isEmpty, raw.contains("\u{E020}") else { return raw }
+            var resolved = raw
+            for (token, fallback) in inlineMathCopyFallbacks {
+                if resolved.contains(token) {
+                    resolved = resolved.replacingOccurrences(of: token, with: fallback)
+                }
+            }
+            return resolved
+        }
+        let cacheText: String = {
+            guard !inlineMathCopyFallbacks.isEmpty, displayCleaned.contains("\u{E020}") else {
+                return displayCleaned
+            }
+            let suffix = inlineMathCopyFallbacks.keys.sorted()
+                .map { "\($0)=\(inlineMathCopyFallbacks[$0] ?? "")" }
+                .joined(separator: "\u{001E}")
+            return displayCleaned + "\u{001F}" + suffix
+        }()
         let schemeTag: Int = {
             switch colorScheme {
             case .light: return 1
@@ -2066,12 +2159,14 @@ extension MarkdownContentView {
             }
         }()
         let cacheKey = InlineMarkdownCache.Key(
-            text: displayCleaned,
+            text: cacheText,
             sizeCenti: Int(size * 100),
             weight: weight,
-            schemeTag: schemeTag
+            schemeTag: schemeTag,
+            enableInlineCopyLinks: enableInlineCopyLinks
         )
-        if let cached = InlineMarkdownCache.shared.get(cacheKey, isStreaming: isStreaming) {
+        if let cached = InlineMarkdownCache.shared.get(cacheKey, isStreaming: isStreaming),
+           (!enableInlineCopyLinks || InlineCopyActionRegistry.shared.allInternalCopyLinksAlive(in: cached)) {
             return cached
         }
         
@@ -2080,7 +2175,10 @@ extension MarkdownContentView {
         var options = AttributedString.MarkdownParsingOptions()
         options.interpretedSyntax = .inlineOnlyPreservingWhitespace
         guard var attr = try? AttributedString(markdown: preprocessedText, options: options) else {
-            let fallback = AttributedString(displayCleaned)
+            let strippedFallback = displayCleaned
+                .replacingOccurrences(of: Self.highlightStartMarkerString, with: "")
+                .replacingOccurrences(of: Self.highlightEndMarkerString, with: "")
+            let fallback = AttributedString(strippedFallback)
             InlineMarkdownCache.shared.set(cacheKey, value: fallback, isStreaming: isStreaming)
             return fallback
         }
@@ -2090,7 +2188,17 @@ extension MarkdownContentView {
                 attr.removeSubrange(range)
             }
         }
-        
+
+        // Belt-and-suspenders defense: strip any externally crafted mgy-inline-copy:// link
+        // that could survive Markdown parsing (e.g. via HTML numeric character references).
+        let spoofedLinkRanges = attr.runs.compactMap { run -> Range<AttributedString.Index>? in
+            guard let link = run.link, InlineCopyActionRegistry.isInternalCopyURL(link) else { return nil }
+            return run.range
+        }
+        for range in spoofedLinkRanges {
+            attr[range].link = nil
+        }
+
         let codeFgColor: Color = {
             switch colorScheme {
             case .dark: return Self.darkInlineCodeColor
@@ -2099,23 +2207,127 @@ extension MarkdownContentView {
             @unknown default: return Self.adaptiveInlineCodeColor
             }
         }()
+
+        let highlightBgColor: Color = {
+            switch colorScheme {
+            case .dark: return Self.darkHighlightBackgroundColor
+            case .light: return Self.lightHighlightBackgroundColor
+            case nil: return Self.adaptiveHighlightBackgroundColor
+            @unknown default: return Self.adaptiveHighlightBackgroundColor
+            }
+        }()
+
+        // Upgrade `==highlight==` and `<mark>` sentinel ranges to soft amber highlights with tap-to-copy.
+        if displayCleaned.contains(Self.highlightStartMarker) || displayCleaned.contains(Self.highlightEndMarker) {
+            while let startRange = attr.range(of: Self.highlightStartMarkerString) {
+                let tailSlice = attr[startRange.upperBound..<attr.endIndex]
+                guard let endRange = tailSlice.range(of: Self.highlightEndMarkerString) else {
+                    attr.removeSubrange(startRange)
+                    continue
+                }
+                let innerRange = startRange.upperBound..<endRange.lowerBound
+                if attr[innerRange].range(of: Self.highlightStartMarkerString) != nil {
+                    attr.removeSubrange(startRange)
+                    continue
+                }
+                let plainHighlightText = resolveMathPlaceholders(String(attr[innerRange].characters))
+                if !plainHighlightText.isEmpty {
+                    let copyURL = enableInlineCopyLinks
+                        ? InlineCopyActionRegistry.shared.register(text: plainHighlightText, kind: .highlight, isStreaming: isStreaming)
+                        : nil
+                    let subRuns: [(range: Range<AttributedString.Index>, hasLink: Bool, isCode: Bool, isBold: Bool, isItalic: Bool)] = attr[innerRange].runs.map { run in
+                        (
+                            range: run.range,
+                            hasLink: run.link != nil,
+                            isCode: run.inlinePresentationIntent?.contains(.code) == true,
+                            isBold: (run.inlinePresentationIntent?.contains(.stronglyEmphasized) == true) || weight == .bold,
+                            isItalic: run.inlinePresentationIntent?.contains(.emphasized) == true
+                        )
+                    }
+                    for sub in subRuns {
+                        if !sub.isCode {
+                            attr[sub.range].backgroundColor = highlightBgColor
+                        }
+                        if !sub.hasLink && !sub.isCode {
+                            let highlightWeight: Font.Weight = sub.isBold ? .bold : (weight == .regular ? .medium : weight)
+                            var highlightFont = Font.system(size: size, weight: highlightWeight)
+                            if sub.isItalic {
+                                highlightFont = highlightFont.italic()
+                            }
+                            attr[sub.range].font = highlightFont
+                            attr[sub.range].foregroundColor = Color.primary
+                            if let copyURL {
+                                attr[sub.range].link = copyURL
+                            }
+                        }
+                    }
+                }
+                if let freshStart = attr.range(of: Self.highlightStartMarkerString) {
+                    if let freshEnd = attr[freshStart.upperBound..<attr.endIndex].range(of: Self.highlightEndMarkerString) {
+                        attr.removeSubrange(freshEnd)
+                    }
+                    if let startToRemove = attr.range(of: Self.highlightStartMarkerString) {
+                        attr.removeSubrange(startToRemove)
+                    }
+                }
+            }
+            while let strayEnd = attr.range(of: Self.highlightEndMarkerString) {
+                attr.removeSubrange(strayEnd)
+            }
+        }
         
-        for run in attr.runs {
-            let isBold = (run.inlinePresentationIntent?.contains(.stronglyEmphasized) == true) || weight == .bold
+        let styledRuns: [(range: Range<AttributedString.Index>, link: URL?, intent: InlinePresentationIntent?)] = attr.runs.map { run in
+            (range: run.range, link: run.link, intent: run.inlinePresentationIntent)
+        }
+        var activeExternalURL: URL? = nil
+        var activeExternalLabel = ""
+        func flushExternalLinkLabel() {
+            if enableInlineCopyLinks, !isStreaming, let url = activeExternalURL {
+                InlineCopyActionRegistry.shared.registerExternalLinkTitle(
+                    resolveMathPlaceholders(activeExternalLabel),
+                    for: Self.canonicalWebURL(url)
+                )
+            }
+            activeExternalURL = nil
+            activeExternalLabel = ""
+        }
+        for run in styledRuns {
+            let isBold = (run.intent?.contains(.stronglyEmphasized) == true) || weight == .bold
             let runWeight: Font.Weight = isBold ? .bold : .medium
             
-            if run.link != nil {
+            if let link = run.link, !InlineCopyActionRegistry.isInternalCopyURL(link) {
                 attr[run.range].font = .system(size: size * 0.9, weight: runWeight, design: .monospaced)
                 attr[run.range].foregroundColor = Color.blue
-                let linkStr = (run.link?.absoluteString ?? "").lowercased()
+                let linkStr = link.absoluteString.lowercased()
                 if linkStr.contains("implementation_plan") || linkStr.contains("walkthrough") {
                     attr[run.range].backgroundColor = Color.blue.opacity(0.12)
                 }
-            } else if let intent = run.inlinePresentationIntent, intent.contains(.code) {
-                attr[run.range].foregroundColor = codeFgColor
-                attr[run.range].font = .system(size: size * 0.88, weight: runWeight, design: .monospaced)
+                if Self.isExternalWebURL(link) {
+                    if let current = activeExternalURL, current == link {
+                        activeExternalLabel += String(attr[run.range].characters)
+                    } else {
+                        flushExternalLinkLabel()
+                        activeExternalURL = link
+                        activeExternalLabel = String(attr[run.range].characters)
+                    }
+                } else {
+                    flushExternalLinkLabel()
+                }
+            } else {
+                flushExternalLinkLabel()
+                if run.link == nil, let intent = run.intent, intent.contains(.code) {
+                    attr[run.range].foregroundColor = codeFgColor
+                    attr[run.range].font = .system(size: size * 0.88, weight: runWeight, design: .monospaced)
+                    if enableInlineCopyLinks {
+                        let rawCode = String(attr[run.range].characters)
+                        if let copyURL = InlineCopyActionRegistry.shared.register(text: rawCode, kind: .code, isStreaming: isStreaming) {
+                            attr[run.range].link = copyURL
+                        }
+                    }
+                }
             }
         }
+        flushExternalLinkLabel()
         InlineMarkdownCache.shared.set(cacheKey, value: attr, isStreaming: isStreaming)
         return attr
     }

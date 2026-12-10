@@ -1031,6 +1031,117 @@ func SearchConversationsFTS5ForDB(ctx context.Context, dbPath, query string, lim
 	return results, nil
 }
 
+func searchConversationsFTS5ViaPython(ctx context.Context, dbPath, query string, limit int) ([]ConversationSearchResult, error) {
+	pyBin, err := findPythonExecutable()
+	if err != nil {
+		slog.Warn("[LocalStore] python3 unavailable for FTS5 query", "err", err)
+		return nil, err
+	}
+
+	pyScript := `
+import os, sqlite3, json, sys, time
+
+db_path = sys.argv[1]
+query = sys.argv[2]
+limit = int(sys.argv[3])
+
+def open_db(path):
+    last_err = None
+    for attempt in range(3):
+        for uri_flag, conn_str in [(True, f'file:{path}?mode=ro'), (False, path)]:
+            conn = None
+            try:
+                conn = sqlite3.connect(conn_str, uri=uri_flag, timeout=3.0)
+                try:
+                    conn.execute('PRAGMA busy_timeout = 2500')
+                    if not uri_flag:
+                        conn.execute('PRAGMA query_only = ON')
+                except Exception:
+                    pass
+                test_cur = conn.cursor()
+                test_cur.execute('SELECT 1 FROM sqlite_master LIMIT 1')
+                test_cur.close()
+                return conn
+            except Exception as e:
+                last_err = e
+                if conn:
+                    try:
+                        conn.close()
+                    except Exception:
+                        pass
+        time.sleep(0.1)
+    raise last_err or sqlite3.OperationalError(f'unable to open database file: {path}')
+
+conn = open_db(db_path)
+cur = conn.cursor()
+sql = '''
+SELECT f.conversation_id, COALESCE(NULLIF(c.title, ''), f.title), COALESCE(NULLIF(f.project, ''), f.workspace),
+       COALESCE(snippet(conversations_fts, 13, '<b>', '</b>', '...', 12), ''),
+       f.chunk_first_step, c.last_modified_time
+FROM conversations_fts f
+LEFT JOIN conversation_summaries c ON f.conversation_id = c.conversation_id
+WHERE conversations_fts MATCH ?
+ORDER BY rank
+LIMIT ?
+'''
+try:
+    cur.execute(sql, (query, limit))
+except sqlite3.OperationalError:
+    safe_query = '"' + query.replace('"', '""') + '"'
+    cur.execute(sql, (safe_query, limit))
+rows = cur.fetchall()
+results = []
+for r in rows:
+    cid, title, ws, snip, step_idx, mod_time = r
+    snip = snip or ''
+    clean_snip = snip.replace('<b>', '').replace('</b>', '')
+    ranges = []
+    curr = snip
+    offset = 0
+    while '<b>' in curr:
+        b_start = curr.find('<b>')
+        b_end = curr.find('</b>', b_start)
+        if b_end == -1: break
+        start_idx = len(curr[:b_start].replace('<b>', '').replace('</b>', '')) + offset
+        match_len = len(curr[b_start+3:b_end])
+        ranges.append({'start': start_idx, 'end': start_idx + match_len})
+        offset += len(curr[:b_end+4].replace('<b>', '').replace('</b>', ''))
+        curr = curr[b_end+4:]
+
+    results.append({
+        'cascadeId': cid,
+        'title': title or '未命名会话',
+        'workspaceName': ws or '',
+        'lastModifiedTime': str(mod_time) if mod_time else '',
+        'snippet': clean_snip,
+        'snippetMatchRanges': ranges,
+        'matchSource': 'conversation_fts',
+        'matchedStepIndex': step_idx or 0
+    })
+sys.stdout.buffer.write(json.dumps({'results': results}, ensure_ascii=False).encode('utf-8'))
+`
+
+	execCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+
+	cmd := procutil.HideWindow(exec.CommandContext(execCtx, pyBin, "-c", pyScript, dbPath, query, fmt.Sprintf("%d", limit)))
+	cmd.Env = append(os.Environ(), "PYTHONIOENCODING=utf-8")
+	var outBuf, errBuf bytes.Buffer
+	cmd.Stdout = &outBuf
+	cmd.Stderr = &errBuf
+
+	if err := cmd.Run(); err != nil {
+		slog.Warn("[LocalStore] FTS5 query failed", "err", err, "stderr", errBuf.String())
+		return nil, fmt.Errorf("fts5 execution error: %v (%s)", err, errBuf.String())
+	}
+
+	var searchResp ConversationSearchResponse
+	if err := json.Unmarshal(outBuf.Bytes(), &searchResp); err != nil {
+		return nil, fmt.Errorf("failed to decode search json: %w", err)
+	}
+	return searchResp.Results, nil
+}
+
 // FetchLocalConversationSummaries retrieves conversation summaries directly from conversation_summaries.db.
 // It returns a map compatible with LanguageServer's GetAllCascadeTrajectories response.
 func FetchLocalConversationSummaries(ctx context.Context) (map[string]map[string]interface{}, error) {
@@ -1472,25 +1583,34 @@ func EnrichSummariesHierarchyForDB(ctx context.Context, dbPath string, summaries
 		flightKey = dbPath
 	}
 	onlyRunningRecheck := len(missingIDs) == 0
-	found, err := hierarchyFlights.do(flightKey, func() (map[string]hierarchyMeta, error) {
-		if onlyRunningRecheck && curStamp != "" {
+	_, err := hierarchyFlights.do(flightKey, func() (map[string]hierarchyMeta, error) {
+		if curStamp != "" {
 			hierarchyMu.RLock()
-			alreadyScanned := false
+			alreadySatisfied := false
 			if hierarchyDBStamp != "" {
 				if prevVal, ok := hierarchyDBStampByPath[dbPath]; ok {
-					alreadyScanned = curStampVal == prevVal
+					alreadySatisfied = curStampVal == prevVal
 				} else if curStamp == hierarchyDBStamp {
-					alreadyScanned = true
+					alreadySatisfied = true
+				}
+			}
+			if alreadySatisfied && !onlyRunningRecheck {
+				for _, id := range missingIDs {
+					if _, ok := hierarchyCache[id]; !ok {
+						alreadySatisfied = false
+						break
+					}
 				}
 			}
 			hierarchyMu.RUnlock()
-			if alreadyScanned {
+			if alreadySatisfied {
 				return nil, nil
 			}
 		}
 
+		var res map[string]hierarchyMeta
 		if pureRows, pureErr := readConversationSummariesPureGo(dbPath); pureErr == nil {
-			res := make(map[string]hierarchyMeta, len(pureRows))
+			res = make(map[string]hierarchyMeta, len(pureRows))
 			for _, r := range pureRows {
 				res[r.ConversationID] = hierarchyMeta{
 					parentID: r.ParentConversationID,
@@ -1500,12 +1620,9 @@ func EnrichSummariesHierarchyForDB(ctx context.Context, dbPath string, summaries
 					registerSubagentLink(r.ParentConversationID, r.ConversationID)
 				}
 			}
-			return res, nil
-		}
-
-		// Detached context so one cancelled waiter never aborts a shared singleflight DB scan.
-		if rows, cliErr := fetchHierarchyViaSQLiteCLI(context.Background(), dbPath); cliErr == nil {
-			res := make(map[string]hierarchyMeta, len(rows))
+		} else if rows, cliErr := fetchHierarchyViaSQLiteCLI(context.Background(), dbPath); cliErr == nil {
+			// Detached context so one cancelled waiter never aborts a shared singleflight DB scan.
+			res = make(map[string]hierarchyMeta, len(rows))
 			for _, r := range rows {
 				res[r.ConversationID] = hierarchyMeta{
 					parentID: r.ParentConversationID,
@@ -1515,35 +1632,31 @@ func EnrichSummariesHierarchyForDB(ctx context.Context, dbPath string, summaries
 					registerSubagentLink(r.ParentConversationID, r.ConversationID)
 				}
 			}
-			return res, nil
-		}
-
-		// Final fallback if sqlite3 CLI is unavailable.
-		localSummaries, localErr := FetchLocalConversationSummariesForDB(context.Background(), dbPath)
-		if localErr != nil {
-			return nil, localErr
-		}
-		res := make(map[string]hierarchyMeta, len(localSummaries))
-		for cid, loc := range localSummaries {
-			pid, _ := loc["parentConversationId"].(string)
-			depth, _ := loc["nestingDepth"].(int)
-			res[cid] = hierarchyMeta{parentID: pid, depth: depth}
-			if pid != "" {
-				registerSubagentLink(pid, cid)
+		} else {
+			// Final fallback if sqlite3 CLI is unavailable.
+			localSummaries, localErr := FetchLocalConversationSummariesForDB(context.Background(), dbPath)
+			if localErr != nil {
+				return nil, localErr
+			}
+			res = make(map[string]hierarchyMeta, len(localSummaries))
+			for cid, loc := range localSummaries {
+				pid, _ := loc["parentConversationId"].(string)
+				depth, _ := loc["nestingDepth"].(int)
+				res[cid] = hierarchyMeta{parentID: pid, depth: depth}
+				if pid != "" {
+					registerSubagentLink(pid, cid)
+				}
 			}
 		}
-		return res, nil
-	})
-	if err != nil {
-		return
-	}
 
-	hierarchyMu.Lock()
-	if found != nil {
-		if len(hierarchyCache)+len(found) >= maxHierarchyCacheEntries {
+		// Commit scanned rows and DB+WAL stamp inside the singleflight leader BEFORE
+		// releasing the flight key, so waiters and late-arriving callers immediately see
+		// the updated cache/stamp instead of triggering a duplicate scan in the gap.
+		hierarchyMu.Lock()
+		if len(hierarchyCache)+len(res) >= maxHierarchyCacheEntries {
 			pruneHierarchyCacheLocked()
 		}
-		for cid, meta := range found {
+		for cid, meta := range res {
 			if len(hierarchyCache) >= maxHierarchyCacheEntries {
 				if _, exists := hierarchyCache[cid]; !exists {
 					pruneHierarchyCacheLocked()
@@ -1562,7 +1675,14 @@ func EnrichSummariesHierarchyForDB(ctx context.Context, dbPath string, summaries
 			hierarchyDBStamp = curStamp
 			hierarchyDBStampVal = curStampVal
 		}
+		hierarchyMu.Unlock()
+		return res, nil
+	})
+	if err != nil {
+		return
 	}
+
+	hierarchyMu.Lock()
 	applyFromCache := func(ids []string) {
 		for _, id := range ids {
 			if _, exists := hierarchyCache[id]; !exists {
@@ -1666,7 +1786,7 @@ func fetchSummariesViaPureGo(dbPath string) (map[string]map[string]interface{}, 
 		if title == "" {
 			title = "未命名会话"
 		}
-		res[r.ConversationID] = map[string]interface{}{
+		entry := map[string]interface{}{
 			"cascadeId":            r.ConversationID,
 			"status":               normalizeLocalSummaryStatus(r.Status),
 			"lastModifiedTime":     r.LastModifiedTime,
@@ -1683,6 +1803,10 @@ func fetchSummariesViaPureGo(dbPath string) (map[string]map[string]interface{}, 
 				},
 			},
 		}
+		if r.LastUserInputTime != "" {
+			entry["lastUserInputTime"] = r.LastUserInputTime
+		}
+		res[r.ConversationID] = entry
 	}
 	return res, nil
 }
@@ -1699,23 +1823,31 @@ func fetchSummariesViaSQLiteCLI(ctx context.Context, dbPath string) (map[string]
 	execCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 
-	const sqlQuery = `SELECT conversation_id, COALESCE(title, '') AS title, COALESCE(preview, '') AS preview, COALESCE(step_count, 0) AS step_count, COALESCE(CAST(last_modified_time AS TEXT), '') AS last_modified_time, COALESCE(workspace_uris, '') AS workspace_uris, COALESCE(status, '') AS status, COALESCE(parent_conversation_id, '') AS parent_conversation_id, COALESCE(nesting_depth, 0) AS nesting_depth FROM conversation_summaries ORDER BY last_modified_time DESC`
-	args := make([]string, 0, 6)
-	if roFlag {
-		args = append(args, "-readonly")
+	const modernSQLQuery = `SELECT conversation_id, COALESCE(title, '') AS title, COALESCE(preview, '') AS preview, COALESCE(step_count, 0) AS step_count, COALESCE(CAST(last_modified_time AS TEXT), '') AS last_modified_time, COALESCE(CAST(last_user_input_time AS TEXT), '') AS last_user_input_time, COALESCE(workspace_uris, '') AS workspace_uris, COALESCE(status, '') AS status, COALESCE(parent_conversation_id, '') AS parent_conversation_id, COALESCE(nesting_depth, 0) AS nesting_depth FROM conversation_summaries ORDER BY last_modified_time DESC`
+	const legacySQLQuery = `SELECT conversation_id, COALESCE(title, '') AS title, COALESCE(preview, '') AS preview, COALESCE(step_count, 0) AS step_count, COALESCE(CAST(last_modified_time AS TEXT), '') AS last_modified_time, COALESCE(workspace_uris, '') AS workspace_uris, COALESCE(status, '') AS status, COALESCE(parent_conversation_id, '') AS parent_conversation_id, COALESCE(nesting_depth, 0) AS nesting_depth FROM conversation_summaries ORDER BY last_modified_time DESC`
+	runSQL := func(q string) ([]byte, string, error) {
+		args := make([]string, 0, 6)
+		if roFlag {
+			args = append(args, "-readonly")
+		}
+		args = append(args, "-cmd", ".timeout 2500", "-json", safeDB, q)
+		cmd := procutil.HideWindow(exec.CommandContext(execCtx, bin, args...))
+		var outBuf, errBuf bytes.Buffer
+		cmd.Stdout = &outBuf
+		cmd.Stderr = &errBuf
+		err := cmd.Run()
+		return outBuf.Bytes(), errBuf.String(), err
 	}
-	args = append(args, "-cmd", ".timeout 2500", "-json", safeDB, sqlQuery)
-
-	cmd := procutil.HideWindow(exec.CommandContext(execCtx, bin, args...))
-	var outBuf, errBuf bytes.Buffer
-	cmd.Stdout = &outBuf
-	cmd.Stderr = &errBuf
-	if err := cmd.Run(); err != nil {
-		return nil, fmt.Errorf("sqlite3 summaries query error: %w (%s)", err, errBuf.String())
+	rawOut, errText, err := runSQL(modernSQLQuery)
+	if err != nil && strings.Contains(strings.ToLower(errText), "last_user_input_time") {
+		rawOut, errText, err = runSQL(legacySQLQuery)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("sqlite3 summaries query error: %w (%s)", err, errText)
 	}
 
 	res := make(map[string]map[string]interface{})
-	trimmed := bytes.TrimSpace(outBuf.Bytes())
+	trimmed := bytes.TrimSpace(rawOut)
 	if len(trimmed) == 0 {
 		return res, nil
 	}
@@ -1726,6 +1858,7 @@ func fetchSummariesViaSQLiteCLI(ctx context.Context, dbPath string) (map[string]
 		Preview              string `json:"preview"`
 		StepCount            int    `json:"step_count"`
 		LastModifiedTime     string `json:"last_modified_time"`
+		LastUserInputTime    string `json:"last_user_input_time"`
 		WorkspaceURIs        string `json:"workspace_uris"`
 		Status               string `json:"status"`
 		ParentConversationID string `json:"parent_conversation_id"`
@@ -1742,7 +1875,7 @@ func fetchSummariesViaSQLiteCLI(ctx context.Context, dbPath string) (map[string]
 		if title == "" {
 			title = "未命名会话"
 		}
-		res[r.ConversationID] = map[string]interface{}{
+		entry := map[string]interface{}{
 			"cascadeId":            r.ConversationID,
 			"status":               normalizeLocalSummaryStatus(r.Status),
 			"lastModifiedTime":     r.LastModifiedTime,
@@ -1759,6 +1892,10 @@ func fetchSummariesViaSQLiteCLI(ctx context.Context, dbPath string) (map[string]
 				},
 			},
 		}
+		if r.LastUserInputTime != "" {
+			entry["lastUserInputTime"] = r.LastUserInputTime
+		}
+		res[r.ConversationID] = entry
 	}
 	return res, nil
 }

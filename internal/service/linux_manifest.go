@@ -2,6 +2,7 @@ package service
 
 import (
 	"fmt"
+	"path"
 	"path/filepath"
 	"strings"
 )
@@ -14,6 +15,17 @@ func LinuxUnitPath(homeDir string) string {
 func quoteSystemdArg(s string) string {
 	// Escape backslashes, double quotes, and systemd specifiers (%) safely.
 	r := strings.NewReplacer(`\`, `\\`, `"`, `\"`, `%`, `%%`)
+	escaped := r.Replace(s)
+	if escaped == "" || strings.ContainsAny(escaped, " \t'\"\\$") {
+		return `"` + escaped + `"`
+	}
+	return escaped
+}
+
+func quoteSystemdExecArg(s string) string {
+	// ExecStart= performs $VAR / ${VAR} environment expansion even inside double quotes;
+	// double '$' -> '$$' so literal dollar signs in paths or arguments are preserved.
+	r := strings.NewReplacer(`\`, `\\`, `"`, `\"`, `%`, `%%`, `$`, `$$`)
 	escaped := r.Replace(s)
 	if escaped == "" || strings.ContainsAny(escaped, " \t'\"\\$") {
 		return `"` + escaped + `"`
@@ -40,14 +52,15 @@ func RenderLinuxUnit(cfg InstallConfig, homeDir string) (string, error) {
 	}
 
 	tokens := make([]string, 0, 1+len(args))
-	tokens = append(tokens, quoteSystemdArg(norm.BinaryPath))
+	tokens = append(tokens, quoteSystemdExecArg(norm.BinaryPath))
 	for _, a := range args {
-		tokens = append(tokens, quoteSystemdArg(a))
+		tokens = append(tokens, quoteSystemdExecArg(a))
 	}
 
 	pathParts := []string{"/usr/local/bin", "/usr/bin", "/bin"}
-	if strings.TrimSpace(homeDir) != "" {
-		pathParts = append([]string{filepath.Join(homeDir, ".local", "bin")}, pathParts...)
+	if trimmedHome := strings.TrimSpace(homeDir); trimmedHome != "" {
+		posixHome := strings.ReplaceAll(trimmedHome, `\`, "/")
+		pathParts = append([]string{path.Join(posixHome, ".local", "bin")}, pathParts...)
 	}
 
 	unit := fmt.Sprintf(`[Unit]

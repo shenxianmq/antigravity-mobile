@@ -591,11 +591,15 @@ func (idx *allTrajectoriesParsed) computeListSignature() (uint64, bool) {
 }
 
 type allTrajectoriesFlight struct {
-	done    chan struct{}
-	entries map[string]json.RawMessage
-	body    []byte
-	parsed  *allTrajectoriesParsed
-	err     error
+	done      chan struct{}
+	port      int
+	token     string
+	resultGen uint64
+	cached    bool
+	entries   map[string]json.RawMessage
+	body      []byte
+	parsed    *allTrajectoriesParsed
+	err       error
 }
 
 // allTrajectoriesSnapshot caches the raw (already gunzipped) GetAllCascadeTrajectories
@@ -694,7 +698,7 @@ func (p *Proxy) fetchAllTrajectoriesMaxAgeOpts(ctx context.Context, port int, to
 			s.mu.Unlock()
 			marshaled := marshalTrajectorySummariesMap(entriesCopy, sorted)
 			s.mu.Lock()
-			if s.gen == genAtRead && s.body == nil && s.entries != nil {
+			if s.gen == genAtRead && s.port == port && s.token == token && s.body == nil && s.entries != nil {
 				s.body = marshaled
 			}
 			s.mu.Unlock()
@@ -736,9 +740,14 @@ func (p *Proxy) fetchAllTrajectoriesMaxAgeOpts(ctx context.Context, port int, to
 				}
 			}
 			s.mu.Lock()
+			var resultGen uint64
+			var resultCached bool
 			if err == nil {
 				if s.gen == gen {
 					s.port, s.token, s.entries, s.body, s.parsed, s.fetchedAt = port, token, entries, body, parsed, time.Now()
+					s.gen++
+					resultGen = s.gen
+					resultCached = true
 				} else if (s.body != nil || s.entries != nil) && s.port == port && s.token == token {
 					if s.entries == nil && s.body != nil {
 						s.entries, s.parsed = parseAllTrajectoriesWithEntries(s.body)
@@ -746,6 +755,8 @@ func (p *Proxy) fetchAllTrajectoriesMaxAgeOpts(ctx context.Context, port int, to
 					entries = s.entries
 					body = s.body
 					parsed = s.parsed
+					resultGen = s.gen
+					resultCached = true
 				} else if s.entries == nil && s.body == nil && s.invalGen == invalGen && entries != nil {
 					// No explicit invalidateAllTrajectories happened during flight; only reactive
 					// summary deltas bumped s.gen while the cache was empty. Merge the latest hub
@@ -764,6 +775,9 @@ func (p *Proxy) fetchAllTrajectoriesMaxAgeOpts(ctx context.Context, port int, to
 					s.mu.Lock()
 					if s.entries == nil && s.body == nil && s.invalGen == invalGen {
 						s.port, s.token, s.entries, s.body, s.parsed, s.fetchedAt = port, token, entries, body, parsed, time.Now()
+						s.gen++
+						resultGen = s.gen
+						resultCached = true
 					} else if (s.body != nil || s.entries != nil) && s.port == port && s.token == token {
 						if s.entries == nil && s.body != nil {
 							s.entries, s.parsed = parseAllTrajectoriesWithEntries(s.body)
@@ -771,10 +785,13 @@ func (p *Proxy) fetchAllTrajectoriesMaxAgeOpts(ctx context.Context, port int, to
 						entries = s.entries
 						body = s.body
 						parsed = s.parsed
+						resultGen = s.gen
+						resultCached = true
 					}
 				}
 			}
 			f.entries, f.body, f.parsed, f.err = entries, body, parsed, err
+			f.port, f.token, f.resultGen, f.cached = port, token, resultGen, resultCached
 			s.flight = nil
 			completed = true
 			s.mu.Unlock()
@@ -816,7 +833,7 @@ func (p *Proxy) fetchAllTrajectoriesMaxAgeOpts(ctx context.Context, port int, to
 			s.mu.Unlock()
 			marshaled := marshalTrajectorySummariesMap(entriesCopy, sorted)
 			s.mu.Lock()
-			if s.gen == genAtRead && s.body == nil && s.entries != nil {
+			if f.cached && s.gen == genAtRead && s.gen == f.resultGen && s.port == port && s.token == token && f.port == port && f.token == token && s.body == nil && s.entries != nil {
 				s.body = marshaled
 			}
 			s.mu.Unlock()

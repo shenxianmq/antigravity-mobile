@@ -2,12 +2,15 @@ package inspector
 
 import (
 	"errors"
+	"log/slog"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
+
+	"antigravity-mobile/internal/config"
 )
 
 // Machine-readable reason codes returned when desktop upstream launching is unavailable or rejected.
@@ -16,6 +19,7 @@ const (
 	LaunchReasonNonInteractiveSession = "non_interactive_session"
 	LaunchReasonGUISessionUnavailable = "gui_session_unavailable"
 	LaunchReasonUnsupportedOS         = "unsupported_os"
+	LaunchReasonProfileIsolated       = "profile_remote_launch_disabled"
 )
 
 // Sentinel errors returned by LaunchDesktopApp so HTTP handlers can map them to structured codes.
@@ -24,6 +28,7 @@ var (
 	ErrDesktopNonInteractiveSession = errors.New("gateway is running in a non-interactive session (Windows Session 0)")
 	ErrDesktopGUISessionUnavailable = errors.New("no active graphical desktop session available")
 	ErrDesktopUnsupportedOS         = errors.New("desktop launch is not supported on this OS")
+	ErrDesktopProfileIsolated       = errors.New("remote desktop launch is disabled in isolated profile mode")
 )
 
 // DesktopLaunchCapability reports whether this host can launch the local Antigravity Desktop app
@@ -180,13 +185,59 @@ func appendDesktopProxyEnv(env []string, opts DesktopLaunchOptions) []string {
 	return env
 }
 
-// ProbeDesktopLaunchCapability probes whether the current host and session can launch Antigravity Desktop.
+// ProbeDesktopLaunchCapability probes whether the current host and session can launch Antigravity Desktop
+// (using the short-lived strict launcher cache when applicable).
 func ProbeDesktopLaunchCapability() DesktopLaunchCapability {
-	return probeDesktopLaunchCapabilityOS()
+	return probeDesktopLaunchCapability(false)
+}
+
+// ProbeDesktopLaunchCapabilityFresh probes whether the current host and session can launch
+// Antigravity Desktop without reading the strict launcher cache.
+func ProbeDesktopLaunchCapabilityFresh() DesktopLaunchCapability {
+	return probeDesktopLaunchCapability(true)
+}
+
+func probeDesktopLaunchCapability(fresh bool) DesktopLaunchCapability {
+	if config.StrictAntigravityDataDirEnabled() {
+		var res ProfileLauncherResolution
+		if fresh {
+			res = ResolveStrictDesktopLaunchTarget()
+		} else {
+			res = CachedStrictDesktopLaunchTarget()
+		}
+		if res.Path == "" {
+			return DesktopLaunchCapability{
+				CanLaunch: false,
+				Reason:    LaunchReasonProfileIsolated,
+			}
+		}
+		return probeDesktopLaunchCapabilityOS(res.Path)
+	}
+	return probeDesktopLaunchCapabilityOS("")
 }
 
 // LaunchDesktopApp launches the local Antigravity Desktop application (or Linux systemd service)
 // using strictly host-resolved whitelisted paths.
 func LaunchDesktopApp(opts DesktopLaunchOptions) error {
-	return launchDesktopAppOS(opts)
+	if config.StrictAntigravityDataDirEnabled() {
+		res := ResolveStrictDesktopLaunchTarget()
+		if res.Path == "" {
+			logStrictLaunchRefusal(res)
+			return ErrDesktopProfileIsolated
+		}
+		return launchDesktopAppOS(opts, res.Path)
+	}
+	return launchDesktopAppOS(opts, "")
+}
+
+func logStrictLaunchRefusal(res ProfileLauncherResolution) {
+	source := "auto-discovery"
+	if res.Explicit {
+		source = "MGY_DESKTOP_APP_PATH"
+	}
+	attrs := []any{"profile", config.ActiveProfile(), "source", source, "problem", res.Problem}
+	if len(res.Candidates) > 0 {
+		attrs = append(attrs, "candidates", strings.Join(res.Candidates, ", "))
+	}
+	slog.Warn("[Launch] strict profile mode refused desktop launch target", attrs...)
 }

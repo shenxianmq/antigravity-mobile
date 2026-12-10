@@ -1,4 +1,6 @@
+import Foundation
 import SwiftUI
+import UIKit
 import PhotosUI
 import AVFoundation
 
@@ -392,7 +394,40 @@ extension ChatView {
         }
     }
     
+    func openExternalWebURLDirectly(_ url: URL) {
+        let webURL = MarkdownContentView.canonicalWebURL(url)
+        if GitHubPRLinkExtractor.parse(url: webURL) != nil {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            selectedGitHubPRItem = IdentifiableURL(url: webURL)
+            return
+        }
+        // Local/LAN/private/loopback/Tailscale addresses (e.g. http://10.0.0.152) link out directly
+        // to the device's default browser so they aren't trapped in out-of-process SFSafariViewController.
+        if MarkdownContentView.isLocalNetworkWebURL(webURL) {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            UIApplication.shared.open(webURL, options: [:]) { opened in
+                if !opened {
+                    Task { @MainActor in
+                        viewModel.openInAppBrowser(url: webURL)
+                    }
+                }
+            }
+            return
+        }
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        viewModel.openInAppBrowser(url: webURL)
+    }
+
     func handleURLTap(_ url: URL) -> OpenURLAction.Result {
+        // -1. Internal inline code / highlight tap-to-copy links (nonce-verified)
+        if let copyEntry = InlineCopyActionRegistry.shared.resolve(url) {
+            performInlineCopy(copyEntry)
+            return .handled
+        }
+        if InlineCopyActionRegistry.isInternalCopyURL(url) {
+            return .handled
+        }
+
         let clean = url.absoluteString.trimmingCharacters(in: .whitespacesAndNewlines)
         let unescaped = clean.removingPercentEncoding ?? clean
         let lower = unescaped.lowercased()
@@ -425,9 +460,30 @@ extension ChatView {
                     showSwarmSheet = true
                     return .handled
                 }
-                var target = gwURL.appendingPathComponent("gateway/sidecar-ui/\(sidecarId)")
-                if !relPath.isEmpty {
-                    target = target.appendingPathComponent(relPath)
+                let isValidSidecarId = sidecarId != "."
+                    && sidecarId != ".."
+                    && sidecarId.allSatisfy { ch in
+                        ch.isASCII && (ch.isLetter || ch.isNumber || ch == "." || ch == "_" || ch == "-")
+                    }
+                guard isValidSidecarId else {
+                    return .handled
+                }
+                let relSegments = relPath.isEmpty ? [] : relPath.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+                let hasUnsafeSegment = relSegments.contains { seg in
+                    seg.isEmpty || seg == "." || seg == ".." || seg.contains("\\") || seg.contains("\0")
+                }
+                guard !hasUnsafeSegment else {
+                    return .handled
+                }
+                let baseTarget = gwURL.appendingPathComponent("gateway/sidecar-ui/\(sidecarId)")
+                var target = baseTarget
+                for seg in relSegments {
+                    target = target.appendingPathComponent(seg)
+                }
+                let baseStdPath = baseTarget.standardized.path
+                let targetStdPath = target.standardized.path
+                guard targetStdPath == baseStdPath || targetStdPath.hasPrefix(baseStdPath + "/") else {
+                    return .handled
                 }
                 if let query = url.query, !query.isEmpty, var comps = URLComponents(url: target, resolvingAgainstBaseURL: false) {
                     comps.percentEncodedQuery = query
@@ -453,30 +509,14 @@ extension ChatView {
         }
         
         // 0.5 External Web URLs: route BEFORE local file/markdown extension checks so web URLs
-        // ending in .html / .md / .json / .zip / .png open in browser instead of local file downloader.
+        // ending in .html / .md / .json / .zip / .png present the Open/Copy action sheet instead of
+        // immediately navigating away or hitting the local file downloader.
         let isExternalWeb = MarkdownContentView.isExternalWebURL(url)
         if isExternalWeb {
             let webURL = MarkdownContentView.canonicalWebURL(url)
-            if GitHubPRLinkExtractor.parse(url: webURL) != nil {
-                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                selectedGitHubPRItem = IdentifiableURL(url: webURL)
-                return .handled
-            }
-            // Local/LAN/private/loopback/Tailscale addresses (e.g. http://10.0.0.152) link out directly
-            // to the device's default browser so they aren't trapped in out-of-process SFSafariViewController.
-            if MarkdownContentView.isLocalNetworkWebURL(webURL) {
-                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                UIApplication.shared.open(webURL, options: [:]) { opened in
-                    if !opened {
-                        Task { @MainActor in
-                            viewModel.openInAppBrowser(url: webURL)
-                        }
-                    }
-                }
-                return .handled
-            }
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            viewModel.openInAppBrowser(url: webURL)
+            let title = InlineCopyActionRegistry.shared.resolveExternalLinkTitle(for: webURL)
+            pendingExternalLink = PendingExternalLink(url: webURL, displayTitle: title)
             return .handled
         }
 

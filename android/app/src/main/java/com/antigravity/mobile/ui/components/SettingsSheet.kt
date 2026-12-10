@@ -156,7 +156,9 @@ private fun shareMultigravityApp(context: Context) {
 }
 
 private fun openExternalUrl(context: Context, url: String) {
-    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+    val clean = url.trim()
+    if (!com.antigravity.mobile.ui.util.InAppBrowserUtils.isSafeBrowserUrl(clean)) return
+    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(clean)).apply {
         if (context !is Activity) {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
@@ -165,7 +167,7 @@ private fun openExternalUrl(context: Context, url: String) {
         context.startActivity(intent)
     } catch (_: ActivityNotFoundException) {
         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-        clipboard?.setPrimaryClip(ClipData.newPlainText("URL", url))
+        clipboard?.setPrimaryClip(ClipData.newPlainText("URL", clean))
         Toast.makeText(context, "已复制链接".loc, Toast.LENGTH_SHORT).show()
     }
 }
@@ -1595,7 +1597,12 @@ private fun MainSettingsContent(
                     }
                     add(SearchTarget("文件与存储".loc, "files storage upload transfer cache 文件 存储 缓存 预览 下载") { onOpenFilesAndStorage() })
                     add(SearchTarget("提醒内容".loc, "notification alert sound 通知 提醒 声音") { onOpenNotificationAlerts() })
-                    add(SearchTarget("外部推送渠道".loc, "bark feishu dingtalk telegram webhook external push 外部推送 飞书 钉钉 推送渠道") { onOpenExternalPushChannels() })
+                    val externalPushKeywords = if (L10n.currentLang == L10n.AppLang.ZH) {
+                        "bark feishu dingtalk webhook external push 外部推送 飞书 钉钉 推送渠道"
+                    } else {
+                        "telegram discord slack webhook external push notification alert"
+                    }
+                    add(SearchTarget("外部推送渠道".loc, externalPushKeywords) { onOpenExternalPushChannels() })
                     add(SearchTarget("宿主机更新".loc, "update changelog version 更新 版本 桌面端 网关") { onOpenHostUpdates() })
                 }
                 val hits = allTargets.filter {
@@ -3503,12 +3510,15 @@ private fun MainSettingsContent(
                     AppUpdateInstaller.resumePendingInstall(localContext)
                 },
                 onOpenInBrowser = { url ->
-                    runCatching {
-                        localContext.startActivity(
-                            Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
-                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                            }
-                        )
+                    val clean = url.trim()
+                    if (com.antigravity.mobile.ui.util.InAppBrowserUtils.isSafeBrowserUrl(clean)) {
+                        runCatching {
+                            localContext.startActivity(
+                                Intent(Intent.ACTION_VIEW, Uri.parse(clean)).apply {
+                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                }
+                            )
+                        }
                     }
                 }
             )
@@ -5726,7 +5736,10 @@ private fun HomeListSubpageContent(prefs: PreferencesManager) {
             }
         }
 
-        SettingsSection(title = "列表展示".loc) {
+        SettingsSection(
+            title = "列表展示".loc,
+            footer = "在首页长按配额条，也可快速开关「列表分组」「状态筛选」与「分支标签」。".loc
+        ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()

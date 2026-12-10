@@ -19,7 +19,10 @@ import (
 	"antigravity-mobile/internal/e2ee"
 )
 
-const jsonBodyReadTimeout = 30 * time.Second
+const (
+	jsonBodyReadTimeout  = 30 * time.Second
+	maxAuthJSONBodyBytes = 16 * 1024
+)
 
 func setJSONReadDeadline(w http.ResponseWriter) {
 	_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(jsonBodyReadTimeout))
@@ -57,6 +60,11 @@ type PairResponse struct {
 	RelayCloudURL  string         `json:"relay_cloud_url,omitempty"`
 }
 
+type lanHostRefreshFlight struct {
+	done chan struct{}
+	host string
+}
+
 // AuthHandler handles authentication and device management routes.
 type AuthHandler struct {
 	mu                   sync.RWMutex
@@ -69,6 +77,7 @@ type AuthHandler struct {
 	lanHost              string
 	lanIPResolver        func() string
 	lanHostRefreshedAt   time.Time
+	lanRefreshFlight     *lanHostRefreshFlight
 	ddnsHost             string
 	nativeTLSPort        int
 	relayURL             string
@@ -164,15 +173,42 @@ func (h *AuthHandler) resolveLANHost() string {
 		return lanHost
 	}
 
+	h.mu.Lock()
+	if h.lanIPResolver == nil || time.Since(h.lanHostRefreshedAt) < lanHostRefreshTTL {
+		cur := h.lanHost
+		h.mu.Unlock()
+		return cur
+	}
+	if flight := h.lanRefreshFlight; flight != nil {
+		h.mu.Unlock()
+		<-flight.done
+		return flight.host
+	}
+	flight := &lanHostRefreshFlight{done: make(chan struct{})}
+	h.lanRefreshFlight = flight
+	resolver = h.lanIPResolver
+	h.mu.Unlock()
+
+	var resolvedHost string
+	defer func() {
+		flight.host = resolvedHost
+		h.mu.Lock()
+		if h.lanRefreshFlight == flight {
+			h.lanRefreshFlight = nil
+		}
+		h.mu.Unlock()
+		close(flight.done)
+	}()
+
 	detected := strings.TrimSpace(resolver())
 	h.mu.Lock()
 	h.lanHostRefreshedAt = time.Now()
 	if detected != "" && detected != "127.0.0.1" && !strings.EqualFold(detected, "localhost") {
 		h.lanHost = detected
 	}
-	lanHost = h.lanHost
+	resolvedHost = h.lanHost
 	h.mu.Unlock()
-	return lanHost
+	return resolvedHost
 }
 
 // LANURL returns the gateway's current cleartext LAN HTTP URL (e.g. "http://192.168.50.9:58900")
@@ -566,8 +602,13 @@ func (h *AuthHandler) requestDeviceE2EEReady(r *http.Request) bool {
 	if e2ee.IsRelayTransport(r.Context()) {
 		return true
 	}
-	if dev, ok := DeviceFromContext(r.Context()); ok && dev != nil && dev.E2EEReady {
-		return true
+	if dev, ok := DeviceFromContext(r.Context()); ok && dev != nil {
+		if dev.E2EEReady {
+			return true
+		}
+		if dev.DeviceID != "" && dev.DeviceID != "admin-local" && !strings.HasPrefix(dev.DeviceID, "lan-") {
+			return false
+		}
 	}
 	if token := ExtractToken(r); token != "" && h.store != nil {
 		if dev, ok := h.store.ValidateToken(token); ok && dev != nil && dev.E2EEReady {
@@ -827,9 +868,11 @@ func (h *AuthHandler) HandleEndpoints(w http.ResponseWriter, r *http.Request) {
 	}
 
 	allEndpoints := h.GetEndpointsForDevice(e2eeReady)
-	// SEC-AUDIT M-5: If the request comes from an external public IP (via proxy/tunnel)
+	// SEC-AUDIT M-5: If the request comes from an external public IP, reverse proxy/tunnel, or relay
 	// and caller is not authenticated, redact private LAN endpoints to avoid leaking internal topology.
-	isExternal := IsProxiedRequest(r)
+	isExternal := IsProxiedRequest(r) ||
+		e2ee.IsRelayTransport(r.Context()) ||
+		(!IsLoopbackAddr(r.RemoteAddr) && !IsPrivateLANAddr(r.RemoteAddr))
 	if isExternal && !authed {
 		safeEndpoints := make([]EndpointInfo, 0, len(allEndpoints))
 		for _, ep := range allEndpoints {
@@ -873,6 +916,12 @@ func requestIsHTTPS(r *http.Request) bool {
 // genuine localhost, trusted LAN (when enabled), the admin token, or a valid paired-device token.
 // It lets whitelisted HTML entry points decide between serving the app and a pairing page.
 func (h *AuthHandler) RequestAuthorized(r *http.Request) bool {
+	if r == nil {
+		return false
+	}
+	if dev, ok := DeviceFromContext(r.Context()); ok && dev != nil && dev.DeviceID != "" {
+		return true
+	}
 	policy := h.getPolicy()
 	proxied := IsProxiedRequest(r)
 	if AuthDisabledRequested() && !policy.TunnelEnabled && policy.ListenLoopback && IsLoopbackAddr(r.RemoteAddr) && !proxied {
@@ -899,6 +948,19 @@ func (h *AuthHandler) hasValidToken(r *http.Request) bool {
 	return ok && device != nil
 }
 
+func (h *AuthHandler) allowPairAttempt(r *http.Request) bool {
+	if h.pairLimiter == nil {
+		return true
+	}
+	clientIP := ExtractClientIP(r)
+	rateKey := RateLimitKeyIP(clientIP)
+	if !h.pairLimiter.Allow("pair:global", 40, time.Minute) || !h.pairLimiter.Allow("pair:"+rateKey, 8, time.Minute) {
+		auditWarn("RATE_LIMIT", "action", "pair", "ip", clientIP, "subnet", rateKey)
+		return false
+	}
+	return true
+}
+
 // HandlePair handles POST /api/v1/auth/pair.
 func (h *AuthHandler) HandlePair(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
@@ -907,8 +969,17 @@ func (h *AuthHandler) HandlePair(w http.ResponseWriter, r *http.Request) {
 	}
 	setJSONReadDeadline(w)
 
+	// Enforce rate limit BEFORE decoding untrusted JSON body so malformed/oversized payloads cannot bypass throttling.
+	if !h.allowPairAttempt(r) {
+		w.Header().Set("Retry-After", "60")
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusTooManyRequests)
+		json.NewEncoder(w).Encode(map[string]string{"error": "too many pairing attempts"})
+		return
+	}
+
 	var req PairRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := json.NewDecoder(io.LimitReader(r.Body, maxAuthJSONBodyBytes)).Decode(&req); err != nil {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusBadRequest)
 		json.NewEncoder(w).Encode(map[string]string{"error": "invalid json body"})
@@ -946,6 +1017,14 @@ func (h *AuthHandler) HandlePair(w http.ResponseWriter, r *http.Request) {
 // It runs the exact same rate limiting, pairing code validation, and device credential issuance
 // as HandlePair, while deriving the persistent per-device E2EE key directly from clientPubB64.
 func (h *AuthHandler) PairFromEncryptedPayload(rawBody []byte, clientPubB64 string, r *http.Request) ([]byte, string, int, error) {
+	if !h.allowPairAttempt(r) {
+		errJSON, _ := json.Marshal(map[string]string{"error": "too many pairing attempts"})
+		return errJSON, "", http.StatusTooManyRequests, nil
+	}
+	if len(rawBody) > maxAuthJSONBodyBytes {
+		errJSON, _ := json.Marshal(map[string]string{"error": "invalid json body"})
+		return errJSON, "", http.StatusBadRequest, nil
+	}
 	var req PairRequest
 	if err := json.Unmarshal(rawBody, &req); err != nil {
 		errJSON, _ := json.Marshal(map[string]string{"error": "invalid json body"})
@@ -964,15 +1043,6 @@ func (h *AuthHandler) PairFromEncryptedPayload(rawBody []byte, clientPubB64 stri
 }
 
 func (h *AuthHandler) executePair(req PairRequest, envelopeClientPub string, r *http.Request) (PairResponse, int, string, bool) {
-	clientIP := ExtractClientIP(r)
-	rateKey := RateLimitKeyIP(clientIP)
-	if h.pairLimiter != nil {
-		if !h.pairLimiter.Allow("pair:global", 40, time.Minute) || !h.pairLimiter.Allow("pair:"+rateKey, 8, time.Minute) {
-			auditWarn("RATE_LIMIT", "action", "pair", "ip", clientIP, "subnet", rateKey)
-			return PairResponse{}, http.StatusTooManyRequests, "too many pairing attempts", true
-		}
-	}
-
 	req.PairingCode = strings.TrimSpace(req.PairingCode)
 	if req.PairingCode == "" {
 		return PairResponse{}, http.StatusBadRequest, "pairing_code is required", false
@@ -1150,7 +1220,7 @@ func (h *AuthHandler) HandleE2EEUpgrade(w http.ResponseWriter, r *http.Request) 
 	var req struct {
 		ClientPub string `json:"client_pub"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.ClientPub) == "" {
+	if err := json.NewDecoder(io.LimitReader(r.Body, maxAuthJSONBodyBytes)).Decode(&req); err != nil || strings.TrimSpace(req.ClientPub) == "" {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusBadRequest)
 		json.NewEncoder(w).Encode(map[string]string{"error": "client_pub is required"})
@@ -1273,7 +1343,7 @@ func (h *AuthHandler) HandleUnpair(w http.ResponseWriter, r *http.Request) {
 		DeviceID string `json:"device_id"`
 	}
 	if r.Body != nil {
-		_ = json.NewDecoder(r.Body).Decode(&req)
+		_ = json.NewDecoder(io.LimitReader(r.Body, maxAuthJSONBodyBytes)).Decode(&req)
 	}
 	targetID := strings.TrimSpace(req.DeviceID)
 	if targetID == "" {

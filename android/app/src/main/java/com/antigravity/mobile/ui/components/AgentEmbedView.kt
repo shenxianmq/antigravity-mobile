@@ -55,6 +55,7 @@ import com.antigravity.mobile.data.service.getMcpAppResource
 import com.antigravity.mobile.ui.theme.AntigravityTheme
 import com.antigravity.mobile.ui.theme.AppColors
 import com.antigravity.mobile.ui.util.rememberHaptic
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -98,6 +99,10 @@ object AgentEmbedCache {
     fun remove(src: String) {
         cache.remove(src)
         mcpContextCache.remove(src)
+    }
+    fun clear() {
+        cache.evictAll()
+        mcpContextCache.evictAll()
     }
 }
 
@@ -196,7 +201,27 @@ fun AgentEmbedView(
                 val respStr = withContext(Dispatchers.IO) {
                     fallbackHttpClient.newCall(req).execute().use { resp ->
                         if (!resp.isSuccessful) throw RuntimeException("HTTP ${resp.code}")
-                        resp.body?.string() ?: ""
+                        val body = resp.body ?: return@use ""
+                        val maxBytes = WebViewSafety.MAX_INLINE_HTML_PREVIEW_BYTES
+                        val declared = body.contentLength()
+                        if (declared > maxBytes) {
+                            throw java.io.IOException("Embed HTML exceeds inline safety ceiling (${declared}B)")
+                        }
+                        val out = java.io.ByteArrayOutputStream()
+                        val buf = ByteArray(16 * 1024)
+                        var total = 0L
+                        body.byteStream().use { input ->
+                            while (true) {
+                                val n = input.read(buf)
+                                if (n < 0) break
+                                total += n
+                                if (total > maxBytes) {
+                                    throw java.io.IOException("Embed HTML exceeds inline safety ceiling (${maxBytes}B)")
+                                }
+                                out.write(buf, 0, n)
+                            }
+                        }
+                        out.toString(Charsets.UTF_8.name())
                     }
                 }
                 isLoading = false
@@ -209,6 +234,8 @@ fun AgentEmbedView(
                 AgentEmbedCache.put(src, content)
                 htmlContent = content
                 errorMessage = null
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (e: Exception) {
                 isLoading = false
                 errorMessage = e.localizedMessage ?: "网络异常".loc
@@ -551,20 +578,85 @@ private data class PendingEmbedMessageConfirmation(
 
 private const val EMBED_USER_GESTURE_WINDOW_MS = 2_500L
 
-private object AgentEmbedSecurityPolicy {
-    /** Extracts ONLY an explicit ?serverName= or ?server= override (never falls back to URI host). */
-    fun extractExplicitMcpServer(rawUri: String): String {
+internal object AgentEmbedSecurityPolicy {
+    /**
+     * Extracts an explicit server override from `?serverName=` / `?server=` OR from an `mcp://<server>/...`
+     * host (never treats `ui://<widget-id>` host as a server name since MCP Apps widget IDs can differ from
+     * the hosting server name). Parses raw URI strings directly so spaces or unencoded path characters
+     * never cause strict `java.net.URI` parsing to fail open.
+     */
+    fun extractExplicitMcpServer(rawUri: String, depth: Int = 0): String {
+        if (depth > 4) return ""
         val clean = rawUri.trim().trim('`', '"', '\'', '(', ')', '[', ']', '<', '>')
         if (clean.isEmpty()) return ""
-        val parsed = runCatching { Uri.parse(clean) }.getOrNull() ?: return ""
-        val qServer = parsed.getQueryParameter("serverName")?.trim()?.takeIf { it.isNotEmpty() }
-            ?: parsed.getQueryParameter("server")?.trim()?.takeIf { it.isNotEmpty() }
-        if (qServer != null) return qServer
-        val nested = parsed.getQueryParameter("uri") ?: parsed.getQueryParameter("appUri")
-        if (!nested.isNullOrBlank()) {
-            return extractExplicitMcpServer(nested)
+        val withoutFragment = clean.substringBefore('#')
+        val qIdx = withoutFragment.indexOf('?')
+        if (qIdx >= 0 && qIdx + 1 < withoutFragment.length) {
+            val query = withoutFragment.substring(qIdx + 1)
+            val params = query.split('&')
+            for (pair in params) {
+                val eq = pair.indexOf('=')
+                if (eq <= 0) continue
+                val key = pair.substring(0, eq).trim()
+                val rawVal = pair.substring(eq + 1)
+                val value = runCatching {
+                    java.net.URLDecoder.decode(rawVal, "UTF-8")
+                }.getOrDefault(rawVal).trim()
+                if ((key == "serverName" || key == "server") && value.isNotEmpty()) {
+                    return value
+                }
+            }
+            for (pair in params) {
+                val eq = pair.indexOf('=')
+                if (eq <= 0) continue
+                val key = pair.substring(0, eq).trim()
+                if (key == "uri" || key == "appUri") {
+                    val rawVal = pair.substring(eq + 1)
+                    val nested = runCatching {
+                        java.net.URLDecoder.decode(rawVal, "UTF-8")
+                    }.getOrDefault(rawVal).trim()
+                    if (nested.isNotEmpty()) {
+                        val extracted = extractExplicitMcpServer(nested, depth + 1)
+                        if (extracted.isNotEmpty()) return extracted
+                    }
+                }
+            }
+        }
+        val basePart = if (qIdx >= 0) withoutFragment.substring(0, qIdx) else withoutFragment
+        if (basePart.startsWith("mcp://", ignoreCase = true)) {
+            val afterScheme = basePart.substring(6)
+            val authority = afterScheme.substringBefore('/').substringBefore('\\').trim()
+            val hostPart = authority.substringAfterLast('@')
+            val host = if (hostPart.startsWith("[")) {
+                hostPart.substringBefore(']') + "]"
+            } else {
+                hostPart.substringBefore(':')
+            }.trim()
+            if (host.isNotEmpty()) return host
         }
         return ""
+    }
+
+    /**
+     * Rejects dangerous local/script schemes (`file:`, `content:`, `javascript:`, `data:`, `intent:`),
+     * control characters, and cross-server MCP resource URIs before forwarding `resources/read` to the gateway.
+     */
+    fun isAllowedResourceReadUri(rawUri: String, boundServer: String): Boolean {
+        val clean = rawUri.trim().trim('`', '"', '\'', '(', ')', '[', ']', '<', '>')
+        if (clean.isEmpty() || boundServer.isBlank()) return false
+        if (clean.any { it.isISOControl() }) return false
+        val colonIdx = clean.indexOf(':')
+        if (colonIdx > 0) {
+            val scheme = clean.substring(0, colonIdx).lowercase()
+            if (isBlockedSubresourceScheme(scheme) || scheme == "data") {
+                return false
+            }
+        }
+        val explicitServer = extractExplicitMcpServer(clean)
+        if (explicitServer.isNotEmpty() && !explicitServer.equals(boundServer, ignoreCase = true)) {
+            return false
+        }
+        return true
     }
 
     fun extractMcpServer(rawUri: String): String {
@@ -1049,7 +1141,7 @@ private fun AgentEmbedWebViewContainer(
                                                         pendingMessageConfirmation = null
                                                         if (!isReleased.get()) {
                                                             activeBridgeScope.launch {
-                                                                val res = runCatching { inst.sendMessage(cid, msg) }
+                                                                val res = inst.sendMessage(cid, msg)
                                                                 if (res.isSuccess) {
                                                                     dispatchBridgeReply(reqId, jsonrpc, ok = true, resultObj = JSONObject())
                                                                 } else {
@@ -1125,9 +1217,8 @@ private fun AgentEmbedWebViewContainer(
                                             dispatchBridgeReply(reqId, jsonrpc, ok = false, error = "Cross-server MCP resource read denied")
                                             return
                                         }
-                                        val uriExplicitServer = AgentEmbedSecurityPolicy.extractExplicitMcpServer(uri)
-                                        if (uriExplicitServer.isNotEmpty() && !uriExplicitServer.equals(boundServer, ignoreCase = true)) {
-                                            dispatchBridgeReply(reqId, jsonrpc, ok = false, error = "Cross-server MCP resource URI denied")
+                                        if (!AgentEmbedSecurityPolicy.isAllowedResourceReadUri(uri, boundServer)) {
+                                            dispatchBridgeReply(reqId, jsonrpc, ok = false, error = "Cross-server or disallowed MCP resource URI denied")
                                             return
                                         }
                                         activeBridgeScope.launch {
@@ -1164,6 +1255,10 @@ private fun AgentEmbedWebViewContainer(
             container.addView(created)
             } catch (t: Throwable) {
                 DiagnosticLogStore.recordError("AgentEmbedView", "Embed WebView configuration failed", t)
+                activeBridgeScope.cancel()
+                if (bridgeScope === activeBridgeScope) {
+                    bridgeScope = null
+                }
                 WebViewSafety.releaseSafeWebView(
                     created,
                     listOf("AndroidAgentEmbedBridge", GenerativeUIHtmlHelper.CLIPBOARD_BRIDGE_NAME)

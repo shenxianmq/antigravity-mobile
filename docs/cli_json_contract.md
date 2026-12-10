@@ -21,6 +21,9 @@ The following flags are extracted **before** `.env` loading (`config.LoadDotEnv(
 
 - `--json` / `-json`: Enable machine-readable JSON mode.
 - `--data-dir <path>` / `-data-dir <path>`: Override `MULTIGRAVITY_DATA_DIR` for this invocation before reading `.env`, `admin_token`, `auth_store.json`, and log paths.
+- `--profile <name>` / `-profile <name>`: Run or target an isolated multi-instance profile (`~/.multigravity/profiles/<name>`, unless `--data-dir` is also specified), enabling strict fail-closed Antigravity discovery, persisted per-profile port selection, and `<Hostname> · <name>` host naming (env: `MGY_PROFILE`).
+- `--antigravity-data-dir <path>` / `-antigravity-data-dir <path>`: Pin upstream Antigravity discovery and data paths strictly (fail-closed) to a specific Antigravity data directory or ParaGravity profile root (env: `MGY_ANTIGRAVITY_DATA_DIR`).
+- `--host-name <name>` / `-host-name <name>`: Override the gateway display name (`MGY_GATEWAY_NAME`) shown in mobile Multi-Host switcher and push notifications.
 
 ### Output Stream & Silence Rules (`--json`)
 - **Single-line UTF-8 JSON on `stdout`**: Both success (`ok: true`) and structured failure (`ok: false`) emit exactly one compact UTF-8 JSON line to `stdout` (no BOM, no ANSI colors, no banners or hints).
@@ -68,6 +71,7 @@ External callers discover supported contract features from `mgy version --json` 
 | `pair.v1` | Implemented | `mgy pair --json` (quiet gateway QR), `mgy pair --hub --json`, & `mgy pair --wait-session <id> --json` |
 | `devices.v1` | Implemented | `mgy list --json`, `mgy clear <id\|--all --yes> --json` |
 | `update.v1` | Implemented | `mgy update --check --json`, `mgy update --json` |
+| `instances.v1` | Implemented | `mgy instances --json` (local read-only inventory of default, `--profile`, and ParaGravity instances) |
 
 ---
 
@@ -88,7 +92,7 @@ Returns build version, platform, resolved binary path, offline install source, a
     "arch": "amd64",
     "binary_path": "C:\\Users\\alice\\.local\\bin\\mgy.exe",
     "install_source": "standalone",
-    "capabilities": ["envelope.v1", "version.v1", "status.v1", "stop.v1", "pair.v1", "devices.v1", "update.v1"]
+    "capabilities": ["envelope.v1", "version.v1", "status.v1", "stop.v1", "pair.v1", "devices.v1", "update.v1", "instances.v1"]
   }
 }
 ```
@@ -165,6 +169,74 @@ Aggregates local gateway health, upstream Antigravity connection state, configur
 - **`lan` policy**: `lan.source` is `"config"`, indicating the value resolved from `.env` / environment for `--data-dir` (one-off `-trust-lan` CLI overrides on an already-running process are not inferred without live policy reporting).
 - **Nullable vs. zero**: `paired_device_count` is `0` only when verified online with zero devices; it is `null` whenever the gateway is offline or authentication fails (`401`).
 - **Strict redaction**: `status --json` never outputs `admin_token`, paired device tokens, E2EE private keys, tunnel tokens, or upstream CSRF tokens.
+
+### `mgy instances [--json]`
+
+Lists every local Multigravity instance side by side: the default instance (`~/.multigravity`), isolated gateway profiles (`~/.multigravity/profiles/<name>`), and ParaGravity profiles (`${PARAGRAVITY_PROFILES_DIR:-~/.antigravity-profiles}/<name>`), merged by profile name. It is the discovery entry point for companion launchers and scripts that manage several accounts on one machine.
+
+```json
+{
+  "schema_version": 1,
+  "command": "instances",
+  "ok": true,
+  "data": {
+    "observed_at": "2026-12-09T10:00:00Z",
+    "active_profile": "",
+    "gateway_profiles_root": "/Users/alice/.multigravity/profiles",
+    "paragravity_root": "/Users/alice/.antigravity-profiles",
+    "instances": [
+      {
+        "profile": "",
+        "is_default": true,
+        "active": true,
+        "sources": ["default"],
+        "gateway": {"data_dir": "/Users/alice/.multigravity", "exists": true, "state": "running", "pid": 812, "version": "1.3.4", "listen_host": "0.0.0.0", "listen_port": 58900, "persisted_port": 0, "default_port": 58900},
+        "antigravity": {"data_dir": "/Users/alice/.gemini/antigravity", "source": "default", "exists": true, "state": "running", "pid": 901, "ls_version": "2.39.0"},
+        "launcher_path": "",
+        "warnings": []
+      },
+      {
+        "profile": "work",
+        "is_default": false,
+        "active": false,
+        "sources": ["gateway", "paragravity"],
+        "gateway": {"data_dir": "/Users/alice/.multigravity/profiles/work", "exists": true, "state": "stopped", "pid": 0, "version": "", "listen_host": "", "listen_port": 0, "persisted_port": 58911, "default_port": 58927},
+        "antigravity": {"data_dir": "/Users/alice/.antigravity-profiles/work/home/.gemini/antigravity", "source": "paragravity", "exists": true, "state": "stopped", "pid": 0, "ls_version": ""},
+        "launcher_path": "/Applications/Antigravity work.app",
+        "warnings": []
+      }
+    ]
+  }
+}
+```
+
+- `instances[0]` is always the default instance (`profile: ""`, `is_default: true`); named profiles follow sorted by name. The profile targeted by this invocation (`--profile` / `MGY_PROFILE`) is listed even if neither directory exists yet, with `active: true`.
+- `sources`: where the profile was found: `"default"`, `"gateway"` (`~/.multigravity/profiles`), and/or `"paragravity"`.
+- `gateway.state`: `"running"` when the instance lock is held (then `pid`, `version`, `listen_host`, `listen_port` come from its runtime metadata), else `"stopped"`. `persisted_port` is `<data_dir>/profile_port` (`0` when absent); `default_port` is the deterministic port used when nothing is persisted.
+- `antigravity.source`: `"env_file"` (`MGY_ANTIGRAVITY_DATA_DIR` in that instance's own `.env`), `"paragravity"`, `"default"` (`~/.gemini/antigravity`, default instance only), or `"none"`. The binding is evaluated from each instance's own files, never from the current process environment, so the result does not depend on which profile runs the command.
+- `antigravity.state`: `"running"` when a live process owns a discovery file under `<data_dir>/daemon`, `"stopped"`, or `"unresolved"` (no binding: a non-headless gateway for this profile fails closed at startup).
+- `launcher_path` (additive in `instances.v1`): the per-profile desktop launcher a strict-mode gateway for this profile would open for remote wake (see [macOS profile launchers](#macos-profile-launchers-mgyprofile)). It is `MGY_DESKTOP_APP_PATH` from that profile's own `.env` when the path passes the strict checks, otherwise the single discovered bundle declaring `MGYProfile` for the profile. Always `""` for the default instance, on non-macOS hosts, and when there is no usable launcher. Clients must treat a missing field as `""`.
+- `warnings`: stable codes `antigravity_data_dir_unresolved`, `antigravity_data_dir_missing` (bound directory does not exist yet), `profile_launcher_rejected` (the profile's `.env` sets `MGY_DESKTOP_APP_PATH`, but strict mode would refuse it, e.g. it is `com.google.antigravity`), and `profile_launcher_ambiguous` (two or more launchers declare this profile; remote wake stays disabled until `MGY_DESKTOP_APP_PATH` picks one). The two launcher codes only appear on macOS.
+- **Read-only and redacted**: no network requests, no `admin_token`, CSRF tokens, or device secrets are read or returned, and nothing on disk is created or modified. Exit code is `0` whenever the inventory could be produced, even when every instance is stopped.
+
+#### macOS profile launchers (`MGYProfile`)
+
+In strict profile mode (`--profile` / `MGY_PROFILE`, or `MGY_STRICT_DATA_DIR=1`), remote desktop wake on macOS only opens a **per-profile launcher**: an `.app` that starts the profile in its isolated environment (for example by running `pgrav launch <profile>`). The primary `Antigravity.app` and a profile's runtime copy both carry `CFBundleIdentifier = com.google.antigravity` and would start without the profile's isolated HOME, so they are never opened.
+
+A launcher declares the profile it serves with a string key in `Contents/Info.plist`:
+
+```xml
+<key>MGYProfile</key>
+<string>work</string>
+```
+
+The key is defined by mgy; any launcher tool may write it. Rules:
+
+- **Explicit path**: if `MGY_DESKTOP_APP_PATH` is set, it is the only candidate. It must resolve to an `.app` bundle whose `Info.plist` is a regular file that parses unambiguously (no duplicate keys) with a non-empty string `CFBundleIdentifier` that is not `com.google.antigravity` (compared case-insensitively). `MGYProfile` is optional here, but if present it must be a string equal to the active profile. A path that fails any check disables remote wake; it never falls back to discovery.
+- **Auto-discovery** (no explicit path, active profile set): mgy scans the top-level `*.app` entries of `~/Applications` and `/Applications` only (no recursion, hidden entries skipped). A symlinked entry is followed only when its target stays inside the same directory. A bundle matches when `MGYProfile` is a string exactly equal to the validated active profile name (no trimming, no case folding) and its `CFBundleIdentifier` is a non-empty string other than `com.google.antigravity`. Bundles whose `Info.plist` is missing, a symlink, larger than 1 MiB, or unparsable are ignored.
+- **Exactly one match** is launched with `open -a`. **Zero or several matches** disable remote wake: mgy does not guess between a current launcher and a stale copy. Remove the extra copy or set `MGY_DESKTOP_APP_PATH` in the profile's `.env`.
+- Every refusal is reported to clients as `profile_remote_launch_disabled`; the gateway log and `mgy instances` (`launcher_path`, `profile_launcher_*` warnings) show the local reason.
+- On Windows and Linux strict mode keeps the previous rule: remote wake requires an explicit `MGY_DESKTOP_APP_PATH`.
 
 ### `mgy stop [--port <port>] [--timeout <seconds>] [--no-service] [--data-dir <dir>] [--json]`
 

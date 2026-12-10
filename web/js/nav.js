@@ -260,6 +260,7 @@ function renderRoute() {
     }
 
     if (changed) {
+      if (typeof cancelPendingRenderMessages === "function") cancelPendingRenderMessages();
       window.ErrorDiagnostics?.hideChatErrorBanner?.();
       document.getElementById("btn-commit-push")?.classList.add("hidden");
       document.getElementById("btn-changes")?.classList.add("hidden");
@@ -291,11 +292,18 @@ function renderRoute() {
       } else {
         // P1 / B-3: Query IndexedDB persistent cache first to eliminate loading spinner on cold visits
         PersistentStepsCache.get(activeCascadeId).then(persisted => {
-          if (persisted && persisted.steps && persisted.steps.length > 0 && activeCascadeId === newCascadeId) {
+          if (activeCascadeId !== newCascadeId) return;
+          const alreadyLoadedLive = Boolean(
+            (sessionStepsCache[newCascadeId] && sessionStepsCache[newCascadeId].steps && sessionStepsCache[newCascadeId].steps.length > 0) ||
+            (typeof activeWs !== "undefined" && activeWs && activeWs.__cascadeId === newCascadeId && Array.isArray(activeWs.__steps)) ||
+            (typeof chatSyncState !== "undefined" && chatSyncState === "live" && streamEl && streamEl.querySelector(".message-row"))
+          );
+          if (alreadyLoadedLive) return;
+          if (persisted && persisted.steps && persisted.steps.length > 0) {
             setSessionStepsCache(newCascadeId, persisted);
             renderMessages(persisted.steps, persisted.isRunning, { isFromCache: true });
             if (typeof setChatSyncPillState === "function") setChatSyncPillState("syncing");
-          } else if (streamEl && activeCascadeId === newCascadeId && (!streamEl.children.length || streamEl.querySelector(".loading-state"))) {
+          } else if (streamEl && (!streamEl.children.length || streamEl.querySelector(".loading-state"))) {
             if (typeof renderChatLoadingProgress === "function") {
               renderChatLoadingProgress(streamEl, { stage: "connecting", percent: 10 });
             } else {
@@ -2436,7 +2444,7 @@ window.addEventListener("mgy:languagechange", () => {
     renderConversationList(currentTrajectories, { forceReorder: false });
   }
   if (typeof activeDraftSession !== "undefined" && activeDraftSession && !activeCascadeId) {
-    const titleEl = document.getElementById("chat-title");
+    const titleEl = document.getElementById("chat-title-text");
     if (titleEl && activeDraftSession.isPure) {
       titleEl.textContent = typeof t === "function" ? t("新对话") : "新对话";
     }
@@ -5728,11 +5736,23 @@ function initBottomStackObserver() {
   const stack = document.getElementById("chat-bottom-stack");
   const view = document.getElementById("view-chat");
   if (!stack || !view || typeof ResizeObserver === "undefined") return;
-  const update = () => {
-    view.style.setProperty("--bottom-stack-h", Math.ceil(stack.getBoundingClientRect().height) + "px");
+  let lastH = -1;
+  const applyHeight = (rawH) => {
+    const h = Math.ceil(Number(rawH) || 0);
+    if (h === lastH) return;
+    lastH = h;
+    view.style.setProperty("--bottom-stack-h", h + "px");
+  };
+  const update = (entries) => {
+    const entry = Array.isArray(entries) && entries.length ? entries[entries.length - 1] : null;
+    const boxSize = entry?.borderBoxSize ? (Array.isArray(entry.borderBoxSize) ? entry.borderBoxSize[0] : entry.borderBoxSize) : null;
+    const h = boxSize && typeof boxSize.blockSize === "number"
+      ? boxSize.blockSize
+      : stack.getBoundingClientRect().height;
+    applyHeight(h);
   };
   new ResizeObserver(update).observe(stack);
-  update();
+  applyHeight(stack.getBoundingClientRect().height);
 }
 
 // ==========================================================================

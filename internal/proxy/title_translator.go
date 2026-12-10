@@ -3,6 +3,7 @@ package proxy
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"regexp"
@@ -1109,14 +1110,20 @@ func (p *Proxy) translateAndApplyCandidates(ctx context.Context, candidates []ti
 		return 0, 0, nil
 	}
 
+	startedAt := time.Now()
 	results := make(map[int]string, len(candidates))
 	var primaryModel AIAssistModelInfo
+	var totalUsage AIAssistTokenUsage
+	llmCalls := 0
 	var retryIndices []int
+	batchParseFailed := false
 
 	if len(candidates) == 1 {
 		prompt := buildSingleTitleTranslatePrompt(candidates[0].SourceTitle, targetLang, targetLangName)
 		resp, usedModel, err := p.CallLSModelResponse(ctx, prompt, nil)
 		primaryModel = usedModel
+		llmCalls++
+		totalUsage.Add(usedModel.Usage)
 		if err != nil {
 			p.markTitleBackoff(candidates[0].CascadeID)
 			return 0, 1, err
@@ -1130,6 +1137,8 @@ func (p *Proxy) translateAndApplyCandidates(ctx context.Context, candidates []ti
 		prompt := buildBatchTitleTranslatePrompt(candidates, targetLang, targetLangName)
 		resp, usedModel, err := p.CallLSModelResponse(ctx, prompt, nil)
 		primaryModel = usedModel
+		llmCalls++
+		totalUsage.Add(usedModel.Usage)
 		if err != nil {
 			for _, c := range candidates {
 				p.markTitleBackoff(c.CascadeID)
@@ -1138,6 +1147,7 @@ func (p *Proxy) translateAndApplyCandidates(ctx context.Context, candidates []ti
 		}
 		parsed, parseErr := parseBatchTitleJSON(resp)
 		if parseErr != nil {
+			batchParseFailed = true
 			slog.Warn("[TitleTranslate] Batch JSON malformed, scheduling retry", "model", usedModel.ID, "count", len(candidates), "err", parseErr)
 			for i := range candidates {
 				retryIndices = append(retryIndices, i)
@@ -1157,61 +1167,79 @@ func (p *Proxy) translateAndApplyCandidates(ctx context.Context, candidates []ti
 	}
 
 	// Retry any missing, malformed, or untranslated-echo items using a stronger fallback model.
+	// On custom APIs (fbModel == nil), NEVER explode into 1-by-1 retries for items the same model
+	// already returned cleanly in valid JSON; only recover up to 3 items when batch JSON itself failed.
 	if len(retryIndices) > 0 {
 		fbModel := p.ResolveAIAssistFallbackModel(ctx, primaryModel.Enum)
-		fbName := primaryModel.ID
-		if fbModel != nil {
-			fbName = fbModel.ID
-		}
-		slog.Warn("[TitleTranslate] Primary model returned untranslated/incomplete items, retrying with fallback",
-			"primary_model", primaryModel.ID, "fallback_model", fbName, "retry_count", len(retryIndices), "total", len(candidates))
-
-		var singleRetryIndices []int
-		if len(retryIndices) >= 2 && fbModel != nil {
-			sub := make([]titleCandidate, len(retryIndices))
-			for j, origIdx := range retryIndices {
-				sub[j] = candidates[origIdx]
+		if fbModel != nil || (batchParseFailed && len(candidates) > 1) {
+			fbName := primaryModel.ID
+			if fbModel != nil {
+				fbName = fbModel.ID
 			}
-			fbCtx, cancel := context.WithTimeout(ctx, titleTranslateBatchTimeout)
-			fbResp, _, fbErr := p.CallLSModelResponse(fbCtx, buildBatchTitleTranslatePrompt(sub, targetLang, targetLangName), fbModel)
-			cancel()
-			if fbErr == nil {
-				if parsed, pErr := parseBatchTitleJSON(fbResp); pErr == nil {
-					for j, origIdx := range retryIndices {
-						if val, ok := parsed[strconv.Itoa(j+1)]; ok {
-							if cleaned := cleanTranslatedTitleOutput(val); isTranslationAcceptable(candidates[origIdx].SourceTitle, cleaned, targetLang) {
-								results[origIdx] = cleaned
-								continue
+			slog.Warn("[TitleTranslate] Primary model returned untranslated/incomplete items, retrying with fallback",
+				"primary_model", primaryModel.ID, "fallback_model", fbName, "retry_count", len(retryIndices), "total", len(candidates))
+
+			var singleRetryIndices []int
+			if len(retryIndices) >= 2 && fbModel != nil {
+				sub := make([]titleCandidate, len(retryIndices))
+				for j, origIdx := range retryIndices {
+					sub[j] = candidates[origIdx]
+				}
+				fbCtx, cancel := context.WithTimeout(ctx, titleTranslateBatchTimeout)
+				fbResp, fbUsed, fbErr := p.CallLSModelResponse(fbCtx, buildBatchTitleTranslatePrompt(sub, targetLang, targetLangName), fbModel)
+				cancel()
+				llmCalls++
+				totalUsage.Add(fbUsed.Usage)
+				if fbErr == nil {
+					if parsed, pErr := parseBatchTitleJSON(fbResp); pErr == nil {
+						for j, origIdx := range retryIndices {
+							if val, ok := parsed[strconv.Itoa(j+1)]; ok {
+								if cleaned := cleanTranslatedTitleOutput(val); isTranslationAcceptable(candidates[origIdx].SourceTitle, cleaned, targetLang) {
+									results[origIdx] = cleaned
+									continue
+								}
 							}
+							singleRetryIndices = append(singleRetryIndices, origIdx)
 						}
-						singleRetryIndices = append(singleRetryIndices, origIdx)
+					} else {
+						singleRetryIndices = retryIndices
 					}
 				} else {
-					singleRetryIndices = retryIndices
+					if firstErr == nil {
+						firstErr = fbErr
+					}
+					if !errors.Is(fbErr, ErrAIAssistRateLimited) {
+						singleRetryIndices = retryIndices
+					}
 				}
 			} else {
-				if firstErr == nil {
-					firstErr = fbErr
-				}
 				singleRetryIndices = retryIndices
 			}
-		} else {
-			singleRetryIndices = retryIndices
-		}
 
-		for _, origIdx := range singleRetryIndices {
-			c := candidates[origIdx]
-			sCtx, cancel := context.WithTimeout(ctx, titleTranslateSingleTimeout)
-			oneResp, _, oneErr := p.CallLSModelResponse(sCtx, buildSingleTitleTranslatePrompt(c.SourceTitle, targetLang, targetLangName), fbModel)
-			cancel()
-			if oneErr != nil {
-				if firstErr == nil {
-					firstErr = oneErr
-				}
-				continue
+			// Cap single-item recovery calls to prevent 1->12 retry storms.
+			const maxSingleTitleRetries = 3
+			if len(singleRetryIndices) > maxSingleTitleRetries {
+				singleRetryIndices = singleRetryIndices[:maxSingleTitleRetries]
 			}
-			if cleaned := cleanTranslatedTitleOutput(oneResp); isTranslationAcceptable(c.SourceTitle, cleaned, targetLang) {
-				results[origIdx] = cleaned
+			for _, origIdx := range singleRetryIndices {
+				c := candidates[origIdx]
+				sCtx, cancel := context.WithTimeout(ctx, titleTranslateSingleTimeout)
+				oneResp, oneUsed, oneErr := p.CallLSModelResponse(sCtx, buildSingleTitleTranslatePrompt(c.SourceTitle, targetLang, targetLangName), fbModel)
+				cancel()
+				llmCalls++
+				totalUsage.Add(oneUsed.Usage)
+				if oneErr != nil {
+					if firstErr == nil {
+						firstErr = oneErr
+					}
+					if errors.Is(oneErr, ErrAIAssistRateLimited) {
+						break
+					}
+					continue
+				}
+				if cleaned := cleanTranslatedTitleOutput(oneResp); isTranslationAcceptable(c.SourceTitle, cleaned, targetLang) {
+					results[origIdx] = cleaned
+				}
 			}
 		}
 	}
@@ -1227,7 +1255,7 @@ func (p *Proxy) translateAndApplyCandidates(ctx context.Context, candidates []ti
 			}
 			continue
 		}
-		applied, err := p.applyTranslatedTitle(ctx, c, newTitle)
+		applied, err := p.applyTranslatedTitle(ctx, c, newTitle, targetLang)
 		if err != nil {
 			p.markTitleBackoff(c.CascadeID)
 			failed++
@@ -1258,19 +1286,25 @@ func (p *Proxy) translateAndApplyCandidates(ctx context.Context, candidates []ti
 		}
 	}
 	p.recordTranslationLog(TranslationLogEntry{
-		Client:     "gateway",
-		Module:     "gateway.title_auto",
-		Category:   "title",
-		Kind:       "title",
-		TargetLang: targetLang,
-		EngineMode: engMode,
-		Provider:   prov,
-		Model:      mdl,
-		Status:     logStatus,
-		Requested:  len(candidates),
-		Translated: translated,
-		Error:      errStr,
-		Samples:    samples,
+		Client:           "gateway",
+		Module:           "gateway.title_auto",
+		Category:         "title",
+		Kind:             "title",
+		TargetLang:       targetLang,
+		EngineMode:       engMode,
+		Provider:         prov,
+		Model:            mdl,
+		Status:           logStatus,
+		Requested:        len(candidates),
+		Translated:       translated,
+		DurationMs:       time.Since(startedAt).Milliseconds(),
+		LLMCalls:         llmCalls,
+		PromptTokens:     totalUsage.PromptTokens,
+		CompletionTokens: totalUsage.CompletionTokens,
+		ReasoningTokens:  totalUsage.ReasoningTokens,
+		CachedTokens:     totalUsage.CachedTokens,
+		Error:            errStr,
+		Samples:          samples,
 	})
 	slog.Info("[TitleTranslate] Auto-translate batch processed",
 		"model", primaryModel.ID, "target_lang", targetLang,
@@ -1286,7 +1320,7 @@ func (p *Proxy) markTitleBackoff(cascadeID string) {
 	ts.mu.Unlock()
 }
 
-func (p *Proxy) applyTranslatedTitle(ctx context.Context, cand titleCandidate, translatedTitle string) (bool, error) {
+func (p *Proxy) applyTranslatedTitle(ctx context.Context, cand titleCandidate, translatedTitle, targetLang string) (bool, error) {
 	ts := &p.titleTranslator
 	ts.mu.Lock()
 	ts.ensureInitLocked()
@@ -1300,6 +1334,14 @@ func (p *Proxy) applyTranslatedTitle(ctx context.Context, cand titleCandidate, t
 	if didUpdateTitle {
 		if err := p.writeUpstreamConversationTitle(ctx, cand.CascadeID, translatedTitle); err != nil {
 			return false, err
+		}
+		// Warm liveTextTranslator cache so ApplyLiveSummaryTitleTranslationsForLang & trajectory
+		// overlays get instant 0-cost cache hits without ever translating the same title twice.
+		if targetLang != "" && strings.TrimSpace(cand.SourceTitle) != "" {
+			lt := &p.liveTextTranslator
+			lt.mu.Lock()
+			lt.putLocked(makeLiveTextCacheKey(liveTextKindStep, targetLang, cand.SourceTitle), translatedTitle)
+			lt.mu.Unlock()
 		}
 	}
 

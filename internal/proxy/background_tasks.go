@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -35,8 +36,9 @@ type bgTasksCacheEntry struct {
 }
 
 var (
-	bgTasksCacheMu sync.Mutex
-	bgTasksCache   = make(map[*Proxy]*bgTasksCacheEntry)
+	bgTasksCacheMu                     sync.Mutex
+	bgTasksCache                       = make(map[*Proxy]*bgTasksCacheEntry)
+	errListBackgroundTasksUnimplemented = errors.New("ListBackgroundTasks unimplemented")
 )
 
 func computeBackgroundTasksSignature(tasks []GlobalBackgroundTaskItem) string {
@@ -190,17 +192,28 @@ func (p *Proxy) BackgroundTasksSignature() string {
 	defer cancel()
 	_, sig, err := p.fetchGlobalBackgroundTasksCached(ctx, port, token)
 	if err != nil {
-		// Cache empty result briefly on older upstreams without ListBackgroundTasks so heartbeats stay fast.
+		if errors.Is(err, errListBackgroundTasksUnimplemented) {
+			// Cache empty result briefly only on older upstreams that explicitly report
+			// ListBackgroundTasks as unimplemented/404, so transient timeouts never overwrite
+			// live tasks with an empty list.
+			bgTasksCacheMu.Lock()
+			bgTasksCache[p] = &bgTasksCacheEntry{
+				port:      port,
+				token:     token,
+				tasks:     []GlobalBackgroundTaskItem{},
+				sig:       "",
+				fetchedAt: time.Now(),
+			}
+			bgTasksCacheMu.Unlock()
+			return ""
+		}
 		bgTasksCacheMu.Lock()
-		bgTasksCache[p] = &bgTasksCacheEntry{
-			port:      port,
-			token:     token,
-			tasks:     []GlobalBackgroundTaskItem{},
-			sig:       "",
-			fetchedAt: time.Now(),
+		var prevSig string
+		if entry := bgTasksCache[p]; entry != nil && entry.port == port && entry.token == token {
+			prevSig = entry.sig
 		}
 		bgTasksCacheMu.Unlock()
-		return ""
+		return prevSig
 	}
 	return sig
 }
@@ -336,6 +349,10 @@ func (p *Proxy) callListBackgroundTasksUpstream(ctx context.Context, port int, t
 		return nil, err
 	}
 	if resp.StatusCode != http.StatusOK {
+		if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusNotImplemented ||
+			strings.Contains(strings.ToLower(string(body)), "unimplemented") {
+			return nil, fmt.Errorf("%w: status %d: %s", errListBackgroundTasksUnimplemented, resp.StatusCode, string(body))
+		}
 		return nil, fmt.Errorf("ListBackgroundTasks status %d: %s", resp.StatusCode, string(body))
 	}
 
@@ -539,8 +556,18 @@ func (p *Proxy) HandleBackgroundTaskLog(w http.ResponseWriter, r *http.Request) 
 		maxBytes = maxTaskLogTailBytes
 	}
 
-	content, sizeBytes, truncated, err := readLogFileTail(localPath, maxBytes)
+	content, sizeBytes, truncated, err := readLogFileTailWithValidator(localPath, maxBytes, func(finalPath string) bool {
+		if !IsSafeFilePath(finalPath) {
+			return false
+		}
+		return verifiedByUpstream || isAllowedBackgroundTaskLogPath(finalPath)
+	})
 	if err != nil {
+		if errors.Is(err, os.ErrPermission) {
+			w.Header().Set(HeaderMgyError, ErrCodeFileAccessRestricted)
+			writeJSONError(w, "forbidden log path", http.StatusForbidden)
+			return
+		}
 		if os.IsNotExist(err) {
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(map[string]interface{}{
@@ -585,7 +612,16 @@ func isAllowedBackgroundTaskLogPath(localPath string) bool {
 }
 
 func readLogFileTail(localPath string, maxBytes int) (content string, totalSize int64, truncated bool, err error) {
-	f, err := openRegularNoFollow(localPath)
+	return readLogFileTailWithValidator(localPath, maxBytes, nil)
+}
+
+func readLogFileTailWithValidator(localPath string, maxBytes int, validateFinalPath func(string) bool) (content string, totalSize int64, truncated bool, err error) {
+	var f *os.File
+	if validateFinalPath != nil {
+		f, err = openRegularNoFollowWithValidator(localPath, validateFinalPath)
+	} else {
+		f, err = openRegularNoFollow(localPath)
+	}
 	if err != nil {
 		return "", 0, false, err
 	}

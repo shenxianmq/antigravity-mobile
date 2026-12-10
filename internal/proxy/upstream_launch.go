@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"math"
 	"net/http"
+	"reflect"
 	"strings"
 	"sync"
 	"time"
@@ -77,10 +78,21 @@ type upstreamLaunchState struct {
 	nowFn           func() time.Time
 }
 
+func isNilUpstreamCLIWaker(w UpstreamCLIWaker) bool {
+	if w == nil {
+		return true
+	}
+	rv := reflect.ValueOf(w)
+	return rv.Kind() == reflect.Ptr && rv.IsNil()
+}
+
 // SetUpstreamLaunchConfig configures upstream desktop/CLI launching on this Proxy.
 func (p *Proxy) SetUpstreamLaunchConfig(cfg UpstreamLaunchConfig) {
 	if p == nil {
 		return
+	}
+	if isNilUpstreamCLIWaker(cfg.CLISupervisor) {
+		cfg.CLISupervisor = nil
 	}
 	p.upstreamLaunch.mu.Lock()
 	p.upstreamLaunch.cfg = cfg
@@ -162,8 +174,10 @@ func (p *Proxy) probeDesktopCapability(allowCache bool) inspector.DesktopLaunchC
 	var capInfo inspector.DesktopLaunchCapability
 	if probeFn != nil {
 		capInfo = probeFn()
-	} else {
+	} else if allowCache {
 		capInfo = inspector.ProbeDesktopLaunchCapability()
+	} else {
+		capInfo = inspector.ProbeDesktopLaunchCapabilityFresh()
 	}
 
 	if probeFn == nil {
@@ -218,6 +232,46 @@ func (p *Proxy) inspectUpstreamLaunchCapability(allowCache bool) UpstreamLaunchC
 	}
 	if !allowRemote {
 		return UpstreamLaunchCapability{CanLaunch: false, State: "idle", Reason: "remote_launch_disabled"}
+	}
+
+	// Guard against accidentally waking the primary default Antigravity app or an unscoped CLI
+	// under strict profile/data-dir pinning: only a validated per-profile launcher may be opened
+	// (on macOS: an explicit MGY_DESKTOP_APP_PATH or the unique bundle declaring MGYProfile, never
+	// com.google.antigravity; elsewhere: an explicit MGY_DESKTOP_APP_PATH).
+	if config.StrictAntigravityDataDirEnabled() {
+		var res inspector.ProfileLauncherResolution
+		if allowCache {
+			res = inspector.CachedStrictDesktopLaunchTarget()
+		} else {
+			res = inspector.ResolveStrictDesktopLaunchTarget()
+		}
+		if res.Path == "" {
+			return UpstreamLaunchCapability{
+				CanLaunch: false,
+				Target:    "desktop",
+				State:     "idle",
+				Reason:    "profile_remote_launch_disabled",
+			}
+		}
+		deskCap := p.probeDesktopCapability(allowCache)
+		if deskCap.CanLaunch {
+			return UpstreamLaunchCapability{
+				CanLaunch:   true,
+				Target:      "desktop",
+				State:       state,
+				CooldownSec: cooldownRem,
+			}
+		}
+		reason := deskCap.Reason
+		if reason == "" {
+			reason = inspector.LaunchReasonAppNotFound
+		}
+		return UpstreamLaunchCapability{
+			CanLaunch: false,
+			Target:    "desktop",
+			State:     state,
+			Reason:    reason,
+		}
 	}
 
 	// Coordinate with CLISupervisor: if -cli / MGY_PREFER_TARGET=cli is active, wake the managed CLI
@@ -375,6 +429,8 @@ func classifyDesktopLaunchErrCode(err error) (int, string) {
 		return http.StatusConflict, inspector.LaunchReasonAppNotFound
 	case errors.Is(err, inspector.ErrDesktopUnsupportedOS):
 		return http.StatusConflict, inspector.LaunchReasonUnsupportedOS
+	case errors.Is(err, inspector.ErrDesktopProfileIsolated):
+		return http.StatusConflict, inspector.LaunchReasonProfileIsolated
 	default:
 		return http.StatusInternalServerError, "launch_failed"
 	}
@@ -417,6 +473,24 @@ func formatUpstreamLaunchErrorMessage(uiLang, code string) string {
 			"Le lancement à distance d'Antigravity est désactivé sur cette passerelle (MGY_ALLOW_REMOTE_LAUNCH=0).",
 			"Peluncuran jarak jauh Antigravity dinonaktifkan pada gateway ini (MGY_ALLOW_REMOTE_LAUNCH=0).",
 			"ปิดใช้งานการเปิด Antigravity จากระยะไกลบน Gateway นี้แล้ว (MGY_ALLOW_REMOTE_LAUNCH=0)",
+		)
+	case "profile_remote_launch_disabled":
+		return i18n.T14For(
+			uiLang,
+			"当前网关处于 --profile / 严格目录隔离模式，只能拉起该分身自己的启动器，不会打开主应用（com.google.antigravity）；请为该 profile 保留唯一一个在 Info.plist 中声明 MGYProfile 的启动器，或在 profile 的 .env 中用 MGY_DESKTOP_APP_PATH 指定启动器",
+			"目前閘道處於 --profile / 嚴格目錄隔離模式，只能啟動該分身自己的啟動器，不會開啟主應用程式（com.google.antigravity）；請為該 profile 保留唯一一個在 Info.plist 中宣告 MGYProfile 的啟動器，或在 profile 的 .env 中用 MGY_DESKTOP_APP_PATH 指定啟動器",
+			"In isolated --profile / strict data-dir mode the gateway only opens this profile's own launcher, never the primary Antigravity app (com.google.antigravity). Keep exactly one launcher whose Info.plist declares MGYProfile for this profile, or set MGY_DESKTOP_APP_PATH to the launcher in the profile's .env.",
+			"分離 --profile / 厳格データディレクトリモードでは、このプロファイル専用のランチャーだけを起動し、メインの Antigravity（com.google.antigravity）は開きません。Info.plist で MGYProfile を宣言したランチャーをこのプロファイルに 1 つだけ置くか、プロファイルの .env で MGY_DESKTOP_APP_PATH にランチャーを指定してください。",
+			"Yalıtılmış --profile / katı veri dizini modunda ağ geçidi yalnızca bu profilin kendi başlatıcısını açar, ana Antigravity uygulamasını (com.google.antigravity) asla açmaz. Bu profil için Info.plist dosyasında MGYProfile bildiren tek bir başlatıcı bırakın veya profilin .env dosyasında MGY_DESKTOP_APP_PATH ile başlatıcıyı belirtin.",
+			"Ở chế độ --profile / ghim thư mục nghiêm ngặt, gateway chỉ mở trình khởi chạy riêng của profile này, không bao giờ mở ứng dụng Antigravity chính (com.google.antigravity). Hãy giữ đúng một trình khởi chạy khai báo MGYProfile trong Info.plist cho profile này, hoặc đặt MGY_DESKTOP_APP_PATH trỏ tới trình khởi chạy trong .env của profile.",
+			"격리된 --profile / 엄격한 데이터 디렉터리 모드에서는 이 프로필 전용 런처만 실행하며 기본 Antigravity 앱(com.google.antigravity)은 열지 않습니다. Info.plist에 MGYProfile을 선언한 런처를 이 프로필에 하나만 두거나, 프로필 .env에서 MGY_DESKTOP_APP_PATH로 런처를 지정하세요.",
+			"No modo isolado --profile / diretório estrito, o gateway só abre o inicializador próprio deste perfil, nunca o app principal do Antigravity (com.google.antigravity). Mantenha exatamente um inicializador cujo Info.plist declare MGYProfile para este perfil, ou defina MGY_DESKTOP_APP_PATH com o inicializador no .env do perfil.",
+			"В изолированном режиме --profile / строгой привязки каталога шлюз открывает только собственный лаунчер этого профиля и никогда не открывает основное приложение Antigravity (com.google.antigravity). Оставьте ровно один лаунчер, в Info.plist которого указан MGYProfile для этого профиля, или задайте путь к лаунчеру в MGY_DESKTOP_APP_PATH в .env профиля.",
+			"En modo aislado --profile / directorio estricto, el gateway solo abre el lanzador propio de este perfil, nunca la app principal de Antigravity (com.google.antigravity). Deja exactamente un lanzador cuyo Info.plist declare MGYProfile para este perfil, o define MGY_DESKTOP_APP_PATH con el lanzador en el .env del perfil.",
+			"Im isolierten --profile- / Strict-Data-Dir-Modus öffnet das Gateway nur den eigenen Launcher dieses Profils, niemals die Haupt-App von Antigravity (com.google.antigravity). Behalte genau einen Launcher, dessen Info.plist MGYProfile für dieses Profil angibt, oder setze MGY_DESKTOP_APP_PATH in der Profil-.env auf den Launcher.",
+			"En mode isolé --profile / répertoire strict, la passerelle n'ouvre que le lanceur propre à ce profil, jamais l'application principale Antigravity (com.google.antigravity). Gardez un seul lanceur dont l'Info.plist déclare MGYProfile pour ce profil, ou définissez MGY_DESKTOP_APP_PATH sur le lanceur dans le .env du profil.",
+			"Dalam mode terisolasi --profile / direktori ketat, gateway hanya membuka peluncur milik profil ini, tidak pernah aplikasi utama Antigravity (com.google.antigravity). Sisakan tepat satu peluncur yang Info.plist-nya mendeklarasikan MGYProfile untuk profil ini, atau atur MGY_DESKTOP_APP_PATH ke peluncur tersebut di .env profil.",
+			"ในโหมดแยก --profile / โฟลเดอร์เข้มงวด เกตเวย์จะเปิดเฉพาะตัวเปิดแอปของโปรไฟล์นี้เท่านั้น และจะไม่เปิดแอป Antigravity หลัก (com.google.antigravity) กรุณาเก็บตัวเปิดแอปที่ประกาศ MGYProfile ใน Info.plist ไว้สำหรับโปรไฟล์นี้เพียงตัวเดียว หรือกำหนด MGY_DESKTOP_APP_PATH ให้ชี้ไปที่ตัวเปิดแอปในไฟล์ .env ของโปรไฟล์",
 		)
 	case "headless_hub":
 		return i18n.T14For(

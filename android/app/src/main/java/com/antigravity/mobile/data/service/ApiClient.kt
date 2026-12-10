@@ -37,6 +37,7 @@ import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
+@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 private suspend fun Call.await(): Response = suspendCancellableCoroutine { continuation ->
     continuation.invokeOnCancellation {
         try {
@@ -48,11 +49,13 @@ private suspend fun Call.await(): Response = suspendCancellableCoroutine { conti
             if (continuation.isCancelled) {
                 response.close()
             } else {
-                continuation.resume(response)
+                continuation.resume(response) { response.close() }
             }
         }
         override fun onFailure(call: Call, e: IOException) {
-            continuation.resumeWithException(e)
+            if (!continuation.isCancelled) {
+                continuation.resumeWithException(e)
+            }
         }
     })
 }
@@ -537,6 +540,11 @@ class ApiClient(
             val candClean = candidate.trim().trimEnd('/')
             val candHost = ConnectionManager.extractHost(candClean)
             val gwPub = info.e2eePubKey?.takeIf { it.isNotBlank() }
+            if (E2eeCrypto.isRelayHost(candHost) && gwPub == null) {
+                return PairAttemptOutcome.TransportFailed(
+                    SecurityException("E2EE public key missing; refusing plaintext pairing over relay host $candHost")
+                )
+            }
             val useEncryptedPair = gwPub != null && !ConnectionManager.isPrivateOrTailscaleHost(candHost)
             val endpoint = if (useEncryptedPair) "$candClean/api/v1/e2ee/pair" else "$candClean/api/v1/auth/pair"
             return try {
@@ -928,6 +936,8 @@ class ApiClient(
                     )
                 )
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -998,6 +1008,8 @@ class ApiClient(
                     )
                 )
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -1026,6 +1038,8 @@ class ApiClient(
                 val quotaResp = json.decodeFromString<CockpitQuotaResponse>(bodyStr)
                 Result.success(quotaResp)
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -1048,6 +1062,8 @@ class ApiClient(
                 val historyResp = json.decodeFromString<TokenHistoryResponse>(bodyStr)
                 Result.success(historyResp)
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -1071,6 +1087,8 @@ class ApiClient(
                 val quotaResp = json.decodeFromString<CockpitQuotaResponse>(bodyStr)
                 Result.success(quotaResp)
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -1096,6 +1114,8 @@ class ApiClient(
                     Result.failure(RuntimeException(formatCockpitSwitchError(response)))
                 }
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -1113,6 +1133,8 @@ class ApiClient(
                 val bodyStr = response.body?.string() ?: "{}"
                 Result.success(json.decodeFromString<AutoSwitchResponse>(bodyStr))
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -1131,6 +1153,8 @@ class ApiClient(
                 val bodyStr = response.body?.string() ?: "{}"
                 Result.success(json.decodeFromString<AutoSwitchResponse>(bodyStr))
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -1171,6 +1195,8 @@ class ApiClient(
                 }
                 Result.success(list)
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: Exception) {
             Log.e("ApiClient", "fetchProjects error: ${e.message}", e)
             Result.failure(e)
@@ -1235,6 +1261,8 @@ class ApiClient(
                     Result.failure(RuntimeException(formatHttpError(response, "修改工作区备注失败".loc)))
                 }
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -1441,6 +1469,8 @@ class ApiClient(
                     Result.failure(RuntimeException(err))
                 }
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -1469,6 +1499,8 @@ class ApiClient(
                     Result.failure(RuntimeException(formatHttpError(response, "删除会话失败".loc)))
                 }
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -1501,6 +1533,8 @@ class ApiClient(
                     Result.failure(RuntimeException(formatHttpError(response, "重命名会话失败".loc)))
                 }
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -1533,6 +1567,8 @@ class ApiClient(
                     Result.failure(RuntimeException(formatHttpError(response, "设置置顶状态失败".loc)))
                 }
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -1691,6 +1727,8 @@ class ApiClient(
                     return@withContext hops
                 }
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: Exception) {
             val ms = (System.currentTimeMillis() - healthStart).toInt().coerceAtLeast(1)
             val guide = ErrorDiagnostics.diagnose(e.message ?: e.javaClass.simpleName)
@@ -1741,6 +1779,8 @@ class ApiClient(
                     hops.add(DiagnosticHopResult("upstream", "4. 电脑端 Antigravity 服务".loc, DiagnosticHopStatus.PENDING, "状态鉴权未通过，无法获取上游状态".loc))
                 }
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: Exception) {
             val ms = (System.currentTimeMillis() - statusStart).toInt().coerceAtLeast(1)
             val guide = ErrorDiagnostics.diagnose(e.message ?: e.javaClass.simpleName)
@@ -1945,6 +1985,8 @@ class ApiClient(
                     clientReports = clientReports
                 )
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (t: Throwable) {
             GatewayDiagnosticLogsResult(ok = false, error = t.message ?: t.javaClass.simpleName)
         }
@@ -1968,6 +2010,8 @@ class ApiClient(
             diagClient.newCall(req).await().use { resp ->
                 resp.isSuccessful
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (_: Throwable) {
             false
         }
@@ -2023,6 +2067,8 @@ class ApiClient(
                 }
                 Result.success(payload)
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -2333,6 +2379,8 @@ class ApiClient(
                     Result.failure(RuntimeException("HTTP ${response.code}"))
                 }
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -2390,6 +2438,8 @@ class ApiClient(
                     Result.failure(RuntimeException(formatHttpError(response, "发送队列消息失败".loc)))
                 }
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -2427,6 +2477,8 @@ class ApiClient(
                     Result.failure(RuntimeException(formatHttpError(response, "删除队列消息失败".loc)))
                 }
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -2458,6 +2510,8 @@ class ApiClient(
                     Result.failure(RuntimeException(formatHttpError(response, "取消失败".loc)))
                 }
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -2477,6 +2531,8 @@ class ApiClient(
                 if (response.isSuccessful) Result.success(Unit)
                 else Result.failure(RuntimeException(formatHttpError(response, "关停子代理失败".loc)))
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -2510,6 +2566,8 @@ class ApiClient(
                     Result.failure(RuntimeException(formatHttpError(response, "停止任务失败".loc)))
                 }
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -2563,6 +2621,8 @@ class ApiClient(
                     Result.failure(RuntimeException(formatHttpError(response, "交互提交失败".loc)))
                 }
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -2613,6 +2673,8 @@ class ApiClient(
                     Result.failure(RuntimeException(formatHttpError(response, "执行方案推进失败".loc)))
                 }
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -2654,6 +2716,8 @@ class ApiClient(
                 val fileResp = json.decodeFromString<FileContentResponse>(bodyStr)
                 Result.success(fileResp)
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: Exception) {
             if (e !is CancellationException) {
                 val elapsedMs = android.os.SystemClock.elapsedRealtime() - startedMs
@@ -2679,6 +2743,8 @@ class ApiClient(
                 val parsed = json.decodeFromString<WeChatChatArchive>(bodyStr)
                 Result.success(parsed)
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -2758,6 +2824,8 @@ class ApiClient(
                 .post(payload.toString().toRequestBody(jsonMediaType))
                 .build()
             client.newCall(req).await().close()
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (_: Exception) {}
     }
 
@@ -2974,6 +3042,8 @@ class ApiClient(
                 Log.d("ApiClient", "Unpair response code: ${response.code}")
             }
             Result.success(Unit)
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: Exception) {
             Log.w("ApiClient", "Unpair call failed: ${e.message}")
             Result.failure(e)
@@ -3003,6 +3073,8 @@ class ApiClient(
                 val preview = json.decodeFromString<RevertPreviewResponse>(respStr)
                 Result.success(preview)
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -3029,6 +3101,8 @@ class ApiClient(
                 }
                 Result.success(Unit)
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -3101,6 +3175,8 @@ class ApiClient(
                 }
                 Result.success(compat)
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -3331,6 +3407,8 @@ class ApiClient(
                 }
                 Result.success(AlertPreferencesPayload.decodeFromJson(bodyStr, json))
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: Exception) {
             Log.w("ApiClient", "fetchAlertPreferences error: ${e.message}")
             Result.failure(e)
@@ -3360,6 +3438,8 @@ class ApiClient(
                 }
                 Result.success(AlertPreferencesPayload.decodeFromJson(bodyStr, json))
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: Exception) {
             Log.w("ApiClient", "updateAlertPreferences error: ${e.message}")
             Result.failure(e)
@@ -3378,6 +3458,8 @@ class ApiClient(
                 }
                 Result.success(json.decodeFromString<AIAssistStatusPayload>(bodyStr))
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: Exception) {
             Log.w("ApiClient", "fetchAIAssistStatus error: ${e.message}")
             Result.failure(e)
@@ -3574,6 +3656,8 @@ class ApiClient(
                 }
                 Result.success(json.decodeFromString<AIAssistStatusPayload>(bodyStr))
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: Exception) {
             Log.w("ApiClient", "patchAIAssistPrefs error: ${e.message}")
             Result.failure(e)
@@ -3607,6 +3691,8 @@ class ApiClient(
                 }
                 Result.success(json.decodeFromString<AIAssistModelsResponse>(bodyStr))
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: Exception) {
             Log.w("ApiClient", "fetchAIAssistRemoteModels error: ${e.message}")
             Result.failure(e)
@@ -3636,6 +3722,8 @@ class ApiClient(
                 }
                 Result.success(json.decodeFromString<AIAssistTranslateResponse>(bodyStr))
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: Exception) {
             Log.w("ApiClient", "translateStepDetails error: ${e.message}")
             Result.failure(e)
@@ -3706,6 +3794,8 @@ class ApiClient(
                 }
                 Result.success(Unit)
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: Exception) {
             Log.w("ApiClient", "registerPushToken error: ${e.message}")
             Result.failure(e)
@@ -3770,6 +3860,8 @@ class ApiClient(
                     }
                     lastErr = RuntimeException("HTTP ${resp.code}")
                 }
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (e: Exception) {
                 lastErr = e
             }
@@ -3816,6 +3908,8 @@ class ApiClient(
                         callClient.newCall(req).await().use { resp ->
                             if (resp.isSuccessful) break
                         }
+                    } catch (ce: CancellationException) {
+                        throw ce
                     } catch (e: Exception) {
                         Log.d("ApiClient", "syncPushPreferencesToAllGateways($base) error: ${e.message}")
                     }
@@ -3840,6 +3934,8 @@ class ApiClient(
                 .post(payload.toRequestBody(jsonMediaType))
                 .build()
             client.newCall(req).await().use { _ -> }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: Exception) {
             Log.d("ApiClient", "syncPushPreferencesToAllGateways fallback error: ${e.message}")
         }
@@ -3860,6 +3956,8 @@ class ApiClient(
                 client.newCall(req).await().use { resp ->
                     if (resp.isSuccessful) return@withContext Result.success(Unit)
                 }
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (_: Exception) {}
         }
         Result.success(Unit)
@@ -3875,6 +3973,8 @@ class ApiClient(
                 client.newCall(req).await().use { resp ->
                     if (resp.isSuccessful) return@withContext Result.success(Unit)
                 }
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (_: Exception) {}
         }
         Result.success(Unit)
@@ -3925,6 +4025,8 @@ class ApiClient(
                         ) to meta
                     }
                 }
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (_: Exception) {}
         }
         GatewaySummarySnapshot(
@@ -3977,6 +4079,8 @@ class ApiClient(
                     updatedAtMs = System.currentTimeMillis()
                 )
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (_: Exception) {
             null
         }
@@ -4006,6 +4110,8 @@ class ApiClient(
                     }
                     lastErr = RuntimeException("HTTP ${resp.code}")
                 }
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (e: Exception) {
                 lastErr = e
             }
@@ -4054,6 +4160,8 @@ class ApiClient(
                     if (resp.isSuccessful) return@withContext Result.success(Unit)
                     lastErr = RuntimeException("HTTP ${resp.code}")
                 }
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (e: Exception) {
                 lastErr = e
             }
@@ -4094,6 +4202,8 @@ class ApiClient(
                     if (resp.isSuccessful) return@withContext Result.success(Unit)
                     lastErr = RuntimeException("HTTP ${resp.code}")
                 }
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (e: Exception) {
                 lastErr = e
             }
@@ -4117,6 +4227,8 @@ class ApiClient(
             client.newCall(req).await().use { resp ->
                 if (resp.isSuccessful) Result.success(Unit) else Result.failure(RuntimeException("HTTP ${resp.code}"))
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -4143,6 +4255,8 @@ class ApiClient(
                     if (resp.isSuccessful) return@withContext Result.success(Unit)
                     lastErr = RuntimeException("HTTP ${resp.code}")
                 }
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (e: Exception) {
                 lastErr = e
             }
@@ -4171,6 +4285,8 @@ class ApiClient(
                     if (resp.isSuccessful) return@withContext Result.success(Unit)
                     lastErr = RuntimeException("HTTP ${resp.code}")
                 }
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (e: Exception) {
                 lastErr = e
             }
@@ -4197,6 +4313,8 @@ class ApiClient(
                 val ticketResp = JsonConfig.instance.decodeFromString<WsTicketResponse>(body)
                 Result.success(ticketResp.ticket)
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: Exception) {
             Log.w("ApiClient", "getWsTicket error: ${e.message}")
             Result.failure(e)
@@ -4289,6 +4407,8 @@ class ApiClient(
                 }
                 Result.success(json.decodeFromString<UploadedAttachment>(respStr))
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: Exception) {
             if (e !is CancellationException) {
                 val elapsedMs = android.os.SystemClock.elapsedRealtime() - upStartedMs
@@ -4329,6 +4449,8 @@ class ApiClient(
                 }
                 Result.success(json.decodeFromString<UploadedAttachment>(respStr))
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -4368,6 +4490,8 @@ class ApiClient(
                     ?: return@withContext Result.failure(RuntimeException("Empty attachment response"))
                 Result.success(bytes)
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -4401,6 +4525,8 @@ class ApiClient(
                 }
                 Result.success(json.decodeFromString<DraftListResponse>(body))
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -4422,6 +4548,8 @@ class ApiClient(
                 }
                 Result.success(json.decodeFromString<DraftSingleResponse>(body))
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -4453,6 +4581,8 @@ class ApiClient(
                 }
                 Result.failure(RuntimeException("HTTP ${response.code}: $body"))
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -4506,6 +4636,8 @@ class ApiClient(
                 }
                 Result.failure(RuntimeException("HTTP ${response.code}: $body"))
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -4530,6 +4662,8 @@ class ApiClient(
                 val parsed = json.decodeFromString<GlobalBackgroundTasksResponse>(respStr)
                 Result.success(parsed.tasks)
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -4562,6 +4696,8 @@ class ApiClient(
                 val respStr = response.body?.string().orEmpty()
                 Result.success(json.decodeFromString<BackgroundTaskLogResponse>(respStr))
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -4612,6 +4748,8 @@ class ApiClient(
                 }
                 Result.success(json.decodeFromString<SwarmSnapshot>(respStr))
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -4636,6 +4774,8 @@ class ApiClient(
                 }
                 Result.success(Unit)
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -4660,6 +4800,8 @@ class ApiClient(
                 }
                 Result.success(Unit)
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -4679,6 +4821,8 @@ class ApiClient(
                 val parsed = json.decodeFromString<CascadePluginsResponse>(respStr)
                 Result.success(parsed)
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -4707,6 +4851,8 @@ class ApiClient(
                 }
                 Result.success(json.decodeFromString<PluginInstallResponse>(respStr))
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -4731,6 +4877,8 @@ class ApiClient(
                 }
                 Result.success(Unit)
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -4755,6 +4903,8 @@ class ApiClient(
                 if (response.isSuccessful) Result.success(Unit)
                 else Result.failure(RuntimeException(formatHttpError(response, "归档操作失败".loc)))
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -4783,6 +4933,8 @@ class ApiClient(
                 if (response.isSuccessful) Result.success(Unit)
                 else Result.failure(RuntimeException(formatHttpError(response, "更新未读状态失败".loc)))
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -4802,6 +4954,8 @@ class ApiClient(
                 val parsed = json.decodeFromString<AutomationsResponse>(respStr)
                 Result.success(parsed)
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -4823,6 +4977,8 @@ class ApiClient(
                 }
                 Result.success(Unit)
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -4843,6 +4999,8 @@ class ApiClient(
                 }
                 Result.success(json.decodeFromString<WorkflowTemplatesResponse>(body))
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -4862,6 +5020,8 @@ class ApiClient(
                 }
                 Result.success(json.decodeFromString<WorkflowTemplatesResponse>(body))
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -4880,6 +5040,8 @@ class ApiClient(
                 }
                 Result.success(json.decodeFromString<WorkflowTemplatesResponse>(body))
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -4898,6 +5060,8 @@ class ApiClient(
                 }
                 Result.success(json.decodeFromString<LaunchpadShortcutsResponse>(body))
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -4922,6 +5086,8 @@ class ApiClient(
                 }
                 Result.success(json.decodeFromString<LaunchpadShortcutsResponse>(body))
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -4940,6 +5106,8 @@ class ApiClient(
                 }
                 Result.success(json.decodeFromString<LaunchpadShortcutsResponse>(body))
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -4958,6 +5126,8 @@ class ApiClient(
                 }
                 Result.success(json.decodeFromString<ModelPreferencesResponse>(body))
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -4987,6 +5157,8 @@ class ApiClient(
                 }
                 Result.success(json.decodeFromString<ModelPreferencesResponse>(body))
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -5012,6 +5184,8 @@ class ApiClient(
                 }
                 Result.success(json.decodeFromString<ModelPreferencesResponse>(body))
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -5287,10 +5461,13 @@ class RouteFailoverInterceptor(
                 if (!migratedUrl.isNullOrBlank()) {
                     val migratedHost = ConnectionManager.extractHost(migratedUrl)
                     if (migratedHost.isNotBlank() && !migratedHost.equals(originalHost, ignoreCase = true)) {
-                        response.close()
                         try {
-                            retryOnTargetBase(chain, request, migratedUrl, reqEpoch)?.let { return it }
+                            retryOnTargetBase(chain, request, migratedUrl, reqEpoch)?.let { migratedResp ->
+                                response.close()
+                                return migratedResp
+                            }
                         } catch (retryEx: Exception) {
+                            response.close()
                             Log.w("ApiClient", "Retry on migrated relay $migratedUrl failed: ${retryEx.message}")
                             throw retryEx
                         }
@@ -5329,10 +5506,13 @@ class RouteFailoverInterceptor(
                         if (!migratedUrl.isNullOrBlank() &&
                             !ConnectionManager.extractHost(migratedUrl).equals(cloudHost, ignoreCase = true)
                         ) {
-                            fallbackResponse.close()
                             try {
-                                retryOnTargetBase(chain, request, migratedUrl, reqEpoch)?.let { return it }
+                                retryOnTargetBase(chain, request, migratedUrl, reqEpoch)?.let { migratedResp ->
+                                    fallbackResponse.close()
+                                    return migratedResp
+                                }
                             } catch (migEx: Exception) {
+                                fallbackResponse.close()
                                 Log.w("ApiClient", "Failover to migrated relay $migratedUrl failed: ${migEx.message}")
                                 throw migEx
                             }

@@ -2,6 +2,7 @@ package config
 
 import (
 	"bufio"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -51,7 +52,7 @@ type NotificationConfig struct {
 	FCMDeviceToken      string // Optional static Android device registration token
 	FCMEndpoint         string // Optional legacy direct FCM HTTP endpoint (empty means use stateless FCMRelayURL)
 
-	// External Push Channels (Bark / Feishu / DingTalk / Telegram / Generic Webhook)
+	// External Push Channels (Bark / Feishu / DingTalk / Telegram / Discord / Slack / Generic Webhook)
 	PushChannelsPath string // Persisted external push channel store path (defaults to ~/.multigravity/push_channels.json)
 	PushWebBaseURL   string // Optional explicit Web console base URL for push click buttons (MGY_PUSH_WEB_URL)
 }
@@ -60,7 +61,7 @@ type NotificationConfig struct {
 // All environment channels are default-OFF unless their required endpoint/token env vars are set.
 type EnvPushChannel struct {
 	ID            string
-	Type          string // "bark" | "feishu" | "dingtalk" | "telegram" | "webhook"
+	Type          string // "bark" | "feishu" | "dingtalk" | "telegram" | "discord" | "slack" | "webhook"
 	Name          string
 	URL           string
 	Secret        string
@@ -73,10 +74,223 @@ type EnvPushChannel struct {
 	WebBaseURL    string
 }
 
+// ValidateProfileName validates and normalizes an isolated gateway profile name.
+// Profile names are restricted to safe single-segment identifiers ([A-Za-z0-9][A-Za-z0-9._-]{0,31})
+// without trailing dots or Windows reserved device names so they can never escape or collide under
+// ~/.multigravity/profiles/<name>.
+func ValidateProfileName(raw string) (string, error) {
+	name := strings.TrimSpace(raw)
+	if name == "" {
+		return "", fmt.Errorf("profile name cannot be empty")
+	}
+	if len(name) > 32 {
+		return "", fmt.Errorf("profile name %q exceeds 32 characters", name)
+	}
+	if name == "." || name == ".." {
+		return "", fmt.Errorf("invalid profile name %q", name)
+	}
+	if strings.HasSuffix(name, ".") {
+		return "", fmt.Errorf("invalid profile name %q (cannot end with '.')", name)
+	}
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		isAlphaNum := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+		isAllowedPunct := i > 0 && (c == '-' || c == '_' || c == '.')
+		if !isAlphaNum && !isAllowedPunct {
+			return "", fmt.Errorf("invalid profile name %q (allowed: letters, digits, '.', '_', '-')", name)
+		}
+	}
+	stem := strings.ToUpper(name)
+	if dotIdx := strings.IndexByte(stem, '.'); dotIdx >= 0 {
+		stem = stem[:dotIdx]
+	}
+	switch stem {
+	case "CON", "PRN", "AUX", "NUL",
+		"COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+		"LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9":
+		return "", fmt.Errorf("invalid profile name %q (reserved OS device name)", name)
+	}
+	return name, nil
+}
+
+func expandHomePrefix(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	if trimmed == "~" || strings.HasPrefix(trimmed, "~/") || strings.HasPrefix(trimmed, `~\`) {
+		if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
+			if trimmed == "~" {
+				return home
+			}
+			return filepath.Join(home, trimmed[2:])
+		}
+	}
+	return trimmed
+}
+
+// ExplicitAntigravityDataDir returns the cleaned explicit Antigravity data directory from
+// MGY_ANTIGRAVITY_DATA_DIR or MULTIGRAVITY_ANTIGRAVITY_DATA_DIR, or "" if unset.
+func ExplicitAntigravityDataDir() string {
+	for _, key := range []string{"MGY_ANTIGRAVITY_DATA_DIR", "MULTIGRAVITY_ANTIGRAVITY_DATA_DIR"} {
+		if raw := strings.TrimSpace(os.Getenv(key)); raw != "" {
+			return filepath.Clean(expandHomePrefix(raw))
+		}
+	}
+	return ""
+}
+
+// StrictAntigravityDataDirEnabled reports whether upstream discovery and Antigravity data-dir
+// resolution must operate strictly fail-closed (never falling back to ~/.gemini/antigravity or
+// unscoped OS process scanning). Active whenever --profile / MGY_PROFILE is set (even if
+// MGY_ANTIGRAVITY_DATA_DIR is empty) or when MGY_STRICT_DATA_DIR=1 is enabled.
+func StrictAntigravityDataDirEnabled() bool {
+	if strings.TrimSpace(os.Getenv("MGY_PROFILE")) != "" ||
+		strings.TrimSpace(os.Getenv("MULTIGRAVITY_PROFILE")) != "" {
+		return true
+	}
+	return envBoolAny("MGY_STRICT_DATA_DIR", "MULTIGRAVITY_STRICT_DATA_DIR")
+}
+
+// NormalizeAntigravityDataDir resolves a user-supplied --antigravity-data-dir path into the
+// target Antigravity data directory, accepting direct data dirs (e.g. .../.gemini/antigravity),
+// ParaGravity profile roots (<root>/home/.gemini/antigravity), or redirected HOME dirs (<home>/.gemini/antigravity).
+func NormalizeAntigravityDataDir(raw string) string {
+	expanded := expandHomePrefix(raw)
+	if expanded == "" {
+		return ""
+	}
+	cleaned := filepath.Clean(expanded)
+	lowerBase := strings.ToLower(filepath.Base(cleaned))
+	if lowerBase == "antigravity" || lowerBase == "antigravity-cli" {
+		return cleaned
+	}
+	for _, marker := range []string{"daemon", "conversations", "brain"} {
+		if fi, err := os.Stat(filepath.Join(cleaned, marker)); err == nil && fi.IsDir() {
+			return cleaned
+		}
+	}
+	pgNested := filepath.Join(cleaned, "home", ".gemini", "antigravity")
+	if fi, err := os.Stat(pgNested); err == nil && fi.IsDir() {
+		return pgNested
+	}
+	if fi, err := os.Stat(filepath.Join(cleaned, "home", ".gemini")); err == nil && fi.IsDir() {
+		return pgNested
+	}
+	if fi, err := os.Stat(filepath.Join(cleaned, "home")); err == nil && fi.IsDir() {
+		if _, err := os.Stat(filepath.Join(cleaned, "profile.json")); err == nil {
+			return pgNested
+		}
+		parentBase := strings.ToLower(filepath.Base(filepath.Dir(cleaned)))
+		pgBase := strings.TrimSpace(os.Getenv("PARAGRAVITY_PROFILES_DIR"))
+		if pgBase != "" {
+			pgBase = filepath.Clean(expandHomePrefix(pgBase))
+		}
+		if parentBase == ".antigravity-profiles" || (pgBase != "" && filepath.Clean(filepath.Dir(cleaned)) == pgBase) {
+			return pgNested
+		}
+	}
+	homeNested := filepath.Join(cleaned, ".gemini", "antigravity")
+	if fi, err := os.Stat(homeNested); err == nil && fi.IsDir() {
+		return homeNested
+	}
+	return cleaned
+}
+
+const profilePortFilename = "profile_port"
+
+// ReadPersistedProfilePort reads a previously persisted auto-selected listen port for a profile
+// from <dataDir>/profile_port. Returns 0 when absent, unreadable, or invalid.
+func ReadPersistedProfilePort(dataDir string) int {
+	dir := strings.TrimSpace(dataDir)
+	if dir == "" {
+		return 0
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, profilePortFilename))
+	if err != nil {
+		return 0
+	}
+	p, err := strconv.Atoi(strings.TrimSpace(string(raw)))
+	if err != nil || p < 1 || p > 65535 || p == 58900 || p == DefaultTLSPort {
+		return 0
+	}
+	return p
+}
+
+// WritePersistedProfilePort atomically persists the chosen listen port for an isolated profile
+// in <dataDir>/profile_port so subsequent restarts keep stable LAN endpoints.
+func WritePersistedProfilePort(dataDir string, port int) error {
+	dir := strings.TrimSpace(dataDir)
+	if dir == "" {
+		return fmt.Errorf("empty data directory for profile port")
+	}
+	if port < 1 || port > 65535 {
+		return fmt.Errorf("invalid profile port %d", port)
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	return securefile.WriteFileAtomic(filepath.Join(dir, profilePortFilename), []byte(strconv.Itoa(port)+"\n"))
+}
+
+// ActiveProfile returns the validated active gateway profile from MGY_PROFILE or MULTIGRAVITY_PROFILE,
+// or "" when running in default single-instance mode.
+func ActiveProfile() string {
+	raw := strings.TrimSpace(os.Getenv("MGY_PROFILE"))
+	if raw == "" {
+		raw = strings.TrimSpace(os.Getenv("MULTIGRAVITY_PROFILE"))
+	}
+	if raw == "" {
+		return ""
+	}
+	valid, err := ValidateProfileName(raw)
+	if err != nil {
+		return ""
+	}
+	return valid
+}
+
+// GetProfileDataDir returns the isolated gateway data directory (~/.multigravity/profiles/<profile>).
+func GetProfileDataDir(profile string) (string, error) {
+	valid, err := ValidateProfileName(profile)
+	if err != nil {
+		return "", err
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || strings.TrimSpace(home) == "" {
+		return filepath.Join(".multigravity", "profiles", valid), nil
+	}
+	return filepath.Join(home, ".multigravity", "profiles", valid), nil
+}
+
+// ResolveParaGravityAntigravityDataDir resolves the isolated Antigravity data directory for a
+// ParaGravity profile (${PARAGRAVITY_PROFILES_DIR:-~/.antigravity-profiles}/<profile>/home/.gemini/antigravity)
+// when that profile directory exists on disk. Returns "" when not found.
+func ResolveParaGravityAntigravityDataDir(profile string) string {
+	valid, err := ValidateProfileName(profile)
+	if err != nil {
+		return ""
+	}
+	base := ParaGravityProfilesRoot()
+	if base == "" {
+		return ""
+	}
+	profileRoot := filepath.Join(base, valid)
+	if fi, err := os.Stat(profileRoot); err != nil || !fi.IsDir() {
+		return ""
+	}
+	return filepath.Join(profileRoot, "home", ".gemini", "antigravity")
+}
+
 // GetDataDir returns the active configuration and data directory (~/.multigravity or MULTIGRAVITY_DATA_DIR).
 func GetDataDir() string {
 	if custom := strings.TrimSpace(os.Getenv("MULTIGRAVITY_DATA_DIR")); custom != "" {
 		return custom
+	}
+	if profile := ActiveProfile(); profile != "" {
+		if dir, err := GetProfileDataDir(profile); err == nil {
+			return dir
+		}
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -439,6 +653,26 @@ func GetEnvPushChannels() []EnvPushChannel {
 		})
 	}
 
+	if discordURL := strings.TrimSpace(os.Getenv("DISCORD_WEBHOOK_URL")); discordURL != "" {
+		channels = append(channels, EnvPushChannel{
+			ID:         "env-discord",
+			Type:       "discord",
+			Name:       "Discord (ENV)",
+			URL:        discordURL,
+			WebBaseURL: sharedWebURL,
+		})
+	}
+
+	if slackURL := strings.TrimSpace(os.Getenv("SLACK_WEBHOOK_URL")); slackURL != "" {
+		channels = append(channels, EnvPushChannel{
+			ID:         "env-slack",
+			Type:       "slack",
+			Name:       "Slack (ENV)",
+			URL:        slackURL,
+			WebBaseURL: sharedWebURL,
+		})
+	}
+
 	if webhookURL := strings.TrimSpace(os.Getenv("WEBHOOK_URL")); webhookURL != "" {
 		channels = append(channels, EnvPushChannel{
 			ID:         "env-webhook",
@@ -574,18 +808,10 @@ func GetTrustLAN() bool {
 	return v == "1" || v == "true" || v == "yes"
 }
 
-// DefaultGatewayName returns a clean human-readable display name for this host gateway.
-// Respects MGY_GATEWAY_NAME / MULTIGRAVITY_GATEWAY_NAME when explicitly set; otherwise derives from os.Hostname().
-func DefaultGatewayName() string {
-	raw := strings.TrimSpace(os.Getenv("MGY_GATEWAY_NAME"))
-	if raw == "" {
-		raw = strings.TrimSpace(os.Getenv("MULTIGRAVITY_GATEWAY_NAME"))
-	}
-	if raw == "" {
-		if h, err := os.Hostname(); err == nil {
-			raw = strings.TrimSpace(h)
-		}
-	}
+// NormalizeGatewayName trims a gateway display name, strips common local mDNS suffixes,
+// and caps it at 24 runes for Live Activities and mobile Multi-Host display.
+func NormalizeGatewayName(raw string) string {
+	raw = strings.TrimSpace(raw)
 	lower := strings.ToLower(raw)
 	for _, suffix := range []string{".localdomain", ".local", ".lan", ".home"} {
 		if strings.HasSuffix(lower, suffix) && len(raw) > len(suffix) {
@@ -599,6 +825,79 @@ func DefaultGatewayName() string {
 		raw = string(runes[:24])
 	}
 	return raw
+}
+
+// DefaultGatewayName returns a clean human-readable display name for this host gateway.
+// Respects MGY_GATEWAY_NAME / MULTIGRAVITY_GATEWAY_NAME when explicitly set; otherwise derives from os.Hostname(),
+// appending " · <profile>" when running under an isolated profile so multi-instance hosts and push notifications
+// remain immediately distinguishable within the 24-rune display limit.
+func DefaultGatewayName() string {
+	explicit := strings.TrimSpace(os.Getenv("MGY_GATEWAY_NAME"))
+	if explicit == "" {
+		explicit = strings.TrimSpace(os.Getenv("MULTIGRAVITY_GATEWAY_NAME"))
+	}
+	raw := explicit
+	if raw == "" {
+		if h, err := os.Hostname(); err == nil {
+			raw = strings.TrimSpace(h)
+		}
+	}
+	lower := strings.ToLower(raw)
+	for _, suffix := range []string{".localdomain", ".local", ".lan", ".home"} {
+		if strings.HasSuffix(lower, suffix) && len(raw) > len(suffix) {
+			raw = raw[:len(raw)-len(suffix)]
+			break
+		}
+	}
+	raw = strings.TrimSpace(raw)
+	if explicit == "" {
+		if profile := ActiveProfile(); profile != "" {
+			return formatProfileGatewayName(raw, profile, 24)
+		}
+	}
+	runes := []rune(raw)
+	if len(runes) > 24 {
+		raw = string(runes[:24])
+	}
+	return raw
+}
+
+func formatProfileGatewayName(host, profile string, maxRunes int) string {
+	host = strings.TrimSpace(host)
+	profile = strings.TrimSpace(profile)
+	if profile == "" {
+		runes := []rune(host)
+		if len(runes) > maxRunes {
+			return string(runes[:maxRunes])
+		}
+		return host
+	}
+	if host == "" {
+		runes := []rune(profile)
+		if len(runes) > maxRunes {
+			return string(runes[:maxRunes])
+		}
+		return profile
+	}
+	sep := " · "
+	suffix := sep + profile
+	suffixRunes := []rune(suffix)
+	if len(suffixRunes) >= maxRunes {
+		pr := []rune(profile)
+		if len(pr) > maxRunes {
+			return string(pr[:maxRunes])
+		}
+		return profile
+	}
+	hostBudget := maxRunes - len(suffixRunes)
+	hostRunes := []rune(host)
+	if len(hostRunes) > hostBudget {
+		host = strings.TrimSpace(string(hostRunes[:hostBudget]))
+	}
+	if host == "" {
+		return profile
+	}
+	return host + suffix
 }
 
 func envBoolAny(keys ...string) bool {

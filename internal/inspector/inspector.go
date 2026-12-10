@@ -1,21 +1,23 @@
 package inspector
 
 import (
-	"log/slog"
 	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
 	"time"
 
+	"antigravity-mobile/internal/config"
 	"antigravity-mobile/internal/localtls"
 )
 
@@ -73,6 +75,7 @@ var (
 	_ ForceScanner                = (*Inspector)(nil)
 	_ BackoffResetter             = (*Inspector)(nil)
 	_ FailureReasonReporter       = (*Inspector)(nil)
+	_ InitialScanReporter         = (*Inspector)(nil)
 	_ ExternalCLIConflictReporter = (*Inspector)(nil)
 )
 
@@ -80,6 +83,12 @@ var (
 // sanitized discovery failure reason (never contains paths, PIDs, or tokens).
 type FailureReasonReporter interface {
 	LastFailureReason() string
+}
+
+// InitialScanReporter is optionally implemented by UpstreamDiscoverer to report whether
+// Start() has completed its initial discovery scan.
+type InitialScanReporter interface {
+	HasCompletedInitialScan() bool
 }
 
 // ExternalCLIConflictReporter is optionally implemented by UpstreamDiscoverer to report
@@ -185,6 +194,18 @@ type Inspector struct {
 	findPortsFn      func(context.Context, int) ([]int, error)
 	verifyPortFn     func(int, string) bool
 	lookupCmdlinesFn func([]int) map[int]string
+	pidAliveFn       func(int) bool
+}
+
+func (i *Inspector) daemonPIDAliveFunc() func(int) bool {
+	if i.pidAliveFn != nil {
+		return i.pidAliveFn
+	}
+	// Preserve synthetic PIDs in unit tests that mock lookupCmdlinesFn without injecting pidAliveFn.
+	if i.lookupCmdlinesFn != nil {
+		return nil
+	}
+	return pidAlive
 }
 
 // NewInspector creates a new instance inspector.
@@ -236,12 +257,25 @@ func (i *Inspector) SetTargetScope(scope TargetScope) {
 
 // LastFailureReason returns the latest sanitized failure reason when disconnected ("" when healthy).
 func (i *Inspector) LastFailureReason() string {
+	if i == nil {
+		return ""
+	}
 	i.mu.RLock()
 	defer i.mu.RUnlock()
 	if i.current != nil && i.current.IsHealthy && i.current.Port > 0 {
 		return ReasonNone
 	}
 	return i.lastFailureReason
+}
+
+// HasCompletedInitialScan reports whether Start() has completed its initial discovery scan.
+func (i *Inspector) HasCompletedInitialScan() bool {
+	if i == nil {
+		return false
+	}
+	i.mu.RLock()
+	defer i.mu.RUnlock()
+	return i.initialScanDone
 }
 
 func cloneIntSlice(in []int) []int {
@@ -334,6 +368,10 @@ func (i *Inspector) RefreshExternalCLIMissingCSRFPIDs(excludePID int) []int {
 	if i.TargetScope() == ScopeDesktopOnly {
 		return nil
 	}
+	if strictDataDirPinningEnabled() {
+		i.setExternalCLIMissingCSRFPIDs(nil)
+		return nil
+	}
 	if upstreamCSRFTokenOverride() != "" {
 		return i.ExternalCLIMissingCSRFPIDs()
 	}
@@ -358,7 +396,7 @@ func (i *Inspector) RefreshExternalCLIMissingCSRFPIDs(excludePID int) []int {
 	}
 	i.mu.RUnlock()
 
-	for _, dc := range discoverDaemonCandidatesForScope(i.TargetScope(), i.lookupCmdlines) {
+	for _, dc := range discoverDaemonCandidatesForScope(i.TargetScope(), i.lookupCmdlines, i.daemonPIDAliveFunc()) {
 		if dc.PID > 0 && strings.TrimSpace(dc.CSRFToken) != "" {
 			exclude[dc.PID] = struct{}{}
 		}
@@ -378,6 +416,9 @@ func (i *Inspector) OnUpdate(fn func(InstanceInfo)) {
 
 // Current returns the current instance info (copy).
 func (i *Inspector) Current() *InstanceInfo {
+	if i == nil {
+		return nil
+	}
 	i.mu.RLock()
 	defer i.mu.RUnlock()
 	if i.current == nil {
@@ -472,12 +513,43 @@ func upstreamCSRFTokenOverride() string {
 	return strings.TrimSpace(os.Getenv("MULTIGRAVITY_UPSTREAM_CSRF_TOKEN"))
 }
 
-func defaultDesktopDataDir() string {
-	if customDir := strings.TrimSpace(os.Getenv("MGY_ANTIGRAVITY_DATA_DIR")); customDir != "" && !IsAntigravityCLIDataDir(customDir) {
-		return filepath.Clean(customDir)
+func sameCleanDataDir(a, b string) bool {
+	ca := strings.TrimSpace(a)
+	cb := strings.TrimSpace(b)
+	if ca == "" || cb == "" {
+		return false
 	}
-	if customDir := strings.TrimSpace(os.Getenv("MULTIGRAVITY_ANTIGRAVITY_DATA_DIR")); customDir != "" && !IsAntigravityCLIDataDir(customDir) {
-		return filepath.Clean(customDir)
+	ca = filepath.Clean(ca)
+	cb = filepath.Clean(cb)
+	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
+		if strings.EqualFold(ca, cb) {
+			return true
+		}
+	} else if ca == cb {
+		return true
+	}
+	ra, errA := filepath.EvalSymlinks(ca)
+	rb, errB := filepath.EvalSymlinks(cb)
+	if errA == nil && errB == nil && ra != "" && rb != "" {
+		if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
+			return strings.EqualFold(filepath.Clean(ra), filepath.Clean(rb))
+		}
+		return filepath.Clean(ra) == filepath.Clean(rb)
+	}
+	return false
+}
+
+func defaultDesktopDataDir() string {
+	if customDir := explicitAntigravityDataDir(); customDir != "" {
+		if !IsAntigravityCLIDataDir(customDir) {
+			return customDir
+		}
+		if strictDataDirPinningEnabled() {
+			return ""
+		}
+	}
+	if strictDataDirPinningEnabled() {
+		return ""
 	}
 	home, err := os.UserHomeDir()
 	if err != nil || strings.TrimSpace(home) == "" {
@@ -487,11 +559,16 @@ func defaultDesktopDataDir() string {
 }
 
 func defaultCLIDataDir() string {
-	if customDir := strings.TrimSpace(os.Getenv("MGY_ANTIGRAVITY_DATA_DIR")); customDir != "" && IsAntigravityCLIDataDir(customDir) {
-		return filepath.Clean(customDir)
+	if customDir := explicitAntigravityDataDir(); customDir != "" {
+		if IsAntigravityCLIDataDir(customDir) {
+			return customDir
+		}
+		if strictDataDirPinningEnabled() {
+			return ""
+		}
 	}
-	if customDir := strings.TrimSpace(os.Getenv("MULTIGRAVITY_ANTIGRAVITY_DATA_DIR")); customDir != "" && IsAntigravityCLIDataDir(customDir) {
-		return filepath.Clean(customDir)
+	if strictDataDirPinningEnabled() {
+		return ""
 	}
 	home, err := os.UserHomeDir()
 	if err != nil || strings.TrimSpace(home) == "" {
@@ -530,20 +607,20 @@ func (i *Inspector) probeManagedCandidate(mc *ManagedCandidate, prio int) (*Inst
 	for _, port := range ports {
 		if i.verify(port, token) {
 			return &InstanceInfo{
-					PID:          mc.PID,
-					Port:         port,
-					CSRFToken:    token,
-					DiscoveredAt: time.Now(),
-					IsHealthy:    true,
-					AppDataDir:   appDataDir,
-					IsCLI:        mc.IsCLI || IsAntigravityCLIDataDir(appDataDir),
-				}, instanceMeta{
-					pid:        mc.PID,
-					port:       port,
-					csrfToken:  token,
-					fromDaemon: false,
-					priority:   prio,
-				}
+				PID:          mc.PID,
+				Port:         port,
+				CSRFToken:    token,
+				DiscoveredAt: time.Now(),
+				IsHealthy:    true,
+				AppDataDir:   appDataDir,
+				IsCLI:        mc.IsCLI || IsAntigravityCLIDataDir(appDataDir),
+			}, instanceMeta{
+				pid:        mc.PID,
+				port:       port,
+				csrfToken:  token,
+				fromDaemon: false,
+				priority:   prio,
+			}
 		}
 	}
 	return nil, instanceMeta{}
@@ -577,9 +654,17 @@ func (i *Inspector) scan(force bool) *InstanceInfo {
 	currMeta := i.currentMeta
 	i.mu.RUnlock()
 
+	strictPin := strictDataDirPinningEnabled()
+	explicitDir := explicitAntigravityDataDir()
+
 	managed := i.getManagedCandidate()
 	if managed != nil && !scopeMatches(scope, managed.IsCLI || IsAntigravityCLIDataDir(managed.AppDataDir)) {
 		managed = nil
+	}
+	if managed != nil && strictPin {
+		if explicitDir == "" || !sameCleanDataDir(managed.AppDataDir, explicitDir) {
+			managed = nil
+		}
 	}
 	managedOK, managedPrio := managedCandidatePriority(managed)
 
@@ -588,6 +673,11 @@ func (i *Inspector) scan(force bool) *InstanceInfo {
 	currValidMeta := false
 	if curr != nil && curr.IsHealthy && curr.Port > 0 {
 		currExcluded := !scopeMatches(scope, curr.IsCLI || IsAntigravityCLIDataDir(curr.AppDataDir))
+		if !currExcluded && strictPin {
+			if explicitDir == "" || !sameCleanDataDir(curr.AppDataDir, explicitDir) {
+				currExcluded = true
+			}
+		}
 		currCmdline := ""
 		if !currExcluded && curr.PID > 0 {
 			cmdlines := i.lookupCmdlines([]int{curr.PID})
@@ -639,7 +729,7 @@ func (i *Inspector) scan(force bool) *InstanceInfo {
 	}
 
 	// 1. Collect daemon discovery candidates ({hub,ls}_*.json) once for this scan pass.
-	daemonCands := discoverDaemonCandidatesForScope(scope, i.lookupCmdlines)
+	daemonCands := discoverDaemonCandidatesForScope(scope, i.lookupCmdlines, i.daemonPIDAliveFunc())
 
 	// 1a. If a gateway-managed CLI candidate (e.g. `agy --csrf_token=<uuid> remote-control serve`)
 	// strictly outranks both any daemon candidate and the current instance (for example under
@@ -702,6 +792,16 @@ func (i *Inspector) scan(force bool) *InstanceInfo {
 			i.updateWithMeta(mInfo, mMeta)
 			return mInfo
 		}
+	}
+
+	// When strict data-dir pinning is active (--profile / MGY_PROFILE or MGY_STRICT_DATA_DIR=1),
+	// fail closed and never fall through to the unscoped OS process-table scan: doing so could
+	// silently attach to another account's language_server while the target profile is stopped,
+	// restarting, or missing an explicit data directory.
+	if strictPin {
+		i.setExternalCLIMissingCSRFPIDs(nil)
+		i.markUnhealthyWithReason(ReasonAntigravityNotRunning)
+		return nil
 	}
 
 	// PERF-3: exponential backoff for periodic scans; ForceScan bypasses the long 40s backoff
@@ -889,6 +989,14 @@ func (i *Inspector) markUnhealthyWithReason(reason string) {
 				slog.Warn("[Inspector] ⚠️  检测到外部 Antigravity CLI (agy remote-control serve) 正在运行，但未生成 daemon/*.json 且启动参数缺少 --csrf_token（Token 仅在内存中，mgy 无法直接复用）；请按需二选一避免双进程分脑：方案 A（mgy 唯一托管）先停掉外部旧 agy 服务再运行 `mgy -cli` 或在 ~/.multigravity/.env 配置 MGY_AUTO_START_CLI=1；方案 B（外部独立托管，重启/升级 mgy 不中断任务）为外部 agy 传入随机 --csrf_token 启动并配置 MGY_PREFER_TARGET=cli 与 MGY_AUTO_START_CLI=0（详见 docs/agy_cli_guide.md）", "external_pids", conflictPIDs)
 			case ReasonLSNotReady:
 				slog.Info("[Inspector] ⏳ 检测到 Antigravity 已启动，等待 language_server 本地服务就绪...")
+			case ReasonAntigravityNotRunning:
+				if StrictDataDirPinningEnabled() {
+					if targetDir := explicitAntigravityDataDir(); targetDir != "" {
+						slog.Info("[Inspector] ⏳ 严格隔离模式已启用，等待目标实例写入 daemon 发现文件（不回退到默认账号）", "target_data_dir", targetDir)
+					} else {
+						slog.Warn("[Inspector] ⚠️  已启用 --profile 严格隔离模式，但未找到对应的 Antigravity 数据目录；请启动对应 ParaGravity 分身或传入 --antigravity-data-dir")
+					}
+				}
 			}
 		}
 	}
@@ -991,6 +1099,20 @@ func DaemonDiscoveryDirs() []string {
 	return DaemonDiscoveryDirsForScope(ScopeAny)
 }
 
+func explicitAntigravityDataDir() string {
+	return config.ExplicitAntigravityDataDir()
+}
+
+// StrictDataDirPinningEnabled reports whether upstream discovery and Antigravity data-dir
+// resolution must stay strictly fail-closed to the explicitly pinned profile / data directory.
+func StrictDataDirPinningEnabled() bool {
+	return config.StrictAntigravityDataDirEnabled()
+}
+
+func strictDataDirPinningEnabled() bool {
+	return StrictDataDirPinningEnabled()
+}
+
 // DaemonDiscoveryDirsForScope returns the ordered, symlink-deduplicated list of daemon discovery
 // directories filtered by scope (ScopeAny, ScopeDesktopOnly, or ScopeCLIOnly).
 func DaemonDiscoveryDirsForScope(scope TargetScope) []string {
@@ -1001,15 +1123,22 @@ func DaemonDiscoveryDirsForScope(scope TargetScope) []string {
 		return []string{daemonDirOverride}
 	}
 
+	if strictDataDirPinningEnabled() {
+		explicitDir := explicitAntigravityDataDir()
+		if explicitDir == "" {
+			return nil
+		}
+		if !scopeMatches(scope, IsAntigravityCLIDataDir(explicitDir)) {
+			return nil
+		}
+		return []string{filepath.Join(explicitDir, "daemon")}
+	}
+
 	home, _ := os.UserHomeDir()
 	var candidates []string
-	if customDir := strings.TrimSpace(os.Getenv("MGY_ANTIGRAVITY_DATA_DIR")); customDir != "" {
+	if customDir := explicitAntigravityDataDir(); customDir != "" {
 		if scopeMatches(scope, IsAntigravityCLIDataDir(customDir)) {
-			candidates = append(candidates, filepath.Join(filepath.Clean(customDir), "daemon"))
-		}
-	} else if customDir := strings.TrimSpace(os.Getenv("MULTIGRAVITY_ANTIGRAVITY_DATA_DIR")); customDir != "" {
-		if scopeMatches(scope, IsAntigravityCLIDataDir(customDir)) {
-			candidates = append(candidates, filepath.Join(filepath.Clean(customDir), "daemon"))
+			candidates = append(candidates, filepath.Join(customDir, "daemon"))
 		}
 	}
 	if envDir := strings.TrimSpace(os.Getenv("ANTIGRAVITY_APP_DATA_DIR")); envDir != "" && (home == "" || isPathWithinDir(home, envDir)) {
@@ -1074,14 +1203,14 @@ type DaemonCandidate struct {
 //  3. hub_*.json ahead of ls_*.json
 //  4. File modTime descending
 func DiscoverDaemonCandidates() []DaemonCandidate {
-	return discoverDaemonCandidatesForScope(ScopeAny, lookupProcessCmdlinesBatch)
+	return discoverDaemonCandidatesForScope(ScopeAny, lookupProcessCmdlinesBatch, pidAlive)
 }
 
 func discoverDaemonCandidates(lookupCmdlines func([]int) map[int]string) []DaemonCandidate {
-	return discoverDaemonCandidatesForScope(ScopeAny, lookupCmdlines)
+	return discoverDaemonCandidatesForScope(ScopeAny, lookupCmdlines, nil)
 }
 
-func discoverDaemonCandidatesForScope(scope TargetScope, lookupCmdlines func([]int) map[int]string) []DaemonCandidate {
+func discoverDaemonCandidatesForScope(scope TargetScope, lookupCmdlines func([]int) map[int]string, isPIDAlive func(int) bool) []DaemonCandidate {
 	daemonDirs := DaemonDiscoveryDirsForScope(scope)
 	if len(daemonDirs) == 0 {
 		return nil
@@ -1127,6 +1256,14 @@ func discoverDaemonCandidatesForScope(scope TargetScope, lookupCmdlines func([]i
 				}
 				var d daemonDiscoveryInfo
 				if err := json.Unmarshal(data, &d); err != nil || d.HTTPSPort <= 0 {
+					continue
+				}
+				// Skip stale daemon discovery files whose recorded PID has already exited.
+				// Antigravity leaves old hub_*.json files behind on kill/account-switch restarts;
+				// probing dozens of dead loopback ports sequentially blocks reconnect for 30-60s
+				// (especially on Windows where Winsock TCP SYN retries stall each closed port).
+				// Legacy discovery files without a PID (d.PID == 0) are still allowed.
+				if d.PID > 0 && isPIDAlive != nil && !isPIDAlive(d.PID) {
 					continue
 				}
 				rawEntries = append(rawEntries, rawEntry{
@@ -1227,7 +1364,7 @@ func daemonCandidatePreemptsCurrent(cand DaemonCandidate, currMeta instanceMeta)
 // When currHealthy is true, it preserves stickiness and only returns a candidate that strictly
 // outranks currMeta (or upgrades a fallback connection to its authoritative daemon metadata).
 func (i *Inspector) findFromDaemon(curr *InstanceInfo, currMeta instanceMeta, currHealthy bool) (*InstanceInfo, instanceMeta) {
-	return i.findFromDaemonWithCandidates(discoverDaemonCandidatesForScope(i.TargetScope(), i.lookupCmdlines), curr, currMeta, currHealthy)
+	return i.findFromDaemonWithCandidates(discoverDaemonCandidatesForScope(i.TargetScope(), i.lookupCmdlines, i.daemonPIDAliveFunc()), curr, currMeta, currHealthy)
 }
 
 func (i *Inspector) findFromDaemonWithCandidates(candidates []DaemonCandidate, curr *InstanceInfo, currMeta instanceMeta, currHealthy bool) (*InstanceInfo, instanceMeta) {
@@ -1265,23 +1402,23 @@ func (i *Inspector) findFromDaemonWithCandidates(candidates []DaemonCandidate, c
 				}
 				// Upgrade fallback connection metadata in place (already verified healthy).
 				return &InstanceInfo{
-						PID:          cand.PID,
-						Port:         cand.HTTPSPort,
-						CSRFToken:    cand.CSRFToken,
-						DiscoveredAt: curr.DiscoveredAt,
-						IsHealthy:    true,
-						Version:      cand.LSVersion,
-						AppDataDir:   cand.AppDataDir,
-						IsCLI:        IsAntigravityCLIProcess("", cand.CommandLine) || IsAntigravityCLIDataDir(cand.AppDataDir),
-					}, instanceMeta{
-						pid:        cand.PID,
-						port:       cand.HTTPSPort,
-						csrfToken:  cand.CSRFToken,
-						fromDaemon: true,
-						sourceRank: cand.SourceRank,
-						priority:   cand.Priority,
-						isHub:      cand.IsHub,
-					}
+					PID:          cand.PID,
+					Port:         cand.HTTPSPort,
+					CSRFToken:    cand.CSRFToken,
+					DiscoveredAt: curr.DiscoveredAt,
+					IsHealthy:    true,
+					Version:      cand.LSVersion,
+					AppDataDir:   cand.AppDataDir,
+					IsCLI:        IsAntigravityCLIProcess("", cand.CommandLine) || IsAntigravityCLIDataDir(cand.AppDataDir),
+				}, instanceMeta{
+					pid:        cand.PID,
+					port:       cand.HTTPSPort,
+					csrfToken:  cand.CSRFToken,
+					fromDaemon: true,
+					sourceRank: cand.SourceRank,
+					priority:   cand.Priority,
+					isHub:      cand.IsHub,
+				}
 			}
 
 			if !daemonCandidatePreemptsCurrent(cand, currMeta) {
@@ -1296,25 +1433,24 @@ func (i *Inspector) findFromDaemonWithCandidates(candidates []DaemonCandidate, c
 
 		if i.verify(cand.HTTPSPort, cand.CSRFToken) {
 			return &InstanceInfo{
-					PID:          cand.PID,
-					Port:         cand.HTTPSPort,
-					CSRFToken:    cand.CSRFToken,
-					DiscoveredAt: time.Now(),
-					IsHealthy:    true,
-					Version:      cand.LSVersion,
-					AppDataDir:   cand.AppDataDir,
-					IsCLI:        IsAntigravityCLIProcess("", cand.CommandLine) || IsAntigravityCLIDataDir(cand.AppDataDir),
-				}, instanceMeta{
-					pid:        cand.PID,
-					port:       cand.HTTPSPort,
-					csrfToken:  cand.CSRFToken,
-					fromDaemon: true,
-					sourceRank: cand.SourceRank,
-					priority:   cand.Priority,
-					isHub:      cand.IsHub,
-				}
+				PID:          cand.PID,
+				Port:         cand.HTTPSPort,
+				CSRFToken:    cand.CSRFToken,
+				DiscoveredAt: time.Now(),
+				IsHealthy:    true,
+				Version:      cand.LSVersion,
+				AppDataDir:   cand.AppDataDir,
+				IsCLI:        IsAntigravityCLIProcess("", cand.CommandLine) || IsAntigravityCLIDataDir(cand.AppDataDir),
+			}, instanceMeta{
+				pid:        cand.PID,
+				port:       cand.HTTPSPort,
+				csrfToken:  cand.CSRFToken,
+				fromDaemon: true,
+				sourceRank: cand.SourceRank,
+				priority:   cand.Priority,
+				isHub:      cand.IsHub,
+			}
 		}
 	}
 	return nil, instanceMeta{}
 }
-

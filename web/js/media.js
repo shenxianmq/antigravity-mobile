@@ -8,7 +8,7 @@ function _mdT(str) {
 function isSafeURL(url) {
   if (!url) return false;
   const trimmed = String(url).replace(/^[\s\u00A0]+/, "");
-  if (trimmed.startsWith("//") || trimmed.startsWith("\\\\")) return false;
+  if (/^(?:\/\/|\\\\|\/\\|\\\/)/.test(trimmed)) return false;
   if (trimmed.startsWith("/") || trimmed.startsWith("#") || trimmed.startsWith("./")) return true;
   try {
     const parsed = new URL(trimmed);
@@ -2298,6 +2298,7 @@ if (typeof window !== "undefined" && typeof window.addEventListener === "functio
   const _embedClipboardTimestamps = [];
   window.addEventListener("message", async (e) => {
     if (!e || !e.data || typeof e.data !== "object" || e.data.type !== "mgy:clipboard-write") return;
+    if (e.origin && e.origin !== "null" && typeof location !== "undefined" && location?.origin && e.origin !== location.origin) return;
     if (!e.source || typeof document === "undefined" || typeof document.querySelectorAll !== "function") return;
 
     let sourceFrame = null;
@@ -2392,7 +2393,8 @@ window.buildAntigravityThemedHtml = function(rawContent, isDark, options = {}) {
       document.addEventListener('gestureend', function(e) { e.preventDefault(); });
       ` : ""}
       window.addEventListener('message', function(e) {
-        var d = e && e.data;
+        if (!e || e.source !== window.parent) return;
+        var d = e.data;
         if (!d || d.type !== 'antigravity:themechange') return;
         try {
           var css = ${mode === "standalone" ? "d.cssStandalone" : "d.cssInline"};
@@ -2426,10 +2428,22 @@ const _sandboxPendingFrames = new Map();
 let _sandboxBridgeInstalled = false;
 let _sandboxTokenSeq = 0;
 
+function _generateSandboxToken() {
+  if (typeof crypto !== "undefined" && typeof crypto.getRandomValues === "function") {
+    const bytes = new Uint8Array(12);
+    crypto.getRandomValues(bytes);
+    let hex = "";
+    for (let i = 0; i < bytes.length; i++) hex += bytes[i].toString(16).padStart(2, "0");
+    return `sb_${++_sandboxTokenSeq}_${hex}`;
+  }
+  return `sb_${++_sandboxTokenSeq}_${Math.random().toString(36).slice(2, 10)}`;
+}
+
 function _ensureSandboxHostBridge() {
   if (_sandboxBridgeInstalled || typeof window === "undefined" || typeof window.addEventListener !== "function") return;
   _sandboxBridgeInstalled = true;
   window.addEventListener("message", (e) => {
+    if (e && e.origin && e.origin !== "null" && typeof location !== "undefined" && location?.origin && e.origin !== location.origin) return;
     const data = e && e.data;
     if (!data || data.type !== "mgy:embed-sandbox-ready" || typeof data.token !== "string") return;
     const entry = _sandboxPendingFrames.get(data.token);
@@ -2461,7 +2475,7 @@ window.renderSandboxedHtmlInFrame = function(frame, html) {
     if (prev && prev.timer) clearTimeout(prev.timer);
     _sandboxPendingFrames.delete(prevToken);
   }
-  const token = `sb_${++_sandboxTokenSeq}_${Math.random().toString(36).slice(2, 10)}`;
+  const token = _generateSandboxToken();
   const timer = setTimeout(() => {
     _sandboxPendingFrames.delete(token);
   }, 15000);
@@ -2472,7 +2486,7 @@ window.renderSandboxedHtmlInFrame = function(frame, html) {
     frame.dataset.sandboxToken = token;
     frame.dataset.sandboxLoaded = "1";
   }
-  const targetUrl = `/js/embed_sandbox.html?v=1#t=${encodeURIComponent(token)}`;
+  const targetUrl = `/js/embed_sandbox.html?v=2#t=${encodeURIComponent(token)}`;
   if (alreadyLoaded) {
     frame.src = "about:blank";
     setTimeout(() => {
@@ -4186,6 +4200,42 @@ function isHtmlBlockTagStart(trimmed, tagName) {
   return next === ">" || /\s/.test(next);
 }
 
+function replacePluginCardsOutsideCode(md) {
+  if (!md || !/<plugin-card\b/i.test(md)) return md;
+  const lines = md.split("\n");
+  let fenceChar = "";
+  let fenceLen = 0;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const trimmed = line.trim();
+    if (!fenceChar) {
+      const openMatch = trimmed.match(/^(`{3,}|~{3,})/);
+      if (openMatch) {
+        fenceChar = openMatch[1][0];
+        fenceLen = openMatch[1].length;
+        continue;
+      }
+      if (/<plugin-card\b/i.test(line)) {
+        // Skip inline backtick spans while replacing standalone <plugin-card ...> tags
+        lines[i] = line.replace(
+          /(`+)[^`]*\1|<plugin-card\s+catalog-id=["']([^"']+)["'][^>]*>(?:<\/plugin-card>)?/gi,
+          (match, ticks, id) => {
+            if (ticks) return match;
+            return `\n\n:::plugin-card ${id}:::\n\n`;
+          }
+        );
+      }
+    } else {
+      const closeRe = new RegExp(`^${fenceChar}{${fenceLen},}\\s*$`);
+      if (closeRe.test(trimmed)) {
+        fenceChar = "";
+        fenceLen = 0;
+      }
+    }
+  }
+  return lines.join("\n");
+}
+
 function renderMarkdown(md, options = {}) {
   if (!md) return "";
   if (md.includes("\r")) md = md.replace(/\r\n?/g, "\n");
@@ -4193,10 +4243,8 @@ function renderMarkdown(md, options = {}) {
   const skipUnclosedCodeCache = !!options.skipUnclosedCodeCache;
   md = extractDisplayMathBlocks(md);
 
-  // Plugin card custom tag support (Antigravity 2.31+)
-  md = md.replace(/<plugin-card\s+catalog-id=["']([^"']+)["'][^>]*>(?:<\/plugin-card>)?/gi, (match, id) => {
-    return `\n\n:::plugin-card ${id}:::\n\n`;
-  });
+  // Plugin card custom tag support (Antigravity 2.31+) — skip fenced code blocks & inline code spans
+  md = replacePluginCardsOutsideCode(md);
 
   const lines = md.split("\n");
   const blocks = [];
@@ -5013,6 +5061,156 @@ const SVG_ALLOWED_TAGS = new Set([
   "hr", "blockquote", "h1", "h2", "h3", "h4", "h5", "h6", "a"
 ]);
 
+let sanitizeSvgScopeSeq = 0;
+
+const SVG_SAFE_SCOPE_ID_RE = /^(?:mermaid|mgy-svg)-[A-Za-z0-9_-]{1,56}$/;
+const SVG_URL_PRESENTATION_ATTRS = new Set([
+  "fill", "stroke", "filter", "mask", "clip-path",
+  "marker-start", "marker-mid", "marker-end", "cursor", "shape-inside"
+]);
+
+function decodeCssEscapesForSanitizer(cssText) {
+  return String(cssText || "")
+    .replace(/\u0000/g, "")
+    .replace(/\\([0-9a-fA-F]{1,6})\s?/g, (_, hex) => {
+      const cp = parseInt(hex, 16);
+      if (!Number.isFinite(cp) || cp <= 0 || cp > 0x10ffff) return "";
+      try { return String.fromCodePoint(cp); } catch (_) { return ""; }
+    })
+    .replace(/\\([^\r\n\f0-9a-fA-F])/g, "$1");
+}
+
+function sanitizeSvgStyleDeclarations(cssText) {
+  return decodeCssEscapesForSanitizer(cssText)
+    .replace(/\/\*[\s\S]*?\*\//g, "")
+    .replace(/@import\b[^;]*;?/gi, "")
+    .replace(/expression\s*\([^)]*\)/gi, "")
+    .replace(/(?:behavior|-moz-binding)\s*:[^;"]*;?/gi, "")
+    .replace(/(?:-webkit-)?image-set\s*\([^)]*\)/gi, "none")
+    .replace(/url\s*\(\s*(['"]?)\s*(?!#)[^)]*\)/gi, "url($1about:invalid#$1)")
+    .replace(/</g, "\\3c ");
+}
+
+function scopeSvgCssBlock(cssText, scopeId) {
+  const cleaned = sanitizeSvgStyleDeclarations(cssText);
+  if (!scopeId) return cleaned;
+  const prefix = `#${scopeId}`;
+  const isAlreadyScopedToPrefix = (sel) => {
+    if (!sel.startsWith(prefix)) return false;
+    let idx = prefix.length;
+    if (idx === sel.length) return true;
+    const first = sel[idx];
+    if (first === "+" || first === "~") return false;
+    if (first === ">") return true;
+    if (/\s/.test(first)) {
+      while (idx < sel.length && /\s/.test(sel[idx])) idx++;
+      return idx < sel.length && sel[idx] !== "+" && sel[idx] !== "~";
+    }
+    if (first !== "." && first !== ":" && first !== "[") return false;
+    let parenDepth = 0;
+    let bracketDepth = 0;
+    let quote = "";
+    while (idx < sel.length) {
+      const c = sel[idx];
+      if (quote) {
+        if (c === "\\") idx++;
+        else if (c === quote) quote = "";
+      } else if (c === '"' || c === "'") {
+        quote = c;
+      } else if (c === "[") {
+        bracketDepth++;
+      } else if (c === "]") {
+        if (bracketDepth > 0) bracketDepth--;
+      } else if (c === "(") {
+        parenDepth++;
+      } else if (c === ")") {
+        if (parenDepth > 0) parenDepth--;
+      } else if (bracketDepth === 0 && parenDepth === 0) {
+        if (c === "+" || c === "~") return false;
+        if (c === ">") return true;
+        if (/\s/.test(c)) {
+          let k = idx;
+          while (k < sel.length && /\s/.test(sel[k])) k++;
+          return k >= sel.length || (sel[k] !== "+" && sel[k] !== "~");
+        }
+      }
+      idx++;
+    }
+    return true;
+  };
+  const scopeSelectorList = (selText) =>
+    selText
+      .split(",")
+      .map((raw) => raw.trim())
+      .filter(Boolean)
+      .map((sel) => (isAlreadyScopedToPrefix(sel) ? sel : `${prefix} ${sel}`))
+      .join(", ");
+
+  let out = "";
+  let i = 0;
+  const n = cleaned.length;
+  while (i < n) {
+    while (i < n && /\s/.test(cleaned[i])) {
+      out += cleaned[i++];
+    }
+    if (i >= n) break;
+    let headStart = i;
+    let headQuote = "";
+    while (i < n) {
+      const ch = cleaned[i];
+      if (headQuote) {
+        if (ch === "\\" && i + 1 < n) { i += 2; continue; }
+        if (ch === headQuote || ch === "\n" || ch === "\r" || ch === "\f") headQuote = "";
+        i++;
+        continue;
+      }
+      if (ch === '"' || ch === "'") { headQuote = ch; i++; continue; }
+      if (ch === "{" || ch === ";") break;
+      i++;
+    }
+    if (i >= n) break;
+    if (cleaned[i] === ";") {
+      // Drop standalone at-rules such as @charset/@namespace/@import
+      i++;
+      continue;
+    }
+    const header = cleaned.slice(headStart, i).trim();
+    i++; // consume '{'
+    const bodyStart = i;
+    let depth = 1;
+    let bodyQuote = "";
+    while (i < n && depth > 0) {
+      const ch = cleaned[i];
+      if (bodyQuote) {
+        if (ch === "\\" && i + 1 < n) { i += 2; continue; }
+        if (ch === bodyQuote || ch === "\n" || ch === "\r" || ch === "\f") bodyQuote = "";
+        i++;
+        continue;
+      }
+      if (ch === '"' || ch === "'") { bodyQuote = ch; i++; continue; }
+      if (ch === "{") depth++;
+      else if (ch === "}") depth--;
+      i++;
+    }
+    const body = cleaned.slice(bodyStart, depth === 0 ? i - 1 : i);
+    const lowerHeader = header.toLowerCase();
+    if (lowerHeader.startsWith("@font-face")) {
+      continue;
+    }
+    if (lowerHeader.startsWith("@keyframes") || lowerHeader.startsWith("@-webkit-keyframes")) {
+      out += `${header}{${body}}`;
+    } else if (lowerHeader.startsWith("@media") || lowerHeader.startsWith("@supports")) {
+      out += `${header}{${scopeSvgCssBlock(body, scopeId)}}`;
+    } else if (lowerHeader.startsWith("@")) {
+      continue;
+    } else {
+      const scopedSel = scopeSelectorList(header);
+      if (scopedSel) out += `${scopedSel}{${body}}`;
+    }
+  }
+  return out;
+}
+
 function sanitizeSVG(svgStr) {
   if (!svgStr) return "";
   if (typeof DOMParser === "undefined") {
@@ -5024,13 +5222,18 @@ function sanitizeSVG(svgStr) {
     const svgEl = doc.querySelector("svg");
     if (!svgEl) return "";
 
-    const sanitizeStyleText = (cssText) =>
-      String(cssText || "")
-        .replace(/@import\b[^;]*;?/gi, "")
-        .replace(/expression\s*\([^)]*\)/gi, "")
-        .replace(/url\s*\(\s*(['"]?)\s*(?:javascript:|vbscript:|data:text\/)/gi, "url($1about:invalid#");
-
     const elements = [svgEl, ...Array.from(svgEl.querySelectorAll("*"))];
+    const hasStyleTag = elements.some((el) => (el.tagName || "").toLowerCase() === "style");
+    let scopeId = typeof svgEl.getAttribute === "function" ? (svgEl.getAttribute("id") || "").trim() : "";
+    if (!SVG_SAFE_SCOPE_ID_RE.test(scopeId)) {
+      if (hasStyleTag && typeof svgEl.setAttribute === "function") {
+        scopeId = `mgy-svg-${++sanitizeSvgScopeSeq}`;
+        svgEl.setAttribute("id", scopeId);
+      } else {
+        scopeId = "";
+      }
+    }
+
     for (const el of elements) {
       if (!el.parentNode && el !== svgEl) continue;
       const tag = (el.tagName || "").toLowerCase();
@@ -5039,7 +5242,7 @@ function sanitizeSVG(svgStr) {
         continue;
       }
       if (tag === "style") {
-        el.textContent = sanitizeStyleText(el.textContent);
+        el.textContent = scopeSvgCssBlock(el.textContent, scopeId);
       }
       const attrs = Array.from(el.attributes || []);
       for (const attr of attrs) {
@@ -5050,11 +5253,15 @@ function sanitizeSVG(svgStr) {
           continue;
         }
         if (name === "style") {
-          el.setAttribute("style", sanitizeStyleText(val));
+          el.setAttribute("style", sanitizeSvgStyleDeclarations(val));
           continue;
         }
         if (name === "href" || name === "xlink:href" || name === "src") {
           if (val.startsWith("#")) continue;
+          if (tag === "use") {
+            el.removeAttribute(attr.name);
+            continue;
+          }
           if (tag === "image" && /^data:image\/(?:png|jpeg|jpg|gif|webp);base64,[A-Za-z0-9+/=\s]+$/i.test(val)) {
             continue;
           }
@@ -5066,6 +5273,13 @@ function sanitizeSVG(svgStr) {
             continue;
           }
           el.removeAttribute(attr.name);
+          continue;
+        }
+        if (SVG_URL_PRESENTATION_ATTRS.has(name) || /(?:url|image-set)\s*\(/i.test(val)) {
+          const safeVal = sanitizeSvgStyleDeclarations(val);
+          if (safeVal !== val) {
+            el.setAttribute(attr.name, safeVal);
+          }
         }
       }
     }
@@ -5362,6 +5576,23 @@ let markdownCacheBytes = 0;
 function clearMarkdownCache() {
   markdownCache.clear();
   markdownCacheBytes = 0;
+}
+
+function clearMediaCaches() {
+  clearMarkdownCache();
+  if (typeof MERMAID_SVG_CACHE !== "undefined" && MERMAID_SVG_CACHE?.clear) MERMAID_SVG_CACHE.clear();
+  if (typeof CODE_HIGHLIGHT_CACHE !== "undefined" && CODE_HIGHLIGHT_CACHE?.clear) CODE_HIGHLIGHT_CACHE.clear();
+  if (typeof katexRenderCache !== "undefined" && katexRenderCache?.clear) katexRenderCache.clear();
+  if (typeof agentEmbedContentCache !== "undefined" && agentEmbedContentCache?.clear) agentEmbedContentCache.clear();
+  if (typeof streamingMdMemo !== "undefined" && streamingMdMemo) {
+    streamingMdMemo.sessionId = (streamingMdMemo.sessionId || 0) + 1;
+    streamingMdMemo.fullPrefix = "";
+    streamingMdMemo.prefixHtml = "";
+  }
+}
+if (typeof window !== "undefined") {
+  window.clearMarkdownCache = clearMarkdownCache;
+  window.clearMediaCaches = clearMediaCaches;
 }
 
 function setMarkdownCacheEntry(key, html) {
@@ -5896,20 +6127,38 @@ const ImageViewerManager = {
     }
   },
 
+  isSafeNavigableMediaUrl(rawUrl, { allowRasterData = false } = {}) {
+    const trimmed = String(rawUrl || "").replace(/^[\s\u00A0]+/, "");
+    if (!trimmed) return false;
+    if (allowRasterData && /^data:image\/(?:png|jpeg|jpg|gif|webp|bmp|x-icon|vnd\.microsoft\.icon);base64,[A-Za-z0-9+/=\s]+$/i.test(trimmed)) {
+      return true;
+    }
+    if (/^blob:/i.test(trimmed)) {
+      try {
+        const parsed = new URL(trimmed);
+        return parsed.protocol === "blob:";
+      } catch (_) {
+        return false;
+      }
+    }
+    return isSafeURL(trimmed);
+  },
+
   downloadImage() {
-    if (!this.currentUrl) return;
+    if (!this.isSafeNavigableMediaUrl(this.currentUrl, { allowRasterData: true })) return;
     const a = document.createElement("a");
     a.href = this.currentUrl;
     a.download = this.currentTitle || "image.png";
     a.target = "_blank";
+    a.rel = "noopener noreferrer";
     document.body.appendChild(a);
     a.click();
     a.remove();
   },
 
   openExternal() {
-    if (this.currentUrl) {
-      window.open(this.currentUrl, "_blank");
+    if (this.isSafeNavigableMediaUrl(this.currentUrl, { allowRasterData: false })) {
+      window.open(this.currentUrl, "_blank", "noopener,noreferrer");
     }
   }
 };

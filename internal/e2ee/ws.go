@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -41,6 +40,10 @@ var e2eeWSUpgrader = websocket.Upgrader{
 // decrypts Frame 0 to authenticate & locate the real internal WebSocket route (`/gateway/events` or `/gateway/stream`),
 // and pumps AES-256-GCM encrypted binary frames transparently in both directions.
 func (h *Handler) HandleWS(w http.ResponseWriter, r *http.Request) {
+	if IsE2EEDecrypted(r.Context()) {
+		writeE2EEError(w, http.StatusBadRequest, "nested_e2ee_forbidden")
+		return
+	}
 	deviceID := strings.TrimSpace(r.URL.Query().Get("d"))
 	if deviceID == "" {
 		deviceID = strings.TrimSpace(r.Header.Get(HeaderDeviceID))
@@ -104,14 +107,12 @@ func (h *Handler) HandleWS(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var openReq WSOpenFrame
-	if err := json.Unmarshal(openPlain, &openReq); err != nil ||
-		!strings.HasPrefix(openReq.Path, "/") || strings.HasPrefix(openReq.Path, "//") ||
-		strings.HasPrefix(openReq.Path, "/api/v1/e2ee/") {
+	if err := json.Unmarshal(openPlain, &openReq); err != nil {
 		_ = outerWS.WriteMessage(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.ClosePolicyViolation, "invalid_open_path"))
 		return
 	}
-	parsedOpenURL, parseErr := url.Parse(openReq.Path)
-	if parseErr != nil || parsedOpenURL.Scheme != "" || parsedOpenURL.Host != "" {
+	parsedOpenURL, pathOK := validateInnerE2EEPath(openReq.Path)
+	if !pathOK {
 		_ = outerWS.WriteMessage(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.ClosePolicyViolation, "invalid_open_path"))
 		return
 	}
@@ -141,27 +142,23 @@ func (h *Handler) HandleWS(w http.ResponseWriter, r *http.Request) {
 		useSeq = true
 	}
 
-	// 2. Explicitly verify Bearer / query auth_token inside decrypted Frame 0 BEFORE dialing loopback
-	// (prevents a revoked device or cross-device token from abusing loopback implicit trust).
+	// 2. Explicitly verify ALL credential candidates (Bearer, Cookie agy_dt, query auth_token/token)
+	// inside decrypted Frame 0 BEFORE dialing loopback (prevents revoked devices or cross-device
+	// Cookie/Header/Query smuggling from authenticating as another device on loopback).
 	// If the client authenticates purely via a short-lived one-time `?ticket=` query parameter,
-	// strip any smuggled Cookie/Authorization/auth_token and let loopback AuthMiddleware consume it.
+	// strip any smuggled Cookie/Authorization and let loopback AuthMiddleware consume it.
 	openQuery := parsedOpenURL.Query()
 	ticketVal := strings.TrimSpace(openQuery.Get("ticket"))
-	queryAuthToken := strings.TrimSpace(openQuery.Get("auth_token"))
-	if queryAuthToken == "" {
-		queryAuthToken = strings.TrimSpace(openQuery.Get("token"))
-	}
-	hasTicketOnly := ticketVal != "" && queryAuthToken == ""
+	allTokens := extractInnerAuthTokens(openReq.Headers, openReq.Path)
+	hasTicketOnly := ticketVal != "" && len(allTokens) == 0
 	if h.ValidateToken != nil {
-		rawToken := extractBearer(openReq.Headers)
-		if rawToken == "" {
-			rawToken = queryAuthToken
-		}
-		if rawToken != "" {
-			tokDevID, valid := h.ValidateToken(rawToken)
-			if !valid || tokDevID != deviceID {
-				_ = outerWS.WriteMessage(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.ClosePolicyViolation, "invalid_auth"))
-				return
+		if len(allTokens) > 0 {
+			for _, rawToken := range allTokens {
+				tokDevID, valid := h.ValidateToken(rawToken)
+				if !valid || tokDevID != deviceID {
+					_ = outerWS.WriteMessage(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.ClosePolicyViolation, "invalid_auth"))
+					return
+				}
 			}
 		} else if !hasTicketOnly {
 			_ = outerWS.WriteMessage(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.ClosePolicyViolation, "missing_auth"))
@@ -213,14 +210,18 @@ func (h *Handler) HandleWS(w http.ResponseWriter, r *http.Request) {
 			innerHeaders.Set("Accept-Language", al)
 		}
 	}
-	if cfIP := strings.TrimSpace(r.Header.Get("CF-Connecting-IP")); cfIP != "" {
-		innerHeaders.Set("CF-Connecting-IP", cfIP)
-	}
-	if cfRay := strings.TrimSpace(r.Header.Get("CF-Ray")); cfRay != "" {
-		innerHeaders.Set("CF-Ray", cfRay)
-	}
-	if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
-		innerHeaders.Set("X-Forwarded-For", xff)
+	if isTrustedOuterProxyHop(r) {
+		if cfIP := strings.TrimSpace(r.Header.Get("CF-Connecting-IP")); cfIP != "" {
+			innerHeaders.Set("CF-Connecting-IP", cfIP)
+		}
+		if cfRay := strings.TrimSpace(r.Header.Get("CF-Ray")); cfRay != "" {
+			innerHeaders.Set("CF-Ray", cfRay)
+		}
+		if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
+			innerHeaders.Set("X-Forwarded-For", xff)
+		}
+	} else if peerIP := outerPeerIP(r.RemoteAddr); peerIP != "" {
+		innerHeaders.Set("X-Forwarded-For", peerIP)
 	}
 	innerHeaders.Set("X-Forwarded-Proto", "https")
 
@@ -230,6 +231,9 @@ func (h *Handler) HandleWS(w http.ResponseWriter, r *http.Request) {
 		WriteBufferPool:  e2eeWSUpgrader.WriteBufferPool,
 	}
 	innerWS, resp, err := dialer.Dial("ws://"+localAddr+openReq.Path, innerHeaders)
+	if resp != nil && resp.Body != nil {
+		_ = resp.Body.Close()
+	}
 	if err != nil {
 		code := websocket.CloseInternalServerErr
 		if resp != nil && (resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden) {
@@ -239,6 +243,7 @@ func (h *Handler) HandleWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer innerWS.Close()
+	innerWS.SetReadLimit(maxE2EEWSFrameBytes)
 
 	var outerWriteMu sync.Mutex
 	var innerWriteMu sync.Mutex
@@ -465,8 +470,19 @@ func (h *Handler) DisconnectDevice(deviceID string) {
 	}
 }
 
-// DisconnectAllWS forcefully closes all active E2EE WebSocket connections across all devices.
+// DisconnectAllWS forcefully closes all active E2EE WebSocket connections across all devices
+// using ClosePolicyViolation (used when paired devices are cleared).
 func (h *Handler) DisconnectAllWS() {
+	h.closeAllWSWithReason(websocket.ClosePolicyViolation, "devices_cleared")
+}
+
+// Shutdown gracefully closes all active E2EE WebSocket connections using CloseGoingAway
+// so clients recognize a normal gateway restart/shutdown rather than device revocation.
+func (h *Handler) Shutdown() {
+	h.closeAllWSWithReason(websocket.CloseGoingAway, "gateway shutting down")
+}
+
+func (h *Handler) closeAllWSWithReason(closeCode int, reason string) {
 	if h == nil {
 		return
 	}
@@ -484,7 +500,7 @@ func (h *Handler) DisconnectAllWS() {
 	h.activeWS = nil
 	h.wsMu.Unlock()
 
-	closePayload := websocket.FormatCloseMessage(websocket.ClosePolicyViolation, "devices_cleared")
+	closePayload := websocket.FormatCloseMessage(closeCode, reason)
 	for _, c := range conns {
 		if c == nil {
 			continue
@@ -492,16 +508,4 @@ func (h *Handler) DisconnectAllWS() {
 		_ = c.WriteControl(websocket.CloseMessage, closePayload, time.Now().Add(time.Second))
 		_ = c.Close()
 	}
-}
-
-func extractBearer(headers map[string]string) string {
-	for k, v := range headers {
-		if strings.EqualFold(strings.TrimSpace(k), "Authorization") {
-			v = strings.TrimSpace(v)
-			if len(v) > 7 && strings.EqualFold(v[:7], "Bearer ") {
-				return strings.TrimSpace(v[7:])
-			}
-		}
-	}
-	return ""
 }

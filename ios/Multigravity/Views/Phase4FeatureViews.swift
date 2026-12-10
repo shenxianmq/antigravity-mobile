@@ -16,6 +16,7 @@ private func isRequestCancellation(_ error: Error) -> Bool {
 
 public struct BrowserViewerSheet: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
     public let cascadeId: String?
     public let initialNavigateURL: String?
 
@@ -294,6 +295,16 @@ public struct BrowserViewerSheet: View {
         .task {
             await bootstrapViewer()
         }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active {
+                if sessionId != nil && pollTask == nil {
+                    startPolling()
+                }
+            } else {
+                pollTask?.cancel()
+                pollTask = nil
+            }
+        }
         .onDisappear {
             pollTask?.cancel()
             pollTask = nil
@@ -378,6 +389,10 @@ public struct BrowserViewerSheet: View {
     @MainActor
     private func startPolling() {
         pollTask?.cancel()
+        guard scenePhase == .active else {
+            pollTask = nil
+            return
+        }
         pollTask = Task {
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 750_000_000)
@@ -406,11 +421,18 @@ public struct BrowserViewerSheet: View {
             if let w = resp.tab?.widthPx ?? resp.widthPx, w > 0 { frameWidthPx = w }
             if let h = resp.tab?.heightPx ?? resp.heightPx, h > 0 { frameHeightPx = h }
             if let u = resp.tab?.url, !u.isEmpty { addressText = u }
-            if let b64 = resp.imageData, !b64.isEmpty,
-               let data = Data(base64Encoded: b64),
-               let img = UIImage(data: data) {
-                frameImage = img
-                errorMessage = nil
+            if let b64 = resp.imageData, !b64.isEmpty {
+                let decoded: UIImage? = await Task.detached(priority: .userInitiated) {
+                    guard let data = Data(base64Encoded: b64), let raw = UIImage(data: data) else {
+                        return nil
+                    }
+                    return raw.preparingForDisplay() ?? raw
+                }.value
+                guard !Task.isCancelled else { return }
+                if let img = decoded {
+                    frameImage = img
+                    errorMessage = nil
+                }
             }
         } catch {
             if isRequestCancellation(error) { return }
@@ -685,7 +707,10 @@ public struct OAuthHybridSheet: View {
                     }
 
                     Button {
-                        if let u = URL(string: authUrl) {
+                        if let u = URL(string: authUrl.trimmingCharacters(in: .whitespacesAndNewlines)),
+                           let scheme = u.scheme?.lowercased(),
+                           (scheme == "http" || scheme == "https"),
+                           let host = u.host, !host.isEmpty {
                             openURL(u)
                         }
                     } label: {
@@ -1643,7 +1668,8 @@ public struct DesktopUpdateSheet: View {
                 startPollingGatewayUpdate(
                     gw: gw,
                     previousVersion: gSt.currentVersion ?? "",
-                    expectedVersion: gSt.targetVersion ?? gSt.latestVersion
+                    expectedVersion: gSt.targetVersion ?? gSt.latestVersion,
+                    resumingActiveUpdate: true
                 )
             }
         } catch let apiErr as APIError {
@@ -1700,10 +1726,18 @@ public struct DesktopUpdateSheet: View {
     }
 
     @MainActor
-    private func startPollingGatewayUpdate(gw: URL, previousVersion: String, expectedVersion: String?) {
+    private func startPollingGatewayUpdate(
+        gw: URL,
+        previousVersion: String,
+        expectedVersion: String?,
+        resumingActiveUpdate: Bool = false
+    ) {
         gatewayPollTask?.cancel()
         gatewayPollTask = Task { @MainActor in
             var sawRestarting = (gatewayStatus?.state == "restarting")
+            var sawActiveUpdate = resumingActiveUpdate || isApplyingGateway || (gatewayStatus?.isInProgress == true)
+            var sawDisconnectDuringUpdate = false
+            var consecutiveIdleAfterUpdate = 0
             var consecutiveErrors = 0
             var errorStartedAt: Date? = nil
             let startedAt = Date()
@@ -1741,11 +1775,15 @@ public struct DesktopUpdateSheet: View {
 
                     if st.state == "restarting" {
                         sawRestarting = true
+                        sawActiveUpdate = true
+                        consecutiveIdleAfterUpdate = 0
                         isWaitingGatewayReconnect = true
                         continue
                     }
 
                     if st.isInProgress {
+                        sawActiveUpdate = true
+                        consecutiveIdleAfterUpdate = 0
                         continue
                     }
 
@@ -1777,7 +1815,39 @@ public struct DesktopUpdateSheet: View {
                             versionGuard.observeSelfUpdateStatus(st)
                             onStatusUpdated?(status, st)
                         }
+                        if sawRestarting || versionChanged || reachedExpected {
+                            NotificationCenter.default.post(name: .gatewaySelfUpdateReconnected, object: nil)
+                        }
                         return
+                    }
+
+                    let isIdleState = (st.state == "idle" || (st.state ?? "").isEmpty)
+                    if isIdleState && (sawDisconnectDuringUpdate || (sawActiveUpdate && Date().timeIntervalSince(startedAt) >= 4.0)) {
+                        consecutiveIdleAfterUpdate += 1
+                        if consecutiveIdleAfterUpdate >= 2 {
+                            isApplyingGateway = false
+                            isWaitingGatewayReconnect = false
+                            let refreshBaseURL = gatewayURL ?? pollBaseURL
+                            let finalStatus = (try? await APIClient.shared.fetchGatewaySelfUpdateStatus(baseURL: refreshBaseURL, refresh: true, channel: pollChannel)) ?? st
+                            gatewayStatus = finalStatus
+                            versionGuard.observeSelfUpdateStatus(finalStatus)
+                            onStatusUpdated?(status, finalStatus)
+                            let finalCur = finalStatus.currentVersion ?? ""
+                            let finalChanged = !finalCur.isEmpty && !previousVersion.isEmpty && finalCur != previousVersion
+                            let finalReached = !(expectedVersion ?? "").isEmpty && finalCur == expectedVersion
+                            if finalChanged || finalReached {
+                                gatewayMessageText = String(localized: "mgy 网关已升级至 v\(finalCur)")
+                                NotificationCenter.default.post(name: .gatewaySelfUpdateReconnected, object: nil)
+                            } else if finalStatus.updateAvailable == false {
+                                gatewayMessageText = finalStatus.stageMessage ?? String(localized: "mgy 网关更新完成")
+                                if sawDisconnectDuringUpdate {
+                                    NotificationCenter.default.post(name: .gatewaySelfUpdateReconnected, object: nil)
+                                }
+                            } else {
+                                gatewayErrorText = finalStatus.error ?? String(localized: "mgy 网关更新失败")
+                            }
+                            return
+                        }
                     }
                 } catch {
                     if isRequestCancellation(error) { return }
@@ -1787,8 +1857,10 @@ public struct DesktopUpdateSheet: View {
                     if consecutiveErrors % 3 == 0 {
                         _ = await ConnectionManager.shared.probeEndpoints()
                     }
-                    // After entering restarting (or during binary swap), brief network disconnects are expected.
-                    if sawRestarting || isApplyingGateway {
+                    // After entering restarting (or observing an active self-update before restart),
+                    // brief network disconnects are expected while the host replaces & relaunches mgy.
+                    if sawRestarting || isApplyingGateway || sawActiveUpdate {
+                        sawDisconnectDuringUpdate = true
                         isWaitingGatewayReconnect = true
                         if now.timeIntervalSince(errorStartedAt ?? now) >= reconnectGrace && consecutiveErrors >= 15 {
                             isApplyingGateway = false

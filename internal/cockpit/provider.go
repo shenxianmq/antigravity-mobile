@@ -1,6 +1,7 @@
 package cockpit
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -21,6 +22,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"antigravity-mobile/internal/config"
 	"antigravity-mobile/internal/inspector"
 	"antigravity-mobile/internal/securefile"
 )
@@ -91,6 +93,10 @@ type CockpitQuotaResponse struct {
 	Source           string `json:"source,omitempty"`
 	CockpitInstalled bool   `json:"cockpit_installed"`
 	CockpitHint      string `json:"cockpit_hint,omitempty"`
+	// ProfileIsolated marks a strict-profile live-only snapshot whose JSON encoding omits
+	// cockpit_installed so Web/iOS/Android clients neither show machine-wide Cockpit backup
+	// accounts nor display the misleading "Install Cockpit Tools" guidance banner.
+	ProfileIsolated bool `json:"-"`
 
 	// RefreshStatus reports the outcome of POST /api/v1/cockpit/refresh:
 	// "refreshed" | "in_flight" | "cooldown" | "cockpit_offline" | "no_backups".
@@ -99,6 +105,34 @@ type CockpitQuotaResponse struct {
 	// AccountEpoch is a monotonic generation counter incremented on every account switch
 	// so clients can discard out-of-order pre-switch quota snapshots.
 	AccountEpoch uint64 `json:"account_epoch,omitempty"`
+}
+
+// MarshalJSON omits cockpit_installed in strict profile-isolated mode while keeping
+// CockpitInstalled=false in Go memory (so internal fail-closed checks stay truthful).
+func (r CockpitQuotaResponse) MarshalJSON() ([]byte, error) {
+	type alias CockpitQuotaResponse
+	if !r.ProfileIsolated {
+		return json.Marshal(alias(r))
+	}
+	return json.Marshal(struct {
+		CurrentAccount       *AccountQuota  `json:"current_account"`
+		Accounts             []AccountQuota `json:"accounts"`
+		UpdatedAt            int64          `json:"updated_at"`
+		Source               string         `json:"source,omitempty"`
+		CockpitHint          string         `json:"cockpit_hint,omitempty"`
+		RefreshStatus        string         `json:"refresh_status,omitempty"`
+		CooldownRemainingSec int            `json:"cooldown_remaining_sec,omitempty"`
+		AccountEpoch         uint64         `json:"account_epoch,omitempty"`
+	}{
+		CurrentAccount:       r.CurrentAccount,
+		Accounts:             r.Accounts,
+		UpdatedAt:            r.UpdatedAt,
+		Source:               r.Source,
+		CockpitHint:          r.CockpitHint,
+		RefreshStatus:        r.RefreshStatus,
+		CooldownRemainingSec: r.CooldownRemainingSec,
+		AccountEpoch:         r.AccountEpoch,
+	})
 }
 
 type accountsIndex struct {
@@ -122,21 +156,31 @@ type cockpitConfig struct {
 	GlobalProxyNoProxy string `json:"global_proxy_no_proxy"`
 }
 
-func getCockpitConfig() (*cockpitConfig, error) {
-	dataDir, err := GetCockpitDataDir()
-	if err != nil {
-		return nil, err
-	}
-	configFile := filepath.Join(dataDir, "config.json")
-	cfgBytes, err := os.ReadFile(configFile)
-	if err != nil {
-		return nil, err
-	}
-	var cfg cockpitConfig
-	if err := json.Unmarshal(cfgBytes, &cfg); err != nil {
-		return nil, err
-	}
+type cockpitConfigCacheEntry struct {
+	path    string
+	modTime int64
+	size    int64
+	cfg     cockpitConfig
+	valid   bool
+}
 
+var (
+	cockpitConfigCacheMu sync.RWMutex
+	cockpitConfigCache   cockpitConfigCacheEntry
+)
+
+func invalidateCockpitConfigCache() {
+	cockpitConfigCacheMu.Lock()
+	cockpitConfigCache = cockpitConfigCacheEntry{}
+	cockpitConfigCacheMu.Unlock()
+}
+
+func cloneCockpitConfigWithEnv(base cockpitConfig) *cockpitConfig {
+	cfg := base
+	if base.AutoRefreshMinutes != nil {
+		v := *base.AutoRefreshMinutes
+		cfg.AutoRefreshMinutes = &v
+	}
 	// Environment variable overrides take precedence
 	if envToken := strings.TrimSpace(os.Getenv("COCKPIT_REPORT_TOKEN")); envToken != "" {
 		cfg.ReportToken = envToken
@@ -146,7 +190,53 @@ func getCockpitConfig() (*cockpitConfig, error) {
 			cfg.ReportPort = p
 		}
 	}
-	return &cfg, nil
+	return &cfg
+}
+
+func getCockpitConfig() (*cockpitConfig, error) {
+	dataDir, err := GetCockpitDataDir()
+	if err != nil {
+		return nil, err
+	}
+	configFile := filepath.Join(dataDir, "config.json")
+	info, err := os.Stat(configFile)
+	if err != nil {
+		return nil, err
+	}
+	modTime := info.ModTime().UnixNano()
+	size := info.Size()
+
+	cockpitConfigCacheMu.RLock()
+	if cockpitConfigCache.valid &&
+		cockpitConfigCache.path == configFile &&
+		cockpitConfigCache.modTime == modTime &&
+		cockpitConfigCache.size == size {
+		cached := cockpitConfigCache.cfg
+		cockpitConfigCacheMu.RUnlock()
+		return cloneCockpitConfigWithEnv(cached), nil
+	}
+	cockpitConfigCacheMu.RUnlock()
+
+	cfgBytes, err := os.ReadFile(configFile)
+	if err != nil {
+		return nil, err
+	}
+	var cfg cockpitConfig
+	if err := json.Unmarshal(cfgBytes, &cfg); err != nil {
+		return nil, err
+	}
+	if int64(len(cfgBytes)) == size {
+		cockpitConfigCacheMu.Lock()
+		cockpitConfigCache = cockpitConfigCacheEntry{
+			path:    configFile,
+			modTime: modTime,
+			size:    size,
+			cfg:     cfg,
+			valid:   true,
+		}
+		cockpitConfigCacheMu.Unlock()
+	}
+	return cloneCockpitConfigWithEnv(cfg), nil
 }
 
 // SaveCockpitReportSettings updates report_enabled, report_port, and report_token in ~/.antigravity_cockpit/config.json
@@ -191,6 +281,7 @@ func SaveCockpitReportSettings(enabled bool, port int, token string) error {
 		return fmt.Errorf("failed to write config: %w", err)
 	}
 
+	invalidateCockpitConfigCache()
 	InvalidatePortCache()
 	return nil
 }
@@ -228,6 +319,7 @@ func SaveCockpitAutoRefreshMinutes(minutes int) error {
 	if err := securefile.WriteFileAtomic(configFile, append(updatedBytes, '\n')); err != nil {
 		return fmt.Errorf("failed to write config: %w", err)
 	}
+	invalidateCockpitConfigCache()
 	return nil
 }
 
@@ -1327,6 +1419,7 @@ func InvalidateQuotaCache() {
 	decryptedQuotaCache = make(map[string]decryptedQuotaCacheEntry)
 	rawQuotaFileCache = make(map[string]rawQuotaFileCacheEntry)
 	quotaCacheMu.Unlock()
+	invalidateCockpitConfigCache()
 	invalidateModernAccountIndexCache()
 }
 
@@ -1436,7 +1529,7 @@ func GetQuotas(activeEmails ...string) (*CockpitQuotaResponse, error) {
 	if len(idx.Accounts) == 0 {
 		emptyResp := &CockpitQuotaResponse{
 			Accounts:     []AccountQuota{},
-			UpdatedAt:    time.Now().Unix(),
+			UpdatedAt:    time.Now().UnixMilli(),
 			AccountEpoch: startEpoch,
 		}
 		writeQuotaCacheIfEpoch(emailKey, startEpoch, emptyResp, 30*time.Second)
@@ -1916,24 +2009,45 @@ func sanitizeReportError(err error, port int) error {
 	return err
 }
 
+// cockpitLoopbackHTTPClient talks strictly to 127.0.0.1 without honoring HTTP_PROXY
+// environment variables and without following redirects, preventing report_token leakage
+// to external proxies or redirect targets.
+var cockpitLoopbackHTTPClient = &http.Client{
+	Transport: &http.Transport{
+		Proxy:               nil,
+		MaxIdleConns:        8,
+		MaxIdleConnsPerHost: 4,
+		IdleConnTimeout:     30 * time.Second,
+	},
+	CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	},
+}
+
 // QueryReport sends an HTTP GET request to the local Cockpit Tools report endpoint to trigger fresh quota collection.
 func QueryReport(port int, token string) error {
 	reqURL := buildReportURL(port, token)
-	client := &http.Client{Timeout: 60 * time.Second}
-	resp, err := client.Get(reqURL)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
+	if err != nil {
+		return sanitizeReportError(err, port)
+	}
+	resp, err := cockpitLoopbackHTTPClient.Do(req)
 	if err != nil {
 		return sanitizeReportError(err, port)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 		if resp.StatusCode == http.StatusUnauthorized {
 			return fmt.Errorf("HTTP 401 Unauthorized (token 错误或无效)")
 		}
 		return fmt.Errorf("HTTP %d %s", resp.StatusCode, resp.Status)
 	}
 
-	_, _ = io.Copy(io.Discard, resp.Body)
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
 	return nil
 }
 
@@ -1941,6 +2055,9 @@ func QueryReport(port int, token string) error {
 // ("lazy" respects the 10-minute cooldown; "manual" triggers immediately) and waits up to
 // refreshWaitTimeout (10s) for completion before returning the latest local snapshot + status.
 func RefreshBackupQuotas(mode RefreshMode, activeEmails ...string) (*CockpitQuotaResponse, RefreshOutcome) {
+	if config.StrictAntigravityDataDirEnabled() {
+		return nil, RefreshOutcome{Status: RefreshStatusNoBackups}
+	}
 	activeEmail := ""
 	if len(activeEmails) > 0 {
 		activeEmail = strings.TrimSpace(activeEmails[0])
@@ -2005,6 +2122,9 @@ var detectAntigravityAppPathFn = DetectAntigravityAppPath
 // App Management TCC prompts, invalidates the bundle's code signature, and is unnecessary
 // because gateway manages relaunch via `open -a Antigravity` with antigravity_launch_on_switch=false.
 func EnsureCockpitAntigravityConfig() error {
+	if config.StrictAntigravityDataDirEnabled() {
+		return nil
+	}
 	dataDir, err := GetCockpitDataDir()
 	if err != nil {
 		return err
@@ -2066,6 +2186,7 @@ func EnsureCockpitAntigravityConfig() error {
 	if err := securefile.WriteFileAtomic(configFile, append(updatedBytes, '\n')); err != nil {
 		return fmt.Errorf("write config: %w", err)
 	}
+	invalidateCockpitConfigCache()
 
 	slog.Info("[Cockpit] Auto-aligned config.json: antigravity_launch_on_switch=false", "antigravity_app_path", rawMap["antigravity_app_path"])
 

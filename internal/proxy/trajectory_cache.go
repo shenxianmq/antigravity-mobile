@@ -5,10 +5,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -19,6 +19,7 @@ const (
 
 type trajectoryCacheEntry struct {
 	fetchedAt          time.Time
+	lastAccessUnixNano atomic.Int64
 	port               int
 	data               *upstreamTrajectoryResp
 	rawJSON            []byte
@@ -31,11 +32,50 @@ type trajectoryCacheEntry struct {
 	stepHashes         []uint64
 	stepLightHashes    []uint64
 	parseCache         *stepParseCache
+	estimatedBytes     int64
 }
 
+func (e *trajectoryCacheEntry) touch(now time.Time) {
+	if e == nil {
+		return
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	e.lastAccessUnixNano.Store(now.UnixNano())
+}
+
+func (e *trajectoryCacheEntry) lastAccess() time.Time {
+	if e == nil {
+		return time.Time{}
+	}
+	if ns := e.lastAccessUnixNano.Load(); ns > 0 {
+		return time.Unix(0, ns)
+	}
+	return e.fetchedAt
+}
+
+var maxTrajCacheSize = 24 // Maximum number of cached trajectory entries to prevent unbounded memory growth
+
 var (
-	maxTrajCacheSize        = 24               // Maximum number of cached trajectory entries to prevent unbounded memory growth
-	maxTrajRawJSONTotalBytes = 24 * 1024 * 1024 // Total rawJSON byte budget across trajCache; oldest rawJSON evicted first
+	// maxTrajCacheBytes caps total estimated heap retained across all trajectoryCacheEntry values.
+	// Cold entries are evicted by LRU (non-running first) while always preserving the newest entry.
+	maxTrajCacheBytes int64 = 48 * 1024 * 1024
+
+	// maxTrajRawJSONTotalBytes caps verbatim desktop RPC replay buffers across the entire trajCache.
+	maxTrajRawJSONTotalBytes int64 = 8 * 1024 * 1024
+
+	// trajRawJSONIdleTTL bounds how long verbatim rawJSON stays pinned after fetch.
+	// Desktop GetCascadeTrajectory RPC maxAge is at most 15s for idle sessions, so older rawJSON
+	// can never be served again.
+	trajRawJSONIdleTTL = 20 * time.Second
+
+	// trajCacheSoftTrimTTL drops incremental parseCache checkpoints from untouched non-running entries.
+	trajCacheSoftTrimTTL = 90 * time.Second
+
+	// trajCacheIdleEvictTTL evicts untouched non-running entries completely (lightweight list signals
+	// remain persisted in SummaryEnrichmentStore and cascadeTitles).
+	trajCacheIdleEvictTTL = 5 * time.Minute
 )
 
 // metadataCacheEntry caches the result of reading a .metadata.json file.
@@ -369,63 +409,319 @@ func HasSyncedHistoricalTrajectories(port int) bool {
 	return port > 0 && port == defaultTrajCache.lastSyncedPort
 }
 
-// evictTrajCacheLocked removes the oldest entries when cache exceeds maxTrajCacheSize
-// and drops oldest rawJSON blobs when total retained rawJSON exceeds maxTrajRawJSONTotalBytes.
+func estimateUpstreamTrajectoryBytes(data *upstreamTrajectoryResp) int64 {
+	if data == nil {
+		return 0
+	}
+	total := int64(256 + len(data.Status) + len(data.Trajectory.Summary) + len(data.Trajectory.CascadeID) + len(data.Trajectory.TrajectoryID))
+	for _, pm := range data.PendingAgentMessages {
+		total += 128 + int64(len(pm.Content)+len(pm.SourceMetadata)+len(pm.StepPayload))
+	}
+	for _, em := range data.Trajectory.ExecutorMetadatas {
+		total += 32 + int64(len(em.CascadeConfig))
+	}
+	steps := data.Trajectory.Steps
+	total += int64(len(steps)) * 512
+	for i := range steps {
+		s := &steps[i]
+		total += int64(len(s.Content) + len(s.Metadata.ToolSummary) + len(s.Metadata.ToolAction))
+		if s.Metadata.ToolCall != nil {
+			total += 64 + int64(len(s.Metadata.ToolCall.ArgumentsJson))
+		}
+		if s.ToolCall != nil {
+			total += 64 + int64(len(s.ToolCall.ArgumentsJson)+len(s.ToolCall.ToolSummary)+len(s.ToolCall.ToolAction))
+		}
+		if s.PlannerResponse != nil {
+			total += 128 + int64(len(s.PlannerResponse.Response)+len(s.PlannerResponse.Thinking)+len(s.PlannerResponse.RawThinking))
+		}
+		if s.UserInput != nil {
+			total += 128 + int64(len(s.UserInput.UserResponse))
+			for j := range s.UserInput.Items {
+				total += 48 + int64(len(s.UserInput.Items[j].Text))
+			}
+			for j := range s.UserInput.Media {
+				m := &s.UserInput.Media[j]
+				total += 96 + int64(len(m.InlineData)+len(m.Thumbnail)+len(m.Description)+len(m.URI))
+			}
+			for j := range s.UserInput.Images {
+				total += 48 + int64(len(s.UserInput.Images[j].Base64Data))
+			}
+		}
+		if s.RunCommand != nil {
+			rc := s.RunCommand
+			total += 192 + int64(len(rc.CommandLine)+len(rc.ProposedCommandLine)+len(rc.StdoutBuffer)+len(rc.StderrBuffer))
+			if rc.CombinedOutput != nil {
+				total += 48 + int64(len(rc.CombinedOutput.Full)+len(rc.CombinedOutput.Truncated))
+			}
+			if rc.StdoutOutput != nil {
+				total += 48 + int64(len(rc.StdoutOutput.Full)+len(rc.StdoutOutput.Truncated))
+			}
+			if rc.StderrOutput != nil {
+				total += 48 + int64(len(rc.StderrOutput.Full)+len(rc.StderrOutput.Truncated))
+			}
+		}
+		if s.CaptureBrowserScreenshot != nil {
+			total += 96 + int64(len(s.CaptureBrowserScreenshot.ImageBase64)+len(s.CaptureBrowserScreenshot.ScreenshotURI)+len(s.CaptureBrowserScreenshot.URL)+len(s.CaptureBrowserScreenshot.PageTitle))
+		}
+		if s.McpTool != nil {
+			mt := s.McpTool
+			total += 128 + int64(len(mt.ArgumentsJson)+len(mt.ResultString))
+			if mt.ToolCall != nil {
+				total += 64 + int64(len(mt.ToolCall.ArgumentsJson))
+			}
+			if mt.AppView != nil {
+				total += 64 + int64(len(mt.AppView.ResourceURI)+len(mt.AppView.CallToolResultJSON))
+			}
+		}
+		if s.ErrorMessage != nil {
+			total += 128 + int64(len(s.ErrorMessage.Error.FullError)+len(s.ErrorMessage.Error.UserErrorMessage)+len(s.ErrorMessage.Error.ModelErrorMessage))
+		}
+		if s.Error != nil {
+			total += 64 + int64(len(s.Error.FullError)+len(s.Error.UserErrorMessage))
+		}
+		if s.SystemMessage != nil {
+			total += 48 + int64(len(s.SystemMessage.Content)+len(s.SystemMessage.Message))
+		}
+		if s.Checkpoint != nil {
+			total += 96 + int64(len(s.Checkpoint.SessionSummary)+len(s.Checkpoint.CodeChangeSummary)+len(s.Checkpoint.UserIntent)+len(s.Checkpoint.MemorySummary))
+		}
+		if s.Generic != nil {
+			total += 64
+			for k, v := range s.Generic.Args {
+				total += 32 + int64(len(k)+len(v))
+			}
+			if s.Generic.Result != nil && s.Generic.Result.StepRenderInfo != nil {
+				ri := s.Generic.Result.StepRenderInfo
+				total += 128 + int64(len(ri.Title)+len(ri.Markdown))
+				for j := range ri.ContentBlocks {
+					cb := &ri.ContentBlocks[j]
+					total += 48 + int64(len(cb.Markdown))
+					if cb.Terminal != nil {
+						total += 64 + int64(len(cb.Terminal.Command)+len(cb.Terminal.Output))
+					}
+				}
+			}
+		}
+	}
+	return total
+}
+
+func estimateTrajectoryDetailsBytes(d *TrajectoryDetails) int64 {
+	if d == nil {
+		return 0
+	}
+	// Note: d.Steps aliases data.Trajectory.Steps, so only count parsed messages and metadata.
+	total := int64(512 + len(d.CascadeConfig) + len(d.CascadeConfigRaw) + len(d.ErrorMessage))
+	total += int64(len(d.AllMessages)) * 256
+	for i := range d.AllMessages {
+		m := &d.AllMessages[i]
+		total += int64(len(m.Text) + len(m.Thinking))
+		if m.Content != m.Text {
+			total += int64(len(m.Content))
+		}
+		for _, md := range m.Media {
+			total += 16 + int64(len(md))
+		}
+		for j := range m.ToolDetails {
+			td := &m.ToolDetails[j]
+			total += 192 + int64(len(td.Summary)+len(td.Title)+len(td.Command)+len(td.Output)+len(td.Markdown)+len(td.ErrorText))
+		}
+		for j := range m.ThinkingBlocks {
+			total += 64 + int64(len(m.ThinkingBlocks[j].Text))
+		}
+		if m.Workflow != nil {
+			total += 192 + int64(len(m.Workflow.Script)+len(m.Workflow.Output)+len(m.Workflow.ResultJSON))
+		}
+	}
+	return total
+}
+
+func estimateStepParseCacheBytes(pc *stepParseCache) int64 {
+	if pc == nil {
+		return 0
+	}
+	total := int64(64 + len(pc.stepHashes)*8)
+	for i := range pc.checkpoints {
+		cp := &pc.checkpoints[i]
+		// Checkpoint message slices duplicate CascadeMessageItem headers (256B each) plus pending buffers.
+		total += 192 + int64(len(cp.allMessages)*256) + int64(len(cp.toolDetails)*192) + int64(len(cp.pendingThinkingBlocks)*64) + int64(len(cp.pendingThinking))
+	}
+	return total
+}
+
+func estimateTrajectoryEntryBytes(e *trajectoryCacheEntry) int64 {
+	if e == nil {
+		return 0
+	}
+	total := int64(256 + len(e.rawJSON) + (len(e.stepHashes)+len(e.stepLightHashes))*8)
+	total += estimateUpstreamTrajectoryBytes(e.data)
+	total += estimateTrajectoryDetailsBytes(e.parsed)
+	total += estimateStepParseCacheBytes(e.parseCache)
+	return total
+}
+
+// evictTrajCacheLocked enforces rawJSON budget, total byte budget, and entry count cap.
 // MUST be called while holding tc.trajCacheMu.
-// Uses sort-based batch removal: O(n log n) instead of O(n²).
 func (tc *TrajectoryCache) evictTrajCacheLocked() {
-	if len(tc.trajCache) > maxTrajCacheSize {
-		type keyTime struct {
-			key string
-			t   time.Time
-		}
-		items := make([]keyTime, 0, len(tc.trajCache))
-		for k, v := range tc.trajCache {
-			items = append(items, keyTime{key: k, t: v.fetchedAt})
-		}
-		sort.Slice(items, func(i, j int) bool {
-			return items[i].t.Before(items[j].t)
-		})
-		removeCount := len(tc.trajCache) - maxTrajCacheSize
-		for i := 0; i < removeCount; i++ {
-			delete(tc.trajCache, items[i].key)
-		}
-	}
+	tc.evictTrajCacheLockedKeep("")
+}
 
-	rawBudget := maxTrajRawJSONTotalBytes
-	if rawBudget <= 0 {
+// evictTrajCacheLockedKeep trims stale/oversized rawJSON buffers and evicts least-recently-used
+// entries (preferring non-running sessions) while always preserving keepID if present.
+// MUST be called while holding tc.trajCacheMu.
+func (tc *TrajectoryCache) evictTrajCacheLockedKeep(keepID string) {
+	if len(tc.trajCache) == 0 {
 		return
 	}
-	totalRaw := 0
-	for _, v := range tc.trajCache {
-		if v != nil {
-			totalRaw += len(v.rawJSON)
-		}
-	}
-	if totalRaw <= rawBudget {
-		return
-	}
+	now := time.Now()
 
+	// 1. Reclaim expired rawJSON buffers and enforce total rawJSON RAM ceiling first
+	// so desktop replay payloads never evict useful parsed trajectories.
 	type rawItem struct {
-		entry *trajectoryCacheEntry
-		t     time.Time
+		key string
+		t   time.Time
+		sz  int64
 	}
-	rawItems := make([]rawItem, 0, len(tc.trajCache))
-	for _, v := range tc.trajCache {
-		if v != nil && len(v.rawJSON) > 0 {
-			rawItems = append(rawItems, rawItem{entry: v, t: v.fetchedAt})
+	var rawTotal int64
+	var rawItems []rawItem
+	for k, v := range tc.trajCache {
+		if v == nil {
+			delete(tc.trajCache, k)
+			continue
+		}
+		if len(v.rawJSON) > 0 {
+			if k != keepID && trajRawJSONIdleTTL > 0 && !v.fetchedAt.IsZero() && now.Sub(v.fetchedAt) >= trajRawJSONIdleTTL {
+				v.estimatedBytes -= int64(len(v.rawJSON))
+				if v.estimatedBytes < 0 {
+					v.estimatedBytes = 0
+				}
+				v.rawJSON = nil
+			} else {
+				sz := int64(len(v.rawJSON))
+				rawTotal += sz
+				if k != keepID {
+					rawItems = append(rawItems, rawItem{key: k, t: v.lastAccess(), sz: sz})
+				}
+			}
 		}
 	}
-	sort.Slice(rawItems, func(i, j int) bool {
-		return rawItems[i].t.Before(rawItems[j].t)
+	if maxTrajRawJSONTotalBytes > 0 && rawTotal > maxTrajRawJSONTotalBytes && len(rawItems) > 0 {
+		sort.Slice(rawItems, func(i, j int) bool {
+			return rawItems[i].t.Before(rawItems[j].t)
+		})
+		for _, ri := range rawItems {
+			if rawTotal <= maxTrajRawJSONTotalBytes {
+				break
+			}
+			if e := tc.trajCache[ri.key]; e != nil && len(e.rawJSON) > 0 {
+				rawTotal -= int64(len(e.rawJSON))
+				e.estimatedBytes -= int64(len(e.rawJSON))
+				if e.estimatedBytes < 0 {
+					e.estimatedBytes = 0
+				}
+				e.rawJSON = nil
+			}
+		}
+	}
+
+	// 2. Compute total estimated bytes across cache entries.
+	var totalBytes int64
+	for _, v := range tc.trajCache {
+		if v.estimatedBytes <= 0 {
+			v.estimatedBytes = estimateTrajectoryEntryBytes(v)
+		}
+		totalBytes += v.estimatedBytes
+	}
+	overCount := len(tc.trajCache) > maxTrajCacheSize
+	overBytes := maxTrajCacheBytes > 0 && totalBytes > maxTrajCacheBytes
+	if !overCount && !overBytes {
+		return
+	}
+
+	// 3. Evict LRU entries (non-running first) while keeping keepID intact.
+	type evictCand struct {
+		key       string
+		running   bool
+		t         time.Time
+		estBytes  int64
+	}
+	cands := make([]evictCand, 0, len(tc.trajCache))
+	for k, v := range tc.trajCache {
+		if k == keepID {
+			continue
+		}
+		running := v.data != nil && v.data.Status == "CASCADE_RUN_STATUS_RUNNING"
+		cands = append(cands, evictCand{
+			key:      k,
+			running:  running,
+			t:        v.lastAccess(),
+			estBytes: v.estimatedBytes,
+		})
+	}
+	sort.Slice(cands, func(i, j int) bool {
+		if cands[i].running != cands[j].running {
+			return !cands[i].running
+		}
+		return cands[i].t.Before(cands[j].t)
 	})
-	for _, item := range rawItems {
-		if totalRaw <= rawBudget {
+	for _, c := range cands {
+		if len(tc.trajCache) <= maxTrajCacheSize && (maxTrajCacheBytes <= 0 || totalBytes <= maxTrajCacheBytes) {
 			break
 		}
-		totalRaw -= len(item.entry.rawJSON)
-		item.entry.rawJSON = nil
+		delete(tc.trajCache, c.key)
+		totalBytes -= c.estBytes
 	}
+}
+
+// SweepIdle trims expired rawJSON/parseCache metadata and evicts cold non-running entries.
+// Returns counts of (evicted entries, soft-trimmed parseCaches, cleared rawJSON buffers).
+func (tc *TrajectoryCache) SweepIdle(now time.Time) (evicted int, trimmed int, rawCleared int) {
+	if tc == nil {
+		return 0, 0, 0
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	tc.trajCacheMu.Lock()
+	defer tc.trajCacheMu.Unlock()
+
+	for k, e := range tc.trajCache {
+		if e == nil {
+			delete(tc.trajCache, k)
+			evicted++
+			continue
+		}
+		dirty := false
+		if len(e.rawJSON) > 0 && trajRawJSONIdleTTL > 0 && (e.fetchedAt.IsZero() || now.Sub(e.fetchedAt) >= trajRawJSONIdleTTL) {
+			e.rawJSON = nil
+			rawCleared++
+			dirty = true
+		}
+		isRunning := e.data != nil && e.data.Status == "CASCADE_RUN_STATUS_RUNNING"
+		lastUse := e.lastAccess()
+		if !isRunning && !lastUse.IsZero() {
+			idleFor := now.Sub(lastUse)
+			if trajCacheIdleEvictTTL > 0 && idleFor >= trajCacheIdleEvictTTL {
+				delete(tc.trajCache, k)
+				evicted++
+				continue
+			}
+			if trajCacheSoftTrimTTL > 0 && idleFor >= trajCacheSoftTrimTTL && e.parseCache != nil {
+				e.parseCache = nil
+				trimmed++
+				dirty = true
+			}
+		}
+		if dirty {
+			e.estimatedBytes = estimateTrajectoryEntryBytes(e)
+		}
+	}
+	beforeBudget := len(tc.trajCache)
+	tc.evictTrajCacheLockedKeep("")
+	if after := len(tc.trajCache); after < beforeBudget {
+		evicted += beforeBudget - after
+	}
+	return evicted, trimmed, rawCleared
 }
 
 // defaultTrajCache is the package-level TrajectoryCache instance used by Proxy.
@@ -669,10 +965,16 @@ func annotationFileExistsInDir(annDir, filename string) bool {
 }
 
 func readAnnotationFields(cascadeID string) annotationFieldsCacheEntry {
+	return readAnnotationFieldsInDirs(antigravityHomeCandidates(), cascadeID)
+}
+
+func readAnnotationFieldsInDirs(candidates []string, cascadeID string) annotationFieldsCacheEntry {
 	if cascadeID == "" || !cascadeIDRe.MatchString(cascadeID) {
 		return annotationFieldsCacheEntry{}
 	}
-	candidates := antigravityHomeCandidates()
+	if len(candidates) == 0 {
+		candidates = antigravityHomeCandidates()
+	}
 	primaryRoot := ""
 	if len(candidates) > 0 {
 		primaryRoot = candidates[0]
@@ -702,19 +1004,20 @@ func readAnnotationFields(cascadeID string) annotationFieldsCacheEntry {
 	parsed := annotationFieldsCacheEntry{fetchedAt: time.Now()}
 	if targetPath != "" {
 		if b, err := os.ReadFile(targetPath); err == nil && len(b) > 0 {
+			s := string(b)
 			if m := titleRegex.FindSubmatch(b); len(m) > 1 {
 				parsed.title = unquotePbtxtString(string(m[1]))
 			}
-			if m := archivedRegex.FindSubmatch(b); len(m) >= 2 {
+			if spans := findPbtxtTopLevelFields(s, "archived", isPbtxtBoolVal); len(spans) > 0 {
 				parsed.hasArchived = true
-				parsed.archived = string(m[1]) == "true"
+				parsed.archived = spans[len(spans)-1].val == "true"
 			}
-			if m := starredRegex.FindSubmatch(b); len(m) >= 2 {
+			if spans := findPbtxtTopLevelFields(s, "starred", isPbtxtBoolVal); len(spans) > 0 {
 				parsed.hasStarred = true
-				parsed.starred = string(m[1]) == "true"
+				parsed.starred = spans[len(spans)-1].val == "true"
 			}
-			if m := permissionPresetRegex.FindSubmatch(b); len(m) >= 2 {
-				raw := strings.TrimSpace(string(m[1]))
+			if spans := findPbtxtTopLevelFields(s, "permission_preset", isPbtxtPermissionPresetVal); len(spans) > 0 {
+				raw := strings.TrimSpace(spans[len(spans)-1].val)
 				if !strings.EqualFold(raw, "AGENT_PERMISSION_PRESET_UNSPECIFIED") {
 					parsed.permissionPreset = raw
 				}
@@ -844,7 +1147,167 @@ func writeAnnotationTitleInDir(baseDir, cascadeID, title string) {
 	invalidateAnnotationCache(cascadeID)
 }
 
-var archivedRegex = regexp.MustCompile(`archived:\s*(true|false)`)
+type pbtxtFieldSpan struct {
+	start int
+	end   int
+	val   string
+}
+
+func isPbtxtIdentByte(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_'
+}
+
+func isPbtxtSpace(b byte) bool {
+	return b == ' ' || b == '\t' || b == '\r' || b == '\n'
+}
+
+func isPbtxtBoolVal(v string) bool {
+	return v == "true" || v == "false"
+}
+
+func isPbtxtPermissionPresetVal(v string) bool {
+	const prefix = "AGENT_PERMISSION_PRESET_"
+	if !strings.HasPrefix(v, prefix) || len(v) <= len(prefix) {
+		return false
+	}
+	for i := len(prefix); i < len(v); i++ {
+		c := v[i]
+		if !((c >= 'A' && c <= 'Z') || c == '_') {
+			return false
+		}
+	}
+	return true
+}
+
+// findPbtxtTopLevelFields locates all top-level scalar fields matching `fieldName: <val>`
+// while ignoring quoted string literals, '#' comments, and nested message/list blocks.
+func findPbtxtTopLevelFields(s, fieldName string, valPredicate func(string) bool) []pbtxtFieldSpan {
+	var spans []pbtxtFieldSpan
+	n := len(s)
+	depth := 0
+	for i := 0; i < n; {
+		c := s[i]
+		if c == '"' || c == '\'' {
+			quote := c
+			i++
+			for i < n {
+				if s[i] == '\\' {
+					i += 2
+					continue
+				}
+				if s[i] == quote {
+					i++
+					break
+				}
+				i++
+			}
+			continue
+		}
+		if c == '#' {
+			for i < n && s[i] != '\n' {
+				i++
+			}
+			continue
+		}
+		switch c {
+		case '{', '[', '<':
+			depth++
+			i++
+			continue
+		case '}', ']', '>':
+			if depth > 0 {
+				depth--
+			}
+			i++
+			continue
+		}
+		if depth == 0 && isPbtxtIdentByte(c) {
+			identStart := i
+			for i < n && isPbtxtIdentByte(s[i]) {
+				i++
+			}
+			if s[identStart:i] != fieldName {
+				continue
+			}
+			j := i
+			for j < n && (s[j] == ' ' || s[j] == '\t') {
+				j++
+			}
+			if j >= n || s[j] != ':' {
+				continue
+			}
+			j++
+			for j < n && isPbtxtSpace(s[j]) {
+				j++
+			}
+			valStart := j
+			for j < n && isPbtxtIdentByte(s[j]) {
+				j++
+			}
+			val := s[valStart:j]
+			if val != "" && (valPredicate == nil || valPredicate(val)) {
+				spans = append(spans, pbtxtFieldSpan{start: identStart, end: j, val: val})
+				i = j
+			}
+			continue
+		}
+		i++
+	}
+	return spans
+}
+
+func replacePbtxtTopLevelField(s, fieldName string, valPredicate func(string) bool, replacement string) (string, bool) {
+	spans := findPbtxtTopLevelFields(s, fieldName, valPredicate)
+	if len(spans) == 0 {
+		return s, false
+	}
+	var sb strings.Builder
+	sb.Grow(len(s) + len(replacement))
+	prev := 0
+	for _, sp := range spans {
+		sb.WriteString(s[prev:sp.start])
+		sb.WriteString(replacement)
+		prev = sp.end
+	}
+	sb.WriteString(s[prev:])
+	return sb.String(), true
+}
+
+func removePbtxtTopLevelField(s, fieldName string, valPredicate func(string) bool) (string, bool) {
+	spans := findPbtxtTopLevelFields(s, fieldName, valPredicate)
+	if len(spans) == 0 {
+		return s, false
+	}
+	var sb strings.Builder
+	sb.Grow(len(s))
+	prev := 0
+	for _, sp := range spans {
+		trimmedSeg := strings.TrimRight(s[prev:sp.start], " \t")
+		sb.WriteString(trimmedSeg)
+		prev = sp.end
+		if len(trimmedSeg) == 0 || trimmedSeg[len(trimmedSeg)-1] == '\n' {
+			for prev < len(s) && (s[prev] == ' ' || s[prev] == '\t') {
+				prev++
+			}
+			if prev < len(s) && s[prev] == '\r' {
+				prev++
+			}
+			if prev < len(s) && s[prev] == '\n' {
+				prev++
+			}
+		}
+	}
+	sb.WriteString(s[prev:])
+	return sb.String(), true
+}
+
+func appendPbtxtTopLevelField(s, fieldEntry string) string {
+	base := strings.TrimRight(s, "\r\n")
+	if base == "" {
+		return fieldEntry + "\n"
+	}
+	return base + " " + fieldEntry + "\n"
+}
 
 func writeAnnotationArchived(cascadeID string, archived bool) {
 	writeAnnotationArchivedInDir("", cascadeID, archived)
@@ -867,11 +1330,10 @@ func writeAnnotationArchivedInDir(baseDir, cascadeID string, archived bool) {
 		_ = writeFileAtomic(p, []byte(archivedStr+"\n"), 0600)
 	} else {
 		s := string(b)
-		if archivedRegex.MatchString(s) {
-			newContent := archivedRegex.ReplaceAllString(s, archivedStr)
+		if newContent, ok := replacePbtxtTopLevelField(s, "archived", isPbtxtBoolVal, archivedStr); ok {
 			_ = writeFileAtomic(p, []byte(newContent), 0600)
 		} else {
-			newContent := strings.TrimRight(s, "\n") + " " + archivedStr + "\n"
+			newContent := appendPbtxtTopLevelField(s, archivedStr)
 			_ = writeFileAtomic(p, []byte(newContent), 0600)
 		}
 	}
@@ -882,8 +1344,6 @@ func readAnnotationArchived(cascadeID string) (bool, bool) {
 	f := readAnnotationFields(cascadeID)
 	return f.archived, f.hasArchived
 }
-
-var pinnedRegex = regexp.MustCompile(`pinned:\s*(true|false)`)
 
 func writeAnnotationPinned(cascadeID string, pinned bool) {
 	writeAnnotationPinnedInDir("", cascadeID, pinned)
@@ -907,18 +1367,15 @@ func writeAnnotationPinnedInDir(baseDir, cascadeID string, pinned bool) {
 		_ = writeFileAtomic(p, []byte(pinnedStr+"\n"), 0600)
 	} else {
 		s := string(b)
-		if pinnedRegex.MatchString(s) {
-			newContent := pinnedRegex.ReplaceAllString(s, pinnedStr)
+		if newContent, ok := replacePbtxtTopLevelField(s, "pinned", isPbtxtBoolVal, pinnedStr); ok {
 			_ = writeFileAtomic(p, []byte(newContent), 0600)
 		} else {
-			newContent := strings.TrimRight(s, "\n") + " " + pinnedStr + "\n"
+			newContent := appendPbtxtTopLevelField(s, pinnedStr)
 			_ = writeFileAtomic(p, []byte(newContent), 0600)
 		}
 	}
 	invalidateAnnotationCache(cascadeID)
 }
-
-var starredRegex = regexp.MustCompile(`starred:\s*(true|false)`)
 
 func writeAnnotationStarred(cascadeID string, starred bool) {
 	writeAnnotationStarredInDir("", cascadeID, starred)
@@ -941,11 +1398,10 @@ func writeAnnotationStarredInDir(baseDir, cascadeID string, starred bool) {
 		_ = writeFileAtomic(p, []byte(starredStr+"\n"), 0600)
 	} else {
 		s := string(b)
-		if starredRegex.MatchString(s) {
-			newContent := starredRegex.ReplaceAllString(s, starredStr)
+		if newContent, ok := replacePbtxtTopLevelField(s, "starred", isPbtxtBoolVal, starredStr); ok {
 			_ = writeFileAtomic(p, []byte(newContent), 0600)
 		} else {
-			newContent := strings.TrimRight(s, "\n") + " " + starredStr + "\n"
+			newContent := appendPbtxtTopLevelField(s, starredStr)
 			_ = writeFileAtomic(p, []byte(newContent), 0600)
 		}
 	}
@@ -957,10 +1413,16 @@ func readAnnotationStarred(cascadeID string) (bool, bool) {
 	return f.starred, f.hasStarred
 }
 
-var permissionPresetRegex = regexp.MustCompile(`\s*permission_preset:\s*(AGENT_PERMISSION_PRESET_[A-Z_]+)`)
-
 func readAnnotationPermissionPreset(cascadeID string) string {
 	return readAnnotationFields(cascadeID).permissionPreset
+}
+
+func readAnnotationPermissionPresetInDir(baseDir, cascadeID string) string {
+	baseDir = strings.TrimSpace(baseDir)
+	if baseDir == "" {
+		return readAnnotationFields(cascadeID).permissionPreset
+	}
+	return readAnnotationFieldsInDirs([]string{baseDir}, cascadeID).permissionPreset
 }
 
 func writeAnnotationPermissionPreset(cascadeID, upPreset string) {
@@ -986,10 +1448,11 @@ func writeAnnotationPermissionPresetInDir(baseDir, cascadeID, upPreset string) {
 			return
 		}
 		s := string(b)
-		if !permissionPresetRegex.MatchString(s) {
+		cleaned, ok := removePbtxtTopLevelField(s, "permission_preset", isPbtxtPermissionPresetVal)
+		if !ok {
 			return
 		}
-		cleaned := strings.TrimSpace(permissionPresetRegex.ReplaceAllString(s, ""))
+		cleaned = strings.TrimSpace(cleaned)
 		if cleaned != "" {
 			cleaned += "\n"
 		}
@@ -1003,20 +1466,14 @@ func writeAnnotationPermissionPresetInDir(baseDir, cascadeID, upPreset string) {
 		return
 	}
 	s := string(b)
-	if permissionPresetRegex.MatchString(s) {
-		newContent := permissionPresetRegex.ReplaceAllString(s, " "+entry)
-		newContent = strings.TrimLeft(newContent, " ")
+	if newContent, ok := replacePbtxtTopLevelField(s, "permission_preset", isPbtxtPermissionPresetVal, entry); ok {
 		if !strings.HasSuffix(newContent, "\n") {
 			newContent += "\n"
 		}
 		_ = writeFileAtomic(p, []byte(newContent), 0600)
 		return
 	}
-	base := strings.TrimRight(s, "\r\n")
-	if base == "" {
-		_ = writeFileAtomic(p, []byte(entry+"\n"), 0600)
-	} else {
-		_ = writeFileAtomic(p, []byte(base+" "+entry+"\n"), 0600)
-	}
+	newContent := appendPbtxtTopLevelField(s, entry)
+	_ = writeFileAtomic(p, []byte(newContent), 0600)
 }
 

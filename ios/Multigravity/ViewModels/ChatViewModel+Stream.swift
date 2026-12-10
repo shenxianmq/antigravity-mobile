@@ -398,6 +398,7 @@ extension ChatViewModel {
                         || cur.errorKind != inc.errorKind
                         || cur.isOverflow != inc.isOverflow
                         || cur.isScheduledTask != inc.isScheduledTask
+                        || cur.voiceChat != inc.voiceChat
                         || cur.attemptCount != inc.attemptCount
                         || cur.maxAttempts != inc.maxAttempts
                         || cur.thinkingDuration != inc.thinkingDuration
@@ -470,7 +471,8 @@ extension ChatViewModel {
                     thinkingDuration: lastRaw.thinkingDuration,
                     thinkingBlocks: lastRaw.thinkingBlocks,
                     toolDetails: lastRaw.toolDetails,
-                    isScheduledTask: lastRaw.isScheduledTask
+                    isScheduledTask: lastRaw.isScheduledTask,
+                    voiceChat: lastRaw.voiceChat
                 )
                 if updatedLast != lastMsg {
                     self.isApplyingTailOnlyMutation = true
@@ -541,7 +543,8 @@ extension ChatViewModel {
                     thinkingDuration: item.thinkingDuration,
                     thinkingBlocks: item.thinkingBlocks,
                     toolDetails: item.toolDetails,
-                    isScheduledTask: item.isScheduledTask
+                    isScheduledTask: item.isScheduledTask,
+                    voiceChat: item.voiceChat
                 )
             }
             var mergedParsedMessages: [ChatMessage] = []
@@ -591,12 +594,14 @@ extension ChatViewModel {
                     self.saveEmptySessionToCache(force: true)
                 }
             } else if (payload.isFullSnapshot == true || isTruncatedOrReverted) && !hasExpandedHistory {
+                if self.isNewConversation { self.isNewConversation = false }
                 self.applySnapshotMessages(
                     mergedParsedMessages,
                     hasMore: payload.hasMore ?? false,
                     nextOffset: payload.nextOffset ?? 0
                 )
             } else {
+                if self.isNewConversation { self.isNewConversation = false }
                 self.mergeIncomingMessages(mergedParsedMessages)
                 if self.messages.contains(where: { self.extractStepIndex(from: $0) == 0 }) {
                     if self.hasMore { self.hasMore = false }

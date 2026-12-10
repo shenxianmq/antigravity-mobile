@@ -23,6 +23,7 @@ public nonisolated final class GatewayWebSocketTask: @unchecked Sendable {
     private enum Engine {
         case urlSession(hub: SharedWebSocketSession, task: URLSessionWebSocketTask)
         case nwConnection(connection: NWConnection)
+        case failed(any Error)
     }
 
     private struct E2EEConfig: Sendable {
@@ -35,7 +36,11 @@ public nonisolated final class GatewayWebSocketTask: @unchecked Sendable {
 
     private final class SendSeqBox: @unchecked Sendable {
         var c2sSeq: UInt64 = 0
+        var openFrameSent = false
+        var pendingMessages: [(Message, @Sendable ((any Error)?) -> Void)] = []
     }
+
+    private static let maxPendingE2EEMessages = 128
 
     private let engine: Engine
     private let e2eeConfig: E2EEConfig?
@@ -78,29 +83,56 @@ public nonisolated final class GatewayWebSocketTask: @unchecked Sendable {
         var effectiveRequest = request
         var resolvedE2EE: E2EEConfig? = nil
 
-        if let rawURL = request.url,
-           E2EECrypto.shared.shouldEncrypt(url: rawURL),
-           let deviceID = E2EECrypto.shared.currentDeviceID,
-           let key = E2EECrypto.shared.currentDeviceKey,
-           let host = rawURL.host {
-            var innerPath = rawURL.path.isEmpty ? "/" : rawURL.path
-            if let q = rawURL.query, !q.isEmpty {
-                innerPath += "?\(q)"
+        if let rawURL = request.url {
+            if rawURL.user != nil || rawURL.password != nil {
+                self.e2eeConfig = nil
+                self.engine = .failed(URLError(.badURL))
+                return
             }
-            var innerHeaders = request.allHTTPHeaderFields ?? [:]
-            if innerHeaders["Authorization"] == nil && innerHeaders["authorization"] == nil,
-               let tok = KeychainHelper.shared.read(key: .deviceToken), !tok.isEmpty {
-                innerHeaders["Authorization"] = "Bearer \(tok)"
+            if GatewayRuntimeState.shared.isOriginOwnedByInactiveProfile(rawURL) {
+                self.e2eeConfig = nil
+                self.engine = .failed(CancellationError())
+                return
             }
-            resolvedE2EE = E2EEConfig(host: host, deviceID: deviceID, key: key, openPath: innerPath, openHeaders: innerHeaders)
+            let rawScheme = rawURL.scheme?.lowercased() ?? ""
+            let rawHost = rawURL.host ?? ""
+            if (rawScheme == "ws" || rawScheme == "http") && !NetworkTransport.isLocalOrPrivateHost(rawHost) {
+                self.e2eeConfig = nil
+                self.engine = .failed(URLError(.appTransportSecurityRequiresSecureConnection))
+                return
+            }
 
-            var outerComps = URLComponents()
-            outerComps.scheme = "wss"
-            outerComps.host = host
-            outerComps.port = rawURL.port
-            outerComps.path = "/api/v1/e2ee/ws"
-            outerComps.queryItems = [URLQueryItem(name: "d", value: deviceID)]
-            if let outerURL = outerComps.url {
+            if E2EECrypto.shared.requiresEncryption(url: rawURL) {
+                guard let deviceID = E2EECrypto.shared.currentDeviceID,
+                      let key = E2EECrypto.shared.currentDeviceKey,
+                      !rawHost.isEmpty else {
+                    self.e2eeConfig = nil
+                    self.engine = .failed(E2EEError.missingCredentials)
+                    return
+                }
+                let rawComps = URLComponents(url: rawURL, resolvingAgainstBaseURL: true)
+                let encodedPath = rawComps?.percentEncodedPath ?? ""
+                var innerPath = encodedPath.isEmpty ? "/" : (encodedPath.hasPrefix("/") ? encodedPath : "/" + encodedPath)
+                if let q = rawComps?.percentEncodedQuery, !q.isEmpty {
+                    innerPath += "?\(q)"
+                }
+                var innerHeaders = request.allHTTPHeaderFields ?? [:]
+                if innerHeaders["Authorization"] == nil && innerHeaders["authorization"] == nil,
+                   let tok = KeychainHelper.shared.read(key: .deviceToken), !tok.isEmpty {
+                    innerHeaders["Authorization"] = "Bearer \(tok)"
+                }
+                var outerComps = URLComponents()
+                outerComps.scheme = "wss"
+                outerComps.host = rawHost
+                outerComps.port = rawURL.port
+                outerComps.path = "/api/v1/e2ee/ws"
+                outerComps.queryItems = [URLQueryItem(name: "d", value: deviceID)]
+                guard let outerURL = outerComps.url else {
+                    self.e2eeConfig = nil
+                    self.engine = .failed(E2EEError.encryptionFailed)
+                    return
+                }
+                resolvedE2EE = E2EEConfig(host: rawHost, deviceID: deviceID, key: key, openPath: innerPath, openHeaders: innerHeaders)
                 var outerReq = URLRequest(url: outerURL)
                 outerReq.timeoutInterval = request.timeoutInterval
                 if let hostHdr = request.value(forHTTPHeaderField: "Host") {
@@ -196,11 +228,17 @@ public nonisolated final class GatewayWebSocketTask: @unchecked Sendable {
     }
 
     deinit {
-        if case .urlSession(let hub, let task) = engine {
+        switch engine {
+        case .urlSession(let hub, let task):
             hub.unregister(taskIdentifier: task.taskIdentifier)
             if task.state == .running || task.state == .suspended {
                 task.cancel(with: .goingAway, reason: nil)
             }
+        case .nwConnection(let connection):
+            connection.stateUpdateHandler = nil
+            connection.cancel()
+        case .failed:
+            break
         }
     }
 
@@ -210,6 +248,10 @@ public nonisolated final class GatewayWebSocketTask: @unchecked Sendable {
             task.resume()
         case .nwConnection(let connection):
             connection.start(queue: DispatchQueue.global(qos: .userInitiated))
+        case .failed(let error):
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                self?.notifySessionFailed(error)
+            }
         }
     }
 
@@ -220,34 +262,71 @@ public nonisolated final class GatewayWebSocketTask: @unchecked Sendable {
                     completionHandler(URLError(.cancelled))
                     return
                 }
-                let useSeq = self.stateLock.withLock { $0.useSeq }
-                let seq = self.sendSeqBox.c2sSeq
-                self.sendSeqBox.c2sSeq &+= 1
-                var plain = Data()
-                switch message {
-                case .string(let text):
-                    plain.append(1) // websocket.TextMessage
-                    plain.append(Data(text.utf8))
-                case .data(let data):
-                    plain.append(2) // websocket.BinaryMessage
-                    plain.append(data)
-                }
-                let aad = useSeq
-                    ? E2EECrypto.frameSeqAAD(deviceID: e2ee.deviceID, direction: "ws-c2s", seq: seq)
-                    : E2EECrypto.frameAAD(deviceID: e2ee.deviceID, direction: "ws-c2s")
-                let enc: Data
-                do {
-                    enc = try E2EECrypto.encrypt(key: e2ee.key, plaintext: plain, aad: aad)
-                } catch {
-                    completionHandler(error)
+                let terminated = self.stateLock.withLock { $0.isCancelled || $0.didFinish }
+                if terminated {
+                    completionHandler(URLError(.cancelled))
                     return
                 }
-                self.sendRaw(.data(enc), completionHandler: completionHandler)
+                // Never transmit encrypted ws-c2s frames ahead of frame0 (ws-open): callers such as
+                // AudioDictationManager may enqueue PCM audio while the outer WS handshake is still
+                // completing, which otherwise causes the gateway E2EE handler to fail decrypting
+                // frame0 and drop the socket with POSIX ENOTCONN ("Socket is not connected").
+                if !self.sendSeqBox.openFrameSent {
+                    if self.sendSeqBox.pendingMessages.count >= Self.maxPendingE2EEMessages {
+                        let dropped = self.sendSeqBox.pendingMessages.removeFirst()
+                        dropped.1(URLError(.resourceUnavailable))
+                    }
+                    self.sendSeqBox.pendingMessages.append((message, completionHandler))
+                    return
+                }
+                self.encryptAndSendOnQueue(message: message, e2ee: e2ee, completionHandler: completionHandler)
             }
             return
         }
 
         sendRaw(message, completionHandler: completionHandler)
+    }
+
+    private func encryptAndSendOnQueue(
+        message: Message,
+        e2ee: E2EEConfig,
+        completionHandler: @escaping @Sendable ((any Error)?) -> Void
+    ) {
+        let useSeq = stateLock.withLock { $0.useSeq }
+        let seq = sendSeqBox.c2sSeq
+        sendSeqBox.c2sSeq &+= 1
+        var plain = Data()
+        switch message {
+        case .string(let text):
+            plain.append(1) // websocket.TextMessage
+            plain.append(Data(text.utf8))
+        case .data(let data):
+            plain.append(2) // websocket.BinaryMessage
+            plain.append(data)
+        }
+        let aad = useSeq
+            ? E2EECrypto.frameSeqAAD(deviceID: e2ee.deviceID, direction: "ws-c2s", seq: seq)
+            : E2EECrypto.frameAAD(deviceID: e2ee.deviceID, direction: "ws-c2s")
+        let enc: Data
+        do {
+            enc = try E2EECrypto.encrypt(key: e2ee.key, plaintext: plain, aad: aad)
+        } catch {
+            completionHandler(error)
+            return
+        }
+        sendRaw(.data(enc), completionHandler: completionHandler)
+    }
+
+    private func failPendingE2EEMessages(with error: any Error) {
+        guard e2eeConfig != nil else { return }
+        e2eeSendQueue.async { [weak self] in
+            guard let self, !self.sendSeqBox.pendingMessages.isEmpty else { return }
+            let pending = self.sendSeqBox.pendingMessages
+            self.sendSeqBox.pendingMessages.removeAll()
+            for (_, handler) in pending {
+                handler(error)
+            }
+        }
     }
 
     private func sendRaw(_ outgoing: Message, completionHandler: @escaping @Sendable ((any Error)?) -> Void) {
@@ -274,6 +353,8 @@ public nonisolated final class GatewayWebSocketTask: @unchecked Sendable {
                     completionHandler(err)
                 })
             }
+        case .failed(let error):
+            completionHandler(error)
         }
     }
 
@@ -313,7 +394,7 @@ public nonisolated final class GatewayWebSocketTask: @unchecked Sendable {
                     let isCompressed = (rawHeader & 0x80) != 0
                     let msgType = rawHeader & 0x7F
                     let rawPayload = Data(plain.dropFirst())
-                    let payload = isCompressed ? try E2EECrypto.inflateRaw(rawPayload) : rawPayload
+                    let payload = isCompressed ? try E2EECrypto.inflateRaw(rawPayload, maxBytes: 16 * 1024 * 1024) : rawPayload
                     if msgType == 1 {
                         let text = String(data: payload, encoding: .utf8) ?? ""
                         completionHandler(.success(.string(text)))
@@ -390,6 +471,8 @@ public nonisolated final class GatewayWebSocketTask: @unchecked Sendable {
                     self?.receive(completionHandler: completionHandler)
                 }
             }
+        case .failed(let error):
+            deliver(.failure(error))
         }
     }
 
@@ -403,6 +486,8 @@ public nonisolated final class GatewayWebSocketTask: @unchecked Sendable {
             connection.send(content: Data(), contentContext: ctx, isComplete: true, completion: .contentProcessed { err in
                 completionHandler(err)
             })
+        case .failed(let error):
+            completionHandler(error)
         }
     }
 
@@ -411,6 +496,7 @@ public nonisolated final class GatewayWebSocketTask: @unchecked Sendable {
             st.isCancelled = true
             st.didFinish = true
         }
+        failPendingE2EEMessages(with: URLError(.cancelled))
         switch engine {
         case .urlSession(let hub, let task):
             hub.unregister(taskIdentifier: task.taskIdentifier)
@@ -421,6 +507,8 @@ public nonisolated final class GatewayWebSocketTask: @unchecked Sendable {
             let ctx = NWConnection.ContentContext(identifier: "ws-close", metadata: [meta])
             connection.send(content: nil, contentContext: ctx, isComplete: true, completion: .idempotent)
             connection.cancel()
+        case .failed:
+            break
         }
     }
 
@@ -461,7 +549,25 @@ public nonisolated final class GatewayWebSocketTask: @unchecked Sendable {
                         if let err {
                             self.notifySessionFailed(err)
                         } else {
-                            self.onOpen?()
+                            self.e2eeSendQueue.async { [weak self] in
+                                guard let self else { return }
+                                let terminated = self.stateLock.withLock { $0.isCancelled || $0.didFinish }
+                                if terminated {
+                                    let pending = self.sendSeqBox.pendingMessages
+                                    self.sendSeqBox.pendingMessages.removeAll()
+                                    for (_, handler) in pending {
+                                        handler(URLError(.cancelled))
+                                    }
+                                    return
+                                }
+                                self.sendSeqBox.openFrameSent = true
+                                let pending = self.sendSeqBox.pendingMessages
+                                self.sendSeqBox.pendingMessages.removeAll()
+                                for (msg, handler) in pending {
+                                    self.encryptAndSendOnQueue(message: msg, e2ee: e2ee, completionHandler: handler)
+                                }
+                                self.onOpen?()
+                            }
                         }
                     }
                 } catch {
@@ -480,6 +586,7 @@ public nonisolated final class GatewayWebSocketTask: @unchecked Sendable {
             st.didFinish = true
             return true
         }
+        failPendingE2EEMessages(with: URLError(.networkConnectionLost))
         if fire {
             onClose?()
         }
@@ -491,6 +598,7 @@ public nonisolated final class GatewayWebSocketTask: @unchecked Sendable {
             st.didFinish = true
             return true
         }
+        failPendingE2EEMessages(with: error)
         if fire {
             onFail?(error)
         }
@@ -533,6 +641,9 @@ public nonisolated final class GatewayWebSocketTask: @unchecked Sendable {
             config.timeoutIntervalForRequest = 30
             config.timeoutIntervalForResource = 86_400
             config.waitsForConnectivity = waitsForConnectivity
+            config.httpShouldSetCookies = false
+            config.httpCookieAcceptPolicy = .never
+            config.httpCookieStorage = nil
             let created = URLSession(configuration: config, delegate: self, delegateQueue: nil)
             sessionLock.withLock { $0 = created }
         }
@@ -577,6 +688,18 @@ public nonisolated final class GatewayWebSocketTask: @unchecked Sendable {
             tasksLock.withLock { map in
                 map.removeValue(forKey: task.taskIdentifier)?.owner
             }
+        }
+
+        func urlSession(
+            _ session: URLSession,
+            task: URLSessionTask,
+            willPerformHTTPRedirection response: HTTPURLResponse,
+            newRequest request: URLRequest,
+            completionHandler: @escaping (URLRequest?) -> Void
+        ) {
+            // Never follow 3xx redirects during WebSocket handshakes (prevents wss:// downgrade,
+            // cross-origin / inactive-profile pivot, Bearer/ticket leakage, and capability poisoning).
+            completionHandler(nil)
         }
 
         func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask, didOpenWithProtocol protocol: String?) {

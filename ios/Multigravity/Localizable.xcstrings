@@ -10675,7 +10675,7 @@
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "**檢查網路與代理**：確保 `*.googleapis.com` 長連線（HTTP/2、gRPC）未被攔截（使用代理時請開啟 TUN 模式）"
+            "value": "**檢查網路與防火牆**：確保前往 `*.googleapis.com` 的 HTTP/2 與 gRPC 長連線未被 VPN、防火牆或代理攔截"
           }
         },
         "vi": {
@@ -10729,7 +10729,7 @@
         "th": {
           "stringUnit": {
             "state": "translated",
-            "value": "**ตรวจสอบเครือข่ายและไฟร์วอลล์**: ตรวจสอบให้แน่ใจว่าการเชื่อมต่อ HTTP/2 และ gRPC ไปยัง `*.googleapis.com` ไม่ถูกบล็อกโดย VPN ไฟร์วอลล์ หรือพร็อกซี (เปิดโหมด TUN หากใช้พร็อกซี)"
+            "value": "**ตรวจสอบเครือข่ายและไฟร์วอลล์**: ตรวจสอบให้แน่ใจว่าการเชื่อมต่อ HTTP/2 และ gRPC ไปยัง `*.googleapis.com` ไม่ถูกบล็อกโดย VPN ไฟร์วอลล์ หรือพร็อกซี"
           }
         }
       }
@@ -285056,6 +285056,1682 @@
           "stringUnit": {
             "state": "translated",
             "value": "輕點開啟附件浮窗；長按開啟 @ 上下文參照"
+          }
+        }
+      }
+    },
+    "Bark、飞书、钉钉与 Webhook": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bark, Feishu, DingTalk & Webhook"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bark, Feishu, DingTalk & Webhook"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bark, Feishu, DingTalk y Webhook"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bark, Feishu, DingTalk et Webhook"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bark, Feishu, DingTalk & Webhook"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bark・Feishu・DingTalk・Webhook"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bark, Feishu, DingTalk 및 Webhook"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bark, Feishu, DingTalk e Webhook"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bark, Feishu, DingTalk и Webhook"
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bark, Feishu, DingTalk และ Webhook"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bark, Feishu, DingTalk ve Webhook"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bark, Feishu, DingTalk và Webhook"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bark、飞书、钉钉与 Webhook"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bark、飛書、釘釘與 Webhook"
+          }
+        }
+      }
+    },
+    "Telegram、Discord、Slack 与 Webhook": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Telegram, Discord, Slack & Webhook"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Telegram, Discord, Slack & Webhook"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Telegram, Discord, Slack y Webhook"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Telegram, Discord, Slack et Webhook"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Telegram, Discord, Slack & Webhook"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Telegram・Discord・Slack・Webhook"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Telegram, Discord, Slack 및 Webhook"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Telegram, Discord, Slack e Webhook"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Telegram, Discord, Slack и Webhook"
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Telegram, Discord, Slack และ Webhook"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Telegram, Discord, Slack ve Webhook"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Telegram, Discord, Slack và Webhook"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Telegram、Discord、Slack 与 Webhook"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Telegram、Discord、Slack 與 Webhook"
+          }
+        }
+      }
+    },
+    "支持 Bark、飞书、钉钉与通用 Webhook，配置以 0600 权限保存于本机网关": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unterstützt Bark, Feishu, DingTalk und allgemeine Webhook-Endpunkte; gespeichert auf dem lokalen Gateway mit 0600-Rechten"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Supports Bark, Feishu, DingTalk, and generic Webhook. Configs are saved on your local gateway with 0600 permissions."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Compatible con Bark, Feishu, DingTalk y Webhook genérico; la configuración se guarda en el gateway local con permisos 0600"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Prend en charge Bark, Feishu, DingTalk et Webhook générique ; configuration enregistrée sur le Gateway local avec droits 0600"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mendukung Bark, Feishu, DingTalk, dan Webhook umum; konfigurasi disimpan di gateway lokal dengan izin 0600"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bark、Feishu、DingTalk、汎用 Webhook に対応。設定はローカルゲートウェイに 0600 権限で保存されます"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bark, Feishu, DingTalk 및 일반 Webhook을 지원하며 설정은 로컬 게이트웨이에 0600 권한으로 저장돼요"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Compatível com Bark, Feishu, DingTalk e Webhook genérico; configurações salvas no gateway local com permissão 0600"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Поддерживаются Bark, Feishu, DingTalk и универсальный Webhook; настройки сохраняются на локальном шлюзе с правами 0600"
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "รองรับ Bark, Feishu, DingTalk และ Webhook ทั่วไป โดยบันทึกการตั้งค่าไว้บน Gateway ในเครื่องด้วยสิทธิ์ 0600"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bark, Feishu, DingTalk ve genel Webhook desteklenir; yapılandırma yerel ağ geçidinde 0600 izinleriyle saklanır"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hỗ trợ Bark, Feishu, DingTalk và Webhook chung; cấu hình được lưu trên Gateway cục bộ với quyền 0600"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "支持 Bark、飞书、钉钉与通用 Webhook，配置以 0600 权限保存于本机网关"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "支援 Bark、飛書、釘釘與通用 Webhook，設定以 0600 權限儲存於本機閘道"
+          }
+        }
+      }
+    },
+    "支持 Telegram、Discord、Slack 与通用 Webhook，配置以 0600 权限保存于本机网关": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unterstützt Telegram, Discord, Slack und allgemeine Webhook-Endpunkte; gespeichert auf dem lokalen Gateway mit 0600-Rechten"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Supports Telegram, Discord, Slack, and generic Webhook. Configs are saved on your local gateway with 0600 permissions."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Compatible con Telegram, Discord, Slack y Webhook genérico; la configuración se guarda en el gateway local con permisos 0600"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Prend en charge Telegram, Discord, Slack et Webhook générique ; configuration enregistrée sur le Gateway local avec droits 0600"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mendukung Telegram, Discord, Slack, dan Webhook umum; konfigurasi disimpan di gateway lokal dengan izin 0600"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Telegram、Discord、Slack、汎用 Webhook に対応。設定はローカルゲートウェイに 0600 権限で保存されます"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Telegram, Discord, Slack 및 일반 Webhook을 지원하며 설정은 로컬 게이트웨이에 0600 권한으로 저장돼요"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Compatível com Telegram, Discord, Slack e Webhook genérico; configurações salvas no gateway local com permissão 0600"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Поддерживаются Telegram, Discord, Slack и универсальный Webhook; настройки сохраняются на локальном шлюзе с правами 0600"
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "รองรับ Telegram, Discord, Slack และ Webhook ทั่วไป โดยบันทึกการตั้งค่าไว้บน Gateway ในเครื่องด้วยสิทธิ์ 0600"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Telegram, Discord, Slack ve genel Webhook desteklenir; yapılandırma yerel ağ geçidinde 0600 izinleriyle saklanır"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hỗ trợ Telegram, Discord, Slack và Webhook chung; cấu hình được lưu trên Gateway cục bộ với quyền 0600"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "支持 Telegram、Discord、Slack 与通用 Webhook，配置以 0600 权限保存于本机网关"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "支援 Telegram、Discord、Slack 與通用 Webhook，設定以 0600 權限儲存於本機閘道"
+          }
+        }
+      }
+    },
+    "Telegram 通知": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Telegram-Hinweise"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Telegram Alerts"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Alertas de Telegram"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Alertes Telegram"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Notifikasi Telegram"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Telegram 通知"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Telegram 알림"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Alertas do Telegram"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Уведомления Telegram"
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "แจ้งเตือน Telegram"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Telegram Uyarıları"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Thông báo Telegram"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Telegram 通知"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Telegram 通知"
+          }
+        }
+      }
+    },
+    "Discord 开发频道": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Discord Dev-Kanal"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Discord Dev Channel"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Canal Dev de Discord"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Salon Dev Discord"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Saluran Dev Discord"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Discord 開発チャンネル"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Discord 개발 채널"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Canal Dev do Discord"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Канал разработки Discord"
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ช่องพัฒนา Discord"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Discord Geliştirme Kanalı"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kênh Dev Discord"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Discord 开发频道"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Discord 開發頻道"
+          }
+        }
+      }
+    },
+    "Slack 值班频道": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Slack Bereitschaft"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Slack On-Call"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Guardia de Slack"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Astreinte Slack"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Siaga Slack"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Slack オンコール"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Slack 온콜 채널"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Plantão no Slack"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Дежурный канал Slack"
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ช่องเวร Slack"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Slack Nöbet Kanalı"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kênh trực Slack"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Slack 值班频道"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Slack 值班頻道"
+          }
+        }
+      }
+    },
+    "在首页长按配额条，也可快速开关「列表分组」「状态筛选」与「分支标签」。": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Halte auf der Startseite den Kontingentbalken gedrückt, um „Liste gruppieren“, „Statusfilter“ und „Branch-Badge“ schnell umzuschalten."
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Long-press the quota bar on Home to quickly toggle List Grouping, Status Filter, and Branch Badge."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mantén pulsada la barra de cuota en Inicio para activar o desactivar rápidamente Agrupar lista, Filtro de estado e Insignia de rama."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Appuyez longuement sur la barre de quota sur l'accueil pour activer ou désactiver rapidement Regrouper la liste, Filtre d'état et Badge de branche."
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tekan lama bilah kuota di Beranda untuk mengaktifkan atau menonaktifkan Kelompokkan Daftar, Filter Status, dan Lencana Branch dengan cepat."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ホーム画面のクォータバーを長押しすると、「リストをグループ化」「ステータス絞り込み」「ブランチラベル」を素早く切り替えられます。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "홈 화면의 할당량 막대를 길게 누르면 ‘목록 그룹화’, ‘상태 필터’, ‘브랜치 배지’를 빠르게 켜고 끌 수 있어요."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mantenha pressionada a barra de cota na tela inicial para alternar rapidamente Agrupar lista, Filtro de status e Selo de branch."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Удерживайте шкалу квоты на главной, чтобы быстро переключать «Группировка списка», «Фильтр статуса» и «Метка ветки»."
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "กดค้างที่แถบโควตาบนหน้าหลักเพื่อเปิดหรือปิด \"จัดกลุ่มรายการ\", \"ตัวกรองสถานะ\" และ \"ป้ายสาขา\" ได้อย่างรวดเร็ว"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ana ekranda kota çubuğuna uzun basarak Liste Gruplama, Durum Filtresi ve Dal Etiketi seçeneklerini hızla açıp kapatabilirsiniz."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nhấn giữ thanh hạn mức trên Trang chủ để bật/tắt nhanh Nhóm danh sách, Lọc trạng thái và Nhãn nhánh."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在首页长按配额条，也可快速开关「列表分组」「状态筛选」与「分支标签」。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在首頁長按額度條，也可快速開關「列表分組」「狀態篩選」與「分支標籤」。"
+          }
+        }
+      }
+    },
+    "公网中继 24 小时流量已达上限": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "公网中继 24 小时流量已达上限"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Public relay 24-hour traffic limit reached"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "公網中繼 24 小時流量已達上限"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "公開リレーの24時間通信量上限に達しました"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "공용 릴레이 24시간 트래픽 한도에 도달했습니다"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "24-Stunden-Datenlimit des öffentlichen Relays erreicht"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Límite de tráfico de 24 horas del relé público alcanzado"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Limite de trafic sur 24 heures du relais public atteinte"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Limite de tráfego de 24 horas do relay público atingido"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Достигнут 24-часовой лимит трафика публичного релея"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Genel röle 24 saatlik trafik sınırına ulaşıldı"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Đã đạt giới hạn lưu lượng 24 giờ của relay công cộng"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Batas trafik 24 jam relay publik tercapai"
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ใช้งานทราฟฟิกรีเลย์สาธารณะครบขีดจำกัด 24 ชั่วโมงแล้ว"
+          }
+        }
+      }
+    },
+    "当前隧道或所在出口 IP 在过去 24 小时内通过免费公网中继传输的数据已触及防滥用硬顶，系统已临时限流保护节点。": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前隧道或所在出口 IP 在过去 24 小时内通过免费公网中继传输的数据已触及防滥用硬顶，系统已临时限流保护节点。"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Data transferred via the free public relay over the last 24 hours for this tunnel or exit IP has reached the anti-abuse cap. Traffic is temporarily limited to protect relay nodes."
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "目前通道或所在出口 IP 在過去 24 小時內透過免費公網中繼傳輸的資料已觸及防濫用上限，系統已暫時限流保護節點。"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このトンネルまたは送信元IPの過去24時間の無料公開リレー通信量が不正利用防止上限に達したため、ノード保護のため一時的に制限されています。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 터널 또는 출구 IP의 최근 24시간 무료 공용 릴레이 전송량이 남용 방지 상한에 도달하여 노드 보호를 위해 일시적으로 제한되었습니다."
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Das über das kostenlose öffentliche Relay in den letzten 24 Stunden für diesen Tunnel oder diese Exit-IP übertragene Datenvolumen hat das Missbrauchsschutz-Limit erreicht. Der Verkehr wird vorübergehend zum Schutz der Knoten begrenzt."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Los datos transferidos a través del relé público gratuito en las últimas 24 horas para este túnel o IP de salida alcanzaron el límite antiabuso. El tráfico se limitó temporalmente para proteger los nodos."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Les données transférées via le relais public gratuit au cours des dernières 24 heures pour ce tunnel ou cette IP de sortie ont atteint le plafond anti-abus. Le trafic est temporairement limité pour protéger les nœuds."
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Os dados transferidos pelo relay público gratuito nas últimas 24 horas para este túnel ou IP de saída atingiram o limite antiabuso. O tráfego foi temporariamente limitado para proteger os nós."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Объём данных через бесплатный публичный релей за последние 24 часа для этого туннеля или выходного IP достиг порога защиты от злоупотреблений. Трафик временно ограничен для защиты узлов."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bu tünel veya çıkış IP'si için son 24 saatte ücretsiz genel röle üzerinden aktarılan veri, kötüye kullanım üst sınırına ulaştı. Düğümleri korumak için trafik geçici olarak sınırlandırıldı."
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dữ liệu truyền qua relay công cộng miễn phí trong 24 giờ qua của tunnel hoặc IP đầu ra này đã chạm ngưỡng chống lạm dụng. Hệ thống tạm giới hạn để bảo vệ nút mạng."
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Data yang ditransfer melalui relay publik gratis dalam 24 jam terakhir untuk tunnel atau IP keluar ini telah mencapai batas anti-penyalahgunaan. Trafik dibatasi sementara untuk melindungi node."
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ข้อมูลที่ส่งผ่านรีเลย์สาธารณะฟรีในช่วง 24 ชั่วโมงที่ผ่านมาสำหรับทูนเนลหรือ IP ขาออกนี้ถึงขีดจำกัดป้องกันการใช้งานเกินควรแล้ว ระบบจึงจำกัดชั่วคราวเพื่อปกป้องโหนด"
+          }
+        }
+      }
+    },
+    "手机与电脑连入同一局域网 Wi-Fi 直连，完全不走公网中继流量": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "手机与电脑连入同一局域网 Wi-Fi 直连，完全不走公网中继流量"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connect phone and computer to the same Wi-Fi LAN for direct access with zero public relay usage"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "手機與電腦連入同一區域網路 Wi-Fi 直連，完全不走公網中繼流量"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "スマホとPCを同じWi-Fi LANに接続して直接通信すると、公開リレー通信量を消費しません"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "휴대폰과 컴퓨터를 같은 Wi-Fi LAN에 연결해 직접 접속하면 공용 릴레이 트래픽을 사용하지 않습니다"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Smartphone und Computer im selben WLAN/LAN direkt verbinden, um keinen öffentlichen Relay-Traffic zu verbrauchen"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Conecta el teléfono y la computadora a la misma red Wi-Fi local para acceso directo sin usar el relé público"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connectez le téléphone et l'ordinateur au même réseau Wi-Fi local pour un accès direct sans consommer de trafic relais public"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Conecte o celular e o computador à mesma rede Wi-Fi local para acesso direto sem usar o tráfego do relay público"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Подключите телефон и компьютер к одной локальной Wi-Fi сети для прямого доступа без расхода трафика публичного релея"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Genel röle trafiği harcamadan doğrudan bağlanmak için telefon ve bilgisayarı aynı Wi-Fi yerel ağına bağlayın"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kết nối điện thoại và máy tính vào cùng mạng Wi-Fi LAN để truy cập trực tiếp mà không tốn lưu lượng relay công cộng"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hubungkan ponsel dan komputer ke jaringan Wi-Fi LAN yang sama untuk akses langsung tanpa memakai trafik relay publik"
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "เชื่อมต่อโทรศัพท์และคอมพิวเตอร์เข้ากับ Wi-Fi LAN เดียวกันเพื่อเชื่อมต่อโดยตรงโดยไม่ใช้ทราฟฟิกรีเลย์สาธารณะ"
+          }
+        }
+      }
+    },
+    "等待滚动 24 小时窗口自动释放后重试，或参考文档部署自建中继": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "等待滚动 24 小时窗口自动释放后重试，或参考文档部署自建中继"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wait for the rolling 24-hour window to release and retry, or self-host your own relay per the docs"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "等待滾動 24 小時視窗自動釋放後重試，或參考文件部署自建中繼"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ローリング24時間枠が自動回復するのを待って再試行するか、ドキュメントを参照してセルフホストリレーを構築してください"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "롤링 24시간 창이 자동 해제될 때까지 기다린 후 다시 시도하거나 문서를 참고해 자체 릴레이를 구축하세요"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Warten, bis das rollierende 24-Stunden-Fenster wieder freigegeben wird, oder gemäß Dokumentation ein eigenes Relay betreiben"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Espera a que la ventana móvil de 24 horas se libere e inténtalo de nuevo, o despliega tu propio relé según la documentación"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Attendez la libération de la fenêtre glissante de 24 heures avant de réessayer, ou déployez votre propre relais selon la documentation"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aguarde a janela móvel de 24 horas liberar e tente novamente, ou hospede seu próprio relay conforme a documentação"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Подождите освобождения скользящего 24-часового окна и повторите попытку или разверните собственный релей по документации"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kayan 24 saatlik pencerenin açılmasını bekleyip tekrar deneyin veya belgelere göre kendi rölenizi kurun"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Chờ cửa sổ trượt 24 giờ tự động giải phóng rồi thử lại, hoặc tự triển khai relay riêng theo tài liệu"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tunggu jendela bergulir 24 jam terbuka kembali lalu coba lagi, atau deploy relay mandiri sesuai dokumentasi"
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "รอให้หน้าต่างหมุนเวียน 24 ชั่วโมงคลายตัวแล้วลองใหม่ หรือติดตั้งรีเลย์ของคุณเองตามเอกสารคู่มือ"
+          }
+        }
+      }
+    },
+    "外部链接操作": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Externer Link"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "External Link"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enlace externo"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lien externe"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tautan Eksternal"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "外部リンクの操作"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "외부 링크 작업"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Link externo"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Внешняя ссылка"
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ลิงก์ภายนอก"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Harici Bağlantı"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Liên kết ngoài"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "外部链接操作"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "外部連結操作"
+          }
+        }
+      }
+    },
+    "打开链接": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Link öffnen"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open Link"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Abrir enlace"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ouvrir le lien"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Buka Tautan"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "リンクを開く"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "링크 열기"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Abrir link"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Открыть ссылку"
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "เปิดลิงก์"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bağlantıyı Aç"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mở liên kết"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开链接"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "開啟連結"
+          }
+        }
+      }
+    },
+    "复制文字": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Text kopieren"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copy Text"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copiar texto"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copier le texte"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Salin Teks"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "テキストをコピー"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "텍스트 복사"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copiar texto"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Копировать текст"
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "คัดลอกข้อความ"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Metni Kopyala"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sao chép văn bản"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "复制文字"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "複製文字"
+          }
+        }
+      }
+    },
+    "已复制高亮文本": {
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hervorgehobener Text kopiert"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Highlighted text copied"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Texto resaltado copiado"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Texte surligné copié"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Teks yang disorot disalin"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ハイライトテキストをコピーしました"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "강조 텍스트 복사됨"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Texto destacado copiado"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Выделенный текст скопирован"
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "คัดลอกข้อความที่ไฮไลต์แล้ว"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vurgulanan metin kopyalandı"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Đã sao chép văn bản nổi bật"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已复制高亮文本"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已複製高亮文字"
+          }
+        }
+      }
+    },
+    "翻译此条": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Translate Message"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "翻译此条"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "翻譯此則"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "この返信を翻訳"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bu Mesajı Çevir"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dịch tin nhắn này"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이 메시지 번역"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Traduzir mensagem"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Перевести сообщение"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Traducir mensaje"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nachricht übersetzen"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Traduire le message"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Terjemahkan pesan"
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "แปลข้อความนี้"
+          }
+        }
+      }
+    },
+    "正在翻译…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Translating…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在翻译…"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在翻譯…"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "翻訳中…"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Çevriliyor…"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Đang dịch…"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "번역 중…"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Traduzindo…"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Перевод…"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Traduciendo…"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wird übersetzt…"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Traduction…"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Menerjemahkan…"
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "กำลังแปล…"
+          }
+        }
+      }
+    },
+    "翻译失败，请稍后重试": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Translation failed, please try again later"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "翻译失败，请稍后重试"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "翻譯失敗，請稍後再試"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "翻訳に失敗しました。しばらくしてから再試行してください"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Çeviri başarısız oldu, lütfen daha sonra tekrar deneyin"
+          }
+        },
+        "vi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dịch thất bại, vui lòng thử lại sau"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "번역에 실패했습니다. 잠시 후 다시 시도하세요"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Falha na tradução, tente novamente mais tarde"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не удалось перевести, повторите попытку позже"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Error al traducir, inténtalo de nuevo más tarde"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Übersetzung fehlgeschlagen, bitte später erneut versuchen"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Échec de la traduction, veuillez réessayer plus tard"
+          }
+        },
+        "id": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Terjemahan gagal, silakan coba lagi nanti"
+          }
+        },
+        "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "แปลไม่สำเร็จ โปรดลองอีกครั้งในภายหลัง"
           }
         }
       }

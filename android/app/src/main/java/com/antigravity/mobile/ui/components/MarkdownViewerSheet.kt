@@ -45,8 +45,10 @@ import com.antigravity.mobile.data.service.LaTeXDocumentConverter
 import com.antigravity.mobile.data.service.MarkdownProseTranslationPlan
 import com.antigravity.mobile.data.service.fetchArtifactSnapshots
 import com.antigravity.mobile.ui.theme.AntigravityTheme
+import com.antigravity.mobile.ui.util.InAppBrowserUtils
 import com.antigravity.mobile.ui.util.rememberHaptic
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -76,9 +78,28 @@ fun MarkdownViewerSheet(
     val haptic = rememberHaptic()
     val colors = AntigravityTheme.colors
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var pendingExternalLink by remember(cascadeId, data.uri) { mutableStateOf<PendingExternalLinkAction?>(null) }
+    var copiedHintVisible by remember(cascadeId, data.uri) { mutableStateOf(false) }
+    var copiedHintMessage by remember(cascadeId, data.uri) { mutableStateOf("") }
+    var copiedHintNonce by remember(cascadeId, data.uri) { mutableIntStateOf(0) }
+    val textInteractionCallbacks = remember(cascadeId, data.uri) {
+        TextInteractionCallbacks(
+            onInlineHighlightCopied = { msg ->
+                copiedHintMessage = msg
+                copiedHintNonce += 1
+                copiedHintVisible = true
+            },
+            onExternalLinkTapped = { action ->
+                pendingExternalLink = action
+            }
+        )
+    }
+
     val textToolbar = LocalTextToolbar.current
-    DisposableEffect(Unit) {
+    DisposableEffect(cascadeId, data.uri) {
         onDispose {
+            pendingExternalLink = null
+            copiedHintVisible = false
             runCatching { textToolbar.hide() }
         }
     }
@@ -113,14 +134,15 @@ fun MarkdownViewerSheet(
     var showRawLatexSource by remember(data.uri, activeSnapshot?.index) { mutableStateOf(false) }
 
     val aiAssistStatus by AIAssistCache.statusFlow.collectAsState()
-    val contentTranslateActive = !isLatexDocument && AIAssistCache.isAnyContentTranslateActive(aiAssistStatus)
+    val contentTranslateActive = !isLatexDocument && AIAssistCache.isStepDetailTranslateActive(aiAssistStatus)
     var translatedMarkdown by remember(data.uri, activeSnapshot?.index, effectiveContent, contentTranslateActive) {
         mutableStateOf(
             if (!data.isLoading && contentTranslateActive && effectiveContent.isNotBlank()) {
                 AIAssistCache.cachedMarkdownProseTranslation(
                     raw = effectiveContent,
                     sourceModule = "android.markdown_viewer",
-                    cascadeId = cascadeId.ifBlank { null }
+                    cascadeId = cascadeId.ifBlank { null },
+                    kind = "artifact"
                 )
             } else {
                 null
@@ -140,19 +162,22 @@ fun MarkdownViewerSheet(
         val cached = AIAssistCache.cachedMarkdownProseTranslation(
             raw = effectiveContent,
             sourceModule = "android.markdown_viewer",
-            cascadeId = cid
+            cascadeId = cid,
+            kind = "artifact"
         )
         if (!cached.isNullOrBlank()) {
             translatedMarkdown = cached
         }
         val plan = MarkdownProseTranslationPlan.build(effectiveContent)
         if (plan.items.isNotEmpty()) {
+            delay(400L)
             isTranslatingMarkdown = true
             try {
                 val tr = AIAssistCache.translateMarkdownProseOnDemand(
                     raw = effectiveContent,
                     sourceModule = "android.markdown_viewer",
-                    cascadeId = cid
+                    cascadeId = cid,
+                    kind = "artifact"
                 )
                 if (!tr.isNullOrBlank()) {
                     translatedMarkdown = tr
@@ -390,17 +415,21 @@ fun MarkdownViewerSheet(
                             colors = colors
                         )
                     } else if (isLatexDocument) {
-                        MarkdownContentView(
-                            content = renderedLatexMarkdown,
-                            urlResolver = urlResolver,
-                            onImageClick = onImageClick
-                        )
+                        CompositionLocalProvider(LocalTextInteractionCallbacks provides textInteractionCallbacks) {
+                            MarkdownContentView(
+                                content = renderedLatexMarkdown,
+                                urlResolver = urlResolver,
+                                onImageClick = onImageClick
+                            )
+                        }
                     } else {
-                        MarkdownContentView(
-                            content = displayedContent,
-                            urlResolver = urlResolver,
-                            onImageClick = onImageClick
-                        )
+                        CompositionLocalProvider(LocalTextInteractionCallbacks provides textInteractionCallbacks) {
+                            MarkdownContentView(
+                                content = displayedContent,
+                                urlResolver = urlResolver,
+                                onImageClick = onImageClick
+                            )
+                        }
                     }
 
                     // Scrolls to the sheet's bottom edge; this keeps the last line clear of the gesture bar.
@@ -471,7 +500,30 @@ fun MarkdownViewerSheet(
                 }
             }
         }
+            CopiedHint(
+                visible = copiedHintVisible,
+                message = copiedHintMessage,
+                nonce = copiedHintNonce,
+                onHidden = { copiedHintVisible = false }
+            )
             }
+    }
+
+    pendingExternalLink?.let { pending ->
+        ExternalLinkActionSheet(
+            action = pending,
+            onOpenLink = { confirmed ->
+                if (isSafeExternalHttpUrl(confirmed.url)) {
+                    InAppBrowserUtils.openUrl(context, confirmed.url)
+                }
+            },
+            onCopied = { msg ->
+                copiedHintMessage = msg
+                copiedHintNonce += 1
+                copiedHintVisible = true
+            },
+            onDismiss = { pendingExternalLink = null }
+        )
     }
 
     if (showSnapshotsDialog && snapshots.size > 1) {
@@ -483,12 +535,37 @@ fun MarkdownViewerSheet(
     }
 }
 
+private val MARKDOWN_FILENAME_UNSAFE_REGEX = Regex("""[\\/:*?"<>|\p{Cntrl}]""")
+
+internal fun sanitizeMarkdownExportFileName(rawFilename: String): Pair<String, Boolean> {
+    val baseName = rawFilename.substringAfterLast('/').substringAfterLast('\\')
+    val isTex = baseName.lowercase().let { it.endsWith(".tex") || it.endsWith(".latex") }
+    val rawStem = when {
+        baseName.lowercase().endsWith(".markdown") -> baseName.dropLast(9)
+        baseName.lowercase().endsWith(".latex") -> baseName.dropLast(6)
+        baseName.lowercase().endsWith(".tex") -> baseName.dropLast(4)
+        baseName.lowercase().endsWith(".md") -> baseName.dropLast(3)
+        else -> baseName
+    }
+    val ext = when {
+        baseName.lowercase().endsWith(".latex") -> ".latex"
+        isTex -> ".tex"
+        else -> ".md"
+    }
+    val cleanStem = rawStem
+        .replace(MARKDOWN_FILENAME_UNSAFE_REGEX, "_")
+        .replace(Regex("\\s+"), " ")
+        .trim()
+        .take(80)
+        .trim('.', ' ')
+        .ifEmpty { "document" }
+    return "$cleanStem$ext" to isTex
+}
+
 private suspend fun saveMarkdownToDownloads(context: Context, filename: String, content: String) {
     withContext(Dispatchers.IO) {
         try {
-            val lower = filename.lowercase()
-            val isTex = lower.endsWith(".tex") || lower.endsWith(".latex")
-            val safeName = if (lower.endsWith(".md") || isTex) filename else "$filename.md"
+            val (safeName, isTex) = sanitizeMarkdownExportFileName(filename)
             val resolver = context.contentResolver
             val contentValues = ContentValues().apply {
                 put(MediaStore.MediaColumns.DISPLAY_NAME, safeName)
@@ -534,13 +611,11 @@ private suspend fun saveMarkdownToDownloads(context: Context, filename: String, 
 
 private suspend fun shareMarkdown(context: Context, filename: String, content: String) {
     try {
-        val baseName = filename.substringAfterLast('/').substringAfterLast('\\').ifBlank { "document.md" }
-        val baseLower = baseName.lowercase()
-        val isTex = baseLower.endsWith(".tex") || baseLower.endsWith(".latex")
-        val safeName = if (baseLower.endsWith(".md") || isTex) baseName else "$baseName.md"
+        val (safeName, isTex) = sanitizeMarkdownExportFileName(filename)
         val uri = withContext(Dispatchers.IO) {
             val appCtx = context.applicationContext
-            val cacheFile = File(appCtx.cacheDir, safeName)
+            val exportDir = File(appCtx.cacheDir, "exports").apply { mkdirs() }
+            val cacheFile = File(exportDir, safeName)
             cacheFile.writeText(content, Charsets.UTF_8)
             FileProvider.getUriForFile(
                 appCtx,

@@ -5,6 +5,9 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -25,12 +28,12 @@ func TestHandleUIPreferences_PartialPatchAndPersistence(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &initPrefs); err != nil {
 		t.Fatalf("unmarshal GET: %v", err)
 	}
-	if !initPrefs.ShowToolDetails || !initPrefs.GroupByWorkspace || initPrefs.NewChatLaunchpadEnabled || initPrefs.ConfirmBeforeStop || initPrefs.ModelPickerQuotaWindow != "5h" || initPrefs.DisplayCurrency != "auto" || initPrefs.AppLanguage != "system" || initPrefs.UpdatedAtMs != 0 {
+	if !initPrefs.ShowToolDetails || !initPrefs.GroupByWorkspace || !initPrefs.ShowDesktopSidebarFilter || initPrefs.NewChatLaunchpadEnabled || initPrefs.ConfirmBeforeStop || initPrefs.ModelPickerQuotaWindow != "5h" || initPrefs.DisplayCurrency != "auto" || initPrefs.AppLanguage != "system" || initPrefs.UpdatedAtMs != 0 {
 		t.Fatalf("unexpected default prefs: %+v", initPrefs)
 	}
 
 	// 2. Partial POST updates only supplied fields & normalizes enum strings
-	body := []byte(`{"showToolDetails":false,"newChatLaunchpadEnabled":true,"confirmBeforeStop":true,"modelPickerQuotaWindow":"weekly","selectedQuotaBucket":"claude_5h","cockpitEmailMasked":true,"shareCardSkinId":"nord","displayCurrency":"jpy","appLanguage":"zh_TW"}`)
+	body := []byte(`{"showToolDetails":false,"newChatLaunchpadEnabled":true,"confirmBeforeStop":true,"modelPickerQuotaWindow":"weekly","selectedQuotaBucket":"claude_5h","cockpitEmailMasked":true,"showDesktopSidebarFilter":false,"shareCardSkinId":"nord","displayCurrency":"jpy","appLanguage":"zh_TW"}`)
 	rec2 := httptest.NewRecorder()
 	p.HandleUIPreferences(rec2, httptest.NewRequest(http.MethodPost, "/gateway/ui-preferences", bytes.NewReader(body)))
 	if rec2.Code != http.StatusOK {
@@ -40,7 +43,7 @@ func TestHandleUIPreferences_PartialPatchAndPersistence(t *testing.T) {
 	if err := json.Unmarshal(rec2.Body.Bytes(), &updated); err != nil {
 		t.Fatalf("unmarshal POST: %v", err)
 	}
-	if updated.ShowToolDetails != false || !updated.NewChatLaunchpadEnabled || !updated.ConfirmBeforeStop || updated.ShowRunningTasksExpanded != true || updated.ModelPickerQuotaWindow != "weekly" || updated.SelectedQuotaBucket != "claude_5h" || !updated.CockpitEmailMasked || updated.ShareCardSkinID != "nord" || updated.DisplayCurrency != "JPY" || updated.AppLanguage != "zh-Hant" || updated.UpdatedAtMs <= 0 {
+	if updated.ShowToolDetails != false || !updated.NewChatLaunchpadEnabled || !updated.ConfirmBeforeStop || updated.ShowRunningTasksExpanded != true || updated.ShowDesktopSidebarFilter != false || updated.ModelPickerQuotaWindow != "weekly" || updated.SelectedQuotaBucket != "claude_5h" || !updated.CockpitEmailMasked || updated.ShareCardSkinID != "nord" || updated.DisplayCurrency != "JPY" || updated.AppLanguage != "zh-Hant" || updated.UpdatedAtMs <= 0 {
 		t.Fatalf("unexpected updated prefs: %+v", updated)
 	}
 
@@ -105,5 +108,42 @@ func TestHandleUIPreferences_PartialPatchAndPersistence(t *testing.T) {
 		if got := GetActiveUIPreferences().AppLanguage; got != tc.want {
 			t.Fatalf("expected persisted appLanguage %q for %q, got %q", tc.want, tc.raw, got)
 		}
+	}
+}
+
+func TestHandleUIPreferences_LegacySnapshotInheritsShowDesktopSidebarFilterDefault(t *testing.T) {
+	dataDir := t.TempDir()
+	t.Setenv("MULTIGRAVITY_DATA_DIR", dataDir)
+	ResetUIPreferencesCache()
+	t.Cleanup(ResetUIPreferencesCache)
+
+	// Simulate an older persisted ui_preferences.json snapshot that lacks showDesktopSidebarFilter.
+	legacy := []byte(`{"showToolDetails":false,"updatedAtMs":1700000000000}`)
+	if err := os.WriteFile(filepath.Join(dataDir, "ui_preferences.json"), legacy, 0o600); err != nil {
+		t.Fatalf("write legacy snapshot: %v", err)
+	}
+
+	got := GetActiveUIPreferences()
+	if !got.ShowDesktopSidebarFilter {
+		t.Fatalf("legacy snapshot without showDesktopSidebarFilter should inherit default true: %+v", got)
+	}
+	if got.ShowToolDetails != false || got.UpdatedAtMs != 1700000000000 {
+		t.Fatalf("unexpected legacy snapshot fields: %+v", got)
+	}
+}
+
+func TestDesktopPowerToolsJS_SidebarScrollFixBeforeFilterGuard(t *testing.T) {
+	fnStart := strings.Index(desktopPowerToolsScriptRaw, "function renderSidebarStatusUI()")
+	if fnStart < 0 {
+		t.Fatal("renderSidebarStatusUI not found in desktop_power_tools.js")
+	}
+	body := desktopPowerToolsScriptRaw[fnStart:]
+	scrollFixIdx := strings.Index(body, "mgySidebarScrollFix")
+	filterGuardIdx := strings.Index(body, "if (!cockpitState.showDesktopSidebarFilter)")
+	if scrollFixIdx < 0 || filterGuardIdx < 0 {
+		t.Fatalf("expected both mgySidebarScrollFix (%d) and filter guard (%d) in renderSidebarStatusUI", scrollFixIdx, filterGuardIdx)
+	}
+	if scrollFixIdx > filterGuardIdx {
+		t.Fatalf("mgySidebarScrollFix (%d) must run before !cockpitState.showDesktopSidebarFilter early return (%d) so cold load with filter OFF preserves sidebar flex scroll containment", scrollFixIdx, filterGuardIdx)
 	}
 }

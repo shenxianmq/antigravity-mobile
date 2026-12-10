@@ -1,6 +1,7 @@
 package com.antigravity.mobile.data.service
 
 import com.antigravity.mobile.ui.util.L10n
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -186,6 +187,11 @@ data class TranslationLogEntry(
     val cacheHits: Int = 0,
     val translated: Int = 0,
     val durationMs: Long = 0L,
+    val llmCalls: Int = 0,
+    val promptTokens: Int = 0,
+    val completionTokens: Int = 0,
+    val reasoningTokens: Int = 0,
+    val cachedTokens: Int = 0,
     val force: Boolean = false,
     val error: String = "",
     val samples: List<TranslationLogSample> = emptyList()
@@ -651,16 +657,23 @@ data class MarkdownProseTranslationPlan(
 
 private val aiAssistJsonMediaType = "application/json; charset=utf-8".toMediaType()
 
+@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 private suspend fun Call.awaitAIAssist(): Response = suspendCancellableCoroutine { cont ->
     cont.invokeOnCancellation {
         try { cancel() } catch (_: Throwable) {}
     }
     enqueue(object : Callback {
         override fun onResponse(call: Call, response: Response) {
-            if (cont.isCancelled) response.close() else cont.resume(response)
+            if (cont.isCancelled) {
+                response.close()
+            } else {
+                cont.resume(response) { response.close() }
+            }
         }
         override fun onFailure(call: Call, e: IOException) {
-            cont.resumeWithException(e)
+            if (!cont.isCancelled) {
+                cont.resumeWithException(e)
+            }
         }
     })
 }
@@ -704,16 +717,20 @@ private suspend fun ApiClient.postAIAssistTranslate(
             }
             Result.success(JsonConfig.instance.decodeFromString<AIAssistTranslateResponse>(bodyStr))
         }
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
     } catch (e: Exception) {
         Result.failure(e)
     }
 }
 
 object AIAssistCache {
-    private const val STEP_DETAIL_CACHE_MAX_ENTRIES = 800
-    private const val MARKDOWN_PROSE_CACHE_MAX_ENTRIES = 160
-    private const val STEP_DETAIL_CHUNK_MAX_ITEMS = 8
-    private const val STEP_DETAIL_CHUNK_MAX_CHARS = 3600
+    private const val STEP_DETAIL_CACHE_MAX_ENTRIES = 2000
+    private const val MARKDOWN_PROSE_CACHE_MAX_ENTRIES = 240
+    private const val MANUAL_AGENT_REPLY_CACHE_MAX_ENTRIES = 120
+    private const val STEP_DETAIL_CHUNK_MAX_ITEMS = 12
+    private const val STEP_DETAIL_CHUNK_MAX_CHARS = 4200
+    private const val STEP_DETAIL_FAIL_BACKOFF_MS = 5L * 60L * 1000L
 
     private val _statusFlow = MutableStateFlow(AIAssistStatusPayload())
     val statusFlow: StateFlow<AIAssistStatusPayload> = _statusFlow.asStateFlow()
@@ -727,9 +744,16 @@ object AIAssistCache {
             return size > STEP_DETAIL_CACHE_MAX_ENTRIES
         }
     }
+    private val stepDetailFailedUntil = HashMap<String, Long>()
+    private val inFlightDetailRequests = ConcurrentHashMap<String, CompletableDeferred<String?>>()
     private val markdownProseCache = object : LinkedHashMap<String, String>(128, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean {
             return size > MARKDOWN_PROSE_CACHE_MAX_ENTRIES
+        }
+    }
+    private val manualAgentReplyCache = object : LinkedHashMap<String, String>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean {
+            return size > MANUAL_AGENT_REPLY_CACHE_MAX_ENTRIES
         }
     }
     private val inFlightProseRequests = ConcurrentHashMap<String, CompletableDeferred<String?>>()
@@ -745,7 +769,9 @@ object AIAssistCache {
     fun clearStepDetailCache() {
         synchronized(cacheLock) {
             stepDetailCache.clear()
+            stepDetailFailedUntil.clear()
             markdownProseCache.clear()
+            manualAgentReplyCache.clear()
         }
     }
 
@@ -1148,19 +1174,45 @@ object AIAssistCache {
     }
 
     /**
-     * Gate for seamless prose auto-translation across agent replies, inline thoughts,
-     * artifact cards, Markdown viewer, step plan cards, and subagent cards.
+     * Strict single gate for live status / step plan / running tasks / floating activity hub translation.
      */
-    fun isAnyContentTranslateActive(status: AIAssistStatusPayload = _statusFlow.value): Boolean {
+    fun isLiveStatusTranslateActive(status: AIAssistStatusPayload = _statusFlow.value): Boolean {
+        if (DemoGateway.isEnabled) return false
+        val client = ApiClient.defaultInstance
+        if (client == null || client.currentBaseUrl.isNullOrBlank()) return false
+        val dev = DeviceTitleTargetLanguage.current()
+        return dev.shouldShowSmartTranslation && status.available && status.prefs.liveStatusTranslateEnabled
+    }
+
+    /**
+     * Strict single gate for subagent cards & inline summaries (follows live status or execution step translation).
+     */
+    fun isSubagentTranslateActive(status: AIAssistStatusPayload = _statusFlow.value): Boolean {
         if (DemoGateway.isEnabled) return false
         val client = ApiClient.defaultInstance
         if (client == null || client.currentBaseUrl.isNullOrBlank()) return false
         val dev = DeviceTitleTargetLanguage.current()
         return dev.shouldShowSmartTranslation &&
             status.available &&
-            (status.prefs.stepDetailTranslateEnabled ||
-                status.prefs.liveStatusTranslateEnabled ||
-                status.prefs.titleTranslateEnabled)
+            (status.prefs.stepDetailTranslateEnabled || status.prefs.liveStatusTranslateEnabled)
+    }
+
+    /**
+     * Readiness gate for explicit user-triggered on-demand translation (e.g. long-pressing an agent bubble -> "翻译此条").
+     */
+    fun isManualTranslateAvailable(status: AIAssistStatusPayload = _statusFlow.value): Boolean {
+        if (DemoGateway.isEnabled) return false
+        val client = ApiClient.defaultInstance
+        if (client == null || client.currentBaseUrl.isNullOrBlank()) return false
+        val dev = DeviceTitleTargetLanguage.current()
+        return dev.shouldShowSmartTranslation && status.available
+    }
+
+    /**
+     * Gate for process/metadata translation (strictly excludes `titleTranslateEnabled` and never auto-translates final agent replies).
+     */
+    fun isAnyContentTranslateActive(status: AIAssistStatusPayload = _statusFlow.value): Boolean {
+        return isSubagentTranslateActive(status)
     }
 
     private fun looksLikeBareCodeToken(t: String): Boolean {
@@ -1268,6 +1320,29 @@ object AIAssistCache {
         return "$kind|${DeviceTitleTargetLanguage.current().bcp47Tag}|$hex"
     }
 
+    private fun manualReplyCacheKey(messageId: String, raw: String): String {
+        val clean = raw.trim()
+        val digest = MessageDigest.getInstance("SHA-256").digest(clean.toByteArray(Charsets.UTF_8))
+        val hex = buildString(32) {
+            for (i in 0 until 16) {
+                val b = digest[i].toInt() and 0xFF
+                append("0123456789abcdef"[b ushr 4])
+                append("0123456789abcdef"[b and 0x0F])
+            }
+        }
+        return "$messageId|${DeviceTitleTargetLanguage.current().bcp47Tag}|$hex"
+    }
+
+    /**
+     * Returns a previously user-triggered manual translation for a specific agent reply message.
+     * Untouched bubbles never consult shared step-detail caches automatically.
+     */
+    fun cachedManualAgentReplyTranslation(messageId: String, raw: String): String? {
+        if (raw.isBlank() || !isManualTranslateAvailable()) return null
+        val key = manualReplyCacheKey(messageId, raw)
+        return synchronized(cacheLock) { manualAgentReplyCache[key] }
+    }
+
     fun cachedStepDetailTranslation(kind: String, text: String): String? {
         val key = detailCacheKey(kind, text)
         return synchronized(cacheLock) { stepDetailCache[key] }
@@ -1279,10 +1354,14 @@ object AIAssistCache {
         sourceModule: String? = null,
         cascadeId: String? = null,
         allowAnyContentGate: Boolean = false,
-        allowSwarmGate: Boolean = false
+        allowLiveStatusGate: Boolean = false,
+        allowSwarmGate: Boolean = false,
+        allowManualGate: Boolean = false
     ): Map<String, String> {
         val gateOpen = when {
+            allowManualGate -> isManualTranslateAvailable()
             allowSwarmGate -> isSwarmTranslateActive()
+            allowLiveStatusGate -> isLiveStatusTranslateActive()
             allowAnyContentGate -> isAnyContentTranslateActive()
             else -> isStepDetailTranslateActive()
         }
@@ -1290,72 +1369,142 @@ object AIAssistCache {
         val client = ApiClient.defaultInstance ?: return emptyMap()
         val targetLang = DeviceTitleTargetLanguage.current().bcp47Tag
 
+        val now = System.currentTimeMillis()
         val resolved = LinkedHashMap<String, String>()
-        data class UncachedEntry(val item: AIAssistTranslateItem, val cacheKey: String)
+        data class UncachedEntry(
+            val item: AIAssistTranslateItem,
+            val extraIds: MutableList<String>,
+            val cacheKey: String
+        )
+        data class AwaitingEntry(
+            val id: String,
+            val cacheKey: String,
+            val deferred: CompletableDeferred<String?>
+        )
         val uncached = mutableListOf<UncachedEntry>()
+        val uncachedByKey = HashMap<String, UncachedEntry>()
+        val ownedDeferreds = LinkedHashMap<String, CompletableDeferred<String?>>()
+        val awaiting = mutableListOf<AwaitingEntry>()
 
         for (entry in items) {
             val clean = entry.text.trim()
             if (!needsStepDetailTranslation(clean)) continue
             val cKey = detailCacheKey(entry.kind, clean)
-            val hit = if (!force) synchronized(cacheLock) { stepDetailCache[cKey] } else null
-            if (!hit.isNullOrBlank()) {
-                resolved[entry.id] = hit
-            } else {
-                uncached.add(UncachedEntry(entry.copy(text = clean), cKey))
+            val cachedHit: String?
+            val backedOff: Boolean
+            synchronized(cacheLock) {
+                cachedHit = if (!force) stepDetailCache[cKey] else null
+                val exp = stepDetailFailedUntil[cKey] ?: 0L
+                backedOff = !force && now < exp
             }
-        }
-        if (uncached.isEmpty()) return resolved
+            if (!cachedHit.isNullOrBlank()) {
+                resolved[entry.id] = cachedHit
+                continue
+            }
+            if (backedOff) continue
 
-        val chunks = mutableListOf<List<UncachedEntry>>()
-        var cur = mutableListOf<UncachedEntry>()
-        var curChars = 0
-        for (u in uncached) {
-            val len = u.item.text.length
-            if (cur.isNotEmpty() && (cur.size >= STEP_DETAIL_CHUNK_MAX_ITEMS || curChars + len > STEP_DETAIL_CHUNK_MAX_CHARS)) {
-                chunks.add(cur)
-                cur = mutableListOf()
-                curChars = 0
+            uncachedByKey[cKey]?.let { existing ->
+                existing.extraIds.add(entry.id)
+                continue
             }
-            cur.add(u)
-            curChars += len
+            if (!force) {
+                val created = CompletableDeferred<String?>()
+                val existing = inFlightDetailRequests.putIfAbsent(cKey, created)
+                if (existing != null) {
+                    awaiting.add(AwaitingEntry(entry.id, cKey, existing))
+                    continue
+                }
+                ownedDeferreds[cKey] = created
+            }
+            val rec = UncachedEntry(entry.copy(text = clean), mutableListOf(), cKey)
+            uncachedByKey[cKey] = rec
+            uncached.add(rec)
         }
-        if (cur.isNotEmpty()) chunks.add(cur)
 
-        for (chunk in chunks) {
-            currentCoroutineContext().ensureActive()
-            val stillOpen = when {
-                allowSwarmGate -> isSwarmTranslateActive()
-                allowAnyContentGate -> isAnyContentTranslateActive()
-                else -> isStepDetailTranslateActive()
+        if (uncached.isNotEmpty()) {
+            val chunks = mutableListOf<List<UncachedEntry>>()
+            var cur = mutableListOf<UncachedEntry>()
+            var curChars = 0
+            for (u in uncached) {
+                val len = u.item.text.length
+                if (cur.isNotEmpty() && (cur.size >= STEP_DETAIL_CHUNK_MAX_ITEMS || curChars + len > STEP_DETAIL_CHUNK_MAX_CHARS)) {
+                    chunks.add(cur)
+                    cur = mutableListOf()
+                    curChars = 0
+                }
+                cur.add(u)
+                curChars += len
             }
-            if (!stillOpen) break
-            val keyById = chunk.associate { it.item.id to it.cacheKey }
-            val res = if (!sourceModule.isNullOrBlank() || !cascadeId.isNullOrBlank()) {
-                client.postAIAssistTranslate(
-                    items = chunk.map { it.item },
-                    targetLang = targetLang,
-                    force = force,
-                    sourceModule = sourceModule,
-                    cascadeId = cascadeId
-                )
-            } else {
-                client.translateStepDetails(
-                    items = chunk.map { it.item },
-                    targetLang = targetLang,
-                    force = force
-                )
-            }
-            currentCoroutineContext().ensureActive()
-            res.getOrNull()?.translations?.forEach { (id, tr) ->
-                val cleanTr = tr.trim()
-                if (cleanTr.isNotEmpty()) {
-                    resolved[id] = cleanTr
-                    keyById[id]?.let { cKey ->
-                        synchronized(cacheLock) {
-                            stepDetailCache[cKey] = cleanTr
+            if (cur.isNotEmpty()) chunks.add(cur)
+
+            val translatedByKey = HashMap<String, String>()
+            var wasCanceled = false
+            try {
+                for (chunk in chunks) {
+                    currentCoroutineContext().ensureActive()
+                    val stillOpen = when {
+                        allowManualGate -> isManualTranslateAvailable()
+                        allowSwarmGate -> isSwarmTranslateActive()
+                        allowLiveStatusGate -> isLiveStatusTranslateActive()
+                        allowAnyContentGate -> isAnyContentTranslateActive()
+                        else -> isStepDetailTranslateActive()
+                    }
+                    if (!stillOpen) break
+                    val res = if (!sourceModule.isNullOrBlank() || !cascadeId.isNullOrBlank()) {
+                        client.postAIAssistTranslate(
+                            items = chunk.map { it.item },
+                            targetLang = targetLang,
+                            force = force,
+                            sourceModule = sourceModule,
+                            cascadeId = cascadeId
+                        )
+                    } else {
+                        client.translateStepDetails(
+                            items = chunk.map { it.item },
+                            targetLang = targetLang,
+                            force = force
+                        )
+                    }
+                    currentCoroutineContext().ensureActive()
+                    val map = res.getOrNull()?.translations
+                    val failExp = System.currentTimeMillis() + STEP_DETAIL_FAIL_BACKOFF_MS
+                    synchronized(cacheLock) {
+                        for (u in chunk) {
+                            val cleanTr = map?.get(u.item.id)?.trim().orEmpty()
+                            if (cleanTr.isNotEmpty()) {
+                                resolved[u.item.id] = cleanTr
+                                for (eid in u.extraIds) resolved[eid] = cleanTr
+                                stepDetailCache[u.cacheKey] = cleanTr
+                                stepDetailFailedUntil.remove(u.cacheKey)
+                                translatedByKey[u.cacheKey] = cleanTr
+                            } else {
+                                stepDetailFailedUntil[u.cacheKey] = failExp
+                            }
+                        }
+                        if (stepDetailFailedUntil.size > 800) {
+                            val ts = System.currentTimeMillis()
+                            stepDetailFailedUntil.entries.removeAll { it.value <= ts }
                         }
                     }
+                }
+            } catch (ce: CancellationException) {
+                wasCanceled = true
+                throw ce
+            } finally {
+                for ((cKey, def) in ownedDeferreds) {
+                    inFlightDetailRequests.remove(cKey, def)
+                    def.complete(if (wasCanceled) null else translatedByKey[cKey])
+                }
+            }
+        }
+
+        if (awaiting.isNotEmpty()) {
+            for (a in awaiting) {
+                currentCoroutineContext().ensureActive()
+                val tr = runCatching { a.deferred.await() }.getOrNull()
+                    ?: synchronized(cacheLock) { stepDetailCache[a.cacheKey] }
+                if (!tr.isNullOrBlank()) {
+                    resolved[a.id] = tr
                 }
             }
         }
@@ -1363,16 +1512,16 @@ object AIAssistCache {
     }
 
     /**
-     * Synchronous 0ms cache lookup for Markdown prose so LazyColumn bubbles render already-translated
-     * content immediately without flashing original text.
+     * Synchronous 0ms cache lookup for Markdown prose in execution steps (inline thoughts & Markdown artifacts),
+     * gated strictly by `stepDetailTranslateEnabled`.
      */
     fun cachedMarkdownProseTranslation(
         raw: String,
         sourceModule: String? = null,
         cascadeId: String? = null,
-        kind: String = "prose"
+        kind: String = "artifact"
     ): String? {
-        if (raw.isBlank() || !isAnyContentTranslateActive()) return null
+        if (raw.isBlank() || !isStepDetailTranslateActive()) return null
         val wholeKey = detailCacheKey("md_$kind", raw)
         synchronized(cacheLock) { markdownProseCache[wholeKey] }?.let { return it }
 
@@ -1395,18 +1544,18 @@ object AIAssistCache {
     }
 
     /**
-     * Translates Markdown prose on demand while preserving fenced code blocks, Mermaid blocks,
-     * Markdown tables, display LaTeX blocks, URLs/paths, and headings/list prefixes verbatim.
-     * Coalesces concurrent identical requests via in-flight deduplication and caches results in LRU.
+     * Translates Markdown prose on demand for inline thoughts & Markdown artifacts while preserving
+     * fenced code blocks, Mermaid blocks, Markdown tables, display LaTeX blocks, URLs/paths, and
+     * headings/list prefixes verbatim. Gated strictly by `stepDetailTranslateEnabled`.
      */
     suspend fun translateMarkdownProseOnDemand(
         raw: String,
         sourceModule: String,
         cascadeId: String? = null,
-        kind: String = "prose",
+        kind: String = "artifact",
         force: Boolean = false
     ): String? {
-        if (raw.isBlank() || !isAnyContentTranslateActive()) return null
+        if (raw.isBlank() || !isStepDetailTranslateActive()) return null
         val wholeKey = detailCacheKey("md_$kind", raw)
         if (!force) {
             synchronized(cacheLock) { markdownProseCache[wholeKey] }?.let { return it }
@@ -1436,8 +1585,7 @@ object AIAssistCache {
                 items = reqItems,
                 force = force,
                 sourceModule = sourceModule,
-                cascadeId = cascadeId,
-                allowAnyContentGate = true
+                cascadeId = cascadeId
             )
             val assembled = plan.apply(resolved)
             if (!assembled.isNullOrBlank()) {
@@ -1460,6 +1608,38 @@ object AIAssistCache {
                 deferred.complete(null)
             }
         }
+    }
+
+    /**
+     * Explicit user-triggered translation for a single agent reply bubble ("翻译此条").
+     * Never runs automatically; persists per-(messageId, content) in memory so scroll recycling preserves the user's choice.
+     */
+    suspend fun translateAgentReplyManually(
+        raw: String,
+        messageId: String,
+        cascadeId: String? = null
+    ): String? {
+        if (raw.isBlank() || !isManualTranslateAvailable()) return null
+        val key = manualReplyCacheKey(messageId, raw)
+        synchronized(cacheLock) { manualAgentReplyCache[key] }?.let { return it }
+
+        val plan = MarkdownProseTranslationPlan.build(raw)
+        if (plan.items.isEmpty()) return null
+        val reqItems = plan.items.map { AIAssistTranslateItem(id = it.id, kind = "manual_reply", text = it.text) }
+        val resolved = translateStepDetailsOnDemand(
+            items = reqItems,
+            force = false,
+            sourceModule = "android.agent_reply_manual",
+            cascadeId = cascadeId,
+            allowManualGate = true
+        )
+        val assembled = plan.apply(resolved) ?: return null
+        if (assembled.isNotBlank()) {
+            synchronized(cacheLock) {
+                manualAgentReplyCache[key] = assembled
+            }
+        }
+        return assembled
     }
 
     /**
