@@ -31,6 +31,7 @@ public nonisolated struct StreamUpdatePayload: Decodable, Sendable {
     public let errorDismissed: Bool?
     public let interactionDismissed: Bool?
     public let attentionDismissed: Bool?
+    public let attentionRev: Int64?
     public let proceedArtifactUri: String?
     public let progressStage: String?
     public let progressPercent: Int?
