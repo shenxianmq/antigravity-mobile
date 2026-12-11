@@ -197,8 +197,6 @@ fun ConversationListScreen(
     var highlightedFolderId by remember { mutableStateOf<String?>(null) }
     var pendingScrollToFolderId by remember { mutableStateOf<String?>(null) }
     var longPressedFolderSection by remember { mutableStateOf<WorkspaceSection?>(null) }
-    var firstCardWorkspaceIconBoundsInRoot by remember { mutableStateOf(Rect.Zero) }
-    var showWorkspaceFilterTip by remember { mutableStateOf(false) }
     val p3Scope = rememberCoroutineScope()
 
     var easterEggTapCount by remember { mutableIntStateOf(0) }
@@ -349,11 +347,7 @@ fun ConversationListScreen(
     }
 
     var lastSeenDismissTrigger by remember { mutableIntStateOf(dismissModalsTrigger) }
-    val dismissHomeDiscoveryTooltips: () -> Unit = {
-        showWorkspaceFilterTip = false
-    }
     val selectConversationSortOrder: (String) -> Unit = { targetOrder ->
-        dismissHomeDiscoveryTooltips()
         if (viewModel.prefs.conversationSortOrder != targetOrder) {
             haptic.light()
             viewModel.prefs.conversationSortOrder = targetOrder
@@ -372,49 +366,13 @@ fun ConversationListScreen(
         archivingItem != null ||
         longPressedItem != null ||
         longPressedFolderSection != null
-    val successConversationCount = (uiState as? ConversationListUiState.Success)?.conversations?.size ?: 0
     DisposableEffect(hasBlockingHomeOverlay) {
         com.antigravity.mobile.data.service.GatewayVersionGuard.canPresentAlertProvider = { !hasBlockingHomeOverlay }
         onDispose {}
     }
-    LaunchedEffect(
-        successConversationCount > 0,
-        searchQuery.isEmpty(),
-        selectedWorkspaceFilter == null,
-        hasBlockingHomeOverlay,
-        firstCardWorkspaceIconBoundsInRoot.width > 0f
-    ) {
-        if (hasBlockingHomeOverlay || searchQuery.isNotEmpty() || selectedWorkspaceFilter != null) {
-            dismissHomeDiscoveryTooltips()
-            return@LaunchedEffect
-        }
-        if (successConversationCount <= 0 || !viewModel.prefs.isPaired()) return@LaunchedEffect
-        // 晚于首卡滑动提示动画（700ms）触发，确保单次会话严格错峰不重叠
-        kotlinx.coroutines.delay(950L)
-        if (hasBlockingHomeOverlay || searchQuery.isNotEmpty() || selectedWorkspaceFilter != null) {
-            return@LaunchedEffect
-        }
-        val canShowWs = firstCardWorkspaceIconBoundsInRoot.width > 0f &&
-            firstCardWorkspaceIconBoundsInRoot.top > 120f &&
-            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                com.antigravity.mobile.data.service.DiscoveryTooltipManager.canShowWorkspaceFilterTip(screenContext)
-            }
-        if (canShowWs) {
-            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                com.antigravity.mobile.data.service.DiscoveryTooltipManager.markWorkspaceFilterTipSeen(
-                    context = screenContext,
-                    markSessionShown = true
-                )
-            }
-            showWorkspaceFilterTip = true
-            kotlinx.coroutines.delay(5500L)
-            showWorkspaceFilterTip = false
-        }
-    }
     LaunchedEffect(dismissModalsTrigger) {
         if (dismissModalsTrigger != lastSeenDismissTrigger) {
             lastSeenDismissTrigger = dismissModalsTrigger
-            dismissHomeDiscoveryTooltips()
             gatewayPickerState.dismiss()
             renamingGateway = null
             removingGateway = null
@@ -499,7 +457,6 @@ fun ConversationListScreen(
     }
 
     val startNewConversationInSection: (WorkspaceSection) -> Unit = { section ->
-        dismissHomeDiscoveryTooltips()
         swipedConversationId = null
         showWorkspaceDrawer = false
         haptic.light()
@@ -517,7 +474,6 @@ fun ConversationListScreen(
     }
 
     val jumpToWorkspaceFolder: (WorkspaceSection) -> Unit = { section ->
-        dismissHomeDiscoveryTooltips()
         swipedConversationId = null
         haptic.medium()
         if (selectedWorkspaceFilter != null) {
@@ -744,16 +700,7 @@ fun ConversationListScreen(
                             archivedCount = archivedCount,
                             workspaceTotalCount = workspaceTotalCount,
                             hiddenPendingApprovalCount = hiddenPendingApprovalCount,
-                            onWorkspaceTagTap = { item ->
-                                dismissHomeDiscoveryTooltips()
-                                com.antigravity.mobile.data.service.DiscoveryTooltipManager.markWorkspaceFilterTipSeen(screenContext)
-                                swipedConversationId = null
-                                haptic.light()
-                                viewModel.toggleWorkspaceFilter(item)
-                            },
                             onSelectWorkspaceFilter = { filter ->
-                                dismissHomeDiscoveryTooltips()
-                                com.antigravity.mobile.data.service.DiscoveryTooltipManager.markWorkspaceFilterTipSeen(screenContext)
                                 swipedConversationId = null
                                 haptic.light()
                                 if (filter == WorkspaceFilter.Archived) {
@@ -763,7 +710,6 @@ fun ConversationListScreen(
                                 }
                             },
                             onClearWorkspaceFilter = {
-                                dismissHomeDiscoveryTooltips()
                                 swipedConversationId = null
                                 haptic.light()
                                 viewModel.clearWorkspaceFilter()
@@ -772,7 +718,6 @@ fun ConversationListScreen(
                             onSelectSortOrder = selectConversationSortOrder,
                             groupConversationsByWorkspace = groupConversationsByWorkspace,
                             onToggleGrouping = {
-                                dismissHomeDiscoveryTooltips()
                                 swipedConversationId = null
                                 haptic.light()
                                 val nextGrouped = !groupConversationsByWorkspace
@@ -783,14 +728,12 @@ fun ConversationListScreen(
                             },
                             showHomeStatusFilterBar = showHomeStatusFilterBar,
                             onToggleStatusFilterBar = {
-                                dismissHomeDiscoveryTooltips()
                                 swipedConversationId = null
                                 haptic.light()
                                 viewModel.prefs.showHomeStatusFilterBar = !showHomeStatusFilterBar
                             },
                             showConversationBranchBadge = showConversationBranchBadge,
                             onToggleBranchBadge = {
-                                dismissHomeDiscoveryTooltips()
                                 swipedConversationId = null
                                 haptic.light()
                                 viewModel.prefs.showConversationBranchBadge = !showConversationBranchBadge
@@ -798,7 +741,6 @@ fun ConversationListScreen(
                             selectedStatusFilter = selectedStatusFilter,
                             statusFilterCounts = statusFilterCounts,
                             onSelectStatusFilter = { filter ->
-                                dismissHomeDiscoveryTooltips()
                                 swipedConversationId = null
                                 haptic.light()
                                 viewModel.selectStatusFilter(filter)
@@ -816,7 +758,6 @@ fun ConversationListScreen(
                             pendingScrollToFolderId = pendingScrollToFolderId,
                             onConsumePendingScrollToFolder = { pendingScrollToFolderId = null },
                             onOpenWorkspaceDrawer = {
-                                dismissHomeDiscoveryTooltips()
                                 swipedConversationId = null
                                 haptic.light()
                                 showWorkspaceDrawer = true
@@ -845,11 +786,6 @@ fun ConversationListScreen(
                             syncWarningMessage = syncWarningMessage,
                             onRetrySyncWarning = { viewModel.loadConversations(force = true) },
                             onDismissSyncWarning = { viewModel.dismissSyncWarning() },
-                            onFirstCardWorkspaceIconBoundsChanged = { rect ->
-                                if (rect.width > 0f && (kotlin.math.abs(firstCardWorkspaceIconBoundsInRoot.top - rect.top) > 1f || kotlin.math.abs(firstCardWorkspaceIconBoundsInRoot.left - rect.left) > 1f)) {
-                                    firstCardWorkspaceIconBoundsInRoot = rect
-                                }
-                            },
                             contentResults = run {
                                 val visibleIds = state.conversations.mapTo(HashSet(state.conversations.size)) { it.id }
                                 val seenHitIds = HashSet<String>(contentResults.size)
@@ -1041,12 +977,10 @@ fun ConversationListScreen(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
                         onClick = {
-                            dismissHomeDiscoveryTooltips()
                             swipedConversationId = null
                             showSettingsSheet = true
                         },
                         onLongClick = {
-                            dismissHomeDiscoveryTooltips()
                             swipedConversationId = null
                             haptic.light()
                             android.widget.Toast.makeText(
@@ -1084,16 +1018,6 @@ fun ConversationListScreen(
                 }
                 AppUpdateBadgeDot(
                     modifier = Modifier.align(Alignment.TopEnd)
-                )
-            }
-
-            if (showWorkspaceFilterTip && firstCardWorkspaceIconBoundsInRoot.width > 0f && firstCardWorkspaceIconBoundsInRoot.top > 120f) {
-                com.antigravity.mobile.ui.components.DiscoveryTooltipBubble(
-                    anchorBoundsInRoot = firstCardWorkspaceIconBoundsInRoot,
-                    icon = Icons.Default.Folder,
-                    text = "轻点图标按项目筛选".loc,
-                    arrowEdge = com.antigravity.mobile.ui.components.TooltipArrowEdge.BOTTOM,
-                    onDismiss = dismissHomeDiscoveryTooltips
                 )
             }
 
@@ -1197,7 +1121,6 @@ fun ConversationListScreen(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null,
                             onClick = {
-                                dismissHomeDiscoveryTooltips()
                                 swipedConversationId = null
                                 haptic.light()
                                 val draftSession = viewModel.createLocalDraftSession(ProjectItem.SMART_ROUTE)
@@ -1427,7 +1350,6 @@ fun ConversationListScreen(
                             fun maybeOpenDrawer(totalDx: Float) {
                                 if (!triggered && totalDx >= edgeTriggerPx && !latestShowWorkspaceDrawer) {
                                     triggered = true
-                                    dismissHomeDiscoveryTooltips()
                                     swipedConversationId = null
                                     haptic.light()
                                     showWorkspaceDrawer = true
@@ -2476,6 +2398,7 @@ fun ConversationListScreen(
         var moveSearchQuery by remember(item.id) { mutableStateOf("") }
         var currentOverridePid by remember(item.id) { mutableStateOf<String?>(null) }
         var isSubmittingMove by remember(item.id) { mutableStateOf(false) }
+        val projects by viewModel.projects.collectAsStateWithLifecycle()
 
         LaunchedEffect(item.id) {
             currentOverridePid = viewModel.fetchCascadeWorkspaceOverride(item.id)
@@ -2902,7 +2825,6 @@ private fun ConversationListContent(
     archivedCount: Int = 0,
     workspaceTotalCount: Int,
     hiddenPendingApprovalCount: Int = 0,
-    onWorkspaceTagTap: (ConversationItem) -> Unit,
     onSelectWorkspaceFilter: (WorkspaceFilter) -> Unit,
     onClearWorkspaceFilter: () -> Unit,
     conversationSortOrder: String = com.antigravity.mobile.data.service.PreferencesManager.SORT_ORDER_RECENT,
@@ -2933,7 +2855,6 @@ private fun ConversationListContent(
     syncWarningMessage: String? = null,
     onRetrySyncWarning: () -> Unit = {},
     onDismissSyncWarning: () -> Unit = {},
-    onFirstCardWorkspaceIconBoundsChanged: (Rect) -> Unit = {},
     contentResults: List<com.antigravity.mobile.data.model.ConversationSearchResult>,
     isSearchingContent: Boolean,
     onSelectContentHit: (com.antigravity.mobile.data.model.ConversationSearchResult) -> Unit,
@@ -2983,7 +2904,6 @@ private fun ConversationListContent(
         if (shouldPlayHint) {
             kotlinx.coroutines.delay(700)
             if (conversations.isNotEmpty()) {
-                com.antigravity.mobile.data.service.DiscoveryTooltipManager.noteHomeSwipeHintPlayedThisSession()
                 androidx.compose.animation.core.animate(
                     initialValue = 0f,
                     targetValue = -60f,
@@ -3550,14 +3470,6 @@ private fun ConversationListContent(
                                         )
                                     }
                                 },
-                                onWorkspaceTap = {
-                                    if (swipedConversationId != null) {
-                                        onSwipedConversationIdChange(null)
-                                    } else {
-                                        onWorkspaceTagTap(conversation)
-                                    }
-                                },
-                                onWorkspaceIconBoundsChanged = null,
                                 onLongClick = { onRename(conversation) },
                                 onDelete = {
                                     onSwipedConversationIdChange(null)
@@ -3716,14 +3628,6 @@ private fun ConversationListContent(
                                 )
                             }
                         },
-                        onWorkspaceTap = {
-                            if (swipedConversationId != null) {
-                                onSwipedConversationIdChange(null)
-                            } else {
-                                onWorkspaceTagTap(conversation)
-                            }
-                        },
-                        onWorkspaceIconBoundsChanged = if (isFirst) onFirstCardWorkspaceIconBoundsChanged else null,
                         onLongClick = { onRename(conversation) },
                         onDelete = {
                             onSwipedConversationIdChange(null)
@@ -4511,7 +4415,6 @@ private fun BranchGroupDrawer(
                                     }
                                 },
                                 onClick = { onSelectChild(child) },
-                                onWorkspaceTap = { onSelectChild(child) },
                                 onLongClick = { onLongClickChild(child) },
                                 onDelete = { onDeleteChild(child) }
                             )
@@ -4617,8 +4520,6 @@ private fun SwipeableConversationCard(
     onSwipeClosed: () -> Unit,
     onStartDrag: () -> Unit,
     onClick: () -> Unit,
-    onWorkspaceTap: () -> Unit,
-    onWorkspaceIconBoundsChanged: ((Rect) -> Unit)? = null,
     onLongClick: () -> Unit,
     onDelete: () -> Unit,
     onPin: () -> Unit = {},
@@ -4916,17 +4817,6 @@ private fun SwipeableConversationCard(
                         onClick()
                     }
                 },
-                onWorkspaceTap = {
-                    if (offsetX.value != 0f) {
-                        onSwipeClosed()
-                        coroutineScope.launch {
-                            offsetX.animateTo(0f, spring(stiffness = Spring.StiffnessMediumLow))
-                        }
-                    } else {
-                        onWorkspaceTap()
-                    }
-                },
-                onWorkspaceIconBoundsChanged = onWorkspaceIconBoundsChanged,
                 onLongClick = {
                     if (offsetX.value != 0f) {
                         onSwipeClosed()
@@ -4964,8 +4854,6 @@ fun ConversationCard(
     showConversationBranchBadge: Boolean = false,
     conversationSortOrder: String = PreferencesManager.SORT_ORDER_RECENT,
     onClick: () -> Unit,
-    onWorkspaceTap: (() -> Unit)? = null,
-    onWorkspaceIconBoundsChanged: ((Rect) -> Unit)? = null,
     onLongClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -5376,47 +5264,8 @@ fun ConversationCard(
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                             modifier = Modifier.weight(1f, fill = false)
                         ) {
-                            // Preserve 24dp touch target without inflating the 17dp metadata row height.
                             Box(
-                                modifier = Modifier
-                                    .layout { measurable, constraints ->
-                                        val hitPx = 24.dp.roundToPx()
-                                        val placeable = measurable.measure(
-                                            constraints.copy(
-                                                minWidth = hitPx,
-                                                maxWidth = hitPx,
-                                                minHeight = hitPx,
-                                                maxHeight = hitPx
-                                            )
-                                        )
-                                        val layoutSize = 17.dp.roundToPx()
-                                        layout(layoutSize, layoutSize) {
-                                            placeable.placeRelative(
-                                                x = (layoutSize - placeable.width) / 2,
-                                                y = (layoutSize - placeable.height) / 2
-                                            )
-                                        }
-                                    }
-                                    .then(
-                                        if (onWorkspaceIconBoundsChanged != null) {
-                                            Modifier.onGloballyPositioned { coords ->
-                                                onWorkspaceIconBoundsChanged(coords.boundsInRoot())
-                                            }
-                                        } else {
-                                            Modifier
-                                        }
-                                    )
-                                    .then(
-                                        if (onWorkspaceTap != null) {
-                                            Modifier.clickable(
-                                                interactionSource = remember { MutableInteractionSource() },
-                                                indication = null,
-                                                onClick = onWorkspaceTap
-                                            )
-                                        } else {
-                                            Modifier
-                                        }
-                                    ),
+                                modifier = Modifier.size(17.dp),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(

@@ -119,16 +119,6 @@ fun TipsAndGesturesSubpageContent() {
             )
             GuideDivider()
             GuideRow(
-                icon = Icons.Default.FolderSpecial,
-                badgeColor = badgeColor(
-                    light = Color(0xFF14B8A6), // 浅色模式清透水鸭青
-                    dark = Color(0xFF578F8F) // 深色模式低饱和水鸭青
-                ),
-                title = "点击左下角项目图标".loc,
-                desc = "精准轻按卡片左下角的文件夹或气泡图标，一键聚合筛选该项目的所有会话；在聚合模式下，下拉菜单可切换会话排序，点击「新建对话」即可直接在该项目里新建对话。".loc
-            )
-            GuideDivider()
-            GuideRow(
                 icon = Icons.Default.Archive,
                 badgeColor = badgeColor(
                     light = Color(0xFF64748B), // 浅色模式与左滑归档按钮一致的石板灰蓝
