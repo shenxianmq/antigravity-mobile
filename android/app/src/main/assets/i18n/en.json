@@ -3169,5 +3169,11 @@
   "已复制文字": "Text copied",
   "翻译此条": "Translate Message",
   "正在翻译…": "Translating…",
-  "翻译失败，请稍后重试": "Translation failed, please try again later"
+  "翻译失败，请稍后重试": "Translation failed, please try again later",
+  "按句段": "Sentences",
+  "按词块": "Words",
+  "自由拖选": "Free Select",
+  "复制选中": "Copy Selected",
+  "全选": "Select All",
+  "%1$d 项 · %2$d 字": "%1$d items · %2$d chars"
 }

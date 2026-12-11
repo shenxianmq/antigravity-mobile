@@ -3169,5 +3169,11 @@
   "已复制文字": "Đã sao chép văn bản",
   "翻译此条": "Dịch tin nhắn này",
   "正在翻译…": "Đang dịch…",
-  "翻译失败，请稍后重试": "Dịch thất bại, vui lòng thử lại sau"
+  "翻译失败，请稍后重试": "Dịch thất bại, vui lòng thử lại sau",
+  "按句段": "Theo câu",
+  "按词块": "Theo từ",
+  "自由拖选": "Chọn tự do",
+  "复制选中": "Sao chép mục đã chọn",
+  "全选": "Chọn tất cả",
+  "%1$d 项 · %2$d 字": "%1$d mục · %2$d ký tự"
 }

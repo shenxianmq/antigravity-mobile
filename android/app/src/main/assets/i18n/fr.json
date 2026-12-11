@@ -3169,5 +3169,11 @@
   "已复制文字": "Texte copié",
   "翻译此条": "Traduire le message",
   "正在翻译…": "Traduction…",
-  "翻译失败，请稍后重试": "Échec de la traduction, veuillez réessayer plus tard"
+  "翻译失败，请稍后重试": "Échec de la traduction, veuillez réessayer plus tard",
+  "按句段": "Phrases",
+  "按词块": "Mots",
+  "自由拖选": "Sélection libre",
+  "复制选中": "Copier la sélection",
+  "全选": "Tout sélectionner",
+  "%1$d 项 · %2$d 字": "%1$d éléments · %2$d caractères"
 }
