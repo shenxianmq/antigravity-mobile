@@ -3169,5 +3169,11 @@
   "已复制文字": "Teks disalin",
   "翻译此条": "Terjemahkan pesan",
   "正在翻译…": "Menerjemahkan…",
-  "翻译失败，请稍后重试": "Terjemahan gagal, silakan coba lagi nanti"
+  "翻译失败，请稍后重试": "Terjemahan gagal, silakan coba lagi nanti",
+  "按句段": "Per kalimat",
+  "按词块": "Per kata",
+  "自由拖选": "Pilih bebas",
+  "复制选中": "Salin pilihan",
+  "全选": "Pilih semua",
+  "%1$d 项 · %2$d 字": "%1$d item · %2$d karakter"
 }

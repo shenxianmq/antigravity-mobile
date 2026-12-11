@@ -3169,5 +3169,11 @@
   "已复制文字": "Metin kopyalandı",
   "翻译此条": "Bu Mesajı Çevir",
   "正在翻译…": "Çevriliyor…",
-  "翻译失败，请稍后重试": "Çeviri başarısız oldu, lütfen daha sonra tekrar deneyin"
+  "翻译失败，请稍后重试": "Çeviri başarısız oldu, lütfen daha sonra tekrar deneyin",
+  "按句段": "Cümleler",
+  "按词块": "Kelimeler",
+  "自由拖选": "Serbest Seçim",
+  "复制选中": "Seçileni Kopyala",
+  "全选": "Tümünü Seç",
+  "%1$d 项 · %2$d 字": "%1$d öğe · %2$d karakter"
 }
