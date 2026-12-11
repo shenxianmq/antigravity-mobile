@@ -22,7 +22,9 @@ import com.antigravity.mobile.data.service.ConnectionManager
 import com.antigravity.mobile.data.service.ConversationEventsClient
 import com.antigravity.mobile.data.service.PreferencesManager
 import com.antigravity.mobile.data.service.SummariesDeltaEvent
+import com.antigravity.mobile.data.service.fetchCascadeWorkspaceOverrides
 import com.antigravity.mobile.data.service.fetchConversationOrder
+import com.antigravity.mobile.data.service.moveCascades
 import com.antigravity.mobile.data.service.setCascadeMuted
 import com.antigravity.mobile.data.service.setCascadeStarred
 import com.antigravity.mobile.data.service.updateConversationOrder
@@ -3625,15 +3627,6 @@ class ConversationListViewModel(
                 }
             }
             return deduped.values.toList()
-        }
-    }
-
-    fun toggleWorkspaceFilter(item: ConversationItem) {
-        val target = if (item.isPureChat) WorkspaceFilter.Chat else WorkspaceFilter.Workspace(item.workspaceName)
-        _selectedWorkspaceFilter.value = if (_selectedWorkspaceFilter.value == target) null else target
-        applyFilter()
-        if (_searchQuery.value.isNotBlank()) {
-            searchContent(_searchQuery.value.trim())
         }
     }
 
