@@ -624,6 +624,8 @@ class ChatViewModel(
         return pendingOptimisticMessageId != null || _uiState.value.isAwaitingResponse || recentlySent
     }
     internal var hasObservedServerRunningForAwaiting: Boolean = false
+    internal var ackedAttentionRev: Long = 0L
+    internal var attentionDismissInFlight: Int = 0
     internal var currentLastModifiedTime: String? = null
     internal val pendingOptimisticQueueItems = mutableListOf<PendingOptimisticQueueItem>()
     internal val deletedQueueTombstones = mutableListOf<QueuedMessageTombstone>()

@@ -441,10 +441,16 @@ data class StreamUpdatePayload(
     val errorDismissed: Boolean = false,
     val interactionDismissed: Boolean = false,
     val proceedDismissed: Boolean = false,
+    val attentionRev: Long = 0L,
     val historyEpoch: String? = null,
     val incremental: Boolean = false,
     val deltaFromOffset: Int = 0,
     val truncated: Boolean = false
+)
+
+@Serializable
+data class AttentionDismissResponse(
+    val attentionRev: Long = 0L
 )
 
 @Serializable

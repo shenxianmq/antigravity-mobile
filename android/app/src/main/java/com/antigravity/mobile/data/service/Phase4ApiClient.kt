@@ -1,8 +1,10 @@
 package com.antigravity.mobile.data.service
 
 import com.antigravity.mobile.data.model.*
+import kotlinx.serialization.json.add
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
 import java.net.URLEncoder
 
 private fun urlEnc(s: String): String = URLEncoder.encode(s, "UTF-8")
@@ -410,18 +412,18 @@ suspend fun ApiClient.updateConversationOrder(
         if (ifUnsetOnly) put("ifUnsetOnly", true)
     }).mapCatching { json.decodeFromString(it) }
 
-suspend fun ApiClient.dismissAttention(
+suspend fun ApiClient.dismissAttentionWithRev(
     cascadeId: String,
     kind: String = "all",
     totalSteps: Int = 0,
     restore: Boolean = false
-): Result<Unit> =
+): Result<Long> =
     p3PostJson("/gateway/cascade/attention/dismiss", buildJsonObject {
         put("cascadeId", cascadeId)
         put("kind", kind)
         if (totalSteps > 0) put("totalSteps", totalSteps)
         if (restore) put("restore", true)
-    }).map { Unit }
+    }).mapCatching { json.decodeFromString<AttentionDismissResponse>(it).attentionRev }
 
 suspend fun ApiClient.fetchAIAssistLogs(
     limit: Int = 100,
