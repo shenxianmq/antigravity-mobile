@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.Locale
 
 internal object PendingOptimisticSendStore {
     data class Record(
@@ -212,11 +213,38 @@ internal fun ChatViewModel.currentConversationItem(): ConversationItem? {
             hasFiles = hasFiles
         )
     }
+    val hasRunningTasks = state.runningTasks.hasBlockingTasks
+    val hasRunningSubagents = state.hasRunningSubagents || state.subagents.any { it.isRunning }
+    val swarm = state.swarmBrief
+    val hasSwarm = swarm?.active == true
+    val swarmWorkingCount = if (hasSwarm) swarm.workingCount.coerceAtLeast(0) else 0
+    val swarmTotalMembers = if (hasSwarm) swarm.totalMembers.coerceAtLeast(0) else 0
+    val isWorking = state.isRunning ||
+        state.isAwaitingResponse ||
+        hasRunningTasks ||
+        hasRunningSubagents ||
+        swarmWorkingCount > 0
     val status = when {
         state.pendingInteraction != null || state.canProceed -> ConversationStatus.ACTION
+        isWorking -> ConversationStatus.RUNNING
         state.isLatestMessageError -> ConversationStatus.ERROR
-        state.isRunning || state.isAwaitingResponse -> ConversationStatus.RUNNING
         else -> ConversationStatus.IDLE
+    }
+    val actionKind = when {
+        state.pendingInteraction != null -> {
+            val interactionType = state.pendingInteraction.type.trim().lowercase(Locale.US)
+            if (interactionType.contains("question") ||
+                interactionType.contains("ask") ||
+                interactionType.contains("elicitation") ||
+                !state.pendingInteraction.questions.isNullOrEmpty()
+            ) {
+                "question"
+            } else {
+                "approval"
+            }
+        }
+        state.canProceed -> "proceed"
+        else -> null
     }
     val stepCount = maxOf(0, state.messages.count { !it.isUser && !it.isTools && !it.isSubagent })
     val wsName = state.workspaceName.takeIf { it.isNotBlank() && it != "Chat" }
@@ -239,10 +267,16 @@ internal fun ChatViewModel.currentConversationItem(): ConversationItem? {
         lastModifiedTime = currentLastModifiedTime,
         isSubagent = false,
         isUnread = false,
+        hasRunningTasks = hasRunningTasks,
+        hasRunningSubagents = hasRunningSubagents,
+        hasSwarm = hasSwarm,
+        swarmWorkingCount = swarmWorkingCount,
+        swarmTotalMembers = swarmTotalMembers,
         isSideQuestion = state.branchOrigin?.isSideQuestion == true,
         branchParentId = state.branchOrigin?.parentCascadeId?.takeIf { it.isNotBlank() },
         branchParentTitle = state.branchOrigin?.parentTitle,
-        forkStepIndex = state.branchOrigin?.forkStepIndex
+        forkStepIndex = state.branchOrigin?.forkStepIndex,
+        actionKind = actionKind
     )
 }
 
@@ -358,6 +392,7 @@ private fun ChatViewModel.buildStateFromCachedSession(
         messages = healed,
         runningTasks = cached.runningTasks ?: emptyList(),
         subagents = cached.subagents ?: emptyList(),
+        hasRunningSubagents = cached.subagents.orEmpty().any { it.isRunning },
         contextMeter = cached.contextMeter,
         activeFocus = cached.activeFocus,
         activeFocusStartedAt = cached.activeFocusStartedAt,
@@ -845,6 +880,7 @@ internal fun ChatViewModel.initSession(
                         messages = mergedMsgs,
                         runningTasks = activeRunningTasks,
                         subagents = payload.subagents.orEmpty(),
+                        hasRunningSubagents = payload.hasRunningSubagents || payload.subagents.orEmpty().any { it.isRunning },
                         swarmBrief = payload.swarm ?: _uiState.value.swarmBrief,
                         parentConversationId = payload.parentConversationId?.takeIf { it.isNotBlank() },
                         subagentRole = payload.subagentRole,
@@ -1326,6 +1362,7 @@ internal fun ChatViewModel.ensureWebSocketObserving() {
                     messages = msgs,
                     runningTasks = activeRunningTasks,
                     subagents = payload.subagents.orEmpty(),
+                    hasRunningSubagents = payload.hasRunningSubagents || payload.subagents.orEmpty().any { it.isRunning },
                     swarmBrief = payload.swarm ?: (if (payload.isFullSnapshot) null else _uiState.value.swarmBrief),
                     parentConversationId = payload.parentConversationId?.takeIf { it.isNotBlank() },
                     subagentRole = payload.subagentRole,
@@ -1499,6 +1536,8 @@ internal fun ChatViewModel.refresh(onComplete: (() -> Unit)? = null) {
                             messages = msgs,
                             runningTasks = activeRunningTasks,
                             subagents = payload.subagents.orEmpty(),
+                            hasRunningSubagents = payload.hasRunningSubagents || payload.subagents.orEmpty().any { it.isRunning },
+                            swarmBrief = payload.swarm ?: _uiState.value.swarmBrief,
                             parentConversationId = payload.parentConversationId?.takeIf { it.isNotBlank() },
                             subagentRole = payload.subagentRole,
                             subagentModel = payload.subagentModel?.takeIf { it.isNotBlank() }

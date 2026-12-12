@@ -993,6 +993,8 @@ internal fun ChatViewModel.sendMessage(
                             messages = msgs,
                             runningTasks = filterRunningTasks(payload.runningTasks),
                             subagents = payload.subagents.orEmpty(),
+                            hasRunningSubagents = payload.hasRunningSubagents || payload.subagents.orEmpty().any { it.isRunning },
+                            swarmBrief = payload.swarm ?: _uiState.value.swarmBrief,
                             parentConversationId = payload.parentConversationId?.takeIf { it.isNotBlank() },
                             subagentRole = payload.subagentRole,
                             subagentModel = payload.subagentModel?.takeIf { it.isNotBlank() }
@@ -1171,9 +1173,13 @@ internal fun ChatViewModel.cancelExecution() {
 internal fun ChatViewModel.stopSubagent(conversationId: String) {
     val targetCid = _uiState.value.cascadeId
     val previous = _uiState.value.subagents
+    val previousHasRunningSubagents = _uiState.value.hasRunningSubagents
+    val updatedSubagents = previous.map { if (it.conversationId == conversationId) it.copy(status = "done") else it }
     _uiState.value = _uiState.value.copy(
-        subagents = previous.map { if (it.conversationId == conversationId) it.copy(status = "done") else it }
+        subagents = updatedSubagents,
+        hasRunningSubagents = updatedSubagents.any { it.isRunning }
     )
+    notifyConversationUpdated()
     viewModelScope.launch {
         val result = apiClient.stopSubagent(conversationId)
         if (result.isFailure) {
@@ -1181,8 +1187,10 @@ internal fun ChatViewModel.stopSubagent(conversationId: String) {
             if (_uiState.value.cascadeId == targetCid) {
                 _uiState.value = _uiState.value.copy(
                     subagents = previous,
+                    hasRunningSubagents = previousHasRunningSubagents || previous.any { it.isRunning },
                     attachmentNotice = "关停子代理失败，请稍后重试".loc
                 )
+                notifyConversationUpdated()
             }
         }
     }
@@ -1202,6 +1210,7 @@ internal fun ChatViewModel.stopTask(task: RunningTaskItem) {
             (task.id.isNotBlank() && it.id == task.id)
         }
     )
+    notifyConversationUpdated()
     viewModelScope.launch {
         val result = apiClient.stopTask(cascadeId, task.id, task.stepIndex)
         if (result.isFailure) {

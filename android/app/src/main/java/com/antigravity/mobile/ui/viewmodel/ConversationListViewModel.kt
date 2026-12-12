@@ -2815,29 +2815,13 @@ class ConversationListViewModel(
         val existingIndex = rawConversations.indexOfFirst { it.id == item.id }
         val updatedList = if (existingIndex >= 0) {
             val old = rawConversations[existingIndex]
-            val merged = old.copy(
-                title = if (item.title.isNotBlank() && item.title != "未命名会话".loc && item.title != "会话详情".loc) item.title else old.title,
-                status = if (item.status != ConversationStatus.UNKNOWN) item.status else old.status,
-                stepCount = maxOf(old.stepCount, item.stepCount),
-                workspaceName = if (item.workspaceName.isNotBlank() && item.workspaceName != "Chat") item.workspaceName else old.workspaceName,
-                isScheduledTask = if (item.workspaceName.isNotBlank() && item.workspaceName != "Chat") (item.isScheduledTask || (item.workspaceName == old.workspaceName && old.isScheduledTask)) else old.isScheduledTask,
-                lastModifiedTime = old.lastModifiedTime,
-                isUnread = item.isUnread,
-                hasSwarm = item.hasSwarm || old.hasSwarm,
-                swarmWorkingCount = if (item.hasSwarm) item.swarmWorkingCount else old.swarmWorkingCount,
-                swarmTotalMembers = if (item.hasSwarm) item.swarmTotalMembers else old.swarmTotalMembers,
-                isSideQuestion = old.isSideQuestion || item.isSideQuestion,
-                branchParentId = old.branchParentId?.takeIf { it.isNotBlank() } ?: item.branchParentId,
-                branchParentTitle = old.branchParentTitle?.takeIf { it.isNotBlank() } ?: item.branchParentTitle,
-                forkStepIndex = old.forkStepIndex ?: item.forkStepIndex,
-                isCloud = old.isCloud || item.isCloud
-            )
+            val merged = mergeUpsertedConversation(old, item)
             if (merged == old) return
             val list = rawConversations.toMutableList()
             list[existingIndex] = merged
             list
         } else {
-            listOf(item) + rawConversations
+            listOf(normalizeUpsertedConversation(item)) + rawConversations
         }
         val sorted = sortConversations(updatedList)
         rawConversations = sorted
@@ -4245,4 +4229,81 @@ class ConversationListViewModel(
         eventsClient.close()
         super.onCleared()
     }
+}
+
+internal fun normalizeUpsertedConversation(item: ConversationItem): ConversationItem {
+    val sanitizedSwarmWorking = item.swarmWorkingCount.coerceAtLeast(0)
+    val sanitizedSwarmTotal = item.swarmTotalMembers.coerceAtLeast(0)
+    val hasActiveWork = item.hasRunningTasks || item.hasRunningSubagents || sanitizedSwarmWorking > 0
+    val normalizedStatus = when {
+        item.status.needsAction -> item.status
+        hasActiveWork -> ConversationStatus.RUNNING
+        else -> item.status
+    }
+    val normalizedActionKind = if (normalizedStatus.needsAction) {
+        item.actionKind?.trim()?.takeIf { it.isNotEmpty() }
+    } else {
+        null
+    }
+    return if (
+        sanitizedSwarmWorking == item.swarmWorkingCount &&
+        sanitizedSwarmTotal == item.swarmTotalMembers &&
+        normalizedStatus == item.status &&
+        normalizedActionKind == item.actionKind
+    ) {
+        item
+    } else {
+        item.copy(
+            status = normalizedStatus,
+            swarmWorkingCount = sanitizedSwarmWorking,
+            swarmTotalMembers = sanitizedSwarmTotal,
+            actionKind = normalizedActionKind
+        )
+    }
+}
+
+internal fun mergeUpsertedConversation(old: ConversationItem, item: ConversationItem): ConversationItem {
+    val hasAuthoritativeStatus = item.status != ConversationStatus.UNKNOWN
+    val mergedHasRunningTasks = if (hasAuthoritativeStatus) item.hasRunningTasks else old.hasRunningTasks
+    val mergedHasRunningSubagents = if (hasAuthoritativeStatus) item.hasRunningSubagents else old.hasRunningSubagents
+    val mergedHasSwarm = item.hasSwarm || old.hasSwarm
+    val itemSwarmWorking = item.swarmWorkingCount.coerceAtLeast(0)
+    val mergedSwarmWorkingCount = when {
+        item.hasSwarm || itemSwarmWorking > 0 -> itemSwarmWorking
+        !hasAuthoritativeStatus || item.status == ConversationStatus.RUNNING -> old.swarmWorkingCount
+        else -> 0
+    }
+    val mergedSwarmTotalMembers = if (item.hasSwarm) item.swarmTotalMembers.coerceAtLeast(0) else old.swarmTotalMembers
+    val rawStatus = if (hasAuthoritativeStatus) item.status else old.status
+    val mergedHasActiveWork = mergedHasRunningTasks || mergedHasRunningSubagents || mergedSwarmWorkingCount > 0
+    val mergedStatus = when {
+        rawStatus.needsAction -> rawStatus
+        mergedHasActiveWork -> ConversationStatus.RUNNING
+        else -> rawStatus
+    }
+    val mergedActionKind = when {
+        !mergedStatus.needsAction -> null
+        !item.actionKind.isNullOrBlank() -> item.actionKind.trim()
+        else -> old.actionKind
+    }
+    return old.copy(
+        title = if (item.title.isNotBlank() && item.title != "未命名会话".loc && item.title != "会话详情".loc) item.title else old.title,
+        status = mergedStatus,
+        stepCount = maxOf(old.stepCount, item.stepCount),
+        workspaceName = if (item.workspaceName.isNotBlank() && item.workspaceName != "Chat") item.workspaceName else old.workspaceName,
+        isScheduledTask = if (item.workspaceName.isNotBlank() && item.workspaceName != "Chat") (item.isScheduledTask || (item.workspaceName == old.workspaceName && old.isScheduledTask)) else old.isScheduledTask,
+        lastModifiedTime = old.lastModifiedTime,
+        isUnread = item.isUnread,
+        hasRunningTasks = mergedHasRunningTasks,
+        hasRunningSubagents = mergedHasRunningSubagents,
+        hasSwarm = mergedHasSwarm,
+        swarmWorkingCount = mergedSwarmWorkingCount,
+        swarmTotalMembers = mergedSwarmTotalMembers,
+        isSideQuestion = old.isSideQuestion || item.isSideQuestion,
+        branchParentId = old.branchParentId?.takeIf { it.isNotBlank() } ?: item.branchParentId,
+        branchParentTitle = old.branchParentTitle?.takeIf { it.isNotBlank() } ?: item.branchParentTitle,
+        forkStepIndex = old.forkStepIndex ?: item.forkStepIndex,
+        actionKind = mergedActionKind,
+        isCloud = old.isCloud || item.isCloud
+    )
 }

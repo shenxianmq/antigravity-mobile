@@ -31,6 +31,7 @@ import androidx.compose.ui.unit.sp
 import com.antigravity.mobile.data.model.ConversationStatus
 import com.antigravity.mobile.ui.theme.AntigravityTheme
 import com.antigravity.mobile.ui.theme.AppColors
+import java.util.Locale
 
 internal data class NeutralBadgeColors(
     val background: Color,
@@ -47,12 +48,84 @@ internal fun neutralBadgeColors(colors: AppColors): NeutralBadgeColors = Neutral
     content = lerp(colors.textSecondary, colors.textPrimary, 0.45f)
 )
 
+internal enum class StatusBadgeKind {
+    ACTION,
+    ERROR,
+    RUNNING_COMMAND,
+    RUNNING,
+    CANCELLED
+}
+
+internal data class StatusBadgeSpec(
+    val kind: StatusBadgeKind,
+    val label: String,
+    val isTerminal: Boolean = false
+)
+
 private data class BadgeConfig(
     val bg: Color,
     val fg: Color,
     val label: String,
     val isTerminal: Boolean = false
 )
+
+internal fun runningCommandBadgeLabel(lang: L10n.AppLang = L10n.currentLang): String = when (lang) {
+    L10n.AppLang.ZH -> "运行命令"
+    L10n.AppLang.ZH_HANT -> "執行指令"
+    L10n.AppLang.JA -> "コマンド実行中"
+    L10n.AppLang.TR -> "Komut çalışıyor"
+    L10n.AppLang.VI -> "Đang chạy lệnh"
+    L10n.AppLang.KO -> "명령 실행 중"
+    L10n.AppLang.PT_BR -> "Executando"
+    L10n.AppLang.RU -> "Идёт команда"
+    L10n.AppLang.ES -> "Ejecutando"
+    L10n.AppLang.DE -> "Befehl läuft"
+    L10n.AppLang.FR -> "Cmd en cours"
+    L10n.AppLang.ID -> "Perintah aktif"
+    L10n.AppLang.TH -> "กำลังรันคำสั่ง"
+    L10n.AppLang.IT -> "Cmd attivo"
+    L10n.AppLang.PL -> "Trwa polec."
+    L10n.AppLang.AR -> "تنفيذ أمر"
+    L10n.AppLang.UK -> "Вик. команди"
+    L10n.AppLang.HE -> "מריץ פקודה"
+    L10n.AppLang.MS -> "Menjalankan"
+    L10n.AppLang.EN -> "Running cmd"
+}
+
+internal fun resolveStatusBadgeSpec(
+    status: ConversationStatus,
+    hasRunningTasks: Boolean = false,
+    isWorking: Boolean = status.isRunning || hasRunningTasks,
+    actionKind: String? = null
+): StatusBadgeSpec? = when {
+    status.needsAction -> StatusBadgeSpec(
+        kind = StatusBadgeKind.ACTION,
+        label = when (actionKind?.trim()?.lowercase(Locale.US)) {
+            "approval" -> "待审批".loc
+            "question" -> "待回答".loc
+            "proceed" -> "待确认计划".loc
+            else -> "待确认".loc
+        }
+    )
+    status.isError -> StatusBadgeSpec(
+        kind = StatusBadgeKind.ERROR,
+        label = "异常".loc
+    )
+    hasRunningTasks -> StatusBadgeSpec(
+        kind = StatusBadgeKind.RUNNING_COMMAND,
+        label = runningCommandBadgeLabel(),
+        isTerminal = true
+    )
+    status.isRunning || isWorking -> StatusBadgeSpec(
+        kind = StatusBadgeKind.RUNNING,
+        label = "运行中".loc
+    )
+    status.isCancelled -> StatusBadgeSpec(
+        kind = StatusBadgeKind.CANCELLED,
+        label = "已中止".loc
+    )
+    else -> null
+}
 
 /**
  * 原样复刻电脑端 (status-task-running) 终端执行指令动效图标
@@ -121,72 +194,48 @@ private val BadgeCompactTextStyle = TextStyle(
 fun StatusBadge(
     status: ConversationStatus,
     hasRunningTasks: Boolean = false,
+    isWorking: Boolean = status.isRunning || hasRunningTasks,
     actionKind: String? = null,
     modifier: Modifier = Modifier
 ) {
+    val spec = resolveStatusBadgeSpec(
+        status = status,
+        hasRunningTasks = hasRunningTasks,
+        isWorking = isWorking,
+        actionKind = actionKind
+    ) ?: return
+
     val colors = AntigravityTheme.colors
-    val isRunningCommand = hasRunningTasks
-    val config = when {
-        status.needsAction -> BadgeConfig(
+    val config = when (spec.kind) {
+        StatusBadgeKind.ACTION -> BadgeConfig(
             bg = colors.accentBlue.copy(alpha = 0.15f),
             fg = colors.accentBlue,
-            label = when (actionKind?.lowercase()) {
-                "approval" -> "待审批".loc
-                "question" -> "待回答".loc
-                "proceed" -> "待确认计划".loc
-                else -> "待确认".loc
-            }
+            label = spec.label
         )
-        status.isError -> BadgeConfig(
+        StatusBadgeKind.ERROR -> BadgeConfig(
             bg = colors.accentRed.copy(alpha = 0.15f),
             fg = colors.accentRed,
-            label = "异常".loc
+            label = spec.label
         )
-        isRunningCommand -> BadgeConfig(
+        StatusBadgeKind.RUNNING_COMMAND -> BadgeConfig(
             bg = colors.accentGreen.copy(alpha = 0.15f),
             fg = colors.accentGreen,
-            label = when (L10n.currentLang) {
-                L10n.AppLang.ZH -> "运行命令"
-                L10n.AppLang.ZH_HANT -> "執行指令"
-                L10n.AppLang.JA -> "コマンド実行中"
-                L10n.AppLang.TR -> "Komut çalışıyor"
-                L10n.AppLang.VI -> "Đang chạy lệnh"
-                L10n.AppLang.KO -> "명령 실행 중"
-                L10n.AppLang.PT_BR -> "Executando"
-                L10n.AppLang.RU -> "Идёт команда"
-                L10n.AppLang.ES -> "Ejecutando"
-                L10n.AppLang.DE -> "Befehl läuft"
-                L10n.AppLang.FR -> "Cmd en cours"
-                L10n.AppLang.ID -> "Perintah aktif"
-                L10n.AppLang.TH -> "กำลังรันคำสั่ง"
-                L10n.AppLang.IT -> "Cmd attivo"
-                L10n.AppLang.PL -> "Trwa polec."
-                L10n.AppLang.AR -> "تنفيذ أمر"
-                L10n.AppLang.UK -> "Вик. команди"
-                L10n.AppLang.HE -> "מריץ פקודה"
-                L10n.AppLang.MS -> "Menjalankan"
-                L10n.AppLang.EN -> "Running cmd"
-            },
+            label = spec.label,
             isTerminal = true
         )
-        status.isRunning -> BadgeConfig(
+        StatusBadgeKind.RUNNING -> BadgeConfig(
             bg = colors.accentGreen.copy(alpha = 0.15f),
             fg = colors.accentGreen,
-            label = "运行中".loc
+            label = spec.label
         )
-        status.isCancelled -> {
+        StatusBadgeKind.CANCELLED -> {
             val neutral = neutralBadgeColors(colors)
             BadgeConfig(
                 bg = neutral.background,
                 fg = neutral.content,
-                label = "已中止".loc
+                label = spec.label
             )
         }
-        else -> BadgeConfig(
-            bg = colors.surfaceVariant,
-            fg = colors.textMuted,
-            label = status.raw
-        )
     }
 
     com.antigravity.mobile.ui.theme.ProvideCappedFontScale(1.25f) {

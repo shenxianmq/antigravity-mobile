@@ -402,6 +402,7 @@ data class StreamUpdatePayload(
     val deliveryStrategy: String? = null,
     val runningTasks: List<RunningTaskItem>? = null,
     val subagents: List<SubagentItem>? = null,
+    val hasRunningSubagents: Boolean = false,
     /** 非空说明该会话本身是子代理。 */
     val parentConversationId: String? = null,
     val subagentRole: String? = null,

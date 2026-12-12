@@ -4879,7 +4879,12 @@ fun ConversationCard(
                             DraftBadge()
                         }
                         if (conversation.isWorking || conversation.status.needsAction || conversation.status.isError || conversation.status.isCancelled) {
-                            StatusBadge(status = conversation.status, hasRunningTasks = conversation.hasRunningTasks, actionKind = conversation.actionKind)
+                            StatusBadge(
+                                status = conversation.status,
+                                hasRunningTasks = conversation.hasRunningTasks,
+                                isWorking = conversation.isWorking,
+                                actionKind = conversation.actionKind
+                            )
                         } else if (conversation.isUnread) {
                             UnreadDot(modifier = Modifier.size(14.dp))
                         }
@@ -4972,7 +4977,12 @@ fun ConversationCard(
                                 DraftBadge()
                             }
                             if (conversation.isWorking || conversation.status.needsAction || conversation.status.isError || conversation.status.isCancelled) {
-                                StatusBadge(status = conversation.status, hasRunningTasks = conversation.hasRunningTasks, actionKind = conversation.actionKind)
+                                StatusBadge(
+                                    status = conversation.status,
+                                    hasRunningTasks = conversation.hasRunningTasks,
+                                    isWorking = conversation.isWorking,
+                                    actionKind = conversation.actionKind
+                                )
                             } else if (conversation.isUnread) {
                                 UnreadDot()
                             }
@@ -5141,7 +5151,12 @@ fun ConversationCard(
                                 DraftBadge()
                             }
                             if (conversation.isWorking || conversation.status.needsAction || conversation.status.isError || conversation.status.isCancelled) {
-                                StatusBadge(status = conversation.status, hasRunningTasks = conversation.hasRunningTasks, actionKind = conversation.actionKind)
+                                StatusBadge(
+                                    status = conversation.status,
+                                    hasRunningTasks = conversation.hasRunningTasks,
+                                    isWorking = conversation.isWorking,
+                                    actionKind = conversation.actionKind
+                                )
                             } else if (conversation.isUnread) {
                                 UnreadDot()
                             }
