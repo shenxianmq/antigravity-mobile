@@ -726,7 +726,7 @@ func (p *Proxy) handleSendUserCascadeMessage(w http.ResponseWriter, r *http.Requ
 				if prevRecordedModel != "" {
 					targetModel = prevRecordedModel
 				} else if len(configToUse) == 0 {
-					targetModel = "gemini-3.8-flash-high"
+					targetModel = liveModels.defaultSendableModelID("gemini-3.8-flash-high")
 				}
 			} else if isBareOrchestratorAnchor(targetModel) {
 				// Preserve exact synthetic Orchestrator+effort when an older client falls back
@@ -738,10 +738,15 @@ func (p *Proxy) handleSendUserCascadeMessage(w http.ResponseWriter, r *http.Requ
 				}
 			}
 
-			modelEnum := resolveModelEnum(targetModel)
-			canonicalName := canonicalModelName(targetModel)
+			resolvedModel := liveModels.resolveSendableModel(targetModel)
+			logModelDowngrade("SendUserCascadeMessage", cascadeID, resolvedModel)
+			modelEnum := resolvedModel.Enum
+			canonicalName := resolvedModel.CanonicalName
 			if canonicalName == "" {
 				canonicalName = targetModel
+			}
+			if resolvedModel.Downgraded && canonicalName != "" {
+				targetModel = canonicalName
 			}
 
 			if len(configToUse) > 0 {
@@ -752,6 +757,12 @@ func (p *Proxy) handleSendUserCascadeMessage(w http.ResponseWriter, r *http.Requ
 						canonicalName = effectiveCascadeModelName(cfgObj, canonicalName)
 						if verboseRPC {
 							slog.Info(fmt.Sprintf("[Proxy] SendUserCascadeMessage: applied model %s (%s) to cascade %s", targetModel, modelEnum, shortCascadeID(cascadeID)))
+						}
+					} else if patchedCfg, recModel, changed := sanitizeCascadeConfigModelForSend(cfgObj, cascadeID, "SendUserCascadeMessage"); changed {
+						cfgObj = patchedCfg
+						if recModel != "" {
+							canonicalName = recModel
+							targetModel = recModel
 						}
 					}
 					// Strip stale toolConfig permission/runCommand snapshots so Antigravity language_server
@@ -1024,9 +1035,11 @@ func (p *Proxy) handleJetboxWriteState(w http.ResponseWriter, r *http.Request, r
 					preserveOrchEffort = true
 				}
 			}
-			resolvedEnum := resolveModelEnum(model)
+			resolvedStateModel := liveModels.resolveSendableModel(model)
+			logModelDowngrade("JetboxWriteState", cascadeID, resolvedStateModel)
+			resolvedEnum := resolvedStateModel.Enum
 			if !preserveOrchEffort {
-				canonicalName := canonicalModelName(model)
+				canonicalName := resolvedStateModel.CanonicalName
 				if canonicalName == "" {
 					canonicalName = model
 				}
@@ -1048,8 +1061,8 @@ func (p *Proxy) handleJetboxWriteState(w http.ResponseWriter, r *http.Request, r
 				}
 			}
 			// Normalize non-enum model IDs (e.g. synthetic Orchestrator IDs sent by iOS/Android/Web)
-			// to a valid upstream MODEL_* protobuf enum before forwarding JetboxWriteState upstream.
-			if !strings.HasPrefix(model, "MODEL_") && resolvedEnum != "" {
+			// or downgraded unavailable enums to a valid upstream MODEL_* protobuf enum before forwarding.
+			if (!strings.HasPrefix(model, "MODEL_") || resolvedStateModel.Downgraded) && resolvedEnum != "" {
 				var rawState map[string]interface{}
 				if err := json.Unmarshal(bodyBytes, &rawState); err == nil {
 					if appState, ok := rawState["appState"].(map[string]interface{}); ok && appState != nil {

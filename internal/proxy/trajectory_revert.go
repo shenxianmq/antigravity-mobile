@@ -263,18 +263,30 @@ func (p *Proxy) ExecuteRevertContext(ctx context.Context, cascadeID string, mess
 	if len(configBytes) > 0 {
 		_ = json.Unmarshal(configBytes, &cfgObj)
 	}
+	p.ensureLiveModels(ctx)
 	if lastModel, _ := GetCascadeModel(cascadeID); lastModel != "" {
-		if enum := resolveModelEnum(lastModel); enum != "" {
-			cfgObj = applyModelToCascadeConfig(cfgObj, enum, canonicalModelName(lastModel))
+		resolved := liveModels.resolveSendableModel(lastModel)
+		logModelDowngrade("RevertToCascadeStep", cascadeID, resolved)
+		if resolved.Enum != "" {
+			cfgObj = applyModelToCascadeConfig(cfgObj, resolved.Enum, resolved.CanonicalName)
+		}
+	} else if cfgObj != nil {
+		if patchedCfg, _, changed := sanitizeCascadeConfigModelForSend(cfgObj, cascadeID, "RevertToCascadeStep"); changed {
+			cfgObj = patchedCfg
 		}
 	}
 	if !hasValidPlanModel(cfgObj) {
-		defaultModel := "gemini-3.8-flash-high"
-		defaultEnum := resolveModelEnum(defaultModel)
+		defaultModel := liveModels.defaultSendableModelID("gemini-3.8-flash-high")
+		resolvedDef := liveModels.resolveSendableModel(defaultModel)
+		defaultEnum := resolvedDef.Enum
 		if defaultEnum == "" {
 			defaultEnum = "MODEL_PLACEHOLDER_M318"
 		}
-		cfgObj = applyModelToCascadeConfig(cfgObj, defaultEnum, defaultModel)
+		defaultName := resolvedDef.CanonicalName
+		if defaultName == "" {
+			defaultName = defaultModel
+		}
+		cfgObj = applyModelToCascadeConfig(cfgObj, defaultEnum, defaultName)
 	} else {
 		cfgObj = ensureRequestedModelFromPlanModel(cfgObj)
 	}

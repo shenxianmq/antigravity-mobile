@@ -1,0 +1,584 @@
+package proxy
+
+import (
+	"log/slog"
+	"strings"
+)
+
+// resolvedSendModel describes the send-time validated model enum and canonical ID.
+// When liveModels has a real GetAvailableModels snapshot (Live == true) and the requested
+// model is absent or marked unavailable on the current language_server/account, Downgraded
+// is true and Enum/CanonicalName carry the nearest valid live replacement.
+type resolvedSendModel struct {
+	Enum          string
+	CanonicalName string
+	Downgraded    bool
+	Reason        string
+	Requested     string
+}
+
+// defaultSendableModelID returns a valid live default model ID when liveModels is populated,
+// falling back to fallback (e.g. "gemini-3.8-flash-high") during cold start.
+func (r *modelRegistry) defaultSendableModelID(fallback string) string {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if len(r.options) == 0 {
+		return fallback
+	}
+	if id, _ := r.globalLiveRegularDefaultLocked(); id != "" {
+		return id
+	}
+	return fallback
+}
+
+// resolveSendableModel validates a requested model ID/enum against the live GetAvailableModels
+// registry before dispatching an RPC that constructs an upstream executor (SendUserCascadeMessage,
+// StartCascade, /btw, RevertToCascadeStep).
+//
+// Invariants:
+//   - When liveModels is NOT live (cold start / GetAvailableModels failed), returns the exact
+//     existing resolveModelEnum + canonicalModelName result without downgrading.
+//   - Preserves unknown-custom-model passthrough: if requested resolves to no enum at all
+//     (not in liveModels, not in static maps, not MODEL_*, not an Orchestrator ID), Enum stays "".
+//   - Keeps liveModels.byID/byEnum intact so historical conversations still render old model names.
+func (r *modelRegistry) resolveSendableModel(requested string) resolvedSendModel {
+	req := strings.TrimSpace(requested)
+	if req == "" {
+		return resolvedSendModel{}
+	}
+
+	baseEnum := resolveModelEnum(req)
+	baseCanon := canonicalModelName(req)
+	if baseCanon == "" {
+		baseCanon = req
+	}
+
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if len(r.options) == 0 {
+		return resolvedSendModel{
+			Enum:          baseEnum,
+			CanonicalName: baseCanon,
+			Requested:     req,
+		}
+	}
+
+	// 1. Orchestrator requests (synthetic IDs, bare anchors, or live orchestrator rows).
+	if r.isOrchestratorRequestLocked(req) {
+		return r.resolveSendableOrchestratorLocked(req, baseEnum)
+	}
+
+	// 2. Preserve unknown custom model ID passthrough when nothing recognized it.
+	if baseEnum == "" {
+		return resolvedSendModel{
+			Enum:          "",
+			CanonicalName: baseCanon,
+			Requested:     req,
+		}
+	}
+
+	// 3. Regular model validation against live GetAvailableModels.
+	normEnum := normalizeLegacyEnum(baseEnum)
+	if sendable, reason := r.checkSendableEnumLocked(normEnum, req); sendable {
+		return resolvedSendModel{
+			Enum:          normEnum,
+			CanonicalName: baseCanon,
+			Requested:     req,
+		}
+	} else {
+		if fbID, fbEnum := r.fallbackRegularModelLocked(baseCanon, normEnum, ""); fbEnum != "" {
+			return resolvedSendModel{
+				Enum:          normalizeLegacyEnum(fbEnum),
+				CanonicalName: fbID,
+				Downgraded:    true,
+				Reason:        reason,
+				Requested:     req,
+			}
+		}
+		return resolvedSendModel{
+			Enum:          normEnum,
+			CanonicalName: baseCanon,
+			Requested:     req,
+		}
+	}
+}
+
+func (r *modelRegistry) isOrchestratorRequestLocked(req string) bool {
+	lower := strings.ToLower(req)
+	if _, ok := r.orchSpecs[lower]; ok {
+		return true
+	}
+	if isBareOrchestratorAnchor(req) {
+		return true
+	}
+	if _, _, ok := parseSyntheticOrchestratorSlug(lower); ok {
+		return true
+	}
+	if opt, ok := r.byID[lower]; ok && opt.Provider == "orchestrator" {
+		return true
+	}
+	if opt, ok := r.byEnum[req]; ok && opt.Provider == "orchestrator" {
+		return true
+	}
+	return false
+}
+
+// parseSyntheticOrchestratorSlug parses "gemini-pro-orchestrator-<family>-<effort>"
+// into (family, normalizedEffort). Returns ok=false for non-matching strings.
+func parseSyntheticOrchestratorSlug(lowerID string) (family, effort string, ok bool) {
+	const prefix = "gemini-pro-orchestrator-"
+	if !strings.HasPrefix(lowerID, prefix) {
+		return "", "", false
+	}
+	rest := strings.TrimPrefix(lowerID, prefix)
+	basePart, eff := splitModelBaseAndEffort(rest)
+	if basePart == "" || eff == "" {
+		return "", "", false
+	}
+	if eff == "extra-high" {
+		eff = "xhigh"
+	}
+	return basePart, eff, true
+}
+
+func (r *modelRegistry) resolveSendableOrchestratorLocked(req, baseEnum string) resolvedSendModel {
+	lower := strings.ToLower(req)
+
+	// Exact hit in live orchSpecs with both planner and executor verified sendable.
+	if spec, ok := r.orchSpecs[lower]; ok {
+		if r.isSendableEnumLocked(spec.PlannerEnum) && r.isSendableEnumLocked(spec.ExecutionEnum) {
+			return resolvedSendModel{
+				Enum:          normalizeLegacyEnum(spec.PlannerEnum),
+				CanonicalName: spec.ID,
+				Requested:     req,
+			}
+		}
+	}
+
+	// Bare anchor expanded onto live orchSpecs (normal behavior, not a downgrade).
+	if fam := bareOrchestratorAnchorFamily(req); fam != "" && len(r.orchSpecs) > 0 {
+		if spec, ok := r.bestLiveOrchSpecLocked(fam, ""); ok {
+			return resolvedSendModel{
+				Enum:          normalizeLegacyEnum(spec.PlannerEnum),
+				CanonicalName: spec.ID,
+				Requested:     req,
+			}
+		}
+	}
+
+	// Native (non-expanded) orchestrator option present directly in live r.options.
+	if len(r.orchSpecs) == 0 {
+		for _, opt := range r.options {
+			if opt.Provider != "orchestrator" || opt.Enum == "" {
+				continue
+			}
+			if strings.EqualFold(opt.ID, req) || (baseEnum != "" && opt.Enum == baseEnum) {
+				// Avoid returning a bare anchor that applyModelToCascadeConfig would statically
+				// expand to an unavailable planner/executor pair on this LS.
+				if !isBareOrchestratorAnchor(opt.ID) && !isBareOrchestratorAnchor(opt.Enum) {
+					return resolvedSendModel{
+						Enum:          normalizeLegacyEnum(opt.Enum),
+						CanonicalName: opt.ID,
+						Requested:     req,
+					}
+				}
+			}
+		}
+	}
+
+	// Downgrade path: try nearest live Orchestrator spec first.
+	family, effort, isSynth := parseSyntheticOrchestratorSlug(lower)
+	if !isSynth {
+		family = bareOrchestratorAnchorFamily(req)
+	}
+	if len(r.orchSpecs) > 0 {
+		if spec, ok := r.bestLiveOrchSpecLocked(family, effort); ok {
+			return resolvedSendModel{
+				Enum:          normalizeLegacyEnum(spec.PlannerEnum),
+				CanonicalName: spec.ID,
+				Downgraded:    true,
+				Reason:        "orchestrator_unavailable",
+				Requested:     req,
+			}
+		}
+		if spec, ok := r.bestLiveOrchSpecLocked("", ""); ok {
+			return resolvedSendModel{
+				Enum:          normalizeLegacyEnum(spec.PlannerEnum),
+				CanonicalName: spec.ID,
+				Downgraded:    true,
+				Reason:        "orchestrator_unavailable",
+				Requested:     req,
+			}
+		}
+	}
+
+	// Account has no live Orchestrator access: fall back to the same underlying model family.
+	hintID, hintProvider := orchestratorFamilyToRegularHint(family, effort)
+	if fbID, fbEnum := r.fallbackRegularModelLocked(hintID, "", hintProvider); fbEnum != "" {
+		return resolvedSendModel{
+			Enum:          normalizeLegacyEnum(fbEnum),
+			CanonicalName: fbID,
+			Downgraded:    true,
+			Reason:        "orchestrator_unavailable",
+			Requested:     req,
+		}
+	}
+
+	return resolvedSendModel{
+		Enum:          normalizeLegacyEnum(baseEnum),
+		CanonicalName: req,
+		Requested:     req,
+	}
+}
+
+func orchestratorFamilyToRegularHint(family, effort string) (hintID, provider string) {
+	eff := effort
+	if eff == "" {
+		eff = "high"
+	}
+	switch strings.ToLower(strings.TrimSpace(family)) {
+	case "neon", "carbon", "argon", "hydrogen":
+		return "gemini-4-" + strings.ToLower(family) + "-" + eff, "gemini"
+	case "opus-5-5", "sonnet-5-5":
+		return "claude-" + strings.ToLower(family) + "-" + eff, "claude"
+	default:
+		return "", "gemini"
+	}
+}
+
+func effortFallbackOrder(requested string) []string {
+	switch strings.ToLower(strings.TrimSpace(requested)) {
+	case "xhigh", "extra-high", "extra":
+		return []string{"high", "medium", "low"}
+	case "high":
+		return []string{"medium", "xhigh", "low"}
+	case "medium", "med":
+		return []string{"high", "low", "xhigh"}
+	case "low":
+		return []string{"medium", "high", "xhigh"}
+	default:
+		return []string{"high", "medium", "xhigh", "low"}
+	}
+}
+
+func normalizeEffortToken(eff string) string {
+	switch strings.ToLower(strings.TrimSpace(eff)) {
+	case "extra-high", "extra":
+		return "xhigh"
+	case "med":
+		return "medium"
+	default:
+		return strings.ToLower(strings.TrimSpace(eff))
+	}
+}
+
+func (r *modelRegistry) bestLiveOrchSpecLocked(family, requestedEffort string) (orchestratorSpec, bool) {
+	if len(r.orchSpecs) == 0 {
+		return orchestratorSpec{}, false
+	}
+	if fam := strings.ToLower(strings.TrimSpace(family)); fam != "" {
+		for _, eff := range effortFallbackOrder(requestedEffort) {
+			if spec, ok := r.orchSpecs["gemini-pro-orchestrator-"+fam+"-"+eff]; ok {
+				if r.isSendableEnumLocked(spec.PlannerEnum) && r.isSendableEnumLocked(spec.ExecutionEnum) {
+					return spec, true
+				}
+			}
+		}
+		return orchestratorSpec{}, false
+	}
+	for _, want := range preferredDefaults["orchestrator"] {
+		if spec, ok := r.orchSpecs[strings.ToLower(want)]; ok {
+			if r.isSendableEnumLocked(spec.PlannerEnum) && r.isSendableEnumLocked(spec.ExecutionEnum) {
+				return spec, true
+			}
+		}
+	}
+	for _, opt := range r.options {
+		if opt.Provider != "orchestrator" {
+			continue
+		}
+		if spec, ok := r.orchSpecs[strings.ToLower(opt.ID)]; ok {
+			if r.isSendableEnumLocked(spec.PlannerEnum) && r.isSendableEnumLocked(spec.ExecutionEnum) {
+				return spec, true
+			}
+		}
+	}
+	return orchestratorSpec{}, false
+}
+
+func (r *modelRegistry) isSendableEnumLocked(enum string) bool {
+	ok, _ := r.checkSendableEnumLocked(enum, "")
+	return ok
+}
+
+func (r *modelRegistry) checkSendableEnumLocked(enum, reqID string) (bool, string) {
+	norm := normalizeLegacyEnum(strings.TrimSpace(enum))
+	if norm == "" {
+		return false, "empty_enum"
+	}
+	if reqID != "" && !strings.HasPrefix(reqID, "MODEL_") {
+		if r.unavailableIDs[strings.ToLower(strings.TrimSpace(reqID))] {
+			return false, "marked_unavailable"
+		}
+	}
+	if opt, ok := r.byEnum[norm]; ok && strings.TrimSpace(opt.Enum) != "" {
+		if r.unavailableIDs[strings.ToLower(strings.TrimSpace(opt.ID))] || isUnavailableModelTag(opt.Tag) {
+			return false, "marked_unavailable"
+		}
+		return true, ""
+	}
+	for _, opt := range r.options {
+		if opt.Enum == norm && !r.unavailableIDs[strings.ToLower(strings.TrimSpace(opt.ID))] {
+			return true, ""
+		}
+	}
+	return false, "not_in_live_models"
+}
+
+func (r *modelRegistry) fallbackRegularModelLocked(hintID, hintEnum, hintProvider string) (id, enum string) {
+	canon := strings.TrimSpace(hintID)
+	if canon == "" && hintEnum != "" {
+		if c, ok := enumToCanonicalMap[hintEnum]; ok {
+			canon = c
+		}
+	}
+
+	// 0. Exact hintID match among live selectable regular options (used when downgrading
+	// from Orchestrator-X-high to regular X-high so we keep the exact requested effort).
+	if canon != "" {
+		for _, opt := range r.options {
+			if opt.Provider == "orchestrator" || opt.Enum == "" || r.unavailableIDs[strings.ToLower(opt.ID)] {
+				continue
+			}
+			if strings.EqualFold(opt.ID, canon) {
+				return opt.ID, opt.Enum
+			}
+		}
+	}
+
+	// 1. Same model family (nearest effort tier among live selectable options).
+	if base, eff := splitModelBaseAndEffort(canon); base != "" {
+		for _, wantEff := range effortFallbackOrder(eff) {
+			for _, opt := range r.options {
+				if opt.Provider == "orchestrator" || opt.Enum == "" || r.unavailableIDs[strings.ToLower(opt.ID)] {
+					continue
+				}
+				oBase, oEff := splitModelBaseAndEffort(opt.ID)
+				if oBase == base && normalizeEffortToken(oEff) == wantEff {
+					return opt.ID, opt.Enum
+				}
+			}
+		}
+		// Any remaining selectable option in the same family.
+		for _, opt := range r.options {
+			if opt.Provider == "orchestrator" || opt.Enum == "" || r.unavailableIDs[strings.ToLower(opt.ID)] {
+				continue
+			}
+			if oBase, _ := splitModelBaseAndEffort(opt.ID); oBase == base {
+				return opt.ID, opt.Enum
+			}
+		}
+	}
+
+	// 2. Same provider live default (Gemini stays Gemini, Claude stays Claude).
+	prov := strings.ToLower(strings.TrimSpace(hintProvider))
+	if prov == "" {
+		prov = inferProviderHint(canon, hintEnum)
+	}
+	if prov != "" && prov != "orchestrator" && prov != "other" {
+		if opt, ok := r.defaultRegularOptionForProviderLocked(prov); ok {
+			return opt.ID, opt.Enum
+		}
+	}
+
+	// 3. Global live default.
+	return r.globalLiveRegularDefaultLocked()
+}
+
+func inferProviderHint(canonID, enum string) string {
+	if isClaudeModelOrEnum(canonID) || isClaudeModelOrEnum(enum) {
+		return "claude"
+	}
+	lower := strings.ToLower(canonID)
+	if strings.Contains(lower, "gemini") {
+		return "gemini"
+	}
+	for _, opt := range fallbackModels {
+		if (canonID != "" && strings.EqualFold(opt.ID, canonID)) || (enum != "" && opt.Enum == enum) {
+			if opt.Provider != "orchestrator" {
+				return opt.Provider
+			}
+		}
+	}
+	return "gemini"
+}
+
+func (r *modelRegistry) defaultRegularOptionForProviderLocked(provider string) (ModelOption, bool) {
+	if r.officialDef != "" {
+		for _, opt := range r.options {
+			if opt.ID == r.officialDef && opt.Provider == provider && opt.Provider != "orchestrator" && opt.Enum != "" && !r.unavailableIDs[strings.ToLower(opt.ID)] {
+				return opt, true
+			}
+		}
+	}
+	for _, want := range preferredDefaults[provider] {
+		for _, opt := range r.options {
+			if opt.Provider == provider && opt.ID == want && opt.Enum != "" && !r.unavailableIDs[strings.ToLower(opt.ID)] {
+				return opt, true
+			}
+		}
+	}
+	for _, opt := range r.options {
+		if opt.Provider == provider && opt.Enum != "" && !r.unavailableIDs[strings.ToLower(opt.ID)] {
+			return opt, true
+		}
+	}
+	return ModelOption{}, false
+}
+
+func (r *modelRegistry) globalLiveRegularDefaultLocked() (id, enum string) {
+	if r.officialDef != "" {
+		for _, opt := range r.options {
+			if opt.ID == r.officialDef && opt.Provider != "orchestrator" && opt.Enum != "" && !r.unavailableIDs[strings.ToLower(opt.ID)] {
+				return opt.ID, opt.Enum
+			}
+		}
+	}
+	for _, prov := range []string{"gemini", "claude"} {
+		if opt, ok := r.defaultRegularOptionForProviderLocked(prov); ok {
+			return opt.ID, opt.Enum
+		}
+	}
+	for _, opt := range r.options {
+		if opt.Provider != "orchestrator" && opt.Enum != "" && !r.unavailableIDs[strings.ToLower(opt.ID)] {
+			return opt.ID, opt.Enum
+		}
+	}
+	for _, opt := range r.options {
+		if opt.Enum != "" && !r.unavailableIDs[strings.ToLower(opt.ID)] {
+			return opt.ID, opt.Enum
+		}
+		if spec, ok := r.orchSpecs[strings.ToLower(opt.ID)]; ok && spec.PlannerEnum != "" {
+			return spec.ID, spec.PlannerEnum
+		}
+	}
+	return "", ""
+}
+
+// sanitizeCascadeConfigModelForSend inspects an existing cascadeConfig (for example loaded
+// from a previous turn or queued before an account switch) and downgrades any unavailable
+// planner/executor model enum against liveModels. No-op when liveModels is not live or all
+// enums in cfgObj are already valid.
+func sanitizeCascadeConfigModelForSend(cfgObj interface{}, cascadeID, source string) (patchedCfg interface{}, recordedModel string, changed bool) {
+	cfgMap, ok := cfgObj.(map[string]interface{})
+	if !ok || cfgMap == nil {
+		return cfgObj, "", false
+	}
+	pCfg, ok := cfgMap["plannerConfig"].(map[string]interface{})
+	if !ok || pCfg == nil {
+		return cfgObj, "", false
+	}
+
+	planModel, _ := pCfg["planModel"].(string)
+	planModel = strings.TrimSpace(planModel)
+	reqModel := ""
+	if rm, ok := pCfg["requestedModel"].(map[string]interface{}); ok && rm != nil {
+		reqModel, _ = rm["model"].(string)
+		reqModel = strings.TrimSpace(reqModel)
+	}
+	modelName, _ := pCfg["modelName"].(string)
+	modelName = strings.TrimSpace(modelName)
+
+	execModel := ""
+	if pec, ok := pCfg["planExecuteConfig"].(map[string]interface{}); ok && pec != nil {
+		execModel, _ = pec["executionModel"].(string)
+		execModel = strings.TrimSpace(execModel)
+		if strings.EqualFold(execModel, "MODEL_UNSPECIFIED") {
+			execModel = ""
+		}
+	}
+
+	primaryEnum := planModel
+	if primaryEnum == "" {
+		primaryEnum = reqModel
+	}
+	if primaryEnum == "" && execModel == "" {
+		return cfgObj, "", false
+	}
+
+	liveModels.mu.RLock()
+	if len(liveModels.options) == 0 {
+		liveModels.mu.RUnlock()
+		return cfgObj, "", false
+	}
+	planOK := primaryEnum == ""
+	reason := ""
+	if primaryEnum != "" {
+		planOK, reason = liveModels.checkSendableEnumLocked(primaryEnum, modelName)
+	}
+	execOK := execModel == ""
+	if execModel != "" {
+		var execReason string
+		execOK, execReason = liveModels.checkSendableEnumLocked(execModel, "")
+		if !execOK && reason == "" {
+			reason = "config_executor_" + execReason
+		}
+	}
+	liveModels.mu.RUnlock()
+
+	if planOK && execOK {
+		return cfgObj, "", false
+	}
+	if reason == "" {
+		reason = "config_model_unavailable"
+	}
+
+	hint := ""
+	if execModel != "" {
+		hint = extractOrchestratorIDFromConfig(cfgObj)
+	}
+	if hint == "" {
+		hint = modelName
+	}
+	if hint == "" {
+		hint = primaryEnum
+	}
+
+	res := liveModels.resolveSendableModel(hint)
+	if res.Enum == "" {
+		fallbackID := liveModels.defaultSendableModelID("")
+		if fallbackID != "" {
+			res = liveModels.resolveSendableModel(fallbackID)
+		}
+	}
+	if res.Enum == "" {
+		return cfgObj, "", false
+	}
+
+	patchedCfg = applyModelToCascadeConfig(cfgObj, res.Enum, res.CanonicalName)
+	recordedModel = effectiveCascadeModelName(patchedCfg, res.CanonicalName)
+	slog.Warn("[Models] sanitized unavailable model in cascadeConfig before send",
+		"source", source,
+		"cascadeId", shortCascadeID(cascadeID),
+		"originalPlanEnum", primaryEnum,
+		"originalExecEnum", execModel,
+		"resolvedModel", recordedModel,
+		"resolvedEnum", res.Enum,
+		"reason", reason,
+	)
+	return patchedCfg, recordedModel, true
+}
+
+func logModelDowngrade(source, cascadeID string, res resolvedSendModel) {
+	if !res.Downgraded {
+		return
+	}
+	slog.Warn("[Models] unavailable model downgraded before send",
+		"source", source,
+		"cascadeId", shortCascadeID(cascadeID),
+		"requested", res.Requested,
+		"resolvedModel", res.CanonicalName,
+		"resolvedEnum", res.Enum,
+		"reason", res.Reason,
+	)
+}

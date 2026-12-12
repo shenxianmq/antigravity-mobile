@@ -976,10 +976,12 @@ func (p *Proxy) handleBtwStart(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if targetModel == "" {
-		targetModel = "gemini-3.8-flash-high"
+		targetModel = liveModels.defaultSendableModelID("gemini-3.8-flash-high")
 	}
-	if modelEnum := resolveModelEnum(targetModel); modelEnum != "" {
-		canonicalName := canonicalModelName(targetModel)
+	resolvedStart := liveModels.resolveSendableModel(targetModel)
+	logModelDowngrade("BtwStart", sideID, resolvedStart)
+	if modelEnum := resolvedStart.Enum; modelEnum != "" {
+		canonicalName := resolvedStart.CanonicalName
 		if canonicalName == "" {
 			canonicalName = targetModel
 		}
@@ -987,6 +989,13 @@ func (p *Proxy) handleBtwStart(w http.ResponseWriter, r *http.Request) {
 		recordedName := effectiveCascadeModelName(cfgObj, canonicalName)
 		if cfgBytes, err := json.Marshal(cfgObj); err == nil {
 			SetCascadeModel(sideID, recordedName, cfgBytes)
+		}
+	} else if patchedCfg, recModel, changed := sanitizeCascadeConfigModelForSend(cfgObj, sideID, "BtwStart"); changed {
+		cfgObj = patchedCfg
+		if recModel != "" {
+			if cfgBytes, err := json.Marshal(cfgObj); err == nil {
+				SetCascadeModel(sideID, recModel, cfgBytes)
+			}
 		}
 	}
 	if cfgObj != nil {
@@ -1238,10 +1247,12 @@ func (p *Proxy) handleBtwReply(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if targetModel == "" {
-		targetModel = "gemini-3.8-flash-high"
+		targetModel = liveModels.defaultSendableModelID("gemini-3.8-flash-high")
 	}
-	if modelEnum := resolveModelEnum(targetModel); modelEnum != "" {
-		canonicalName := canonicalModelName(targetModel)
+	resolvedReply := liveModels.resolveSendableModel(targetModel)
+	logModelDowngrade("BtwReply", sideID, resolvedReply)
+	if modelEnum := resolvedReply.Enum; modelEnum != "" {
+		canonicalName := resolvedReply.CanonicalName
 		if canonicalName == "" {
 			canonicalName = targetModel
 		}
@@ -1249,6 +1260,13 @@ func (p *Proxy) handleBtwReply(w http.ResponseWriter, r *http.Request) {
 		recordedName := effectiveCascadeModelName(cfgObj, canonicalName)
 		if cfgBytes, err := json.Marshal(cfgObj); err == nil {
 			SetCascadeModel(sideID, recordedName, cfgBytes)
+		}
+	} else if patchedCfg, recModel, changed := sanitizeCascadeConfigModelForSend(cfgObj, sideID, "BtwReply"); changed {
+		cfgObj = patchedCfg
+		if recModel != "" {
+			if cfgBytes, err := json.Marshal(cfgObj); err == nil {
+				SetCascadeModel(sideID, recModel, cfgBytes)
+			}
 		}
 	}
 	if cfgObj != nil {

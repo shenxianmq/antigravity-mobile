@@ -27,10 +27,12 @@ func resetLiveModels(t *testing.T) {
 	liveModels.mu.Lock()
 	savedOptions, savedByID, savedByEnum := liveModels.options, liveModels.byID, liveModels.byEnum
 	savedOfficialDef := liveModels.officialDef
+	savedInternalByID, savedUnavailableIDs := liveModels.internalByID, liveModels.unavailableIDs
 	savedOrchSpecs, savedOrchByEnum := liveModels.orchSpecs, liveModels.orchByPlannerEnum
 	savedFetched, savedAttempt := liveModels.fetchedAt, liveModels.lastAttempt
 	liveModels.options, liveModels.byID, liveModels.byEnum = nil, nil, nil
 	liveModels.officialDef = ""
+	liveModels.internalByID, liveModels.unavailableIDs = nil, nil
 	liveModels.orchSpecs, liveModels.orchByPlannerEnum = nil, nil
 	liveModels.fetchedAt, liveModels.lastAttempt = zeroTime(), zeroTime()
 	liveModels.generation++
@@ -40,6 +42,7 @@ func resetLiveModels(t *testing.T) {
 		liveModels.mu.Lock()
 		liveModels.options, liveModels.byID, liveModels.byEnum = savedOptions, savedByID, savedByEnum
 		liveModels.officialDef = savedOfficialDef
+		liveModels.internalByID, liveModels.unavailableIDs = savedInternalByID, savedUnavailableIDs
 		liveModels.orchSpecs, liveModels.orchByPlannerEnum = savedOrchSpecs, savedOrchByEnum
 		liveModels.fetchedAt, liveModels.lastAttempt = savedFetched, savedAttempt
 		liveModels.generation++
