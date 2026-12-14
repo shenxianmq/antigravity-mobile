@@ -119,23 +119,6 @@ struct AIAssistSettingsView: View {
                     }
                 }
                 NavigationLink {
-                    AIAssistEngineSettingsView(target: .nextPrompt)
-                } label: {
-                    HStack(spacing: 8) {
-                        Text(String(localized: "提示词建议通道"))
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.84)
-                            .layoutPriority(1)
-                        Spacer(minLength: 8)
-                        Text(manager.nextPromptEngineSummaryLabel)
-                            .font(.subheadline)
-                            .foregroundColor((!manager.prefs.nextPromptFollowsTranslation && manager.nextPromptUsingCustomEngine) ? .indigo : .secondary)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.84)
-                    }
-                }
-
-                NavigationLink {
                     SmartRouteSettingsView()
                 } label: {
                     HStack(spacing: 8) {
@@ -152,38 +135,12 @@ struct AIAssistSettingsView: View {
                     }
                 }
             }
-
-            // MARK: - 5. 翻译日志与触发模块诊断
-            Section {
-                Button {
-                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    showTranslationLogsSheet = true
-                } label: {
-                    HStack {
-                        Label(String(localized: "翻译日志与触发模块诊断"), systemImage: "doc.text.magnifyingglass")
-                            .foregroundColor(.primary)
-                        Spacer()
-                        if manager.translationLogsTotal > 0 {
-                            Text("\(manager.translationLogsTotal)")
-                                .font(.caption.monospacedDigit())
-                                .foregroundColor(.secondary)
-                        }
-                        Image(systemName: "chevron.right")
-                            .font(.caption.weight(.semibold))
-                            .foregroundColor(.secondary.opacity(0.6))
-                    }
-                }
-                .disabled(settings.isDemoMode)
-            } footer: {
-                Text(String(localized: "查看每次翻译的来源端、触发模块、模型通道、耗时、缓存命中与原文译文样本（不含 API Key）。"))
-            }
         }
         .navigationTitle("智能辅助")
         .navigationBarTitleDisplayMode(.inline)
         .task {
             await manager.fetchStatus()
             await manager.fetchSmartRoutePrefs()
-            await manager.fetchTranslationLogs(limit: 40)
         }
     }
 
