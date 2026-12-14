@@ -2,15 +2,18 @@ package proxy
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"math"
 	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -25,6 +28,8 @@ const (
 	smartRouteMaxRichDocBytes       = 8192
 	smartRouteMaxRichDocRunes       = 240
 	smartRouteMaxManifestBytes      = 4096
+	smartRouteRichProbeTimeout      = 500 * time.Millisecond // per-workspace rich profile budget
+	smartRouteRichProbeConcurrency  = 4
 	smartRouteMaxConvCtxCache       = 512
 	smartRouteConvCtxHeadBytes      = 16 * 1024
 	smartRouteConvCtxTailBytes      = 48 * 1024
@@ -326,6 +331,100 @@ func cleanMarkdownSnippetRichForSmartRoute(raw string, maxLines int, maxRunes in
 	}
 	joined := reSmartRouteSpace.ReplaceAllString(strings.Join(kept, " · "), " ")
 	return truncateSmartRouteRunes(redactSensitiveForAI(joined), maxRunes)
+}
+
+type smartRouteRichProfile struct {
+	docSummary, stackHint, dirHint string
+	aliases                        []string
+}
+
+// smartRouteRichProbe is one in-flight rich profile read, shared by every waiter on the same directory.
+type smartRouteRichProbe struct {
+	done chan struct{}
+	res  smartRouteRichProfile
+}
+
+// readWorkspaceRichProfiles reads rich profiles for dirs with bounded concurrency and a short
+// per-directory timeout. A directory that times out (TCC-protected ~/Downloads, stale mounts that
+// block in the kernel) or a cancelled ctx yields an empty profile for that entry only. Reads of the
+// same directory are de-duplicated while in flight, so a hung path holds at most one goroutine.
+func (p *Proxy) readWorkspaceRichProfiles(ctx context.Context, dirs []string) []smartRouteRichProfile {
+	if len(dirs) == 0 {
+		return nil
+	}
+	out := make([]smartRouteRichProfile, len(dirs))
+	p.smartRoute.mu.RLock()
+	timeout := p.smartRoute.richTimeout
+	p.smartRoute.mu.RUnlock()
+	if timeout <= 0 {
+		timeout = smartRouteRichProbeTimeout
+	}
+
+	sem := make(chan struct{}, smartRouteRichProbeConcurrency)
+	var wg sync.WaitGroup
+	for i, dir := range dirs {
+		wg.Add(1)
+		go func(i int, dir string) {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-ctx.Done():
+				return
+			}
+			probe := p.startRichProfileProbe(dir)
+			timer := time.NewTimer(timeout)
+			defer timer.Stop()
+			select {
+			case <-probe.done:
+				out[i] = probe.res
+				out[i].aliases = append([]string(nil), probe.res.aliases...)
+			case <-timer.C:
+				hint := safeTailPathHint(dir)
+				if hint == "" {
+					hint = filepath.Base(dir)
+				}
+				slog.Warn(fmt.Sprintf("[SmartRoute] rich profile probe exceeded %v, skipping: %s", timeout, hint))
+			case <-ctx.Done():
+			}
+		}(i, dir)
+	}
+	wg.Wait()
+	return out
+}
+
+func (p *Proxy) startRichProfileProbe(dir string) *smartRouteRichProbe {
+	key := filepath.Clean(strings.TrimSpace(dir))
+	p.smartRoute.mu.Lock()
+	if probe, ok := p.smartRoute.richInflight[key]; ok {
+		p.smartRoute.mu.Unlock()
+		return probe
+	}
+	if p.smartRoute.richInflight == nil {
+		p.smartRoute.richInflight = make(map[string]*smartRouteRichProbe)
+	}
+	probe := &smartRouteRichProbe{done: make(chan struct{})}
+	p.smartRoute.richInflight[key] = probe
+	read := p.smartRoute.richProfileHook
+	p.smartRoute.mu.Unlock()
+	if read == nil {
+		read = p.readSafeWorkspaceRichProfile
+	}
+
+	// The deferred cleanup runs before safeGo's recover, so a panicking read still
+	// releases waiters and lets the next request re-probe this path.
+	safeGo("smartRoute.richProfileProbe", func() {
+		defer func() {
+			p.smartRoute.mu.Lock()
+			delete(p.smartRoute.richInflight, key)
+			p.smartRoute.mu.Unlock()
+			close(probe.done)
+		}()
+		var res smartRouteRichProfile
+		res.docSummary, res.stackHint, res.dirHint, res.aliases = read(key)
+		probe.res = res
+	})
+	return probe
 }
 
 // readSafeWorkspaceRichProfile extracts non-secret workspace identity signals:

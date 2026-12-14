@@ -1339,3 +1339,209 @@ func TestSmartRoute_HistoryDebugTraceAndDetailEndpoint(t *testing.T) {
 		t.Fatalf("outcome patch clobbered debugTrace or failed to save chosenCascadeId: %+v", full)
 	}
 }
+
+// blockingRichProfileHook makes slowDir block (like a TCC-protected or stale-mount directory)
+// until release is closed; other directories use the real safe reader.
+func blockingRichProfileHook(p *Proxy, slowDir string, slowCalls *int32, release <-chan struct{}) func(string) (string, string, string, []string) {
+	return func(dir string) (string, string, string, []string) {
+		if dir == filepath.Clean(slowDir) {
+			atomic.AddInt32(slowCalls, 1)
+			<-release
+			return "slow doc", "", "", nil
+		}
+		return p.readSafeWorkspaceRichProfile(dir)
+	}
+}
+
+func TestSmartRoute_SlowWorkspaceRichProfileTimeoutAndInflightDedup(t *testing.T) {
+	now := time.Date(2026, 12, 7, 15, 0, 0, 0, time.UTC)
+	p, _, goDir, _ := setupSmartRouteTestProxy(t, now)
+	slowDir := filepath.Join(t.TempDir(), "Downloads")
+	if err := os.MkdirAll(slowDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	baseProjects := p.smartRoute.projectsHook
+	p.smartRoute.projectsHook = func() ([]ProjectItem, error) {
+		items, err := baseProjects()
+		return append(items, ProjectItem{ID: "proj-slow", Name: "Downloads", URI: filePathToURI(slowDir), Path: slowDir, IsWorkspace: true}), err
+	}
+
+	var slowCalls int32
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	p.smartRoute.richTimeout = 80 * time.Millisecond
+	p.smartRoute.richProfileHook = blockingRichProfileHook(p, slowDir, &slowCalls, release)
+
+	for round := 0; round < 3; round++ {
+		p.invalidateSmartRouteCache()
+		start := time.Now()
+		snap := p.buildSmartRouteIndex(context.Background(), "zh")
+		if el := time.Since(start); el > 1500*time.Millisecond {
+			t.Fatalf("round %d: buildSmartRouteIndex blocked on slow workspace for %v", round, el)
+		}
+		var slowWS, iosWS *smartRouteWorkspaceProfile
+		for i := range snap.Workspaces {
+			switch snap.Workspaces[i].ProjectID {
+			case "proj-slow":
+				slowWS = &snap.Workspaces[i]
+			case "proj-ios":
+				iosWS = &snap.Workspaces[i]
+			}
+		}
+		if slowWS == nil || slowWS.DocSummary != "" || slowWS.DirBase != "Downloads" || slowWS.PathHint == "" {
+			t.Fatalf("round %d: slow workspace should keep basic hints only, got %+v", round, slowWS)
+		}
+		if iosWS == nil || !strings.Contains(iosWS.DocSummary, "SwiftUI") {
+			t.Fatalf("round %d: healthy workspace lost rich profile: %+v", round, iosWS)
+		}
+		if strings.Contains(iosWS.DocSummary, "SUPER_SECRET_ENV_VALUE") || strings.Contains(iosWS.DocSummary, "OUTSIDE_SYMLINK_SECRET") {
+			t.Fatalf("round %d: secret leaked into rich profile: %q", round, iosWS.DocSummary)
+		}
+	}
+	if n := atomic.LoadInt32(&slowCalls); n != 1 {
+		t.Fatalf("expected one in-flight probe for the hung path across requests, got %d", n)
+	}
+
+	// Full request still routes to a healthy workspace well within the client timeout.
+	p.invalidateSmartRouteCache()
+	p.lsModelResponseHook = func(ctx context.Context, prompt, modelEnum string) (string, error) {
+		return fmt.Sprintf(`{"candidates":[{"action":"create_in_workspace","projectId":"proj-go","workspaceUri":%q,"confidence":0.93,"reason":"网关"}]}`, filePathToURI(goDir)), nil
+	}
+	start := time.Now()
+	rec := httptest.NewRecorder()
+	p.HandleSmartRoute(rec, httptest.NewRequest(http.MethodPost, "/gateway/smart-route", strings.NewReader(`{"prompt":"修复网关 WebSocket 重连","lang":"zh"}`)))
+	if el := time.Since(start); el > 1500*time.Millisecond {
+		t.Fatalf("HandleSmartRoute blocked on slow workspace for %v", el)
+	}
+	var resp SmartRouteResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil || rec.Code != http.StatusOK {
+		t.Fatalf("status=%d err=%v body=%s", rec.Code, err, rec.Body.String())
+	}
+	if len(resp.Candidates) == 0 || resp.Candidates[0].ProjectID != "proj-go" {
+		t.Fatalf("expected proj-go routed despite slow workspace, got %+v", resp.Candidates)
+	}
+	if n := atomic.LoadInt32(&slowCalls); n != 1 {
+		t.Fatalf("expected in-flight dedup to hold for HandleSmartRoute too, got %d probes", n)
+	}
+
+	// Once the hung directory unblocks, the in-flight entry is cleared so later requests can re-probe.
+	p.smartRoute.mu.Lock()
+	probe := p.smartRoute.richInflight[filepath.Clean(slowDir)]
+	p.smartRoute.mu.Unlock()
+	if probe == nil {
+		t.Fatal("expected slow probe to still be in flight")
+	}
+	release <- struct{}{} // unblock the single hung probe
+	<-probe.done
+	p.smartRoute.mu.RLock()
+	_, still := p.smartRoute.richInflight[filepath.Clean(slowDir)]
+	p.smartRoute.mu.RUnlock()
+	if still {
+		t.Fatal("in-flight entry not cleared after probe completed")
+	}
+}
+
+func TestSmartRoute_ClientCancelAbortsWithoutHistory(t *testing.T) {
+	now := time.Date(2026, 12, 7, 15, 0, 0, 0, time.UTC)
+	body := `{"prompt":"修复 iOS 客户端下拉刷新动画卡顿","lang":"zh"}`
+
+	t.Run("cancel during index build", func(t *testing.T) {
+		p, iosDir, _, _ := setupSmartRouteTestProxy(t, now)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		release := make(chan struct{})
+		defer close(release)
+		p.smartRoute.richTimeout = 10 * time.Second // only ctx cancellation can unblock the build
+		p.smartRoute.richProfileHook = func(dir string) (string, string, string, []string) {
+			if dir == filepath.Clean(iosDir) {
+				cancel() // client disconnects while a workspace is hung
+				<-release
+			}
+			return "", "", "", nil
+		}
+		var llmCalls int32
+		p.lsModelResponseHook = func(ctx context.Context, prompt, modelEnum string) (string, error) {
+			atomic.AddInt32(&llmCalls, 1)
+			return `{"candidates":[]}`, nil
+		}
+
+		start := time.Now()
+		rec := httptest.NewRecorder()
+		p.HandleSmartRoute(rec, httptest.NewRequest(http.MethodPost, "/gateway/smart-route", strings.NewReader(body)).WithContext(ctx))
+		if el := time.Since(start); el > 2*time.Second {
+			t.Fatalf("HandleSmartRoute did not abort promptly on cancel: %v", el)
+		}
+		if n := atomic.LoadInt32(&llmCalls); n != 0 {
+			t.Fatalf("LLM must not be called after client cancel, got %d calls", n)
+		}
+		if rec.Body.Len() != 0 {
+			t.Fatalf("expected no response body after cancel, got %s", rec.Body.String())
+		}
+		if _, err := os.Stat(smartRouteHistoryFilePath()); !os.IsNotExist(err) {
+			t.Fatalf("smart_route_history.json must not be written on cancel, stat err=%v", err)
+		}
+		if h := listSmartRouteHistory(0); len(h) != 0 {
+			t.Fatalf("expected empty history, got %d entries", len(h))
+		}
+	})
+
+	t.Run("cancel during inference", func(t *testing.T) {
+		p, _, _, _ := setupSmartRouteTestProxy(t, now)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		p.lsModelResponseHook = func(ctx context.Context, prompt, modelEnum string) (string, error) {
+			cancel()
+			return "", ctx.Err()
+		}
+		rec := httptest.NewRecorder()
+		p.HandleSmartRoute(rec, httptest.NewRequest(http.MethodPost, "/gateway/smart-route", strings.NewReader(body)).WithContext(ctx))
+		if rec.Body.Len() != 0 {
+			t.Fatalf("expected no fallback response after cancel, got %s", rec.Body.String())
+		}
+		if _, err := os.Stat(smartRouteHistoryFilePath()); !os.IsNotExist(err) {
+			t.Fatalf("smart_route_history.json must not be written on cancel, stat err=%v", err)
+		}
+	})
+}
+
+func TestSmartRoute_RichProfileProbePanicRecovers(t *testing.T) {
+	now := time.Date(2026, 12, 7, 15, 0, 0, 0, time.UTC)
+	p, iosDir, _, _ := setupSmartRouteTestProxy(t, now)
+	key := filepath.Clean(iosDir)
+
+	var calls int32
+	p.smartRoute.richProfileHook = func(dir string) (string, string, string, []string) {
+		if dir == key && atomic.AddInt32(&calls, 1) == 1 {
+			panic("simulated rich profile read panic")
+		}
+		return p.readSafeWorkspaceRichProfile(dir)
+	}
+
+	probe := p.startRichProfileProbe(iosDir)
+	select {
+	case <-probe.done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("probe.done not closed after panic; waiters would block forever")
+	}
+	p.smartRoute.mu.RLock()
+	_, stuck := p.smartRoute.richInflight[key]
+	p.smartRoute.mu.RUnlock()
+	if stuck {
+		t.Fatal("richInflight entry not cleaned after panic")
+	}
+	if probe.res.docSummary != "" {
+		t.Fatalf("panicked probe should yield empty profile, got %+v", probe.res)
+	}
+
+	// Next request re-probes the same path and gets the real profile.
+	p.invalidateSmartRouteCache()
+	snap := p.buildSmartRouteIndex(context.Background(), "zh")
+	if n := atomic.LoadInt32(&calls); n != 2 {
+		t.Fatalf("expected path to be re-probed after panic, got %d calls", n)
+	}
+	for _, ws := range snap.Workspaces {
+		if ws.ProjectID == "proj-ios" && !strings.Contains(ws.DocSummary, "SwiftUI") {
+			t.Fatalf("re-probe after panic lost rich profile: %+v", ws)
+		}
+	}
+}

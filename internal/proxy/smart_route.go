@@ -708,6 +708,10 @@ type smartRouteIndexSnapshot struct {
 type smartRouteState struct {
 	mu               sync.RWMutex
 	richCache        map[string]smartRouteRichProfileCacheEntry
+	richInflight     map[string]*smartRouteRichProbe
+	// Test overrides: probe timeout (0 = smartRouteRichProbeTimeout) and rich profile reader.
+	richTimeout     time.Duration
+	richProfileHook func(dirPath string) (docSummary, stackHint, dirHint string, aliases []string)
 	convCtxCache     map[string]smartRouteConvCtxCacheEntry
 	indexSnap        *smartRouteIndexSnapshot
 	indexKey         string
@@ -1112,6 +1116,8 @@ func (p *Proxy) buildSmartRouteIndex(ctx context.Context, lang string) *smartRou
 		ConvByID:    make(map[string]*smartRouteConvProfile),
 	}
 
+	var richDirs []string
+	var richIdx []int
 	for _, prj := range projects {
 		pid := strings.TrimSpace(prj.ID)
 		if pid == SmartRouteStandaloneProjectID {
@@ -1139,14 +1145,13 @@ func (p *Proxy) buildSmartRouteIndex(ctx context.Context, lang string) *smartRou
 		} else if strings.TrimSpace(prj.Path) != "" && !prj.IsCloud && !prj.IsVirtual {
 			normURI = normalizeURI(filePathToURI(prj.Path))
 		}
-		var docSummary, stackHint, dirHint string
-		var aliases []string
 		var pathHint string
 		var dirBase string
 		if !prj.IsCloud && !prj.IsVirtual && prj.Path != "" && !isRemoteURI(prj.URI) {
 			dirBase = redactSensitiveForAI(filepath.Base(prj.Path))
 			pathHint = safeTailPathHint(prj.Path)
-			docSummary, stackHint, dirHint, aliases = p.readSafeWorkspaceRichProfile(prj.Path)
+			richIdx = append(richIdx, len(snap.Workspaces))
+			richDirs = append(richDirs, prj.Path)
 		}
 		var lastAct time.Time
 		if prj.LastActive != nil {
@@ -1162,16 +1167,19 @@ func (p *Proxy) buildSmartRouteIndex(ctx context.Context, lang string) *smartRou
 			DirBase:      dirBase,
 			FullPath:     prj.Path,
 			PathHint:     pathHint,
-			DocSummary:   docSummary,
-			StackHint:    stackHint,
-			DirHint:      dirHint,
-			Aliases:      aliases,
 			Cloud:        prj.IsCloud,
 			Backend:      prj.Backend,
 			SessionCount: prj.SessionCount,
 			LastActive:   lastAct,
 		}
 		snap.Workspaces = append(snap.Workspaces, wsProf)
+	}
+
+	// Rich profiles are probed concurrently with a per-workspace timeout; a slow/blocked
+	// directory only loses its rich fields and keeps its basic name/path hints.
+	for j, rp := range p.readWorkspaceRichProfiles(ctx, richDirs) {
+		ws := &snap.Workspaces[richIdx[j]]
+		ws.DocSummary, ws.StackHint, ws.DirHint, ws.Aliases = rp.docSummary, rp.stackHint, rp.dirHint, rp.aliases
 	}
 
 	annotateWorkspaceContainment(snap.Workspaces)
@@ -1524,7 +1532,7 @@ func (p *Proxy) buildSmartRouteIndex(ctx context.Context, lang string) *smartRou
 	}
 
 	p.smartRoute.mu.Lock()
-	if p.smartRoute.indexGen == genAtStart {
+	if p.smartRoute.indexGen == genAtStart && ctx.Err() == nil { // never cache a snapshot cut short by cancellation
 		p.smartRoute.indexSnap = cloneSmartRouteIndexSnapshot(snap)
 		p.smartRoute.indexKey = cacheKey
 		p.smartRoute.indexBuiltAt = now
@@ -2396,6 +2404,10 @@ func (p *Proxy) HandleSmartRoute(w http.ResponseWriter, r *http.Request) {
 	_, _, _ = p.ensureActiveUpstream(r.Context())
 
 	snap := p.buildSmartRouteIndex(r.Context(), lang)
+	// Client already gone (e.g. iOS 15s timeout): skip inference, fallback and history.
+	if r.Context().Err() != nil {
+		return
+	}
 	wsOptions := buildSmartRouteWorkspaceOptions(snap, lang)
 	prefs := loadSmartRoutePrefs()
 
@@ -2405,6 +2417,9 @@ func (p *Proxy) HandleSmartRoute(w http.ResponseWriter, r *http.Request) {
 	rawReply, engineUsed, llmErr := p.CallSmartRouteModelResponse(llmCtx, llmPrompt)
 	cancel()
 	llmElapsedMs := time.Since(llmStart).Milliseconds()
+	if r.Context().Err() != nil {
+		return
+	}
 
 	var candidates []SmartRouteCandidate
 	var droppedCandidates []SmartRouteDroppedCandidate
