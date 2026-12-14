@@ -1749,3 +1749,102 @@ func TestWatcherSleepGuardReleasesOnStalledOrApprovalWaitingSession(t *testing.T
 		t.Fatal("expected sleep guard to release after both parent and swarm worker stall past 45m")
 	}
 }
+
+func TestWatcherSnapshotArchivedIDsAndNilFallback(t *testing.T) {
+	home := testutil.TempHome(t)
+	annDir := filepath.Join(home, ".gemini", "antigravity", "annotations")
+	if err := os.MkdirAll(annDir, 0755); err != nil {
+		t.Fatalf("mkdir annotations: %v", err)
+	}
+	diskArchivedID := "cas_disk_archived_1"
+	if err := os.WriteFile(filepath.Join(annDir, diskArchivedID+".pbtxt"), []byte("archived: true\n"), 0644); err != nil {
+		t.Fatalf("write annotation: %v", err)
+	}
+
+	// 1. When ArchivedIDs map is non-nil, watcher trusts it directly without falling back.
+	precomputed := map[string]bool{
+		"cas_precomputed_archived": true,
+	}
+	if !isSnapshotSummaryArchived(precomputed, "cas_precomputed_archived", false) {
+		t.Fatalf("expected precomputed ArchivedIDs entry to return true")
+	}
+	if isSnapshotSummaryArchived(precomputed, diskArchivedID, false) {
+		t.Fatalf("expected non-nil ArchivedIDs map to take precedence without secondary disk lookup")
+	}
+
+	// 2. When ArchivedIDs map is nil, watcher safely falls back to proxy.IsCascadeArchivedFlag.
+	if !isSnapshotSummaryArchived(nil, "cas_summary_archived", true) {
+		t.Fatalf("expected nil ArchivedIDs fallback to honor summaryArchived=true")
+	}
+	if !isSnapshotSummaryArchived(nil, diskArchivedID, false) {
+		t.Fatalf("expected nil ArchivedIDs fallback to honor disk annotation archived=true")
+	}
+	if isSnapshotSummaryArchived(nil, "cas_active_1", false) {
+		t.Fatalf("expected non-archived cascade to return false on nil fallback")
+	}
+
+	// 3. End-to-end: FetchWatcherLightweightSnapshot populates ArchivedIDs and Watcher skips archived sessions.
+	mockUpstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if strings.HasSuffix(r.URL.Path, "/GetAllCascadeTrajectories") {
+			_, _ = w.Write([]byte(`{
+				"trajectorySummaries": {
+					"` + diskArchivedID + `": {
+						"summary": "Archived via disk annotation",
+						"status": "CASCADE_RUN_STATUS_RUNNING",
+						"stepCount": 5,
+						"lastModifiedTime": "2026-12-13T00:00:00Z"
+					},
+					"cas_live_running": {
+						"summary": "Active running session",
+						"status": "CASCADE_RUN_STATUS_RUNNING",
+						"stepCount": 3,
+						"lastModifiedTime": "2026-12-13T00:00:00Z"
+					}
+				}
+			}`))
+			return
+		}
+		if strings.HasSuffix(r.URL.Path, "/GetCascadeTrajectory") {
+			_, _ = w.Write([]byte(`{"status":"CASCADE_RUN_STATUS_RUNNING","trajectory":{"steps":[]}}`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer mockUpstream.Close()
+
+	port := mockUpstream.Listener.Addr().(*net.TCPAddr).Port
+	p := proxy.NewProxy(inspector.NewInspector(10 * time.Second))
+	p.SetTestUpstream(port, "test-token")
+
+	snap, err := p.FetchWatcherLightweightSnapshot(0, time.Now())
+	if err != nil {
+		t.Fatalf("FetchWatcherLightweightSnapshot failed: %v", err)
+	}
+	if snap.ArchivedIDs == nil || !snap.ArchivedIDs[diskArchivedID] {
+		t.Fatalf("expected snap.ArchivedIDs[%q]=true, got %+v", diskArchivedID, snap.ArchivedIDs)
+	}
+	if snap.ArchivedIDs["cas_live_running"] {
+		t.Fatalf("expected cas_live_running not archived, got %+v", snap.ArchivedIDs)
+	}
+
+	sender := &mockSender{}
+	notif := NewNotifierWithSender(config.NotificationConfig{Enabled: true}, sender)
+	w := NewWatcher(p, notif)
+	// Initial sync + regular scan: only cas_live_running should be tracked/counted as running.
+	_ = w.scanOnce()
+	running := w.scanOnce()
+	if running != 1 {
+		t.Fatalf("expected running=1 (archived session skipped), got %d", running)
+	}
+	w.mu.RLock()
+	_, trackedArchived := w.knownSessions[diskArchivedID]
+	_, trackedLive := w.knownSessions["cas_live_running"]
+	w.mu.RUnlock()
+	if trackedArchived {
+		t.Fatalf("expected archived session %q not tracked in knownSessions", diskArchivedID)
+	}
+	if !trackedLive {
+		t.Fatalf("expected live session cas_live_running tracked in knownSessions")
+	}
+}

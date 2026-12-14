@@ -582,8 +582,8 @@ func (p *Proxy) computeAndPublishSummariesDelta(ctx context.Context, prevRev, ne
 	var fullDelta, activeDelta *SummariesDeltaPayload
 	var prewarmSource map[string]json.RawMessage
 	if needFullDelta {
-		_, fullPerID, activePerID, archivedCount, err := p.enrichRawTrajectoriesEntries(
-			cctx, rawEntries, nil, idx, port, token, true, false, false, false, "", needActiveDelta,
+		_, fullPerID, activePerID, archivedCount, err := p.enrichRawTrajectoriesEntriesWithResp(
+			cctx, rawEntries, nil, idx, port, token, true, false, false, false, "", needActiveDelta, false,
 		)
 		if err == nil && fullPerID != nil {
 			fullDelta = p.enrichedList.computeDelta(prevRev, newRev, fullPerID)
@@ -595,8 +595,8 @@ func (p *Proxy) computeAndPublishSummariesDelta(ctx context.Context, prevRev, ne
 			}
 		}
 	} else if needActiveDelta {
-		_, activePerID, _, archivedCount, err := p.enrichRawTrajectoriesEntries(
-			cctx, rawEntries, nil, idx, port, token, true, false, true, false, "", false,
+		_, activePerID, _, archivedCount, err := p.enrichRawTrajectoriesEntriesWithResp(
+			cctx, rawEntries, nil, idx, port, token, true, false, true, false, "", false, false,
 		)
 		if err == nil && activePerID != nil {
 			activeDelta = p.enrichedList.computeActiveDelta(prevRev, newRev, activePerID, archivedCount)

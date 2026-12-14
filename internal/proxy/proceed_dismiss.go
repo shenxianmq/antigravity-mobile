@@ -492,18 +492,28 @@ func IsCascadeArchived(cascadeID string, summary map[string]interface{}) bool {
 	return IsCascadeArchivedFlag(cascadeID, isSummaryArchived(summary))
 }
 
+func isCascadeArchivedFlagInDirs(candidates []string, cascadeID string, summaryArchived bool) bool {
+	if summaryArchived {
+		return true
+	}
+	if cascadeID != "" {
+		if f := readAnnotationFieldsInDirs(candidates, cascadeID); f.hasArchived && f.archived {
+			return true
+		}
+	}
+	return false
+}
+
 // IsCascadeArchivedFlag reports whether cascadeID is archived based on a pre-decoded
 // summary archived flag or the cached local annotation .pbtxt file on disk.
 func IsCascadeArchivedFlag(cascadeID string, summaryArchived bool) bool {
 	if summaryArchived {
 		return true
 	}
-	if cascadeID != "" {
-		if diskArchived, found := readAnnotationArchived(cascadeID); found && diskArchived {
-			return true
-		}
+	if cascadeID == "" {
+		return false
 	}
-	return false
+	return isCascadeArchivedFlagInDirs(antigravityHomeCandidates(), cascadeID, false)
 }
 
 func (p *Proxy) notifyCascadeAlertCleared(cascadeID, dismissKey, finalStatus string) {

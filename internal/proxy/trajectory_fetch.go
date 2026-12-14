@@ -2314,6 +2314,7 @@ type WatcherLightweightSnapshot struct {
 	Summaries        map[string]WatcherSummary
 	RunningSubagents map[string]bool
 	SwarmStates      map[string]*SwarmActivityState
+	ArchivedIDs      map[string]bool
 }
 
 // FetchWatcherSummariesWithMaxAge returns lightweight pre-decoded summaries and active subagent
@@ -2347,6 +2348,7 @@ func (p *Proxy) FetchWatcherLightweightSnapshot(maxAge time.Duration, now time.T
 			Summaries:        make(map[string]WatcherSummary),
 			RunningSubagents: make(map[string]bool),
 			SwarmStates:      make(map[string]*SwarmActivityState),
+			ArchivedIDs:      make(map[string]bool),
 		}, nil
 	}
 
@@ -2464,13 +2466,16 @@ func (p *Proxy) FetchWatcherLightweightSnapshot(maxAge time.Duration, now time.T
 		summaries[id] = m
 	}
 
+	agCandidates := antigravityHomeCandidates()
+	archivedIDs := make(map[string]bool)
 	swarmStates := make(map[string]*SwarmActivityState)
 	hasIdleLiveSwarm := false
 	for id, m := range summaries {
-		if IsCascadeArchivedFlag(id, m.Archived) {
+		if isCascadeArchivedFlagInDirs(agCandidates, id, m.Archived) {
+			archivedIDs[id] = true
 			continue
 		}
-		if sw := InspectSwarmActivityForWatcher(id, rawStatuses, rawBusy, rawModTimes, now); sw != nil && sw.HasSwarm {
+		if sw := inspectSwarmActivityForWatcherInDirs(agCandidates, id, rawStatuses, rawBusy, rawModTimes, now); sw != nil && sw.HasSwarm {
 			swarmStates[id] = sw
 			if sw.IsActivelyWorking() {
 				runningSubagents[id] = true
@@ -2551,11 +2556,10 @@ func (p *Proxy) FetchWatcherLightweightSnapshot(maxAge time.Duration, now time.T
 		if runningSubagents[id] {
 			continue
 		}
-		m, ok := summaries[id]
-		if !ok || IsCascadeArchivedFlag(id, m.Archived) {
+		if _, ok := summaries[id]; !ok || archivedIDs[id] {
 			continue
 		}
-		if HasActiveTeamworkExecution(id, rawStatuses, rawTerminationReasons) {
+		if hasActiveTeamworkExecutionInDirs(agCandidates, id, rawStatuses, rawTerminationReasons) {
 			runningSubagents[id] = true
 		}
 	}
@@ -2564,6 +2568,7 @@ func (p *Proxy) FetchWatcherLightweightSnapshot(maxAge time.Duration, now time.T
 		Summaries:        summaries,
 		RunningSubagents: runningSubagents,
 		SwarmStates:      swarmStates,
+		ArchivedIDs:      archivedIDs,
 	}, nil
 }
 

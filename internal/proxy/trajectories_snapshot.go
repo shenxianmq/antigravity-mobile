@@ -714,6 +714,12 @@ func (p *Proxy) fetchAllTrajectoriesMaxAgeOpts(ctx context.Context, port int, to
 		s.flight = f
 		gen := s.gen
 		invalGen := s.invalGen
+		var prevEntries map[string]json.RawMessage
+		var prevParsed *allTrajectoriesParsed
+		if s.port == port && s.token == token && s.entries != nil && s.parsed != nil {
+			prevEntries = cloneRawEntriesMap(s.entries)
+			prevParsed = s.parsed
+		}
 		safeGo("allTrajectories.flight", func() {
 			completed := false
 			defer func() {
@@ -733,7 +739,7 @@ func (p *Proxy) fetchAllTrajectoriesMaxAgeOpts(ctx context.Context, port int, to
 			var parsed *allTrajectoriesParsed
 			if err == nil {
 				if entries != nil {
-					parsed = buildTrajectoriesIndexFromMap(entries)
+					parsed = buildTrajectoriesIndexReusing(entries, prevEntries, prevParsed)
 					// Leave body nil when entries are available; callers passing needBody=true lazily marshal outside s.mu.
 				} else {
 					entries, parsed = parseAllTrajectoriesWithEntries(body)
@@ -986,6 +992,9 @@ func (p *Proxy) fetchAllTrajectoriesComplete(ctx context.Context, port int, toke
 				var promoted map[string]json.RawMessage
 				for id, raw := range env.TrajectorySummaries {
 					prev, exists := hubEntries[id]
+					if exists && !isCascadeRecentlyMutated(id) && bytes.Equal(bytes.TrimSpace(raw), bytes.TrimSpace(prev)) {
+						continue
+					}
 					if !exists || isCascadeRecentlyMutated(id) || isRawSummaryFresher(raw, prev) {
 						hubEntries[id] = raw
 						if !summaryJSONHasCloudFlag(prev) {

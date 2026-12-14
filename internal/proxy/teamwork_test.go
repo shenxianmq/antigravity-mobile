@@ -165,3 +165,63 @@ func TestFetchRawCascadeSummariesAndListPropagateActiveTeamwork(t *testing.T) {
 		t.Fatalf("expected runningSubagents[%s]=false after teamwork_orchestrator KILLED", rootID)
 	}
 }
+
+func TestTeamworkSubagentStateCacheReuseAndInvalidation(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("MGY_ANTIGRAVITY_DATA_DIR", filepath.Join(home, ".gemini", "antigravity"))
+	brainBase := filepath.Join(home, ".gemini", "antigravity", "brain")
+
+	// 1. Non-teamwork ordinary subagent directory reuses cached records while dir mtime is unchanged.
+	nonTWRoot := "non-tw-cache-root"
+	writeTestSubagentState(t, home, nonTWRoot, "research-child-1", "research", "SUBAGENT_STATE_ALIVE")
+	recs1 := readSubagentStateRecords(brainBase, nonTWRoot)
+	if len(recs1) != 1 || recs1[0].Descriptor.TypeName != "research" || recs1[0].State != "SUBAGENT_STATE_ALIVE" {
+		t.Fatalf("unexpected initial non-teamwork records: %+v", recs1)
+	}
+	subDir := filepath.Join(brainBase, nonTWRoot, ".system_generated", "subagents")
+	dirBefore, err := os.Stat(subDir)
+	if err != nil {
+		t.Fatalf("stat subDir: %v", err)
+	}
+	// Overwrite the file in-place (dir mtime remains unchanged); fast path must return cached record without re-reading.
+	writeTestSubagentState(t, home, nonTWRoot, "research-child-1", "research", "SUBAGENT_STATE_KILLED")
+	_ = os.Chtimes(subDir, dirBefore.ModTime(), dirBefore.ModTime())
+	recs2 := readSubagentStateRecords(brainBase, nonTWRoot)
+	if len(recs2) != 1 || recs2[0].State != "SUBAGENT_STATE_ALIVE" {
+		t.Fatalf("expected non-teamwork directory to reuse cache while dir mtime unchanged, got %+v", recs2)
+	}
+
+	// 2. Teamwork in-place overwrite SUBAGENT_STATE_ALIVE -> SUBAGENT_STATE_KILLED is detected immediately.
+	twRoot := "tw-cache-root"
+	twCoord := "tw-cache-d1"
+	twOrch := "tw-cache-orch"
+	writeTestSubagentState(t, home, twRoot, twCoord, "teamwork", "SUBAGENT_STATE_ALIVE")
+	writeTestSubagentState(t, home, twCoord, twOrch, "teamwork_orchestrator", "SUBAGENT_STATE_ALIVE")
+	if !HasActiveTeamworkExecution(twRoot, nil, nil) {
+		t.Fatalf("expected active teamwork execution while orchestrator is ALIVE")
+	}
+
+	coordSubDir := filepath.Join(brainBase, twCoord, ".system_generated", "subagents")
+	coordDirBefore, err := os.Stat(coordSubDir)
+	if err != nil {
+		t.Fatalf("stat coordSubDir: %v", err)
+	}
+	writeTestSubagentState(t, home, twCoord, twOrch, "teamwork_orchestrator", "SUBAGENT_STATE_KILLED")
+	// Preserve directory mtime to verify in-place file stat invalidation works even when dir mtime is unchanged.
+	_ = os.Chtimes(coordSubDir, coordDirBefore.ModTime(), coordDirBefore.ModTime())
+	if HasActiveTeamworkExecution(twRoot, nil, nil) {
+		t.Fatalf("expected in-place ALIVE -> KILLED overwrite to be detected immediately")
+	}
+
+	// 3. Adding a new depth-2 teamwork_victory_auditor file is detected immediately.
+	twAuditor := "tw-cache-auditor"
+	writeTestSubagentState(t, home, twCoord, twAuditor, "teamwork_victory_auditor", "SUBAGENT_STATE_ALIVE")
+	// Ensure directory mtime visibly advances even on coarse-granularity filesystems.
+	bumped := coordDirBefore.ModTime().Add(2 * time.Second)
+	_ = os.Chtimes(coordSubDir, bumped, bumped)
+	children := ActiveTeamworkChildren(twRoot, nil, nil)
+	if len(children) != 1 || children[0] != twAuditor {
+		t.Fatalf("expected new depth-2 teamwork_victory_auditor %q to be detected immediately, got %v", twAuditor, children)
+	}
+}

@@ -163,6 +163,7 @@ type TrajectoryCache struct {
 	// to eliminate repeated hot-path disk I/O across 500+ conversations.
 	annotationFieldsCache   map[string]*annotationFieldsCacheEntry
 	annotationDirIndex      map[string]*annotationDirIndexEntry
+	annotationDirFlights    flightGroup[map[string]struct{}]
 	annotationFieldsCacheMu sync.RWMutex
 }
 
@@ -732,7 +733,7 @@ var defaultTrajCache = NewTrajectoryCache()
 // caching results for metadataCacheTTL to avoid repeated os.ReadFile calls during stream polling.
 const (
 	metadataCacheTTL             = 20 * time.Second
-	maxArtifactMetadataCacheSize = 2048
+	maxArtifactMetadataCacheSize = 4096
 )
 
 func setMetadataCacheEntry(key string, entry *metadataCacheEntry) {
@@ -798,6 +799,65 @@ func readCachedArtifactMetadata(filePath string) (ArtifactMetadata, bool) {
 func readMetadataRequestFeedback(filePath string) bool {
 	meta, ok := readCachedArtifactMetadata(filePath)
 	return ok && meta.RequestFeedback
+}
+
+func readMetadataRequestFeedbackRaw(filePath string) bool {
+	metaData, err := os.ReadFile(filePath)
+	if err != nil {
+		return false
+	}
+	var parsed struct {
+		RequestFeedback bool `json:"requestFeedback"`
+	}
+	if err := json.Unmarshal(metaData, &parsed); err != nil {
+		return false
+	}
+	return parsed.RequestFeedback
+}
+
+func checkPlanMetaNeedsFeedback(primaryHome string, candidates []string, cid string) bool {
+	planCheckKey := "plancheck:" + primaryHome + "\x00" + cid
+	hasWalkthrough := func() bool {
+		for _, base := range candidates {
+			if _, err := os.Stat(filepath.Join(base, "brain", cid, "walkthrough.md")); err == nil {
+				return true
+			}
+		}
+		return false
+	}
+
+	defaultTrajCache.metadataCacheMu.RLock()
+	entry, cached := defaultTrajCache.metadataCache[planCheckKey]
+	defaultTrajCache.metadataCacheMu.RUnlock()
+	if cached && time.Since(entry.fetchedAt) < metadataCacheTTL {
+		if !entry.requestFeedback {
+			return false
+		}
+		if hasWalkthrough() {
+			setMetadataCacheEntry(planCheckKey, &metadataCacheEntry{
+				requestFeedback: false,
+				fetchedAt:       time.Now(),
+			})
+			return false
+		}
+		return true
+	}
+
+	hasReqFeedback := false
+	if !hasWalkthrough() {
+		for _, base := range candidates {
+			metaFile := filepath.Join(base, "brain", cid, "implementation_plan.md.metadata.json")
+			if _, err := os.Stat(metaFile); err == nil {
+				hasReqFeedback = readMetadataRequestFeedbackRaw(metaFile)
+				break
+			}
+		}
+	}
+	setMetadataCacheEntry(planCheckKey, &metadataCacheEntry{
+		requestFeedback: hasReqFeedback,
+		fetchedAt:       time.Now(),
+	})
+	return hasReqFeedback
 }
 
 func (tc *TrajectoryCache) cascadeGenLocked(cascadeID string) uint64 {
@@ -937,29 +997,41 @@ func annotationFileExistsInDir(annDir, filename string) bool {
 	}
 	defaultTrajCache.annotationFieldsCacheMu.RUnlock()
 
-	files := make(map[string]struct{})
-	if entries, err := os.ReadDir(annDir); err == nil {
-		for _, e := range entries {
-			if !e.IsDir() {
-				name := e.Name()
-				if strings.HasSuffix(name, ".pbtxt") {
-					files[name] = struct{}{}
+	files, _ := defaultTrajCache.annotationDirFlights.do(annDir, func() (map[string]struct{}, error) {
+		fetchedAt := time.Now()
+		defaultTrajCache.annotationFieldsCacheMu.RLock()
+		if idx, ok := defaultTrajCache.annotationDirIndex[annDir]; ok && fetchedAt.Sub(idx.fetchedAt) < annotationDirIndexTTL {
+			cachedFiles := idx.files
+			defaultTrajCache.annotationFieldsCacheMu.RUnlock()
+			return cachedFiles, nil
+		}
+		defaultTrajCache.annotationFieldsCacheMu.RUnlock()
+
+		loaded := make(map[string]struct{})
+		if entries, err := os.ReadDir(annDir); err == nil {
+			for _, e := range entries {
+				if !e.IsDir() {
+					name := e.Name()
+					if strings.HasSuffix(name, ".pbtxt") {
+						loaded[name] = struct{}{}
+					}
 				}
 			}
 		}
-	}
-	defaultTrajCache.annotationFieldsCacheMu.Lock()
-	if defaultTrajCache.annotationDirIndex == nil {
-		defaultTrajCache.annotationDirIndex = make(map[string]*annotationDirIndexEntry)
-	}
-	if len(defaultTrajCache.annotationDirIndex) > 32 {
-		clear(defaultTrajCache.annotationDirIndex)
-	}
-	defaultTrajCache.annotationDirIndex[annDir] = &annotationDirIndexEntry{
-		files:     files,
-		fetchedAt: now,
-	}
-	defaultTrajCache.annotationFieldsCacheMu.Unlock()
+		defaultTrajCache.annotationFieldsCacheMu.Lock()
+		if defaultTrajCache.annotationDirIndex == nil {
+			defaultTrajCache.annotationDirIndex = make(map[string]*annotationDirIndexEntry)
+		}
+		if len(defaultTrajCache.annotationDirIndex) > 32 {
+			clear(defaultTrajCache.annotationDirIndex)
+		}
+		defaultTrajCache.annotationDirIndex[annDir] = &annotationDirIndexEntry{
+			files:     loaded,
+			fetchedAt: fetchedAt,
+		}
+		defaultTrajCache.annotationFieldsCacheMu.Unlock()
+		return loaded, nil
+	})
 	_, exists := files[filename]
 	return exists
 }

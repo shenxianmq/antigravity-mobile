@@ -1136,6 +1136,26 @@ func (p *Proxy) enrichRawTrajectoriesEntries(
 	langHint string,
 	wantActiveSplit bool,
 ) ([]byte, map[string]json.RawMessage, map[string]json.RawMessage, int, error) {
+	return p.enrichRawTrajectoriesEntriesWithResp(
+		listCtx, rawEntries, extraRawMap, idx, port, token, isApiClient, isWidgetLite, excludeArchived, allowFastPathWait, langHint, wantActiveSplit, true,
+	)
+}
+
+func (p *Proxy) enrichRawTrajectoriesEntriesWithResp(
+	listCtx context.Context,
+	rawEntries map[string]json.RawMessage,
+	extraRawMap map[string]json.RawMessage,
+	idx *allTrajectoriesParsed,
+	port int,
+	token string,
+	isApiClient bool,
+	isWidgetLite bool,
+	excludeArchived bool,
+	allowFastPathWait bool,
+	langHint string,
+	wantActiveSplit bool,
+	needRespBytes bool,
+) ([]byte, map[string]json.RawMessage, map[string]json.RawMessage, int, error) {
 	var sigByID map[string]uint64
 	if idx != nil {
 		sigByID = idx.sigByID
@@ -2124,45 +2144,12 @@ func (p *Proxy) enrichRawTrajectoriesEntries(
 
 		// P3: Uncached non-running sessions with implementation_plan.md.metadata.json requestFeedback==true
 		if primaryHome := p.resolveAntigravityHomeDir(); primaryHome != "" {
+			agCandidates := p.antigravityHomeCandidates()
 			checkPlanMeta := func(cid string, isArch, needsIn bool, status string) {
 				if isArch || needsIn || inspectedFresh[cid] || candidateSeen[cid] || status == "CASCADE_RUN_STATUS_RUNNING" {
 					return
 				}
-				walkthroughStatKey := "stat:" + primaryHome + "\x00" + cid
-				defaultTrajCache.metadataCacheMu.RLock()
-				statEntry, statCached := defaultTrajCache.metadataCache[walkthroughStatKey]
-				defaultTrajCache.metadataCacheMu.RUnlock()
-				walkthroughExists := false
-				if statCached && time.Since(statEntry.fetchedAt) < metadataCacheTTL {
-					walkthroughExists = statEntry.requestFeedback
-				} else {
-					walkthroughFile := p.resolveAntigravitySubPath("brain", cid, "walkthrough.md")
-					_, serr := os.Stat(walkthroughFile)
-					walkthroughExists = serr == nil
-					setMetadataCacheEntry(walkthroughStatKey, &metadataCacheEntry{
-						requestFeedback: walkthroughExists,
-						fetchedAt:       time.Now(),
-					})
-				}
-				if walkthroughExists {
-					return
-				}
-				planMetaKey := "planmeta:" + primaryHome + "\x00" + cid
-				defaultTrajCache.metadataCacheMu.RLock()
-				metaEntry, metaCached := defaultTrajCache.metadataCache[planMetaKey]
-				defaultTrajCache.metadataCacheMu.RUnlock()
-				hasReqFeedback := false
-				if metaCached && time.Since(metaEntry.fetchedAt) < metadataCacheTTL {
-					hasReqFeedback = metaEntry.requestFeedback
-				} else {
-					metaFile := p.resolveAntigravitySubPath("brain", cid, "implementation_plan.md.metadata.json")
-					hasReqFeedback = readMetadataRequestFeedback(metaFile)
-					setMetadataCacheEntry(planMetaKey, &metadataCacheEntry{
-						requestFeedback: hasReqFeedback,
-						fetchedAt:       time.Now(),
-					})
-				}
-				if hasReqFeedback {
+				if checkPlanMetaNeedsFeedback(primaryHome, agCandidates, cid) {
 					addCandidate(cid, 3)
 				}
 			}
@@ -2402,6 +2389,9 @@ func (p *Proxy) enrichRawTrajectoriesEntries(
 	}
 	if len(toCache) > 0 {
 		p.enrichedList.putPerIDBatch(toCache)
+	}
+	if !needRespBytes {
+		return nil, perID, activePerID, archivedCount, nil
 	}
 
 	summariesJSON := assembleSummariesObjectJSON(perID)
@@ -2925,11 +2915,12 @@ const deletedZombieGracePeriod = 10 * time.Second
 //   - Never filters 0-step drafts, currently running sessions, or sessions modified within
 //     deletedZombieGracePeriod.
 var (
-	diskConvIDsMu      sync.RWMutex
-	diskConvIDsDir     string
-	diskConvIDsModNano int64
-	diskConvIDsAt      time.Time
-	diskConvIDsMap     map[string]struct{}
+	diskConvIDsMu        sync.RWMutex
+	diskConvIDsDir       string
+	diskConvIDsModNano   int64
+	diskConvIDsAt        time.Time
+	diskConvIDsMap       map[string]struct{}
+	diskConvIDsStableTTL = 30 * time.Second
 )
 
 func loadCachedDiskConvIDs(convDir string) (map[string]struct{}, bool) {
@@ -2941,7 +2932,7 @@ func loadCachedDiskConvIDs(convDir string) (map[string]struct{}, bool) {
 	now := time.Now()
 
 	diskConvIDsMu.RLock()
-	if diskConvIDsMap != nil && diskConvIDsDir == convDir && diskConvIDsModNano == modNano && now.Sub(diskConvIDsAt) < 3*time.Second {
+	if diskConvIDsMap != nil && diskConvIDsDir == convDir && diskConvIDsModNano == modNano && now.Sub(diskConvIDsAt) < diskConvIDsStableTTL {
 		m := diskConvIDsMap
 		diskConvIDsMu.RUnlock()
 		return m, true

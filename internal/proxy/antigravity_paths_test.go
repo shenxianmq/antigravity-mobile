@@ -149,3 +149,79 @@ func TestAntigravityCLISensitivePathsAndAllowlist(t *testing.T) {
 		}
 	}
 }
+
+func TestAntigravityPathCacheIsolationAndMissDirValidation(t *testing.T) {
+	homeA := t.TempDir()
+	homeB := t.TempDir()
+	explicitDir := t.TempDir()
+
+	desktopA := filepath.Join(homeA, ".gemini", "antigravity")
+	desktopB := filepath.Join(homeB, ".gemini", "antigravity")
+	if err := os.MkdirAll(desktopA, 0700); err != nil {
+		t.Fatalf("mkdir desktopA: %v", err)
+	}
+	if err := os.MkdirAll(desktopB, 0700); err != nil {
+		t.Fatalf("mkdir desktopB: %v", err)
+	}
+
+	t.Setenv("ANTIGRAVITY_APP_DATA_DIR", "")
+	t.Setenv("MGY_ANTIGRAVITY_DATA_DIR", "")
+	t.Setenv("MULTIGRAVITY_ANTIGRAVITY_DATA_DIR", "")
+	t.Setenv("MGY_PREFER_TARGET", "")
+	t.Setenv("MULTIGRAVITY_PREFER_TARGET", "")
+	setActiveAntigravityDataDir("")
+	t.Cleanup(func() { setActiveAntigravityDataDir("") })
+
+	// 1. Switching HOME within the 5s cache TTL must not bleed cached paths across homes.
+	t.Setenv("HOME", homeA)
+	t.Setenv("USERPROFILE", homeA)
+	if got := resolveAntigravityHomeDir(); got != desktopA {
+		t.Fatalf("resolveAntigravityHomeDir(homeA) = %q, want %q", got, desktopA)
+	}
+
+	t.Setenv("HOME", homeB)
+	t.Setenv("USERPROFILE", homeB)
+	if got := resolveAntigravityHomeDir(); got != desktopB {
+		t.Fatalf("resolveAntigravityHomeDir(homeB) = %q, want %q", got, desktopB)
+	}
+
+	// 2. Switching MGY_ANTIGRAVITY_DATA_DIR within the 5s cache TTL must take effect immediately.
+	t.Setenv("MGY_ANTIGRAVITY_DATA_DIR", explicitDir)
+	if got := resolveAntigravityHomeDir(); got != explicitDir {
+		t.Fatalf("resolveAntigravityHomeDir(explicitDir) = %q, want %q", got, explicitDir)
+	}
+	t.Setenv("MGY_ANTIGRAVITY_DATA_DIR", "")
+	if got := resolveAntigravityHomeDir(); got != desktopB {
+		t.Fatalf("resolveAntigravityHomeDir(restored homeB) = %q, want %q", got, desktopB)
+	}
+
+	// 3. Strict directory validation on cache-miss path must reject non-existent paths and regular files.
+	missingDir := filepath.Join(homeB, "does-not-exist-active")
+	setActiveAntigravityDataDir(missingDir)
+	for _, c := range antigravityHomeCandidates() {
+		if c == missingDir {
+			t.Fatalf("non-existent activeDir %q must not appear in candidates", missingDir)
+		}
+	}
+
+	regularFile := filepath.Join(homeB, "not-a-dir-active")
+	if err := os.WriteFile(regularFile, []byte("file"), 0600); err != nil {
+		t.Fatalf("write regular file: %v", err)
+	}
+	setActiveAntigravityDataDir(regularFile)
+	for _, c := range antigravityHomeCandidates() {
+		if c == regularFile {
+			t.Fatalf("regular file activeDir %q must not appear in candidates", regularFile)
+		}
+	}
+
+	realActiveDir := filepath.Join(homeB, "real-active-data")
+	if err := os.MkdirAll(realActiveDir, 0700); err != nil {
+		t.Fatalf("mkdir realActiveDir: %v", err)
+	}
+	setActiveAntigravityDataDir(realActiveDir)
+	cands := antigravityHomeCandidates()
+	if len(cands) == 0 || cands[0] != realActiveDir {
+		t.Fatalf("expected existing activeDir %q first in candidates, got %v", realActiveDir, cands)
+	}
+}

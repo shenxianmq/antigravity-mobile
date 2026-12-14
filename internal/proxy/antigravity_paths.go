@@ -79,12 +79,10 @@ func getActiveAntigravityDataDirForHome(home string) string {
 	if dir == "" {
 		return ""
 	}
+	dir = filepath.Clean(dir)
 	// Ignore a previously discovered directory that belongs to a different $HOME
 	// (e.g. unit tests switching HOME via t.Setenv).
 	if home != "" && !isPathWithinHome(home, dir) {
-		return ""
-	}
-	if fi, err := os.Stat(dir); err != nil || !fi.IsDir() {
 		return ""
 	}
 	return dir
@@ -142,9 +140,6 @@ func validateActiveAntigravityDirForHome(home, dir string) string {
 	}
 	dir = filepath.Clean(dir)
 	if home != "" && !isPathWithinHome(home, dir) {
-		return ""
-	}
-	if fi, err := os.Stat(dir); err != nil || !fi.IsDir() {
 		return ""
 	}
 	return dir
@@ -223,7 +218,9 @@ rebuild:
 			raw = append(raw, key.scopedEnv)
 		}
 		if key.activeDir != "" {
-			raw = append(raw, key.activeDir)
+			if fi, err := os.Stat(key.activeDir); err == nil && fi.IsDir() {
+				raw = append(raw, key.activeDir)
+			}
 		}
 		if home != "" {
 			desktopDir := filepath.Join(home, ".gemini", "antigravity")

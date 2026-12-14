@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -161,15 +162,19 @@ type SwarmSnapshot struct {
 }
 
 type swarmBrainTopology struct {
-	brainModTime  int64
-	scannedAt     time.Time
-	knownCoords   map[string]int64    // coordID -> members.json mtime
-	coordMembers  map[string][]string // coordID -> valid member conversation IDs
-	noSwarmDirs   map[string]int64    // non-swarm dirName -> dir mtime
-	memberToCoord map[string]string   // memberConvID -> coordID
+	brainModTime     int64
+	scannedAt        time.Time
+	coordsVerifiedAt atomic.Int64
+	knownCoords      map[string]int64    // coordID -> members.json mtime
+	coordMembers     map[string][]string // coordID -> valid member conversation IDs
+	noSwarmDirs      map[string]int64    // non-swarm dirName -> dir mtime
+	memberToCoord    map[string]string   // memberConvID -> coordID
 }
 
-const swarmTopologyScanTTL = 3 * time.Second
+var (
+	swarmTopologyScanTTL        = 15 * time.Second
+	swarmTopologyVerifyInterval = 1500 * time.Millisecond
+)
 
 var (
 	mentionRegex         = regexp.MustCompile(`@([a-zA-Z0-9_\-]+)`)
@@ -280,8 +285,16 @@ func resolveSwarmDirInBase(brainBase, cascadeID string) (string, string) {
 	brainMtime := brainFi.ModTime().UnixNano()
 
 	// Fast negative hit when brain/ mtime and known coordinator members.json mtimes haven't changed within TTL.
-	// Safe without holding swarmCoordMu because published *swarmBrainTopology snapshots are immutable.
+	// Safe without holding swarmCoordMu because published *swarmBrainTopology snapshots are immutable
+	// (only coordsVerifiedAt is updated atomically).
 	if topo != nil && !topo.scannedAt.IsZero() && time.Since(topo.scannedAt) < swarmTopologyScanTTL && topo.brainModTime == brainMtime {
+		lastVerified := topo.coordsVerifiedAt.Load()
+		if lastVerified > 0 && time.Since(time.Unix(0, lastVerified)) < swarmTopologyVerifyInterval {
+			if coordID := topo.memberToCoord[cascadeID]; coordID != "" {
+				return filepath.Join(brainBase, coordID, ".system_generated", "swarm"), coordID
+			}
+			return "", ""
+		}
 		coordsUnchanged := true
 		for coordID, prevMod := range topo.knownCoords {
 			mPath := filepath.Join(brainBase, coordID, ".system_generated", "swarm", "members.json")
@@ -292,6 +305,7 @@ func resolveSwarmDirInBase(brainBase, cascadeID string) (string, string) {
 			}
 		}
 		if coordsUnchanged {
+			topo.coordsVerifiedAt.Store(time.Now().UnixNano())
 			if coordID := topo.memberToCoord[cascadeID]; coordID != "" {
 				return filepath.Join(brainBase, coordID, ".system_generated", "swarm"), coordID
 			}
@@ -324,6 +338,7 @@ func resolveSwarmDirInBase(brainBase, cascadeID string) (string, string) {
 			noSwarmDirs:   make(map[string]int64),
 			memberToCoord: make(map[string]string),
 		}
+		next.coordsVerifiedAt.Store(next.scannedAt.UnixNano())
 
 		for _, e := range entries {
 			if !e.IsDir() {
@@ -611,10 +626,38 @@ func computeThrottledMembersTranscriptDigest(cacheKey, brainBase string, members
 	return d
 }
 
+const maxSwarmMembersCacheEntries = 512
+
+var swarmMembersCacheLimit = maxSwarmMembersCacheEntries
+
 type cachedSwarmMembersEntry struct {
-	modTime int64
-	size    int64
-	members map[string]rawSwarmMemberEntry
+	modTime    int64
+	size       int64
+	members    map[string]rawSwarmMemberEntry
+	lastUsedAt time.Time
+}
+
+func evictOldestSwarmMembersLocked(evictCount int) {
+	if evictCount <= 0 || len(swarmMembersCache) == 0 {
+		return
+	}
+	type keyAge struct {
+		key string
+		at  time.Time
+	}
+	items := make([]keyAge, 0, len(swarmMembersCache))
+	for k, v := range swarmMembersCache {
+		items = append(items, keyAge{key: k, at: v.lastUsedAt})
+	}
+	sort.Slice(items, func(i, j int) bool {
+		return items[i].at.Before(items[j].at)
+	})
+	if evictCount > len(items) {
+		evictCount = len(items)
+	}
+	for i := 0; i < evictCount; i++ {
+		delete(swarmMembersCache, items[i].key)
+	}
 }
 
 type cachedSwarmMissEntry struct {
@@ -644,14 +687,17 @@ type SwarmListSummary struct {
 func loadCachedSwarmMembers(cacheKey, membersPath string, fi os.FileInfo) (map[string]rawSwarmMemberEntry, error) {
 	modTime := fi.ModTime().UnixNano()
 	size := fi.Size()
+	now := time.Now()
 
-	swarmMembersCacheMu.RLock()
+	swarmMembersCacheMu.Lock()
 	if entry, ok := swarmMembersCache[cacheKey]; ok && entry.modTime == modTime && entry.size == size {
+		entry.lastUsedAt = now
+		swarmMembersCache[cacheKey] = entry
 		members := entry.members
-		swarmMembersCacheMu.RUnlock()
+		swarmMembersCacheMu.Unlock()
 		return members, nil
 	}
-	swarmMembersCacheMu.RUnlock()
+	swarmMembersCacheMu.Unlock()
 
 	data, err := os.ReadFile(membersPath)
 	if err != nil {
@@ -668,13 +714,22 @@ func loadCachedSwarmMembers(cacheKey, membersPath string, fi os.FileInfo) (map[s
 	}
 
 	swarmMembersCacheMu.Lock()
-	if len(swarmMembersCache) > 128 {
-		swarmMembersCache = make(map[string]cachedSwarmMembersEntry)
+	limit := swarmMembersCacheLimit
+	if limit <= 0 {
+		limit = maxSwarmMembersCacheEntries
+	}
+	if _, exists := swarmMembersCache[cacheKey]; !exists && len(swarmMembersCache) >= limit {
+		evictCount := len(swarmMembersCache) / 3
+		if evictCount < 1 {
+			evictCount = 1
+		}
+		evictOldestSwarmMembersLocked(evictCount)
 	}
 	swarmMembersCache[cacheKey] = cachedSwarmMembersEntry{
-		modTime: modTime,
-		size:    size,
-		members: raw.Members,
+		modTime:    modTime,
+		size:       size,
+		members:    raw.Members,
+		lastUsedAt: now,
 	}
 	swarmMembersCacheMu.Unlock()
 	return raw.Members, nil
@@ -913,11 +968,24 @@ func InspectSwarmActivityForWatcher(
 	if coordID == "" || !cascadeIDRe.MatchString(coordID) {
 		return nil
 	}
+	return inspectSwarmActivityForWatcherInDirs(antigravityHomeCandidates(), coordID, rawMemberStatuses, rawMemberBusy, rawMemberModTimes, now)
+}
+
+func inspectSwarmActivityForWatcherInDirs(
+	candidates []string,
+	coordID string,
+	rawMemberStatuses map[string]string,
+	rawMemberBusy map[string]bool,
+	rawMemberModTimes map[string]time.Time,
+	now time.Time,
+) *SwarmActivityState {
+	if coordID == "" || !cascadeIDRe.MatchString(coordID) {
+		return nil
+	}
 	if now.IsZero() {
 		now = time.Now()
 	}
 
-	candidates := antigravityHomeCandidates()
 	isRunning := rawMemberStatuses[coordID] == "CASCADE_RUN_STATUS_RUNNING"
 	var modNano int64
 	if mt, ok := rawMemberModTimes[coordID]; ok && !mt.IsZero() {

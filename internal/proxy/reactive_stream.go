@@ -1692,7 +1692,7 @@ func (p *Proxy) applyReactiveSummarySnapshot(port int, token string, snapshot ma
 				merged[id] = raw
 			}
 		}
-		parsed := buildTrajectoriesIndexFromMap(merged)
+		parsed := buildTrajectoriesIndexReusing(merged, s.entries, s.parsed)
 		s.entries = merged
 		s.body = nil // lazily serialized on next fetchAllTrajectoriesRaw
 		s.parsed = parsed
@@ -1725,70 +1725,160 @@ func (p *Proxy) applyReactiveSummaryUpdatesForBackendGen(port int, token, backen
 	if backend == "" {
 		backend = backendTypeLocal
 	}
-	// Pre-parse ONLY the |delta| entries outside any snapshot lock.
-	deltaRaw := make(map[string]json.RawMessage, len(updates))
-	deltaSigs := make(map[string]uint64, len(updates))
-	deltaLive := make(map[string]subagentLive, len(updates))
-	deltaMeta := make(map[string]WatcherSummary, len(updates))
-	hasLive := make(map[string]bool, len(updates))
-	var removed []string
-
-	for id, raw := range updates {
-		trimmed := bytes.TrimSpace(raw)
-		if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
-			removed = append(removed, id)
-			continue
-		}
-		cp := make(json.RawMessage, len(trimmed))
-		copy(cp, trimmed)
-		deltaRaw[id] = cp
-		sig, live, meta, ok := parseSingleSummaryEntry(cp)
-		deltaSigs[id] = sig
-		if ok {
-			deltaLive[id] = live
-			deltaMeta[id] = meta
-			hasLive[id] = true
-		}
-	}
 
 	h := &p.summariesHub
-	var initialSnapshot map[string]json.RawMessage
-	h.mu.Lock()
-	if checkGen && (h.port != port || h.runGen != expectedGen) {
-		h.mu.Unlock()
-		return false
-	}
-	if h.entriesByBackend == nil {
-		h.entriesByBackend = make(map[string]map[string]json.RawMessage)
-	}
-	bm := h.entriesByBackend[backend]
-	if bm == nil || isInitial {
-		bm = make(map[string]json.RawMessage, len(deltaRaw))
-		h.entriesByBackend[backend] = bm
-	}
-	for _, id := range removed {
-		delete(bm, id)
-		if isCloudBackendType(backend) && h.cloudIDs != nil && h.cloudIDs[id] == backend {
-			delete(h.cloudIDs, id)
-		}
-	}
-	for id, cp := range deltaRaw {
-		bm[id] = cp
-		if isCloudBackendType(backend) {
-			if h.cloudIDs == nil {
-				h.cloudIDs = make(map[string]string)
+	var (
+		deltaRaw        map[string]json.RawMessage
+		deltaSigs       map[string]uint64
+		deltaLive       map[string]subagentLive
+		deltaMeta       map[string]WatcherSummary
+		hasLive         map[string]bool
+		removed         []string
+		initialSnapshot map[string]json.RawMessage
+	)
+
+	if isInitial {
+		// Pre-parse ONLY the |delta| entries outside any snapshot lock.
+		deltaRaw = make(map[string]json.RawMessage, len(updates))
+		deltaSigs = make(map[string]uint64, len(updates))
+		deltaLive = make(map[string]subagentLive, len(updates))
+		deltaMeta = make(map[string]WatcherSummary, len(updates))
+		hasLive = make(map[string]bool, len(updates))
+
+		for id, raw := range updates {
+			trimmed := bytes.TrimSpace(raw)
+			if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+				removed = append(removed, id)
+				continue
 			}
-			h.cloudIDs[id] = backend
+			cp := make(json.RawMessage, len(trimmed))
+			copy(cp, trimmed)
+			deltaRaw[id] = cp
+			sig, live, meta, ok := parseSingleSummaryEntry(cp)
+			deltaSigs[id] = sig
+			if ok {
+				deltaLive[id] = live
+				deltaMeta[id] = meta
+				hasLive[id] = true
+			}
+		}
+
+		h.mu.Lock()
+		if checkGen && (h.port != port || h.runGen != expectedGen) {
+			h.mu.Unlock()
+			return false
+		}
+		if h.entriesByBackend == nil {
+			h.entriesByBackend = make(map[string]map[string]json.RawMessage)
+		}
+		bm := make(map[string]json.RawMessage, len(deltaRaw))
+		h.entriesByBackend[backend] = bm
+		for _, id := range removed {
+			delete(bm, id)
+			if isCloudBackendType(backend) && h.cloudIDs != nil && h.cloudIDs[id] == backend {
+				delete(h.cloudIDs, id)
+			}
+		}
+		for id, cp := range deltaRaw {
+			bm[id] = cp
+			if isCloudBackendType(backend) {
+				if h.cloudIDs == nil {
+					h.cloudIDs = make(map[string]string)
+				}
+				h.cloudIDs[id] = backend
+			}
+		}
+		merged := h.rebuildMergedEntriesLocked()
+		if len(merged) > 0 {
+			initialSnapshot = make(map[string]json.RawMessage, len(merged))
+			for k, v := range merged {
+				initialSnapshot[k] = v
+			}
+		}
+		h.mu.Unlock()
+	} else {
+		// Non-initial delta: compare trimmed bytes against current backend entries before parsing
+		// so byte-identical frames or no-op removals short-circuit completely.
+		var removedCandidates []string
+		upsertCandidates := make(map[string][]byte, len(updates))
+		for id, raw := range updates {
+			trimmed := bytes.TrimSpace(raw)
+			if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+				removedCandidates = append(removedCandidates, id)
+				continue
+			}
+			upsertCandidates[id] = trimmed
+		}
+
+		h.mu.Lock()
+		if checkGen && (h.port != port || h.runGen != expectedGen) {
+			h.mu.Unlock()
+			return false
+		}
+		if h.entriesByBackend == nil {
+			h.entriesByBackend = make(map[string]map[string]json.RawMessage)
+		}
+		bm := h.entriesByBackend[backend]
+		for _, id := range removedCandidates {
+			if bm == nil {
+				continue
+			}
+			if _, exists := bm[id]; !exists {
+				continue
+			}
+			delete(bm, id)
+			if isCloudBackendType(backend) && h.cloudIDs != nil && h.cloudIDs[id] == backend {
+				delete(h.cloudIDs, id)
+			}
+			removed = append(removed, id)
+		}
+		for id, trimmed := range upsertCandidates {
+			if bm != nil {
+				if oldRaw, exists := bm[id]; exists && bytes.Equal(oldRaw, trimmed) {
+					continue
+				}
+			} else {
+				bm = make(map[string]json.RawMessage, len(upsertCandidates))
+				h.entriesByBackend[backend] = bm
+			}
+			cp := make(json.RawMessage, len(trimmed))
+			copy(cp, trimmed)
+			bm[id] = cp
+			if isCloudBackendType(backend) {
+				if h.cloudIDs == nil {
+					h.cloudIDs = make(map[string]string)
+				}
+				h.cloudIDs[id] = backend
+			}
+			if deltaRaw == nil {
+				deltaRaw = make(map[string]json.RawMessage, len(upsertCandidates))
+			}
+			deltaRaw[id] = cp
+		}
+		if len(removed) == 0 && len(deltaRaw) == 0 {
+			h.mu.Unlock()
+			return false
+		}
+		_ = h.rebuildMergedEntriesLocked()
+		h.mu.Unlock()
+
+		// Parse ONLY genuinely added or byte-changed entries outside any lock.
+		if len(deltaRaw) > 0 {
+			deltaSigs = make(map[string]uint64, len(deltaRaw))
+			deltaLive = make(map[string]subagentLive, len(deltaRaw))
+			deltaMeta = make(map[string]WatcherSummary, len(deltaRaw))
+			hasLive = make(map[string]bool, len(deltaRaw))
+			for id, cp := range deltaRaw {
+				sig, live, meta, ok := parseSingleSummaryEntry(cp)
+				deltaSigs[id] = sig
+				if ok {
+					deltaLive[id] = live
+					deltaMeta[id] = meta
+					hasLive[id] = true
+				}
+			}
 		}
 	}
-	merged := h.rebuildMergedEntriesLocked()
-	if isInitial && len(merged) > 0 {
-		initialSnapshot = make(map[string]json.RawMessage, len(merged))
-		for k, v := range merged {
-			initialSnapshot[k] = v
-		}
-	}
-	h.mu.Unlock()
 	if checkGen {
 		h.mu.Lock()
 		stale := h.port != port || h.runGen != expectedGen
@@ -1861,6 +1951,14 @@ func (p *Proxy) applyReactiveSummaryUpdatesForBackendGen(port int, token, backen
 }
 
 func buildTrajectoriesIndexFromMap(summaries map[string]json.RawMessage) *allTrajectoriesParsed {
+	return buildTrajectoriesIndexReusing(summaries, nil, nil)
+}
+
+func buildTrajectoriesIndexReusing(
+	summaries map[string]json.RawMessage,
+	prevEntries map[string]json.RawMessage,
+	prevParsed *allTrajectoriesParsed,
+) *allTrajectoriesParsed {
 	n := len(summaries)
 	idx := &allTrajectoriesParsed{
 		sortedIDs:        make([]string, 0, n),
@@ -1869,8 +1967,24 @@ func buildTrajectoriesIndexFromMap(summaries map[string]json.RawMessage) *allTra
 		metaByID:         make(map[string]WatcherSummary, n),
 		childrenByParent: make(map[string][]string),
 	}
+	canReuse := prevEntries != nil && prevParsed != nil
 	for id, entry := range summaries {
 		idx.sortedIDs = append(idx.sortedIDs, id)
+		if canReuse {
+			if prevRaw, ok := prevEntries[id]; ok && bytes.Equal(entry, prevRaw) {
+				if sig, hasSig := prevParsed.sigByID[id]; hasSig {
+					idx.sigByID[id] = sig
+					if live, hasLive := prevParsed.liveByID[id]; hasLive {
+						idx.liveByID[id] = live
+						idx.metaByID[id] = prevParsed.metaByID[id]
+						if pid := subagentLiveParentKey(id, live); pid != "" {
+							idx.childrenByParent[pid] = append(idx.childrenByParent[pid], id)
+						}
+					}
+					continue
+				}
+			}
+		}
 		sig, live, meta, ok := parseSingleSummaryEntry(entry)
 		idx.sigByID[id] = sig
 		if ok {
