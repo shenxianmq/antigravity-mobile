@@ -35,9 +35,57 @@ const OWNER_CACHE_MAX_ENTRIES = 4096;
 
 let lastOpportunisticGcAt = 0;
 
+export function normalizeRateLimitIP(raw) {
+  let s = String(raw || "").trim();
+  if (!s) return "unknown";
+  if (s.startsWith("[") && s.endsWith("]")) s = s.slice(1, -1);
+  const pct = s.indexOf("%");
+  if (pct >= 0) s = s.slice(0, pct);
+  if (!s.includes(":")) {
+    return s.slice(0, 64) || "unknown";
+  }
+  const lower = s.toLowerCase();
+  const v4Mapped = lower.match(/^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/);
+  if (v4Mapped) return v4Mapped[1];
+  let work = lower;
+  const lastColon = work.lastIndexOf(":");
+  if (lastColon >= 0 && work.slice(lastColon + 1).includes(".")) {
+    const octs = work.slice(lastColon + 1).split(".").map((n) => Number(n));
+    if (octs.length === 4 && octs.every((n) => Number.isInteger(n) && n >= 0 && n <= 255)) {
+      const hi = ((octs[0] << 8) | octs[1]).toString(16);
+      const lo = ((octs[2] << 8) | octs[3]).toString(16);
+      work = `${work.slice(0, lastColon)}:${hi}:${lo}`;
+    } else {
+      return lower.slice(0, 64);
+    }
+  }
+  const halves = work.split("::");
+  if (halves.length > 2) return lower.slice(0, 64);
+  const left = halves[0] ? halves[0].split(":") : [];
+  const right = halves.length === 2 && halves[1] ? halves[1].split(":") : [];
+  let groups;
+  if (halves.length === 2) {
+    const missing = 8 - left.length - right.length;
+    if (missing < 0) return lower.slice(0, 64);
+    groups = [...left, ...Array(missing).fill("0"), ...right];
+  } else {
+    if (left.length !== 8) return lower.slice(0, 64);
+    groups = left;
+  }
+  const nums = [];
+  for (const g of groups) {
+    if (!/^[0-9a-f]{1,4}$/.test(g)) return lower.slice(0, 64);
+    nums.push(parseInt(g, 16));
+  }
+  if (nums[0] === 0 && nums[1] === 0 && nums[2] === 0 && nums[3] === 0 && nums[4] === 0 && nums[5] === 0xffff) {
+    return `${nums[6] >> 8}.${nums[6] & 0xff}.${nums[7] >> 8}.${nums[7] & 0xff}`;
+  }
+  return `${nums[0].toString(16)}:${nums[1].toString(16)}:${nums[2].toString(16)}:${nums[3].toString(16)}::/64`;
+}
+
 function checkIPRegisterLimit(clientIP) {
   const now = Date.now();
-  const key = String(clientIP || "unknown").slice(0, 64);
+  const key = normalizeRateLimitIP(clientIP);
   if (!ipRegisterMap.has(key) && ipRegisterMap.size >= IP_RATE_MAX_ENTRIES) {
     for (const [k, v] of ipRegisterMap) {
       if (now - v.windowStartAt >= IP_RATE_WINDOW_MS) {
@@ -86,12 +134,89 @@ function rememberRelayOwner(shortId, ownerHash) {
   relayOwnerCache.set(shortId, ownerHash);
 }
 
-// Enforces persistent shortId -> ownerHash ownership for Relay V1 when optional KV binding
-// `env.RELAY_OWNERS` is configured (fail-closed on mismatch or KV error), plus best-effort
-// in-isolate TOFU collision defense when KV is not bound. Keeps 8-char shortId unchanged.
-async function verifyAndBindRelayOwner(env, shortId, ownerHash) {
+async function readRequestTextLimited(request, maxBytes) {
+  if (!request.body || typeof request.body.getReader !== "function") {
+    const text = await request.text();
+    if (new TextEncoder().encode(text).byteLength > maxBytes) {
+      return { tooLarge: true, text: "" };
+    }
+    return { tooLarge: false, text };
+  }
+  const reader = request.body.getReader();
+  const chunks = [];
+  let totalBytes = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      totalBytes += value.byteLength;
+      if (totalBytes > maxBytes) {
+        try { await reader.cancel(); } catch {}
+        return { tooLarge: true, text: "" };
+      }
+      chunks.push(value);
+    }
+  } finally {
+    try { reader.releaseLock(); } catch {}
+  }
+  const combined = new Uint8Array(totalBytes);
+  let offset = 0;
+  for (const c of chunks) {
+    combined.set(c, offset);
+    offset += c.byteLength;
+  }
+  return { tooLarge: false, text: new TextDecoder().decode(combined) };
+}
+
+// Enforces persistent shortId -> ownerHash ownership for Relay V1 using `env.RELAY_OWNERS` KV
+// (fail-closed on mismatch, KV error, or pre-existing Cloudflare Tunnel owner conflict).
+// Keeps the 8-char shortId format unchanged while blocking 32-bit shortId collision hijacks.
+async function verifyAndBindRelayOwner(env, shortId, ownerHash, opts = {}) {
+  const cfg = opts && opts.cfg;
+  const checkExistingCF = Boolean(opts && opts.checkExistingCF && cfg && cfg.hasCFConfig);
   const kv = env && env.RELAY_OWNERS;
-  if (kv && typeof kv.get === "function" && typeof kv.put === "function") {
+  const hasKV = kv && typeof kv.get === "function" && typeof kv.put === "function";
+
+  const verifyNoConflictingCFTunnel = async () => {
+    if (!checkExistingCF) {
+      return { ok: true };
+    }
+    const tunnelName = `mgy-${shortId}`;
+    try {
+      const searchRes = await fetch(
+        `https://api.cloudflare.com/client/v4/accounts/${cfg.accountId}/cfd_tunnel?name=${encodeURIComponent(tunnelName)}&is_deleted=false`,
+        { headers: cfg.headers }
+      );
+      if (!searchRes.ok) {
+        return { ok: false, status: 503, error: "Relay ownership verification temporarily unavailable" };
+      }
+      const searchData = await searchRes.json();
+      if (!searchData || !searchData.success) {
+        return { ok: false, status: 503, error: "Relay ownership verification temporarily unavailable" };
+      }
+      if (Array.isArray(searchData.result) && searchData.result.length > 0) {
+        const existingTunnel = searchData.result[0];
+        const existingMeta = (existingTunnel && typeof existingTunnel.metadata === "object" && existingTunnel.metadata)
+          ? existingTunnel.metadata
+          : {};
+        const storedOwnerHash = String(existingMeta.owner_hash || ownerBindCache.get(existingTunnel.id) || "").trim();
+        if (storedOwnerHash) {
+          const ownerOK = await constantTimeStringEqual(ownerHash, storedOwnerHash);
+          if (!ownerOK) {
+            return { ok: false, status: 403, error: "Forbidden: relay subdomain ownership verification failed" };
+          }
+          rememberOwnerBinding(existingTunnel.id, storedOwnerHash);
+        }
+      }
+      return { ok: true };
+    } catch (e) {
+      console.error("Failed to verify existing CF tunnel owner for relay_v1:", shortId, e);
+      return { ok: false, status: 503, error: "Relay ownership verification temporarily unavailable" };
+    }
+  };
+
+  if (hasKV) {
     const key = `relay-owner:${shortId}`;
     let stored;
     try {
@@ -108,6 +233,10 @@ async function verifyAndBindRelayOwner(env, shortId, ownerHash) {
       rememberRelayOwner(shortId, stored.trim());
       return { ok: true };
     }
+    const cfCheck = await verifyNoConflictingCFTunnel();
+    if (!cfCheck.ok) {
+      return cfCheck;
+    }
     try {
       await kv.put(key, ownerHash);
     } catch (e) {
@@ -118,6 +247,14 @@ async function verifyAndBindRelayOwner(env, shortId, ownerHash) {
     return { ok: true };
   }
 
+  // Public dispatchers without INVITE_CODE MUST bind RELAY_OWNERS KV so cross-PoP isolates cannot
+  // issue colliding mgyr1.* tokens for another user's shortId.
+  const hasInvite = Boolean(env && String(env.INVITE_CODE || "").trim());
+  const allowUnbound = Boolean(env && String(env.ALLOW_UNBOUND_RELAY_OWNERS || "").trim().toLowerCase() === "true");
+  if (!hasInvite && !allowUnbound) {
+    return { ok: false, status: 503, error: "Relay ownership KV (RELAY_OWNERS) must be bound on public dispatchers" };
+  }
+
   const cached = relayOwnerCache.get(shortId);
   if (cached) {
     const ownerOK = await constantTimeStringEqual(ownerHash, cached);
@@ -125,6 +262,10 @@ async function verifyAndBindRelayOwner(env, shortId, ownerHash) {
       return { ok: false, status: 403, error: "Forbidden: relay subdomain ownership verification failed" };
     }
     return { ok: true };
+  }
+  const cfCheck = await verifyNoConflictingCFTunnel();
+  if (!cfCheck.ok) {
+    return cfCheck;
   }
   rememberRelayOwner(shortId, ownerHash);
   return { ok: true };
@@ -525,7 +666,7 @@ async function handleTunnelRegister(request, env, ctx) {
     }, 500);
   }
 
-  const clientIP = request.headers.get("CF-Connecting-IP") || "unknown";
+  const clientIP = normalizeRateLimitIP(request.headers.get("CF-Connecting-IP") || "unknown");
   if (!checkIPRegisterLimit(clientIP)) {
     return jsonResponse({ error: "Too many registration requests, please retry later" }, 429);
   }
@@ -535,21 +676,24 @@ async function handleTunnelRegister(request, env, ctx) {
     return jsonResponse({ error: "Payload too large" }, 413);
   }
 
-  let rawText;
+  let readResult;
   try {
-    rawText = await request.text();
+    readResult = await readRequestTextLimited(request, MAX_REGISTER_BODY_BYTES);
   } catch {
     return jsonResponse({ error: "Failed to read request body" }, 400);
   }
-  if (new TextEncoder().encode(rawText).byteLength > MAX_REGISTER_BODY_BYTES) {
+  if (readResult.tooLarge) {
     return jsonResponse({ error: "Payload too large" }, 413);
   }
 
   let body;
   try {
-    body = JSON.parse(rawText);
+    body = JSON.parse(readResult.text);
   } catch {
     return jsonResponse({ error: "Invalid JSON body" }, 400);
+  }
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    return jsonResponse({ error: "JSON body must be an object" }, 400);
   }
 
   const machineId = String(body.machine_id || "").trim();
@@ -586,7 +730,7 @@ async function handleTunnelRegister(request, env, ctx) {
   const relayOnlyReq = capabilities.has("relay_v1") && !capabilities.has("cloudflare");
   if ((cfg.relayPolicy === "prefer" || (relayOnlyReq && cfg.relayPolicy !== "off")) &&
       capabilities.has("relay_v1") && canDispatchRelay(cfg, region)) {
-    const ownerCheck = await verifyAndBindRelayOwner(env, shortId, ownerHash);
+    const ownerCheck = await verifyAndBindRelayOwner(env, shortId, ownerHash, { cfg, checkExistingCF: true });
     if (!ownerCheck.ok) {
       return jsonResponse({ error: ownerCheck.error }, ownerCheck.status);
     }
@@ -1437,6 +1581,12 @@ export function renderDedicatedPortalHTML(sid, candidates, nonce = "") {
       <button type="button" data-lang="fr">FR</button>
       <button type="button" data-lang="id">ID</button>
       <button type="button" data-lang="th">TH</button>
+      <button type="button" data-lang="it">IT</button>
+      <button type="button" data-lang="pl">PL</button>
+      <button type="button" data-lang="ar">AR</button>
+      <button type="button" data-lang="uk">UK</button>
+      <button type="button" data-lang="he">HE</button>
+      <button type="button" data-lang="ms">MS</button>
       <button type="button" data-lang="tr">TR</button>
       <button type="button" data-lang="zh">简中</button>
       <button type="button" data-lang="zh-Hant">繁中</button>
@@ -1694,6 +1844,96 @@ ${scriptOpenTag}
       offDesc: "ไม่พบการเชื่อมต่อ Relay E2EE ที่ใช้งานอยู่สำหรับ Gateway นี้ โปรดตรวจสอบว่า mgy กำลังทำงานบนคอมพิวเตอร์แล้วลองใหม่",
       retryBtn: "ลองเชื่อมต่ออีกครั้ง",
     },
+    it: {
+      loadTitle: "Connessione al tuo Gateway...",
+      loadDesc: "Ricerca del nodo Relay E2EE zero-knowledge attivo per questo dominio.",
+      pairTitle: "Associa questo browser",
+      pairDesc: "Il Relay crittografato end-to-end è online. Inserisci il codice o il link di associazione (agy://pair?...) dal tuo computer per aprire il Workbench.",
+      placeholder: "Codice / link agy://pair",
+      pairBtn: "Associa e apri Workbench",
+      pairHint: "Esegui mgy pair sul computer oppure genera un codice dall'app mobile associata.",
+      errEmpty: "Inserisci un codice o un link di associazione valido.",
+      errFail: "Associazione non riuscita. Verifica se il codice è scaduto.",
+      errPkMismatch: "La chiave pubblica E2EE del Gateway non corrisponde al link di associazione (verifica &pk= non riuscita).",
+      offTitle: "Gateway offline",
+      offDesc: "Nessun tunnel Relay E2EE attivo trovato per questo Gateway. Assicurati che mgy sia in esecuzione sul computer e riprova.",
+      retryBtn: "Riprova connessione",
+    },
+    pl: {
+      loadTitle: "Łączenie z Twoim Gatewayem...",
+      loadDesc: "Wyszukiwanie aktywnego węzła Relay E2EE typu zero-knowledge dla tej domeny.",
+      pairTitle: "Sparuj tę przeglądarkę",
+      pairDesc: "Szyfrowany od końca do końca Relay jest online. Wpisz kod lub link parowania (agy://pair?...) z komputera, aby otworzyć Workbench.",
+      placeholder: "Kod / link agy://pair",
+      pairBtn: "Sparuj i otwórz Workbench",
+      pairHint: "Uruchom mgy pair na komputerze lub wygeneruj kod w sparowanej aplikacji mobilnej.",
+      errEmpty: "Wpisz prawidłowy kod lub link parowania.",
+      errFail: "Parowanie nie powiodło się. Sprawdź, czy kod nie wygasł.",
+      errPkMismatch: "Klucz publiczny E2EE Gatewaya nie pasuje do linku parowania (weryfikacja &pk= nie powiodła się).",
+      offTitle: "Gateway offline",
+      offDesc: "Nie znaleziono aktywnego tunelu Relay E2EE dla tego Gatewaya. Upewnij się, że mgy działa na komputerze, i spróbuj ponownie.",
+      retryBtn: "Ponów połączenie",
+    },
+    ar: {
+      loadTitle: "جارٍ الاتصال ببوابتك...",
+      loadDesc: "جارٍ البحث عن عقدة Relay E2EE النشطة لهذا النطاق.",
+      pairTitle: "إقران هذا المتصفح",
+      pairDesc: "قناة Relay المشفّرة من طرف إلى طرف متصلة الآن. أدخل رمز أو رابط الإقران (agy://pair?...) من حاسوبك لفتح واجهة العمل.",
+      placeholder: "رمز / رابط agy://pair",
+      pairBtn: "إقران وفتح واجهة العمل",
+      pairHint: "شغّل mgy pair على حاسوبك أو أنشئ رمزاً من تطبيق الجوال المقترن.",
+      errEmpty: "يرجى إدخال رمز أو رابط إقران صالح.",
+      errFail: "فشل الإقران. تحقق مما إذا كانت صلاحية الرمز قد انتهت.",
+      errPkMismatch: "المفتاح العام E2EE للبوابة لا يطابق رابط الإقران (فشل التحقق من &pk=).",
+      offTitle: "البوابة غير متصلة",
+      offDesc: "لم يتم العثور على نفق Relay E2EE نشط لهذه البوابة. تأكد من تشغيل mgy على حاسوبك ثم أعد المحاولة.",
+      retryBtn: "إعادة المحاولة",
+    },
+    uk: {
+      loadTitle: "Підключення до вашого шлюзу...",
+      loadDesc: "Пошук активного вузла E2EE Relay із нульовим розголошенням для цього домену.",
+      pairTitle: "Сполучити цей браузер",
+      pairDesc: "Наскрізно зашифрований канал Relay в мережі. Введіть код або посилання сполучення (agy://pair?...) із комп'ютера, щоб відкрити робочий простір.",
+      placeholder: "Код / посилання agy://pair",
+      pairBtn: "Сполучити й відкрити Workbench",
+      pairHint: "Запустіть mgy pair на комп'ютері або згенеруйте код у сполученому мобільному застосунку.",
+      errEmpty: "Введіть дійсний код або посилання сполучення.",
+      errFail: "Не вдалося виконати сполучення. Перевірте, чи не минув термін дії коду.",
+      errPkMismatch: "Відкритий ключ E2EE шлюзу не відповідає посиланню сполучення (перевірка &pk= не пройшла).",
+      offTitle: "Шлюз офлайн",
+      offDesc: "Для цього шлюзу не знайдено активного тунелю E2EE Relay. Переконайтеся, що mgy запущено на комп'ютері, і спробуйте ще раз.",
+      retryBtn: "Повторити підключення",
+    },
+    he: {
+      loadTitle: "מתחבר לשער שלך...",
+      loadDesc: "מאתר את צומת ה-E2EE Relay הפעיל באפס ידיעה עבור דומיין זה.",
+      pairTitle: "צימוד דפדפן זה",
+      pairDesc: "ממסר ה-E2EE המוצפן מקצה לקצה זמין. הזינו את קוד הצימוד או הקישור (agy://pair?...) מהמחשב שלכם כדי לפתוח את סביבת העבודה.",
+      placeholder: "קוד צימוד / קישור agy://pair",
+      pairBtn: "צמד ופתח את Workbench",
+      pairHint: "הפעילו mgy pair במחשב שלכם או צרו קוד מאפליקציית הנייד המוצמדת.",
+      errEmpty: "אנא הזינו קוד או קישור צימוד תקין.",
+      errFail: "הצימוד נכשל. בדקו האם תוקף הקוד פג.",
+      errPkMismatch: "המפתח הציבורי E2EE של השער אינו תואם לקישור הצימוד (אימות &pk= נכשל).",
+      offTitle: "השער לא מקוון",
+      offDesc: "לא נמצאה מנהרת E2EE Relay פעילה עבור שער זה. ודאו ש-mgy פועל במחשב שלכם ונסו שוב.",
+      retryBtn: "נסה להתחבר שוב",
+    },
+    ms: {
+      loadTitle: "Menyambung ke gateway anda...",
+      loadDesc: "Mencari nod Relay E2EE pengetahuan sifar yang aktif untuk domain ini.",
+      pairTitle: "Padankan Pelayar Ini",
+      pairDesc: "Relay disulitkan hujung ke hujung sedang dalam talian. Masukkan kod atau pautan padanan (agy://pair?...) dari komputer anda untuk membuka Workbench.",
+      placeholder: "Kod padanan / pautan agy://pair",
+      pairBtn: "Padankan & Buka Workbench",
+      pairHint: "Jalankan mgy pair di komputer anda atau jana kod dalam apl mudah alih yang telah dipadankan.",
+      errEmpty: "Sila masukkan kod atau pautan padanan yang sah.",
+      errFail: "Padanan gagal. Semak sama ada kod telah tamat tempoh.",
+      errPkMismatch: "Kunci awam E2EE Gateway tidak sepadan dengan pautan padanan (pengesahan &pk= gagal).",
+      offTitle: "Gateway Luar Talian",
+      offDesc: "Tiada terowong Relay E2EE aktif ditemui untuk gateway ini. Pastikan mgy sedang berjalan di komputer anda dan cuba lagi.",
+      retryBtn: "Cuba Sambung Semula",
+    },
   };
 
   function detectLang() {
@@ -1703,6 +1943,7 @@ ${scriptOpenTag}
         if (COPY[saved]) return saved;
         const sl = String(saved).toLowerCase().replace(/_/g, "-");
         if (sl === "in" || sl.startsWith("in-")) return "id";
+        if (sl === "iw" || sl.startsWith("iw-")) return "he";
       }
     } catch (_) {}
     const nav = String(navigator.language || "en").toLowerCase().replace(/_/g, "-");
@@ -1719,6 +1960,12 @@ ${scriptOpenTag}
     if (nav === "fr" || nav.startsWith("fr-")) return "fr";
     if (nav === "id" || nav.startsWith("id-") || nav === "in" || nav.startsWith("in-")) return "id";
     if (nav === "th" || nav.startsWith("th-")) return "th";
+    if (nav === "it" || nav.startsWith("it-")) return "it";
+    if (nav === "pl" || nav.startsWith("pl-")) return "pl";
+    if (nav === "ar" || nav.startsWith("ar-")) return "ar";
+    if (nav === "uk" || nav.startsWith("uk-")) return "uk";
+    if (nav === "he" || nav.startsWith("he-") || nav === "iw" || nav.startsWith("iw-")) return "he";
+    if (nav === "ms" || nav.startsWith("ms-")) return "ms";
     return "en";
   }
 
@@ -1727,6 +1974,11 @@ ${scriptOpenTag}
     curLang = COPY[l] ? l : "en";
     const t = COPY[curLang];
     document.documentElement.lang = curLang === "zh" ? "zh-CN" : curLang;
+    if (curLang === "ar" || curLang === "he") {
+      document.documentElement.dir = "rtl";
+    } else if (document.documentElement.dir === "rtl") {
+      document.documentElement.removeAttribute("dir");
+    }
     document.getElementById("loadTitle").textContent = t.loadTitle;
     document.getElementById("loadDesc").textContent = t.loadDesc;
     document.getElementById("pairTitle").textContent = t.pairTitle;

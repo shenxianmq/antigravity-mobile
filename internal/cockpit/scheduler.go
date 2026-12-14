@@ -25,11 +25,11 @@ func ResetAutoRefreshCooldown() {
 	schedulerMutex.Unlock()
 }
 
-// FormatCockpitAlert formats a Cockpit Tools offline or timeout alert in lang ("zh", "zh-Hant", "en", "ja", "tr", "vi", "ko", "pt-BR", "ru", "es", "de", "fr", "id", "th").
+// FormatCockpitAlert formats a Cockpit Tools offline or timeout alert in lang ("zh", "zh-Hant", "en", "ja", "tr", "vi", "ko", "pt-BR", "ru", "es", "de", "fr", "id", "th", "it", "pl", "ar", "uk", "he", "ms").
 func FormatCockpitAlert(lang string, port int, timedOut bool) (title, body string) {
 	resolved := i18n.ResolveLang(lang)
 	if timedOut {
-		return i18n.T14For(resolved,
+		return i18n.T20For(resolved,
 				"⚠️ 座舱助手响应超时",
 				"⚠️ 座艙助手回應逾時",
 				"⚠️ Cockpit Tools Timed Out",
@@ -44,8 +44,14 @@ func FormatCockpitAlert(lang string, port int, timedOut bool) (title, body strin
 				"⚠️ Délai dépassé pour Cockpit Tools",
 				"⚠️ Cockpit Tools Kehabisan Waktu",
 				"⚠️ Cockpit Tools หมดเวลาการตอบสนอง",
+				"⚠️ Timeout di Cockpit Tools",
+				"⚠️ Przekroczono limit czasu Cockpit Tools",
+				"⚠️ انتهت مهلة Cockpit Tools",
+				"⚠️ Тайм-аут Cockpit Tools",
+				"⚠️ תם הזמן הקצוב ל-Cockpit Tools",
+				"⚠️ Masa Tamat Cockpit Tools",
 			),
-			i18n.Sprintf14For(resolved,
+			i18n.Sprintf20For(resolved,
 				"Cockpit Tools (127.0.0.1:%d) 连续响应超时，账号配额自动刷新已暂停。",
 				"Cockpit Tools (127.0.0.1:%d) 連續回應逾時，帳號額度自動重新整理已暫停。",
 				"Cockpit Tools (127.0.0.1:%d) repeatedly timed out; quota auto-refresh paused.",
@@ -60,10 +66,16 @@ func FormatCockpitAlert(lang string, port int, timedOut bool) (title, body strin
 				"Cockpit Tools (127.0.0.1:%d) n'a pas répondu à temps de façon répétée ; l'actualisation automatique des quotas est en pause.",
 				"Cockpit Tools (127.0.0.1:%d) berulang kali kehabisan waktu; pembaruan kuota otomatis dijeda.",
 				"Cockpit Tools (127.0.0.1:%d) หมดเวลาตอบสนองซ้ำหลายครั้ง ระบบจึงหยุดรีเฟรชโควตาอัตโนมัติชั่วคราว",
+				"Cockpit Tools (127.0.0.1:%d) ha superato ripetutamente il timeout; aggiornamento automatico delle quote in pausa.",
+				"Cockpit Tools (127.0.0.1:%d) wielokrotnie przekroczył limit czasu; automatyczne odświeżanie limitów wstrzymane.",
+				"انتهت مهلة Cockpit Tools (127.0.0.1:%d) بشكل متكرر؛ تم إيقاف التحديث التلقائي للحصص مؤقتاً.",
+				"Cockpit Tools (127.0.0.1:%d) багаторазово перевищив час очікування; автооновлення квот призупинено.",
+				"Cockpit Tools (127.0.0.1:%d) חרג מהזמן הקצוב שוב ושוב; רענון המכסות האוטומטי הושהה.",
+				"Cockpit Tools (127.0.0.1:%d) berulang kali tamat masa; muat semula kuota automatik dijeda.",
 				port,
 			)
 	}
-	return i18n.T14For(resolved,
+	return i18n.T20For(resolved,
 			"⚠️ 座舱助手未能启动",
 			"⚠️ 座艙助手未能啟動",
 			"⚠️ Cockpit Tools Offline",
@@ -78,8 +90,14 @@ func FormatCockpitAlert(lang string, port int, timedOut bool) (title, body strin
 			"⚠️ Cockpit Tools hors ligne",
 			"⚠️ Cockpit Tools Offline",
 			"⚠️ Cockpit Tools ออฟไลน์",
+			"⚠️ Cockpit Tools offline",
+			"⚠️ Cockpit Tools offline",
+			"⚠️ Cockpit Tools غير متصل",
+			"⚠️ Cockpit Tools офлайн",
+			"⚠️ Cockpit Tools לא מקוון",
+			"⚠️ Cockpit Tools Luar Talian",
 		),
-		i18n.Sprintf14For(resolved,
+		i18n.Sprintf20For(resolved,
 			"Cockpit Tools 自动拉起 2 轮后仍无法连接 (127.0.0.1:%d)，账号配额自动刷新已暂停。",
 			"Cockpit Tools 自動啟動 2 輪後仍無法連線 (127.0.0.1:%d)，帳號額度自動重新整理已暫停。",
 			"Cockpit Tools could not be reached after 2 relaunch attempts (127.0.0.1:%d); auto-refresh paused.",
@@ -94,6 +112,12 @@ func FormatCockpitAlert(lang string, port int, timedOut bool) (title, body strin
 			"Impossible de joindre Cockpit Tools après 2 relances (127.0.0.1:%d) ; l'actualisation automatique est en pause.",
 			"Cockpit Tools tidak dapat dijangkau setelah 2 kali peluncuran ulang (127.0.0.1:%d); pembaruan otomatis dijeda.",
 			"ไม่สามารถเชื่อมต่อ Cockpit Tools ได้หลังจากเปิดใหม่ 2 ครั้ง (127.0.0.1:%d) ระบบจึงหยุดรีเฟรชอัตโนมัติชั่วคราว",
+			"Impossibile raggiungere Cockpit Tools dopo 2 tentativi di riavvio (127.0.0.1:%d); aggiornamento automatico in pausa.",
+			"Nie udało się połączyć z Cockpit Tools po 2 próbach ponownego uruchomienia (127.0.0.1:%d); automatyczne odświeżanie wstrzymane.",
+			"تعذّر الوصول إلى Cockpit Tools بعد محاولتي إعادة تشغيل (127.0.0.1:%d)؛ تم إيقاف التحديث التلقائي مؤقتاً.",
+			"Не вдалося підключитися до Cockpit Tools після 2 спроб перезапуску (127.0.0.1:%d); автооновлення призупинено.",
+			"לא ניתן היה להגיע אל Cockpit Tools לאחר 2 ניסיונות הפעלה מחדש (127.0.0.1:%d); הרענון האוטומטי הושהה.",
+			"Cockpit Tools tidak dapat dihubungi selepas 2 cubaan lancaran semula (127.0.0.1:%d); muat semula automatik dijeda.",
 			port,
 		)
 }
@@ -166,14 +190,15 @@ func StartQuotaAutoRefresherLocalized(ctx context.Context, defaultInterval time.
 			}
 
 			activePort, portErr := ResolveActiveReportPort(cfg.ReportToken, cfg.ReportPort)
-			if portErr != nil && cfg.ReportPort > 0 {
-				activePort = cfg.ReportPort
-			}
 
-			// First check reachability and execute report query
+			// First check verified report port and execute report query (never leak ReportToken to unverified listeners)
 			var queryErr error
-			if activePort <= 0 || !IsCockpitListening(activePort, 2*time.Second) {
-				queryErr = fmt.Errorf("port %d not listening (connection refused)", activePort)
+			if portErr != nil || activePort <= 0 {
+				if portErr != nil {
+					queryErr = portErr
+				} else {
+					queryErr = fmt.Errorf("cockpit report port not resolved")
+				}
 			} else {
 				queryErr = QueryReport(activePort, cfg.ReportToken)
 			}
@@ -221,15 +246,18 @@ func StartQuotaAutoRefresherLocalized(ctx context.Context, defaultInterval time.
 				case <-time.After(appStartupWait):
 				}
 
-				// Re-resolve active report port after app launch in case port changed
-				activePort, _ = ResolveActiveReportPort(cfg.ReportToken, cfg.ReportPort)
-				if activePort <= 0 {
-					activePort = cfg.ReportPort
-				}
+				// Re-resolve active report port after app launch in case port changed.
+				// Never fall back to raw cfg.ReportPort without tokenless verification.
+				var rePortErr error
+				activePort, rePortErr = ResolveActiveReportPort(cfg.ReportToken, cfg.ReportPort)
 
 				slog.Info(fmt.Sprintf("[Cockpit] Probing Cockpit Tools port %d after Round %d launch...", activePort, round))
-				if !IsCockpitListening(activePort, 3*time.Second) {
-					queryErr = fmt.Errorf("port %d not listening", activePort)
+				if rePortErr != nil || activePort <= 0 {
+					if rePortErr != nil {
+						queryErr = rePortErr
+					} else {
+						queryErr = fmt.Errorf("cockpit report port not verified after launch")
+					}
 				} else {
 					queryErr = QueryReport(activePort, cfg.ReportToken)
 				}
@@ -247,8 +275,12 @@ func StartQuotaAutoRefresherLocalized(ctx context.Context, defaultInterval time.
 			// Both rounds failed: notify via push alert and enter backoff cooldown
 			slog.Error("[Cockpit] ❌ Cockpit Tools failed to recover after 2 launch rounds", "err", queryErr)
 			if alertCallback != nil {
-				timedOut := IsCockpitListening(activePort, 2*time.Second)
-				alertCallback(activePort, timedOut)
+				reportPort := activePort
+				if reportPort <= 0 {
+					reportPort = cfg.ReportPort
+				}
+				timedOut := activePort > 0 && IsCockpitListening(activePort, 2*time.Second)
+				alertCallback(reportPort, timedOut)
 			}
 
 			schedulerMutex.Lock()

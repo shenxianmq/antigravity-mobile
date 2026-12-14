@@ -17,8 +17,8 @@
   const tr = (s) => (typeof t === "function" ? t(s) : s);
 
   const Phase3 = {
-    permissionState: { mode: "strict", preset: "strict", label: "严格审批", isUnlocked: false },
-    globalPermissionState: { mode: "strict", preset: "strict", label: "严格审批", isUnlocked: false },
+    permissionState: { mode: "strict", preset: "strict", label: "请求审批 (沙箱)", isUnlocked: false, consolidatedPresets: true },
+    globalPermissionState: { mode: "strict", preset: "strict", label: "请求审批 (沙箱)", isUnlocked: false, consolidatedPresets: true },
     conversationPermissionState: null,
     localDraftPermissionMode: null,
     showInputBarPermissionChip: (() => {
@@ -118,7 +118,12 @@
     },
 
     isConsolidatedPermissions() {
-      return Boolean(this.conversationPermissionState?.consolidatedPresets || this.globalPermissionState?.consolidatedPresets || this.permissionState?.consolidatedPresets);
+      for (const st of [this.conversationPermissionState, this.globalPermissionState, this.permissionState]) {
+        if (st && typeof st.consolidatedPresets === "boolean") {
+          return st.consolidatedPresets;
+        }
+      }
+      return true;
     },
 
     permissionModeLabel(mode) {
@@ -225,6 +230,7 @@
             preset: gMode === "strict" ? "strict" : (gMode === "default" ? "sandbox" : (gMode === "auto" ? "smart_auto" : "auto")),
             label: st.globalLabel || this.permissionModeLabel(gMode),
             isUnlocked: gMode !== "strict",
+            consolidatedPresets: typeof st.consolidatedPresets === "boolean" ? st.consolidatedPresets : this.isConsolidatedPermissions(),
           };
         }
         this.renderPermissionUI();
@@ -342,6 +348,7 @@
             preset: gMode === "strict" ? "strict" : (gMode === "default" ? "sandbox" : (gMode === "auto" ? "smart_auto" : "auto")),
             label: st.globalLabel || this.permissionModeLabel(gMode),
             isUnlocked: gMode !== "strict",
+            consolidatedPresets: typeof st.consolidatedPresets === "boolean" ? st.consolidatedPresets : this.isConsolidatedPermissions(),
           };
         }
         this.renderPermissionUI();
@@ -440,14 +447,15 @@
       // 4. Optional input-bar single-session permission chip (default OFF)
       const chip = document.getElementById("btn-perm-chip");
       if (chip) {
+        const chipMode = consolidated && effectiveMode === "default" ? "strict" : effectiveMode;
         chip.classList.toggle("hidden", !this.showInputBarPermissionChip);
         chip.classList.toggle("is-overridden", isOverridden);
         chip.classList.remove("perm-mode-strict", "perm-mode-default", "perm-mode-auto", "perm-mode-turbo");
-        chip.classList.add(`perm-mode-${effectiveMode}`);
+        chip.classList.add(`perm-mode-${chipMode}`);
         const iconEl = document.getElementById("perm-chip-icon");
-        if (iconEl) iconEl.innerHTML = PERM_CHIP_ICONS[effectiveMode] || PERM_CHIP_ICONS.strict;
+        if (iconEl) iconEl.innerHTML = PERM_CHIP_ICONS[chipMode] || PERM_CHIP_ICONS.strict;
         const textEl = document.getElementById("perm-chip-text");
-        if (textEl) textEl.textContent = this.permissionCompactLabel(effectiveMode);
+        if (textEl) textEl.textContent = this.permissionCompactLabel(chipMode);
         const dotEl = document.getElementById("perm-chip-dot");
         if (dotEl) dotEl.classList.toggle("hidden", !isOverridden);
       }
@@ -480,6 +488,7 @@
       const followTitle = tr("跟随全局默认 (%s)").replace("%s", globalCompact);
       const followSub = tr("同步桌面端全局默认权限");
 
+      const effectiveCur = consolidated && cur === "default" ? "strict" : cur;
       menu.innerHTML = `
         <div class="p3-pop-title">${escapeHtml(tr("当前对话审核模式"))}${runningHint}</div>
         <button type="button" class="p3-pop-item ${!isOverridden ? "active" : ""}" data-conv-perm="">
@@ -490,7 +499,7 @@
         </button>
         <div class="p3-pop-divider"></div>
       ` + presets.map((p) => {
-        const selected = isOverridden && cur === p.id;
+        const selected = isOverridden && effectiveCur === p.id;
         return `
           <button type="button" class="p3-pop-item ${selected ? "active" : ""}" data-conv-perm="${p.id}">
             <div>
@@ -999,9 +1008,11 @@
           `;
 
           let editingPath = "";
+          let editingMemItem = null;
           const editor = document.getElementById("p3-mem-editor");
           document.getElementById("btn-mem-add")?.addEventListener("click", () => {
             editingPath = "";
+            editingMemItem = null;
             document.getElementById("p3-mem-title").value = "";
             document.getElementById("p3-mem-content").value = "";
             editor.classList.remove("hidden");
@@ -1011,10 +1022,19 @@
             const title = document.getElementById("p3-mem-title").value.trim();
             const scope = document.getElementById("p3-mem-scope").value;
             const content = document.getElementById("p3-mem-content").value;
+            const payload = { action: "upsert", path: editingPath, scope, workspacePath: wsUri, title, content };
+            if (editingMemItem && editingMemItem.source === "native") {
+              payload.id = editingMemItem.id || "";
+              payload.source = "native";
+              payload.nativeScope = editingMemItem.nativeScope || "";
+              payload.nativePath = editingMemItem.nativePath || "";
+              if (editingMemItem.etag) payload.etag = editingMemItem.etag;
+              if (editingMemItem.description) payload.description = editingMemItem.description;
+            }
             const r = await fetch("/gateway/memories", {
               method: "POST",
               headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ action: "upsert", path: editingPath, scope, workspacePath: wsUri, title, content }),
+              body: JSON.stringify(payload),
             });
             const resp = await r.json();
             if (!r.ok || resp.ok === false) {
@@ -1029,6 +1049,7 @@
               const item = this.memories[Number(btn.getAttribute("data-mem-edit"))];
               if (!item) return;
               editingPath = item.path || "";
+              editingMemItem = item;
               document.getElementById("p3-mem-title").value = item.title || "";
               document.getElementById("p3-mem-scope").value = item.scope || "global";
               document.getElementById("p3-mem-content").value = item.content || "";
@@ -1039,10 +1060,18 @@
             btn.addEventListener("click", async () => {
               const item = this.memories[Number(btn.getAttribute("data-mem-del"))];
               if (!item || !(await window.MgyDialog.confirm(typeof t === "function" ? t(`确定删除「${item.title}」？`) : `确定删除「${item.title}」？`, { destructive: true }))) return;
+              const delPayload = { action: "delete", path: item.path, workspacePath: wsUri };
+              if (item.source === "native") {
+                delPayload.id = item.id || "";
+                delPayload.source = "native";
+                delPayload.nativeScope = item.nativeScope || "";
+                delPayload.nativePath = item.nativePath || "";
+                if (item.etag) delPayload.etag = item.etag;
+              }
               const r = await fetch("/gateway/memories", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ action: "delete", path: item.path, workspacePath: wsUri }),
+                body: JSON.stringify(delPayload),
               });
               if (r.ok) {
                 showToast?.("已删除");
@@ -1227,7 +1256,12 @@
               }
             });
           });
-          const installedIds = new Set(list.filter((pl) => pl.installed !== false).map((pl) => pl.id || pl.name));
+          const installedIds = new Set();
+          list.filter((pl) => pl.installed !== false).forEach((pl) => {
+            if (pl.id) installedIds.add(pl.id);
+            if (pl.catalogId) installedIds.add(pl.catalogId);
+            if (pl.name) installedIds.add(pl.name);
+          });
           if (!window.Phase4?.renderMarketplaceSection && typeof window.ensureLazyFeature === "function") {
             window.ensureLazyFeature("phase4").then((ok) => {
               if (ok) {
@@ -1293,9 +1327,9 @@
             const preview = (sc.description || sc.prompt || "").replace(/\s+/g, " ").trim().slice(0, 100);
             const nextLbl = typeof t === "function" ? t("下次") : "下次";
             const lastLbl = typeof t === "function" ? t("上次") : "上次";
-            const runLine = [
-              running && sc.nextRunAt ? `${nextLbl} ${sc.nextRunAt}` : "",
-              sc.lastRunAt ? `${lastLbl} ${sc.lastRunAt}` : "",
+            const runLineHtml = [
+              running && sc.nextRunAt ? `${escapeHtml(nextLbl)} <bdi dir="ltr">${escapeHtml(sc.nextRunAt)}</bdi>` : "",
+              sc.lastRunAt ? `${escapeHtml(lastLbl)} <bdi dir="ltr">${escapeHtml(sc.lastRunAt)}</bdi>` : "",
             ].filter(Boolean).join(" · ");
             return `
               <div class="p3-row p3-auto-card" data-auto-open="${escapeHtml(sc.id)}">
@@ -1309,7 +1343,7 @@
                     ${summary ? `<span>⏱ ${escapeHtml(summary)}</span>` : ""}
                     ${sc.projectName ? `<span>· 📁 ${escapeHtml(sc.projectName)}</span>` : ""}
                   </div>
-                  ${runLine ? `<div class="p3-row-sub monospaced" style="font-size:11px;opacity:.72;">${escapeHtml(runLine)}</div>` : ""}
+                  ${runLineHtml ? `<div class="p3-row-sub monospaced" style="font-size:11px;opacity:.72;">${runLineHtml}</div>` : ""}
                   ${preview ? `<div class="p3-row-sub p3-auto-preview">${escapeHtml(preview)}</div>` : ""}
                 </div>
                 <div class="p3-row-actions p3-auto-actions">
@@ -1911,11 +1945,20 @@
           this._renderNewSheetSubView();
 
           let failCount = 0;
+          let clonePollInFlight = false;
+          if (state.pollTimer) {
+            clearInterval(state.pollTimer);
+            state.pollTimer = 0;
+          }
           state.pollTimer = setInterval(async () => {
-            if (this._newSheetSubState !== state) {
+            const sheetNew = document.getElementById("sheet-new");
+            if (this._newSheetSubState !== state || (sheetNew && sheetNew.classList.contains("hidden"))) {
               clearInterval(state.pollTimer);
+              state.pollTimer = 0;
               return;
             }
+            if (clonePollInFlight) return;
+            clonePollInFlight = true;
             try {
               const stRes = await fetch(`/gateway/projects/clone/status?jobId=${encodeURIComponent(state.jobId)}`);
               const st = await stRes.json();
@@ -1956,6 +1999,8 @@
                 state.error = "查询克隆进度失败: " + (pollErr.message || "");
                 this._renderNewSheetSubView();
               }
+            } finally {
+              clonePollInFlight = false;
             }
           }, 500);
         } catch (err) {
@@ -2282,6 +2327,10 @@
           actions.push({ id: "worktree", label: _t("在独立 Git Worktree 开启新会话") });
         }
         actions.push({ id: "alias", label: _t("设置工作区备注别名") });
+        if (proj.id && proj.id !== "outside-of-project") {
+          actions.push({ id: "archive", label: _t("归档项目") });
+        }
+        actions.push({ id: "view-archived-projects", label: _t("已归档项目") });
         const choice = window.MgyDialog
           ? await window.MgyDialog.actionSheet({
               title: proj.name,
@@ -2291,6 +2340,37 @@
           : null;
         if (choice === "worktree") {
           this.createWorktreeSession(proj);
+        } else if (choice === "view-archived-projects") {
+          if (typeof openArchivedConversationsModal === "function") {
+            openArchivedConversationsModal("projects");
+          }
+        } else if (choice === "archive") {
+          const okConfirm = window.MgyDialog?.confirm
+            ? await window.MgyDialog.confirm(_t("归档后该项目将移入「已归档项目」，随时可取消归档恢复。"), {
+                title: _t("确定归档此项目吗？"),
+                confirmText: _t("归档项目"),
+              })
+            : true;
+          if (okConfirm) {
+            try {
+              const res = await fetch("/gateway/projects/archive", {
+                method: "POST",
+                credentials: "same-origin",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ id: proj.id, archived: true }),
+              });
+              if (!res.ok) throw new Error(`HTTP ${res.status}`);
+              if (Array.isArray(discoveredProjects)) {
+                const rmIdx = discoveredProjects.findIndex((p) => p && p.id === proj.id);
+                if (rmIdx >= 0) discoveredProjects.splice(rmIdx, 1);
+                renderNewProjectsList?.(discoveredProjects);
+              }
+              if (typeof loadConversations === "function") loadConversations();
+              showToast?.(_t("已归档项目"));
+            } catch (err) {
+              showToast?.(_t("归档项目失败") + (err?.message ? `: ${err.message}` : ""));
+            }
+          }
         } else if (choice === "alias") {
           const cur = proj.alias || (noteKey && this.workspaceNotes[noteKey]) || "";
           const note = window.MgyDialog
@@ -3274,6 +3354,12 @@
             }
           } catch (_) {}
         };
+        ws.onerror = () => {
+          if (gen !== this._dictateGen) return;
+          if (this.isDictating) {
+            this.stopDictation({ immediate: true });
+          }
+        };
         ws.onclose = () => {
           if (gen !== this._dictateGen) return;
           if (this._dictateInterim) {
@@ -3282,6 +3368,9 @@
             applyTranscript(this._dictateCommitted);
           }
           if (this.dictateWs === ws) this.dictateWs = null;
+          if (this.isDictating || this.dictateStream || this.dictateCtx) {
+            this.stopDictation({ immediate: true });
+          }
         };
 
         const AC = window.AudioContext || window.webkitAudioContext;
@@ -3309,7 +3398,7 @@
     },
 
     stopDictation({ immediate = false } = {}) {
-      if (!this.isDictating && !this.dictateWs && !this.dictateStream) return;
+      if (!this.isDictating && !this.dictateWs && !this.dictateStream && !this.dictateCtx) return;
       const wasDictating = this.isDictating;
       this.isDictating = false;
       document.getElementById("btn-send")?.classList.remove("dictating");
@@ -3371,6 +3460,7 @@
       const cleaned = String(text || "").trim();
       if (!cleaned) return;
       this.stopNarration();
+      const seq = (this._narrateSeq = (this._narrateSeq || 0) + 1);
       const bar = document.getElementById("narration-bar");
       const title = document.getElementById("narration-title");
       bar?.classList.remove("hidden");
@@ -3384,12 +3474,14 @@
         });
         if (!res.ok) throw new Error("HTTP " + res.status);
         const blob = await res.blob();
+        if (seq !== this._narrateSeq) return;
         const url = URL.createObjectURL(blob);
         const audio = new Audio(url);
         this.narrationAudio = audio;
         this.narrationBlobUrl = url;
         if (title) title.textContent = typeof t === "function" ? t("🔊 正在语音播报") : "🔊 正在语音播报";
-        document.getElementById("btn-narr-toggle").textContent = typeof t === "function" ? t("暂停") : "暂停";
+        const toggleBtn = document.getElementById("btn-narr-toggle");
+        if (toggleBtn) toggleBtn.textContent = typeof t === "function" ? t("暂停") : "暂停";
         audio.onended = () => {
           this.stopNarration();
         };
@@ -3399,10 +3491,11 @@
         try {
           await audio.play();
         } catch (playErr) {
-          this.stopNarration();
+          if (this.narrationAudio === audio) this.stopNarration();
           throw playErr;
         }
       } catch (_) {
+        if (seq !== this._narrateSeq) return;
         if (this.narrationBlobUrl) {
           try { URL.revokeObjectURL(this.narrationBlobUrl); } catch (_) {}
           this.narrationBlobUrl = "";
@@ -3434,7 +3527,19 @@
                                                     ? "fr-FR"
                                                     : (window.I18n?.isId?.()
                                                         ? "id-ID"
-                                                        : (window.I18n?.isTh?.() ? "th-TH" : "en-US"))))))))))));
+                                                        : (window.I18n?.isTh?.()
+                                                            ? "th-TH"
+                                                            : (window.I18n?.isIt?.()
+                                                                ? "it-IT"
+                                                                : (window.I18n?.isPl?.()
+                                                                    ? "pl-PL"
+                                                                    : (window.I18n?.isAr?.()
+                                                                        ? "ar-SA"
+                                                                        : (window.I18n?.isUk?.()
+                                                                            ? "uk-UA"
+                                                                            : (window.I18n?.isHe?.()
+                                                                                ? "he-IL"
+                                                                                : (window.I18n?.isMs?.() ? "ms-MY" : "en-US"))))))))))))))))));
           if (title) title.textContent = typeof t === "function" ? t("🔊 系统朗读中") : "🔊 系统朗读中";
           u.onend = () => this.stopNarration();
           speechSynthesis.speak(u);
@@ -3446,7 +3551,10 @@
     },
 
     stopNarration() {
+      this._narrateSeq = (this._narrateSeq || 0) + 1;
       if (this.narrationAudio) {
+        try { this.narrationAudio.onended = null; } catch (_) {}
+        try { this.narrationAudio.onerror = null; } catch (_) {}
         try { this.narrationAudio.pause(); } catch (_) {}
         try { this.narrationAudio.removeAttribute?.("src"); } catch (_) {}
         this.narrationAudio = null;
@@ -3527,6 +3635,22 @@
           if (texts.length) return texts.join("\n");
         }
         return "";
+      };
+
+      const embedRateBuckets = typeof WeakMap === "function" ? new WeakMap() : null;
+      const allowEmbedAction = (frame, bucketKey, maxHits, windowMs) => {
+        if (!embedRateBuckets || !frame) return true;
+        const now = Date.now();
+        let perFrame = embedRateBuckets.get(frame);
+        if (!perFrame) {
+          perFrame = new Map();
+          embedRateBuckets.set(frame, perFrame);
+        }
+        const stamps = (perFrame.get(bucketKey) || []).filter((ts) => now - ts < windowMs);
+        if (stamps.length >= maxHits) return false;
+        stamps.push(now);
+        perFrame.set(bucketKey, stamps);
+        return true;
       };
 
       window.addEventListener("message", async (e) => {
@@ -3614,6 +3738,14 @@
             sourceFrame.style.height = `${Math.max(160, Math.min(Math.ceil(h), 520))}px`;
           }
         } else if (action === "ui/open-link") {
+          if (typeof navigator !== "undefined" && navigator.userActivation && !navigator.userActivation.isActive) {
+            reply(false, null, "User activation required to open links");
+            return;
+          }
+          if (!allowEmbedAction(sourceFrame, "open-link", 5, 10000)) {
+            reply(false, null, "Too many open-link requests");
+            return;
+          }
           const rawUrl = typeof params.url === "string" ? params.url.trim() : "";
           try {
             const parsedUrl = new URL(rawUrl);
@@ -3632,6 +3764,10 @@
           // Ignore any iframe-supplied cascadeId; lock strictly to the embed's bound active conversation.
           if (!cardCascadeId || cardCascadeId !== activeCascadeId) {
             reply(false, null, "Cross-session message denied");
+            return;
+          }
+          if (!allowEmbedAction(sourceFrame, "send-message", 8, 15000)) {
+            reply(false, null, "Too many message requests");
             return;
           }
           try {
@@ -3973,6 +4109,12 @@
       const isFr = window.I18n?.isFr?.();
       const isId = window.I18n?.isId?.();
       const isTh = window.I18n?.isTh?.();
+      const isIt = window.I18n?.isIt?.();
+      const isPl = window.I18n?.isPl?.();
+      const isAr = window.I18n?.isAr?.();
+      const isUk = window.I18n?.isUk?.();
+      const isHe = window.I18n?.isHe?.();
+      const isMs = window.I18n?.isMs?.();
       const dayNames = isZhHantLang
         ? ["週日", "週一", "週二", "週三", "週四", "週五", "週六"]
         : (isZhHansLang
@@ -3999,27 +4141,41 @@
                               ? ["Min", "Sen", "Sel", "Rab", "Kam", "Jum", "Sab"]
                               : (isTh
                                 ? ["อา.", "จ.", "อ.", "พ.", "พฤ.", "ศ.", "ส."]
-                                : ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]))))))))))));
+                                : (isIt
+                                  ? ["Dom", "Lun", "Mar", "Mer", "Gio", "Ven", "Sab"]
+                                  : (isPl
+                                    ? ["Nd", "Pn", "Wt", "Śr", "Cz", "Pt", "Sb"]
+                                    : (isAr
+                                      ? ["الأحد", "الإثنين", "الثلاثاء", "الأربعاء", "الخميس", "الجمعة", "السبت"]
+                                      : (isUk
+                                        ? ["Нд", "Пн", "Вт", "Ср", "Чт", "Пт", "Сб"]
+                                        : (isHe
+                                          ? ["יום א׳", "יום ב׳", "יום ג׳", "יום ד׳", "יום ה׳", "יום ו׳", "שבת"]
+                                          : (isMs
+                                            ? ["Ahd", "Isn", "Sel", "Rab", "Kha", "Jum", "Sab"]
+                                            : ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]))))))))))))))))));
       let label = expr;
       if (d.preset === "hourly") {
-        label = isZhHantLang ? "每小時" : (isZhHansLang ? "每小时" : (isJapanese ? "毎時" : (isTurkish ? "Saatlik" : (isVietnamese ? "Mỗi giờ" : (isKorean ? "매시간" : (isPtBR ? "A cada hora" : (isRu ? "Каждый час" : (isEs ? "Cada hora" : (isDe ? "Stündlich" : (isFr ? "Toutes les heures" : (isId ? "Setiap jam" : (isTh ? "ทุกชั่วโมง" : "Hourly"))))))))))));
+        label = isZhHantLang ? "每小時" : (isZhHansLang ? "每小时" : (isJapanese ? "毎時" : (isTurkish ? "Saatlik" : (isVietnamese ? "Mỗi giờ" : (isKorean ? "매시간" : (isPtBR ? "A cada hora" : (isRu ? "Каждый час" : (isEs ? "Cada hora" : (isDe ? "Stündlich" : (isFr ? "Toutes les heures" : (isId ? "Setiap jam" : (isTh ? "ทุกชั่วโมง" : (isIt ? "Ogni ora" : (isPl ? "Co godzinę" : (isAr ? "كل ساعة" : (isUk ? "Щогодини" : (isHe ? "מדי שעה" : (isMs ? "Setiap jam" : "Hourly"))))))))))))))))));
       } else if (d.preset === "daily") {
-        label = (isZhHantLang || isZhHansLang) ? `每天 ${timeStr}` : (isJapanese ? `毎日 ${timeStr}` : (isTurkish ? `Her gün ${timeStr}` : (isVietnamese ? `Hằng ngày ${timeStr}` : (isKorean ? `매일 ${timeStr}` : (isPtBR ? `Diariamente ${timeStr}` : (isRu ? `Ежедневно ${timeStr}` : (isEs ? `Diariamente ${timeStr}` : (isDe ? `Täglich ${timeStr}` : (isFr ? `Tous les jours ${timeStr}` : (isId ? `Setiap hari ${timeStr}` : (isTh ? `ทุกวัน ${timeStr}` : `Daily ${timeStr}`)))))))))));
+        label = (isZhHantLang || isZhHansLang) ? `每天 ${timeStr}` : (isJapanese ? `毎日 ${timeStr}` : (isTurkish ? `Her gün ${timeStr}` : (isVietnamese ? `Hằng ngày ${timeStr}` : (isKorean ? `매일 ${timeStr}` : (isPtBR ? `Diariamente ${timeStr}` : (isRu ? `Ежедневно ${timeStr}` : (isEs ? `Diariamente ${timeStr}` : (isDe ? `Täglich ${timeStr}` : (isFr ? `Tous les jours ${timeStr}` : (isId ? `Setiap hari ${timeStr}` : (isTh ? `ทุกวัน ${timeStr}` : (isIt ? `Ogni giorno ${timeStr}` : (isPl ? `Codziennie ${timeStr}` : (isAr ? `يوميًا ${timeStr}` : (isUk ? `Щодня ${timeStr}` : (isHe ? `מדי יום ${timeStr}` : (isMs ? `Setiap hari ${timeStr}` : `Daily ${timeStr}`)))))))))))))))));
       } else if (d.preset === "weekdays") {
-        label = (isZhHantLang || isZhHansLang) ? `工作日 ${timeStr}` : (isJapanese ? `平日 ${timeStr}` : (isTurkish ? `Hafta içi ${timeStr}` : (isVietnamese ? `Ngày làm việc ${timeStr}` : (isKorean ? `평일 ${timeStr}` : (isPtBR ? `Dias úteis ${timeStr}` : (isRu ? `По будням ${timeStr}` : (isEs ? `Días laborables ${timeStr}` : (isDe ? `Werktags ${timeStr}` : (isFr ? `Jours ouvrés ${timeStr}` : (isId ? `Hari kerja ${timeStr}` : (isTh ? `วันทำงาน ${timeStr}` : `Weekdays ${timeStr}`)))))))))));
+        label = (isZhHantLang || isZhHansLang) ? `工作日 ${timeStr}` : (isJapanese ? `平日 ${timeStr}` : (isTurkish ? `Hafta içi ${timeStr}` : (isVietnamese ? `Ngày làm việc ${timeStr}` : (isKorean ? `평일 ${timeStr}` : (isPtBR ? `Dias úteis ${timeStr}` : (isRu ? `По будням ${timeStr}` : (isEs ? `Días laborables ${timeStr}` : (isDe ? `Werktags ${timeStr}` : (isFr ? `Jours ouvrés ${timeStr}` : (isId ? `Hari kerja ${timeStr}` : (isTh ? `วันทำงาน ${timeStr}` : (isIt ? `Giorni feriali ${timeStr}` : (isPl ? `Dni robocze ${timeStr}` : (isAr ? `أيام العمل ${timeStr}` : (isUk ? `У будні ${timeStr}` : (isHe ? `בימי חול ${timeStr}` : (isMs ? `Hari bekerja ${timeStr}` : `Weekdays ${timeStr}`)))))))))))))))));
       } else if (d.preset === "weekly") {
         const wDay = d.weekday % 7;
         label = (isZhHantLang || isZhHansLang)
           ? `每${dayNames[wDay]} ${timeStr}`
-          : (isJapanese ? `毎週${dayNames[wDay]} ${timeStr}` : (isTurkish ? `Her ${dayNames[wDay]} ${timeStr}` : (isVietnamese ? `Mỗi ${dayNames[wDay]} ${timeStr}` : (isKorean ? `매주 ${dayNames[wDay]} ${timeStr}` : (isPtBR ? `${(wDay === 0 || wDay === 6) ? "Todo" : "Toda"} ${dayNames[wDay]} ${timeStr}` : (isRu ? `По ${dayNames[wDay]} ${timeStr}` : (isEs ? `Cada ${dayNames[wDay].toLowerCase()} ${timeStr}` : (isDe ? `Jeden ${dayNames[wDay]} ${timeStr}` : (isFr ? `Chaque ${dayNames[wDay].toLowerCase()} ${timeStr}` : (isId ? `Setiap ${dayNames[wDay]} ${timeStr}` : (isTh ? `ทุกวัน${dayNames[wDay]} ${timeStr}` : `Every ${dayNames[wDay]} ${timeStr}`)))))))))));
+          : (isJapanese ? `毎週${dayNames[wDay]} ${timeStr}` : (isTurkish ? `Her ${dayNames[wDay]} ${timeStr}` : (isVietnamese ? `Mỗi ${dayNames[wDay]} ${timeStr}` : (isKorean ? `매주 ${dayNames[wDay]} ${timeStr}` : (isPtBR ? `${(wDay === 0 || wDay === 6) ? "Todo" : "Toda"} ${dayNames[wDay]} ${timeStr}` : (isRu ? `По ${dayNames[wDay]} ${timeStr}` : (isEs ? `Cada ${dayNames[wDay].toLowerCase()} ${timeStr}` : (isDe ? `Jeden ${dayNames[wDay]} ${timeStr}` : (isFr ? `Chaque ${dayNames[wDay].toLowerCase()} ${timeStr}` : (isId ? `Setiap ${dayNames[wDay]} ${timeStr}` : (isTh ? `ทุกวัน${dayNames[wDay]} ${timeStr}` : (isIt ? `Ogni ${dayNames[wDay].toLowerCase()} ${timeStr}` : (isPl ? `Co ${dayNames[wDay]} ${timeStr}` : (isAr ? `كل ${dayNames[wDay]} ${timeStr}` : (isUk ? `Що${dayNames[wDay].toLowerCase()} ${timeStr}` : (isHe ? `כל ${dayNames[wDay]} ${timeStr}` : (isMs ? `Setiap ${dayNames[wDay]} ${timeStr}` : `Every ${dayNames[wDay]} ${timeStr}`)))))))))))))))));
       } else if (d.customKind === "every_hours") {
-        label = isZhHantLang ? `每 ${d.everyHours} 小時` : (isZhHansLang ? `每 ${d.everyHours} 小时` : (isJapanese ? `${d.everyHours} 時間ごと` : (isTurkish ? `Her ${d.everyHours} sa` : (isVietnamese ? `Mỗi ${d.everyHours} giờ` : (isKorean ? `${d.everyHours}시간마다` : (isPtBR ? `A cada ${d.everyHours}h` : (isRu ? `Каждые ${d.everyHours} ч` : (isEs ? `Cada ${d.everyHours} h` : (isDe ? `Alle ${d.everyHours} Std.` : (isFr ? `Toutes les ${d.everyHours} h` : (isId ? `Setiap ${d.everyHours} jam` : (isTh ? `ทุก ${d.everyHours} ชม.` : `Every ${d.everyHours}h`))))))))))));
+        const arEveryHours = d.everyHours === 1 ? "كل ساعة" : (d.everyHours === 2 ? "كل ساعتين" : (d.everyHours >= 3 && d.everyHours <= 10 ? `كل ${d.everyHours} ساعات` : `كل ${d.everyHours} ساعة`));
+        const heEveryHours = d.everyHours === 1 ? "מדי שעה" : (d.everyHours === 2 ? "כל שעתיים" : `כל ${d.everyHours} שעות`);
+        label = isZhHantLang ? `每 ${d.everyHours} 小時` : (isZhHansLang ? `每 ${d.everyHours} 小时` : (isJapanese ? `${d.everyHours} 時間ごと` : (isTurkish ? `Her ${d.everyHours} sa` : (isVietnamese ? `Mỗi ${d.everyHours} giờ` : (isKorean ? `${d.everyHours}시간마다` : (isPtBR ? `A cada ${d.everyHours}h` : (isRu ? `Каждые ${d.everyHours} ч` : (isEs ? `Cada ${d.everyHours} h` : (isDe ? `Alle ${d.everyHours} Std.` : (isFr ? `Toutes les ${d.everyHours} h` : (isId ? `Setiap ${d.everyHours} jam` : (isTh ? `ทุก ${d.everyHours} ชม.` : (isIt ? `Ogni ${d.everyHours} h` : (isPl ? `Co ${d.everyHours} godz.` : (isAr ? arEveryHours : (isUk ? `Кожні ${d.everyHours} год` : (isHe ? heEveryHours : (isMs ? `Setiap ${d.everyHours} jam` : `Every ${d.everyHours}h`))))))))))))))))));
       } else if (d.customKind === "multi_days") {
-        const sep = (isZhHantLang || isZhHansLang) ? "、" : (isJapanese ? "・" : ", ");
+        const sep = (isZhHantLang || isZhHansLang) ? "、" : (isJapanese ? "・" : (isAr ? "، " : ", "));
         const days = d.weekdays.map((x) => dayNames[x % 7]).join(sep);
         label = (isZhHantLang || isZhHansLang) ? `每${days} ${timeStr}` : (isJapanese ? `毎週${days} ${timeStr}` : (isKorean ? `매주 ${days} ${timeStr}` : `${days} ${timeStr}`));
       } else if (d.customKind === "monthly") {
-        label = (isZhHantLang || isZhHansLang) ? `每月 ${d.dayOfMonth} 日 ${timeStr}` : (isJapanese ? `毎月 ${d.dayOfMonth} 日 ${timeStr}` : (isTurkish ? `Her ayın ${d.dayOfMonth}. günü ${timeStr}` : (isVietnamese ? `Ngày ${d.dayOfMonth} hằng tháng ${timeStr}` : (isKorean ? `매월 ${d.dayOfMonth}일 ${timeStr}` : (isPtBR ? `Todo dia ${d.dayOfMonth} ${timeStr}` : (isRu ? `${d.dayOfMonth}-го числа ${timeStr}` : (isEs ? `Día ${d.dayOfMonth} cada mes ${timeStr}` : (isDe ? `Monatlich am ${d.dayOfMonth}. ${timeStr}` : (isFr ? `Le ${d.dayOfMonth} du mois ${timeStr}` : (isId ? `Tgl ${d.dayOfMonth} tiap bulan ${timeStr}` : (isTh ? `ทุกวันที่ ${d.dayOfMonth} ${timeStr}` : `Monthly day ${d.dayOfMonth} ${timeStr}`)))))))))));
+        label = (isZhHantLang || isZhHansLang) ? `每月 ${d.dayOfMonth} 日 ${timeStr}` : (isJapanese ? `毎月 ${d.dayOfMonth} 日 ${timeStr}` : (isTurkish ? `Her ayın ${d.dayOfMonth}. günü ${timeStr}` : (isVietnamese ? `Ngày ${d.dayOfMonth} hằng tháng ${timeStr}` : (isKorean ? `매월 ${d.dayOfMonth}일 ${timeStr}` : (isPtBR ? `Todo dia ${d.dayOfMonth} ${timeStr}` : (isRu ? `${d.dayOfMonth}-го числа ${timeStr}` : (isEs ? `Día ${d.dayOfMonth} cada mes ${timeStr}` : (isDe ? `Monatlich am ${d.dayOfMonth}. ${timeStr}` : (isFr ? `Le ${d.dayOfMonth} du mois ${timeStr}` : (isId ? `Tgl ${d.dayOfMonth} tiap bulan ${timeStr}` : (isTh ? `ทุกวันที่ ${d.dayOfMonth} ${timeStr}` : (isIt ? `Il ${d.dayOfMonth} del mese ${timeStr}` : (isPl ? `${d.dayOfMonth}. dnia mies. ${timeStr}` : (isAr ? `اليوم ${d.dayOfMonth} شهريًا ${timeStr}` : (isUk ? `${d.dayOfMonth}-го числа ${timeStr}` : (isHe ? `ב-${d.dayOfMonth} לחודש ${timeStr}` : (isMs ? `Setiap ${d.dayOfMonth} haribulan ${timeStr}` : `Monthly day ${d.dayOfMonth} ${timeStr}`)))))))))))))))));
       } else {
         label = d.rawCron || expr;
       }
@@ -4049,6 +4205,12 @@
       const isFr = window.I18n?.isFr?.();
       const isId = window.I18n?.isId?.();
       const isTh = window.I18n?.isTh?.();
+      const isIt = window.I18n?.isIt?.();
+      const isPl = window.I18n?.isPl?.();
+      const isAr = window.I18n?.isAr?.();
+      const isUk = window.I18n?.isUk?.();
+      const isHe = window.I18n?.isHe?.();
+      const isMs = window.I18n?.isMs?.();
       const dayLabels = isChinese
         ? ["日", "一", "二", "三", "四", "五", "六"]
         : (isJapanese
@@ -4073,7 +4235,19 @@
                             ? ["Mi", "Sn", "Sl", "Rb", "Km", "Jm", "Sb"]
                             : (isTh
                               ? ["อา", "จ", "อ", "พ", "พฤ", "ศ", "ส"]
-                              : ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"])))))))))));
+                              : (isIt
+                                ? ["Do", "Lu", "Ma", "Me", "Gi", "Ve", "Sa"]
+                                : (isPl
+                                  ? ["Nd", "Pn", "Wt", "Śr", "Cz", "Pt", "Sb"]
+                                  : (isAr
+                                    ? ["أح", "إث", "ثل", "أر", "خم", "جم", "سب"]
+                                    : (isUk
+                                      ? ["Нд", "Пн", "Вт", "Ср", "Чт", "Пт", "Сб"]
+                                      : (isHe
+                                        ? ["א׳", "ב׳", "ג׳", "ד׳", "ה׳", "ו׳", "ש׳"]
+                                        : (isMs
+                                          ? ["Ah", "Is", "Se", "Ra", "Kh", "Ju", "Sa"]
+                                          : ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"])))))))))))))))));
       const rawCronPh = typeof t === "function" ? t("如 0 9 * * 1-5") : "如 0 9 * * 1-5";
       const tzPh = typeof t === "function" ? t("如 Asia/Shanghai") : "如 Asia/Shanghai";
       const needTime = draft.preset === "daily" || draft.preset === "weekdays" || draft.preset === "weekly" || (draft.preset === "custom" && (draft.customKind === "multi_days" || draft.customKind === "monthly"));

@@ -672,6 +672,13 @@ func TestAlertTrilingualLocalization(t *testing.T) {
 		{"en", "⚠️ Gemini 5h quota down to 18%", "🎁 Gemini Weekly refilled early", "⚡ Gemini Weekly quota dropped 20% rapidly"},
 		{"ja", "⚠️ Gemini 5h クォータ残り 18%", "🎁 Gemini 週間枠が早期回復", "⚡ Gemini 週間クォータが短時間で 20% 急減"},
 		{"tr", "⚠️ Gemini 5h kotası: %18 kaldı", "🎁 Gemini Haftalık kotası erken yenilendi", "⚡ Gemini Haftalık kotası hızla %20 düştü"},
+		{"it", "⚠️ Quota Gemini 5h al 18%", "🎁 Quota Gemini settimanale rinnovata in anticipo", "⚡ Quota Gemini settimanale calata rapidamente del 20%"},
+		{"pl", "⚠️ Limit Gemini 5h: pozostało 18%", "🎁 Limit Gemini (tydzień) odnowiony wcześniej", "⚡ Limit Gemini (tydzień) gwałtownie spadł o 20%"},
+		{"ar", "⚠️ انخفضت حصة Gemini 5h إلى 18%", "🎁 أُعيدت تعبئة حصة Gemini الأسبوعي مبكراً", "⚡ انخفضت حصة Gemini الأسبوعي بنسبة 20% بسرعة"},
+		{"uk", "⚠️ Квота Gemini 5h: залишилося 18%", "🎁 Квота Gemini (тиждень) оновилася достроково", "⚡ Квота Gemini (тиждень) різко впала на 20%"},
+		{"he", "⚠️ מכסת Gemini 5h ירדה ל-18%", "🎁 מכסת Gemini שבועי התחדשה מוקדם", "⚡ מכסת Gemini שבועי ירדה בחדות ב-20%"},
+		{"iw-IL", "⚠️ מכסת Gemini 5h ירדה ל-18%", "🎁 מכסת Gemini שבועי התחדשה מוקדם", "⚡ מכסת Gemini שבועי ירדה בחדות ב-20%"},
+		{"ms", "⚠️ Kuota Gemini 5h tinggal 18%", "🎁 Kuota Gemini Mingguan diisi semula lebih awal", "⚡ Kuota Gemini Mingguan menurun mendadak sebanyak 20%"},
 	} {
 		now := t0
 		var sent []QuotaAlert
@@ -798,6 +805,9 @@ func TestBonusResetCompactTitlesForLockScreen(t *testing.T) {
 		{"en", "🎁 Gemini Weekly refilled early", "🎁 Antigravity refilled early"},
 		{"ja", "🎁 Gemini 週間枠が早期回復", "🎁 Antigravity 枠が早期回復"},
 		{"tr", "🎁 Gemini Haftalık kotası erken yenilendi", "🎁 Antigravity kotası erken yenilendi"},
+		{"uk", "🎁 Квота Gemini (тиждень) оновилася достроково", "🎁 Квоту Antigravity оновлено достроково"},
+		{"he", "🎁 מכסת Gemini שבועי התחדשה מוקדם", "🎁 מכסת Antigravity התחדשה מוקדם"},
+		{"ms", "🎁 Kuota Gemini Mingguan diisi semula lebih awal", "🎁 Kuota Antigravity diisi semula lebih awal"},
 	} {
 		gotSingle := buildBonusResetAlert(tc.lang, acc, singleHit, now)
 		if gotSingle.Title != tc.wantSingle {

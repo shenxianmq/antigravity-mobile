@@ -106,7 +106,15 @@ private enum DemoRouter {
         case ("POST", "/gateway/slash-commands"):
             return json(gw.slashCommandsPayload())
         case ("GET", "/gateway/projects"):
-            return json(gw.projectsPayload())
+            let archivedOnly = param("archived") == "only" || param("archived") == "1" || param("archived") == "true"
+            let includeArchived = param("include_archived") == "1" || param("include_archived") == "true"
+            return json(gw.projectsPayload(includeArchived: includeArchived, archivedOnly: archivedOnly))
+        case ("POST", "/gateway/projects/archive"):
+            let obj = bodyJSON(body)
+            let pid = (obj["id"] as? String) ?? ""
+            let archived = (obj["archived"] as? Bool) ?? true
+            gw.setProjectArchived(id: pid, archived: archived)
+            return json(["ok": true, "id": pid, "archived": archived])
         case ("POST", "/gateway/projects/alias"):
             let obj = bodyJSON(body)
             let p = (obj["path"] as? String) ?? ""
@@ -381,6 +389,12 @@ private enum DemoRouter {
             gw.switchAccount(to: target)
             return json(["ok": true])
 
+        case ("POST", "/api/v1/cockpit/claim-banked-reset"):
+            let obj = bodyJSON(body)
+            let resetId = (obj["reset_id"] as? String) ?? (obj["resetId"] as? String) ?? ""
+            let (status, payload) = gw.claimBankedReset(resetId: resetId)
+            return json(payload, status: status)
+
         case ("GET", "/api/v1/cockpit/tokens/history"):
             return rawJSON(gw.tokenHistoryPayload())
 
@@ -499,7 +513,8 @@ private enum DemoRouter {
                 cascadeId: id,
                 title: ann?["title"] as? String,
                 markedAsUnread: ann?["markedAsUnread"] as? Bool,
-                pinned: ann?["pinned"] as? Bool
+                pinned: ann?["pinned"] as? Bool,
+                projectId: ann?["projectId"] as? String
             )
             return json([:])
 

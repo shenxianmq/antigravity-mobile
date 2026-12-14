@@ -73,7 +73,7 @@ var Features = []Feature{
 	{ID: "chapters", RPCs: []string{"GetChapterTitles"}},
 	{ID: "github", RPCs: []string{"GetGitHubPullRequests"}},
 	{ID: "background_tasks", RPCs: []string{"ListBackgroundTasks"}},
-	{ID: "plugins", RPCs: []string{"GetAllPlugins", "InstallCascadePlugin", "DeletePlugin", "ListPluginAuthProviders"}},
+	{ID: "plugins", RPCs: []string{"GetAllPlugins", "InstallCustomization", "DeletePlugin", "ListPluginAuthProviders"}},
 	{ID: "plugin_grants", RPCs: []string{"ListPluginPermissionGrants", "RevokePluginPermissionGrant"}},
 	{ID: "marketplace", RPCs: []string{"SearchMarketplace", "GetMarketplaceFeatured", "GetMarketplaceBundles"}},
 	{ID: "plugin_auth", RPCs: []string{"StartPluginAuthSignIn", "SignOutPluginAuthProvider", "SetDefaultPluginAuthAccount", "SetPluginAuthAccountLabel"}},
@@ -98,10 +98,14 @@ var Features = []Feature{
 	{ID: "artifact_snapshots", RPCs: []string{"GetArtifactSnapshots"}},
 	{ID: "environments", RPCs: []string{"ListEnvironments"}},
 	{ID: "cloud_conversations", RPCs: []string{"GetConversationMetadata", "ListProjects"}},
+	{ID: "cloud_files", RPCs: []string{"ReadFile"}}, // 云端会话远端文件读取（缺失时自动回退 StatUri / GetArtifactSnapshots）
 	{ID: "ai_assist", RPCs: []string{"GetModelResponse"}},
 	{ID: "ai_assist_stream", RPCs: []string{"StreamModelResponse"}},
 	{ID: "gemini_api_key", RPCs: []string{"GetGeminiApiKeyStatus", "SetGeminiApiKey"}},
 	{ID: "admin_controls", RPCs: []string{"FetchAdminControls"}},
+	{ID: "banked_resets", RPCs: []string{"ClaimBankedQuotaReset"}},
+	{ID: "native_memory", RPCs: []string{"ListNativeMemories", "GetNativeMemory", "PutNativeMemory", "DeleteNativeMemory", "ClearNativeMemories"}},
+	{ID: "project_archive", RPCs: []string{"SetProjectArchived"}},
 	{ID: "remote_tools", RPCs: []string{"CreateProject", "UpdateAgentRemoteSession", "UploadRemoteSkill", "DeleteRemoteSkill", "ListRemotePlugins", "DisconnectRemotePlugin", "SetDefaultRemotePlugin"}},
 }
 

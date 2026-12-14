@@ -7,7 +7,7 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="color-scheme" content="light dark" />
   <link rel="manifest" href="/manifest-en.json" />
-  <script src="/js/boot.js?v=13"></script>
+  <script src="/js/boot.js?v=19"></script>
   <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f2f2f7" />
   <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0f172a" />
   <meta name="theme-color" id="meta-theme-color" content="#0f172a" />
@@ -16,7 +16,8 @@
   <link rel="icon" type="image/png" sizes="32x32" href="/icons/favicon-32.png?v=4" />
   <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png?v=4" />
   <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png?v=4" />
-  <link rel="stylesheet" href="/style.css?v=116" />
+  <link rel="stylesheet" href="/style.css?v=121" />
+  <link rel="stylesheet" href="/js/vendor/katex/katex.min.css?v=1" data-mgy-katex-css="1" />
 </head>
 <body>
   <div id="app">
@@ -227,6 +228,9 @@
 
         <!-- 浮动快速定位导航条 (Prompt Jump Stepper) -->
         <div id="prompt-jump-stepper" class="prompt-jump-stepper hidden">
+          <button id="pjs-btn-top" class="pjs-btn pjs-btn-top hidden" type="button" title="回到顶部" aria-label="回到顶部">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="7 18 12 13 17 18"></polyline><polyline points="7 11 12 6 17 11"></polyline></svg>
+          </button>
           <button id="pjs-btn-up" class="pjs-btn" type="button" title="上一轮提问" aria-label="上一轮提问">
             <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="18 15 12 9 6 15"></polyline></svg>
           </button>
@@ -407,7 +411,7 @@
 
             <button id="btn-perm-chip" class="chip-pill chip-perm hidden" type="button" title="切换当前会话审核模式">
               <span id="perm-chip-icon" class="perm-chip-icon" aria-hidden="true"></span>
-              <span id="perm-chip-text" class="perm-chip-text">严格审批</span>
+              <span id="perm-chip-text" class="perm-chip-text">请求审批</span>
               <span id="perm-chip-dot" class="perm-chip-dot hidden" aria-hidden="true"></span>
             </button>
 
@@ -664,22 +668,29 @@
             <button id="btn-open-permissions-settings" class="ios-cell-button between settings-nav-row" type="button">
               <span class="cell-label">Agent 权限模式</span>
               <span class="settings-nav-trailing">
-                <span id="settings-permission-summary" class="cell-value">严格审批</span>
+                <span id="settings-permission-summary" class="cell-value">请求审批</span>
                 <svg class="settings-chevron" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"></polyline></svg>
               </span>
             </button>
             <button id="btn-settings-open-tools" class="ios-cell-button" type="button">
               <span>MCP 工具与技能看板</span>
             </button>
-            <button id="btn-open-ai-assist-settings" class="ios-cell-button between settings-nav-row" type="button">
+            <button id="btn-open-ai-assist-settings" class="ios-cell-button between settings-nav-row" type="button" data-search-keywords="ai assist next prompt suggestion rehydrate compact hooks engine api key 智能辅助 提示词 建议 防失忆 回灌 生命周期 引擎">
               <span class="cell-label">智能辅助</span>
               <span class="settings-nav-trailing">
                 <span id="settings-ai-assist-summary" class="cell-value">已关闭</span>
                 <svg class="settings-chevron" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"></polyline></svg>
               </span>
             </button>
+            <button id="btn-open-smart-translate-settings" class="ios-cell-button between settings-nav-row" type="button" data-search-keywords="smart translation translate title outline status step swarm voice logs 翻译 智能翻译 标题 导轨 状态 步骤 蜂群 通话摘要 日志 诊断">
+              <span class="cell-label">智能翻译</span>
+              <span class="settings-nav-trailing">
+                <span id="settings-smart-translate-summary" class="cell-value" data-i18n-skip="1">已关闭</span>
+                <svg class="settings-chevron" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"></polyline></svg>
+              </span>
+            </button>
           </div>
-          <div class="settings-note" style="margin: 6px 4px 12px;">配置 Agent 权限模式、查看 MCP 工具与技能，并按需开启智能翻译、提示词建议与压缩后上下文回灌。</div>
+          <div id="settings-extensions-footer" class="settings-note" style="margin: 6px 4px 12px;" data-i18n-skip="1">配置 Agent 权限模式、查看 MCP 工具与技能，并按需开启智能辅助与智能翻译。</div>
 
           <!-- 推送提醒 -->
           <div class="quota-section-header" style="margin: 14px 4px 6px;">推送提醒</div>
@@ -723,6 +734,12 @@
                 <option value="th" data-i18n-skip="1">ภาษาไทย</option>
                 <option value="pt-BR" data-i18n-skip="1">Português (Brasil)</option>
                 <option value="tr" data-i18n-skip="1">Türkçe</option>
+                <option value="it" data-i18n-skip="1">Italiano</option>
+                <option value="pl" data-i18n-skip="1">Polski</option>
+                <option value="ar" data-i18n-skip="1">العربية</option>
+                <option value="uk" data-i18n-skip="1">Українська</option>
+                <option value="he" data-i18n-skip="1">עברית</option>
+                <option value="ms" data-i18n-skip="1">Bahasa Melayu</option>
               </select>
             </div>
             <div class="ios-cell between">
@@ -945,7 +962,19 @@
 
             <div class="quota-section-header" style="margin: 14px 4px 6px;" data-i18n="发送与停止">发送与停止</div>
             <div class="ios-grouped-section compact-subpanel">
-              <label class="ios-cell between compact-subcell-page" for="settings-display-managed-queue" style="cursor: pointer;">
+              <div id="settings-delivery-strategy-row" class="ios-cell compact-subcell-page settings-delivery-strategy-cell">
+                <div class="settings-delivery-strategy-header">
+                  <div class="compact-subtext">
+                    <span class="cell-label" data-i18n="运行中发送消息">运行中发送消息</span>
+                    <span id="settings-delivery-strategy-desc" class="compact-subdesc" data-i18n="与桌面端同步：等当前回复全部完成后再发送">与桌面端同步：等当前回复全部完成后再发送</span>
+                  </div>
+                </div>
+                <div id="settings-delivery-strategy-seg" class="settings-segmented settings-segmented-full" role="radiogroup" aria-label="运行中发送消息">
+                  <button type="button" class="settings-seg-btn" data-delivery-strategy="immediate" aria-pressed="false" data-i18n="立即发送">立即发送</button>
+                  <button type="button" class="settings-seg-btn active" data-delivery-strategy="queue" aria-pressed="true" data-i18n="排队等待">排队等待</button>
+                </div>
+              </div>
+              <label id="settings-managed-queue-row" class="ios-cell between compact-subcell-page" for="settings-display-managed-queue" style="cursor: pointer;">
                 <div class="compact-subtext">
                   <span class="cell-label" data-i18n="队列合并发送">队列合并发送</span>
                   <span class="compact-subdesc" data-i18n="开启后支持多条排队消息合并发送与模式切换；关闭保持经典队列">开启后支持多条排队消息合并发送与模式切换；关闭保持经典队列</span>
@@ -1120,48 +1149,6 @@
             </div>
           </div>
           <div id="settings-sub-ai-assist" class="hidden">
-            <div id="ai-assist-translation-section">
-              <div id="ai-assist-translation-header" class="quota-section-header" style="margin: 6px 4px 6px;" data-i18n-skip="1">智能翻译</div>
-              <div class="ios-grouped-section compact-subpanel">
-                <label class="ios-cell between compact-subcell-page" for="settings-ai-title-translate" style="cursor: pointer;">
-                  <div class="compact-subtext">
-                    <span id="settings-ai-title-label" class="cell-label" data-i18n-skip="1">对话标题翻译</span>
-                    <span id="settings-ai-title-desc" class="compact-subdesc" data-i18n-skip="1">新对话生成英文标题后自动翻译为简体中文并覆盖</span>
-                  </div>
-                  <input type="checkbox" id="settings-ai-title-translate" class="ios-switch-input" />
-                </label>
-                <label class="ios-cell between compact-subcell-page" for="settings-ai-chapter-title-translate" style="cursor: pointer;">
-                  <div class="compact-subtext">
-                    <span id="settings-ai-chapter-title-label" class="cell-label" data-i18n-skip="1">导轨标题翻译</span>
-                    <span id="settings-ai-chapter-title-desc" class="compact-subdesc" data-i18n-skip="1">打开对话大纲时将英文章节标题翻译为简体中文</span>
-                  </div>
-                  <input type="checkbox" id="settings-ai-chapter-title-translate" class="ios-switch-input" />
-                </label>
-                <label class="ios-cell between compact-subcell-page" for="settings-ai-live-status-translate" style="cursor: pointer;">
-                  <div class="compact-subtext">
-                    <span id="settings-ai-live-status-label" class="cell-label" data-i18n-skip="1">实时状态翻译</span>
-                    <span id="settings-ai-live-status-desc" class="compact-subdesc" data-i18n-skip="1">将执行中的英文状态摘要与步骤清单翻译为简体中文</span>
-                  </div>
-                  <input type="checkbox" id="settings-ai-live-status-translate" class="ios-switch-input" />
-                </label>
-                <label class="ios-cell between compact-subcell-page" for="settings-ai-step-detail-translate" style="cursor: pointer;">
-                  <div class="compact-subtext">
-                    <span id="settings-ai-step-detail-label" class="cell-label" data-i18n-skip="1">执行步骤翻译</span>
-                    <span id="settings-ai-step-detail-desc" class="compact-subdesc" data-i18n-skip="1">展开执行步骤与思考过程时将英文内容翻译为简体中文</span>
-                  </div>
-                  <input type="checkbox" id="settings-ai-step-detail-translate" class="ios-switch-input" />
-                </label>
-                <label class="ios-cell between compact-subcell-page" for="settings-ai-swarm-translate" style="cursor: pointer;">
-                  <div class="compact-subtext">
-                    <span id="settings-ai-swarm-label" class="cell-label" data-i18n-skip="1">蜂群界面翻译</span>
-                    <span id="settings-ai-swarm-desc" class="compact-subdesc" data-i18n-skip="1">打开蜂群看板时将英文标题、目标、工作流主题、状态与协作板消息翻译为简体中文</span>
-                  </div>
-                  <input type="checkbox" id="settings-ai-swarm-translate" class="ios-switch-input" />
-                </label>
-              </div>
-              <div id="settings-ai-translation-footer" class="settings-note" style="margin: 6px 4px 14px;" data-i18n-skip="1">对话标题翻译仅覆盖开启后的新对话，不改动已有对话；其余翻译仅在客户端展示译文，不修改桌面端原始记录。</div>
-            </div>
-
             <div class="quota-section-header" style="margin: 6px 4px 6px;">提示词建议</div>
             <div class="ios-grouped-section compact-subpanel">
               <label class="ios-cell between compact-subcell-page" for="settings-ai-next-prompt" style="cursor: pointer;">
@@ -1205,19 +1192,75 @@
             </div>
             <div class="settings-note" style="margin: 6px 4px 14px;">在本机 ~/.gemini/config/hooks.json 注册轻量原生 Hook；触发 /compact 或自动压缩后，下一次调用前自动回灌近期需求与改动文件（仅注入一次，不额外消耗模型调用）。</div>
 
-            <div class="quota-section-header" style="margin: 6px 4px 6px;">推理通道</div>
+            <div class="quota-section-header" style="margin: 6px 4px 6px;">推理引擎</div>
             <div class="ios-grouped-section">
               <button id="btn-open-ai-assist-engine" class="ios-cell-button between settings-nav-row" type="button">
-                <span class="cell-label">翻译推理通道</span>
+                <span class="cell-label">推理引擎</span>
                 <span class="settings-nav-trailing">
                   <span id="settings-ai-model-name" class="cell-value" data-i18n-skip="1">未配置 API</span>
                   <svg class="settings-chevron" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"></polyline></svg>
                 </span>
               </button>
-              <button id="btn-open-ai-next-prompt-engine" class="ios-cell-button between settings-nav-row" type="button">
-                <span class="cell-label">提示词建议通道</span>
+            </div>
+            <div id="settings-ai-engine-footer" class="settings-note" style="margin: 6px 4px 14px;" data-i18n-skip="1">请点进上方配置自有 API Key 后使用智能辅助；除非手动选择 Antigravity 内置通道，否则不会使用内置接口。</div>
+          </div>
+
+          <div id="settings-sub-smart-translate" class="hidden">
+            <div id="ai-assist-translation-section">
+              <div id="ai-assist-translation-header" class="quota-section-header" style="margin: 6px 4px 6px;" data-i18n-skip="1">智能翻译</div>
+              <div class="ios-grouped-section compact-subpanel">
+                <label class="ios-cell between compact-subcell-page" for="settings-ai-title-translate" style="cursor: pointer;">
+                  <div class="compact-subtext">
+                    <span id="settings-ai-title-label" class="cell-label" data-i18n-skip="1">对话标题翻译</span>
+                    <span id="settings-ai-title-desc" class="compact-subdesc" data-i18n-skip="1">新对话生成英文标题后自动翻译为简体中文并覆盖</span>
+                  </div>
+                  <input type="checkbox" id="settings-ai-title-translate" class="ios-switch-input" />
+                </label>
+                <label class="ios-cell between compact-subcell-page" for="settings-ai-chapter-title-translate" style="cursor: pointer;">
+                  <div class="compact-subtext">
+                    <span id="settings-ai-chapter-title-label" class="cell-label" data-i18n-skip="1">导轨标题翻译</span>
+                    <span id="settings-ai-chapter-title-desc" class="compact-subdesc" data-i18n-skip="1">打开对话大纲时将英文章节标题翻译为简体中文</span>
+                  </div>
+                  <input type="checkbox" id="settings-ai-chapter-title-translate" class="ios-switch-input" />
+                </label>
+                <label class="ios-cell between compact-subcell-page" for="settings-ai-live-status-translate" style="cursor: pointer;">
+                  <div class="compact-subtext">
+                    <span id="settings-ai-live-status-label" class="cell-label" data-i18n-skip="1">实时状态翻译</span>
+                    <span id="settings-ai-live-status-desc" class="compact-subdesc" data-i18n-skip="1">将执行中的英文状态摘要与步骤清单翻译为简体中文</span>
+                  </div>
+                  <input type="checkbox" id="settings-ai-live-status-translate" class="ios-switch-input" />
+                </label>
+                <label class="ios-cell between compact-subcell-page" for="settings-ai-step-detail-translate" style="cursor: pointer;">
+                  <div class="compact-subtext">
+                    <span id="settings-ai-step-detail-label" class="cell-label" data-i18n-skip="1">执行步骤翻译</span>
+                    <span id="settings-ai-step-detail-desc" class="compact-subdesc" data-i18n-skip="1">展开执行步骤与思考过程时将英文内容翻译为简体中文</span>
+                  </div>
+                  <input type="checkbox" id="settings-ai-step-detail-translate" class="ios-switch-input" />
+                </label>
+                <label class="ios-cell between compact-subcell-page" for="settings-ai-swarm-translate" style="cursor: pointer;">
+                  <div class="compact-subtext">
+                    <span id="settings-ai-swarm-label" class="cell-label" data-i18n-skip="1">蜂群界面翻译</span>
+                    <span id="settings-ai-swarm-desc" class="compact-subdesc" data-i18n-skip="1">打开蜂群看板时将英文标题、目标、工作流主题、状态与协作板消息翻译为简体中文</span>
+                  </div>
+                  <input type="checkbox" id="settings-ai-swarm-translate" class="ios-switch-input" />
+                </label>
+                <label class="ios-cell between compact-subcell-page" for="settings-ai-voice-summary-translate" style="cursor: pointer;">
+                  <div class="compact-subtext">
+                    <span id="settings-ai-voice-summary-label" class="cell-label" data-i18n-skip="1">通话摘要翻译</span>
+                    <span id="settings-ai-voice-summary-desc" class="compact-subdesc" data-i18n-skip="1">展开语音通话气泡时将英文通话摘要翻译为简体中文</span>
+                  </div>
+                  <input type="checkbox" id="settings-ai-voice-summary-translate" class="ios-switch-input" />
+                </label>
+              </div>
+              <div id="settings-ai-translation-footer" class="settings-note" style="margin: 6px 4px 14px;" data-i18n-skip="1">对话标题翻译仅覆盖开启后的新对话，不改动已有对话；其余翻译仅在客户端展示译文，不修改桌面端原始记录。</div>
+            </div>
+
+            <div class="quota-section-header" style="margin: 6px 4px 6px;">推理通道</div>
+            <div class="ios-grouped-section">
+              <button id="btn-open-smart-translate-engine" class="ios-cell-button between settings-nav-row" type="button">
+                <span class="cell-label">翻译推理通道</span>
                 <span class="settings-nav-trailing">
-                  <span id="settings-ai-next-prompt-engine-name" class="cell-value" data-i18n-skip="1">跟随翻译通道</span>
+                  <span id="settings-smart-translate-engine-name" class="cell-value" data-i18n-skip="1">跟随智能辅助</span>
                   <svg class="settings-chevron" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"></polyline></svg>
                 </span>
               </button>
@@ -1235,7 +1278,7 @@
                 </span>
               </button>
             </div>
-            <div id="settings-ai-engine-footer" class="settings-note" style="margin: 6px 4px 14px;" data-i18n-skip="1">请点进上方配置自有 API Key 后使用智能翻译；除非手动选择 Antigravity 内置通道，否则不会使用内置接口。</div>
+            <div id="settings-smart-translate-engine-footer" class="settings-note" style="margin: 6px 4px 14px;" data-i18n-skip="1">默认跟随「智能辅助」主引擎，无需重复配置 API Key；也可按需单独指定更轻量的翻译模型。</div>
           </div>
           <div id="settings-sub-hooks" class="hidden">
             <div class="ios-grouped-section">
@@ -1279,6 +1322,11 @@
               </div>
             </div>
             <div id="ai-engine-builtin-notice" class="ai-engine-builtin-notice hidden" data-i18n-skip="1"></div>
+            <div id="ai-engine-follow-box" class="ai-engine-action-wrap hidden" style="display:flex;flex-direction:column;gap:8px;">
+              <div id="ai-engine-follow-note" class="settings-note" style="margin: 2px 4px;" data-i18n-skip="1"></div>
+              <button type="button" id="btn-ai-engine-save-inherit" class="ai-engine-btn primary full hidden" data-i18n-skip="1">保存为跟随智能辅助引擎</button>
+              <button type="button" id="btn-ai-engine-go-assist" class="ai-engine-btn primary full hidden" data-i18n-skip="1">前往配置智能辅助主引擎 →</button>
+            </div>
             <div id="ai-engine-switch-builtin-wrap" class="ai-engine-action-wrap hidden">
               <button type="button" id="btn-ai-engine-switch-builtin" class="ai-engine-btn primary full" data-i18n-skip="1">切换为 Antigravity 内置通道</button>
             </div>
@@ -1290,11 +1338,11 @@
                 <div id="ai-engine-presets-list" class="ai-engine-pill-row" data-i18n-skip="1"></div>
               </div>
 
-              <div class="quota-section-header" style="margin: 10px 4px 6px;">凭据与接口</div>
-              <div class="ios-grouped-section ai-engine-form-card">
-                <div class="ai-engine-field">
+              <div id="ai-engine-form-title" class="quota-section-header" style="margin: 10px 4px 6px;">凭据与接口</div>
+              <div id="ai-engine-form" class="ios-grouped-section ai-engine-form-card">
+                <div id="ai-engine-key-field" class="ai-engine-field">
                   <div class="ai-engine-field-head">
-                    <label for="settings-ai-api-key" class="ai-engine-label" data-i18n-skip="1">API Key</label>
+                    <label id="ai-engine-key-label" for="settings-ai-api-key" class="ai-engine-label" data-i18n-skip="1">API Key</label>
                     <div class="ai-engine-key-meta">
                       <span id="ai-engine-key-badge" class="ai-engine-key-badge" data-i18n-skip="1">本域未保存</span>
                       <button type="button" id="btn-ai-engine-key-clear" class="ai-engine-link-danger hidden" data-i18n-skip="1">清除</button>
@@ -1306,12 +1354,12 @@
                   </div>
                 </div>
 
-                <div class="ai-engine-field">
-                  <label for="settings-ai-base-url" class="ai-engine-label" data-i18n-skip="1">Base URL</label>
+                <div id="ai-engine-url-field" class="ai-engine-field">
+                  <label id="ai-engine-url-label" for="settings-ai-base-url" class="ai-engine-label" data-i18n-skip="1">Base URL</label>
                   <input type="url" id="settings-ai-base-url" class="ai-engine-input" autocomplete="off" spellcheck="false" data-i18n-skip="1" />
                 </div>
 
-                <div class="ai-engine-field">
+                <div id="ai-engine-model-field" class="ai-engine-field">
                   <div class="ai-engine-field-head">
                     <label for="settings-ai-model-input" class="ai-engine-label">轻量模型 ID</label>
                     <button type="button" id="btn-ai-fetch-models" class="ai-engine-fetch-btn hidden" data-i18n-skip="1">拉取可用模型</button>
@@ -1329,7 +1377,7 @@
               <div id="settings-ai-engine-sub-footer" class="settings-note" style="margin: 8px 4px 12px;" data-i18n-skip="1">API Key 仅保存在本机网关配置文件（~/.multigravity/ai_assist_prefs.json，权限 0600），按服务商与域名隔离存储且不回传明文；切换服务商或地址后需重新配置对应凭据。</div>
             </div>
 
-            <div id="ai-engine-test-banner" class="ai-engine-test-banner hidden" data-i18n-skip="1"></div>
+            <div id="ai-engine-test-banner" class="ai-engine-test-banner hidden" role="status" data-i18n-skip="1"></div>
           </div>
           <div id="settings-sub-permissions" class="hidden">
             <div class="quota-section-header" style="margin: 6px 4px 6px;">全局默认权限</div>
@@ -1340,13 +1388,13 @@
                     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path><path d="m9 12 2 2 4-4"></path></svg>
                   </span>
                   <div class="compact-subtext">
-                    <span class="cell-label">严格审批</span>
-                    <span class="compact-subdesc">命令与文件修改前均需确认</span>
+                    <span class="cell-label">请求审批 (沙箱)</span>
+                    <span class="compact-subdesc">沙箱内自动运行命令，敏感操作前询问</span>
                   </div>
                 </div>
                 <span class="perm-option-check" aria-hidden="true">✓</span>
               </button>
-              <button type="button" class="ios-cell-button between perm-option-row" data-global-perm="default">
+              <button type="button" class="ios-cell-button between perm-option-row hidden" data-global-perm="default">
                 <div class="perm-option-leading">
                   <span class="perm-option-icon perm-tint-default" aria-hidden="true">
                     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path></svg>
@@ -2063,6 +2111,12 @@
               <option value="fr" data-i18n-skip="1">Français</option>
               <option value="id" data-i18n-skip="1">Bahasa Indonesia</option>
               <option value="th" data-i18n-skip="1">ไทย</option>
+              <option value="it" data-i18n-skip="1">Italiano</option>
+              <option value="pl" data-i18n-skip="1">Polski</option>
+              <option value="ar" data-i18n-skip="1">العربية</option>
+              <option value="uk" data-i18n-skip="1">Українська</option>
+              <option value="he" data-i18n-skip="1">עברית</option>
+              <option value="ms" data-i18n-skip="1">Bahasa Melayu</option>
             </select>
           </div>
         </div>
@@ -2138,34 +2192,36 @@
     </form>
   </dialog>
 
-  <script defer src="/js/i18n.js?v=54"></script>
+  <script defer src="/js/i18n.js?v=60"></script>
   <script defer src="/js/shared/mgy_dialog.js?v=5"></script>
-  <script defer src="/js/shared/text_interactions.js?v=2"></script>
+  <script defer src="/js/shared/text_interactions.js?v=3"></script>
   <script defer src="/js/shared/browser_alerts.js?v=5"></script>
   <script defer src="/js/shared/events_bus.js?v=1"></script>
   <script defer src="/js/shared/turn_outline.js?v=6"></script>
-  <script defer src="/js/shared/ai_assist_extras.js?v=5"></script>
-  <script defer src="/js/shared/composer_extras.js?v=1"></script>
+  <script defer src="/js/shared/ai_assist_extras.js?v=7"></script>
+  <script defer src="/js/shared/composer_extras.js?v=2"></script>
   <script defer src="/js/shared/power_ux.js?v=4"></script>
-  <script defer src="/js/shared/ui_prefs_sync.js?v=10"></script>
-  <script defer src="/js/shared/drafts_sync.js?v=6"></script>
-  <script defer src="/js/e2ee.js?v=13"></script>
-  <script defer src="/js/error_diagnostics.js?v=10"></script>
-  <script defer src="/js/core.js?v=63"></script>
-  <script defer src="/js/nav.js?v=83"></script>
-  <script defer src="/js/wechat_archive.js?v=3"></script>
-  <script defer src="/js/chat.js?v=79"></script>
-  <script defer src="/js/actions.js?v=66"></script>
-  <script defer src="/js/media.js?v=56"></script>
+  <script defer src="/js/shared/ui_prefs_sync.js?v=13"></script>
+  <script defer src="/js/shared/drafts_sync.js?v=7"></script>
+  <script defer src="/js/e2ee.js?v=14"></script>
+  <script defer src="/js/error_diagnostics.js?v=13"></script>
+  <script defer src="/js/core.js?v=70"></script>
+  <script defer src="/js/nav.js?v=88"></script>
+  <script defer src="/js/wechat_archive.js?v=4"></script>
+  <script defer src="/js/chat.js?v=84"></script>
+  <script defer src="/js/actions.js?v=71"></script>
+  <script defer src="/js/vendor/katex/katex.min.js?v=1"></script>
+  <script defer src="/js/vendor/katex/mhchem.min.js?v=1"></script>
+  <script defer src="/js/media.js?v=59"></script>
   <script defer src="/js/msgmenu.js?v=15"></script>
   <script defer src="/js/slash.js?v=10"></script>
-  <script defer src="/js/models.js?v=8"></script>
+  <script defer src="/js/models.js?v=9"></script>
   <script defer src="/js/subagents.js?v=8"></script>
-  <script defer src="/js/swarm.js?v=11"></script>
-  <script defer src="/js/phase3.js?v=32"></script>
-  <script defer src="/js/v233.js?v=28"></script>
-  <script defer src="/js/push_channels.js?v=5"></script>
+  <script defer src="/js/swarm.js?v=15"></script>
+  <script defer src="/js/phase3.js?v=36"></script>
+  <script defer src="/js/v233.js?v=29"></script>
+  <script defer src="/js/push_channels.js?v=8"></script>
   <!-- init.js 必须最后加载：它在执行时就会调用 initApp()，依赖前面所有脚本里的函数 -->
-  <script defer src="/js/init.js?v=90"></script>
+  <script defer src="/js/init.js?v=96"></script>
 </body>
 </html>

@@ -87,6 +87,42 @@
             "state": "translated",
             "value": "Multigravity"
           }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Multigravity"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Multigravity"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Multigravity"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Multigravity"
+          }
+        },
+        "he": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Multigravity"
+          }
+        },
+        "ms": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Multigravity"
+          }
         }
       }
     },
@@ -172,6 +208,42 @@
           }
         },
         "th": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Multigravity"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Multigravity"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Multigravity"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Multigravity"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Multigravity"
+          }
+        },
+        "he": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Multigravity"
+          }
+        },
+        "ms": {
           "stringUnit": {
             "state": "translated",
             "value": "Multigravity"
@@ -265,6 +337,42 @@
             "state": "translated",
             "value": "Multigravity ใช้กล้องเพื่อสแกนคิวอาร์โค้ดสำหรับจับคู่และถ่ายภาพส่งให้ Agent ของคุณ"
           }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Multigravity usa la fotocamera per scansionare i codici QR di abbinamento e scattare foto da inviare al tuo agente."
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Multigravity używa aparatu do skanowania kodów QR parowania oraz robienia zdjęć wysyłanych do agenta."
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "يستخدم Multigravity الكاميرا لمسح رموز QR للاقتران والتقاط الصور لإرسالها إلى Agent."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Multigravity використовує камеру для сканування QR-кодів сполучення та створення фотографій для надсилання агенту."
+          }
+        },
+        "he": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Multigravity משתמשת במצלמה לסריקת קודי QR לצימוד ולצילום תמונות לשליחה לסוכן שלכם."
+          }
+        },
+        "ms": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Multigravity menggunakan kamera untuk mengimbas kod QR gandingan dan merakam foto bagi dihantar kepada ejen anda."
+          }
         }
       }
     },
@@ -353,6 +461,42 @@
           "stringUnit": {
             "state": "translated",
             "value": "Multigravity ใช้เครือข่ายท้องถิ่นเพื่อเชื่อมต่อตรงไปยัง Gateway บนคอมพิวเตอร์ของคุณและซิงค์การสนทนา"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Multigravity usa la rete locale per connettersi direttamente al gateway locale del tuo computer e sincronizzare le conversazioni."
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Multigravity używa sieci lokalnej, aby łączyć się bezpośrednio z lokalnym gatewayem na Twoim komputerze i synchronizować rozmowy."
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "يستخدم Multigravity الشبكة المحلية (LAN) للاتصال المباشر بالبوابة المحلية على جهازك ومزامنة المحادثات."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Multigravity використовує локальну мережу для прямого підключення до локального шлюзу на вашому комп’ютері та синхронізації чатів."
+          }
+        },
+        "he": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Multigravity משתמשת ברשת המקומית כדי להתחבר ישירות ל-Gateway המקומי במחשב שלכם ולסנכרן שיחות."
+          }
+        },
+        "ms": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Multigravity menggunakan rangkaian setempat untuk bersambung terus ke get laluan setempat komputer anda dan menyelaraskan perbualan."
           }
         }
       }
@@ -443,6 +587,42 @@
             "state": "translated",
             "value": "Multigravity ใช้ไมโครโฟนสำหรับข้อความเสียงและการสนทนาด้วยเสียงแบบเรียลไทม์กับ Agent ของคุณ"
           }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Multigravity usa il microfono per i messaggi vocali e le conversazioni vocali in tempo reale con il tuo agente."
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Multigravity używa mikrofonu do wiadomości głosowych oraz rozmów głosowych w czasie rzeczywistym z agentem."
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "يستخدم Multigravity الميكروفون لتسجيل الرسائل الصوتية والمحادثات الصوتية الفورية مع Agent."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Multigravity використовує мікрофон для голосових повідомлень і голосового спілкування з агентом у реальному часі."
+          }
+        },
+        "he": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Multigravity משתמשת במיקרופון להודעות קוליות ולשיחות קוליות בזמן אמת עם הסוכן שלכם."
+          }
+        },
+        "ms": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Multigravity menggunakan mikrofon untuk mesej suara dan perbualan suara masa nyata dengan ejen anda."
+          }
         }
       }
     },
@@ -531,6 +711,42 @@
           "stringUnit": {
             "state": "translated",
             "value": "Multigravity บันทึกภาพการสนทนาและกราฟที่ส่งออกไปยังคลังรูปภาพของคุณ"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Multigravity salva le immagini delle conversazioni e i grafici esportati nella libreria Foto."
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Multigravity zapisuje wyeksportowane obrazy rozmów i wykresy w bibliotece Zdjęcia."
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "يحفظ Multigravity صور المحادثات والرسوم البيانية المُصدَّرة في مكتبة الصور."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Multigravity зберігає експортовані зображення розмов і діаграми у вашу Фототеку."
+          }
+        },
+        "he": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Multigravity שומרת תמונות שיחה מיוצאות ותרשימים בספריית התמונות שלכם."
+          }
+        },
+        "ms": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Multigravity menyimpan imej perbualan dan carta yang dieksport ke Pustaka Foto anda."
           }
         }
       }
@@ -621,6 +837,42 @@
             "state": "translated",
             "value": "Multigravity เข้าถึงคลังรูปภาพของคุณเพื่อให้คุณแนบและส่งรูปภาพในการสนทนาได้"
           }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Multigravity accede alla libreria Foto per allegare e inviare immagini nelle conversazioni."
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Multigravity uzyskuje dostęp do biblioteki Zdjęcia, aby załączać i wysyłać obrazy w rozmowach."
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "يصل Multigravity إلى مكتبة الصور حتى تتمكن من إرفاق الصور وإرسالها في المحادثات."
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Multigravity потрібен доступ до вашої Фототеки, щоб ви могли додавати й надсилати зображення в чатах."
+          }
+        },
+        "he": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Multigravity ניגשת לספריית התמונות שלכם כדי שתוכלו לצרף ולשלוח תמונות בשיחות."
+          }
+        },
+        "ms": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Multigravity mengakses Pustaka Foto anda supaya anda boleh melampirkan dan menghantar imej dalam perbualan."
+          }
         }
       }
     },
@@ -709,6 +961,42 @@
           "stringUnit": {
             "state": "translated",
             "value": "แชทใหม่"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nuova chat"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nowy czat"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "محادثة جديدة"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Новий чат"
+          }
+        },
+        "he": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "צ'אט חדש"
+          }
+        },
+        "ms": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sembang Baharu"
           }
         }
       }
@@ -799,6 +1087,42 @@
             "state": "translated",
             "value": "แชท Workspace ใหม่"
           }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nuova chat Workspace"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nowy czat Workspace"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "محادثة مساحة عمل جديدة"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Новий чат у робочому просторі"
+          }
+        },
+        "he": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "צ'אט חדש בסביבת עבודה"
+          }
+        },
+        "ms": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sembang Ruang Kerja Baharu"
+          }
         }
       }
     },
@@ -888,6 +1212,42 @@
             "state": "translated",
             "value": "สแกนเอกสาร"
           }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Scansiona documento"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Skanuj dokument"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "مسح مستند"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Сканувати документ"
+          }
+        },
+        "he": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "סריקת מסמך"
+          }
+        },
+        "ms": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Imbas Dokumen"
+          }
         }
       }
     },
@@ -976,6 +1336,42 @@
           "stringUnit": {
             "state": "translated",
             "value": "ถ่ายรูป"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Scatta foto"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Zrób zdjęcie"
+          }
+        },
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "التقاط صورة"
+          }
+        },
+        "uk": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Зробити фото"
+          }
+        },
+        "he": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "צילום תמונה"
+          }
+        },
+        "ms": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ambil Foto"
           }
         }
       }

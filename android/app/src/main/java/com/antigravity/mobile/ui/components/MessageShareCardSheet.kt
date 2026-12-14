@@ -119,7 +119,7 @@ data class ShareCardContext(
             val instant = runCatching { java.time.Instant.parse(raw) }.getOrNull()
                 ?: runCatching { java.time.OffsetDateTime.parse(raw).toInstant() }.getOrNull()
                 ?: return null
-            return java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm").withZone(zone).format(instant)
+            return java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm", java.util.Locale.US).withZone(zone).format(instant)
         }
 
         /** 把 `gemini-3.8-flash-high` / `claude-opus-4-6-thinking` 这类内部模型 ID 转成展示名。 */
@@ -214,7 +214,11 @@ fun MessageShareCardSheet(
             if (size.height > MAX_PIXEL_HEIGHT) {
                 val ratio = MAX_PIXEL_HEIGHT.toFloat() / size.height
                 val target = androidx.compose.ui.unit.IntSize((size.width * ratio).roundToInt().coerceAtLeast(1), MAX_PIXEL_HEIGHT)
-                scaledLayer.record(density, androidx.compose.ui.unit.LayoutDirection.Ltr, target) {
+                scaledLayer.record(
+                    density,
+                    if (com.antigravity.mobile.ui.util.L10n.isRtl) androidx.compose.ui.unit.LayoutDirection.Rtl else androidx.compose.ui.unit.LayoutDirection.Ltr,
+                    target
+                ) {
                     scale(ratio, pivot = Offset.Zero) {
                         drawLayer(layer)
                     }

@@ -1338,6 +1338,10 @@ func isSingleNodeAIAssistPrefsPatch(rawKeys map[string]json.RawMessage) bool {
 			strings.EqualFold(k, "customBaseUrl"),
 			strings.EqualFold(k, "customModel"),
 			strings.EqualFold(k, "customApiKey"),
+			strings.EqualFold(k, "translateEngineMode"),
+			strings.EqualFold(k, "translateCustomBaseUrl"),
+			strings.EqualFold(k, "translateCustomModel"),
+			strings.EqualFold(k, "translateCustomApiKey"),
 			strings.EqualFold(k, "nextPromptEngineMode"),
 			strings.EqualFold(k, "nextPromptCustomBaseUrl"),
 			strings.EqualFold(k, "nextPromptCustomModel"),
@@ -1421,6 +1425,7 @@ func (h *Hub) handleHubAIAssistPrefs(w http.ResponseWriter, r *http.Request, loc
 	// Broadcast AI Assist preference changes to all enabled remote & virtual nodes concurrently,
 	// preserving Accept-Language so each node resolves auto-locale cleanly.
 	remoteNodes := h.allNodes()
+	var firstRemoteHeader http.Header
 	var firstRemoteBody []byte
 	var firstRemoteStatus int
 	var mu sync.Mutex
@@ -1455,6 +1460,7 @@ func (h *Hub) handleHubAIAssistPrefs(w http.ResponseWriter, r *http.Request, loc
 			if firstRemoteStatus == 0 && resp.StatusCode >= 200 && resp.StatusCode < 300 {
 				firstRemoteStatus = resp.StatusCode
 				firstRemoteBody = respBody
+				firstRemoteHeader = resp.Header
 			}
 			mu.Unlock()
 		}(n)
@@ -1473,6 +1479,11 @@ func (h *Hub) handleHubAIAssistPrefs(w http.ResponseWriter, r *http.Request, loc
 
 	wg.Wait()
 	if firstRemoteStatus > 0 {
+		for _, name := range []string{"X-MGY-AI-Assist-Capabilities", "Vary", "Cache-Control"} {
+			for _, value := range firstRemoteHeader.Values(name) {
+				w.Header().Add(name, value)
+			}
+		}
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.Header().Set("Content-Length", strconv.Itoa(len(firstRemoteBody)))
 		w.WriteHeader(firstRemoteStatus)

@@ -115,6 +115,8 @@ private struct AgentStatusWidgetEntryView: View {
                     .widgetURL(smallDeepLinkURL)
             }
         }
+        .environment(\.layoutDirection, isWidgetRTLLocale() ? .rightToLeft : .leftToRight)
+        .applyWidgetWesternDigits()
         .containerBackground(for: .widget) {
             WidgetCardBackground()
         }
@@ -190,7 +192,7 @@ private struct AgentStatusSmallView: View {
 
                     HStack(spacing: 4) {
                         if top.stepCount > 0 {
-                            Text(String(localized: "第 \(top.stepCount) 步"))
+                            Text(String(localized: "第 \(top.stepCount) 步", locale: widgetWesternDigitLocale()))
                                 .font(.system(size: 10, weight: .semibold, design: .rounded))
                                 .foregroundStyle(accentColor(for: top))
                                 .widgetAccentable()
@@ -203,6 +205,7 @@ private struct AgentStatusSmallView: View {
                                 .font(.system(size: 10, weight: .medium))
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
+                                .applyWidgetWesternDigits()
                         } else {
                             WidgetSyncFooter(syncedAt: snap.syncedAt, isDemo: snap.isDemo, isStale: entry.isStale)
                         }
@@ -486,7 +489,7 @@ private struct AgentStatusLargeView: View {
 
                 HStack {
                     if snap.totalCount > 0 {
-                        Text(String(localized: "共 \(snap.totalCount) 个会话"))
+                        Text(String(localized: "共 \(snap.totalCount) 个会话", locale: widgetWesternDigitLocale()))
                             .font(.system(size: 10, weight: .medium))
                             .foregroundStyle(.secondary)
                     }

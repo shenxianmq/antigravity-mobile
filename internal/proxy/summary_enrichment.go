@@ -99,6 +99,8 @@ type SummaryEnrichmentStore struct {
 	flushTimer  *time.Timer
 	customPath  string
 	loadFlights flightGroup[struct{}]
+	flushMu     sync.Mutex
+	flushedVer  uint64
 }
 
 // Version returns a monotonically increasing counter bumped whenever enrichment state changes.
@@ -123,6 +125,8 @@ func (s *SummaryEnrichmentStore) resolvePathLocked() string {
 	return filepath.Join(config.GetDataDir(), "summary_enrichment.json")
 }
 
+const summaryEnrichmentDiskVersion = 2
+
 func readSummaryEnrichmentDisk(path string) map[string]SummaryEnrichment {
 	entries := make(map[string]SummaryEnrichment)
 	data, err := os.ReadFile(path)
@@ -135,6 +139,15 @@ func readSummaryEnrichmentDisk(path string) map[string]SummaryEnrichment {
 	}
 	for cid, entry := range snap.Entries {
 		if cid == "" {
+			continue
+		}
+		// Schema v2 invalidated legacy non-side-question BranchOrigin entries that may have pointed
+		// at deleted ephemeral SIDE_QUESTION parents or stored a positive forkStepIndex.
+		if snap.Version < summaryEnrichmentDiskVersion && entry.BranchOrigin != nil && !entry.BranchOrigin.IsSideQuestion {
+			continue
+		}
+		// Never retain a stale side-question BranchOrigin for a cascade already persisted in fork_lineage.json.
+		if entry.BranchOrigin != nil && entry.BranchOrigin.IsSideQuestion && isTrackedStandaloneFork(cid) {
 			continue
 		}
 		if entry.CascadeID == "" {
@@ -222,9 +235,10 @@ func (s *SummaryEnrichmentStore) Flush() error {
 		return nil
 	}
 	path := s.resolvePathLocked()
+	ver := s.version
 	s.dirty = false
 	snap := summaryEnrichmentDiskSnapshot{
-		Version: 1,
+		Version: summaryEnrichmentDiskVersion,
 		Entries: make(map[string]SummaryEnrichment, len(s.entries)),
 	}
 	for k, v := range s.entries {
@@ -234,7 +248,7 @@ func (s *SummaryEnrichmentStore) Flush() error {
 
 	markDirty := func() {
 		s.mu.Lock()
-		s.dirty = true
+		s.scheduleFlushLocked()
 		s.mu.Unlock()
 	}
 
@@ -243,7 +257,18 @@ func (s *SummaryEnrichmentStore) Flush() error {
 		markDirty()
 		return err
 	}
-	if err := writeFileAtomic(path, raw, 0600); err != nil {
+
+	s.flushMu.Lock()
+	if ver > 0 && ver <= s.flushedVer {
+		s.flushMu.Unlock()
+		return nil
+	}
+	err = writeFileAtomic(path, raw, 0600)
+	if err == nil && ver > s.flushedVer {
+		s.flushedVer = ver
+	}
+	s.flushMu.Unlock()
+	if err != nil {
 		markDirty()
 		return err
 	}
@@ -252,6 +277,10 @@ func (s *SummaryEnrichmentStore) Flush() error {
 
 // ResetForTest clears in-memory entries and optionally redirects persistence to a temp file.
 func (s *SummaryEnrichmentStore) ResetForTest(customPath string) {
+	s.flushMu.Lock()
+	s.flushedVer = 0
+	s.flushMu.Unlock()
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.flushTimer != nil {
@@ -483,8 +512,13 @@ func (s *SummaryEnrichmentStore) evictOldestLocked(count int) {
 
 // Invalidate removes a cascade's cached enrichment after an explicit mutation or deletion.
 func (s *SummaryEnrichmentStore) Invalidate(cid string) {
+	_ = s.InvalidateReported(cid)
+}
+
+// InvalidateReported removes a cascade's cached enrichment and reports whether an entry existed.
+func (s *SummaryEnrichmentStore) InvalidateReported(cid string) bool {
 	if cid == "" {
-		return
+		return false
 	}
 	s.ensureLoaded()
 	s.mu.Lock()
@@ -494,7 +528,9 @@ func (s *SummaryEnrichmentStore) Invalidate(cid string) {
 		delete(s.entries, cid)
 		s.version++
 		s.scheduleFlushLocked()
+		return true
 	}
+	return false
 }
 
 // isSummaryExecutorError reports whether Antigravity's summary metadata explicitly records that
@@ -573,21 +609,31 @@ func ApplySummaryEnrichmentToMap(s map[string]interface{}, entry SummaryEnrichme
 		s["status"] = "CASCADE_RUN_STATUS_RUNNING"
 	}
 	if entry.BranchOrigin != nil {
-		if entry.BranchOrigin.IsSideQuestion {
+		effectiveSide := entry.BranchOrigin.IsSideQuestion && !isExplicitNonSideSummary(s) && !isTrackedStandaloneFork(entry.CascadeID)
+		if effectiveSide {
 			s["isSideQuestion"] = true
-		}
-		if entry.BranchOrigin.ParentCascadeID != "" {
-			if cur, _ := s["branchParentId"].(string); cur == "" {
+			if entry.BranchOrigin.ParentCascadeID != "" {
+				if cur, _ := s["branchParentId"].(string); cur == "" {
+					s["branchParentId"] = entry.BranchOrigin.ParentCascadeID
+				}
+			}
+			if entry.BranchOrigin.ParentTitle != "" {
+				if cur, _ := s["branchParentTitle"].(string); cur == "" {
+					s["branchParentTitle"] = entry.BranchOrigin.ParentTitle
+				}
+			}
+			if entry.BranchOrigin.ForkStepIndex >= 0 {
+				s["forkStepIndex"] = entry.BranchOrigin.ForkStepIndex
+			}
+		} else {
+			delete(s, "isSideQuestion")
+			if entry.BranchOrigin.ParentCascadeID != "" {
 				s["branchParentId"] = entry.BranchOrigin.ParentCascadeID
 			}
-		}
-		if entry.BranchOrigin.ParentTitle != "" {
-			if cur, _ := s["branchParentTitle"].(string); cur == "" {
+			if entry.BranchOrigin.ParentTitle != "" {
 				s["branchParentTitle"] = entry.BranchOrigin.ParentTitle
 			}
-		}
-		if entry.BranchOrigin.ForkStepIndex >= 0 {
-			s["forkStepIndex"] = entry.BranchOrigin.ForkStepIndex
+			s["forkStepIndex"] = -1
 		}
 	}
 }
@@ -618,7 +664,7 @@ func isSummaryLikelyUnread(s map[string]interface{}, rawStatus string) bool {
 	if ann != nil {
 		if uvStr, _ := ann["lastUserViewTime"].(string); strings.TrimSpace(uvStr) != "" {
 			if uvTime, err := parseTime(uvStr); err == nil {
-				return modTime.After(uvTime)
+				return modTime.Truncate(time.Second).After(uvTime)
 			}
 		}
 	}

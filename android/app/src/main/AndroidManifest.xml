@@ -14,6 +14,7 @@
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" />
 
     <uses-feature
         android:name="android.hardware.camera"
@@ -106,7 +107,7 @@
                     android:scheme="antigravity" />
             </intent-filter>
 
-            <!-- DeepLink for antigravity://cascade/{id} & multigravity://cascade/{id} -->
+            <!-- DeepLink for antigravity://cascade/{id}, quota & Home Screen Quick Actions -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -122,6 +123,30 @@
                     android:scheme="multigravity" />
                 <data
                     android:host="quota"
+                    android:scheme="antigravity" />
+                <data
+                    android:host="new-chat"
+                    android:scheme="multigravity" />
+                <data
+                    android:host="new-chat"
+                    android:scheme="antigravity" />
+                <data
+                    android:host="new-workspace"
+                    android:scheme="multigravity" />
+                <data
+                    android:host="new-workspace"
+                    android:scheme="antigravity" />
+                <data
+                    android:host="camera"
+                    android:scheme="multigravity" />
+                <data
+                    android:host="camera"
+                    android:scheme="antigravity" />
+                <data
+                    android:host="scan"
+                    android:scheme="multigravity" />
+                <data
+                    android:host="scan"
                     android:scheme="antigravity" />
             </intent-filter>
         </activity>
@@ -139,6 +164,15 @@
         <receiver
             android:name=".data.service.NotificationActionReceiver"
             android:exported="false" />
+
+        <!-- Custom Pairing QR Scanner (live camera + system Photo Picker gallery QR decode) -->
+        <activity
+            android:name=".PairingQrCaptureActivity"
+            android:exported="false"
+            android:screenOrientation="unspecified"
+            android:stateNotNeeded="true"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|uiMode"
+            android:theme="@style/Theme.Antigravity" />
 
         <!-- ZXing Scanner: adaptive orientation for Android 16 large-screen / foldable compliance -->
         <activity

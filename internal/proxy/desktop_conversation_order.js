@@ -1123,6 +1123,30 @@ const mgyDesktopConversationOrder = ((language) => {
       title: "การเรียงลำดับรายการแชท", activity: "ใช้งานล่าสุด", creation: "เวลาที่สร้าง",
       description: "ซิงค์อัตโนมัติระหว่างเว็บและมือถือ ลำดับโฟลเดอร์เดิมจะถูกรักษาไว้ ส่วนโฟลเดอร์ใหม่จะอยู่ด้านบนสุดเว้นแต่จะย้ายเอง",
     },
+    it: {
+      title: "Ordine lista conversazioni", activity: "Attività recente", creation: "Data di creazione",
+      description: "Sincronizzato tra Web e mobile. L'ordine delle cartelle esistenti viene mantenuto; le nuove cartelle appaiono in alto, salvo spostamento manuale.",
+    },
+    pl: {
+      title: "Kolejność listy rozmów", activity: "Ostatnia aktywność", creation: "Czas utworzenia",
+      description: "Synchronizowane między Web i aplikacją mobilną. Istniejąca kolejność folderów jest zachowywana; nowe foldery pojawiają się na górze, chyba że zostaną ręcznie przesunięte.",
+    },
+    ar: {
+      title: "ترتيب قائمة المحادثات", activity: "النشاط الأخير", creation: "وقت الإنشاء",
+      description: "متزامن بين الويب والجوال. يُحتفظ بترتيب المجلدات الحالية؛ وتظهر المجلدات الجديدة في الأعلى ما لم تُنقل يدوياً.",
+    },
+    uk: {
+      title: "Порядок списку розмов", activity: "Остання активність", creation: "Час створення",
+      description: "Синхронізується між вебверсією та мобільним застосунком. Порядок наявних тек зберігається; нові теки з'являються зверху, якщо їх не перемістити вручну.",
+    },
+    he: {
+      title: "סדר רשימת השיחות", activity: "פעילות אחרונה", creation: "זמן יצירה",
+      description: "מסונכרן בין הווב לנייד. סדר התיקיות הקיים נשמר; תיקיות חדשות מופיעות בראש הרשימה אלא אם הועברו ידנית.",
+    },
+    ms: {
+      title: "Susunan senarai perbualan", activity: "Aktiviti terkini", creation: "Masa dicipta",
+      description: "Disegerakkan antara Web dan mudah alih. Susunan folder sedia ada dikekalkan; folder baharu muncul di bahagian atas melainkan dialihkan secara manual.",
+    },
   };
   const rawLang = String(language || "").trim();
   const lowerLang = rawLang.toLowerCase().replace(/_/g, "-");
@@ -1140,7 +1164,19 @@ const mgyDesktopConversationOrder = ((language) => {
               ? "id"
               : (lowerLang === "th" || lowerLang.startsWith("th-")
                 ? "th"
-                : (translations[lowerLang.split("-")[0]] ? lowerLang.split("-")[0] : "en")))))));
+                : (lowerLang === "it" || lowerLang.startsWith("it-")
+                  ? "it"
+                  : (lowerLang === "pl" || lowerLang.startsWith("pl-")
+                    ? "pl"
+                    : (lowerLang === "ar" || lowerLang.startsWith("ar-")
+                      ? "ar"
+                      : (lowerLang === "uk" || lowerLang.startsWith("uk-")
+                        ? "uk"
+                        : (lowerLang === "he" || lowerLang.startsWith("he-") || lowerLang === "iw" || lowerLang.startsWith("iw-")
+                          ? "he"
+                          : (lowerLang === "ms" || lowerLang.startsWith("ms-")
+                            ? "ms"
+                            : (translations[lowerLang.split("-")[0]] ? lowerLang.split("-")[0] : "en")))))))))))));
   const labels = translations[normLang] ?? translations.en;
 
   function changeMode(nextMode) {
@@ -1158,7 +1194,9 @@ const mgyDesktopConversationOrder = ((language) => {
 
   function control(createElement) {
     const id = "mgy-desktop-conversation-order";
-    return createElement("div", { className: "flex items-center justify-between gap-4 rounded-lg border border-border p-4" },
+    const rowProps = { className: "flex items-center justify-between gap-4 rounded-lg border border-border p-4" };
+    if (normLang === "ar" || normLang === "he") rowProps.dir = "rtl";
+    return createElement("div", rowProps,
       createElement("div", null,
         createElement("label", { htmlFor: id, className: "text-sm font-medium" }, labels.title),
         createElement("p", { id: id + "-description", className: "text-sm text-muted-foreground" }, labels.description)

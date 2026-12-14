@@ -46,25 +46,36 @@ public struct AgentActivityWidget: Widget {
         ActivityConfiguration(for: AgentActivityAttributes.self) { context in
             // Routes .small (CarPlay Dashboard / Apple Watch Smart Stack) vs .medium (iPhone Lock Screen)
             AgentActivityPresentationView(context: context)
+                .environment(\.layoutDirection, isWidgetRTLLocale() ? .rightToLeft : .leftToRight)
+                .applyWidgetWesternDigits()
                 .widgetURL(activityDeepLinkURL(for: context.attributes))
         } dynamicIsland: { context in
-            DynamicIsland {
+            let widgetDirection: LayoutDirection = isWidgetRTLLocale() ? .rightToLeft : .leftToRight
+            return DynamicIsland {
                 // Expanded UI
                 DynamicIslandExpandedRegion(.leading, priority: 1) {
                     AgentExpandedLeadingView(context: context)
+                        .environment(\.layoutDirection, widgetDirection)
+                        .applyWidgetWesternDigits()
                 }
                 
                 DynamicIslandExpandedRegion(.trailing) {
                     expandedTrailingView(context: context)
+                        .environment(\.layoutDirection, widgetDirection)
+                        .applyWidgetWesternDigits()
                 }
                 
                 DynamicIslandExpandedRegion(.bottom) {
                     AgentExpandedBottomView(context: context)
+                        .environment(\.layoutDirection, widgetDirection)
+                        .applyWidgetWesternDigits()
                 }
             } compactLeading: {
                 compactLeadingView(context: context)
             } compactTrailing: {
                 compactTrailingView(context: context)
+                    .environment(\.layoutDirection, widgetDirection)
+                    .applyWidgetWesternDigits()
             } minimal: {
                 minimalView(context: context)
             }
@@ -239,7 +250,9 @@ private struct LiveActivityTimeBadge: View {
                         .foregroundColor(color)
                         .lineLimit(1)
                         .minimumScaleFactor(0.8)
-                        .shadow(color: shadowColor ?? .clear, radius: shadowColor == nil ? 0 : 1.2, x: 0, y: shadowColor == nil ? 0 : 0.5),
+                        .shadow(color: shadowColor ?? .clear, radius: shadowColor == nil ? 0 : 1.2, x: 0, y: shadowColor == nil ? 0 : 0.5)
+                        .applyWidgetWesternDigits()
+                        .environment(\.layoutDirection, .leftToRight),
                     alignment: alignment
                 )
         } else {
@@ -249,6 +262,7 @@ private struct LiveActivityTimeBadge: View {
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
                 .shadow(color: shadowColor ?? .clear, radius: shadowColor == nil ? 0 : 1.2, x: 0, y: shadowColor == nil ? 0 : 0.5)
+                .applyWidgetWesternDigits()
         }
     }
 }
@@ -258,6 +272,14 @@ private struct AgentExpandedBottomView: View {
 
     private var shouldHideSummary: Bool {
         currentLiveActivitySummaryVisibility().hidesDynamicIslandDetails
+    }
+
+    private var showStopButton: Bool {
+        currentLiveActivityShowStopButton()
+    }
+
+    private var showApprovalButtons: Bool {
+        currentLiveActivityShowApprovalButtons()
     }
 
     var body: some View {
@@ -345,72 +367,76 @@ private struct AgentExpandedBottomView: View {
             }
             
             if context.state.hasPendingAction {
-                if context.state.requiresInAppReview || shouldHideSummary {
-                    HStack(spacing: 5) {
-                        Image(systemName: "arrow.up.forward.app")
-                            .font(.system(size: 10.5, weight: .semibold))
-                        Text("轻点进入 App 查看详情并确认")
-                            .font(.system(size: 11.5, weight: .semibold))
-                    }
-                    .foregroundColor(.orange)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 5)
-                    .background(Color.orange.opacity(0.18))
-                    .clipShape(Capsule())
-                    .padding(.top, 2)
-                } else {
-                    let stepIdx = context.state.pendingStepIndex ?? -1
-                    let actionKind = context.state.pendingActionKind ?? ""
-                    HStack(spacing: 8) {
-                        Button(intent: ApproveAgentActionIntent(cascadeId: context.attributes.cascadeId, expectedStepIndex: stepIdx, gatewayId: context.attributes.gatewayId ?? "", expectedActionKind: actionKind)) {
-                            HStack(spacing: 4) {
-                                Image(systemName: "checkmark")
-                                    .font(.system(size: 10, weight: .bold))
-                                Text("允许")
-                                    .font(.system(size: 11.5, weight: .bold))
-                            }
-                            .foregroundColor(.white)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 5)
-                            .background(Color.green.opacity(0.82))
-                            .clipShape(Capsule())
+                if showApprovalButtons {
+                    if context.state.requiresInAppReview || shouldHideSummary {
+                        HStack(spacing: 5) {
+                            Image(systemName: "arrow.up.forward.app")
+                                .font(.system(size: 10.5, weight: .semibold))
+                            Text("轻点进入 App 查看详情并确认")
+                                .font(.system(size: 11.5, weight: .semibold))
                         }
-                        .buttonStyle(.plain)
-                        
-                        Button(intent: RejectAgentActionIntent(cascadeId: context.attributes.cascadeId, expectedStepIndex: stepIdx, gatewayId: context.attributes.gatewayId ?? "", expectedActionKind: actionKind)) {
-                            HStack(spacing: 4) {
-                                Image(systemName: "xmark")
-                                    .font(.system(size: 10, weight: .bold))
-                                Text("拒绝")
-                                    .font(.system(size: 11.5, weight: .bold))
+                        .foregroundColor(.orange)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 5)
+                        .background(Color.orange.opacity(0.18))
+                        .clipShape(Capsule())
+                        .padding(.top, 2)
+                    } else {
+                        let stepIdx = context.state.pendingStepIndex ?? -1
+                        let actionKind = context.state.pendingActionKind ?? ""
+                        HStack(spacing: 8) {
+                            Button(intent: ApproveAgentActionIntent(cascadeId: context.attributes.cascadeId, expectedStepIndex: stepIdx, gatewayId: context.attributes.gatewayId ?? "", expectedActionKind: actionKind)) {
+                                HStack(spacing: 4) {
+                                    Image(systemName: "checkmark")
+                                        .font(.system(size: 10, weight: .bold))
+                                    Text("允许")
+                                        .font(.system(size: 11.5, weight: .bold))
+                                }
+                                .foregroundColor(.white)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 5)
+                                .background(Color.green.opacity(0.82))
+                                .clipShape(Capsule())
                             }
-                            .foregroundColor(.white)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 5)
-                            .background(Color.red.opacity(0.75))
-                            .clipShape(Capsule())
+                            .buttonStyle(.plain)
+                            
+                            Button(intent: RejectAgentActionIntent(cascadeId: context.attributes.cascadeId, expectedStepIndex: stepIdx, gatewayId: context.attributes.gatewayId ?? "", expectedActionKind: actionKind)) {
+                                HStack(spacing: 4) {
+                                    Image(systemName: "xmark")
+                                        .font(.system(size: 10, weight: .bold))
+                                    Text("拒绝")
+                                        .font(.system(size: 11.5, weight: .bold))
+                                }
+                                .foregroundColor(.white)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 5)
+                                .background(Color.red.opacity(0.75))
+                                .clipShape(Capsule())
+                            }
+                            .buttonStyle(.plain)
                         }
-                        .buttonStyle(.plain)
+                        .padding(.top, 2)
                     }
-                    .padding(.top, 2)
                 }
             } else if context.state.status == "RUNNING" {
-                HStack {
-                    Spacer()
-                    Button(intent: StopAgentRunIntent(cascadeId: context.attributes.cascadeId, gatewayId: context.attributes.gatewayId ?? "")) {
-                        HStack(spacing: 4) {
-                            Image(systemName: "stop.fill")
-                                .font(.system(size: 9))
-                            Text("停止")
-                                .font(.system(size: 11, weight: .semibold))
+                if showStopButton {
+                    HStack {
+                        Spacer()
+                        Button(intent: StopAgentRunIntent(cascadeId: context.attributes.cascadeId, gatewayId: context.attributes.gatewayId ?? "")) {
+                            HStack(spacing: 4) {
+                                Image(systemName: "stop.fill")
+                                    .font(.system(size: 9))
+                                Text("停止")
+                                    .font(.system(size: 11, weight: .semibold))
+                            }
+                            .foregroundColor(Color(red: 1.0, green: 0.55, blue: 0.55))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 4)
+                            .background(Color.red.opacity(0.22))
+                            .clipShape(Capsule())
                         }
-                        .foregroundColor(Color(red: 1.0, green: 0.55, blue: 0.55))
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 4)
-                        .background(Color.red.opacity(0.22))
-                        .clipShape(Capsule())
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
                 }
             }
         }
@@ -472,7 +498,7 @@ private struct AgentSmallActivityView: View {
         case "CANCELLED":
             return String(localized: "已停止")
         default:
-            return String(localized: "第 \(context.state.stepCount) 步")
+            return String(localized: "第 \(context.state.stepCount) 步", locale: widgetWesternDigitLocale())
         }
     }
 
@@ -514,9 +540,9 @@ private struct AgentSmallActivityView: View {
             return trimmedAction
         }
         if context.state.status == "COMPLETED" {
-            return String(localized: "任务已完成 · 共 \(context.state.stepCount) 步")
+            return String(localized: "任务已完成 · 共 \(context.state.stepCount) 步", locale: widgetWesternDigitLocale())
         }
-        return String(localized: "正在执行第 \(context.state.stepCount) 步")
+        return String(localized: "正在执行第 \(context.state.stepCount) 步", locale: widgetWesternDigitLocale())
     }
 
     @ViewBuilder
@@ -613,6 +639,14 @@ struct AgentLockScreenView: View {
 
     private var shouldHideSummary: Bool {
         currentLiveActivitySummaryVisibility().hidesLockScreenDetails
+    }
+
+    private var showStopButton: Bool {
+        currentLiveActivityShowStopButton()
+    }
+
+    private var showApprovalButtons: Bool {
+        currentLiveActivityShowApprovalButtons()
     }
 
     /// Always uses the high-contrast luminous dark-glass foreground palette over
@@ -731,72 +765,76 @@ struct AgentLockScreenView: View {
                     Spacer(minLength: 4)
                     
                     if context.state.hasPendingAction {
-                        if context.state.requiresInAppReview || shouldHideSummary {
-                            HStack(spacing: 3) {
-                                Image(systemName: "arrow.up.forward.app")
-                                    .font(.system(size: 9.5, weight: .semibold))
-                                Text("进 App 确认")
-                                    .font(.system(size: 10.5, weight: .bold))
-                                    .lineLimit(1)
-                            }
-                            .fixedSize(horizontal: true, vertical: false)
-                            .layoutPriority(2)
-                            .foregroundColor(Color(red: 1.0, green: 0.78, blue: 0.42))
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 3.5)
-                            .background(Color(red: 0.28, green: 0.14, blue: 0.02).opacity(0.60))
-                            .clipShape(Capsule())
-                        } else {
-                            let stepIdx = context.state.pendingStepIndex ?? -1
-                            let actionKind = context.state.pendingActionKind ?? ""
-                            HStack(spacing: 6) {
-                                Button(intent: ApproveAgentActionIntent(cascadeId: context.attributes.cascadeId, expectedStepIndex: stepIdx, gatewayId: context.attributes.gatewayId ?? "", expectedActionKind: actionKind)) {
-                                    Text("允许")
-                                        .font(.system(size: 11, weight: .bold))
+                        if showApprovalButtons {
+                            if context.state.requiresInAppReview || shouldHideSummary {
+                                HStack(spacing: 3) {
+                                    Image(systemName: "arrow.up.forward.app")
+                                        .font(.system(size: 9.5, weight: .semibold))
+                                    Text("进 App 确认")
+                                        .font(.system(size: 10.5, weight: .bold))
                                         .lineLimit(1)
-                                        .fixedSize(horizontal: true, vertical: false)
-                                        .foregroundColor(.white)
-                                        .padding(.horizontal, 10)
-                                        .padding(.vertical, 3.5)
-                                        .background(Color(red: 0.12, green: 0.68, blue: 0.34))
-                                        .clipShape(Capsule())
                                 }
-                                .buttonStyle(.plain)
-                                
-                                Button(intent: RejectAgentActionIntent(cascadeId: context.attributes.cascadeId, expectedStepIndex: stepIdx, gatewayId: context.attributes.gatewayId ?? "", expectedActionKind: actionKind)) {
-                                    Text("拒绝")
-                                        .font(.system(size: 11, weight: .bold))
-                                        .lineLimit(1)
-                                        .fixedSize(horizontal: true, vertical: false)
-                                        .foregroundColor(Color(red: 1.0, green: 0.64, blue: 0.64))
-                                        .padding(.horizontal, 9)
-                                        .padding(.vertical, 3.5)
-                                        .background(Color(red: 0.32, green: 0.06, blue: 0.08).opacity(0.64))
-                                        .clipShape(Capsule())
+                                .fixedSize(horizontal: true, vertical: false)
+                                .layoutPriority(2)
+                                .foregroundColor(Color(red: 1.0, green: 0.78, blue: 0.42))
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 3.5)
+                                .background(Color(red: 0.28, green: 0.14, blue: 0.02).opacity(0.60))
+                                .clipShape(Capsule())
+                            } else {
+                                let stepIdx = context.state.pendingStepIndex ?? -1
+                                let actionKind = context.state.pendingActionKind ?? ""
+                                HStack(spacing: 6) {
+                                    Button(intent: ApproveAgentActionIntent(cascadeId: context.attributes.cascadeId, expectedStepIndex: stepIdx, gatewayId: context.attributes.gatewayId ?? "", expectedActionKind: actionKind)) {
+                                        Text("允许")
+                                            .font(.system(size: 11, weight: .bold))
+                                            .lineLimit(1)
+                                            .fixedSize(horizontal: true, vertical: false)
+                                            .foregroundColor(.white)
+                                            .padding(.horizontal, 10)
+                                            .padding(.vertical, 3.5)
+                                            .background(Color(red: 0.12, green: 0.68, blue: 0.34))
+                                            .clipShape(Capsule())
+                                    }
+                                    .buttonStyle(.plain)
+                                    
+                                    Button(intent: RejectAgentActionIntent(cascadeId: context.attributes.cascadeId, expectedStepIndex: stepIdx, gatewayId: context.attributes.gatewayId ?? "", expectedActionKind: actionKind)) {
+                                        Text("拒绝")
+                                            .font(.system(size: 11, weight: .bold))
+                                            .lineLimit(1)
+                                            .fixedSize(horizontal: true, vertical: false)
+                                            .foregroundColor(Color(red: 1.0, green: 0.64, blue: 0.64))
+                                            .padding(.horizontal, 9)
+                                            .padding(.vertical, 3.5)
+                                            .background(Color(red: 0.32, green: 0.06, blue: 0.08).opacity(0.64))
+                                            .clipShape(Capsule())
+                                    }
+                                    .buttonStyle(.plain)
                                 }
-                                .buttonStyle(.plain)
+                                .fixedSize(horizontal: true, vertical: false)
+                                .layoutPriority(2)
                             }
-                            .fixedSize(horizontal: true, vertical: false)
-                            .layoutPriority(2)
                         }
                     } else if context.state.status == "RUNNING" {
-                        Button(intent: StopAgentRunIntent(cascadeId: context.attributes.cascadeId, gatewayId: context.attributes.gatewayId ?? "")) {
-                            HStack(spacing: 3) {
-                                Image(systemName: "stop.fill")
-                                    .font(.system(size: 8.5))
-                                Text("停止")
-                                    .font(.system(size: 10.5, weight: .bold))
-                                    .lineLimit(1)
+                        if showStopButton {
+                            Button(intent: StopAgentRunIntent(cascadeId: context.attributes.cascadeId, gatewayId: context.attributes.gatewayId ?? "")) {
+                                HStack(spacing: 3) {
+                                    Image(systemName: "stop.fill")
+                                        .font(.system(size: 8.5))
+                                    Text("停止")
+                                        .font(.system(size: 10.5, weight: .bold))
+                                        .lineLimit(1)
+                                }
+                                .fixedSize(horizontal: true, vertical: false)
+                                .foregroundColor(Color(red: 1.0, green: 0.64, blue: 0.64))
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(Color(red: 0.32, green: 0.06, blue: 0.08).opacity(0.62))
+                                .clipShape(Capsule())
                             }
-                            .fixedSize(horizontal: true, vertical: false)
-                            .foregroundColor(Color(red: 1.0, green: 0.64, blue: 0.64))
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 3)
-                            .background(Color(red: 0.32, green: 0.06, blue: 0.08).opacity(0.62))
-                            .clipShape(Capsule())
+                            .buttonStyle(.plain)
+                            .layoutPriority(2)
                         }
-                        .buttonStyle(.plain)
-                        .layoutPriority(2)
                     }
                 }
             }
@@ -989,6 +1027,14 @@ private func currentLiveActivitySummaryVisibility() -> LiveActivitySummaryVisibi
     QuotaWidgetStore.shared.loadLiveActivitySummaryVisibility()
 }
 
+private func currentLiveActivityShowStopButton() -> Bool {
+    QuotaWidgetStore.shared.loadLiveActivityShowStopButton()
+}
+
+private func currentLiveActivityShowApprovalButtons() -> Bool {
+    QuotaWidgetStore.shared.loadLiveActivityShowApprovalButtons()
+}
+
 private func hiddenLiveActivitySummaryText(
     for state: AgentActivityAttributes.ContentState
 ) -> String {
@@ -997,7 +1043,7 @@ private func hiddenLiveActivitySummaryText(
     }
     if state.runningTaskCount > 1 {
         let count = state.runningTaskCount
-        return String(localized: "\(count) 个后台任务运行中 · 轻点查看")
+        return String(localized: "\(count) 个后台任务运行中 · 轻点查看", locale: widgetWesternDigitLocale())
     }
     if state.runningTaskCount == 1 {
         return String(localized: "后台任务运行中 · 轻点查看")
@@ -1038,13 +1084,13 @@ private func dynamicActionIcon(for text: String, hasPendingAction: Bool, hasRunn
         return ("bolt.fill", isDark ? Color(red: 0.20, green: 0.78, blue: 1.0) : Color(red: 0.0, green: 0.44, blue: 0.75))
     }
     let lower = text.lowercased()
-    if lower.contains("error") || lower.contains("fail") || lower.contains("hata") || lower.contains("başarısız") || lower.contains("lỗi") || lower.contains("thất bại") || lower.contains("erro") || lower.contains("falh") || lower.contains("ошибк") || lower.contains("сбой") || lower.contains("не удал") || lower.contains("fallo") || lower.contains("fehler") || lower.contains("fehlgeschlagen") || lower.contains("erreur") || lower.contains("échec") || lower.contains("échou") || lower.contains("gagal") || lower.contains("kesalahan") || lower.contains("galat") || text.contains("ผิดพลาด") || text.contains("ล้มเหลว") || text.contains("오류") || text.contains("실패") || text.contains("에러") || text.contains("失败") || text.contains("错误") || text.contains("失敗") || text.contains("錯誤") || text.contains("エラー") {
+    if lower.contains("error") || lower.contains("fail") || lower.contains("hata") || lower.contains("başarısız") || lower.contains("lỗi") || lower.contains("thất bại") || lower.contains("erro") || lower.contains("falh") || lower.contains("ошибк") || lower.contains("сбой") || lower.contains("не удал") || lower.contains("помилк") || lower.contains("збій") || lower.contains("не вдал") || lower.contains("fallo") || lower.contains("fehler") || lower.contains("fehlgeschlagen") || lower.contains("erreur") || lower.contains("échec") || lower.contains("échou") || lower.contains("gagal") || lower.contains("kesalahan") || lower.contains("galat") || lower.contains("ralat") || lower.contains("tidak berjaya") || lower.contains("fallit") || lower.contains("non riuscit") || lower.contains("błąd") || lower.contains("błęd") || lower.contains("nie powiod") || lower.contains("nie udało") || text.contains("خطأ") || text.contains("فشل") || text.contains("تعذر") || text.contains("שגיא") || text.contains("נכשל") || text.contains("כשל") || text.contains("ผิดพลาด") || text.contains("ล้มเหลว") || text.contains("오류") || text.contains("실패") || text.contains("에러") || text.contains("失败") || text.contains("错误") || text.contains("失敗") || text.contains("錯誤") || text.contains("エラー") {
         return ("xmark.circle.fill", isDark ? Color.red : Color(red: 0.82, green: 0.14, blue: 0.14))
     }
-    if lower.contains("success") || lower.contains("finish") || lower.contains("tamamland") || lower.contains("başarılı") || lower.contains("düzeltildi") || lower.contains("hoàn thành") || lower.contains("thành công") || lower.contains("đã sửa") || lower.contains("concluíd") || lower.contains("sucesso") || lower.contains("corrigid") || lower.contains("finalizad") || lower.contains("готово") || lower.contains("завершен") || lower.contains("завершён") || lower.contains("успешн") || lower.contains("исправлен") || lower.contains("completad") || lower.contains("éxito") || lower.contains("corregid") || lower.contains("erfolgreich") || lower.contains("abgeschlossen") || lower.contains("fertig") || lower.contains("behoben") || lower.contains("terminé") || lower.contains("réussi") || lower.contains("succès") || lower.contains("corrigé") || lower.contains("selesai") || lower.contains("berhasil") || lower.contains("diperbaiki") || text.contains("สำเร็จ") || text.contains("เสร็จสิ้น") || text.contains("แก้ไขแล้ว") || text.contains("완료") || text.contains("성공") || text.contains("수정") || text.contains("完成") || text.contains("修复") || text.contains("修復") || text.contains("成功") || text.contains("完了") || text.contains("修正") {
+    if lower.contains("success") || lower.contains("finish") || lower.contains("tamamland") || lower.contains("başarılı") || lower.contains("düzeltildi") || lower.contains("hoàn thành") || lower.contains("thành công") || lower.contains("đã sửa") || lower.contains("concluíd") || lower.contains("sucesso") || lower.contains("corrigid") || lower.contains("finalizad") || lower.contains("готово") || lower.contains("завершен") || lower.contains("завершён") || lower.contains("успешн") || lower.contains("исправлен") || lower.contains("успішн") || lower.contains("виправлен") || lower.contains("completad") || lower.contains("éxito") || lower.contains("corregid") || lower.contains("erfolgreich") || lower.contains("abgeschlossen") || lower.contains("fertig") || lower.contains("behoben") || lower.contains("terminé") || lower.contains("réussi") || lower.contains("succès") || lower.contains("corrigé") || lower.contains("selesai") || lower.contains("berhasil") || lower.contains("berjaya") || lower.contains("diperbaiki") || lower.contains("dibaiki") || lower.contains("completat") || lower.contains("riuscit") || lower.contains("corrett") || lower.contains("ukończon") || lower.contains("zakończon") || lower.contains("gotowe") || lower.contains("naprawion") || lower.contains("sukces") || text.contains("مكتمل") || text.contains("اكتمل") || text.contains("نجح") || text.contains("تم الإصلاح") || text.contains("הושלם") || text.contains("הצליח") || text.contains("תוקן") || text.contains("מוכן") || text.contains("สำเร็จ") || text.contains("เสร็จสิ้น") || text.contains("แก้ไขแล้ว") || text.contains("완료") || text.contains("성공") || text.contains("수정") || text.contains("完成") || text.contains("修复") || text.contains("修復") || text.contains("成功") || text.contains("完了") || text.contains("修正") {
         return ("checkmark.circle.fill", isDark ? Color(red: 0.25, green: 0.85, blue: 0.45) : Color(red: 0.08, green: 0.55, blue: 0.25))
     }
-    if lower.contains("build") || lower.contains("compile") || lower.contains("git") || lower.contains("derle") || lower.contains("komut") || lower.contains("terminal") || lower.contains("biên dịch") || lower.contains("lệnh") || lower.contains("compil") || lower.contains("comando") || lower.contains("сборк") || lower.contains("компил") || lower.contains("команд") || lower.contains("терминал") || lower.contains("befehl") || lower.contains("commande") || lower.contains("perintah") || text.contains("คำสั่ง") || text.contains("เทอร์มินัล") || text.contains("คอมไพล์") || text.contains("บิลด์") || text.contains("빌드") || text.contains("컴파일") || text.contains("명령") || text.contains("터미널") || text.contains("编译") || text.contains("編譯") || text.contains("终端") || text.contains("終端") || text.contains("命令") || text.contains("指令") || text.contains("ビルド") || text.contains("コマンド") {
+    if lower.contains("build") || lower.contains("compile") || lower.contains("git") || lower.contains("derle") || lower.contains("komut") || lower.contains("terminal") || lower.contains("biên dịch") || lower.contains("lệnh") || lower.contains("compil") || lower.contains("comando") || lower.contains("сборк") || lower.contains("компил") || lower.contains("команд") || lower.contains("терминал") || lower.contains("збірк") || lower.contains("компіл") || lower.contains("термінал") || lower.contains("befehl") || lower.contains("commande") || lower.contains("perintah") || lower.contains("arahan") || lower.contains("kompil") || lower.contains("polecen") || lower.contains("budowan") || text.contains("بناء") || text.contains("ترجمة برمجية") || text.contains("طرفية") || text.contains("أمر") || text.contains("בנייה") || text.contains("קומפיל") || text.contains("פקוד") || text.contains("מסוף") || text.contains("คำสั่ง") || text.contains("เทอร์มินัล") || text.contains("คอมไพล์") || text.contains("บิลด์") || text.contains("빌드") || text.contains("컴파일") || text.contains("명령") || text.contains("터미널") || text.contains("编译") || text.contains("編譯") || text.contains("终端") || text.contains("終端") || text.contains("命令") || text.contains("指令") || text.contains("ビルド") || text.contains("コマンド") {
         return ("terminal.fill", isDark ? Color(red: 0.35, green: 0.75, blue: 1.0) : Color(red: 0.0, green: 0.44, blue: 0.75))
     }
     return ("sparkles", isDark ? Color(red: 0.42, green: 0.68, blue: 1.0) : Color(red: 0.14, green: 0.35, blue: 0.88))

@@ -450,6 +450,7 @@ struct MessageShareCardView: View {
 
     private static let dateFormatter: DateFormatter = {
         let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
         f.dateFormat = "yyyy-MM-dd HH:mm"
         return f
     }()
@@ -658,11 +659,15 @@ struct MessageShareCardSheet: View {
             date: ShareCardContext.parseStartedAt(context.startedAtISO)
         )
 
+        let isRTL = AppSettings.shared.isRTLLanguage
+        let rtlLocale = AppSettings.shared.rtlWesternDigitsLocale
         let renderer = ImageRenderer(
             content: card
                 .environment(\.currentCascadeId, currentCascadeId)
                 .environment(\.shareCardThemeID, theme.preset.storageKey)
                 .environment(\.shareCardUseNord, theme.preset.id == "nord")
+                .environment(\.layoutDirection, isRTL ? .rightToLeft : .leftToRight)
+                .applyingRTLWesternDigitsLocale(rtlLocale)
         )
         renderer.isOpaque = true
         var scale = max(displayScale, 2)

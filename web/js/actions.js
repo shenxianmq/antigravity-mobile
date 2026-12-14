@@ -194,7 +194,43 @@ function isSendTimeoutOrDispatchedError(e) {
     m.includes("sampai di server") ||
     m.includes("หมดเวลา") ||
     m.includes("เกินกำหนดเวลา") ||
-    m.includes("ถึงเซิร์ฟเวอร์แล้ว")
+    m.includes("ถึงเซิร์ฟเวอร์แล้ว") ||
+    m.includes("tempo scaduto") ||
+    m.includes("scaduto") ||
+    m.includes("raggiunto il server") ||
+    m.includes("przekroczono limit czasu") ||
+    m.includes("upłynął limit czasu") ||
+    m.includes("limit czasu") ||
+    m.includes("dotarło do serwera") ||
+    m.includes("dotarła do serwera") ||
+    m.includes("dotarł do serwera") ||
+    m.includes("انتهت المهلة") ||
+    m.includes("انتهت مهلة") ||
+    m.includes("نفدت المهلة") ||
+    m.includes("وصل الأمر إلى الخادم") ||
+    m.includes("وصلت الرسالة إلى الخادم") ||
+    m.includes("وصل الطلب إلى الخادم") ||
+    m.includes("час очікування") ||
+    m.includes("вийшов час") ||
+    m.includes("дійшла до сервера") ||
+    m.includes("доставлено на сервер") ||
+    m.includes("команда надійшла на сервер") ||
+    m.includes("запит надійшов на сервер") ||
+    m.includes("תם הזמן") ||
+    m.includes("פג הזמן") ||
+    m.includes("פג זמן") ||
+    m.includes("זמן קצוב") ||
+    m.includes("פג תוקף הזמן") ||
+    m.includes("הגיעה לשרת") ||
+    m.includes("הגיע לשרת") ||
+    m.includes("הפקודה הגיעה לשרת") ||
+    m.includes("הבקשה הגיעה לשרת") ||
+    m.includes("tamat masa") ||
+    m.includes("masa tamat") ||
+    m.includes("masa menunggu") ||
+    m.includes("had masa tamat") ||
+    m.includes("sampai ke pelayan") ||
+    m.includes("mencapai pelayan")
   );
 }
 
@@ -221,8 +257,17 @@ async function sendMessage(options = null) {
   }
 
   // Antigravity 2.33.0: /btw side-question slash command in main composer (forwards images, attachments & @contextItems)
-  if (!preserveDraft && activeCascadeId && (text === "/btw" || /^\/btw\s+/i.test(text))) {
-    const q = text.replace(/^\/btw\s*/i, "").trim();
+  const selectedSlashesForBtw = !preserveDraft && typeof getSelectedSlashCommands === "function" ? [...getSelectedSlashCommands()] : [];
+  const isSlashBtw = selectedSlashesForBtw.length === 1 && String(selectedSlashesForBtw[0]?.name || "").toLowerCase() === "btw";
+  const isTypedBtw = selectedSlashesForBtw.length === 0 && /^\/btw(?:\s+|$)/i.test(text);
+  if (!preserveDraft && (isSlashBtw || isTypedBtw)) {
+    if (!activeCascadeId) {
+      if (typeof showToast === "function") {
+        showToast(typeof t === "function" ? t("请先进入一个会话后再使用 /btw") : "请先进入一个会话后再使用 /btw");
+      }
+      return;
+    }
+    const q = isSlashBtw ? text : text.replace(/^\/btw\s*/i, "").trim();
     const imagesToSend = [...pendingImages];
     const attachmentsToSend = typeof pendingAttachments !== "undefined" ? [...pendingAttachments] : [];
     const ctxItems = window.Phase3?.consumeContextItems?.() || [];
@@ -233,6 +278,7 @@ async function sendMessage(options = null) {
       inputEl.style.height = "auto";
       clearTimeout(draftDebounceTimer);
       DraftManager.clear(activeCascadeId);
+      if (typeof clearSelectedSlash === "function") clearSelectedSlash();
       updateChatControls(isCascadeRunning(activeCascadeId), null, false);
       window.V233?.openBtwModal?.({ parentCascadeId: activeCascadeId });
       return;
@@ -251,6 +297,7 @@ async function sendMessage(options = null) {
     inputEl.style.height = "auto";
     clearTimeout(draftDebounceTimer);
     DraftManager.clear(activeCascadeId);
+    if (typeof clearSelectedSlash === "function") clearSelectedSlash();
     updateChatControls(isCascadeRunning(activeCascadeId), null, false);
     const ok = await window.V233?.startBtwAndOpen?.({
       parentCascadeId: activeCascadeId,
@@ -266,6 +313,9 @@ async function sendMessage(options = null) {
       pendingImages = imagesToSend;
       if (typeof pendingAttachments !== "undefined") pendingAttachments = attachmentsToSend;
       renderImagePreviews();
+      if (selectedSlashesForBtw.length > 0 && typeof restoreSelectedSlashes === "function") {
+        restoreSelectedSlashes(selectedSlashesForBtw);
+      }
       if (ctxItems.length > 0 && window.Phase3?.restoreContextItems) {
         window.Phase3.restoreContextItems(ctxItems);
       }
@@ -444,6 +494,15 @@ async function sendMessage(options = null) {
         window.MgyDraftsSync?.deleteDraft?.(draftScopeKey, { reason: "sent", force: true });
       }
 
+      if (typeof revokeMediaBlobUrl === "function") {
+        for (const item of imagesToSend) {
+          if (item && item.previewUrl) revokeMediaBlobUrl(item.previewUrl);
+        }
+        for (const item of attachmentsToSend) {
+          if (item && item.previewUrl) revokeMediaBlobUrl(item.previewUrl);
+        }
+      }
+
       currentTrajectories[newCascadeId] = {
         id: newCascadeId,
         annotations: { title: isPure ? (isCloud ? (typeof t === "function" ? t("云端对话") : "云端对话") : "新对话") : sessionToCreate.name },
@@ -537,7 +596,10 @@ async function sendMessage(options = null) {
   const hasActiveBgWork = (typeof RunningTasksManager !== "undefined" && Array.isArray(RunningTasksManager.tasks) && RunningTasksManager.tasks.some((t) => !t.isDaemon))
     || (typeof SubagentManager !== "undefined" && Array.isArray(SubagentManager.list) && SubagentManager.list.some((s) => s && s.status === "running"));
   const hasExistingQueue = typeof LocalQueueManager !== "undefined" && Array.isArray(LocalQueueManager.queue) && LocalQueueManager.queue.length > 0;
-  const shouldQueue = forceImmediate ? false : (isRunning || hasActiveBgWork || hasExistingQueue);
+  const isImmediateStrategy = typeof LocalQueueManager !== "undefined"
+    && typeof LocalQueueManager.isImmediateDeliveryStrategy === "function"
+    && LocalQueueManager.isImmediateDeliveryStrategy();
+  const shouldQueue = (forceImmediate || isImmediateStrategy) ? false : (isRunning || hasActiveBgWork || hasExistingQueue);
   const targetConvScope = window.MgyDraftsSync ? window.MgyDraftsSync.scopeForConversation(activeCascadeId) : "";
 
   const imagesToSend = preserveDraft ? [] : [...pendingImages];
@@ -645,6 +707,14 @@ async function sendMessage(options = null) {
       if (!LocalQueueManager.isCancelled(queueClientMsgId)) {
         LocalQueueManager.markDelivered(queueClientMsgId);
       }
+      if (typeof revokeMediaBlobUrl === "function") {
+        for (const item of imagesToSend) {
+          if (item && item.previewUrl) revokeMediaBlobUrl(item.previewUrl);
+        }
+        for (const item of attachmentsToSend) {
+          if (item && item.previewUrl) revokeMediaBlobUrl(item.previewUrl);
+        }
+      }
     } catch (err) {
       clearPostSendStopGuard();
       if (LocalQueueManager.isCancelled(queueClientMsgId) || err?.name === "AbortError") {
@@ -690,6 +760,14 @@ async function sendMessage(options = null) {
               });
             } else if (restoredText) {
               DraftManager.set(targetCascadeId, restoredText);
+            }
+            if (typeof revokeMediaBlobUrl === "function") {
+              for (const item of imagesToSend) {
+                if (item && item.previewUrl) revokeMediaBlobUrl(item.previewUrl);
+              }
+              for (const item of attachmentsToSend) {
+                if (item && item.previewUrl) revokeMediaBlobUrl(item.previewUrl);
+              }
             }
           }
         }
@@ -789,6 +867,9 @@ async function sendMessage(options = null) {
       model: activeModel,
       items: items
     };
+    if (forceImmediate || (isImmediateStrategy && (isRunning || hasActiveBgWork || hasExistingQueue))) {
+      payload.deliveryStrategy = 1; // MESSAGE_DELIVERY_STRATEGY_NEXT_INVOCATION
+    }
     if (!preserveDraft && targetConvScope) {
       payload.draftScopeKey = targetConvScope;
     }
@@ -806,6 +887,11 @@ async function sendMessage(options = null) {
     }
 
     await sendUserCascadeMessageWithCloudFallback(payload, cloudDraftDesc, { "X-Client-Message-Id": clientMsgId });
+    if (typeof revokeMediaBlobUrl === "function") {
+      for (const item of attachmentsToSend) {
+        if (item && item.previewUrl) revokeMediaBlobUrl(item.previewUrl);
+      }
+    }
     if (targetCascadeForOptimistic && typeof window.updatePendingOptimisticDeliveryStatus === "function") {
       window.updatePendingOptimisticDeliveryStatus(targetCascadeForOptimistic, tempId, "delivered");
     }
@@ -841,13 +927,23 @@ async function sendMessage(options = null) {
     }
     const tempEl = document.getElementById(tempId);
     if (tempEl) tempEl.remove();
+    const stillOnSameTarget = sendCascadeId
+      ? (activeCascadeId === sendCascadeId)
+      : (!activeCascadeId && (!targetConvScope || (typeof activeDraftSession !== "undefined" && activeDraftSession?.draftScopeKey === targetConvScope)));
+    const willRestoreToComposer = !preserveDraft && stillOnSameTarget;
     if (targetCascadeForOptimistic && typeof window.clearPendingOptimisticSend === "function") {
-      window.clearPendingOptimisticSend(targetCascadeForOptimistic, tempId);
+      window.clearPendingOptimisticSend(targetCascadeForOptimistic, tempId, { revokeBlobs: !willRestoreToComposer });
+    } else if (!willRestoreToComposer && typeof revokeMediaBlobUrl === "function") {
+      for (const item of imagesToSend) {
+        if (item && item.previewUrl) revokeMediaBlobUrl(item.previewUrl);
+      }
+    }
+    if (!willRestoreToComposer && typeof revokeMediaBlobUrl === "function") {
+      for (const item of attachmentsToSend) {
+        if (item && item.previewUrl) revokeMediaBlobUrl(item.previewUrl);
+      }
     }
     if (!preserveDraft) {
-      const stillOnSameTarget = sendCascadeId
-        ? (activeCascadeId === sendCascadeId)
-        : (!activeCascadeId && (!targetConvScope || (typeof activeDraftSession !== "undefined" && activeDraftSession?.draftScopeKey === targetConvScope)));
       if (stillOnSameTarget) {
         if (sentSlashes.length > 0 && typeof slashState !== "undefined" && slashState.selected.length === 0) {
           slashState.selected = [...sentSlashes];
@@ -1681,6 +1777,22 @@ async function openNewSheet() {
 
   // Render existing cached projects or chat card immediately
   renderNewProjectsList(discoveredProjects);
+
+  // Refresh gateway cloud_conversations / compat flag in parallel so the cloud entry
+  // reflects the live upstream backend even if initial bootstrap hit a cold-start probe window.
+  const prevCloudAvail = typeof isCloudConversationsAvailable === "function" && isCloudConversationsAvailable();
+  const prevCloudBackend = (typeof gatewayCompat !== "undefined" && gatewayCompat?.cloudBackend) ? gatewayCompat.cloudBackend : "";
+  if (typeof refreshGatewayCompat === "function") {
+    refreshGatewayCompat(true)
+      .then(() => {
+        const nextCloudAvail = typeof isCloudConversationsAvailable === "function" && isCloudConversationsAvailable();
+        const nextCloudBackend = (typeof gatewayCompat !== "undefined" && gatewayCompat?.cloudBackend) ? gatewayCompat.cloudBackend : "";
+        if ((nextCloudAvail !== prevCloudAvail || nextCloudBackend !== prevCloudBackend) && !sheet.classList.contains("hidden")) {
+          renderNewProjectsList(discoveredProjects);
+        }
+      })
+      .catch(() => {});
+  }
 
   // Fetch discovered upstream projects from gateway
   try {

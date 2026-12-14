@@ -23,6 +23,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.NavigateNext
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.material3.TabRowDefaults.tabIndicatorOffset
@@ -262,6 +264,12 @@ fun SwarmSheet(
                                 L10n.AppLang.ES -> "En vivo"
                                 L10n.AppLang.FR -> "En direct"
                                 L10n.AppLang.TH -> "สด"
+                                L10n.AppLang.IT -> "Live"
+                                L10n.AppLang.PL -> "Na żywo"
+                                L10n.AppLang.AR -> "مباشر"
+                                L10n.AppLang.UK -> "Наживо"
+                                L10n.AppLang.HE -> "חי"
+                                L10n.AppLang.MS -> "Langsung"
                                 else -> "Live"
                             },
                             color = if (isReconnecting) SwarmColors.warnAmber(isDark) else SwarmColors.muted(isDark),
@@ -732,7 +740,7 @@ private fun SwarmOverviewTab(
                         OverviewMiniSegmentedBarAndroid(thread.doneCount, thread.runningCount, thread.blockedCount, thread.queuedCount)
                         Text("${thread.doneCount}/${thread.totalCount}", color = SwarmColors.muted(isDark), fontSize = 12.sp, fontFamily = FontFamily.Monospace)
                         Icon(
-                            imageVector = if (isOpen) Icons.Default.KeyboardArrowDown else Icons.Default.ChevronRight,
+                            imageVector = if (isOpen) Icons.Default.KeyboardArrowDown else Icons.AutoMirrored.Filled.NavigateNext,
                             contentDescription = null,
                             tint = SwarmColors.faint(isDark),
                             modifier = Modifier.size(15.dp)
@@ -1401,21 +1409,22 @@ private fun BoardMessageRowNative(
             modifier = Modifier.weight(1f),
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
+            val swarmIsRtl = androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(5.dp)
             ) {
                 Text(
-                    text = "@${msg.agent}",
+                    text = "\u2066@${msg.agent}\u2069",
                     fontSize = 13.5.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = SwarmColors.ink(isDark)
                 )
 
                 if (targets.isNotEmpty()) {
-                    Text(text = "→", fontSize = 12.sp, color = SwarmColors.faint(isDark))
+                    Text(text = if (swarmIsRtl) "←" else "→", fontSize = 12.sp, color = SwarmColors.faint(isDark))
                     Text(
-                        text = targets.joinToString(" ") { "@$it" },
+                        text = targets.joinToString(" ") { "\u2066@$it\u2069" },
                         fontSize = 13.sp,
                         color = SwarmColors.muted(isDark),
                         maxLines = 1,
@@ -1614,6 +1623,12 @@ private fun SwarmMembersTabNative(
                                     L10n.AppLang.FR -> "RETIRÉ"
                                     L10n.AppLang.ID -> "DIHENTIKAN"
                                     L10n.AppLang.TH -> "ยุติแล้ว"
+                                    L10n.AppLang.IT -> "TERMINATO"
+                                    L10n.AppLang.PL -> "ZAKOŃCZONY"
+                                    L10n.AppLang.AR -> "متقاعد"
+                                    L10n.AppLang.UK -> "ЗАВЕРШЕНО"
+                                    L10n.AppLang.HE -> "הושבת"
+                                    L10n.AppLang.MS -> "TAMAT"
                                     L10n.AppLang.EN -> "RETIRED"
                                 },
                                 fontSize = 11.sp,
@@ -1863,7 +1878,7 @@ private fun MemberCardRow(
                             .padding(horizontal = 10.dp, vertical = 5.dp)
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Icon(imageVector = Icons.Default.OpenInNew, contentDescription = null, tint = SwarmColors.infoBlue(isDark), modifier = Modifier.size(11.dp))
+                            Icon(imageVector = Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, tint = SwarmColors.infoBlue(isDark), modifier = Modifier.size(11.dp))
                             Text("进入子会话".loc, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = SwarmColors.infoBlue(isDark))
                         }
                     }

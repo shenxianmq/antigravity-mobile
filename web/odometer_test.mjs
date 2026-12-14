@@ -240,6 +240,43 @@ test("MgyCurrency auto mode uses active language currency as primary and USD as 
   assert.equal(jaPair.primaryText, "¥15,000");
   assert.equal(jaPair.secondaryText, "≈ $100.00 · ULTRA 8.5x");
 
+  // Italian & Polish -> EUR primary, ≈ $USD secondary
+  ctx.window.I18n = { isIt: () => true };
+  assert.equal(ctx.window.MgyCurrency.effectiveCode("auto"), "EUR");
+  const itPair = ctx.window.MgyCurrency.resolveSummaryPair(sampleHistory);
+  assert.equal(itPair.activeCode, "EUR");
+  assert.equal(itPair.primaryText, "€90.00");
+  assert.equal(itPair.secondaryText, "≈ $100.00 · ULTRA 8.5x");
+
+  ctx.window.I18n = { isPl: () => true };
+  assert.equal(ctx.window.MgyCurrency.effectiveCode("auto"), "EUR");
+  const plPair = ctx.window.MgyCurrency.resolveSummaryPair(sampleHistory);
+  assert.equal(plPair.activeCode, "EUR");
+  assert.equal(plPair.primaryText, "€90.00");
+  assert.equal(plPair.secondaryText, "≈ $100.00 · ULTRA 8.5x");
+
+  // Arabic -> USD primary with Western 0-9 digits
+  ctx.window.I18n = { isAr: () => true };
+  assert.equal(ctx.window.MgyCurrency.effectiveCode("auto"), "USD");
+  const arPair = ctx.window.MgyCurrency.resolveSummaryPair(sampleHistory);
+  assert.equal(arPair.activeCode, "USD");
+  assert.equal(arPair.primaryText, "$100.00");
+  assert.equal(arPair.secondaryText, "ULTRA 8.5x");
+  assert.equal(/[\u0660-\u0669\u06f0-\u06f9]/.test(arPair.primaryText), false);
+  assert.equal(/[\u0660-\u0669\u06f0-\u06f9]/.test(arPair.secondaryText), false);
+
+  // Ukrainian, Hebrew (RTL, Western 0-9 digits), and Malay -> USD primary
+  for (const [flagKey, label] of [["isUk", "uk"], ["isHe", "he"], ["isMs", "ms"]]) {
+    ctx.window.I18n = { [flagKey]: () => true };
+    assert.equal(ctx.window.MgyCurrency.effectiveCode("auto"), "USD", `${label} auto currency must be USD`);
+    const pair = ctx.window.MgyCurrency.resolveSummaryPair(sampleHistory);
+    assert.equal(pair.activeCode, "USD");
+    assert.equal(pair.primaryText, "$100.00");
+    assert.equal(pair.secondaryText, "ULTRA 8.5x");
+    assert.equal(/[\u0660-\u0669\u06f0-\u06f9]/.test(pair.primaryText), false);
+    assert.equal(/[\u0660-\u0669\u06f0-\u06f9]/.test(pair.secondaryText), false);
+  }
+
   // English -> USD primary
   ctx.window.I18n = {};
   assert.equal(ctx.window.MgyCurrency.effectiveCode("auto"), "USD");

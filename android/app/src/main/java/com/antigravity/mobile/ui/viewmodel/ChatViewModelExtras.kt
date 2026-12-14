@@ -249,10 +249,12 @@ fun ChatViewModel.refreshGitStatus() {
     viewModelScope.launch {
         apiClient.getGitStatus(cascadeId)
             .onSuccess { st ->
+                if (_uiState.value.cascadeId != cascadeId) return@onSuccess
                 val sheet = _uiState.value.gitSheet ?: return@onSuccess
                 _uiState.value = _uiState.value.copy(gitSheet = sheet.copy(isLoading = false, status = st, error = null))
             }
             .onFailure { err ->
+                if (_uiState.value.cascadeId != cascadeId) return@onFailure
                 val sheet = _uiState.value.gitSheet ?: return@onFailure
                 _uiState.value = _uiState.value.copy(
                     gitSheet = sheet.copy(isLoading = false, error = err.message ?: "加载失败".loc)
@@ -270,8 +272,6 @@ fun ChatViewModel.commitGit(message: String, paths: List<String>, push: Boolean)
     viewModelScope.launch {
         apiClient.gitCommit(cascadeId, message, paths, push)
             .onSuccess { res ->
-                val s = _uiState.value.gitSheet ?: return@onSuccess
-                _uiState.value = _uiState.value.copy(gitSheet = s.copy(isWorking = false, result = res))
                 if (res.pushError.isNullOrBlank()) {
                     com.antigravity.mobile.data.service.AppReviewManager.recordHighValueDelight(
                         com.antigravity.mobile.data.service.ReviewHighValueMoment.GIT_COMMIT_SUCCEEDED,
@@ -280,9 +280,13 @@ fun ChatViewModel.commitGit(message: String, paths: List<String>, push: Boolean)
                 } else {
                     com.antigravity.mobile.data.service.AppReviewManager.recordFriction()
                 }
+                if (_uiState.value.cascadeId != cascadeId) return@onSuccess
+                val s = _uiState.value.gitSheet ?: return@onSuccess
+                _uiState.value = _uiState.value.copy(gitSheet = s.copy(isWorking = false, result = res))
             }
             .onFailure { err ->
                 com.antigravity.mobile.data.service.AppReviewManager.recordFriction()
+                if (_uiState.value.cascadeId != cascadeId) return@onFailure
                 val s = _uiState.value.gitSheet ?: return@onFailure
                 _uiState.value = _uiState.value.copy(
                     gitSheet = s.copy(isWorking = false, actionError = err.message ?: "提交失败".loc)
@@ -300,17 +304,19 @@ fun ChatViewModel.retryGitPush() {
     viewModelScope.launch {
         apiClient.gitPush(cascadeId)
             .onSuccess {
-                val s = _uiState.value.gitSheet ?: return@onSuccess
-                _uiState.value = _uiState.value.copy(
-                    gitSheet = s.copy(isWorking = false, result = s.result?.copy(pushed = true, pushError = null))
-                )
                 com.antigravity.mobile.data.service.AppReviewManager.recordHighValueDelight(
                     com.antigravity.mobile.data.service.ReviewHighValueMoment.GIT_COMMIT_SUCCEEDED,
                     deferUntilDismiss = true
                 )
+                if (_uiState.value.cascadeId != cascadeId) return@onSuccess
+                val s = _uiState.value.gitSheet ?: return@onSuccess
+                _uiState.value = _uiState.value.copy(
+                    gitSheet = s.copy(isWorking = false, result = s.result?.copy(pushed = true, pushError = null))
+                )
             }
             .onFailure { err ->
                 com.antigravity.mobile.data.service.AppReviewManager.recordFriction()
+                if (_uiState.value.cascadeId != cascadeId) return@onFailure
                 val s = _uiState.value.gitSheet ?: return@onFailure
                 _uiState.value = _uiState.value.copy(
                     gitSheet = s.copy(isWorking = false, actionError = err.message ?: "推送失败".loc)
@@ -344,6 +350,7 @@ fun ChatViewModel.exportMarkdown(onReady: (title: String, markdown: String) -> U
     viewModelScope.launch {
         apiClient.exportConversationMarkdown(state.cascadeId)
             .onSuccess { md ->
+                if (_uiState.value.cascadeId != state.cascadeId) return@onSuccess
                 if (md.isBlank()) {
                     _uiState.value = _uiState.value.copy(errorMessage = "会话内容为空，无法导出".loc)
                 } else {
@@ -351,6 +358,7 @@ fun ChatViewModel.exportMarkdown(onReady: (title: String, markdown: String) -> U
                 }
             }
             .onFailure { err ->
+                if (_uiState.value.cascadeId != state.cascadeId) return@onFailure
                 _uiState.value = _uiState.value.copy(errorMessage = "导出失败: %s".loc(err.message.orEmpty()))
             }
     }
@@ -426,16 +434,62 @@ fun ChatViewModel.stripTrailingSlashQuery(cursorOffset: Int? = null): Int {
 }
 
 /**
- * 追加 Workflow 模板到当前输入文本（已有正文时自动先加入换行符再追加），并持久化草稿；
- * 返回本次追加模板的起始字符偏移，便于仅在新追加片段中定位首个 `[占位符]`。
+ * 应用 Workflow 模板到当前输入栏：
+ * - 若模板以已注册斜杠命令（含 `/btw`、系统命令或技能）开头，自动将其挂载为结构化斜杠胶囊（完整保留已有正文）；
+ * - 若模板在斜杠之后还有剩余提示词，再按原逻辑追加并返回新追加片段的起始字符偏移，供定位首个 `[占位符]`；
+ * - 若仅挂载斜杠命令而无追加正文，返回 `null`（不改动已有输入文本，直接聚焦输入栏）。
  */
-fun ChatViewModel.appendWorkflowTemplate(templatePrompt: String): Int {
+fun ChatViewModel.appendWorkflowTemplate(templatePrompt: String): Int? {
+    val extracted = com.antigravity.mobile.data.model.WorkflowTemplateDefaults.extractLeadingSlashCommands(
+        templatePrompt = templatePrompt,
+        availableCommands = _uiState.value.slashCommands
+    )
+    if (extracted != null) {
+        val (commands, remainingPrompt) = extracted
+        mountSlashCommandsFromWorkflow(commands)
+        if (remainingPrompt.isEmpty()) {
+            return null
+        }
+        val (merged, insertedStart) = com.antigravity.mobile.data.model.WorkflowTemplateDefaults.appendToInput(
+            existing = _inputText.value,
+            templatePrompt = remainingPrompt
+        )
+        onInputTextChanged(merged)
+        return insertedStart
+    }
     val (merged, insertedStart) = com.antigravity.mobile.data.model.WorkflowTemplateDefaults.appendToInput(
         existing = _inputText.value,
         templatePrompt = templatePrompt
     )
     onInputTextChanged(merged)
     return insertedStart
+}
+
+/** 幂等挂载来自 Workflow 模板的斜杠命令胶囊（不反选取消，保持 `/btw` 与主会话命令互斥，并完整保留已有正文）。 */
+private fun ChatViewModel.mountSlashCommandsFromWorkflow(commands: List<SlashCommandOption>) {
+    if (commands.isEmpty()) return
+    var updated = _uiState.value.selectedSlashCommands
+    for (command in commands) {
+        if (command.name.equals("btw", ignoreCase = true)) {
+            updated = listOf(command)
+            break
+        } else {
+            val withoutBtw = updated.filterNot { it.name.equals("btw", ignoreCase = true) }
+            if (withoutBtw.none { it.name.equals(command.name, ignoreCase = true) }) {
+                updated = withoutBtw + command
+            } else {
+                updated = withoutBtw
+            }
+        }
+    }
+    _uiState.value = _uiState.value.copy(
+        selectedSlashCommands = updated,
+        focusInputTrigger = _uiState.value.focusInputTrigger + 1
+    )
+    val cid = _uiState.value.cascadeId
+    if (cid.startsWith("local_draft_")) {
+        saveDraftFor(targetCid = cid, text = _inputText.value)
+    }
 }
 
 /**

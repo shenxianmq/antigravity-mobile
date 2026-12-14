@@ -1,17 +1,23 @@
 package com.antigravity.mobile.data.service
 
+import android.app.Notification
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.graphics.drawable.Icon
+import android.os.Build
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import com.antigravity.mobile.ui.util.loc
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeout
 
 /**
  * Handles Lock Screen / Notification Shade action buttons ("允许" / "拒绝" / "停止")
@@ -31,29 +37,34 @@ class NotificationActionReceiver : BroadcastReceiver() {
 
         CoroutineScope(Dispatchers.IO + SupervisorJob()).launch {
             try {
-                if (alertNotifId != 0) {
-                    try {
-                        NotificationManagerCompat.from(appContext).cancel(alertNotifId)
-                    } catch (_: Exception) {}
-                }
+                withTimeout(BROADCAST_ACTION_TIMEOUT_MS) {
+                    if (alertNotifId != 0) {
+                        try {
+                            NotificationManagerCompat.from(appContext).cancel(alertNotifId)
+                        } catch (_: Exception) {}
+                    }
 
-                val prefs = PreferencesManager.shared(appContext)
-                val apiClient = ApiClient.defaultInstance
-                    ?: ApiClient(appContext, prefs, ConnectionManager(appContext))
-                val liveMgr = LiveActivityNotificationManager.getOrCreate(appContext, prefs, apiClient)
-                val store = GatewayProfileStore.getOrCreate(appContext, prefs)
+                    val prefs = PreferencesManager.shared(appContext)
+                    val apiClient = ApiClient.defaultInstance
+                        ?: ApiClient(appContext, prefs, ConnectionManager(appContext))
+                    val liveMgr = LiveActivityNotificationManager.getOrCreate(appContext, prefs, apiClient)
+                    val store = GatewayProfileStore.getOrCreate(appContext, prefs)
 
-                val targetCtx = gatewayId?.let { store.profileMatchingGatewayId(it)?.id }?.let { store.requestContext(it) }
-                    ?: store.profileIdContainingCachedCascade(cascadeId)?.let { store.requestContext(it) }
-                    ?: store.activeProfileId?.let { store.requestContext(it) }
+                    val targetCtx = gatewayId?.let { store.profileMatchingGatewayId(it)?.id }?.let { store.requestContext(it) }
+                        ?: store.profileIdContainingCachedCascade(cascadeId)?.let { store.requestContext(it) }
+                        ?: store.activeProfileId?.let { store.requestContext(it) }
 
-                when (action) {
-                    ACTION_APPROVE -> {
-                        val snap = (if (targetCtx != null) {
-                            apiClient.fetchMessages(cascadeId, limit = 5, context = targetCtx)
-                        } else {
-                            apiClient.fetchMessages(cascadeId, limit = 5)
-                        }).getOrNull() ?: return@launch
+                    when (action) {
+                        ACTION_APPROVE -> {
+                            if (alertNotifId == 0 && !prefs.liveActivityShowApprovalButtons) {
+                                liveMgr.refreshActiveActivitiesForDisplayPreference()
+                                return@withTimeout
+                            }
+                            val snap = (if (targetCtx != null) {
+                                apiClient.fetchMessages(cascadeId, limit = 5, context = targetCtx)
+                            } else {
+                                apiClient.fetchMessages(cascadeId, limit = 5)
+                            }).getOrNull() ?: return@withTimeout
                         val interaction = snap.pendingInteraction
                         if (interaction != null) {
                             // Guard against TOCTOU step drift between notification delivery and lock-screen action tap.
@@ -66,7 +77,7 @@ class NotificationActionReceiver : BroadcastReceiver() {
                                     totalSteps = snap.totalSteps,
                                     actualStepIndex = interaction.stepIndex
                                 )
-                                return@launch
+                                return@withTimeout
                             }
                             val kind = interaction.type.lowercase()
                             val isHighRisk = interaction.approvalPreview?.riskLevel.equals("high", ignoreCase = true)
@@ -105,7 +116,7 @@ class NotificationActionReceiver : BroadcastReceiver() {
                                         gatewayId = gatewayId
                                     )
                                 }
-                                return@launch
+                                return@withTimeout
                             }
                             val approveOpt = interaction.options.firstOrNull {
                                 it.isDeny != true && it.id != "5" && it.id != "__write_in__"
@@ -180,7 +191,7 @@ class NotificationActionReceiver : BroadcastReceiver() {
                                     totalSteps = snap.totalSteps,
                                     actualStepIndex = null
                                 )
-                                return@launch
+                                return@withTimeout
                             }
                             val uri = snap.proceedArtifactUri?.takeIf { it.isNotBlank() } ?: "implementation_plan.md"
                             val procRes = if (targetCtx != null) {
@@ -218,11 +229,15 @@ class NotificationActionReceiver : BroadcastReceiver() {
                     }
 
                     ACTION_REJECT -> {
+                        if (alertNotifId == 0 && !prefs.liveActivityShowApprovalButtons) {
+                            liveMgr.refreshActiveActivitiesForDisplayPreference()
+                            return@withTimeout
+                        }
                         val snap = (if (targetCtx != null) {
                             apiClient.fetchMessages(cascadeId, limit = 5, context = targetCtx)
                         } else {
                             apiClient.fetchMessages(cascadeId, limit = 5)
-                        }).getOrNull() ?: return@launch
+                        }).getOrNull() ?: return@withTimeout
                         val interaction = snap.pendingInteraction
                         if (interaction != null) {
                             // Guard against TOCTOU step drift before blindly denying a newer step.
@@ -235,7 +250,7 @@ class NotificationActionReceiver : BroadcastReceiver() {
                                     totalSteps = snap.totalSteps,
                                     actualStepIndex = interaction.stepIndex
                                 )
-                                return@launch
+                                return@withTimeout
                             }
                             val denyOpt = interaction.options.firstOrNull { it.isDeny == true || it.id == "5" }
                             val submitRes = if (targetCtx != null) {
@@ -306,7 +321,7 @@ class NotificationActionReceiver : BroadcastReceiver() {
                                     totalSteps = snap.totalSteps,
                                     actualStepIndex = null
                                 )
-                                return@launch
+                                return@withTimeout
                             }
                             if (targetCtx != null) {
                                 apiClient.dismissProceed(cascadeId, snap.totalSteps, targetCtx)
@@ -320,16 +335,25 @@ class NotificationActionReceiver : BroadcastReceiver() {
                         }
                     }
 
-                    ACTION_STOP -> {
-                        if (targetCtx != null) {
-                            apiClient.cancelInvocation(cascadeId, killBackgroundTasks = true, context = targetCtx)
-                        } else {
-                            apiClient.cancelInvocation(cascadeId, killBackgroundTasks = true)
+                        ACTION_STOP -> {
+                            if (alertNotifId == 0 && !prefs.liveActivityShowStopButton) {
+                                liveMgr.refreshActiveActivitiesForDisplayPreference()
+                                return@withTimeout
+                            }
+                            if (targetCtx != null) {
+                                apiClient.cancelInvocation(cascadeId, killBackgroundTasks = true, context = targetCtx)
+                            } else {
+                                apiClient.cancelInvocation(cascadeId, killBackgroundTasks = true)
+                            }
+                            AntigravityMessagingService.dismissAlertNotification(appContext, cascadeId, gatewayId)
+                            liveMgr.endActivity(cascadeId = cascadeId, finalStatus = "CANCELLED")
                         }
-                        AntigravityMessagingService.dismissAlertNotification(appContext, cascadeId, gatewayId)
-                        liveMgr.endActivity(cascadeId = cascadeId, finalStatus = "CANCELLED")
                     }
                 }
+            } catch (te: TimeoutCancellationException) {
+                Log.w("NotifAction", "Notification action $action timed out before BroadcastReceiver ANR window")
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (e: Exception) {
                 Log.w("NotifAction", "Notification action $action failed: ${e.message}")
             } finally {
@@ -414,6 +438,7 @@ class NotificationActionReceiver : BroadcastReceiver() {
     }
 
     companion object {
+        private const val BROADCAST_ACTION_TIMEOUT_MS = 8_500L
         const val ACTION_APPROVE = "com.antigravity.mobile.ACTION_APPROVE_AGENT"
         const val ACTION_REJECT = "com.antigravity.mobile.ACTION_REJECT_AGENT"
         const val ACTION_STOP = "com.antigravity.mobile.ACTION_STOP_AGENT"
@@ -451,6 +476,23 @@ class NotificationActionReceiver : BroadcastReceiver() {
             return NotificationCompat.Action.Builder(0, title, pendingIntent)
                 .setAuthenticationRequired(true)
                 .build()
+        }
+
+        /**
+         * Builds a platform [Notification.Action] for Android 16+ [Notification.Builder]
+         * promoted Live Updates, preserving the exact same lock-screen authentication guard
+         * as [buildAuthenticatedAction].
+         */
+        fun buildPlatformAuthenticatedAction(
+            title: CharSequence,
+            pendingIntent: PendingIntent?,
+            requireAuthentication: Boolean = true
+        ): Notification.Action {
+            val builder = Notification.Action.Builder(null as Icon?, title, pendingIntent)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                builder.setAuthenticationRequired(requireAuthentication)
+            }
+            return builder.build()
         }
 
         fun buildPendingIntent(

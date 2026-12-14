@@ -252,9 +252,14 @@ func (p *Proxy) HandleCreateCascade(w http.ResponseWriter, r *http.Request) {
 
 	p.ensureLiveModels(r.Context())
 	if strings.TrimSpace(req.Model) == "" {
-		req.Model = "gemini-3.8-flash-high"
+		req.Model = liveModels.defaultSendableModelID("gemini-3.8-flash-high")
 	}
-	modelEnum := resolveModelEnum(req.Model)
+	resolvedModel := liveModels.resolveSendableModel(req.Model)
+	logModelDowngrade("StartCascade", "", resolvedModel)
+	modelEnum := resolvedModel.Enum
+	if resolvedModel.Downgraded && resolvedModel.CanonicalName != "" {
+		req.Model = resolvedModel.CanonicalName
+	}
 	if modelEnum != "" {
 		startPayload["requestedModel"] = modelEnum
 	}
@@ -383,7 +388,7 @@ func (p *Proxy) HandleCreateCascade(w http.ResponseWriter, r *http.Request) {
 			_ = json.Unmarshal(cfg, &cfgObj)
 		}
 		if modelEnum != "" {
-			canonicalName := canonicalModelName(req.Model)
+			canonicalName := resolvedModel.CanonicalName
 			if canonicalName == "" {
 				canonicalName = req.Model
 			}
@@ -392,13 +397,23 @@ func (p *Proxy) HandleCreateCascade(w http.ResponseWriter, r *http.Request) {
 			if cfgBytes, err := json.Marshal(cfgObj); err == nil {
 				SetCascadeModel(cascadeID, recordedName, cfgBytes)
 			}
-		} else if !wantPlanExecute && cfgObj != nil {
-			// Even when model resolution produced no enum (e.g. unknown custom model ID),
-			// strip any residual Orchestrator config inherited from upstream defaults.
-			if cfgMap, ok := cfgObj.(map[string]interface{}); ok && cfgMap != nil {
-				if pCfg, ok := cfgMap["plannerConfig"].(map[string]interface{}); ok && pCfg != nil {
-					delete(pCfg, "planExecuteConfig")
-					delete(pCfg, "declarativeMixinConfig")
+		} else if cfgObj != nil {
+			if patchedCfg, recModel, changed := sanitizeCascadeConfigModelForSend(cfgObj, cascadeID, "CreateConversation"); changed {
+				cfgObj = patchedCfg
+				if recModel != "" {
+					if cfgBytes, err := json.Marshal(cfgObj); err == nil {
+						SetCascadeModel(cascadeID, recModel, cfgBytes)
+					}
+				}
+			}
+			if !wantPlanExecute {
+				// Even when model resolution produced no enum (e.g. unknown custom model ID),
+				// strip any residual Orchestrator config inherited from upstream defaults.
+				if cfgMap, ok := cfgObj.(map[string]interface{}); ok && cfgMap != nil {
+					if pCfg, ok := cfgMap["plannerConfig"].(map[string]interface{}); ok && pCfg != nil {
+						delete(pCfg, "planExecuteConfig")
+						delete(pCfg, "declarativeMixinConfig")
+					}
 				}
 			}
 		}
@@ -439,7 +454,7 @@ func (p *Proxy) HandleCreateCascade(w http.ResponseWriter, r *http.Request) {
 		if cfg := p.GetCascadeConfigContext(r.Context(), cascadeID, port, token); len(cfg) > 0 {
 			_ = json.Unmarshal(cfg, &cfgObj)
 		}
-		canonicalName := canonicalModelName(req.Model)
+		canonicalName := resolvedModel.CanonicalName
 		if canonicalName == "" {
 			canonicalName = req.Model
 		}

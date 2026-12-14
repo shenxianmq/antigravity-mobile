@@ -710,6 +710,9 @@ function initMessageActions() {
       if (sel && !sel.isCollapsed && sel.toString().length > 0) return;
       const expanded = bubble.classList.toggle("expanded");
       bubble.setAttribute("aria-expanded", expanded ? "true" : "false");
+      if (expanded && bubble.classList.contains("voice-call-bubble")) {
+        window.AIAssist?.hydrateVoiceCallBubble?.(bubble);
+      }
       if (typeof triggerHaptic === "function") triggerHaptic("light");
       const row = bubble.closest(".message-row");
       if (row && row.querySelector(".msg-actions")) {
@@ -740,6 +743,9 @@ function initMessageActions() {
     e.preventDefault();
     const expanded = bubble.classList.toggle("expanded");
     bubble.setAttribute("aria-expanded", expanded ? "true" : "false");
+    if (expanded && bubble.classList.contains("voice-call-bubble")) {
+      window.AIAssist?.hydrateVoiceCallBubble?.(bubble);
+    }
     const row = bubble.closest(".message-row");
     if (row && row.querySelector(".msg-actions")) {
       closeMessageActions(row);

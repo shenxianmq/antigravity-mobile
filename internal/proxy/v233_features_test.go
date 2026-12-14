@@ -654,7 +654,7 @@ func TestCompactSidePreviewMarkdownCleanup(t *testing.T) {
 
 func TestBtwAttachmentValidationSchemaAndErrorHeaders(t *testing.T) {
 	setupInbox(t)
-	att := decodeAttachment(t, upload(t, "notes.md", []byte("# side note")))
+	att := decodeAttachment(t, upload(t, "notes.pdf", []byte("%PDF-1.7\nside note")))
 
 	var startCalls atomic.Int32
 	var sendMode atomic.Int32 // 0=ok, 1=429 rate_limited
@@ -788,5 +788,19 @@ func TestBtwAttachmentValidationSchemaAndErrorHeaders(t *testing.T) {
 	}
 	if gotErr := unavailRec.Header().Get(HeaderMgyError); gotErr != ErrCodeUpstreamProxyError {
 		t.Fatalf("expected X-Mgy-Error=%q on 503 StartCascade, got %q", ErrCodeUpstreamProxyError, gotErr)
+	}
+}
+
+func TestFormatBtwInsertTextPreservesLongAnswerWithoutTruncation(t *testing.T) {
+	longAnswer := strings.Repeat("详细排查结论与建议段落内容。", 300) + "\n最后一行验证结尾-END"
+	if len([]rune(longAnswer)) <= 1600 {
+		t.Fatalf("expected test answer > 1600 runes, got %d", len([]rune(longAnswer)))
+	}
+	formatted := formatBtwInsertText("side-12345678", "深度分析", "怎么修", longAnswer)
+	if !strings.Contains(formatted, "最后一行验证结尾-END") {
+		t.Fatalf("formatBtwInsertText truncated long answer: len=%d", len(formatted))
+	}
+	if !strings.Contains(formatted, "> "+strings.Split(longAnswer, "\n")[0]) {
+		t.Fatalf("expected blockquoted full first line in formatted insertText")
 	}
 }

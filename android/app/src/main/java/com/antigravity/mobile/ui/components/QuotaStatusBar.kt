@@ -14,11 +14,14 @@ import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -108,30 +111,32 @@ fun QuotaStatusBar(
                 )
             }
 
-            // Vertical Pace Cursor Needle
+            // Vertical Pace Cursor Needle (drawn directly on Canvas to avoid BoxWithConstraints subcomposition)
             if (hasCursor) {
                 val expectedFrac = (paceInfo.expectedRemainingPercent / 100.0).toFloat().coerceIn(0f, 1f)
                 val needleColor = if (paceInfo.isOverPacing) Color(0xFFFF9F0A) else Color.White.copy(alpha = 0.92f)
-                BoxWithConstraints(
+                androidx.compose.foundation.Canvas(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(9.dp),
-                    contentAlignment = Alignment.CenterStart
+                        .height(9.dp)
                 ) {
-                    val maxW = maxWidth
-                    val needleOffset = (maxW * expectedFrac - 0.75.dp).coerceIn(0.dp, (maxW - 1.5.dp).coerceAtLeast(0.dp))
-                    Box(
-                        modifier = Modifier
-                            .padding(start = needleOffset)
-                            .size(width = 1.5.dp, height = 9.dp)
-                            .clip(RoundedCornerShape(0.75.dp))
-                            .background(needleColor)
+                    val needleW = 1.5.dp.toPx()
+                    val needleH = 9.dp.toPx()
+                    val radius = 0.75.dp.toPx()
+                    val x = (size.width * expectedFrac - needleW / 2f)
+                        .coerceIn(0f, (size.width - needleW).coerceAtLeast(0f))
+                    drawRoundRect(
+                        color = needleColor,
+                        topLeft = androidx.compose.ui.geometry.Offset(x, 0f),
+                        size = androidx.compose.ui.geometry.Size(needleW, needleH),
+                        cornerRadius = androidx.compose.ui.geometry.CornerRadius(radius, radius)
                     )
                 }
             }
         }
     }
 
+    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
     Box(
         modifier = modifier
             .fillMaxWidth()
@@ -220,11 +225,12 @@ fun QuotaStatusBar(
                     lineHeight = 14.sp,
                     fontWeight = FontWeight.Medium,
                     style = StatusBarCompactTextStyle,
-                    maxLines = 1
+                    maxLines = 1,
+                    softWrap = false
                 )
 
                 // Dynamic width capsule progress bar with pace needle
-                progressBar(Modifier.weight(1f))
+                progressBar(Modifier.weight(1f).widthIn(min = 32.dp))
 
                 Text(
                     text = L10n.formatPercent(percent, decimals = 0),
@@ -234,7 +240,8 @@ fun QuotaStatusBar(
                     fontWeight = FontWeight.SemiBold,
                     fontFamily = FontFamily.Monospace,
                     style = StatusBarCompactTextStyle,
-                    maxLines = 1
+                    maxLines = 1,
+                    softWrap = false
                 )
 
                 compactCountdown?.let { countdown ->
@@ -245,6 +252,7 @@ fun QuotaStatusBar(
                         lineHeight = 12.sp,
                         style = StatusBarCompactTextStyle,
                         maxLines = 1,
+                        softWrap = false,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
@@ -254,5 +262,6 @@ fun QuotaStatusBar(
                 }
             }
         }
+    }
     }
 }

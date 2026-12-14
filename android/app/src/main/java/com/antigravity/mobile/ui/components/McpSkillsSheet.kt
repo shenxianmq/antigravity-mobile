@@ -15,6 +15,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.NavigateNext
+import androidx.compose.material.icons.automirrored.filled.Subject
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -445,7 +447,7 @@ fun McpSkillsSheet(
                     }
                     Column(
                         modifier = Modifier
-                            .weight(1f)
+                            .weight(tabText.length.coerceIn(4, 12).toFloat())
                             .clickable {
                                 haptic.light()
                                 selectedTab = tab
@@ -465,6 +467,7 @@ fun McpSkillsSheet(
                                 fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
                                 fontSize = 11.5.sp,
                                 maxLines = 1,
+                                softWrap = false,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
@@ -1094,7 +1097,12 @@ fun McpSkillsSheet(
                                     }
                                 }
                             }
-                            val installedIds = plugins.filter { it.installed }.mapTo(HashSet()) { it.effectiveId }
+                            val installedIds = buildSet {
+                                plugins.filter { it.installed }.forEach { pl ->
+                                    add(pl.effectiveId)
+                                    pl.catalogId?.takeIf { it.isNotBlank() }?.let { add(it) }
+                                }
+                            }
                             itemsIndexed(marketplaceItems, key = { index, it -> "mkt_${index}_${it.id}" }) { _, item ->
                                 val alreadyInstalled = item.installed || installedIds.contains(item.id)
                                 val isInstalling = installingPluginIds.contains(item.id)
@@ -1142,14 +1150,23 @@ fun McpSkillsSheet(
                                             onClick = {
                                                 scope.launch {
                                                     installingPluginIds.add(item.id)
-                                                    apiClient.installPlugin(item.id, currentConversationId, autoResume = false)
-                                                        .onFailure {
-                                                            Toast.makeText(context, it.message ?: "安装插件失败".loc, Toast.LENGTH_SHORT).show()
+                                                    val res = apiClient.installPlugin(item.id, null, autoResume = false)
+                                                    res.onSuccess {
+                                                        Toast.makeText(context, "插件安装成功。".loc, Toast.LENGTH_SHORT).show()
+                                                        apiClient.fetchPluginsCatalog().onSuccess {
+                                                            plugins = it.plugins
+                                                            pluginProviders = it.providers
+                                                            pluginPermissionGrants = it.permissionGrants
                                                         }
-                                                    apiClient.fetchPluginsCatalog().onSuccess {
-                                                        plugins = it.plugins
-                                                        pluginProviders = it.providers
-                                                        pluginPermissionGrants = it.permissionGrants
+                                                        val rawQuery = searchText.trim()
+                                                        val mktRes = if (rawQuery.isEmpty()) apiClient.fetchMarketplaceFeatured() else apiClient.searchMarketplace(rawQuery)
+                                                        mktRes.onSuccess { resp ->
+                                                            if (!resp.marketplaceDisabled && resp.code != "MARKETPLACE_DISABLED_BY_ADMIN") {
+                                                                marketplaceItems = resp.items
+                                                            }
+                                                        }
+                                                    }.onFailure {
+                                                        Toast.makeText(context, it.message ?: "安装插件失败".loc, Toast.LENGTH_SHORT).show()
                                                     }
                                                     installingPluginIds.remove(item.id)
                                                 }
@@ -1919,7 +1936,8 @@ fun McpSkillsSheet(
                                 scope = initialMem.scope.ifBlank { "memory" },
                                 title = t,
                                 content = c,
-                                path = initialMem.path.ifBlank { null }
+                                path = initialMem.path.ifBlank { null },
+                                existingItem = initialMem
                             )
                             apiClient.fetchMemories().onSuccess { memories = it }
                         }
@@ -1949,7 +1967,7 @@ fun McpSkillsSheet(
                     onClick = {
                         pendingDeleteMemory = null
                         scope.launch {
-                            apiClient.deleteMemory(targetMem.path)
+                            apiClient.deleteMemory(targetMem.path, item = targetMem)
                             apiClient.fetchMemories().onSuccess { memories = it }
                         }
                     }
@@ -2132,6 +2150,13 @@ fun McpSkillsSheet(
                             apiClient.deletePlugin(pid).onSuccess {
                                 Toast.makeText(context, "插件已卸载".loc, Toast.LENGTH_SHORT).show()
                                 loadData()
+                                val q = searchText.trim()
+                                val mktRes = if (q.isEmpty()) apiClient.fetchMarketplaceFeatured() else apiClient.searchMarketplace(q)
+                                mktRes.onSuccess { resp ->
+                                    if (!resp.marketplaceDisabled && resp.code != "MARKETPLACE_DISABLED_BY_ADMIN") {
+                                        marketplaceItems = resp.items
+                                    }
+                                }
                             }.onFailure {
                                 Toast.makeText(context, "卸载失败: %s".loc(it.message.orEmpty()), Toast.LENGTH_SHORT).show()
                             }
@@ -2334,7 +2359,12 @@ private fun McpServerCard(
             L10n.AppLang.KO -> "플러그인"
             L10n.AppLang.RU -> "Плагин"
             L10n.AppLang.TH -> "ปลั๊กอิน"
-            L10n.AppLang.PT_BR, L10n.AppLang.ES, L10n.AppLang.DE, L10n.AppLang.FR, L10n.AppLang.ID, L10n.AppLang.EN -> "Plugin"
+            L10n.AppLang.PL -> "Wtyczka"
+            L10n.AppLang.AR -> "إضافة"
+            L10n.AppLang.UK -> "Плагін"
+            L10n.AppLang.HE -> "תוסף"
+            L10n.AppLang.MS -> "Pemalam"
+            L10n.AppLang.PT_BR, L10n.AppLang.ES, L10n.AppLang.DE, L10n.AppLang.FR, L10n.AppLang.ID, L10n.AppLang.IT, L10n.AppLang.EN -> "Plugin"
         }
         val subtitleLine = when {
             pluginLabel.isNotEmpty() && endpointLabel.isNotEmpty() -> "$pluginSingular · $pluginLabel · $endpointLabel"
@@ -2617,7 +2647,7 @@ private fun SkillCard(
             )
             Spacer(modifier = Modifier.weight(1f))
             Icon(
-                imageVector = Icons.Default.ChevronRight,
+                imageVector = Icons.AutoMirrored.Filled.NavigateNext,
                 contentDescription = null,
                 tint = colors.textMuted,
                 modifier = Modifier.size(16.dp)
@@ -2855,7 +2885,7 @@ private fun GlobalBackgroundTaskCard(
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             Icon(
-                                imageVector = Icons.Default.Subject,
+                                imageVector = Icons.AutoMirrored.Filled.Subject,
                                 contentDescription = null,
                                 tint = colors.accentIndigo,
                                 modifier = Modifier.size(13.dp)

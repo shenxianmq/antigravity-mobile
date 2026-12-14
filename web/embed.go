@@ -22,7 +22,7 @@ import (
 )
 
 //go:generate python3 ../scripts/sync-web-i18n-gz.py
-//go:embed index.html style.css js i18n/*.json.gz manifest.json manifest-zh-hant.json manifest-en.json manifest-ja.json manifest-tr.json manifest-vi.json manifest-ko.json manifest-pt-br.json manifest-ru.json manifest-es.json manifest-de.json manifest-fr.json manifest-id.json manifest-th.json sw.js icons mermaid.min.js favicon.ico
+//go:embed index.html style.css js i18n/*.json.gz manifest.json manifest-zh-hant.json manifest-en.json manifest-ja.json manifest-tr.json manifest-vi.json manifest-ko.json manifest-pt-br.json manifest-ru.json manifest-es.json manifest-de.json manifest-fr.json manifest-id.json manifest-th.json manifest-it.json manifest-pl.json manifest-ar.json manifest-uk.json manifest-he.json manifest-ms.json sw.js icons mermaid.min.js favicon.ico
 var staticFiles embed.FS
 
 var gzipPool = sync.Pool{
@@ -45,9 +45,11 @@ type gzipResponseWriter struct {
 
 func shouldSkipGzipForHeaders(status int, h http.Header) bool {
 	ct := strings.ToLower(h.Get("Content-Type"))
-	return status == http.StatusNoContent || status == http.StatusNotModified ||
+	return status == http.StatusNoContent || status == http.StatusResetContent ||
+		status == http.StatusNotModified || status == http.StatusPartialContent ||
 		(status >= 100 && status < 200) ||
 		h.Get("Content-Encoding") != "" ||
+		h.Get("Content-Range") != "" ||
 		strings.HasPrefix(ct, "application/connect+") ||
 		strings.HasPrefix(ct, "application/grpc") ||
 		strings.HasPrefix(ct, "text/event-stream") ||

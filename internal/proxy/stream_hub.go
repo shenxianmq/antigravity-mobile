@@ -2,9 +2,8 @@ package proxy
 
 import (
 	"context"
-	"fmt"
+	"errors"
 	"log/slog"
-	"strings"
 	"sync"
 	"time"
 )
@@ -46,6 +45,7 @@ type cascadeStreamSnapshot struct {
 	sugSource           string
 	queueMode           string
 	managedQueueEnabled bool
+	deliveryStrategy    string
 	subagentModel       string
 	isCloud             bool
 	fallbackTitle       string
@@ -392,19 +392,33 @@ func (s *cascadeStreamSlot) run() {
 
 		t1 := time.Now()
 		rawResp, err := p.fetchUpstreamTrajectoryWithMaxAgeContext(s.ctx, cascadeID, port, token, maxAge)
-		if firstFetch && (err != nil || (rawResp != nil && len(rawResp.Trajectory.Steps) == 0)) && port > 0 && !strings.Contains(fmt.Sprint(err), errUpstreamTrajectoryTooLarge.Error()) {
-			defaultTrajectoryProgressHub.publish(cascadeID, TrajectoryFetchProgress{
-				Stage:   "loading_trajectory",
-				Percent: 32,
-			})
-			if loadErr := p.LoadTrajectoryContext(s.ctx, cascadeID, port, token); loadErr == nil {
-				defaultTrajCache.trajCacheMu.Lock()
-				delete(defaultTrajCache.trajCache, cascadeID)
-				defaultTrajCache.trajCacheMu.Unlock()
-				trajFlights.forget(cascadeID)
-				if retryResp, retryErr := p.fetchUpstreamTrajectoryWithMaxAgeContext(s.ctx, cascadeID, port, token, 0); retryErr == nil && retryResp != nil {
-					rawResp = retryResp
-					err = nil
+		if (firstFetch || errors.Is(err, ErrUpstreamCascadeNotFound)) &&
+			(err != nil || (rawResp != nil && len(rawResp.Trajectory.Steps) == 0)) &&
+			port > 0 &&
+			!errors.Is(err, errUpstreamTrajectoryTooLarge) {
+			if p.IsCloudCascade(cascadeID) {
+				if errors.Is(err, ErrUpstreamCascadeNotFound) {
+					p.maybeEvictNotFoundCascade(cascadeID)
+				}
+			} else {
+				if firstFetch {
+					defaultTrajectoryProgressHub.publish(cascadeID, TrajectoryFetchProgress{
+						Stage:   "loading_trajectory",
+						Percent: 32,
+					})
+				}
+				loadErr := p.LoadTrajectoryContext(s.ctx, cascadeID, port, token)
+				if loadErr == nil {
+					defaultTrajCache.trajCacheMu.Lock()
+					delete(defaultTrajCache.trajCache, cascadeID)
+					defaultTrajCache.trajCacheMu.Unlock()
+					trajFlights.forget(cascadeID)
+					if retryResp, retryErr := p.fetchUpstreamTrajectoryWithMaxAgeContext(s.ctx, cascadeID, port, token, 0); retryErr == nil && retryResp != nil {
+						rawResp = retryResp
+						err = nil
+					}
+				} else if errors.Is(err, ErrUpstreamCascadeNotFound) && errors.Is(loadErr, ErrUpstreamCascadeNotFound) {
+					p.maybeEvictNotFoundCascade(cascadeID)
 				}
 			}
 		}
@@ -428,7 +442,7 @@ func (s *cascadeStreamSlot) run() {
 				fallbackTitle:    s.initialTitle,
 			})
 			backoff := streamFirstFetchErrBackoff
-			if firstFetchErrCount >= 6 {
+			if errors.Is(err, ErrUpstreamCascadeNotFound) || firstFetchErrCount >= 6 {
 				backoff = streamFirstFetchErrBackoffHeavy
 			} else if firstFetchErrCount >= 3 {
 				backoff = streamFirstFetchErrBackoffMid
@@ -502,11 +516,7 @@ func (s *cascadeStreamSlot) run() {
 		}
 		details.AllMessages = p.enrichSubagentMessagesWithView(details.AllMessages, subFrame)
 		registerTrajectorySubagentLinks(cascadeID, details.ParentConversation, details.Subagents, details.AllMessages)
-		if details.BranchOrigin == nil {
-			if forkOrigin := p.resolveForkOriginForCascade(cascadeID, port, token); forkOrigin != nil {
-				details.BranchOrigin = forkOrigin
-			}
-		}
+		details.BranchOrigin = p.reconcileBranchOriginWithForkLineage(cascadeID, details.BranchOrigin, port, token)
 		if details.BranchOrigin != nil && details.BranchOrigin.ParentCascadeID != "" && details.BranchOrigin.ParentTitle == "" {
 			originCopy := *details.BranchOrigin
 			if pt := p.lookupCascadeTitle(originCopy.ParentCascadeID, port, token); pt != "" {
@@ -564,6 +574,7 @@ func (s *cascadeStreamSlot) run() {
 		if len(details.QueuedMessages) > 0 && (fetchedLivePending || len(details.AllMessages) > 0) {
 			details.QueuedMessages = p.FilterQueuedMessagesAgainstTrajectory(cascadeID, details.QueuedMessages, rawResp.Trajectory.Steps, details.AllMessages)
 		}
+		details.AllMessages = p.AppendPendingImmediateUserMessages(cascadeID, rawResp, rawResp.Trajectory.Steps, details.AllMessages)
 		p.TryDispatchManagedQueueAsync(cascadeID, &details)
 		if firstFetch {
 			defaultTrajectoryProgressHub.publish(cascadeID, TrajectoryFetchProgress{
@@ -603,6 +614,8 @@ func (s *cascadeStreamSlot) run() {
 			sink.OnTrajectoryUpdate(&details)
 		}
 		liveTranslations := p.ApplyLiveTextTranslations(cascadeID, &details, streamLangHint, true)
+		details.AllMessages = localizeTrajectoryMessagesForLang(details.AllMessages, streamUILang)
+		details.PendingInteraction = LocalizePendingInteractionForLang(details.PendingInteraction, streamUILang)
 		sugResponses, sugSource := p.ResolveOrScheduleNextPrompt(cascadeID, &details, rawResp, true)
 		swarmBrief := p.ApplySwarmBriefTranslation(cascadeID, GetSwarmBrief(cascadeID), streamLangHint, true)
 		subagentModel := resolveSubagentSessionModel(cascadeID, &details)
@@ -626,6 +639,7 @@ func (s *cascadeStreamSlot) run() {
 			sugSource:           sugSource,
 			queueMode:           p.GetQueueMode(cascadeID),
 			managedQueueEnabled: p.GetManagedQueueEnabled(),
+			deliveryStrategy:    p.GetMessageDeliveryStrategy(),
 			subagentModel:       subagentModel,
 			isCloud:             p.IsCloudCascade(cascadeID),
 			fallbackTitle:       s.initialTitle,

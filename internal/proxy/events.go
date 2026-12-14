@@ -542,7 +542,7 @@ func extractAlertMetaFromDetails(kind string, details *TrajectoryDetails) (convT
 				summary = stripMarkdownForAlertSummary(pi.Questions[0].Question, 140)
 			}
 		} else if details.CanProceed && !details.ProceedDismissed {
-			summary = i18n.T14(
+			summary = i18n.T20(
 				"方案已就绪，等待确认 Proceed 继续执行",
 				"方案已就緒，等待確認 Proceed 繼續執行",
 				"Plan is ready — waiting for Proceed confirmation",
@@ -557,6 +557,12 @@ func extractAlertMetaFromDetails(kind string, details *TrajectoryDetails) (convT
 				"Le plan est prêt — en attente de confirmation pour continuer",
 				"Rencana siap — menunggu konfirmasi Lanjutkan",
 				"แผนพร้อมแล้ว — รอการยืนยันเพื่อดำเนินการต่อ",
+				"Il piano è pronto — in attesa della conferma Proceed per continuare",
+				"Plan jest gotowy — oczekiwanie na potwierdzenie Proceed, aby kontynuować",
+				"الخطة جاهزة — بانتظار تأكيد المتابعة",
+				"План готовий — очікування підтвердження Proceed для продовження",
+				"התוכנית מוכנה — ממתין לאישור Proceed כדי להמשיך",
+				"Pelan sedia — menunggu pengesahan Proceed untuk diteruskan",
 			)
 		}
 	case "error":
@@ -785,7 +791,7 @@ func listSignature(raw []byte) (uint64, bool) {
 	}
 	ids := make([]string, 0, len(env.TrajectorySummaries))
 	for id := range env.TrajectorySummaries {
-		if IsDeletedCascade(id) {
+		if IsCascadeDeletedOrEvicted(id) {
 			continue
 		}
 		ids = append(ids, id)
@@ -830,6 +836,9 @@ func (p *Proxy) checkEventsOnce(ctx context.Context) {
 	idx, err := p.fetchAllTrajectoriesIndexWithMaxAge(cctx, port, token, maxAge)
 	if err != nil || idx == nil {
 		return
+	}
+	if sweptIdx, swept := p.sweepDeletedZombiesFromSnapshot(port, token); swept && sweptIdx != nil {
+		idx = sweptIdx
 	}
 	if sig, ok := idx.computeListSignature(); ok {
 		p.observeListSignature(cctx, sig)
@@ -900,6 +909,7 @@ func (p *Proxy) HandleEvents(w http.ResponseWriter, r *http.Request) {
 	}
 
 	reqLangHint := extractRequestLangHint(r)
+	stripIsUnread := ShouldStripSummaryIsUnreadForClient(r)
 	deviceID := p.resolveDeviceID(r)
 	sanitizeWebSocketHeaders(r)
 	conn, err := streamUpgrader.Upgrade(w, r, nil)
@@ -1026,12 +1036,16 @@ func (p *Proxy) HandleEvents(w http.ResponseWriter, r *http.Request) {
 		case d := <-sub.deltas:
 			if d.delta != nil && d.delta.BaseRev == clientRev && d.rev > clientRev {
 				clientRev = d.rev
+				deltaPayload := d.delta
+				if stripIsUnread {
+					deltaPayload = StripIsUnreadFromSummariesDelta(d.delta)
+				}
 				if err := write(eventsFrame{
 					Type:           "summaries_delta",
 					Rev:            d.rev,
 					TS:             time.Now().UnixMilli(),
 					BgTaskSig:      resolveBgTaskSig(),
-					SummariesDelta: d.delta,
+					SummariesDelta: deltaPayload,
 				}); err != nil {
 					return
 				}

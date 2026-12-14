@@ -669,6 +669,12 @@ func TestV238_DesktopL10nNew238StringsAllFourLanguages(t *testing.T) {
 		i18n.LangFr:     {"Même conversation à chaque exécution", "Masquez votre nom, votre adresse e-mail et votre photo de profil des écrans d'accueil, de paramètres et de commentaires.", "Clé API Gemini", "Bon appel vocal", "S'exécute sur cette machine"},
 		i18n.LangId:     {"Percakapan yang sama setiap kali dijalankan", "Sembunyikan nama, email, dan foto profil Anda dari layar sapaan, pengaturan, dan masukan.", "Kunci API Gemini", "Panggilan suara baik", "Berjalan di perangkat ini"},
 		i18n.LangTh:     {"ใช้การสนทนาเดิมทุกครั้งที่เรียกใช้", "ซ่อนชื่อ อีเมล และรูปโปรไฟล์ของคุณจากหน้าจอต้อนรับ การตั้งค่า และข้อเสนอแนะ", "คีย์ API ของ Gemini", "การสนทนาด้วยเสียงดี", "ทำงานบนเครื่องนี้"},
+		i18n.LangIt:     {"Stessa conversazione a ogni esecuzione", "Nascondi nome, e-mail e foto profilo dalle schermate di benvenuto, impostazioni e feedback.", "Chiave API Gemini", "Buona chiamata vocale", "In esecuzione su questa macchina"},
+		i18n.LangPl:     {"Ta sama rozmowa przy każdym uruchomieniu", "Ukryj imię, adres e-mail i zdjęcie profilowe na ekranach powitalnym, ustawień i opinii.", "Klucz API Gemini", "Dobre połączenie głosowe", "Działa na tym komputerze"},
+		i18n.LangAr:     {"نفس المحادثة في كل تشغيل", "إخفاء اسمك وبريدك الإلكتروني وصورة ملفك الشخصي من شاشات الترحيب والإعدادات والملاحظات.", "مفتاح Gemini API", "مكالمة صوتية جيدة", "يعمل على هذا الجهاز"},
+		i18n.LangUk:     {"Та сама розмова під час кожного запуску", "Приховайте своє ім'я, електронну пошту та фото профілю на екранах привітання, налаштувань і відгуку.", "Ключ Gemini API", "Вдалий голосовий виклик", "Виконується на цьому комп'ютері"},
+		i18n.LangHe:     {"אותה שיחה בכל הרצה", "הסתר את שמך, כתובת האימייל ותמונת הפרופיל ממסכי הפתיחה, ההגדרות והמשוב.", "מפתח Gemini API", "שיחה קולית טובה", "פועל במחשב זה"},
+		i18n.LangMs:     {"Perbualan sama setiap kali dijalankan", "Sembunyikan nama, e-mel dan foto profil anda daripada skrin alu-aluan, tetapan dan maklum balas.", "Kunci API Gemini", "Panggilan suara baik", "Berjalan pada komputer ini"},
 	}
 
 	for lang, wants := range expectations {

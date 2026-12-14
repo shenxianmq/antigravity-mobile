@@ -135,6 +135,8 @@ class DraftSyncManager(
         return try {
             kotlinx.coroutines.withTimeoutOrNull(timeoutMs) { deferred.await() }
                 ?.id?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (_: Exception) {
             null
         }
@@ -1264,6 +1266,12 @@ class DraftSyncManager(
 
         if (isEmpty && baseRev == 0L && !force) {
             clearLocalDirtyTracking(scopeKey)
+            return
+        }
+        if (!isEmpty && !DraftSyncHelpers.isWithinRoamingDraftTextLimit(text)) {
+            // Gateway /gateway/drafts rejects draft text > 512 KB with HTTP 413.
+            // Keep oversized drafts preserved locally (and dirty so remote pulls never overwrite them)
+            // without repeatedly uploading payloads guaranteed to fail.
             return
         }
 

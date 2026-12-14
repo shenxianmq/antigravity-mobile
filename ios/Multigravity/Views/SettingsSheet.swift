@@ -76,7 +76,7 @@ public struct SettingsSheet: View {
                             ? String(localized: "当前为演示模式，数据均为模拟，不会连接任何电脑。")
                             : (canManageHosts
                                 ? (hostCount > 1
-                                    ? String(localized: "已配对 \(hostCount) 台主机，当前连接「\(activeHostLabel)」。点击上方可查看设备 ID、切换或添加更多电脑主机。")
+                                    ? String(localized: "已配对 \(hostCount) 台主机，当前连接「\(activeHostLabel)」。点击上方可查看设备 ID、切换或添加更多电脑主机。", locale: AppUILanguage.westernDigitLocale)
                                     : String(localized: "管理当前设备与「\(activeHostLabel)」的配对状态。点击上方可查看设备 ID、切换或添加更多电脑主机。"))
                                 : String(localized: "请先完成与电脑端网关的扫码或手动配对。"))
                     )
@@ -151,6 +151,7 @@ public struct SettingsSheet: View {
                         }) {
                             Text(settings.isDemoMode ? String(localized: "退出演示模式") : String(localized: "解除设备配对"))
                         }
+                        .accessibilityIdentifier("mgy_destructive_unpair")
                     }
                 }
                 
@@ -217,6 +218,7 @@ public struct SettingsSheet: View {
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                             .keyboardType(.URL)
+                            .environment(\.layoutDirection, .leftToRight)
                             .onSubmit {
                                 saveLanAddress()
                             }
@@ -258,6 +260,7 @@ public struct SettingsSheet: View {
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                             .keyboardType(.URL)
+                            .environment(\.layoutDirection, .leftToRight)
                             .onSubmit {
                                 saveCustomAddress()
                             }
@@ -302,7 +305,11 @@ public struct SettingsSheet: View {
                 // MARK: - 4. 扩展与能力
                 Section(
                     header: Text("扩展与能力"),
-                    footer: Text("配置 Agent 权限模式、查看 MCP 工具与技能，并按需开启智能翻译、提示词建议与压缩后上下文回灌。")
+                    footer: Text(
+                        aiAssist.shouldShowSmartTranslation
+                            ? String(localized: "配置 Agent 权限模式、查看 MCP 工具与技能，并按需开启智能辅助与智能翻译。")
+                            : String(localized: "配置 Agent 权限模式、查看 MCP 工具与技能，并按需开启提示词建议与压缩后上下文回灌。")
+                    )
                 ) {
                     NavigationLink {
                         AgentPermissionSettingsView(
@@ -333,7 +340,7 @@ public struct SettingsSheet: View {
                             Text("MCP 工具与技能看板")
                                 .foregroundColor(.primary)
                             Spacer()
-                            Image(systemName: "chevron.right")
+                            Image(systemName: "chevron.right").flipsForRightToLeftLayoutDirection(true)
                                 .font(.system(size: 13, weight: .semibold))
                                 .foregroundColor(.secondary)
                         }
@@ -347,11 +354,29 @@ public struct SettingsSheet: View {
                                 .lineLimit(1)
                                 .layoutPriority(1)
                             Spacer(minLength: 8)
-                            Text(aiAssist.summaryText)
+                            Text(aiAssist.assistSummaryText)
                                 .font(.subheadline)
                                 .foregroundColor(.secondary)
                                 .lineLimit(1)
                                 .minimumScaleFactor(0.85)
+                        }
+                    }
+
+                    if aiAssist.shouldShowSmartTranslation {
+                        NavigationLink {
+                            SmartTranslationSettingsView()
+                        } label: {
+                            HStack(spacing: 8) {
+                                Text(String(localized: "智能翻译"))
+                                    .lineLimit(1)
+                                    .layoutPriority(1)
+                                Spacer(minLength: 8)
+                                Text(aiAssist.translationSummaryText)
+                                    .font(.subheadline)
+                                    .foregroundColor(.secondary)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.85)
+                            }
                         }
                     }
                 }
@@ -411,18 +436,21 @@ public struct SettingsSheet: View {
                             }
                     }
 
-                    Toggle(isOn: $settings.enableLiveActivities) {
-                        Text("灵动岛与实时活动")
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.84)
-                    }
-                        .onChange(of: settings.enableLiveActivities) { _, enabled in
-                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                            if !enabled {
-                                ActivityManager.shared.endAllActivities(finalStatus: "CANCELLED", dismissalPolicy: .immediate)
-                            }
-                            pushManager.syncPreferencesWithGateway()
+                    NavigationLink {
+                        LiveActivitySettingsView()
+                    } label: {
+                        HStack(spacing: 8) {
+                            Text("灵动岛与实时活动")
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.84)
+                                .layoutPriority(1)
+                            Spacer(minLength: 6)
+                            Text(settings.enableLiveActivities ? String(localized: "已启用") : String(localized: "已关闭"))
+                                .font(.subheadline)
+                                .foregroundColor(.secondary)
+                                .lineLimit(1)
                         }
+                    }
 
                     NavigationLink {
                         NotificationAlertsSettingsView()
@@ -589,7 +617,7 @@ public struct SettingsSheet: View {
                                 .layoutPriority(1)
                             Spacer(minLength: 8)
                             if let bytes = localCacheBytes {
-                                Text(ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file))
+                                Text(AppUILanguage.formatByteCount(bytes))
                                     .font(.subheadline)
                                     .foregroundColor(.secondary)
                                     .monospacedDigit()
@@ -603,6 +631,7 @@ public struct SettingsSheet: View {
                     }) {
                         Text("清空本地缓存")
                     }
+                    .accessibilityIdentifier("mgy_destructive_clear_cache")
                 }
                 
                 // MARK: - 8. 关于
@@ -762,7 +791,7 @@ public struct SettingsSheet: View {
                             Text("隐私政策")
                                 .foregroundColor(.primary)
                             Spacer()
-                            Image(systemName: "chevron.right")
+                            Image(systemName: "chevron.right").flipsForRightToLeftLayoutDirection(true)
                                 .font(.caption)
                                 .foregroundColor(.secondary)
                         }
@@ -777,7 +806,7 @@ public struct SettingsSheet: View {
                             Text("MIT")
                                 .font(.subheadline)
                                 .foregroundColor(.secondary)
-                            Image(systemName: "chevron.right")
+                            Image(systemName: "chevron.right").flipsForRightToLeftLayoutDirection(true)
                                 .font(.caption)
                                 .foregroundColor(.secondary)
                         }
@@ -897,23 +926,31 @@ public struct SettingsSheet: View {
                     async let gwUpd = try? APIClient.shared.fetchGatewaySelfUpdateStatus(
                         baseURL: gwUrl,
                         refresh: false,
-                        channel: versionGuard.preferredGatewayChannel
+                        channel: versionGuard.effectivePreferredGatewayChannel()
                     )
                     async let fileLimits = try? APIClient.shared.fetchFileTransferLimits(baseURL: gwUrl)
-                    async let managedQueueOn = try? APIClient.shared.fetchManagedQueueEnabled(baseURL: gwUrl)
+                    async let queueModeState = try? APIClient.shared.fetchQueueModeState(baseURL: gwUrl)
                     await settings.syncUIPreferencesFromGateway(baseURL: gwUrl)
                     if let upd = await desktopUpd, desktopUpdateStatus != upd {
                         desktopUpdateStatus = upd
                     }
-                    if let gUpd = await gwUpd, gatewayUpdateStatus != gUpd {
-                        gatewayUpdateStatus = gUpd
+                    if let gUpd = await gwUpd {
+                        if gatewayUpdateStatus != gUpd {
+                            gatewayUpdateStatus = gUpd
+                        }
+                        versionGuard.observeSelfUpdateStatus(gUpd)
                     }
                     if let lim = await fileLimits {
                         maxPreviewMB = lim.maxPreviewMB
                         maxDownloadMB = lim.maxDownloadMB
                     }
-                    if let enabled = await managedQueueOn, settings.managedQueueMergeEnabled != enabled {
-                        settings.managedQueueMergeEnabled = enabled
+                    if let qState = await queueModeState {
+                        if settings.messageDeliveryStrategy != qState.deliveryStrategy {
+                            settings.messageDeliveryStrategy = qState.deliveryStrategy
+                        }
+                        if settings.managedQueueMergeEnabled != qState.enabled {
+                            settings.managedQueueMergeEnabled = qState.enabled
+                        }
                     }
                 }
             }
@@ -982,6 +1019,7 @@ public struct SettingsSheet: View {
             Button("清空", role: .destructive) {
                 CacheManager.shared.clearCache()
                 DocumentCacheManager.shared.clearCache()
+                AppSettings.purgeTransientRenderingCaches(includeSessions: false)
                 localCacheBytes = 0
                 UIImpactFeedbackGenerator(style: .medium).impactOccurred()
             }
@@ -1095,17 +1133,23 @@ public struct SettingsSheet: View {
         if otherCustomized {
             return String(localized: "自定义")
         }
-        return settings.useFloatingOverviewHub
-            ? String(localized: "概览浮层")
-            : String(localized: "底部任务栏")
+        switch settings.taskAssistMode {
+        case .topBar:
+            return String(localized: "顶栏徽标")
+        case .floatingPill:
+            return String(localized: "悬浮胶囊")
+        case .bottomBar:
+            return String(localized: "底部任务栏")
+        }
     }
 
     private var inputInteractionSummary: String {
+        let isImmediate = settings.messageDeliveryStrategy == "immediate"
         let anyCustomized = settings.useFloatingComposer
             || settings.useGlassAttachmentPopover
             || settings.showInputBarPermissionChip
             || settings.enableVoiceMode
-            || settings.managedQueueMergeEnabled
+            || (!isImmediate && settings.managedQueueMergeEnabled)
             || settings.confirmBeforeStop
         return anyCustomized ? String(localized: "自定义") : String(localized: "默认")
     }
@@ -1134,7 +1178,7 @@ public struct SettingsSheet: View {
             return URL(string: "https://multigravity.app/zh-hant.html")
         case .ja:
             return URL(string: "https://multigravity.app/ja.html")
-        case .en, .tr, .vi, .ko, .ptBR, .ru, .es, .de, .fr, .id, .th:
+        case .en, .tr, .vi, .ko, .ptBR, .ru, .es, .de, .fr, .id, .th, .it, .pl, .ar, .uk, .he, .ms:
             return URL(string: "https://multigravity.app/")
         }
     }
@@ -1318,7 +1362,7 @@ private struct NetworkDiagnosticsSettingsView: View {
     private func beatAgeText(_ date: Date?, now: Date) -> String {
         guard let date else { return "—" }
         let seconds = max(0, Int(now.timeIntervalSince(date)))
-        return seconds < 2 ? String(localized: "刚刚") : String(localized: "\(seconds) 秒前")
+        return seconds < 2 ? String(localized: "刚刚") : String(localized: "\(seconds) 秒前", locale: AppUILanguage.westernDigitLocale)
     }
 
     private var deviceNetworkText: String {
@@ -1419,7 +1463,7 @@ private struct NetworkDiagnosticsSettingsView: View {
                 if item.isActive {
                     return ("\(ms) ms", .green)
                 }
-                return (String(localized: "备用 · \(ms) ms"), .secondary)
+                return (String(localized: "备用 · \(ms) ms", locale: AppUILanguage.westernDigitLocale), .secondary)
             }
             let detail: String
             let mismatchLabel = String(localized: "网关身份不匹配")
@@ -1527,6 +1571,7 @@ private struct NetworkDiagnosticsSettingsView: View {
                                 .foregroundColor(.secondary)
                                 .lineLimit(1)
                                 .truncationMode(.middle)
+                                .environment(\.layoutDirection, .leftToRight)
                         }
 
                         HStack(spacing: 8) {
@@ -1636,6 +1681,7 @@ private struct NetworkDiagnosticsSettingsView: View {
                                 .foregroundColor(.secondary)
                                 .lineLimit(2)
                                 .textSelection(.enabled)
+                                .environment(\.layoutDirection, .leftToRight)
                         }
                         .padding(.vertical, 2)
 
@@ -1931,9 +1977,9 @@ private struct NotificationAlertsSettingsView: View {
         default:
             if seconds >= 60 && seconds % 60 == 0 {
                 let mins = seconds / 60
-                return String(localized: "\(mins) 分钟后补推")
+                return String(localized: "\(mins) 分钟后补推", locale: AppUILanguage.westernDigitLocale)
             }
-            return String(localized: "\(seconds) 秒后补推")
+            return String(localized: "\(seconds) 秒后补推", locale: AppUILanguage.westernDigitLocale)
         }
     }
 
@@ -1959,9 +2005,9 @@ private struct NotificationAlertsSettingsView: View {
         default:
             if seconds >= 60 && seconds % 60 == 0 {
                 let mins = seconds / 60
-                return String(localized: "\(mins) 分钟")
+                return String(localized: "\(mins) 分钟", locale: AppUILanguage.westernDigitLocale)
             }
-            return String(localized: "\(seconds) 秒")
+            return String(localized: "\(seconds) 秒", locale: AppUILanguage.westernDigitLocale)
         }
     }
 
@@ -1979,7 +2025,7 @@ private struct NotificationAlertsSettingsView: View {
                 )
                 alertToggleRow(
                     title: String(localized: "长任务疑似卡死"),
-                    subtitle: String(localized: "连续 \(stallThresholdMinutes) 分钟无新输出或步骤推进时提醒"),
+                    subtitle: String(localized: "连续 \(stallThresholdMinutes) 分钟无新输出或步骤推进时提醒", locale: AppUILanguage.westernDigitLocale),
                     key: "task_stall",
                     isOn: pushManager.alertPreferences.taskStall
                 )
@@ -2088,40 +2134,6 @@ private struct NotificationAlertsSettingsView: View {
                         }
                     }
                 }
-            }
-
-            Section(
-                header: Text("实时活动与灵动岛"),
-                footer: Text(settings.liveActivitySummaryVisibility.footerDescription)
-            ) {
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack(spacing: 6) {
-                        Text("标题与摘要显示")
-                        Spacer()
-                        if settings.liveActivitySummaryVisibility == .always {
-                            Text("默认")
-                                .font(.caption2.weight(.medium))
-                                .foregroundColor(.indigo)
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 2)
-                                .background(Color.indigo.opacity(0.12))
-                                .clipShape(Capsule())
-                        }
-                    }
-
-                    Picker("标题与摘要显示", selection: $settings.liveActivitySummaryVisibility) {
-                        ForEach(LiveActivitySummaryVisibility.allCases) { mode in
-                            Text(mode.displayName).tag(mode)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                    .onChange(of: settings.liveActivitySummaryVisibility) { _, _ in
-                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        ActivityManager.shared.refreshActiveActivitiesForDisplayPreference()
-                    }
-                }
-                .padding(.vertical, 2)
             }
 
             Section(
@@ -2370,6 +2382,103 @@ private extension LiveActivitySummaryVisibility {
     }
 }
 
+// MARK: - 灵动岛与实时活动二级页
+
+private struct LiveActivitySettingsView: View {
+    @State private var settings = AppSettings.shared
+    @State private var pushManager = PushNotificationManager.shared
+
+    var body: some View {
+        Form {
+            Section(
+                footer: Text("在灵动岛和锁屏上显示任务进展及后台命令。")
+            ) {
+                Toggle(isOn: $settings.enableLiveActivities) {
+                    Text("灵动岛与实时活动")
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.84)
+                }
+                .onChange(of: settings.enableLiveActivities) { _, enabled in
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    if !enabled {
+                        ActivityManager.shared.endAllActivities(finalStatus: "CANCELLED", dismissalPolicy: .immediate)
+                    }
+                    pushManager.syncPreferencesWithGateway()
+                }
+            }
+
+            if settings.enableLiveActivities {
+                Section(
+                    footer: Text(settings.liveActivitySummaryVisibility.footerDescription)
+                ) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack(spacing: 6) {
+                            Text("标题与摘要显示")
+                            Spacer()
+                            if settings.liveActivitySummaryVisibility == .always {
+                                Text("默认")
+                                    .font(.caption2.weight(.medium))
+                                    .foregroundColor(.indigo)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(Color.indigo.opacity(0.12))
+                                    .clipShape(Capsule())
+                            }
+                        }
+
+                        Picker("标题与摘要显示", selection: $settings.liveActivitySummaryVisibility) {
+                            ForEach(LiveActivitySummaryVisibility.allCases) { mode in
+                                Text(mode.displayName).tag(mode)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                        .onChange(of: settings.liveActivitySummaryVisibility) { _, _ in
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            ActivityManager.shared.refreshActiveActivitiesForDisplayPreference()
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+
+                Section(
+                    header: Text("快捷操作按钮"),
+                    footer: Text("关闭后，锁屏实时活动与灵动岛将不显示对应按钮也无法快捷操作，轻点卡片直接进入会话。")
+                ) {
+                    Toggle(isOn: $settings.liveActivityShowStopButton) {
+                        Text("显示停止按钮")
+                    }
+                    .onChange(of: settings.liveActivityShowStopButton) { _, _ in
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        ActivityManager.shared.refreshActiveActivitiesForDisplayPreference()
+                    }
+
+                    Toggle(isOn: $settings.liveActivityShowApprovalButtons) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("显示审批按钮")
+                            if settings.liveActivitySummaryVisibility == .never {
+                                Text("当前已隐藏全部摘要，待审批将统一进入 App 确认。")
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                            } else if settings.liveActivitySummaryVisibility == .lockScreenHidden {
+                                Text("当前已隐藏锁屏摘要，审批按钮仅在灵动岛展开态显示。")
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                            }
+                        }
+                    }
+                    .onChange(of: settings.liveActivityShowApprovalButtons) { _, _ in
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        ActivityManager.shared.refreshActiveActivitiesForDisplayPreference()
+                    }
+                }
+            }
+        }
+        .navigationTitle(String(localized: "灵动岛与实时活动"))
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
 // MARK: - 通知提示音二级页
 
 private struct NotificationSoundSettingsView: View {
@@ -2602,7 +2711,7 @@ private struct FilesAndStorageSettingsView: View {
                     Text(String(localized: "当前本地缓存"))
                     Spacer()
                     if let bytes = localCacheBytes {
-                        Text(ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file))
+                        Text(AppUILanguage.formatByteCount(bytes))
                             .foregroundColor(.secondary)
                             .monospacedDigit()
                     } else {
@@ -2687,22 +2796,30 @@ private struct HomeListSettingsView: View {
 private struct ChatInterfaceSettingsView: View {
     @State private var settings = AppSettings.shared
 
+    private var taskAssistFooter: String {
+        switch settings.taskAssistMode {
+        case .topBar:
+            return String(localized: "将运行中任务与子代理状态融入顶栏右上角概览徽标，正文零遮挡，点击展开概览浮层。")
+        case .floatingPill:
+            return String(localized: "在聊天正文右上角悬浮显示运行状态胶囊，点击展开概览浮层，释放底部阅读空间。")
+        case .bottomBar:
+            return String(localized: "在输入框上方完整展示运行中的任务与子代理卡片，方便随时查看与终止。")
+        }
+    }
+
     var body: some View {
         Form {
             Section(
                 header: Text("任务辅助"),
-                footer: Text(
-                    settings.useFloatingOverviewHub
-                        ? String(localized: "将运行中任务、子代理与工具收纳至右上角「概览」浮层，释放底部正文阅读空间。")
-                        : String(localized: "在输入框上方完整展示运行中的任务与子代理卡片，方便随时查看与终止。")
-                )
+                footer: Text(taskAssistFooter)
             ) {
-                Picker("任务辅助", selection: $settings.useFloatingOverviewHub) {
-                    Text("概览浮层").tag(true)
-                    Text("底部任务栏").tag(false)
+                Picker("任务辅助", selection: $settings.taskAssistMode) {
+                    Text("顶栏徽标").tag(TaskAssistMode.topBar)
+                    Text("悬浮胶囊").tag(TaskAssistMode.floatingPill)
+                    Text("底部任务栏").tag(TaskAssistMode.bottomBar)
                 }
                 .pickerStyle(.segmented)
-                .onChange(of: settings.useFloatingOverviewHub) { _, _ in
+                .onChange(of: settings.taskAssistMode) { _, _ in
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
                 }
             }
@@ -2776,6 +2893,44 @@ private struct ChatInterfaceSettingsView: View {
 private struct InputInteractionSettingsView: View {
     @State private var settings = AppSettings.shared
     @State private var isSyncingQueueMerge = false
+    @State private var isSyncingDeliveryStrategy = false
+
+    private var messageDeliveryStrategyBinding: Binding<String> {
+        Binding(
+            get: { settings.messageDeliveryStrategy },
+            set: { newValue in
+                let normalized = (newValue == "immediate") ? "immediate" : "queue"
+                let previous = settings.messageDeliveryStrategy
+                guard normalized != previous else { return }
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    settings.messageDeliveryStrategy = normalized
+                }
+                guard settings.isPaired, !settings.isDemoMode, let gwUrl = settings.gatewayURL else { return }
+                isSyncingDeliveryStrategy = true
+                Task {
+                    defer {
+                        Task { @MainActor in isSyncingDeliveryStrategy = false }
+                    }
+                    do {
+                        let confirmed = try await APIClient.shared.setMessageDeliveryStrategy(normalized, baseURL: gwUrl)
+                        await MainActor.run {
+                            withAnimation(.easeInOut(duration: 0.2)) {
+                                settings.messageDeliveryStrategy = confirmed.deliveryStrategy
+                                settings.managedQueueMergeEnabled = confirmed.enabled
+                            }
+                        }
+                    } catch {
+                        await MainActor.run {
+                            withAnimation(.easeInOut(duration: 0.2)) {
+                                settings.messageDeliveryStrategy = previous
+                            }
+                        }
+                    }
+                }
+            }
+        )
+    }
 
     private var voiceModeBinding: Binding<Bool> {
         Binding(
@@ -2832,7 +2987,7 @@ private struct InputInteractionSettingsView: View {
                 )
                 settingsDisplayToggle(
                     title: "输入栏显示单会话权限胶囊",
-                    subtitle: "开启后在聊天底边栏模型胶囊旁显示当前对话权限胶囊，轻点循环切换四种权限，长按上滑可快速直选；关闭时保持底边栏简洁，仍可长按右上角工具按钮修改当前会话权限。",
+                    subtitle: "开启后在聊天底边栏模型胶囊旁显示当前对话权限胶囊，轻点循环切换三种权限，长按上滑可快速直选；关闭时保持底边栏简洁，仍可长按右上角工具按钮修改当前会话权限。",
                     isOn: $settings.showInputBarPermissionChip
                 )
                 settingsDisplayToggle(
@@ -2843,12 +2998,35 @@ private struct InputInteractionSettingsView: View {
             }
 
             Section("发送与停止") {
-                settingsDisplayToggle(
-                    title: "队列合并发送",
-                    subtitle: "开启后支持多条排队消息合并发送与模式切换；关闭保持经典队列",
-                    isOn: managedQueueMergeBinding
-                )
-                .disabled(isSyncingQueueMerge)
+                VStack(alignment: .leading, spacing: 8) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("运行中发送消息")
+                        Text(
+                            settings.messageDeliveryStrategy == "immediate"
+                                ? String(localized: "与桌面端同步：在当前工具调用结束后立即发送，不进入队列")
+                                : String(localized: "与桌面端同步：等当前回复全部完成后再发送")
+                        )
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    }
+                    Picker("运行中发送消息", selection: messageDeliveryStrategyBinding) {
+                        Text("立即发送").tag("immediate")
+                        Text("排队等待").tag("queue")
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .disabled(isSyncingDeliveryStrategy)
+                }
+                .padding(.vertical, 2)
+
+                if settings.messageDeliveryStrategy != "immediate" {
+                    settingsDisplayToggle(
+                        title: "队列合并发送",
+                        subtitle: "开启后支持多条排队消息合并发送与模式切换；关闭保持经典队列",
+                        isOn: managedQueueMergeBinding
+                    )
+                    .disabled(isSyncingQueueMerge)
+                }
 
                 settingsDisplayToggle(
                     title: "点击停止时二次确认",
@@ -2861,9 +3039,13 @@ private struct InputInteractionSettingsView: View {
         .navigationBarTitleDisplayMode(.inline)
         .task {
             guard settings.isPaired, !settings.isDemoMode, let gwUrl = settings.gatewayURL else { return }
-            if let enabled = try? await APIClient.shared.fetchManagedQueueEnabled(baseURL: gwUrl),
-               settings.managedQueueMergeEnabled != enabled {
-                settings.managedQueueMergeEnabled = enabled
+            if let qState = try? await APIClient.shared.fetchQueueModeState(baseURL: gwUrl) {
+                if settings.messageDeliveryStrategy != qState.deliveryStrategy {
+                    settings.messageDeliveryStrategy = qState.deliveryStrategy
+                }
+                if settings.managedQueueMergeEnabled != qState.enabled {
+                    settings.managedQueueMergeEnabled = qState.enabled
+                }
             }
         }
     }
@@ -2911,11 +3093,11 @@ private struct FavoriteModelPickerRow: View, Equatable {
     }
 
     var body: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 6) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
                     .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
+                    .minimumScaleFactor(0.84)
                 if let subtitle {
                     Text(subtitle)
                         .font(.caption)
@@ -2924,7 +3106,7 @@ private struct FavoriteModelPickerRow: View, Equatable {
             }
             .layoutPriority(1)
 
-            Spacer(minLength: 8)
+            Spacer(minLength: 6)
 
             StableModelMenuButton(
                 accessibilityRowTitle: title,
@@ -3512,7 +3694,7 @@ private struct PairedHostsSettingsView: View {
 
         Form {
             Section(
-                header: Text(isMulti ? String(localized: "已配对主机（\(profiles.count)）") : String(localized: "已配对主机")),
+                header: Text(isMulti ? String(localized: "已配对主机（\(profiles.count)）", locale: AppUILanguage.westernDigitLocale) : String(localized: "已配对主机")),
                 footer: Text(
                     isMulti
                         ? String(localized: "轻点主机即可切换当前连接；点击右侧「⋯」可重命名、复制设备 ID 或移除该主机。")
@@ -3743,6 +3925,7 @@ private struct PairedHostsSettingsView: View {
                         } label: {
                             Label(String(localized: "移除此主机"), systemImage: "trash")
                         }
+                        .accessibilityIdentifier("mgy_destructive_remove_gateway")
                     } label: {
                         Color.primary.opacity(0.001)
                             .frame(width: 28, height: 32)
@@ -3814,7 +3997,7 @@ private struct PairedHostsSettingsView: View {
                     .controlSize(.mini)
                     .tint(.secondary)
             } else if summary.actionCount > 0 {
-                Text(String(localized: "\(summary.actionCount) 待确认"))
+                Text(String(localized: "\(summary.actionCount) 待确认", locale: AppUILanguage.westernDigitLocale))
                     .font(.system(size: 11, weight: .semibold).monospacedDigit())
                     .foregroundColor(.orange)
                     .padding(.horizontal, 6)
@@ -3822,7 +4005,7 @@ private struct PairedHostsSettingsView: View {
                     .background(Capsule().fill(Color.orange.opacity(0.14)))
                     .fixedSize()
             } else if summary.runningCount > 0 {
-                Text(String(localized: "\(summary.runningCount) 工作中"))
+                Text(String(localized: "\(summary.runningCount) 工作中", locale: AppUILanguage.westernDigitLocale))
                     .font(.system(size: 11, weight: .semibold).monospacedDigit())
                     .foregroundColor(.blue)
                     .padding(.horizontal, 6)
@@ -3830,7 +4013,7 @@ private struct PairedHostsSettingsView: View {
                     .background(Capsule().fill(Color.blue.opacity(0.14)))
                     .fixedSize()
             } else if summary.unreadCount > 0 {
-                Text(String(localized: "\(summary.unreadCount) 未读"))
+                Text(String(localized: "\(summary.unreadCount) 未读", locale: AppUILanguage.westernDigitLocale))
                     .font(.system(size: 11, weight: .semibold).monospacedDigit())
                     .foregroundColor(.indigo)
                     .padding(.horizontal, 6)
@@ -3910,23 +4093,33 @@ extension SettingsSheet {
     @ViewBuilder
     fileprivate var settingsSearchResultsSection: some View {
         let q = settingsSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let entries: [(id: String, title: String, keywords: String)] = [
-            ("homeList", String(localized: "首页界面"), "home interface home list title quota group workspace folder status filter git branch pace cursor host 首页 界面 列表 标题 配额 分组 工作区 状态 筛选 分支 标签 配额条 匀速 刻度 主机名"),
-            ("chatInterface", String(localized: "对话界面"), "chat interface task assist overview hub bottom bar tool details context meter launchpad model picker quota window 对话 界面 任务辅助 概览 浮层 底部任务栏 工具 详情 上下文 胶囊 启动台 模型 余量 窗口"),
-            ("inputInteraction", String(localized: "输入与交互"), "input interaction floating composer glass attachment popover permission chip voice call dictation queue merge confirm stop 输入 交互 悬浮输入框 气泡 附件 权限胶囊 语音 通话 听写 队列 合并 停止 二次确认"),
-            ("perm", String(localized: "Agent 权限模式"), "permission preset request review auto turbo sandbox 权限 审批 沙箱 全自动"),
-            ("mcp", String(localized: "MCP 工具与技能看板"), "mcp skills plugins automations 技能 插件 定时任务"),
-            ("ai", String(localized: "AI 辅助与生命周期 Hooks"), "ai assist translate hooks prompt rehydrate 翻译 钩子 回灌 提示词 智能辅助"),
-            ("alerts", String(localized: "提醒内容"), ExternalPushChannelType.isSimplifiedChineseLocale
-                ? "notification alert push live activity bark feishu dingtalk webhook 通知 提醒 推送 灵动岛 外部推送 飞书 钉钉"
-                : "notification alert push live activity telegram discord slack webhook 通知 提醒 推送 外部推送"),
-            ("sounds", String(localized: "通知提示音"), "sound ringtone audio 提示音 声音 铃声"),
-            ("network", String(localized: "网络连接与诊断"), "network lan custom url probe diagnostics 网络 诊断 局域网 测速"),
-            ("files", String(localized: "文件与存储"), "files storage cache preview download 文件 存储 缓存 预览 下载"),
-            ("tips", String(localized: "功能速查与手势指南"), "tips gestures guide help 手势 技巧 指南"),
-        ].filter { entry in
-            entry.title.lowercased().contains(q) || entry.keywords.lowercased().contains(q)
-        }
+        let entries: [(id: String, title: String, keywords: String)] = {
+            var list: [(id: String, title: String, keywords: String)] = [
+                ("homeList", String(localized: "首页界面"), "home interface home list title quota group workspace folder status filter git branch pace cursor host 首页 界面 列表 标题 配额 分组 工作区 状态 筛选 分支 标签 配额条 匀速 刻度 主机名"),
+                ("chatInterface", String(localized: "对话界面"), "chat interface task assist overview hub top bar badge floating pill bottom bar tool details context meter launchpad model picker quota window 对话 界面 任务辅助 顶栏徽标 悬浮胶囊 概览 浮层 底部任务栏 工具 详情 上下文 胶囊 启动台 模型 余量 窗口"),
+                ("inputInteraction", String(localized: "输入与交互"), "input interaction floating composer glass attachment popover permission chip voice call dictation queue merge confirm stop 输入 交互 悬浮输入框 气泡 附件 权限胶囊 语音 通话 听写 队列 合并 停止 二次确认"),
+                ("perm", String(localized: "Agent 权限模式"), "permission preset request review auto turbo sandbox 权限 审批 沙箱 全自动"),
+                ("mcp", String(localized: "MCP 工具与技能看板"), "mcp skills plugins automations 技能 插件 定时任务"),
+                ("ai", String(localized: "AI 辅助与生命周期 Hooks"), "ai assist hooks prompt rehydrate engine api key 钩子 回灌 提示词 智能辅助 推理引擎"),
+                ("liveActivity", String(localized: "灵动岛与实时活动"), "live activity dynamic island lock screen stop approve button summary 灵动岛 实时活动 锁屏 停止 审批 按钮 标题 摘要"),
+                ("alerts", String(localized: "提醒内容"), ExternalPushChannelType.isSimplifiedChineseLocale
+                    ? "notification alert push bark feishu dingtalk webhook 通知 提醒 推送 外部推送 飞书 钉钉"
+                    : "notification alert push telegram discord slack webhook 通知 提醒 推送 外部推送"),
+                ("sounds", String(localized: "通知提示音"), "sound ringtone audio 提示音 声音 铃声"),
+                ("network", String(localized: "网络连接与诊断"), "network lan custom url probe diagnostics 网络 诊断 局域网 测速"),
+                ("files", String(localized: "文件与存储"), "files storage cache preview download 文件 存储 缓存 预览 下载"),
+                ("tips", String(localized: "功能速查与手势指南"), "tips gestures guide help 手势 技巧 指南"),
+            ]
+            if aiAssist.shouldShowSmartTranslation {
+                list.insert(
+                    ("translate", String(localized: "智能翻译"), "smart translation translate title outline status step swarm voice logs 翻译 智能翻译 标题 导轨 状态 步骤 蜂群 通话摘要 日志 诊断"),
+                    at: 6
+                )
+            }
+            return list.filter { entry in
+                entry.title.lowercased().contains(q) || entry.keywords.lowercased().contains(q)
+            }
+        }()
         Section(header: Text("搜索结果")) {
             if entries.isEmpty {
                 Text("未找到匹配的快捷设置项")
@@ -3957,6 +4150,10 @@ extension SettingsSheet {
                     case "mcp":
                         Button(item.title) { showMcpSkillsSheet = true }
                             .foregroundColor(.primary)
+                    case "liveActivity":
+                        NavigationLink(item.title) {
+                            LiveActivitySettingsView()
+                        }
                     case "alerts":
                         NavigationLink(item.title) {
                             NotificationAlertsSettingsView()
@@ -3980,6 +4177,10 @@ extension SettingsSheet {
                     case "tips":
                         NavigationLink(item.title) {
                             TipsAndGesturesGuideView()
+                        }
+                    case "translate":
+                        NavigationLink(item.title) {
+                            SmartTranslationSettingsView()
                         }
                     default:
                         NavigationLink(item.title) {

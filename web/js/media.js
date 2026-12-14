@@ -4,12 +4,23 @@ function _mdT(str) {
   return typeof t === "function" ? t(str) : str;
 }
 
-/** Validates that a URL uses a safe protocol scheme. Blocks javascript:, data:, vbscript: etc. */
+/** Validates that a URL uses a safe protocol scheme. Blocks javascript:, data:, vbscript:, and protocol-relative bypasses. */
 function isSafeURL(url) {
   if (!url) return false;
-  const trimmed = String(url).replace(/^[\s\u00A0]+/, "");
+  const trimmed = String(url).replace(/^[\s\u00A0]+|[\s\u00A0]+$/g, "");
+  if (!trimmed) return false;
+  // Block ASCII control characters (including embedded \t, \r, \n) which browsers strip before URL parsing
+  // (e.g. `/\t/evil.com` would otherwise parse as protocol-relative `//evil.com`).
+  if (/[\u0000-\u001F\u007F]/.test(trimmed)) return false;
   if (/^(?:\/\/|\\\\|\/\\|\\\/)/.test(trimmed)) return false;
-  if (trimmed.startsWith("/") || trimmed.startsWith("#") || trimmed.startsWith("./")) return true;
+  if (trimmed.startsWith("/") || trimmed.startsWith("#") || trimmed.startsWith("./")) {
+    try {
+      const rel = new URL(trimmed, "https://mgy.invalid");
+      return rel.origin === "https://mgy.invalid";
+    } catch (_) {
+      return false;
+    }
+  }
   try {
     const parsed = new URL(trimmed);
     const proto = parsed.protocol.toLowerCase();
@@ -103,11 +114,14 @@ function resolveFileIcon(nameOrUrl) {
 
   // Secondary path: full icon theme
   if (fileIconTheme) {
+    let themed = null;
     if (fileIconTheme.fileNames && hasOwnProp(fileIconTheme.fileNames, filename)) {
-      return fileIconTheme.fileNames[filename];
+      themed = fileIconTheme.fileNames[filename];
+    } else if (ext && fileIconTheme.fileExtensions && hasOwnProp(fileIconTheme.fileExtensions, ext)) {
+      themed = fileIconTheme.fileExtensions[ext];
     }
-    if (ext && fileIconTheme.fileExtensions && hasOwnProp(fileIconTheme.fileExtensions, ext)) {
-      return fileIconTheme.fileExtensions[ext];
+    if (typeof themed === "string" && /^[A-Za-z0-9_-]+$/.test(themed)) {
+      return themed;
     }
   } else {
     loadFileIconThemeIfNeeded();
@@ -346,7 +360,7 @@ function findMathCloseBrace(str, openIdx) {
 
 function styleMathFontText(inner, style) {
   if (!inner) return "";
-  const map = MATH_FONT_MAPS[style];
+  const map = hasOwnProp(MATH_FONT_MAPS, style) ? MATH_FONT_MAPS[style] : null;
   if (!map) return inner;
   const n = inner.length;
   let out = "";
@@ -848,7 +862,7 @@ function formatMatrixAndCasesEnvs(str) {
     matrix:  { single: ["", ""],   top: ["", ""],   mid: ["", ""],   bot: ["", ""] },
   };
   return str.replace(/\\begin\{(pmatrix|bmatrix|Bmatrix|vmatrix|Vmatrix|matrix)\}([\s\S]*?)\\end\{\1\}/g, (_, kind, body) => {
-    const br = bracketPairs[kind] || bracketPairs.bmatrix;
+    const br = hasOwnProp(bracketPairs, kind) ? bracketPairs[kind] : bracketPairs.bmatrix;
     const rows = body.split(/\n|\\\\/).map(r => r.trim()).filter(Boolean).map(r =>
       r.replace(/\\&/g, "\uE001").split("&").map(c => c.replace(/\uE001/g, "&").trim()).join("   ")
     );
@@ -911,7 +925,7 @@ function processBareLatexSymbols(text) {
 }
 
 const katexRenderCache = new Map();
-const KATEX_CACHE_LIMIT = 400;
+const KATEX_CACHE_LIMIT = 1200;
 
 const TOP_LEVEL_MATH_ENV_NAMES = new Set([
   "equation", "equation*",
@@ -1461,7 +1475,11 @@ function renderKatexMarkup(latex, displayMode) {
   if (!katexObj || typeof katexObj.renderToString !== "function") return null;
   const cacheKey = (displayMode ? "D:" : "I:") + raw;
   if (katexRenderCache.has(cacheKey)) {
-    return katexRenderCache.get(cacheKey);
+    const hit = katexRenderCache.get(cacheKey);
+    // Refresh LRU order so active conversations stay hot across tab/session switches.
+    katexRenderCache.delete(cacheKey);
+    katexRenderCache.set(cacheKey, hit);
+    return hit;
   }
   try {
     const rendered = katexObj.renderToString(raw, {
@@ -2486,7 +2504,7 @@ window.renderSandboxedHtmlInFrame = function(frame, html) {
     frame.dataset.sandboxToken = token;
     frame.dataset.sandboxLoaded = "1";
   }
-  const targetUrl = `/js/embed_sandbox.html?v=2#t=${encodeURIComponent(token)}`;
+  const targetUrl = `/js/embed_sandbox.html?v=3#t=${encodeURIComponent(token)}`;
   if (alreadyLoaded) {
     frame.src = "about:blank";
     setTimeout(() => {
@@ -2510,24 +2528,28 @@ window.loadAgentEmbedContent = function(cardOrId, src, forceRefresh = false) {
       if (mcpCtx.serverName && !card.getAttribute("data-mcp-server")) {
         card.setAttribute("data-mcp-server", mcpCtx.serverName);
       }
+    } else {
+      delete card.__mgyMcpContext;
     }
     const isDark = window.isWebDarkTheme();
     const themedHtml = window.buildAntigravityThemedHtml(rawContent || "", isDark, { mode: "inline" });
     window.renderSandboxedHtmlInFrame(frame, themedHtml);
   };
 
-  if (!forceRefresh && agentEmbedContentCache.has(src)) {
-    const cached = agentEmbedContentCache.get(src);
+  const cascadeId = card.getAttribute("data-cascade-id") || (typeof activeCascadeId !== "undefined" && activeCascadeId ? activeCascadeId : "");
+  const cacheKey = `${cascadeId}|${src}`;
+
+  if (!forceRefresh && agentEmbedContentCache.has(cacheKey)) {
+    const cached = agentEmbedContentCache.get(cacheKey);
     if (cached && (Date.now() - cached.ts) < AGENT_EMBED_CACHE_TTL_MS) {
       applyRawHtml(cached.content, cached.mcpCtx || null);
       return;
     }
-    agentEmbedContentCache.delete(src);
+    agentEmbedContentCache.delete(cacheKey);
   }
 
   const params = new URLSearchParams();
   params.set("uri", src);
-  const cascadeId = card.getAttribute("data-cascade-id") || (typeof activeCascadeId !== "undefined" && activeCascadeId ? activeCascadeId : "");
   if (cascadeId) {
     params.set("cascade_id", cascadeId);
   }
@@ -2561,7 +2583,7 @@ window.loadAgentEmbedContent = function(cardOrId, src, forceRefresh = false) {
         const oldestKey = agentEmbedContentCache.keys().next().value;
         if (oldestKey !== undefined) agentEmbedContentCache.delete(oldestKey);
       }
-      agentEmbedContentCache.set(src, { content, mcpCtx, ts: Date.now() });
+      agentEmbedContentCache.set(cacheKey, { content, mcpCtx, ts: Date.now() });
       if (!card.isConnected) return;
       applyRawHtml(content, mcpCtx);
     })
@@ -3778,9 +3800,9 @@ function resolveLanguageInfo(lang) {
   if (!lang) return { displayName: "CODE", color: "#9da5b4", glyph: "" };
   const clean = String(lang).trim().toLowerCase().replace(/^`+|`+$/g, "");
   if (!clean) return { displayName: "CODE", color: "#9da5b4", glyph: "" };
-  if (LANGUAGE_REGISTRY[clean]) return LANGUAGE_REGISTRY[clean];
+  if (hasOwnProp(LANGUAGE_REGISTRY, clean)) return LANGUAGE_REGISTRY[clean];
   const ext = clean.includes(".") ? clean.split(".").pop() : clean;
-  if (LANGUAGE_REGISTRY[ext]) return LANGUAGE_REGISTRY[ext];
+  if (ext && hasOwnProp(LANGUAGE_REGISTRY, ext)) return LANGUAGE_REGISTRY[ext];
   return { displayName: clean.toUpperCase(), color: "#9da5b4", glyph: "" };
 }
 
@@ -4091,7 +4113,7 @@ if (typeof window !== "undefined") {
   window.buildCodeBlockCardHtml = buildCodeBlockCardHtml;
 }
 
-function buildLatexCodeCardHtml(rawCode, langClean, cls, skipHighlightCache) {
+function buildLatexCodeCardHtml(rawCode, langClean, cls, skipHighlightCache, depth = 0) {
   const langInfo = resolveLanguageInfo(langClean || "latex");
   const safeLangClass = String(langClean || "latex").replace(/[^a-zA-Z0-9_-]/g, "");
   const codeHighlighted = highlightCodeHtml(rawCode, langClean || "latex", !!skipHighlightCache);
@@ -4141,7 +4163,7 @@ function buildLatexCodeCardHtml(rawCode, langClean, cls, skipHighlightCache) {
 
   // documentWithMath: default to syntax-highlighted code to avoid breaking template copy workflows
   const previewMd = convertLatexDocumentToMarkdown(rawCode);
-  const previewHtml = previewMd ? renderMarkdown(previewMd, { isContinuation: true }) : "";
+  const previewHtml = previewMd ? renderMarkdown(previewMd, { isContinuation: true, _depth: depth + 1 }) : "";
   if (!previewHtml) {
     return buildCodeBlockCardHtml(rawCode, langClean, skipHighlightCache);
   }
@@ -4238,6 +4260,10 @@ function replacePluginCardsOutsideCode(md) {
 
 function renderMarkdown(md, options = {}) {
   if (!md) return "";
+  const depth = Number(options._depth || 0);
+  if (depth >= 8) {
+    return `<p>${escapeHtml(String(md))}</p>`;
+  }
   if (md.includes("\r")) md = md.replace(/\r\n?/g, "\n");
   const isContinuation = !!options.isContinuation;
   const skipUnclosedCodeCache = !!options.skipUnclosedCodeCache;
@@ -4397,7 +4423,7 @@ function renderMarkdown(md, options = {}) {
       const codeEscaped = escapeHtml(rawCode);
 
       if (langClean === "carousel") {
-        const carouselHtml = renderCarouselBlock(codeLines);
+        const carouselHtml = renderCarouselBlock(codeLines, depth + 1);
         if (carouselHtml) {
           blocks.push(carouselHtml);
           continue;
@@ -4477,7 +4503,7 @@ function renderMarkdown(md, options = {}) {
           }
         }
         if (cls.kind === "documentWithMath") {
-          blocks.push(buildLatexCodeCardHtml(rawCode, langClean, cls, skipUnclosedCodeCache && !closedFence));
+          blocks.push(buildLatexCodeCardHtml(rawCode, langClean, cls, skipUnclosedCodeCache && !closedFence, depth));
           continue;
         }
       }
@@ -4485,7 +4511,7 @@ function renderMarkdown(md, options = {}) {
       if (langClean === "latex" || langClean === "tex") {
         const cls = classifyLatexCodeBlock(rawCode);
         if (cls.kind === "pureFormula" || cls.kind === "documentWithMath") {
-          blocks.push(buildLatexCodeCardHtml(rawCode, langClean, cls, skipUnclosedCodeCache && !closedFence));
+          blocks.push(buildLatexCodeCardHtml(rawCode, langClean, cls, skipUnclosedCodeCache && !closedFence, depth));
           continue;
         }
       }
@@ -4541,7 +4567,7 @@ function renderMarkdown(md, options = {}) {
         blocks.push(`
           <details class="md-details" style="margin: 10px 0; background: rgba(120,120,128,0.06); border-radius: 8px; padding: 8px 12px;">
             <summary style="cursor: pointer; font-weight: 600; user-select: none; outline: none;">${renderInlineMarkdown(summaryText)}</summary>
-            <div class="md-details-body" style="margin-top: 8px;">${renderMarkdown(bodyRaw)}</div>
+            <div class="md-details-body" style="margin-top: 8px;">${renderMarkdown(bodyRaw, { _depth: depth + 1 })}</div>
           </details>
         `);
         continue;
@@ -4725,7 +4751,7 @@ function renderMarkdown(md, options = {}) {
     // 6.6 Standalone Agent Embed Block
     const standaloneEmbedMatch = trimmed.match(/^<agent-embed\b[^>]*?\bsrc=["']([^"']+)["'][^>]*>(?:\s*<\/agent-embed>)?$/i);
     if (standaloneEmbedMatch) {
-      blocks.push(buildAgentEmbedCard(standaloneEmbedMatch[1]));
+      blocks.push(buildAgentEmbedCard(htmlUnescape(standaloneEmbedMatch[1])));
       i++;
       continue;
     }
@@ -4883,7 +4909,7 @@ window.copyLatexCode = function(btn) {
 };
 
 // --- Interactive Photo Carousel Helpers ---
-function renderCarouselBlock(lines) {
+function renderCarouselBlock(lines, depth = 1) {
   const slides = [];
   let curLines = [];
   let curTitle = null;
@@ -4915,7 +4941,7 @@ function renderCarouselBlock(lines) {
 
   const slidesHtml = slides.map((s, idx) => {
     return `<div class="carousel-slide-pane ${idx === 0 ? "active" : ""}" data-index="${idx}">
-      ${renderMarkdown(s.content)}
+      ${renderMarkdown(s.content, { _depth: depth })}
     </div>`;
   }).join("");
 
@@ -5480,6 +5506,7 @@ async function renderAllMermaidDiagrams(root = document) {
       }
       continue;
     }
+    target.setAttribute("data-processed", "pending");
     uncached.push({ target, code, cacheKey });
   }
 
@@ -5489,6 +5516,11 @@ async function renderAllMermaidDiagrams(root = document) {
     try {
       await loadMermaidScript();
     } catch (e) {
+      for (const { target } of uncached) {
+        if (target.getAttribute("data-processed") === "pending") {
+          target.setAttribute("data-processed", "false");
+        }
+      }
       console.warn("Failed to load mermaid.min.js on demand:", e);
       return;
     }

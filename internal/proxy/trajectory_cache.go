@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -19,6 +20,8 @@ const (
 
 type trajectoryCacheEntry struct {
 	fetchedAt          time.Time
+	lastFullFetchedAt  time.Time
+	watcherSpeculative bool
 	lastAccessUnixNano atomic.Int64
 	port               int
 	data               *upstreamTrajectoryResp
@@ -87,15 +90,19 @@ type metadataCacheEntry struct {
 }
 
 // annotationFieldsCacheEntry caches all parsed fields from a single .pbtxt annotation file read
-// so title, archived, starred, and permission_preset share one parse and one cache lookup.
+// so title, archived, starred, permission_preset, and read-state share one parse and one cache lookup.
 type annotationFieldsCacheEntry struct {
-	title            string
-	hasArchived      bool
-	archived         bool
-	hasStarred       bool
-	starred          bool
-	permissionPreset string
-	fetchedAt        time.Time
+	title               string
+	hasArchived         bool
+	archived            bool
+	hasStarred          bool
+	starred             bool
+	permissionPreset    string
+	hasLastUserViewTime bool
+	lastUserViewTime    time.Time
+	hasMarkedAsUnread   bool
+	markedAsUnread      bool
+	fetchedAt           time.Time
 }
 
 // annotationDirIndexEntry caches the set of existing .pbtxt filenames in an annotations/ directory
@@ -151,6 +158,7 @@ type TrajectoryCache struct {
 	syncingDone      chan struct{}
 
 	deletedCascades   map[string]time.Time
+	externallyEvicted map[string]time.Time
 	deletedCascadesMu sync.RWMutex
 
 	// metadataCache caches .metadata.json requestFeedback results (TTL: 10s) to avoid
@@ -180,6 +188,7 @@ func NewTrajectoryCache() *TrajectoryCache {
 		cascadeModels:         make(map[string]string),
 		loadedCascades:        make(map[string]bool),
 		deletedCascades:       make(map[string]time.Time),
+		externallyEvicted:     make(map[string]time.Time),
 		metadataCache:         make(map[string]*metadataCacheEntry),
 		annotationFieldsCache: make(map[string]*annotationFieldsCacheEntry),
 		annotationDirIndex:    make(map[string]*annotationDirIndexEntry),
@@ -316,8 +325,14 @@ func getCachedCascadeScheduled(cascadeID string) (bool, bool) {
 // maxDeletedCascades is the upper bound on in-memory deletion tombstones.
 const maxDeletedCascades = 1024
 
-// RecordDeletedCascade marks a cascade as recently deleted with a TTL.
-func RecordDeletedCascade(cascadeID string) {
+// externallyEvictedCascadeTTL bounds how long a cascade evicted due to an external deletion
+// (e.g. deleted by desktop Antigravity or a third-party orchestrator like raft.build) is
+// suppressed from stale GetAllCascadeTrajectories RAM zombies. Unlike user-initiated mgy deletes
+// (10m hard tombstone), external evictions are cleared immediately if upstream emits a fresh live
+// JetboxSubscribeToSummaries entry or serves a 200 OK trajectory for that ID.
+var externallyEvictedCascadeTTL = 2 * time.Minute
+
+func purgeCascadeAuxiliaryCaches(cascadeID string) {
 	if cascadeID == "" {
 		return
 	}
@@ -348,6 +363,14 @@ func RecordDeletedCascade(cascadeID string) {
 		delete(defaultTrajCache.cascadeConfigs, cascadeID)
 	}
 	defaultTrajCache.cascadeConfigsMu.Unlock()
+}
+
+// RecordDeletedCascade marks a cascade as recently deleted with a TTL.
+func RecordDeletedCascade(cascadeID string) {
+	if cascadeID == "" {
+		return
+	}
+	purgeCascadeAuxiliaryCaches(cascadeID)
 
 	defaultTrajCache.deletedCascadesMu.Lock()
 	defer defaultTrajCache.deletedCascadesMu.Unlock()
@@ -361,6 +384,81 @@ func RecordDeletedCascade(cascadeID string) {
 		}
 	}
 	defaultTrajCache.deletedCascades[cascadeID] = time.Now()
+}
+
+// RecordExternallyEvictedCascade temporarily suppresses a cascade that disappeared or returned
+// confirmed upstream NotFound after an external deletion so stale GetAllCascadeTrajectories RAM
+// zombies cannot re-promote it into summariesHub or client sidebars.
+func RecordExternallyEvictedCascade(cascadeID string) {
+	if cascadeID == "" {
+		return
+	}
+	defaultTrajCache.deletedCascadesMu.Lock()
+	defer defaultTrajCache.deletedCascadesMu.Unlock()
+	if defaultTrajCache.externallyEvicted == nil {
+		defaultTrajCache.externallyEvicted = make(map[string]time.Time)
+	}
+	now := time.Now()
+	ttl := externallyEvictedCascadeTTL
+	if ttl <= 0 {
+		ttl = 2 * time.Minute
+	}
+	if len(defaultTrajCache.externallyEvicted) >= maxDeletedCascades {
+		cutoff := now.Add(-ttl)
+		for k, t := range defaultTrajCache.externallyEvicted {
+			if t.Before(cutoff) {
+				delete(defaultTrajCache.externallyEvicted, k)
+			}
+		}
+	}
+	defaultTrajCache.externallyEvicted[cascadeID] = now
+}
+
+// ClearExternallyEvictedCascade clears a short external-eviction guard when upstream confirms
+// the cascade is live again (e.g. a non-null JetboxSubscribeToSummaries update or 200 trajectory).
+func ClearExternallyEvictedCascade(cascadeID string) {
+	if cascadeID == "" {
+		return
+	}
+	defaultTrajCache.deletedCascadesMu.RLock()
+	_, exists := defaultTrajCache.externallyEvicted[cascadeID]
+	defaultTrajCache.deletedCascadesMu.RUnlock()
+	if !exists {
+		return
+	}
+	defaultTrajCache.deletedCascadesMu.Lock()
+	delete(defaultTrajCache.externallyEvicted, cascadeID)
+	defaultTrajCache.deletedCascadesMu.Unlock()
+}
+
+// IsExternallyEvictedCascade reports whether cascadeID is currently under a short external-eviction guard.
+func IsExternallyEvictedCascade(cascadeID string) bool {
+	if cascadeID == "" {
+		return false
+	}
+	defaultTrajCache.deletedCascadesMu.RLock()
+	evictedAt, exists := defaultTrajCache.externallyEvicted[cascadeID]
+	defaultTrajCache.deletedCascadesMu.RUnlock()
+	if !exists {
+		return false
+	}
+	ttl := externallyEvictedCascadeTTL
+	if ttl <= 0 {
+		ttl = 2 * time.Minute
+	}
+	if time.Since(evictedAt) < ttl {
+		return true
+	}
+	defaultTrajCache.deletedCascadesMu.Lock()
+	delete(defaultTrajCache.externallyEvicted, cascadeID)
+	defaultTrajCache.deletedCascadesMu.Unlock()
+	return false
+}
+
+// IsCascadeDeletedOrEvicted reports whether cascadeID should be hidden from conversation lists,
+// summary badges, and watcher alerts due to either an explicit mgy delete or a confirmed external deletion.
+func IsCascadeDeletedOrEvicted(cascadeID string) bool {
+	return IsDeletedCascade(cascadeID) || IsExternallyEvictedCascade(cascadeID)
 }
 
 // RemoveDeletedCascadeTombstone removes a tombstone if deletion failed upstream.
@@ -1044,14 +1142,10 @@ func readAnnotationFieldsInDirs(candidates []string, cascadeID string) annotatio
 	if cascadeID == "" || !cascadeIDRe.MatchString(cascadeID) {
 		return annotationFieldsCacheEntry{}
 	}
-	if len(candidates) == 0 {
+	if candidates == nil {
 		candidates = antigravityHomeCandidates()
 	}
-	primaryRoot := ""
-	if len(candidates) > 0 {
-		primaryRoot = candidates[0]
-	}
-	cacheKey := primaryRoot + "\x00" + cascadeID
+	cacheKey := candidatesCachePrefix(candidates) + "\x00" + cascadeID
 
 	defaultTrajCache.annotationFieldsCacheMu.RLock()
 	if entry, ok := defaultTrajCache.annotationFieldsCache[cacheKey]; ok {
@@ -1093,6 +1187,20 @@ func readAnnotationFieldsInDirs(candidates []string, cascadeID string) annotatio
 				if !strings.EqualFold(raw, "AGENT_PERMISSION_PRESET_UNSPECIFIED") {
 					parsed.permissionPreset = raw
 				}
+			}
+			if mTime := lastViewTimeRegex.FindSubmatch(b); len(mTime) > 1 {
+				if sec, serr := strconv.ParseInt(string(mTime[1]), 10, 64); serr == nil && sec > 0 {
+					var nanos int64
+					if len(mTime) > 2 && len(mTime[2]) > 0 {
+						nanos, _ = strconv.ParseInt(string(mTime[2]), 10, 64)
+					}
+					parsed.hasLastUserViewTime = true
+					parsed.lastUserViewTime = time.Unix(sec, nanos).UTC()
+				}
+			}
+			if spans := findPbtxtTopLevelFields(s, "marked_as_unread", isPbtxtBoolVal); len(spans) > 0 {
+				parsed.hasMarkedAsUnread = true
+				parsed.markedAsUnread = spans[len(spans)-1].val == "true"
 			}
 		}
 	}
@@ -1413,7 +1521,11 @@ func writeAnnotationArchivedInDir(baseDir, cascadeID string, archived bool) {
 }
 
 func readAnnotationArchived(cascadeID string) (bool, bool) {
-	f := readAnnotationFields(cascadeID)
+	return readAnnotationArchivedInDirs(nil, cascadeID)
+}
+
+func readAnnotationArchivedInDirs(candidates []string, cascadeID string) (bool, bool) {
+	f := readAnnotationFieldsInDirs(candidates, cascadeID)
 	return f.archived, f.hasArchived
 }
 
@@ -1483,6 +1595,61 @@ func writeAnnotationStarredInDir(baseDir, cascadeID string, starred bool) {
 func readAnnotationStarred(cascadeID string) (bool, bool) {
 	f := readAnnotationFields(cascadeID)
 	return f.starred, f.hasStarred
+}
+
+func readAnnotationReadState(cascadeID string) (lastView time.Time, hasLastView bool, markedUnread bool, hasMarkedUnread bool) {
+	return readAnnotationReadStateInDirs(nil, cascadeID)
+}
+
+func readAnnotationReadStateInDirs(candidates []string, cascadeID string) (lastView time.Time, hasLastView bool, markedUnread bool, hasMarkedUnread bool) {
+	f := readAnnotationFieldsInDirs(candidates, cascadeID)
+	return f.lastUserViewTime, f.hasLastUserViewTime, f.markedAsUnread, f.hasMarkedAsUnread
+}
+
+// overlayDiskReadStateInDirs applies strictly newer last_user_view_time (and matching cleared
+// marked_as_unread=false) from local annotations/<id>.pbtxt onto summary map s without mutating
+// any shared upstream annotations map in place.
+func overlayDiskReadStateInDirs(candidates []string, id string, s map[string]interface{}) {
+	if s == nil {
+		return
+	}
+	diskView, hasDiskView, diskMarked, hasDiskMarked := readAnnotationReadStateInDirs(candidates, id)
+	if !hasDiskView && !hasDiskMarked {
+		return
+	}
+	ann, _ := s["annotations"].(map[string]interface{})
+	var summaryView time.Time
+	hasSummaryView := false
+	if ann != nil {
+		if uvStr, _ := ann["lastUserViewTime"].(string); strings.TrimSpace(uvStr) != "" {
+			if parsed, err := parseTime(uvStr); err == nil && !parsed.IsZero() {
+				summaryView = parsed
+				hasSummaryView = true
+			}
+		}
+	}
+
+	needViewUpdate := hasDiskView && (!hasSummaryView || diskView.After(summaryView))
+	needClearUnread := needViewUpdate && hasDiskMarked && !diskMarked && ann != nil && ann["markedAsUnread"] == true
+	needSetUnread := hasDiskMarked && diskMarked && (ann == nil || ann["markedAsUnread"] != true) &&
+		(!hasSummaryView || (hasDiskView && !summaryView.After(diskView)))
+
+	if !needViewUpdate && !needClearUnread && !needSetUnread {
+		return
+	}
+	cpAnn := make(map[string]interface{}, len(ann)+2)
+	for k, v := range ann {
+		cpAnn[k] = v
+	}
+	if needViewUpdate {
+		cpAnn["lastUserViewTime"] = diskView.UTC().Format("2006-01-02T15:04:05.999Z")
+	}
+	if needClearUnread {
+		cpAnn["markedAsUnread"] = false
+	} else if needSetUnread {
+		cpAnn["markedAsUnread"] = true
+	}
+	s["annotations"] = cpAnn
 }
 
 func readAnnotationPermissionPreset(cascadeID string) string {

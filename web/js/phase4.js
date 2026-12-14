@@ -95,12 +95,13 @@
       });
       document.getElementById("p4-bv-save")?.addEventListener("click", () => {
         const imgEl = document.getElementById("p4-bv-img");
-        if (!imgEl || !imgEl.src || imgEl.classList.contains("hidden")) {
+        const safeSrc = imgEl ? this._sanitizeBrowserFrameDataUrl(imgEl.src, "") : "";
+        if (!imgEl || !safeSrc || imgEl.classList.contains("hidden")) {
           showToast?.(_t("暂无可保存的浏览器画面"));
           return;
         }
         const a = document.createElement("a");
-        a.href = imgEl.src;
+        a.href = safeSrc;
         a.download = `antigravity-browser-${Date.now()}.png`;
         document.body.appendChild(a);
         a.click();
@@ -301,6 +302,21 @@
       });
     },
 
+    _sanitizeBrowserFrameDataUrl(imageData, mimeType) {
+      if (typeof imageData !== "string") return "";
+      const trimmed = imageData.trim();
+      if (!trimmed) return "";
+      if (trimmed.startsWith("data:")) {
+        return /^data:image\/(?:png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=\s]+$/i.test(trimmed) ? trimmed : "";
+      }
+      const rawMime = String(mimeType || "image/jpeg").trim().toLowerCase();
+      const safeMime = /^image\/(?:png|jpeg|jpg|webp|gif)$/.test(rawMime)
+        ? (rawMime === "image/jpg" ? "image/jpeg" : rawMime)
+        : "image/jpeg";
+      if (!/^[A-Za-z0-9+/=\s]+$/.test(trimmed)) return "";
+      return `data:${safeMime};base64,${trimmed}`;
+    },
+
     async pullBrowserFrame() {
       if (!this._bv.sessionId || !this._bv.tabId || this._bv.pullingBrowserFrame) return;
       if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
@@ -314,14 +330,16 @@
         if (d.widthPx > 0) this._bv.widthPx = d.widthPx;
         if (d.heightPx > 0) this._bv.heightPx = d.heightPx;
         if (d.imageData) {
-          const src = d.imageData.startsWith("data:") ? d.imageData : `data:${d.mimeType || "image/jpeg"};base64,${d.imageData}`;
-          const img = document.getElementById("p4-bv-img");
-          const loading = document.getElementById("p4-bv-loading");
-          if (img) {
-            img.src = src;
-            img.classList.remove("hidden");
+          const src = this._sanitizeBrowserFrameDataUrl(d.imageData, d.mimeType);
+          if (src) {
+            const img = document.getElementById("p4-bv-img");
+            const loading = document.getElementById("p4-bv-loading");
+            if (img) {
+              img.src = src;
+              img.classList.remove("hidden");
+            }
+            loading?.classList.add("hidden");
           }
-          loading?.classList.add("hidden");
         }
         if (d.tab?.url) {
           const urlEl = document.getElementById("p4-bv-url");
@@ -1531,6 +1549,7 @@
     },
 
     async refreshArtifactSnapshots(cascadeId, uri) {
+      const seq = (this._snapshotsSeq = (this._snapshotsSeq || 0) + 1);
       const btn = document.getElementById("btn-md-viewer-history");
       this._activeSnapshots = [];
       if (btn) btn.classList.add("hidden");
@@ -1538,6 +1557,7 @@
       try {
         const res = await fetch(`/gateway/artifacts/snapshots?cascadeId=${encodeURIComponent(cascadeId)}&artifactUri=${encodeURIComponent(uri)}`);
         const d = await res.json().catch(() => ({}));
+        if (seq !== this._snapshotsSeq) return;
         const list = Array.isArray(d.snapshots) ? d.snapshots : [];
         this._activeSnapshots = list;
         if (btn && list.length > 1) {
@@ -1658,17 +1678,23 @@
             btn.addEventListener("click", async () => {
               const pluginId = btn.getAttribute("data-mkt-install");
               btn.disabled = true;
-              const ir = await fetch("/gateway/plugins/install", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ pluginId, cascadeId: typeof activeCascadeId === "string" ? activeCascadeId : "", autoResume: false }),
-              });
-              if (ir.ok) {
-                showToast?.(_t("插件安装成功"));
-                onInstalled?.();
-              } else {
+              try {
+                const ir = await fetch("/gateway/plugins/install", {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({ pluginId, cascadeId: typeof activeCascadeId === "string" ? activeCascadeId : "", autoResume: false }),
+                });
+                const idata = await ir.json().catch(() => ({}));
+                if (ir.ok && idata.success !== false) {
+                  showToast?.(_t("插件安装成功"));
+                  onInstalled?.();
+                } else {
+                  btn.disabled = false;
+                  showToast?.(idata.error || idata.message || _t("插件安装失败"));
+                }
+              } catch (err) {
                 btn.disabled = false;
-                showToast?.(_t("插件安装失败"));
+                showToast?.(err?.message || _t("插件安装失败"));
               }
             });
           });
@@ -1706,6 +1732,7 @@
         : `
             <button type="button" class="ios-actionsheet-btn" id="p4-cm-rename">${_esc(_t("重命名会话"))}</button>
             <button type="button" class="ios-actionsheet-btn" id="p4-cm-move">${_esc(_t("移动到工作区"))}</button>
+            <button type="button" class="ios-actionsheet-btn" id="p4-cm-move-project">${_esc(_t("移至项目"))}</button>
             <button type="button" class="ios-actionsheet-btn" id="p4-cm-star">${_esc(isStarred ? _t("取消星标") : _t("星标会话"))}</button>
             <button type="button" class="ios-actionsheet-btn" id="p4-cm-pin">${_esc(isPinned ? _t("取消置顶") : _t("置顶会话"))}</button>
             <button type="button" class="ios-actionsheet-btn" id="p4-cm-mute">${_esc(isMuted ? _t("取消静音") : _t("静音通知"))}</button>
@@ -1734,6 +1761,10 @@
       document.getElementById("p4-cm-move")?.addEventListener("click", () => {
         close();
         this.openMoveWorkspaceSheet(id, title, item);
+      });
+      document.getElementById("p4-cm-move-project")?.addEventListener("click", () => {
+        close();
+        this.openMoveConversationToProject(id, title);
       });
       document.getElementById("p4-cm-star")?.addEventListener("click", () => {
         close();
@@ -1868,6 +1899,69 @@
 
       renderRows("");
       inputEl?.addEventListener("input", () => renderRows(inputEl.value));
+    },
+
+    async openMoveConversationToProject(id, title) {
+      if (!id || currentTrajectories?.[id]?.isSideQuestion) return;
+      let projects = [];
+      try {
+        const res = await fetch("/gateway/projects", { credentials: "same-origin" });
+        if (res.ok) {
+          const data = await res.json();
+          if (Array.isArray(data)) projects = data;
+        }
+      } catch (_) {}
+      const validProjects = projects.filter((p) => p && p.id && p.id !== "outside-of-project" && !p.archived);
+      const curProjId = String(currentTrajectories?.[id]?.trajectoryMetadata?.projectId || currentTrajectories?.[id]?.projectId || "").trim();
+      const normalizedCur = curProjId && curProjId !== "outside-of-project" ? curProjId : "";
+
+      const actions = validProjects.map((p) => {
+        const label = p.alias || p.name || p.id;
+        return {
+          id: p.id,
+          label: p.id === normalizedCur ? `✓ ${label}` : label,
+        };
+      });
+      if (normalizedCur) {
+        actions.push({ id: "outside-of-project", label: _t("移出项目") });
+      }
+      if (actions.length === 0) {
+        showToast?.(_t("暂无可移入的项目"));
+        return;
+      }
+      if (!window.MgyDialog?.actionSheet) return;
+      const picked = await window.MgyDialog.actionSheet({
+        title: _t("移至项目"),
+        subtitle: title || "",
+        actions,
+      });
+      if (!picked || picked === normalizedCur) return;
+      try {
+        await rpc("UpdateConversationAnnotations", {
+          cascadeIds: [id],
+          annotations: { projectId: picked },
+          mergeAnnotations: true,
+        });
+        if (currentTrajectories?.[id]) {
+          if (!currentTrajectories[id].trajectoryMetadata) currentTrajectories[id].trajectoryMetadata = {};
+          currentTrajectories[id].trajectoryMetadata.projectId = picked;
+          const targetProj = validProjects.find((p) => p.id === picked);
+          if (picked === "outside-of-project") {
+            currentTrajectories[id].workspaceName = "";
+            currentTrajectories[id].projectId = "";
+          } else if (targetProj) {
+            currentTrajectories[id].workspaceName = targetProj.alias || targetProj.name || "";
+            currentTrajectories[id].projectId = picked;
+          }
+          if (typeof renderConversationList === "function") {
+            renderConversationList(currentTrajectories, { forceReorder: true });
+          }
+        }
+        if (typeof loadConversations === "function") loadConversations();
+        showToast?.(picked === "outside-of-project" ? _t("已移出项目") : _t("已移至项目"));
+      } catch (_) {
+        showToast?.(_t("移动项目失败"));
+      }
     },
 
     async toggleMuteConversation(id, muted) {

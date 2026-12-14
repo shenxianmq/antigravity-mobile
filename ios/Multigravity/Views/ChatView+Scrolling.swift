@@ -16,9 +16,10 @@ extension ChatView {
         }
     }
 
-    /// 返回当前实际渲染在 ScrollView 内的消息切片（分支会话折叠共享前文时仅包含分支内消息）。
+    /// 返回当前实际渲染在 ScrollView 内的消息切片（仅 /btw 旁路分支折叠共享前文时过滤分支外消息）。
     var visibleRenderedMessages: [ChatMessage] {
         guard let origin = viewModel.branchOrigin,
+              origin.isSideQuestion,
               origin.forkStepIndex >= 0,
               !showSharedBranchContext else {
             return viewModel.messages
@@ -56,6 +57,14 @@ extension ChatView {
     func resolveEntryScrollTarget() -> ChatEntryScrollTarget {
         let rendered = visibleRenderedMessages
         guard !rendered.isEmpty else { return .bottom }
+
+        // 容器切换重挂同一活跃会话（如 iPhone Duo 折叠/展开/旋转）时，
+        // 即使 Agent 仍在流式输出，只要用户此前已主动上滑停在历史阅读位置，必须保留实时阅读锚点、绝不强拉回底。
+        if restoredFromSessionStore,
+           let bm = entryBookmark,
+           rendered.contains(where: { $0.id == bm.anchorMessageId }) {
+            return .bookmark(bm)
+        }
 
         let isActivelyRunning = viewModel.isActivelyRunning || (initialStatus?.isRunning == true)
         if isActivelyRunning {
@@ -311,14 +320,16 @@ extension ChatView {
         let prevOverlap = scrollHUD.lastKeyboardOverlapHeight
         scrollHUD.lastKeyboardOverlapHeight = info.overlapHeight
 
+        if info.duration > 0.001 {
+            scrollHUD.keyboardAnimationDuration = info.duration
+            scrollHUD.keyboardAnimationOptions = info.animationOptions
+            scrollHUD.lastKeyboardFrameEventAt = Date()
+        }
+
         if info.overlapHeight <= 1 {
             scrollHUD.cancelKeyboardBottomPin()
             return
         }
-
-        scrollHUD.keyboardAnimationDuration = info.duration
-        scrollHUD.keyboardAnimationOptions = info.animationOptions
-        scrollHUD.lastKeyboardFrameEventAt = Date()
 
         // 键盘新弹出，或高度继续增大（例如第三方输入法二次展开工具/语音条）
         guard info.overlapHeight > prevOverlap + 1 else { return }
@@ -446,13 +457,23 @@ extension ChatView {
             }
 
             // VStack 主路径统一由唯一控制器 `bottomPinner` 驱动，绝不与 SwiftUI `proxy.scrollTo` 双向抢方向盘
-            if !useLazyMessagesStack, maxY > minY + 1, let pinner = scrollHUD.bottomPinner {
-                if !animated {
+            if !useLazyMessagesStack, let pinner = scrollHUD.bottomPinner {
+                if !animated && maxY > minY + 1 {
                     _ = pinner.snapToBottomImmediately()
                     return
                 }
-                if maxY > sv.contentOffset.y + 0.5 {
+                if pinner.hasPendingBoundsPin {
+                    return
+                }
+                if maxY > minY + 1 && maxY > sv.contentOffset.y + 0.5 {
                     pinner.nudgeToBottomSmoothly()
+                    return
+                }
+                if sv.contentOffset.y > maxY + 0.5 {
+                    pinner.coalesceToBottom(allowDecrease: true)
+                    return
+                }
+                if maxY > minY + 1 {
                     return
                 }
             }
@@ -473,6 +494,40 @@ extension ChatView {
         } else {
             proxy.scrollTo(target, anchor: .bottom)
         }
+    }
+
+    /// 合并同一 runloop 周期内的多次自动回底触发（例如发送瞬间同时触发 `messages.last?.id` 与 `scrollToBottomTrigger`），
+    /// 保证每拍仅发出一次回底动作，避免与键盘收起/视口重排双向抢滚。
+    func scheduleCoalescedScrollToBottom(
+        proxy: ScrollViewProxy,
+        animated: Bool,
+        refreshHUD: Bool = false
+    ) {
+        scrollHUD.pendingScrollToBottomWorkItem?.cancel()
+        scrollHUD.pendingScrollToBottomAnimated = scrollHUD.pendingScrollToBottomAnimated || animated
+        scrollHUD.pendingScrollToBottomRefreshHUD = scrollHUD.pendingScrollToBottomRefreshHUD || refreshHUD
+
+        let work = DispatchWorkItem {
+            let shouldAnimate = scrollHUD.pendingScrollToBottomAnimated
+            let shouldRefreshHUD = scrollHUD.pendingScrollToBottomRefreshHUD
+            scrollHUD.pendingScrollToBottomWorkItem = nil
+            scrollHUD.pendingScrollToBottomAnimated = false
+            scrollHUD.pendingScrollToBottomRefreshHUD = false
+
+            guard scrollHUD.isAutoFollowing, !scrollHUD.isUserDragging, !preserveScrollOnReturn else {
+                return
+            }
+            if shouldRefreshHUD {
+                if !scrollHUD.isNearBottom {
+                    scrollHUD.isNearBottom = true
+                }
+                hideStepperImmediately()
+                updateCurrentVisibleTurn(viewportHeight: currentViewportHeight)
+            }
+            scrollToBottom(proxy: proxy, animated: shouldAnimate)
+        }
+        scrollHUD.pendingScrollToBottomWorkItem = work
+        DispatchQueue.main.async(execute: work)
     }
 
     /// 底部浮卡（运行中任务、子代理、队列、审批卡）展开/折叠时，只通知单一 `boundsObservation` 控制器

@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/netip"
@@ -107,7 +108,7 @@ type Options struct {
 	Force          bool   // Reinstall even if already on the target/latest version.
 	TargetPath     string // Optional override for executable path (defaults to current binary).
 	Out            io.Writer
-	Lang           string                     // Optional UI language ("zh", "zh-Hant", "en", "ja", "tr", "vi", "ko", "pt-BR", "ru", "es", "de"); empty falls back to gateway i18n.GetLang().
+	Lang           string                     // Optional UI language ("zh", "zh-Hant", "en", "ja", "tr", "vi", "ko", "pt-BR", "ru", "es", "de", "fr", "id", "th", "it", "pl", "ar", "uk", "he", "ms"); empty falls back to gateway i18n.GetLang().
 	OnProgress     func(stage, detail string) // Optional stage callback ("checking", "downloading", "verifying", "replacing").
 
 	// Overridable fields for testing and platform simulation.
@@ -217,7 +218,7 @@ func assetCandidatesForLang(goos, goarch, lang string) ([]string, error) {
 		case "arm64":
 			return []string{"multigravity-linux-arm64.tar.gz"}, nil
 		default:
-			return nil, fmt.Errorf(i18n.T14For(l,
+			return nil, fmt.Errorf(i18n.T20For(l,
 				"暂不支持 Linux %s 架构的预编译包",
 				"暫不支援 Linux %s 架構的預編譯套件",
 				"prebuilt binary for Linux %s is not supported yet",
@@ -232,6 +233,12 @@ func assetCandidatesForLang(goos, goarch, lang string) ([]string, error) {
 				"le binaire précompilé pour Linux %s n'est pas encore pris en charge",
 				"biner pra-kompilasi untuk Linux %s belum didukung",
 				"ยังไม่รองรับไบนารีที่คอมไพล์ล่วงหน้าสำหรับ Linux %s",
+				"il binario precompilato per Linux %s non è ancora supportato",
+				"gotowy plik binarny dla Linux %s nie jest jeszcze obsługiwany",
+				"الملف التنفيذي الجاهز لـ Linux %s غير مدعوم بعد",
+				"готовий бінарний файл для Linux %s поки не підтримується",
+				"קובץ בינארי מוכן מראש עבור Linux %s אינו נתמך עדיין",
+				"binari prabina untuk Linux %s belum disokong lagi",
 			), goarch)
 		}
 	case "windows":
@@ -239,7 +246,7 @@ func assetCandidatesForLang(goos, goarch, lang string) ([]string, error) {
 		case "amd64", "arm64":
 			return []string{"multigravity-windows-amd64.zip"}, nil
 		default:
-			return nil, fmt.Errorf(i18n.T14For(l,
+			return nil, fmt.Errorf(i18n.T20For(l,
 				"暂不支持 Windows %s 架构的预编译包",
 				"暫不支援 Windows %s 架構的預編譯套件",
 				"prebuilt binary for Windows %s is not supported yet",
@@ -254,10 +261,16 @@ func assetCandidatesForLang(goos, goarch, lang string) ([]string, error) {
 				"le binaire précompilé pour Windows %s n'est pas encore pris en charge",
 				"biner pra-kompilasi untuk Windows %s belum didukung",
 				"ยังไม่รองรับไบนารีที่คอมไพล์ล่วงหน้าสำหรับ Windows %s",
+				"il binario precompilato per Windows %s non è ancora supportato",
+				"gotowy plik binarny dla Windows %s nie jest jeszcze obsługiwany",
+				"الملف التنفيذي الجاهز لـ Windows %s غير مدعوم بعد",
+				"готовий бінарний файл для Windows %s поки не підтримується",
+				"קובץ בינארי מוכן מראש עבור Windows %s אינו נתמך עדיין",
+				"binari prabina untuk Windows %s belum disokong lagi",
 			), goarch)
 		}
 	default:
-		return nil, fmt.Errorf(i18n.T14For(l,
+		return nil, fmt.Errorf(i18n.T20For(l,
 			"暂不支持 %s/%s 平台的自动更新",
 			"暫不支援 %s/%s 平台的自動更新",
 			"auto-update is not supported on %s/%s",
@@ -272,6 +285,12 @@ func assetCandidatesForLang(goos, goarch, lang string) ([]string, error) {
 			"la mise à jour automatique n'est pas prise en charge sur %s/%s",
 			"pembaruan otomatis tidak didukung pada %s/%s",
 			"ไม่รองรับการอัปเดตอัตโนมัติบน %s/%s",
+			"l'aggiornamento automatico non è supportato su %s/%s",
+			"automatyczna aktualizacja nie jest obsługiwana na %s/%s",
+			"التحديث التلقائي غير مدعوم على %s/%s",
+			"автооновлення на платформі %s/%s не підтримується",
+			"עדכון אוטומטי אינו נתמך ב-%s/%s",
+			"kemas kini automatik tidak disokong pada %s/%s",
 		), goos, goarch)
 	}
 }
@@ -292,16 +311,79 @@ func isOfficialGitHubURL(rawURL string) bool {
 	return host == "github.com" || host == "api.github.com" || host == "objects.githubusercontent.com" || host == "release-assets.githubusercontent.com"
 }
 
+var (
+	updaterCGNATPrefix = netip.MustParsePrefix("100.64.0.0/10")
+	updaterLookupIPFn  = func(ctx context.Context, host string) ([]net.IPAddr, error) {
+		return net.DefaultResolver.LookupIPAddr(ctx, host)
+	}
+)
+
+func isNonPublicUpdaterAddr(addr netip.Addr) bool {
+	addr = addr.Unmap()
+	return !addr.IsValid() ||
+		addr.IsLoopback() ||
+		addr.IsPrivate() ||
+		addr.IsLinkLocalUnicast() ||
+		addr.IsLinkLocalMulticast() ||
+		addr.IsMulticast() ||
+		addr.IsUnspecified() ||
+		updaterCGNATPrefix.Contains(addr)
+}
+
+func safePublicDialContext(base *net.Dialer) func(ctx context.Context, network, addr string) (net.Conn, error) {
+	return func(ctx context.Context, network, addr string) (net.Conn, error) {
+		host, port, err := net.SplitHostPort(addr)
+		if err != nil {
+			return nil, fmt.Errorf("invalid updater dial address %q: %w", addr, err)
+		}
+		cleanHost := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
+		if cleanHost == "" || cleanHost == "localhost" || strings.HasSuffix(cleanHost, ".localhost") || strings.HasSuffix(cleanHost, ".local") {
+			return nil, fmt.Errorf("refusing updater dial to local host: %s", cleanHost)
+		}
+		if parsed, parseErr := netip.ParseAddr(strings.Trim(cleanHost, "[]")); parseErr == nil {
+			if isNonPublicUpdaterAddr(parsed) {
+				return nil, fmt.Errorf("refusing updater dial to non-public IP: %s", parsed.Unmap().String())
+			}
+			return base.DialContext(ctx, network, net.JoinHostPort(parsed.Unmap().String(), port))
+		}
+		ips, err := updaterLookupIPFn(ctx, cleanHost)
+		if err != nil {
+			return nil, err
+		}
+		if len(ips) == 0 {
+			return nil, fmt.Errorf("no IP addresses resolved for %q", cleanHost)
+		}
+		publicIPs := make([]string, 0, len(ips))
+		for _, ipAddr := range ips {
+			parsed, ok := netip.AddrFromSlice(ipAddr.IP)
+			if !ok || isNonPublicUpdaterAddr(parsed) {
+				return nil, fmt.Errorf("refusing updater dial to host %q resolving to non-public IP %s", cleanHost, ipAddr.IP.String())
+			}
+			publicIPs = append(publicIPs, parsed.Unmap().String())
+		}
+		var lastErr error
+		for _, ipStr := range publicIPs {
+			conn, dialErr := base.DialContext(ctx, network, net.JoinHostPort(ipStr, port))
+			if dialErr == nil {
+				return conn, nil
+			}
+			lastErr = dialErr
+		}
+		return nil, lastErr
+	}
+}
+
 func (o Options) newHTTPTransport(rawURL string, disableProxy bool) *http.Transport {
+	dialer := &net.Dialer{
+		Timeout:   8 * time.Second,
+		KeepAlive: 30 * time.Second,
+	}
 	transport := &http.Transport{
-		DialContext: (&net.Dialer{
-			Timeout:   8 * time.Second,
-			KeepAlive: 30 * time.Second,
-		}).DialContext,
+		DialContext:           dialer.DialContext,
 		TLSHandshakeTimeout:   8 * time.Second,
 		ResponseHeaderTimeout: 10 * time.Second,
 		ExpectContinueTimeout: 1 * time.Second,
-		IdleConnTimeout:       60 * time.Second,
+		DisableKeepAlives:     true, // ephemeral per-request transport: prevent idle socket/goroutine leaks
 	}
 
 	if !disableProxy && isOfficialGitHubURL(rawURL) {
@@ -311,8 +393,10 @@ func (o Options) newHTTPTransport(rawURL string, disableProxy bool) *http.Transp
 			transport.Proxy = http.ProxyFromEnvironment
 		}
 	} else {
-		// Domestic mirrors (and explicit direct fallback) connect directly to avoid proxy interference.
+		// Domestic mirrors (and explicit direct fallback) connect directly to avoid proxy interference;
+		// guard DNS resolution against redirects pointing to private/loopback/link-local/CGNAT IPs.
 		transport.Proxy = nil
+		transport.DialContext = safePublicDialContext(dialer)
 	}
 	return transport
 }
@@ -539,7 +623,7 @@ func FetchLatestTag(ctx context.Context, opts Options) (string, error) {
 	}
 
 	l := i18n.ResolveLang(o.Lang)
-	return "", wrapNetworkError(fmt.Errorf(i18n.T14For(l,
+	return "", wrapNetworkError(fmt.Errorf(i18n.T20For(l,
 		"无法获取最新版本信息 (%s)",
 		"無法取得最新版本資訊 (%s)",
 		"failed to fetch latest release info (%s)",
@@ -554,6 +638,12 @@ func FetchLatestTag(ctx context.Context, opts Options) (string, error) {
 		"impossible de récupérer les informations de la dernière version (%s)",
 		"gagal mengambil informasi rilis terbaru (%s)",
 		"ดึงข้อมูลเวอร์ชันล่าสุดไม่สำเร็จ (%s)",
+		"impossibile recuperare le informazioni sull'ultima versione (%s)",
+		"nie udało się pobrać informacji o najnowszej wersji (%s)",
+		"فشل جلب معلومات أحدث إصدار (%s)",
+		"не вдалося отримати відомості про останній випуск (%s)",
+		"שליפת פרטי הגרסה האחרונה נכשלה (%s)",
+		"gagal mendapatkan maklumat keluaran terkini (%s)",
 	), strings.Join(errs, "; ")))
 }
 
@@ -659,7 +749,7 @@ func FetchLatestBetaTag(ctx context.Context, opts Options) (string, error) {
 	}
 
 	l := i18n.ResolveLang(o.Lang)
-	return "", wrapNetworkError(fmt.Errorf(i18n.T14For(l,
+	return "", wrapNetworkError(fmt.Errorf(i18n.T20For(l,
 		"无法获取测试版通道信息 (%s)",
 		"無法取得測試版通道資訊 (%s)",
 		"failed to fetch beta channel info (%s)",
@@ -674,6 +764,12 @@ func FetchLatestBetaTag(ctx context.Context, opts Options) (string, error) {
 		"impossible de récupérer les informations du canal bêta (%s)",
 		"gagal mengambil informasi kanal beta (%s)",
 		"ดึงข้อมูลช่องเบต้าไม่สำเร็จ (%s)",
+		"impossibile recuperare le informazioni del canale beta (%s)",
+		"nie udało się pobrać informacji o kanale beta (%s)",
+		"فشل جلب معلومات قناة Beta (%s)",
+		"не вдалося отримати відомості про бета-канал (%s)",
+		"שליפת פרטי ערוץ ה-Beta נכשלה (%s)",
+		"gagal mendapatkan maklumat saluran beta (%s)",
 	), strings.Join(errs, "; ")))
 }
 
@@ -958,9 +1054,8 @@ func enforceHTTPSRedirect(req *http.Request, via []*http.Request) error {
 		return fmt.Errorf("refusing redirect to local host: %s", host)
 	}
 	if addr, err := netip.ParseAddr(host); err == nil {
-		addr = addr.Unmap()
-		if addr.IsLoopback() || addr.IsPrivate() || addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() || addr.IsUnspecified() {
-			return fmt.Errorf("refusing redirect to non-public IP: %s", addr.String())
+		if isNonPublicUpdaterAddr(addr) {
+			return fmt.Errorf("refusing redirect to non-public IP: %s", addr.Unmap().String())
 		}
 	}
 	return nil
@@ -1046,7 +1141,7 @@ func ResolveExecutablePath(override string) (string, error) {
 		var err error
 		exePath, err = os.Executable()
 		if err != nil {
-			return "", fmt.Errorf(i18n.T14(
+			return "", fmt.Errorf(i18n.T20(
 				"无法定位当前可执行文件路径: %w",
 				"無法定位目前執行檔路徑: %w",
 				"failed to locate current executable path: %w",
@@ -1061,6 +1156,12 @@ func ResolveExecutablePath(override string) (string, error) {
 				"impossible de localiser le chemin de l'exécutable actuel : %w",
 				"gagal menemukan lokasi file eksekusi saat ini: %w",
 				"ไม่พบเส้นทางไฟล์โปรแกรมปัจจุบัน: %w",
+				"impossibile individuare il percorso dell'eseguibile corrente: %w",
+				"nie udało się ustalić ścieżki bieżącego pliku wykonywalnego: %w",
+				"فشل تحديد مسار الملف التنفيذي الحالي: %w",
+				"не вдалося визначити шлях до поточного виконуваного файлу: %w",
+				"איתור נתיב קובץ ההרצה הנוכחי נכשל: %w",
+				"gagal mengesan laluan fail boleh laksana semasa: %w",
 			), err)
 		}
 	}
@@ -1160,7 +1261,7 @@ func InspectSelfUpdateCapabilityForLang(targetPathOverride, currentVersion, lang
 	if strings.Contains(slashPath, "/go-build") {
 		cap.CanUpdate = false
 		cap.InstallMethod = "go_run"
-		cap.Reason = i18n.T14For(l,
+		cap.Reason = i18n.T20For(l,
 			"当前为临时编译运行实例（go run），请在电脑端手动更新",
 			"目前為暫時編譯執行執行個體（go run），請在電腦端手動更新",
 			"Running from a temporary build (go run). Please update manually on your computer.",
@@ -1175,13 +1276,19 @@ func InspectSelfUpdateCapabilityForLang(targetPathOverride, currentVersion, lang
 			"Exécuté depuis une compilation temporaire (go run). Veuillez mettre à jour manuellement sur votre ordinateur.",
 			"Berjalan dari build sementara (go run). Silakan perbarui secara manual di komputer Anda.",
 			"กำลังรันจากบิลด์ชั่วคราว (go run) โปรดอัปเดตด้วยตนเองบนคอมพิวเตอร์ของคุณ",
+			"In esecuzione da una build temporanea (go run). Aggiorna manualmente sul computer.",
+			"Uruchomiono z tymczasowej kompilacji (go run). Zaktualizuj ręcznie na komputerze.",
+			"يعمل من بناء مؤقت (go run). يرجى التحديث يدوياً على حاسوبك.",
+			"Запущено з тимчасової збірки (go run). Оновіть вручну на комп'ютері.",
+			"פועל מבנייה זמנית (go run). נא לעדכן ידנית במחשב.",
+			"Berjalan daripada binaan sementara (go run). Sila kemas kini secara manual di komputer anda.",
 		)
 		return cap
 	}
 	if strings.EqualFold(strings.TrimSpace(currentVersion), "dev") {
 		cap.CanUpdate = false
 		cap.InstallMethod = "dev"
-		cap.Reason = i18n.T14For(l,
+		cap.Reason = i18n.T20For(l,
 			"当前为开发版构建，请在电脑端手动更新",
 			"目前為開發版建置，請在電腦端手動更新",
 			"Running a development build. Please update manually on your computer.",
@@ -1196,13 +1303,19 @@ func InspectSelfUpdateCapabilityForLang(targetPathOverride, currentVersion, lang
 			"Compilation de développement active. Veuillez mettre à jour manuellement sur votre ordinateur.",
 			"Menjalankan build pengembangan. Silakan perbarui secara manual di komputer Anda.",
 			"กำลังรันบิลด์สำหรับนักพัฒนา โปรดอัปเดตด้วยตนเองบนคอมพิวเตอร์ของคุณ",
+			"In esecuzione una build di sviluppo. Aggiorna manualmente sul computer.",
+			"Uruchomiono kompilację deweloperską. Zaktualizuj ręcznie na komputerze.",
+			"يعمل من بناء تطويري. يرجى التحديث يدوياً على حاسوبك.",
+			"Запущено збірку для розробки. Оновіть вручну на комп'ютері.",
+			"פועל מבניית פיתוח. נא לעדכן ידנית במחשב.",
+			"Menjalankan binaan pembangunan. Sila kemas kini secara manual di komputer anda.",
 		)
 		return cap
 	}
 	if IsHomebrewManagedPath(targetPath) {
 		cap.CanUpdate = false
 		cap.InstallMethod = "homebrew"
-		cap.Reason = i18n.T14For(l,
+		cap.Reason = i18n.T20For(l,
 			"当前由 Homebrew 管理安装，请在电脑端执行 `brew upgrade mgy` 升级",
 			"目前由 Homebrew 管理安裝，請在電腦端執行 `brew upgrade mgy` 升級",
 			"Managed by Homebrew. Run `brew upgrade mgy` on your computer to upgrade.",
@@ -1217,13 +1330,19 @@ func InspectSelfUpdateCapabilityForLang(targetPathOverride, currentVersion, lang
 			"Géré par Homebrew. Exécutez `brew upgrade mgy` sur votre ordinateur pour mettre à jour.",
 			"Dikelola oleh Homebrew. Jalankan `brew upgrade mgy` di komputer Anda untuk memperbarui.",
 			"จัดการโดย Homebrew โปรดรัน `brew upgrade mgy` บนคอมพิวเตอร์ของคุณเพื่ออัปเกรด",
+			"Gestito da Homebrew. Esegui `brew upgrade mgy` sul computer per aggiornare.",
+			"Zarządzane przez Homebrew. Uruchom `brew upgrade mgy` na komputerze, aby zaktualizować.",
+			"مُدار بواسطة Homebrew. نفّذ `brew upgrade mgy` على حاسوبك للترقية.",
+			"Керується Homebrew. Запустіть `brew upgrade mgy` на комп'ютері для оновлення.",
+			"מנוהל על ידי Homebrew. הריצו `brew upgrade mgy` במחשב כדי לשדרג.",
+			"Diurus oleh Homebrew. Jalankan `brew upgrade mgy` di komputer anda untuk menaik taraf.",
 		)
 		return cap
 	}
 	if IsWinGetManagedPath(targetPath) {
 		cap.CanUpdate = false
 		cap.InstallMethod = "winget"
-		cap.Reason = i18n.T14For(l,
+		cap.Reason = i18n.T20For(l,
 			"当前由 WinGet 管理安装，请在电脑端执行 `winget upgrade GHSaiMo.Multigravity` 升级",
 			"目前由 WinGet 管理安裝，請在電腦端執行 `winget upgrade GHSaiMo.Multigravity` 升級",
 			"Managed by WinGet. Run `winget upgrade GHSaiMo.Multigravity` on your computer to upgrade.",
@@ -1238,6 +1357,12 @@ func InspectSelfUpdateCapabilityForLang(targetPathOverride, currentVersion, lang
 			"Géré par WinGet. Exécutez `winget upgrade GHSaiMo.Multigravity` sur votre ordinateur pour mettre à jour.",
 			"Dikelola oleh WinGet. Jalankan `winget upgrade GHSaiMo.Multigravity` di komputer Anda untuk memperbarui.",
 			"จัดการโดย WinGet โปรดรัน `winget upgrade GHSaiMo.Multigravity` บนคอมพิวเตอร์ของคุณเพื่ออัปเกรด",
+			"Gestito da WinGet. Esegui `winget upgrade GHSaiMo.Multigravity` sul computer per aggiornare.",
+			"Zarządzane przez WinGet. Uruchom `winget upgrade GHSaiMo.Multigravity` na komputerze, aby zaktualizować.",
+			"مُدار بواسطة WinGet. نفّذ `winget upgrade GHSaiMo.Multigravity` على حاسوبك للترقية.",
+			"Керується WinGet. Запустіть `winget upgrade GHSaiMo.Multigravity` на комп'ютері для оновлення.",
+			"מנוהל על ידי WinGet. הריצו `winget upgrade GHSaiMo.Multigravity` במחשב כדי לשדרג.",
+			"Diurus oleh WinGet. Jalankan `winget upgrade GHSaiMo.Multigravity` di komputer anda untuk menaik taraf.",
 		)
 		return cap
 	}
@@ -1245,7 +1370,7 @@ func InspectSelfUpdateCapabilityForLang(targetPathOverride, currentVersion, lang
 		cap.CanUpdate = false
 		cap.InstallMethod = "readonly"
 		if runtime.GOOS != "windows" {
-			cap.Reason = i18n.Sprintf14For(l,
+			cap.Reason = i18n.Sprintf20For(l,
 				"目录 %s 无写入权限，请在电脑端执行 sudo mgy update",
 				"目錄 %s 無寫入權限，請在電腦端執行 sudo mgy update",
 				"Directory %s is not writable. Run `sudo mgy update` on your computer.",
@@ -1260,10 +1385,16 @@ func InspectSelfUpdateCapabilityForLang(targetPathOverride, currentVersion, lang
 				"Le répertoire %s n'est pas accessible en écriture. Exécutez `sudo mgy update` sur votre ordinateur.",
 				"Direktori %s tidak dapat ditulis. Jalankan `sudo mgy update` di komputer Anda.",
 				"ไม่สามารถเขียนลงโฟลเดอร์ %s ได้ โปรดรัน `sudo mgy update` บนคอมพิวเตอร์ของคุณ",
+				"La directory %s non è scrivibile. Esegui `sudo mgy update` sul computer.",
+				"Katalog %s nie ma uprawnień do zapisu. Uruchom `sudo mgy update` na komputerze.",
+				"المجلد %s غير قابل للكتابة. نفّذ `sudo mgy update` على حاسوبك.",
+				"Каталог %s недоступний для запису. Запустіть `sudo mgy update` на комп'ютері.",
+				"התיקייה %s אינה ניתנת לכתיבה. הריצו `sudo mgy update` במחשב.",
+				"Direktori %s tidak boleh ditulis. Jalankan `sudo mgy update` di komputer anda.",
 				targetDir,
 			)
 		} else {
-			cap.Reason = i18n.Sprintf14For(l,
+			cap.Reason = i18n.Sprintf20For(l,
 				"目录 %s 无写入权限，请以管理员身份执行 mgy update",
 				"目錄 %s 無寫入權限，請以管理員身分執行 mgy update",
 				"Directory %s is not writable. Run `mgy update` as Administrator.",
@@ -1278,6 +1409,12 @@ func InspectSelfUpdateCapabilityForLang(targetPathOverride, currentVersion, lang
 				"Le répertoire %s n'est pas accessible en écriture. Exécutez `mgy update` en tant qu'administrateur.",
 				"Direktori %s tidak dapat ditulis. Jalankan `mgy update` sebagai Administrator.",
 				"ไม่สามารถเขียนลงโฟลเดอร์ %s ได้ โปรดรัน `mgy update` ในฐานะผู้ดูแลระบบ",
+				"La directory %s non è scrivibile. Esegui `mgy update` come amministratore.",
+				"Katalog %s nie ma uprawnień do zapisu. Uruchom `mgy update` jako administrator.",
+				"المجلد %s غير قابل للكتابة. نفّذ `mgy update` كمسؤول.",
+				"Каталог %s недоступний для запису. Запустіть `mgy update` від імені адміністратора.",
+				"התיקייה %s אינה ניתנת לכתיבה. הריצו `mgy update` כמנהל מערכת.",
+				"Direktori %s tidak boleh ditulis. Jalankan `mgy update` sebagai Pentadbir.",
 				targetDir,
 			)
 		}
@@ -1311,7 +1448,7 @@ func Run(ctx context.Context, opts Options) (*Result, error) {
 	if explicitTarget {
 		tag, err = EnsureTag(targetTrimmed)
 		if err != nil {
-			return nil, fmt.Errorf(i18n.T14For(l,
+			return nil, fmt.Errorf(i18n.T20For(l,
 				"版本号格式无效: %w",
 				"版本號格式無效: %w",
 				"invalid version format: %w",
@@ -1326,11 +1463,17 @@ func Run(ctx context.Context, opts Options) (*Result, error) {
 				"format de version invalide : %w",
 				"format versi tidak valid: %w",
 				"รูปแบบเวอร์ชันไม่ถูกต้อง: %w",
+				"formato versione non valido: %w",
+				"nieprawidłowy format wersji: %w",
+				"تنسيق إصدار غير صالح: %w",
+				"недійсний формат версії: %w",
+				"פורמט גרסה לא תקין: %w",
+				"format versi tidak sah: %w",
 			), err)
 		}
 		downloadTag = tag
 	} else if o.Beta {
-		o.emitProgress("checking", i18n.T14For(l,
+		o.emitProgress("checking", i18n.T20For(l,
 			"正在检查 mgy 测试版通道 (Beta)...",
 			"正在檢查 mgy 測試版通道 (Beta)...",
 			"Checking mgy Beta channel...",
@@ -1345,8 +1488,14 @@ func Run(ctx context.Context, opts Options) (*Result, error) {
 			"Vérification du canal bêta de mgy...",
 			"Memeriksa kanal Beta mgy...",
 			"กำลังตรวจสอบช่องเบต้าของ mgy...",
+			"Controllo del canale Beta di mgy...",
+			"Sprawdzanie kanału Beta mgy...",
+			"جارٍ التحقق من قناة mgy Beta...",
+			"Перевірка бета-каналу mgy...",
+			"בודק את ערוץ ה-Beta של mgy...",
+			"Menyemak saluran Beta mgy...",
 		))
-		fmt.Fprintf(o.Out, i18n.T14For(l,
+		fmt.Fprintf(o.Out, i18n.T20For(l,
 			"🧪 正在检查 Multigravity 测试版通道 (当前: v%s)...\n",
 			"🧪 正在檢查 Multigravity 測試版通道 (目前: v%s)...\n",
 			"🧪 Checking Multigravity Beta channel (current: v%s)...\n",
@@ -1361,12 +1510,18 @@ func Run(ctx context.Context, opts Options) (*Result, error) {
 			"🧪 Vérification du canal bêta de Multigravity (actuelle : v%s)...\n",
 			"🧪 Memeriksa kanal Beta Multigravity (saat ini: v%s)...\n",
 			"🧪 กำลังตรวจสอบช่องเบต้าของ Multigravity (ปัจจุบัน: v%s)...\n",
+			"🧪 Controllo del canale Beta di Multigravity (attuale: v%s)...\n",
+			"🧪 Sprawdzanie kanału Beta Multigravity (obecna: v%s)...\n",
+			"🧪 جارٍ التحقق من قناة Multigravity Beta (الحالي: v%s)...\n",
+			"🧪 Перевірка бета-каналу Multigravity (поточна: v%s)...\n",
+			"🧪 בודק את ערוץ ה-Beta של Multigravity (נוכחית: v%s)...\n",
+			"🧪 Menyemak saluran Beta Multigravity (semasa: v%s)...\n",
 		), curVer)
 		betaTag, betaErr := FetchLatestBetaTag(ctx, o)
 		stableTag, stableErr := FetchLatestTag(ctx, o)
 		if betaErr != nil {
 			if stableErr == nil {
-				fmt.Fprintf(o.Out, i18n.T14For(l,
+				fmt.Fprintf(o.Out, i18n.T20For(l,
 					"ℹ️ 当前未发现活跃测试版，将使用最新正式版 %s。\n",
 					"ℹ️ 目前未發現活躍測試版，將使用最新正式版 %s。\n",
 					"ℹ️ No active beta build found; using latest stable release %s.\n",
@@ -1381,6 +1536,12 @@ func Run(ctx context.Context, opts Options) (*Result, error) {
 					"ℹ️ Aucune version bêta active trouvée ; utilisation de la dernière version stable %s.\n",
 					"ℹ️ Tidak ada build beta aktif; menggunakan rilis stabil terbaru %s.\n",
 					"ℹ️ ไม่พบบิลด์เบต้าที่ใช้งานอยู่ จะใช้เวอร์ชันเสถียรล่าสุด %s แทน\n",
+					"ℹ️ Nessuna build beta attiva trovata; verrà usata l'ultima versione stabile %s.\n",
+					"ℹ️ Nie znaleziono aktywnej wersji beta; zostanie użyte najnowsze stabilne wydanie %s.\n",
+					"ℹ️ لم يتم العثور على نسخة Beta نشطة؛ سيتم استخدام أحدث إصدار مستقر %s.\n",
+					"ℹ️ Активної бета-збірки не знайдено; використовується останній стабільний випуск %s.\n",
+					"ℹ️ לא נמצאה בניית Beta פעילה; נעשה שימוש בגרסה היציבה האחרונה %s.\n",
+					"ℹ️ Tiada binaan beta aktif ditemui; menggunakan keluaran stabil terkini %s.\n",
 				), stableTag)
 				tag = stableTag
 				downloadTag = stableTag
@@ -1388,7 +1549,7 @@ func Run(ctx context.Context, opts Options) (*Result, error) {
 				return nil, betaErr
 			}
 		} else if stableErr == nil && CompareVersions(stableTag, betaTag) >= 0 {
-			fmt.Fprintf(o.Out, i18n.T14For(l,
+			fmt.Fprintf(o.Out, i18n.T20For(l,
 				"ℹ️ 最新正式版 %s 已高于测试版 %s，自动切换至正式版。\n",
 				"ℹ️ 最新正式版 %s 已高於測試版 %s，自動切換至正式版。\n",
 				"ℹ️ Stable release %s is newer than beta %s; using Stable.\n",
@@ -1403,6 +1564,12 @@ func Run(ctx context.Context, opts Options) (*Result, error) {
 				"ℹ️ La version stable %s est plus récente que la bêta %s ; passage sur Stable.\n",
 				"ℹ️ Rilis stabil %s lebih baru daripada beta %s; menggunakan versi Stabil.\n",
 				"ℹ️ เวอร์ชันเสถียร %s ใหม่กว่าเบต้า %s จะใช้เวอร์ชันเสถียรแทน\n",
+				"ℹ️ La versione stabile %s è più recente della beta %s; verrà usata la versione stabile.\n",
+				"ℹ️ Stabilne wydanie %s jest nowsze niż beta %s; zostanie użyta wersja stabilna.\n",
+				"ℹ️ الإصدار المستقر %s أحدث من Beta %s؛ سيتم استخدام Stable.\n",
+				"ℹ️ Стабільний випуск %s новіший за бету %s; використовується стабільна версія.\n",
+				"ℹ️ הגרסה היציבה %s חדשה יותר מ-Beta %s; נעשה שימוש ב-Stable.\n",
+				"ℹ️ Keluaran stabil %s lebih baharu daripada beta %s; menggunakan versi Stabil.\n",
 			), stableTag, betaTag)
 			tag = stableTag
 			downloadTag = stableTag
@@ -1411,7 +1578,7 @@ func Run(ctx context.Context, opts Options) (*Result, error) {
 			downloadTag = BetaChannelTag
 		}
 	} else {
-		o.emitProgress("checking", i18n.T14For(l,
+		o.emitProgress("checking", i18n.T20For(l,
 			"正在检查 mgy 最新版本...",
 			"正在檢查 mgy 最新版本...",
 			"Checking for latest mgy version...",
@@ -1426,8 +1593,14 @@ func Run(ctx context.Context, opts Options) (*Result, error) {
 			"Recherche de la dernière version de mgy...",
 			"Memeriksa versi mgy terbaru...",
 			"กำลังตรวจสอบเวอร์ชันล่าสุดของ mgy...",
+			"Ricerca dell'ultima versione di mgy...",
+			"Sprawdzanie najnowszej wersji mgy...",
+			"جارٍ التحقق من أحدث إصدار لـ mgy...",
+			"Перевірка останньої версії mgy...",
+			"בודק את הגרסה האחרונה של mgy...",
+			"Menyemak versi mgy terkini...",
 		))
-		fmt.Fprintf(o.Out, i18n.T14For(l,
+		fmt.Fprintf(o.Out, i18n.T20For(l,
 			"🔍 正在检查 Multigravity 最新版本 (当前: v%s)...\n",
 			"🔍 正在檢查 Multigravity 最新版本 (目前: v%s)...\n",
 			"🔍 Checking for latest Multigravity version (current: v%s)...\n",
@@ -1442,6 +1615,12 @@ func Run(ctx context.Context, opts Options) (*Result, error) {
 			"🔍 Recherche de la dernière version de Multigravity (actuelle : v%s)...\n",
 			"🔍 Memeriksa versi terbaru Multigravity (saat ini: v%s)...\n",
 			"🔍 กำลังตรวจสอบเวอร์ชันล่าสุดของ Multigravity (ปัจจุบัน: v%s)...\n",
+			"🔍 Ricerca dell'ultima versione di Multigravity (attuale: v%s)...\n",
+			"🔍 Sprawdzanie najnowszej wersji Multigravity (obecna: v%s)...\n",
+			"🔍 جارٍ التحقق من أحدث إصدار لـ Multigravity (الحالي: v%s)...\n",
+			"🔍 Перевірка останньої версії Multigravity (поточна: v%s)...\n",
+			"🔍 בודק את הגרסה האחרונה של Multigravity (נוכחית: v%s)...\n",
+			"🔍 Menyemak versi Multigravity terkini (semasa: v%s)...\n",
 		), curVer)
 		tag, err = FetchLatestTag(ctx, o)
 		if err != nil {
@@ -1483,7 +1662,7 @@ func Run(ctx context.Context, opts Options) (*Result, error) {
 		permDenied := isOSPermissionDeniedErrno(err)
 		var outErr error
 		if o.GOOS != "windows" {
-			outErr = fmt.Errorf(i18n.T14For(l,
+			outErr = fmt.Errorf(i18n.T20For(l,
 				"目标目录 %s 无写入权限 (%v)，请检查权限或使用 sudo mgy update 重试",
 				"目標目錄 %s 無寫入權限 (%v)，請檢查權限或使用 sudo mgy update 重試",
 				"target directory %s is not writable (%v); check permissions or retry with sudo mgy update",
@@ -1498,9 +1677,15 @@ func Run(ctx context.Context, opts Options) (*Result, error) {
 				"le répertoire cible %s n'est pas accessible en écriture (%v) ; vérifiez les permissions ou réessayez avec sudo mgy update",
 				"direktori tujuan %s tidak dapat ditulis (%v); periksa izin atau coba lagi dengan sudo mgy update",
 				"โฟลเดอร์ปลายทาง %s ไม่มีสิทธิ์เขียน (%v) โปรดตรวจสอบสิทธิ์หรือลองใหม่ด้วย sudo mgy update",
+				"la directory di destinazione %s non è scrivibile (%v); verifica i permessi o riprova con sudo mgy update",
+				"katalog docelowy %s nie ma uprawnień do zapisu (%v); sprawdź uprawnienia lub ponów za pomocą sudo mgy update",
+				"المجلد المستهدف %s غير قابل للكتابة (%v)؛ تحقق من الأذونات أو أعد المحاولة عبر sudo mgy update",
+				"цільовий каталог %s недоступний для запису (%v); перевірте права або повторіть із sudo mgy update",
+				"תיקיית היעד %s אינה ניתנת לכתיבה (%v); בדקו הרשאות או נסו שוב עם sudo mgy update",
+				"direktori sasaran %s tidak boleh ditulis (%v); semak kebenaran atau cuba lagi dengan sudo mgy update",
 			), targetDir, err)
 		} else {
-			outErr = fmt.Errorf(i18n.T14For(l,
+			outErr = fmt.Errorf(i18n.T20For(l,
 				"目标目录 %s 无写入权限: %w",
 				"目標目錄 %s 無寫入權限: %w",
 				"target directory %s is not writable: %w",
@@ -1515,6 +1700,12 @@ func Run(ctx context.Context, opts Options) (*Result, error) {
 				"le répertoire cible %s n'est pas accessible en écriture : %w",
 				"direktori tujuan %s tidak dapat ditulis: %w",
 				"โฟลเดอร์ปลายทาง %s ไม่มีสิทธิ์เขียน: %w",
+				"la directory di destinazione %s non è scrivibile: %w",
+				"katalog docelowy %s nie ma uprawnień do zapisu: %w",
+				"المجلد المستهدف %s غير قابل للكتابة: %w",
+				"цільовий каталог %s недоступний для запису: %w",
+				"תיקיית היעד %s אינה ניתנת לכתיבה: %w",
+				"direktori sasaran %s tidak boleh ditulis: %w",
 			), targetDir, err)
 		}
 		if permDenied {
@@ -1532,7 +1723,7 @@ func Run(ctx context.Context, opts Options) (*Result, error) {
 	}
 
 	if explicitTarget {
-		fmt.Fprintf(o.Out, i18n.T14For(l,
+		fmt.Fprintf(o.Out, i18n.T20For(l,
 			"📦 准备安装目标版本: %s (当前: v%s)\n",
 			"📦 準備安裝目標版本: %s (目前: v%s)\n",
 			"📦 Preparing target version: %s (current: v%s)\n",
@@ -1547,9 +1738,15 @@ func Run(ctx context.Context, opts Options) (*Result, error) {
 			"📦 Préparation de la version cible : %s (actuelle : v%s)\n",
 			"📦 Menyiapkan versi target: %s (saat ini: v%s)\n",
 			"📦 กำลังเตรียมเวอร์ชันเป้าหมาย: %s (ปัจจุบัน: v%s)\n",
+			"📦 Preparazione della versione richiesta: %s (attuale: v%s)\n",
+			"📦 Przygotowywanie docelowej wersji: %s (obecna: v%s)\n",
+			"📦 جارٍ تجهيز الإصدار المستهدف: %s (الحالي: v%s)\n",
+			"📦 Підготовка цільової версії: %s (поточна: v%s)\n",
+			"📦 מכין את גרסת היעד: %s (נוכחית: v%s)\n",
+			"📦 Menyediakan versi sasaran: %s (semasa: v%s)\n",
 		), tag, curVer)
 	} else if o.Force && res.UpToDate {
-		fmt.Fprintf(o.Out, i18n.T14For(l,
+		fmt.Fprintf(o.Out, i18n.T20For(l,
 			"🔄 强制重新安装当前版本: %s\n",
 			"🔄 強制重新安裝目前版本: %s\n",
 			"🔄 Reinstalling current version: %s\n",
@@ -1564,9 +1761,15 @@ func Run(ctx context.Context, opts Options) (*Result, error) {
 			"🔄 Réinstallation de la version actuelle : %s\n",
 			"🔄 Memasang ulang versi saat ini: %s\n",
 			"🔄 กำลังติดตั้งเวอร์ชันปัจจุบันใหม่: %s\n",
+			"🔄 Reinstallazione della versione attuale: %s\n",
+			"🔄 Ponowna instalacja bieżącej wersji: %s\n",
+			"🔄 جارٍ إعادة تثبيت الإصدار الحالي: %s\n",
+			"🔄 Повторне встановлення поточної версії: %s\n",
+			"🔄 מתקין מחדש את הגרסה הנוכחית: %s\n",
+			"🔄 Memasang semula versi semasa: %s\n",
 		), tag)
 	} else {
-		fmt.Fprintf(o.Out, i18n.T14For(l,
+		fmt.Fprintf(o.Out, i18n.T20For(l,
 			"🆕 发现新版本: %s (当前: v%s)\n",
 			"🆕 發現新版本: %s (目前: v%s)\n",
 			"🆕 New version available: %s (current: v%s)\n",
@@ -1581,10 +1784,16 @@ func Run(ctx context.Context, opts Options) (*Result, error) {
 			"🆕 Nouvelle version disponible : %s (actuelle : v%s)\n",
 			"🆕 Versi baru tersedia: %s (saat ini: v%s)\n",
 			"🆕 พบเวอร์ชันใหม่: %s (ปัจจุบัน: v%s)\n",
+			"🆕 Nuova versione disponibile: %s (attuale: v%s)\n",
+			"🆕 Dostępna nowa wersja: %s (obecna: v%s)\n",
+			"🆕 يتوفر إصدار جديد: %s (الحالي: v%s)\n",
+			"🆕 Доступна нова версія: %s (поточна: v%s)\n",
+			"🆕 גרסה חדשה זמינה: %s (נוכחית: v%s)\n",
+			"🆕 Versi baharu tersedia: %s (semasa: v%s)\n",
 		), tag, curVer)
 	}
 
-	o.emitProgress("checking", i18n.Sprintf14For(l,
+	o.emitProgress("checking", i18n.Sprintf20For(l,
 		"正在获取 %s 安全校验清单...",
 		"正在取得 %s 安全驗證清單...",
 		"Fetching official SHA-256 checksums for %s...",
@@ -1599,12 +1808,18 @@ func Run(ctx context.Context, opts Options) (*Result, error) {
 		"Récupération des sommes SHA-256 officielles pour %s...",
 		"Mengambil checksum SHA-256 resmi untuk %s...",
 		"กำลังดึงค่าตรวจสอบ SHA-256 อย่างเป็นทางการสำหรับ %s...",
+		"Recupero dei checksum SHA-256 ufficiali per %s...",
+		"Pobieranie oficjalnych sum kontrolnych SHA-256 dla %s...",
+		"جارٍ جلب قيم SHA-256 الرسمية لـ %s...",
+		"Отримання офіційних контрольних сум SHA-256 для %s...",
+		"מביא סיכומי ביקורת SHA-256 רשמיים עבור %s...",
+		"Mendapatkan jumlah semak SHA-256 rasmi untuk %s...",
 		tag,
 	))
 
 	checksums, hasChecksums, checksumErr := FetchChecksums(ctx, downloadTag, o)
 	if checksumErr != nil || !hasChecksums || len(checksums) == 0 {
-		return nil, wrapNetworkError(fmt.Errorf(i18n.T14For(l,
+		return nil, wrapNetworkError(fmt.Errorf(i18n.T20For(l,
 			"安全校验失败: 无法从 GitHub 官方 HTTPS 源获取版本 %s 的 checksums.txt (%v)，已中止未校验更新",
 			"安全驗證失敗: 無法從 GitHub 官方 HTTPS 來源取得版本 %s 的 checksums.txt (%v)，已中止未驗證更新",
 			"security verification failed: unable to fetch official checksums.txt for %s (%v); unverified update aborted",
@@ -1619,12 +1834,18 @@ func Run(ctx context.Context, opts Options) (*Result, error) {
 			"échec de la vérification de sécurité : impossible de récupérer le fichier checksums.txt officiel pour %s (%v) ; mise à jour non vérifiée annulée",
 			"verifikasi keamanan gagal: tidak dapat mengambil checksums.txt resmi untuk %s (%v); pembaruan tanpa verifikasi dibatalkan",
 			"การตรวจสอบความปลอดภัยล้มเหลว: ไม่สามารถดึง checksums.txt อย่างเป็นทางการสำหรับ %s (%v) ยกเลิกการอัปเดตที่ไม่ได้รับการยืนยันแล้ว",
+			"verifica di sicurezza non riuscita: impossibile recuperare checksums.txt ufficiale per %s (%v); aggiornamento non verificato annullato",
+			"weryfikacja bezpieczeństwa nie powiodła się: nie można pobrać oficjalnego pliku checksums.txt dla %s (%v); niezweryfikowana aktualizacja została przerwana",
+			"فشل التحقق الأمني: تعذّر جلب checksums.txt الرسمي لـ %s (%v)؛ تم إلغاء التحديث غير المتحقق منه",
+			"перевірка безпеки не вдалася: не вдалося отримати офіційний checksums.txt для %s (%v); неперевірене оновлення скасовано",
+			"אימות האבטחה נכשל: לא ניתן להביא את קובץ checksums.txt הרשמי עבור %s (%v); העדכון שלא אומת בוטל",
+			"pengesahan keselamatan gagal: tidak dapat mendapatkan checksums.txt rasmi untuk %s (%v); kemas kini tidak disahkan dibatalkan",
 		), tag, checksumErr))
 	}
 
 	tmpDir, err := os.MkdirTemp("", "mgy-update-*")
 	if err != nil {
-		return nil, fmt.Errorf(i18n.T14For(l,
+		return nil, fmt.Errorf(i18n.T20For(l,
 			"创建临时目录失败: %w",
 			"建立暫存目錄失敗: %w",
 			"failed to create temp directory: %w",
@@ -1639,6 +1860,12 @@ func Run(ctx context.Context, opts Options) (*Result, error) {
 			"impossible de créer le répertoire temporaire : %w",
 			"gagal membuat direktori sementara: %w",
 			"สร้างโฟลเดอร์ชั่วคราวไม่สำเร็จ: %w",
+			"impossibile creare la directory temporanea: %w",
+			"nie udało się utworzyć katalogu tymczasowego: %w",
+			"فشل إنشاء مجلد مؤقت: %w",
+			"не вдалося створити тимчасовий каталог: %w",
+			"יצירת התיקייה הזמנית נכשלה: %w",
+			"gagal mencipta direktori sementara: %w",
 		), err)
 	}
 	defer os.RemoveAll(tmpDir)
@@ -1648,7 +1875,7 @@ func Run(ctx context.Context, opts Options) (*Result, error) {
 	for _, asset := range assets {
 		expected, ok := checksums[asset]
 		if !ok || expected == "" {
-			lastErr = fmt.Errorf(i18n.T14For(l,
+			lastErr = fmt.Errorf(i18n.T20For(l,
 				"官方 checksums.txt 中缺少资产 %s 的 SHA-256 记录",
 				"官方 checksums.txt 中缺少檔案 %s 的 SHA-256 紀錄",
 				"official checksums.txt is missing SHA-256 entry for %s",
@@ -1663,6 +1890,12 @@ func Run(ctx context.Context, opts Options) (*Result, error) {
 				"le fichier checksums.txt officiel ne contient pas d'entrée SHA-256 pour %s",
 				"checksums.txt resmi tidak memiliki entri SHA-256 untuk %s",
 				"checksums.txt อย่างเป็นทางการไม่มีรายการ SHA-256 สำหรับ %s",
+				"il file checksums.txt ufficiale non contiene la voce SHA-256 per %s",
+				"oficjalny plik checksums.txt nie zawiera wpisu SHA-256 dla %s",
+				"يفتقد ملف checksums.txt الرسمي إلى إدخال SHA-256 لـ %s",
+				"в офіційному checksums.txt відсутній запис SHA-256 для %s",
+				"קובץ checksums.txt הרשמי חסר רשומת SHA-256 עבור %s",
+				"checksums.txt rasmi tidak mempunyai entri SHA-256 untuk %s",
 			), asset)
 			continue
 		}
@@ -1676,7 +1909,7 @@ func Run(ctx context.Context, opts Options) (*Result, error) {
 				break
 			}
 			if o.HTTPClientFactory == nil && !strings.HasPrefix(strings.ToLower(rawURL), "https://") {
-				lastErr = fmt.Errorf(i18n.T14For(l,
+				lastErr = fmt.Errorf(i18n.T20For(l,
 					"拒绝非 HTTPS 下载源: %s",
 					"拒絕非 HTTPS 下載來源: %s",
 					"refusing non-HTTPS download source: %s",
@@ -1691,14 +1924,20 @@ func Run(ctx context.Context, opts Options) (*Result, error) {
 					"source de téléchargement non HTTPS refusée : %s",
 					"menolak sumber unduhan non-HTTPS: %s",
 					"ปฏิเสธแหล่งดาวน์โหลดที่ไม่ใช่ HTTPS: %s",
+					"sorgente di download non HTTPS rifiutata: %s",
+					"odrzucono źródło pobierania bez HTTPS: %s",
+					"تم رفض مصدر تنزيل لا يستخدم HTTPS: %s",
+					"відхилено джерело завантаження без HTTPS: %s",
+					"מסרב למקור הורדה שאינו HTTPS: %s",
+					"menolak sumber muat turun bukan HTTPS: %s",
 				), rawURL)
 				continue
 			}
-			sourceDesc := i18n.T14For(l, "加速镜像站", "加速鏡像站", "mirror", "ミラー", "yansı", "máy chủ gương", "미러", "espelho", "зеркала", "espejo", "Mirror", "miroir", "mirror", "มิร์เรอร์")
+			sourceDesc := i18n.T20For(l, "加速镜像站", "加速鏡像站", "mirror", "ミラー", "yansı", "máy chủ gương", "미러", "espelho", "зеркала", "espejo", "Mirror", "miroir", "mirror", "มิร์เรอร์", "mirror", "mirrora", "خادم مرآة", "дзеркала", "שרת מראה", "cermin")
 			if rawURL == ghURL {
-				sourceDesc = i18n.T14For(l, "GitHub 官方源", "GitHub 官方來源", "GitHub", "GitHub 公式", "GitHub", "GitHub", "GitHub 공식", "GitHub", "GitHub", "GitHub", "GitHub", "GitHub", "GitHub", "GitHub")
+				sourceDesc = i18n.T20For(l, "GitHub 官方源", "GitHub 官方來源", "GitHub", "GitHub 公式", "GitHub", "GitHub", "GitHub 공식", "GitHub", "GitHub", "GitHub", "GitHub", "GitHub", "GitHub", "GitHub", "GitHub", "GitHub", "GitHub", "GitHub", "GitHub", "GitHub")
 			}
-			fmt.Fprintf(o.Out, i18n.T14For(l,
+			fmt.Fprintf(o.Out, i18n.T20For(l,
 				"📥 尝试从%s下载 %s...\n",
 				"📥 嘗試從%s下載 %s...\n",
 				"📥 Downloading %s from %s...\n",
@@ -1713,9 +1952,15 @@ func Run(ctx context.Context, opts Options) (*Result, error) {
 				"📥 Téléchargement de %s depuis %s...\n",
 				"📥 Mengunduh %s dari %s...\n",
 				"📥 กำลังดาวน์โหลด %s จาก %s...\n",
+				"📥 Download di %s da %s...\n",
+				"📥 Pobieranie %s z %s...\n",
+				"📥 جارٍ تنزيل %s من %s...\n",
+				"📥 Завантаження %s із %s...\n",
+				"📥 מוריד את %s מ-%s...\n",
+				"📥 Memuat turun %s daripada %s...\n",
 			), assetOrSourceFirst(l, sourceDesc, asset), assetOrSourceSecond(l, sourceDesc, asset))
 
-			rawProgressMsg := i18n.Sprintf14For(l,
+			rawProgressMsg := i18n.Sprintf20For(l,
 				"正在从%s下载 %s...",
 				"正在從%s下載 %s...",
 				"Downloading %s from %s...",
@@ -1730,6 +1975,12 @@ func Run(ctx context.Context, opts Options) (*Result, error) {
 				"Téléchargement de %s depuis %s...",
 				"Mengunduh %s dari %s...",
 				"กำลังดาวน์โหลด %s จาก %s...",
+				"Download di %s da %s...",
+				"Pobieranie %s z %s...",
+				"جارٍ تنزيل %s من %s...",
+				"Завантаження %s із %s...",
+				"מוריד את %s מ-%s...",
+				"Memuat turun %s daripada %s...",
 				assetOrSourceFirst(l, sourceDesc, tag), assetOrSourceSecond(l, sourceDesc, tag),
 			)
 			progressBase := strings.TrimSuffix(rawProgressMsg, "...")
@@ -1747,7 +1998,7 @@ func Run(ctx context.Context, opts Options) (*Result, error) {
 				o.emitProgress("downloading", progressBase+formatDownloadProgressSuffix(downloaded, total, bytesPerSec))
 			})
 			if err != nil {
-				fmt.Fprintf(o.Out, i18n.T14For(l,
+				fmt.Fprintf(o.Out, i18n.T20For(l,
 					"⚠️  下载失败 (%v)，自动切换备用源...\n",
 					"⚠️  下載失敗 (%v)，自動切換備用來源...\n",
 					"⚠️  Download failed (%v), trying next source...\n",
@@ -1762,11 +2013,17 @@ func Run(ctx context.Context, opts Options) (*Result, error) {
 					"⚠️  Échec du téléchargement (%v), essai de la source suivante...\n",
 					"⚠️  Unduhan gagal (%v), mencoba sumber berikutnya...\n",
 					"⚠️  ดาวน์โหลดไม่สำเร็จ (%v) กำลังลองแหล่งถัดไป...\n",
+					"⚠️  Download non riuscito (%v), passaggio alla sorgente successiva...\n",
+					"⚠️  Pobieranie nie powiodło się (%v), próba kolejnego źródła...\n",
+					"⚠️  فشل التنزيل (%v)، جارٍ تجربة المصدر التالي...\n",
+					"⚠️  Помилка завантаження (%v), перехід до наступного джерела...\n",
+					"⚠️  ההורדה נכשלה (%v), מנסה את המקור הבא...\n",
+					"⚠️  Muat turun gagal (%v), mencuba sumber seterusnya...\n",
 				), err)
 				sourceErrs = append(sourceErrs, fmt.Sprintf("%s: %v", shortSourceHost(rawURL), sanitizeHTTPError(err)))
 				lastErr = err
 				if idx+1 < len(urls) && ctx.Err() == nil {
-					o.emitProgress("downloading", i18n.Sprintf14For(l,
+					o.emitProgress("downloading", i18n.Sprintf20For(l,
 						"当前源连接超时或中断，正在切换备用源 (%d/%d)...",
 						"目前來源連線逾時或中斷，正在切換備用來源 (%d/%d)...",
 						"Source failed or stalled, switching to fallback (%d/%d)...",
@@ -1781,13 +2038,19 @@ func Run(ctx context.Context, opts Options) (*Result, error) {
 						"Source interrompue, bascule vers le secours (%d/%d)...",
 						"Sumber gagal, beralih ke sumber cadangan (%d/%d)...",
 						"แหล่งดาวน์โหลดขัดข้อง กำลังสลับแหล่งสำรอง (%d/%d)...",
+						"Sorgente non riuscita o in stallo, passaggio al fallback (%d/%d)...",
+						"Źródło zawiodło lub przerwało połączenie, przełączanie na zapasowe (%d/%d)...",
+						"فشل المصدر أو توقف، جارٍ التحويل إلى البديل (%d/%d)...",
+						"Джерело недоступне або зависло, перемикання на резервне (%d/%d)...",
+						"המקור נכשל או נתקע, עובר למקור חלופי (%d/%d)...",
+						"Sumber gagal atau tersekat, bertukar ke sumber sandaran (%d/%d)...",
 						idx+2, len(urls),
 					))
 				}
 				continue
 			}
 
-			o.emitProgress("verifying", i18n.T14For(l,
+			o.emitProgress("verifying", i18n.T20For(l,
 				"正在校验 SHA-256 与可执行文件...",
 				"正在驗證 SHA-256 與執行檔...",
 				"Verifying SHA-256 and binary...",
@@ -1802,10 +2065,16 @@ func Run(ctx context.Context, opts Options) (*Result, error) {
 				"Vérification du SHA-256 et du binaire...",
 				"Memverifikasi SHA-256 dan file biner...",
 				"กำลังตรวจสอบ SHA-256 และไฟล์ไบนารี...",
+				"Verifica di SHA-256 e del binario...",
+				"Weryfikacja sumy SHA-256 i pliku binarnego...",
+				"جارٍ التحقق من SHA-256 والملف التنفيذي...",
+				"Перевірка SHA-256 і виконуваного файлу...",
+				"מאמת SHA-256 וקובץ הרצה...",
+				"Mengesahkan SHA-256 dan fail binari...",
 			))
 			if !strings.EqualFold(gotHash, expected) {
 				_ = os.Remove(archivePath)
-				lastErr = fmt.Errorf(i18n.T14For(l,
+				lastErr = fmt.Errorf(i18n.T20For(l,
 					"SHA-256 校验不匹配 (expected %s, got %s)",
 					"SHA-256 驗證不符 (expected %s, got %s)",
 					"SHA-256 mismatch (expected %s, got %s)",
@@ -1820,9 +2089,15 @@ func Run(ctx context.Context, opts Options) (*Result, error) {
 					"incohérence SHA-256 (attendu %s, obtenu %s)",
 					"SHA-256 tidak cocok (diharapkan %s, didapat %s)",
 					"ค่า SHA-256 ไม่ตรงกัน (คาดหวัง %s แต่ได้ %s)",
+					"mancata corrispondenza SHA-256 (atteso %s, ottenuto %s)",
+					"niezgodność SHA-256 (oczekiwano %s, otrzymano %s)",
+					"عدم تطابق SHA-256 (المتوقع %s، الفعلي %s)",
+					"невідповідність SHA-256 (очікувалося %s, отримано %s)",
+					"אי-התאמה ב-SHA-256 (צפוי %s, התקבל %s)",
+					"ketidakpadanan SHA-256 (dijangka %s, diterima %s)",
 				), expected, gotHash)
 				sourceErrs = append(sourceErrs, fmt.Sprintf("%s: SHA-256 mismatch", shortSourceHost(rawURL)))
-				fmt.Fprintf(o.Out, i18n.T14For(l,
+				fmt.Fprintf(o.Out, i18n.T20For(l,
 					"⚠️  %v，丢弃该文件并切换备用源...\n",
 					"⚠️  %v，捨棄該檔案並切換備用來源...\n",
 					"⚠️  %v, discarding file and trying next source...\n",
@@ -1837,13 +2112,19 @@ func Run(ctx context.Context, opts Options) (*Result, error) {
 					"⚠️  %v, suppression du fichier et essai de la source suivante...\n",
 					"⚠️  %v, membuang file dan mencoba sumber berikutnya...\n",
 					"⚠️  %v กำลังลบไฟล์และลองแหล่งถัดไป...\n",
+					"⚠️  %v, file scartato e passaggio alla sorgente successiva...\n",
+					"⚠️  %v, odrzucanie pliku i próba kolejnego źródła...\n",
+					"⚠️  %v، جارٍ تجاهل الملف وتجربة المصدر التالي...\n",
+					"⚠️  %v, файл відкинуто, спроба наступного джерела...\n",
+					"⚠️  %v, מוחק את הקובץ ומנסה את המקור הבא...\n",
+					"⚠️  %v, membuang fail dan mencuba sumber seterusnya...\n",
 				), lastErr)
 				continue
 			}
 			checksumVerified := true
 			checksumSkipped := false
 			recordWorkingDownloadSource(o.GitHubBaseURL, rawURL, ghURL)
-			fmt.Fprintf(o.Out, i18n.T14For(l,
+			fmt.Fprintf(o.Out, i18n.T20For(l,
 				"🔒 SHA-256 完整性校验通过 (%s...)\n",
 				"🔒 SHA-256 完整性驗證通過 (%s...)\n",
 				"🔒 SHA-256 verified (%s...)\n",
@@ -1858,11 +2139,17 @@ func Run(ctx context.Context, opts Options) (*Result, error) {
 				"🔒 SHA-256 vérifié (%s...)\n",
 				"🔒 SHA-256 terverifikasi (%s...)\n",
 				"🔒 ตรวจสอบ SHA-256 ผ่านแล้ว (%s...)\n",
+				"🔒 SHA-256 verificato (%s...)\n",
+				"🔒 Zweryfikowano SHA-256 (%s...)\n",
+				"🔒 تم التحقق من SHA-256 (%s...)\n",
+				"🔒 SHA-256 підтверджено (%s...)\n",
+				"🔒 SHA-256 אומת (%s...)\n",
+				"🔒 SHA-256 disahkan (%s...)\n",
 			), gotHash[:12])
 
 			stagedFile, err := os.CreateTemp(targetDir, ".mgy-update-*.tmp")
 			if err != nil {
-				return nil, fmt.Errorf(i18n.T14For(l,
+				return nil, fmt.Errorf(i18n.T20For(l,
 					"创建暂存文件失败: %w",
 					"建立暫存檔案失敗: %w",
 					"failed to create staging file: %w",
@@ -1877,6 +2164,12 @@ func Run(ctx context.Context, opts Options) (*Result, error) {
 					"impossible de créer le fichier temporaire : %w",
 					"gagal membuat file sementara: %w",
 					"สร้างไฟล์พักชั่วคราวไม่สำเร็จ: %w",
+					"impossibile creare il file temporaneo: %w",
+					"nie udało się utworzyć pliku tymczasowego: %w",
+					"فشل إنشاء ملف التجهيز المرحلي: %w",
+					"не вдалося створити проміжний файл: %w",
+					"יצירת קובץ הביניים נכשלה: %w",
+					"gagal mencipta fail pementasan: %w",
 				), err)
 			}
 			stagedPath := stagedFile.Name()
@@ -1891,7 +2184,7 @@ func Run(ctx context.Context, opts Options) (*Result, error) {
 
 			if err := extractBinary(archivePath, stagedPath, o.GOOS); err != nil {
 				_ = os.Remove(stagedPath)
-				fmt.Fprintf(o.Out, i18n.T14For(l,
+				fmt.Fprintf(o.Out, i18n.T20For(l,
 					"⚠️  归档解压失败 (%v)，切换备用源...\n",
 					"⚠️  封存檔解壓縮失敗 (%v)，切換備用來源...\n",
 					"⚠️  Archive extraction failed (%v), trying next source...\n",
@@ -1906,6 +2199,12 @@ func Run(ctx context.Context, opts Options) (*Result, error) {
 					"⚠️  Échec de l'extraction de l'archive (%v), essai de la source suivante...\n",
 					"⚠️  Ekstraksi arsip gagal (%v), mencoba sumber berikutnya...\n",
 					"⚠️  แตกไฟล์ไม่สำเร็จ (%v) กำลังลองแหล่งถัดไป...\n",
+					"⚠️  Estrazione dell'archivio non riuscita (%v), passaggio alla sorgente successiva...\n",
+					"⚠️  Rozpakowanie archiwum nie powiodło się (%v), próba kolejnego źródła...\n",
+					"⚠️  فشل فك ضغط الأرشيف (%v)، جارٍ تجربة المصدر التالي...\n",
+					"⚠️  Не вдалося розпакувати архів (%v), спроба наступного джерела...\n",
+					"⚠️  חילוץ הארכיון נכשל (%v), מנסה את המקור הבא...\n",
+					"⚠️  Pengekstrakan arkib gagal (%v), mencuba sumber seterusnya...\n",
 				), err)
 				lastErr = err
 				continue
@@ -1918,7 +2217,7 @@ func Run(ctx context.Context, opts Options) (*Result, error) {
 			if !o.SkipVerifyExec {
 				if err := verifyBinaryExecutableForOS(ctx, stagedPath, o.GOOS); err != nil {
 					_ = os.Remove(stagedPath)
-					fmt.Fprintf(o.Out, i18n.T14For(l,
+					fmt.Fprintf(o.Out, i18n.T20For(l,
 						"⚠️  新版本二进制自检失败 (%v)，切换备用源...\n",
 						"⚠️  新版本執行檔自我檢查失敗 (%v)，切換備用來源...\n",
 						"⚠️  Binary self-check failed (%v), trying next source...\n",
@@ -1933,13 +2232,19 @@ func Run(ctx context.Context, opts Options) (*Result, error) {
 						"⚠️  Échec de l'auto-vérification du binaire (%v), essai de la source suivante...\n",
 						"⚠️  Pemeriksaan mandiri biner gagal (%v), mencoba sumber berikutnya...\n",
 						"⚠️  การตรวจสอบไบนารีด้วยตนเองล้มเหลว (%v) กำลังลองแหล่งถัดไป...\n",
+						"⚠️  Verifica automatica del binario non riuscita (%v), passaggio alla sorgente successiva...\n",
+						"⚠️  Autotest pliku binarnego nie powiódł się (%v), próba kolejnego źródła...\n",
+						"⚠️  فشل الفحص الذاتي للملف التنفيذي (%v)، جارٍ تجربة المصدر التالي...\n",
+						"⚠️  Самоперевірка бінарного файлу не вдалася (%v), спроба наступного джерела...\n",
+						"⚠️  הבדיקה העצמית של הקובץ הבינארי נכשלה (%v), מנסה את המקור הבא...\n",
+						"⚠️  Semakan kendiri binari gagal (%v), mencuba sumber seterusnya...\n",
 					), err)
 					lastErr = err
 					continue
 				}
 			}
 
-			o.emitProgress("replacing", i18n.T14For(l,
+			o.emitProgress("replacing", i18n.T20For(l,
 				"正在替换网关程序...",
 				"正在替換閘道程式...",
 				"Replacing gateway binary...",
@@ -1954,10 +2259,16 @@ func Run(ctx context.Context, opts Options) (*Result, error) {
 				"Remplacement du binaire du Gateway...",
 				"Mengganti file biner Gateway...",
 				"กำลังแทนที่ไฟล์ไบนารีของ Gateway...",
+				"Sostituzione del binario del gateway...",
+				"Podmienianie pliku binarnego gatewaya...",
+				"جارٍ استبدال ملف البوابة التنفيذي...",
+				"Заміна бінарного файлу шлюзу...",
+				"מחליף את קובץ ההרצה של השער...",
+				"Menggantikan binari gateway...",
 			))
 			if err := replaceBinary(stagedPath, targetPath, o.GOOS); err != nil {
 				_ = os.Remove(stagedPath)
-				return nil, fmt.Errorf(i18n.T14For(l,
+				return nil, fmt.Errorf(i18n.T20For(l,
 					"替换可执行文件失败: %w",
 					"替換執行檔失敗: %w",
 					"failed to replace binary: %w",
@@ -1972,6 +2283,12 @@ func Run(ctx context.Context, opts Options) (*Result, error) {
 					"impossible de remplacer le binaire : %w",
 					"gagal mengganti file biner: %w",
 					"แทนที่ไฟล์ไบนารีไม่สำเร็จ: %w",
+					"impossibile sostituire il binario: %w",
+					"nie udało się podmienić pliku binarnego: %w",
+					"فشل استبدال الملف التنفيذي: %w",
+					"не вдалося замінити виконуваний файл: %w",
+					"החלפת הקובץ הבינארי נכשלה: %w",
+					"gagal menggantikan binari: %w",
 				), err)
 			}
 
@@ -1988,7 +2305,7 @@ func Run(ctx context.Context, opts Options) (*Result, error) {
 	if len(sourceErrs) > 0 {
 		errSummary = strings.Join(sourceErrs, "; ")
 	}
-	return nil, wrapNetworkError(fmt.Errorf(i18n.T14For(l,
+	return nil, wrapNetworkError(fmt.Errorf(i18n.T20For(l,
 		"所有下载源均失败 (%v)\n请检查网络连接或手动前往下载: %s/%s/releases/tag/%s",
 		"所有下載來源均失敗 (%v)\n請檢查網路連線或手動前往下載: %s/%s/releases/tag/%s",
 		"all download sources failed (%v)\nCheck network connectivity or download manually: %s/%s/releases/tag/%s",
@@ -2003,12 +2320,18 @@ func Run(ctx context.Context, opts Options) (*Result, error) {
 		"toutes les sources de téléchargement ont échoué (%v)\nVérifiez votre connexion réseau ou téléchargez manuellement : %s/%s/releases/tag/%s",
 		"semua sumber unduhan gagal (%v)\nPeriksa koneksi jaringan atau unduh secara manual: %s/%s/releases/tag/%s",
 		"แหล่งดาวน์โหลดทั้งหมดล้มเหลว (%v)\nโปรดตรวจสอบการเชื่อมต่อเครือข่ายหรือดาวน์โหลดด้วยตนเองที่: %s/%s/releases/tag/%s",
+		"tutte le sorgenti di download non sono riuscite (%v)\nVerifica la connessione di rete o scarica manualmente: %s/%s/releases/tag/%s",
+		"wszystkie źródła pobierania zawiodły (%v)\nSprawdź połączenie sieciowe lub pobierz ręcznie: %s/%s/releases/tag/%s",
+		"فشلت جميع مصادر التنزيل (%v)\nتحقق من اتصال الشبكة أو نزّل يدوياً: %s/%s/releases/tag/%s",
+		"усі джерела завантаження не спрацювали (%v)\nПеревірте з'єднання з мережею або завантажте вручну: %s/%s/releases/tag/%s",
+		"כל מקורות ההורדה נכשלו (%v)\nבדקו את חיבור הרשת או הורידו ידנית: %s/%s/releases/tag/%s",
+		"semua sumber muat turun gagal (%v)\nSemak sambungan rangkaian atau muat turun secara manual: %s/%s/releases/tag/%s",
 	), errSummary, o.GitHubBaseURL, o.Repo, url.PathEscape(downloadTag)))
 }
 
 func assetOrSourceFirst(lang, sourceDesc, item string) string {
 	switch i18n.ResolveLang(lang) {
-	case i18n.LangEn, i18n.LangVi, i18n.LangPtBR, i18n.LangRu, i18n.LangEs, i18n.LangDe, i18n.LangFr, i18n.LangId, i18n.LangTh:
+	case i18n.LangEn, i18n.LangVi, i18n.LangPtBR, i18n.LangRu, i18n.LangEs, i18n.LangDe, i18n.LangFr, i18n.LangId, i18n.LangTh, i18n.LangIt, i18n.LangPl, i18n.LangAr, i18n.LangUk, i18n.LangHe, i18n.LangMs:
 		return item
 	default:
 		return sourceDesc
@@ -2017,7 +2340,7 @@ func assetOrSourceFirst(lang, sourceDesc, item string) string {
 
 func assetOrSourceSecond(lang, sourceDesc, item string) string {
 	switch i18n.ResolveLang(lang) {
-	case i18n.LangEn, i18n.LangVi, i18n.LangPtBR, i18n.LangRu, i18n.LangEs, i18n.LangDe, i18n.LangFr, i18n.LangId, i18n.LangTh:
+	case i18n.LangEn, i18n.LangVi, i18n.LangPtBR, i18n.LangRu, i18n.LangEs, i18n.LangDe, i18n.LangFr, i18n.LangId, i18n.LangTh, i18n.LangIt, i18n.LangPl, i18n.LangAr, i18n.LangUk, i18n.LangHe, i18n.LangMs:
 		return sourceDesc
 	default:
 		return item
@@ -2373,7 +2696,7 @@ func extractBinaryFromTarGz(archivePath, destPath, goos string) error {
 		}
 		return writeStagedBinary(destPath, tr)
 	}
-	return fmt.Errorf("%s", i18n.T14(
+	return fmt.Errorf("%s", i18n.T20(
 		"归档中未找到 mgy 可执行文件",
 		"封存檔中未找到 mgy 執行檔",
 		"mgy binary not found in archive",
@@ -2388,6 +2711,12 @@ func extractBinaryFromTarGz(archivePath, destPath, goos string) error {
 		"binaire mgy introuvable dans l'archive",
 		"file biner mgy tidak ditemukan dalam arsip",
 		"ไม่พบไฟล์ไบนารี mgy ในไฟล์บีบอัด",
+		"binario mgy non trovato nell'archivio",
+		"nie znaleziono pliku binarnego mgy w archiwum",
+		"لم يتم العثور على ملف mgy التنفيذي داخل الأرشيف",
+		"бінарний файл mgy не знайдено в архіві",
+		"קובץ ההרצה mgy לא נמצא בארכיון",
+		"binari mgy tidak ditemui dalam arkib",
 	))
 }
 
@@ -2413,7 +2742,7 @@ func extractBinaryFromZip(archivePath, destPath, goos string) error {
 		_ = rc.Close()
 		return err
 	}
-	return fmt.Errorf("%s", i18n.T14(
+	return fmt.Errorf("%s", i18n.T20(
 		"zip 归档中未找到 mgy.exe 可执行文件",
 		"zip 封存檔中未找到 mgy.exe 執行檔",
 		"mgy.exe binary not found in zip archive",
@@ -2428,6 +2757,12 @@ func extractBinaryFromZip(archivePath, destPath, goos string) error {
 		"binaire mgy.exe introuvable dans l'archive zip",
 		"file biner mgy.exe tidak ditemukan dalam arsip zip",
 		"ไม่พบไฟล์ไบนารี mgy.exe ในไฟล์ zip",
+		"binario mgy.exe non trovato nell'archivio zip",
+		"nie znaleziono pliku binarnego mgy.exe w archiwum zip",
+		"لم يتم العثور على ملف mgy.exe التنفيذي داخل أرشيف zip",
+		"бінарний файл mgy.exe не знайдено в zip-архіві",
+		"קובץ ההרצה mgy.exe לא נמצא בארכיון ה-zip",
+		"binari mgy.exe tidak ditemui dalam arkib zip",
 	))
 }
 
@@ -2490,7 +2825,7 @@ func verifyBinaryExecutableForOS(ctx context.Context, binPath, goos string) erro
 	defer cancel()
 	out, err := procutil.HideWindow(exec.CommandContext(vctx, binPath, "version")).CombinedOutput()
 	if err != nil {
-		return fmt.Errorf(i18n.T14(
+		return fmt.Errorf(i18n.T20(
 			"执行新版本 `mgy version` 失败: %w (%s)",
 			"執行新版本 `mgy version` 失敗: %w (%s)",
 			"failed to execute new `mgy version`: %w (%s)",
@@ -2505,10 +2840,16 @@ func verifyBinaryExecutableForOS(ctx context.Context, binPath, goos string) erro
 			"impossible d'exécuter le nouveau `mgy version` : %w (%s)",
 			"gagal menjalankan `mgy version` baru: %w (%s)",
 			"รัน `mgy version` เวอร์ชันใหม่ไม่สำเร็จ: %w (%s)",
+			"impossibile eseguire il nuovo `mgy version`: %w (%s)",
+			"nie udało się uruchomić nowego `mgy version`: %w (%s)",
+			"فشل تشغيل `mgy version` الجديد: %w (%s)",
+			"не вдалося виконати новий `mgy version`: %w (%s)",
+			"הרצת `mgy version` החדש נכשלה: %w (%s)",
+			"gagal menjalankan `mgy version` baharu: %w (%s)",
 		), err, strings.TrimSpace(string(out)))
 	}
 	if !strings.Contains(string(out), "Multigravity (mgy)") {
-		return fmt.Errorf(i18n.T14(
+		return fmt.Errorf(i18n.T20(
 			"新版本输出异常: %q",
 			"新版本輸出異常: %q",
 			"unexpected output from new binary: %q",
@@ -2523,6 +2864,12 @@ func verifyBinaryExecutableForOS(ctx context.Context, binPath, goos string) erro
 			"sortie inattendue du nouveau binaire : %q",
 			"output tak terduga dari file biner baru: %q",
 			"เอาต์พุตจากไบนารีใหม่ไม่ถูกต้อง: %q",
+			"output imprevisto dal nuovo binario: %q",
+			"nieoczekiwane wyjście nowego pliku binarnego: %q",
+			"مخرجات غير متوقعة من الملف التنفيذي الجديد: %q",
+			"неочікуваний вивід нового бінарного файлу: %q",
+			"פלט בלתי צפוי מהקובץ הבינארי החדש: %q",
+			"output tidak dijangka daripada binari baharu: %q",
 		), strings.TrimSpace(string(out)))
 	}
 	return nil
@@ -2569,7 +2916,7 @@ func replaceBinary(stagedPath, targetPath, goos string) error {
 	if _, err := os.Stat(targetPath); err == nil {
 		hadExisting = true
 		if err := os.Rename(targetPath, oldPath); err != nil {
-			outErr := fmt.Errorf(i18n.T14(
+			outErr := fmt.Errorf(i18n.T20(
 				"无法备份旧版可执行文件: %w",
 				"無法備份舊版執行檔: %w",
 				"failed to back up previous binary: %w",
@@ -2584,6 +2931,12 @@ func replaceBinary(stagedPath, targetPath, goos string) error {
 				"impossible de sauvegarder l'ancien binaire : %w",
 				"gagal mencadangkan file biner sebelumnya: %w",
 				"สำรองไฟล์ไบนารีเดิมไม่สำเร็จ: %w",
+				"impossibile eseguire il backup del binario precedente: %w",
+				"nie udało się utworzyć kopii zapasowej poprzedniego pliku binarnego: %w",
+				"فشل عمل نسخة احتياطية للملف التنفيذي السابق: %w",
+				"не вдалося створити резервну копію попереднього бінарного файлу: %w",
+				"גיבוי הקובץ הבינארי הקודם נכשל: %w",
+				"gagal membuat sandaran binari sebelumnya: %w",
 			), err)
 			if oldLocked || IsBinaryLockedError(err) {
 				return wrapSentinelError(ErrBinaryLocked, outErr)
@@ -2644,7 +2997,9 @@ func syncWindowsSiblingCopy(targetPath, localAppData, homeDir string) {
 		if err != nil || fi.IsDir() {
 			continue
 		}
-		_ = copyFileBestEffort(cleanTarget, cleanSibling)
+		if err := copyFileBestEffort(cleanTarget, cleanSibling); err != nil {
+			slog.Warn("[Updater] failed to sync Windows sibling binary copy", "src", cleanTarget, "dst", cleanSibling, "err", err)
+		}
 	}
 }
 
@@ -2678,7 +3033,21 @@ func copyFileBestEffort(src, dst string) error {
 		return err
 	}
 	if err := os.Rename(tmp, dst); err != nil {
-		return err
+		if runtime.GOOS != "windows" {
+			return err
+		}
+		// Windows refuses to overwrite a mapped running .exe in place, but allows renaming it aside
+		// to .old first (mirroring replaceBinary). Roll back .old -> dst if the second rename fails.
+		oldPath := dst + ".old"
+		_ = os.Remove(oldPath)
+		if mvErr := os.Rename(dst, oldPath); mvErr != nil {
+			return fmt.Errorf("rename running sibling aside: %w (direct rename: %v)", mvErr, err)
+		}
+		if mvErr := os.Rename(tmp, dst); mvErr != nil {
+			_ = os.Rename(oldPath, dst)
+			return fmt.Errorf("install sibling after rename-aside: %w", mvErr)
+		}
+		_ = os.Remove(oldPath)
 	}
 	cleanup = false
 	return nil

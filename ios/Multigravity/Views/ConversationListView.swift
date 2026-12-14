@@ -37,6 +37,10 @@ public struct ConversationListView: View {
     @State private var conversationToRename: ConversationItem?
     @State private var renameText = ""
     @State private var showRenameAlert = false
+    @State private var conversationToMoveProject: ConversationItem?
+    @State private var pendingArchiveProjectId: String?
+    @State private var pendingArchiveProjectName: String = ""
+    @State private var showArchiveProjectAlert = false
     @State private var draftsVersion: Int = 0
     private let audioRecorder = AudioRecorderManager.shared
     @State private var pendingPairing: PairingInfo?
@@ -420,6 +424,9 @@ public struct ConversationListView: View {
                 onSwitch: { id in
                     try await viewModel.switchCockpitAccount(id: id)
                 },
+                onClaimBankedReset: { resetId, requestId in
+                    try await viewModel.claimBankedQuotaReset(resetId: resetId, requestId: requestId)
+                },
                 onRefresh: {
                     try await viewModel.refreshCockpitQuotas(lazy: false)
                 },
@@ -502,6 +509,30 @@ public struct ConversationListView: View {
                 onMoved: { message in
                     UINotificationFeedbackGenerator().notificationOccurred(.success)
                     showCopyToast(message)
+                }
+            )
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
+        }
+        .alert(String(localized: "确定归档此项目吗？"), isPresented: $showArchiveProjectAlert) {
+            Button(String(localized: "取消"), role: .cancel) {
+                pendingArchiveProjectId = nil
+            }
+            Button(String(localized: "归档项目")) {
+                if let pid = pendingArchiveProjectId {
+                    pendingArchiveProjectId = nil
+                    Task { _ = await viewModel.setProjectArchived(projectId: pid, archived: true) }
+                }
+            }
+        } message: {
+            Text(String(localized: "归档后该项目将移入「已归档项目」，随时可取消归档恢复。"))
+        }
+        .sheet(item: $conversationToMoveProject) { target in
+            MoveConversationToProjectSheet(
+                conversation: target,
+                onSelectProjectId: { targetPid in
+                    conversationToMoveProject = nil
+                    Task { _ = await viewModel.moveConversationToProject(item: target, targetProjectId: targetPid) }
                 }
             )
             .presentationDetents([.medium, .large])
@@ -654,10 +685,25 @@ public struct ConversationListView: View {
             if let viewingId, !viewingId.isEmpty {
                 PushNotificationManager.shared.clearDeliveredNotifications(for: viewingId)
             }
-            // Defer ConversationListView @State / ViewModel mutations onto the next VSync past
-            // `NavigationStack(path: $navigationPath)` pop/push completion to prevent SwiftUI
-            // `NavigationRequestObserver` / `glassEffect()` per-frame re-entrancy faults.
-            navPathCoalescer.schedule {
+            let isPopToRoot = (viewingId == nil || viewingId?.isEmpty == true) && !oldPath.isEmpty
+            // Resolve promoted cascadeId synchronously before ChatSessionStore's 250ms unmount grace evicts it.
+            let returnedCandidate: String? = {
+                guard isPopToRoot, !usesSplitLayout, !viewModel.isGroupedByWorkspace, let popped = oldPath.last else {
+                    return nil
+                }
+                let promotedId = chatSessionStore.peek(sessionKey: popped.id)?.viewModel.cascadeId
+                let candidate = (promotedId?.isEmpty == false ? promotedId : nil) ?? popped.id
+                return candidate.isEmpty ? nil : candidate
+            }()
+            if isPopToRoot && !hasBlockingModalPresented {
+                DiagnosticLogStore.shared.setCurrentScreen("ConversationList")
+            }
+            // Defer ConversationListView @State / ViewModel mutations past `NavigationStack`
+            // pop/push transitions (full ~0.42s settle window on compact pop-to-root, 1 VSync
+            // otherwise) so `List` / `UpdateCoalescingCollectionView` updates never collide with
+            // UIKit's `_UINavigationParallaxTransition` pre-layout pass or `glassEffect()`.
+            let settleDelay: CFTimeInterval = (isPopToRoot && !usesSplitLayout) ? 0.42 : 0
+            navPathCoalescer.schedule(debounce: settleDelay) {
                 guard navigationPath.last?.id == viewingId else { return }
                 if !usesSplitLayout {
                     if !newPath.isEmpty {
@@ -680,15 +726,12 @@ public struct ConversationListView: View {
                 } else if !oldPath.isEmpty {
                     if suppressNextReturnedHighlight {
                         suppressNextReturnedHighlight = false
-                    } else if !usesSplitLayout, !viewModel.isGroupedByWorkspace, let popped = oldPath.last {
-                        let promotedId = chatSessionStore.peek(sessionKey: popped.id)?.viewModel.cascadeId
-                        let candidate = (promotedId?.isEmpty == false ? promotedId : nil) ?? popped.id
-                        if !candidate.isEmpty && lastReturnedConversationID != candidate {
+                    } else if !usesSplitLayout, !viewModel.isGroupedByWorkspace, let candidate = returnedCandidate {
+                        if lastReturnedConversationID != candidate {
                             lastReturnedConversationID = candidate
                         }
                     }
                     if !hasBlockingModalPresented {
-                        DiagnosticLogStore.shared.setCurrentScreen("ConversationList")
                         // 用户看完刚跑完的会话后心满意足返回列表页：顺势承接未过期的爽点窗口
                         AppReviewManager.shared.flushPendingPromptIfReady(delay: 0.9)
                         scheduleHomeDiscoveryTooltipIfNeeded()
@@ -737,7 +780,7 @@ public struct ConversationListView: View {
             conversationDragState.reset()
             if !navigationPath.isEmpty { suppressNextReturnedHighlight = true }
             lastReturnedConversationID = nil
-            navigationPath = []
+            clearNavigationPathSafely()
             chatSessionStore.clearAll()
             AIAssistManager.shared.resetForGatewaySwitch()
             versionGuard.resetForGatewaySwitch()
@@ -1024,6 +1067,9 @@ public struct ConversationListView: View {
                 onMoveWorkspace: (item.isDraft || item.isSideQuestion) ? nil : {
                     conversationToMove = item
                 },
+                onMoveToProject: (!item.isDraft && !item.isSideQuestion) ? {
+                    conversationToMoveProject = item
+                } : nil,
                 onArchive: item.isSideQuestion ? nil : {
                     presentRowConfirmation(.archive(item))
                 },
@@ -1259,7 +1305,16 @@ public struct ConversationListView: View {
 
     private func popTopConversationSafely() {
         guard !navigationPath.isEmpty else { return }
-        navigationPath.removeLast()
+        NavigationPopWorkaround.performPop(usesSplitLayout: usesSplitLayout) {
+            navigationPath.removeLast()
+        }
+    }
+
+    private func clearNavigationPathSafely() {
+        guard !navigationPath.isEmpty else { return }
+        NavigationPopWorkaround.performPop(usesSplitLayout: usesSplitLayout) {
+            navigationPath = []
+        }
     }
 
     private func openConversationById(_ targetId: String) {
@@ -1293,7 +1348,10 @@ public struct ConversationListView: View {
         if usesSplitLayout {
             navigationPath = [targetItem]
         } else if let existingIdx = navigationPath.firstIndex(where: { $0.id == trimmedId }) {
-            navigationPath = Array(navigationPath.prefix(through: existingIdx))
+            let trimmed = Array(navigationPath.prefix(through: existingIdx))
+            NavigationPopWorkaround.performPop(usesSplitLayout: usesSplitLayout) {
+                navigationPath = trimmed
+            }
         } else if targetItem.isSideQuestion,
                   let parentId = targetItem.branchParentId,
                   navigationPath.last?.id == parentId {
@@ -1319,11 +1377,11 @@ public struct ConversationListView: View {
 
                 Text(daemonCount > 0
                      ? (daemonCount == 1
-                        ? String(localized: "\(count) 个后台任务运行中（1 个常驻）")
-                        : String(localized: "\(count) 个后台任务运行中（\(daemonCount) 个常驻）"))
+                        ? String(localized: "\(count) 个后台任务运行中（1 个常驻）", locale: AppUILanguage.westernDigitLocale)
+                        : String(localized: "\(count) 个后台任务运行中（\(daemonCount) 个常驻）", locale: AppUILanguage.westernDigitLocale))
                      : (count == 1
                         ? String(localized: "1 个后台任务运行中")
-                        : String(localized: "\(count) 个后台任务运行中")))
+                        : String(localized: "\(count) 个后台任务运行中", locale: AppUILanguage.westernDigitLocale)))
                     .font(.system(size: 12, weight: .medium))
                     .foregroundColor(.primary)
                     .lineLimit(1)
@@ -1338,7 +1396,7 @@ public struct ConversationListView: View {
                     Text("管理")
                         .font(.system(size: 11.5, weight: .semibold))
                         .lineLimit(1)
-                    Image(systemName: "chevron.right")
+                    Image(systemName: "chevron.right").flipsForRightToLeftLayoutDirection(true)
                         .font(.system(size: 9.5, weight: .bold))
                 }
                 .fixedSize(horizontal: true, vertical: false)
@@ -1368,7 +1426,7 @@ public struct ConversationListView: View {
 
                 Text(count == 1
                      ? String(localized: "其他工作区有 1 个待审批")
-                     : String(localized: "其他工作区有 \(count) 个待审批"))
+                     : String(localized: "其他工作区有 \(count) 个待审批", locale: AppUILanguage.westernDigitLocale))
                     .font(.system(size: 12, weight: .medium))
                     .foregroundColor(.primary)
                     .lineLimit(1)
@@ -1382,7 +1440,7 @@ public struct ConversationListView: View {
                         .font(.system(size: 11.5, weight: .semibold))
                         .foregroundColor(.orange)
                         .lineLimit(1)
-                    Image(systemName: "chevron.right")
+                    Image(systemName: "chevron.right").flipsForRightToLeftLayoutDirection(true)
                         .font(.system(size: 9.5, weight: .bold))
                         .foregroundColor(.orange.opacity(0.85))
                 }
@@ -1584,7 +1642,7 @@ public struct ConversationListView: View {
                 Button {
                     clearWorkspaceFilter()
                 } label: {
-                    Label(String(localized: "全部会话 (\(viewModel.totalVisibleCount))"), systemImage: "tray.full")
+                    Label(String(localized: "全部会话 (\(viewModel.totalVisibleCount))", locale: AppUILanguage.westernDigitLocale), systemImage: "tray.full")
                 }
 
                 if !options.isEmpty {
@@ -1631,7 +1689,7 @@ public struct ConversationListView: View {
                         .font(.system(size: 11.5, weight: .semibold))
                         .foregroundColor(filter.isStarred ? .yellow : .indigo)
                     Text(filter.displayName)
-                        .font(.system(size: 12.5, weight: .semibold, design: (filter.isPureChat || filter.isArchived || filter.isStarred) ? .default : .monospaced))
+                        .font(.system(size: 12.5, weight: .semibold, design: workspaceDisplayFontDesign(for: filter.displayName, preferDefault: filter.isPureChat || filter.isArchived || filter.isStarred)))
                         .foregroundColor(.primary)
                         .lineLimit(1)
                     if viewModel.isScheduledWorkspaceFilter(filter) {
@@ -1652,7 +1710,7 @@ public struct ConversationListView: View {
 
             Spacer(minLength: 4)
 
-            Text(String(localized: "\(totalCount) 个会话"))
+            Text(String(localized: "\(totalCount) 个会话", locale: AppUILanguage.westernDigitLocale))
                 .font(.system(size: 11.5, weight: .medium))
                 .foregroundColor(.secondary)
                 .lineLimit(1)
@@ -2040,14 +2098,19 @@ public struct ConversationListView: View {
                 }
                 Task {
                     if let url = AppSettings.shared.gatewayURL {
-                        await APIClient.shared.markConversationAsRead(cascadeId: item.id, baseURL: url)
+                        await APIClient.shared.markConversationAsRead(
+                            cascadeId: item.id,
+                            lastModified: item.lastModified,
+                            baseURL: url
+                        )
                     } else {
                         CacheManager.shared.markConversationAsRead(cascadeId: item.id)
                     }
                 }
             }
             .onDisappear {
-                chatDisappearCoalescer.schedule {
+                let settleDelay: CFTimeInterval = usesSplitLayout ? 0 : 0.42
+                chatDisappearCoalescer.schedule(debounce: settleDelay) {
                     draftsVersion += 1
                     viewModel.reloadFromCache()
                 }
@@ -2658,7 +2721,7 @@ public struct ConversationListView: View {
                                 HStack(spacing: 6) {
                                     Image(systemName: "arrow.down.circle")
                                         .font(.system(size: 12.5, weight: .medium))
-                                    Text(String(localized: "加载更多已归档会话 (\(viewModel.archivedConversations.count)/\(viewModel.archivedTotalCount))"))
+                                    Text(String(localized: "加载更多已归档会话 (\(viewModel.archivedConversations.count)/\(viewModel.archivedTotalCount))", locale: AppUILanguage.westernDigitLocale))
                                         .font(.system(size: 12.5, weight: .medium))
                                 }
                                 .foregroundColor(.secondary)
@@ -2686,9 +2749,9 @@ public struct ConversationListView: View {
                         HStack(spacing: 6) {
                             Image(systemName: "archivebox")
                                 .font(.system(size: 12, weight: .medium))
-                            Text(String(localized: "已归档会话 (\(viewModel.archivedCount))"))
+                            Text(String(localized: "已归档会话 (\(viewModel.archivedCount))", locale: AppUILanguage.westernDigitLocale))
                                 .font(.system(size: 12.5, weight: .medium))
-                            Image(systemName: "chevron.right")
+                            Image(systemName: "chevron.right").flipsForRightToLeftLayoutDirection(true)
                                 .font(.system(size: 10, weight: .semibold))
                         }
                         .foregroundColor(.secondary)
@@ -2943,7 +3006,7 @@ public struct ConversationListView: View {
                 if lastReturnedConversationID == target.id { lastReturnedConversationID = nil }
                 if navigationPath.last?.id == target.id {
                     suppressNextReturnedHighlight = true
-                    navigationPath = []
+                    clearNavigationPathSafely()
                 }
                 Task {
                     await viewModel.deleteConversation(item: target)
@@ -3097,7 +3160,7 @@ public struct ConversationListView: View {
         chatSessionStore.clearAll()
         if !navigationPath.isEmpty { suppressNextReturnedHighlight = true }
         lastReturnedConversationID = nil
-        navigationPath = []
+        clearNavigationPathSafely()
         showSettings = false
         CacheManager.shared.clearCache()
         DocumentCacheManager.shared.clearCache()
@@ -3129,7 +3192,7 @@ public struct ConversationListView: View {
         }
         let scheme = info.ssl ? "HTTPS" : "HTTP"
         let gatewayName = info.gatewayDisplayName
-        return String(localized: "目标 \(info.host):\(info.port)（\(scheme)）。请确认这是你自己的 \(gatewayName)，不要配对来历不明的链接。")
+        return String(localized: "目标 \(info.host):\(info.port)（\(scheme)）。请确认这是你自己的 \(gatewayName)，不要配对来历不明的链接。", locale: AppUILanguage.westernDigitLocale)
     }
     
     @MainActor
@@ -3150,7 +3213,7 @@ public struct ConversationListView: View {
                     dismissAllModals()
                     if !navigationPath.isEmpty { suppressNextReturnedHighlight = true }
                     lastReturnedConversationID = nil
-                    navigationPath = []
+                    clearNavigationPathSafely()
                     chatSessionStore.clearAll()
                 }
                 AppReviewManager.shared.recordActiveDayIfEligible()
@@ -3203,7 +3266,10 @@ public struct ConversationListView: View {
     /// A document handed over by another app ("用其他应用打开" / share sheet "open in").
     private func handleSharedFile(_ url: URL) {
         guard settings.isPaired else {
-            try? FileManager.default.removeItem(at: url)
+            // Only remove private app-container Documents/Inbox copies; never delete user in-place Files/iCloud documents.
+            if ShareInbox.isInsideAppDocumentsInbox(url) {
+                try? FileManager.default.removeItem(at: url)
+            }
             pairingErrorMessage = String(localized: "请先完成配对，再分享内容到 Multigravity")
             return
         }
@@ -3270,7 +3336,7 @@ public struct ConversationListView: View {
         if normalizedHost == "conversations" || normalizedHost == "home" {
             switchGatewayIfNeeded(gatewayId: gwParam)
             dismissAllModals()
-            navigationPath = []
+            clearNavigationPathSafely()
             return
         }
 
@@ -3491,7 +3557,7 @@ public struct ConversationListView: View {
         } label: {
             HStack(spacing: iconOnlyCount ? 3.5 : 4.5) {
                 TerminalRunningIndicator(size: 11, color: .indigo)
-                Text(iconOnlyCount ? "\(total)" : String(localized: "\(total) 后台"))
+                Text(iconOnlyCount ? "\(total)" : String(localized: "\(total) 后台", locale: AppUILanguage.westernDigitLocale))
                     .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
                     .foregroundStyle(.indigo)
                     .lineLimit(1)
@@ -3507,7 +3573,7 @@ public struct ConversationListView: View {
             .contentShape(Capsule())
         }
         .buttonStyle(.borderless)
-        .accessibilityLabel(String(localized: "\(total) 个后台任务运行中"))
+        .accessibilityLabel(String(localized: "\(total) 个后台任务运行中", locale: AppUILanguage.westernDigitLocale))
     }
 
     private func statusQuickFilterBar(counts: ConversationListViewModel.StatusFilterCounts) -> some View {
@@ -3676,13 +3742,13 @@ public struct ConversationListView: View {
     private func groupCountSummaryText(count: Int, groupBy: AppSettings.ConversationGroupBy) -> String {
         switch groupBy {
         case .project:
-            return String(localized: "\(count) 个项目")
+            return String(localized: "\(count) 个项目", locale: AppUILanguage.westernDigitLocale)
         case .repo:
-            return String(localized: "\(count) 个代码库")
+            return String(localized: "\(count) 个代码库", locale: AppUILanguage.westernDigitLocale)
         case .environment:
-            return String(localized: "\(count) 个环境")
+            return String(localized: "\(count) 个环境", locale: AppUILanguage.westernDigitLocale)
         case .status:
-            return String(localized: "\(count) 个状态")
+            return String(localized: "\(count) 个状态", locale: AppUILanguage.westernDigitLocale)
         case .none:
             return String(localized: "全部会话")
         }
@@ -3733,7 +3799,7 @@ public struct ConversationListView: View {
                     workspaceDrawer.open(animated: true)
                 } label: {
                     HStack(spacing: 5) {
-                        Image(systemName: "sidebar.left")
+                        Image(systemName: "sidebar.leading")
                             .font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(.indigo)
                         Text(countSummary)
@@ -3955,10 +4021,8 @@ public struct ConversationListView: View {
 
         let headerBody = HStack(spacing: 8) {
             HStack(spacing: 6) {
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 10.5, weight: .bold))
+                AccordionChevronImage(isExpanded: !section.isCollapsed, size: 10.5, weight: .bold)
                     .foregroundStyle(.secondary)
-                    .rotationEffect(.degrees(section.isCollapsed ? 0 : 90))
                     .animation(.snappy(duration: 0.24, extraBounce: 0), value: section.isCollapsed)
                     .frame(width: 12, height: 12)
 
@@ -3973,7 +4037,7 @@ public struct ConversationListView: View {
                 }
 
                 Text(section.title)
-                    .font(.system(size: 13.5, weight: .semibold, design: (section.isPureChat || section.groupBy == .status || section.groupBy == .environment) ? .default : .monospaced))
+                    .font(.system(size: 13.5, weight: .semibold, design: workspaceDisplayFontDesign(for: section.title, preferDefault: section.isPureChat || section.groupBy == .status || section.groupBy == .environment)))
                     .foregroundStyle(.primary)
                     .lineLimit(1)
                     .truncationMode(.tail)
@@ -4129,6 +4193,18 @@ public struct ConversationListView: View {
                         Label(String(localized: "恢复默认创建时间顺序"), systemImage: "arrow.counterclockwise")
                     }
                 }
+
+                if let pid = section.projectID, !pid.isEmpty, pid != "outside-of-project" {
+                    Divider()
+                    Button {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        pendingArchiveProjectId = pid
+                        pendingArchiveProjectName = section.title
+                        showArchiveProjectAlert = true
+                    } label: {
+                        Label(String(localized: "归档项目"), systemImage: "archivebox")
+                    }
+                }
             }
 
             if allSections.count > 1 {
@@ -4240,7 +4316,7 @@ public struct ConversationListView: View {
                         Image(systemName: "rectangle.stack")
                             .font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(.secondary)
-                        Text(String(localized: "展开其余 \(section.hiddenOverflowCount) 个会话"))
+                        Text(String(localized: "展开其余 \(section.hiddenOverflowCount) 个会话", locale: AppUILanguage.westernDigitLocale))
                             .font(.system(size: 12, weight: .medium))
                             .foregroundStyle(.primary.opacity(0.76))
                             .lineLimit(1)
@@ -4296,7 +4372,7 @@ public struct ConversationListView: View {
         let _ = draftsVersion
         let countLabel = branches.count == 1
             ? String(localized: "1 个旁路")
-            : String(localized: "\(branches.count) 个旁路")
+            : String(localized: "\(branches.count) 个旁路", locale: AppUILanguage.westernDigitLocale)
         let previewTitle = branches.first?.title.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let drawerShape = UnevenRoundedRectangle(
             topLeadingRadius: 0,
@@ -4705,6 +4781,7 @@ public struct ConversationListView: View {
                         } label: {
                             HStack(spacing: 3) {
                                 Image(systemName: "arrow.uturn.backward")
+                                    .flipsForRightToLeftLayoutDirection(true)
                                     .font(.system(size: 9.5, weight: .semibold))
                                 Text("来自「\(parentTitle)」")
                                     .font(.system(size: 11.5, weight: .medium))
@@ -4721,8 +4798,9 @@ public struct ConversationListView: View {
                     }
                 } else {
                     HStack(spacing: 4) {
-                        Text(item.isPureChat ? String(localized: "独立会话") : item.workspaceName)
-                            .font(.system(size: 11.5, design: item.isPureChat ? .default : .monospaced))
+                        let wsLabel = item.isPureChat ? String(localized: "独立会话") : item.workspaceName
+                        Text(wsLabel)
+                            .font(.system(size: 11.5, design: workspaceDisplayFontDesign(for: wsLabel, preferDefault: item.isPureChat)))
                             .foregroundColor(.secondary)
                             .lineLimit(1)
                         if item.isScheduledTask && !item.isPureChat {
@@ -4799,6 +4877,7 @@ public struct ConversationListView: View {
                 
                 if item.nestingDepth > 0 || (item.parentConversationId != nil && !item.parentConversationId!.isEmpty) {
                     Image(systemName: "arrow.turn.down.right")
+                        .flipsForRightToLeftLayoutDirection(true)
                         .font(.system(size: 13, weight: .bold))
                         .foregroundColor(.indigo)
                 }
@@ -4992,7 +5071,7 @@ public struct ConversationListView: View {
                             .allowsHitTesting(false)
 
                         Text(displayWs)
-                            .font(.system(size: 12, design: item.isPureChat ? .default : .monospaced))
+                            .font(.system(size: 12, design: workspaceDisplayFontDesign(for: displayWs, preferDefault: item.isPureChat)))
                             .lineLimit(1)
                             .allowsHitTesting(false)
 
@@ -6326,12 +6405,12 @@ private struct SharePendingDeliveryPill: View {
 
     private var labelText: String {
         if fileCount > 0 && hasSharedText {
-            return String(localized: "文本与 \(fileCount) 个文件待投递 · 选择去向")
+            return String(localized: "文本与 \(fileCount) 个文件待投递 · 选择去向", locale: AppUILanguage.westernDigitLocale)
         }
         if hasSharedText {
             return String(localized: "分享文本待投递 · 选择去向")
         }
-        return String(localized: "\(fileCount) 个文件待投递 · 选择去向")
+        return String(localized: "\(fileCount) 个文件待投递 · 选择去向", locale: AppUILanguage.westernDigitLocale)
     }
 
     private var defaultBottomPadding: CGFloat {
@@ -6401,6 +6480,7 @@ private struct RowActions: ViewModifier {
     var onMoveDown: (() -> Void)? = nil
     var onRename: (() -> Void)? = nil
     var onMoveWorkspace: (() -> Void)? = nil
+    var onMoveToProject: (() -> Void)? = nil
     var onArchive: (() -> Void)? = nil
     var onToggleUnread: (() -> Void)? = nil
     var onToggleIgnoreAttention: (() -> Void)? = nil
@@ -6463,6 +6543,13 @@ private struct RowActions: ViewModifier {
                         Label("移动到工作区", systemImage: "folder")
                     }
                 }
+                if !item.isSideQuestion, let onMoveToProject {
+                    Button {
+                        onMoveToProject()
+                    } label: {
+                        Label(String(localized: "移至项目"), systemImage: "folder.badge.gearshape")
+                    }
+                }
                 if !item.isSideQuestion, let onArchive {
                     Button {
                         onArchive()
@@ -6520,7 +6607,7 @@ private struct SidebarToggleToolbarItem: ToolbarContent {
     var body: some ToolbarContent {
         ToolbarItem(placement: .topBarLeading) {
             Button(action: action) {
-                Image(systemName: "sidebar.left")
+                Image(systemName: "sidebar.leading")
                     .font(.system(size: 16, weight: .semibold))
             }
             .accessibilityLabel(isShown ? String(localized: "收起侧栏") : String(localized: "展开侧栏"))
@@ -7077,6 +7164,22 @@ private struct ToolbarIconActionControl: UIViewRepresentable {
     }
 }
 
+fileprivate func workspaceDisplayFontDesign(for text: String, preferDefault: Bool) -> Font.Design {
+    if preferDefault { return .default }
+    // iOS SF Mono lacks native Hebrew/Arabic glyphs and falls back to stretched wide cells.
+    for scalar in text.unicodeScalars {
+        let v = scalar.value
+        if (v >= 0x0590 && v <= 0x05FF)
+            || (v >= 0x0600 && v <= 0x06FF)
+            || (v >= 0x0750 && v <= 0x077F)
+            || (v >= 0xFB50 && v <= 0xFDFF)
+            || (v >= 0xFE70 && v <= 0xFEFF) {
+            return .default
+        }
+    }
+    return .monospaced
+}
+
 fileprivate enum ConversationStatusBadgeStrings {
     static var actionRequired: String {
         switch AppUILanguage.current {
@@ -7093,6 +7196,12 @@ fileprivate enum ConversationStatusBadgeStrings {
         case .fr: return "Action requise"
         case .id: return "Perlu tindakan"
         case .th: return "ต้องดำเนินการ"
+        case .it: return "Azione richiesta"
+        case .pl: return "Wymagana akcja"
+        case .ar: return "إجراء مطلوب"
+        case .uk: return "Потрібна дія"
+        case .he: return "נדרשת פעולה"
+        case .ms: return "Perlu tindakan"
         case .en: return "Action required"
         }
     }
@@ -7112,6 +7221,12 @@ fileprivate enum ConversationStatusBadgeStrings {
         case .fr: return "Action"
         case .id: return "Tindakan"
         case .th: return "รอยืนยัน"
+        case .it: return "Azione"
+        case .pl: return "Akcja"
+        case .ar: return "إجراء"
+        case .uk: return "Дія"
+        case .he: return "פעולה"
+        case .ms: return "Tindakan"
         case .en: return "Action"
         }
     }
@@ -7131,6 +7246,12 @@ fileprivate enum ConversationStatusBadgeStrings {
         case .fr: return "Erreur"
         case .id: return "Error"
         case .th: return "ผิดพลาด"
+        case .it: return "Errore"
+        case .pl: return "Błąd"
+        case .ar: return "خطأ"
+        case .uk: return "Помилка"
+        case .he: return "שגיאה"
+        case .ms: return "Ralat"
         case .en: return "Error"
         }
     }
@@ -7150,6 +7271,12 @@ fileprivate enum ConversationStatusBadgeStrings {
         case .fr: return "En cours"
         case .id: return "Berjalan"
         case .th: return "กำลังทำงาน"
+        case .it: return "In corso"
+        case .pl: return "W toku"
+        case .ar: return "قيد العمل"
+        case .uk: return "Працює"
+        case .he: return "בעבודה"
+        case .ms: return "Bekerja"
         case .en: return "Working"
         }
     }
@@ -7169,6 +7296,12 @@ fileprivate enum ConversationStatusBadgeStrings {
         case .fr: return "Commande en cours"
         case .id: return "Menjalankan perintah"
         case .th: return "กำลังรันคำสั่ง"
+        case .it: return "Comando"
+        case .pl: return "Polecenie"
+        case .ar: return "تنفيذ أمر"
+        case .uk: return "Команда"
+        case .he: return "מריץ פקודה"
+        case .ms: return "Arahan"
         case .en: return "Running command"
         }
     }
@@ -7187,6 +7320,12 @@ fileprivate enum ConversationStatusBadgeStrings {
         case .fr: return "BROUILLON"
         case .id: return "DRAF"
         case .th: return "ฉบับร่าง"
+        case .it: return "BOZZA"
+        case .pl: return "SZKIC"
+        case .ar: return "مسودة"
+        case .uk: return "ЧЕРНЕТКА"
+        case .he: return "טיוטה"
+        case .ms: return "DRAF"
         case .en: return "DRAFT"
         }
     }
@@ -7205,6 +7344,12 @@ fileprivate enum ConversationStatusBadgeStrings {
         case .fr: return "Ignoré"
         case .id: return "Diabaikan"
         case .th: return "ละเว้นแล้ว"
+        case .it: return "Ignorato"
+        case .pl: return "Zignorowano"
+        case .ar: return "مُتجاهَل"
+        case .uk: return "Ігноровано"
+        case .he: return "התעלמת"
+        case .ms: return "Diabaikan"
         case .en: return "Ignored"
         }
     }
@@ -7223,6 +7368,12 @@ fileprivate enum ConversationStatusBadgeStrings {
         case .fr: return "Arrêté"
         case .id: return "Dihentikan"
         case .th: return "หยุดแล้ว"
+        case .it: return "Fermato"
+        case .pl: return "Zatrzymano"
+        case .ar: return "متوقف"
+        case .uk: return "Зупинено"
+        case .he: return "נעצר"
+        case .ms: return "Dihentikan"
         case .en: return "Stopped"
         }
     }
@@ -7242,6 +7393,12 @@ fileprivate enum ConversationStatusBadgeStrings {
         case .fr: return "File \(count)"
         case .id: return "Antrean \(count)"
         case .th: return "คิว \(count)"
+        case .it: return "Coda \(count)"
+        case .pl: return "Kolejka \(count)"
+        case .ar: return "انتظار \(count)"
+        case .uk: return "Черга \(count)"
+        case .he: return "תור \(count)"
+        case .ms: return "Barisan \(count)"
         case .en: return "Queue \(count)"
         }
     }
@@ -7263,6 +7420,12 @@ fileprivate enum ConversationStatusBadgeStrings {
             case .fr: return "Approuver"
             case .id: return "Setujui"
             case .th: return "อนุมัติ"
+            case .it: return "Approva"
+            case .pl: return "Zatwierdź"
+            case .ar: return "موافقة"
+            case .uk: return "Схвалити"
+            case .he: return "אישור"
+            case .ms: return "Luluskan"
             case .en: return "Approve"
             }
         case "question":
@@ -7279,6 +7442,12 @@ fileprivate enum ConversationStatusBadgeStrings {
             case .fr: return "Question"
             case .id: return "Pertanyaan"
             case .th: return "คำถาม"
+            case .it: return "Domanda"
+            case .pl: return "Pytanie"
+            case .ar: return "سؤال"
+            case .uk: return "Питання"
+            case .he: return "שאלה"
+            case .ms: return "Soalan"
             case .en: return "Question"
             }
         case "proceed":
@@ -7296,6 +7465,12 @@ fileprivate enum ConversationStatusBadgeStrings {
             case .fr: return short ? "Plan" : "Voir le plan"
             case .id: return short ? "Rencana" : "Tinjau rencana"
             case .th: return short ? "แผน" : "ตรวจแผน"
+            case .it: return short ? "Piano" : "Rivedi piano"
+            case .pl: return short ? "Plan" : "Przejrzyj plan"
+            case .ar: return short ? "الخطة" : "مراجعة الخطة"
+            case .uk: return short ? "План" : "Огляд плану"
+            case .he: return short ? "תוכנית" : "בדיקת תוכנית"
+            case .ms: return short ? "Pelan" : "Semak Pelan"
             case .en: return "Review Plan"
             }
         default:
@@ -7311,6 +7486,23 @@ private struct ArchivedConversationsModalSheet: View {
     let onOpenConversation: (ConversationItem) -> Void
     @State private var searchText = ""
     @State private var pendingDeleteItem: ConversationItem? = nil
+    @State private var selectedTab: ArchivedTab = .conversations
+
+    private enum ArchivedTab: Hashable {
+        case conversations
+        case projects
+    }
+
+    private var filteredProjects: [ProjectItem] {
+        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let all = viewModel.archivedProjects
+        guard !q.isEmpty else { return all }
+        return all.filter { p in
+            p.displayName.lowercased().contains(q)
+                || p.path.lowercased().contains(q)
+                || p.uri.lowercased().contains(q)
+        }
+    }
 
     private var filteredItems: [ConversationItem] {
         let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -7330,8 +7522,70 @@ private struct ArchivedConversationsModalSheet: View {
 
     var body: some View {
         NavigationStack {
-            Group {
-                if viewModel.isLoadingArchivedPage && viewModel.archivedConversations.isEmpty {
+            VStack(spacing: 0) {
+                Picker("", selection: $selectedTab) {
+                    Text(String(localized: "会话")).tag(ArchivedTab.conversations)
+                    Text(String(localized: "项目")).tag(ArchivedTab.projects)
+                }
+                .pickerStyle(.segmented)
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
+                .padding(.bottom, 6)
+
+                Group {
+                    if selectedTab == .projects {
+                        if viewModel.isLoadingArchivedProjects && viewModel.archivedProjects.isEmpty {
+                            VStack(spacing: 12) {
+                                ProgressView()
+                                Text(String(localized: "正在加载已归档项目…"))
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                            }
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        } else if filteredProjects.isEmpty {
+                            ContentUnavailableView(
+                                searchText.isEmpty ? String(localized: "暂无已归档项目") : String(localized: "未找到匹配的已归档项目"),
+                                systemImage: searchText.isEmpty ? "archivebox" : "magnifyingglass"
+                            )
+                        } else {
+                            List {
+                                ForEach(filteredProjects) { proj in
+                                    HStack(alignment: .center, spacing: 10) {
+                                        VStack(alignment: .leading, spacing: 3) {
+                                            Text(proj.displayName)
+                                                .font(.system(size: 15, weight: .semibold))
+                                                .foregroundStyle(.primary)
+                                                .lineLimit(1)
+                                            let subtitle = !proj.path.isEmpty ? proj.path : (proj.isVirtual ? String(localized: "虚拟项目") : proj.uri)
+                                            if !subtitle.isEmpty {
+                                                Text(subtitle)
+                                                    .font(.system(size: 12))
+                                                    .foregroundStyle(.secondary)
+                                                    .lineLimit(1)
+                                            }
+                                        }
+                                        Spacer(minLength: 8)
+                                        if let pid = proj.rawId, !pid.isEmpty {
+                                            Button {
+                                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                                Task { _ = await viewModel.setProjectArchived(projectId: pid, archived: false) }
+                                            } label: {
+                                                Text(String(localized: "取消归档"))
+                                                    .font(.system(size: 12, weight: .semibold))
+                                                    .foregroundStyle(.primary.opacity(0.82))
+                                                    .padding(.horizontal, 10)
+                                                    .padding(.vertical, 5)
+                                                    .background(Color(uiColor: .secondarySystemFill), in: Capsule())
+                                            }
+                                            .buttonStyle(.borderless)
+                                        }
+                                    }
+                                    .padding(.vertical, 3)
+                                }
+                            }
+                            .listStyle(.insetGrouped)
+                        }
+                    } else if viewModel.isLoadingArchivedPage && viewModel.archivedConversations.isEmpty {
                     VStack(spacing: 12) {
                         ProgressView()
                         Text(String(localized: "正在加载归档会话…"))
@@ -7388,8 +7642,9 @@ private struct ArchivedConversationsModalSheet: View {
                                             .foregroundStyle(.primary)
                                             .lineLimit(1)
                                         HStack(spacing: 6) {
-                                            Text(item.isPureChat ? String(localized: "独立会话") : item.workspaceName)
-                                                .font(.system(size: 12, design: item.isPureChat ? .default : .monospaced))
+                                            let wsArchived = item.isPureChat ? String(localized: "独立会话") : item.workspaceName
+                                            Text(wsArchived)
+                                                .font(.system(size: 12, design: workspaceDisplayFontDesign(for: wsArchived, preferDefault: item.isPureChat)))
                                                 .foregroundStyle(.secondary)
                                                 .lineLimit(1)
                                             if !item.relativeTimeString.isEmpty {
@@ -7442,7 +7697,7 @@ private struct ArchivedConversationsModalSheet: View {
                                     Button {
                                         Task { await viewModel.loadArchivedConversationsPage(reset: false, queryOverride: searchText) }
                                     } label: {
-                                        Text(String(localized: "加载更多已归档会话 (\(viewModel.archivedConversations.count)/\(viewModel.archivedTotalCount))"))
+                                        Text(String(localized: "加载更多已归档会话 (\(viewModel.archivedConversations.count)/\(viewModel.archivedTotalCount))", locale: AppUILanguage.westernDigitLocale))
                                             .font(.system(size: 12.5, weight: .medium))
                                             .foregroundStyle(.secondary)
                                     }
@@ -7458,9 +7713,23 @@ private struct ArchivedConversationsModalSheet: View {
                     .listStyle(.insetGrouped)
                 }
             }
-            .navigationTitle(String(localized: "已归档会话 (\(max(viewModel.archivedCount, viewModel.archivedConversations.count)))"))
+            }
+            .navigationTitle(
+                selectedTab == .projects
+                    ? String(localized: "已归档项目 (\(viewModel.archivedProjects.count))", locale: AppUILanguage.westernDigitLocale)
+                    : String(localized: "已归档会话 (\(max(viewModel.archivedCount, viewModel.archivedConversations.count)))", locale: AppUILanguage.westernDigitLocale)
+            )
             .navigationBarTitleDisplayMode(.inline)
-            .searchable(text: $searchText, placement: .navigationBarDrawer(displayMode: .always), prompt: String(localized: "搜索归档会话"))
+            .searchable(
+                text: $searchText,
+                placement: .navigationBarDrawer(displayMode: .always),
+                prompt: selectedTab == .projects ? String(localized: "搜索已归档项目") : String(localized: "搜索归档会话")
+            )
+            .onChange(of: selectedTab) { _, newTab in
+                if newTab == .projects {
+                    Task { await viewModel.loadArchivedProjects() }
+                }
+            }
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button(String(localized: "完成")) {
@@ -8027,6 +8296,7 @@ private final class NextFrameCoalescer {
     }
 
     private nonisolated(unsafe) var displayLink: CADisplayLink?
+    private nonisolated(unsafe) var delayWorkItem: DispatchWorkItem?
     private var pendingAction: (() -> Void)?
     private let minInterval: CFTimeInterval
     private var readyAt: CFTimeInterval = 0
@@ -8046,6 +8316,7 @@ private final class NextFrameCoalescer {
     }
 
     deinit {
+        delayWorkItem?.cancel()
         displayLink?.invalidate()
     }
 
@@ -8054,6 +8325,31 @@ private final class NextFrameCoalescer {
         let now = CACurrentMediaTime()
         let nextAllowed = minInterval > 0 ? (lastCommitAt + minInterval) : 0
         readyAt = max(now + debounce, nextAllowed)
+        let remaining = readyAt - now
+        if remaining > 0.12 {
+            // Long settle delays (e.g. ~0.42s navigation pop transition): wait on a cancellable
+            // GCD timer instead of waking CADisplayLink every VSync, then land on one final VSync.
+            displayLink?.invalidate()
+            displayLink = nil
+            delayWorkItem?.cancel()
+            let item = DispatchWorkItem { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.delayWorkItem = nil
+                    guard self.pendingAction != nil else { return }
+                    self.armDisplayLinkIfNeeded()
+                }
+            }
+            delayWorkItem = item
+            DispatchQueue.main.asyncAfter(deadline: .now() + remaining, execute: item)
+            return
+        }
+        delayWorkItem?.cancel()
+        delayWorkItem = nil
+        armDisplayLinkIfNeeded()
+    }
+
+    private func armDisplayLinkIfNeeded() {
         guard displayLink == nil else { return }
         let link = CADisplayLink(target: WeakProxy(self), selector: #selector(WeakProxy.handleVSync(_:)))
         link.add(to: .main, forMode: .common)
@@ -8062,6 +8358,8 @@ private final class NextFrameCoalescer {
 
     func cancel() {
         pendingAction = nil
+        delayWorkItem?.cancel()
+        delayWorkItem = nil
         displayLink?.invalidate()
         displayLink = nil
     }
@@ -8379,6 +8677,7 @@ private struct ListBottomFloatingOverlayView: View {
 /// - 收起动画全程保持挂载直至完全归位后再释放。
 private struct WorkspaceQuickDrawerHostView: View {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.layoutDirection) private var layoutDirection
     @Bindable var controller: WorkspaceDrawerController
     let drawerWidth: CGFloat
     let isGroupedByWorkspace: Bool
@@ -8407,7 +8706,8 @@ private struct WorkspaceQuickDrawerHostView: View {
         Group {
             if controller.isMounted {
                 let p = max(0, min(1, controller.progress))
-                let slideOffset = -drawerWidth * (1.0 - p)
+                let isRTL = layoutDirection == .rightToLeft
+                let slideOffset = (isRTL ? drawerWidth : -drawerWidth) * (1.0 - p)
 
                 ZStack(alignment: .leading) {
                     Color.black
@@ -8456,24 +8756,25 @@ private struct WorkspaceQuickDrawerHostView: View {
                             )
                             .allowsHitTesting(false)
                     }
-                    .shadow(color: Color.black.opacity(0.28 * Double(p)), radius: 22, x: 8, y: 0)
+                    .shadow(color: Color.black.opacity(0.28 * Double(p)), radius: 22, x: isRTL ? -8 : 8, y: 0)
                     .offset(x: slideOffset)
                 }
                 .allowsHitTesting(controller.isPresented || controller.isDragging)
                 .simultaneousGesture(
                     DragGesture(minimumDistance: 6)
                         .onChanged { value in
+                            let closingDx = isRTL ? value.translation.width : -value.translation.width
                             if isHorizontalClosingDrag == nil {
                                 let dx = abs(value.translation.width)
                                 let dy = abs(value.translation.height)
                                 if dx < 4 && dy < 4 { return }
-                                isHorizontalClosingDrag = (dx > dy * 1.15 && value.translation.width < 0)
+                                isHorizontalClosingDrag = (dx > dy * 1.15 && closingDx > 0)
                                 if isHorizontalClosingDrag == true {
                                     closeDragStartProgress = controller.progress
                                 }
                             }
                             guard isHorizontalClosingDrag == true, let startP = closeDragStartProgress else { return }
-                            let deltaP = value.translation.width / max(drawerWidth, 1)
+                            let deltaP = -closingDx / max(drawerWidth, 1)
                             controller.updateDrag(progress: startP + deltaP)
                         }
                         .onEnded { value in
@@ -8481,9 +8782,9 @@ private struct WorkspaceQuickDrawerHostView: View {
                             isHorizontalClosingDrag = nil
                             closeDragStartProgress = nil
                             guard wasClosing else { return }
-                            let leftward = max(0, -value.translation.width)
-                            let predictedLeftward = max(0, -value.predictedEndTranslation.width)
-                            let shouldClose = leftward > drawerWidth * 0.20 || predictedLeftward > drawerWidth * 0.36
+                            let closing = max(0, isRTL ? value.translation.width : -value.translation.width)
+                            let predictedClosing = max(0, isRTL ? value.predictedEndTranslation.width : -value.predictedEndTranslation.width)
+                            let shouldClose = closing > drawerWidth * 0.20 || predictedClosing > drawerWidth * 0.36
                             controller.endDrag(shouldOpen: !shouldClose)
                         }
                 )
@@ -8595,7 +8896,7 @@ private struct WorkspaceDrawerPanelContent: View {
                                                     .foregroundStyle(.orange)
                                             }
                                             Text(section.title)
-                                                .font(.system(size: 14, weight: .semibold, design: section.isPureChat ? .default : .monospaced))
+                                                .font(.system(size: 14, weight: .semibold, design: workspaceDisplayFontDesign(for: section.title, preferDefault: section.isPureChat)))
                                                 .foregroundStyle(.primary)
                                                 .lineLimit(1)
                                             if section.isScheduledTask {
@@ -9259,6 +9560,137 @@ private struct MoveConversationWorkspaceSheet: View {
             } catch {
                 errorMessage = String(localized: "移动工作区失败")
                 isSubmitting = false
+            }
+        }
+    }
+}
+
+private struct MoveConversationToProjectSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let conversation: ConversationItem
+    let onSelectProjectId: (String) -> Void
+
+    @State private var projects: [ProjectItem] = ProjectCacheManager.shared.loadProjects()
+    @State private var isLoading: Bool = false
+
+    private var currentProjectId: String {
+        (conversation.projectID ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var selectableProjects: [ProjectItem] {
+        projects.filter { project in
+            let rid = (project.rawId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            return !rid.isEmpty && rid != "outside-of-project" && !project.archived
+        }
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if !currentProjectId.isEmpty && currentProjectId != "outside-of-project" {
+                    Section {
+                        Button {
+                            onSelectProjectId("outside-of-project")
+                            dismiss()
+                        } label: {
+                            HStack(spacing: 12) {
+                                Image(systemName: "bubble.left.and.bubble.right")
+                                    .foregroundStyle(.secondary)
+                                    .frame(width: 22)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(String(localized: "移出项目"))
+                                        .font(.system(size: 15, weight: .medium))
+                                        .foregroundStyle(.primary)
+                                    Text(String(localized: "转为不关联项目的独立会话"))
+                                        .font(.system(size: 12))
+                                        .foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                            }
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+
+                Section {
+                    if isLoading && selectableProjects.isEmpty {
+                        HStack(spacing: 10) {
+                            ProgressView()
+                                .controlSize(.small)
+                            Text(String(localized: "正在加载项目列表..."))
+                                .font(.system(size: 14))
+                                .foregroundStyle(.secondary)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .center)
+                        .padding(.vertical, 16)
+                    } else if selectableProjects.isEmpty {
+                        Text(String(localized: "暂无可移入的项目"))
+                            .font(.system(size: 14))
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .center)
+                            .padding(.vertical, 16)
+                    } else {
+                        ForEach(selectableProjects) { project in
+                            let pid = (project.rawId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                            let isCurrent = !currentProjectId.isEmpty && currentProjectId == pid
+                            Button {
+                                guard !isCurrent else {
+                                    dismiss()
+                                    return
+                                }
+                                onSelectProjectId(pid)
+                                dismiss()
+                            } label: {
+                                HStack(spacing: 12) {
+                                    Image(systemName: project.isCloud ? "cloud" : "folder")
+                                        .foregroundStyle(isCurrent ? Color.accentColor : Color.secondary)
+                                        .frame(width: 22)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(project.displayName)
+                                            .font(.system(size: 15, weight: isCurrent ? .semibold : .medium))
+                                            .foregroundStyle(.primary)
+                                            .lineLimit(1)
+                                        if !project.path.isEmpty {
+                                            Text(project.path)
+                                                .font(.system(size: 12))
+                                                .foregroundStyle(.secondary)
+                                                .lineLimit(1)
+                                                .truncationMode(.middle)
+                                        }
+                                    }
+                                    Spacer(minLength: 8)
+                                    if isCurrent {
+                                        Image(systemName: "checkmark")
+                                            .font(.system(size: 13, weight: .semibold))
+                                            .foregroundStyle(Color.accentColor)
+                                    }
+                                }
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                } header: {
+                    Text(String(localized: "选择目标项目"))
+                }
+            }
+            .listStyle(.insetGrouped)
+            .navigationTitle(String(localized: "移至项目"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(String(localized: "取消")) {
+                        dismiss()
+                    }
+                }
+            }
+            .task {
+                isLoading = true
+                defer { isLoading = false }
+                if let url = AppSettings.shared.gatewayURL,
+                   let fetched = try? await APIClient.shared.fetchProjects(baseURL: url) {
+                    projects = fetched
+                    ProjectCacheManager.shared.saveProjects(fetched)
+                }
             }
         }
     }

@@ -25,6 +25,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.CallSplit
+import androidx.compose.material.icons.automirrored.filled.NavigateNext
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AddCircle
 import androidx.compose.material.icons.filled.Alarm
@@ -548,8 +550,11 @@ fun WorkspaceSectionsToolbar(
             if (backgroundTaskCount > 0) {
                 add(Tier(2, compactDrawer = false, compactBg = true, iconOnlyCollapse = showCollapseToggle))
             }
+            if (isGroupedByWorkspace && sectionCount > 1 && backgroundTaskCount > 0) {
+                add(Tier(3, compactDrawer = true, compactBg = false, iconOnlyCollapse = showCollapseToggle))
+            }
             if (isGroupedByWorkspace && sectionCount > 1) {
-                add(Tier(3, compactDrawer = true, compactBg = backgroundTaskCount > 0, iconOnlyCollapse = showCollapseToggle))
+                add(Tier(4, compactDrawer = true, compactBg = backgroundTaskCount > 0, iconOnlyCollapse = showCollapseToggle))
             }
         }
         var chosen: Tier? = null
@@ -796,8 +801,9 @@ fun WorkspaceFolderHeaderRow(
     modifier: Modifier = Modifier
 ) {
     val colors = AntigravityTheme.colors
+    val folderIsRtl = androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl
     val chevronRotation by animateFloatAsState(
-        targetValue = if (section.isCollapsed) 0f else 90f,
+        targetValue = if (section.isCollapsed) 0f else (if (folderIsRtl) -90f else 90f),
         animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
         label = "FolderChevronRotation"
     )
@@ -847,7 +853,7 @@ fun WorkspaceFolderHeaderRow(
         horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         Icon(
-            imageVector = Icons.Default.ChevronRight,
+            imageVector = Icons.AutoMirrored.Filled.NavigateNext,
             contentDescription = null,
             tint = colors.textSecondary,
             modifier = Modifier
@@ -1101,7 +1107,7 @@ fun ConversationBranchBadgePill(
         horizontalArrangement = Arrangement.spacedBy(2.5.dp)
     ) {
         Icon(
-            imageVector = Icons.Default.CallSplit,
+            imageVector = Icons.AutoMirrored.Filled.CallSplit,
             contentDescription = null,
             tint = tintFg.copy(alpha = 0.85f),
             modifier = Modifier.size(if (compact) 9.5.dp else 10.5.dp)

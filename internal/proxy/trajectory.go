@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -205,11 +206,19 @@ func (p *Proxy) handleCascadeMessages(w http.ResponseWriter, r *http.Request) {
 	// Fetch or use cached trajectory
 	rawResp, err := p.fetchUpstreamTrajectory(cascadeID, port, token)
 	if err != nil {
+		statusCode := http.StatusBadGateway
+		if errors.Is(err, ErrUpstreamCascadeNotFound) {
+			statusCode = http.StatusNotFound
+		}
 		errBytes, _ := json.Marshal(map[string]string{"error": err.Error()})
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		annotateUpstreamErrorHeader(w.Header(), http.StatusBadGateway, errBytes)
+		if statusCode == http.StatusNotFound {
+			w.Header().Set(HeaderMgyError, ErrCodeUpstreamNotFound)
+		} else {
+			annotateUpstreamErrorHeader(w.Header(), statusCode, errBytes)
+		}
 		w.Header().Set("Content-Length", strconv.Itoa(len(errBytes)))
-		w.WriteHeader(http.StatusBadGateway)
+		w.WriteHeader(statusCode)
 		_, _ = w.Write(errBytes)
 		return
 	}
@@ -238,14 +247,11 @@ func (p *Proxy) handleCascadeMessages(w http.ResponseWriter, r *http.Request) {
 		details.Status = "CASCADE_RUN_STATUS_RUNNING"
 		details.HasRunningSubagents = true
 	}
+	uiLang := resolveRequestUILang(r)
 	if !isMetaOnly {
 		details.AllMessages = p.enrichSubagentMessagesWithView(details.AllMessages, subFrame)
 		registerTrajectorySubagentLinks(cascadeID, details.ParentConversation, details.Subagents, details.AllMessages)
-		if details.BranchOrigin == nil {
-			if forkOrigin := p.resolveForkOriginForCascade(cascadeID, port, token); forkOrigin != nil {
-				details.BranchOrigin = forkOrigin
-			}
-		}
+		details.BranchOrigin = p.reconcileBranchOriginWithForkLineage(cascadeID, details.BranchOrigin, port, token)
 		if details.BranchOrigin != nil && details.BranchOrigin.ParentCascadeID != "" && details.BranchOrigin.ParentTitle == "" {
 			originCopy := *details.BranchOrigin
 			if pt := p.lookupCascadeTitle(originCopy.ParentCascadeID, port, token); pt != "" {
@@ -254,7 +260,7 @@ func (p *Proxy) handleCascadeMessages(w http.ResponseWriter, r *http.Request) {
 			details.BranchOrigin = &originCopy
 		}
 		if details.BranchOrigin == nil || !details.BranchOrigin.IsSideQuestion {
-			details.SideQuestions = p.buildSideQuestionCardsForLang(r.Context(), cascadeID, details.AllMessages, port, token, resolveRequestUILang(r))
+			details.SideQuestions = p.buildSideQuestionCardsForLang(r.Context(), cascadeID, details.AllMessages, port, token, uiLang)
 		}
 	}
 	if details.Title == "" || details.Title == "未命名会话" {
@@ -271,6 +277,7 @@ func (p *Proxy) handleCascadeMessages(w http.ResponseWriter, r *http.Request) {
 		}
 		details.QueuedMessages = p.MergeWithManagedQueuedMessages(cascadeID, details.QueuedMessages)
 		details.QueuedMessages = p.FilterQueuedMessagesAgainstTrajectory(cascadeID, details.QueuedMessages, rawResp.Trajectory.Steps, details.AllMessages)
+		details.AllMessages = p.AppendPendingImmediateUserMessages(cascadeID, rawResp, rawResp.Trajectory.Steps, details.AllMessages)
 		p.TryDispatchManagedQueueAsync(cascadeID, &details)
 	}
 	details.ContextMeter = applyTrajectoryContextEnrichmentForLang(
@@ -280,7 +287,7 @@ func (p *Proxy) handleCascadeMessages(w http.ResponseWriter, r *http.Request) {
 		),
 		rawResp.Trajectory.Steps,
 		details.AllMessages,
-		resolveRequestUILang(r),
+		uiLang,
 	)
 
 	if isMetaOnly {
@@ -429,6 +436,8 @@ func (p *Proxy) handleCascadeMessages(w http.ResponseWriter, r *http.Request) {
 	if sliced == nil {
 		sliced = []CascadeMessageItem{}
 	}
+	sliced = localizeTrajectoryMessagesForLang(sliced, uiLang)
+	pendingInteraction := LocalizePendingInteractionForLang(details.PendingInteraction, uiLang)
 
 	sugResponses, sugSource := p.ResolveOrScheduleNextPrompt(cascadeID, &details, rawResp, false)
 	desktopModel, desktopModelName := readDesktopSelectedModelCachedForPath(p.resolveAntigravitySubPath("antigravity_state.pbtxt"), time.Second)
@@ -453,6 +462,7 @@ func (p *Proxy) handleCascadeMessages(w http.ResponseWriter, r *http.Request) {
 		QueuedMessages:          details.QueuedMessages,
 		QueueMode:               p.GetQueueMode(cascadeID),
 		ManagedQueueEnabled:     p.GetManagedQueueEnabled(),
+		DeliveryStrategy:        p.GetMessageDeliveryStrategy(),
 		RunningTasks:            details.RunningTasks,
 		Subagents:               details.Subagents,
 		ParentConversation:      details.ParentConversation,
@@ -474,7 +484,7 @@ func (p *Proxy) handleCascadeMessages(w http.ResponseWriter, r *http.Request) {
 		InteractionDismissed:    details.InteractionDismissed,
 		AttentionDismissed:      details.AttentionDismissed,
 		ProceedArtifactURI:      details.ProceedArtifactURI,
-		PendingInteraction:      details.PendingInteraction,
+		PendingInteraction:      pendingInteraction,
 		Swarm:                   p.ApplySwarmBriefTranslation(cascadeID, GetSwarmBrief(cascadeID), extractRequestLangHint(r), true),
 		ContextMeter:            sanitizeContextMeterForClient(details.ContextMeter),
 		SuggestedResponses:      sugResponses,

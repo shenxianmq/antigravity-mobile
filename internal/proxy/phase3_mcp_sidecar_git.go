@@ -119,7 +119,7 @@ func (p *Proxy) HandleMcpManage(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if status != http.StatusOK {
-			writeRPCError(w, status, extractConnectErrorMessage(body, i18n.T14For(uiLang, "获取 MCP 状态失败", "取得 MCP 狀態失敗", "Failed to fetch MCP server states", "MCP 状態の取得に失敗しました", "MCP sunucu durumları alınamadı", "Không thể lấy trạng thái máy chủ MCP", "MCP 서버 상태를 가져오지 못했습니다", "Falha ao obter estados dos servidores MCP", "Не удалось получить состояние серверов MCP", "No se pudo obtener el estado de los servidores MCP", "MCP-Serverstatus konnte nicht abgerufen werden", "Impossible de récupérer l'état des serveurs MCP", "Gagal mengambil status server MCP", "ไม่สามารถดึงสถานะเซิร์ฟเวอร์ MCP ได้")))
+			writeRPCError(w, status, extractConnectErrorMessage(body, i18n.T20For(uiLang, "获取 MCP 状态失败", "取得 MCP 狀態失敗", "Failed to fetch MCP server states", "MCP 状態の取得に失敗しました", "MCP sunucu durumları alınamadı", "Không thể lấy trạng thái máy chủ MCP", "MCP 서버 상태를 가져오지 못했습니다", "Falha ao obter estados dos servidores MCP", "Не удалось получить состояние серверов MCP", "No se pudo obtener el estado de los servidores MCP", "MCP-Serverstatus konnte nicht abgerufen werden", "Impossible de récupérer l'état des serveurs MCP", "Gagal mengambil status server MCP", "ไม่สามารถดึงสถานะเซิร์ฟเวอร์ MCP ได้", "Impossibile recuperare lo stato dei server MCP", "Nie udało się pobrać statusu serwerów MCP", "فشل جلب حالات خوادم MCP", "Не вдалося отримати стан серверів MCP", "אחזור מצב שרתי MCP נכשל", "Gagal mendapatkan status pelayan MCP")))
 			return
 		}
 		var up struct {
@@ -127,7 +127,7 @@ func (p *Proxy) HandleMcpManage(w http.ResponseWriter, r *http.Request) {
 			IsLoading bool              `json:"isLoading"`
 		}
 		if err := json.Unmarshal(body, &up); err != nil {
-			writeRPCError(w, http.StatusBadGateway, i18n.T14For(uiLang, "解析 MCP 状态响应失败", "解析 MCP 狀態回應失敗", "Failed to parse MCP server states", "MCP 状態レスポンスの解析に失敗しました", "MCP sunucu durumları ayrıştırılamadı", "Không thể phân tích phản hồi trạng thái MCP", "MCP 서버 상태 응답을 구문 분석하지 못했습니다", "Falha ao analisar os estados dos servidores MCP", "Не удалось разобрать ответ о состоянии серверов MCP", "No se pudo analizar la respuesta de estado de los servidores MCP", "MCP-Serverstatus-Antwort konnte nicht verarbeitet werden", "Impossible d'analyser l'état des serveurs MCP", "Gagal mengurai status server MCP", "ไม่สามารถแยกวิเคราะห์สถานะเซิร์ฟเวอร์ MCP ได้"))
+			writeRPCError(w, http.StatusBadGateway, i18n.T20For(uiLang, "解析 MCP 状态响应失败", "解析 MCP 狀態回應失敗", "Failed to parse MCP server states", "MCP 状態レスポンスの解析に失敗しました", "MCP sunucu durumları ayrıştırılamadı", "Không thể phân tích phản hồi trạng thái MCP", "MCP 서버 상태 응답을 구문 분석하지 못했습니다", "Falha ao analisar os estados dos servidores MCP", "Не удалось разобрать ответ о состоянии серверов MCP", "No se pudo analizar la respuesta de estado de los servidores MCP", "MCP-Serverstatus-Antwort konnte nicht verarbeitet werden", "Impossible d'analyser l'état des serveurs MCP", "Gagal mengurai status server MCP", "ไม่สามารถแยกวิเคราะห์สถานะเซิร์ฟเวอร์ MCP ได้", "Impossibile analizzare lo stato dei server MCP", "Nie udało się przeanalizować statusu serwerów MCP", "فشل تحليل حالات خوادم MCP", "Не вдалося розібрати стан серверів MCP", "ניתוח מצב שרתי MCP נכשל", "Gagal menghuraikan status pelayan MCP"))
 			return
 		}
 		if up.States == nil {
@@ -192,11 +192,11 @@ func (p *Proxy) HandleMcpManage(w http.ResponseWriter, r *http.Request) {
 			Enabled    bool   `json:"enabled"`
 		}
 		if err := json.NewDecoder(io.LimitReader(r.Body, 64*1024)).Decode(&req); err != nil {
-			writeRPCError(w, http.StatusBadRequest, i18n.T14For(uiLang, "无效的请求体", "無效的請求內容", "Invalid request body", "リクエストボディが無効です", "Geçersiz istek gövdesi", "Nội dung yêu cầu không hợp lệ", "유효하지 않은 요청 본문입니다", "Corpo da solicitação inválido", "Некорректное тело запроса", "Cuerpo de la solicitud no válido", "Ungültiger Anfragetext", "Corps de requête invalide", "Isi permintaan tidak valid", "เนื้อหาคำขอไม่ถูกต้อง"))
+			writeRPCError(w, http.StatusBadRequest, i18n.T20For(uiLang, "无效的请求体", "無效的請求內容", "Invalid request body", "リクエストボディが無効です", "Geçersiz istek gövdesi", "Nội dung yêu cầu không hợp lệ", "유효하지 않은 요청 본문입니다", "Corpo da solicitação inválido", "Некорректное тело запроса", "Cuerpo de la solicitud no válido", "Ungültiger Anfragetext", "Corps de requête invalide", "Isi permintaan tidak valid", "เนื้อหาคำขอไม่ถูกต้อง", "Corpo della richiesta non valido", "Nieprawidłowa treść żądania", "نص الطلب غير صالح", "Неприпустиме тіло запиту", "גוף בקשה לא תקין", "Isi permintaan tidak sah"))
 			return
 		}
 		if strings.TrimSpace(req.ServerName) == "" {
-			writeRPCError(w, http.StatusBadRequest, i18n.T14For(uiLang, "缺少 serverName", "缺少 serverName", "Missing serverName", "serverName が指定されていません", "serverName eksik", "Thiếu serverName", "serverName이 누락되었습니다", "serverName ausente", "Отсутствует serverName", "Falta serverName", "serverName fehlt", "serverName manquant", "serverName tidak ada", "ขาด serverName"))
+			writeRPCError(w, http.StatusBadRequest, i18n.T20For(uiLang, "缺少 serverName", "缺少 serverName", "Missing serverName", "serverName が指定されていません", "serverName eksik", "Thiếu serverName", "serverName이 누락되었습니다", "serverName ausente", "Отсутствует serverName", "Falta serverName", "serverName fehlt", "serverName manquant", "serverName tidak ada", "ขาด serverName", "serverName mancante", "Brak parametru serverName", "اسم الخادم serverName مفقود", "Відсутній параметр serverName", "חסר פרמטר serverName", "serverName tiada"))
 			return
 		}
 		body, status, err := p.callUpstreamRPC(ctx, "ToggleMcpServer", map[string]interface{}{
@@ -208,9 +208,9 @@ func (p *Proxy) HandleMcpManage(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if status != http.StatusOK {
-			errMsg := extractConnectErrorMessage(body, i18n.T14For(uiLang, "切换 MCP 服务状态失败", "切換 MCP 服務狀態失敗", "Failed to toggle MCP server", "MCP サーバーの切り替えに失敗しました", "MCP sunucusu değiştirilemedi", "Không thể bật/tắt máy chủ MCP", "MCP 서버 전환에 실패했습니다", "Falha ao alternar servidor MCP", "Не удалось переключить состояние сервера MCP", "No se pudo cambiar el estado del servidor MCP", "MCP-Serverstatus konnte nicht umgeschaltet werden", "Impossible de changer l'état du serveur MCP", "Gagal mengubah status server MCP", "ไม่สามารถสลับสถานะเซิร์ฟเวอร์ MCP ได้"))
+			errMsg := extractConnectErrorMessage(body, i18n.T20For(uiLang, "切换 MCP 服务状态失败", "切換 MCP 服務狀態失敗", "Failed to toggle MCP server", "MCP サーバーの切り替えに失敗しました", "MCP sunucusu değiştirilemedi", "Không thể bật/tắt máy chủ MCP", "MCP 서버 전환에 실패했습니다", "Falha ao alternar servidor MCP", "Не удалось переключить состояние сервера MCP", "No se pudo cambiar el estado del servidor MCP", "MCP-Serverstatus konnte nicht umgeschaltet werden", "Impossible de changer l'état du serveur MCP", "Gagal mengubah status server MCP", "ไม่สามารถสลับสถานะเซิร์ฟเวอร์ MCP ได้", "Impossibile cambiare lo stato del server MCP", "Nie udało się przełączyć stanu serwera MCP", "فشل تبديل حالة خادم MCP", "Не вдалося перемкнути сервер MCP", "שינוי מצב שרת MCP נכשל", "Gagal menogol pelayan MCP"))
 			if strings.Contains(strings.ToLower(errMsg), "not found in config") {
-				errMsg = i18n.T14For(
+				errMsg = i18n.T20For(
 					uiLang,
 					"该 MCP 由插件托管，请前往「插件」标签页管理对应插件",
 					"此 MCP 由外掛託管，請前往「外掛」分頁管理對應外掛",
@@ -226,6 +226,9 @@ func (p *Proxy) HandleMcpManage(w http.ResponseWriter, r *http.Request) {
 					"Ce serveur MCP est géré par un plugin. Gérez-le dans l'onglet Plugins.",
 					"Server MCP ini dikelola oleh plugin. Kelola di tab Plugin.",
 					"เซิร์ฟเวอร์ MCP นี้จัดการโดยปลั๊กอิน กรุณาจัดการที่แท็บปลั๊กอิน",
+					"Questo server MCP è gestito da un plugin. Gestiscilo nella scheda Plugins.",
+					"Ten serwer MCP jest zarządzany przez wtyczkę. Zarządzaj nim w zakładce Plugins.",
+					"يُدار خادم MCP هذا بواسطة إضافة. أدره من تبويب Plugins.", "Цим сервером MCP керує плагін. Керуйте ним на вкладці Plugins.", "שרת MCP זה מנוהל על ידי תוסף. נהל אותו בלשונית Plugins.", "Pelayan MCP ini diuruskan oleh pemalam. Uruskannya dalam tab Plugins.",
 				)
 			}
 			writeRPCError(w, status, errMsg)
@@ -243,7 +246,7 @@ func (p *Proxy) HandleMcpManage(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if status != http.StatusOK {
-			writeRPCError(w, status, extractConnectErrorMessage(body, i18n.T14For(uiLang, "刷新 MCP 服务失败", "重新整理 MCP 服務失敗", "Failed to refresh MCP servers", "MCP サーバーの更新に失敗しました", "MCP sunucuları yenilenemedi", "Làm mới máy chủ MCP thất bại", "MCP 서버 새로고침에 실패했습니다", "Falha ao atualizar servidores MCP", "Не удалось обновить серверы MCP", "No se pudieron actualizar los servidores MCP", "MCP-Server konnten nicht aktualisiert werden", "Impossible d'actualiser les serveurs MCP", "Gagal menyegarkan server MCP", "ไม่สามารถรีเฟรชเซิร์ฟเวอร์ MCP ได้")))
+			writeRPCError(w, status, extractConnectErrorMessage(body, i18n.T20For(uiLang, "刷新 MCP 服务失败", "重新整理 MCP 服務失敗", "Failed to refresh MCP servers", "MCP サーバーの更新に失敗しました", "MCP sunucuları yenilenemedi", "Làm mới máy chủ MCP thất bại", "MCP 서버 새로고침에 실패했습니다", "Falha ao atualizar servidores MCP", "Не удалось обновить серверы MCP", "No se pudieron actualizar los servidores MCP", "MCP-Server konnten nicht aktualisiert werden", "Impossible d'actualiser les serveurs MCP", "Gagal menyegarkan server MCP", "ไม่สามารถรีเฟรชเซิร์ฟเวอร์ MCP ได้", "Impossibile aggiornare i server MCP", "Nie udało się odświeżyć serwerów MCP", "فشل تحديث خوادم MCP", "Не вдалося оновити сервери MCP", "רענון שרתי MCP נכשל", "Gagal memuat semula pelayan MCP")))
 			return
 		}
 		writeJSONStatus(w, http.StatusOK, map[string]interface{}{"ok": true})
@@ -263,7 +266,7 @@ type mcpAppStepContext struct {
 	UpdatedAt      time.Time
 }
 
-const maxMcpAppStepCacheEntries = 256
+const maxMcpAppStepCacheEntries = 2048
 
 var (
 	mcpAppStepCacheMu sync.RWMutex
@@ -362,13 +365,19 @@ func lookupMcpAppStepContext(cascadeID, serverName, cleanURI string, stepIdx int
 
 	if cid != "" && hasStep && stepIdx >= 0 {
 		if v, ok := mcpAppStepCache["step:"+cid+":"+strconv.Itoa(stepIdx)]; ok {
-			return v, true
+			if v.ResourceURI == "" || strings.EqualFold(strings.TrimSpace(v.ResourceURI), uriKey) {
+				return v, true
+			}
 		}
+		// Never fall back across steps or conversations when cascade + step were explicitly requested.
+		return mcpAppStepContext{}, false
 	}
 	if cid != "" {
 		if v, ok := mcpAppStepCache["uri:"+cid+"|"+uriKey]; ok {
 			return v, true
 		}
+		// Never fall back to global latest entries when cascadeID is specified.
+		return mcpAppStepContext{}, false
 	}
 	if srv != "" {
 		if v, ok := mcpAppStepCache["latest:"+srv+"|"+uriKey]; ok {
@@ -381,39 +390,126 @@ func lookupMcpAppStepContext(cascadeID, serverName, cleanURI string, stepIdx int
 	return mcpAppStepContext{}, false
 }
 
+// rehydrateMcpAppStepContext refills mcpAppStepCache for cascadeID on cache miss
+// (e.g. after gateway restart or LRU eviction). It first scans the in-memory trajectory
+// cache without issuing an upstream RPC (avoiding ParseTrajectoryDetailsCached's fast
+// path skipping cacheMcpAppStepContexts), then falls back to a bounded upstream fetch
+// when the trajectory is absent, stale, or missing the requested step index.
+func (p *Proxy) rehydrateMcpAppStepContext(ctx context.Context, cascadeID, serverName, cleanURI string, stepIdx int, hasStep bool) (mcpAppStepContext, bool) {
+	cid := strings.TrimSpace(cascadeID)
+	if cid == "" {
+		return mcpAppStepContext{}, false
+	}
+
+	var cachedSteps []TrajectoryStep
+	var hasCachedEntry bool
+	var cachedFetchedAt time.Time
+	defaultTrajCache.trajCacheMu.RLock()
+	if entry, ok := defaultTrajCache.trajCache[cid]; ok && entry != nil && entry.data != nil {
+		hasCachedEntry = true
+		cachedSteps = entry.data.Trajectory.Steps
+		cachedFetchedAt = entry.fetchedAt
+	}
+	defaultTrajCache.trajCacheMu.RUnlock()
+
+	if len(cachedSteps) > 0 {
+		cacheMcpAppStepContexts(cid, cachedSteps)
+		if v, ok := lookupMcpAppStepContext(cid, serverName, cleanURI, stepIdx, hasStep); ok {
+			return v, true
+		}
+	}
+
+	needUpstream := !hasCachedEntry || (hasStep && stepIdx >= len(cachedSteps)) || time.Since(cachedFetchedAt) > 5*time.Second
+	if !needUpstream {
+		return mcpAppStepContext{}, false
+	}
+
+	port, token := p.ActiveUpstream()
+	if port == 0 {
+		return mcpAppStepContext{}, false
+	}
+	rehydrateCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+
+	maxAge := 60 * time.Second
+	if hasCachedEntry {
+		maxAge = 0
+	}
+	rawResp, err := p.fetchUpstreamTrajectoryWithMaxAgeContext(rehydrateCtx, cid, port, token, maxAge)
+	if err != nil || rawResp == nil {
+		return mcpAppStepContext{}, false
+	}
+	cacheMcpAppStepContexts(cid, rawResp.Trajectory.Steps)
+	return lookupMcpAppStepContext(cid, serverName, cleanURI, stepIdx, hasStep)
+}
+
+// appendMcpAppScopeFragment appends Multigravity's synthetic cascade+step scope marker
+// to a ui:// embed URI's fragment (preserving any pre-existing fragment via ~mgy=).
+func appendMcpAppScopeFragment(rawURI, cascadeID string, stepIdx int) string {
+	cid := strings.TrimSpace(cascadeID)
+	if cid == "" || stepIdx < 0 {
+		return rawURI
+	}
+	marker := "mgy=" + url.PathEscape(cid) + ":" + strconv.Itoa(stepIdx)
+	if hashIdx := strings.IndexByte(rawURI, '#'); hashIdx >= 0 {
+		frag := rawURI[hashIdx+1:]
+		if strings.HasPrefix(frag, "mgy=") || strings.Contains(frag, "~mgy=") {
+			return rawURI
+		}
+		if frag == "" {
+			return rawURI + marker
+		}
+		return rawURI + "~" + marker
+	}
+	return rawURI + "#" + marker
+}
+
 // splitMcpAppURI separates an explicit serverName/server query parameter, the URI host
 // fallback, optional synthetic mgyStep index, and the clean upstream ui:// resource URI
-// (with Multigravity's synthetic routing query parameters stripped so upstream MCP servers
+// (with Multigravity's synthetic routing query/fragment parameters stripped so upstream MCP servers
 // receive the exact registered resource URI).
 func splitMcpAppURI(rawURI string) (explicitServer, hostServer, cleanURI string, stepIdx int, hasStep bool) {
+	explicitServer, hostServer, cleanURI, _, stepIdx, hasStep = splitMcpAppURIWithCascade(rawURI)
+	return explicitServer, hostServer, cleanURI, stepIdx, hasStep
+}
+
+func splitMcpAppURIWithCascade(rawURI string) (explicitServer, hostServer, cleanURI, uriCascadeID string, stepIdx int, hasStep bool) {
 	cleanURI = strings.TrimSpace(rawURI)
 	if !strings.HasPrefix(strings.ToLower(cleanURI), "ui://") {
-		return "", "", cleanURI, 0, false
+		return "", "", cleanURI, "", 0, false
 	}
 	u, err := url.Parse(cleanURI)
 	if err != nil {
-		return "", "", cleanURI, 0, false
+		return "", "", cleanURI, "", 0, false
 	}
 	hostServer = strings.TrimSpace(u.Host)
 	q := u.Query()
-	queryModified := false
+	uriModified := false
 	if sn := strings.TrimSpace(q.Get("serverName")); sn != "" {
 		explicitServer = sn
 		q.Del("serverName")
-		queryModified = true
+		uriModified = true
 	} else if q.Has("serverName") {
 		q.Del("serverName")
-		queryModified = true
+		uriModified = true
 	}
 	if sn := strings.TrimSpace(q.Get("server")); sn != "" {
 		if explicitServer == "" {
 			explicitServer = sn
 		}
 		q.Del("server")
-		queryModified = true
+		uriModified = true
 	} else if q.Has("server") {
 		q.Del("server")
-		queryModified = true
+		uriModified = true
+	}
+	if cidRaw := strings.TrimSpace(q.Get("mgyCascade")); cidRaw != "" {
+		uriCascadeID = cidRaw
+		q.Del("mgyCascade")
+		uriModified = true
+	} else if q.Has("mgyCascade") {
+		q.Del("mgyCascade")
+		uriModified = true
 	}
 	if stepRaw := strings.TrimSpace(q.Get("mgyStep")); stepRaw != "" {
 		if n, convErr := strconv.Atoi(stepRaw); convErr == nil && n >= 0 {
@@ -421,17 +517,47 @@ func splitMcpAppURI(rawURI string) (explicitServer, hostServer, cleanURI string,
 			hasStep = true
 		}
 		q.Del("mgyStep")
-		queryModified = true
+		uriModified = true
 	} else if q.Has("mgyStep") {
 		q.Del("mgyStep")
-		queryModified = true
+		uriModified = true
 	}
-	if queryModified {
+	// Parse and strip synthetic #mgy=<cascadeID>:<stepIdx> or trailing ~mgy=<cascadeID>:<stepIdx> fragment.
+	parseScopePayload := func(payload string) {
+		if colon := strings.LastIndex(payload, ":"); colon > 0 {
+			cidPart := strings.TrimSpace(payload[:colon])
+			stepPart := strings.TrimSpace(payload[colon+1:])
+			if unescaped, uErr := url.PathUnescape(cidPart); uErr == nil {
+				cidPart = strings.TrimSpace(unescaped)
+			}
+			if cidPart != "" && uriCascadeID == "" {
+				uriCascadeID = cidPart
+			}
+			if !hasStep {
+				if n, convErr := strconv.Atoi(stepPart); convErr == nil && n >= 0 {
+					stepIdx = n
+					hasStep = true
+				}
+			}
+		}
+	}
+	if frag := strings.TrimSpace(u.Fragment); frag != "" {
+		if strings.HasPrefix(frag, "mgy=") {
+			parseScopePayload(strings.TrimPrefix(frag, "mgy="))
+			u.Fragment = ""
+			uriModified = true
+		} else if markerIdx := strings.LastIndex(frag, "~mgy="); markerIdx >= 0 {
+			parseScopePayload(frag[markerIdx+len("~mgy="):])
+			u.Fragment = frag[:markerIdx]
+			uriModified = true
+		}
+	}
+	if uriModified {
 		u.RawQuery = q.Encode()
 		u.ForceQuery = false
 		cleanURI = u.String()
 	}
-	return explicitServer, hostServer, cleanURI, stepIdx, hasStep
+	return explicitServer, hostServer, cleanURI, uriCascadeID, stepIdx, hasStep
 }
 
 // parseMcpAppURI extracts an optional serverName and cleaned ui:// URI.
@@ -1473,12 +1599,12 @@ func (p *Proxy) HandleAutomationCreateDelete(w http.ResponseWriter, r *http.Requ
 			ReuseConversation *bool  `json:"reuseConversation"`
 		}
 		if err := json.NewDecoder(io.LimitReader(r.Body, 256*1024)).Decode(&req); err != nil {
-			writeRPCError(w, http.StatusBadRequest, i18n.T14For(uiLang, "无效的请求体", "無效的請求內容", "Invalid request body", "リクエストボディが無効です", "Geçersiz istek gövdesi", "Nội dung yêu cầu không hợp lệ", "유효하지 않은 요청 본문입니다", "Corpo da solicitação inválido", "Некорректное тело запроса", "Cuerpo de la solicitud no válido", "Ungültiger Anfragetext", "Corps de requête invalide", "Isi permintaan tidak valid", "เนื้อหาคำขอไม่ถูกต้อง"))
+			writeRPCError(w, http.StatusBadRequest, i18n.T20For(uiLang, "无效的请求体", "無效的請求內容", "Invalid request body", "リクエストボディが無効です", "Geçersiz istek gövdesi", "Nội dung yêu cầu không hợp lệ", "유효하지 않은 요청 본문입니다", "Corpo da solicitação inválido", "Некорректное тело запроса", "Cuerpo de la solicitud no válido", "Ungültiger Anfragetext", "Corps de requête invalide", "Isi permintaan tidak valid", "เนื้อหาคำขอไม่ถูกต้อง", "Corpo della richiesta non valido", "Nieprawidłowa treść żądania", "نص الطلب غير صالح", "Неприпустиме тіло запиту", "גוף בקשה לא תקין", "Isi permintaan tidak sah"))
 			return
 		}
 		cronExpr := strings.TrimSpace(firstNonEmpty(req.Cron, req.Schedule))
 		if cronExpr == "" || strings.TrimSpace(req.Prompt) == "" {
-			writeRPCError(w, http.StatusBadRequest, i18n.T14For(
+			writeRPCError(w, http.StatusBadRequest, i18n.T20For(
 				uiLang,
 				"请填写 Cron 表达式和执行提示词",
 				"請填寫 Cron 運算式與執行提示詞",
@@ -1494,6 +1620,9 @@ func (p *Proxy) HandleAutomationCreateDelete(w http.ResponseWriter, r *http.Requ
 				"Une expression Cron et un prompt sont requis",
 				"Ekspresi Cron dan prompt wajib diisi",
 				"จำเป็นต้องกรอกนิพจน์ Cron และพรอมต์คำสั่ง",
+				"L'espressione Cron e il prompt sono obbligatori",
+				"Wyrażenie Cron oraz prompt są wymagane",
+				"تعبير Cron والموجّه مطلوبان", "Потрібні вираз Cron та промпт", "נדרשים ביטוי Cron ופרומפט", "Ungkapan Cron dan prom diperlukan",
 			))
 			return
 		}
@@ -1586,16 +1715,16 @@ func (p *Proxy) HandleAutomationCreateDelete(w http.ResponseWriter, r *http.Requ
 			Name      string `json:"name"`
 		}
 		if err := json.NewDecoder(io.LimitReader(r.Body, 64*1024)).Decode(&req); err != nil {
-			writeRPCError(w, http.StatusBadRequest, i18n.T14For(uiLang, "无效的请求体", "無效的請求內容", "Invalid request body", "リクエストボディが無効です", "Geçersiz istek gövdesi", "Nội dung yêu cầu không hợp lệ", "유효하지 않은 요청 본문입니다", "Corpo da solicitação inválido", "Некорректное тело запроса", "Cuerpo de la solicitud no válido", "Ungültiger Anfragetext", "Corps de requête invalide", "Isi permintaan tidak valid", "เนื้อหาคำขอไม่ถูกต้อง"))
+			writeRPCError(w, http.StatusBadRequest, i18n.T20For(uiLang, "无效的请求体", "無效的請求內容", "Invalid request body", "リクエストボディが無効です", "Geçersiz istek gövdesi", "Nội dung yêu cầu không hợp lệ", "유효하지 않은 요청 본문입니다", "Corpo da solicitação inválido", "Некорректное тело запроса", "Cuerpo de la solicitud no válido", "Ungültiger Anfragetext", "Corps de requête invalide", "Isi permintaan tidak valid", "เนื้อหาคำขอไม่ถูกต้อง", "Corpo della richiesta non valido", "Nieprawidłowa treść żądania", "نص الطلب غير صالح", "Неприпустиме тіло запиту", "גוף בקשה לא תקין", "Isi permintaan tidak sah"))
 			return
 		}
 		reqID := strings.TrimSpace(firstNonEmpty(req.SidecarID, req.Name))
 		if reqID == "" {
-			writeRPCError(w, http.StatusBadRequest, i18n.T14For(uiLang, "缺少 sidecarId", "缺少 sidecarId", "Missing sidecarId", "sidecarId が指定されていません", "sidecarId eksik", "Thiếu sidecarId", "sidecarId가 누락되었습니다", "sidecarId ausente", "Отсутствует sidecarId", "Falta sidecarId", "sidecarId fehlt", "sidecarId manquant", "sidecarId tidak ada", "ขาด sidecarId"))
+			writeRPCError(w, http.StatusBadRequest, i18n.T20For(uiLang, "缺少 sidecarId", "缺少 sidecarId", "Missing sidecarId", "sidecarId が指定されていません", "sidecarId eksik", "Thiếu sidecarId", "sidecarId가 누락되었습니다", "sidecarId ausente", "Отсутствует sidecarId", "Falta sidecarId", "sidecarId fehlt", "sidecarId manquant", "sidecarId tidak ada", "ขาด sidecarId", "sidecarId mancante", "Brak parametru sidecarId", "معرّف sidecarId مفقود", "Відсутній параметр sidecarId", "חסר פרמטר sidecarId", "sidecarId tiada"))
 			return
 		}
 		if !isSafeSidecarID(reqID) {
-			writeRPCError(w, http.StatusBadRequest, i18n.T14For(uiLang, "非法的 sidecarId", "無效的 sidecarId", "Invalid sidecarId", "不正な sidecarId です", "Geçersiz sidecarId", "sidecarId không hợp lệ", "유효하지 않은 sidecarId입니다", "sidecarId inválido", "Недопустимый sidecarId", "sidecarId no válido", "Ungültige sidecarId", "sidecarId invalide", "sidecarId tidak valid", "sidecarId ไม่ถูกต้อง"))
+			writeRPCError(w, http.StatusBadRequest, i18n.T20For(uiLang, "非法的 sidecarId", "無效的 sidecarId", "Invalid sidecarId", "不正な sidecarId です", "Geçersiz sidecarId", "sidecarId không hợp lệ", "유효하지 않은 sidecarId입니다", "sidecarId inválido", "Недопустимый sidecarId", "sidecarId no válido", "Ungültige sidecarId", "sidecarId invalide", "sidecarId tidak valid", "sidecarId ไม่ถูกต้อง", "sidecarId non valido", "Nieprawidłowy sidecarId", "قيمة sidecarId غير صالحة", "Неприпустимий sidecarId", "ערך sidecarId לא תקין", "sidecarId tidak sah"))
 			return
 		}
 
@@ -1656,7 +1785,7 @@ func (p *Proxy) HandleGitExtra(w http.ResponseWriter, r *http.Request) {
 		Path      string   `json:"path"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 256*1024)).Decode(&req); err != nil {
-		writeRPCError(w, http.StatusBadRequest, i18n.T14For(uiLang, "无效的请求体", "無效的請求內容", "Invalid request body", "リクエストボディが無効です", "Geçersiz istek gövdesi", "Nội dung yêu cầu không hợp lệ", "유효하지 않은 요청 본문입니다", "Corpo da solicitação inválido", "Некорректное тело запроса", "Cuerpo de la solicitud no válido", "Ungültiger Anfragetext", "Corps de requête invalide", "Isi permintaan tidak valid", "เนื้อหาคำขอไม่ถูกต้อง"))
+		writeRPCError(w, http.StatusBadRequest, i18n.T20For(uiLang, "无效的请求体", "無效的請求內容", "Invalid request body", "リクエストボディが無効です", "Geçersiz istek gövdesi", "Nội dung yêu cầu không hợp lệ", "유효하지 않은 요청 본문입니다", "Corpo da solicitação inválido", "Некорректное тело запроса", "Cuerpo de la solicitud no válido", "Ungültiger Anfragetext", "Corps de requête invalide", "Isi permintaan tidak valid", "เนื้อหาคำขอไม่ถูกต้อง", "Corpo della richiesta non valido", "Nieprawidłowa treść żądania", "نص الطلب غير صالح", "Неприпустиме тіло запиту", "גוף בקשה לא תקין", "Isi permintaan tidak sah"))
 		return
 	}
 
@@ -1670,7 +1799,7 @@ func (p *Proxy) HandleGitExtra(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if repoRoot == "" {
-		writeRPCError(w, http.StatusBadRequest, i18n.T14For(uiLang, "无法解析当前会话的 Git 仓库路径", "無法解析目前對話的 Git 存放庫路徑", "Unable to resolve Git repository path for this conversation", "この会話の Git リポジトリパスを解決できません", "Bu sohbet için Git deposu yolu çözümlenemedi", "Không thể xác định đường dẫn kho Git của cuộc trò chuyện này", "이 대화의 Git 저장소 경로를 확인할 수 없습니다", "Não foi possível resolver o caminho do repositório Git desta conversa", "Не удалось определить путь к Git-репозиторию для этого чата", "No se pudo resolver la ruta del repositorio Git para esta conversación", "Der Git-Repository-Pfad für diese Unterhaltung konnte nicht ermittelt werden", "Impossible de déterminer le chemin du dépôt Git pour cette conversation", "Tidak dapat menentukan jalur repositori Git untuk percakapan ini", "ไม่สามารถระบุเส้นทางที่เก็บ Git สำหรับการสนทนานี้ได้"))
+		writeRPCError(w, http.StatusBadRequest, i18n.T20For(uiLang, "无法解析当前会话的 Git 仓库路径", "無法解析目前對話的 Git 存放庫路徑", "Unable to resolve Git repository path for this conversation", "この会話の Git リポジトリパスを解決できません", "Bu sohbet için Git deposu yolu çözümlenemedi", "Không thể xác định đường dẫn kho Git của cuộc trò chuyện này", "이 대화의 Git 저장소 경로를 확인할 수 없습니다", "Não foi possível resolver o caminho do repositório Git desta conversa", "Не удалось определить путь к Git-репозиторию для этого чата", "No se pudo resolver la ruta del repositorio Git para esta conversación", "Der Git-Repository-Pfad für diese Unterhaltung konnte nicht ermittelt werden", "Impossible de déterminer le chemin du dépôt Git pour cette conversation", "Tidak dapat menentukan jalur repositori Git untuk percakapan ini", "ไม่สามารถระบุเส้นทางที่เก็บ Git สำหรับการสนทนานี้ได้", "Impossibile risolvere il percorso del repository Git per questa conversazione", "Nie można ustalić ścieżki repozytorium Git dla tej rozmowy", "تعذّر تحديد مسار مستودع Git لهذه المحادثة", "Не вдалося визначити шлях до репозиторію Git для цієї розмови", "לא ניתן לאתר את נתיב מאגר ה-Git עבור שיחה זו", "Tidak dapat menentukan laluan repositori Git untuk perbualan ini"))
 		return
 	}
 	validRepoRoot, wsErr := validateWorkspaceDir(repoRoot, true)
@@ -1695,7 +1824,7 @@ func (p *Proxy) HandleGitExtra(w http.ResponseWriter, r *http.Request) {
 	case "/gateway/git/checkout":
 		branch := strings.TrimSpace(req.Branch)
 		if branch == "" || !validBranchNameRe.MatchString(branch) || strings.HasPrefix(branch, "-") {
-			writeRPCError(w, http.StatusBadRequest, i18n.T14For(uiLang, "分支名不合法", "分支名稱無效", "Invalid branch name", "ブランチ名が無効です", "Geçersiz branch adı", "Tên nhánh không hợp lệ", "유효하지 않은 브랜치 이름입니다", "Nome de branch inválido", "Некорректное имя ветки", "Nombre de rama no válido", "Ungültiger Branch-Name", "Nom de branche invalide", "Nama branch tidak valid", "ชื่อ Branch ไม่ถูกต้อง"))
+			writeRPCError(w, http.StatusBadRequest, i18n.T20For(uiLang, "分支名不合法", "分支名稱無效", "Invalid branch name", "ブランチ名が無効です", "Geçersiz branch adı", "Tên nhánh không hợp lệ", "유효하지 않은 브랜치 이름입니다", "Nome de branch inválido", "Некорректное имя ветки", "Nombre de rama no válido", "Ungültiger Branch-Name", "Nom de branche invalide", "Nama branch tidak valid", "ชื่อ Branch ไม่ถูกต้อง", "Nome Branch non valido", "Nieprawidłowa nazwa Branch", "اسم Branch غير صالح", "Неприпустима назва гілки", "שם ענף לא תקין", "Nama cabang tidak sah"))
 			return
 		}
 		var args []string
@@ -1725,7 +1854,7 @@ func (p *Proxy) HandleGitExtra(w http.ResponseWriter, r *http.Request) {
 			targets = append(targets, req.Path)
 		}
 		if len(targets) == 0 {
-			writeRPCError(w, http.StatusBadRequest, i18n.T14For(uiLang, "请指定要丢弃改动的文件路径", "請指定要捨棄變更的檔案路徑", "Please specify file path(s) to discard", "変更を破棄するファイルパスを指定してください", "Lütfen geri alınacak dosya yollarını belirtin", "Vui lòng chỉ định đường dẫn tệp cần hủy thay đổi", "변경 사항을 취소할 파일 경로를 지정하세요", "Informe o(s) caminho(s) de arquivo para descartar", "Укажите путь(и) файлов для отмены изменений", "Especifica la(s) ruta(s) de archivo para descartar cambios", "Bitte gib die Dateipfade an, deren Änderungen verworfen werden sollen", "Veuillez spécifier le ou les chemins de fichiers à annuler", "Harap tentukan jalur file yang perubahannya ingin dibatalkan", "กรุณาระบุเส้นทางไฟล์ที่ต้องการยกเลิกการเปลี่ยนแปลง"))
+			writeRPCError(w, http.StatusBadRequest, i18n.T20For(uiLang, "请指定要丢弃改动的文件路径", "請指定要捨棄變更的檔案路徑", "Please specify file path(s) to discard", "変更を破棄するファイルパスを指定してください", "Lütfen geri alınacak dosya yollarını belirtin", "Vui lòng chỉ định đường dẫn tệp cần hủy thay đổi", "변경 사항을 취소할 파일 경로를 지정하세요", "Informe o(s) caminho(s) de arquivo para descartar", "Укажите путь(и) файлов для отмены изменений", "Especifica la(s) ruta(s) de archivo para descartar cambios", "Bitte gib die Dateipfade an, deren Änderungen verworfen werden sollen", "Veuillez spécifier le ou les chemins de fichiers à annuler", "Harap tentukan jalur file yang perubahannya ingin dibatalkan", "กรุณาระบุเส้นทางไฟล์ที่ต้องการยกเลิกการเปลี่ยนแปลง", "Specifica i percorsi dei file da scartare", "Podaj ścieżki plików, których zmiany chcesz odrzucić", "يرجى تحديد مسار الملف أو الملفات المطلوب تجاهلها", "Вкажіть шлях(и) до файлів для скасування змін", "יש לציין נתיבי קבצים לביטול שינויים", "Sila nyatakan laluan fail untuk dibuang perubahan"))
 			return
 		}
 		// Best-effort upstream DiscardFileChanges alongside safe local git restore/clean.
@@ -1789,7 +1918,10 @@ func resolveRepoSubpath(repoRoot, rel string) string {
 	if err != nil {
 		return ""
 	}
-	realRoot := evalSymlinksExistingPrefix(cleanRoot)
+	realRoot, ok := evalSymlinksExistingPrefixChecked(cleanRoot)
+	if !ok {
+		return ""
+	}
 	cand := rel
 	if !filepath.IsAbs(cand) {
 		cand = filepath.Join(realRoot, filepath.FromSlash(cand))
@@ -1802,14 +1934,14 @@ func resolveRepoSubpath(repoRoot, rel string) string {
 	if err != nil || r == "." || r == ".." || strings.HasPrefix(r, ".."+string(filepath.Separator)) {
 		return ""
 	}
-	// Ensure no parent component escapes realRoot via symbolic links.
-	parentReal := evalSymlinksExistingPrefix(filepath.Dir(abs))
-	if parentReal != realRoot && !strings.HasPrefix(parentReal, realRoot+string(filepath.Separator)) {
+	// Ensure no parent component escapes realRoot via symbolic links (including dangling symlinks).
+	parentReal, parentOK := evalSymlinksExistingPrefixChecked(filepath.Dir(abs))
+	if !parentOK || (parentReal != realRoot && !strings.HasPrefix(parentReal, realRoot+string(filepath.Separator))) {
 		return ""
 	}
 	if fi, lerr := os.Lstat(abs); lerr == nil && fi.Mode()&os.ModeSymlink == 0 {
-		targetReal := evalSymlinksExistingPrefix(abs)
-		if targetReal != realRoot && !strings.HasPrefix(targetReal, realRoot+string(filepath.Separator)) {
+		targetReal, targetOK := evalSymlinksExistingPrefixChecked(abs)
+		if !targetOK || (targetReal != realRoot && !strings.HasPrefix(targetReal, realRoot+string(filepath.Separator))) {
 			return ""
 		}
 	}

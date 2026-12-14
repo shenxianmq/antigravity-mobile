@@ -244,7 +244,7 @@ public struct AnsweredQuestionCardView: View {
         if card.items.count == 1 {
             return String(localized: "1 个问题")
         }
-        return String(localized: "\(card.items.count) 个问题")
+        return String(localized: "\(card.items.count) 个问题", locale: AppUILanguage.westernDigitLocale)
     }
 
     public var body: some View {
@@ -415,13 +415,13 @@ public struct StepPlanCardView: View {
     private var chipLabel: String {
         var parts: [String] = []
         if plan.totalCount > 0 {
-            parts.append(String(localized: "\(plan.doneCount)/\(plan.totalCount) 步"))
+            parts.append(String(localized: "\(plan.doneCount)/\(plan.totalCount) 步", locale: AppUILanguage.westernDigitLocale))
         }
         if plan.failedCount > 0 {
-            parts.append(String(localized: "\(plan.failedCount) 失败"))
+            parts.append(String(localized: "\(plan.failedCount) 失败", locale: AppUILanguage.westernDigitLocale))
         }
         if plan.skippedCount > 0 {
-            parts.append(String(localized: "\(plan.skippedCount) 跳过"))
+            parts.append(String(localized: "\(plan.skippedCount) 跳过", locale: AppUILanguage.westernDigitLocale))
         }
         return parts.joined(separator: " · ")
     }
@@ -474,10 +474,8 @@ public struct StepPlanCardView: View {
                     Text(chipLabel)
                         .font(.system(size: 12.5, weight: .medium).monospacedDigit())
                         .foregroundColor(expanded ? .primary : .secondary)
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 9.5, weight: .semibold))
+                    AccordionChevronImage(isExpanded: expanded, size: 9.5, weight: .semibold)
                         .foregroundColor(.secondary.opacity(0.7))
-                        .rotationEffect(.degrees(expanded ? 90 : 0))
                 }
                 .padding(.horizontal, 10)
                 .padding(.vertical, 5.5)
@@ -652,10 +650,8 @@ public struct CollapsibleThinkingBlockView: View {
 
                     Spacer(minLength: 4)
 
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 9.5, weight: .semibold))
+                    AccordionChevronImage(isExpanded: isExpanded, size: 9.5, weight: .semibold)
                         .foregroundColor(.indigo.opacity(0.7))
-                        .rotationEffect(.degrees(isExpanded ? 90 : 0))
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
@@ -726,8 +722,16 @@ public enum ElapsedTimerFormatter {
             if h > 0 { return "\(h)時間\(m)分\(s)秒" }
             if m > 0 { return "\(m)分\(s)秒" }
             return "\(s)秒"
-        case .en, .ptBR, .es, .de, .fr:
+        case .en, .ptBR, .es, .de, .fr, .it, .pl, .ar, .he:
             if h > 0 { return "\(h)h \(m)m \(s)s" }
+            if m > 0 { return "\(m)m \(s)s" }
+            return "\(s)s"
+        case .uk:
+            if h > 0 { return "\(h)год \(m)хв \(s)с" }
+            if m > 0 { return "\(m)хв \(s)с" }
+            return "\(s)с"
+        case .ms:
+            if h > 0 { return "\(h)j \(m)m \(s)s" }
             if m > 0 { return "\(m)m \(s)s" }
             return "\(s)s"
         case .id:
@@ -902,10 +906,8 @@ public struct ActiveFocusToolRowView: View {
             }
 
             if hasDetails {
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 10, weight: .medium))
+                AccordionChevronImage(isExpanded: isExpanded, size: 10, weight: .medium)
                     .foregroundColor(.secondary.opacity(0.65))
-                    .rotationEffect(.degrees(isExpanded ? 90 : 0))
                     .animation(.snappy(duration: 0.22, extraBounce: 0), value: isExpanded)
             }
 

@@ -26,6 +26,7 @@
   let activeBtwQuote = "";
   const branchStateByCascade = new Map();
   const sharedExpandedByCascade = new Map();
+  const promotingSideIds = new Set();
   let branchDecorRev = 0;
   let mediaPreviewOpenSeq = 0;
 
@@ -44,6 +45,7 @@
     prInFlight.clear();
     branchStateByCascade.clear();
     sharedExpandedByCascade.clear();
+    promotingSideIds.clear();
     branchDecorRev++;
   }
 
@@ -111,6 +113,8 @@
       kind === "alerts" ||
       kind === "aiAssist" ||
       kind === "aiAssistEngine" ||
+      kind === "smartTranslate" ||
+      kind === "smartTranslateEngine" ||
       kind === "hooks" ||
       kind === "permissions" ||
       kind === "hostUpdates"
@@ -127,6 +131,7 @@
     const subFilesStorage = document.getElementById("settings-sub-files-storage");
     const subAlerts = document.getElementById("settings-sub-alerts");
     const subAiAssist = document.getElementById("settings-sub-ai-assist");
+    const subSmartTranslate = document.getElementById("settings-sub-smart-translate");
     const subAiAssistEngine = document.getElementById("settings-sub-ai-assist-engine");
     const subHooks = document.getElementById("settings-sub-hooks");
     const subPermissions = document.getElementById("settings-sub-permissions");
@@ -139,7 +144,9 @@
     if (prevSubpage === "hostUpdates" && activeSettingsSubpage !== "hostUpdates") {
       window.Phase4?.unmountHostUpdatesSubpage?.();
     }
-    if (prevSubpage === "aiAssistEngine" && activeSettingsSubpage !== "aiAssistEngine") {
+    const wasEngineSubpage = prevSubpage === "aiAssistEngine" || prevSubpage === "smartTranslateEngine";
+    const isEngineSubpage = activeSettingsSubpage === "aiAssistEngine" || activeSettingsSubpage === "smartTranslateEngine";
+    if (wasEngineSubpage && (!isEngineSubpage || prevSubpage !== activeSettingsSubpage)) {
       window.AIAssist?.unmountEngineSubpage?.();
     }
 
@@ -167,6 +174,7 @@
     subFilesStorage?.classList.add("hidden");
     subAlerts?.classList.add("hidden");
     subAiAssist?.classList.add("hidden");
+    subSmartTranslate?.classList.add("hidden");
     subAiAssistEngine?.classList.add("hidden");
     subHooks?.classList.add("hidden");
     subPermissions?.classList.add("hidden");
@@ -184,7 +192,7 @@
     if (subBackLabel) {
       const backKey = (activeSettingsSubpage === "aiAssistEngine" || activeSettingsSubpage === "hooks")
         ? "智能辅助"
-        : "设置";
+        : (activeSettingsSubpage === "smartTranslateEngine" ? "智能翻译" : "设置");
       subBackLabel.textContent = typeof t === "function" ? t(backKey) : backKey;
     }
 
@@ -209,9 +217,17 @@
       subAiAssist?.classList.remove("hidden");
       if (window.AIAssist?.refresh) window.AIAssist.refresh();
     } else if (activeSettingsSubpage === "aiAssistEngine") {
-      if (subTitle) subTitle.textContent = typeof t === "function" ? t("推理通道") : "推理通道";
+      if (subTitle) subTitle.textContent = typeof t === "function" ? t("推理引擎") : "推理引擎";
       subAiAssistEngine?.classList.remove("hidden");
-      window.AIAssist?.mountEngineSubpage?.();
+      window.AIAssist?.mountEngineSubpage?.("assist");
+    } else if (activeSettingsSubpage === "smartTranslate") {
+      if (subTitle) subTitle.textContent = typeof t === "function" ? t("智能翻译") : "智能翻译";
+      subSmartTranslate?.classList.remove("hidden");
+      if (window.AIAssist?.refresh) window.AIAssist.refresh();
+    } else if (activeSettingsSubpage === "smartTranslateEngine") {
+      if (subTitle) subTitle.textContent = typeof t === "function" ? t("翻译推理通道") : "翻译推理通道";
+      subAiAssistEngine?.classList.remove("hidden");
+      window.AIAssist?.mountEngineSubpage?.("translate");
     } else if (activeSettingsSubpage === "hooks") {
       if (subTitle) subTitle.textContent = typeof t === "function" ? t("生命周期 Hooks") : "生命周期 Hooks";
       subHooks?.classList.remove("hidden");
@@ -244,7 +260,7 @@
     if (subBackLabel) {
       const backKey = (activeSettingsSubpage === "aiAssistEngine" || activeSettingsSubpage === "hooks")
         ? "智能辅助"
-        : "设置";
+        : (activeSettingsSubpage === "smartTranslateEngine" ? "智能翻译" : "设置");
       subBackLabel.textContent = trLocal(backKey);
     }
     if (subTitle) {
@@ -255,12 +271,17 @@
         filesStorage: "文件与存储",
         alerts: "提醒内容",
         aiAssist: "智能辅助",
-        aiAssistEngine: "推理通道",
+        aiAssistEngine: "推理引擎",
+        smartTranslate: "智能翻译",
+        smartTranslateEngine: "翻译推理通道",
         hooks: "生命周期 Hooks",
         permissions: "Agent 权限模式",
         hostUpdates: "宿主机更新",
       };
       subTitle.textContent = trLocal(titleMap[activeSettingsSubpage] || "设置");
+    }
+    if ((activeSettingsSubpage === "smartTranslate" || activeSettingsSubpage === "smartTranslateEngine") && window.AIAssist?.shouldShowSmartTranslation && !window.AIAssist.shouldShowSmartTranslation()) {
+      openSettingsSubpage(null);
     }
   }
 
@@ -325,7 +346,7 @@
       if (shouldPop) {
         const parentPage = (activeSettingsSubpage === "aiAssistEngine" || activeSettingsSubpage === "hooks")
           ? "aiAssist"
-          : null;
+          : (activeSettingsSubpage === "smartTranslateEngine" ? "smartTranslate" : null);
         openSettingsSubpage(parentPage);
       } else {
         mainBody.style.transform = "";
@@ -410,12 +431,15 @@
     document.getElementById("btn-open-alerts-settings")?.addEventListener("click", () => openSettingsSubpage("alerts"));
     document.getElementById("btn-open-ai-assist-settings")?.addEventListener("click", () => openSettingsSubpage("aiAssist"));
     document.getElementById("btn-open-ai-assist-engine")?.addEventListener("click", () => openSettingsSubpage("aiAssistEngine"));
+    document.getElementById("btn-open-smart-translate-settings")?.addEventListener("click", () => openSettingsSubpage("smartTranslate"));
+    document.getElementById("btn-open-smart-translate-engine")?.addEventListener("click", () => openSettingsSubpage("smartTranslateEngine"));
+    document.getElementById("btn-ai-engine-go-assist")?.addEventListener("click", () => openSettingsSubpage("aiAssistEngine"));
     document.getElementById("btn-open-lifecycle-hooks")?.addEventListener("click", () => openSettingsSubpage("hooks"));
     document.getElementById("btn-open-permissions-settings")?.addEventListener("click", () => openSettingsSubpage("permissions"));
     document.getElementById("btn-settings-sub-back")?.addEventListener("click", () => {
       const parentPage = (activeSettingsSubpage === "aiAssistEngine" || activeSettingsSubpage === "hooks")
         ? "aiAssist"
-        : null;
+        : (activeSettingsSubpage === "smartTranslateEngine" ? "smartTranslate" : null);
       openSettingsSubpage(parentPage);
     });
     document.getElementById("btn-settings-host-refresh")?.addEventListener("click", () => {
@@ -451,7 +475,8 @@
       .replace(/&/g, "&amp;")
       .replace(/</g, "&lt;")
       .replace(/>/g, "&gt;")
-      .replace(/"/g, "&quot;");
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
   }
 
   function highlightRCode(rawCode) {
@@ -667,7 +692,18 @@
       titleEl.textContent = `#${Number(pr.number) || ""} ${pr.title || ""}`.trim();
     }
     if (extEl) {
-      extEl.href = pr.url || "#";
+      let safePrUrl = "";
+      if (typeof pr.url === "string" && pr.url.trim()) {
+        const candidate = pr.url.trim();
+        try {
+          const parsed = new URL(candidate);
+          const isSafe = typeof isSafeURL === "function" ? isSafeURL(candidate) : true;
+          if (isSafe && (parsed.protocol === "http:" || parsed.protocol === "https:")) {
+            safePrUrl = parsed.href;
+          }
+        } catch (_) {}
+      }
+      extEl.href = safePrUrl || "#";
     }
     if (bodyEl) {
       const repoLabel = pr.owner && pr.repo ? `${pr.owner}/${pr.repo}` : "";
@@ -777,7 +813,14 @@
   function syncBranchState(cascadeId, payload, opts = null) {
     if (!cascadeId || !payload) return;
     const prev = getBranchState(cascadeId);
-    const nextOrigin = payload.branchOrigin !== undefined ? (payload.branchOrigin || null) : prev.branchOrigin;
+    const hasAuthoritativeFrame =
+      payload.type === "init" ||
+      payload.type === "update" ||
+      Array.isArray(payload.messages) ||
+      typeof payload.totalSteps === "number";
+    const nextOrigin = payload.branchOrigin !== undefined
+      ? (payload.branchOrigin || null)
+      : (hasAuthoritativeFrame ? null : prev.branchOrigin);
     const nextSides = Array.isArray(payload.sideQuestions) ? payload.sideQuestions : [];
     setBoundedMap(branchStateByCascade, cascadeId, { branchOrigin: nextOrigin, sideQuestions: nextSides }, BRANCH_STATE_CACHE_MAX);
     branchDecorRev++;
@@ -790,6 +833,126 @@
     typeof window.renderSideQuestionIconHtml === "function"
       ? window.renderSideQuestionIconHtml(size)
       : "";
+
+  const chevronIconHtml = (expanded) =>
+    expanded
+      ? '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M18 15l-6-6-6 6"/></svg>'
+      : '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>';
+
+  const returnIconHtml = () =>
+    '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M9 14L4 9l5-5"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/></svg>';
+
+  const promoteArrowIconHtml = () =>
+    '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="4"/><path d="M9 15l6-6"/><path d="M10 9h5v5"/></svg>';
+
+  const promoteSpinnerHtml = () => '<span class="btw-origin-spinner" aria-hidden="true"></span>';
+
+  function canPromoteWithWorktree(cid, parentCid) {
+    const trajs = typeof currentTrajectories !== "undefined" && currentTrajectories ? currentTrajectories : null;
+    const sum = (trajs && cid && trajs[cid]) || (trajs && parentCid && trajs[parentCid]) || null;
+    let wsUri = String(
+      sum?.workspaceUris?.[0] ||
+      sum?.trajectoryMetadata?.workspaceUris?.[0] ||
+      sum?.workspaces?.[0]?.workspaceFolderAbsoluteUri ||
+      ""
+    ).trim();
+    if (!wsUri) {
+      const wsTitle = String(document.getElementById("chat-workspace-text")?.title || "").trim();
+      if (wsTitle.startsWith("file://") || wsTitle.startsWith("/") || /^[A-Za-z]:[\\/]/.test(wsTitle)) {
+        wsUri = wsTitle;
+      }
+    }
+    if (!wsUri) return false;
+    if (typeof gitState !== "undefined" && gitState && gitState.loaded && gitState.isGitRepo === false) {
+      const gitCid = gitState.cascadeId || "";
+      if (!gitCid || gitCid === cid || gitCid === parentCid) return false;
+    }
+    return true;
+  }
+
+  function syncPromoteButtonState(cascadeId, isRunning) {
+    const cid = String(cascadeId || "").trim();
+    if (!cid || (typeof activeCascadeId !== "undefined" && activeCascadeId !== cid)) return;
+    const btn = document.querySelector('#btw-branch-origin-banner [data-btw-action="promote-standalone"]');
+    if (!btn) return;
+    const isPromoting = promotingSideIds.has(cid);
+    const disabled = Boolean(isRunning || isPromoting);
+    btn.disabled = disabled;
+    btn.classList.toggle("is-disabled", disabled);
+  }
+
+  async function confirmAndPromoteSideQuestion(cid, branchOrigin) {
+    const sideId = String(cid || "").trim();
+    if (!sideId || promotingSideIds.has(sideId)) return;
+    if (typeof isCascadeRunning === "function" && isCascadeRunning(sideId)) return;
+    const _t = (s) => (typeof t === "function" ? t(s) : s);
+    const parentId = String(branchOrigin?.parentCascadeId || "").trim();
+    const allowWorktree = canPromoteWithWorktree(sideId, parentId);
+    const actions = [{ id: "current", label: _t("在当前工作区继续") }];
+    if (allowWorktree) {
+      actions.push({ id: "worktree", label: _t("在新建 Git Worktree 中继续") });
+    }
+    let choice = null;
+    if (window.MgyDialog?.actionSheet) {
+      choice = await window.MgyDialog.actionSheet({
+        title: _t("转为独立对话"),
+        subtitle: _t("保留当前旁路上下文与全部回复并创建独立会话，原旁路记录将自动清理。"),
+        actions,
+        cancelText: _t("取消"),
+      });
+    } else if (window.MgyDialog?.confirm) {
+      const ok = await window.MgyDialog.confirm(
+        _t("保留当前旁路上下文与全部回复并创建独立会话，原旁路记录将自动清理。"),
+        { title: _t("转为独立对话"), confirmText: _t("在当前工作区继续"), cancelText: _t("取消") }
+      );
+      choice = ok ? "current" : null;
+    }
+    if (!choice) return;
+    const createWorktree = choice === "worktree";
+
+    promotingSideIds.add(sideId);
+    branchDecorRev++;
+    if (typeof activeCascadeId !== "undefined" && activeCascadeId === sideId) {
+      applyBranchDecorations(document.getElementById("messages-stream"), sideId);
+    }
+    try {
+      const res = await fetch("/gateway/btw/promote", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          cascadeId: sideId,
+          parentCascadeId: parentId,
+          createWorktree,
+        }),
+      });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok || d?.ok === false || !d?.cascadeId) {
+        throw new Error(d?.error || _t("转换失败"));
+      }
+      branchStateByCascade.delete(sideId);
+      sharedExpandedByCascade.delete(sideId);
+      if (parentId) {
+        const parentState = branchStateByCascade.get(parentId);
+        if (parentState && Array.isArray(parentState.sideQuestions)) {
+          parentState.sideQuestions = parentState.sideQuestions.filter((sq) => sq?.cascadeId !== sideId);
+        }
+      }
+      if (typeof currentTrajectories !== "undefined" && currentTrajectories && currentTrajectories[sideId]) {
+        delete currentTrajectories[sideId];
+      }
+      window.showToast?.(_t("已转为独立对话"));
+      if (typeof loadConversations === "function") loadConversations(true);
+      if (typeof navigateTo === "function") navigateTo("#c=" + d.cascadeId);
+    } catch (err) {
+      window.showToast?.(`${_t("转为独立对话失败")}: ${err?.message || _t("未知错误")}`, 3000);
+    } finally {
+      promotingSideIds.delete(sideId);
+      branchDecorRev++;
+      if (typeof activeCascadeId !== "undefined" && activeCascadeId === sideId) {
+        applyBranchDecorations(document.getElementById("messages-stream"), sideId);
+      }
+    }
+  }
 
   function ensureBranchOriginBanner(streamEl) {
     let banner = document.getElementById("btw-branch-origin-banner");
@@ -804,7 +967,7 @@
 
   function insertBranchConclusionToParent(parentId, rawText) {
     const pid = String(parentId || "").trim();
-    const snippet = String(rawText || "").trim().slice(0, 1600);
+    const snippet = String(rawText || "").trim();
     if (!pid || !snippet) return;
     if (typeof DraftManager !== "undefined") {
       const existing = String(DraftManager.get(pid) || "").trim();
@@ -818,6 +981,7 @@
           chatInput.focus();
           chatInput.style.height = "auto";
           chatInput.style.height = Math.min(chatInput.scrollHeight, 120) + "px";
+          window.Phase3?.syncExpandInputButton?.();
         }
       }, 120);
     }
@@ -859,8 +1023,11 @@
     const lastEl = streamEl.lastElementChild || null;
     const firstChildId = firstEl?.id || "";
     const lastChildId = lastEl?.id || "";
-    const expandedFlag = branchOrigin ? (sharedExpandedByCascade.get(cid) ? 1 : 0) : 0;
-    const fastDecorSig = `${cid}|${branchDecorRev}|${expandedFlag}|${childCount}|${firstChildId}|${lastChildId}`;
+    const isSideQ = !!(branchOrigin && branchOrigin.isSideQuestion === true);
+    const expandedFlag = isSideQ ? (sharedExpandedByCascade.get(cid) ? 1 : 0) : 0;
+    const isRunningFlag = isSideQ && typeof isCascadeRunning === "function" && isCascadeRunning(cid) ? 1 : 0;
+    const isPromotingFlag = isSideQ && promotingSideIds.has(cid) ? 1 : 0;
+    const fastDecorSig = `${cid}|${branchDecorRev}|${expandedFlag}|${isRunningFlag}|${isPromotingFlag}|${childCount}|${firstChildId}|${lastChildId}`;
     if (
       streamEl.dataset &&
       streamEl.dataset.branchDecorAppliedSig === fastDecorSig &&
@@ -873,60 +1040,98 @@
     const banner = hasBranchOrigin ? ensureBranchOriginBanner(streamEl) : existingBanner;
     const rows = Array.from(streamEl.children).filter((el) => el.classList?.contains("message-row"));
 
-    // 1. Branched chat view: origin banner + collapsed shared prefix + one-tap insert to parent
+    // 1. Branched chat view: origin banner + (for active /btw side questions only) collapsed shared prefix & insert-to-parent
     if (banner) {
       if (branchOrigin && branchOrigin.parentCascadeId) {
-        const expanded = !!sharedExpandedByCascade.get(cid);
+        const _t = (s) => (typeof t === "function" ? t(s) : s);
+        const expanded = isSideQ && !!sharedExpandedByCascade.get(cid);
+        const isRunning = isRunningFlag === 1;
+        const isPromoting = isPromotingFlag === 1;
         const parentTitle = String(branchOrigin.parentTitle || "").trim();
         const turnNum = Number(branchOrigin.forkTurnNumber || 0);
-        const isSideQ = branchOrigin.isSideQuestion !== false;
-        const prefixVerb = isSideQ ? "承接自" : "分叉自";
-        const originLabel = parentTitle && turnNum > 0
-          ? `${prefixVerb}「${parentTitle}」第 ${turnNum} 轮`
-          : parentTitle
-          ? `${prefixVerb}「${parentTitle}」`
-          : turnNum > 0
-          ? `${prefixVerb}主会话第 ${turnNum} 轮`
-          : (isSideQ ? "承接自主会话上下文" : "分叉自原会话");
-        const sig = `${branchOrigin.parentCascadeId}|${originLabel}|${expanded ? 1 : 0}|${isSideQ ? 1 : 0}`;
+        const originLabel = !isSideQ
+          ? (parentTitle ? `分叉自「${parentTitle}」` : "分叉自原会话")
+          : (parentTitle && turnNum > 0
+            ? `承接自「${parentTitle}」第 ${turnNum} 轮`
+            : parentTitle
+            ? `承接自「${parentTitle}」`
+            : turnNum > 0
+            ? `承接自主会话第 ${turnNum} 轮`
+            : "承接自主会话上下文");
+        const sig = `${branchOrigin.parentCascadeId}|${originLabel}|${expanded ? 1 : 0}|${isSideQ ? 1 : 0}|${isRunning ? 1 : 0}|${isPromoting ? 1 : 0}`;
         if (banner.getAttribute("data-sig") !== sig || banner.classList.contains("hidden")) {
           banner.setAttribute("data-sig", sig);
           banner.classList.remove("hidden");
-          const subText = isSideQ
-            ? (expanded ? "已展开共享前文" : "已共享前文上下文（默认折叠）")
-            : "点击可快速返回原会话";
-          banner.innerHTML = `
-            <div class="btw-origin-main">
-              <span class="btw-origin-icon" aria-hidden="true">${btwIconHtml(14)}</span>
-              <div class="btw-origin-text">
-                <div class="btw-origin-title">${escapeHtmlLocal(originLabel)}</div>
-                <div class="btw-origin-sub">${escapeHtmlLocal(subText)}</div>
+          banner.classList.toggle("is-side-question", isSideQ);
+          if (isSideQ) {
+            const statusText = expanded ? _t("已展开前文") : _t("前文默认折叠");
+            const promoteDisabled = isRunning || isPromoting;
+            banner.innerHTML = `
+              <div class="btw-origin-top">
+                <div class="btw-origin-main">
+                  <span class="btw-origin-icon" aria-hidden="true">${btwIconHtml(14)}</span>
+                  <div class="btw-origin-title">${escapeHtmlLocal(_t(originLabel))}</div>
+                </div>
+                <div class="btw-origin-status">${escapeHtmlLocal(statusText)}</div>
               </div>
-            </div>
-            <div class="btw-origin-actions">
-              ${isSideQ ? `<button type="button" class="btw-origin-btn accent" data-btw-action="toggle-shared">${expanded ? "收起前文" : "展开前文"}</button>` : ""}
-              <button type="button" class="btw-origin-btn" data-btw-action="return-parent">${isSideQ ? "回主会话" : "返回原会话"}</button>
-            </div>
-          `;
-          banner.querySelector('[data-btw-action="toggle-shared"]')?.addEventListener("click", () => {
-            setBoundedMap(sharedExpandedByCascade, cid, !sharedExpandedByCascade.get(cid), BRANCH_STATE_CACHE_MAX);
-            branchDecorRev++;
-            applyBranchDecorations(streamEl, cid);
-          });
-          banner.querySelector('[data-btw-action="return-parent"]')?.addEventListener("click", () => {
-            if (typeof navigateTo === "function") navigateTo("#c=" + branchOrigin.parentCascadeId);
-          });
+              <div class="btw-origin-actions is-side-question">
+                <div class="btw-origin-actions-left">
+                  <button type="button" class="btw-origin-btn" data-btw-action="toggle-shared">
+                    <span class="btw-btn-icon" aria-hidden="true">${chevronIconHtml(expanded)}</span>
+                    <span>${escapeHtmlLocal(expanded ? _t("收起前文") : _t("展开前文"))}</span>
+                  </button>
+                  <button type="button" class="btw-origin-btn" data-btw-action="return-parent">
+                    <span class="btw-btn-icon" aria-hidden="true">${returnIconHtml()}</span>
+                    <span>${escapeHtmlLocal(_t("回主会话"))}</span>
+                  </button>
+                </div>
+                <button type="button" class="btw-origin-btn primary${promoteDisabled ? " is-disabled" : ""}${isPromoting ? " is-promoting" : ""}" data-btw-action="promote-standalone"${promoteDisabled ? " disabled" : ""}>
+                  <span class="btw-btn-icon" aria-hidden="true">${isPromoting ? promoteSpinnerHtml() : promoteArrowIconHtml()}</span>
+                  <span>${escapeHtmlLocal(isPromoting ? _t("转换中…") : _t("转为独立对话"))}</span>
+                </button>
+              </div>
+            `;
+            banner.querySelector('[data-btw-action="toggle-shared"]')?.addEventListener("click", () => {
+              setBoundedMap(sharedExpandedByCascade, cid, !sharedExpandedByCascade.get(cid), BRANCH_STATE_CACHE_MAX);
+              branchDecorRev++;
+              applyBranchDecorations(streamEl, cid);
+            });
+            banner.querySelector('[data-btw-action="return-parent"]')?.addEventListener("click", () => {
+              if (typeof navigateTo === "function") navigateTo("#c=" + branchOrigin.parentCascadeId);
+            });
+            banner.querySelector('[data-btw-action="promote-standalone"]')?.addEventListener("click", () => {
+              confirmAndPromoteSideQuestion(cid, branchOrigin);
+            });
+          } else {
+            const subText = _t("点击可快速返回原会话");
+            banner.innerHTML = `
+              <div class="btw-origin-main">
+                <span class="btw-origin-icon" aria-hidden="true">${btwIconHtml(14)}</span>
+                <div class="btw-origin-text">
+                  <div class="btw-origin-title">${escapeHtmlLocal(_t(originLabel))}</div>
+                  <div class="btw-origin-sub">${escapeHtmlLocal(subText)}</div>
+                </div>
+              </div>
+              <div class="btw-origin-actions">
+                <button type="button" class="btw-origin-btn" data-btw-action="return-parent">${escapeHtmlLocal(_t("返回原会话"))}</button>
+              </div>
+            `;
+            banner.querySelector('[data-btw-action="return-parent"]')?.addEventListener("click", () => {
+              if (typeof navigateTo === "function") navigateTo("#c=" + branchOrigin.parentCascadeId);
+            });
+          }
         }
       } else {
         banner.classList.add("hidden");
+        banner.classList.remove("is-side-question");
       }
     }
 
-    const forkStep = branchOrigin ? Number(branchOrigin.forkStepIndex) : -1;
-    const isExpanded = branchOrigin ? !!sharedExpandedByCascade.get(cid) : false;
+    const forkStep = isSideQ ? Number(branchOrigin.forkStepIndex) : -1;
+    const isExpanded = isSideQ ? !!sharedExpandedByCascade.get(cid) : false;
     let firstBranchRowIdx = -1;
     let lastSharedRowIdx = -1;
-    if (branchOrigin && Number.isFinite(forkStep) && forkStep >= 0) {
+    if (isSideQ && Number.isFinite(forkStep) && forkStep >= 0) {
       for (let i = 0; i < rows.length; i++) {
         const rawStep = rows[i].getAttribute("data-step-index");
         const stepIdx = rawStep !== null && rawStep !== "" && !Number.isNaN(Number(rawStep)) ? Number(rawStep) : null;
@@ -939,17 +1144,19 @@
         }
       }
     }
-    const branchSplitIdx = firstBranchRowIdx >= 0 ? firstBranchRowIdx : (lastSharedRowIdx >= 0 ? lastSharedRowIdx + 1 : 0);
+    const branchSplitIdx = isSideQ
+      ? (firstBranchRowIdx >= 0 ? firstBranchRowIdx : (lastSharedRowIdx >= 0 ? lastSharedRowIdx + 1 : 0))
+      : 0;
     let firstPostForkMarked = false;
 
     for (let i = 0; i < rows.length; i++) {
       const row = rows[i];
-      const isSharedPrefix = !!(branchOrigin && branchSplitIdx > 0 && i < branchSplitIdx);
+      const isSharedPrefix = !!(isSideQ && branchSplitIdx > 0 && i < branchSplitIdx);
 
       row.classList.toggle("branch-shared-hidden", isSharedPrefix && !isExpanded);
       row.classList.toggle("branch-shared-prefix", isSharedPrefix && isExpanded);
 
-      const markDivider = !!(branchOrigin && isExpanded && !isSharedPrefix && !firstPostForkMarked);
+      const markDivider = !!(isSideQ && isExpanded && !isSharedPrefix && !firstPostForkMarked);
       if (markDivider) firstPostForkMarked = true;
       row.classList.toggle("branch-fork-divider-before", markDivider);
 
@@ -973,7 +1180,7 @@
       }
 
       const existingInsertBar = row.querySelector(":scope > .btw-insert-parent-bar");
-      const shouldHaveInsert = !!(branchOrigin && branchOrigin.parentCascadeId && !isSharedPrefix && row.classList.contains("agent") && !row.classList.contains("error-row"));
+      const shouldHaveInsert = !!(isSideQ && branchOrigin.parentCascadeId && !isSharedPrefix && row.classList.contains("agent") && !row.classList.contains("error-row"));
       if (shouldHaveInsert) {
         if (!existingInsertBar) {
           const bar = document.createElement("div");
@@ -982,7 +1189,7 @@
           bar.querySelector("button")?.addEventListener("click", (e) => {
             e.stopPropagation();
             const body = row.querySelector(".agent-message-body") || row.querySelector(".bubble");
-            const txt = body ? body.innerText.trim() : "";
+            const txt = body ? String(body.innerText ?? body.textContent ?? "").trim() : "";
             insertBranchConclusionToParent(branchOrigin.parentCascadeId, txt);
           });
           row.appendChild(bar);
@@ -1716,8 +1923,11 @@
     openBtwModal,
     openBtwStatusDrawer,
     startBtwAndOpen,
+    insertBranchConclusionToParent,
     syncBranchState,
     applyBranchDecorations,
+    syncPromoteButtonState,
+    confirmAndPromoteSideQuestion,
     openMediaPreviewModal,
     clearCaches,
   };

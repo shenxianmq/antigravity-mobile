@@ -1,12 +1,15 @@
 # Multigravity 📱✨
 
 <p align="center">
-  <a href="README.md">简体中文</a> &nbsp;|&nbsp; <a href="README_ZH_HANT.md">繁體中文</a> &nbsp;|&nbsp; <a href="README_EN.md">English</a> &nbsp;|&nbsp; <a href="README_JA.md">日本語</a> &nbsp;|&nbsp; <a href="README_TR.md">Türkçe</a> &nbsp;|&nbsp; <a href="README_VI.md">Tiếng Việt</a> &nbsp;|&nbsp; <b>한국어</b> &nbsp;|&nbsp; <a href="README_PT_BR.md">Português (BR)</a> &nbsp;|&nbsp; <a href="README_RU.md">Русский</a> &nbsp;|&nbsp; <a href="README_ES.md">Español</a> &nbsp;|&nbsp; <a href="README_DE.md">Deutsch</a> &nbsp;|&nbsp; <a href="README_FR.md">Français</a> &nbsp;|&nbsp; <a href="README_ID.md">Bahasa Indonesia</a> &nbsp;|&nbsp; <a href="README_TH.md">ไทย</a>
+  <a href="README.md">简体中文</a> &nbsp;|&nbsp; <a href="README_ZH_HANT.md">繁體中文</a> &nbsp;|&nbsp; <a href="README_EN.md">English</a> &nbsp;|&nbsp; <a href="README_JA.md">日本語</a> &nbsp;|&nbsp; <a href="README_TR.md">Türkçe</a> &nbsp;|&nbsp; <a href="README_VI.md">Tiếng Việt</a> &nbsp;|&nbsp; <b>한국어</b> &nbsp;|&nbsp; <a href="README_PT_BR.md">Português (BR)</a> &nbsp;|&nbsp; <a href="README_RU.md">Русский</a> &nbsp;|&nbsp; <a href="README_ES.md">Español</a> &nbsp;|&nbsp; <a href="README_DE.md">Deutsch</a> &nbsp;|&nbsp; <a href="README_FR.md">Français</a> &nbsp;|&nbsp; <a href="README_ID.md">Bahasa Indonesia</a> &nbsp;|&nbsp; <a href="README_TH.md">ไทย</a> &nbsp;|&nbsp; <a href="README_IT.md">Italiano</a> &nbsp;|&nbsp; <a href="README_PL.md">Polski</a> &nbsp;|&nbsp; <a href="README_AR.md">العربية</a> &nbsp;|&nbsp; <a href="README_UK.md">Українська</a> &nbsp;|&nbsp; <a href="README_HE.md">עברית</a> &nbsp;|&nbsp; <a href="README_MS.md">Bahasa Melayu</a>
 </p>
 
-> [!TIP]
-> 🤖 **Android Google Play 비공개 테스트 참여자 모집 중 — 정식 출시를 함께 열어주세요!**  
-> Google Play 개인 개발자 정책상 글로벌 정식 출시를 위해서는 **최소 12명의 테스터가 14일 연속 참여**해야 합니다. 공식 웹사이트에서 30초 만에 Google Play 이메일(1~5개)을 비공개로 등록해 주세요(관리자만 열람 가능, 동일 브라우저에서 언제든 수정 가능; Play 버전 `com.ghsaimo.multigravity`는 GitHub 직설치 APK `com.antigravity.mobile`과 충돌 없이 공존) 👉 **[multigravity.app에서 Google Play 비공개 테스트 신청하기](https://multigravity.app/play-beta?lang=ko)**
+> [!WARNING]
+> ⚠️ **iOS 27.2.0 호환성 안내 (iOS 27.2.0 + 앱 `1.3.3` / `1.3.4` 기기에만 해당)**  
+> iPhone이 **iOS 27.2.0**(27.2.1+ 미업데이트) 상태이고 App Store `1.3.3` / `1.3.4 (Build 91)` 또는 TestFlight `Build ≤ 90`으로 `v1.3.3` / `v1.3.4` 게이트웨이에 연결하면 Xcode 27.2 SDK의 `Date.>=` 런타임 심볼 불일치로 대화 목록 진입 시 즉시 종료될 수 있습니다 (**iOS 27.1 이하, Android, Web은 전혀 영향 없음**).  
+> 👉 **검증된 즉시 해결 방법**: PC에서 `mgy update --beta`를 실행해 게이트웨이를 **[`v1.3.5-beta.1`](https://github.com/GHSaiMo/antigravity-mobile/releases/tag/beta)**로 업데이트하거나(기존 App Store `1.3.4` 보호 실드 및 `.xlsx` 첨부 HTTP 400 수정 포함), iOS를 **27.2.1+**로 업데이트하세요. 클라이언트 근본 수정 버전 **`1.3.5 (Build 92)`**는 TestFlight 심사 중입니다.
+
+<!-- -->
 
 > **Google Antigravity AI Agent를 위한 풀스택 모바일 및 원격 컴패니언.**  
 > 언제 어디서나 iPhone, iPhone Duo, iPad, Android 또는 모바일 브라우저에서 실시간 대화, 명령 승인, 멀티 에이전트 워크플로 제어, 컨텍스트 수위 및 할당량 모니터링을 수행하세요.  
@@ -86,7 +89,7 @@ irm https://ghfast.top/https://raw.githubusercontent.com/GHSaiMo/antigravity-mob
 </details>
 
 ### 2. 모바일 / 웹 클라이언트 설치 또는 열기
-- **iOS**: 🎉 Apple App Store 정식 출시! **[App Store](https://apps.apple.com/app/id6835508934)**에서 원탭 설치 (**한국어 / English / 简体中文 / 繁體中文 / 日本語 / Türkçe / Tiếng Việt / Português (BR) / Русский / Español / Deutsch / Français / Bahasa Indonesia / ไทย 14개 언어 네이티브 UI**), **[TestFlight 공개 베타](https://testflight.apple.com/join/YM7f4aSK)** 참여, 또는 **[베타 채널](https://github.com/GHSaiMo/antigravity-mobile/releases/tag/beta)**에서 최신 `Multigravity-*-unsigned.ipa` 사이드로드 가능(미서명 IPA는 베타 채널에만 제공되며 안정판 iOS는 App Store 배포; 소스 빌드는 [iOS 로컬 빌드 가이드](docs/ios_build_guide_en.md) 참고).
+- **iOS**: 🎉 Apple App Store 정식 출시! **[App Store](https://apps.apple.com/app/id6835508934)**에서 원탭 설치 (**한국어 / English / 简体中文 / 繁體中文 / 日本語 / Türkçe / Tiếng Việt / Português (BR) / Русский / Español / Deutsch / Français / Bahasa Indonesia / ไทย / Italiano / Polski / العربية / Українська / עברית / Bahasa Melayu 20개 언어 네이티브 UI**), **[TestFlight 공개 베타](https://testflight.apple.com/join/YM7f4aSK)** 참여, 또는 **[베타 채널](https://github.com/GHSaiMo/antigravity-mobile/releases/tag/beta)**에서 최신 `Multigravity-*-unsigned.ipa` 사이드로드 가능(미서명 IPA는 베타 채널에만 제공되며 안정판 iOS는 App Store 배포; 소스 빌드는 [iOS 로컬 빌드 가이드](docs/ios_build_guide_en.md) 참고).
 - **Android**: [GitHub Releases](https://github.com/GHSaiMo/antigravity-mobile/releases/latest)에서 `Multigravity-v1.3.3.apk`를 직접 다운로드하세요(고정 릴리스 키스토어 서명, **설정 → 정보 → 버전** 내 SHA-256 검증 앱 내 자동 업데이트 및 [Obtainium](https://github.com/ImranR98/Obtainium) 추적 지원; `v1.2.7`–`v1.3.2` 사용자는 바로 덮어쓰기 업그레이드 가능하며 `v1.2.6` 이하 버전은 1회 삭제 후 설치 필요).
 - **PC 데스크톱 웹 / 모바일 PWA**: 앱 설치 불필요. `mgy` 콘솔에 표시된 영구 전용 서브도메인(`https://<8hex>.multigravity.app`)을 열면 PC에서 풀 **데스크톱 워크벤치(비 PWA)**를, 모바일에서는 홈 화면에 **PWA(`/?view=pwa`)**를 추가해 사용할 수 있으며 전 구간 E2EE 및 노드 전환 자동 추적을 지원합니다.
 - **🧪 상시 베타 채널 (미리보기 / 사이드로드)**: 고정 주소 **[GitHub Beta Channel](https://github.com/GHSaiMo/antigravity-mobile/releases/tag/beta)**에서 최신 프리뷰 게이트웨이, 동일 서명 키의 Android 베타 APK 및 **iOS 미서명 IPA**를 바로 다운로드할 수 있습니다. 데스크톱에서는 `mgy update --beta`로 베타를 추적하며, 안정판 사용자에게 영향을 주지 않고 `mgy update`로 언제든 안정판으로 복귀할 수 있습니다.
@@ -147,7 +150,7 @@ mgy
 ## ✨ 핵심 기능
 
 ### 1. 전 플랫폼 일관된 실시간 스트리밍, 런치패드 & AI 어시스트 스위트
-- **4개 플랫폼 커버리지, 14개 언어 네이티브 UI & 독립 멀티 게이트웨이**: 네이티브 **iOS**(SwiftUI / Swift 6, **iPhone Duo** 폴더블 및 홈 화면 빠른 동작 포함), 네이티브 **Android**(Jetpack Compose Material 3), 무빌드 임베디드 **PWA Web**, **데스크톱 워크벤치(`/`)** — **14개 언어(한국어 / English / 简体中文 / 繁體中文 / 日本語 / Türkçe / Tiếng Việt / Português (BR) / Русский / Español / Deutsch / Français / Bahasa Indonesia / ไทย)** 자동 협상(기타 로케일은 영어 폴백), **독립 멀티 호스트 전환**(상단 제목 가로 스와이프, 중앙 슬라이드 피커, 비활성 호스트 승인 알림), **설정 → 정보 → 호스트 업데이트**에서 원탭 원격 **`mgy` 게이트웨이 자체 업데이트** 지원.
+- **4개 플랫폼 커버리지, 20개 언어 네이티브 UI & 독립 멀티 게이트웨이**: 네이티브 **iOS**(SwiftUI / Swift 6, **iPhone Duo** 폴더블 및 홈 화면 빠른 동작 포함), 네이티브 **Android**(Jetpack Compose Material 3), 무빌드 임베디드 **PWA Web**, **데스크톱 워크벤치(`/`)** — **20개 언어(한국어 / English / 简体中文 / 繁體中文 / 日本語 / Türkçe / Tiếng Việt / Português (BR) / Русский / Español / Deutsch / Français / Bahasa Indonesia / ไทย / Italiano / Polski / العربية / Українська / עברית / Bahasa Melayu)** 자동 협상(기타 로케일은 영어 폴백), **독립 멀티 호스트 전환**(상단 제목 가로 스와이프, 중앙 슬라이드 피커, 비활성 호스트 승인 알림), **설정 → 정보 → 호스트 업데이트**에서 원탭 원격 **`mgy` 게이트웨이 자체 업데이트** 지원.
 - **2단계 새 대화 런치패드 & 계정별 모델 동기화**: 컴팩트 포커스 / 확장 탐색 모드 간 부드러운 전환, 고정 슬래시 명령·프롬프트 템플릿·워크플로 실행기 및 기기 간 단축키 동기화; **계정별 주력·보조 모델 설정**을 모든 기기에서 동기화.
 - **AI 어시스트 스위트**: 로컬 Antigravity RPC 기반 무상태 동작(추가 세션 생성 없음, 기기 간 토글 동기화) 및 **사용자 지정 API 키·게이트웨이 프로바이더 카탈로그·원격 `/models` 실시간 선택** 지원: **스마트 번역**(제목·개요 자동 번역, **토큰 폭증을 막는 펼침 시 지연 번역**, Live Focus 및 iOS Live Activity 번역), **다음 프롬프트 제안**(탭하여 입력 + 1.2초 길게 눌러 바로 전송 진행 바), **`/compact` 이후 컨텍스트 복원**(경량 로컬 `PreInvocation` 훅).
 - **데스크톱급 단계 계획 카드, 오프라인 KaTeX & 온디맨드 전체 화면 입력기**: 네이티브 **단계 계획 카드**, 확장형 `Working` 진행 행, **입력 손실 없는 전체 화면 에디터**, **대화 정렬 모드**, **수동 스크롤 시 자동 추종 일시 중지**, **전체 세션 턴 개요·테일 윈도 디스크 캐시** 및 >64 MiB 스트리밍 디코딩; 180+ 언어 구문 강조, 단어 단위 인라인 Diff, **오프라인 KaTeX 수식 렌더링(`mhchem` 및 내장 폰트)**, Mermaid 자동 복구, **2단계 HD 이미지 미리보기**, **인터랙티브 HTML 아티팩트 카드**, 테마 연동 **MCP Apps(`ui://`) / Generative UI**, 지연 로드 PDF 미리보기.
@@ -177,7 +180,7 @@ mgy
 
 ### 7. 영지식 E2EE, 다중 리전 릴레이 풀 & 보안 푸시
 - **영구 전용 서브도메인, 다중 리전 E2EE 릴레이 풀 & 재페어링 없는 SSO**: `cloudflared` 없이 즉시 영지식 다중 VPS E2EE 릴레이 풀에 자동 연결(패킷 손실 반영 다중 샘플 RTT 측정, 히스테리시스 고정, 절전 해제 즉시 탐지, 자동 페일오버)하며 **영구 서브도메인(`https://<8hex>.multigravity.app`)**으로 PC 데스크톱 워크벤치(비 PWA)에 바로 접속(중앙 SSO 볼트 및 노드 전환 503 자동 복구); **[자체 호스팅 릴레이(BYO-Relay)](docs/self_hosted_relay_guide_en.md)**, **[IPv6 직결](docs/ipv6_direct_guide_en.md)**, LAN Wi-Fi, Tailscale도 지원.
-- **기기별 14개 언어 푸시, 3모드 Live Activity 개인정보 보호, 잠금 화면 승인 & 5개 풀 할당량 수호**: 네이티브 **iOS APNs·잠금 화면 빠른 승인·Live Activities**(일반 APNs 30초 스로틀링 및 **3모드 요약 개인정보 보호: 모두 표시 / 잠금 시 숨김 / 모두 숨김**)와 **Android FCM**을 **페어링된 각 기기 언어**(14개 언어: 한국어 / English / 简体中文 / 繁體中文 / 日本語 / Türkçe / Tiếng Việt / Português (BR) / Русский / Español / Deutsch / Français / Bahasa Indonesia / ไทย)로 네이티브 전송; **푸시 내용 마스킹(`MGY_PUSH_REDACT`)**, 알림 세부 설정, 작업 정체 경고, 데스크톱 처리 완료 배너 자동 무음 해제, 5개 할당량 풀 감시 및 작업 중 호스트 절전 방지 지원.
+- **기기별 20개 언어 푸시, 3모드 Live Activity 개인정보 보호, 잠금 화면 승인 & 5개 풀 할당량 수호**: 네이티브 **iOS APNs·잠금 화면 빠른 승인·Live Activities**(일반 APNs 30초 스로틀링 및 **3모드 요약 개인정보 보호: 모두 표시 / 잠금 시 숨김 / 모두 숨김**)와 **Android FCM**을 **페어링된 각 기기 언어**(20개 언어: 한국어 / English / 简体中文 / 繁體中文 / 日本語 / Türkçe / Tiếng Việt / Português (BR) / Русский / Español / Deutsch / Français / Bahasa Indonesia / ไทย / Italiano / Polski / العربية / Українська / עברית / Bahasa Melayu)로 네이티브 전송; **푸시 내용 마스킹(`MGY_PUSH_REDACT`)**, 알림 세부 설정, 작업 정체 경고, 데스크톱 처리 완료 배너 자동 무음 해제, 5개 할당량 풀 감시 및 작업 중 호스트 절전 방지 지원.
 - **영지식 E2EE v2 & 로컬 우선 보안**: **E2EE v2**(ECDH P-256 + HKDF-SHA256 + AES-256-GCM, 리플레이 및 WebSocket 시퀀스 보호), 강제 E2EE, 릴레이 구간 평문 원천 거부(`HTTP 426`), Keychain / EncryptedSharedPreferences 보안 저장, 민감 경로 차단 목록 및 WebSocket 속도 제한 구현.
 
 ---
@@ -214,7 +217,7 @@ mgy help             # 전체 명령어 및 시작 옵션 보기
 ```
 
 - **기본 설정 경로**: `~/.multigravity/.env` (구 `~/.antigravity-mobile/` 자동 마이그레이션).
-- **주요 환경 변수**: `MULTIGRAVITY_PORT` (`58900`), `CF_TUNNEL_ENABLED` (`1`), `APNS_ENABLED` (`1`), `MGY_PREVENT_SLEEP` (`1` 작업 중 절전 방지), `MGY_LANG` (`zh` / `zh-Hant` / `en` / `ja` / `tr` / `vi` / `ko` / `pt-BR` / `ru` / `es` / `de` / `fr` / `id` / `th` 자동 감지), `MULTIGRAVITY_LOG_LEVEL` (`info`).
+- **주요 환경 변수**: `MULTIGRAVITY_PORT` (`58900`), `CF_TUNNEL_ENABLED` (`1`), `APNS_ENABLED` (`1`), `MGY_PREVENT_SLEEP` (`1` 작업 중 절전 방지), `MGY_LANG` (`zh` / `zh-Hant` / `en` / `ja` / `tr` / `vi` / `ko` / `pt-BR` / `ru` / `es` / `de` / `fr` / `id` / `th` / `it` / `pl` / `ar` / `uk` / `he` / `ms` 자동 감지), `MULTIGRAVITY_LOG_LEVEL` (`info`).
 - **고급 문서**: [문서 허브](docs/README.md) — [Antigravity CLI (`agy`) 연동 가이드](docs/agy_cli_guide_en.md), [자체 호스팅 릴레이(BYO-Relay) 가이드](docs/self_hosted_relay_guide_en.md), [IPv6 직결 가이드](docs/ipv6_direct_guide_en.md), [멀티 호스트 Hub 가이드](docs/hub_guide_en.md), [설치 및 운영 가이드](docs/installation_and_testing_guide_en.md), [iOS 빌드 가이드](docs/ios_build_guide_en.md), [`language_server` RPC 노트](docs/ls_rpc_integration_notes.md).
 
 <details>

@@ -44,6 +44,8 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.text.*
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -249,21 +251,23 @@ internal fun CodeBlockView(
             }
         }
         val codeLayoutRef = remember { TextLayoutRef() }
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .then(if (isExport) Modifier else Modifier.horizontalScroll(rememberScrollState()))
-                .padding(12.dp)
-        ) {
-            Text(
-                text = highlighted,
-                color = colors.textPrimary,
-                fontSize = (12.5f * codeScale).sp,
-                fontFamily = FontFamily.Monospace,
-                lineHeight = (18f * codeScale).sp,
-                modifier = Modifier.registerTextHit(codeLayoutRef),
-                onTextLayout = { codeLayoutRef.value = it }
-            )
+        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(if (isExport) Modifier else Modifier.horizontalScroll(rememberScrollState()))
+                    .padding(12.dp)
+            ) {
+                Text(
+                    text = highlighted,
+                    color = colors.textPrimary,
+                    fontSize = (12.5f * codeScale).sp,
+                    fontFamily = FontFamily.Monospace,
+                    lineHeight = (18f * codeScale).sp,
+                    modifier = Modifier.registerTextHit(codeLayoutRef),
+                    onTextLayout = { codeLayoutRef.value = it }
+                )
+            }
         }
     }
 }
@@ -300,7 +304,8 @@ internal fun TableBlockView(
                 .background(bg)
                 .drawBehind {
                     if (!isLastCol) {
-                        drawLine(vLine, Offset(size.width, 0f), Offset(size.width, size.height), strokeWidth = 0.8.dp.toPx())
+                        val dividerX = if (layoutDirection == LayoutDirection.Rtl) 0f else size.width
+                        drawLine(vLine, Offset(dividerX, 0f), Offset(dividerX, size.height), strokeWidth = 0.8.dp.toPx())
                     }
                     if (drawBottom) {
                         drawLine(hLine, Offset(0f, size.height), Offset(size.width, size.height), strokeWidth = 0.6.dp.toPx())
@@ -373,12 +378,39 @@ private fun AutoTableLayout(
     Layout(content = content) { measurables, constraints ->
         val maxW = IntArray(columnCount) { minColPx }
         val headerW = IntArray(columnCount)
-        measurables.forEachIndexed { i, m ->
-            val c = i % columnCount
-            val singleW = m.maxIntrinsicWidth(Constraints.Infinity)
-            maxW[c] = maxOf(maxW[c], singleW)
-            if (hasHeader && i < columnCount) {
-                headerW[c] = singleW
+        val totalRows = (measurables.size + columnCount - 1) / columnCount
+        if (!isExport && totalRows > 24) {
+            // Sample header + first 16 data rows + last 8 rows to avoid O(totalCells) unbounded
+            // intrinsic width scans on massive 80+ row tables during first-frame layout.
+            val headRowLimit = minOf(totalRows, if (hasHeader) 17 else 16)
+            val tailRowStart = maxOf(headRowLimit, totalRows - 8)
+            for (r in 0 until headRowLimit) {
+                for (c in 0 until columnCount) {
+                    val i = r * columnCount + c
+                    if (i >= measurables.size) break
+                    val singleW = measurables[i].maxIntrinsicWidth(Constraints.Infinity)
+                    if (singleW > maxW[c]) maxW[c] = singleW
+                    if (hasHeader && i < columnCount) {
+                        headerW[c] = singleW
+                    }
+                }
+            }
+            for (r in tailRowStart until totalRows) {
+                for (c in 0 until columnCount) {
+                    val i = r * columnCount + c
+                    if (i >= measurables.size) break
+                    val singleW = measurables[i].maxIntrinsicWidth(Constraints.Infinity)
+                    if (singleW > maxW[c]) maxW[c] = singleW
+                }
+            }
+        } else {
+            measurables.forEachIndexed { i, m ->
+                val c = i % columnCount
+                val singleW = m.maxIntrinsicWidth(Constraints.Infinity)
+                maxW[c] = maxOf(maxW[c], singleW)
+                if (hasHeader && i < columnCount) {
+                    headerW[c] = singleW
+                }
             }
         }
         val limit = if (constraints.hasBoundedWidth) minOf(limitPx, constraints.maxWidth) else limitPx
@@ -585,10 +617,11 @@ internal fun AlertBlockView(
             .background(accentColor.copy(alpha = 0.08f))
             .drawBehind {
                 val strokeWidth = 3.5.dp.toPx()
+                val barX = if (layoutDirection == LayoutDirection.Rtl) size.width - strokeWidth / 2 else strokeWidth / 2
                 drawLine(
                     color = accentColor,
-                    start = Offset(strokeWidth / 2, 0f),
-                    end = Offset(strokeWidth / 2, size.height),
+                    start = Offset(barX, 0f),
+                    end = Offset(barX, size.height),
                     strokeWidth = strokeWidth
                 )
             }
@@ -649,10 +682,11 @@ internal fun BlockquoteBlockView(
             .background(bgColor)
             .drawBehind {
                 val strokeWidth = 3.5.dp.toPx()
+                val barX = if (layoutDirection == LayoutDirection.Rtl) size.width - strokeWidth / 2 else strokeWidth / 2
                 drawLine(
                     color = barColor,
-                    start = Offset(strokeWidth / 2, 0f),
-                    end = Offset(strokeWidth / 2, size.height),
+                    start = Offset(barX, 0f),
+                    end = Offset(barX, size.height),
                     strokeWidth = strokeWidth
                 )
             }

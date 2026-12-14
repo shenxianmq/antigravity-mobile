@@ -366,12 +366,19 @@ class ConversationEventsClient(
         val query = if (lastRev > 0L) "?sinceRev=$lastRev&$baseParams" else "?$baseParams"
         val url = "$scheme://$hostPart/gateway/events$query"
 
-        val builder = Request.Builder()
-            .url(url)
-            .header("Accept-Language", langTag)
-        prefs.deviceToken?.takeIf { it.isNotBlank() }?.let { token ->
-            builder.header("Authorization", "Bearer $token")
-            builder.header("x-device-token", token)
+        val cleanHost = ConnectionManager.extractHost(base)
+        val request = try {
+            val builder = Request.Builder()
+                .url(url)
+                .header("Accept-Language", langTag)
+            prefs.deviceToken?.takeIf { it.isNotBlank() }?.let { token ->
+                builder.header("Authorization", "Bearer $token")
+                builder.header("x-device-token", token)
+            }
+            builder.build()
+        } catch (e: IllegalArgumentException) {
+            Log.w("ConvEvents", "Invalid events WebSocket URL: ${e.message}")
+            return SessionOutcome.FAILED_OR_PREMATURE
         }
 
         val startedAttemptAtMs = clockMs()
@@ -544,7 +551,9 @@ class ConversationEventsClient(
                     return
                 }
                 if (httpCode == 426 && E2eeCrypto.isReady(prefs)) {
-                    E2eeCrypto.markHostRequiresE2ee(hostPart)
+                    val targetHost = cleanHost.ifEmpty { hostPart }
+                    E2eeCrypto.markHostRequiresE2ee(targetHost)
+                    GatewayProfileStore.sharedOrNull()?.markActiveE2eeHost(targetHost)
                     done.complete(SessionOutcome.HEALTHY_CLOSED)
                     return
                 }
@@ -564,7 +573,7 @@ class ConversationEventsClient(
             }
         }
         val opener = socketOpener ?: E2eeWebSocketHelper::openWebSocket
-        val ws = opener(client, builder.build(), prefs, listener)
+        val ws = opener(client, request, prefs, listener)
         val installed = synchronized(this) {
             if (gen == activeSessionGen && callerCtx.isActive) {
                 webSocket = ws

@@ -578,6 +578,10 @@ extension ChatViewModel {
         currentTurnHadRemoteApproval = false
         AppReviewManager.shared.cancelScheduledPrompt()
         
+        // Capture whether the conversation was already running or had queued items before sending,
+        // so immediate delivery mode explicitly tags NEXT_INVOCATION (1) matching Antigravity Desktop.
+        let wasBusyOrQueuedBeforeSend = self.isActivelyRunning || !self.queuedMessages.isEmpty
+
         // Queue whenever the agent/background tasks are running OR earlier items are already waiting in queue,
         // preventing a newer message from ever jumping ahead of older queued items!
         if !forceImmediate && self.shouldQueueNewMessage && !self.cascadeId.isEmpty {
@@ -680,6 +684,16 @@ extension ChatViewModel {
                         || lower.contains("habis waktu")
                         || lower.contains("waktu tunggu")
                         || desc.contains("หมดเวลา")
+                        || lower.contains("tempo scaduto")
+                        || lower.contains("scadut")
+                        || lower.contains("przekroczono limit czasu")
+                        || lower.contains("upłynął limit czasu")
+                        || desc.contains("انتهت مهلة")
+                        || desc.contains("انتهاء المهلة")
+                        || lower.contains("час очікування")
+                        || desc.contains("פג תוקף הזמן")
+                        || desc.contains("חרג מהזמן")
+                        || lower.contains("tamat masa")
                         || desc.contains("送达服务器")
                         || desc.contains("送達伺服器")
                         || desc.contains("サーバーに届き")
@@ -693,6 +707,17 @@ extension ChatViewModel {
                         || lower.contains("a atteint le serveur")
                         || lower.contains("tiba di server")
                         || desc.contains("ถึงเซิร์ฟเวอร์แล้ว")
+                        || lower.contains("raggiunto il server")
+                        || lower.contains("dotarła do serwera")
+                        || lower.contains("dotarło do serwera")
+                        || desc.contains("وصلت إلى الخادم")
+                        || desc.contains("وصل إلى الخادم")
+                        || lower.contains("дійшло до сервера")
+                        || lower.contains("доставлено на сервер")
+                        || desc.contains("הגיע לשרת")
+                        || desc.contains("הגיעה לשרת")
+                        || lower.contains("sampai ke pelayan")
+                        || lower.contains("dihantar ke pelayan")
                 }
                 let attemptSend: () async throws -> Void = {
                     try await self.apiClient.sendMessage(
@@ -933,6 +958,12 @@ extension ChatViewModel {
                 )
                 self.cacheManager.upsertConversation(newConv)
                 self.cacheManager.markConversationAsRead(cascadeId: newCascadeId)
+                if let url = self.settings.serverURL {
+                    let api = self.apiClient
+                    Task {
+                        await api.markConversationAsRead(cascadeId: newCascadeId, baseURL: url)
+                    }
+                }
                 ChatScrollBookmarkStore.shared.clear(for: newCascadeId)
                 
                 syncLiveActivity()
@@ -969,16 +1000,27 @@ extension ChatViewModel {
                     self.setMessageDeliveryStatus(.delivered, forKeys: deliveryKeys(for: optimisticMsg))
                 }
                 
-                // Allow upstream 250ms to register task and update state before first eager sync
-                try? await Task.sleep(nanoseconds: 250_000_000)
-                await self.loadMessages(isBackgroundPoll: true)
-                await self.checkAndRefreshTitle()
+                // RPC is complete: release `isSending` immediately so the input bar / Stop button
+                // never stays locked in a spinner if eager post-send polling or title refresh is slow.
+                let targetCascadeId = newCascadeId
+                self.isSending = false
+                self.postSendSyncTask?.cancel()
+                self.postSendSyncTask = Task { @MainActor [weak self] in
+                    // Allow upstream 250ms to register task and update state before first eager sync
+                    try? await Task.sleep(nanoseconds: 250_000_000)
+                    guard !Task.isCancelled, let self, self.cascadeId == targetCascadeId else { return }
+                    await self.loadMessages(isBackgroundPoll: true)
+                    guard !Task.isCancelled, self.cascadeId == targetCascadeId else { return }
+                    await self.checkAndRefreshTitle()
+                }
             } else {
+                let directDeliveryStrategy: Int? = (forceImmediate || (self.isImmediateDeliveryStrategy && wasBusyOrQueuedBeforeSend)) ? 1 : nil
                 try await apiClient.sendMessage(
                     cascadeId: cascadeId,
                     text: text,
                     model: activeModel,
                     images: hasRPCImages ? rpcImages : nil,
+                    deliveryStrategy: directDeliveryStrategy,
                     cascadeConfigRaw: cascadeConfigRaw,
                     clientMessageId: clientMessageId,
                     attachmentIds: hasRPCAttachments ? attachmentIds : nil,
@@ -997,9 +1039,17 @@ extension ChatViewModel {
                 if self.pendingOptimisticMessageId == optId {
                     self.setMessageDeliveryStatus(.delivered, forKeys: deliveryKeys(for: optimisticMsg))
                 }
-                // Allow upstream 250ms to register task and update state before first eager sync
-                try? await Task.sleep(nanoseconds: 250_000_000)
-                await self.loadMessages(isBackgroundPoll: true)
+                // RPC is complete: release `isSending` immediately so the input bar / Stop button
+                // never stays locked in a spinner if eager post-send polling is slow.
+                let targetCascadeId = cascadeId
+                self.isSending = false
+                self.postSendSyncTask?.cancel()
+                self.postSendSyncTask = Task { @MainActor [weak self] in
+                    // Allow upstream 250ms to register task and update state before first eager sync
+                    try? await Task.sleep(nanoseconds: 250_000_000)
+                    guard !Task.isCancelled, let self, self.cascadeId == targetCascadeId else { return }
+                    await self.loadMessages(isBackgroundPoll: true)
+                }
             }
             return true
         } catch {
@@ -1031,6 +1081,16 @@ extension ChatViewModel {
                                        errorLower.contains("habis waktu") ||
                                        errorLower.contains("waktu tunggu") ||
                                        errorDesc.contains("หมดเวลา") ||
+                                       errorLower.contains("tempo scaduto") ||
+                                       errorLower.contains("scadut") ||
+                                       errorLower.contains("przekroczono limit czasu") ||
+                                       errorLower.contains("upłynął limit czasu") ||
+                                       errorDesc.contains("انتهت مهلة") ||
+                                       errorDesc.contains("انتهاء المهلة") ||
+                                       errorLower.contains("час очікування") ||
+                                       errorDesc.contains("פג תוקף הזמן") ||
+                                       errorDesc.contains("חרג מהזמן") ||
+                                       errorLower.contains("tamat masa") ||
                                        errorDesc.contains("送达服务器") ||
                                        errorDesc.contains("送達伺服器") ||
                                        errorDesc.contains("サーバーに届き") ||
@@ -1043,7 +1103,18 @@ extension ChatViewModel {
                                        errorLower.contains("server erreicht") ||
                                        errorLower.contains("a atteint le serveur") ||
                                        errorLower.contains("tiba di server") ||
-                                       errorDesc.contains("ถึงเซิร์ฟเวอร์แล้ว")
+                                       errorDesc.contains("ถึงเซิร์ฟเวอร์แล้ว") ||
+                                       errorLower.contains("raggiunto il server") ||
+                                       errorLower.contains("dotarła do serwera") ||
+                                       errorLower.contains("dotarło do serwera") ||
+                                       errorDesc.contains("وصلت إلى الخادم") ||
+                                       errorDesc.contains("وصل إلى الخادم") ||
+                                       errorLower.contains("дійшло до сервера") ||
+                                       errorLower.contains("доставлено на сервер") ||
+                                       errorDesc.contains("הגיע לשרת") ||
+                                       errorDesc.contains("הגיעה לשרת") ||
+                                       errorLower.contains("sampai ke pelayan") ||
+                                       errorLower.contains("dihantar ke pelayan")
             
             if isTimeoutOrDispatched {
                 PendingOptimisticSendStore.shared.markConfirming(cascadeId: cascadeId, messageId: optId)
@@ -1165,6 +1236,12 @@ extension ChatViewModel {
         )
         self.cacheManager.upsertConversation(newConv)
         self.cacheManager.markConversationAsRead(cascadeId: newCascadeId)
+        if let url = self.settings.serverURL {
+            let api = self.apiClient
+            Task {
+                await api.markConversationAsRead(cascadeId: newCascadeId, baseURL: url)
+            }
+        }
         ChatScrollBookmarkStore.shared.clear(for: newCascadeId)
         connectStream()
     }

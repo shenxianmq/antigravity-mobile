@@ -492,6 +492,7 @@ func (h *Hub) HandleEvents(w http.ResponseWriter, r *http.Request) {
 	sinceRev, sinceRevErr := strconv.ParseUint(r.URL.Query().Get("sinceRev"), 10, 64)
 	wantDelta := r.URL.Query().Get("delta") == "1"
 	excludeArchived := r.URL.Query().Get("excludeArchived") == "1" || r.URL.Query().Get("includeArchived") == "0"
+	stripIsUnread := proxy.ShouldStripSummaryIsUnreadForClient(r)
 
 	deviceID := h.resolveDeviceID(r)
 	conn, err := hubWSUpgrader.Upgrade(w, r, nil)
@@ -582,11 +583,15 @@ func (h *Hub) HandleEvents(w http.ResponseWriter, r *http.Request) {
 		case <-closed:
 			return
 		case dm := <-sub.deltas:
+			deltaPayload := dm.delta
+			if stripIsUnread {
+				deltaPayload = proxy.StripIsUnreadFromSummariesDelta(dm.delta)
+			}
 			if err := writeFrame(hubEventsFrame{
 				Type:           "summaries_delta",
 				Rev:            dm.rev,
 				TS:             time.Now().UnixMilli(),
-				SummariesDelta: dm.delta,
+				SummariesDelta: deltaPayload,
 			}); err != nil {
 				return
 			}
@@ -716,10 +721,10 @@ func (h *Hub) runRemoteEventWatcher(ctx context.Context, node NodeConfig) {
 			WriteBufferPool:  hubWSWriteBufferPool,
 		}
 		conn, resp, err := dialer.DialContext(ctx, wsURL, header)
+		if resp != nil && resp.Body != nil {
+			_ = resp.Body.Close()
+		}
 		if err != nil {
-			if resp != nil && resp.Body != nil {
-				_ = resp.Body.Close()
-			}
 			select {
 			case <-ctx.Done():
 				return

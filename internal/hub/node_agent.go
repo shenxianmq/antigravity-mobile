@@ -368,7 +368,8 @@ func (a *NodeAgent) Start(ctx context.Context) {
 }
 
 // verifyDiscoveredHub authenticates a UDP-discovered Hub via HMAC-SHA256 challenge-response
-// keyed by the node's HubSecret or JoinCode BEFORE sending credentials or trusting a NodeToken.
+// keyed by the node's high-entropy HubSecret BEFORE sending credentials or trusting a NodeToken.
+// Short interactive join codes require passing an explicit `-hub <url>` to avoid offline oracle attacks.
 func (a *NodeAgent) verifyDiscoveredHub(ctx context.Context, hubURL string) error {
 	hubURL = NormalizeBaseURL(hubURL)
 	if hubURL == "" {
@@ -383,11 +384,10 @@ func (a *NodeAgent) verifyDiscoveredHub(ctx context.Context, hubURL string) erro
 	if secret == "" && (a.creds.HubURL == "" || a.creds.HubURL == hubURL) {
 		secret = strings.TrimSpace(a.creds.HubSecret)
 	}
-	code := strings.ToUpper(strings.TrimSpace(a.opts.JoinCode))
 	a.mu.RUnlock()
 
-	if secret == "" && code == "" {
-		return fmt.Errorf("hub secret or join code is required to verify discovered hub")
+	if secret == "" {
+		return fmt.Errorf("hub cluster secret is required to verify auto-discovered hub (pass -hub explicitly when using a short join code)")
 	}
 
 	nonce := randomHex(16)
@@ -426,9 +426,7 @@ func (a *NodeAgent) verifyDiscoveredHub(ctx context.Context, hubURL string) erro
 	}
 	secretOK := secret != "" && parsed.HubProofSecret != "" &&
 		ConstantTimeEquals(parsed.HubProofSecret, ComputeHubAuthProof(secret, nonce))
-	codeOK := code != "" && parsed.HubProofCode != "" &&
-		ConstantTimeEquals(parsed.HubProofCode, ComputeHubAuthProof(code, nonce))
-	if !secretOK && !codeOK {
+	if !secretOK {
 		return fmt.Errorf("hub challenge HMAC verification failed")
 	}
 	return nil
@@ -658,8 +656,8 @@ func (s *nodePushRelaySender) Send(ctx context.Context, payload notifier.PushPay
 		Meta:      payload.Meta.Clone(),
 	}
 	if payload.Localize != nil {
-		ev.Localized = make(map[string][2]string, 14)
-		for _, lang := range []string{i18n.LangZh, i18n.LangZhHant, i18n.LangEn, i18n.LangJa, i18n.LangTr, i18n.LangVi, i18n.LangKo, i18n.LangPtBR, i18n.LangRu, i18n.LangEs, i18n.LangDe, i18n.LangFr, i18n.LangId, i18n.LangTh} {
+		ev.Localized = make(map[string][2]string, 20)
+		for _, lang := range []string{i18n.LangZh, i18n.LangZhHant, i18n.LangEn, i18n.LangJa, i18n.LangTr, i18n.LangVi, i18n.LangKo, i18n.LangPtBR, i18n.LangRu, i18n.LangEs, i18n.LangDe, i18n.LangFr, i18n.LangId, i18n.LangTh, i18n.LangIt, i18n.LangPl, i18n.LangAr, i18n.LangUk, i18n.LangHe, i18n.LangMs} {
 			t, b := payload.Localize(lang)
 			ev.Localized[lang] = [2]string{t, b}
 		}

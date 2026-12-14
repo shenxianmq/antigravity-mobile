@@ -13,6 +13,9 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.CallSplit
+import androidx.compose.material.icons.automirrored.filled.Undo
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.automirrored.outlined.LiveHelp
 import androidx.compose.material.icons.filled.Alarm
 import androidx.compose.material.icons.filled.AutoAwesome
@@ -877,7 +880,7 @@ fun MessageBubble(
                                 text = { Text("撤回".loc) },
                                 leadingIcon = {
                                     Icon(
-                                        imageVector = Icons.Default.Undo,
+                                        imageVector = Icons.AutoMirrored.Filled.Undo,
                                         contentDescription = "撤回".loc
                                     )
                                 },
@@ -1060,7 +1063,7 @@ fun MessageBubble(
                                 text = { Text("撤回".loc) },
                                 leadingIcon = {
                                     Icon(
-                                        imageVector = Icons.Default.Undo,
+                                        imageVector = Icons.AutoMirrored.Filled.Undo,
                                         contentDescription = "撤回".loc
                                     )
                                 },
@@ -1302,7 +1305,7 @@ fun MessageBubble(
                             if (hasGroup1) {
                                 DropdownMenuItem(
                                     text = { Text("语音播报".loc) },
-                                    leadingIcon = { Icon(Icons.Default.VolumeUp, contentDescription = "语音播报".loc) },
+                                    leadingIcon = { Icon(Icons.AutoMirrored.Filled.VolumeUp, contentDescription = "语音播报".loc) },
                                     onClick = {
                                         showAgentMenu = false
                                         val plain = MarkdownPlainText.convert(effectiveAgentText)
@@ -1316,7 +1319,7 @@ fun MessageBubble(
                                 if (onForkClick != null) {
                                     DropdownMenuItem(
                                         text = { Text("分叉会话".loc) },
-                                        leadingIcon = { Icon(Icons.Default.CallSplit, contentDescription = "分叉会话".loc) },
+                                        leadingIcon = { Icon(Icons.AutoMirrored.Filled.CallSplit, contentDescription = "分叉会话".loc) },
                                         onClick = {
                                             showAgentMenu = false
                                             onForkClick(message)
@@ -1751,7 +1754,7 @@ private fun formatVoiceClockHHMM(isoRaw: String?): String? {
             val inFmt = java.text.SimpleDateFormat(pat, java.util.Locale.US)
             inFmt.timeZone = java.util.TimeZone.getTimeZone("UTC")
             val date = inFmt.parse(trimmed) ?: return@runCatching
-            val outFmt = java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault())
+            val outFmt = java.text.SimpleDateFormat("HH:mm", com.antigravity.mobile.ui.util.L10n.numberLocale())
             return outFmt.format(date)
         }
     }
@@ -1774,6 +1777,16 @@ fun VoicePlanABubble(
     val colors = AntigravityTheme.colors
     var showContextMenu by remember { mutableStateOf(false) }
     var isVoiceExpanded by remember { mutableStateOf(false) }
+    val aiAssistStatus by AIAssistCache.statusFlow.collectAsState()
+    val currentCascadeId = LocalCurrentCascadeId.current
+    val localeKey = androidx.compose.ui.platform.LocalConfiguration.current.locales.toLanguageTags()
+    val targetLangTag = remember(com.antigravity.mobile.ui.util.L10n.getLanguagePreference(), localeKey) {
+        com.antigravity.mobile.data.service.DeviceTitleTargetLanguage.current().bcp47Tag
+    }
+    val voiceSummaryTranslateActive = remember(aiAssistStatus, targetLangTag) {
+        AIAssistCache.isVoiceSummaryTranslateActive(aiAssistStatus)
+    }
+    var voiceTranslationRevision by remember { mutableStateOf(0) }
 
     val structuredLines = remember(voiceChat) {
         voiceChat?.lines.orEmpty().mapNotNull { ln ->
@@ -1787,6 +1800,55 @@ fun VoicePlanABubble(
     }
     val isSummaryPending = voiceChat?.summaryPending == true && summaryLead == null && summaryPoints.isEmpty()
 
+    LaunchedEffect(
+        isVoiceExpanded,
+        isSummaryPending,
+        voiceSummaryTranslateActive,
+        targetLangTag,
+        summaryLead,
+        summaryPoints,
+        currentCascadeId
+    ) {
+        if (!isVoiceExpanded || isSummaryPending || !voiceSummaryTranslateActive) return@LaunchedEffect
+        if (summaryLead == null && summaryPoints.isEmpty()) return@LaunchedEffect
+
+        val leadPending = summaryLead != null &&
+            AIAssistCache.cachedVoiceSummaryTranslation(summaryLead, aiAssistStatus) == null &&
+            AIAssistCache.needsStepDetailTranslation(summaryLead)
+        val pointsPending = summaryPoints.any { pt ->
+            AIAssistCache.cachedVoiceSummaryTranslation(pt, aiAssistStatus) == null &&
+                AIAssistCache.needsStepDetailTranslation(pt)
+        }
+        if (!leadPending && !pointsPending) return@LaunchedEffect
+
+        val (trLead, trPoints) = AIAssistCache.translateVoiceSummaryOnDemand(
+            lead = summaryLead,
+            points = summaryPoints,
+            sourceModule = "android.voice_summary_expand",
+            cascadeId = currentCascadeId
+        )
+        if (!trLead.isNullOrBlank() || trPoints.isNotEmpty()) {
+            voiceTranslationRevision++
+        }
+    }
+
+    val displayedSummaryLead = remember(summaryLead, voiceSummaryTranslateActive, targetLangTag, voiceTranslationRevision) {
+        when {
+            summaryLead == null -> null
+            voiceSummaryTranslateActive -> AIAssistCache.cachedVoiceSummaryTranslation(summaryLead, aiAssistStatus) ?: summaryLead
+            else -> summaryLead
+        }
+    }
+    val displayedSummaryPoints = remember(summaryPoints, voiceSummaryTranslateActive, targetLangTag, voiceTranslationRevision) {
+        if (!voiceSummaryTranslateActive) {
+            summaryPoints
+        } else {
+            summaryPoints.map { pt ->
+                AIAssistCache.cachedVoiceSummaryTranslation(pt, aiAssistStatus) ?: pt
+            }
+        }
+    }
+
     val cleanedVoiceText = remember(bodyText, structuredLines) {
         if (structuredLines.isNotEmpty()) {
             structuredLines.joinToString("\n\n") { ln ->
@@ -1798,7 +1860,7 @@ fun VoicePlanABubble(
         }
     }
     val canExpand = structuredLines.isNotEmpty() || summaryLead != null || summaryPoints.isNotEmpty() || cleanedVoiceText.isNotBlank()
-    val copyableText = cleanedVoiceText.ifBlank { summaryLead ?: bodyText }
+    val copyableText = cleanedVoiceText.ifBlank { displayedSummaryLead ?: bodyText }
 
     val durLabel = remember(voiceChat?.durationSec) { formatVoiceDurationLabel(voiceChat?.durationSec ?: 0) }
     val startClock = remember(voiceChat?.startedAt) { formatVoiceClockHHMM(voiceChat?.startedAt) }
@@ -1816,9 +1878,9 @@ fun VoicePlanABubble(
         if (durLabel != null) add(durLabel)
     }.joinToString(" · ")
 
-    val collapsedPreview: String? = remember(summaryLead, isLive, isSummaryPending, structuredLines) {
+    val collapsedPreview: String? = remember(displayedSummaryLead, isLive, isSummaryPending, structuredLines) {
         when {
-            summaryLead != null -> summaryLead
+            displayedSummaryLead != null -> displayedSummaryLead
             isLive -> structuredLines.lastOrNull { it.role == "user" || it.role == "ai" }?.let {
                 "${if (it.role == "user") "我".loc else "AI"}：${it.text}"
             }
@@ -1934,9 +1996,9 @@ fun VoicePlanABubble(
                             fontSize = (11f * bodyScale).sp,
                             fontWeight = FontWeight.SemiBold
                         )
-                        if (summaryLead != null) {
+                        if (displayedSummaryLead != null) {
                             Text(
-                                text = summaryLead,
+                                text = displayedSummaryLead,
                                 color = colors.userBubbleText,
                                 fontSize = (13f * bodyScale).sp,
                                 fontWeight = FontWeight.Medium,
@@ -1949,7 +2011,7 @@ fun VoicePlanABubble(
                                 fontSize = (12.5f * bodyScale).sp
                             )
                         }
-                        summaryPoints.forEach { pt ->
+                        displayedSummaryPoints.forEach { pt ->
                             Row(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 verticalAlignment = Alignment.Top
@@ -2087,7 +2149,7 @@ fun VoicePlanABubble(
             if (onUndo != null) {
                 DropdownMenuItem(
                     text = { Text("撤回至此步骤".loc, color = colors.accentRed) },
-                    leadingIcon = { Icon(Icons.Default.Undo, contentDescription = "撤回至此步骤".loc, tint = colors.accentRed) },
+                    leadingIcon = { Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = "撤回至此步骤".loc, tint = colors.accentRed) },
                     onClick = {
                         showContextMenu = false
                         onUndo()

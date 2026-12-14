@@ -15,6 +15,7 @@
   const REMOTE_DEBOUNCE_MS = 800;
   const PULL_MIN_INTERVAL_MS = 1200;
   const MAX_KEEPALIVE_BYTES = 58 * 1024;
+  const MAX_ROAMING_DRAFT_TEXT_BYTES = 512 * 1024;
   const MAX_ATTACHMENTS = 24;
   const MAX_REMOVED_IDS = 64;
   const ATTACHMENT_ID_RE = /^[0-9a-f]{16}$/;
@@ -555,6 +556,7 @@
   let lastPullAt = 0;
   let pullingPromise = null;
   let activeComposerProvider = null;
+  let clearEpoch = 0;
 
   function bumpSeq(scopeKey) {
     const next = (localMutSeq.get(scopeKey) || 0) + 1;
@@ -685,11 +687,21 @@
           legacyMirror[conversationIdFromScope(k)] = d.text;
         }
       }
-      localStorage.setItem(STORAGE_KEY, JSON.stringify({
+      const primaryPayload = JSON.stringify({
         globalRev: store.globalRev || 0,
         drafts: cleanDrafts,
-      }));
-      localStorage.setItem(LEGACY_DRAFTS_KEY, JSON.stringify(legacyMirror));
+      });
+      try {
+        localStorage.setItem(STORAGE_KEY, primaryPayload);
+      } catch (_) {
+        try {
+          localStorage.removeItem(LEGACY_DRAFTS_KEY);
+          localStorage.setItem(STORAGE_KEY, primaryPayload);
+        } catch (__) {}
+      }
+      try {
+        localStorage.setItem(LEGACY_DRAFTS_KEY, JSON.stringify(legacyMirror));
+      } catch (_) {}
     } catch (_) {}
   }
 
@@ -1005,6 +1017,7 @@
     persistLocalNow();
     notify({ type: "deleted", scopeKey, reason });
 
+    const reqEpoch = clearEpoch;
     try {
       const qs = new URLSearchParams({
         scopeKey,
@@ -1018,8 +1031,10 @@
         method: "DELETE",
         credentials: "same-origin",
       });
+      if (reqEpoch !== clearEpoch) return null;
       if (res.ok) {
         const data = await res.json().catch(() => null);
+        if (reqEpoch !== clearEpoch) return null;
         if (data) {
           if (data.draft) {
             const norm = normalizeRemoteDraft(data.draft);
@@ -1263,9 +1278,17 @@
       reason: reason || (isClear ? "cleared" : ""),
     };
 
-    const bodyStr = JSON.stringify(payload);
-    const useKeepalive = Boolean(keepalive) && bodyStr.length < MAX_KEEPALIVE_BYTES;
+    if (!isClear && utf8Bytes(payload.text).length > MAX_ROAMING_DRAFT_TEXT_BYTES) {
+      // Gateway /gateway/drafts rejects draft text > 512 KB with HTTP 413.
+      // Keep the oversized draft preserved locally and dirty (protected from remote overwrite)
+      // without repeatedly uploading payloads guaranteed to fail.
+      return null;
+    }
 
+    const bodyStr = JSON.stringify(payload);
+    const useKeepalive = Boolean(keepalive) && utf8Bytes(bodyStr).length < MAX_KEEPALIVE_BYTES;
+
+    const reqEpoch = clearEpoch;
     if (!keepalive) {
       inFlightPushes.add(scopeKey);
     }
@@ -1277,8 +1300,10 @@
         headers: { "Content-Type": "application/json" },
         body: bodyStr,
       });
+      if (reqEpoch !== clearEpoch) return null;
 
       const data = await res.json().catch(() => null);
+      if (reqEpoch !== clearEpoch) return null;
       if (!data || typeof data !== "object") {
         return null;
       }
@@ -1405,12 +1430,14 @@
       return null;
     } finally {
       if (!keepalive) {
-        inFlightPushes.delete(scopeKey);
-        if (repushNeeded.has(scopeKey)) {
-          repushNeeded.delete(scopeKey);
-          const cur = store.drafts[scopeKey];
-          if (cur && (cur.dirty || cur.clearPending)) {
-            scheduleRemotePush(scopeKey);
+        if (reqEpoch === clearEpoch) {
+          inFlightPushes.delete(scopeKey);
+          if (repushNeeded.has(scopeKey)) {
+            repushNeeded.delete(scopeKey);
+            const cur = store.drafts[scopeKey];
+            if (cur && (cur.dirty || cur.clearPending)) {
+              scheduleRemotePush(scopeKey);
+            }
           }
         }
       }
@@ -1420,13 +1447,14 @@
   async function pullScope(scopeKeyRaw) {
     const scopeKey = normalizeScopeKey(scopeKeyRaw);
     if (!scopeKey) return null;
+    const reqEpoch = clearEpoch;
     try {
       const res = await window.fetch(`${ENDPOINT}?scopeKey=${encodeURIComponent(scopeKey)}`, {
         credentials: "same-origin",
       });
-      if (!res.ok) return null;
+      if (reqEpoch !== clearEpoch || !res.ok) return null;
       const data = await res.json().catch(() => null);
-      if (!data || typeof data !== "object") return null;
+      if (reqEpoch !== clearEpoch || !data || typeof data !== "object") return null;
       if (data.cloudDraftSend === true) {
         supportsCloudDraftSend = true;
       }
@@ -1448,14 +1476,15 @@
     if (pullingPromise) return pullingPromise;
     lastPullAt = now;
 
+    const reqEpoch = clearEpoch;
     pullingPromise = (async () => {
       try {
         const useSince = !full && store.globalRev > 0;
         const url = useSince ? `${ENDPOINT}?sinceRev=${encodeURIComponent(String(store.globalRev))}` : ENDPOINT;
         const res = await window.fetch(url, { credentials: "same-origin" });
-        if (!res.ok) return null;
+        if (reqEpoch !== clearEpoch || !res.ok) return null;
         const data = await res.json().catch(() => null);
-        if (!data || typeof data !== "object") return null;
+        if (reqEpoch !== clearEpoch || !data || typeof data !== "object") return null;
 
         if (data.cloudDraftSend === true) {
           supportsCloudDraftSend = true;
@@ -1507,7 +1536,9 @@
       } catch (_) {
         return null;
       } finally {
-        pullingPromise = null;
+        if (reqEpoch === clearEpoch) {
+          pullingPromise = null;
+        }
       }
     })();
 
@@ -1734,6 +1765,10 @@
   }
 
   function clearAllLocal() {
+    clearEpoch++;
+    pullingPromise = null;
+    inFlightPushes.clear();
+    repushNeeded.clear();
     for (const tid of remoteTimers.values()) clearTimeout(tid);
     remoteTimers.clear();
     if (localPersistTimer) {

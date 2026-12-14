@@ -12,6 +12,7 @@ extension ChatView {
             let deliverables = isOverviewHubExpanded ? Self.extractOverviewDeliverables(from: viewModel.messages) : []
             ChatActivityFloatingHubView(
                 isExpanded: $isOverviewHubExpanded,
+                showCollapsedPill: AppSettings.shared.taskAssistMode == .floatingPill,
                 cascadeId: viewModel.cascadeId,
                 isDraftConversation: viewModel.isDraftConversation,
                 runningTasks: viewModel.runningTasks,
@@ -303,11 +304,13 @@ extension ChatView {
         
         if let interaction = viewModel.pendingInteraction {
             let bannerReserve: CGFloat = floatingActivityHubTopInset
+            let bottomReserve: CGFloat = interactionEditingBottomPadding
             let availableInteractionHeight: CGFloat? = chatAreaHeight > 0
-                ? max(180, chatAreaHeight - bannerReserve)
+                ? max(120, chatAreaHeight - bannerReserve - bottomReserve)
                 : nil
             InteractionCardView(
                 interaction: interaction,
+                cascadeId: viewModel.cascadeId,
                 isSubmitting: viewModel.isSubmittingInteraction,
                 maxAvailableHeight: availableInteractionHeight,
                 onSubmit: { optionId, writeInText, target, questionResponses in
@@ -327,6 +330,27 @@ extension ChatView {
                 } : nil,
                 onToggleExpand: { isExpanded in
                     handleFloatingCardToggle(isExpanded: isExpanded)
+                },
+                onEditingWriteInChange: { isEditing in
+                    if isEditingInteractionWriteIn != isEditing {
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            isEditingInteractionWriteIn = isEditing
+                        }
+                    }
+                },
+                onWillStartDictation: {
+                    if dictationManager.isDictating || dictationManager.isFinalizing {
+                        dictationManager.stop()
+                    }
+                    if audioRecorder.isRecording {
+                        audioRecorder.cancelRecording()
+                    }
+                },
+                onDictationError: { err in
+                    viewModel.errorMessage = err
+                },
+                onMicrophonePermissionDenied: {
+                    showMicrophonePermissionAlert = true
                 }
             )
             .id(interaction.id)

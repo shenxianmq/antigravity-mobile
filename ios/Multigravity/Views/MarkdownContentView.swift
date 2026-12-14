@@ -83,8 +83,29 @@ public struct MarkdownContentView: View {
             : MarkdownBlockCache.shared.blocks(for: content, cacheExactResult: true)
     }
     
+    private var isOversizedStaticMessage: Bool {
+        !isShareExport && !isStreaming && (blocks.count >= 24 || content.utf16.count >= 28_000)
+    }
+
     private var shouldUseLazyBlockStack: Bool {
-        markdownAllowLazyBlockStack && !isShareExport && !isStreaming && (blocks.count > 12 || content.utf16.count > 16_000)
+        if isShareExport || isStreaming { return false }
+        if markdownAllowLazyBlockStack && (blocks.count > 12 || content.utf16.count > 16_000) {
+            return true
+        }
+        // Oversized static bubbles (e.g. 110KB torture payloads with dozens of code blocks / tables /
+        // formulas) must virtualize offscreen blocks to avoid materializing hundreds of MB of Retina
+        // backing stores at once; omit nested scrollTargetLayout so the outer chat anchor remains authoritative.
+        return isOversizedStaticMessage
+    }
+
+    private var mayContainMath: Bool {
+        if content.contains("$") || content.contains("\\[") || content.contains("\\(") || content.contains("\\begin{") {
+            return true
+        }
+        return blocks.contains { block in
+            if case .mathBlock = block { return true }
+            return false
+        }
     }
 
     @ViewBuilder
@@ -116,14 +137,25 @@ public struct MarkdownContentView: View {
         let lastBlockID = isStreaming ? blocks.last?.id : nil
         Group {
             if shouldUseLazyBlockStack {
-                LazyVStack(alignment: .leading, spacing: markdownBlockSpacing) {
-                    renderAllBlocks(bodyScale: bodyScale, codeScale: codeScale, lastBlockID: lastBlockID)
+                if markdownAllowLazyBlockStack {
+                    LazyVStack(alignment: .leading, spacing: markdownBlockSpacing) {
+                        renderAllBlocks(bodyScale: bodyScale, codeScale: codeScale, lastBlockID: lastBlockID)
+                    }
+                    .scrollTargetLayout()
+                } else {
+                    LazyVStack(alignment: .leading, spacing: markdownBlockSpacing) {
+                        renderAllBlocks(bodyScale: bodyScale, codeScale: codeScale, lastBlockID: lastBlockID)
+                    }
                 }
-                .scrollTargetLayout()
             } else {
                 VStack(alignment: .leading, spacing: markdownBlockSpacing) {
                     renderAllBlocks(bodyScale: bodyScale, codeScale: codeScale, lastBlockID: lastBlockID)
                 }
+            }
+        }
+        .onAppear {
+            if !isShareExport && mayContainMath {
+                KaTeXRenderEngine.shared.prewarmIfNeeded()
             }
         }
         .modifier(OptionalInternalImageCoverModifier(
@@ -176,7 +208,7 @@ public struct MarkdownContentView: View {
                 case .documentWithMath:
                     if isShareExport {
                         let lines = code.split(separator: "\n", omittingEmptySubsequences: false).count
-                        shareExportPlaceholder(String(localized: "代码块（\(lines) 行），请在 App 中查看"))
+                        shareExportPlaceholder(String(localized: "代码块（\(lines) 行），请在 App 中查看", locale: AppUILanguage.westernDigitLocale))
                     } else {
                         LatexCodeBlockView(
                             lang: primaryLang,
@@ -191,7 +223,7 @@ public struct MarkdownContentView: View {
                 case .plainCode:
                     if isShareExport {
                         let lines = code.split(separator: "\n", omittingEmptySubsequences: false).count
-                        shareExportPlaceholder(String(localized: "代码块（\(lines) 行），请在 App 中查看"))
+                        shareExportPlaceholder(String(localized: "代码块（\(lines) 行），请在 App 中查看", locale: AppUILanguage.westernDigitLocale))
                     } else {
                         codeBlockView(lang: lang, code: code, codeScale: codeScale, isStreaming: isStreamingTail)
                     }
@@ -215,7 +247,7 @@ public struct MarkdownContentView: View {
                 case .documentWithMath:
                     if isShareExport {
                         let lines = code.split(separator: "\n", omittingEmptySubsequences: false).count
-                        shareExportPlaceholder(String(localized: "代码块（\(lines) 行），请在 App 中查看"))
+                        shareExportPlaceholder(String(localized: "代码块（\(lines) 行），请在 App 中查看", locale: AppUILanguage.westernDigitLocale))
                     } else {
                         LatexCodeBlockView(
                             lang: primaryLang,
@@ -230,14 +262,14 @@ public struct MarkdownContentView: View {
                 case .plainCode:
                     if isShareExport {
                         let lines = code.split(separator: "\n", omittingEmptySubsequences: false).count
-                        shareExportPlaceholder(String(localized: "代码块（\(lines) 行），请在 App 中查看"))
+                        shareExportPlaceholder(String(localized: "代码块（\(lines) 行），请在 App 中查看", locale: AppUILanguage.westernDigitLocale))
                     } else {
                         codeBlockView(lang: lang, code: code, codeScale: codeScale, isStreaming: isStreamingTail)
                     }
                 }
             } else if isShareExport {
                 let lines = code.split(separator: "\n", omittingEmptySubsequences: false).count
-                shareExportPlaceholder(String(localized: "代码块（\(lines) 行），请在 App 中查看"))
+                shareExportPlaceholder(String(localized: "代码块（\(lines) 行），请在 App 中查看", locale: AppUILanguage.westernDigitLocale))
             } else {
                 codeBlockView(lang: lang, code: code, codeScale: codeScale, isStreaming: isStreamingTail)
             }
@@ -248,7 +280,7 @@ public struct MarkdownContentView: View {
         case .table(_, let headers, let rows, let alignments):
             let columns = max(headers.count, rows.map(\.count).max() ?? 0)
             if isShareExport && (columns >= 4 || rows.count > 12) {
-                shareExportPlaceholder(String(localized: "表格（\(rows.count) 行 × \(columns) 列），请在 App 中查看"))
+                shareExportPlaceholder(String(localized: "表格（\(rows.count) 行 × \(columns) 列），请在 App 中查看", locale: AppUILanguage.westernDigitLocale))
             } else {
                 tableView(headers: headers, rows: rows, alignments: alignments, bodyScale: bodyScale, isStreaming: isStreamingTail)
             }
@@ -287,7 +319,7 @@ public struct MarkdownContentView: View {
             
         case .carousel(_, let slides):
             if isShareExport {
-                shareExportPlaceholder(String(localized: "图片轮播（\(slides.count) 张），请在 App 中查看"))
+                shareExportPlaceholder(String(localized: "图片轮播（\(slides.count) 张），请在 App 中查看", locale: AppUILanguage.westernDigitLocale))
             } else {
                 MarkdownCarouselView(slides: slides, onImageTap: { url in
                     handleImageTap(url: url)
@@ -385,7 +417,7 @@ private struct PluginCardBlockView: View {
     }
 
     private func install() {
-        guard let baseURL = AppSettings.shared.serverURL else {
+        guard let baseURL = AppSettings.shared.gatewayURL ?? AppSettings.shared.serverURL else {
             statusText = String(localized: "未连接网关")
             return
         }
@@ -399,9 +431,14 @@ private struct PluginCardBlockView: View {
                     autoResume: true,
                     baseURL: baseURL
                 )
-                isInstalled = resp.isSuccess
-                statusText = resp.resumed == true ? String(localized: "插件已安装，已自动续接当前对话。") : String(localized: "插件安装成功。")
-                UINotificationFeedbackGenerator().notificationOccurred(.success)
+                if resp.isSuccess {
+                    isInstalled = true
+                    statusText = resp.resumed == true ? String(localized: "插件已安装，已自动续接当前对话。") : String(localized: "插件安装成功。")
+                    UINotificationFeedbackGenerator().notificationOccurred(.success)
+                } else {
+                    let msg = resp.message?.trimmingCharacters(in: .whitespacesAndNewlines)
+                    statusText = String(localized: "安装失败: \((msg?.isEmpty == false ? msg! : String(localized: "安装插件失败")))")
+                }
             } catch {
                 statusText = String(localized: "安装失败: \(error.localizedDescription)")
             }

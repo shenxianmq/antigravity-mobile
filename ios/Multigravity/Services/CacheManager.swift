@@ -188,6 +188,7 @@ public extension Notification.Name {
     static let conversationDraftChanged = Notification.Name("com.antigravity.mobile.draftChanged")
     static let conversationDraftDeleted = Notification.Name("com.antigravity.mobile.draftDeleted")
     static let conversationUpserted = Notification.Name("com.antigravity.mobile.conversationUpserted")
+    static let conversationDeleted = Notification.Name("com.antigravity.mobile.conversationDeleted")
 }
 
 public final class CacheManager: @unchecked Sendable {
@@ -293,6 +294,7 @@ public final class CacheManager: @unchecked Sendable {
             pendingConversationsWrite = nil
             memLastViewDates.removeAll()
             memDrafts.removeAll()
+            knownNonEmptyDraftKeys = nil
             memDraftImages.removeAll()
             draftImagesExistingDirs = nil
             memLocalDraftSessions = nil
@@ -637,11 +639,12 @@ public final class CacheManager: @unchecked Sendable {
             lock.unlock()
             return
         }
+        let targetNS = storageNamespace
+        let fileURL = directory(forNamespace: targetNS).appendingPathComponent("conversations.json")
         lock.unlock()
         
         ioQueue.async { [weak self] in
             guard let self = self else { return }
-            let fileURL = self.cacheDir.appendingPathComponent("conversations.json")
             guard let data = try? Data(contentsOf: fileURL),
                   var items = try? Self.decoder.decode([ConversationItem].self, from: data) else {
                 return
@@ -683,7 +686,9 @@ public final class CacheManager: @unchecked Sendable {
                 )
                 items.insert(updated, at: 0)
                 self.lock.lock()
-                self.memConversations = items
+                if self.storageNamespace == targetNS {
+                    self.memConversations = items
+                }
                 self.lock.unlock()
                 if let out = try? Self.deterministicEncoder.encode(items) {
                     self.writeDataIfChangedOnIOQueue(out, to: fileURL)
@@ -852,11 +857,17 @@ public final class CacheManager: @unchecked Sendable {
         lock.unlock()
     }
 
-    public func markConversationAsRead(cascadeId: String) {
+    public func markConversationAsRead(cascadeId: String, at date: Date = Date()) {
         lock.lock()
-        let now = Date()
-        memLastViewDates[cascadeId] = .present(now)
-        UserDefaults.standard.set(now, forKey: defaultsKey("ag_last_view_\(cascadeId)"))
+        let effectiveDate: Date
+        if let existing = memLastViewDates[cascadeId]?.date,
+           existing.timeIntervalSinceReferenceDate > date.timeIntervalSinceReferenceDate {
+            effectiveDate = existing
+        } else {
+            effectiveDate = date
+        }
+        memLastViewDates[cascadeId] = .present(effectiveDate)
+        UserDefaults.standard.set(effectiveDate, forKey: defaultsKey("ag_last_view_\(cascadeId)"))
         
         if var items = memConversations, let idx = items.firstIndex(where: { $0.id == cascadeId }) {
             let old = items[idx]
@@ -984,7 +995,8 @@ public final class CacheManager: @unchecked Sendable {
             lock.unlock()
             return mem
         }
-        let fileURL = directory(forNamespace: storageNamespace).appendingPathComponent("token_history.json")
+        let targetNS = storageNamespace
+        let fileURL = directory(forNamespace: targetNS).appendingPathComponent("token_history.json")
         lock.unlock()
 
         guard let data = try? Data(contentsOf: fileURL),
@@ -992,7 +1004,9 @@ public final class CacheManager: @unchecked Sendable {
             return nil
         }
         lock.lock()
-        memTokenHistory = decoded
+        if storageNamespace == targetNS {
+            memTokenHistory = decoded
+        }
         lock.unlock()
         return decoded
     }
@@ -1017,16 +1031,19 @@ public final class CacheManager: @unchecked Sendable {
             lock.unlock()
             return mem
         }
+        let targetNS = storageNamespace
+        let fileURL = directory(forNamespace: targetNS).appendingPathComponent("mcp_servers.json")
         lock.unlock()
         
-        let fileURL = cacheDir.appendingPathComponent("mcp_servers.json")
         guard let data = try? Data(contentsOf: fileURL),
               let items = try? Self.decoder.decode([McpServerState].self, from: data),
               !items.isEmpty else {
             return []
         }
         lock.lock()
-        memMcpServers = items
+        if storageNamespace == targetNS {
+            memMcpServers = items
+        }
         lock.unlock()
         return items
     }
@@ -1049,16 +1066,19 @@ public final class CacheManager: @unchecked Sendable {
             lock.unlock()
             return mem
         }
+        let targetNS = storageNamespace
+        let fileURL = directory(forNamespace: targetNS).appendingPathComponent("skills.json")
         lock.unlock()
         
-        let fileURL = cacheDir.appendingPathComponent("skills.json")
         guard let data = try? Data(contentsOf: fileURL),
               let items = try? Self.decoder.decode([SkillInfo].self, from: data),
               !items.isEmpty else {
             return []
         }
         lock.lock()
-        memSkills = items
+        if storageNamespace == targetNS {
+            memSkills = items
+        }
         lock.unlock()
         return items
     }
@@ -1164,9 +1184,10 @@ public final class CacheManager: @unchecked Sendable {
             lock.unlock()
             return filtered
         }
+        let targetNS = storageNamespace
+        let fileURL = directory(forNamespace: targetNS).appendingPathComponent("conversations.json")
         lock.unlock()
         
-        let fileURL = cacheDir.appendingPathComponent("conversations.json")
         guard let data = try? Data(contentsOf: fileURL),
               let items = try? Self.decoder.decode([ConversationItem].self, from: data) else {
             return []
@@ -1185,7 +1206,9 @@ public final class CacheManager: @unchecked Sendable {
         }
         
         lock.lock()
-        memConversations = filtered
+        if storageNamespace == targetNS {
+            memConversations = filtered
+        }
         lock.unlock()
         
         // If legacy subagents/drafts were pruned or titles were healed, rewrite clean data to disk asynchronously
@@ -1879,6 +1902,10 @@ public final class CacheManager: @unchecked Sendable {
             let tmpDest = dir.appendingPathComponent(".\(canonicalFilename).\(UUID().uuidString).tmp")
             do {
                 try fm.copyItem(at: sourceURL, to: tmpDest)
+                try? fm.setAttributes(
+                    [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication],
+                    ofItemAtPath: tmpDest.path
+                )
                 if fm.fileExists(atPath: dest.path) {
                     _ = try? fm.replaceItemAt(dest, withItemAt: tmpDest)
                 } else {
@@ -1943,6 +1970,9 @@ public final class CacheManager: @unchecked Sendable {
         lastRollingCachePruneAt = Date()
         lock.unlock()
         pruneSessionFiles(maxCount: Self.maxDiskSessions)
+        Task { @MainActor in
+            DocumentCacheManager.shared.pruneDiskCache()
+        }
         let fm = FileManager.default
         let dir = mediaCacheDirectory
         guard let urls = try? fm.contentsOfDirectory(
@@ -2067,8 +2097,11 @@ public final class CacheManager: @unchecked Sendable {
         if let mem = loadMemoryCachedSession(for: cascadeId) {
             return mem
         }
+        lock.lock()
+        let targetNS = storageNamespace
+        let fileURL = directory(forNamespace: targetNS).appendingPathComponent("sessions/\(cascadeId).json")
+        lock.unlock()
         
-        let fileURL = cacheDir.appendingPathComponent("sessions/\(cascadeId).json")
         guard let data = try? Data(contentsOf: fileURL),
               let decoded = try? Self.decoder.decode(CachedChatSession.self, from: data) else {
             return nil
@@ -2076,10 +2109,12 @@ public final class CacheManager: @unchecked Sendable {
         let session = decoded.healingMisclassifiedTools()
         
         lock.lock()
-        insertMemSessionLocked(session)
-        let fileKey = fileURL.standardizedFileURL.path
-        if lastPersistedSessionSavedAt[fileKey] == nil {
-            lastPersistedSessionSavedAt[fileKey] = session.savedAt
+        if storageNamespace == targetNS {
+            insertMemSessionLocked(session)
+            let fileKey = fileURL.standardizedFileURL.path
+            if lastPersistedSessionSavedAt[fileKey] == nil {
+                lastPersistedSessionSavedAt[fileKey] = session.savedAt
+            }
         }
         lock.unlock()
         return session
@@ -2113,16 +2148,19 @@ public final class CacheManager: @unchecked Sendable {
             guard let self = self else { return }
             for cid in boundedIds {
                 self.lock.lock()
+                let targetNS = self.storageNamespace
                 let exists = self.memSessions[cid] != nil
+                let fileURL = self.directory(forNamespace: targetNS).appendingPathComponent("sessions/\(cid).json")
                 self.lock.unlock()
                 if exists { continue }
                 
-                let fileURL = self.cacheDir.appendingPathComponent("sessions/\(cid).json")
                 if let data = try? Data(contentsOf: fileURL),
                    let decoded = try? Self.decoder.decode(CachedChatSession.self, from: data) {
                     let session = decoded.healingMisclassifiedTools()
                     self.lock.lock()
-                    self.insertMemSessionLocked(session)
+                    if self.storageNamespace == targetNS {
+                        self.insertMemSessionLocked(session)
+                    }
                     self.lock.unlock()
                 }
             }
@@ -2307,7 +2345,18 @@ public final class CacheManager: @unchecked Sendable {
     // MARK: - Draft Images Cache
     
     private func safeDraftImageKey(_ key: String) -> String {
-        key.replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: ":", with: "_")
+        let cleaned = key
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "\\", with: "_")
+            .replacingOccurrences(of: ":", with: "_")
+            .replacingOccurrences(of: "\0", with: "")
+            .replacingOccurrences(of: "\r", with: "_")
+            .replacingOccurrences(of: "\n", with: "_")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if cleaned.isEmpty || cleaned == "." || cleaned == ".." || cleaned.contains("..") || cleaned.hasPrefix(".") {
+            return "draft_\(Self.stableMediaHash(key))"
+        }
+        return cleaned
     }
 
     private func draftImagesDir(for key: String) -> URL {
@@ -2665,21 +2714,23 @@ public final class CacheManager: @unchecked Sendable {
         memLocalDraftSessions?.removeValue(forKey: id)
         persistDraftSessionsToDisk()
         
-        var hadConv = false
+        var snapshotConvs: [ConversationItem]? = nil
+        var convFileURL: URL? = nil
         if var convs = memConversations {
             let countBefore = convs.count
             convs.removeAll(where: { $0.id == id })
             if convs.count != countBefore {
-                hadConv = true
                 memConversations = convs
+                snapshotConvs = convs
+                convFileURL = directory(forNamespace: storageNamespace).appendingPathComponent("conversations.json")
             }
         }
         lock.unlock()
         
-        if hadConv, let convs = memConversations, let data = try? Self.encoder.encode(convs) {
-            let fileURL = cacheDir.appendingPathComponent("conversations.json")
-            ioQueue.async {
-                try? data.write(to: fileURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        if let convs = snapshotConvs, let fileURL = convFileURL {
+            ioQueue.async { [weak self] in
+                guard let self, let data = try? Self.deterministicEncoder.encode(convs) else { return }
+                self.writeDataIfChangedOnIOQueue(data, to: fileURL)
             }
         }
         

@@ -63,6 +63,7 @@ type liveTextCacheEntry struct {
 
 type liveTextTranslatorState struct {
 	mu                       sync.Mutex
+	flushMu                  sync.Mutex
 	loaded                   bool
 	cachePath                string
 	cache                    map[string]liveTextCacheEntry
@@ -72,10 +73,13 @@ type liveTextTranslatorState struct {
 	stepPlanBackoffUntil     time.Time
 	cascadeVersion           map[string]uint64
 	focusDebounceTimers      map[string]*time.Timer
+	focusDebounceGen         map[string]uint64
 	focusPendingText         map[string]string
 	lastSummaryEventNotify   time.Time
 	prefsVersion             uint64
 	dirty                    bool
+	flushSeq                 uint64
+	flushedSeq               uint64
 	flushTimer               *time.Timer
 }
 
@@ -120,6 +124,9 @@ func (lt *liveTextTranslatorState) ensureLoadedLocked() {
 	if lt.focusDebounceTimers == nil {
 		lt.focusDebounceTimers = make(map[string]*time.Timer)
 	}
+	if lt.focusDebounceGen == nil {
+		lt.focusDebounceGen = make(map[string]uint64)
+	}
 	if lt.focusPendingText == nil {
 		lt.focusPendingText = make(map[string]string)
 	}
@@ -157,6 +164,8 @@ func (lt *liveTextTranslatorState) flushToDisk() {
 		return
 	}
 	lt.dirty = false
+	lt.flushSeq++
+	seq := lt.flushSeq
 	path := lt.cachePath
 	snap := make(map[string]liveTextCacheEntry, len(lt.cache))
 	for k, v := range lt.cache {
@@ -164,19 +173,27 @@ func (lt *liveTextTranslatorState) flushToDisk() {
 	}
 	lt.mu.Unlock()
 
-	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-		return
-	}
 	data, err := json.Marshal(snap)
 	if err != nil {
 		return
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, append(data, '\n'), 0600); err != nil {
+	payload := append(data, '\n')
+
+	lt.flushMu.Lock()
+	if seq <= lt.flushedSeq {
+		lt.flushMu.Unlock()
 		return
 	}
-	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
+	writeErr := writeFileAtomic(path, payload, 0o600)
+	if writeErr == nil {
+		lt.flushedSeq = seq
+	}
+	lt.flushMu.Unlock()
+
+	if writeErr != nil {
+		lt.mu.Lock()
+		lt.scheduleDiskFlushLocked()
+		lt.mu.Unlock()
 	}
 }
 
@@ -272,6 +289,7 @@ func (lt *liveTextTranslatorState) PurgeCascade(cascadeID string) {
 		tmr.Stop()
 		delete(lt.focusDebounceTimers, cid)
 	}
+	delete(lt.focusDebounceGen, cid)
 	delete(lt.focusPendingText, cid)
 	lt.mu.Unlock()
 }
@@ -461,14 +479,22 @@ func liveTextNeedsTranslation(raw, targetLang string) bool {
 		return latinCount >= 3 || hanCount >= 2 || kanaCount > 0
 	case "ru", "uk", "bg", "sr":
 		if cyrillicCount >= 2 {
+			startsLatin := (firstLetter >= 'a' && firstLetter <= 'z') || (firstLetter >= 'A' && firstLetter <= 'Z')
+			if startsLatin && hasCommonEnglishGlueWord(t) && cyrillicCount*3 < (cyrillicCount+latinCount) {
+				return true
+			}
 			return false
 		}
-		return latinCount >= 3 || hanCount >= 2
+		return latinCount >= 3 || hanCount >= 2 || kanaCount > 0 || hangulCount > 0 || arabicCount > 0 || thaiCount > 0 || hebrewCount > 0
 	case "ar", "fa":
 		if arabicCount >= 2 {
+			startsLatin := (firstLetter >= 'a' && firstLetter <= 'z') || (firstLetter >= 'A' && firstLetter <= 'Z')
+			if startsLatin && hasCommonEnglishGlueWord(t) && arabicCount*3 < (arabicCount+latinCount) {
+				return true
+			}
 			return false
 		}
-		return latinCount >= 3 || hanCount >= 2
+		return latinCount >= 3 || hanCount >= 2 || kanaCount > 0 || hangulCount > 0 || cyrillicCount > 0 || thaiCount > 0 || hebrewCount > 0
 	case "th":
 		if thaiCount >= 2 {
 			startsLatin := (firstLetter >= 'a' && firstLetter <= 'z') || (firstLetter >= 'A' && firstLetter <= 'Z')
@@ -477,16 +503,20 @@ func liveTextNeedsTranslation(raw, targetLang string) bool {
 			}
 			return false
 		}
-		return latinCount >= 3 || hanCount >= 2 || kanaCount > 0 || hangulCount > 0 || cyrillicCount > 0
+		return latinCount >= 3 || hanCount >= 2 || kanaCount > 0 || hangulCount > 0 || cyrillicCount > 0 || arabicCount > 0 || hebrewCount > 0
 	case "he", "iw":
 		if hebrewCount >= 2 {
+			startsLatin := (firstLetter >= 'a' && firstLetter <= 'z') || (firstLetter >= 'A' && firstLetter <= 'Z')
+			if startsLatin && hasCommonEnglishGlueWord(t) && hebrewCount*3 < (hebrewCount+latinCount) {
+				return true
+			}
 			return false
 		}
-		return latinCount >= 3 || hanCount >= 2
+		return latinCount >= 3 || hanCount >= 2 || kanaCount > 0 || hangulCount > 0 || cyrillicCount > 0 || arabicCount > 0 || thaiCount > 0
 	default:
-		// Latin-script non-English languages (pt, es, fr, de, it, nl, vi, id, pl, tr, ...):
+		// Latin-script non-English languages (pt, es, fr, de, it, nl, vi, id, ms, pl, tr, ...):
 		// cache guarantees each unique phrase is evaluated once.
-		return latinCount >= 3 || hanCount >= 2 || kanaCount > 0 || hangulCount > 0 || cyrillicCount > 0 || thaiCount > 0
+		return latinCount >= 3 || hanCount >= 2 || kanaCount > 0 || hangulCount > 0 || cyrillicCount > 0 || arabicCount > 0 || thaiCount > 0 || hebrewCount > 0
 	}
 }
 
@@ -599,7 +629,7 @@ func (p *Proxy) ApplyLiveTextTranslations(cascadeID string, details *TrajectoryD
 	if !prefs.StepPlanTranslateEnabled && !prefs.FocusTranslateEnabled && !prefs.TitleTranslateEnabled {
 		return nil
 	}
-	if !p.IsAIAssistAvailable() {
+	if !p.IsTranslationAvailable() {
 		return nil
 	}
 	targetLang, targetLangName, ok := resolveLiveTranslateTargetLang(prefs, fallbackLang)
@@ -958,6 +988,7 @@ func (p *Proxy) scheduleStepPlanTranslationBatch(cascadeID string, items []strin
 	}
 	waitChs = append(waitChs, batchDone)
 
+	snap := p.translationSnapshot()
 	safeGo("liveText.stepPlanBatch", func() {
 		defer func() {
 			lt.mu.Lock()
@@ -1002,8 +1033,11 @@ func (p *Proxy) scheduleStepPlanTranslationBatch(cascadeID string, items []strin
 		rateLimited := false
 		if p.prefersDirectMTTranslation(targetLang) {
 			for i, item := range toTranslate {
+				if !snap.current(p) {
+					return
+				}
 				ctx, cancel := context.WithTimeout(context.Background(), liveTextSingleTimeout)
-				rawResp, mdlSpec, err := p.CallLSModelResponse(ctx, redactSensitiveForAI(item), nil)
+				rawResp, mdlSpec, err := p.CallTranslationModelResponse(ctx, redactSensitiveForAI(item), nil)
 				cancel()
 				llmCalls++
 				totalUsage.Add(mdlSpec.Usage)
@@ -1027,6 +1061,9 @@ func (p *Proxy) scheduleStepPlanTranslationBatch(cascadeID string, items []strin
 			}
 		} else {
 			for start := 0; start < len(toTranslate); start += maxLiveChunk {
+				if !snap.current(p) {
+					return
+				}
 				end := start + maxLiveChunk
 				if end > len(toTranslate) {
 					end = len(toTranslate)
@@ -1037,8 +1074,23 @@ func (p *Proxy) scheduleStepPlanTranslationBatch(cascadeID string, items []strin
 					chunkIdx[j] = start + j
 				}
 				ctx, cancel := context.WithTimeout(context.Background(), liveTextBatchTimeout)
+				if snap.IsMachine() {
+					rows, err := p.translateMachine(ctx, snap, targetLang, chunkItems)
+					cancel()
+					for idx, row := range rows {
+						row = finalizeMachineOutput(row, liveTextMaxStepOutputRunes, !strings.Contains(chunkItems[idx], "\n"))
+						if isTranslationAcceptable(chunkItems[idx], row, targetLang) {
+							accepted[start+idx] = row
+						}
+					}
+					if err != nil {
+						lastCallErr = err
+						break
+					}
+					continue
+				}
 				prompt := buildStepPlanBatchTranslatePrompt(chunkItems, targetLang, targetLangName)
-				rawResp, mdlSpec, err := p.CallLSModelResponse(ctx, prompt, nil)
+				rawResp, mdlSpec, err := p.CallTranslationModelResponse(ctx, prompt, nil)
 				cancel()
 				llmCalls++
 				totalUsage.Add(mdlSpec.Usage)
@@ -1063,7 +1115,7 @@ func (p *Proxy) scheduleStepPlanTranslationBatch(cascadeID string, items []strin
 		if len(accepted) == 0 && lastCallErr != nil {
 			slog.Debug("[LiveTextTranslate] step batch failed", "cascade_id", shortCascadeID(cascadeID), "count", len(toTranslate), "err", lastCallErr)
 			if !errors.Is(lastCallErr, errCustomAIAssistCircuitOpen) {
-				engMode, prov, mdl := p.activeAIAssistEngineLogMeta(usedModel)
+				engMode, prov, mdl := snap.logMeta(usedModel)
 				var errSamples []TranslationLogSample
 				for i := 0; i < len(toTranslate) && i < translationLogMaxSamples; i++ {
 					errSamples = append(errSamples, TranslationLogSample{Source: toTranslate[i]})
@@ -1092,13 +1144,15 @@ func (p *Proxy) scheduleStepPlanTranslationBatch(cascadeID string, items []strin
 			}
 			lt.mu.Lock()
 			failNow := time.Now()
-			backoffDur := liveTextFailBackoff
-			if rateLimited {
-				backoffDur = time.Minute
-			}
-			backoffUntil := failNow.Add(backoffDur)
-			for _, k := range toKeys {
-				lt.setFailBackoffLocked(k, backoffUntil)
+			if snap.current(p) {
+				backoffDur := liveTextFailBackoff
+				if rateLimited {
+					backoffDur = time.Minute
+				}
+				backoffUntil := failNow.Add(backoffDur)
+				for _, k := range toKeys {
+					lt.setFailBackoffLocked(k, backoffUntil)
+				}
 			}
 			lt.recordStepPlanFailureLocked(failNow)
 			lt.mu.Unlock()
@@ -1111,15 +1165,15 @@ func (p *Proxy) scheduleStepPlanTranslationBatch(cascadeID string, items []strin
 				missingIdx = append(missingIdx, i)
 			}
 		}
-		if !rateLimited && len(missingIdx) > 0 && len(missingIdx) <= maxLiveChunk {
+		if !snap.IsMachine() && snap.current(p) && !rateLimited && len(missingIdx) > 0 && len(missingIdx) <= maxLiveChunk {
 			fbCtx, fbCancel := context.WithTimeout(context.Background(), liveTextBatchTimeout)
-			fbModel := p.ResolveAIAssistFallbackModel(fbCtx, usedModel.Enum)
+			fbModel := p.ResolveTranslationFallbackModel(fbCtx, usedModel.Enum)
 			if fbModel != nil {
 				subItems := make([]string, len(missingIdx))
 				for j, idx := range missingIdx {
 					subItems[j] = toTranslate[idx]
 				}
-				fbResp, fbUsed, fbErr := p.CallLSModelResponse(fbCtx, buildStepPlanBatchTranslatePrompt(subItems, targetLang, targetLangName), fbModel)
+				fbResp, fbUsed, fbErr := p.CallTranslationModelResponse(fbCtx, buildStepPlanBatchTranslatePrompt(subItems, targetLang, targetLangName), fbModel)
 				llmCalls++
 				totalUsage.Add(fbUsed.Usage)
 				if fbErr == nil {
@@ -1134,6 +1188,10 @@ func (p *Proxy) scheduleStepPlanTranslationBatch(cascadeID string, items []strin
 		var samples []TranslationLogSample
 		shouldNotifySummaryEvent := false
 		lt.mu.Lock()
+		if !snap.current(p) {
+			lt.mu.Unlock()
+			return
+		}
 		backoffUntil := time.Now().Add(liveTextFailBackoff)
 		for i, k := range toKeys {
 			if cleaned, ok := accepted[i]; ok && cleaned != "" {
@@ -1165,7 +1223,7 @@ func (p *Proxy) scheduleStepPlanTranslationBatch(cascadeID string, items []strin
 		}
 		lt.mu.Unlock()
 
-		engMode, prov, mdl := p.activeAIAssistEngineLogMeta(usedModel)
+		engMode, prov, mdl := snap.logMeta(usedModel)
 		st := "ok"
 		errStr := ""
 		if translatedCount == 0 {
@@ -1217,7 +1275,7 @@ func (p *Proxy) resolveLiveSummaryTitleTargetLang(fallbackLang string) (string, 
 		return "", "", false
 	}
 	prefs := p.AIAssistPrefs()
-	if !prefs.TitleTranslateEnabled || !p.IsAIAssistAvailable() {
+	if !prefs.TitleTranslateEnabled || !p.IsTranslationAvailable() {
 		return "", "", false
 	}
 	return resolveLiveTranslateTargetLang(prefs, fallbackLang)
@@ -1364,13 +1422,22 @@ func (p *Proxy) scheduleFocusTranslationDebounced(cascadeID, focus, targetLang, 
 		lt.mu.Unlock()
 		return
 	}
+	if lt.focusDebounceGen == nil {
+		lt.focusDebounceGen = make(map[string]uint64)
+	}
 	lt.focusPendingText[cascadeID] = orig
+	lt.focusDebounceGen[cascadeID]++
+	gen := lt.focusDebounceGen[cascadeID]
 	if oldTmr := lt.focusDebounceTimers[cascadeID]; oldTmr != nil {
 		oldTmr.Stop()
 	}
 	cidCopy, langCopy, nameCopy := cascadeID, targetLang, targetLangName
 	lt.focusDebounceTimers[cascadeID] = time.AfterFunc(liveTextFocusDebounce, func() {
 		lt.mu.Lock()
+		if lt.focusDebounceGen[cidCopy] != gen {
+			lt.mu.Unlock()
+			return
+		}
 		pending := lt.focusPendingText[cidCopy]
 		delete(lt.focusPendingText, cidCopy)
 		delete(lt.focusDebounceTimers, cidCopy)
@@ -1378,7 +1445,7 @@ func (p *Proxy) scheduleFocusTranslationDebounced(cascadeID, focus, targetLang, 
 		if strings.TrimSpace(pending) == "" {
 			return
 		}
-		if !p.AIAssistPrefs().FocusTranslateEnabled || !p.IsAIAssistAvailable() {
+		if !p.AIAssistPrefs().FocusTranslateEnabled || !p.IsTranslationAvailable() {
 			return
 		}
 		p.scheduleFocusTranslation(cidCopy, pending, langCopy, nameCopy)
@@ -1414,6 +1481,7 @@ func (p *Proxy) scheduleFocusTranslation(cascadeID, focus, targetLang, targetLan
 	lt.inFlight[key] = done
 	lt.mu.Unlock()
 
+	snap := p.translationSnapshot()
 	safeGo("liveText.focusTranslate", func() {
 		defer func() {
 			lt.mu.Lock()
@@ -1428,16 +1496,30 @@ func (p *Proxy) scheduleFocusTranslation(cascadeID, focus, targetLang, targetLan
 		ctx, cancel := context.WithTimeout(context.Background(), liveTextSingleTimeout)
 		defer cancel()
 
-		prompt := buildFocusTranslatePrompt(orig, targetLang, targetLangName)
-		if p.prefersDirectMTTranslation(targetLang) {
-			prompt = redactSensitiveForAI(orig)
+		var prompt, rawResp string
+		var usedModel AIAssistModelInfo
+		var err error
+		llmCalls := 0
+		if !snap.current(p) {
+			return
 		}
-		rawResp, usedModel, err := p.CallLSModelResponse(ctx, prompt, nil)
+		if snap.IsMachine() {
+			var rows []string
+			rows, err = p.translateMachine(ctx, snap, targetLang, []string{orig})
+			rawResp = rows[0]
+		} else if p.prefersDirectMTTranslation(targetLang) {
+			prompt = redactSensitiveForAI(orig)
+			rawResp, usedModel, err = p.CallTranslationModelResponse(ctx, prompt, nil)
+			llmCalls++
+		} else {
+			prompt = buildFocusTranslatePrompt(orig, targetLang, targetLangName)
+			rawResp, usedModel, err = p.CallTranslationModelResponse(ctx, prompt, nil)
+			llmCalls++
+		}
 		totalUsage := usedModel.Usage
-		llmCalls := 1
 		if err != nil {
 			slog.Debug("[LiveTextTranslate] focus failed", "cascade_id", shortCascadeID(cascadeID), "err", err)
-			engMode, prov, mdl := p.activeAIAssistEngineLogMeta(usedModel)
+			engMode, prov, mdl := snap.logMeta(usedModel)
 			p.recordTranslationLog(TranslationLogEntry{
 				Client:           "gateway",
 				Module:           "gateway.focus_live",
@@ -1464,17 +1546,26 @@ func (p *Proxy) scheduleFocusTranslation(cascadeID, focus, targetLang, targetLan
 				backoffDur = time.Minute
 			}
 			lt.mu.Lock()
-			lt.setFailBackoffLocked(key, time.Now().Add(backoffDur))
+			if snap.current(p) {
+				lt.setFailBackoffLocked(key, time.Now().Add(backoffDur))
+			}
 			lt.mu.Unlock()
 			return
 		}
 		usedFallback := false
-		cleaned := cleanLiveTranslatedOutput(rawResp, liveTextMaxFocusOutputRunes)
+		var cleaned string
+		if snap.IsMachine() {
+			cleaned = finalizeMachineOutput(rawResp, liveTextMaxFocusOutputRunes, !strings.Contains(orig, "\n"))
+		} else {
+			cleaned = cleanLiveTranslatedOutput(rawResp, liveTextMaxFocusOutputRunes)
+		}
 		if !isTranslationAcceptable(orig, cleaned, targetLang) {
 			cleaned = ""
-			if fbModel := p.ResolveAIAssistFallbackModel(ctx, usedModel.Enum); fbModel != nil {
+		}
+		if cleaned == "" && !snap.IsMachine() && snap.current(p) {
+			if fbModel := p.ResolveTranslationFallbackModel(ctx, usedModel.Enum); fbModel != nil {
 				fbCtx, fbCancel := context.WithTimeout(context.Background(), liveTextSingleTimeout)
-				fbResp, fbUsed, fbErr := p.CallLSModelResponse(fbCtx, prompt, fbModel)
+				fbResp, fbUsed, fbErr := p.CallTranslationModelResponse(fbCtx, prompt, fbModel)
 				fbCancel()
 				llmCalls++
 				totalUsage.Add(fbUsed.Usage)
@@ -1488,6 +1579,10 @@ func (p *Proxy) scheduleFocusTranslation(cascadeID, focus, targetLang, targetLan
 			}
 		}
 		lt.mu.Lock()
+		if !snap.current(p) {
+			lt.mu.Unlock()
+			return
+		}
 		if cleaned != "" {
 			lt.putLocked(key, cleaned)
 			lt.bumpCascadeVersionLocked(cascadeID)
@@ -1496,7 +1591,7 @@ func (p *Proxy) scheduleFocusTranslation(cascadeID, focus, targetLang, targetLan
 		}
 		lt.mu.Unlock()
 
-		engMode, prov, mdl := p.activeAIAssistEngineLogMeta(usedModel)
+		engMode, prov, mdl := snap.logMeta(usedModel)
 		st := "ok"
 		trCount := 1
 		errStr := ""
@@ -1551,7 +1646,7 @@ func (p *Proxy) EnsureLiveTextTranslatedForLiveActivity(ctx context.Context, det
 	if !prefs.StepPlanTranslateEnabled && !prefs.FocusTranslateEnabled {
 		return
 	}
-	if !p.IsAIAssistAvailable() {
+	if !p.IsTranslationAvailable() {
 		return
 	}
 	targetLang, targetLangName, ok := resolveLiveTranslateTargetLang(prefs, fallbackLang)
@@ -1660,7 +1755,7 @@ func (p *Proxy) TranslateChapterTitles(ctx context.Context, chapters []CascadeCh
 		return chapters
 	}
 	prefs := p.AIAssistPrefs()
-	if !prefs.ChapterTitleTranslateEnabled || !p.IsAIAssistAvailable() {
+	if !prefs.ChapterTitleTranslateEnabled || !p.IsTranslationAvailable() {
 		return chapters
 	}
 	targetLang, targetLangName, ok := resolveLiveTranslateTargetLang(prefs, fallbackLang)
@@ -1727,6 +1822,7 @@ func (p *Proxy) TranslateChapterTitles(ctx context.Context, chapters []CascadeCh
 	lt.mu.Unlock()
 
 	if len(pending) > 0 {
+		snap := p.translationSnapshot()
 		func() {
 			defer func() {
 				lt.mu.Lock()
@@ -1745,16 +1841,28 @@ func (p *Proxy) TranslateChapterTitles(ctx context.Context, chapters []CascadeCh
 			}
 
 			startedAt := time.Now()
+			accepted := make(map[int]string, len(pending))
 			var rawResp string
 			var usedModel AIAssistModelInfo
 			var totalUsage AIAssistTokenUsage
-			llmCalls := 0
 			var primaryErr error
-			accepted := make(map[int]string, len(pending))
-			if p.prefersDirectMTTranslation(targetLang) {
+			llmCalls := 0
+			directMT := !snap.IsMachine() && p.prefersDirectMTTranslation(targetLang)
+			if snap.IsMachine() {
+				primaryCtx, primaryCancel := context.WithTimeout(ctx, liveTextChapterTranslateTimeout)
+				var rows []string
+				rows, primaryErr = p.translateMachine(primaryCtx, snap, targetLang, texts)
+				primaryCancel()
+				for idx, row := range rows {
+					row = finalizeMachineOutput(row, liveTextMaxChapterOutputRunes, !strings.Contains(texts[idx], "\n"))
+					if isTranslationAcceptable(texts[idx], row, targetLang) {
+						accepted[idx] = row
+					}
+				}
+			} else if directMT {
 				for i, text := range texts {
 					singleCtx, singleCancel := context.WithTimeout(ctx, liveTextSingleTimeout)
-					sResp, sModel, sErr := p.CallLSModelResponse(singleCtx, redactSensitiveForAI(text), nil)
+					sResp, sModel, sErr := p.CallTranslationModelResponse(singleCtx, redactSensitiveForAI(text), nil)
 					singleCancel()
 					llmCalls++
 					totalUsage.Add(sModel.Usage)
@@ -1772,21 +1880,18 @@ func (p *Proxy) TranslateChapterTitles(ctx context.Context, chapters []CascadeCh
 						accepted[i] = cleaned
 					}
 				}
-				if ctx.Err() != nil || errors.Is(primaryErr, context.Canceled) {
-					return
-				}
 			} else {
 				primaryCtx, primaryCancel := context.WithTimeout(ctx, liveTextChapterTranslateTimeout)
-				rawResp, usedModel, primaryErr = p.CallLSModelResponse(primaryCtx, buildChapterTitleBatchTranslatePrompt(texts, targetLang, targetLangName), nil)
+				rawResp, usedModel, primaryErr = p.CallTranslationModelResponse(primaryCtx, buildChapterTitleBatchTranslatePrompt(texts, targetLang, targetLangName), nil)
 				primaryCancel()
 				totalUsage.Add(usedModel.Usage)
 				llmCalls++
+			}
 
 				// Never poison failBackoff when caller canceled/disconnected.
 				if ctx.Err() != nil || errors.Is(primaryErr, context.Canceled) {
 					return
 				}
-			}
 
 			extractBatch := func(resp string, indices []int) {
 				parsed, parseErr := parseBatchTitleJSON(resp)
@@ -1811,17 +1916,21 @@ func (p *Proxy) TranslateChapterTitles(ctx context.Context, chapters []CascadeCh
 				}
 			}
 
-			if primaryErr == nil && rawResp != "" {
-				allIdx := make([]int, len(pending))
-				for i := range pending {
-					allIdx[i] = i
+			if !snap.IsMachine() && !directMT {
+				if primaryErr == nil {
+					allIdx := make([]int, len(pending))
+					for i := range pending {
+						allIdx[i] = i
+					}
+					extractBatch(rawResp, allIdx)
+				} else {
+					slog.Debug("[LiveTextTranslate] chapter batch failed", "count", len(pending), "err", primaryErr)
 				}
-				extractBatch(rawResp, allIdx)
-			} else {
+			} else if primaryErr != nil {
 				slog.Debug("[LiveTextTranslate] chapter batch failed", "count", len(pending), "err", primaryErr)
 			}
 
-			if !errors.Is(primaryErr, ErrAIAssistRateLimited) && len(accepted) < len(pending) && ctx.Err() == nil {
+			if !snap.IsMachine() && snap.current(p) && !errors.Is(primaryErr, ErrAIAssistRateLimited) && len(accepted) < len(pending) && ctx.Err() == nil {
 				var missingIdx []int
 				var missingTexts []string
 				for i, slot := range pending {
@@ -1830,9 +1939,9 @@ func (p *Proxy) TranslateChapterTitles(ctx context.Context, chapters []CascadeCh
 						missingTexts = append(missingTexts, slot.orig)
 					}
 				}
-				if fbModel := p.ResolveAIAssistFallbackModel(ctx, usedModel.Enum); fbModel != nil {
+				if fbModel := p.ResolveTranslationFallbackModel(ctx, usedModel.Enum); fbModel != nil {
 					fbCtx, fbCancel := context.WithTimeout(ctx, liveTextChapterFallbackTimeout)
-					fbResp, fbUsed, fbErr := p.CallLSModelResponse(fbCtx, buildChapterTitleBatchTranslatePrompt(missingTexts, targetLang, targetLangName), fbModel)
+					fbResp, fbUsed, fbErr := p.CallTranslationModelResponse(fbCtx, buildChapterTitleBatchTranslatePrompt(missingTexts, targetLang, targetLangName), fbModel)
 					fbCancel()
 					llmCalls++
 					totalUsage.Add(fbUsed.Usage)
@@ -1840,11 +1949,13 @@ func (p *Proxy) TranslateChapterTitles(ctx context.Context, chapters []CascadeCh
 					if ctx.Err() != nil || errors.Is(fbErr, context.Canceled) {
 						if len(accepted) > 0 {
 							lt.mu.Lock()
-							for idx, tr := range accepted {
-								slot := pending[idx]
-								lt.putLocked(slot.key, tr)
-								for _, chapIdx := range slot.indices {
-									out[chapIdx].Title = tr
+							if snap.current(p) {
+								for idx, tr := range accepted {
+									slot := pending[idx]
+									lt.putLocked(slot.key, tr)
+									for _, chapIdx := range slot.indices {
+										out[chapIdx].Title = tr
+									}
 								}
 							}
 							lt.mu.Unlock()
@@ -1860,6 +1971,10 @@ func (p *Proxy) TranslateChapterTitles(ctx context.Context, chapters []CascadeCh
 			translatedCount := 0
 			var samples []TranslationLogSample
 			lt.mu.Lock()
+			if !snap.current(p) {
+				lt.mu.Unlock()
+				return
+			}
 			backoffUntil := time.Now().Add(liveTextFailBackoff)
 			for i, slot := range pending {
 				if cleaned, ok := accepted[i]; ok && cleaned != "" {
@@ -1880,7 +1995,7 @@ func (p *Proxy) TranslateChapterTitles(ctx context.Context, chapters []CascadeCh
 			}
 			lt.mu.Unlock()
 
-			engMode, prov, mdl := p.activeAIAssistEngineLogMeta(usedModel)
+			engMode, prov, mdl := snap.logMeta(usedModel)
 			st := "ok"
 			errStr := ""
 			if translatedCount == 0 {

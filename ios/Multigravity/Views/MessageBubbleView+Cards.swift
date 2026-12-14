@@ -65,6 +65,7 @@ extension MessageBubbleView {
                         .foregroundColor(.primary.opacity(0.9))
                         .lineSpacing(3)
                         .textSelection(.enabled)
+                        .environment(\.layoutDirection, .leftToRight)
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 10)
@@ -82,13 +83,13 @@ extension MessageBubbleView {
     
     private var errorBadgeText: String {
         if let cur = message.attemptCount, let max = message.maxAttempts, max > 0 {
-            return String(localized: "error · 尝试 \(cur)/\(max)")
+            return String(localized: "error · 尝试 \(cur)/\(max)", locale: AppUILanguage.westernDigitLocale)
         } else if let cur = message.attemptCount, cur > 1 {
-            return String(localized: "error · 重试 \(cur) 次")
+            return String(localized: "error · 重试 \(cur) 次", locale: AppUILanguage.westernDigitLocale)
         }
         let info = APIClient.parseAttemptError(message.content)
         if info.isAttempt {
-            return String(localized: "error · 尝试 \(info.attempt)/\(info.maxAttempts)")
+            return String(localized: "error · 尝试 \(info.attempt)/\(info.maxAttempts)", locale: AppUILanguage.westernDigitLocale)
         }
         return "error"
     }
@@ -100,7 +101,7 @@ extension MessageBubbleView {
             return info.isAttempt ? info.attempt : 1
         }()
         if count > 1 {
-            return String(localized: "执行遇到错误 (已重试 \(count) 次)")
+            return String(localized: "执行遇到错误 (已重试 \(count) 次)", locale: AppUILanguage.westernDigitLocale)
         }
         return String(localized: "执行遇到错误")
     }
@@ -133,6 +134,7 @@ extension MessageBubbleView {
                     .font(.system(size: 11, design: .monospaced))
                     .foregroundColor(.secondary)
                     .lineLimit(3)
+                    .environment(\.layoutDirection, .leftToRight)
             }
 
             HStack(spacing: 8) {

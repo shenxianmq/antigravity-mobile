@@ -904,7 +904,10 @@ struct VoiceInteractionUserBubble: View {
     let isLive: Bool
     let onCopy: () -> Void
     @Environment(\.isShareExport) private var isShareExport
+    @Environment(\.currentCascadeId) private var currentCascadeId
+    @State private var aiAssist = AIAssistManager.shared
     @State private var isExpanded: Bool = false
+    @State private var voiceTranslationRevision: Int = 0
 
     init(
         bodyText: String,
@@ -948,6 +951,31 @@ struct VoiceInteractionUserBubble: View {
         voiceChat?.summaryPending == true && summaryLead == nil && summaryPoints.isEmpty
     }
 
+    private var displayedSummaryLead: String? {
+        _ = voiceTranslationRevision
+        guard let raw = summaryLead else { return nil }
+        guard aiAssist.isVoiceSummaryTranslateActive else { return raw }
+        return aiAssist.cachedVoiceSummaryTranslation(raw) ?? raw
+    }
+
+    private var displayedSummaryPoints: [String] {
+        _ = voiceTranslationRevision
+        guard aiAssist.isVoiceSummaryTranslateActive else { return summaryPoints }
+        return summaryPoints.map { pt in
+            aiAssist.cachedVoiceSummaryTranslation(pt) ?? pt
+        }
+    }
+
+    private var voiceSummaryTaskKey: String {
+        let active = aiAssist.isVoiceSummaryTranslateActive ? "1" : "0"
+        let exp = isExpanded ? "1" : "0"
+        let pend = isSummaryPending ? "1" : "0"
+        let lang = aiAssist.deviceLanguage.bcp47Tag
+        let lead = summaryLead ?? ""
+        let pts = summaryPoints.joined(separator: "\u{1F}")
+        return "\(exp)|\(active)|\(pend)|\(lang)|\(lead)|\(pts)"
+    }
+
     private var cleanedText: String {
         if !structuredLines.isEmpty {
             return structuredLines.compactMap { ln -> String? in
@@ -968,9 +996,9 @@ struct VoiceInteractionUserBubble: View {
         let mins = sec / 60
         let rem = sec % 60
         if mins > 0 {
-            return String(localized: "\(mins)分\(String(format: "%02d", rem))秒")
+            return String(localized: "\(mins)分\(String(format: "%02d", rem))秒", locale: AppUILanguage.westernDigitLocale)
         }
-        return String(localized: "\(rem)秒")
+        return String(localized: "\(rem)秒", locale: AppUILanguage.westernDigitLocale)
     }
 
     private var formattedStartClock: String? {
@@ -1006,7 +1034,7 @@ struct VoiceInteractionUserBubble: View {
     }
 
     private var collapsedPreviewLine: String? {
-        if let lead = summaryLead {
+        if let lead = displayedSummaryLead {
             return lead
         }
         if isLive, let lastSpoken = structuredLines.last(where: { $0.role == "user" || $0.role == "ai" }) {
@@ -1030,6 +1058,7 @@ struct VoiceInteractionUserBubble: View {
 
     private static let hhmmFormatter: DateFormatter = {
         let df = DateFormatter()
+        df.locale = Locale(identifier: "en_US_POSIX")
         df.dateFormat = "HH:mm"
         return df
     }()
@@ -1052,7 +1081,7 @@ struct VoiceInteractionUserBubble: View {
 
     var body: some View {
         let scale = bodyScale
-        let copyableText = cleanedText.isEmpty ? (summaryLead ?? bodyText) : cleanedText
+        let copyableText = cleanedText.isEmpty ? (displayedSummaryLead ?? bodyText) : cleanedText
         Button {
             if canExpand {
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
@@ -1109,7 +1138,7 @@ struct VoiceInteractionUserBubble: View {
                                 Text("通话摘要")
                                     .font(.system(size: 11 * scale, weight: .semibold))
                                     .foregroundColor(.white.opacity(0.75))
-                                if let lead = summaryLead {
+                                if let lead = displayedSummaryLead {
                                     Text(lead)
                                         .font(.system(size: 13 * scale, weight: .medium))
                                         .foregroundColor(.white)
@@ -1120,7 +1149,7 @@ struct VoiceInteractionUserBubble: View {
                                         .font(.system(size: 12.5 * scale))
                                         .foregroundColor(.white.opacity(0.82))
                                 }
-                                ForEach(summaryPoints, id: \.self) { point in
+                                ForEach(Array(displayedSummaryPoints.enumerated()), id: \.offset) { _, point in
                                     HStack(alignment: .top, spacing: 6) {
                                         Circle()
                                             .fill(Color.white.opacity(0.72))
@@ -1222,6 +1251,32 @@ struct VoiceInteractionUserBubble: View {
                         Label("复制语音内容", systemImage: "doc.on.doc")
                     }
                 }
+            }
+        }
+        .task(id: voiceSummaryTaskKey) {
+            guard !isShareExport else { return }
+            guard isExpanded, !isSummaryPending, aiAssist.isVoiceSummaryTranslateActive else { return }
+            let rawLead = summaryLead
+            let rawPoints = summaryPoints
+            guard rawLead != nil || !rawPoints.isEmpty else { return }
+
+            let leadPending = rawLead.map {
+                aiAssist.cachedVoiceSummaryTranslation($0) == nil && AIAssistManager.needsStepDetailTranslation($0)
+            } ?? false
+            let pointsPending = rawPoints.contains {
+                aiAssist.cachedVoiceSummaryTranslation($0) == nil && AIAssistManager.needsStepDetailTranslation($0)
+            }
+            guard leadPending || pointsPending else { return }
+
+            let res = await aiAssist.translateVoiceSummaryOnDemand(
+                lead: rawLead,
+                points: rawPoints,
+                sourceModule: "ios.voice_summary_expand",
+                cascadeId: currentCascadeId
+            )
+            guard !Task.isCancelled, aiAssist.isVoiceSummaryTranslateActive else { return }
+            if (res.lead != nil && !(res.lead?.isEmpty ?? true)) || !res.points.isEmpty {
+                voiceTranslationRevision &+= 1
             }
         }
     }

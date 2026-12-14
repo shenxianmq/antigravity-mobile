@@ -135,7 +135,13 @@ class AudioDictationManager(private val apiClient: ApiClient) {
         _isDictating.value = true
         _isFinalizing.value = false
 
-        val req = apiClient.buildAuthorizedRequest(wsUrl).build()
+        val req = try {
+            apiClient.buildAuthorizedRequest(wsUrl).build()
+        } catch (e: Exception) {
+            forceCleanup(flushInterim = false, expectedGen = gen)
+            onError("无法连接语音听写: %s".loc(e.message.orEmpty()))
+            return
+        }
         val openedWs = apiClient.openWebSocket(req, object : WebSocketListener() {
             override fun onMessage(webSocket: WebSocket, text: String) {
                 if (gen != sessionGeneration) return
@@ -517,6 +523,12 @@ class NarrationAudioPlayer(private val context: Context, private val apiClient: 
                     L10n.AppLang.FR -> Locale.FRANCE
                     L10n.AppLang.ID -> Locale.forLanguageTag("id-ID")
                     L10n.AppLang.TH -> Locale.forLanguageTag("th-TH")
+                    L10n.AppLang.IT -> Locale.ITALY
+                    L10n.AppLang.PL -> Locale.forLanguageTag("pl-PL")
+                    L10n.AppLang.AR -> Locale.forLanguageTag("ar")
+                    L10n.AppLang.UK -> Locale.forLanguageTag("uk-UA")
+                    L10n.AppLang.HE -> Locale.forLanguageTag("he-IL")
+                    L10n.AppLang.MS -> Locale.forLanguageTag("ms-MY")
                     L10n.AppLang.EN -> Locale.US
                 }
                 engine?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "narration")

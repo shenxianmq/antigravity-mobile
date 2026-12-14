@@ -407,7 +407,7 @@ struct AutomationDetailView: View {
                                 }
                                 Spacer(minLength: 4)
                                 if ev.conversationId?.isEmpty == false {
-                                    Image(systemName: "chevron.right")
+                                    Image(systemName: "chevron.right").flipsForRightToLeftLayoutDirection(true)
                                         .font(.system(size: 11, weight: .semibold))
                                         .foregroundColor(.secondary.opacity(0.6))
                                         .padding(.top, 4)
@@ -422,7 +422,7 @@ struct AutomationDetailView: View {
                         Button {
                             showAllEvents.toggle()
                         } label: {
-                            Text(showAllEvents ? String(localized: "收起记录") : String(localized: "查看全部 (\(taskEvents.count))"))
+                            Text(showAllEvents ? String(localized: "收起记录") : String(localized: "查看全部 (\(taskEvents.count))", locale: AppUILanguage.westernDigitLocale))
                                 .font(.system(size: 13, weight: .medium))
                                 .foregroundColor(.indigo)
                                 .frame(maxWidth: .infinity, alignment: .center)
@@ -642,7 +642,7 @@ struct AutomationDetailView: View {
                         }
                     }
                     Spacer()
-                    Image(systemName: "chevron.right")
+                    Image(systemName: "chevron.right").flipsForRightToLeftLayoutDirection(true)
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundColor(.secondary.opacity(0.45))
                 }
@@ -1794,7 +1794,7 @@ enum AutomationCronHelper {
             if min == "0" && hour == "*" && dom == "*" && mon == "*" && dow == "*" {
                 base = String(localized: "每小时整点")
             } else if min == "0", hour.hasPrefix("*/"), let step = Int(hour.dropFirst(2)), dom == "*" && mon == "*" && dow == "*" {
-                base = String(localized: "每 \(step) 小时")
+                base = String(localized: "每 \(step) 小时", locale: AppUILanguage.westernDigitLocale)
             } else if let m = Int(min), let h = Int(hour), (0...59).contains(m), (0...23).contains(h), mon == "*" {
                 let hm = String(format: "%02d:%02d", h, m)
                 if dom == "*" {
@@ -1867,6 +1867,78 @@ enum AutomationCronHelper {
                             default: thWeekday = "ทุกวันอาทิตย์"
                             }
                             base = "\(thWeekday) \(hm)"
+                        } else if AppUILanguage.current == .it {
+                            let itWeekday: String
+                            switch weekday {
+                            case 1: itWeekday = "Ogni lunedì"
+                            case 2: itWeekday = "Ogni martedì"
+                            case 3: itWeekday = "Ogni mercoledì"
+                            case 4: itWeekday = "Ogni giovedì"
+                            case 5: itWeekday = "Ogni venerdì"
+                            case 6: itWeekday = "Ogni sabato"
+                            default: itWeekday = "Ogni domenica"
+                            }
+                            base = "\(itWeekday) alle \(hm)"
+                        } else if AppUILanguage.current == .pl {
+                            let plWeekday: String
+                            switch weekday {
+                            case 1: plWeekday = "Co poniedziałek"
+                            case 2: plWeekday = "Co wtorek"
+                            case 3: plWeekday = "Co środę"
+                            case 4: plWeekday = "Co czwartek"
+                            case 5: plWeekday = "Co piątek"
+                            case 6: plWeekday = "Co sobotę"
+                            default: plWeekday = "Co niedzielę"
+                            }
+                            base = "\(plWeekday) o \(hm)"
+                        } else if AppUILanguage.current == .ar {
+                            let arWeekday: String
+                            switch weekday {
+                            case 1: arWeekday = "كل اثنين"
+                            case 2: arWeekday = "كل ثلاثاء"
+                            case 3: arWeekday = "كل أربعاء"
+                            case 4: arWeekday = "كل خميس"
+                            case 5: arWeekday = "كل جمعة"
+                            case 6: arWeekday = "كل سبت"
+                            default: arWeekday = "كل أحد"
+                            }
+                            base = "\(arWeekday) الساعة \(hm)"
+                        } else if AppUILanguage.current == .uk {
+                            let ukWeekday: String
+                            switch weekday {
+                            case 1: ukWeekday = "Щопонеділка"
+                            case 2: ukWeekday = "Щовівторка"
+                            case 3: ukWeekday = "Щосереди"
+                            case 4: ukWeekday = "Щочетверга"
+                            case 5: ukWeekday = "Щоп’ятниці"
+                            case 6: ukWeekday = "Щосуботи"
+                            default: ukWeekday = "Щонеділі"
+                            }
+                            base = "\(ukWeekday) о \(hm)"
+                        } else if AppUILanguage.current == .he {
+                            let heWeekday: String
+                            switch weekday {
+                            case 1: heWeekday = "כל יום שני"
+                            case 2: heWeekday = "כל יום שלישי"
+                            case 3: heWeekday = "כל יום רביעי"
+                            case 4: heWeekday = "כל יום חמישי"
+                            case 5: heWeekday = "כל יום שישי"
+                            case 6: heWeekday = "כל שבת"
+                            default: heWeekday = "כל יום ראשון"
+                            }
+                            base = "\(heWeekday) בשעה \(hm)"
+                        } else if AppUILanguage.current == .ms {
+                            let msWeekday: String
+                            switch weekday {
+                            case 1: msWeekday = "Setiap Isnin"
+                            case 2: msWeekday = "Setiap Selasa"
+                            case 3: msWeekday = "Setiap Rabu"
+                            case 4: msWeekday = "Setiap Khamis"
+                            case 5: msWeekday = "Setiap Jumaat"
+                            case 6: msWeekday = "Setiap Sabtu"
+                            default: msWeekday = "Setiap Ahad"
+                            }
+                            base = "\(msWeekday) \(hm)"
                         } else {
                             let name = shortWeekdayName(weekday)
                             base = String(localized: "每\(name) \(hm)")
@@ -1879,7 +1951,7 @@ enum AutomationCronHelper {
                         }
                     }
                 } else if dow == "*", let dayNum = Int(dom), (1...31).contains(dayNum) {
-                    base = String(localized: "每月 \(dayNum) 日 \(hm)")
+                    base = String(localized: "每月 \(dayNum) 日 \(hm)", locale: AppUILanguage.westernDigitLocale)
                 }
             }
         }

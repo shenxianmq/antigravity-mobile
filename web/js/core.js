@@ -100,9 +100,11 @@ window.fetch = async function (url, options = {}) {
   // Auto trigger pairing sheet if 401 Unauthorized encountered on protected session API routes
   if (response.status === 401 && !skipGlobal401 && reqUrlStr && !isNonSessionAuth401Path(reqUrlStr, response)) {
     console.warn("[Auth] 401 Unauthorized received for:", reqUrlStr);
-    localStorage.removeItem("agy_paired");
-    localStorage.removeItem("agy_device_id");
-    localStorage.removeItem("agy_device_token");
+    try {
+      localStorage.removeItem("agy_paired");
+      localStorage.removeItem("agy_device_id");
+      localStorage.removeItem("agy_device_token");
+    } catch (_) {}
     purgeAuthSessionData(false).catch(() => {});
     if (typeof updateAuthUI === "function") updateAuthUI();
     const inputEl = document.getElementById("input-pairing-code");
@@ -126,7 +128,11 @@ try {
 } catch (_) {}
 
 function isDevicePaired() {
-  return localStorage.getItem("agy_paired") === "1" || !!localStorage.getItem("agy_device_id");
+  try {
+    return localStorage.getItem("agy_paired") === "1" || !!localStorage.getItem("agy_device_id");
+  } catch (_) {
+    return false;
+  }
 }
 
 let activeCascadeId = null;
@@ -141,15 +147,15 @@ const sessionStepsLRU = [];
 // Keeps secondary modal/feature JS (~400 KB raw) off the critical boot path while
 // preserving strict script-src 'self' CSP and exact sw.js ?v=N Cache-First parity.
 const LAZY_SCRIPT_URLS = {
-  cockpit: "/js/cockpit.js?v=60",
-  phase4: "/js/phase4.js?v=11",
+  cockpit: "/js/cockpit.js?v=66",
+  phase4: "/js/phase4.js?v=12",
   workflows: "/js/workflows.js?v=4",
-  hub_devices: "/js/shared/hub_devices.js?v=3",
-  share_card: "/js/shared/share_card.js?v=3",
-  git: "/js/git.js?v=14",
+  hub_devices: "/js/shared/hub_devices.js?v=6",
+  share_card: "/js/shared/share_card.js?v=5",
+  git: "/js/git.js?v=17",
   changes: "/js/changes.js?v=4",
   scan: "/js/scan.js?v=3",
-  revert_sheet: "/js/shared/revert_sheet.js?v=4",
+  revert_sheet: "/js/shared/revert_sheet.js?v=5",
   egg: "/js/egg.js?v=2",
 };
 
@@ -242,10 +248,16 @@ try {
 // --- IndexedDB Persistent Steps Cache (P1 / B-3) ---
 const PersistentStepsCache = {
   dbPromise: null,
+  resetDB() {
+    this.dbPromise = null;
+  },
   getDB() {
     if (!this.dbPromise) {
       this.dbPromise = new Promise((resolve) => {
-        if (typeof window === "undefined" || !window.indexedDB) return resolve(null);
+        if (typeof window === "undefined" || !window.indexedDB) {
+          this.dbPromise = null;
+          return resolve(null);
+        }
         try {
           const req = indexedDB.open("agy_sessions_db", 1);
           req.onupgradeneeded = (e) => {
@@ -254,9 +266,27 @@ const PersistentStepsCache = {
               db.createObjectStore("session_steps", { keyPath: "cascadeId" });
             }
           };
-          req.onsuccess = () => resolve(req.result);
-          req.onerror = () => resolve(null);
+          req.onsuccess = () => {
+            const db = req.result;
+            if (db) {
+              db.onclose = () => { this.dbPromise = null; };
+              db.onversionchange = () => {
+                try { db.close(); } catch (_) {}
+                this.dbPromise = null;
+              };
+            }
+            resolve(db);
+          };
+          req.onerror = () => {
+            this.dbPromise = null;
+            resolve(null);
+          };
+          req.onblocked = () => {
+            this.dbPromise = null;
+            resolve(null);
+          };
         } catch (_) {
+          this.dbPromise = null;
           resolve(null);
         }
       });
@@ -409,7 +439,8 @@ const PersistentStepsCache = {
         const req = store.get(cascadeId);
         req.onsuccess = () => resolve(req.result?.data || null);
         req.onerror = () => resolve(null);
-      } catch (_) {
+      } catch (err) {
+        if (err && err.name === "InvalidStateError") this.resetDB();
         resolve(null);
       }
     });
@@ -422,7 +453,9 @@ const PersistentStepsCache = {
       const tx = db.transaction("session_steps", "readwrite");
       const store = tx.objectStore("session_steps");
       store.put({ cascadeId, data, updatedAt: Date.now() });
-    } catch (_) {}
+    } catch (err) {
+      if (err && err.name === "InvalidStateError") this.resetDB();
+    }
     this.touchLRU(cascadeId);
   },
   async delete(cascadeId) {
@@ -434,7 +467,9 @@ const PersistentStepsCache = {
       const tx = db.transaction("session_steps", "readwrite");
       const store = tx.objectStore("session_steps");
       store.delete(cascadeId);
-    } catch (_) {}
+    } catch (err) {
+      if (err && err.name === "InvalidStateError") this.resetDB();
+    }
   },
   async clearAll() {
     if (this.flushTimer) {
@@ -454,7 +489,8 @@ const PersistentStepsCache = {
         const req = store.clear();
         req.onsuccess = () => resolve();
         req.onerror = () => resolve();
-      } catch (_) {
+      } catch (err) {
+        if (err && err.name === "InvalidStateError") this.resetDB();
         resolve();
       }
     });
@@ -468,8 +504,10 @@ function setSessionStepsCache(cascadeId, data) {
   if (idx !== -1) sessionStepsLRU.splice(idx, 1);
   sessionStepsLRU.push(cascadeId);
   while (sessionStepsLRU.length > MAX_SESSION_STEPS_CACHE) {
-    const oldest = sessionStepsLRU.shift();
-    if (oldest && oldest !== activeCascadeId) {
+    const evictIdx = sessionStepsLRU.findIndex((id) => id && id !== activeCascadeId);
+    if (evictIdx === -1) break;
+    const [oldest] = sessionStepsLRU.splice(evictIdx, 1);
+    if (oldest) {
       delete sessionStepsCache[oldest];
     }
   }
@@ -683,7 +721,13 @@ const DraftManager = {
 };
 
 // Active model & Image attachments state
-let activeModel = localStorage.getItem("agy_active_model") || (typeof getFavoriteModel === "function" ? getFavoriteModel(1) : "gemini-3.8-flash-high");
+let activeModel = (() => {
+  try {
+    return localStorage.getItem("agy_active_model") || (typeof getFavoriteModel === "function" ? getFavoriteModel(1) : "gemini-3.8-flash-high");
+  } catch (_) {
+    return typeof getFavoriteModel === "function" ? getFavoriteModel(1) : "gemini-3.8-flash-high";
+  }
+})();
 let hasUserManuallySelectedModel = false;
 let hasResolvedSessionModel = false;
 let pendingImages = []; // [{ id, name, mimeType, base64Data, previewUrl }]
@@ -746,7 +790,7 @@ function updateModelSwitchUI() {
 async function applySelectedModel(nextModelId) {
   activeModel = nextModelId;
   hasUserManuallySelectedModel = true;
-  localStorage.setItem("agy_active_model", activeModel);
+  try { localStorage.setItem("agy_active_model", activeModel); } catch (_) {}
   updateModelSwitchUI();
 
   const newModelSelect = document.getElementById("new-model");
@@ -801,7 +845,7 @@ function syncActiveModel(rawModel) {
   const target = resolveActiveModel(rawModel, activeModel);
   if (activeModel !== target) {
     activeModel = target;
-    localStorage.setItem("agy_active_model", activeModel);
+    try { localStorage.setItem("agy_active_model", activeModel); } catch (_) {}
     updateModelSwitchUI();
     const newModelSelect = document.getElementById("new-model");
     if (newModelSelect) {
@@ -1273,6 +1317,11 @@ function handleFilesSelected(files) {
               reader.readAsDataURL(upload);
             });
             const base64Data = String(dataUrl || "").split(",")[1] || "";
+            if (cancelledTempUploadIds.has(tempId)) {
+              cancelledTempUploadIds.delete(tempId);
+              revokeMediaBlobUrl(previewUrl);
+              return;
+            }
             const idx = pendingImages.findIndex((i) => i.id === tempId);
             if (idx >= 0) {
               pendingImages[idx] = {
@@ -1283,6 +1332,8 @@ function handleFilesSelected(files) {
                 uploading: false,
               };
               renderImagePreviews();
+            } else {
+              revokeMediaBlobUrl(previewUrl);
             }
             return;
           }
@@ -1734,6 +1785,8 @@ const GATEWAY_FEATURE = {
 
 let gatewayCompat = { version: "", checked: false, coreOk: true, unavailable: [], cloudConversations: false, cloudBackend: "" };
 let lastCompatRefreshAt = 0;
+const GATEWAY_COMPAT_TTL_MS = 30000;
+let _gatewayCompatInFlight = null;
 
 function parseGatewayCompat(data) {
   const c = data && typeof data === "object" ? data.compat : null;
@@ -1822,28 +1875,55 @@ function fetchGatewayBootstrap(force = false) {
 window.fetchGatewayBootstrap = fetchGatewayBootstrap;
 
 async function refreshGatewayCompat(force = false) {
-  if (!force && lastCompatRefreshAt > 0) return;
-  lastCompatRefreshAt = Date.now();
-  try {
-    if (!force) {
-      const boot = await fetchGatewayBootstrap(false);
-      if (boot && boot.status && typeof boot.status === "object") {
-        gatewayCompat = parseGatewayCompat(boot.status);
-        applyGatewayCompat();
-        return;
+  const now = Date.now();
+  if (!force && lastCompatRefreshAt > 0 && (now - lastCompatRefreshAt) < GATEWAY_COMPAT_TTL_MS) {
+    return gatewayCompat;
+  }
+  if (!force && _gatewayCompatInFlight) {
+    return _gatewayCompatInFlight;
+  }
+  const run = (async () => {
+    try {
+      if (!force) {
+        const boot = await fetchGatewayBootstrap(false);
+        if (boot && boot.status && typeof boot.status === "object") {
+          gatewayCompat = parseGatewayCompat(boot.status);
+          applyGatewayCompat();
+          if (String(boot.status.status || "").toLowerCase() === "connected") {
+            lastCompatRefreshAt = Date.now();
+          } else {
+            lastCompatRefreshAt = 0;
+          }
+          return gatewayCompat;
+        }
+      }
+      const resp = await fetch("/gateway/status", { credentials: "same-origin", cache: "no-store" });
+      if (!resp.ok) {
+        if (!gatewayCompat.checked) lastCompatRefreshAt = 0;
+        return gatewayCompat; // 失败时保持上一次的结果，且不进入 30s 静默冷却
+      }
+      const data = await resp.json();
+      gatewayCompat = parseGatewayCompat(data);
+      applyGatewayCompat();
+      if (String(data?.status || "").toLowerCase() === "connected") {
+        lastCompatRefreshAt = Date.now();
+      } else {
+        lastCompatRefreshAt = 0;
+      }
+      return gatewayCompat;
+    } catch (_) {
+      if (!gatewayCompat.checked) lastCompatRefreshAt = 0;
+      return gatewayCompat;
+    } finally {
+      if (_gatewayCompatInFlight === run) {
+        _gatewayCompatInFlight = null;
       }
     }
-    const resp = await fetch("/gateway/status");
-    if (!resp.ok) {
-      if (!gatewayCompat.checked) lastCompatRefreshAt = 0;
-      return; // 失败时保持上一次的结果
-    }
-    gatewayCompat = parseGatewayCompat(await resp.json());
-    applyGatewayCompat();
-  } catch (_) {
-    if (!gatewayCompat.checked) lastCompatRefreshAt = 0;
-  }
+  })();
+  _gatewayCompatInFlight = run;
+  return run;
 }
+window.refreshGatewayCompat = refreshGatewayCompat;
 
 // 网关 JSON 接口（POST）。失败时抛出带服务端错误文案的 Error。
 async function postGatewayJson(path, body) {

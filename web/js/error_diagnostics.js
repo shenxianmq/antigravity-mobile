@@ -73,7 +73,19 @@
     // id
     "batas waktu", "waktu habis", "habis waktu", "mencapai server", "sampai di server",
     // th
-    "หมดเวลา", "เกินกำหนดเวลา", "ถึงเซิร์ฟเวอร์แล้ว"
+    "หมดเวลา", "เกินกำหนดเวลา", "ถึงเซิร์ฟเวอร์แล้ว",
+    // it
+    "tempo scaduto", "scaduto", "raggiunto il server",
+    // pl
+    "przekroczono limit czasu", "upłynął limit czasu", "limit czasu", "dotarło do serwera", "dotarła do serwera", "dotarł do serwera",
+    // ar
+    "انتهت المهلة", "انتهت مهلة", "نفدت المهلة", "وصل الأمر إلى الخادم", "وصلت الرسالة إلى الخادم", "وصل الطلب إلى الخادم",
+    // uk
+    "час очікування", "вийшов час", "дійшла до сервера", "доставлено на сервер", "команда надійшла на сервер", "запит надійшов на сервер",
+    // he
+    "תם הזמן", "פג הזמן", "פג זמן", "זמן קצוב", "פג תוקף הזמן", "הגיעה לשרת", "הגיע לשרת", "הפקודה הגיעה לשרת", "הבקשה הגיעה לשרת",
+    // ms
+    "tamat masa", "masa tamat", "masa menunggu", "had masa tamat", "sampai ke pelayan", "mencapai pelayan"
   ];
 
   function isTimeoutMessage(raw) {
@@ -512,7 +524,41 @@
       lower.includes("ขีดจำกัด 64 mb") ||
       lower.includes("ขีดจำกัด 64mb") ||
       lower.includes("เกิน 64 mb") ||
-      lower.includes("เกิน 64mb");
+      lower.includes("เกิน 64mb") ||
+      lower.includes("limite di 64 mb") ||
+      lower.includes("limite di 64mb") ||
+      lower.includes("limite relay di 64") ||
+      lower.includes("limite del relay di 64") ||
+      lower.includes("limit relay 64") ||
+      lower.includes("limit 64 mb") ||
+      lower.includes("limit 64mb") ||
+      lower.includes("przekracza limit 64") ||
+      lower.includes("حد relay البالغ 64") ||
+      lower.includes("حد relay 64") ||
+      lower.includes("حد 64 mb") ||
+      lower.includes("حد 64mb") ||
+      lower.includes("الحد الأقصى 64") ||
+      lower.includes("ліміт relay 64") ||
+      lower.includes("ліміт relay у 64") ||
+      lower.includes("ліміт 64 мб") ||
+      lower.includes("ліміт 64 mb") ||
+      lower.includes("ліміт 64mb") ||
+      lower.includes("перевищує ліміт relay 64") ||
+      lower.includes("перевищує 64 мб") ||
+      lower.includes("обмеження relay 64") ||
+      lower.includes("מגבלת ה-relay של 64") ||
+      lower.includes("מגבלת ה-relay 64") ||
+      lower.includes("מגבלת relay של 64") ||
+      lower.includes("מגבלת relay 64") ||
+      lower.includes("מגבלת 64 mb") ||
+      lower.includes("מגבלת 64mb") ||
+      lower.includes("ממגבלת 64 mb") ||
+      lower.includes("חורג ממגבלת 64") ||
+      lower.includes("had relay 64") ||
+      lower.includes("had 64 mb") ||
+      lower.includes("had 64mb") ||
+      lower.includes("melebihi had relay 64") ||
+      lower.includes("melebihi had 64");
 
     if (isRelay64Limit) {
       return {
@@ -605,6 +651,25 @@
         checks: [
           tr("前往额度面板查看 5 小时窗口重置倒计时"),
           tr("临时切换其他模型分组或启用个人 Gemini API Key")
+        ],
+        primaryAction: "dismiss",
+        technicalDetail: techDetail,
+        showsLinkDiagnostics: false
+      };
+    }
+
+    if (
+      lower.includes("daily voice dictation limit") ||
+      lower.includes("dictation limit")
+    ) {
+      return {
+        category: "rate_limited",
+        severity: "warning",
+        title: tr("今日语音听写额度已达上限"),
+        summary: tr("Antigravity 语音听写今日使用量已达到上限，请稍后再试或切换文字输入。"),
+        checks: [
+          tr("等待每日听写配额重置后再使用语音听写"),
+          tr("可暂时改用系统键盘语音输入或文字输入继续对话")
         ],
         primaryAction: "dismiss",
         technicalDetail: techDetail,
@@ -733,6 +798,50 @@
       lower.includes("การเชื่อมต่อเครือข่ายขัดข้อง") ||
       lower.includes("การเชื่อมต่อเครือข่ายขาดหาย") ||
       lower.includes("เครือข่ายขัดข้อง") ||
+      lower.includes("non in linea") ||
+      lower.includes("errore di rete") ||
+      lower.includes("impossibile connettersi") ||
+      lower.includes("connessione di rete interrotta") ||
+      lower.includes("nessuna connessione") ||
+      lower.includes("brak sieci") ||
+      lower.includes("błąd sieci") ||
+      lower.includes("nie można połączyć") ||
+      lower.includes("połączenie sieciowe przerwane") ||
+      lower.includes("połączenie sieciowe zostało przerwane") ||
+      lower.includes("połączenie zostało przerwane") ||
+      lower.includes("brak połączenia") ||
+      lower.includes("tryb offline") ||
+      lower.includes("تعذر الاتصال") ||
+      lower.includes("انقطع اتصال الشبكة") ||
+      lower.includes("خطأ في الشبكة") ||
+      lower.includes("لا يوجد اتصال") ||
+      lower.includes("غير متصل") ||
+      lower.includes("не вдається підключитися") ||
+      lower.includes("не вдалося підключитися") ||
+      lower.includes("немає з'єднання") ||
+      lower.includes("немає з’єднання") ||
+      lower.includes("немає підключення") ||
+      lower.includes("помилка мережі") ||
+      lower.includes("з'єднання перервано") ||
+      lower.includes("з’єднання перервано") ||
+      lower.includes("мережеве з'єднання перервано") ||
+      lower.includes("мережеве з’єднання перервано") ||
+      lower.includes("поза мережею") ||
+      lower.includes("офлайн") ||
+      lower.includes("לא ניתן להתחבר") ||
+      lower.includes("אין חיבור") ||
+      lower.includes("שגיאת רשת") ||
+      lower.includes("חיבור הרשת נותק") ||
+      lower.includes("חיבור הרשת נקטע") ||
+      lower.includes("אינו מקוון") ||
+      lower.includes("מנותק") ||
+      lower.includes("אופליין") ||
+      lower.includes("tidak dapat menyambung") ||
+      lower.includes("sambungan rangkaian terputus") ||
+      lower.includes("sambungan rangkaian terganggu") ||
+      lower.includes("ralat rangkaian") ||
+      lower.includes("tiada sambungan") ||
+      lower.includes("luar talian") ||
       isTimeoutMessage(lower)
     ) {
       return {

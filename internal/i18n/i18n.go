@@ -22,6 +22,12 @@ const (
 	LangFr     = "fr"
 	LangId     = "id"
 	LangTh     = "th"
+	LangIt     = "it"
+	LangPl     = "pl"
+	LangAr     = "ar"
+	LangUk     = "uk"
+	LangHe     = "he"
+	LangMs     = "ms"
 )
 
 var (
@@ -37,37 +43,38 @@ var (
 // UI language defaults to LangEn unless explicitly configured or detected as Simplified Chinese (zh),
 // Traditional Chinese (zh-Hant), Japanese (ja), Turkish (tr), Vietnamese (vi), Korean (ko),
 // Brazilian Portuguese (pt-BR), Russian (ru), Spanish (es), German (de), French (fr),
-// Indonesian (id), or Thai (th), while GetNativeLocale preserves the
-// host's real BCP-47 locale (e.g. "it-IT", "fr-FR", "id-ID", "th-TH", "ko-KR", "zh-TW") for AI Assist.
+// Indonesian (id), Thai (th), Italian (it), Polish (pl), Arabic (ar), Ukrainian (uk), Hebrew (he),
+// or Malay (ms), while GetNativeLocale preserves the host's real BCP-47 locale
+// (e.g. "nl-NL", "uk-UA", "he-IL", "ms-MY", "ar-SA", "it-IT", "pl-PL", "fr-FR", "id-ID", "th-TH", "ko-KR", "zh-TW") for AI Assist.
 func Init(override string) {
 	mu.Lock()
 	defer mu.Unlock()
 
 	if raw := strings.TrimSpace(override); raw != "" && !strings.EqualFold(raw, "auto") && !strings.EqualFold(raw, "system") {
-		if native := cleanNativeLocaleTag(raw); native != "" {
-			activeNativeLocale = native
-		} else {
-			activeNativeLocale = LangEn
-		}
 		if norm := normalizeLang(raw); norm != "" {
 			activeLang = norm
 		} else {
 			activeLang = LangEn
+		}
+		if native := cleanNativeLocaleTag(raw); native != "" {
+			activeNativeLocale = native
+		} else {
+			activeNativeLocale = activeLang
 		}
 		return
 	}
 
 	for _, envKey := range []string{"MGY_LANG", "MULTIGRAVITY_LANG"} {
 		if raw := strings.TrimSpace(os.Getenv(envKey)); raw != "" && !strings.EqualFold(raw, "auto") && !strings.EqualFold(raw, "system") {
-			if native := cleanNativeLocaleTag(raw); native != "" {
-				activeNativeLocale = native
-			} else {
-				activeNativeLocale = LangEn
-			}
 			if norm := normalizeLang(raw); norm != "" {
 				activeLang = norm
 			} else {
 				activeLang = LangEn
+			}
+			if native := cleanNativeLocaleTag(raw); native != "" {
+				activeNativeLocale = native
+			} else {
+				activeNativeLocale = activeLang
 			}
 			return
 		}
@@ -89,7 +96,7 @@ func Init(override string) {
 	activeLang = LangEn
 }
 
-// SetLang explicitly sets the active UI language ("zh", "zh-Hant", "en", "ja", "tr", "vi", "ko", "pt-BR", "ru", "es", "de", "fr", "id", or "th") and aligns native locale.
+// SetLang explicitly sets the active UI language ("zh", "zh-Hant", "en", "ja", "tr", "vi", "ko", "pt-BR", "ru", "es", "de", "fr", "id", "th", "it", "pl", "ar", "uk", "he", or "ms") and aligns native locale.
 func SetLang(lang string) {
 	mu.Lock()
 	defer mu.Unlock()
@@ -104,24 +111,24 @@ func SetLang(lang string) {
 	}
 }
 
-// SetNativeLocale explicitly sets the host native BCP-47 locale (e.g. "it-IT", "fr-FR", "id-ID", "th-TH", "ko-KR", "zh-TW", "tr-TR", "ru-RU", "es-ES", "de-DE")
-// and derives activeLang ("zh", "zh-Hant", "ja", "tr", "vi", "ko", "pt-BR", "ru", "es", "de", "fr", "id", "th", or "en" fallback) from it.
+// SetNativeLocale explicitly sets the host native BCP-47 locale (e.g. "nl-NL", "uk-UA", "he-IL", "ms-MY", "ar-SA", "it-IT", "pl-PL", "fr-FR", "id-ID", "th-TH", "ko-KR", "zh-TW", "tr-TR", "ru-RU", "es-ES", "de-DE")
+// and derives activeLang ("zh", "zh-Hant", "ja", "tr", "vi", "ko", "pt-BR", "ru", "es", "de", "fr", "id", "th", "it", "pl", "ar", "uk", "he", "ms", or "en" fallback) from it.
 func SetNativeLocale(locale string) {
 	mu.Lock()
 	defer mu.Unlock()
-	if native := cleanNativeLocaleTag(locale); native != "" {
-		activeNativeLocale = native
-	} else {
-		activeNativeLocale = LangEn
-	}
 	if norm := normalizeLang(locale); norm != "" {
 		activeLang = norm
 	} else {
 		activeLang = LangEn
 	}
+	if native := cleanNativeLocaleTag(locale); native != "" {
+		activeNativeLocale = native
+	} else {
+		activeNativeLocale = activeLang
+	}
 }
 
-// GetLang returns the current active UI language code ("zh", "zh-Hant", "en", "ja", "tr", "vi", "ko", "pt-BR", "ru", "es", "de", "fr", "id", or "th").
+// GetLang returns the current active UI language code ("zh", "zh-Hant", "en", "ja", "tr", "vi", "ko", "pt-BR", "ru", "es", "de", "fr", "id", "th", "it", "pl", "ar", "uk", "he", or "ms").
 func GetLang() string {
 	mu.RLock()
 	defer mu.RUnlock()
@@ -209,6 +216,133 @@ func IsId() bool {
 // IsTh reports whether Thai is the active language.
 func IsTh() bool {
 	return GetLang() == LangTh
+}
+
+// IsIt reports whether Italian is the active language.
+func IsIt() bool {
+	return GetLang() == LangIt
+}
+
+// IsPl reports whether Polish is the active language.
+func IsPl() bool {
+	return GetLang() == LangPl
+}
+
+// IsAr reports whether Arabic is the active language.
+func IsAr() bool {
+	return GetLang() == LangAr
+}
+
+// IsUk reports whether Ukrainian is the active language.
+func IsUk() bool {
+	return GetLang() == LangUk
+}
+
+// IsHe reports whether Hebrew is the active language.
+func IsHe() bool {
+	return GetLang() == LangHe
+}
+
+// IsMs reports whether Malay is the active language.
+func IsMs() bool {
+	return GetLang() == LangMs
+}
+
+// IsRTL reports whether lang (or the active language when empty) is a right-to-left locale (ar or he).
+func IsRTL(lang string) bool {
+	norm := normalizeLang(lang)
+	if strings.TrimSpace(lang) == "" {
+		norm = GetLang()
+	}
+	return norm == LangAr || norm == LangHe
+}
+
+// PluralUk returns the Ukrainian CLDR 3-form integer plural string for integer count n:
+//   - one:  n%10 == 1 && n%100 != 11
+//   - few:  n%10 in 2..4 && n%100 not in 12..14
+//   - many: 0, 5..20, 25..30, ...
+func PluralUk(n int, one, few, many string) string {
+	if n < 0 {
+		n = -n
+	}
+	mod10 := n % 10
+	mod100 := n % 100
+	if mod10 == 1 && mod100 != 11 {
+		return one
+	}
+	if mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14) {
+		return few
+	}
+	return many
+}
+
+// PluralHe returns the Hebrew CLDR plural form for integer count n:
+//   - one:   n == 1
+//   - two:   n == 2 (falls back to other if two is empty)
+//   - other: 0, 3, 4, ...
+func PluralHe(n int, one, two, other string) string {
+	if n < 0 {
+		n = -n
+	}
+	switch n {
+	case 1:
+		return one
+	case 2:
+		if two != "" {
+			return two
+		}
+		return other
+	default:
+		return other
+	}
+}
+
+// PluralAr returns the Arabic CLDR 6-form plural string for integer count n:
+//   - zero:  n == 0
+//   - one:   n == 1
+//   - two:   n == 2
+//   - few:   n%100 in 3..10
+//   - many:  n%100 in 11..99
+//   - other: 100, 101, 102, 200, 201, 202, ...
+func PluralAr(n int, zero, one, two, few, many, other string) string {
+	if n < 0 {
+		n = -n
+	}
+	switch n {
+	case 0:
+		return zero
+	case 1:
+		return one
+	case 2:
+		return two
+	}
+	mod100 := n % 100
+	if mod100 >= 3 && mod100 <= 10 {
+		return few
+	}
+	if mod100 >= 11 && mod100 <= 99 {
+		return many
+	}
+	return other
+}
+
+// PluralPl returns the Polish CLDR plural form for integer count n:
+//   - one:  n == 1
+//   - few:  n%10 in 2..4 and n%100 not in 12..14
+//   - many: 0, 5..21, 25..31, ...
+func PluralPl(n int, one, few, many string) string {
+	if n < 0 {
+		n = -n
+	}
+	if n == 1 {
+		return one
+	}
+	mod10 := n % 10
+	mod100 := n % 100
+	if mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14) {
+		return few
+	}
+	return many
 }
 
 // T returns zh if Simplified Chinese is active, or en otherwise.
@@ -498,6 +632,295 @@ func T14For(lang, zhHans, zhHant, en, ja, tr, vi, ko, ptBR, ru, es, de, fr, id, 
 	}
 }
 
+// T16 returns a localized string across all 16 supported UI languages
+// (zh, zh-Hant, en, ja, tr, vi, ko, pt-BR, ru, es, de, fr, id, th, it, pl).
+// Missing target strings fall back to English.
+func T16(zhHans, zhHant, en, ja, tr, vi, ko, ptBR, ru, es, de, fr, id, th, it, pl string) string {
+	return T16For(GetLang(), zhHans, zhHant, en, ja, tr, vi, ko, ptBR, ru, es, de, fr, id, th, it, pl)
+}
+
+// T16For returns a localized string for an explicit language code across all 16 supported UI languages.
+// Unsupported codes and missing target strings fall back to English.
+func T16For(lang, zhHans, zhHant, en, ja, tr, vi, ko, ptBR, ru, es, de, fr, id, th, it, pl string) string {
+	switch normalizeLang(lang) {
+	case LangZh:
+		return zhHans
+	case LangZhHant:
+		if zhHant != "" {
+			return zhHant
+		}
+		return en
+	case LangJa:
+		if ja != "" {
+			return ja
+		}
+		return en
+	case LangTr:
+		if tr != "" {
+			return tr
+		}
+		return en
+	case LangVi:
+		if vi != "" {
+			return vi
+		}
+		return en
+	case LangKo:
+		if ko != "" {
+			return ko
+		}
+		return en
+	case LangPtBR:
+		if ptBR != "" {
+			return ptBR
+		}
+		return en
+	case LangRu:
+		if ru != "" {
+			return ru
+		}
+		return en
+	case LangEs:
+		if es != "" {
+			return es
+		}
+		return en
+	case LangDe:
+		if de != "" {
+			return de
+		}
+		return en
+	case LangFr:
+		if fr != "" {
+			return fr
+		}
+		return en
+	case LangId:
+		if id != "" {
+			return id
+		}
+		return en
+	case LangTh:
+		if th != "" {
+			return th
+		}
+		return en
+	case LangIt:
+		if it != "" {
+			return it
+		}
+		return en
+	case LangPl:
+		if pl != "" {
+			return pl
+		}
+		return en
+	default:
+		return en
+	}
+}
+
+// T17 returns a localized string across all 17 supported UI languages
+// (zh, zh-Hant, en, ja, tr, vi, ko, pt-BR, ru, es, de, fr, id, th, it, pl, ar).
+// Missing target strings fall back to English.
+func T17(zhHans, zhHant, en, ja, tr, vi, ko, ptBR, ru, es, de, fr, id, th, it, pl, ar string) string {
+	return T17For(GetLang(), zhHans, zhHant, en, ja, tr, vi, ko, ptBR, ru, es, de, fr, id, th, it, pl, ar)
+}
+
+// T17For returns a localized string for an explicit language code across all 17 supported UI languages.
+// Unsupported codes and missing target strings fall back to English.
+func T17For(lang, zhHans, zhHant, en, ja, tr, vi, ko, ptBR, ru, es, de, fr, id, th, it, pl, ar string) string {
+	switch normalizeLang(lang) {
+	case LangZh:
+		return zhHans
+	case LangZhHant:
+		if zhHant != "" {
+			return zhHant
+		}
+		return en
+	case LangJa:
+		if ja != "" {
+			return ja
+		}
+		return en
+	case LangTr:
+		if tr != "" {
+			return tr
+		}
+		return en
+	case LangVi:
+		if vi != "" {
+			return vi
+		}
+		return en
+	case LangKo:
+		if ko != "" {
+			return ko
+		}
+		return en
+	case LangPtBR:
+		if ptBR != "" {
+			return ptBR
+		}
+		return en
+	case LangRu:
+		if ru != "" {
+			return ru
+		}
+		return en
+	case LangEs:
+		if es != "" {
+			return es
+		}
+		return en
+	case LangDe:
+		if de != "" {
+			return de
+		}
+		return en
+	case LangFr:
+		if fr != "" {
+			return fr
+		}
+		return en
+	case LangId:
+		if id != "" {
+			return id
+		}
+		return en
+	case LangTh:
+		if th != "" {
+			return th
+		}
+		return en
+	case LangIt:
+		if it != "" {
+			return it
+		}
+		return en
+	case LangPl:
+		if pl != "" {
+			return pl
+		}
+		return en
+	case LangAr:
+		if ar != "" {
+			return ar
+		}
+		return en
+	default:
+		return en
+	}
+}
+
+// T20 returns a localized string across all 20 supported UI languages
+// (zh, zh-Hant, en, ja, tr, vi, ko, pt-BR, ru, es, de, fr, id, th, it, pl, ar, uk, he, ms).
+// Missing target strings fall back to English.
+func T20(zhHans, zhHant, en, ja, tr, vi, ko, ptBR, ru, es, de, fr, id, th, it, pl, ar, uk, he, ms string) string {
+	return T20For(GetLang(), zhHans, zhHant, en, ja, tr, vi, ko, ptBR, ru, es, de, fr, id, th, it, pl, ar, uk, he, ms)
+}
+
+// T20For returns a localized string for an explicit language code across all 20 supported UI languages.
+// Unsupported codes and missing target strings fall back to English.
+func T20For(lang, zhHans, zhHant, en, ja, tr, vi, ko, ptBR, ru, es, de, fr, id, th, it, pl, ar, uk, he, ms string) string {
+	switch normalizeLang(lang) {
+	case LangZh:
+		return zhHans
+	case LangZhHant:
+		if zhHant != "" {
+			return zhHant
+		}
+		return en
+	case LangJa:
+		if ja != "" {
+			return ja
+		}
+		return en
+	case LangTr:
+		if tr != "" {
+			return tr
+		}
+		return en
+	case LangVi:
+		if vi != "" {
+			return vi
+		}
+		return en
+	case LangKo:
+		if ko != "" {
+			return ko
+		}
+		return en
+	case LangPtBR:
+		if ptBR != "" {
+			return ptBR
+		}
+		return en
+	case LangRu:
+		if ru != "" {
+			return ru
+		}
+		return en
+	case LangEs:
+		if es != "" {
+			return es
+		}
+		return en
+	case LangDe:
+		if de != "" {
+			return de
+		}
+		return en
+	case LangFr:
+		if fr != "" {
+			return fr
+		}
+		return en
+	case LangId:
+		if id != "" {
+			return id
+		}
+		return en
+	case LangTh:
+		if th != "" {
+			return th
+		}
+		return en
+	case LangIt:
+		if it != "" {
+			return it
+		}
+		return en
+	case LangPl:
+		if pl != "" {
+			return pl
+		}
+		return en
+	case LangAr:
+		if ar != "" {
+			return ar
+		}
+		return en
+	case LangUk:
+		if uk != "" {
+			return uk
+		}
+		return en
+	case LangHe:
+		if he != "" {
+			return he
+		}
+		return en
+	case LangMs:
+		if ms != "" {
+			return ms
+		}
+		return en
+	default:
+		return en
+	}
+}
+
 // TMap selects a localized string from a language-keyed map for the active language, falling back to LangEn.
 func TMap(m map[string]string) string {
 	return TMapFor(GetLang(), m)
@@ -517,8 +940,8 @@ func TMapFor(lang string, m map[string]string) string {
 }
 
 // ResolveLang resolves a caller/device language string into
-// "zh", "zh-Hant", "en", "ja", "tr", "vi", "ko", "pt-BR", "ru", "es", "de", "fr", "id", or "th".
-// Explicit non-empty unsupported locales (e.g. "it-IT", "nl-NL") always fall back to English ("en")
+// "zh", "zh-Hant", "en", "ja", "tr", "vi", "ko", "pt-BR", "ru", "es", "de", "fr", "id", "th", "it", "pl", "ar", "uk", "he", or "ms".
+// Explicit non-empty unsupported locales (e.g. "nl-NL", "sv-SE") always fall back to English ("en")
 // rather than the gateway host language.
 // Only an empty string falls back to GetLang() (which itself defaults to "en").
 func ResolveLang(lang string) string {
@@ -600,8 +1023,38 @@ func Sprintf14For(lang, zhHansFmt, zhHantFmt, enFmt, jaFmt, trFmt, viFmt, koFmt,
 	return fmt.Sprintf(T14For(lang, zhHansFmt, zhHantFmt, enFmt, jaFmt, trFmt, viFmt, koFmt, ptBRFmt, ruFmt, esFmt, deFmt, frFmt, idFmt, thFmt), a...)
 }
 
-// NormalizeLang normalizes a locale string (e.g. "ja_JP.UTF-8", "zh-CN", "zh-TW", "zh-Hant", "tr_TR.UTF-8", "ru_RU.UTF-8", "es-MX", "de-DE", "fr-FR", "id-ID", "in-ID", "th-TH", "en_US")
-// into "zh", "zh-Hant", "en", "ja", "tr", "vi", "ko", "pt-BR", "ru", "es", "de", "fr", "id", "th", or "".
+// Sprintf16 formats according to the active language's 16-language format string.
+func Sprintf16(zhHansFmt, zhHantFmt, enFmt, jaFmt, trFmt, viFmt, koFmt, ptBRFmt, ruFmt, esFmt, deFmt, frFmt, idFmt, thFmt, itFmt, plFmt string, a ...any) string {
+	return fmt.Sprintf(T16(zhHansFmt, zhHantFmt, enFmt, jaFmt, trFmt, viFmt, koFmt, ptBRFmt, ruFmt, esFmt, deFmt, frFmt, idFmt, thFmt, itFmt, plFmt), a...)
+}
+
+// Sprintf16For formats according to an explicit language code across all 16 supported UI languages.
+func Sprintf16For(lang, zhHansFmt, zhHantFmt, enFmt, jaFmt, trFmt, viFmt, koFmt, ptBRFmt, ruFmt, esFmt, deFmt, frFmt, idFmt, thFmt, itFmt, plFmt string, a ...any) string {
+	return fmt.Sprintf(T16For(lang, zhHansFmt, zhHantFmt, enFmt, jaFmt, trFmt, viFmt, koFmt, ptBRFmt, ruFmt, esFmt, deFmt, frFmt, idFmt, thFmt, itFmt, plFmt), a...)
+}
+
+// Sprintf17 formats according to the active language's 17-language format string.
+func Sprintf17(zhHansFmt, zhHantFmt, enFmt, jaFmt, trFmt, viFmt, koFmt, ptBRFmt, ruFmt, esFmt, deFmt, frFmt, idFmt, thFmt, itFmt, plFmt, arFmt string, a ...any) string {
+	return fmt.Sprintf(T17(zhHansFmt, zhHantFmt, enFmt, jaFmt, trFmt, viFmt, koFmt, ptBRFmt, ruFmt, esFmt, deFmt, frFmt, idFmt, thFmt, itFmt, plFmt, arFmt), a...)
+}
+
+// Sprintf17For formats according to an explicit language code across all 17 supported UI languages.
+func Sprintf17For(lang, zhHansFmt, zhHantFmt, enFmt, jaFmt, trFmt, viFmt, koFmt, ptBRFmt, ruFmt, esFmt, deFmt, frFmt, idFmt, thFmt, itFmt, plFmt, arFmt string, a ...any) string {
+	return fmt.Sprintf(T17For(lang, zhHansFmt, zhHantFmt, enFmt, jaFmt, trFmt, viFmt, koFmt, ptBRFmt, ruFmt, esFmt, deFmt, frFmt, idFmt, thFmt, itFmt, plFmt, arFmt), a...)
+}
+
+// Sprintf20 formats according to the active language's 20-language format string.
+func Sprintf20(zhHansFmt, zhHantFmt, enFmt, jaFmt, trFmt, viFmt, koFmt, ptBRFmt, ruFmt, esFmt, deFmt, frFmt, idFmt, thFmt, itFmt, plFmt, arFmt, ukFmt, heFmt, msFmt string, a ...any) string {
+	return fmt.Sprintf(T20(zhHansFmt, zhHantFmt, enFmt, jaFmt, trFmt, viFmt, koFmt, ptBRFmt, ruFmt, esFmt, deFmt, frFmt, idFmt, thFmt, itFmt, plFmt, arFmt, ukFmt, heFmt, msFmt), a...)
+}
+
+// Sprintf20For formats according to an explicit language code across all 20 supported UI languages.
+func Sprintf20For(lang, zhHansFmt, zhHantFmt, enFmt, jaFmt, trFmt, viFmt, koFmt, ptBRFmt, ruFmt, esFmt, deFmt, frFmt, idFmt, thFmt, itFmt, plFmt, arFmt, ukFmt, heFmt, msFmt string, a ...any) string {
+	return fmt.Sprintf(T20For(lang, zhHansFmt, zhHantFmt, enFmt, jaFmt, trFmt, viFmt, koFmt, ptBRFmt, ruFmt, esFmt, deFmt, frFmt, idFmt, thFmt, itFmt, plFmt, arFmt, ukFmt, heFmt, msFmt), a...)
+}
+
+// NormalizeLang normalizes a locale string (e.g. "ja_JP.UTF-8", "zh-CN", "zh-TW", "zh-Hant", "tr_TR.UTF-8", "ru_RU.UTF-8", "es-MX", "de-DE", "fr-FR", "id-ID", "in-ID", "th-TH", "it-IT", "pl-PL", "ar-SA", "uk-UA", "he-IL", "iw-IL", "ms-MY", "en_US")
+// into "zh", "zh-Hant", "en", "ja", "tr", "vi", "ko", "pt-BR", "ru", "es", "de", "fr", "id", "th", "it", "pl", "ar", "uk", "he", "ms", or "".
 func NormalizeLang(s string) string {
 	return normalizeLang(s)
 }
@@ -642,6 +1095,18 @@ func normalizeLang(s string) string {
 		return LangId
 	case "tha", "thai", "ไทย", "ภาษาไทย":
 		return LangTh
+	case "ita", "italian", "italiano":
+		return LangIt
+	case "pol", "polish", "polski":
+		return LangPl
+	case "ara", "arabic", "العربية":
+		return LangAr
+	case "ukr", "ukrainian", "українська":
+		return LangUk
+	case "heb", "hebrew", "עברית":
+		return LangHe
+	case "msa", "may", "zsm", "malay", "melayu", "bahasa-melayu", "bahasa melayu", "bahasa-malaysia", "bahasa malaysia":
+		return LangMs
 	case "english":
 		return LangEn
 	}
@@ -688,6 +1153,18 @@ func normalizeLang(s string) string {
 		return LangId
 	case norm == "th" || strings.HasPrefix(norm, "th-"):
 		return LangTh
+	case norm == "it" || strings.HasPrefix(norm, "it-"):
+		return LangIt
+	case norm == "pl" || strings.HasPrefix(norm, "pl-"):
+		return LangPl
+	case norm == "ar" || strings.HasPrefix(norm, "ar-"):
+		return LangAr
+	case norm == "uk" || strings.HasPrefix(norm, "uk-"):
+		return LangUk
+	case norm == "he" || strings.HasPrefix(norm, "he-") || norm == "iw" || strings.HasPrefix(norm, "iw-"):
+		return LangHe
+	case norm == "ms" || strings.HasPrefix(norm, "ms-"):
+		return LangMs
 	case norm == "en" || strings.HasPrefix(norm, "en-"):
 		return LangEn
 	default:
@@ -699,10 +1176,13 @@ func normalizeLang(s string) string {
 func windowsLangIDToLang(langID uint16) string {
 	primaryLangID := langID & 0x03FF
 	subLangID := langID >> 10
-	// 0x04 = LANG_CHINESE, 0x07 = LANG_GERMAN, 0x0A = LANG_SPANISH, 0x0C = LANG_FRENCH,
-	// 0x11 = LANG_JAPANESE, 0x12 = LANG_KOREAN, 0x16 = LANG_PORTUGUESE, 0x19 = LANG_RUSSIAN,
-	// 0x1E = LANG_THAI, 0x1F = LANG_TURKISH, 0x21 = LANG_INDONESIAN, 0x2A = LANG_VIETNAMESE in Windows WinNls.h
+	// 0x01 = LANG_ARABIC, 0x04 = LANG_CHINESE, 0x07 = LANG_GERMAN, 0x0A = LANG_SPANISH, 0x0C = LANG_FRENCH,
+	// 0x0D = LANG_HEBREW, 0x10 = LANG_ITALIAN, 0x11 = LANG_JAPANESE, 0x12 = LANG_KOREAN, 0x15 = LANG_POLISH,
+	// 0x16 = LANG_PORTUGUESE, 0x19 = LANG_RUSSIAN, 0x1E = LANG_THAI, 0x1F = LANG_TURKISH,
+	// 0x21 = LANG_INDONESIAN, 0x22 = LANG_UKRAINIAN, 0x2A = LANG_VIETNAMESE, 0x3E = LANG_MALAY in Windows WinNls.h
 	switch primaryLangID {
+	case 0x01:
+		return LangAr
 	case 0x04:
 		// SUBLANG_CHINESE_TRADITIONAL (0x01 / 0x0404 TW),
 		// SUBLANG_CHINESE_HONGKONG (0x03 / 0x0C04 HK),
@@ -720,10 +1200,16 @@ func windowsLangIDToLang(langID uint16) string {
 		return LangEs
 	case 0x0C:
 		return LangFr
+	case 0x0D:
+		return LangHe
+	case 0x10:
+		return LangIt
 	case 0x11:
 		return LangJa
 	case 0x12:
 		return LangKo
+	case 0x15:
+		return LangPl
 	case 0x16:
 		return LangPtBR
 	case 0x19:
@@ -734,8 +1220,12 @@ func windowsLangIDToLang(langID uint16) string {
 		return LangTr
 	case 0x21:
 		return LangId
+	case 0x22:
+		return LangUk
 	case 0x2A:
 		return LangVi
+	case 0x3E:
+		return LangMs
 	default:
 		return LangEn
 	}
@@ -756,6 +1246,32 @@ func CleanLocaleTag(raw string) string {
 	return cleanNativeLocaleTag(raw)
 }
 
+func isASCIIAlpha(s string) bool {
+	if len(s) == 0 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) {
+			return false
+		}
+	}
+	return true
+}
+
+func isASCIIAlphaNum(s string) bool {
+	if len(s) == 0 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) {
+			return false
+		}
+	}
+	return true
+}
+
 func cleanNativeLocaleTag(raw string) string {
 	s := strings.TrimSpace(raw)
 	if s == "" {
@@ -774,27 +1290,39 @@ func cleanNativeLocaleTag(raw string) string {
 	s = strings.ReplaceAll(s, "_", "-")
 	parts := strings.Split(s, "-")
 	var cleaned []string
-	for i, part := range parts {
+	for _, part := range parts {
 		part = strings.TrimSpace(part)
 		if part == "" {
-			continue
+			return ""
 		}
-		switch {
-		case i == 0:
+		if len(cleaned) == 0 {
+			// Primary BCP-47 language subtag: strictly 2..8 ASCII letters.
+			if len(part) < 2 || len(part) > 8 || !isASCIIAlpha(part) {
+				return ""
+			}
 			primary := strings.ToLower(part)
-			// Canonicalize deprecated ISO 639-1 Indonesian subtag ("in" -> "id", e.g. Android/Java "in-ID").
+			// Canonicalize deprecated ISO 639-1 subtags ("in" -> "id", "iw" -> "he", e.g. Android/Java "in-ID", "iw-IL").
 			if primary == "in" {
 				primary = LangId
+			} else if primary == "iw" {
+				primary = LangHe
 			}
 			cleaned = append(cleaned, primary)
-		case len(part) == 4:
+			continue
+		}
+		// Subsequent BCP-47 subtags: strictly 1..8 ASCII alphanumerics.
+		if len(part) < 1 || len(part) > 8 || !isASCIIAlphaNum(part) {
+			return ""
+		}
+		switch {
+		case len(part) == 4 && isASCIIAlpha(part):
 			// BCP-47 script subtag (e.g. Hans, Hant, Latn)
 			cleaned = append(cleaned, strings.ToUpper(part[:1])+strings.ToLower(part[1:]))
-		case len(part) == 2:
+		case len(part) == 2 && isASCIIAlpha(part):
 			// ISO 3166-1 alpha-2 region subtag (e.g. FR, KR, CN, TW, US, JP, BR)
 			cleaned = append(cleaned, strings.ToUpper(part))
 		default:
-			cleaned = append(cleaned, part)
+			cleaned = append(cleaned, strings.ToLower(part))
 		}
 	}
 	if len(cleaned) == 0 {

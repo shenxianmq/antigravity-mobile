@@ -19,13 +19,13 @@ import (
 )
 
 const (
-	titleTranslateBatchSize         = 12
-	titleTranslateFailBackoff       = 10 * time.Minute
-	titleTranslateSingleTimeout     = 15 * time.Second
-	titleTranslateBatchTimeout      = 25 * time.Second
-	maxTranslatedTitleRunes         = 120
-	maxTitleTranslatorTrackedIDs    = 4096
-	maxTitleTranslatorFailBackoffs  = 2048
+	titleTranslateBatchSize        = 12
+	titleTranslateFailBackoff      = 10 * time.Minute
+	titleTranslateSingleTimeout    = 15 * time.Second
+	titleTranslateBatchTimeout     = 25 * time.Second
+	maxTranslatedTitleRunes        = 120
+	maxTitleTranslatorTrackedIDs   = 4096
+	maxTitleTranslatorFailBackoffs = 2048
 )
 
 var titleTranslateDebounce = 2 * time.Second
@@ -284,6 +284,18 @@ func normalizeTitleTargetLang(rawCode, rawName string) (string, string) {
 		return "id", "Indonesian"
 	case lower == "th" || strings.HasPrefix(lower, "th-") || lower == "tha" || lower == "thai" || lower == "ไทย" || lower == "ภาษาไทย":
 		return "th", "Thai"
+	case lower == "it" || strings.HasPrefix(lower, "it-") || lower == "ita" || lower == "italian" || lower == "italiano":
+		return "it", "Italian"
+	case lower == "pl" || strings.HasPrefix(lower, "pl-") || lower == "pol" || lower == "polish" || lower == "polski":
+		return "pl", "Polish"
+	case lower == "ar" || strings.HasPrefix(lower, "ar-") || lower == "ara" || lower == "arabic" || lower == "العربية":
+		return "ar", "Arabic"
+	case lower == "uk" || strings.HasPrefix(lower, "uk-") || lower == "ukr" || lower == "ukrainian" || lower == "українська":
+		return "uk", "Ukrainian"
+	case lower == "he" || strings.HasPrefix(lower, "he-") || lower == "iw" || strings.HasPrefix(lower, "iw-") || lower == "heb" || lower == "hebrew" || lower == "עברית":
+		return "he", "Hebrew"
+	case lower == "ms" || strings.HasPrefix(lower, "ms-") || lower == "msa" || lower == "may" || lower == "zsm" || lower == "malay" || lower == "melayu" || lower == "bahasa-melayu" || lower == "bahasa melayu" || lower == "bahasa-malaysia" || lower == "bahasa malaysia":
+		return "ms", "Malay"
 	case lower == "en" || strings.HasPrefix(lower, "en-"):
 		return "en", "English"
 	}
@@ -362,6 +374,48 @@ func isUntitledPlaceholderTitle(title string) bool {
 		t == "Aktueller Chat" ||
 		t == "Neuer Chat" ||
 		t == "Neue Unterhaltung" ||
+		t == "Senza titolo" ||
+		t == "Sessione senza titolo" ||
+		t == "Sessione corrente" ||
+		t == "Chat corrente" ||
+		t == "Nuova chat" ||
+		t == "Nuova conversazione" ||
+		t == "Bez tytułu" ||
+		t == "Sesja bez tytułu" ||
+		t == "Bieżąca sesja" ||
+		t == "Bieżący czat" ||
+		t == "Nowy czat" ||
+		t == "Nowa rozmowa" ||
+		t == "بدون عنوان" ||
+		t == "جلسة بدون عنوان" ||
+		t == "محادثة بدون عنوان" ||
+		t == "الجلسة الحالية" ||
+		t == "المحادثة الحالية" ||
+		t == "دردشة جديدة" ||
+		t == "محادثة جديدة" ||
+		t == "Без назви" ||
+		t == "Сесія без назви" ||
+		t == "Чат без назви" ||
+		t == "Поточна сесія" ||
+		t == "Поточний чат" ||
+		t == "Новий чат" ||
+		t == "Нова розмова" ||
+		t == "ללא כותרת" ||
+		t == "הפעלה ללא כותרת" ||
+		t == "שיחה ללא כותרת" ||
+		t == "הפעלה נוכחית" ||
+		t == "צ׳אט נוכחי" ||
+		t == "צ'אט נוכחי" ||
+		t == "צ׳אט חדש" ||
+		t == "צ'אט חדש" ||
+		t == "שיחה חדשה" ||
+		t == "Tanpa tajuk" ||
+		t == "Sesi tanpa tajuk" ||
+		t == "Sembang tanpa tajuk" ||
+		t == "Sesi semasa" ||
+		t == "Sembang semasa" ||
+		t == "Sembang baharu" ||
+		t == "Perbualan baharu" ||
 		strings.EqualFold(t, "Untitled") ||
 		strings.EqualFold(t, "Untitled Session") ||
 		strings.EqualFold(t, "Current Session") ||
@@ -695,12 +749,15 @@ func titleNeedsTranslation(title, targetLang string) bool {
 			}
 			return false
 		}
-		return latinCount >= 3 || hanCount >= 2 || kanaCount > 0 || hangulCount > 0
+		return latinCount >= 3 || hanCount >= 2 || kanaCount > 0 || hangulCount > 0 || arabicCount > 0 || thaiCount > 0 || hebrewCount > 0
 	case "ar", "fa":
 		if arabicCount >= 2 {
+			if latinCount >= 4 && hasCommonEnglishGlueWord(t) && arabicCount*3 < (arabicCount+latinCount) {
+				return true
+			}
 			return false
 		}
-		return latinCount >= 3 || hanCount >= 2
+		return latinCount >= 3 || hanCount >= 2 || kanaCount > 0 || hangulCount > 0 || cyrillicCount > 0 || thaiCount > 0 || hebrewCount > 0
 	case "th":
 		if thaiCount >= 2 {
 			if latinCount >= 4 && hasCommonEnglishGlueWord(t) && thaiCount*3 < (thaiCount+latinCount) {
@@ -708,14 +765,17 @@ func titleNeedsTranslation(title, targetLang string) bool {
 			}
 			return false
 		}
-		return latinCount >= 3 || hanCount >= 2 || kanaCount > 0 || hangulCount > 0 || cyrillicCount > 0
+		return latinCount >= 3 || hanCount >= 2 || kanaCount > 0 || hangulCount > 0 || cyrillicCount > 0 || arabicCount > 0 || hebrewCount > 0
 	case "he", "iw":
 		if hebrewCount >= 2 {
+			if latinCount >= 4 && hasCommonEnglishGlueWord(t) && hebrewCount*3 < (hebrewCount+latinCount) {
+				return true
+			}
 			return false
 		}
-		return latinCount >= 3 || hanCount >= 2
+		return latinCount >= 3 || hanCount >= 2 || kanaCount > 0 || hangulCount > 0 || cyrillicCount > 0 || arabicCount > 0 || thaiCount > 0
 	default:
-		return latinCount >= 3 || hanCount >= 2 || kanaCount > 0 || hangulCount > 0 || cyrillicCount > 0 || thaiCount > 0
+		return latinCount >= 3 || hanCount >= 2 || kanaCount > 0 || hangulCount > 0 || cyrillicCount > 0 || arabicCount > 0 || thaiCount > 0 || hebrewCount > 0
 	}
 }
 
@@ -831,11 +891,11 @@ func (p *Proxy) maybeAutoTranslateSummaries(summaries map[string]map[string]inte
 	if !prefs.TitleTranslateEnabled {
 		return
 	}
-	targetLang, targetLangName := normalizeTitleTargetLang(prefs.TitleTranslateLang, prefs.TitleTranslateLangName)
+	targetLang, _ := normalizeTitleTargetLang(prefs.TitleTranslateLang, prefs.TitleTranslateLangName)
 	if isEnglishLangTag(targetLang) {
 		return
 	}
-	if !p.IsAIAssistAvailable() {
+	if !p.IsTranslationAvailable() {
 		return
 	}
 	enabledAt, ok := parseSummaryTimestamp(prefs.TitleTranslateEnabledAt)
@@ -878,14 +938,15 @@ func (p *Proxy) maybeAutoTranslateSummaries(summaries map[string]map[string]inte
 		if ts.debounceTmr != nil {
 			ts.debounceTmr.Stop()
 		}
-		langCopy, nameCopy := targetLang, targetLangName
-		ts.debounceTmr = time.AfterFunc(titleTranslateDebounce, func() {
-			p.drainAutoTitleQueue(langCopy, nameCopy)
-		})
+		ts.debounceTmr = time.AfterFunc(titleTranslateDebounce, p.drainAutoTitleQueue)
 	}
 }
 
-func (p *Proxy) drainAutoTitleQueue(targetLang, targetLangName string) {
+func (p *Proxy) drainAutoTitleQueue() {
+	snap := p.translationSnapshot()
+	targetLang, targetLangName := normalizeTitleTargetLang(snap.lang, snap.langName)
+	available := snap.titleEnabled && !isEnglishLangTag(targetLang) && p.IsTranslationAvailable()
+
 	ts := &p.titleTranslator
 	ts.mu.Lock()
 	ts.ensureInitLocked()
@@ -893,16 +954,25 @@ func (p *Proxy) drainAutoTitleQueue(targetLang, targetLangName string) {
 		ts.mu.Unlock()
 		return
 	}
-	if !p.AIAssistPrefs().TitleTranslateEnabled {
+	if !available {
 		ts.pendingAuto = make(map[string]titleCandidate)
 		ts.mu.Unlock()
 		return
 	}
-	ts.autoRunning = true
+	// 出队时按当前生效的目标语言重新过滤，避免防抖期间切换语言后仍按旧语言写回。
 	batch := make([]titleCandidate, 0, len(ts.pendingAuto))
-	for _, c := range ts.pendingAuto {
+	for id, c := range ts.pendingAuto {
+		if !titleNeedsTranslation(c.SourceTitle, targetLang) {
+			delete(ts.pendingAuto, id)
+			continue
+		}
 		batch = append(batch, c)
 	}
+	if len(batch) == 0 {
+		ts.mu.Unlock()
+		return
+	}
+	ts.autoRunning = true
 	sort.Slice(batch, func(i, j int) bool {
 		return batch[i].LastModTime.After(batch[j].LastModTime)
 	})
@@ -926,12 +996,9 @@ func (p *Proxy) drainAutoTitleQueue(targetLang, targetLangName string) {
 		if hasMore {
 			prefs := p.AIAssistPrefs()
 			if prefs.TitleTranslateEnabled {
-				l, n := normalizeTitleTargetLang(prefs.TitleTranslateLang, prefs.TitleTranslateLangName)
+				l, _ := normalizeTitleTargetLang(prefs.TitleTranslateLang, prefs.TitleTranslateLangName)
 				if !isEnglishLangTag(l) {
-					langNext, nameNext := l, n
-					safeGo("titleTranslator.drainQueue", func() {
-						p.drainAutoTitleQueue(langNext, nameNext)
-					})
+					safeGo("titleTranslator.drainQueue", p.drainAutoTitleQueue)
 				}
 			}
 		}
@@ -940,10 +1007,9 @@ func (p *Proxy) drainAutoTitleQueue(targetLang, targetLangName string) {
 	ctx, cancel := context.WithTimeout(context.Background(), titleTranslateBatchTimeout)
 	defer cancel()
 
-	translated, _, err := p.translateAndApplyCandidates(ctx, batch, targetLang, targetLangName)
+	translated, _, err := p.translateAndApplyCandidatesWithSnapshot(ctx, batch, targetLang, targetLangName, snap)
 	if err != nil {
 		slog.Warn("[TitleTranslate] Auto-translate batch failed", "err", err)
-		return
 	}
 	if translated > 0 {
 		p.invalidateAllTrajectories()
@@ -1106,6 +1172,10 @@ func parseBatchTitleJSON(raw string) (map[string]string, error) {
 }
 
 func (p *Proxy) translateAndApplyCandidates(ctx context.Context, candidates []titleCandidate, targetLang, targetLangName string) (translated int, failed int, firstErr error) {
+	return p.translateAndApplyCandidatesWithSnapshot(ctx, candidates, targetLang, targetLangName, p.translationSnapshot())
+}
+
+func (p *Proxy) translateAndApplyCandidatesWithSnapshot(ctx context.Context, candidates []titleCandidate, targetLang, targetLangName string, snap translationSnapshot) (translated int, failed int, firstErr error) {
 	if len(candidates) == 0 {
 		return 0, 0, nil
 	}
@@ -1118,14 +1188,30 @@ func (p *Proxy) translateAndApplyCandidates(ctx context.Context, candidates []ti
 	var retryIndices []int
 	batchParseFailed := false
 
-	if len(candidates) == 1 {
+	if snap.IsMachine() {
+		texts := make([]string, len(candidates))
+		for idx, candidate := range candidates {
+			texts[idx] = candidate.SourceTitle
+		}
+		rows, err := p.translateMachine(ctx, snap, targetLang, texts)
+		firstErr = err
+		for idx, row := range rows {
+			cleaned := finalizeMachineOutput(row, maxTranslatedTitleRunes, true)
+			if isUntitledPlaceholderTitle(cleaned) {
+				cleaned = ""
+			}
+			results[idx] = cleaned
+		}
+	} else if len(candidates) == 1 {
 		prompt := buildSingleTitleTranslatePrompt(candidates[0].SourceTitle, targetLang, targetLangName)
-		resp, usedModel, err := p.CallLSModelResponse(ctx, prompt, nil)
+		resp, usedModel, err := p.CallTranslationModelResponse(ctx, prompt, nil)
 		primaryModel = usedModel
 		llmCalls++
 		totalUsage.Add(usedModel.Usage)
 		if err != nil {
-			p.markTitleBackoff(candidates[0].CascadeID)
+			if snap.current(p) {
+				p.markTitleBackoff(candidates[0].CascadeID)
+			}
 			return 0, 1, err
 		}
 		if cleaned := cleanTranslatedTitleOutput(resp); isTranslationAcceptable(candidates[0].SourceTitle, cleaned, targetLang) {
@@ -1135,13 +1221,15 @@ func (p *Proxy) translateAndApplyCandidates(ctx context.Context, candidates []ti
 		}
 	} else {
 		prompt := buildBatchTitleTranslatePrompt(candidates, targetLang, targetLangName)
-		resp, usedModel, err := p.CallLSModelResponse(ctx, prompt, nil)
+		resp, usedModel, err := p.CallTranslationModelResponse(ctx, prompt, nil)
 		primaryModel = usedModel
 		llmCalls++
 		totalUsage.Add(usedModel.Usage)
 		if err != nil {
-			for _, c := range candidates {
-				p.markTitleBackoff(c.CascadeID)
+			if snap.current(p) {
+				for _, c := range candidates {
+					p.markTitleBackoff(c.CascadeID)
+				}
 			}
 			return 0, len(candidates), err
 		}
@@ -1169,8 +1257,8 @@ func (p *Proxy) translateAndApplyCandidates(ctx context.Context, candidates []ti
 	// Retry any missing, malformed, or untranslated-echo items using a stronger fallback model.
 	// On custom APIs (fbModel == nil), NEVER explode into 1-by-1 retries for items the same model
 	// already returned cleanly in valid JSON; only recover up to 3 items when batch JSON itself failed.
-	if len(retryIndices) > 0 {
-		fbModel := p.ResolveAIAssistFallbackModel(ctx, primaryModel.Enum)
+	if len(retryIndices) > 0 && !snap.IsMachine() && snap.current(p) {
+		fbModel := p.ResolveTranslationFallbackModel(ctx, primaryModel.Enum)
 		if fbModel != nil || (batchParseFailed && len(candidates) > 1) {
 			fbName := primaryModel.ID
 			if fbModel != nil {
@@ -1186,7 +1274,7 @@ func (p *Proxy) translateAndApplyCandidates(ctx context.Context, candidates []ti
 					sub[j] = candidates[origIdx]
 				}
 				fbCtx, cancel := context.WithTimeout(ctx, titleTranslateBatchTimeout)
-				fbResp, fbUsed, fbErr := p.CallLSModelResponse(fbCtx, buildBatchTitleTranslatePrompt(sub, targetLang, targetLangName), fbModel)
+				fbResp, fbUsed, fbErr := p.CallTranslationModelResponse(fbCtx, buildBatchTitleTranslatePrompt(sub, targetLang, targetLangName), fbModel)
 				cancel()
 				llmCalls++
 				totalUsage.Add(fbUsed.Usage)
@@ -1222,9 +1310,12 @@ func (p *Proxy) translateAndApplyCandidates(ctx context.Context, candidates []ti
 				singleRetryIndices = singleRetryIndices[:maxSingleTitleRetries]
 			}
 			for _, origIdx := range singleRetryIndices {
+				if !snap.current(p) {
+					break
+				}
 				c := candidates[origIdx]
 				sCtx, cancel := context.WithTimeout(ctx, titleTranslateSingleTimeout)
-				oneResp, oneUsed, oneErr := p.CallLSModelResponse(sCtx, buildSingleTitleTranslatePrompt(c.SourceTitle, targetLang, targetLangName), fbModel)
+				oneResp, oneUsed, oneErr := p.CallTranslationModelResponse(sCtx, buildSingleTitleTranslatePrompt(c.SourceTitle, targetLang, targetLangName), fbModel)
 				cancel()
 				llmCalls++
 				totalUsage.Add(oneUsed.Usage)
@@ -1246,18 +1337,25 @@ func (p *Proxy) translateAndApplyCandidates(ctx context.Context, candidates []ti
 
 	var samples []TranslationLogSample
 	for i, c := range candidates {
+		if !snap.current(p) {
+			return translated, failed, context.Canceled
+		}
 		newTitle, ok := results[i]
 		if !ok || !isTranslationAcceptable(c.SourceTitle, newTitle, targetLang) {
-			p.markTitleBackoff(c.CascadeID)
+			if snap.current(p) {
+				p.markTitleBackoff(c.CascadeID)
+			}
 			failed++
 			if len(samples) < translationLogMaxSamples {
 				samples = append(samples, TranslationLogSample{Source: c.SourceTitle})
 			}
 			continue
 		}
-		applied, err := p.applyTranslatedTitle(ctx, c, newTitle, targetLang)
+		applied, err := p.applyTranslatedTitle(ctx, c, newTitle, targetLang, snap)
 		if err != nil {
-			p.markTitleBackoff(c.CascadeID)
+			if !errors.Is(err, context.Canceled) && snap.current(p) {
+				p.markTitleBackoff(c.CascadeID)
+			}
 			failed++
 			if firstErr == nil {
 				firstErr = err
@@ -1274,7 +1372,7 @@ func (p *Proxy) translateAndApplyCandidates(ctx context.Context, candidates []ti
 			}
 		}
 	}
-	engMode, prov, mdl := p.activeAIAssistEngineLogMeta(primaryModel)
+	engMode, prov, mdl := snap.logMeta(primaryModel)
 	logStatus := "ok"
 	errStr := ""
 	if translated == 0 && failed > 0 {
@@ -1320,7 +1418,7 @@ func (p *Proxy) markTitleBackoff(cascadeID string) {
 	ts.mu.Unlock()
 }
 
-func (p *Proxy) applyTranslatedTitle(ctx context.Context, cand titleCandidate, translatedTitle, targetLang string) (bool, error) {
+func (p *Proxy) applyTranslatedTitle(ctx context.Context, cand titleCandidate, translatedTitle, targetLang string, snap translationSnapshot) (bool, error) {
 	ts := &p.titleTranslator
 	ts.mu.Lock()
 	ts.ensureInitLocked()
@@ -1332,6 +1430,9 @@ func (p *Proxy) applyTranslatedTitle(ctx context.Context, cand titleCandidate, t
 
 	didUpdateTitle := translatedTitle != cand.CurrentTitle && translatedTitle != ""
 	if didUpdateTitle {
+		if !snap.current(p) {
+			return false, context.Canceled
+		}
 		if err := p.writeUpstreamConversationTitle(ctx, cand.CascadeID, translatedTitle); err != nil {
 			return false, err
 		}
@@ -1340,6 +1441,10 @@ func (p *Proxy) applyTranslatedTitle(ctx context.Context, cand titleCandidate, t
 		if targetLang != "" && strings.TrimSpace(cand.SourceTitle) != "" {
 			lt := &p.liveTextTranslator
 			lt.mu.Lock()
+			if !snap.current(p) {
+				lt.mu.Unlock()
+				return false, context.Canceled
+			}
 			lt.putLocked(makeLiveTextCacheKey(liveTextKindStep, targetLang, cand.SourceTitle), translatedTitle)
 			lt.mu.Unlock()
 		}
@@ -1347,6 +1452,10 @@ func (p *Proxy) applyTranslatedTitle(ctx context.Context, cand titleCandidate, t
 
 	ts.mu.Lock()
 	ts.ensureInitLocked()
+	if !snap.current(p) {
+		ts.mu.Unlock()
+		return false, context.Canceled
+	}
 	ts.markHandledLocked(cand.CascadeID)
 	delete(ts.failBackoff, cand.CascadeID)
 	ts.mu.Unlock()

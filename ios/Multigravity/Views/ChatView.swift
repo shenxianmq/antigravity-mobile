@@ -12,6 +12,7 @@ public struct ChatView: View {
     @Environment(\.horizontalSizeClass) var horizontalSizeClass
     @State var isInputFocused: Bool = false
     @State var isInputExpanded: Bool = false
+    @State var isEditingInteractionWriteIn: Bool = false
     @State var hasInitiallyAligned = false
     /// 进入子代理等子页面再返回时，保持原滚动位置，不重新对齐到底部。
     @State var preserveScrollOnReturn = false
@@ -65,6 +66,18 @@ public struct ChatView: View {
     @State var btwSheetPresentation: BtwSheetPresentation? = nil
     @State var pendingForkStepIndex: Int? = nil
     @State var showSharedBranchContext: Bool = false
+    @State var showPromoteSideQuestionDialog: Bool = false
+
+    private var canPromoteSideQuestionWithWorktree: Bool {
+        if let uri = viewModel.workspaceUri?.trimmingCharacters(in: .whitespacesAndNewlines), !uri.isEmpty {
+            return true
+        }
+        if let branch = viewModel.gitBranch?.trimmingCharacters(in: .whitespacesAndNewlines), !branch.isEmpty {
+            return true
+        }
+        let name = viewModel.workspaceName.trimmingCharacters(in: .whitespacesAndNewlines)
+        return !name.isEmpty && name != "Chat"
+    }
     @State var selectedGitHubPRItem: IdentifiableURL? = nil
     @State var pendingExternalLink: PendingExternalLink? = nil
     @State var isSlashPickerDismissed: Bool = false
@@ -129,15 +142,6 @@ public struct ChatView: View {
         let resolvedStore = sessionStore ?? ChatSessionStore.shared
         self.initialConversation = conversation
         self.initialStatus = conversation.status
-        let resolvedBookmark: ChatScrollBookmark? = (!conversation.isDraft && !conversation.id.isEmpty)
-            ? ChatScrollBookmarkStore.shared.bookmark(for: conversation.id)
-            : nil
-        let resolvedIsUnread: Bool = !conversation.isDraft
-            && !isNewConversation
-            && conversation.status != .running
-            && conversation.isUnread
-        _entryBookmark = State(initialValue: resolvedBookmark)
-        _entryIsUnread = State(initialValue: resolvedIsUnread)
         self.sessionStore = resolvedStore
         self.sessionKey = conversation.id
         self.linkMonitor = linkMonitor
@@ -147,18 +151,56 @@ public struct ChatView: View {
 
         if let retained = resolvedStore.peek(sessionKey: conversation.id) {
             // 纯只读 peek：严禁在 ChatView.init 中修改 retained.scrollHUD，
-            // 避免父视图 ConversationListView 重绘触发 init 时破坏当前活跃会话的滚动状态。
+            // 同时为新挂载的 ChatView 分配隔离的 ChatScrollHUDState，避免容器切换（如 iPhone Duo 折叠/展开/旋转）
+            // 时旧视图的 onDisappear / row.onDisappear / dismantleUIView 破坏新视图的滚动状态。
             self.restoredFromSessionStore = true
             self.shouldAutoFocus = false
+            _entryIsUnread = State(initialValue: false)
+            let restoredBookmark: ChatScrollBookmark? = {
+                guard retained.scrollHUD.mode == .userBrowsing else { return nil }
+                if let live = retained.scrollHUD.peekLiveBookmark(
+                    for: retained.viewModel.messages,
+                    useLazyStack: retained.useLazyMessagesStack
+                ) {
+                    return live
+                }
+                if !conversation.isDraft && !conversation.id.isEmpty,
+                   let stored = ChatScrollBookmarkStore.shared.bookmark(for: conversation.id) {
+                    return stored
+                }
+                if let pending = retained.scrollHUD.pendingAnchor {
+                    return ChatScrollBookmark(
+                        anchorMessageId: pending.messageId,
+                        offsetFromTop: pending.offsetFromTop
+                    )
+                }
+                if !retained.scrollHUD.isNearBottom,
+                   let anchorId = retained.scrollHUD.lastAppliedEntryAnchorId {
+                    return ChatScrollBookmark(anchorMessageId: anchorId, offsetFromTop: 8)
+                }
+                return nil
+            }()
+            _entryBookmark = State(initialValue: restoredBookmark)
             _initialKeyboardLatch = State(initialValue: false)
-            _hasMountedScrollSession = State(initialValue: false)
+            let freshHUD = ChatScrollHUDState()
+            freshHUD.prepareForFreshVisit(bookmark: restoredBookmark, preferUnreadReplyStart: false)
+            _hasMountedScrollSession = State(initialValue: true)
             _viewModel = State(initialValue: retained.viewModel)
-            _scrollHUD = State(initialValue: retained.scrollHUD)
+            _scrollHUD = State(initialValue: freshHUD)
             _hasInitiallyAligned = State(initialValue: false)
-            _useLazyMessagesStack = State(initialValue: Self.shouldUseLazyStack(for: retained.viewModel.messages))
+            _useLazyMessagesStack = State(initialValue: retained.useLazyMessagesStack)
             return
         }
 
+        let resolvedBookmark: ChatScrollBookmark? = (!conversation.isDraft && !conversation.id.isEmpty)
+            ? ChatScrollBookmarkStore.shared.bookmark(for: conversation.id)
+            : nil
+        let resolvedIsUnread: Bool = !conversation.isDraft
+            && !isNewConversation
+            && conversation.status != .running
+            && conversation.isUnread
+        _entryBookmark = State(initialValue: resolvedBookmark)
+        _entryIsUnread = State(initialValue: resolvedIsUnread)
         self.restoredFromSessionStore = false
         let initialHUD = ChatScrollHUDState()
         initialHUD.prepareForFreshVisit(bookmark: resolvedBookmark, preferUnreadReplyStart: resolvedIsUnread)
@@ -200,7 +242,7 @@ public struct ChatView: View {
                 return SideQuestionOrigin(
                     parentCascadeId: parentId,
                     parentTitle: conversation.branchParentTitle,
-                    forkStepIndex: conversation.forkStepIndex ?? 0,
+                    forkStepIndex: conversation.forkStepIndex ?? (conversation.isSideQuestion ? 0 : -1),
                     forkTurnNumber: nil,
                     isSideQuestion: conversation.isSideQuestion
                 )
@@ -222,16 +264,19 @@ public struct ChatView: View {
 
     /// 根据实际渲染消息数与正文字符数判定是否启用 LazyVStack：
     /// 折叠态工具批次在 AccordionRevealContainer 下为 O(1) 单行视图，且富文本/表格均已做内存缓存；
-    /// 常规尾窗（15 条）与中短会话保持确定性零估算误差的 VStack，避免普通会话误入 LazyVStack 产生测高漂移，
-    /// 仅超长历史或超大文本会话启用 LazyVStack。
+    /// 常规尾窗（15–30 条，即便包含单条超长回复）保持确定性零估算误差的 VStack，避免少量消息误入 LazyVStack
+    /// 引发按单条巨型气泡外推全表高度（70k–270k pt）及滚回时整表塌陷，仅超长历史或超大文本会话启用 LazyVStack。
     static func shouldUseLazyStack(for messages: [ChatMessage]) -> Bool {
         if messages.count > 60 {
             return true
         }
+        guard messages.count > 30 else {
+            return false
+        }
         var totalChars = 0
         for msg in messages {
             totalChars += msg.content.count
-            if totalChars > 50_000 {
+            if totalChars > 150_000 {
                 return true
             }
         }
@@ -242,7 +287,6 @@ public struct ChatView: View {
         let resolvedStore = sessionStore ?? ChatSessionStore.shared
         self.initialConversation = nil
         self.initialStatus = nil
-        _entryBookmark = State(initialValue: nil)
         _entryIsUnread = State(initialValue: false)
         self.sessionStore = resolvedStore
         self.sessionKey = draftSession.id
@@ -253,14 +297,26 @@ public struct ChatView: View {
         if let retained = resolvedStore.peek(sessionKey: draftSession.id) {
             self.restoredFromSessionStore = true
             self.shouldAutoFocus = false
+            let restoredBookmark: ChatScrollBookmark? = {
+                guard retained.scrollHUD.mode == .userBrowsing else { return nil }
+                return retained.scrollHUD.peekLiveBookmark(
+                    for: retained.viewModel.messages,
+                    useLazyStack: retained.useLazyMessagesStack
+                )
+            }()
+            _entryBookmark = State(initialValue: restoredBookmark)
             _initialKeyboardLatch = State(initialValue: false)
-            _hasMountedScrollSession = State(initialValue: false)
+            let freshHUD = ChatScrollHUDState()
+            freshHUD.prepareForFreshVisit(bookmark: restoredBookmark, preferUnreadReplyStart: false)
+            _hasMountedScrollSession = State(initialValue: true)
             _viewModel = State(initialValue: retained.viewModel)
-            _scrollHUD = State(initialValue: retained.scrollHUD)
+            _scrollHUD = State(initialValue: freshHUD)
             _hasInitiallyAligned = State(initialValue: false)
+            _useLazyMessagesStack = State(initialValue: retained.useLazyMessagesStack)
         } else {
             self.restoredFromSessionStore = false
             self.shouldAutoFocus = true
+            _entryBookmark = State(initialValue: nil)
             _initialKeyboardLatch = State(initialValue: true)
             let initialHUD = ChatScrollHUDState()
             initialHUD.prepareForFreshVisit(bookmark: nil, preferUnreadReplyStart: false)
@@ -310,10 +366,19 @@ public struct ChatView: View {
     }
 
     var showsCollapsedFloatingActivityPill: Bool {
-        AppSettings.shared.useFloatingOverviewHub
+        AppSettings.shared.taskAssistMode == .floatingPill
             && !isInputExpanded
             && !(showVoiceTroubleshootBubble && !voiceCall.isInCall)
             && (!viewModel.runningTasks.isEmpty || viewModel.subagents.contains(where: \.isRunning))
+    }
+
+    var shouldHideInputBarForInteraction: Bool {
+        viewModel.pendingInteraction != nil && isEditingInteractionWriteIn
+    }
+
+    var interactionEditingBottomPadding: CGFloat {
+        guard shouldHideInputBarForInteraction else { return 0 }
+        return isDockedKeyboardVisible ? 4 : max(outerBottomSafeArea, 6)
     }
 
     var floatingActivityHubTopInset: CGFloat {
@@ -390,7 +455,8 @@ public struct ChatView: View {
                         errorBanner
                         floatingCards
                             .readableChatWidth(horizontalSizeClass == .regular)
-                            .layoutPriority(showVoiceTroubleshootBubble && !voiceCall.isInCall ? 1 : 0)
+                            .padding(.bottom, interactionEditingBottomPadding)
+                            .layoutPriority((showVoiceTroubleshootBubble && !voiceCall.isInCall) || shouldHideInputBarForInteraction ? 1 : 0)
                     }
                     
                     if !isInputExpanded {
@@ -443,7 +509,7 @@ public struct ChatView: View {
                             Task { await viewModel.stopSubagent(me) }
                         }
                     )
-                } else {
+                } else if !shouldHideInputBarForInteraction {
                     inputBar
                         .layoutPriority(1)
                         .zIndex(20)
@@ -669,7 +735,7 @@ public struct ChatView: View {
         if !isSplitDetail {
             ToolbarItem(placement: .topBarLeading) {
                 Button(action: handleBackButtonTap) {
-                    Image(systemName: "chevron.left")
+                    Image(systemName: "chevron.left").flipsForRightToLeftLayoutDirection(true)
                         .font(.system(size: 16, weight: .semibold))
                 }
             }
@@ -692,8 +758,9 @@ public struct ChatView: View {
 
         ToolbarItem(placement: .topBarTrailing) {
             let curSessionMode = viewModel.effectiveConversationPermissionMode
+            let normalizedSessionMode = curSessionMode == "default" ? "strict" : curSessionMode
             let hasSessionOverride = viewModel.isConversationPermissionOverridden
-            let isTurboPermission = curSessionMode == "turbo"
+            let isTurboPermission = normalizedSessionMode == "turbo"
             let runningPermSuffix = viewModel.isRunning ? String(localized: " · 下轮生效") : ""
             let globalCompact = PermissionStateResponse.compactChipLabel(forMode: viewModel.permissionState.effectiveGlobalMode)
             Menu {
@@ -711,29 +778,23 @@ public struct ChatView: View {
                         markChatToolsPermissionTipSeen()
                         Task { await viewModel.updateConversationPermissionMode("strict") }
                     } label: {
-                        Label("严格审批", systemImage: (hasSessionOverride && curSessionMode == "strict") ? "checkmark" : "lock.shield")
-                    }
-                    Button {
-                        markChatToolsPermissionTipSeen()
-                        Task { await viewModel.updateConversationPermissionMode("default") }
-                    } label: {
-                        Label("默认沙箱", systemImage: (hasSessionOverride && curSessionMode == "default") ? "checkmark" : "shield.lefthalf.filled")
+                        Label("请求审批 (沙箱)", systemImage: (hasSessionOverride && normalizedSessionMode == "strict") ? "checkmark" : "lock.shield")
                     }
                     Button {
                         markChatToolsPermissionTipSeen()
                         Task { await viewModel.updateConversationPermissionMode("auto") }
                     } label: {
-                        Label("智能自动 (沙箱)", systemImage: (hasSessionOverride && curSessionMode == "auto") ? "checkmark" : "sparkles")
+                        Label("智能自动 (沙箱)", systemImage: (hasSessionOverride && normalizedSessionMode == "auto") ? "checkmark" : "sparkles")
                     }
                     Button {
                         markChatToolsPermissionTipSeen()
-                        if hasSessionOverride && curSessionMode == "turbo" {
+                        if hasSessionOverride && normalizedSessionMode == "turbo" {
                             Task { await viewModel.updateConversationPermissionMode("turbo") }
                         } else {
                             showAutoPermissionConfirm = true
                         }
                     } label: {
-                        Label("全自动 (无沙箱)", systemImage: (hasSessionOverride && curSessionMode == "turbo") ? "checkmark" : "bolt.shield")
+                        Label("全自动 (无沙箱)", systemImage: (hasSessionOverride && normalizedSessionMode == "turbo") ? "checkmark" : "bolt.shield")
                     }
                 }
                 Divider()
@@ -759,22 +820,21 @@ public struct ChatView: View {
                 }
             } label: {
                 if AppSettings.shared.useFloatingOverviewHub {
-                    let hasLiveHubActivity = !viewModel.runningTasks.isEmpty || viewModel.subagents.contains(where: \.isRunning) || viewModel.isSwarmActive
-                    ZStack(alignment: .topTrailing) {
-                        Image(systemName: isOverviewHubExpanded ? "sidebar.trailing" : (isTurboPermission ? "bolt.shield.fill" : "sidebar.trailing"))
-                            .font(.system(size: 15, weight: .medium))
-                            .foregroundColor(isOverviewHubExpanded ? .accentColor : (isTurboPermission ? .orange : .primary))
-                            .frame(width: 28, height: 28)
-                        if hasLiveHubActivity && !isOverviewHubExpanded {
-                            Circle()
-                                .fill(Color.green)
-                                .frame(width: 7, height: 7)
-                                .overlay(
-                                    Circle().stroke(Color(uiColor: .systemBackground), lineWidth: 1.4)
-                                )
-                                .offset(x: 1, y: 2)
-                        }
-                    }
+                    let activeTasksCount = viewModel.runningTasks.count
+                    let activeSubagentsCount = viewModel.subagents.filter(\.isRunning).count
+                    let totalActiveCount = activeTasksCount + activeSubagentsCount
+                    let hasLiveHubActivity = totalActiveCount > 0 || viewModel.isSwarmActive
+                    let showCompactTopBarBadge = AppSettings.shared.taskAssistMode == .topBar
+                        && !isOverviewHubExpanded
+                        && totalActiveCount > 0
+                    ChatTopBarOverviewLabelView(
+                        isExpanded: isOverviewHubExpanded,
+                        isTurboPermission: isTurboPermission,
+                        hasLiveHubActivity: hasLiveHubActivity,
+                        showCompactLiveBadge: showCompactTopBarBadge,
+                        activeTasksCount: activeTasksCount,
+                        totalActiveCount: totalActiveCount
+                    )
                 } else {
                     let iconName: String = {
                         if viewModel.hasAnyBackgroundTasks { return "terminal" }
@@ -799,9 +859,25 @@ public struct ChatView: View {
                     showMcpSkillsSheet = true
                 }
             }
-            .accessibilityLabel(AppSettings.shared.useFloatingOverviewHub
-                                ? String(localized: "打开会话概览")
-                                : (viewModel.hasAnyBackgroundTasks ? String(localized: "打开后台任务与工具看板") : String(localized: "打开已连接工具与技能看板")))
+            .accessibilityLabel({
+                if AppSettings.shared.useFloatingOverviewHub {
+                    let taskCount = viewModel.runningTasks.count
+                    let subCount = viewModel.subagents.filter(\.isRunning).count
+                    if AppSettings.shared.taskAssistMode == .topBar && !isOverviewHubExpanded && (taskCount > 0 || subCount > 0) {
+                        if taskCount > 0 && subCount > 0 {
+                            return String(localized: "终端 \(taskCount) · 子智能体 \(subCount)，打开会话概览")
+                        } else if taskCount > 0 {
+                            return String(localized: "终端运行 \(taskCount)，打开会话概览")
+                        } else {
+                            return String(localized: "子智能体 \(subCount)，打开会话概览")
+                        }
+                    }
+                    return String(localized: "打开会话概览")
+                }
+                return viewModel.hasAnyBackgroundTasks
+                    ? String(localized: "打开后台任务与工具看板")
+                    : String(localized: "打开已连接工具与技能看板")
+            }())
             .accessibilityValue(viewModel.conversationPermissionLabel)
             .accessibilityHint(AppSettings.shared.useFloatingOverviewHub
                                ? String(localized: "轻点展开或收起会话概览浮窗，长按快捷切换审核模式")
@@ -937,7 +1013,8 @@ public struct ChatView: View {
                             globalLabel: state.localizedLabel,
                             cascadeId: viewModel.cascadeId,
                             cascadeMode: viewModel.permissionState.cascadeMode ?? viewModel.permissionState.effectiveMode,
-                            isCascadeOverride: true
+                            isCascadeOverride: true,
+                            consolidatedPresets: state.consolidatedPresets ?? viewModel.permissionState.consolidatedPresets
                         )
                     } else {
                         viewModel.permissionState = state
@@ -955,6 +1032,7 @@ public struct ChatView: View {
             }
             .onChange(of: viewModel.cascadeId) { oldId, _ in
                 showSharedBranchContext = false
+                showPromoteSideQuestionDialog = false
                 pendingExternalLink = nil
                 if isInputExpanded {
                     isInputExpanded = false
@@ -999,6 +1077,11 @@ public struct ChatView: View {
             .onChange(of: scenePhase) { _, newPhase in
                 handleScenePhaseChange(newPhase)
                 viewModel.setSmartRouteViewVisible(newPhase == .active)
+            }
+            .onChange(of: viewModel.isActivelyRunning) { wasRunning, isRunning in
+                if wasRunning && !isRunning && isViewAppeared && scenePhase == .active {
+                    syncConversationReadStateUpstream()
+                }
             }
             .onReceive(NotificationCenter.default.publisher(for: .audioRecordingDidFinishFromLiveActivity)) { notif in
                 handleLiveActivityRecordingFinished(notif)
@@ -1154,6 +1237,9 @@ public struct ChatView: View {
             }
             .onChange(of: viewModel.pendingInteraction == nil) { _, noPending in
                 if noPending {
+                    if isEditingInteractionWriteIn {
+                        isEditingInteractionWriteIn = false
+                    }
                     scheduleModelLongPressTipIfNeeded()
                     scheduleFavoriteModelsTipIfNeeded()
                     scheduleToolsPermissionTipIfNeeded()
@@ -1241,6 +1327,27 @@ public struct ChatView: View {
                 }
             } message: {
                 Text(String(localized: "选择在当前工作目录分叉，或为 Git 仓库创建独立 Worktree 分叉。"))
+            }
+            .confirmationDialog(
+                String(localized: "转为独立对话"),
+                isPresented: $showPromoteSideQuestionDialog,
+                titleVisibility: .visible
+            ) {
+                Button(String(localized: "在当前工作区继续")) {
+                    showPromoteSideQuestionDialog = false
+                    Task { await viewModel.promoteSideQuestionToStandalone(createWorktree: false) }
+                }
+                if canPromoteSideQuestionWithWorktree {
+                    Button(String(localized: "在新建 Git Worktree 中继续")) {
+                        showPromoteSideQuestionDialog = false
+                        Task { await viewModel.promoteSideQuestionToStandalone(createWorktree: true) }
+                    }
+                }
+                Button(String(localized: "取消"), role: .cancel) {
+                    showPromoteSideQuestionDialog = false
+                }
+            } message: {
+                Text(String(localized: "保留当前旁路上下文与全部回复并创建独立会话，原旁路记录将自动清理。"))
             }
             .alert("视频超过上传上限", isPresented: isOversizedVideoAlertPresented) {
                 Button("压缩并上传") {
@@ -1615,6 +1722,9 @@ public struct ChatView: View {
             if !viewModel.cascadeId.isEmpty {
                 PushNotificationManager.shared.clearDeliveredNotifications(for: viewModel.cascadeId, approvalOnly: true)
             }
+            if isViewAppeared {
+                syncConversationReadStateUpstream()
+            }
             viewModel.restoreDraftsIfNeeded()
             Task {
                 await viewModel.resumeActiveSession()
@@ -1671,14 +1781,14 @@ public struct ChatView: View {
         guard let first = viewModel.pendingOversizedVideos.first else { return "" }
         let capMB = max(Int64(1), first.maxBytes / 1_048_576)
         let channelHint = first.isRelay
-            ? String(localized: "当前通过中继连接，单文件上限 \(capMB)MB（局域网直连最高支持 200MB）。")
-            : String(localized: "当前单文件上限 \(capMB)MB。")
+            ? String(localized: "当前通过中继连接，单文件上限 \(capMB)MB（局域网直连最高支持 200MB）。", locale: AppUILanguage.westernDigitLocale)
+            : String(localized: "当前单文件上限 \(capMB)MB。", locale: AppUILanguage.westernDigitLocale)
         if viewModel.pendingOversizedVideos.count == 1 {
             let sizeStr = formatFileSize(first.sizeBytes)
             return "\(channelHint)\n\n" + String(localized: "「\(first.name)」(\(sizeStr)) 超出上限，是否自动压缩为 MP4 后上传？")
         }
         let count = viewModel.pendingOversizedVideos.count
-        return "\(channelHint)\n\n" + String(localized: "已选的 \(count) 个视频超出上限，是否自动压缩为 MP4 后上传？")
+        return "\(channelHint)\n\n" + String(localized: "已选的 \(count) 个视频超出上限，是否自动压缩为 MP4 后上传？", locale: AppUILanguage.westernDigitLocale)
     }
 
     private var isQuickLookPresented: Binding<Bool> {
@@ -1705,13 +1815,18 @@ public struct ChatView: View {
     private func handleViewAppear() {
         DiagnosticLogStore.shared.setCurrentScreen(viewModel.isDraftConversation ? "ChatDraft" : "Chat")
         ensureFreshVisitPrepared()
-        sessionStore.markMounted(sessionKey: sessionKey, viewModel: viewModel, scrollHUD: scrollHUD)
+        sessionStore.markMounted(
+            sessionKey: sessionKey,
+            viewModel: viewModel,
+            scrollHUD: scrollHUD,
+            useLazyMessagesStack: useLazyMessagesStack
+        )
         scrollHUD.viewLifecycleEpoch &+= 1
         if isPoppingBack { isPoppingBack = false }
         if !isViewAppeared { isViewAppeared = true }
         if scrollHUD.pendingPreserveScrollOnReturn {
             scrollHUD.pendingPreserveScrollOnReturn = false
-            if !preserveScrollOnReturn { preserveScrollOnReturn = true }
+            if hasStartedInitialTask && !preserveScrollOnReturn { preserveScrollOnReturn = true }
         }
         if !viewModel.cascadeId.isEmpty {
             PushNotificationManager.shared.clearDeliveredNotifications(for: viewModel.cascadeId)
@@ -2048,13 +2163,16 @@ public struct ChatView: View {
         let activeHUD = scrollHUD
         let popEpoch = activeHUD.viewLifecycleEpoch
         let popAction = onRequestBack
+        let splitDetail = isSplitDetail
         // Defer the stack pop to the next main RunLoop turn so UIKit responder teardown and
         // SwiftUI's toolbar Button action dispatch never re-enter NavigationStack synchronously.
         DispatchQueue.main.async {
             if let popAction {
                 popAction()
             } else {
-                dismiss()
+                NavigationPopWorkaround.performPop(usesSplitLayout: splitDetail) {
+                    dismiss()
+                }
             }
         }
         // Safety valve: if the pop was unexpectedly blocked/cancelled and this view remained mounted,
@@ -2065,12 +2183,40 @@ public struct ChatView: View {
         }
     }
 
-    private func handleViewDisappear() {
-        // 离开前再同步采集一次当前阅读锚点（滚动停稳时已实时更新，此处仅在底层 UIScrollView 仍挂载时补采最后瞬间的位置）。
-        captureLiveBookmarkIfNeeded(allowWhenNotSettled: false)
-        if !viewModel.cascadeId.isEmpty && !viewModel.isDraftConversation && !viewModel.isActivelyRunning {
-            CacheManager.shared.markConversationAsRead(cascadeId: viewModel.cascadeId)
+    private func syncConversationReadStateUpstream() {
+        let cid = viewModel.cascadeId
+        guard !cid.isEmpty,
+              !viewModel.isDraftConversation,
+              !viewModel.isSubagentSession,
+              !viewModel.isActivelyRunning else { return }
+        let lastMod = CacheManager.shared.loadConversations().first(where: { $0.id == cid })?.lastModified
+            ?? initialConversation?.lastModified
+        var effectiveLocal = Date()
+        if let mod = lastMod {
+            let floor = mod.addingTimeInterval(1.0)
+            if floor.timeIntervalSinceReferenceDate > effectiveLocal.timeIntervalSinceReferenceDate {
+                effectiveLocal = floor
+            }
         }
+        CacheManager.shared.markConversationAsRead(cascadeId: cid, at: effectiveLocal)
+        if let url = AppSettings.shared.gatewayURL {
+            Task {
+                await APIClient.shared.markConversationAsRead(
+                    cascadeId: cid,
+                    lastModified: lastMod,
+                    baseURL: url
+                )
+            }
+        }
+    }
+
+    private func handleViewDisappear() {
+        let isStillActiveHUD = sessionStore.isActiveScrollHUD(scrollHUD, for: sessionKey)
+        // 离开前再同步采集一次当前阅读锚点（滚动停稳时已实时更新，此处仅在仍为当前活跃 HUD 且底层 UIScrollView 仍挂载时补采）。
+        if isStillActiveHUD {
+            captureLiveBookmarkIfNeeded(allowWhenNotSettled: scrollHUD.hasUserManuallyScrolledThisVisit)
+        }
+        syncConversationReadStateUpstream()
         scrollHUD.cancelEntryPhaseTask()
         scrollHUD.cancelScrollHealAndJumpTasks()
         activeTurnJumpTask?.cancel()
@@ -2095,7 +2241,7 @@ public struct ChatView: View {
         // Record subpage scroll-preservation in non-observed storage synchronously so rapid subpage
         // round-trips preserve scroll position without mutating SwiftUI `@State` during pop transitions.
         let wasPoppingBack = isPoppingBack
-        let keepScrollOnSubpage = hasInitiallyAligned && !isSplitDetail && !wasPoppingBack
+        let keepScrollOnSubpage = hasInitiallyAligned && !isSplitDetail && !wasPoppingBack && isStillActiveHUD
         let activeHUD = scrollHUD
         activeHUD.pendingPreserveScrollOnReturn = keepScrollOnSubpage
         activeHUD.viewLifecycleEpoch &+= 1
@@ -2384,7 +2530,7 @@ struct ContextRingCapsuleView: View {
             .pulsingOpacity(isActive: shouldPulse, minOpacity: 0.55, period: 1.4)
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(String(localized: "上下文占用 \(Int(clampedPct))%，点击查看详情与压缩"))
+        .accessibilityLabel(String(localized: "上下文占用 \(Int(clampedPct))%，点击查看详情与压缩", locale: AppUILanguage.westernDigitLocale))
     }
 }
 
@@ -2519,7 +2665,7 @@ struct ContextAuditSheetView: View {
 
     private var sessionHeaderTitle: String {
         if let steps = meter.sessionSteps, steps > 0 {
-            return String(localized: "本会话累计 · \(steps) 步")
+            return String(localized: "本会话累计 · \(steps) 步", locale: AppUILanguage.westernDigitLocale)
         }
         return String(localized: "本会话累计")
     }
@@ -2541,14 +2687,14 @@ struct ContextAuditSheetView: View {
 
     private static func formatIdleDuration(_ minutes: Int) -> String {
         if minutes < 60 {
-            return String(localized: "\(minutes) 分钟")
+            return String(localized: "\(minutes) 分钟", locale: AppUILanguage.westernDigitLocale)
         }
         let hours = minutes / 60
         let rem = minutes % 60
         if rem == 0 {
-            return String(localized: "\(hours) 小时")
+            return String(localized: "\(hours) 小时", locale: AppUILanguage.westernDigitLocale)
         }
-        return String(localized: "\(hours) 小时 \(rem) 分钟")
+        return String(localized: "\(hours) 小时 \(rem) 分钟", locale: AppUILanguage.westernDigitLocale)
     }
 
     var body: some View {
@@ -2604,7 +2750,7 @@ struct ContextAuditSheetView: View {
                 ProgressView(value: clampedPct, total: 100)
                     .tint(accentColor)
 
-                let secUnit = AppUILanguage.current == .ru ? " с" : "s"
+                let secUnit = (AppUILanguage.current == .ru || AppUILanguage.current == .uk) ? " с" : "s"
                 HStack(spacing: 8) {
                     auditTile(title: String(localized: "输出速度"), value: (meter.tokensPerSecond ?? 0) > 0 ? String(format: "%.1f t/s", meter.tokensPerSecond ?? 0) : "--")
                     auditTile(title: String(localized: "首字延迟 (TTFT)"), value: (meter.timeToFirstTokenSec ?? 0) > 0 ? String(format: "%.2f%@", meter.timeToFirstTokenSec ?? 0, secUnit) : "--")
@@ -2658,7 +2804,7 @@ struct ContextAuditSheetView: View {
                                 Divider()
                                     .padding(.vertical, 2)
                                 HStack {
-                                    Text(mainSteps > 0 ? String(localized: "主对话（\(mainSteps) 步）") : String(localized: "主对话"))
+                                    Text(mainSteps > 0 ? String(localized: "主对话（\(mainSteps) 步）", locale: AppUILanguage.westernDigitLocale) : String(localized: "主对话"))
                                         .font(.system(size: 11.5))
                                         .foregroundColor(.secondary)
                                     Spacer()
@@ -2667,7 +2813,7 @@ struct ContextAuditSheetView: View {
                                         .monospacedDigit()
                                 }
                                 HStack {
-                                    Text(subSteps > 0 ? String(localized: "子智能体 ×\(subCnt)（\(subSteps) 步）") : String(localized: "子智能体 ×\(subCnt)"))
+                                    Text(subSteps > 0 ? String(localized: "子智能体 ×\(subCnt)（\(subSteps) 步）", locale: AppUILanguage.westernDigitLocale) : String(localized: "子智能体 ×\(subCnt)", locale: AppUILanguage.westernDigitLocale))
                                         .font(.system(size: 11.5))
                                         .foregroundColor(.secondary)
                                     Spacer()
@@ -2688,7 +2834,7 @@ struct ContextAuditSheetView: View {
                     let uncached = AccountQuotaSheet.formatTokensCompact(meter.cacheMissTokens ?? (meter.inputTokens ?? 0))
                     cacheNoticeBanner(
                         icon: "exclamationmark.triangle.fill",
-                        text: String(localized: "近 \(streak) 步均未命中缓存（累计重算 \(uncached)），可能正在加速消耗周额度，建议压缩或开启新会话。")
+                        text: String(localized: "近 \(streak) 步均未命中缓存（累计重算 \(uncached)），可能正在加速消耗周额度，建议压缩或开启新会话。", locale: AppUILanguage.westernDigitLocale)
                     )
                 } else if let idleMins = staleIdleMinutes {
                     let idleText = Self.formatIdleDuration(idleMins)
@@ -2701,13 +2847,13 @@ struct ContextAuditSheetView: View {
                     let pctInt = Int(clampedPct.rounded())
                     cacheNoticeBanner(
                         icon: "exclamationmark.circle.fill",
-                        text: String(localized: "上下文窗口已接近上限（\(pctInt)%），随时可能触发自动压缩或截断，建议先一键压缩保留关键上下文，或开启新会话。")
+                        text: String(localized: "上下文窗口已接近上限（\(pctInt)%），随时可能触发自动压缩或截断，建议先一键压缩保留关键上下文，或开启新会话。", locale: AppUILanguage.westernDigitLocale)
                     )
                 } else if clampedPct >= 75 {
                     let pctInt = Int(clampedPct.rounded())
                     cacheNoticeBanner(
                         icon: "arrow.down.right.and.arrow.up.left",
-                        text: String(localized: "上下文已用 \(pctInt)%，临近自动压缩阈值；继续长任务前建议先一键压缩，减少后续重复输入消耗。")
+                        text: String(localized: "上下文已用 \(pctInt)%，临近自动压缩阈值；继续长任务前建议先一键压缩，减少后续重复输入消耗。", locale: AppUILanguage.westernDigitLocale)
                     )
                 }
 
@@ -2812,7 +2958,7 @@ struct ContextAuditSheetView: View {
                                                 .monospacedDigit()
                                                 .foregroundColor(.orange)
                                             if item.messageId != nil {
-                                                Image(systemName: "chevron.right")
+                                                Image(systemName: "chevron.right").flipsForRightToLeftLayoutDirection(true)
                                                     .font(.system(size: 10, weight: .semibold))
                                                     .foregroundColor(.secondary.opacity(0.6))
                                             }
@@ -2925,6 +3071,69 @@ struct ContextAuditSheetView: View {
                 .foregroundColor(valueColor)
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
+        }
+    }
+}
+
+/// 顶栏右侧「概览」按钮视图：
+/// 在 `TaskAssistMode.topBar` 下存在活跃终端/子智能体且未展开面板时，原地平滑切换为紧凑实心感计数徽标；
+/// 空闲、已展开或 `floatingPill` 模式下维持原图标（+ 绿点）形态。
+private struct ChatTopBarOverviewLabelView: View {
+    let isExpanded: Bool
+    let isTurboPermission: Bool
+    let hasLiveHubActivity: Bool
+    let showCompactLiveBadge: Bool
+    let activeTasksCount: Int
+    let totalActiveCount: Int
+
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        if showCompactLiveBadge {
+            let tint: Color = isTurboPermission ? .orange : .green
+            let contentColor: Color = isTurboPermission ? .orange : .primary
+            HStack(spacing: 4) {
+                Circle()
+                    .fill(Color.green)
+                    .frame(width: 6.5, height: 6.5)
+                    .pulsingOpacity(isActive: !reduceMotion, minOpacity: 0.42, period: 1.8)
+                Image(systemName: activeTasksCount > 0 ? "terminal" : "point.3.connected.trianglepath.dotted")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundColor(contentColor)
+                Text("\(totalActiveCount)")
+                    .font(.system(size: 11.5, weight: .bold).monospacedDigit())
+                    .foregroundColor(contentColor)
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 8)
+            .frame(height: 28)
+            .background(
+                Capsule().fill(tint.opacity(colorScheme == .light ? 0.14 : 0.16))
+            )
+            .overlay(
+                Capsule().strokeBorder(
+                    tint.opacity(colorScheme == .light ? (isTurboPermission ? 0.46 : 0.40) : (isTurboPermission ? 0.42 : 0.36)),
+                    lineWidth: 0.8
+                )
+            )
+            .fixedSize()
+        } else {
+            ZStack(alignment: .topTrailing) {
+                Image(systemName: isExpanded ? "sidebar.trailing" : (isTurboPermission ? "bolt.shield.fill" : "sidebar.trailing"))
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundColor(isExpanded ? .accentColor : (isTurboPermission ? .orange : .primary))
+                    .frame(width: 28, height: 28)
+                if hasLiveHubActivity && !isExpanded {
+                    Circle()
+                        .fill(Color.green)
+                        .frame(width: 7, height: 7)
+                        .overlay(
+                            Circle().stroke(Color(uiColor: .systemBackground), lineWidth: 1.4)
+                        )
+                        .offset(x: 1, y: 2)
+                }
+            }
         }
     }
 }

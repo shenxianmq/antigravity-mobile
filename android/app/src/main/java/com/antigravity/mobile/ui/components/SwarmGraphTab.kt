@@ -14,6 +14,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.*
@@ -285,22 +286,26 @@ fun SwarmGraphTab(
             )
 
             // Mentions Legend Row
-            Row(
+            FlowRow(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(14.dp),
-                verticalAlignment = Alignment.CenterVertically
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Text(
                     text = "→ @提及 (线宽 = 次数)".loc,
                     fontSize = 11.sp,
-                    color = SwarmColors.muted(isDark)
+                    color = SwarmColors.muted(isDark),
+                    maxLines = 1,
+                    softWrap = false
                 )
                 Text(
                     text = "⇢ 经 @all".loc,
                     fontSize = 11.sp,
-                    color = SwarmColors.muted(isDark)
+                    color = SwarmColors.muted(isDark),
+                    maxLines = 1,
+                    softWrap = false
                 )
                 Box(
                     modifier = Modifier
@@ -313,7 +318,9 @@ fun SwarmGraphTab(
                         fontSize = 9.5.sp,
                         fontFamily = FontFamily.Monospace,
                         fontWeight = FontWeight.SemiBold,
-                        color = SwarmColors.ink(isDark)
+                        color = SwarmColors.ink(isDark),
+                        maxLines = 1,
+                        softWrap = false
                     )
                 }
             }
@@ -393,6 +400,9 @@ private fun ReplayControlsBar(
             .padding(horizontal = 16.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
+        androidx.compose.runtime.CompositionLocalProvider(
+            androidx.compose.ui.platform.LocalLayoutDirection provides androidx.compose.ui.unit.LayoutDirection.Ltr
+        ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -487,6 +497,12 @@ private fun ReplayControlsBar(
                         L10n.AppLang.ES -> "En vivo"
                         L10n.AppLang.FR -> "En direct"
                         L10n.AppLang.TH -> "สด"
+                        L10n.AppLang.IT -> "Live"
+                        L10n.AppLang.PL -> "Na żywo"
+                        L10n.AppLang.AR -> "مباشر"
+                        L10n.AppLang.UK -> "Наживо"
+                        L10n.AppLang.HE -> "חי"
+                        L10n.AppLang.MS -> "Langsung"
                         else -> "Live"
                     },
                     fontSize = 11.5.sp,
@@ -496,6 +512,7 @@ private fun ReplayControlsBar(
                     softWrap = false
                 )
             }
+        }
         }
 
         FlowRow(
@@ -1599,21 +1616,22 @@ private fun DetailMessageCard(
             .padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
+        val graphIsRtl = androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             Text(
-                text = msg.agent,
+                text = "\u2066${msg.agent}\u2069",
                 fontSize = 13.5.sp,
                 fontWeight = FontWeight.Bold,
                 color = SwarmColors.ink(isDark)
             )
 
             if (targets.isNotEmpty()) {
-                Text(text = "→", fontSize = 12.sp, color = SwarmColors.faint(isDark))
+                Text(text = if (graphIsRtl) "←" else "→", fontSize = 12.sp, color = SwarmColors.faint(isDark))
                 Text(
-                    text = targets.joinToString(" ") { "@$it" },
+                    text = targets.joinToString(" ") { "\u2066@$it\u2069" },
                     fontSize = 12.5.sp,
                     fontWeight = FontWeight.Medium,
                     color = SwarmColors.muted(isDark),
@@ -1640,7 +1658,7 @@ private fun DetailMessageCard(
                             color = SwarmColors.accent(isDark)
                         )
                         Icon(
-                            imageVector = Icons.Default.OpenInNew,
+                            imageVector = Icons.AutoMirrored.Filled.OpenInNew,
                             contentDescription = null,
                             tint = SwarmColors.accent(isDark),
                             modifier = Modifier.size(10.dp)

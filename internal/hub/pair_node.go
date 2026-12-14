@@ -291,10 +291,36 @@ func isLocalAdminCaller(r *http.Request) bool {
 	return false
 }
 
+// sanitizeHubDisplayName strips ANSI/control/BiDi characters from an untrusted LAN Hub display name
+// so printing it to a terminal cannot inject escape sequences or spoof confirmation prompts.
+func sanitizeHubDisplayName(raw string) string {
+	var b strings.Builder
+	b.Grow(len(raw))
+	count := 0
+	for _, r := range raw {
+		if r == '\t' {
+			r = ' '
+		}
+		if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) ||
+			(r >= 0x202a && r <= 0x202e) || (r >= 0x2066 && r <= 0x2069) ||
+			r == 0x200e || r == 0x200f {
+			continue
+		}
+		b.WriteRune(r)
+		count++
+		if count >= 64 {
+			break
+		}
+	}
+	return strings.TrimSpace(b.String())
+}
+
 func defaultPrintHubPairPrompt(hubName, requesterIP, formattedCode string) {
+	hubName = sanitizeHubDisplayName(hubName)
+	requesterIP = sanitizeHubDisplayName(requesterIP)
 	fmt.Println()
 	fmt.Println("  ==================================================================")
-	fmt.Print(i18n.Sprintf14(
+	fmt.Print(i18n.Sprintf20(
 		"    🔐 局域网 Hub 请求接入本机\n    Hub 名称: %s (%s)\n    请在 Hub 端输入确认码:  %s   (2 分钟内有效，限试 3 次)\n",
 		"    🔐 區域網路 Hub 請求連線至本機\n    Hub 名稱: %s (%s)\n    請在 Hub 端輸入確認碼:  %s   (2 分鐘內有效，限試 3 次)\n",
 		"    🔐 LAN Hub Pairing Request\n    Hub Name: %s (%s)\n    Enter confirmation code on Hub:  %s   (Valid 2 mins, max 3 tries)\n",
@@ -309,6 +335,12 @@ func defaultPrintHubPairPrompt(hubName, requesterIP, formattedCode string) {
 		"    🔐 Demande d'appairage du Hub LAN\n    Nom du Hub : %s (%s)\n    Saisissez le code de confirmation sur le Hub :  %s   (Valide 2 min, 3 essais max)\n",
 		"    🔐 Permintaan Pemasangan Hub LAN\n    Nama Hub: %s (%s)\n    Masukkan kode konfirmasi di Hub:  %s   (Berlaku 2 menit, maks. 3 kali)\n",
 		"    🔐 คำขอจับคู่ LAN Hub\n    ชื่อ Hub: %s (%s)\n    กรอกรหัสยืนยันบน Hub:  %s   (ใช้ได้ 2 นาที ลองได้สูงสุด 3 ครั้ง)\n",
+		"    🔐 Richiesta di associazione Hub LAN\n    Nome Hub: %s (%s)\n    Inserisci il codice di conferma sull'Hub:  %s   (Valido 2 min, max 3 tentativi)\n",
+		"    🔐 Żądanie parowania LAN Hub\n    Nazwa Hub: %s (%s)\n    Wpisz kod potwierdzenia na Hubie:  %s   (Ważny 2 min, maks. 3 próby)\n",
+		"    🔐 طلب إقران LAN Hub\n    اسم Hub: %s (%s)\n    أدخل رمز التأكيد على Hub:  %s   (صالح لدقيقتين، بحد أقصى 3 محاولات)\n",
+		"    🔐 Запит на сполучення LAN Hub\n    Назва Hub: %s (%s)\n    Введіть код підтвердження на Hub:  %s   (Діє 2 хв, макс. 3 спроби)\n",
+		"    🔐 בקשת צימוד LAN Hub\n    שם ה-Hub: %s (%s)\n    הזינו את קוד האישור ב-Hub:  %s   (בתוקף ל-2 דקות, עד 3 ניסיונות)\n",
+		"    🔐 Permintaan Padanan LAN Hub\n    Nama Hub: %s (%s)\n    Masukkan kod pengesahan di Hub:  %s   (Sah 2 min, maks 3 cubaan)\n",
 		hubName, requesterIP, formattedCode,
 	))
 	fmt.Println("  ==================================================================")
@@ -316,7 +348,9 @@ func defaultPrintHubPairPrompt(hubName, requesterIP, formattedCode string) {
 }
 
 func defaultPrintHubPairApproved(hubName, hubID string) {
-	fmt.Print(i18n.Sprintf14(
+	hubName = sanitizeHubDisplayName(hubName)
+	hubID = sanitizeHubDisplayName(hubID)
+	fmt.Print(i18n.Sprintf20(
 		"  ✅ 已授权 Hub「%s」(%s) 接入本机（可随时通过 `mgy hub links` 查看或 `mgy hub unlink` 吊销）\n",
 		"  ✅ 已授權 Hub「%s」(%s) 連線至本機（可隨時透過 `mgy hub links` 檢視或 `mgy hub unlink` 撤銷）\n",
 		"  ✅ Authorized Hub %q (%s) to connect (inspect via `mgy hub links`, revoke via `mgy hub unlink`)\n",
@@ -331,6 +365,12 @@ func defaultPrintHubPairApproved(hubName, hubID string) {
 		"  ✅ Connexion autorisée pour le Hub %q (%s) (voir via `mgy hub links`, révoquer via `mgy hub unlink`)\n",
 		"  ✅ Hub %q (%s) diizinkan terhubung (lihat via `mgy hub links`, cabut via `mgy hub unlink`)\n",
 		"  ✅ อนุญาตให้ Hub %q (%s) เชื่อมต่อแล้ว (ดูด้วย `mgy hub links` หรือยกเลิกด้วย `mgy hub unlink`)\n",
+		"  ✅ Hub %q (%s) autorizzato alla connessione (visualizza con `mgy hub links`, revoca con `mgy hub unlink`)\n",
+		"  ✅ Autoryzowano połączenie Hub %q (%s) (sprawdź: `mgy hub links`, unieważnij: `mgy hub unlink`)\n",
+		"  ✅ تم تفويض Hub %q (%s) للاتصال (للفحص: `mgy hub links`، للإلغاء: `mgy hub unlink`)\n",
+		"  ✅ Підключення Hub %q (%s) дозволено (перегляд: `mgy hub links`, відкликання: `mgy hub unlink`)\n",
+		"  ✅ Hub %q (%s) אושר להתחברות (לבדיקה: `mgy hub links`, לביטול הרשאה: `mgy hub unlink`)\n",
+		"  ✅ Hub %q (%s) dibenarkan untuk bersambung (semak melalui `mgy hub links`, batalkan melalui `mgy hub unlink`)\n",
 		hubName, hubID,
 	))
 }
@@ -409,7 +449,7 @@ func (a *NodeAgent) HandleHubPairRequest(w http.ResponseWriter, r *http.Request)
 		writeJSONError(w, http.StatusBadRequest, "hub_id is required")
 		return
 	}
-	hubName := strings.TrimSpace(req.HubName)
+	hubName := sanitizeHubDisplayName(req.HubName)
 	if hubName == "" {
 		hubName = hubID
 	}
@@ -540,7 +580,7 @@ func (a *NodeAgent) HandleHubPairConfirm(w http.ResponseWriter, r *http.Request)
 		writeJSONError(w, http.StatusBadRequest, "hub_id is required")
 		return
 	}
-	hubName := strings.TrimSpace(req.HubName)
+	hubName := sanitizeHubDisplayName(req.HubName)
 	if hubName == "" {
 		hubName = hubID
 	}
@@ -815,7 +855,8 @@ func (a *NodeAgent) UpsertHubLink(link HubLink) error {
 	if link.HubID == "" || link.NodeToken == "" {
 		return fmt.Errorf("hub_id and node_token are required")
 	}
-	if strings.TrimSpace(link.HubName) == "" {
+	link.HubName = sanitizeHubDisplayName(link.HubName)
+	if link.HubName == "" {
 		link.HubName = link.HubID
 	}
 	if link.PairedAt.IsZero() {

@@ -134,6 +134,8 @@ public final class ConversationListViewModel {
     public var conversations: [ConversationItem] = [] {
         didSet { conversationsRevision &+= 1 }
     }
+    public var archivedProjects: [ProjectItem] = []
+    public var isLoadingArchivedProjects: Bool = false
     public var searchQuery: String = "" {
         didSet {
             if searchQuery != oldValue {
@@ -322,6 +324,8 @@ public final class ConversationListViewModel {
     private var lastReorderUptime: TimeInterval = 0
     private var pendingReorderTask: Task<Void, Never>? = nil
     private var lastCompatRefresh: Date = .distantPast
+    private var isRefreshingCompat: Bool = false
+    private var accountSwitchCompatTask: Task<Void, Never>? = nil
     private var lastResumeTime: Date = .distantPast
     private var lastNotifiedRouteURL: String? = nil
     private struct OrderSyncField: OptionSet {
@@ -460,6 +464,20 @@ public final class ConversationListViewModel {
                 guard let self = self else { return }
                 if let item = notif.object as? ConversationItem {
                     self.upsertConversation(item)
+                }
+            }
+        })
+
+        notificationObservers.append(NotificationCenter.default.addObserver(
+            forName: .conversationDeleted,
+            object: nil,
+            queue: .main
+        ) { [weak self] notif in
+            MainActor.assumeIsolated {
+                guard let self = self else { return }
+                if let cid = notif.object as? String, !cid.isEmpty {
+                    self.conversations.removeAll { $0.id == cid }
+                    self.recentlyDeletedIDs[cid] = Date()
                 }
             }
         })
@@ -2930,9 +2948,26 @@ public final class ConversationListViewModel {
         eventsClient.onAccountSwitched = { [weak self] _ in
             guard let self else { return }
             Task { @MainActor in
+                let startEpoch = GatewayRuntimeState.shared.epoch
+                self.lastCompatRefresh = .distantPast
                 await self.fetchQuotas(force: true)
-                if let url = self.settings.serverURL {
+                if let url = self.settings.serverURL, GatewayRuntimeState.shared.epoch == startEpoch {
                     await ModelCatalogStore.shared.refresh(settings: self.settings, baseURL: url, force: true)
+                    self.accountSwitchCompatTask?.cancel()
+                    self.accountSwitchCompatTask = Task { @MainActor [weak self] in
+                        guard let self else { return }
+                        let connected = await self.apiClient.refreshGatewayCompat(baseURL: url)
+                        if connected && GatewayRuntimeState.shared.epoch == startEpoch {
+                            self.lastCompatRefresh = Date()
+                        }
+                        guard !Task.isCancelled, GatewayRuntimeState.shared.epoch == startEpoch else { return }
+                        try? await Task.sleep(nanoseconds: 900_000_000)
+                        guard !Task.isCancelled, GatewayRuntimeState.shared.epoch == startEpoch else { return }
+                        let rechecked = await self.apiClient.refreshGatewayCompat(baseURL: url)
+                        if rechecked && GatewayRuntimeState.shared.epoch == startEpoch {
+                            self.lastCompatRefresh = Date()
+                        }
+                    }
                 }
             }
         }
@@ -3130,6 +3165,7 @@ public final class ConversationListViewModel {
         cacheManager.saveConversations(nonDraft)
         GatewayProfileStore.shared.updateActiveSummary(from: nonDraft)
         ActivityManager.shared.syncWithConversations(nonDraft)
+        QuotaWidgetStore.shared.publishConversationsFromApp(items: nonDraft, isDemo: settings.isDemoMode)
         scheduleActiveTasksAutoPrefetch(from: nonDraft)
     }
 
@@ -3322,7 +3358,7 @@ public final class ConversationListViewModel {
                         gitChipLabel: existingCached?.gitChipLabel,
                         hasSessionChanges: existingCached?.hasSessionChanges,
                         workspaceName: entry.item.workspaceName,
-                        branchOrigin: result.branchOrigin ?? existingCached?.branchOrigin,
+                        branchOrigin: result.branchOrigin ?? ((result.totalSteps > 0 || !result.messages.isEmpty) ? nil : existingCached?.branchOrigin),
                         sideQuestions: result.sideQuestions ?? existingCached?.sideQuestions,
                         historyEpoch: result.historyEpoch ?? existingCached?.historyEpoch,
                         savedAt: Date()
@@ -3407,6 +3443,9 @@ public final class ConversationListViewModel {
         isLoadingTokenHistory = false
         globalBackgroundTasks = []
         lastCompatRefresh = .distantPast
+        isRefreshingCompat = false
+        accountSwitchCompatTask?.cancel()
+        accountSwitchCompatTask = nil
         lastQuotaFetchTime = .distantPast
         lastObservedAccountEmail = nil
         lastTokenHistoryFetchTime = .distantPast
@@ -3491,10 +3530,18 @@ public final class ConversationListViewModel {
             self.errorMessage = nil
         }
         
-        // 升级自检结果随列表刷新（轮询很频繁，自检结果只在 Antigravity 重启/升级时才变，30 秒内不重复请求）
-        if Date().timeIntervalSince(lastCompatRefresh) > 30 {
-            lastCompatRefresh = Date()
-            Task { await apiClient.refreshGatewayCompat(baseURL: url) }
+        // 升级自检与云端会话开关随列表刷新（仅在 HTTP 200 且上游已连接后才进入 30 秒冷却，避免启动空窗/抖动锁死状态）
+        if !isRefreshingCompat && Date().timeIntervalSince(lastCompatRefresh) > 30 {
+            isRefreshingCompat = true
+            let compatEpoch = GatewayRuntimeState.shared.epoch
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                defer { self.isRefreshingCompat = false }
+                let connected = await self.apiClient.refreshGatewayCompat(baseURL: url)
+                if connected && GatewayRuntimeState.shared.epoch == compatEpoch {
+                    self.lastCompatRefresh = Date()
+                }
+            }
         }
         
         let startEpoch = GatewayRuntimeState.shared.epoch
@@ -3997,6 +4044,21 @@ public final class ConversationListViewModel {
         await fetchQuotas(force: true)
         await ModelCatalogStore.shared.refresh(settings: settings, baseURL: url, force: true)
     }
+
+    @MainActor
+    public func claimBankedQuotaReset(resetId: String, requestId: String) async throws -> CockpitQuotaResponse {
+        guard let url = settings.serverURL else {
+            throw APIError.invalidURL
+        }
+        let updated = try await apiClient.claimBankedQuotaReset(baseURL: url, resetId: resetId, requestId: requestId)
+        self.quotaResponse = updated
+        self.lastQuotaFetchTime = Date()
+        publishQuotaToWidget()
+        Task {
+            await ModelCatalogStore.shared.refresh(settings: settings, baseURL: url, force: true)
+        }
+        return updated
+    }
     
     private var isLazyRefreshingQuotas: Bool = false
 
@@ -4320,6 +4382,49 @@ public final class ConversationListViewModel {
         guard let url = settings.gatewayURL ?? settings.serverURL, settings.isPaired else { return }
         Task {
             try? await apiClient.setConversationStarred(cascadeId: item.id, starred: newStarred, baseURL: url)
+        }
+    }
+
+    @MainActor
+    public func loadArchivedProjects() async {
+        guard let url = settings.serverURL, settings.isPaired else { return }
+        isLoadingArchivedProjects = true
+        defer { isLoadingArchivedProjects = false }
+        if let fetched = try? await apiClient.fetchArchivedProjects(baseURL: url) {
+            self.archivedProjects = fetched
+        }
+    }
+
+    @MainActor
+    public func setProjectArchived(projectId: String, archived: Bool) async -> Bool {
+        let cleanId = projectId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanId.isEmpty, cleanId != "outside-of-project" else { return false }
+        guard let url = settings.serverURL, settings.isPaired else { return false }
+        do {
+            try await apiClient.setProjectArchived(projectId: cleanId, archived: archived, baseURL: url)
+            if archived {
+                await loadArchivedProjects()
+            } else {
+                archivedProjects.removeAll { $0.rawId == cleanId || $0.id == cleanId }
+            }
+            _ = await ProjectCacheManager.shared.fetchAndCacheProjects()
+            await fetchConversations(isBackgroundPoll: false)
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    @MainActor
+    public func moveConversationToProject(item: ConversationItem, targetProjectId: String) async -> Bool {
+        guard !item.isDraft && !item.isSideQuestion else { return false }
+        guard let url = settings.serverURL, settings.isPaired else { return false }
+        do {
+            try await apiClient.moveConversationToProject(cascadeId: item.id, projectId: targetProjectId, baseURL: url)
+            await fetchConversations(isBackgroundPoll: false)
+            return true
+        } catch {
+            return false
         }
     }
 

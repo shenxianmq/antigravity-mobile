@@ -5,6 +5,7 @@ import (
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
@@ -15,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"antigravity-mobile/internal/e2ee"
@@ -59,6 +61,7 @@ type desktopStaticFlight struct {
 var (
 	desktopStaticCacheMu   sync.RWMutex
 	desktopStaticCache     = make(map[string]*desktopStaticCacheItem)
+	desktopStaticCacheGen  atomic.Uint64
 	desktopStaticFlightsMu sync.Mutex
 	desktopStaticFlights   = make(map[string]*desktopStaticFlight)
 
@@ -179,7 +182,15 @@ func newDesktopStaticCacheItem(contentType, etag string, rawBytes []byte, gzLeve
 }
 
 func putDesktopStaticCache(key string, item *desktopStaticCacheItem) {
+	putDesktopStaticCacheIfGen(key, item, desktopStaticCacheGen.Load())
+}
+
+func putDesktopStaticCacheIfGen(key string, item *desktopStaticCacheItem, expectGen uint64) {
 	desktopStaticCacheMu.Lock()
+	if desktopStaticCacheGen.Load() != expectGen {
+		desktopStaticCacheMu.Unlock()
+		return
+	}
 	if strings.HasPrefix(key, "/main.js:") {
 		// Cap distinct localized /main.js variants so language switching never pins multiple 5 MiB blobs.
 		for {
@@ -219,6 +230,7 @@ func putDesktopStaticCache(key string, item *desktopStaticCacheItem) {
 // ClearDesktopStaticCache clears cached static assets when the upstream instance changes.
 func ClearDesktopStaticCache() {
 	desktopStaticCacheMu.Lock()
+	desktopStaticCacheGen.Add(1)
 	desktopStaticCache = make(map[string]*desktopStaticCacheItem)
 	desktopStaticCacheMu.Unlock()
 
@@ -227,6 +239,16 @@ func ClearDesktopStaticCache() {
 	desktopIndexCachePort = 0
 	desktopIndexCacheToken = ""
 	desktopIndexCacheMu.Unlock()
+}
+
+// marshalSafeInlineJSString encodes s as a JSON string literal safe for embedding inside HTML <script> blocks
+// (encoding/json escapes <, >, &, U+2028, and U+2029 so </script> breakout is impossible).
+func marshalSafeInlineJSString(s string) string {
+	b, err := json.Marshal(s)
+	if err != nil {
+		return `""`
+	}
+	return string(b)
 }
 
 func buildMainJSVariant(rawUpstream []byte, lang string) *desktopStaticCacheItem {
@@ -242,6 +264,7 @@ func (p *Proxy) WarmupDesktopStatic(port int, token string) {
 	if port == 0 || p.mediumClient == nil {
 		return
 	}
+	startGen := desktopStaticCacheGen.Load()
 	targetURL := fmt.Sprintf("https://127.0.0.1:%d/main.js", port)
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
@@ -271,7 +294,7 @@ func (p *Proxy) WarmupDesktopStatic(port int, token string) {
 
 	defaultLang := i18n.GetLang()
 	item := buildMainJSVariant(rawBytes, defaultLang)
-	putDesktopStaticCache("/main.js:"+defaultLang, item)
+	putDesktopStaticCacheIfGen("/main.js:"+defaultLang, item, startGen)
 	slog.Info(fmt.Sprintf("[Proxy] ⚡ Pre-warmed desktop main.js [%s] (%d KB gzip)", defaultLang, len(item.gzipBody)/1024))
 
 	// Proactively pre-warm GetAuthStatus and GetCascadeNuxes in background so initial desktop load has 0ms latency
@@ -516,7 +539,7 @@ func (p *Proxy) desktopStaticNoRedirectClient() *http.Client {
 }
 
 // HandleDesktopStatic serves desktop static assets with in-memory caching, pre-compressed gzip,
-// per-language desktop bundle localization (zh / zh-Hant / en / ja / tr / vi / ko / pt-BR / ru / es / de / fr / id / th), and conditional 304 validation.
+// per-language desktop bundle localization (zh / zh-Hant / en / ja / tr / vi / ko / pt-BR / ru / es / de / fr / id / th / it / pl / ar), and conditional 304 validation.
 func (p *Proxy) HandleDesktopStatic(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
@@ -560,6 +583,7 @@ func (p *Proxy) HandleDesktopStatic(w http.ResponseWriter, r *http.Request) {
 			desktopStaticFlightsMu.Unlock()
 
 			func() {
+				startGen := desktopStaticCacheGen.Load()
 				defer func() {
 					desktopStaticFlightsMu.Lock()
 					delete(desktopStaticFlights, flightKey)
@@ -621,7 +645,7 @@ func (p *Proxy) HandleDesktopStatic(w http.ResponseWriter, r *http.Request) {
 
 				if reqPath == "/main.js" {
 					built := buildMainJSVariant(rawBytes, lang)
-					putDesktopStaticCache(cacheKey, built)
+					putDesktopStaticCacheIfGen(cacheKey, built, startGen)
 					fl.item = built
 					fl.status = http.StatusOK
 					return
@@ -635,7 +659,7 @@ func (p *Proxy) HandleDesktopStatic(w http.ResponseWriter, r *http.Request) {
 				}
 
 				built := newDesktopStaticCacheItem(cType, etag, rawBytes, gzip.BestSpeed)
-				putDesktopStaticCache(cacheKey, built)
+				putDesktopStaticCacheIfGen(cacheKey, built, startGen)
 				fl.item = built
 				fl.status = http.StatusOK
 			}()
@@ -798,9 +822,43 @@ func desktopConnectingSplashHTML(lang string) []byte {
 		title = "กำลังเริ่ม Multigravity..."
 		heading = "กำลังเชื่อมต่อกับบริการเอเจนต์ Multigravity..."
 		sub = "พื้นที่ทำงานจะโหลดโดยอัตโนมัติเมื่อ language_server เริ่มทำงาน"
+	case i18n.LangIt:
+		htmlLang = "it"
+		title = "Avvio di Multigravity..."
+		heading = "Connessione al servizio agente Multigravity..."
+		sub = "Il workbench verrà caricato automaticamente all'avvio di language_server"
+	case i18n.LangPl:
+		htmlLang = "pl"
+		title = "Uruchamianie Multigravity..."
+		heading = "Łączenie z usługą agenta Multigravity..."
+		sub = "Środowisko robocze załaduje się automatycznie po uruchomieniu language_server"
+	case i18n.LangAr:
+		htmlLang = "ar"
+		title = "جارٍ تشغيل Multigravity..."
+		heading = "جارٍ الاتصال بخدمة وكيل Multigravity..."
+		sub = "سيتم تحميل مساحة العمل تلقائياً عند بدء تشغيل language_server"
+	case i18n.LangUk:
+		htmlLang = "uk"
+		title = "Запуск Multigravity..."
+		heading = "Підключення до сервісу агентів Multigravity..."
+		sub = "Робоче середовище завантажиться автоматично після запуску language_server"
+	case i18n.LangHe:
+		htmlLang = "he"
+		title = "מפעיל את Multigravity..."
+		heading = "מתחבר לשירות הסוכנים של Multigravity..."
+		sub = "סביבת העבודה תיטען אוטומטית לאחר ש-language_server יופעל"
+	case i18n.LangMs:
+		htmlLang = "ms"
+		title = "Memulakan Multigravity..."
+		heading = "Menyambung ke Perkhidmatan Ejen Multigravity..."
+		sub = "Ruang kerja akan dimuatkan secara automatik setelah language_server bermula"
+	}
+	dirAttr := ""
+	if htmlLang == "ar" || htmlLang == "he" {
+		dirAttr = ` dir="rtl"`
 	}
 	return []byte(fmt.Sprintf(`<!DOCTYPE html>
-<html lang="%s">
+<html lang="%s"%s>
 <head>
   <meta charset="UTF-8">
   <title>%s</title>
@@ -826,7 +884,7 @@ func desktopConnectingSplashHTML(lang string) []byte {
   <p class="sub">%s</p>
   <script>setTimeout(() => location.reload(), 2000);</script>
 </body>
-</html>`, htmlLang, title, heading, sub))
+</html>`, htmlLang, dirAttr, title, heading, sub))
 }
 
 func desktopTextInterceptorJS(lang string) string {
@@ -2082,6 +2140,618 @@ func desktopTextInterceptorJS(lang string) string {
           return text;
         }` + safeHooksJS + `
       })();`
+	case i18n.LangIt:
+		return `      // Ancestor-aware O(1) DOM text/attribute interceptor for dynamic Italian strings
+      (() => {
+        const dict = {
+          "Ask anything, @ to mention, / for actions": "Chiedi qualsiasi cosa, @ per menzionare, / per azioni",
+          "Ask anything, @ to mention": "Chiedi qualsiasi cosa, @ per menzionare",
+          ", / for actions": ", / per azioni",
+          "No Model Selected": "Nessun modello selezionato",
+          "No Models Available": "Nessun modello disponibile",
+          "No models are available for your current project or organization.": "Nessun modello disponibile per il progetto o l'organizzazione corrente.",
+          "No Project": "Nessun progetto",
+          "Main Agent": "Agente principale",
+          "New Conversation": "Nuova conversazione",
+          "New Workspace": "Nuovo spazio di lavoro",
+          "Thinking...": "Riflessione...",
+          "No conversations yet": "Nessuna conversazione",
+          "Pinned Conversations": "Conversazioni fissate",
+          "Search settings": "Cerca impostazioni",
+          "Knowledge Work": "Lavoro intellettuale",
+          "Simplified interface for research, writing, and everyday tasks.": "Interfaccia semplificata per ricerca, scrittura e attività quotidiane.",
+          "Software Engineering": "Ingegneria del software",
+          "Full interface for coding, developer tools, and managing agents.": "Interfaccia completa per codice, strumenti di sviluppo e gestione agenti.",
+          "Gemini Models": "Modelli Gemini",
+          "Claude and GPT models": "Modelli Claude e GPT",
+          "Weekly Limit Remaining": "Limite settimanale rimanente",
+          "Five Hour Limit Remaining": "Limite di 5 ore rimanente",
+          "You are subscribed to the best Google AI plan.": "Hai attivo il piano Google AI più avanzato.",
+          "Within each group, models share a weekly limit and a 5-hour limit. Quota is consumed proportionally to the cost of the tokens. Thus, limits will last longer with shorter tasks or using more cost-effective models. The 5-hour limit smooths out aggregate demand to fairly distribute global capacity across all users, while your weekly limit is tied directly to your individual tier.": "In ogni gruppo i modelli condividono un limite settimanale e uno di 5 ore. La quota viene consumata in proporzione al costo dei Token, quindi attività più brevi o modelli più efficienti la fanno durare di più. Il limite di 5 ore bilancia la domanda complessiva per distribuire equamente la capacità globale, mentre quello settimanale dipende direttamente dal tuo piano.",
+          "Manage project folders and settings.": "Gestisci le cartelle e le impostazioni del progetto.",
+          "Manage workspace folders and settings.": "Gestisci le cartelle e le impostazioni dello spazio di lavoro.",
+          "Mcp Tools": "Strumenti MCP",
+          "Run until the specified goal is completely finished.": "Esegui finché l'obiettivo indicato non è completamente raggiunto.",
+          "Compact the conversation now (summarize history to free up the context window).": "Compatta ora la conversazione (riassumi la cronologia per liberare la finestra di contesto).",
+          "Run an instruction on a recurring schedule or as a one-time timer.": "Esegui un'istruzione con pianificazione ricorrente o timer singolo.",
+          "Invoke a browser agent for web tasks.": "Avvia un agente browser per attività web.",
+          "Plan carefully before executing a task.": "Pianifica attentamente prima di eseguire un'attività.",
+          "Interview me to align on a plan.": "Fammi domande per allineare il piano.",
+          "Invoke a team of agents to autonomously tackle large projects.": "Avvia un team di agenti per affrontare grandi progetti in autonomia.",
+          "Persist a correction or setup so the agent remembers it in future tasks.": "Salva una correzione o configurazione affinché l'agente la ricordi in futuro.",
+          "Run a deep-thinking, multi-perspective coding or research workflow.": "Esegui un flusso di programmazione o ricerca approfondito da più prospettive.",
+          "Design and create a scheduled background automation.": "Progetta e crea un'automazione pianificata in background.",
+          "Manage plugins — install, enable, disable, or create plugins.": "Gestisci i plugin — installa, attiva, disattiva o crea plugin.",
+          "Copy Project Name": "Copia nome progetto",
+          "Copy Workspace Name": "Copia nome spazio di lavoro",
+          "Project Settings": "Impostazioni progetto",
+          "Workspace Settings": "Impostazioni spazio di lavoro",
+          "Delete Project": "Elimina progetto",
+          "Delete Workspace": "Elimina spazio di lavoro",
+          "Archive Project": "Archivia progetto",
+          "Archive Workspace": "Archivia spazio di lavoro",
+          "Pin Project": "Fissa progetto",
+          "Unpin Project": "Rimuovi progetto dai fissati",
+          "Pin Workspace": "Fissa spazio di lavoro",
+          "Unpin Workspace": "Rimuovi spazio di lavoro dai fissati",
+          "Custom Order": "Ordine personalizzato",
+          "Manual Order": "Ordine manuale",
+          "Sort Projects": "Ordina progetti",
+          "Sort Workspaces": "Ordina spazi di lavoro",
+          "Auto Pin": "Fissa automaticamente"
+        };
+        const reQuotaUsed = /^You have used (some|all) of your (weekly|5-hour) limit, it will fully refresh in (.+)\.$/;
+        const reQuotaGroup = /^Models within this group: (.+)$/;
+        const reYourPlan = /^Your plan: (.+)$/;
+        const reAvailCredits = /^Available AI credits: (.+)$/;
+        const reDurUnit = /(\d+)\s+(day|hour|minute|second)s?/g;
+        const unitPairs = { day: ["giorno", "giorni"], hour: ["ora", "ore"], minute: ["minuto", "minuti"], second: ["secondo", "secondi"] };
+        function fmtDur(s) {
+          return s.replace(reDurUnit, (_, n, u) => {
+            const p = unitPairs[u];
+            return p ? (n + " " + (n === "1" ? p[0] : p[1])) : (n + " " + u);
+          }).replace(/, and /g, " ").replace(/, /g, " ").replace(/ and /g, " ");
+        }
+        function translateText(text) {
+          if (typeof text !== "string" || text.length === 0 || text.length > 520) return text;
+          const tr = text.trim();
+          if (!tr) return text;
+          if (dict[tr]) return text.replace(tr, dict[tr]);
+          let m;
+          const c0 = tr.charCodeAt(0);
+          if (c0 === 89) {
+            if ((m = reQuotaUsed.exec(tr))) {
+              const amt = m[1] === "all" ? "tutto il" : "parte del";
+              const kind = m[2] === "weekly" ? "limite settimanale" : "limite di 5 ore";
+              return text.replace(tr, "Hai utilizzato " + amt + " tuo " + kind + "; si ripristinerà completamente tra " + fmtDur(m[3]) + ".");
+            }
+            if ((m = reYourPlan.exec(tr))) return text.replace(tr, "Il tuo piano: " + m[1]);
+          } else if (c0 === 77 && (m = reQuotaGroup.exec(tr))) {
+            return text.replace(tr, "Modelli in questo gruppo: " + m[1]);
+          } else if (c0 === 65 && (m = reAvailCredits.exec(tr))) {
+            return text.replace(tr, "Crediti AI disponibili: " + m[1]);
+          }
+          return text;
+        }` + safeHooksJS + `
+      })();`
+	case i18n.LangPl:
+		return `      // Ancestor-aware O(1) DOM text/attribute interceptor for dynamic Polish strings
+      (() => {
+        const dict = {
+          "Ask anything, @ to mention, / for actions": "Zapytaj o cokolwiek, @ aby wspomnieć, / dla akcji",
+          "Ask anything, @ to mention": "Zapytaj o cokolwiek, @ aby wspomnieć",
+          ", / for actions": ", / dla akcji",
+          "No Model Selected": "Nie wybrano modelu",
+          "No Models Available": "Brak dostępnych modeli",
+          "No models are available for your current project or organization.": "Brak dostępnych modeli dla bieżącego projektu lub organizacji.",
+          "No Project": "Brak projektu",
+          "Main Agent": "Główny agent",
+          "New Conversation": "Nowa rozmowa",
+          "New Workspace": "Nowa przestrzeń robocza",
+          "Thinking...": "Myśli...",
+          "No conversations yet": "Brak rozmów",
+          "Pinned Conversations": "Przypięte rozmowy",
+          "Search settings": "Szukaj w ustawieniach",
+          "Knowledge Work": "Praca z wiedzą",
+          "Simplified interface for research, writing, and everyday tasks.": "Uproszczony interfejs do badań, pisania i codziennych zadań.",
+          "Software Engineering": "Inżynieria oprogramowania",
+          "Full interface for coding, developer tools, and managing agents.": "Pełny interfejs do programowania, narzędzi deweloperskich i zarządzania agentami.",
+          "Gemini Models": "Modele Gemini",
+          "Claude and GPT models": "Modele Claude i GPT",
+          "Weekly Limit Remaining": "Pozostały limit tygodniowy",
+          "Five Hour Limit Remaining": "Pozostały limit 5-godzinny",
+          "You are subscribed to the best Google AI plan.": "Korzystasz z najwyższego planu Google AI.",
+          "Within each group, models share a weekly limit and a 5-hour limit. Quota is consumed proportionally to the cost of the tokens. Thus, limits will last longer with shorter tasks or using more cost-effective models. The 5-hour limit smooths out aggregate demand to fairly distribute global capacity across all users, while your weekly limit is tied directly to your individual tier.": "W ramach każdej grupy modele współdzielą limit tygodniowy oraz 5-godzinny. Limit zużywa się proporcjonalnie do kosztu Tokenów, więc krótsze zadania lub oszczędniejsze modele wystarczą na dłużej. Limit 5-godzinny wyrównuje łączny popyt, sprawiedliwie dzieląc globalną moc między użytkowników, a limit tygodniowy zależy bezpośrednio od Twojego planu.",
+          "Manage project folders and settings.": "Zarządzaj folderami i ustawieniami projektu.",
+          "Manage workspace folders and settings.": "Zarządzaj folderami i ustawieniami przestrzeni roboczej.",
+          "Mcp Tools": "Narzędzia MCP",
+          "Run until the specified goal is completely finished.": "Uruchamiaj, aż wskazany cel zostanie w pełni osiągnięty.",
+          "Compact the conversation now (summarize history to free up the context window).": "Skompaktuj rozmowę teraz (podsumuj historię, aby zwolnić okno kontekstu).",
+          "Run an instruction on a recurring schedule or as a one-time timer.": "Uruchom instrukcję według harmonogramu cyklicznego lub jednorazowego minutnika.",
+          "Invoke a browser agent for web tasks.": "Wywołaj agenta przeglądarki do zadań w sieci.",
+          "Plan carefully before executing a task.": "Dokładnie zaplanuj przed wykonaniem zadania.",
+          "Interview me to align on a plan.": "Zadaj mi pytania, aby uzgodnić plan.",
+          "Invoke a team of agents to autonomously tackle large projects.": "Wywołaj zespół agentów do samodzielnej realizacji dużych projektów.",
+          "Persist a correction or setup so the agent remembers it in future tasks.": "Zapisz poprawkę lub konfigurację, aby agent pamiętał ją w przyszłych zadaniach.",
+          "Run a deep-thinking, multi-perspective coding or research workflow.": "Uruchom wieloperspektywiczny przepływ pracy do głębokiego kodowania lub badań.",
+          "Design and create a scheduled background automation.": "Zaprojektuj i utwórz zaplanowaną automatyzację w tle.",
+          "Manage plugins — install, enable, disable, or create plugins.": "Zarządzaj wtyczkami — instaluj, włączaj, wyłączaj lub twórz wtyczki.",
+          "Copy Project Name": "Kopiuj nazwę projektu",
+          "Copy Workspace Name": "Kopiuj nazwę przestrzeni roboczej",
+          "Project Settings": "Ustawienia projektu",
+          "Workspace Settings": "Ustawienia przestrzeni roboczej",
+          "Delete Project": "Usuń projekt",
+          "Delete Workspace": "Usuń przestrzeń roboczą",
+          "Archive Project": "Archiwizuj projekt",
+          "Archive Workspace": "Archiwizuj przestrzeń roboczą",
+          "Pin Project": "Przypnij projekt",
+          "Unpin Project": "Odepnij projekt",
+          "Pin Workspace": "Przypnij przestrzeń roboczą",
+          "Unpin Workspace": "Odepnij przestrzeń roboczą",
+          "Custom Order": "Własna kolejność",
+          "Manual Order": "Ręczna kolejność",
+          "Sort Projects": "Sortuj projekty",
+          "Sort Workspaces": "Sortuj przestrzenie robocze",
+          "Auto Pin": "Automatyczne przypinanie"
+        };
+        const reQuotaUsed = /^You have used (some|all) of your (weekly|5-hour) limit, it will fully refresh in (.+)\.$/;
+        const reQuotaGroup = /^Models within this group: (.+)$/;
+        const reYourPlan = /^Your plan: (.+)$/;
+        const reAvailCredits = /^Available AI credits: (.+)$/;
+        const reDurUnit = /(\d+)\s+(day|hour|minute|second)s?/g;
+        const unitForms = {
+          day: ["dzień", "dni", "dni"],
+          hour: ["godzinę", "godziny", "godzin"],
+          minute: ["minutę", "minuty", "minut"],
+          second: ["sekundę", "sekundy", "sekund"]
+        };
+        function plForm(num, forms) {
+          const a = Math.abs(num);
+          if (a === 1) return forms[0];
+          const m10 = a % 10, m100 = a % 100;
+          if (m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14)) return forms[1];
+          return forms[2];
+        }
+        function fmtDur(s) {
+          return s.replace(reDurUnit, (_, n, u) => {
+            const f = unitForms[u];
+            return f ? (n + " " + plForm(parseInt(n, 10), f)) : (n + " " + u);
+          }).replace(/, and /g, " ").replace(/, /g, " ").replace(/ and /g, " ");
+        }
+        function translateText(text) {
+          if (typeof text !== "string" || text.length === 0 || text.length > 520) return text;
+          const tr = text.trim();
+          if (!tr) return text;
+          if (dict[tr]) return text.replace(tr, dict[tr]);
+          let m;
+          const c0 = tr.charCodeAt(0);
+          if (c0 === 89) {
+            if ((m = reQuotaUsed.exec(tr))) {
+              const usedPhrase = m[1] === "all"
+                ? ("Wykorzystano cały " + (m[2] === "weekly" ? "limit tygodniowy" : "limit 5-godzinny"))
+                : ("Wykorzystano część " + (m[2] === "weekly" ? "limitu tygodniowego" : "limitu 5-godzinnego"));
+              return text.replace(tr, usedPhrase + "; pełny reset nastąpi za " + fmtDur(m[3]) + ".");
+            }
+            if ((m = reYourPlan.exec(tr))) return text.replace(tr, "Twój plan: " + m[1]);
+          } else if (c0 === 77 && (m = reQuotaGroup.exec(tr))) {
+            return text.replace(tr, "Modele w tej grupie: " + m[1]);
+          } else if (c0 === 65 && (m = reAvailCredits.exec(tr))) {
+            return text.replace(tr, "Dostępne kredyty AI: " + m[1]);
+          }
+          return text;
+        }` + safeHooksJS + `
+      })();`
+	case i18n.LangAr:
+		return `      // Ancestor-aware O(1) DOM text/attribute interceptor for dynamic Arabic strings
+      (() => {
+        const dict = {
+          "Ask anything, @ to mention, / for actions": "اسأل أي شيء، @ للإشارة، / للإجراءات",
+          "Ask anything, @ to mention": "اسأل أي شيء، @ للإشارة",
+          ", / for actions": "، / للإجراءات",
+          "No Model Selected": "لم يتم اختيار نموذج",
+          "No Models Available": "لا توجد نماذج متاحة",
+          "No models are available for your current project or organization.": "لا توجد نماذج متاحة لمشروعك أو مؤسستك الحالية.",
+          "No Project": "بلا مشروع",
+          "Main Agent": "الوكيل الرئيسي",
+          "New Conversation": "محادثة جديدة",
+          "New Workspace": "مساحة عمل جديدة",
+          "Thinking...": "يفكر...",
+          "No conversations yet": "لا توجد محادثات بعد",
+          "Pinned Conversations": "المحادثات المثبتة",
+          "Search settings": "البحث في الإعدادات",
+          "Knowledge Work": "العمل المعرفي",
+          "Simplified interface for research, writing, and everyday tasks.": "واجهة مبسطة للبحث والكتابة والمهام اليومية.",
+          "Software Engineering": "هندسة البرمجيات",
+          "Full interface for coding, developer tools, and managing agents.": "واجهة كاملة للبرمجة وأدوات المطورين وإدارة الوكلاء.",
+          "Gemini Models": "نماذج Gemini",
+          "Claude and GPT models": "نماذج Claude و GPT",
+          "Weekly Limit Remaining": "الحد الأسبوعي المتبقي",
+          "Five Hour Limit Remaining": "الحد المتبقي لـ 5 ساعات",
+          "You are subscribed to the best Google AI plan.": "أنت مشترك في أعلى باقة Google AI.",
+          "Within each group, models share a weekly limit and a 5-hour limit. Quota is consumed proportionally to the cost of the tokens. Thus, limits will last longer with shorter tasks or using more cost-effective models. The 5-hour limit smooths out aggregate demand to fairly distribute global capacity across all users, while your weekly limit is tied directly to your individual tier.": "ضمن كل مجموعة، تشترك النماذج في حد أسبوعي وحد لـ 5 ساعات. يتم استهلاك الحصة بما يتناسب مع تكلفة Token، لذا تدوم الحدود لفترة أطول مع المهام الأقصر أو النماذج الأكثر كفاءة. يعمل حد الـ 5 ساعات على موازنة الطلب الإجمالي لتوزيع السعة العالمية بعدالة، بينما يرتبط حدك الأسبوعي مباشرة بباقتك.",
+          "Manage project folders and settings.": "إدارة مجلدات المشروع وإعداداته.",
+          "Manage workspace folders and settings.": "إدارة مجلدات مساحة العمل وإعداداتها.",
+          "Mcp Tools": "أدوات MCP",
+          "Run until the specified goal is completely finished.": "الاستمرار في التشغيل حتى يكتمل الهدف المحدد تماماً.",
+          "Compact the conversation now (summarize history to free up the context window).": "ضغط المحادثة الآن (تلخيص السجل لتحرير نافذة السياق).",
+          "Run an instruction on a recurring schedule or as a one-time timer.": "تشغيل تعليمة وفق جدول متكرر أو كمؤقت لمرة واحدة.",
+          "Invoke a browser agent for web tasks.": "استدعاء وكيل المتصفح لمهام الويب.",
+          "Plan carefully before executing a task.": "التخطيط بعناية قبل تنفيذ المهمة.",
+          "Interview me to align on a plan.": "اسألني لتوافقنا على الخطة.",
+          "Invoke a team of agents to autonomously tackle large projects.": "استدعاء فريق من الوكلاء لإنجاز المشاريع الكبيرة باستقلالية.",
+          "Persist a correction or setup so the agent remembers it in future tasks.": "حفظ تصحيح أو إعداد ليتذكره الوكيل في المهام القادمة.",
+          "Run a deep-thinking, multi-perspective coding or research workflow.": "تشغيل سير عمل برمجي أو بحثي عميق متعدد الزوايا.",
+          "Design and create a scheduled background automation.": "تصميم وإنشاء أتمتة مجدولة تعمل في الخلفية.",
+          "Manage plugins — install, enable, disable, or create plugins.": "إدارة الإضافات — تثبيت أو تفعيل أو تعطيل أو إنشاء إضافات.",
+          "Copy Project Name": "نسخ اسم المشروع",
+          "Copy Workspace Name": "نسخ اسم مساحة العمل",
+          "Project Settings": "إعدادات المشروع",
+          "Workspace Settings": "إعدادات مساحة العمل",
+          "Delete Project": "حذف المشروع",
+          "Delete Workspace": "حذف مساحة العمل",
+          "Archive Project": "أرشفة المشروع",
+          "Archive Workspace": "أرشفة مساحة العمل",
+          "Pin Project": "تثبيت المشروع",
+          "Unpin Project": "إلغاء تثبيت المشروع",
+          "Pin Workspace": "تثبيت مساحة العمل",
+          "Unpin Workspace": "إلغاء تثبيت مساحة العمل",
+          "Custom Order": "ترتيب مخصص",
+          "Manual Order": "ترتيب يدوي",
+          "Sort Projects": "ترتيب المشاريع",
+          "Sort Workspaces": "ترتيب مساحات العمل",
+          "Auto Pin": "تثبيت تلقائي"
+        };
+        const reQuotaUsed = /^You have used (some|all) of your (weekly|5-hour) limit, it will fully refresh in (.+)\.$/;
+        const reQuotaGroup = /^Models within this group: (.+)$/;
+        const reYourPlan = /^Your plan: (.+)$/;
+        const reAvailCredits = /^Available AI credits: (.+)$/;
+        const reDurUnit = /(\d+)\s+(day|hour|minute|second)s?/g;
+        function arPlural(n, zero, one, two, few, many, other) {
+          const a = Math.abs(n);
+          if (a === 0) return zero;
+          if (a === 1) return one;
+          if (a === 2) return two;
+          const m100 = a % 100;
+          if (m100 >= 3 && m100 <= 10) return few;
+          if (m100 >= 11 && m100 <= 99) return many;
+          return other;
+        }
+        function fmtDur(s) {
+          return s.replace(reDurUnit, (_, nStr, u) => {
+            const n = parseInt(nStr, 10);
+            if (u === "day") return arPlural(n, "0 يوم", "يوم واحد", "يومين", nStr + " أيام", nStr + " يوماً", nStr + " يوم");
+            if (u === "hour") return arPlural(n, "0 ساعة", "ساعة واحدة", "ساعتين", nStr + " ساعات", nStr + " ساعة", nStr + " ساعة");
+            if (u === "minute") return arPlural(n, "0 دقيقة", "دقيقة واحدة", "دقيقتين", nStr + " دقائق", nStr + " دقيقة", nStr + " دقيقة");
+            if (u === "second") return arPlural(n, "0 ثانية", "ثانية واحدة", "ثانيتين", nStr + " ثوانٍ", nStr + " ثانية", nStr + " ثانية");
+            return nStr + " " + u;
+          }).replace(/, and /g, " و").replace(/, /g, " و").replace(/ and /g, " و");
+        }
+        function translateText(text) {
+          if (typeof text !== "string" || text.length === 0 || text.length > 520) return text;
+          const tr = text.trim();
+          if (!tr) return text;
+          if (dict[tr]) return text.replace(tr, dict[tr]);
+          let m;
+          const c0 = tr.charCodeAt(0);
+          if (c0 === 89) {
+            if ((m = reQuotaUsed.exec(tr))) {
+              const kind = m[2] === "weekly" ? "حدك الأسبوعي" : "حدك لـ 5 ساعات";
+              const usedPhrase = m[1] === "all" ? ("لقد استنفدت كامل " + kind) : ("لقد استخدمت جزءاً من " + kind);
+              return text.replace(tr, usedPhrase + "؛ سيعاد تعيينه بالكامل خلال " + fmtDur(m[3]) + ".");
+            }
+            if ((m = reYourPlan.exec(tr))) return text.replace(tr, "خطتك: " + m[1]);
+          } else if (c0 === 77 && (m = reQuotaGroup.exec(tr))) {
+            return text.replace(tr, "النماذج في هذه المجموعة: " + m[1]);
+          } else if (c0 === 65 && (m = reAvailCredits.exec(tr))) {
+            return text.replace(tr, "رصيد الذكاء الاصطناعي المتاح: " + m[1]);
+          }
+          return text;
+        }` + safeHooksJS + `
+      })();`
+	case i18n.LangUk:
+		return `      // Ancestor-aware O(1) DOM text/attribute interceptor for dynamic Ukrainian strings
+      (() => {
+        const dict = {
+          "Ask anything, @ to mention, / for actions": "Запитайте будь-що, @ — згадка, / — дії",
+          "Ask anything, @ to mention": "Запитайте будь-що, @ — згадка",
+          ", / for actions": ", / — дії",
+          "No Model Selected": "Модель не вибрано",
+          "No Models Available": "Немає доступних моделей",
+          "No models are available for your current project or organization.": "Для вашого поточного проєкту або організації немає доступних моделей.",
+          "No Project": "Без проєкту",
+          "Main Agent": "Головний агент",
+          "New Conversation": "Нова розмова",
+          "New Workspace": "Новий робочий простір",
+          "Thinking...": "Міркує...",
+          "No conversations yet": "Розмов ще немає",
+          "Pinned Conversations": "Закріплені розмови",
+          "Search settings": "Пошук у налаштуваннях",
+          "Knowledge Work": "Робота зі знаннями",
+          "Simplified interface for research, writing, and everyday tasks.": "Спрощений інтерфейс для досліджень, письма та щоденних завдань.",
+          "Software Engineering": "Розробка програмного забезпечення",
+          "Full interface for coding, developer tools, and managing agents.": "Повний інтерфейс для програмування, інструментів розробника та керування агентами.",
+          "Gemini Models": "Моделі Gemini",
+          "Claude and GPT models": "Моделі Claude та GPT",
+          "Weekly Limit Remaining": "Залишок тижневого ліміту",
+          "Five Hour Limit Remaining": "Залишок 5-годинного ліміту",
+          "You are subscribed to the best Google AI plan.": "У вас найвищий тариф Google AI.",
+          "Within each group, models share a weekly limit and a 5-hour limit. Quota is consumed proportionally to the cost of the tokens. Thus, limits will last longer with shorter tasks or using more cost-effective models. The 5-hour limit smooths out aggregate demand to fairly distribute global capacity across all users, while your weekly limit is tied directly to your individual tier.": "У межах кожної групи моделі спільно використовують тижневий та 5-годинний ліміти. Квота витрачається пропорційно вартості токенів, тому лімітів вистачить довше для коротших завдань або економічніших моделей. 5-годинний ліміт згладжує сукупне навантаження для справедливого розподілу глобальної потужності, а тижневий безпосередньо залежить від вашого тарифу.",
+          "Manage project folders and settings.": "Керування теками й налаштуваннями проєкту.",
+          "Manage workspace folders and settings.": "Керування теками й налаштуваннями робочого простору.",
+          "Mcp Tools": "Інструменти MCP",
+          "Run until the specified goal is completely finished.": "Виконувати, доки зазначена мета не буде повністю досягнута.",
+          "Compact the conversation now (summarize history to free up the context window).": "Стиснути розмову зараз (підсумувати історію, щоб звільнити контекстне вікно).",
+          "Run an instruction on a recurring schedule or as a one-time timer.": "Запускати інструкцію за повторюваним розкладом або як одноразовий таймер.",
+          "Invoke a browser agent for web tasks.": "Викликати браузерного агента для вебзавдань.",
+          "Plan carefully before executing a task.": "Ретельно спланувати перед виконанням завдання.",
+          "Interview me to align on a plan.": "Поставте мені запитання, щоб узгодити план.",
+          "Invoke a team of agents to autonomously tackle large projects.": "Викликати команду агентів для автономного виконання великих проєктів.",
+          "Persist a correction or setup so the agent remembers it in future tasks.": "Зберегти виправлення або налаштування, щоб агент пам'ятав його в наступних завданнях.",
+          "Run a deep-thinking, multi-perspective coding or research workflow.": "Запустити глибокий багатосторонній робочий процес для коду або досліджень.",
+          "Design and create a scheduled background automation.": "Спроєктувати й створити фонову автоматизацію за розкладом.",
+          "Manage plugins — install, enable, disable, or create plugins.": "Керування плагінами — встановлення, увімкнення, вимкнення або створення плагінів.",
+          "Copy Project Name": "Копіювати назву проєкту",
+          "Copy Workspace Name": "Копіювати назву робочого простору",
+          "Project Settings": "Налаштування проєкту",
+          "Workspace Settings": "Налаштування робочого простору",
+          "Delete Project": "Видалити проєкт",
+          "Delete Workspace": "Видалити робочий простір",
+          "Archive Project": "Архівувати проєкт",
+          "Archive Workspace": "Архівувати робочий простір",
+          "Pin Project": "Закріпити проєкт",
+          "Unpin Project": "Відкріпити проєкт",
+          "Pin Workspace": "Закріпити робочий простір",
+          "Unpin Workspace": "Відкріпити робочий простір",
+          "Custom Order": "Власний порядок",
+          "Manual Order": "Ручний порядок",
+          "Sort Projects": "Сортувати проєкти",
+          "Sort Workspaces": "Сортувати робочі простори",
+          "Auto Pin": "Автозакріплення"
+        };
+        const reQuotaUsed = /^You have used (some|all) of your (weekly|5-hour) limit, it will fully refresh in (.+)\.$/;
+        const reQuotaGroup = /^Models within this group: (.+)$/;
+        const reYourPlan = /^Your plan: (.+)$/;
+        const reAvailCredits = /^Available AI credits: (.+)$/;
+        const reDurUnit = /(\d+)\s+(day|hour|minute|second)s?/g;
+        function ukPlural(n, one, few, many) {
+          const a = Math.abs(n);
+          const m10 = a % 10, m100 = a % 100;
+          if (m10 === 1 && m100 !== 11) return one;
+          if (m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14)) return few;
+          return many;
+        }
+        function fmtDur(s) {
+          return s.replace(reDurUnit, (_, nStr, u) => {
+            const n = parseInt(nStr, 10);
+            if (u === "day") return ukPlural(n, nStr + " день", nStr + " дні", nStr + " днів");
+            if (u === "hour") return ukPlural(n, nStr + " годину", nStr + " години", nStr + " годин");
+            if (u === "minute") return ukPlural(n, nStr + " хвилину", nStr + " хвилини", nStr + " хвилин");
+            if (u === "second") return ukPlural(n, nStr + " секунду", nStr + " секунди", nStr + " секунд");
+            return nStr + " " + u;
+          }).replace(/, and /g, " ").replace(/, /g, " ").replace(/ and /g, " ");
+        }
+        function translateText(text) {
+          if (typeof text !== "string" || text.length === 0 || text.length > 520) return text;
+          const tr = text.trim();
+          if (!tr) return text;
+          if (dict[tr]) return text.replace(tr, dict[tr]);
+          let m;
+          const c0 = tr.charCodeAt(0);
+          if (c0 === 89) {
+            if ((m = reQuotaUsed.exec(tr))) {
+              const kind = m[2] === "weekly" ? "тижневого ліміту" : "5-годинного ліміту";
+              const usedPhrase = m[1] === "all" ? ("Ви використали весь обсяг " + kind) : ("Ви використали частину " + kind);
+              return text.replace(tr, usedPhrase + "; ліміт повністю оновиться через " + fmtDur(m[3]) + ".");
+            }
+            if ((m = reYourPlan.exec(tr))) return text.replace(tr, "Ваш тариф: " + m[1]);
+          } else if (c0 === 77 && (m = reQuotaGroup.exec(tr))) {
+            return text.replace(tr, "Моделі в цій групі: " + m[1]);
+          } else if (c0 === 65 && (m = reAvailCredits.exec(tr))) {
+            return text.replace(tr, "Доступні AI-кредити: " + m[1]);
+          }
+          return text;
+        }` + safeHooksJS + `
+      })();`
+	case i18n.LangHe:
+		return `      // Ancestor-aware O(1) DOM text/attribute interceptor for dynamic Hebrew strings
+      (() => {
+        const dict = {
+          "Ask anything, @ to mention, / for actions": "שאל כל דבר, @ לאזכור, / לפעולות",
+          "Ask anything, @ to mention": "שאל כל דבר, @ לאזכור",
+          ", / for actions": ", / לפעולות",
+          "No Model Selected": "לא נבחר מודל",
+          "No Models Available": "אין מודלים זמינים",
+          "No models are available for your current project or organization.": "אין מודלים זמינים עבור הפרויקט או הארגון הנוכחיים שלך.",
+          "No Project": "ללא פרויקט",
+          "Main Agent": "סוכן ראשי",
+          "New Conversation": "שיחה חדשה",
+          "New Workspace": "סביבת עבודה חדשה",
+          "Thinking...": "חושב...",
+          "No conversations yet": "אין שיחות עדיין",
+          "Pinned Conversations": "שיחות מוצמדות",
+          "Search settings": "חיפוש בהגדרות",
+          "Knowledge Work": "עבודת ידע",
+          "Simplified interface for research, writing, and everyday tasks.": "ממשק מפושט למחקר, כתיבה ומשימות יומיומיות.",
+          "Software Engineering": "הנדסת תוכנה",
+          "Full interface for coding, developer tools, and managing agents.": "ממשק מלא לתכנות, כלי פיתוח וניהול סוכנים.",
+          "Gemini Models": "מודלי Gemini",
+          "Claude and GPT models": "מודלי Claude ו-GPT",
+          "Weekly Limit Remaining": "יתרת המגבלה השבועית",
+          "Five Hour Limit Remaining": "יתרת מגבלת 5 השעות",
+          "You are subscribed to the best Google AI plan.": "אתה מנוי לתוכנית Google AI המובילה.",
+          "Within each group, models share a weekly limit and a 5-hour limit. Quota is consumed proportionally to the cost of the tokens. Thus, limits will last longer with shorter tasks or using more cost-effective models. The 5-hour limit smooths out aggregate demand to fairly distribute global capacity across all users, while your weekly limit is tied directly to your individual tier.": "בכל קבוצה המודלים חולקים מגבלה שבועית ומגבלת 5 שעות. המכסה נצרכת ביחס ישיר לעלות הטוקנים, ולכן המגבלות יספיקו ליותר זמן במשימות קצרות או במודלים חסכוניים יותר. מגבלת 5 השעות מאזנת ביקוש מצטבר לחלוקה הוגנת של קיבולת עולמית, ואילו המגבלה השבועית קשורה ישירות למסלול שלך.",
+          "Manage project folders and settings.": "ניהול תיקיות והגדרות הפרויקט.",
+          "Manage workspace folders and settings.": "ניהול תיקיות והגדרות סביבת העבודה.",
+          "Mcp Tools": "כלי MCP",
+          "Run until the specified goal is completely finished.": "פעל עד שהיעד שצוין יושלם במלואו.",
+          "Compact the conversation now (summarize history to free up the context window).": "דחוס את השיחה כעת (סכם היסטוריה כדי לפנות את חלון ההקשר).",
+          "Run an instruction on a recurring schedule or as a one-time timer.": "הרץ הנחיה בלוח זמנים מחזורי או כטיימר חד-פעמי.",
+          "Invoke a browser agent for web tasks.": "הפעל סוכן דפדפן למשימות אינטרנט.",
+          "Plan carefully before executing a task.": "תכנן בקפידה לפני ביצוע משימה.",
+          "Interview me to align on a plan.": "ראיין אותי כדי ליישר קו על תוכנית.",
+          "Invoke a team of agents to autonomously tackle large projects.": "הפעל צוות סוכנים לטיפול עצמאי בפרויקטים גדולים.",
+          "Persist a correction or setup so the agent remembers it in future tasks.": "שמור תיקון או הגדרה כך שהסוכן יזכור אותם במשימות עתידיות.",
+          "Run a deep-thinking, multi-perspective coding or research workflow.": "הרץ תהליך עבודה מעמיק ורב-זוויתי לקוד או מחקר.",
+          "Design and create a scheduled background automation.": "תכנן וצור אוטומציית רקע מתוזמנת.",
+          "Manage plugins — install, enable, disable, or create plugins.": "ניהול תוספים — התקנה, הפעלה, השבתה או יצירת תוספים.",
+          "Copy Project Name": "העתק שם פרויקט",
+          "Copy Workspace Name": "העתק שם סביבת עבודה",
+          "Project Settings": "הגדרות פרויקט",
+          "Workspace Settings": "הגדרות סביבת עבודה",
+          "Delete Project": "מחק פרויקט",
+          "Delete Workspace": "מחק סביבת עבודה",
+          "Archive Project": "העבר פרויקט לארכיון",
+          "Archive Workspace": "העבר סביבת עבודה לארכיון",
+          "Pin Project": "הצמד פרויקט",
+          "Unpin Project": "בטל הצמדת פרויקט",
+          "Pin Workspace": "הצמד סביבת עבודה",
+          "Unpin Workspace": "בטל הצמדת סביבת עבודה",
+          "Custom Order": "סדר מותאם",
+          "Manual Order": "סדר ידני",
+          "Sort Projects": "מיין פרויקטים",
+          "Sort Workspaces": "מיין סביבות עבודה",
+          "Auto Pin": "הצמדה אוטומטית"
+        };
+        const reQuotaUsed = /^You have used (some|all) of your (weekly|5-hour) limit, it will fully refresh in (.+)\.$/;
+        const reQuotaGroup = /^Models within this group: (.+)$/;
+        const reYourPlan = /^Your plan: (.+)$/;
+        const reAvailCredits = /^Available AI credits: (.+)$/;
+        const reDurUnit = /(\d+)\s+(day|hour|minute|second)s?/g;
+        function hePlural(n, one, two, other) {
+          const a = Math.abs(n);
+          if (a === 1) return one;
+          if (a === 2 && two) return two;
+          return other;
+        }
+        function fmtDur(s) {
+          return s.replace(reDurUnit, (_, nStr, u) => {
+            const n = parseInt(nStr, 10);
+            if (u === "day") return hePlural(n, "יום אחד", "יומיים", nStr + " ימים");
+            if (u === "hour") return hePlural(n, "שעה אחת", "שעתיים", nStr + " שעות");
+            if (u === "minute") return hePlural(n, "דקה אחת", "2 דקות", nStr + " דקות");
+            if (u === "second") return hePlural(n, "שנייה אחת", "2 שניות", nStr + " שניות");
+            return nStr + " " + u;
+          }).replace(/, and /g, ", ").replace(/ and /g, ", ");
+        }
+        function translateText(text) {
+          if (typeof text !== "string" || text.length === 0 || text.length > 520) return text;
+          const tr = text.trim();
+          if (!tr) return text;
+          if (dict[tr]) return text.replace(tr, dict[tr]);
+          let m;
+          const c0 = tr.charCodeAt(0);
+          if (c0 === 89) {
+            if ((m = reQuotaUsed.exec(tr))) {
+              const usedPhrase = m[1] === "all"
+                ? ("ניצלת את מלוא " + (m[2] === "weekly" ? "המגבלה השבועית שלך" : "מגבלת 5 השעות שלך"))
+                : ("השתמשת בחלק " + (m[2] === "weekly" ? "מהמגבלה השבועית שלך" : "ממגבלת 5 השעות שלך"));
+              return text.replace(tr, usedPhrase + "; היא תתאפס במלואה בעוד " + fmtDur(m[3]) + ".");
+            }
+            if ((m = reYourPlan.exec(tr))) return text.replace(tr, "התוכנית שלך: " + m[1]);
+          } else if (c0 === 77 && (m = reQuotaGroup.exec(tr))) {
+            return text.replace(tr, "מודלים בקבוצה זו: " + m[1]);
+          } else if (c0 === 65 && (m = reAvailCredits.exec(tr))) {
+            return text.replace(tr, "קרדיט AI זמין: " + m[1]);
+          }
+          return text;
+        }` + safeHooksJS + `
+      })();`
+	case i18n.LangMs:
+		return `      // Ancestor-aware O(1) DOM text/attribute interceptor for dynamic Malay strings
+      (() => {
+        const dict = {
+          "Ask anything, @ to mention, / for actions": "Tanya apa sahaja, @ untuk sebut, / untuk tindakan",
+          "Ask anything, @ to mention": "Tanya apa sahaja, @ untuk sebut",
+          ", / for actions": ", / untuk tindakan",
+          "No Model Selected": "Tiada Model Dipilih",
+          "No Models Available": "Tiada Model Tersedia",
+          "No models are available for your current project or organization.": "Tiada model tersedia untuk projek atau organisasi semasa anda.",
+          "No Project": "Tiada Projek",
+          "Main Agent": "Ejen Utama",
+          "New Conversation": "Perbualan Baharu",
+          "New Workspace": "Ruang Kerja Baharu",
+          "Thinking...": "Sedang berfikir...",
+          "No conversations yet": "Belum ada perbualan",
+          "Pinned Conversations": "Perbualan Disemat",
+          "Search settings": "Cari tetapan",
+          "Knowledge Work": "Kerja Pengetahuan",
+          "Simplified interface for research, writing, and everyday tasks.": "Antara muka ringkas untuk penyelidikan, penulisan dan tugasan harian.",
+          "Software Engineering": "Kejuruteraan Perisian",
+          "Full interface for coding, developer tools, and managing agents.": "Antara muka penuh untuk pengekodan, alat pembangun dan pengurusan ejen.",
+          "Gemini Models": "Model Gemini",
+          "Claude and GPT models": "Model Claude dan GPT",
+          "Weekly Limit Remaining": "Baki Had Mingguan",
+          "Five Hour Limit Remaining": "Baki Had 5 Jam",
+          "You are subscribed to the best Google AI plan.": "Anda melanggan pelan Google AI terbaik.",
+          "Within each group, models share a weekly limit and a 5-hour limit. Quota is consumed proportionally to the cost of the tokens. Thus, limits will last longer with shorter tasks or using more cost-effective models. The 5-hour limit smooths out aggregate demand to fairly distribute global capacity across all users, while your weekly limit is tied directly to your individual tier.": "Dalam setiap kumpulan, model berkongsi had mingguan dan had 5 jam. Kuota digunakan berkadar dengan kos token, jadi had bertahan lebih lama untuk tugasan yang lebih pendek atau model yang lebih jimat kos. Had 5 jam mengimbangi permintaan agregat bagi mengagihkan kapasiti global secara adil, manakala had mingguan terikat terus kepada peringkat pelan anda.",
+          "Manage project folders and settings.": "Urus folder dan tetapan projek.",
+          "Manage workspace folders and settings.": "Urus folder dan tetapan ruang kerja.",
+          "Mcp Tools": "Alat MCP",
+          "Run until the specified goal is completely finished.": "Jalankan sehingga matlamat yang ditetapkan selesai sepenuhnya.",
+          "Compact the conversation now (summarize history to free up the context window).": "Padatkan perbualan sekarang (ringkaskan sejarah untuk mengosongkan tetingkap konteks).",
+          "Run an instruction on a recurring schedule or as a one-time timer.": "Jalankan arahan mengikut jadual berulang atau sebagai pemasa sekali sahaja.",
+          "Invoke a browser agent for web tasks.": "Panggil ejen pelayar untuk tugasan web.",
+          "Plan carefully before executing a task.": "Rancang dengan teliti sebelum melaksanakan tugasan.",
+          "Interview me to align on a plan.": "Temu bual saya untuk menyelaraskan rancangan.",
+          "Invoke a team of agents to autonomously tackle large projects.": "Panggil pasukan ejen untuk menangani projek besar secara autonomi.",
+          "Persist a correction or setup so the agent remembers it in future tasks.": "Simpan pembetulan atau persediaan supaya ejen mengingatinya dalam tugasan akan datang.",
+          "Run a deep-thinking, multi-perspective coding or research workflow.": "Jalankan aliran kerja pengekodan atau penyelidikan berfikir mendalam dari pelbagai sudut.",
+          "Design and create a scheduled background automation.": "Reka bentuk dan cipta automasi latar belakang berjadual.",
+          "Manage plugins — install, enable, disable, or create plugins.": "Urus pemalam — pasang, dayakan, nyahdayakan atau cipta pemalam.",
+          "Copy Project Name": "Salin Nama Projek",
+          "Copy Workspace Name": "Salin Nama Ruang Kerja",
+          "Project Settings": "Tetapan Projek",
+          "Workspace Settings": "Tetapan Ruang Kerja",
+          "Delete Project": "Padam Projek",
+          "Delete Workspace": "Padam Ruang Kerja",
+          "Archive Project": "Arkibkan Projek",
+          "Archive Workspace": "Arkibkan Ruang Kerja",
+          "Pin Project": "Sematkan Projek",
+          "Unpin Project": "Nyahsemat Projek",
+          "Pin Workspace": "Sematkan Ruang Kerja",
+          "Unpin Workspace": "Nyahsemat Ruang Kerja",
+          "Custom Order": "Susunan Tersuai",
+          "Manual Order": "Susunan Manual",
+          "Sort Projects": "Isih Projek",
+          "Sort Workspaces": "Isih Ruang Kerja",
+          "Auto Pin": "Auto-Semat"
+        };
+        const reQuotaUsed = /^You have used (some|all) of your (weekly|5-hour) limit, it will fully refresh in (.+)\.$/;
+        const reQuotaGroup = /^Models within this group: (.+)$/;
+        const reYourPlan = /^Your plan: (.+)$/;
+        const reAvailCredits = /^Available AI credits: (.+)$/;
+        const reDurUnit = /(\d+)\s+(day|hour|minute|second)s?/g;
+        function fmtDur(s) {
+          return s.replace(reDurUnit, (_, nStr, u) => {
+            if (u === "day") return nStr + " hari";
+            if (u === "hour") return nStr + " jam";
+            if (u === "minute") return nStr + " minit";
+            if (u === "second") return nStr + " saat";
+            return nStr + " " + u;
+          }).replace(/, and /g, " ").replace(/, /g, " ").replace(/ and /g, " ");
+        }
+        function translateText(text) {
+          if (typeof text !== "string" || text.length === 0 || text.length > 520) return text;
+          const tr = text.trim();
+          if (!tr) return text;
+          if (dict[tr]) return text.replace(tr, dict[tr]);
+          let m;
+          const c0 = tr.charCodeAt(0);
+          if (c0 === 89) {
+            if ((m = reQuotaUsed.exec(tr))) {
+              const kind = m[2] === "weekly" ? "had mingguan" : "had 5 jam";
+              const usedPhrase = m[1] === "all" ? ("Anda telah menggunakan kesemua " + kind + " anda") : ("Anda telah menggunakan sebahagian daripada " + kind + " anda");
+              return text.replace(tr, usedPhrase + "; ia akan ditetapkan semula sepenuhnya dalam " + fmtDur(m[3]) + ".");
+            }
+            if ((m = reYourPlan.exec(tr))) return text.replace(tr, "Pelan anda: " + m[1]);
+          } else if (c0 === 77 && (m = reQuotaGroup.exec(tr))) {
+            return text.replace(tr, "Model dalam kumpulan ini: " + m[1]);
+          } else if (c0 === 65 && (m = reAvailCredits.exec(tr))) {
+            return text.replace(tr, "Kredit AI tersedia: " + m[1]);
+          }
+          return text;
+        }` + safeHooksJS + `
+      })();`
 	default:
 		return ""
 	}
@@ -2130,13 +2800,31 @@ func desktopLangSwitcherJS(lang, pref string) string {
 	case i18n.LangTh:
 		autoLabel = "อัตโนมัติ"
 		ariaLabel = "ภาษา"
+	case i18n.LangIt:
+		autoLabel = "Auto"
+		ariaLabel = "Lingua"
+	case i18n.LangPl:
+		autoLabel = "Auto"
+		ariaLabel = "Język"
+	case i18n.LangAr:
+		autoLabel = "تلقائي"
+		ariaLabel = "اللغة"
+	case i18n.LangUk:
+		autoLabel = "Авто"
+		ariaLabel = "Мова"
+	case i18n.LangHe:
+		autoLabel = "אוטומטי"
+		ariaLabel = "שפה"
+	case i18n.LangMs:
+		autoLabel = "Auto"
+		ariaLabel = "Bahasa"
 	}
 	return fmt.Sprintf(`      // Subtle native-matching Desktop Workbench language selector (sidebar footer next to Settings)
       (() => {
         const currentPref = %q;
         const autoLabel = %q;
         const ariaLabel = %q;
-        const settingsRe = /^(Settings|系统设置|系統設定|設定|Ayarlar|Cài đặt|설정|Configurações|Настройки|Configuración|Ajustes|Einstellungen|Paramètres|Pengaturan|การตั้งค่า)$/;
+        const settingsRe = /^(Settings|系统设置|系統設定|設定|Ayarlar|Cài đặt|설정|Configurações|Настройки|Configuración|Ajustes|Einstellungen|Paramètres|Pengaturan|การตั้งค่า|Impostazioni|Ustawienia|الإعدادات|Налаштування|הגדרות|Tetapan)$/;
         function mountLangControl() {
           if (document.getElementById("mgy-desktop-lang-select")) return true;
           const btns = document.querySelectorAll(".bg-sidebar button");
@@ -2183,6 +2871,12 @@ func desktopLangSwitcherJS(lang, pref string) string {
             ["fr", "Français"],
             ["id", "Bahasa Indonesia"],
             ["th", "ภาษาไทย"],
+            ["it", "Italiano"],
+            ["pl", "Polski"],
+            ["ar", "العربية"],
+            ["uk", "Українська"],
+            ["he", "עברית"],
+            ["ms", "Bahasa Melayu"],
             ["tr", "Türkçe"],
             ["zh", "简体中文"],
             ["zh-Hant", "繁體中文"]
@@ -2238,7 +2932,7 @@ func desktopLangSwitcherJS(lang, pref string) string {
 }
 
 // HandleDesktopIndex serves the official desktop web index.html with live CSRF injection,
-// per-language localization (zh / zh-Hant / en / ja / tr / vi / ko / pt-BR / ru / es / de / fr / id / th), fast memory caching, and tablet detection redirect.
+// per-language localization (zh / zh-Hant / en / ja / tr / vi / ko / pt-BR / ru / es / de / fr / id / th / it / pl / ar / uk / he / ms), fast memory caching, and tablet detection redirect.
 func (p *Proxy) HandleDesktopIndex(w http.ResponseWriter, r *http.Request) {
 	lang := ResolveDesktopLang(r)
 	pref := ResolveDesktopLangPref(r)
@@ -2360,7 +3054,8 @@ func (p *Proxy) HandleDesktopIndex(w http.ResponseWriter, r *http.Request) {
 	htmlStr := string(bodyBytes)
 
 	// 1. Ensure fresh CSRF token is injected into window.__APP_CONFIG__
-	htmlStr = reDesktopCSRF.ReplaceAllString(htmlStr, fmt.Sprintf(`"csrfToken":%q`, effectiveToken))
+	safeTokenJSON := marshalSafeInlineJSString(effectiveToken)
+	htmlStr = reDesktopCSRF.ReplaceAllLiteralString(htmlStr, `"csrfToken":`+safeTokenJSON)
 
 	// Set cookie so ConnectRPC client and WebSocket can read it
 	http.SetCookie(w, &http.Cookie{
@@ -2420,6 +3115,24 @@ func (p *Proxy) HandleDesktopIndex(w http.ResponseWriter, r *http.Request) {
 	case i18n.LangTh:
 		htmlLang = "th"
 		manifestHref = "/manifest-th.json"
+	case i18n.LangIt:
+		htmlLang = "it"
+		manifestHref = "/manifest-it.json"
+	case i18n.LangPl:
+		htmlLang = "pl"
+		manifestHref = "/manifest-pl.json"
+	case i18n.LangAr:
+		htmlLang = "ar"
+		manifestHref = "/manifest-ar.json"
+	case i18n.LangUk:
+		htmlLang = "uk"
+		manifestHref = "/manifest-uk.json"
+	case i18n.LangHe:
+		htmlLang = "he"
+		manifestHref = "/manifest-he.json"
+	case i18n.LangMs:
+		htmlLang = "ms"
+		manifestHref = "/manifest-ms.json"
 	}
 	htmlStr = strings.Replace(htmlStr, `<html lang="en">`, fmt.Sprintf(`<html lang="%s">`, htmlLang), 1)
 
@@ -2458,7 +3171,7 @@ func (p *Proxy) HandleDesktopIndex(w http.ResponseWriter, r *http.Request) {
     <style id="mgy-system-fonts-css">:root,body{--font-sans:-apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC","Hiragino Sans GB","Microsoft YaHei","Segoe UI",sans-serif;--font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC","Hiragino Sans GB","Microsoft YaHei","Segoe UI",sans-serif;}body{font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC","Hiragino Sans GB","Microsoft YaHei","Segoe UI",sans-serif;}</style>
 ` + forceE2EEScript + `    <script src="/js/e2ee.js?v=10"></script>
     <script>
-      window.__MGY_DESKTOP_LANG__ = ` + strconv.Quote(lang) + `;
+      window.__MGY_DESKTOP_LANG__ = ` + marshalSafeInlineJSString(lang) + `;
       // Sync remote browser clock offset against this gateway host so live elapsed timers (0s / Thinking for Ns) never freeze when client/server clocks differ.
       (() => {
         const srvMs = __MGY_SRV_MS__;
@@ -2469,7 +3182,7 @@ func (p *Proxy) HandleDesktopIndex(w http.ResponseWriter, r *http.Request) {
       // Ensure csrfToken cookie is present even when HTML was decrypted inside E2EE RPC (where Set-Cookie is stripped)
       (() => {
         try {
-          const tok = ` + strconv.Quote(effectiveToken) + `;
+          const tok = ` + safeTokenJSON + `;
           if (tok) {
             document.cookie = "csrfToken=" + encodeURIComponent(tok) + "; Path=/; SameSite=Lax" + (location.protocol === "https:" ? "; Secure" : "");
           }
@@ -2597,8 +3310,8 @@ func (p *Proxy) HandleDesktopIndex(w http.ResponseWriter, r *http.Request) {
     </script>
     <script>` + themePresetFix + desktopRPCMuxJS + desktopSidecarIframeShimJS + `</script>
     <script defer src="/gateway/desktop-bundle.js?v=` + bundleVer + `"></script>`
-	if reDesktopFavicon.MatchString(htmlStr) {
-		htmlStr = reDesktopFavicon.ReplaceAllLiteralString(htmlStr, multigravityIconsMeta)
+	if loc := reDesktopFavicon.FindStringIndex(htmlStr); loc != nil {
+		htmlStr = htmlStr[:loc[0]] + multigravityIconsMeta + reDesktopFavicon.ReplaceAllString(htmlStr[loc[1]:], "")
 	} else {
 		htmlStr = strings.Replace(htmlStr, "<head>", "<head>\n"+multigravityIconsMeta, 1)
 	}

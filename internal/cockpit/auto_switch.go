@@ -526,6 +526,24 @@ func buildAutoSwitchAlert(lang, bucketKey, fromEmail, toEmail string, toRemPct f
 		case i18n.LangTh:
 			return fmt.Sprintf("สลับบัญชีอัตโนมัติ · %s", bucketTitle),
 				fmt.Sprintf("โควตาของ %s ต่ำกว่าเกณฑ์ สลับไปยัง %s อัตโนมัติขณะว่าง (คงเหลือ %.0f%%)", fromEmail, toEmail, toRemPct)
+		case i18n.LangIt:
+			return fmt.Sprintf("Account cambiato automaticamente · %s", bucketTitle),
+				fmt.Sprintf("La quota di %s è scesa sotto la soglia; passaggio automatico a %s in inattività (%.0f%% rimanente).", fromEmail, toEmail, toRemPct)
+		case i18n.LangPl:
+			return fmt.Sprintf("Automatycznie przełączono konto · %s", bucketTitle),
+				fmt.Sprintf("Limit konta %s spadł poniżej progu; przełączono na %s w stanie bezczynności (pozostało %.0f%%).", fromEmail, toEmail, toRemPct)
+		case i18n.LangAr:
+			return fmt.Sprintf("تم تبديل الحساب تلقائياً · %s", bucketTitle),
+				fmt.Sprintf("انخفضت حصة %s دون الحد المحدد؛ تم التبديل بسلاسة إلى %s عند الخمول (المتبقي %.0f%%).", fromEmail, toEmail, toRemPct)
+		case i18n.LangUk:
+			return fmt.Sprintf("Обліковий запис автоматично перемкнено · %s", bucketTitle),
+				fmt.Sprintf("Квота %s знизилася нижче порога; під час простою виконано перемикання на %s (залишилося %.0f%%).", fromEmail, toEmail, toRemPct)
+		case i18n.LangHe:
+			return fmt.Sprintf("החשבון הוחלף אוטומטית · %s", bucketTitle),
+				fmt.Sprintf("המכסה של %s ירדה מתחת לסף; בוצע מעבר חלק אל %s במצב המתנה (נותרו %.0f%%).", fromEmail, toEmail, toRemPct)
+		case i18n.LangMs:
+			return fmt.Sprintf("Akaun ditukar secara automatik · %s", bucketTitle),
+				fmt.Sprintf("Kuota %s jatuh di bawah ambang; ditukar secara automatik kepada %s semasa melahu (baki %.0f%%).", fromEmail, toEmail, toRemPct)
 		default:
 			return fmt.Sprintf("Switched Account · %s", bucketTitle),
 				fmt.Sprintf("Quota dropped below threshold on %s; switched cleanly to %s (%.0f%% remaining).", fromEmail, toEmail, toRemPct)

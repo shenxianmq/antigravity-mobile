@@ -926,11 +926,14 @@ func (r *modelRegistry) needsRefresh() bool {
 	return time.Since(r.lastAttempt) >= liveModelsRetry
 }
 
-func (r *modelRegistry) endRefresh(ch chan struct{}) {
+func (r *modelRegistry) endRefresh(ch chan struct{}, clearAttemptOnCancel bool) {
 	r.mu.Lock()
 	if r.inflightCh == ch {
 		r.inflightCh = nil
 		r.inflightStart = time.Time{}
+		if clearAttemptOnCancel {
+			r.lastAttempt = time.Time{}
+		}
 	}
 	r.mu.Unlock()
 	if ch != nil {
@@ -1035,10 +1038,21 @@ func (p *Proxy) syncLiveModels(ctx context.Context, force bool, expectedGen uint
 			return nil
 		}
 
-		rctx, cancel := context.WithTimeout(ctx, liveModelsTimeout)
-		err := p.refreshLiveModelsForGen(rctx, port, token, gen)
-		cancel()
-		liveModels.endRefresh(waitCh)
+		var err error
+		func() {
+			clearOnCancel := false
+			defer func() {
+				liveModels.endRefresh(waitCh, clearOnCancel)
+			}()
+			// Detach shared upstream refresh from a single caller's cancellation so one aborted
+			// request cannot fail sibling waiters or trigger a 30s fallback lockout.
+			rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), liveModelsTimeout)
+			defer cancel()
+			err = p.refreshLiveModelsForGen(rctx, port, token, gen)
+			if errors.Is(err, context.Canceled) {
+				clearOnCancel = true
+			}
+		}()
 		return err
 	}
 	return nil
@@ -1114,6 +1128,7 @@ func (p *Proxy) fetchOrchestratorRoles(ctx context.Context, port int, token stri
 	}
 	roles := &orchestratorRoles{}
 	var rawRolesJSON string
+	sendImmediatelyByDefault := false
 	for _, exp := range parsed.ExperimentConfig.Experiments {
 		if exp.Disabled {
 			continue
@@ -1123,8 +1138,11 @@ func (p *Proxy) fetchOrchestratorRoles(ctx context.Context, port int, token stri
 			roles.Enabled = true
 		case "orchestrator-model-roles":
 			rawRolesJSON = strings.TrimSpace(exp.StringVal)
+		case "enable-send-immediately-by-default":
+			sendImmediatelyByDefault = true
 		}
 	}
+	setMendelSendImmediatelyByDefault(sendImmediatelyByDefault)
 	if !roles.Enabled || rawRolesJSON == "" {
 		return nil, nil
 	}

@@ -13,13 +13,14 @@ public nonisolated struct ProjectItem: Identifiable, Hashable, Codable, Sendable
     public let isWorkspace: Bool
     public let isVirtual: Bool
     public let isCloud: Bool
+    public let archived: Bool
     public let backend: String?
     public let sessionCount: Int
     public let lastActive: Date?
     
     enum CodingKeys: String, CodingKey {
         case rawId = "id"
-        case name, alias, uri, path, isWorkspace, isVirtual, isCloud, backend, sessionCount, lastActive
+        case name, alias, uri, path, isWorkspace, isVirtual, isCloud, archived, backend, sessionCount, lastActive
     }
     
     public init(
@@ -31,6 +32,7 @@ public nonisolated struct ProjectItem: Identifiable, Hashable, Codable, Sendable
         isWorkspace: Bool,
         isVirtual: Bool = false,
         isCloud: Bool = false,
+        archived: Bool = false,
         backend: String? = nil,
         sessionCount: Int = 0,
         lastActive: Date? = nil
@@ -43,6 +45,7 @@ public nonisolated struct ProjectItem: Identifiable, Hashable, Codable, Sendable
         self.isWorkspace = isWorkspace
         self.isVirtual = isVirtual
         self.isCloud = isCloud
+        self.archived = archived
         self.backend = backend
         self.sessionCount = sessionCount
         self.lastActive = lastActive
@@ -62,6 +65,7 @@ public nonisolated struct ProjectItem: Identifiable, Hashable, Codable, Sendable
         self.isVirtual = try c.decodeIfPresent(Bool.self, forKey: .isVirtual)
             ?? (decodedURI.isEmpty && !decodedIsCloud && decodedRawId != nil && decodedRawId != "" && decodedRawId != "outside-of-project")
         self.isCloud = decodedIsCloud
+        self.archived = try c.decodeIfPresent(Bool.self, forKey: .archived) ?? false
         self.backend = try c.decodeIfPresent(String.self, forKey: .backend)
         self.sessionCount = try c.decodeIfPresent(Int.self, forKey: .sessionCount) ?? 0
         self.lastActive = try c.decodeIfPresent(Date.self, forKey: .lastActive)
@@ -81,9 +85,9 @@ public nonisolated struct ProjectItem: Identifiable, Hashable, Codable, Sendable
         guard let date = lastActive else { return "" }
         let diff = Date().timeIntervalSince(date)
         if diff < 60 { return String(localized: "刚刚") }
-        if diff < 3600 { return String(localized: "\(Int(diff / 60))分钟前") }
-        if diff < 86400 { return String(localized: "\(Int(diff / 3600))小时前") }
-        return String(localized: "\(Int(diff / 86400))天前")
+        if diff < 3600 { return String(localized: "\(Int(diff / 60))分钟前", locale: AppUILanguage.westernDigitLocale) }
+        if diff < 86400 { return String(localized: "\(Int(diff / 3600))小时前", locale: AppUILanguage.westernDigitLocale) }
+        return String(localized: "\(Int(diff / 86400))天前", locale: AppUILanguage.westernDigitLocale)
     }
     
     public static var pureChat: ProjectItem {

@@ -79,6 +79,18 @@ func translateSwarmToolActivityFast(raw, targetLang string, preserveGenericWait 
 			return "Menunggu pesan baru", true
 		case "th":
 			return "รอข้อความใหม่", true
+		case "it":
+			return "In attesa di nuovi messaggi", true
+		case "pl":
+			return "Oczekiwanie na nowe wpisy", true
+		case "ar":
+			return "بانتظار رسائل جديدة", true
+		case "uk":
+			return "Очікування нових повідомлень", true
+		case "he", "iw":
+			return "ממתין להודעות חדשות", true
+		case "ms":
+			return "Menunggu hantaran baharu", true
 		}
 		return "", false
 	}
@@ -113,6 +125,18 @@ func translateSwarmToolActivityFast(raw, targetLang string, preserveGenericWait 
 			return "Membaca papan", true
 		case "th":
 			return "กำลังอ่านบอร์ด", true
+		case "it":
+			return "Lettura della bacheca", true
+		case "pl":
+			return "Czytanie tablicy", true
+		case "ar":
+			return "جارٍ قراءة اللوحة", true
+		case "uk":
+			return "Читання дошки", true
+		case "he", "iw":
+			return "קורא את הלוח", true
+		case "ms":
+			return "Membaca papan", true
 		}
 		return "", false
 	case "Posting to the board":
@@ -144,6 +168,18 @@ func translateSwarmToolActivityFast(raw, targetLang string, preserveGenericWait 
 			return "Memposting ke papan", true
 		case "th":
 			return "กำลังโพสต์ลงบอร์ด", true
+		case "it":
+			return "Pubblicazione in bacheca", true
+		case "pl":
+			return "Publikowanie na tablicy", true
+		case "ar":
+			return "جارٍ النشر على اللوحة", true
+		case "uk":
+			return "Публікація на дошці", true
+		case "he", "iw":
+			return "מפרסם בלוח", true
+		case "ms":
+			return "Menghantar ke papan", true
 		}
 		return "", false
 	case "Replying…", "Replying...":
@@ -175,6 +211,18 @@ func translateSwarmToolActivityFast(raw, targetLang string, preserveGenericWait 
 			return "Membalas…", true
 		case "th":
 			return "กำลังตอบกลับ…", true
+		case "it":
+			return "Risposta in corso…", true
+		case "pl":
+			return "Odpowiada…", true
+		case "ar":
+			return "جارٍ الرد…", true
+		case "uk":
+			return "Відповідає…", true
+		case "he", "iw":
+			return "משיב…", true
+		case "ms":
+			return "Membalas…", true
 		}
 		return "", false
 	case "Working", "Working…", "Working...":
@@ -206,6 +254,18 @@ func translateSwarmToolActivityFast(raw, targetLang string, preserveGenericWait 
 			return "Bekerja…", true
 		case "th":
 			return "กำลังทำงาน…", true
+		case "it":
+			return "In corso…", true
+		case "pl":
+			return "Pracuje…", true
+		case "ar":
+			return "يعمل…", true
+		case "uk":
+			return "Працює…", true
+		case "he", "iw":
+			return "עובד…", true
+		case "ms":
+			return "Sedang bekerja…", true
 		}
 		return "", false
 	case "Thinking", "Thinking…", "Thinking...":
@@ -234,6 +294,18 @@ func translateSwarmToolActivityFast(raw, targetLang string, preserveGenericWait 
 			return "Berpikir…", true
 		case "th":
 			return "กำลังคิด…", true
+		case "it":
+			return "Riflessione…", true
+		case "pl":
+			return "Myśli…", true
+		case "ar":
+			return "يفكر…", true
+		case "uk":
+			return "Міркує…", true
+		case "he", "iw":
+			return "חושב…", true
+		case "ms":
+			return "Sedang berfikir…", true
 		}
 		return "", false
 	}
@@ -253,20 +325,26 @@ func translateSwarmToolActivityFast(raw, targetLang string, preserveGenericWait 
 		fr     string
 		id     string
 		th     string
+		it     string
+		pl     string
+		ar     string
+		uk     string
+		he     string
+		ms     string
 	}
 	for _, pm := range []prefixMap{
-		{prefix: "Read ", zhHans: "读取 ", zhHant: "讀取 ", ja: "読み込み: ", tr: "Okunuyor: ", vi: "Đọc ", ko: "읽는 중: ", ptBR: "Lendo ", ru: "Чтение ", es: "Leyendo ", de: "Lesen: ", fr: "Lecture : ", id: "Membaca ", th: "กำลังอ่าน "},
-		{prefix: "Reading ", zhHans: "正在读取 ", zhHant: "正在讀取 ", ja: "読み込み中: ", tr: "Okunuyor: ", vi: "Đang đọc ", ko: "읽는 중: ", ptBR: "Lendo ", ru: "Чтение ", es: "Leyendo ", de: "Liest: ", fr: "Lecture : ", id: "Membaca ", th: "กำลังอ่าน "},
-		{prefix: "Edit ", zhHans: "编辑 ", zhHant: "編輯 ", ja: "編集: ", tr: "Düzenleniyor: ", vi: "Chỉnh sửa ", ko: "편집 중: ", ptBR: "Editando ", ru: "Редактирование ", es: "Editando ", de: "Bearbeiten: ", fr: "Modification : ", id: "Mengedit ", th: "กำลังแก้ไข "},
-		{prefix: "Editing ", zhHans: "正在编辑 ", zhHant: "正在編輯 ", ja: "編集中: ", tr: "Düzenleniyor: ", vi: "Đang sửa ", ko: "편집 중: ", ptBR: "Editando ", ru: "Редактирование ", es: "Editando ", de: "Bearbeitet: ", fr: "Modification : ", id: "Mengedit ", th: "กำลังแก้ไข "},
-		{prefix: "Write ", zhHans: "写入 ", zhHant: "寫入 ", ja: "書き込み: ", tr: "Yazılıyor: ", vi: "Ghi ", ko: "작성 중: ", ptBR: "Gravando ", ru: "Запись ", es: "Escribiendo ", de: "Schreiben: ", fr: "Écriture : ", id: "Menulis ", th: "กำลังเขียน "},
-		{prefix: "Writing ", zhHans: "正在写入 ", zhHant: "正在寫入 ", ja: "書き込み中: ", tr: "Yazılıyor: ", vi: "Đang ghi ", ko: "작성 중: ", ptBR: "Escrevendo ", ru: "Запись ", es: "Escribiendo ", de: "Schreibt: ", fr: "Écriture : ", id: "Menulis ", th: "กำลังเขียน "},
-		{prefix: "Search ", zhHans: "搜索 ", zhHant: "搜尋 ", ja: "検索: ", tr: "Aranıyor: ", vi: "Tìm kiếm ", ko: "검색 중: ", ptBR: "Pesquisando ", ru: "Поиск ", es: "Buscando ", de: "Suchen: ", fr: "Recherche : ", id: "Mencari ", th: "กำลังค้นหา "},
-		{prefix: "Searching ", zhHans: "正在搜索 ", zhHant: "正在搜尋 ", ja: "検索中: ", tr: "Aranıyor: ", vi: "Đang tìm ", ko: "검색 중: ", ptBR: "Pesquisando ", ru: "Поиск ", es: "Buscando ", de: "Sucht: ", fr: "Recherche : ", id: "Mencari ", th: "กำลังค้นหา "},
-		{prefix: "Run ", zhHans: "运行 ", zhHant: "執行 ", ja: "実行: ", tr: "Çalıştırılıyor: ", vi: "Chạy ", ko: "실행 중: ", ptBR: "Executando ", ru: "Запуск ", es: "Ejecutando ", de: "Ausführen: ", fr: "Exécution : ", id: "Menjalankan ", th: "กำลังรัน "},
-		{prefix: "Running ", zhHans: "正在运行 ", zhHant: "正在執行 ", ja: "実行中: ", tr: "Çalıştırılıyor: ", vi: "Đang chạy ", ko: "실행 중: ", ptBR: "Executando ", ru: "Выполнение ", es: "Ejecutando ", de: "Führt aus: ", fr: "Exécution : ", id: "Menjalankan ", th: "กำลังรัน "},
-		{prefix: "List ", zhHans: "列出 ", zhHant: "列出 ", ja: "一覧: ", tr: "Listeleniyor: ", vi: "Liệt kê ", ko: "목록 조회: ", ptBR: "Listando ", ru: "Список ", es: "Listando ", de: "Auflisten: ", fr: "Listage : ", id: "Mendaftar ", th: "แสดงรายการ "},
-		{prefix: "Listing ", zhHans: "正在列出 ", zhHant: "正在列出 ", ja: "一覧表示中: ", tr: "Listeleniyor: ", vi: "Đang liệt kê ", ko: "목록 조회 중: ", ptBR: "Listando ", ru: "Список ", es: "Listando ", de: "Listet auf: ", fr: "Listage : ", id: "Memuat daftar ", th: "กำลังแสดงรายการ "},
+		{prefix: "Read ", zhHans: "读取 ", zhHant: "讀取 ", ja: "読み込み: ", tr: "Okunuyor: ", vi: "Đọc ", ko: "읽는 중: ", ptBR: "Lendo ", ru: "Чтение ", es: "Leyendo ", de: "Lesen: ", fr: "Lecture : ", id: "Membaca ", th: "กำลังอ่าน ", it: "Lettura: ", pl: "Odczyt: ", ar: "قراءة ", uk: "Читання ", he: "קריאת ", ms: "Membaca "},
+		{prefix: "Reading ", zhHans: "正在读取 ", zhHant: "正在讀取 ", ja: "読み込み中: ", tr: "Okunuyor: ", vi: "Đang đọc ", ko: "읽는 중: ", ptBR: "Lendo ", ru: "Чтение ", es: "Leyendo ", de: "Liest: ", fr: "Lecture : ", id: "Membaca ", th: "กำลังอ่าน ", it: "Lettura: ", pl: "Odczytywanie: ", ar: "جارٍ قراءة ", uk: "Читання ", he: "קורא את ", ms: "Sedang membaca "},
+		{prefix: "Edit ", zhHans: "编辑 ", zhHant: "編輯 ", ja: "編集: ", tr: "Düzenleniyor: ", vi: "Chỉnh sửa ", ko: "편집 중: ", ptBR: "Editando ", ru: "Редактирование ", es: "Editando ", de: "Bearbeiten: ", fr: "Modification : ", id: "Mengedit ", th: "กำลังแก้ไข ", it: "Modifica: ", pl: "Edycja: ", ar: "تعديل ", uk: "Редагування ", he: "עריכת ", ms: "Menyunting "},
+		{prefix: "Editing ", zhHans: "正在编辑 ", zhHant: "正在編輯 ", ja: "編集中: ", tr: "Düzenleniyor: ", vi: "Đang sửa ", ko: "편집 중: ", ptBR: "Editando ", ru: "Редактирование ", es: "Editando ", de: "Bearbeitet: ", fr: "Modification : ", id: "Mengedit ", th: "กำลังแก้ไข ", it: "Modifica: ", pl: "Edytowanie: ", ar: "جارٍ تعديل ", uk: "Редагування ", he: "עורך את ", ms: "Sedang menyunting "},
+		{prefix: "Write ", zhHans: "写入 ", zhHant: "寫入 ", ja: "書き込み: ", tr: "Yazılıyor: ", vi: "Ghi ", ko: "작성 중: ", ptBR: "Gravando ", ru: "Запись ", es: "Escribiendo ", de: "Schreiben: ", fr: "Écriture : ", id: "Menulis ", th: "กำลังเขียน ", it: "Scrittura: ", pl: "Zapis: ", ar: "كتابة ", uk: "Запис ", he: "כתיבת ", ms: "Menulis "},
+		{prefix: "Writing ", zhHans: "正在写入 ", zhHant: "正在寫入 ", ja: "書き込み中: ", tr: "Yazılıyor: ", vi: "Đang ghi ", ko: "작성 중: ", ptBR: "Escrevendo ", ru: "Запись ", es: "Escribiendo ", de: "Schreibt: ", fr: "Écriture : ", id: "Menulis ", th: "กำลังเขียน ", it: "Scrittura: ", pl: "Zapisywanie: ", ar: "جارٍ كتابة ", uk: "Запис ", he: "כותב את ", ms: "Sedang menulis "},
+		{prefix: "Search ", zhHans: "搜索 ", zhHant: "搜尋 ", ja: "検索: ", tr: "Aranıyor: ", vi: "Tìm kiếm ", ko: "검색 중: ", ptBR: "Pesquisando ", ru: "Поиск ", es: "Buscando ", de: "Suchen: ", fr: "Recherche : ", id: "Mencari ", th: "กำลังค้นหา ", it: "Ricerca: ", pl: "Szukanie: ", ar: "بحث ", uk: "Пошук ", he: "חיפוש ", ms: "Mencari "},
+		{prefix: "Searching ", zhHans: "正在搜索 ", zhHant: "正在搜尋 ", ja: "検索中: ", tr: "Aranıyor: ", vi: "Đang tìm ", ko: "검색 중: ", ptBR: "Pesquisando ", ru: "Поиск ", es: "Buscando ", de: "Sucht: ", fr: "Recherche : ", id: "Mencari ", th: "กำลังค้นหา ", it: "Ricerca: ", pl: "Wyszukiwanie: ", ar: "جارٍ البحث ", uk: "Пошук ", he: "מחפש ", ms: "Sedang mencari "},
+		{prefix: "Run ", zhHans: "运行 ", zhHant: "執行 ", ja: "実行: ", tr: "Çalıştırılıyor: ", vi: "Chạy ", ko: "실행 중: ", ptBR: "Executando ", ru: "Запуск ", es: "Ejecutando ", de: "Ausführen: ", fr: "Exécution : ", id: "Menjalankan ", th: "กำลังรัน ", it: "Esecuzione: ", pl: "Uruchomienie: ", ar: "تشغيل ", uk: "Запуск ", he: "הרצת ", ms: "Menjalankan "},
+		{prefix: "Running ", zhHans: "正在运行 ", zhHant: "正在執行 ", ja: "実行中: ", tr: "Çalıştırılıyor: ", vi: "Đang chạy ", ko: "실행 중: ", ptBR: "Executando ", ru: "Выполнение ", es: "Ejecutando ", de: "Führt aus: ", fr: "Exécution : ", id: "Menjalankan ", th: "กำลังรัน ", it: "Esecuzione: ", pl: "Wykonywanie: ", ar: "جارٍ تشغيل ", uk: "Виконання ", he: "מריץ ", ms: "Sedang menjalankan "},
+		{prefix: "List ", zhHans: "列出 ", zhHant: "列出 ", ja: "一覧: ", tr: "Listeleniyor: ", vi: "Liệt kê ", ko: "목록 조회: ", ptBR: "Listando ", ru: "Список ", es: "Listando ", de: "Auflisten: ", fr: "Listage : ", id: "Mendaftar ", th: "แสดงรายการ ", it: "Elenco: ", pl: "Lista: ", ar: "سرد ", uk: "Список ", he: "רשימת ", ms: "Menyenaraikan "},
+		{prefix: "Listing ", zhHans: "正在列出 ", zhHant: "正在列出 ", ja: "一覧表示中: ", tr: "Listeleniyor: ", vi: "Đang liệt kê ", ko: "목록 조회 중: ", ptBR: "Listando ", ru: "Список ", es: "Listando ", de: "Listet auf: ", fr: "Listage : ", id: "Memuat daftar ", th: "กำลังแสดงรายการ ", it: "Elenco: ", pl: "Wyświetlanie: ", ar: "جارٍ سرد ", uk: "Перегляд списку ", he: "מציג רשימת ", ms: "Sedang menyenaraikan "},
 	} {
 		if strings.HasPrefix(t, pm.prefix) {
 			rest := strings.TrimSpace(strings.TrimPrefix(t, pm.prefix))
@@ -310,6 +388,18 @@ func translateSwarmToolActivityFast(raw, targetLang string, preserveGenericWait 
 				return pm.id + rest, true
 			case "th":
 				return pm.th + rest, true
+			case "it":
+				return pm.it + rest, true
+			case "pl":
+				return pm.pl + rest, true
+			case "ar":
+				return pm.ar + rest, true
+			case "uk":
+				return pm.uk + rest, true
+			case "he", "iw":
+				return pm.he + rest, true
+			case "ms":
+				return pm.ms + rest, true
 			}
 			return "", false
 		}
@@ -379,12 +469,18 @@ func swarmTextNeedsTranslation(raw, targetLang string) bool {
 		}
 		return c.latin >= 3 || c.han >= 2
 	case "ru", "uk", "bg", "sr":
-		if c.cyrillic >= 2 {
+		if c.kana >= 1 || c.hangul >= 2 || c.arabic >= 3 || c.thai >= 3 || c.hebrew >= 3 {
+			return true
+		}
+		if c.cyrillic >= 2 && (c.cyrillic*3 >= (c.cyrillic+c.latin) || !hasCommonEnglishGlueWord(proseOnly)) {
 			return false
 		}
-		return c.latin >= 3 || c.han >= 2 || c.kana >= 1 || c.hangul >= 2
+		return c.latin >= 3 || c.han >= 2
 	case "ar", "fa":
-		if c.arabic >= 2 {
+		if c.kana >= 1 || c.hangul >= 2 || c.cyrillic >= 3 || c.thai >= 3 || c.hebrew >= 3 {
+			return true
+		}
+		if c.arabic >= 2 && (c.arabic*3 >= (c.arabic+c.latin) || !hasCommonEnglishGlueWord(proseOnly)) {
 			return false
 		}
 		return c.latin >= 3 || c.han >= 2
@@ -397,12 +493,15 @@ func swarmTextNeedsTranslation(raw, targetLang string) bool {
 		}
 		return c.latin >= 3 || c.han >= 2
 	case "he", "iw":
-		if c.hebrew >= 2 {
+		if c.kana >= 1 || c.hangul >= 2 || c.cyrillic >= 3 || c.arabic >= 3 || c.thai >= 3 {
+			return true
+		}
+		if c.hebrew >= 2 && (c.hebrew*3 >= (c.hebrew+c.latin) || !hasCommonEnglishGlueWord(proseOnly)) {
 			return false
 		}
 		return c.latin >= 3 || c.han >= 2
 	default:
-		return c.latin >= 3 || c.han >= 2 || c.kana >= 1 || c.hangul >= 2 || c.cyrillic >= 2 || c.thai >= 2
+		return c.latin >= 3 || c.han >= 2 || c.kana >= 1 || c.hangul >= 2 || c.cyrillic >= 2 || c.arabic >= 2 || c.thai >= 2 || c.hebrew >= 2
 	}
 }
 
@@ -453,7 +552,7 @@ func (p *Proxy) swarmTranslateETagSuffix(coordID, fallbackLang string) string {
 		return "-st0"
 	}
 	prefs := p.AIAssistPrefs()
-	if !prefs.SwarmTranslateEnabled || !p.IsAIAssistAvailable() {
+	if !prefs.SwarmTranslateEnabled || !p.IsTranslationAvailable() {
 		return "-st0"
 	}
 	targetLang, _, ok := resolveLiveTranslateTargetLang(prefs, fallbackLang)
@@ -500,6 +599,7 @@ func (p *Proxy) scheduleSwarmTranslationBatch(coordID, cascadeID, module string,
 	}
 	waitChs = append(waitChs, batchDone)
 
+	snap := p.translationSnapshot()
 	safeGo("swarm.translateBatch", func() {
 		defer func() {
 			lt.mu.Lock()
@@ -548,8 +648,11 @@ func (p *Proxy) scheduleSwarmTranslationBatch(coordID, cascadeID, module string,
 
 		if p.prefersDirectMTTranslation(targetLang) {
 			for i, item := range toTranslate {
+				if !snap.current(p) {
+					return
+				}
 				ctx, cancel := context.WithTimeout(context.Background(), liveTextSingleTimeout)
-				rawResp, mdlSpec, err := p.CallLSModelResponse(ctx, redactSensitiveForAI(item), nil)
+				rawResp, mdlSpec, err := p.CallTranslationModelResponse(ctx, redactSensitiveForAI(item), nil)
 				cancel()
 				llmCalls++
 				totalUsage.Add(mdlSpec.Usage)
@@ -573,6 +676,9 @@ func (p *Proxy) scheduleSwarmTranslationBatch(coordID, cascadeID, module string,
 			}
 		} else {
 			for start := 0; start < len(toTranslate); start += swarmTranslateChunkSize {
+				if !snap.current(p) {
+					return
+				}
 				end := start + swarmTranslateChunkSize
 				if end > len(toTranslate) {
 					end = len(toTranslate)
@@ -583,8 +689,23 @@ func (p *Proxy) scheduleSwarmTranslationBatch(coordID, cascadeID, module string,
 					chunkIdx[j] = start + j
 				}
 				ctx, cancel := context.WithTimeout(context.Background(), swarmTranslateBatchTimeout)
+				if snap.IsMachine() {
+					rows, err := p.translateMachine(ctx, snap, targetLang, chunkItems)
+					cancel()
+					for idx, row := range rows {
+						row = finalizeMachineOutput(row, swarmTextMaxOutputRunes, !strings.Contains(chunkItems[idx], "\n"))
+						if isTranslationAcceptable(chunkItems[idx], row, targetLang) {
+							accepted[start+idx] = row
+						}
+					}
+					if err != nil {
+						lastCallErr = err
+						break
+					}
+					continue
+				}
 				prompt := buildSwarmBatchTranslatePrompt(chunkItems, targetLang, targetLangName)
-				rawResp, mdlSpec, err := p.CallLSModelResponse(ctx, prompt, nil)
+				rawResp, mdlSpec, err := p.CallTranslationModelResponse(ctx, prompt, nil)
 				cancel()
 				llmCalls++
 				totalUsage.Add(mdlSpec.Usage)
@@ -612,14 +733,14 @@ func (p *Proxy) scheduleSwarmTranslationBatch(coordID, cascadeID, module string,
 				missingIdx = append(missingIdx, i)
 			}
 		}
-		if !rateLimited && len(missingIdx) > 0 && len(missingIdx) <= swarmTranslateChunkSize {
+		if !snap.IsMachine() && snap.current(p) && !rateLimited && len(missingIdx) > 0 && len(missingIdx) <= swarmTranslateChunkSize {
 			fbCtx, fbCancel := context.WithTimeout(context.Background(), swarmTranslateBatchTimeout)
-			if fbModel := p.ResolveAIAssistFallbackModel(fbCtx, usedModel.Enum); fbModel != nil {
+			if fbModel := p.ResolveTranslationFallbackModel(fbCtx, usedModel.Enum); fbModel != nil {
 				subItems := make([]string, len(missingIdx))
 				for j, idx := range missingIdx {
 					subItems[j] = toTranslate[idx]
 				}
-				fbResp, fbUsed, fbErr := p.CallLSModelResponse(fbCtx, buildSwarmBatchTranslatePrompt(subItems, targetLang, targetLangName), fbModel)
+				fbResp, fbUsed, fbErr := p.CallTranslationModelResponse(fbCtx, buildSwarmBatchTranslatePrompt(subItems, targetLang, targetLangName), fbModel)
 				llmCalls++
 				totalUsage.Add(fbUsed.Usage)
 				if fbErr == nil {
@@ -641,6 +762,10 @@ func (p *Proxy) scheduleSwarmTranslationBatch(coordID, cascadeID, module string,
 		translatedCount := 0
 		var samples []TranslationLogSample
 		lt.mu.Lock()
+		if !snap.current(p) {
+			lt.mu.Unlock()
+			return
+		}
 		backoffDur := liveTextFailBackoff
 		if rateLimited {
 			backoffDur = time.Minute
@@ -671,7 +796,7 @@ func (p *Proxy) scheduleSwarmTranslationBatch(coordID, cascadeID, module string,
 		}
 		lt.mu.Unlock()
 
-		engMode, prov, mdl := p.activeAIAssistEngineLogMeta(usedModel)
+		engMode, prov, mdl := snap.logMeta(usedModel)
 		st := "ok"
 		errStr := ""
 		if translatedCount == 0 {
@@ -742,7 +867,7 @@ func (p *Proxy) ApplySwarmSnapshotTranslation(ctx context.Context, snap *SwarmSn
 		return false
 	}
 	prefs := p.AIAssistPrefs()
-	if !prefs.SwarmTranslateEnabled || !p.IsAIAssistAvailable() {
+	if !prefs.SwarmTranslateEnabled || !p.IsTranslationAvailable() {
 		return false
 	}
 	targetLang, targetLangName, ok := resolveLiveTranslateTargetLang(prefs, fallbackLang)
@@ -918,7 +1043,7 @@ func (p *Proxy) ApplySwarmBriefTranslation(cascadeID string, brief *SwarmBrief, 
 		return brief
 	}
 	prefs := p.AIAssistPrefs()
-	if !prefs.SwarmTranslateEnabled || !p.IsAIAssistAvailable() {
+	if !prefs.SwarmTranslateEnabled || !p.IsTranslationAvailable() {
 		return brief
 	}
 	targetLang, targetLangName, ok := resolveLiveTranslateTargetLang(prefs, fallbackLang)

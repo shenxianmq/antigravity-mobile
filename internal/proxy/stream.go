@@ -4,6 +4,7 @@ import (
 	"compress/flate"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -61,6 +62,7 @@ type StreamUpdatePayload struct {
 	QueuedMessages          []QueuedMessageItem    `json:"queuedMessages"`
 	QueueMode               string                 `json:"queueMode,omitempty"`
 	ManagedQueueEnabled     bool                   `json:"managedQueueEnabled"`
+	DeliveryStrategy        string                 `json:"deliveryStrategy,omitempty"`
 	RunningTasks            []RunningTaskItem      `json:"runningTasks,omitempty"`
 	Subagents               []SubagentItem         `json:"subagents,omitempty"`
 	HasRunningSubagents     bool                   `json:"hasRunningSubagents,omitempty"`
@@ -116,7 +118,7 @@ func (p *StreamUpdatePayload) FingerprintWithStepLightHashes(stepLightHashes []u
 	if p.PendingInteraction != nil {
 		piKey = fmt.Sprintf("%s:%d:%s", p.PendingInteraction.Type, p.PendingInteraction.StepIndex, p.PendingInteraction.DefaultOptionID)
 	}
-	queuedKey := fmt.Sprintf("%t:%s:%d", p.ManagedQueueEnabled, p.QueueMode, len(p.QueuedMessages))
+	queuedKey := fmt.Sprintf("%s:%t:%s:%d", p.DeliveryStrategy, p.ManagedQueueEnabled, p.QueueMode, len(p.QueuedMessages))
 	if len(p.QueuedMessages) > 0 {
 		var qb strings.Builder
 		qb.WriteString(queuedKey)
@@ -154,7 +156,7 @@ func (p *StreamUpdatePayload) FingerprintWithStepLightHashes(stepLightHashes []u
 		tasksKey = sb.String()
 	}
 	if p.BranchOrigin != nil {
-		tasksKey += fmt.Sprintf("|bo:%s:%d:%t", p.BranchOrigin.ParentCascadeID, p.BranchOrigin.ForkStepIndex, p.BranchOrigin.IsSideQuestion)
+		tasksKey += fmt.Sprintf("|bo:%s:%s:%d:%t", p.BranchOrigin.ParentCascadeID, p.BranchOrigin.ParentTitle, p.BranchOrigin.ForkStepIndex, p.BranchOrigin.IsSideQuestion)
 	}
 	msgsKey := fmt.Sprintf("%d:%d:%t", p.TotalMessages, len(p.TurnOutline), p.IsScheduledTask)
 	if len(p.Messages) > 0 {
@@ -178,6 +180,10 @@ func (p *StreamUpdatePayload) FingerprintWithStepLightHashes(stepLightHashes []u
 			if p.Messages[i].Subagent != nil {
 				mh.str(p.Messages[i].ID)
 				hashSubagentItem(&mh, p.Messages[i].Subagent)
+			}
+			if p.Messages[i].VoiceChat != nil {
+				mh.str(p.Messages[i].ID)
+				hashVoiceChatItem(&mh, p.Messages[i].VoiceChat)
 			}
 		}
 		for i := range p.TurnOutline {
@@ -581,7 +587,7 @@ func (p *Proxy) HandleCascadeStream(w http.ResponseWriter, r *http.Request) {
 	}
 	streamTitle := p.lookupCascadeTitle(cascadeID, curPort, curToken)
 	if streamTitle == "" {
-		streamTitle = i18n.T14For(streamUILang, "当前会话", "目前對話", "Current Session", "現在のセッション", "Mevcut Oturum", "Phiên hiện tại", "현재 세션", "Sessão atual", "Текущая сессия", "Sesión actual", "Aktuelle Sitzung", "Session actuelle", "Sesi saat ini", "เซสชันปัจจุบัน")
+		streamTitle = i18n.T20For(streamUILang, "当前会话", "目前對話", "Current Session", "現在のセッション", "Mevcut Oturum", "Phiên hiện tại", "현재 세션", "Sessão atual", "Текущая сессия", "Sesión actual", "Aktuelle Sitzung", "Session actuelle", "Sesi saat ini", "เซสชันปัจจุบัน", "Sessione corrente", "Bieżąca sesja", "الجلسة الحالية", "Поточна сесія", "הפעלה נוכחית", "Sesi semasa")
 	}
 
 	closeCh := make(chan struct{})
@@ -797,6 +803,7 @@ func (p *Proxy) HandleCascadeStream(w http.ResponseWriter, r *http.Request) {
 			QueuedMessages:          details.QueuedMessages,
 			QueueMode:               snap.queueMode,
 			ManagedQueueEnabled:     snap.managedQueueEnabled,
+			DeliveryStrategy:        snap.deliveryStrategy,
 			RunningTasks:            details.RunningTasks,
 			Subagents:               details.Subagents,
 			HasRunningSubagents:     details.HasRunningSubagents,
@@ -1019,11 +1026,19 @@ func (p *Proxy) HandleCascadeSteps(w http.ResponseWriter, r *http.Request) {
 
 	rawResp, err := p.fetchUpstreamTrajectory(cascadeID, port, token)
 	if err != nil {
+		statusCode := http.StatusBadGateway
+		if errors.Is(err, ErrUpstreamCascadeNotFound) {
+			statusCode = http.StatusNotFound
+		}
 		errBytes, _ := json.Marshal(map[string]string{"error": err.Error()})
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		annotateUpstreamErrorHeader(w.Header(), http.StatusBadGateway, errBytes)
+		if statusCode == http.StatusNotFound {
+			w.Header().Set(HeaderMgyError, ErrCodeUpstreamNotFound)
+		} else {
+			annotateUpstreamErrorHeader(w.Header(), statusCode, errBytes)
+		}
 		w.Header().Set("Content-Length", strconv.Itoa(len(errBytes)))
-		w.WriteHeader(http.StatusBadGateway)
+		w.WriteHeader(statusCode)
 		_, _ = w.Write(errBytes)
 		return
 	}

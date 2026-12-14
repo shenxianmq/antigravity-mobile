@@ -838,7 +838,7 @@ public struct McpSkillsSheet: View {
                                 
                                 Spacer()
                                 
-                                Image(systemName: "chevron.right")
+                                Image(systemName: "chevron.right").flipsForRightToLeftLayoutDirection(true)
                                     .font(.system(size: 12, weight: .semibold))
                                     .foregroundColor(Color(.tertiaryLabel))
                             }
@@ -1096,7 +1096,7 @@ public struct McpSkillsSheet: View {
                             Spacer(minLength: 8)
 
                             if !plugin.installed {
-                                Button(action: { installPlugin(plugin.id) }) {
+                                Button(action: { installPlugin(plugin.id, autoResume: true) }) {
                                     if installingPluginIds.contains(plugin.id) {
                                         ProgressView().scaleEffect(0.7)
                                     } else {
@@ -1228,7 +1228,7 @@ public struct McpSkillsSheet: View {
                                     .foregroundColor(.green)
                             } else {
                                 Button {
-                                    installPlugin(item.id)
+                                    installPlugin(item.id, autoResume: false)
                                 } label: {
                                     if installingPluginIds.contains(item.id) {
                                         ProgressView().scaleEffect(0.7)
@@ -1305,6 +1305,9 @@ public struct McpSkillsSheet: View {
             do {
                 try await APIClient.shared.deletePlugin(pluginId: plugin.id, baseURL: url)
                 plugins.removeAll { $0.id == plugin.id }
+                if hasLoadedMarketplace || !marketplaceItems.isEmpty {
+                    await loadMarketplace(query: searchText)
+                }
                 showNoticeToast(String(localized: "已卸载插件 \(plugin.name)"))
             } catch {
                 actionErrorMessage = error.localizedDescription
@@ -1411,18 +1414,37 @@ public struct McpSkillsSheet: View {
         }
     }
 
-    private func installPlugin(_ id: String) {
-        guard let url = settings.serverURL else { return }
+    private func installPlugin(_ id: String, autoResume: Bool = false) {
+        guard let url = settings.gatewayURL ?? settings.serverURL else { return }
         installingPluginIds.insert(id)
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-        Task {
-            _ = try? await APIClient.shared.installPlugin(id: id, conversationId: currentConversationId, autoResume: true, baseURL: url)
-            if let refreshed = try? await APIClient.shared.fetchPlugins(baseURL: url) {
-                self.plugins = refreshed.plugins
-                self.pluginProviders = refreshed.providers
-                self.pluginPermissionGrants = refreshed.permissionGrants
+        Task { @MainActor in
+            defer { installingPluginIds.remove(id) }
+            do {
+                let resp = try await APIClient.shared.installPlugin(
+                    id: id,
+                    conversationId: autoResume ? currentConversationId : nil,
+                    autoResume: autoResume,
+                    baseURL: url
+                )
+                guard resp.isSuccess else {
+                    let msg = resp.message?.trimmingCharacters(in: .whitespacesAndNewlines)
+                    actionErrorMessage = (msg?.isEmpty == false) ? msg : String(localized: "安装插件失败")
+                    return
+                }
+                UINotificationFeedbackGenerator().notificationOccurred(.success)
+                if let refreshed = try? await APIClient.shared.fetchPlugins(baseURL: url) {
+                    self.plugins = refreshed.plugins
+                    self.pluginProviders = refreshed.providers
+                    self.pluginPermissionGrants = refreshed.permissionGrants
+                }
+                if hasLoadedMarketplace || !marketplaceItems.isEmpty {
+                    await loadMarketplace(query: searchText)
+                }
+                showNoticeToast(String(localized: "插件安装成功。"))
+            } catch {
+                actionErrorMessage = error.localizedDescription
             }
-            installingPluginIds.remove(id)
         }
     }
 
@@ -1700,7 +1722,7 @@ public struct McpSkillsSheet: View {
                     .frame(width: 44)
                 }
 
-                Image(systemName: "chevron.right")
+                Image(systemName: "chevron.right").flipsForRightToLeftLayoutDirection(true)
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundColor(.secondary.opacity(0.65))
             }
@@ -1885,7 +1907,7 @@ public struct McpSkillsSheet: View {
             }
 
             if !otherTasks.isEmpty {
-                Section(header: Text(currentConversationId != nil ? String(localized: "其他会话任务 (\(otherTasks.count))") : String(localized: "正在运行的后台任务 (\(otherTasks.count))"))) {
+                Section(header: Text(currentConversationId != nil ? String(localized: "其他会话任务 (\(otherTasks.count))", locale: AppUILanguage.westernDigitLocale) : String(localized: "正在运行的后台任务 (\(otherTasks.count))", locale: AppUILanguage.westernDigitLocale))) {
                     ForEach(otherTasks) { task in
                         backgroundTaskRow(task, isCurrentSession: false)
                     }
@@ -1988,7 +2010,7 @@ public struct McpSkillsSheet: View {
                             Text("跳转会话")
                                 .font(.system(size: 11, weight: .medium))
                                 .lineLimit(1)
-                            Image(systemName: "chevron.right")
+                            Image(systemName: "chevron.right").flipsForRightToLeftLayoutDirection(true)
                                 .font(.system(size: 9.5, weight: .bold))
                         }
                         .fixedSize(horizontal: true, vertical: false)
@@ -2285,7 +2307,13 @@ public struct McpSkillsSheet: View {
         _ de: String,
         _ fr: String,
         _ id: String,
-        _ th: String
+        _ th: String,
+        _ it: String,
+        _ pl: String,
+        _ ar: String,
+        _ uk: String,
+        _ he: String,
+        _ ms: String
     ) -> String {
         switch AppUILanguage.current {
         case .zhHans: return zh
@@ -2301,6 +2329,12 @@ public struct McpSkillsSheet: View {
         case .fr: return fr
         case .id: return id
         case .th: return th
+        case .it: return it
+        case .pl: return pl
+        case .ar: return ar
+        case .uk: return uk
+        case .he: return he
+        case .ms: return ms
         case .en: return en
         }
     }
@@ -2327,7 +2361,13 @@ public struct McpSkillsSheet: View {
                             "GitHub-Repos, Issues und Pull Requests durchsuchen",
                             "Rechercher dépôts, issues et pull requests sur GitHub",
                             "Cari repositori, issue, dan pull request di GitHub",
-                            "ค้นหารีโพซิทอรี Issue และ Pull Request บน GitHub"
+                            "ค้นหารีโพซิทอรี Issue และ Pull Request บน GitHub",
+                            "Cerca repository, issue e pull request su GitHub",
+                            "Przeszukuj repozytoria, zgłoszenia i pull requesty na GitHubie",
+                            "البحث في مستودعات GitHub والمشكلات وطلبات السحب",
+                            "Пошук репозиторіїв, проблем і pull request на GitHub",
+                            "חיפוש מאגרים, תקלות ובקשות משיכה ב-GitHub",
+                            "Cari repositori, isu dan permintaan tarik di GitHub"
                         ),
                         serverName: "github",
                         jsonSchemaString: "{\"properties\":{\"query\":{\"type\":\"string\",\"description\":\"Search query\"}},\"required\":[\"query\"]}"
@@ -2348,7 +2388,13 @@ public struct McpSkillsSheet: View {
                             "Dateiinhalte nach Branch und Pfad aus einem Repository lesen",
                             "Lire le contenu d'un fichier par branche et chemin dans un dépôt",
                             "Baca isi file sumber berdasarkan branch dan path di repositori",
-                            "อ่านเนื้อหาไฟล์ซอร์สโค้ดตาม branch และ path ในรีโพซิทอรี"
+                            "อ่านเนื้อหาไฟล์ซอร์สโค้ดตาม branch และ path ในรีโพซิทอรี",
+                            "Leggi il contenuto di un file per Branch e percorso nel repository",
+                            "Odczytaj zawartość pliku według Branch i ścieżki w repozytorium",
+                            "قراءة محتوى ملف حسب Branch والمسار في المستودع",
+                            "Читання вмісту файлу за гілкою та шляхом у репозиторії",
+                            "קריאת תוכן קובץ לפי Branch ונתיב במאגר",
+                            "Baca kandungan fail mengikut cabang dan laluan dalam repositori"
                         ),
                         serverName: "github",
                         jsonSchemaString: "{\"properties\":{\"owner\":{\"type\":\"string\"},\"repo\":{\"type\":\"string\"},\"path\":{\"type\":\"string\"}},\"required\":[\"owner\",\"repo\",\"path\"]}"
@@ -2369,7 +2415,13 @@ public struct McpSkillsSheet: View {
                     "GitHub-Suche und Pull-Request-Werkzeuge",
                     "Outils de recherche GitHub et d'intégration des PR",
                     "Perangkat pencarian repositori dan integrasi PR GitHub",
-                    "ชุดเครื่องมือค้นหารีโพและทำงานร่วมกับ PR บน GitHub"
+                    "ชุดเครื่องมือค้นหารีโพและทำงานร่วมกับ PR บน GitHub",
+                    "Strumenti di ricerca repository e integrazione PR su GitHub",
+                    "Narzędzia wyszukiwania repozytoriów i integracji PR na GitHubie",
+                    "أدوات البحث في مستودعات GitHub وتكامل PR",
+                    "Інструменти пошуку репозиторіїв та інтеграції PR на GitHub",
+                    "כלי חיפוש מאגרים ושילוב PR ב-GitHub",
+                    "Alat carian repositori dan integrasi PR GitHub"
                 )
             ),
             McpServerState(
@@ -2392,7 +2444,13 @@ public struct McpSkillsSheet: View {
                             "Aktuelle Wetterdaten für eine Stadt abrufen",
                             "Obtenir la météo en temps réel pour une ville donnée",
                             "Ambil informasi cuaca terkini untuk kota tertentu",
-                            "ดึงข้อมูลสภาพอากาศแบบเรียลไทม์ของเมืองที่ระบุ"
+                            "ดึงข้อมูลสภาพอากาศแบบเรียลไทม์ของเมืองที่ระบุ",
+                            "Ottieni le condizioni meteo attuali per una città",
+                            "Pobierz aktualną pogodę dla wybranego miasta",
+                            "جلب حالة الطقس الحالية لمدينة محددة",
+                            "Отримати поточну погоду для вибраного міста",
+                            "קבלת מזג האוויר הנוכחי עבור עיר נבחרת",
+                            "Dapatkan cuaca semasa bagi bandar tertentu"
                         ),
                         serverName: "weather",
                         jsonSchemaString: "{\"properties\":{\"city\":{\"type\":\"string\",\"description\":\"City name\"}},\"required\":[\"city\"]}"
@@ -2413,7 +2471,13 @@ public struct McpSkillsSheet: View {
                     "Globaler Echtzeit-Wetter- und Vorhersagedienst",
                     "Service mondial de météo en direct et prévisions",
                     "Layanan cuaca real-time dan prakiraan global",
-                    "บริการตรวจสอบสภาพอากาศเรียลไทม์และพยากรณ์ทั่วโลก"
+                    "บริการตรวจสอบสภาพอากาศเรียลไทม์และพยากรณ์ทั่วโลก",
+                    "Servizio globale meteo in tempo reale e previsioni",
+                    "Globalna usługa aktualnej pogody i prognoz",
+                    "خدمة عالمية للطقس الفوري والتوقعات",
+                    "Глобальний сервіс поточної погоди та прогнозів",
+                    "שירות עולמי למזג אוויר ותחזיות בזמן אמת",
+                    "Perkhidmatan cuaca masa nyata dan ramalan global"
                 )
             ),
             McpServerState(
@@ -2436,7 +2500,13 @@ public struct McpSkillsSheet: View {
                             "Schreibgeschützte EXPLAIN-ANALYZE-Abfrageanalyse ausführen",
                             "Exécuter un diagnostic EXPLAIN ANALYZE en lecture seule",
                             "Jalankan diagnostik rencana kueri EXPLAIN ANALYZE baca-saja",
-                            "รันการวิเคราะห์แผนคิวรี EXPLAIN ANALYZE แบบอ่านอย่างเดียว"
+                            "รันการวิเคราะห์แผนคิวรี EXPLAIN ANALYZE แบบอ่านอย่างเดียว",
+                            "Esegui diagnostica piano di query EXPLAIN ANALYZE in sola lettura",
+                            "Uruchom diagnostykę planu zapytania EXPLAIN ANALYZE tylko do odczytu",
+                            "تشغيل تشخيص خطة الاستعلام EXPLAIN ANALYZE للقراءة فقط",
+                            "Запустити діагностику плану запиту EXPLAIN ANALYZE лише для читання",
+                            "הרצת אבחון תוכנית שאילתה EXPLAIN ANALYZE לקריאה בלבד",
+                            "Jalankan diagnostik pelan pertanyaan EXPLAIN ANALYZE baca sahaja"
                         ),
                         serverName: "postgres",
                         jsonSchemaString: "{\"properties\":{\"sql\":{\"type\":\"string\"}},\"required\":[\"sql\"]}"
@@ -2457,7 +2527,13 @@ public struct McpSkillsSheet: View {
                     "Schreibgeschützter PostgreSQL-Schema- und Abfrageplan-Inspektor",
                     "Inspecteur en lecture seule de schémas et plans PostgreSQL",
                     "Inspektor skema dan rencana kueri PostgreSQL baca-saja",
-                    "ตัวตรวจสอบสคีมาและแผนคิวรี PostgreSQL แบบอ่านอย่างเดียว"
+                    "ตัวตรวจสอบสคีมาและแผนคิวรี PostgreSQL แบบอ่านอย่างเดียว",
+                    "Ispettore in sola lettura di schemi e piani di query PostgreSQL",
+                    "Inspektor schematów i planów zapytań PostgreSQL tylko do odczytu",
+                    "فاحص مخططات وخطط استعلام PostgreSQL للقراءة فقط",
+                    "Інспектор схем і планів запитів PostgreSQL лише для читання",
+                    "בודק סכימות ותוכניות שאילתה של PostgreSQL לקריאה בלבד",
+                    "Pemeriksa skema dan pelan pertanyaan PostgreSQL baca sahaja"
                 )
             )
         ]
@@ -2478,7 +2554,13 @@ public struct McpSkillsSheet: View {
                     "Automatisierte Datenvisualisierung und Diagrammerstellung",
                     "Visualisation automatique de données et création de graphiques",
                     "Visualisasi data otomatis dan pembuatan grafik",
-                    "สร้างกราฟและแสดงผลข้อมูลหลายมิติอัตโนมัติ"
+                    "สร้างกราฟและแสดงผลข้อมูลหลายมิติอัตโนมัติ",
+                    "Visualizzazione automatica dei dati e creazione di grafici",
+                    "Automatyczna wizualizacja danych i generowanie wykresów",
+                    "تصور تلقائي للبيانات وإنشاء الرسوم البيانية",
+                    "Автоматична візуалізація даних і побудова графіків",
+                    "הדמיית נתונים אוטומטית ויצירת תרשימים",
+                    "Visualisasi data automatik dan penjanaan carta"
                 ),
                 path: "builtin/skills/chart-generator/SKILL.md",
                 content: Self.demoT(
@@ -2495,7 +2577,13 @@ public struct McpSkillsSheet: View {
                     "# Chart Generator\nErzeugt interaktive Diagramme direkt aus strukturierten Daten.",
                     "# Chart Generator\nGénère des graphiques interactifs directement depuis des données structurées.",
                     "# Chart Generator\nMerender grafik interaktif langsung dari kumpulan data terstruktur.",
-                    "# Chart Generator\nสร้างกราฟแบบโต้ตอบโดยตรงจากชุดข้อมูลที่มีโครงสร้าง"
+                    "# Chart Generator\nสร้างกราฟแบบโต้ตอบโดยตรงจากชุดข้อมูลที่มีโครงสร้าง",
+                    "# Chart Generator\nGenera grafici interattivi direttamente da dataset strutturati.",
+                    "# Chart Generator\nRenderuje interaktywne wykresy bezpośrednio ze zbiorów danych strukturalnych.",
+                    "# Chart Generator\nعرض رسوم بيانية تفاعلية مباشرة من مجموعات البيانات المهيكلة.",
+                    "# Chart Generator\nБудує інтерактивні графіки безпосередньо зі структурованих наборів даних.",
+                    "# Chart Generator\nמציג תרשימים אינטראקטיביים ישירות מתוך מערכי נתונים מובנים.",
+                    "# Chart Generator\nMemaparkan carta interaktif terus daripada set data berstruktur."
                 )
             ),
             SkillInfo(
@@ -2514,7 +2602,13 @@ public struct McpSkillsSheet: View {
                     "SQL-Abfrageoptimierung und Ausführungsplan-Diagnose",
                     "Optimisation de requêtes SQL et diagnostic des plans d'exécution",
                     "Optimasi kueri SQL dan diagnostik rencana eksekusi",
-                    "ปรับแต่งคิวรี SQL และวินิจฉัยแผนการทำงาน"
+                    "ปรับแต่งคิวรี SQL และวินิจฉัยแผนการทำงาน",
+                    "Ottimizzazione query SQL e diagnostica dei piani di esecuzione",
+                    "Optymalizacja zapytań SQL i diagnostyka planów wykonania",
+                    "تحسين استعلامات SQL وتشخيص خطط التنفيذ",
+                    "Оптимізація запитів SQL і діагностика планів виконання",
+                    "כוונון שאילתות SQL ואבחון תוכניות ביצוע",
+                    "Penalaan pertanyaan SQL dan diagnostik pelan pelaksanaan"
                 ),
                 path: "builtin/skills/sql-inspector/SKILL.md",
                 content: Self.demoT(
@@ -2531,7 +2625,13 @@ public struct McpSkillsSheet: View {
                     "# SQL Inspector\nAnalysiert langsame SQL-Abfragen und empfiehlt sichere Indizes.",
                     "# SQL Inspector\nAnalyse les requêtes SQL lentes et recommande des index sûrs.",
                     "# SQL Inspector\nMenganalisis kueri SQL lambat dan menyarankan strategi indeks yang aman.",
-                    "# SQL Inspector\nวิเคราะห์คิวรี SQL ที่ช้าและแนะนำแนวทางสร้างดัชนีอย่างปลอดภัย"
+                    "# SQL Inspector\nวิเคราะห์คิวรี SQL ที่ช้าและแนะนำแนวทางสร้างดัชนีอย่างปลอดภัย",
+                    "# SQL Inspector\nAnalizza le query SQL lente e consiglia strategie di indicizzazione sicure.",
+                    "# SQL Inspector\nAnalizuje wolne zapytania SQL i rekomenduje bezpieczne strategie indeksowania.",
+                    "# SQL Inspector\nتحليل استعلامات SQL البطيئة واقتراح استراتيجيات فهرسة آمنة.",
+                    "# SQL Inspector\nАналізує повільні SQL-запити та пропонує безпечні стратегії індексування.",
+                    "# SQL Inspector\nמנתח שאילתות SQL איטיות ומציע אסטרטגיות אינדוקס בטוחות.",
+                    "# SQL Inspector\nMenganalisis pertanyaan SQL perlahan dan mencadangkan strategi pengindeksan selamat."
                 )
             ),
             SkillInfo(
@@ -2550,7 +2650,13 @@ public struct McpSkillsSheet: View {
                     "Statisches Audit für Swift-6-Nebenläufigkeit und Actor-Isolation",
                     "Audit statique de la concurrence Swift 6 et de l'isolation des acteurs",
                     "Audit statis konkurensi Swift 6 dan isolasi Actor",
-                    "ตรวจสอบความพร้อมกันของ Swift 6 และการแยก Actor แบบคงที่"
+                    "ตรวจสอบความพร้อมกันของ Swift 6 และการแยก Actor แบบคงที่",
+                    "Audit statico della concorrenza Swift 6 e isolamento degli Actor",
+                    "Statyczny audyt współbieżności Swift 6 i izolacji aktorów",
+                    "تدقيق ساكن لتزامن Swift 6 وعزل Actor",
+                    "Статичний аудит конкурентності Swift 6 та ізоляції Actor",
+                    "ביקורת סטטית של מקביליות Swift 6 ובידוד Actor",
+                    "Audit statik keserentakan Swift 6 dan pengasingan Actor"
                 ),
                 path: "config/skills/swift-concurrency-audit/SKILL.md",
                 content: Self.demoT(
@@ -2567,7 +2673,13 @@ public struct McpSkillsSheet: View {
                     "# Swift Concurrency Audit\nPrüft @MainActor-Isolation, Sendable-Konformität und Task-Abbruch.",
                     "# Swift Concurrency Audit\nVérifie l'isolation @MainActor, la conformité Sendable et l'annulation des tâches.",
                     "# Swift Concurrency Audit\nMemverifikasi isolasi @MainActor, kepatuhan Sendable, dan pembatalan tugas.",
-                    "# Swift Concurrency Audit\nตรวจสอบการแยก @MainActor ความสอดคล้องของ Sendable และการส่งต่อการยกเลิกงาน"
+                    "# Swift Concurrency Audit\nตรวจสอบการแยก @MainActor ความสอดคล้องของ Sendable และการส่งต่อการยกเลิกงาน",
+                    "# Swift Concurrency Audit\nVerifica isolamento @MainActor, conformità Sendable e cancellazione dei task.",
+                    "# Swift Concurrency Audit\nWeryfikuje izolację @MainActor, zgodność z Sendable i propagację anulowania zadań.",
+                    "# Swift Concurrency Audit\nالتحقق من عزل @MainActor وتوافق Sendable وانتشار إلغاء المهام.",
+                    "# Swift Concurrency Audit\nПеревіряє ізоляцію @MainActor, сумісність із Sendable і поширення скасування завдань.",
+                    "# Swift Concurrency Audit\nמאמת בידוד @MainActor, תאימות Sendable והתפשטות ביטול משימות.",
+                    "# Swift Concurrency Audit\nMengesahkan pengasingan @MainActor, pematuhan Sendable dan penyebaran pembatalan tugas."
                 )
             )
         ]
@@ -2596,7 +2708,7 @@ public struct McpSkillsSheet: View {
         guard let url = settings.gatewayURL else { return }
         Task {
             do {
-                let updated = try await APIClient.shared.deleteMemory(path: item.path, baseURL: url)
+                let updated = try await APIClient.shared.deleteMemory(path: item.path, item: item, baseURL: url)
                 memories = updated
             } catch {
                 actionErrorMessage = error.localizedDescription
@@ -2618,6 +2730,7 @@ public struct McpSkillsSheet: View {
                     title: title,
                     content: content,
                     path: editingMemory?.path,
+                    existingItem: editingMemory,
                     baseURL: url
                 )
                 memories = updated

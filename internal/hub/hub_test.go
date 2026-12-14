@@ -968,6 +968,76 @@ func writeMaybeGzip(w http.ResponseWriter, r *http.Request, v any) {
 	_, _ = w.Write(data)
 }
 
+func TestHubMachineCapabilities(t *testing.T) {
+	testutil.TempHome(t)
+	const header = "X-MGY-AI-Assist-Capabilities"
+	for _, tc := range []struct {
+		name                      string
+		headless, missing, single bool
+	}{
+		{"broadcast", true, false, false}, {"legacy", true, true, false}, {"single", true, false, true}, {"local", false, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			nodes := []string{}
+			for _, name := range []string{"one", "two"} {
+				node := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.URL.Path == "/gateway/status" {
+						writeJSON(w, 200, proxy.GatewayStatus{Status: "connected", GatewayName: name})
+						return
+					}
+					if r.URL.Path != "/gateway/ai-assist/prefs" {
+						http.NotFound(w, r)
+						return
+					}
+					if r.Header.Get(header) != "client" {
+						t.Error("request capability lost")
+					}
+					if !tc.missing || name == "two" {
+						w.Header().Set(header, name)
+					}
+					if tc.missing && name == "two" {
+						w.WriteHeader(503)
+						return
+					}
+					writeJSON(w, 200, name)
+				}))
+				defer node.Close()
+				nodes = append(nodes, name+"="+node.URL)
+			}
+			h, err := NewHub(Options{HubID: "caps", DataDir: t.TempDir(), Headless: tc.headless, StaticNodes: nodes, DisableDiscovery: true, Inspector: &stubInspector{healthy: true, port: 59001}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer h.Stop()
+			h.ProbeAllNodes(context.Background())
+			body := `{"focusTranslateEnabled":true}`
+			if tc.single {
+				body = `{"translateEngineMode":"google_translate"}`
+			}
+			req := httptest.NewRequest("POST", "/gateway/ai-assist/prefs", strings.NewReader(body))
+			req.Header.Set(header, "client")
+			rec := httptest.NewRecorder()
+			h.handleHubAIAssistPrefs(rec, req, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set(header, "local")
+				writeJSON(w, 200, "local")
+			}))
+			var name string
+			if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &name) != nil {
+				t.Fatalf("%d: %s", rec.Code, rec.Body.String())
+			}
+			if !tc.headless && name != "local" {
+				t.Fatal(name)
+			}
+			if tc.missing {
+				name = ""
+			}
+			if rec.Header().Get(header) != name {
+				t.Fatalf("headers %v, body %s", rec.Header(), rec.Body.String())
+			}
+		})
+	}
+}
+
 func TestHub_AIAssistPrefsBroadcastAndWSAcceptLanguage(t *testing.T) {
 	testutil.TempHome(t)
 
@@ -1092,15 +1162,15 @@ func TestNodePushRelaySender_FourLanguages(t *testing.T) {
 		Title:     "Task Complete",
 		Body:      "Done",
 		Localize: func(lang string) (string, string) {
-			return i18n.T14For(lang, "任务完成", "任務完成", "Task Complete", "タスク完了", "Görev Tamamlandı", "Hoàn thành tác vụ", "작업 완료", "Tarefa concluída", "Задача выполнена", "Tarea completada", "Aufgabe abgeschlossen", "Tâche terminée", "Tugas selesai", "งานเสร็จสิ้น"),
-				i18n.T14For(lang, "请查看终端输出", "請檢視終端機輸出", "Check terminal output", "ターミナル出力を確認してください", "Terminal çıktısını kontrol edin", "Kiểm tra đầu ra terminal", "터미널 출력을 확인하세요", "Verifique a saída do terminal", "Проверьте вывод терминала", "Revisa la salida del terminal", "Terminalausgabe prüfen", "Vérifiez la sortie du terminal", "Periksa output terminal", "ตรวจสอบเอาต์พุตเทอร์มินัล")
+			return i18n.T20For(lang, "任务完成", "任務完成", "Task Complete", "タスク完了", "Görev Tamamlandı", "Hoàn thành tác vụ", "작업 완료", "Tarefa concluída", "Задача выполнена", "Tarea completada", "Aufgabe abgeschlossen", "Tâche terminée", "Tugas selesai", "งานเสร็จสิ้น", "Attività completata", "Zadanie ukończone", "اكتملت المهمة", "Завдання виконано", "המשימה הושלמה", "Tugas Selesai"),
+				i18n.T20For(lang, "请查看终端输出", "請檢視終端機輸出", "Check terminal output", "ターミナル出力を確認してください", "Terminal çıktısını kontrol edin", "Kiểm tra đầu ra terminal", "터미널 출력을 확인하세요", "Verifique a saída do terminal", "Проверьте вывод терминала", "Revisa la salida del terminal", "Terminalausgabe prüfen", "Vérifiez la sortie du terminal", "Periksa output terminal", "ตรวจสอบเอาต์พุตเทอร์มินัล", "Controlla l'output del terminale", "Sprawdź wyjście terminala", "تحقق من مخرجات الطرفية", "Перевірте вивід термінала", "בדקו את פלט המסוף", "Semak output terminal")
 		},
 	})
 	if err != nil {
 		t.Fatalf("nodePushRelaySender.Send failed: %v", err)
 	}
 
-	for _, wantLang := range []string{i18n.LangZh, i18n.LangZhHant, i18n.LangEn, i18n.LangJa, i18n.LangTr, i18n.LangVi, i18n.LangKo, i18n.LangPtBR, i18n.LangRu, i18n.LangEs, i18n.LangDe, i18n.LangFr, i18n.LangId, i18n.LangTh} {
+	for _, wantLang := range []string{i18n.LangZh, i18n.LangZhHant, i18n.LangEn, i18n.LangJa, i18n.LangTr, i18n.LangVi, i18n.LangKo, i18n.LangPtBR, i18n.LangRu, i18n.LangEs, i18n.LangDe, i18n.LangFr, i18n.LangId, i18n.LangTh, i18n.LangIt, i18n.LangPl, i18n.LangAr, i18n.LangUk, i18n.LangHe, i18n.LangMs} {
 		if _, ok := got.Localized[wantLang]; !ok {
 			t.Fatalf("missing language %q in relayed event Localized map: %+v", wantLang, got.Localized)
 		}
@@ -1137,6 +1207,24 @@ func TestNodePushRelaySender_FourLanguages(t *testing.T) {
 	}
 	if pair := got.Localized[i18n.LangTh]; pair[0] != "งานเสร็จสิ้น" || pair[1] != "ตรวจสอบเอาต์พุตเทอร์มินัล" {
 		t.Fatalf("unexpected th localized relay payload: %+v", pair)
+	}
+	if pair := got.Localized[i18n.LangIt]; pair[0] != "Attività completata" || pair[1] != "Controlla l'output del terminale" {
+		t.Fatalf("unexpected it localized relay payload: %+v", pair)
+	}
+	if pair := got.Localized[i18n.LangPl]; pair[0] != "Zadanie ukończone" || pair[1] != "Sprawdź wyjście terminala" {
+		t.Fatalf("unexpected pl localized relay payload: %+v", pair)
+	}
+	if pair := got.Localized[i18n.LangAr]; pair[0] != "اكتملت المهمة" || pair[1] != "تحقق من مخرجات الطرفية" {
+		t.Fatalf("unexpected ar localized relay payload: %+v", pair)
+	}
+	if pair := got.Localized[i18n.LangUk]; pair[0] != "Завдання виконано" || pair[1] != "Перевірте вивід термінала" {
+		t.Fatalf("unexpected uk localized relay payload: %+v", pair)
+	}
+	if pair := got.Localized[i18n.LangHe]; pair[0] != "המשימה הושלמה" || pair[1] != "בדקו את פלט המסוף" {
+		t.Fatalf("unexpected he localized relay payload: %+v", pair)
+	}
+	if pair := got.Localized[i18n.LangMs]; pair[0] != "Tugas Selesai" || pair[1] != "Semak output terminal" {
+		t.Fatalf("unexpected ms localized relay payload: %+v", pair)
 	}
 }
 
@@ -1340,6 +1428,13 @@ func TestHubBtwRoutingAttachmentsAndLocalInspect(t *testing.T) {
 		case "/gateway/btw/reply":
 			_ = json.NewDecoder(r.Body).Decode(&remoteReplyBody)
 			writeJSON(w, http.StatusOK, map[string]any{"ok": true, "cascadeId": "side-m1"})
+		case "/gateway/btw/promote":
+			writeJSON(w, http.StatusOK, map[string]any{
+				"ok":                    true,
+				"cascadeId":             "promoted-m1-new",
+				"promotedFromCascadeId": "side-m1",
+				"parentCascadeId":       "parent-m1",
+			})
 		case "/gateway/btw/list":
 			writeJSON(w, http.StatusOK, map[string]any{
 				"parentCascadeId": "parent-m1",
@@ -1441,6 +1536,19 @@ func TestHubBtwRoutingAttachmentsAndLocalInspect(t *testing.T) {
 	}
 	if nid, ok := h.lookupCascadeNode("local-fork-new"); !ok || nid != LocalNodeID {
 		t.Fatalf("expected local-fork-new indexed to local, got (%q, %v)", nid, ok)
+	}
+
+	// 4. Remote /gateway/btw/promote must route to m1, index the new standalone cascade, and evict the old side cascade.
+	promoteRec := httptest.NewRecorder()
+	handler.ServeHTTP(promoteRec, httptest.NewRequest(http.MethodPost, "/gateway/btw/promote", strings.NewReader(`{"cascadeId":"side-m1","parentCascadeId":"parent-m1"}`)))
+	if promoteRec.Code != http.StatusOK {
+		t.Fatalf("remote btw/promote failed: %d %s", promoteRec.Code, promoteRec.Body.String())
+	}
+	if nid, ok := h.lookupCascadeNode("promoted-m1-new"); !ok || nid != "m1" {
+		t.Fatalf("expected promoted-m1-new indexed to m1, got (%q, %v)", nid, ok)
+	}
+	if _, stillIndexed := h.lookupCascadeNode("side-m1"); stillIndexed {
+		t.Fatalf("expected side-m1 evicted from hub index after /gateway/btw/promote")
 	}
 }
 
@@ -2430,5 +2538,108 @@ func TestHubRemoteDeleteCascadeTrajectory_TombstonesHubDraft(t *testing.T) {
 	}
 	if got.Draft == nil || !got.Draft.Deleted || got.Draft.DeletedReason != "deleted" {
 		t.Fatalf("expected Hub draft tombstoned after remote DeleteCascadeTrajectory, got %+v", got.Draft)
+	}
+}
+
+func TestAggregatedStatusPropagatesRemoteCloudConversations(t *testing.T) {
+	tmp := t.TempDir()
+
+	remoteSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/gateway/status" {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(proxy.GatewayStatus{
+				Status:             "connected",
+				GatewayID:          "m1",
+				GatewayName:        "MacCloud",
+				CloudConversations: true,
+				CloudBackend:       "BACKEND_TYPE_REMOTE_AICODE",
+			})
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer remoteSrv.Close()
+
+	remoteNoCloudSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/gateway/status" {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(proxy.GatewayStatus{
+				Status:             "connected",
+				GatewayID:          "m2",
+				GatewayName:        "MacLocalOnly",
+				CloudConversations: false,
+			})
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer remoteNoCloudSrv.Close()
+
+	localMux := http.NewServeMux()
+	localMux.HandleFunc("/gateway/status", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(proxy.GatewayStatus{
+			Status:             "connected",
+			GatewayID:          "local",
+			GatewayName:        "Local",
+			CloudConversations: false,
+		})
+	})
+
+	h, err := NewHub(Options{
+		HubID:            "hub-cloud-status",
+		HubName:          "HubCloud",
+		DataDir:          tmp,
+		StaticNodes:      []string{"m1=" + remoteSrv.URL, "m2=" + remoteNoCloudSrv.URL},
+		DisableDiscovery: true,
+		Inspector:        &stubInspector{healthy: true},
+	})
+	if err != nil {
+		t.Fatalf("NewHub: %v", err)
+	}
+	defer h.Stop()
+	handler := withTestHubAuth(h.WrapHandler(localMux))
+
+	// 1. Fresh probe aggregates cloud_conversations=true from remote m1 even when local is false.
+	rec1 := httptest.NewRecorder()
+	handler.ServeHTTP(rec1, httptest.NewRequest(http.MethodGet, "/gateway/status?summary=1", nil))
+	if rec1.Code != http.StatusOK {
+		t.Fatalf("GET /gateway/status?summary=1 = %d %s", rec1.Code, rec1.Body.String())
+	}
+	var st1 proxy.GatewayStatus
+	if err := json.Unmarshal(rec1.Body.Bytes(), &st1); err != nil {
+		t.Fatalf("decode st1: %v", err)
+	}
+	if !st1.CloudConversations || st1.CloudBackend != "BACKEND_TYPE_REMOTE_AICODE" {
+		t.Fatalf("expected aggregated cloud_conversations=true backend=BACKEND_TYPE_REMOTE_AICODE, got %+v", st1)
+	}
+
+	// 2. Immediate follow-up without summary=1 hits the 3s nodeStates fast path and must retain cloud fields.
+	rec2 := httptest.NewRecorder()
+	handler.ServeHTTP(rec2, httptest.NewRequest(http.MethodGet, "/gateway/status", nil))
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("GET /gateway/status = %d %s", rec2.Code, rec2.Body.String())
+	}
+	var st2 proxy.GatewayStatus
+	if err := json.Unmarshal(rec2.Body.Bytes(), &st2); err != nil {
+		t.Fatalf("decode st2: %v", err)
+	}
+	if !st2.CloudConversations || st2.CloudBackend != "BACKEND_TYPE_REMOTE_AICODE" {
+		t.Fatalf("expected cached fast-path cloud_conversations=true backend=BACKEND_TYPE_REMOTE_AICODE, got %+v", st2)
+	}
+
+	// 3. Filtering strictly to non-cloud remote m2 must report cloud_conversations=false (no bleed from m1).
+	h.store.SetActiveFilter("m2")
+	rec3 := httptest.NewRecorder()
+	handler.ServeHTTP(rec3, httptest.NewRequest(http.MethodGet, "/gateway/status", nil))
+	if rec3.Code != http.StatusOK {
+		t.Fatalf("filtered GET /gateway/status = %d %s", rec3.Code, rec3.Body.String())
+	}
+	var st3 proxy.GatewayStatus
+	if err := json.Unmarshal(rec3.Body.Bytes(), &st3); err != nil {
+		t.Fatalf("decode st3: %v", err)
+	}
+	if st3.CloudConversations || st3.CloudBackend != "" {
+		t.Fatalf("expected filtered m2 cloud_conversations=false, got %+v", st3)
 	}
 }

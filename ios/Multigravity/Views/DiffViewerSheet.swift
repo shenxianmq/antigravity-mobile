@@ -48,19 +48,23 @@ public struct DiffViewerSheet: View {
                         .foregroundColor(.secondary)
                         .lineLimit(1)
                         .truncationMode(.middle)
+                        .environment(\.layoutDirection, .leftToRight)
                     
                     Spacer()
                     
-                    if file.additions > 0 {
-                        Text("+\(file.additions)")
-                            .font(.system(size: 13, weight: .bold, design: .monospaced))
-                            .foregroundColor(.green)
+                    HStack(spacing: 8) {
+                        if file.additions > 0 {
+                            Text(verbatim: "+\(file.additions)")
+                                .font(.system(size: 13, weight: .bold, design: .monospaced))
+                                .foregroundColor(.green)
+                        }
+                        if file.deletions > 0 {
+                            Text(verbatim: "-\(file.deletions)")
+                                .font(.system(size: 13, weight: .bold, design: .monospaced))
+                                .foregroundColor(.red)
+                        }
                     }
-                    if file.deletions > 0 {
-                        Text("-\(file.deletions)")
-                            .font(.system(size: 13, weight: .bold, design: .monospaced))
-                            .foregroundColor(.red)
-                    }
+                    .environment(\.layoutDirection, .leftToRight)
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 10)
@@ -90,6 +94,7 @@ public struct DiffViewerSheet: View {
                         .padding(.vertical, 4)
                         .frame(minWidth: viewportWidth > 0 ? viewportWidth : nil, alignment: .leading)
                     }
+                    .environment(\.layoutDirection, .leftToRight)
                     .onGeometryChange(for: CGFloat.self) { proxy in
                         proxy.size.width.rounded()
                     } action: { newWidth in

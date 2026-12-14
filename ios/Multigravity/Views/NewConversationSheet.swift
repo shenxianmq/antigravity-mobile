@@ -243,7 +243,7 @@ public struct NewConversationSheet: View {
                 
                 Spacer()
                 
-                Image(systemName: "chevron.right")
+                Image(systemName: "chevron.right").flipsForRightToLeftLayoutDirection(true)
                     .font(.system(size: 12.5, weight: .semibold))
                     .foregroundColor(Color(uiColor: .tertiaryLabel))
             }
@@ -301,7 +301,7 @@ public struct NewConversationSheet: View {
 
                 Spacer()
 
-                Image(systemName: "chevron.right")
+                Image(systemName: "chevron.right").flipsForRightToLeftLayoutDirection(true)
                     .font(.system(size: 12.5, weight: .semibold))
                     .foregroundColor(Color(uiColor: .tertiaryLabel))
             }
@@ -386,7 +386,7 @@ public struct NewConversationSheet: View {
                 
                 Spacer()
                 
-                Image(systemName: "chevron.right")
+                Image(systemName: "chevron.right").flipsForRightToLeftLayoutDirection(true)
                     .font(.system(size: 12.5, weight: .semibold))
                     .foregroundColor(Color(uiColor: .tertiaryLabel))
             }
@@ -414,7 +414,32 @@ public struct NewConversationSheet: View {
                 } label: {
                     Label("设置工作区备注", systemImage: "pencil")
                 }
+
+                if let pid = project.rawId, !pid.isEmpty, pid != "outside-of-project" {
+                    Button {
+                        archiveProject(project, projectId: pid)
+                    } label: {
+                        Label(String(localized: "归档项目"), systemImage: "archivebox")
+                    }
+                }
             }
+    }
+
+    private func archiveProject(_ project: ProjectItem, projectId: String) {
+        guard let url = AppSettings.shared.gatewayURL else { return }
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        withAnimation(.easeInOut(duration: 0.2)) {
+            projects.removeAll { $0.id == project.id || $0.rawId == projectId }
+        }
+        ProjectCacheManager.shared.saveProjects(projects)
+        Task {
+            do {
+                try await APIClient.shared.setProjectArchived(projectId: projectId, archived: true, baseURL: url)
+            } catch {
+                errorMessage = String(localized: "归档项目失败: \(error.localizedDescription)")
+                await refreshProjectsInBackground()
+            }
+        }
     }
 
     private func startWorktreeSession(for project: ProjectItem) {
@@ -504,6 +529,12 @@ public struct NewConversationSheet: View {
             return
         }
         
+        // Refresh gateway cloud_conversations / compat flag concurrently so the cloud entry
+        // reflects the live upstream backend even if initial list refresh hit a cold-start window.
+        async let compatRefreshed: Bool = AppSettings.shared.isDemoMode
+            ? false
+            : APIClient.shared.refreshGatewayCompat(baseURL: url)
+
         do {
             let fetched = try await APIClient.shared.fetchProjects(baseURL: url)
             if !fetched.isEmpty {
@@ -522,5 +553,6 @@ public struct NewConversationSheet: View {
             }
             isLoading = false
         }
+        _ = await compatRefreshed
     }
 }

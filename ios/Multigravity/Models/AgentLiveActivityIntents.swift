@@ -65,6 +65,11 @@ nonisolated public struct ApproveAgentActionIntent: LiveActivityIntent {
         guard !cascadeId.isEmpty else {
             return .result()
         }
+        guard QuotaWidgetStore.shared.loadLiveActivityShowApprovalButtons() else {
+            ActivityManager.shared.refreshActiveActivitiesForDisplayPreference()
+            return .result()
+        }
+        async let activityHydration: Void = ActivityManager.shared.ensureHydrated()
         let targetCtx = resolveIntentGatewayContext(gatewayId: gatewayId, cascadeId: cascadeId)
         let snap: FetchMessagesResult?
         if let targetCtx {
@@ -74,6 +79,7 @@ nonisolated public struct ApproveAgentActionIntent: LiveActivityIntent {
         } else {
             snap = nil
         }
+        await activityHydration
         guard let snap else {
             return .result()
         }
@@ -83,7 +89,7 @@ nonisolated public struct ApproveAgentActionIntent: LiveActivityIntent {
             let kindDriftedFromProceed = normalizedExpectedKind == "proceed"
             let stepDrifted = expectedStepIndex >= 0 && interaction.stepIndex != expectedStepIndex
             if kindDriftedFromProceed || stepDrifted {
-                if ActivityManager.shared.findActiveActivity(for: cascadeId) != nil {
+                if ActivityManager.shared.hasActiveActivity(for: cascadeId) {
                     ActivityManager.shared.updateActivity(
                         cascadeId: cascadeId,
                         title: snap.title,
@@ -94,6 +100,7 @@ nonisolated public struct ApproveAgentActionIntent: LiveActivityIntent {
                         pendingStepIndex: interaction.stepIndex,
                         pendingActionKind: interaction.type
                     )
+                    await ActivityManager.shared.flushPendingOperations(for: cascadeId)
                 }
                 return .result()
             }
@@ -106,7 +113,7 @@ nonisolated public struct ApproveAgentActionIntent: LiveActivityIntent {
                 || kind == "elicitation"
                 || (interaction.questions?.isEmpty == false)
             if requiresInAppReview {
-                if ActivityManager.shared.findActiveActivity(for: cascadeId) != nil {
+                if ActivityManager.shared.hasActiveActivity(for: cascadeId) {
                     ActivityManager.shared.updateActivity(
                         cascadeId: cascadeId,
                         title: snap.title,
@@ -119,6 +126,7 @@ nonisolated public struct ApproveAgentActionIntent: LiveActivityIntent {
                         pendingStepIndex: interaction.stepIndex,
                         pendingActionKind: interaction.type
                     )
+                    await ActivityManager.shared.flushPendingOperations(for: cascadeId)
                 }
                 return .result()
             }
@@ -163,7 +171,7 @@ nonisolated public struct ApproveAgentActionIntent: LiveActivityIntent {
                     )
                 }
                 PushNotificationManager.shared.clearDeliveredNotifications(for: cascadeId, approvalOnly: true)
-                if ActivityManager.shared.findActiveActivity(for: cascadeId) != nil {
+                if ActivityManager.shared.hasActiveActivity(for: cascadeId) {
                     ActivityManager.shared.updateActivity(
                         cascadeId: cascadeId,
                         title: snap.title,
@@ -174,9 +182,10 @@ nonisolated public struct ApproveAgentActionIntent: LiveActivityIntent {
                         pendingStepIndex: nil,
                         pendingActionKind: nil
                     )
+                    await ActivityManager.shared.flushPendingOperations(for: cascadeId)
                 }
             } catch {
-                if ActivityManager.shared.findActiveActivity(for: cascadeId) != nil {
+                if ActivityManager.shared.hasActiveActivity(for: cascadeId) {
                     ActivityManager.shared.updateActivity(
                         cascadeId: cascadeId,
                         title: snap.title,
@@ -187,6 +196,7 @@ nonisolated public struct ApproveAgentActionIntent: LiveActivityIntent {
                         pendingStepIndex: interaction.stepIndex,
                         pendingActionKind: interaction.type
                     )
+                    await ActivityManager.shared.flushPendingOperations(for: cascadeId)
                 }
             }
         } else if snap.canProceed {
@@ -194,7 +204,7 @@ nonisolated public struct ApproveAgentActionIntent: LiveActivityIntent {
             let crossStateDrift = (!normalizedExpectedKind.isEmpty && normalizedExpectedKind != "proceed")
                 || (normalizedExpectedKind.isEmpty && expectedStepIndex >= 0)
             if crossStateDrift {
-                if ActivityManager.shared.findActiveActivity(for: cascadeId) != nil {
+                if ActivityManager.shared.hasActiveActivity(for: cascadeId) {
                     ActivityManager.shared.updateActivity(
                         cascadeId: cascadeId,
                         title: snap.title,
@@ -205,6 +215,7 @@ nonisolated public struct ApproveAgentActionIntent: LiveActivityIntent {
                         pendingStepIndex: snap.totalSteps,
                         pendingActionKind: "proceed"
                     )
+                    await ActivityManager.shared.flushPendingOperations(for: cascadeId)
                 }
                 return .result()
             }
@@ -229,7 +240,7 @@ nonisolated public struct ApproveAgentActionIntent: LiveActivityIntent {
                 }
                 ActivityManager.shared.clearProceedDismissed(cascadeId: cascadeId)
                 PushNotificationManager.shared.clearDeliveredNotifications(for: cascadeId, approvalOnly: true)
-                if ActivityManager.shared.findActiveActivity(for: cascadeId) != nil {
+                if ActivityManager.shared.hasActiveActivity(for: cascadeId) {
                     ActivityManager.shared.updateActivity(
                         cascadeId: cascadeId,
                         title: snap.title,
@@ -240,9 +251,10 @@ nonisolated public struct ApproveAgentActionIntent: LiveActivityIntent {
                         pendingStepIndex: nil,
                         pendingActionKind: nil
                     )
+                    await ActivityManager.shared.flushPendingOperations(for: cascadeId)
                 }
             } catch {
-                if ActivityManager.shared.findActiveActivity(for: cascadeId) != nil {
+                if ActivityManager.shared.hasActiveActivity(for: cascadeId) {
                     ActivityManager.shared.updateActivity(
                         cascadeId: cascadeId,
                         title: snap.title,
@@ -253,10 +265,11 @@ nonisolated public struct ApproveAgentActionIntent: LiveActivityIntent {
                         pendingStepIndex: nil,
                         pendingActionKind: "proceed"
                     )
+                    await ActivityManager.shared.flushPendingOperations(for: cascadeId)
                 }
             }
         } else {
-            reconcileStaleLiveActivity(cascadeId: cascadeId, snap: snap)
+            await reconcileStaleLiveActivity(cascadeId: cascadeId, snap: snap)
         }
         #endif
         return .result()
@@ -305,6 +318,11 @@ nonisolated public struct RejectAgentActionIntent: LiveActivityIntent {
         guard !cascadeId.isEmpty else {
             return .result()
         }
+        guard QuotaWidgetStore.shared.loadLiveActivityShowApprovalButtons() else {
+            ActivityManager.shared.refreshActiveActivitiesForDisplayPreference()
+            return .result()
+        }
+        async let activityHydration: Void = ActivityManager.shared.ensureHydrated()
         let targetCtx = resolveIntentGatewayContext(gatewayId: gatewayId, cascadeId: cascadeId)
         let snap: FetchMessagesResult?
         if let targetCtx {
@@ -314,6 +332,7 @@ nonisolated public struct RejectAgentActionIntent: LiveActivityIntent {
         } else {
             snap = nil
         }
+        await activityHydration
         guard let snap else {
             return .result()
         }
@@ -322,7 +341,7 @@ nonisolated public struct RejectAgentActionIntent: LiveActivityIntent {
             let kindDriftedFromProceed = normalizedExpectedKind == "proceed"
             let stepDrifted = expectedStepIndex >= 0 && interaction.stepIndex != expectedStepIndex
             if kindDriftedFromProceed || stepDrifted {
-                if ActivityManager.shared.findActiveActivity(for: cascadeId) != nil {
+                if ActivityManager.shared.hasActiveActivity(for: cascadeId) {
                     ActivityManager.shared.updateActivity(
                         cascadeId: cascadeId,
                         title: snap.title,
@@ -333,6 +352,7 @@ nonisolated public struct RejectAgentActionIntent: LiveActivityIntent {
                         pendingStepIndex: interaction.stepIndex,
                         pendingActionKind: interaction.type
                     )
+                    await ActivityManager.shared.flushPendingOperations(for: cascadeId)
                 }
                 return .result()
             }
@@ -373,7 +393,7 @@ nonisolated public struct RejectAgentActionIntent: LiveActivityIntent {
                     )
                 }
                 PushNotificationManager.shared.clearDeliveredNotifications(for: cascadeId, approvalOnly: true)
-                if ActivityManager.shared.findActiveActivity(for: cascadeId) != nil {
+                if ActivityManager.shared.hasActiveActivity(for: cascadeId) {
                     ActivityManager.shared.updateActivity(
                         cascadeId: cascadeId,
                         title: snap.title,
@@ -384,9 +404,10 @@ nonisolated public struct RejectAgentActionIntent: LiveActivityIntent {
                         pendingStepIndex: nil,
                         pendingActionKind: nil
                     )
+                    await ActivityManager.shared.flushPendingOperations(for: cascadeId)
                 }
             } catch {
-                if ActivityManager.shared.findActiveActivity(for: cascadeId) != nil {
+                if ActivityManager.shared.hasActiveActivity(for: cascadeId) {
                     ActivityManager.shared.updateActivity(
                         cascadeId: cascadeId,
                         title: snap.title,
@@ -397,13 +418,14 @@ nonisolated public struct RejectAgentActionIntent: LiveActivityIntent {
                         pendingStepIndex: interaction.stepIndex,
                         pendingActionKind: interaction.type
                     )
+                    await ActivityManager.shared.flushPendingOperations(for: cascadeId)
                 }
             }
         } else if snap.canProceed {
             let crossStateDrift = (!normalizedExpectedKind.isEmpty && normalizedExpectedKind != "proceed")
                 || (normalizedExpectedKind.isEmpty && expectedStepIndex >= 0)
             if crossStateDrift {
-                if ActivityManager.shared.findActiveActivity(for: cascadeId) != nil {
+                if ActivityManager.shared.hasActiveActivity(for: cascadeId) {
                     ActivityManager.shared.updateActivity(
                         cascadeId: cascadeId,
                         title: snap.title,
@@ -414,6 +436,7 @@ nonisolated public struct RejectAgentActionIntent: LiveActivityIntent {
                         pendingStepIndex: snap.totalSteps,
                         pendingActionKind: "proceed"
                     )
+                    await ActivityManager.shared.flushPendingOperations(for: cascadeId)
                 }
                 return .result()
             }
@@ -430,8 +453,9 @@ nonisolated public struct RejectAgentActionIntent: LiveActivityIntent {
                 dismissalPolicy: .immediate,
                 suppressAutoRestart: true
             )
+            await ActivityManager.shared.flushPendingOperations(for: cascadeId)
         } else {
-            reconcileStaleLiveActivity(cascadeId: cascadeId, snap: snap)
+            await reconcileStaleLiveActivity(cascadeId: cascadeId, snap: snap)
         }
         #endif
         return .result()
@@ -440,9 +464,9 @@ nonisolated public struct RejectAgentActionIntent: LiveActivityIntent {
 
 #if !ACTIVITY_EXTENSION
 @MainActor
-private func reconcileStaleLiveActivity(cascadeId: String, snap: FetchMessagesResult) {
+private func reconcileStaleLiveActivity(cascadeId: String, snap: FetchMessagesResult) async {
     PushNotificationManager.shared.clearDeliveredNotifications(for: cascadeId, approvalOnly: true)
-    guard ActivityManager.shared.findActiveActivity(for: cascadeId) != nil else { return }
+    guard ActivityManager.shared.hasActiveActivity(for: cascadeId) else { return }
 
     let upperStatus = snap.status.uppercased()
     let isStillRunning = upperStatus == "CASCADE_RUN_STATUS_RUNNING" || upperStatus == "RUNNING" || !snap.runningTasks.isEmpty
@@ -463,6 +487,7 @@ private func reconcileStaleLiveActivity(cascadeId: String, snap: FetchMessagesRe
         let finalStatus = isFailed ? "FAILED" : (isCancelled ? "CANCELLED" : "COMPLETED")
         ActivityManager.shared.endActivity(for: cascadeId, finalStatus: finalStatus)
     }
+    await ActivityManager.shared.flushPendingOperations(for: cascadeId)
 }
 #endif
 
@@ -493,6 +518,11 @@ nonisolated public struct StopAgentRunIntent: LiveActivityIntent {
         guard !cascadeId.isEmpty else {
             return .result()
         }
+        guard QuotaWidgetStore.shared.loadLiveActivityShowStopButton() else {
+            ActivityManager.shared.refreshActiveActivitiesForDisplayPreference()
+            return .result()
+        }
+        async let activityHydration: Void = ActivityManager.shared.ensureHydrated()
         var cancelled = false
         do {
             if let targetCtx = resolveIntentGatewayContext(gatewayId: gatewayId, cascadeId: cascadeId) {
@@ -505,8 +535,10 @@ nonisolated public struct StopAgentRunIntent: LiveActivityIntent {
         } catch {
             cancelled = false
         }
-        if cancelled, ActivityManager.shared.findActiveActivity(for: cascadeId) != nil {
+        await activityHydration
+        if cancelled, ActivityManager.shared.hasActiveActivity(for: cascadeId) {
             ActivityManager.shared.endActivity(for: cascadeId, finalStatus: "CANCELLED")
+            await ActivityManager.shared.flushPendingOperations(for: cascadeId)
         }
         #endif
         return .result()

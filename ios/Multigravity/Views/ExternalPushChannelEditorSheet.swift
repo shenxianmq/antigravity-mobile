@@ -78,9 +78,9 @@ public struct ExternalPushChannelEditorSheet: View {
         let count = draft.selectedEvents.count
         let total = ExternalPushEventKey.allCases.count
         if count == total {
-            return String(localized: "已选 \(count)/\(total)（全部）")
+            return String(localized: "已选 \(count)/\(total)（全部）", locale: AppUILanguage.westernDigitLocale)
         }
-        return String(localized: "已选 \(count)/\(total)")
+        return String(localized: "已选 \(count)/\(total)", locale: AppUILanguage.westernDigitLocale)
     }
 
     public var body: some View {
@@ -274,6 +274,7 @@ public struct ExternalPushChannelEditorSheet: View {
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                         .truncationMode(.middle)
+                        .environment(\.layoutDirection, .leftToRight)
                 } else {
                     TextField(placeholder, text: $draft.url)
                         .font(.system(.subheadline, design: .monospaced))
@@ -281,6 +282,7 @@ public struct ExternalPushChannelEditorSheet: View {
                         .autocorrectionDisabled()
                         .keyboardType(.URL)
                         .multilineTextAlignment(.trailing)
+                        .environment(\.layoutDirection, .leftToRight)
                         .disabled(fieldsDisabled)
                 }
             }

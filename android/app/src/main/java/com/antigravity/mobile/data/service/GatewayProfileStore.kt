@@ -218,7 +218,7 @@ class GatewayProfileStore private constructor(
     fun profileIdContainingCachedCascade(cascadeId: String): String? {
         val clean = cascadeId.trim()
         if (clean.isEmpty()) return null
-        val cm = cacheManagerRef ?: CacheManager(appContext)
+        val cm = cacheManagerRef ?: CacheManager.shared(appContext)
         for (p in _profilesFlow.value) {
             if (prefs.containsCachedCascade(clean, p.storageNamespace) ||
                 cm.containsCachedSession(clean, p.storageNamespace)
@@ -355,7 +355,11 @@ class GatewayProfileStore private constructor(
                 return updated to false
             }
 
-            val newId = validGwId ?: "gw_${UUID.randomUUID().toString().replace("-", "").take(16).lowercase()}"
+            val rawId = validGwId ?: "gw_${UUID.randomUUID().toString().replace("-", "").take(16).lowercase()}"
+            val safeNamespace = CacheManager.sanitizeStorageNamespace(rawId).ifEmpty {
+                "gw_${UUID.randomUUID().toString().replace("-", "").take(16).lowercase()}"
+            }
+            val newId = safeNamespace
             val useLegacyNs = current.isEmpty()
             val resolvedName = cleanGwName ?: when (platform?.lowercase()) {
                 "windows", "win" -> "Windows 网关".loc
@@ -366,7 +370,7 @@ class GatewayProfileStore private constructor(
             val created = GatewayProfile(
                 id = newId,
                 gatewayId = validGwId,
-                storageNamespace = if (useLegacyNs) "" else newId,
+                storageNamespace = if (useLegacyNs) "" else safeNamespace,
                 displayName = resolvedName,
                 isCustomName = false,
                 platform = platform?.takeIf { it.isNotBlank() },
@@ -452,7 +456,7 @@ class GatewayProfileStore private constructor(
 
     fun updateCloudUrl(profileId: String, cloudUrl: String) {
         val clean = cloudUrl.trim().trimEnd('/')
-        if (clean.isEmpty() || ConnectionManager.isLanHost(ConnectionManager.extractHost(clean))) return
+        if (!ConnectionManager.isValidAdvertisedCloudUrl(clean, emptyList(), trustedByE2ee = true)) return
         synchronized(lock) {
             val current = _profilesFlow.value.toMutableList()
             val idx = current.indexOfFirst { it.id == profileId }
@@ -640,23 +644,25 @@ class GatewayProfileStore private constructor(
 
         val activeId = _activeProfileIdFlow.value
         val targets = list.filter { it.id != activeId }
-        val contexts = targets.mapNotNull { requestContext(it.id) }
-        if (contexts.isEmpty()) return
+        if (targets.isEmpty()) return
 
         val marking = _summariesFlow.value.toMutableMap()
-        for (ctx in contexts) {
-            val prev = marking[ctx.profileId]
-            marking[ctx.profileId] = prev?.copy(isRefreshing = true) ?: GatewaySummarySnapshot(
-                profileId = ctx.profileId,
+        for (target in targets) {
+            val prev = marking[target.id]
+            marking[target.id] = prev?.copy(isRefreshing = true) ?: GatewaySummarySnapshot(
+                profileId = target.id,
                 isReachable = true,
                 isRefreshing = true,
-                gatewayName = ctx.displayName,
+                gatewayName = target.resolvedDisplayName,
                 updatedAtMs = 0L
             )
         }
         _summariesFlow.value = marking
 
         inFlightSummaryJob = scope.launch {
+            // Build request contexts (which may touch EncryptedSharedPreferences on first read) on Dispatchers.IO.
+            val contexts = targets.mapNotNull { requestContext(it.id) }
+            if (contexts.isEmpty()) return@launch
             val results = coroutineScope {
                 contexts.map { ctx ->
                     async {
@@ -698,6 +704,9 @@ class GatewayProfileStore private constructor(
                 instance ?: GatewayProfileStore(context.applicationContext, prefs).also { instance = it }
             }
         }
+
+        internal fun createForTesting(context: Context, prefs: PreferencesManager): GatewayProfileStore =
+            GatewayProfileStore(context.applicationContext ?: context, prefs)
 
         fun sharedOrNull(): GatewayProfileStore? = instance
     }

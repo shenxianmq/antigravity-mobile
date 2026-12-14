@@ -86,8 +86,8 @@ public final class AudioDictationManager {
 
     private static let maxReconnectAttempts = 2
 
-    private var audioEngine: AVAudioEngine?
-    private var webSocketTask: GatewayWebSocketTask?
+    @ObservationIgnored private nonisolated(unsafe) var audioEngine: AVAudioEngine?
+    @ObservationIgnored private nonisolated(unsafe) var webSocketTask: GatewayWebSocketTask?
     private let pcmGate = DictationPCMGate()
     private var isReceiving = false
     private var sessionGeneration: UInt64 = 0
@@ -95,11 +95,11 @@ public final class AudioDictationManager {
     private var activeCascadeId: String = ""
     private var activeBaseURL: URL?
     private var reconnectAttempts = 0
-    private var reconnectTask: Task<Void, Never>?
+    @ObservationIgnored private nonisolated(unsafe) var reconnectTask: Task<Void, Never>?
     private var authRejectedInAttempt = false
     private var relayUnavailableInAttempt = false
     private var receivedServerError = false
-    private var finalizeWaiters: [CheckedContinuation<String, Never>] = []
+    @ObservationIgnored private nonisolated(unsafe) var finalizeWaiters: [CheckedContinuation<String, Never>] = []
     private var onTranscriptUpdate: ((String) -> Void)?
     private var onError: ((String) -> Void)?
     @ObservationIgnored private nonisolated(unsafe) var backgroundObserver: NSObjectProtocol?
@@ -131,6 +131,16 @@ public final class AudioDictationManager {
         if let observer = backgroundObserver {
             NotificationCenter.default.removeObserver(observer)
         }
+        reconnectTask?.cancel()
+        if let engine = audioEngine {
+            engine.inputNode.removeTap(onBus: 0)
+            engine.stop()
+        }
+        webSocketTask?.cancel()
+        for waiter in finalizeWaiters {
+            waiter.resume(returning: "")
+        }
+        finalizeWaiters.removeAll()
     }
 
     public func start(
@@ -401,9 +411,24 @@ public final class AudioDictationManager {
         if !isReceiving && !isFinalizing {
             return currentMergedText
         }
-        return await withCheckedContinuation { continuation in
-            finalizeWaiters.append(continuation)
-            DispatchQueue.main.asyncAfter(deadline: .now() + timeoutSeconds) { [weak self] in
+        if Task.isCancelled {
+            cleanupWebSocket(expectedGeneration: gen)
+            return currentMergedText
+        }
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                if Task.isCancelled || (!isReceiving && !isFinalizing) {
+                    cleanupWebSocket(expectedGeneration: gen)
+                    continuation.resume(returning: currentMergedText)
+                    return
+                }
+                finalizeWaiters.append(continuation)
+                DispatchQueue.main.asyncAfter(deadline: .now() + timeoutSeconds) { [weak self] in
+                    self?.cleanupWebSocket(expectedGeneration: gen)
+                }
+            }
+        } onCancel: {
+            Task { @MainActor [weak self] in
                 self?.cleanupWebSocket(expectedGeneration: gen)
             }
         }
@@ -527,6 +552,12 @@ public final class AudioDictationManager {
         case .fr: return "Microphone indisponible. Vérifiez l'autorisation du microphone dans les Réglages puis réessayez"
         case .id: return "Mikrofon tidak tersedia. Periksa izin mikrofon di Pengaturan lalu coba lagi"
         case .th: return "ไม่สามารถใช้งานไมโครโฟนได้ กรุณาตรวจสอบสิทธิ์ไมโครโฟนในการตั้งค่าแล้วลองอีกครั้ง"
+        case .it: return "Microfono non disponibile. Controlla il permesso del microfono nelle Impostazioni e riprova"
+        case .pl: return "Mikrofon jest niedostępny. Sprawdź uprawnienia mikrofonu w Ustawieniach i spróbuj ponownie"
+        case .ar: return "الميكروفون غير متاح. تحقق من إذن الميكروفون في الإعدادات ثم حاول مجددًا"
+        case .uk: return "Мікрофон недоступний. Перевірте дозвіл мікрофона в Налаштуваннях і спробуйте ще раз"
+        case .he: return "המיקרופון אינו זמין. בדוק את הרשאת המיקרופון בהגדרות ונסה שוב"
+        case .ms: return "Mikrofon tidak tersedia. Semak kebenaran mikrofon dalam Tetapan dan cuba lagi"
         case .en: return "Microphone unavailable. Check microphone permission in Settings and try again."
         }
     }
@@ -551,6 +582,12 @@ public final class AudioDictationManager {
             case .fr: return "L'authentification de l'appareil a expiré. Veuillez réassocier l'appareil pour la dictée"
             case .id: return "Autentikasi perangkat kedaluwarsa. Pasangkan ulang sebelum menggunakan dikte suara"
             case .th: return "การยืนยันตัวตนอุปกรณ์หมดอายุ กรุณาจับคู่ใหม่ก่อนใช้การพิมพ์ด้วยเสียง"
+            case .it: return "Autenticazione del dispositivo scaduta. Ripeti l'abbinamento prima di usare la dettatura vocale"
+            case .pl: return "Uwierzytelnienie urządzenia wygasło. Sparuj ponownie przed użyciem dyktowania głosowego"
+            case .ar: return "انتهت صلاحية مصادقة الجهاز. يرجى إعادة الاقتران قبل استخدام الإملاء الصوتي"
+            case .uk: return "Термін автентифікації пристрою минув. Виконайте повторне парування перед голосовим введенням"
+            case .he: return "אימות המכשיר פג תוקף. בצע צימוד מחדש לפני השימוש בהכתבה קולית"
+            case .ms: return "Pengesahan peranti telah tamat tempoh. Sila padankan semula sebelum menggunakan imlak suara"
             case .en: return "Device authentication expired. Please re-pair before using voice dictation."
             }
         }
@@ -569,6 +606,12 @@ public final class AudioDictationManager {
             case .fr: return "La passerelle ou Antigravity sur votre ordinateur est indisponible. Vérifiez la connexion et réessayez"
             case .id: return "Gateway atau Antigravity di komputer sedang tidak tersedia. Pastikan komputer online lalu coba lagi"
             case .th: return "เกตเวย์หรือ Antigravity บนคอมพิวเตอร์ไม่พร้อมใช้งาน กรุณาตรวจสอบว่าออนไลน์แล้วลองใหม่"
+            case .it: return "Gateway o Antigravity sul computer non disponibile. Verifica che sia online e riprova"
+            case .pl: return "Gateway lub Antigravity na komputerze jest niedostępny. Upewnij się, że jest online i spróbuj ponownie"
+            case .ar: return "البوابة أو Antigravity على جهاز الكمبيوتر غير متاح حاليًا. تأكد من اتصاله ثم حاول مجددًا"
+            case .uk: return "Шлюз або Antigravity на комп’ютері недоступні. Переконайтеся, що вони в мережі, та спробуйте ще раз"
+            case .he: return "ה-Gateway או Antigravity במחשב אינם זמינים כרגע. ודא שהם מקוונים ונסה שוב"
+            case .ms: return "Gateway atau Antigravity pada komputer tidak tersedia sekarang. Pastikan ia dalam talian dan cuba lagi"
             case .en: return "Gateway or Antigravity on your computer is currently unavailable. Confirm it is online and try again."
             }
         }
@@ -606,6 +649,12 @@ public final class AudioDictationManager {
             case .fr: return "La connexion de dictée a été interrompue. Vérifiez le réseau et qu'Antigravity fonctionne sur votre ordinateur, puis réessayez"
             case .id: return "Koneksi dikte suara terputus. Periksa jaringan dan pastikan Antigravity aktif di komputer lalu coba lagi"
             case .th: return "การเชื่อมต่อพิมพ์ด้วยเสียงขาดหาย กรุณาตรวจสอบเครือข่ายและ Antigravity บนคอมพิวเตอร์แล้วลองใหม่"
+            case .it: return "Connessione di dettatura vocale interrotta. Controlla la rete e verifica che Antigravity sia attivo sul computer, poi riprova"
+            case .pl: return "Połączenie dyktowania głosowego zostało przerwane. Sprawdź sieć oraz czy Antigravity działa na komputerze, a następnie spróbuj ponownie"
+            case .ar: return "انقطع اتصال الإملاء الصوتي بعد إعادة المحاولة. تحقق من الشبكة وتأكد من تشغيل Antigravity على جهاز الكمبيوتر ثم حاول مجددًا"
+            case .uk: return "З’єднання голосового введення перервано. Перевірте мережу та роботу Antigravity на комп’ютері й спробуйте ще раз"
+            case .he: return "חיבור ההכתבה הקולית נותק לאחר ניסיון חוזר. בדוק את הרשת וודא ש-Antigravity פועל במחשב"
+            case .ms: return "Sambungan imlak suara terputus selepas cuba semula. Semak rangkaian anda dan pastikan Antigravity sedang berjalan di komputer"
             case .en: return "Voice dictation connection dropped after retrying. Check your network and ensure Antigravity is running on your computer."
             }
         }
@@ -661,7 +710,8 @@ public final class NarrationAudioPlayer: NSObject, AVAudioPlayerDelegate, AVSpee
         isPlaying = true
         statusLabel = String(localized: "正在合成语音…")
 
-        playTask = Task {
+        playTask = Task { @MainActor [weak self] in
+            guard let self else { return }
             if let baseURL,
                let audioData = try? await APIClient.shared.synthesizeNarrationAudio(text: cleaned, baseURL: baseURL),
                !Task.isCancelled {
@@ -679,7 +729,7 @@ public final class NarrationAudioPlayer: NSObject, AVAudioPlayerDelegate, AVSpee
                 }
             }
             if !Task.isCancelled {
-                speakWithSystemTTS(cleaned)
+                self.speakWithSystemTTS(cleaned)
             }
         }
     }
@@ -731,6 +781,18 @@ public final class NarrationAudioPlayer: NSObject, AVAudioPlayerDelegate, AVSpee
             return "id-ID"
         case .th:
             return "th-TH"
+        case .it:
+            return "it-IT"
+        case .pl:
+            return "pl-PL"
+        case .ar:
+            return "ar-SA"
+        case .uk:
+            return "uk-UA"
+        case .he:
+            return "he-IL"
+        case .ms:
+            return "ms-MY"
         case .en:
             return "en-US"
         }
@@ -750,13 +812,17 @@ public final class NarrationAudioPlayer: NSObject, AVAudioPlayerDelegate, AVSpee
     }
 
     nonisolated public func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
-        Task { @MainActor in
+        let finishedId = ObjectIdentifier(player)
+        Task { @MainActor [weak self] in
+            guard let self, self.audioPlayer.map(ObjectIdentifier.init) == finishedId else { return }
             self.stop()
         }
     }
 
     nonisolated public func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
-        Task { @MainActor in
+        let finishedId = ObjectIdentifier(synthesizer)
+        Task { @MainActor [weak self] in
+            guard let self, self.synthesizer.map(ObjectIdentifier.init) == finishedId else { return }
             self.stop()
         }
     }

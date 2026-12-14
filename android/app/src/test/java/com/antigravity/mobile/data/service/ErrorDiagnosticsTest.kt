@@ -386,7 +386,13 @@ class ErrorDiagnosticsTest {
             "Gateway-Timeout oder instabile Verbindung",
             "Délai dépassé du gateway ou connexion instable",
             "Batas waktu gateway habis atau koneksi tidak stabil",
-            "เกตเวย์หมดเวลาหรือการเชื่อมต่อไม่เสถียร"
+            "เกตเวย์หมดเวลาหรือการเชื่อมต่อไม่เสถียร",
+            "Timeout del gateway o connessione instabile",
+            "Przekroczono limit czasu bramki lub niestabilne połączenie",
+            "انتهت مهلة البوابة أو الاتصال غير مستقر",
+            "Перевищено час очікування шлюзу або нестабільне з'єднання",
+            "פג הזמן הקצוב לשער או קישור לא יציב",
+            "Get laluan tamat masa atau pautan tidak stabil"
         )
         for (msg in eightLocaleMessages) {
             assertTrue("Expected timeout recognition for: $msg", ErrorDiagnostics.isTimeoutOrDispatchedError(RuntimeException(msg)))
@@ -474,7 +480,13 @@ class ErrorDiagnosticsTest {
                 Triple("de", java.util.Locale.GERMANY, "Keine Verbindung zum lokalen Cockpit Tools-Dienst. Öffne Cockpit Tools auf deinem Computer und versuche es erneut."),
                 Triple("fr", java.util.Locale.FRANCE, "Impossible de se connecter au service local Cockpit Tools. Ouvrez Cockpit Tools sur votre ordinateur et réessayez."),
                 Triple("id", java.util.Locale.forLanguageTag("id-ID"), "Gagal terhubung ke layanan lokal Cockpit Tools. Buka Cockpit Tools di komputer Anda lalu coba lagi."),
-                Triple("th", java.util.Locale.forLanguageTag("th-TH"), "ไม่สามารถเชื่อมต่อบริการ Cockpit Tools ในเครื่องได้ โปรดเปิด Cockpit Tools บนคอมพิวเตอร์แล้วลองอีกครั้ง")
+                Triple("th", java.util.Locale.forLanguageTag("th-TH"), "ไม่สามารถเชื่อมต่อบริการ Cockpit Tools ในเครื่องได้ โปรดเปิด Cockpit Tools บนคอมพิวเตอร์แล้วลองอีกครั้ง"),
+                Triple("it", java.util.Locale.ITALY, "Impossibile connettersi al servizio locale Cockpit Tools. Apri Cockpit Tools sul computer e riprova."),
+                Triple("pl", java.util.Locale.forLanguageTag("pl-PL"), "Nie można połączyć się z lokalną usługą Cockpit Tools. Otwórz Cockpit Tools na komputerze i spróbuj ponownie."),
+                Triple("ar", java.util.Locale.forLanguageTag("ar-SA"), "تعذّر الاتصال بخدمة Cockpit Tools المحلية. افتح Cockpit Tools على حاسوبك وأعد المحاولة."),
+                Triple("uk", java.util.Locale.forLanguageTag("uk-UA"), "Не вдалося підключитися до локальної служби Cockpit Tools. Відкрийте Cockpit Tools на комп'ютері та повторіть спробу."),
+                Triple("he", java.util.Locale.forLanguageTag("he-IL"), "לא ניתן להתחבר לשירות Cockpit Tools המקומי. פתח את Cockpit Tools במחשב ונסה שוב."),
+                Triple("ms", java.util.Locale.forLanguageTag("ms-MY"), "Tidak dapat menyambung ke perkhidmatan Cockpit Tools setempat. Buka Cockpit Tools pada komputer anda dan cuba lagi.")
             )
             for ((langPref, jvmLocale, expectedMsg) in localizedMessages) {
                 L10n.setLanguagePreference(langPref)

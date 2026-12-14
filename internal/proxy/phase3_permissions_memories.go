@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"antigravity-mobile/internal/cockpit"
 	"antigravity-mobile/internal/config"
@@ -676,7 +677,7 @@ func (p *Proxy) HandleCascadePermissions(w http.ResponseWriter, r *http.Request)
 		Preset    string `json:"preset"`
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 64*1024)).Decode(&req); err != nil {
-		writeRPCError(w, http.StatusBadRequest, i18n.T14For(uiLang, "无效的请求体", "無效的請求內容", "Invalid request body", "リクエストボディが無効です", "Geçersiz istek gövdesi", "Nội dung yêu cầu không hợp lệ", "유효하지 않은 요청 본문입니다", "Corpo da solicitação inválido", "Некорректное тело запроса", "Cuerpo de la solicitud no válido", "Ungültiger Anfragetext", "Corps de requête invalide", "Isi permintaan tidak valid", "เนื้อหาคำขอไม่ถูกต้อง"))
+		writeRPCError(w, http.StatusBadRequest, i18n.T20For(uiLang, "无效的请求体", "無效的請求內容", "Invalid request body", "リクエストボディが無効です", "Geçersiz istek gövdesi", "Nội dung yêu cầu không hợp lệ", "유효하지 않은 요청 본문입니다", "Corpo da solicitação inválido", "Некорректное тело запроса", "Cuerpo de la solicitud no válido", "Ungültiger Anfragetext", "Corps de requête invalide", "Isi permintaan tidak valid", "เนื้อหาคำขอไม่ถูกต้อง", "Corpo della richiesta non valido", "Nieprawidłowa treść żądania", "نص الطلب غير صالح", "Неприпустиме тіло запиту", "גוף בקשה לא תקין", "Isi permintaan tidak sah"))
 		return
 	}
 
@@ -692,7 +693,7 @@ func (p *Proxy) HandleCascadePermissions(w http.ResponseWriter, r *http.Request)
 	}
 	normMode, isInherit, ok := parseCascadePermissionMode(rawTarget)
 	if !ok {
-		writeRPCError(w, http.StatusBadRequest, i18n.T14For(
+		writeRPCError(w, http.StatusBadRequest, i18n.T20For(
 			uiLang,
 			"无效的权限模式: "+rawTarget,
 			"無效的權限模式: "+rawTarget,
@@ -708,6 +709,9 @@ func (p *Proxy) HandleCascadePermissions(w http.ResponseWriter, r *http.Request)
 			"Mode d'autorisation invalide : "+rawTarget,
 			"Mode izin tidak valid: "+rawTarget,
 			"โหมดสิทธิ์ไม่ถูกต้อง: "+rawTarget,
+			"Modalità permessi non valida: "+rawTarget,
+			"Nieprawidłowy tryb uprawnień: "+rawTarget,
+			"وضع أذونات غير صالح: ", "Неприпустимий режим дозволів: ", "מצב הרשאות לא תקין: ", "Mod kebenaran tidak sah: "+rawTarget,
 		))
 		return
 	}
@@ -719,7 +723,7 @@ func (p *Proxy) HandleCascadePermissions(w http.ResponseWriter, r *http.Request)
 
 	port, _ := p.ActiveUpstream()
 	if port <= 0 {
-		writeRPCError(w, http.StatusServiceUnavailable, i18n.T14For(
+		writeRPCError(w, http.StatusServiceUnavailable, i18n.T20For(
 			uiLang,
 			"电脑端 Antigravity 未连接，无法同步单会话权限",
 			"電腦端 Antigravity 未連線，無法同步單對話權限",
@@ -735,6 +739,9 @@ func (p *Proxy) HandleCascadePermissions(w http.ResponseWriter, r *http.Request)
 			"Antigravity Desktop est hors ligne ; impossible de synchroniser les autorisations par conversation",
 			"Antigravity Desktop sedang offline; tidak dapat menyinkronkan izin per percakapan",
 			"Antigravity บนเดสก์ท็อปออฟไลน์อยู่ ไม่สามารถซิงค์สิทธิ์รายบทสนทนาได้",
+			"Antigravity Desktop è offline; impossibile sincronizzare i permessi per singola conversazione",
+			"Antigravity Desktop jest offline; nie można zsynchronizować uprawnień dla rozmowy",
+			"تطبيق سطح المكتب Antigravity غير متصل؛ تعذّرت مزامنة أذونات المحادثة", "Настільний Antigravity не в мережі; неможливо синхронізувати дозволи розмови", "Antigravity במחשב אינו מקוון; לא ניתן לסנכרן הרשאות לפי שיחה", "Antigravity Desktop berada di luar talian; tidak dapat menyegerakkan kebenaran setiap perbualan",
 		))
 		return
 	}
@@ -1228,12 +1235,18 @@ func (p *Proxy) schedulePermissionRestoreVerification(wantedMode string, epoch, 
 
 // MemoryEntry represents a unified rule, GEMINI.md instruction, or cascade memory item.
 type MemoryEntry struct {
-	ID       string `json:"id"`
-	Title    string `json:"title"`
-	Scope    string `json:"scope"` // "global", "workspace", "memory"
-	Path     string `json:"path"`
-	Content  string `json:"content"`
-	Editable bool   `json:"editable"`
+	ID          string `json:"id"`
+	Title       string `json:"title"`
+	Scope       string `json:"scope"` // "global", "workspace", "memory"
+	Path        string `json:"path"`
+	Content     string `json:"content"`
+	Editable    bool   `json:"editable"`
+	Source      string `json:"source,omitempty"`      // "" (local/rule) or "native" (Antigravity 2.40+ NativeMemory)
+	NativeScope string `json:"nativeScope,omitempty"` // e.g. "global"
+	NativePath  string `json:"nativePath,omitempty"`  // "preferences.md" or "topics/<slug>.md"
+	Etag        string `json:"etag,omitempty"`
+	Description string `json:"description,omitempty"`
+	MemoryType  string `json:"memoryType,omitempty"`
 }
 
 func allowedMemoryRoots(workspacePath string) []string {
@@ -1274,13 +1287,19 @@ func isWithinMemoryRoots(target string, roots []string) bool {
 	if fi, lerr := os.Lstat(cleanLex); lerr == nil && fi.Mode()&os.ModeSymlink != 0 {
 		return false
 	}
-	cleanTarget := evalSymlinksExistingPrefix(cleanLex)
+	cleanTarget, ok := evalSymlinksExistingPrefixChecked(cleanLex)
+	if !ok {
+		return false
+	}
 	for _, root := range roots {
 		cleanRootLex, err := filepath.Abs(filepath.Clean(root))
 		if err != nil {
 			continue
 		}
-		cleanRoot := evalSymlinksExistingPrefix(cleanRootLex)
+		cleanRoot, rootOK := evalSymlinksExistingPrefixChecked(cleanRootLex)
+		if !rootOK {
+			continue
+		}
 		if cleanTarget == cleanRoot {
 			return true
 		}
@@ -1361,9 +1380,24 @@ func (p *Proxy) HandleMemories(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
+		nativeEntries, nativeEnabled := p.listNativeMemoryEntries(r.Context(), home)
+		if len(nativeEntries) > 0 {
+			seenPath := make(map[string]bool, len(items))
+			for _, it := range items {
+				seenPath[it.Path] = true
+			}
+			for _, ne := range nativeEntries {
+				if seenPath[ne.Path] {
+					continue
+				}
+				seenPath[ne.Path] = true
+				items = append(items, ne)
+			}
+		}
 		writeJSONStatus(w, http.StatusOK, map[string]interface{}{
-			"ok":    true,
-			"items": items,
+			"ok":                  true,
+			"items":               items,
+			"nativeMemoryEnabled": nativeEnabled,
 		})
 		return
 	}
@@ -1374,8 +1408,14 @@ func (p *Proxy) HandleMemories(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req struct {
+		ID            string `json:"id"`
 		Action        string `json:"action"` // "upsert" | "delete"
 		Scope         string `json:"scope"`  // "global" | "workspace" | "memory"
+		Source        string `json:"source"` // optional "native"
+		NativeScope   string `json:"nativeScope"`
+		NativePath    string `json:"nativePath"`
+		Etag          string `json:"etag"`
+		Description   string `json:"description"`
 		WorkspacePath string `json:"workspacePath"`
 		Path          string `json:"path"`
 		Title         string `json:"title"`
@@ -1392,6 +1432,73 @@ func (p *Proxy) HandleMemories(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		workspacePath = validWS
+	}
+
+	// Route Antigravity 2.40.0+ Native Memory edits/deletes directly through upstream RPCs.
+	if nScope, nPath, isNative := p.parseNativeMemoryTarget(req.Source, req.ID, req.NativeScope, req.NativePath, req.Path, req.Title, home); isNative {
+		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+		defer cancel()
+		if strings.EqualFold(req.Action, "delete") {
+			delPayload := map[string]interface{}{
+				"scope": nScope,
+				"path":  nPath,
+			}
+			if strings.TrimSpace(req.Etag) != "" {
+				delPayload["expectedEtag"] = strings.TrimSpace(req.Etag)
+			}
+			body, status, err := p.callUpstreamRPC(ctx, "DeleteNativeMemory", delPayload)
+			if err != nil {
+				writeRPCError(w, status, err.Error())
+				return
+			}
+			if status != http.StatusOK {
+				writeRPCError(w, status, extractConnectErrorMessage(body, "删除 Native Memory 失败"))
+				return
+			}
+			items := p.collectLocalMemories(home, workspacePath)
+			nativeEntries, nativeEnabled := p.listNativeMemoryEntries(r.Context(), home)
+			items = append(items, nativeEntries...)
+			writeJSONStatus(w, http.StatusOK, map[string]interface{}{
+				"ok":                  true,
+				"items":               items,
+				"nativeMemoryEnabled": nativeEnabled,
+			})
+			return
+		}
+
+		normalizedContent := ensureNativeMemoryFrontmatter(req.Content, req.Title, req.Description)
+		putPayload := map[string]interface{}{
+			"scope":   nScope,
+			"path":    nPath,
+			"content": normalizedContent,
+		}
+		if strings.TrimSpace(req.Etag) != "" {
+			putPayload["expectedEtag"] = strings.TrimSpace(req.Etag)
+		}
+		body, status, err := p.callUpstreamRPC(ctx, "PutNativeMemory", putPayload)
+		if err != nil {
+			writeRPCError(w, status, err.Error())
+			return
+		}
+		if status != http.StatusOK {
+			writeRPCError(w, status, extractConnectErrorMessage(body, "保存 Native Memory 失败"))
+			return
+		}
+		var putResp struct {
+			File nativeMemoryFilePayload `json:"file"`
+		}
+		_ = json.Unmarshal(body, &putResp)
+		items := p.collectLocalMemories(home, workspacePath)
+		nativeEntries, nativeEnabled := p.listNativeMemoryEntries(r.Context(), home)
+		items = append(items, nativeEntries...)
+		writeJSONStatus(w, http.StatusOK, map[string]interface{}{
+			"ok":                  true,
+			"path":                "native://" + nScope + "/" + nPath,
+			"etag":                putResp.File.Etag,
+			"items":               items,
+			"nativeMemoryEnabled": nativeEnabled,
+		})
+		return
 	}
 	roots := p.allowedMemoryRootsForHome(home, workspacePath)
 
@@ -1423,8 +1530,8 @@ func (p *Proxy) HandleMemories(w http.ResponseWriter, r *http.Request) {
 		writeRPCError(w, http.StatusForbidden, err.Error())
 		return
 	}
-	resolvedTarget := evalSymlinksExistingPrefix(targetPath)
-	if !isWithinMemoryRoots(resolvedTarget, roots) {
+	resolvedTarget, ok := evalSymlinksExistingPrefixChecked(targetPath)
+	if !ok || !isWithinMemoryRoots(resolvedTarget, roots) {
 		writeRPCError(w, http.StatusForbidden, "路径不在允许的记忆与规则目录内")
 		return
 	}
@@ -1543,15 +1650,23 @@ func sanitizeFileSlug(s string) string {
 	if s == "" {
 		return ""
 	}
+	const maxSlugRunes = 96
 	var b strings.Builder
+	written := 0
 	for _, r := range s {
+		if written >= maxSlugRunes {
+			break
+		}
 		switch {
 		case r >= 'a' && r <= 'z', r >= '0' && r <= '9':
 			b.WriteRune(r)
+			written++
 		case r == '-' || r == '_' || r == ' ':
 			b.WriteByte('-')
-		case r > 127:
+			written++
+		case r > 127 && !unicode.IsControl(r) && !unicode.Is(unicode.Cf, r) && !unicode.IsSpace(r) && r != '\uFFFD':
 			b.WriteRune(r)
+			written++
 		}
 	}
 	return strings.Trim(b.String(), "-")

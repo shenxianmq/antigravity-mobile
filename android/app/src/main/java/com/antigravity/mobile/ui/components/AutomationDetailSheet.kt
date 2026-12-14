@@ -169,6 +169,9 @@ internal object AutomationCronHelper {
                                 val name = when {
                                     L10n.isEs() -> rawName.lowercase(Locale.forLanguageTag("es"))
                                     L10n.isFr() -> rawName.lowercase(Locale.FRANCE)
+                                    L10n.isIt() -> rawName.lowercase(Locale.ITALY)
+                                    L10n.isPl() -> rawName.lowercase(Locale.forLanguageTag("pl-PL"))
+                                    L10n.isUk() -> rawName.lowercase(Locale.forLanguageTag("uk-UA"))
                                     else -> rawName
                                 }
                                 base = "每%1\$s %2\$s".loc(name, hm)
@@ -179,7 +182,11 @@ internal object AutomationCronHelper {
                                     .filter { it in 0..7 }
                                     .map { shortWeekday(if (it == 7) 0 else it) }
                                 if (days.isNotEmpty()) {
-                                    val sep = if (L10n.isChinese || L10n.isJapanese) "、" else ", "
+                                    val sep = when {
+                                        L10n.isChinese || L10n.isJapanese -> "、"
+                                        L10n.isArabic -> "، "
+                                        else -> ", "
+                                    }
                                     base = "${days.joinToString(sep)} $hm"
                                 }
                             }
@@ -586,46 +593,55 @@ internal fun AutomationScheduleEditorSection(
             ) {
                 Text("触发时间".loc, fontSize = 13.sp, color = colors.textSecondary)
                 Spacer(modifier = Modifier.weight(1f))
-                // Hour stepper
-                IconButton(
-                    onClick = { onDraftChange(draft.copy(hour = (draft.hour + 23) % 24)) },
-                    modifier = Modifier.size(28.dp)
+                // Hour : Minute steppers (strict LTR so HH:MM never reverses to MM:HH in RTL)
+                androidx.compose.runtime.CompositionLocalProvider(
+                    androidx.compose.ui.platform.LocalLayoutDirection provides androidx.compose.ui.unit.LayoutDirection.Ltr
                 ) {
-                    Icon(Icons.Default.Remove, contentDescription = null, modifier = Modifier.size(16.dp))
-                }
-                Text(
-                    text = "%02d".format(draft.hour),
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    fontFamily = FontFamily.Monospace,
-                    color = colors.textPrimary
-                )
-                IconButton(
-                    onClick = { onDraftChange(draft.copy(hour = (draft.hour + 1) % 24)) },
-                    modifier = Modifier.size(28.dp)
-                ) {
-                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                }
-                Text(":", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = colors.textSecondary)
-                // Minute stepper (5-min increments for quick mobile dialing)
-                IconButton(
-                    onClick = { onDraftChange(draft.copy(minute = (draft.minute + 55) % 60)) },
-                    modifier = Modifier.size(28.dp)
-                ) {
-                    Icon(Icons.Default.Remove, contentDescription = null, modifier = Modifier.size(16.dp))
-                }
-                Text(
-                    text = "%02d".format(draft.minute),
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    fontFamily = FontFamily.Monospace,
-                    color = colors.textPrimary
-                )
-                IconButton(
-                    onClick = { onDraftChange(draft.copy(minute = (draft.minute + 5) % 60)) },
-                    modifier = Modifier.size(28.dp)
-                ) {
-                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        IconButton(
+                            onClick = { onDraftChange(draft.copy(hour = (draft.hour + 23) % 24)) },
+                            modifier = Modifier.size(28.dp)
+                        ) {
+                            Icon(Icons.Default.Remove, contentDescription = null, modifier = Modifier.size(16.dp))
+                        }
+                        Text(
+                            text = String.format(Locale.US, "%02d", draft.hour),
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            fontFamily = FontFamily.Monospace,
+                            color = colors.textPrimary
+                        )
+                        IconButton(
+                            onClick = { onDraftChange(draft.copy(hour = (draft.hour + 1) % 24)) },
+                            modifier = Modifier.size(28.dp)
+                        ) {
+                            Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                        }
+                        Text(":", fontSize = 15.sp, fontWeight = FontWeight.Bold, color = colors.textSecondary)
+                        // Minute stepper (5-min increments for quick mobile dialing)
+                        IconButton(
+                            onClick = { onDraftChange(draft.copy(minute = (draft.minute + 55) % 60)) },
+                            modifier = Modifier.size(28.dp)
+                        ) {
+                            Icon(Icons.Default.Remove, contentDescription = null, modifier = Modifier.size(16.dp))
+                        }
+                        Text(
+                            text = String.format(Locale.US, "%02d", draft.minute),
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            fontFamily = FontFamily.Monospace,
+                            color = colors.textPrimary
+                        )
+                        IconButton(
+                            onClick = { onDraftChange(draft.copy(minute = (draft.minute + 5) % 60)) },
+                            modifier = Modifier.size(28.dp)
+                        ) {
+                            Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                        }
+                    }
                 }
             }
         }

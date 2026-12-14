@@ -200,6 +200,7 @@ public nonisolated struct Annotations: Codable, Sendable {
     public let pinned: Bool?
     public let starred: Bool?
     public let muted: Bool?
+    public let projectId: String?
 }
 
 public nonisolated struct TrajectoryMetadata: Codable, Sendable {
@@ -962,7 +963,8 @@ public struct ConversationItem: Identifiable, Hashable, Sendable, Codable {
             self.workspaceName = parts.last.map(String.init) ?? "Chat"
         }
         self.isScheduledTask = summary.isScheduledTask == true
-        self.projectID = summary.trajectoryMetadata?.projectId
+        let annProjectID = summary.annotations?.projectId?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.projectID = (annProjectID?.isEmpty == false ? annProjectID : summary.trajectoryMetadata?.projectId)
         self.workspaceURI = wsUri.isEmpty ? nil : wsUri
         let trimmedRepo = summary.repoName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         self.repoName = trimmedRepo.isEmpty ? nil : trimmedRepo
@@ -996,7 +998,13 @@ public struct ConversationItem: Identifiable, Hashable, Sendable, Codable {
             if summary.annotations?.markedAsUnread == true {
                 unread = true
             } else if let serverUnread = summary.isUnread {
-                if serverUnread, let modDate = self.lastModified, let localV = localViewDate, localV >= modDate {
+                // Compare via timeIntervalSinceReferenceDate instead of `Date.>=` to avoid Xcode 27.2 SDK's
+                // `@backDeployed(before: iOS 27.2)` weak-linked `_$s10Foundation4DateV2geoiySbAC_ACtFZ` stub,
+                // which resolves to NULL (0x0) and crashes with SIGKILL / CODESIGNING 0x2 on iOS 27.2.0.
+                if serverUnread,
+                   let modDate = self.lastModified,
+                   let localV = localViewDate,
+                   localV.timeIntervalSinceReferenceDate >= modDate.timeIntervalSinceReferenceDate {
                     unread = false
                 } else {
                     unread = serverUnread
@@ -1169,13 +1177,14 @@ public struct ConversationItem: Identifiable, Hashable, Sendable, Codable {
     public var createdTimeDisplayString: String {
         guard let createdAt, createdAt != .distantPast else { return "" }
         let calendar = Calendar.current
+        let loc = AppUILanguage.westernDigitLocale
         if calendar.isDateInToday(createdAt) {
-            return createdAt.formatted(date: .omitted, time: .shortened)
+            return createdAt.formatted(Date.FormatStyle(date: .omitted, time: .shortened, locale: loc))
         }
         if calendar.isDate(createdAt, equalTo: Date(), toGranularity: .year) {
-            return createdAt.formatted(.dateTime.month(.defaultDigits).day(.defaultDigits))
+            return createdAt.formatted(.dateTime.month(.defaultDigits).day(.defaultDigits).locale(loc))
         }
-        return createdAt.formatted(.dateTime.year().month(.defaultDigits).day(.defaultDigits))
+        return createdAt.formatted(.dateTime.year().month(.defaultDigits).day(.defaultDigits).locale(loc))
     }
 
     public var effectiveLastModified: Date {
@@ -1194,9 +1203,9 @@ public struct ConversationItem: Identifiable, Hashable, Sendable, Codable {
         guard date != .distantPast else { return "" }
         let diff = Date().timeIntervalSince(date)
         if diff < 60 { return String(localized: "刚刚") }
-        if diff < 3600 { return String(localized: "\(Int(diff / 60))分钟前") }
-        if diff < 86400 { return String(localized: "\(Int(diff / 3600))小时前") }
-        return String(localized: "\(Int(diff / 86400))天前")
+        if diff < 3600 { return String(localized: "\(Int(diff / 60))分钟前", locale: AppUILanguage.westernDigitLocale) }
+        if diff < 86400 { return String(localized: "\(Int(diff / 3600))小时前", locale: AppUILanguage.westernDigitLocale) }
+        return String(localized: "\(Int(diff / 86400))天前", locale: AppUILanguage.westernDigitLocale)
     }
 
     public var normalizedBranchName: String? {

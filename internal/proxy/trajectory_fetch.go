@@ -73,6 +73,92 @@ func (p *Proxy) CancelCascadeStepContext(ctx context.Context, cascadeID string, 
 	return nil
 }
 
+// ErrUpstreamCascadeNotFound indicates upstream confirmed that a cascade/trajectory no longer exists.
+var ErrUpstreamCascadeNotFound = errors.New("upstream cascade not found")
+
+type upstreamNotFoundError struct {
+	msg string
+}
+
+func (e *upstreamNotFoundError) Error() string { return e.msg }
+func (e *upstreamNotFoundError) Unwrap() error { return ErrUpstreamCascadeNotFound }
+
+// isUpstreamNotFoundResponse reports whether an upstream HTTP error response definitively signals
+// that the requested cascade trajectory does not exist (as opposed to transient 5xx/timeouts or
+// a missing HTTP route returning generic "404 page not found").
+func isUpstreamNotFoundResponse(statusCode int, body []byte) bool {
+	if statusCode < 400 {
+		return false
+	}
+	trimmed := bytes.TrimSpace(body)
+	if len(trimmed) == 0 {
+		return false
+	}
+	if len(trimmed) > 4096 {
+		trimmed = trimmed[:4096]
+	}
+	if trimmed[0] == '{' {
+		var obj struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+			Error   string `json:"error"`
+		}
+		if json.Unmarshal(trimmed, &obj) == nil {
+			if strings.EqualFold(strings.TrimSpace(obj.Code), "not_found") {
+				return true
+			}
+			lower := strings.ToLower(obj.Message + " " + obj.Error)
+			if strings.Contains(lower, "cascade not found") ||
+				strings.Contains(lower, "trajectory not found") ||
+				strings.Contains(lower, "conversation not found") ||
+				strings.Contains(lower, "cascade does not exist") ||
+				strings.Contains(lower, "trajectory does not exist") ||
+				strings.Contains(lower, "conversation does not exist") ||
+				strings.Contains(lower, "trajectory has been deleted") ||
+				strings.Contains(lower, "no such file or directory") {
+				return true
+			}
+		}
+	}
+	lower := strings.ToLower(string(trimmed))
+	return strings.Contains(lower, `"not_found"`) ||
+		strings.Contains(lower, "cascade not found") ||
+		strings.Contains(lower, "trajectory not found") ||
+		strings.Contains(lower, "conversation not found") ||
+		strings.Contains(lower, "cascade does not exist") ||
+		strings.Contains(lower, "trajectory does not exist") ||
+		strings.Contains(lower, "conversation does not exist") ||
+		strings.Contains(lower, "trajectory has been deleted") ||
+		strings.Contains(lower, "no such file or directory")
+}
+
+func (p *Proxy) hasLocalConversationDiskFile(cascadeID string) bool {
+	if p == nil || !cascadeIDRe.MatchString(cascadeID) {
+		return false
+	}
+	for _, agDir := range p.antigravityHomeCandidates() {
+		convDir := filepath.Join(agDir, "conversations")
+		for _, ext := range []string{".db", ".pb"} {
+			if fi, err := os.Stat(filepath.Join(convDir, cascadeID+ext)); err == nil && !fi.IsDir() && fi.Size() > 0 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// maybeEvictNotFoundCascade self-heals stale summaries/badges when upstream confirms a cascade
+// no longer exists (e.g. a transient session created and deleted externally by raft.build).
+func (p *Proxy) maybeEvictNotFoundCascade(cascadeID string) {
+	if p == nil || cascadeID == "" || isCascadeRecentlyMutated(cascadeID) {
+		return
+	}
+	if !p.IsCloudCascade(cascadeID) && p.hasLocalConversationDiskFile(cascadeID) {
+		return
+	}
+	p.evictExternallyDeletedCascades([]string{cascadeID}, true)
+}
+
 func (p *Proxy) fetchUpstreamTrajectory(cascadeID string, port int, token string) (*upstreamTrajectoryResp, error) {
 	return p.fetchUpstreamTrajectoryWithContext(context.Background(), cascadeID, port, token)
 }
@@ -161,7 +247,8 @@ func (p *Proxy) fetchUpstreamTrajectoryWithContext(ctx context.Context, cascadeI
 		if ctx != nil && ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		if loadErr := p.LoadTrajectoryContext(ctx, cascadeID, port, token); loadErr == nil {
+		loadErr := p.LoadTrajectoryContext(ctx, cascadeID, port, token)
+		if loadErr == nil {
 			tc.trajCacheMu.Lock()
 			delete(tc.trajCache, cascadeID)
 			tc.trajCacheMu.Unlock()
@@ -169,7 +256,11 @@ func (p *Proxy) fetchUpstreamTrajectoryWithContext(ctx context.Context, cascadeI
 			if retryResp, retryErr := p.fetchUpstreamTrajectoryWithMaxAgeContext(ctx, cascadeID, port, token, 0); retryErr == nil && retryResp != nil {
 				return retryResp, nil
 			}
+		} else if errors.Is(err, ErrUpstreamCascadeNotFound) && errors.Is(loadErr, ErrUpstreamCascadeNotFound) {
+			p.maybeEvictNotFoundCascade(cascadeID)
 		}
+	} else if err != nil && p.IsCloudCascade(cascadeID) && errors.Is(err, ErrUpstreamCascadeNotFound) {
+		p.maybeEvictNotFoundCascade(cascadeID)
 	}
 	return resp, err
 }
@@ -299,7 +390,11 @@ func (p *Proxy) LoadTrajectoryContext(ctx context.Context, cascadeID string, por
 
 	if resp.StatusCode != http.StatusOK {
 		b, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return fmt.Errorf("upstream LoadTrajectory returned %d: %s", resp.StatusCode, string(b))
+		msg := fmt.Sprintf("upstream LoadTrajectory returned %d: %s", resp.StatusCode, string(b))
+		if isUpstreamNotFoundResponse(resp.StatusCode, b) {
+			return &upstreamNotFoundError{msg: msg}
+		}
+		return errors.New(msg)
 	}
 	drainResponseBody(resp.Body)
 
@@ -705,13 +800,31 @@ func (p *Proxy) fetchUpstreamTrajectoryWithMaxAge(cascadeID string, port int, to
 }
 
 func (p *Proxy) fetchUpstreamTrajectoryWithMaxAgeContext(ctx context.Context, cascadeID string, port int, token string, maxAge time.Duration) (*upstreamTrajectoryResp, error) {
+	return p.fetchUpstreamTrajectoryWithMaxAgeHintContext(ctx, cascadeID, port, token, maxAge, watcherTailPatchHint{})
+}
+
+const watcherTailFlightPrefix = "watcher-tail:"
+
+func (p *Proxy) fetchUpstreamTrajectoryWithMaxAgeHintContext(
+	ctx context.Context,
+	cascadeID string,
+	port int,
+	token string,
+	maxAge time.Duration,
+	hint watcherTailPatchHint,
+) (*upstreamTrajectoryResp, error) {
 	if IsDeletedCascade(cascadeID) {
 		return nil, fmt.Errorf("cascade trajectory %s has been deleted", cascadeID)
+	}
+	// 当已有活跃前端订阅 StreamAgentStateUpdates 时，直接走权威单飞与 Phase 2 增量通道，
+	// 避免 Watcher 写回 watcherSpeculative=true 污染缓存并迫使实时流退回全量拉取。
+	if hint.enabled && p != nil && p.agentStateHub.IsLive(cascadeID) {
+		hint.enabled = false
 	}
 
 	defaultTrajCache.trajCacheMu.RLock()
 	if cached, ok := defaultTrajCache.trajCache[cascadeID]; ok && cached.port == port {
-		if time.Since(cached.fetchedAt) < maxAge {
+		if time.Since(cached.fetchedAt) < maxAge && (!cached.watcherSpeculative || hint.enabled) {
 			cached.touch(time.Now())
 			defaultTrajCache.trajCacheMu.RUnlock()
 			return cached.data, nil
@@ -719,8 +832,29 @@ func (p *Proxy) fetchUpstreamTrajectoryWithMaxAgeContext(ctx context.Context, ca
 	}
 	defaultTrajCache.trajCacheMu.RUnlock()
 
+	// 稳态 Watcher 尾部增量拉取运行在独立单飞键下，确保普通权威调用方（含 RUNNING->IDLE 切换、
+	// HTTP/WS 刷新）绝不搭便车拿到推测快照；若尾部增量不满足条件或回退，则委托给权威 cascadeID
+	// 单飞通道执行全量拉取，避免两路并发全量拉取互相覆盖缓存。
+	if hint.enabled {
+		return trajFlights.doCtx(ctx, watcherTailFlightPrefix+cascadeID, func(upCtx context.Context) (*upstreamTrajectoryResp, error) {
+			defaultTrajCache.trajCacheMu.RLock()
+			gen := defaultTrajCache.cascadeGenLocked(cascadeID)
+			defaultTrajCache.trajCacheMu.RUnlock()
+
+			maxBytes := effectiveMaxUpstreamTrajectoryBytes()
+			if patched, ok := p.tryIncrementalTrajectoryPatch(upCtx, cascadeID, port, token, maxBytes, gen, hint); ok {
+				return patched, nil
+			}
+			// 尾部增量不满足或回退（如 30s 全量对齐、步数缩水、锚点不匹配）时，直接委托权威单飞通道
+			// 执行完整 GetCascadeTrajectory 拉取，避免再次落入无 hint 的增量分支。
+			return trajFlights.doCtx(upCtx, cascadeID, func(authCtx context.Context) (*upstreamTrajectoryResp, error) {
+				return p.fetchUpstreamTrajectoryFullUncached(authCtx, cascadeID, port, token)
+			})
+		})
+	}
+
 	// Coalesce concurrent cache misses for the same cascade into one upstream request,
-	// using a detached 10s upstream context so a short-deadline caller (e.g. 500ms probe)
+	// using a detached upstream context so a short-deadline caller (e.g. 500ms probe)
 	// cannot cancel a shared in-flight fetch for stream subscribers.
 	return trajFlights.doCtx(ctx, cascadeID, func(upCtx context.Context) (*upstreamTrajectoryResp, error) {
 		return p.fetchUpstreamTrajectoryUncached(upCtx, cascadeID, port, token)
@@ -741,11 +875,12 @@ type trajFlightCall struct {
 
 var trajFlights = &trajFlightGroup{calls: make(map[string]*trajFlightCall)}
 
-// forget detaches any in-flight call for key so later callers start a fresh upstream request.
-// Callers already waiting on the old call still receive its result.
+// forget detaches any in-flight call for key (both authoritative and watcher-tail flights)
+// so later callers start a fresh upstream request. Callers already waiting on the old call still receive its result.
 func (g *trajFlightGroup) forget(key string) {
 	g.mu.Lock()
 	delete(g.calls, key)
+	delete(g.calls, watcherTailFlightPrefix+key)
 	g.mu.Unlock()
 }
 
@@ -825,210 +960,330 @@ func (l *limitedCountingReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
-func skipJSONValue(dec *json.Decoder) error {
-	tok, err := dec.Token()
-	if err != nil {
-		return err
-	}
-	delim, ok := tok.(json.Delim)
-	if !ok {
-		return nil
-	}
-	if delim != '{' && delim != '[' {
-		return fmt.Errorf("unexpected JSON delimiter %q", delim)
-	}
-	depth := 1
-	for depth > 0 {
-		t, err := dec.Token()
-		if err != nil {
-			return err
-		}
-		if d, ok := t.(json.Delim); ok {
-			switch d {
-			case '{', '[':
-				depth++
-			case '}', ']':
-				depth--
-			}
-		}
-	}
-	return nil
-}
-
 // decodeUpstreamTrajectoryStreaming decodes a GetCascadeTrajectory JSON payload incrementally,
 // streaming each element of trajectory.steps one TrajectoryStep at a time and compacting
 // large inline images immediately. This avoids buffering 60-500 MiB of raw JSON in RAM
-// while ignoring huge unknown upstream fields in O(nesting depth) memory.
+// while skipping huge unknown upstream fields without per-token heap allocations.
 func decodeUpstreamTrajectoryStreaming(r io.Reader, out *upstreamTrajectoryResp) error {
-	dec := json.NewDecoder(r)
-	tok, err := dec.Token()
+	br := getJSONStreamReader(r)
+	defer putJSONStreamReader(br)
+
+	keyBuf := GetSmallBuffer()
+	defer PutSmallBuffer(keyBuf)
+	valBuf := GetLargeBuffer()
+	defer PutLargeBuffer(valBuf)
+
+	s := newJSONStreamScanner(br)
+	b, err := s.nextNonSpace()
 	if err != nil {
 		return err
 	}
-	if tok == nil {
-		return nil
+	if b == 'n' {
+		if err := s.scanLiteralRest("ull", nil); err != nil {
+			return err
+		}
+		return s.expectEOF()
 	}
-	if delim, ok := tok.(json.Delim); !ok || delim != '{' {
-		return fmt.Errorf("expected top-level JSON object, got %v", tok)
+	if b != '{' {
+		return fmt.Errorf("expected top-level JSON object, got %q", b)
 	}
 
-	for dec.More() {
-		keyTok, err := dec.Token()
+	nb, err := s.nextNonSpace()
+	if err != nil {
+		if errors.Is(err, io.EOF) {
+			return io.ErrUnexpectedEOF
+		}
+		return err
+	}
+	if nb == '}' {
+		return s.expectEOF()
+	}
+
+	const topDepth = 1
+	for {
+		if nb != '"' {
+			return fmt.Errorf("expected JSON object key, got %q", nb)
+		}
+		rawKey, escKey, isEscaped, truncated, err := s.readObjectKey(keyBuf)
 		if err != nil {
 			return err
 		}
-		key, ok := keyTok.(string)
-		if !ok {
-			return fmt.Errorf("expected JSON object key, got %v", keyTok)
-		}
-		switch key {
-		case "status":
-			if err := dec.Decode(&out.Status); err != nil {
-				return err
-			}
-		case "numTotalSteps":
-			if err := dec.Decode(&out.NumTotalSteps); err != nil {
-				return err
-			}
-		case "pendingAgentMessages":
-			if err := dec.Decode(&out.PendingAgentMessages); err != nil {
-				return err
-			}
-		case "trajectory":
-			if err := decodeUpstreamTrajectoryBody(dec, out); err != nil {
-				return err
-			}
-		default:
-			switch strings.ToLower(key) {
-			case "status":
-				if err := dec.Decode(&out.Status); err != nil {
-					return err
-				}
-			case "numtotalsteps":
-				if err := dec.Decode(&out.NumTotalSteps); err != nil {
-					return err
-				}
-			case "pendingagentmessages":
-				if err := dec.Decode(&out.PendingAgentMessages); err != nil {
-					return err
-				}
-			case "trajectory":
-				if err := decodeUpstreamTrajectoryBody(dec, out); err != nil {
-					return err
-				}
-			default:
-				if err := skipJSONValue(dec); err != nil {
-					return err
-				}
-			}
-		}
-	}
 
-	endTok, err := dec.Token()
-	if err != nil {
-		return err
+		if truncated {
+			if err := s.skipValue(topDepth); err != nil {
+				return err
+			}
+		} else {
+			matched := true
+			if !isEscaped {
+				switch string(rawKey) {
+				case "status":
+					err = s.decodeValue(valBuf, topDepth, &out.Status)
+				case "numTotalSteps":
+					err = s.decodeValue(valBuf, topDepth, &out.NumTotalSteps)
+				case "pendingAgentMessages":
+					err = s.decodeValue(valBuf, topDepth, &out.PendingAgentMessages)
+				case "trajectory":
+					err = decodeUpstreamTrajectoryBody(&s, keyBuf, valBuf, out, topDepth)
+				default:
+					matched = false
+				}
+			} else {
+				switch escKey {
+				case "status":
+					err = s.decodeValue(valBuf, topDepth, &out.Status)
+				case "numTotalSteps":
+					err = s.decodeValue(valBuf, topDepth, &out.NumTotalSteps)
+				case "pendingAgentMessages":
+					err = s.decodeValue(valBuf, topDepth, &out.PendingAgentMessages)
+				case "trajectory":
+					err = decodeUpstreamTrajectoryBody(&s, keyBuf, valBuf, out, topDepth)
+				default:
+					matched = false
+				}
+			}
+			if err != nil {
+				return err
+			}
+			if !matched {
+				keyStr := escKey
+				if !isEscaped {
+					keyStr = string(rawKey)
+				}
+				switch {
+				case strings.EqualFold(keyStr, "status"):
+					err = s.decodeValue(valBuf, topDepth, &out.Status)
+				case strings.EqualFold(keyStr, "numTotalSteps"):
+					err = s.decodeValue(valBuf, topDepth, &out.NumTotalSteps)
+				case strings.EqualFold(keyStr, "pendingAgentMessages"):
+					err = s.decodeValue(valBuf, topDepth, &out.PendingAgentMessages)
+				case strings.EqualFold(keyStr, "trajectory"):
+					err = decodeUpstreamTrajectoryBody(&s, keyBuf, valBuf, out, topDepth)
+				default:
+					err = s.skipValue(topDepth)
+				}
+				if err != nil {
+					return err
+				}
+			}
+		}
+
+		sep, err := s.nextNonSpace()
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				return io.ErrUnexpectedEOF
+			}
+			return err
+		}
+		if sep == '}' {
+			return s.expectEOF()
+		}
+		if sep != ',' {
+			return fmt.Errorf("expected ',' or '}', got %q", sep)
+		}
+		nb, err = s.nextNonSpace()
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				return io.ErrUnexpectedEOF
+			}
+			return err
+		}
 	}
-	if delim, ok := endTok.(json.Delim); !ok || delim != '}' {
-		return fmt.Errorf("expected closing '}', got %v", endTok)
-	}
-	return nil
 }
 
-func decodeUpstreamTrajectoryBody(dec *json.Decoder, out *upstreamTrajectoryResp) error {
-	tok, err := dec.Token()
+func decodeTrajectoryStepsArray(s *jsonStreamScanner, valBuf *bytes.Buffer, steps *[]TrajectoryStep, capHint int, baseDepth int) error {
+	b, err := s.nextNonSpace()
 	if err != nil {
+		if errors.Is(err, io.EOF) {
+			return io.ErrUnexpectedEOF
+		}
 		return err
 	}
-	if tok == nil {
+	if b == 'n' {
+		if err := s.scanLiteralRest("ull", nil); err != nil {
+			return err
+		}
+		*steps = nil
 		return nil
 	}
-	if delim, ok := tok.(json.Delim); !ok || delim != '{' {
-		return fmt.Errorf("expected trajectory JSON object, got %v", tok)
+	if b != '[' {
+		return fmt.Errorf("expected steps JSON array, got %q", b)
+	}
+	if baseDepth >= maxJSONStreamDepth {
+		return errJSONStreamMaxDepth
+	}
+	elemDepth := baseDepth + 1
+
+	first, err := s.nextNonSpace()
+	if err != nil {
+		if errors.Is(err, io.EOF) {
+			return io.ErrUnexpectedEOF
+		}
+		return err
+	}
+	if first == ']' {
+		*steps = make([]TrajectoryStep, 0)
+		return nil
+	}
+	if err := s.br.UnreadByte(); err != nil {
+		return err
 	}
 
-	decodeField := func(k string) error {
-		switch k {
-		case "trajectoryId", "trajectoryid":
-			return dec.Decode(&out.Trajectory.TrajectoryID)
-		case "cascadeId", "cascadeid":
-			return dec.Decode(&out.Trajectory.CascadeID)
-		case "trajectoryType", "trajectorytype":
-			return dec.Decode(&out.Trajectory.TrajectoryType)
-		case "workspaceUris", "workspaceuris":
-			return dec.Decode(&out.Trajectory.WorkspaceUris)
-		case "parentReferences", "parentreferences":
-			return dec.Decode(&out.Trajectory.ParentReferences)
-		case "annotations":
-			return dec.Decode(&out.Trajectory.Annotations)
-		case "summary":
-			return dec.Decode(&out.Trajectory.Summary)
-		case "metadata":
-			return dec.Decode(&out.Trajectory.Metadata)
-		case "executorMetadatas", "executormetadatas":
-			return dec.Decode(&out.Trajectory.ExecutorMetadatas)
-		case "steps":
-			arrTok, err := dec.Token()
-			if err != nil {
-				return err
+	// 重复出现 "steps" 键时按 encoding/json 语义覆盖而非拼接。
+	if capHint > 4096 {
+		capHint = 4096
+	}
+	if capHint > 0 {
+		*steps = make([]TrajectoryStep, 0, capHint)
+	} else {
+		*steps = nil
+	}
+
+	for {
+		var step TrajectoryStep
+		if err := s.decodeValue(valBuf, elemDepth, &step); err != nil {
+			return err
+		}
+		compactTrajectoryStepMedia(&step)
+		*steps = append(*steps, step)
+
+		sep, err := s.nextNonSpace()
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				return io.ErrUnexpectedEOF
 			}
-			if arrTok == nil {
-				return nil
-			}
-			if d, ok := arrTok.(json.Delim); !ok || d != '[' {
-				return fmt.Errorf("expected steps JSON array, got %v", arrTok)
-			}
-			for dec.More() {
-				var step TrajectoryStep
-				if err := dec.Decode(&step); err != nil {
-					return err
-				}
-				compactTrajectoryStepMedia(&step)
-				out.Trajectory.Steps = append(out.Trajectory.Steps, step)
-			}
-			endArr, err := dec.Token()
-			if err != nil {
-				return err
-			}
-			if d, ok := endArr.(json.Delim); !ok || d != ']' {
-				return fmt.Errorf("expected closing ']' for steps, got %v", endArr)
-			}
+			return err
+		}
+		if sep == ']' {
 			return nil
+		}
+		if sep != ',' {
+			return fmt.Errorf("expected ',' or ']' for steps, got %q", sep)
+		}
+	}
+}
+
+func decodeUpstreamTrajectoryBody(s *jsonStreamScanner, keyBuf *bytes.Buffer, valBuf *bytes.Buffer, out *upstreamTrajectoryResp, baseDepth int) error {
+	b, err := s.nextNonSpace()
+	if err != nil {
+		if errors.Is(err, io.EOF) {
+			return io.ErrUnexpectedEOF
+		}
+		return err
+	}
+	if b == 'n' {
+		return s.scanLiteralRest("ull", nil)
+	}
+	if b != '{' {
+		return fmt.Errorf("expected trajectory JSON object, got %q", b)
+	}
+	if baseDepth >= maxJSONStreamDepth {
+		return errJSONStreamMaxDepth
+	}
+	bodyDepth := baseDepth + 1
+
+	nb, err := s.nextNonSpace()
+	if err != nil {
+		if errors.Is(err, io.EOF) {
+			return io.ErrUnexpectedEOF
+		}
+		return err
+	}
+	if nb == '}' {
+		return nil
+	}
+
+	decodeFoldedField := func(k string) error {
+		switch {
+		case strings.EqualFold(k, "trajectoryId"):
+			return s.decodeValue(valBuf, bodyDepth, &out.Trajectory.TrajectoryID)
+		case strings.EqualFold(k, "cascadeId"):
+			return s.decodeValue(valBuf, bodyDepth, &out.Trajectory.CascadeID)
+		case strings.EqualFold(k, "trajectoryType"):
+			return s.decodeValue(valBuf, bodyDepth, &out.Trajectory.TrajectoryType)
+		case strings.EqualFold(k, "workspaceUris"):
+			return s.decodeValue(valBuf, bodyDepth, &out.Trajectory.WorkspaceUris)
+		case strings.EqualFold(k, "parentReferences"):
+			return s.decodeValue(valBuf, bodyDepth, &out.Trajectory.ParentReferences)
+		case strings.EqualFold(k, "annotations"):
+			return s.decodeValue(valBuf, bodyDepth, &out.Trajectory.Annotations)
+		case strings.EqualFold(k, "summary"):
+			return s.decodeValue(valBuf, bodyDepth, &out.Trajectory.Summary)
+		case strings.EqualFold(k, "metadata"):
+			return s.decodeValue(valBuf, bodyDepth, &out.Trajectory.Metadata)
+		case strings.EqualFold(k, "executorMetadatas"):
+			return s.decodeValue(valBuf, bodyDepth, &out.Trajectory.ExecutorMetadatas)
+		case strings.EqualFold(k, "steps"):
+			return decodeTrajectoryStepsArray(s, valBuf, &out.Trajectory.Steps, out.NumTotalSteps, bodyDepth)
 		default:
-			return skipJSONValue(dec)
+			return s.skipValue(bodyDepth)
 		}
 	}
 
-	for dec.More() {
-		keyTok, err := dec.Token()
+	for {
+		if nb != '"' {
+			return fmt.Errorf("expected trajectory object key, got %q", nb)
+		}
+		rawKey, escKey, isEscaped, truncated, err := s.readObjectKey(keyBuf)
 		if err != nil {
 			return err
 		}
-		key, ok := keyTok.(string)
-		if !ok {
-			return fmt.Errorf("expected trajectory object key, got %v", keyTok)
-		}
-		switch key {
-		case "trajectoryId", "cascadeId", "trajectoryType", "workspaceUris",
-			"parentReferences", "annotations", "summary", "metadata",
-			"executorMetadatas", "steps":
-			if err := decodeField(key); err != nil {
-				return err
-			}
-		default:
-			if err := decodeField(strings.ToLower(key)); err != nil {
-				return err
-			}
-		}
-	}
 
-	endTok, err := dec.Token()
-	if err != nil {
-		return err
+		if truncated {
+			err = s.skipValue(bodyDepth)
+		} else if !isEscaped {
+			switch string(rawKey) {
+			case "trajectoryId":
+				err = s.decodeValue(valBuf, bodyDepth, &out.Trajectory.TrajectoryID)
+			case "cascadeId":
+				err = s.decodeValue(valBuf, bodyDepth, &out.Trajectory.CascadeID)
+			case "trajectoryType":
+				err = s.decodeValue(valBuf, bodyDepth, &out.Trajectory.TrajectoryType)
+			case "workspaceUris":
+				err = s.decodeValue(valBuf, bodyDepth, &out.Trajectory.WorkspaceUris)
+			case "parentReferences":
+				err = s.decodeValue(valBuf, bodyDepth, &out.Trajectory.ParentReferences)
+			case "annotations":
+				err = s.decodeValue(valBuf, bodyDepth, &out.Trajectory.Annotations)
+			case "summary":
+				err = s.decodeValue(valBuf, bodyDepth, &out.Trajectory.Summary)
+			case "metadata":
+				err = s.decodeValue(valBuf, bodyDepth, &out.Trajectory.Metadata)
+			case "executorMetadatas":
+				err = s.decodeValue(valBuf, bodyDepth, &out.Trajectory.ExecutorMetadatas)
+			case "steps":
+				err = decodeTrajectoryStepsArray(s, valBuf, &out.Trajectory.Steps, out.NumTotalSteps, bodyDepth)
+			default:
+				err = decodeFoldedField(string(rawKey))
+			}
+		} else {
+			err = decodeFoldedField(escKey)
+		}
+		if err != nil {
+			return err
+		}
+
+		sep, err := s.nextNonSpace()
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				return io.ErrUnexpectedEOF
+			}
+			return err
+		}
+		if sep == '}' {
+			return nil
+		}
+		if sep != ',' {
+			return fmt.Errorf("expected ',' or '}' for trajectory, got %q", sep)
+		}
+		nb, err = s.nextNonSpace()
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				return io.ErrUnexpectedEOF
+			}
+			return err
+		}
 	}
-	if delim, ok := endTok.(json.Delim); !ok || delim != '}' {
-		return fmt.Errorf("expected closing '}' for trajectory, got %v", endTok)
-	}
-	return nil
 }
 
 func (g *trajFlightGroup) doCtx(ctx context.Context, key string, fn func(context.Context) (*upstreamTrajectoryResp, error)) (*upstreamTrajectoryResp, error) {
@@ -1121,7 +1376,11 @@ func (p *Proxy) fetchUpstreamConversationMetadata(
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		b, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return nil, fmt.Errorf("GetConversationMetadata returned %d: %s", resp.StatusCode, string(b))
+		msg := fmt.Sprintf("GetConversationMetadata returned %d: %s", resp.StatusCode, string(b))
+		if isUpstreamNotFoundResponse(resp.StatusCode, b) {
+			return nil, &upstreamNotFoundError{msg: msg}
+		}
+		return nil, errors.New(msg)
 	}
 	var out upstreamConversationMetadataResp
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 1024*1024)).Decode(&out); err != nil {
@@ -1196,12 +1455,14 @@ func (p *Proxy) fetchCloudTrajectoryFallback(
 		}
 	}
 
-	// Hydrate status, title, annotations, and workspace URIs from cached summary when available.
+	// Hydrate status, title, annotations, trajectoryType, forkParentConversationId, and workspace URIs from cached summary when available.
 	if rawSummary := p.LookupSummaryRaw(cascadeID); len(rawSummary) > 0 {
 		var s struct {
-			Summary     string `json:"summary"`
-			Status      string `json:"status"`
-			Annotations *struct {
+			Summary                  string `json:"summary"`
+			Status                   string `json:"status"`
+			TrajectoryType           string `json:"trajectoryType"`
+			ForkParentConversationID string `json:"forkParentConversationId"`
+			Annotations              *struct {
 				Title            string `json:"title"`
 				LastUserViewTime string `json:"lastUserViewTime"`
 				PlanExecute      bool   `json:"planExecute"`
@@ -1210,8 +1471,9 @@ func (p *Proxy) fetchCloudTrajectoryFallback(
 				WorkspaceFolderAbsoluteUri string `json:"workspaceFolderAbsoluteUri"`
 			} `json:"workspaces"`
 			TrajectoryMetadata *struct {
-				WorkspaceUris []string `json:"workspaceUris"`
-				ProjectID     string   `json:"projectId"`
+				WorkspaceUris  []string `json:"workspaceUris"`
+				ProjectID      string   `json:"projectId"`
+				TrajectoryType string   `json:"trajectoryType"`
 			} `json:"trajectoryMetadata"`
 		}
 		if json.Unmarshal(rawSummary, &s) == nil {
@@ -1220,6 +1482,22 @@ func (p *Proxy) fetchCloudTrajectoryFallback(
 			}
 			if s.Summary != "" {
 				data.Trajectory.Summary = s.Summary
+			}
+			if data.Trajectory.TrajectoryType == "" {
+				if tt := strings.TrimSpace(s.TrajectoryType); tt != "" {
+					data.Trajectory.TrajectoryType = tt
+				} else if s.TrajectoryMetadata != nil && strings.TrimSpace(s.TrajectoryMetadata.TrajectoryType) != "" {
+					data.Trajectory.TrajectoryType = strings.TrimSpace(s.TrajectoryMetadata.TrajectoryType)
+				}
+			}
+			if len(data.Trajectory.ParentReferences) == 0 {
+				if fp := strings.TrimSpace(s.ForkParentConversationID); fp != "" && fp != cascadeID {
+					data.Trajectory.ParentReferences = []TrajectoryParentReference{{
+						ConversationID: fp,
+						StepIndex:      -1,
+						ReferenceType:  "CORTEX_TRAJECTORY_REFERENCE_TYPE_FORK",
+					}}
+				}
 			}
 			if s.Annotations != nil && (s.Annotations.Title != "" || s.Annotations.LastUserViewTime != "" || s.Annotations.PlanExecute) {
 				data.Trajectory.Annotations = &struct {
@@ -1312,6 +1590,7 @@ func (p *Proxy) fetchCloudTrajectoryFallback(
 			now := time.Now()
 			entry := &trajectoryCacheEntry{
 				fetchedAt:          now,
+				lastFullFetchedAt:  now,
 				port:               port,
 				data:               &data,
 				rawJSON:            preservedRaw,
@@ -1329,12 +1608,95 @@ func (p *Proxy) fetchCloudTrajectoryFallback(
 		defaultTrajCache.trajCacheMu.Unlock()
 	}
 
+	ClearExternallyEvictedCascade(cascadeID)
 	return &data, nil
 }
 
+const (
+	// watcherTailPatchMinSteps 避免对短会话走尾部增量拉取（短会话全量拉取本身极轻量）。
+	watcherTailPatchMinSteps = 16
+	// watcherTailPatchOverlap 尾部至少重叠拉取最后 4 步，确保正在就地更新的尾部步骤变化立即生效。
+	watcherTailPatchOverlap = 4
+	// watcherTailPatchMinSkippedPrefix 至少能跳过 8 步已完成前缀时才启用尾部增量拉取，否则直接全量拉取。
+	watcherTailPatchMinSkippedPrefix = 8
+	// watcherTailPatchMaxFullAge 距上次全量拉取超过 30 秒时强制重新全量拉取，确保标题、注解与历史元数据定期对齐。
+	watcherTailPatchMaxFullAge = 30 * time.Second
+)
+
+type watcherTailPatchHint struct {
+	enabled       bool
+	summaryStatus string
+	summarySteps  int
+}
+
+// isTerminalStepStatus 判断步骤是否已处于终态。
+// 任何非终态（RUNNING/PENDING/GENERATING/WAITING/空值或未知状态）都会拉回增量起始偏移，避免漏掉中途状态变化。
+func isTerminalStepStatus(status string) bool {
+	switch status {
+	case "CORTEX_STEP_STATUS_DONE",
+		"CORTEX_STEP_STATUS_ERROR",
+		"CORTEX_STEP_STATUS_CANCELED",
+		"CORTEX_STEP_STATUS_INTERRUPTED",
+		"CORTEX_STEP_STATUS_CLEARED":
+		return true
+	default:
+		return false
+	}
+}
+
+// watcherTailPatchStartIndex 计算稳态 RUNNING 会话安全的尾部增量起始索引：
+// 取「最早的非终态步骤索引」与「len(steps)-watcherTailPatchOverlap」的较小值；
+// 若起点自身尚未终态且前面存在已终态步骤，额外往前带 1 步作为不可变锚点，用于检测等长回滚/重写。
+func watcherTailPatchStartIndex(steps []TrajectoryStep) int {
+	n := len(steps)
+	if n <= watcherTailPatchOverlap {
+		return 0
+	}
+	start := n - watcherTailPatchOverlap
+	for i := 0; i < start; i++ {
+		if !isTerminalStepStatus(steps[i].Status) {
+			start = i
+			break
+		}
+	}
+	if start > 0 && !isTerminalStepStatus(steps[start].Status) {
+		start--
+	}
+	return start
+}
+
+// stepsShareImmutableIdentity 校验重叠区中原本已处于终态的步骤是否与新拉回的同索引步骤一致，
+// 用于识别外部「回滚后重新生成至相同或更长步数」导致的跨历史拼接风险。
+func stepsShareImmutableIdentity(prev, cur TrajectoryStep) bool {
+	if prev.Type != cur.Type {
+		return false
+	}
+	if !isTerminalStepStatus(cur.Status) || prev.Status != cur.Status {
+		return false
+	}
+	if prev.Metadata.CreatedAt != "" && cur.Metadata.CreatedAt != "" && prev.Metadata.CreatedAt != cur.Metadata.CreatedAt {
+		return false
+	}
+	if prev.Metadata.ToolCall != nil && cur.Metadata.ToolCall != nil {
+		if prev.Metadata.ToolCall.ID != "" && cur.Metadata.ToolCall.ID != "" && prev.Metadata.ToolCall.ID != cur.Metadata.ToolCall.ID {
+			return false
+		}
+	}
+	if prev.ToolCall != nil && cur.ToolCall != nil {
+		if prev.ToolCall.ID != "" && cur.ToolCall.ID != "" && prev.ToolCall.ID != cur.ToolCall.ID {
+			return false
+		}
+	}
+	if prev.UserInput != nil && cur.UserInput != nil && prev.UserInput.UserResponse != cur.UserInput.UserResponse {
+		return false
+	}
+	return true
+}
+
 // tryIncrementalTrajectoryPatch attempts to refresh a cached trajectory by fetching ONLY the
-// dirty tail steps [dirtyFromIdx:] via GetCascadeTrajectorySteps when StreamAgentStateUpdates
-// announced a non-shrinking stepsUpdate (totalLength >= cachedLen, dirtyFromIdx > 0).
+// dirty tail steps [dirtyFrom:] via GetCascadeTrajectorySteps either when StreamAgentStateUpdates
+// announced a non-shrinking stepsUpdate (totalLength >= cachedLen, dirtyFromIdx > 0), or when
+// the background Watcher polls a steady-state RUNNING session with a recent full-fetch baseline.
 // Returns (nil, false) whenever a full GetCascadeTrajectory fetch is safer (shrink/revert/gap/error).
 func (p *Proxy) tryIncrementalTrajectoryPatch(
 	ctx context.Context,
@@ -1343,6 +1705,7 @@ func (p *Proxy) tryIncrementalTrajectoryPatch(
 	token string,
 	maxBytes int64,
 	gen uint64,
+	hint watcherTailPatchHint,
 ) (*upstreamTrajectoryResp, bool) {
 	if port <= 0 || cascadeID == "" || isCascadeRecentlyMutated(cascadeID) {
 		return nil, false
@@ -1354,21 +1717,80 @@ func (p *Proxy) tryIncrementalTrajectoryPatch(
 		defaultTrajCache.trajCacheMu.RUnlock()
 		return nil, false
 	}
+	prevEntry := cached
 	prevData := cached.data
 	prevLen := len(prevData.Trajectory.Steps)
 	dirtyFrom := cached.dirtyFromIdx
 	expectedTotal := cached.expectedTotalSteps
 	startDirtySeq := cached.dirtySeq
 	liveStatus := cached.liveStatus
+	prevSpeculative := cached.watcherSpeculative
+	prevLastFullFetchedAt := cached.lastFullFetchedAt
+	if prevLastFullFetchedAt.IsZero() {
+		prevLastFullFetchedAt = cached.fetchedAt
+	}
 	prevStepHashes := cached.stepHashes
 	prevLightHashes := cached.stepLightHashes
 	prevParseCache := cached.parseCache
 	defaultTrajCache.trajCacheMu.RUnlock()
 
-	if prevLen == 0 || dirtyFrom <= 0 || dirtyFrom > prevLen {
+	if prevLen == 0 {
 		return nil, false
 	}
-	if expectedTotal > 0 && expectedTotal < prevLen {
+	// 普通权威调用方绝不基于 Watcher 推测缓存做增量拼装，直接回退全量拉取。
+	if prevSpeculative && !hint.enabled {
+		return nil, false
+	}
+
+	// Watcher 路径无论是否命中流式 dirtyFromIdx，都先执行 30s 全量对齐上限与摘要步数缩水检查，
+	// 防止持续到来的辅助帧无限推迟元数据与完整状态对齐。
+	if hint.enabled {
+		if hint.summaryStatus != "CASCADE_RUN_STATUS_RUNNING" || p.IsCloudCascade(cascadeID) {
+			return nil, false
+		}
+		if prevLastFullFetchedAt.IsZero() || time.Since(prevLastFullFetchedAt) >= watcherTailPatchMaxFullAge {
+			return nil, false
+		}
+		if hint.summarySteps > 0 && hint.summarySteps < prevLen {
+			return nil, false
+		}
+		if hint.summarySteps > expectedTotal {
+			expectedTotal = hint.summarySteps
+		}
+	}
+
+	isWatcherSpeculative := prevSpeculative || hint.enabled
+	fallbackStatus := liveStatus
+	if dirtyFrom > 0 && dirtyFrom <= prevLen {
+		if expectedTotal > 0 && expectedTotal < prevLen {
+			return nil, false
+		}
+		if hint.enabled {
+			// Watcher 路径即便是从流式 dirtyFromIdx 出发，也要确保至少包含 1 个已终态锚点步骤
+			// （解决 dirtyFrom==prevLen 或重叠区全是未终态步骤导致身份校验跳空的问题）。
+			for dirtyFrom > 0 && (dirtyFrom >= prevLen || !isTerminalStepStatus(prevData.Trajectory.Steps[dirtyFrom].Status)) {
+				dirtyFrom--
+			}
+			if dirtyFrom < watcherTailPatchMinSkippedPrefix || dirtyFrom >= prevLen || !isTerminalStepStatus(prevData.Trajectory.Steps[dirtyFrom].Status) {
+				return nil, false
+			}
+			if fallbackStatus == "" {
+				fallbackStatus = hint.summaryStatus
+			}
+		}
+	} else if dirtyFrom == trajDirtyClean && hint.enabled {
+		if prevLen < watcherTailPatchMinSteps {
+			return nil, false
+		}
+		tailFrom := watcherTailPatchStartIndex(prevData.Trajectory.Steps)
+		if tailFrom < watcherTailPatchMinSkippedPrefix || tailFrom >= prevLen || !isTerminalStepStatus(prevData.Trajectory.Steps[tailFrom].Status) {
+			return nil, false
+		}
+		dirtyFrom = tailFrom
+		if fallbackStatus == "" {
+			fallbackStatus = hint.summaryStatus
+		}
+	} else {
 		return nil, false
 	}
 
@@ -1411,6 +1833,19 @@ func (p *Proxy) tryIncrementalTrajectoryPatch(
 		return nil, false
 	}
 
+	// 推测性尾部增量拼装前，校验重叠区内原有终态步骤的不可变身份，防止外部等长回滚重写造成跨历史拼接。
+	if isWatcherSpeculative {
+		for idx := dirtyFrom; idx < prevLen; idx++ {
+			prevStep := prevData.Trajectory.Steps[idx]
+			if !isTerminalStepStatus(prevStep.Status) {
+				continue
+			}
+			if !stepsShareImmutableIdentity(prevStep, tailSteps[idx-dirtyFrom]) {
+				return nil, false
+			}
+		}
+	}
+
 	mergedSteps := make([]TrajectoryStep, newTotal)
 	copy(mergedSteps[:dirtyFrom], prevData.Trajectory.Steps[:dirtyFrom])
 	copy(mergedSteps[dirtyFrom:], tailSteps)
@@ -1420,8 +1855,8 @@ func (p *Proxy) tryIncrementalTrajectoryPatch(
 	nextData.NumTotalSteps = newTotal
 	if st := p.agentStateHub.LiveStatus(cascadeID); st != "" {
 		nextData.Status = st
-	} else if liveStatus != "" {
-		nextData.Status = liveStatus
+	} else if fallbackStatus != "" {
+		nextData.Status = fallbackStatus
 	}
 
 	reusePrefix := dirtyFrom
@@ -1438,7 +1873,19 @@ func (p *Proxy) tryIncrementalTrajectoryPatch(
 	defaultTrajCache.trajCacheMu.Lock()
 	if defaultTrajCache.cascadeGenLocked(cascadeID) == gen {
 		cur := defaultTrajCache.trajCache[cascadeID]
-		nextFetchedAt := time.Now()
+		// 推测性 Watcher 尾部补丁绝不覆盖飞行期间已经被权威全量或并发流更新替换掉的缓存条目；
+		// 若已有更新的权威快照落入缓存则直接返回该权威快照，避免把过期 nextData 写入 SummaryEnrichmentStore。
+		if isWatcherSpeculative && (cur != prevEntry || cur.dirtySeq != startDirtySeq) {
+			if cur != nil && cur != prevEntry && cur.data != nil && cur.port == port && !cur.watcherSpeculative && cur.dirtyFromIdx == trajDirtyClean {
+				newerData := cur.data
+				defaultTrajCache.trajCacheMu.Unlock()
+				return newerData, true
+			}
+			defaultTrajCache.trajCacheMu.Unlock()
+			return nil, false
+		}
+		now := time.Now()
+		nextFetchedAt := now
 		nextDirty := trajDirtyClean
 		nextDirtySeq := startDirtySeq
 		nextExpected := newTotal
@@ -1458,6 +1905,8 @@ func (p *Proxy) tryIncrementalTrajectoryPatch(
 		}
 		entry := &trajectoryCacheEntry{
 			fetchedAt:          nextFetchedAt,
+			lastFullFetchedAt:  prevLastFullFetchedAt,
+			watcherSpeculative: isWatcherSpeculative,
 			port:               port,
 			data:               &nextData,
 			rawJSON:            nil,
@@ -1469,10 +1918,14 @@ func (p *Proxy) tryIncrementalTrajectoryPatch(
 			stepLightHashes:    nextLightHashes,
 			parseCache:         prevParseCache,
 		}
-		entry.touch(time.Now())
+		entry.touch(now)
 		entry.estimatedBytes = estimateTrajectoryEntryBytes(entry)
 		defaultTrajCache.trajCache[cascadeID] = entry
 		defaultTrajCache.evictTrajCacheLockedKeep(cascadeID)
+	} else if isWatcherSpeculative {
+		// 飞行期间发生过 ClearTrajectoryCache（gen 已变），放弃陈旧推测结果，回退权威通道重拉。
+		defaultTrajCache.trajCacheMu.Unlock()
+		return nil, false
 	}
 	defaultTrajCache.trajCacheMu.Unlock()
 
@@ -1489,16 +1942,30 @@ func (p *Proxy) fetchUpstreamTrajectoryUncached(ctx context.Context, cascadeID s
 	}
 
 	maxBytes := effectiveMaxUpstreamTrajectoryBytes()
-	rawCacheLimit := maxRawTrajectoryCacheBytes
-	if rawCacheLimit > maxBytes {
-		rawCacheLimit = maxBytes
-	}
 
 	// Phase 2 (#9.1): When StreamAgentStateUpdates gave us a valid dirty step bound on a warm cache
 	// entry, tail-patch [dirtyFromIdx:] via GetCascadeTrajectorySteps instead of transferring the
 	// entire multi-MB trajectory. Falls back transparently to full fetch on shrink/revert/gap/error.
-	if patched, ok := p.tryIncrementalTrajectoryPatch(ctx, cascadeID, port, token, maxBytes, gen); ok {
+	if patched, ok := p.tryIncrementalTrajectoryPatch(ctx, cascadeID, port, token, maxBytes, gen, watcherTailPatchHint{}); ok {
 		return patched, nil
+	}
+
+	return p.fetchUpstreamTrajectoryFullUncached(ctx, cascadeID, port, token)
+}
+
+func (p *Proxy) fetchUpstreamTrajectoryFullUncached(ctx context.Context, cascadeID string, port int, token string) (*upstreamTrajectoryResp, error) {
+	defaultTrajCache.trajCacheMu.RLock()
+	gen := defaultTrajCache.cascadeGenLocked(cascadeID)
+	defaultTrajCache.trajCacheMu.RUnlock()
+
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	maxBytes := effectiveMaxUpstreamTrajectoryBytes()
+	rawCacheLimit := maxRawTrajectoryCacheBytes
+	if rawCacheLimit > maxBytes {
+		rawCacheLimit = maxBytes
 	}
 
 	// Cloud conversations do not implement GetCascadeTrajectory on cloudproxy (501);
@@ -1542,11 +2009,16 @@ func (p *Proxy) fetchUpstreamTrajectoryUncached(ctx context.Context, cascadeID s
 			p.NoteCloudCascade(cascadeID, "")
 			return p.fetchCloudTrajectoryFallback(ctx, cascadeID, port, token, maxBytes, rawCacheLimit, gen)
 		}
-		return nil, fmt.Errorf("upstream returned %d: %s", resp.StatusCode, string(b))
+		msg := fmt.Sprintf("upstream returned %d: %s", resp.StatusCode, string(b))
+		if isUpstreamNotFoundResponse(resp.StatusCode, b) {
+			return nil, &upstreamNotFoundError{msg: msg}
+		}
+		return nil, errors.New(msg)
 	}
 
 	var reader io.Reader = resp.Body
-	if strings.EqualFold(resp.Header.Get("Content-Encoding"), "gzip") {
+	isGzip := strings.EqualFold(resp.Header.Get("Content-Encoding"), "gzip")
+	if isGzip {
 		gzReader, err := GetGzipReader(resp.Body)
 		if err != nil {
 			return nil, fmt.Errorf("gzip reader failed: %w", err)
@@ -1555,47 +2027,88 @@ func (p *Proxy) fetchUpstreamTrajectoryUncached(ctx context.Context, cascadeID s
 		reader = gzReader
 	}
 
-	rawBuf := GetHugeBuffer()
-	defer PutHugeBuffer(rawBuf)
-	if _, err := rawBuf.ReadFrom(io.LimitReader(reader, rawCacheLimit+1)); err != nil {
-		return nil, fmt.Errorf("failed to read upstream response: %w", err)
-	}
-
 	var data upstreamTrajectoryResp
 	var preservedRaw []byte
+	var bytesLoaded int64
 
-	if int64(rawBuf.Len()) > maxBytes {
-		return nil, fmt.Errorf("%w (%s)", errUpstreamTrajectoryTooLarge, formatByteLimit(maxBytes))
-	}
-
-	defaultTrajectoryProgressHub.publish(cascadeID, TrajectoryFetchProgress{
-		Stage:       "loading_trajectory",
-		Percent:     42,
-		BytesLoaded: int64(rawBuf.Len()),
-	})
-
-	if int64(rawBuf.Len()) <= rawCacheLimit {
-		if err := json.Unmarshal(rawBuf.Bytes(), &data); err != nil {
-			return nil, fmt.Errorf("failed to decode upstream response: %w", err)
+	// 未压缩响应且已知 ContentLength 超过原始缓存上限时直接流式解码，跳过 rawBuf 预读与缓冲分配。
+	if !isGzip && resp.ContentLength > rawCacheLimit {
+		if resp.ContentLength > maxBytes {
+			return nil, fmt.Errorf("%w (%s)", errUpstreamTrajectoryTooLarge, formatByteLimit(maxBytes))
 		}
-		if rawBuf.Len() > 0 {
-			preservedRaw = make([]byte, rawBuf.Len())
-			copy(preservedRaw, rawBuf.Bytes())
+		defaultTrajectoryProgressHub.publish(cascadeID, TrajectoryFetchProgress{
+			Stage:       "loading_trajectory",
+			Percent:     42,
+			BytesLoaded: resp.ContentLength,
+		})
+		cr := &limitedCountingReader{r: reader, limit: maxBytes}
+		decodeErr := decodeUpstreamTrajectoryStreaming(cr, &data)
+		if cr.exceeded || errors.Is(decodeErr, errUpstreamTrajectoryTooLarge) {
+			return nil, fmt.Errorf("%w (%s)", errUpstreamTrajectoryTooLarge, formatByteLimit(maxBytes))
 		}
-		compactTrajectoryMedia(&data)
+		if decodeErr != nil {
+			return nil, fmt.Errorf("failed to decode upstream response: %w", decodeErr)
+		}
+		bytesLoaded = cr.read
 	} else {
-		// Response exceeds raw cache ceiling (8 MiB): stream-decode step by step directly
-		// from the remaining HTTP response body without buffering the full payload in memory.
-		combined := io.MultiReader(bytes.NewReader(rawBuf.Bytes()), reader)
-		cr := &limitedCountingReader{r: combined, limit: maxBytes}
-		if err := decodeUpstreamTrajectoryStreaming(cr, &data); err != nil {
-			if cr.exceeded || errors.Is(err, errUpstreamTrajectoryTooLarge) {
+		rawBuf := GetHugeBuffer()
+		defer PutHugeBuffer(rawBuf)
+		if _, err := readUpToLimit(rawBuf, reader, rawCacheLimit); err != nil {
+			return nil, fmt.Errorf("failed to read upstream response: %w", err)
+		}
+
+		// 在栈上探测是否还有超过 rawCacheLimit 的第 1 字节，避免 rawBuf 在 2 MiB 边界翻倍扩至 >4 MiB 被对象池丢弃。
+		var extra [1]byte
+		hasOverflow := false
+		if int64(rawBuf.Len()) == rawCacheLimit {
+			b, ok, extraErr := readOneByte(reader)
+			if extraErr != nil {
+				return nil, fmt.Errorf("failed to read upstream response: %w", extraErr)
+			}
+			if ok {
+				extra[0] = b
+				hasOverflow = true
+			}
+		}
+
+		peekedBytes := int64(rawBuf.Len())
+		if hasOverflow {
+			peekedBytes++
+		}
+		if peekedBytes > maxBytes {
+			return nil, fmt.Errorf("%w (%s)", errUpstreamTrajectoryTooLarge, formatByteLimit(maxBytes))
+		}
+
+		defaultTrajectoryProgressHub.publish(cascadeID, TrajectoryFetchProgress{
+			Stage:       "loading_trajectory",
+			Percent:     42,
+			BytesLoaded: peekedBytes,
+		})
+
+		if !hasOverflow {
+			if err := json.Unmarshal(rawBuf.Bytes(), &data); err != nil {
+				return nil, fmt.Errorf("failed to decode upstream response: %w", err)
+			}
+			if rawBuf.Len() > 0 {
+				preservedRaw = make([]byte, rawBuf.Len())
+				copy(preservedRaw, rawBuf.Bytes())
+			}
+			compactTrajectoryMedia(&data)
+			bytesLoaded = peekedBytes
+		} else {
+			// Response exceeds raw cache ceiling: stream-decode step by step directly
+			// from the remaining HTTP response body without buffering the full payload in memory.
+			combined := io.MultiReader(bytes.NewReader(rawBuf.Bytes()), bytes.NewReader(extra[:]), reader)
+			cr := &limitedCountingReader{r: combined, limit: maxBytes}
+			decodeErr := decodeUpstreamTrajectoryStreaming(cr, &data)
+			if cr.exceeded || errors.Is(decodeErr, errUpstreamTrajectoryTooLarge) {
 				return nil, fmt.Errorf("%w (%s)", errUpstreamTrajectoryTooLarge, formatByteLimit(maxBytes))
 			}
-			return nil, fmt.Errorf("failed to decode upstream response: %w", err)
+			if decodeErr != nil {
+				return nil, fmt.Errorf("failed to decode upstream response: %w", decodeErr)
+			}
+			bytesLoaded = cr.read
 		}
-		// Drain trailing whitespace/newline so the keep-alive connection stays reusable.
-		_, _ = io.Copy(io.Discard, io.LimitReader(reader, 4096))
 	}
 
 	if strings.TrimSpace(data.Trajectory.CascadeID) == "" && strings.TrimSpace(cascadeID) != "" {
@@ -1607,7 +2120,7 @@ func (p *Proxy) fetchUpstreamTrajectoryUncached(ctx context.Context, cascadeID s
 		Percent:       56,
 		LoadedSteps:   len(data.Trajectory.Steps),
 		ExpectedSteps: data.NumTotalSteps,
-		BytesLoaded:   int64(rawBuf.Len()),
+		BytesLoaded:   bytesLoaded,
 	})
 
 	cacheComplete := true
@@ -1647,6 +2160,7 @@ func (p *Proxy) fetchUpstreamTrajectoryUncached(ctx context.Context, cascadeID s
 			now := time.Now()
 			entry := &trajectoryCacheEntry{
 				fetchedAt:          now,
+				lastFullFetchedAt:  now,
 				port:               port,
 				data:               &data,
 				rawJSON:            preservedRaw,
@@ -1664,6 +2178,7 @@ func (p *Proxy) fetchUpstreamTrajectoryUncached(ctx context.Context, cascadeID s
 		defaultTrajCache.trajCacheMu.Unlock()
 	}
 
+	ClearExternallyEvictedCascade(cascadeID)
 	return &data, nil
 }
 
@@ -1672,69 +2187,91 @@ const maxTrajectoryStepPages = 64
 // decodeUpstreamTrajectoryStepsStreaming decodes a GetCascadeTrajectorySteps JSON payload
 // incrementally, compacting inline media per step without buffering huge responses in memory.
 func decodeUpstreamTrajectoryStepsStreaming(r io.Reader) ([]TrajectoryStep, error) {
-	dec := json.NewDecoder(r)
-	tok, err := dec.Token()
+	br := getJSONStreamReader(r)
+	defer putJSONStreamReader(br)
+
+	keyBuf := GetSmallBuffer()
+	defer PutSmallBuffer(keyBuf)
+	valBuf := GetLargeBuffer()
+	defer PutLargeBuffer(valBuf)
+
+	s := newJSONStreamScanner(br)
+	b, err := s.nextNonSpace()
 	if err != nil {
 		return nil, err
 	}
-	if tok == nil {
-		return nil, nil
+	if b == 'n' {
+		if err := s.scanLiteralRest("ull", nil); err != nil {
+			return nil, err
+		}
+		return nil, s.expectEOF()
 	}
-	if delim, ok := tok.(json.Delim); !ok || delim != '{' {
-		return nil, fmt.Errorf("expected top-level JSON object, got %v", tok)
+	if b != '{' {
+		return nil, fmt.Errorf("expected top-level JSON object, got %q", b)
 	}
 
+	nb, err := s.nextNonSpace()
+	if err != nil {
+		if errors.Is(err, io.EOF) {
+			return nil, io.ErrUnexpectedEOF
+		}
+		return nil, err
+	}
+	if nb == '}' {
+		return nil, s.expectEOF()
+	}
+
+	const topDepth = 1
 	var steps []TrajectoryStep
-	for dec.More() {
-		keyTok, err := dec.Token()
+	for {
+		if nb != '"' {
+			return nil, fmt.Errorf("expected JSON object key, got %q", nb)
+		}
+		rawKey, escKey, isEscaped, truncated, err := s.readObjectKey(keyBuf)
 		if err != nil {
 			return nil, err
 		}
-		key, ok := keyTok.(string)
-		if !ok {
-			return nil, fmt.Errorf("expected JSON object key, got %v", keyTok)
+
+		isStepsKey := false
+		if !truncated {
+			if !isEscaped {
+				isStepsKey = string(rawKey) == "steps" || strings.EqualFold(string(rawKey), "steps")
+			} else {
+				isStepsKey = escKey == "steps" || strings.EqualFold(escKey, "steps")
+			}
 		}
-		if key == "steps" || strings.EqualFold(key, "steps") {
-			arrTok, err := dec.Token()
-			if err != nil {
+
+		if isStepsKey {
+			if err := decodeTrajectoryStepsArray(&s, valBuf, &steps, 0, topDepth); err != nil {
 				return nil, err
-			}
-			if arrTok == nil {
-				continue
-			}
-			if d, ok := arrTok.(json.Delim); !ok || d != '[' {
-				return nil, fmt.Errorf("expected steps JSON array, got %v", arrTok)
-			}
-			for dec.More() {
-				var step TrajectoryStep
-				if err := dec.Decode(&step); err != nil {
-					return nil, err
-				}
-				compactTrajectoryStepMedia(&step)
-				steps = append(steps, step)
-			}
-			endArr, err := dec.Token()
-			if err != nil {
-				return nil, err
-			}
-			if d, ok := endArr.(json.Delim); !ok || d != ']' {
-				return nil, fmt.Errorf("expected closing ']' for steps, got %v", endArr)
 			}
 		} else {
-			if err := skipJSONValue(dec); err != nil {
+			if err := s.skipValue(topDepth); err != nil {
 				return nil, err
 			}
 		}
-	}
 
-	endTok, err := dec.Token()
-	if err != nil {
-		return nil, err
+		sep, err := s.nextNonSpace()
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				return nil, io.ErrUnexpectedEOF
+			}
+			return nil, err
+		}
+		if sep == '}' {
+			return steps, s.expectEOF()
+		}
+		if sep != ',' {
+			return nil, fmt.Errorf("expected ',' or '}', got %q", sep)
+		}
+		nb, err = s.nextNonSpace()
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				return nil, io.ErrUnexpectedEOF
+			}
+			return nil, err
+		}
 	}
-	if delim, ok := endTok.(json.Delim); !ok || delim != '}' {
-		return nil, fmt.Errorf("expected closing '}', got %v", endTok)
-	}
-	return steps, nil
 }
 
 func (p *Proxy) fetchUpstreamTrajectoryStepsPage(
@@ -1778,7 +2315,11 @@ func (p *Proxy) fetchUpstreamTrajectoryStepsPage(
 
 	if resp.StatusCode != http.StatusOK {
 		b, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
-		return nil, fmt.Errorf("GetCascadeTrajectorySteps(offset=%d) returned %d: %s", stepOffset, resp.StatusCode, string(b))
+		msg := fmt.Sprintf("GetCascadeTrajectorySteps(offset=%d) returned %d: %s", stepOffset, resp.StatusCode, string(b))
+		if isUpstreamNotFoundResponse(resp.StatusCode, b) {
+			return nil, &upstreamNotFoundError{msg: msg}
+		}
+		return nil, errors.New(msg)
 	}
 
 	var reader io.Reader = resp.Body
@@ -1793,13 +2334,12 @@ func (p *Proxy) fetchUpstreamTrajectoryStepsPage(
 
 	cr := &limitedCountingReader{r: reader, limit: maxBytes}
 	steps, err := decodeUpstreamTrajectoryStepsStreaming(cr)
+	if cr.exceeded || errors.Is(err, errUpstreamTrajectoryTooLarge) {
+		return nil, fmt.Errorf("%w (%s)", errUpstreamTrajectoryTooLarge, formatByteLimit(maxBytes))
+	}
 	if err != nil {
-		if cr.exceeded || errors.Is(err, errUpstreamTrajectoryTooLarge) {
-			return nil, fmt.Errorf("%w (%s)", errUpstreamTrajectoryTooLarge, formatByteLimit(maxBytes))
-		}
 		return nil, fmt.Errorf("failed to decode GetCascadeTrajectorySteps(offset=%d): %w", stepOffset, err)
 	}
-	_, _ = io.Copy(io.Discard, io.LimitReader(reader, 4096))
 	return steps, nil
 }
 
@@ -1926,11 +2466,35 @@ func (p *Proxy) ParseTrajectoryDetailsCached(rawResp *upstreamTrajectoryResp) Tr
 
 // FetchTrajectoryDetails fetches and parses full trajectory details for a cascade.
 func (p *Proxy) FetchTrajectoryDetails(cascadeID string, maxAge time.Duration) (*TrajectoryDetails, error) {
+	return p.fetchTrajectoryDetailsWithHint(cascadeID, maxAge, watcherTailPatchHint{})
+}
+
+// FetchTrajectoryDetailsForRunningWatcher 在后台 Watcher 轮询稳态 RUNNING 会话时，
+// 优先复用近期全量缓存并通过 GetCascadeTrajectorySteps 增量拉取尾部步骤，
+// 避免每 2 秒重复下载整条数 MB 轨迹；若不满足增量前提或上游步数回退，则自动回退全量拉取。
+func (p *Proxy) FetchTrajectoryDetailsForRunningWatcher(
+	cascadeID string,
+	maxAge time.Duration,
+	summaryStatus string,
+	summarySteps int,
+) (*TrajectoryDetails, error) {
+	return p.fetchTrajectoryDetailsWithHint(cascadeID, maxAge, watcherTailPatchHint{
+		enabled:       true,
+		summaryStatus: summaryStatus,
+		summarySteps:  summarySteps,
+	})
+}
+
+func (p *Proxy) fetchTrajectoryDetailsWithHint(
+	cascadeID string,
+	maxAge time.Duration,
+	hint watcherTailPatchHint,
+) (*TrajectoryDetails, error) {
 	port, token := p.ActiveUpstream()
 	if port == 0 {
 		return nil, fmt.Errorf("antigravity upstream not connected")
 	}
-	rawResp, err := p.fetchUpstreamTrajectoryWithMaxAge(cascadeID, port, token, maxAge)
+	rawResp, err := p.fetchUpstreamTrajectoryWithMaxAgeHintContext(context.Background(), cascadeID, port, token, maxAge, hint)
 	if err != nil {
 		return nil, err
 	}
@@ -1949,6 +2513,7 @@ type WatcherCascadeSnapshot struct {
 	Summaries        map[string]map[string]interface{}
 	RunningSubagents map[string]bool
 	SwarmStates      map[string]*SwarmActivityState
+	ArchivedIDs      map[string]bool
 }
 
 func summaryFieldBool(s map[string]interface{}, key string) bool {
@@ -2056,10 +2621,12 @@ func (p *Proxy) FetchWatcherCascadeSnapshot(maxAge time.Duration, now time.Time)
 		}
 	}
 
+	candidates := p.antigravityHomeCandidates()
+
 	var hierarchyOverridden map[string]bool
 	if len(needHierarchy) > 0 {
 		hCtx, hCancel := context.WithTimeout(context.Background(), 2*time.Second)
-		EnrichSummariesHierarchyForDB(hCtx, p.getAntigravityDBPath(), needHierarchy)
+		EnrichSummariesHierarchyForDB(hCtx, p.getAntigravityDBPathInDirs(candidates), needHierarchy)
 		hCancel()
 		for id, enriched := range needHierarchy {
 			if extractSummaryParentID(enriched) != "" {
@@ -2072,7 +2639,9 @@ func (p *Proxy) FetchWatcherCascadeSnapshot(maxAge time.Duration, now time.Time)
 		}
 	}
 
-	filterDeletedZombieSummariesForDir(summaries, p.resolveAntigravitySubPath("conversations"))
+	if zombies := filterDeletedZombieSummariesForDir(summaries, findExistingAntigravitySubPathInDirs(candidates, "conversations")); len(zombies) > 0 {
+		p.evictExternallyDeletedCascades(zombies, true)
+	}
 
 	rawStatuses := make(map[string]string, len(summaries))
 	rawTerminationReasons := make(map[string]string, len(summaries))
@@ -2082,7 +2651,7 @@ func (p *Proxy) FetchWatcherCascadeSnapshot(maxAge time.Duration, now time.Time)
 	subagentParents := make(map[string]string)
 	subagentRoots := make(map[string]string)
 	for id, s := range summaries {
-		if s == nil || IsDeletedCascade(id) {
+		if s == nil || IsCascadeDeletedOrEvicted(id) {
 			continue
 		}
 		cs := parsedEntries[id]
@@ -2157,7 +2726,7 @@ func (p *Proxy) FetchWatcherCascadeSnapshot(maxAge time.Duration, now time.Time)
 			}
 			visited[next] = true
 			if !subagentIDs[next] {
-				if _, exists := summaries[next]; exists && !IsDeletedCascade(next) {
+				if _, exists := summaries[next]; exists && !IsCascadeDeletedOrEvicted(next) {
 					return next
 				}
 				break
@@ -2165,7 +2734,7 @@ func (p *Proxy) FetchWatcherCascadeSnapshot(maxAge time.Duration, now time.Time)
 			cur = next
 		}
 		if root := subagentRoots[id]; root != "" && !subagentIDs[root] {
-			if _, exists := summaries[root]; exists && !IsDeletedCascade(root) {
+			if _, exists := summaries[root]; exists && !IsCascadeDeletedOrEvicted(root) {
 				return root
 			}
 		}
@@ -2180,7 +2749,7 @@ func (p *Proxy) FetchWatcherCascadeSnapshot(maxAge time.Duration, now time.Time)
 	// Filter out internal subagent sessions while tracking parents of actively running
 	// OR waiting-with-background-work subagents (e.g. Swarm workers holding E2E/build commands or timers).
 	for id, s := range summaries {
-		if IsDeletedCascade(id) {
+		if IsCascadeDeletedOrEvicted(id) {
 			delete(summaries, id)
 			continue
 		}
@@ -2201,13 +2770,18 @@ func (p *Proxy) FetchWatcherCascadeSnapshot(maxAge time.Duration, now time.Time)
 		}
 	}
 
+	archivedIDs := make(map[string]bool)
 	swarmStates := make(map[string]*SwarmActivityState)
 	hasIdleLiveSwarm := false
 	for id, s := range summaries {
-		if s == nil || IsCascadeArchived(id, s) {
+		if isCascadeArchivedInDirs(candidates, id, s) {
+			archivedIDs[id] = true
 			continue
 		}
-		if sw := InspectSwarmActivityForWatcher(id, rawStatuses, rawBusy, rawModTimes, now); sw != nil && sw.HasSwarm {
+		if s == nil {
+			continue
+		}
+		if sw := inspectSwarmActivityForWatcherInDirs(candidates, id, rawStatuses, rawBusy, rawModTimes, now); sw != nil && sw.HasSwarm {
 			swarmStates[id] = sw
 			if sw.IsActivelyWorking() {
 				runningSubagents[id] = true
@@ -2305,6 +2879,7 @@ func (p *Proxy) FetchWatcherCascadeSnapshot(maxAge time.Duration, now time.Time)
 		Summaries:        summaries,
 		RunningSubagents: runningSubagents,
 		SwarmStates:      swarmStates,
+		ArchivedIDs:      archivedIDs,
 	}, nil
 }
 

@@ -327,6 +327,82 @@ class AppUpdateParserTest {
         val frFallback = AppUpdateParser.formatReleaseNotes(enOnlyNotes, preferChinese = false, preferFrench = true)
         assertTrue(frFallback.contains("Fixed connection issue"))
         assertFalse(frFallback.contains("修复连接问题"))
+
+        val itPlNotes = """
+            ## 🇺🇸 English
+            - Added Italian and Polish
+
+            ## 🇮🇹 Italiano
+            - Aggiunto supporto per l'italiano
+
+            ## 🇵🇱 Polski
+            - Dodano obsługę języka polskiego
+        """.trimIndent()
+        val it = AppUpdateParser.formatReleaseNotes(itPlNotes, preferChinese = false, preferItalian = true)
+        assertTrue(it.contains("supporto per l'italiano"))
+        assertFalse(it.contains("języka polskiego"))
+        val pl = AppUpdateParser.formatReleaseNotes(itPlNotes, preferChinese = false, preferPolish = true)
+        assertTrue(pl.contains("języka polskiego"))
+        assertFalse(pl.contains("supporto per l'italiano"))
+
+        // Missing IT/PL section falls back to English, never Chinese
+        val itFallback = AppUpdateParser.formatReleaseNotes(enOnlyNotes, preferChinese = false, preferItalian = true)
+        assertTrue(itFallback.contains("Fixed connection issue"))
+        assertFalse(itFallback.contains("修复连接问题"))
+        val plFallback = AppUpdateParser.formatReleaseNotes(enOnlyNotes, preferChinese = false, preferPolish = true)
+        assertTrue(plFallback.contains("Fixed connection issue"))
+        assertFalse(plFallback.contains("修复连接问题"))
+
+        val arNotes = """
+            ## 🇺🇸 English
+            - Added Arabic with RTL support
+
+            ## 🇸🇦 العربية
+            - إضافة دعم اللغة العربية واتجاه RTL
+        """.trimIndent()
+        val ar = AppUpdateParser.formatReleaseNotes(arNotes, preferChinese = false, preferArabic = true)
+        assertTrue(ar.contains("دعم اللغة العربية"))
+        assertFalse(ar.contains("Added Arabic"))
+        val arFallback = AppUpdateParser.formatReleaseNotes(enOnlyNotes, preferChinese = false, preferArabic = true)
+        assertTrue(arFallback.contains("Fixed connection issue"))
+        assertFalse(arFallback.contains("修复连接问题"))
+
+        val ukHeMsNotes = """
+            ## 🇺🇸 English
+            - Added Ukrainian, Hebrew (RTL), and Malay
+
+            ## 🇺🇦 Українська
+            - Додано підтримку української мови
+
+            ## 🇮🇱 עברית
+            - נוספה תמיכה בעברית ובכיוון RTL
+
+            ## 🇲🇾 Bahasa Melayu
+            - Menambah sokongan Bahasa Melayu
+        """.trimIndent()
+        val uk = AppUpdateParser.formatReleaseNotes(ukHeMsNotes, preferChinese = false, preferUkrainian = true)
+        assertTrue(uk.contains("української мови"))
+        assertFalse(uk.contains("תמיכה בעברית"))
+        assertFalse(uk.contains("Bahasa Melayu"))
+        val he = AppUpdateParser.formatReleaseNotes(ukHeMsNotes, preferChinese = false, preferHebrew = true)
+        assertTrue(he.contains("תמיכה בעברית"))
+        assertFalse(he.contains("української мови"))
+        assertFalse(he.contains("Bahasa Melayu"))
+        val ms = AppUpdateParser.formatReleaseNotes(ukHeMsNotes, preferChinese = false, preferMalay = true)
+        assertTrue(ms.contains("sokongan Bahasa Melayu"))
+        assertFalse(ms.contains("української мови"))
+        assertFalse(ms.contains("תמיכה בעברית"))
+
+        // Missing UK/HE/MS section falls back to English, never Chinese
+        val ukFallback = AppUpdateParser.formatReleaseNotes(enOnlyNotes, preferChinese = false, preferUkrainian = true)
+        assertTrue(ukFallback.contains("Fixed connection issue"))
+        assertFalse(ukFallback.contains("修复连接问题"))
+        val heFallback = AppUpdateParser.formatReleaseNotes(enOnlyNotes, preferChinese = false, preferHebrew = true)
+        assertTrue(heFallback.contains("Fixed connection issue"))
+        assertFalse(heFallback.contains("修复连接问题"))
+        val msFallback = AppUpdateParser.formatReleaseNotes(enOnlyNotes, preferChinese = false, preferMalay = true)
+        assertTrue(msFallback.contains("Fixed connection issue"))
+        assertFalse(msFallback.contains("修复连接问题"))
     }
 
     @Test

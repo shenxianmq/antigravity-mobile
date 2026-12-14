@@ -30,14 +30,14 @@ import (
 )
 
 const (
-	TunnelUpgradePath        = "/_mgy_tunnel"
-	RelayVersion             = "1.2.3"
-	HeaderPoolMaxConns       = "X-Mgy-Relay-Pool-Max"
-	defaultMaxConnsPerTunnel = 4
-	relayWSReadBufferSize    = 16 << 10 // TLS records cap at 16 KiB; avoids 64 KiB idle per-conn bloat
-	relayWSWriteBufferSize   = 32 << 10 // pooled via WriteBufferPool so idle conns hold 0 B write buffer
-	relayProxyCopyBufferSize        = 32 << 10 // shared across ReverseProxy instances via httputil.BufferPool
-	maxIPRateEntries                 = 8192 // hard cap on per-IP register rate table entries
+	TunnelUpgradePath                = "/_mgy_tunnel"
+	RelayVersion                     = "1.2.3"
+	HeaderPoolMaxConns               = "X-Mgy-Relay-Pool-Max"
+	defaultMaxConnsPerTunnel         = 4
+	relayWSReadBufferSize            = 16 << 10 // TLS records cap at 16 KiB; avoids 64 KiB idle per-conn bloat
+	relayWSWriteBufferSize           = 32 << 10 // pooled via WriteBufferPool so idle conns hold 0 B write buffer
+	relayProxyCopyBufferSize         = 32 << 10 // shared across ReverseProxy instances via httputil.BufferPool
+	maxIPRateEntries                 = 8192     // hard cap on per-IP register rate table entries
 	ipRateSweepInterval              = 15 * time.Second
 	defaultSIDStatsSweepInterval     = 10 * time.Minute
 	defaultMaxStreamsPerIPPerTunnel  = 32
@@ -76,22 +76,22 @@ func (p *relayBufferPool) Put(b []byte) {
 
 // ServerConfig configures the mgy-relay reverse tunnel server.
 type ServerConfig struct {
-	SigningSecret       string
-	ControlHosts        []string      // hosts that serve /healthz and /_mgy_tunnel (e.g. "relay.jiuge.space")
-	AllowedSuffixes     []string      // allowed tunnel domain suffixes (e.g. ".jiuge.space")
-	ReservedHosts       []string      // domains forbidden from being claimed as user tunnels
+	SigningSecret            string
+	ControlHosts             []string      // hosts that serve /healthz and /_mgy_tunnel (e.g. "relay.jiuge.space")
+	AllowedSuffixes          []string      // allowed tunnel domain suffixes (e.g. ".jiuge.space")
+	ReservedHosts            []string      // domains forbidden from being claimed as user tunnels
 	MaxTunnels               int           // global concurrent tunnel ceiling (default 10000)
 	MaxStreamsPerTunnel      int           // concurrent HTTP/WS streams per tunnel (default 64)
 	MaxStreamsPerIPPerTunnel int           // concurrent HTTP/WS streams per client IP per tunnel (default 32; <0 disables)
 	MaxConnsPerTunnel        int           // max parallel yamux connections per gateway domain (default 4)
-	TokenMaxAge         time.Duration // 0 = no expiry (tokens are long-lived until rotated)
-	TrustedProxyCIDRs   []*net.IPNet  // optional additional proxy/CDN CIDRs trusted to set CF-Connecting-IP
-	Logger              *slog.Logger
+	TokenMaxAge              time.Duration // 0 = no expiry (tokens are long-lived until rotated)
+	TrustedProxyCIDRs        []*net.IPNet  // optional additional proxy/CDN CIDRs trusted to set CF-Connecting-IP
+	Logger                   *slog.Logger
 
 	// Per-SID anti-abuse guards (0 = safe default; < 0 = disabled).
-	MaxRequestBodyBytes           int64   // per-request HTTP body cap (default 80 MiB; WebSocket exempt)
-	PerTunnelRateBytesPerSec      int64   // sustained per-SID bandwidth cap (default 2.5 MB/s = 20 Mbps)
-	PerTunnelBurstBytes           int64   // burst allowance per SID (default 16 MiB)
+	MaxRequestBodyBytes           int64         // per-request HTTP body cap (default 80 MiB; WebSocket exempt)
+	PerTunnelRateBytesPerSec      int64         // sustained per-SID bandwidth cap (default 2.5 MB/s = 20 Mbps)
+	PerTunnelBurstBytes           int64         // burst allowance per SID (default 16 MiB)
 	PerTunnelDailySoftBytes       int64         // rolling 24h bytes triggering automatic soft-throttle (default 2 GiB)
 	PerTunnelDailyHardBytes       int64         // rolling 24h bytes triggering hard 429 cutoff (default 10 GiB)
 	PerTunnelThrottledBytesPerSec int64         // downgraded bandwidth when soft-throttled (default 256 KiB/s)
@@ -453,20 +453,66 @@ func (g *tunnelGroup) openStream(ctx context.Context) (net.Conn, error) {
 // Server terminates inbound gateway WSS tunnels and routes public HTTPS/WSS traffic
 // by Host header to the corresponding gateway's multiplexed yamux session pool.
 // Strict zero-logging: request paths, headers, tokens, and bodies are never logged.
+// defaultRelayCloudflareCIDRs lists Cloudflare's published edge proxy IPv4/IPv6 ranges so
+// CF-Connecting-IP + CF-Ray are trusted only when the TCP peer is actually Cloudflare or listed
+// in ServerConfig.TrustedProxyCIDRs (never implicit loopback/private reverse proxies).
+var defaultRelayCloudflareCIDRs = mustParseRelayCIDRs([]string{
+	"173.245.48.0/20",
+	"103.21.244.0/22",
+	"103.22.200.0/22",
+	"103.31.4.0/22",
+	"141.101.64.0/18",
+	"108.162.192.0/18",
+	"190.93.240.0/20",
+	"188.114.96.0/20",
+	"197.234.240.0/22",
+	"198.41.128.0/17",
+	"162.158.0.0/15",
+	"104.16.0.0/13",
+	"104.24.0.0/14",
+	"172.64.0.0/13",
+	"131.0.72.0/22",
+	"2400:cb00::/32",
+	"2606:4700::/32",
+	"2803:f800::/32",
+	"2405:b500::/32",
+	"2405:8100::/32",
+	"2a06:98c0::/29",
+	"2c0f:f248::/32",
+})
+
+func mustParseRelayCIDRs(raws []string) []*net.IPNet {
+	out := make([]*net.IPNet, 0, len(raws))
+	for _, r := range raws {
+		_, n, err := net.ParseCIDR(r)
+		if err == nil && n != nil {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
 type Server struct {
-	cfg           ServerConfig
-	logger        *slog.Logger
-	startedAt     time.Time
-	controlHosts  map[string]bool
-	reservedHosts map[string]bool
-	suffixes      []string
-	upgrader      websocket.Upgrader
-	proxyBufPool  *relayBufferPool
+	cfg               ServerConfig
+	logger            *slog.Logger
+	startedAt         time.Time
+	controlHosts      map[string]bool
+	reservedHosts     map[string]bool
+	suffixes          []string
+	trustedProxyCIDRs []*net.IPNet
+	upgrader          websocket.Upgrader
+	proxyBufPool      *relayBufferPool
 
 	mu            sync.RWMutex
 	tunnels       map[string]*tunnelGroup // domain -> active tunnel group (1..N yamux conns)
 	activeStreams atomic.Int64
 	totalStreams  atomic.Int64
+
+	healthzMu       sync.Mutex
+	healthzCachedAt time.Time
+	healthzCachedGen uint64
+	healthzBody     []byte
+	healthzGen      atomic.Uint64
 
 	rateMu        sync.Mutex
 	ipRates       map[string]*ipBucket
@@ -489,6 +535,17 @@ type Server struct {
 }
 
 type relayResponseControllerKey struct{}
+
+type relayDeadlineState struct {
+	rc       *http.ResponseController
+	upgraded atomic.Bool
+}
+
+const (
+	relayControlTimeout     = 15 * time.Second
+	relayDrainTimeout       = 5 * time.Second
+	relayHealthzCacheWindow = 2 * time.Second
+)
 
 const maxSIDQuotaEntries = 8192
 
@@ -666,12 +723,13 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 	}
 
 	srv := &Server{
-		cfg:           cfg,
-		logger:        logger,
-		startedAt:     time.Now(),
-		controlHosts:  ctrl,
-		reservedHosts: reserved,
-		suffixes:      suffixes,
+		cfg:               cfg,
+		logger:            logger,
+		startedAt:         time.Now(),
+		controlHosts:      ctrl,
+		reservedHosts:     reserved,
+		suffixes:          suffixes,
+		trustedProxyCIDRs: append(append([]*net.IPNet(nil), defaultRelayCloudflareCIDRs...), cfg.TrustedProxyCIDRs...),
 		upgrader: websocket.Upgrader{
 			ReadBufferSize:  relayWSReadBufferSize,
 			WriteBufferSize: relayWSWriteBufferSize,
@@ -754,6 +812,29 @@ func (s *Server) Close() {
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	rc := http.NewResponseController(w)
+	ds := &relayDeadlineState{rc: rc}
+	hasBody := r.Body != nil && r.Body != http.NoBody
+	now := time.Now()
+	// Bound all control, auth-error, and early-return paths so unauthenticated HTTP/1.1 callers
+	// withholding body bytes cannot pin net/http finishRequest() draining up to 256 KiB forever.
+	if hasBody {
+		_ = rc.SetReadDeadline(now.Add(relayControlTimeout))
+	}
+	_ = rc.SetWriteDeadline(now.Add(relayControlTimeout))
+	defer func() {
+		if ds.upgraded.Load() {
+			return
+		}
+		if hasBody {
+			_ = rc.SetReadDeadline(time.Now().Add(relayDrainTimeout))
+		} else {
+			_ = rc.SetReadDeadline(time.Time{})
+		}
+		_ = rc.SetWriteDeadline(time.Now().Add(relayDrainTimeout))
+	}()
+	r = r.WithContext(context.WithValue(r.Context(), relayResponseControllerKey{}, ds))
+
 	host := normalizeHost(r.Host)
 
 	// 1. Gateway reverse-tunnel registration endpoint
@@ -1123,8 +1204,22 @@ func (s *Server) quotaMetrics(now time.Time) relayQuotaSnapshot {
 }
 
 func (s *Server) handleHealthz(w http.ResponseWriter, _ *http.Request) {
-	qm := s.quotaMetrics(time.Now())
-	writeRelayJSON(w, http.StatusOK, map[string]any{
+	now := time.Now()
+	curGen := s.healthzGen.Load()
+	s.healthzMu.Lock()
+	if len(s.healthzBody) > 0 && s.healthzCachedGen == curGen && now.Sub(s.healthzCachedAt) < relayHealthzCacheWindow {
+		cached := s.healthzBody
+		s.healthzMu.Unlock()
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(cached)
+		return
+	}
+	s.healthzMu.Unlock()
+
+	qm := s.quotaMetrics(now)
+	payload := map[string]any{
 		"status":                         "ok",
 		"service":                        "mgy-relay",
 		"version":                        RelayVersion,
@@ -1141,7 +1236,24 @@ func (s *Server) handleHealthz(w http.ResponseWriter, _ *http.Request) {
 		"active_throttled_ips":           qm.activeThrottledIPs,
 		"top_ip_bytes_24h_mb":            qm.topIPMB,
 		"legacy_cf_tunnels":              s.LegacyCFTunnels(),
-	})
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		writeRelayJSON(w, http.StatusOK, payload)
+		return
+	}
+	s.healthzMu.Lock()
+	if s.healthzGen.Load() == curGen {
+		s.healthzBody = raw
+		s.healthzCachedAt = time.Now()
+		s.healthzCachedGen = curGen
+	}
+	s.healthzMu.Unlock()
+
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(raw)
 }
 
 func (s *Server) handleTunnelConnect(w http.ResponseWriter, r *http.Request) {
@@ -1206,6 +1318,9 @@ func (s *Server) handleTunnelConnect(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		return
 	}
+	if ds, ok := r.Context().Value(relayResponseControllerKey{}).(*relayDeadlineState); ok && ds != nil {
+		ds.upgraded.Store(true)
+	}
 
 	wsc := newWSNetConn(ws)
 	ycfg := defaultYamuxConfig()
@@ -1221,6 +1336,15 @@ func (s *Server) handleTunnelConnect(w http.ResponseWriter, r *http.Request) {
 		session:     sess,
 		connectedAt: time.Now(),
 	}
+
+	// Pre-fetch SID and IP quota buckets OUTSIDE s.mu.Lock() so quota map sweeps never stall
+	// concurrent handlePublicProxy RLock readers.
+	quotaKey := claims.ShortID
+	if quotaKey == "" {
+		quotaKey = claims.Domain
+	}
+	sidQuota := s.getOrCreateSIDQuota(quotaKey, claims.ShortID)
+	ipQuota := s.getOrCreateIPQuota(clientIP)
 
 	// Register atomically into the domain's tunnelGroup.
 	// - Legacy clients (no ?conn= slot) replace all existing connections (1:1 backwards-compatible).
@@ -1245,10 +1369,10 @@ func (s *Server) handleTunnelConnect(w http.ResponseWriter, r *http.Request) {
 			_ = sess.Close()
 			return
 		}
-		g = s.newTunnelGroup(claims)
+		g = s.newTunnelGroupWithQuota(claims, sidQuota)
 		s.tunnels[claims.Domain] = g
 	}
-	g.ipQuota.Store(s.getOrCreateIPQuota(clientIP))
+	g.ipQuota.Store(ipQuota)
 	g.mu.Lock()
 	if slotID == "" {
 		toClose = append(toClose, g.conns...)
@@ -1277,6 +1401,7 @@ func (s *Server) handleTunnelConnect(w http.ResponseWriter, r *http.Request) {
 	g.mu.Unlock()
 	total := len(s.tunnels)
 	s.mu.Unlock()
+	s.healthzGen.Add(1)
 
 	for _, prev := range toClose {
 		_ = prev.session.Close()
@@ -1307,6 +1432,7 @@ func (s *Server) handleTunnelConnect(w http.ResponseWriter, r *http.Request) {
 	}
 	remainingTunnels := len(s.tunnels)
 	s.mu.Unlock()
+	s.healthzGen.Add(1)
 
 	s.logger.Info("tunnel disconnected", "sid", claims.ShortID, "slot", slotID, "conns", remainingConns, "active_tunnels", remainingTunnels)
 }
@@ -1316,12 +1442,16 @@ func (s *Server) newTunnelGroup(claims *TokenClaims) *tunnelGroup {
 	if quotaKey == "" {
 		quotaKey = claims.Domain
 	}
+	return s.newTunnelGroupWithQuota(claims, s.getOrCreateSIDQuota(quotaKey, claims.ShortID))
+}
+
+func (s *Server) newTunnelGroupWithQuota(claims *TokenClaims, quota *sidQuotaState) *tunnelGroup {
 	g := &tunnelGroup{
 		domain:       claims.Domain,
 		shortID:      claims.ShortID,
 		ownerHash:    claims.OwnerHash,
 		sem:          make(chan struct{}, s.cfg.MaxStreamsPerTunnel),
-		quota:        s.getOrCreateSIDQuota(quotaKey, claims.ShortID),
+		quota:        quota,
 		maxStreamsIP: s.cfg.MaxStreamsPerIPPerTunnel,
 		ipStreams:    make(map[string]int),
 	}
@@ -1353,12 +1483,12 @@ func (s *Server) newTunnelGroup(claims *TokenClaims) *tunnelGroup {
 			pr.Out.Header.Del("CF-Connecting-IP")
 			pr.Out.Header.Del("CF-Ray")
 			if s.isTrustedProxyPeer(pr.In.RemoteAddr) {
-				if cfIP := strings.TrimSpace(pr.In.Header.Get("CF-Connecting-IP")); cfIP != "" {
-					if parsed := net.ParseIP(strings.Trim(cfIP, "[]")); parsed != nil {
-						pr.Out.Header.Set("CF-Connecting-IP", parsed.String())
-					}
-				}
 				if cfRay := strings.TrimSpace(pr.In.Header.Get("CF-Ray")); cfRay != "" {
+					if cfIP := strings.TrimSpace(pr.In.Header.Get("CF-Connecting-IP")); cfIP != "" {
+						if parsed := net.ParseIP(strings.Trim(cfIP, "[]")); parsed != nil {
+							pr.Out.Header.Set("CF-Connecting-IP", parsed.String())
+						}
+					}
 					pr.Out.Header.Set("CF-Ray", cfRay)
 				}
 			}
@@ -1367,12 +1497,14 @@ func (s *Server) newTunnelGroup(claims *TokenClaims) *tunnelGroup {
 			if resp == nil || resp.Request == nil {
 				return nil
 			}
-			if rc, ok := resp.Request.Context().Value(relayResponseControllerKey{}).(*http.ResponseController); ok && rc != nil {
+			if ds, ok := resp.Request.Context().Value(relayResponseControllerKey{}).(*relayDeadlineState); ok && ds != nil && ds.rc != nil {
 				if resp.StatusCode == http.StatusSwitchingProtocols {
-					_ = rc.SetReadDeadline(time.Time{})
-					_ = rc.SetWriteDeadline(time.Time{})
+					ds.upgraded.Store(true)
+					_ = ds.rc.SetReadDeadline(time.Time{})
+					_ = ds.rc.SetWriteDeadline(time.Time{})
 				} else if strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream") {
-					_ = rc.SetWriteDeadline(time.Time{})
+					_ = ds.rc.SetReadDeadline(time.Time{})
+					_ = ds.rc.SetWriteDeadline(time.Time{})
 				}
 			}
 			if isRelayCORSPath(resp.Request.URL.Path) {
@@ -1551,31 +1683,33 @@ func (s *Server) handlePublicProxy(w http.ResponseWriter, r *http.Request, host 
 		return
 	}
 
-	rc := http.NewResponseController(w)
+	ds, _ := r.Context().Value(relayResponseControllerKey{}).(*relayDeadlineState)
+	var rc *http.ResponseController
+	if ds != nil && ds.rc != nil {
+		rc = ds.rc
+	} else {
+		rc = http.NewResponseController(w)
+		ds = &relayDeadlineState{rc: rc}
+		r = r.WithContext(context.WithValue(r.Context(), relayResponseControllerKey{}, ds))
+	}
+	hasBody := r.Body != nil && r.Body != http.NoBody
 	if !wsUpgrade {
 		// Bound slow-body uploads and response drains on plain HTTP requests without imposing a
 		// server-wide ReadTimeout that would break long-lived WebSocket tunnels.
-		// Never trust client Accept: text/event-stream to skip write deadlines; ModifyResponse
-		// clears the write deadline only after the upstream actually confirms text/event-stream.
-		_ = rc.SetReadDeadline(time.Now().Add(nonWSReadTimeoutForRequest(r)))
+		// Only set a read deadline when the request actually carries a body: on bodyless HTTP/1.1
+		// requests Go's net/http runs cr.backgroundRead() concurrently, and a 60s conn read deadline
+		// would cancel r.Context() and kill long-lived SSE streams, slow GET RPCs, and large downloads.
+		if hasBody {
+			_ = rc.SetReadDeadline(time.Now().Add(nonWSReadTimeoutForRequest(r)))
+		}
 		_ = rc.SetWriteDeadline(time.Now().Add(nonWSProxyWriteTimeout))
-		defer func() {
-			_ = rc.SetReadDeadline(time.Time{})
-			_ = rc.SetWriteDeadline(time.Time{})
-		}()
 		if s.cfg.MaxRequestBodyBytes > 0 && r.Body != nil {
 			r.Body = http.MaxBytesReader(w, r.Body, s.cfg.MaxRequestBodyBytes)
 		}
-		r = r.WithContext(context.WithValue(r.Context(), relayResponseControllerKey{}, rc))
 	} else {
 		// Enforce handshake deadlines until the upstream confirms 101 Switching Protocols in ModifyResponse.
 		_ = rc.SetReadDeadline(time.Now().Add(nonWSProxyReadTimeout))
 		_ = rc.SetWriteDeadline(time.Now().Add(nonWSProxyWriteTimeout))
-		defer func() {
-			_ = rc.SetReadDeadline(time.Time{})
-			_ = rc.SetWriteDeadline(time.Time{})
-		}()
-		r = r.WithContext(context.WithValue(r.Context(), relayResponseControllerKey{}, rc))
 	}
 
 	s.activeStreams.Add(1)
@@ -1633,11 +1767,8 @@ func (s *Server) isTrustedProxyPeer(remoteAddr string) bool {
 	if ip == nil {
 		return false
 	}
-	if ip.IsLoopback() || ip.IsPrivate() {
-		return true
-	}
 	if s != nil {
-		for _, cidr := range s.cfg.TrustedProxyCIDRs {
+		for _, cidr := range s.trustedProxyCIDRs {
 			if cidr != nil && cidr.Contains(ip) {
 				return true
 			}
@@ -1647,7 +1778,7 @@ func (s *Server) isTrustedProxyPeer(remoteAddr string) bool {
 }
 
 func (s *Server) extractClientIP(r *http.Request) string {
-	if s.isTrustedProxyPeer(r.RemoteAddr) {
+	if s.isTrustedProxyPeer(r.RemoteAddr) && strings.TrimSpace(r.Header.Get("CF-Ray")) != "" {
 		if cf := strings.TrimSpace(r.Header.Get("CF-Connecting-IP")); cf != "" {
 			if parsed := net.ParseIP(strings.Trim(cf, "[]")); parsed != nil {
 				return parsed.String()
@@ -1915,6 +2046,12 @@ func writeOfflineAutoHealHTML(w http.ResponseWriter, sid, currentHost string) {
   const isFr = nav.startsWith("fr");
   const isId = nav === "id" || nav.startsWith("id-") || nav === "in" || nav.startsWith("in-");
   const isTh = nav.startsWith("th");
+  const isIt = nav === "it" || nav.startsWith("it-");
+  const isPl = nav === "pl" || nav.startsWith("pl-");
+  const isAr = nav === "ar" || nav.startsWith("ar-");
+  const isUk = nav === "uk" || nav.startsWith("uk-");
+  const isHe = nav === "he" || nav.startsWith("he-") || nav === "iw" || nav.startsWith("iw-");
+  const isMs = nav === "ms" || nav.startsWith("ms-");
   const copy = isZh ? {
     searching: "正在自动寻找新节点…",
     searchDesc: "检测到您的电脑可能已切换至更优中继节点，正在无感迁移连接（免重新配对）。",
@@ -2006,6 +2143,48 @@ func writeOfflineAutoHealHTML(w http.ResponseWriter, sid, currentHost string) {
     offlineDesc: "ไม่พบโหนด Relay ที่ทำงานอยู่สำหรับ Gateway นี้ โปรดตรวจสอบว่า mgy กำลังทำงานบนคอมพิวเตอร์ของคุณแล้วลองอีกครั้ง",
     retry: "ลองอีกครั้ง",
     portal: "เปิด URL ถาวร",
+  } : isIt ? {
+    searching: "Ricerca di un nodo Relay attivo…",
+    searchDesc: "Il computer potrebbe essere passato a un nodo Relay E2EE più veloce. Migrazione automatica senza nuova associazione.",
+    offline: "Gateway offline",
+    offlineDesc: "Nessun nodo Relay attivo trovato per questo gateway. Verifica che mgy sia in esecuzione sul computer e riprova.",
+    retry: "Riprova",
+    portal: "Apri URL permanente",
+  } : isPl ? {
+    searching: "Wyszukiwanie aktywnego węzła Relay…",
+    searchDesc: "Twój komputer mógł przełączyć się na szybszy węzeł Relay E2EE. Automatyczna migracja bez ponownego parowania.",
+    offline: "Gateway offline",
+    offlineDesc: "Nie znaleziono aktywnego węzła Relay dla tego gatewaya. Upewnij się, że mgy działa na komputerze, i spróbuj ponownie.",
+    retry: "Spróbuj ponownie",
+    portal: "Otwórz stały adres URL",
+  } : isAr ? {
+    searching: "جارٍ البحث عن عقدة Relay نشطة…",
+    searchDesc: "ربما انتقل حاسوبك إلى عقدة Relay E2EE أسرع. جارٍ الترحيل التلقائي دون الحاجة لإعادة الإقران.",
+    offline: "البوابة غير متصلة",
+    offlineDesc: "لم يتم العثور على عقدة Relay نشطة لهذه البوابة. تأكد من تشغيل mgy على حاسوبك ثم أعد المحاولة.",
+    retry: "إعادة المحاولة",
+    portal: "فتح الرابط الدائم",
+  } : isUk ? {
+    searching: "Пошук активного вузла Relay…",
+    searchDesc: "Можливо, ваш комп'ютер перейшов на швидший вузол E2EE Relay. Автоматичний перехід без повторного сполучення.",
+    offline: "Шлюз офлайн",
+    offlineDesc: "Активний вузол Relay для цього шлюзу не знайдено. Переконайтеся, що mgy запущено на комп'ютері, і повторіть спробу.",
+    retry: "Повторити",
+    portal: "Відкрити постійний URL",
+  } : isHe ? {
+    searching: "מאתר צומת Relay פעיל…",
+    searchDesc: "ייתכן שהמחשב שלך עבר לצומת E2EE Relay מהיר יותר. מתבצע מעבר אוטומטי ללא צורך בצימוד מחדש.",
+    offline: "השער לא מקוון",
+    offlineDesc: "לא נמצא צומת Relay פעיל עבור שער זה. ודא ש-mgy פועל במחשב שלך ונסה שוב.",
+    retry: "נסה שוב",
+    portal: "פתח כתובת קבועה",
+  } : isMs ? {
+    searching: "Mencari nod Relay aktif…",
+    searchDesc: "Komputer anda mungkin telah bertukar ke nod E2EE Relay yang lebih pantas. Berpindah secara automatik tanpa padanan semula.",
+    offline: "Gateway Luar Talian",
+    offlineDesc: "Tiada nod Relay aktif ditemui untuk gateway ini. Pastikan mgy sedang berjalan di komputer anda dan cuba lagi.",
+    retry: "Cuba Lagi",
+    portal: "Buka URL Kekal",
   } : {
     searching: "Locating active relay node...",
     searchDesc: "Your computer may have switched to a faster E2EE relay node. Migrating automatically without re-pairing.",
@@ -2014,6 +2193,13 @@ func writeOfflineAutoHealHTML(w http.ResponseWriter, sid, currentHost string) {
     retry: "Retry",
     portal: "Open Permanent URL",
   };
+  if (isAr) {
+    document.documentElement.lang = "ar";
+    document.documentElement.dir = "rtl";
+  } else if (isHe) {
+    document.documentElement.lang = "he";
+    document.documentElement.dir = "rtl";
+  }
   document.getElementById("title").textContent = copy.searching;
   document.getElementById("desc").textContent = copy.searchDesc;
   document.getElementById("retryBtn").textContent = copy.retry;
@@ -2106,7 +2292,14 @@ func writeOfflineAutoHealHTML(w http.ResponseWriter, sid, currentHost string) {
   async function run() {
     document.getElementById("spinner").classList.remove("hidden");
     document.getElementById("actions").classList.add("hidden");
-    document.getElementById("title").textContent = copy.searching;
+    if (isAr) {
+    document.documentElement.lang = "ar";
+    document.documentElement.dir = "rtl";
+  } else if (isHe) {
+    document.documentElement.lang = "he";
+    document.documentElement.dir = "rtl";
+  }
+  document.getElementById("title").textContent = copy.searching;
     document.getElementById("desc").textContent = copy.searchDesc;
     const pinnedPub = getPinnedPub();
     const nodes = await fetchPool();
@@ -2210,6 +2403,12 @@ func writeSelfHostedOfflineHTML(w http.ResponseWriter, currentHost string) {
   const isFr = nav.startsWith("fr");
   const isId = nav === "id" || nav.startsWith("id-") || nav === "in" || nav.startsWith("in-");
   const isTh = nav.startsWith("th");
+  const isIt = nav === "it" || nav.startsWith("it-");
+  const isPl = nav === "pl" || nav.startsWith("pl-");
+  const isAr = nav === "ar" || nav.startsWith("ar-");
+  const isUk = nav === "uk" || nav.startsWith("uk-");
+  const isHe = nav === "he" || nav.startsWith("he-") || nav === "iw" || nav.startsWith("iw-");
+  const isMs = nav === "ms" || nav.startsWith("ms-");
   const copy = isZh ? {
     title: "网关暂未在线",
     desc: "未检测到当前自建中继下的在线网关，请确认电脑上的 mgy 正在运行后重试。",
@@ -2262,7 +2461,38 @@ func writeSelfHostedOfflineHTML(w http.ResponseWriter, currentHost string) {
     title: "Gateway ออฟไลน์",
     desc: "ไม่พบ Gateway ที่ออนไลน์บน Relay ที่โฮสต์เองนี้ โปรดตรวจสอบว่า mgy กำลังทำงานบนคอมพิวเตอร์ของคุณแล้วลองอีกครั้ง",
     retry: "ลองอีกครั้ง",
+  } : isIt ? {
+    title: "Gateway offline",
+    desc: "Questo gateway self-hosted è attualmente offline. Verifica che mgy sia in esecuzione sul computer e riprova.",
+    retry: "Riprova",
+  } : isPl ? {
+    title: "Gateway offline",
+    desc: "Ten własny gateway (self-hosted) jest obecnie offline. Upewnij się, że mgy działa na komputerze, i spróbuj ponownie.",
+    retry: "Spróbuj ponownie",
+  } : isAr ? {
+    title: "البوابة غير متصلة",
+    desc: "هذه البوابة المستضافة ذاتياً غير متصلة حالياً. تأكد من تشغيل mgy على حاسوبك ثم أعد المحاولة.",
+    retry: "إعادة المحاولة",
+  } : isUk ? {
+    title: "Шлюз офлайн",
+    desc: "Цей власний шлюз (self-hosted) зараз офлайн. Переконайтеся, що mgy запущено на комп'ютері, і повторіть спробу.",
+    retry: "Повторити",
+  } : isHe ? {
+    title: "השער לא מקוון",
+    desc: "שער זה באירוח עצמי אינו מקוון כרגע. ודא ש-mgy פועל במחשב שלך ונסה שוב.",
+    retry: "נסה שוב",
+  } : isMs ? {
+    title: "Gateway Luar Talian",
+    desc: "Gateway hos sendiri ini sedang luar talian. Pastikan mgy sedang berjalan di komputer anda dan cuba lagi.",
+    retry: "Cuba Lagi",
   } : null;
+  if (isAr) {
+    document.documentElement.lang = "ar";
+    document.documentElement.dir = "rtl";
+  } else if (isHe) {
+    document.documentElement.lang = "he";
+    document.documentElement.dir = "rtl";
+  }
   if (copy) {
     document.getElementById("title").textContent = copy.title;
     document.getElementById("desc").textContent = copy.desc;

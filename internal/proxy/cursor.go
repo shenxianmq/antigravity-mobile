@@ -205,9 +205,9 @@ func InvalidateCascadeValidCache(cascadeID string) {
 	cascadeValidCacheMu.Unlock()
 }
 
-// isValidCascade verifies that a cascade ID is not deleted, has a brain directory, and is not a ghost.
+// isValidCascade verifies that a cascade ID is well-formed, not deleted, has a brain directory, and is not a ghost.
 func isValidCascade(cascadeID string) bool {
-	if cascadeID == "" || IsDeletedCascade(cascadeID) {
+	if cascadeID == "" || !cascadeIDRe.MatchString(cascadeID) || IsDeletedCascade(cascadeID) {
 		return false
 	}
 
@@ -241,6 +241,14 @@ func isValidCascade(cascadeID string) bool {
 			}
 			if now.Sub(v.checkedAt) > ttl {
 				delete(cascadeValidCache, k)
+			}
+		}
+		for len(cascadeValidCache) > 512 {
+			for k := range cascadeValidCache {
+				delete(cascadeValidCache, k)
+				if len(cascadeValidCache) <= 256 {
+					break
+				}
 			}
 		}
 	}
@@ -385,6 +393,10 @@ func (p *Proxy) handleFocusSession(w http.ResponseWriter, r *http.Request) {
 	}
 
 	cascadeID := strings.TrimSpace(req.CascadeID)
+	if !cascadeIDRe.MatchString(cascadeID) {
+		writeJSONError(w, "Invalid cascadeId", http.StatusBadRequest)
+		return
+	}
 	port, token := p.ActiveUpstream()
 	title := p.lookupCascadeTitle(cascadeID, port, token)
 	if title == "" || title == "未命名会话" {
@@ -439,13 +451,16 @@ func (p *Proxy) startDesktopFocusWatcherWithInterval(ctx context.Context, interv
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 
-	lastSeenMtimes := make(map[string]time.Time)
+	type annFileStamp struct {
+		mtime time.Time
+		size  int64
+	}
+	lastSeenStamps := make(map[string]annFileStamp)
 	lastCleanupAt := time.Now()
+	firstPass := true
 
 	scanPass := func() {
-		if activeID, _ := p.ActiveStream(); activeID != "" {
-			return
-		}
+		activeStreamID, _ := p.ActiveStream()
 		annDir := p.resolveAntigravitySubPath("annotations")
 		if annDir == "" {
 			return
@@ -456,6 +471,8 @@ func (p *Proxy) startDesktopFocusWatcherWithInterval(ctx context.Context, interv
 		}
 
 		now := time.Now()
+		candidates := p.antigravityHomeCandidates()
+		port, _ := p.ActiveUpstream()
 
 		// Check anti-reflection suppression
 		p.cursorMu.RLock()
@@ -465,6 +482,7 @@ func (p *Proxy) startDesktopFocusWatcherWithInterval(ctx context.Context, interv
 		p.cursorMu.RUnlock()
 
 		isSuppressed := now.Before(suppressUntil)
+		anyReadStateChanged := false
 
 		for _, e := range entries {
 			if e.IsDir() || !strings.HasSuffix(e.Name(), ".pbtxt") {
@@ -476,15 +494,35 @@ func (p *Proxy) startDesktopFocusWatcherWithInterval(ctx context.Context, interv
 			if err != nil {
 				continue
 			}
-			mtime := info.ModTime()
-			lastMtime, seen := lastSeenMtimes[cid]
-			if seen && !mtime.After(lastMtime) {
+			stamp := annFileStamp{mtime: info.ModTime(), size: info.Size()}
+			lastStamp, seen := lastSeenStamps[cid]
+			if seen && !stamp.mtime.After(lastStamp.mtime) && stamp.size == lastStamp.size {
 				continue
 			}
-			lastSeenMtimes[cid] = mtime
+			lastSeenStamps[cid] = stamp
 
 			// Anti-reflection check: Ignore if within suppression window or matches mobile's recent focus
 			if isSuppressed || (cid == mobileID && now.Sub(mobileTime) < 2*time.Second) {
+				continue
+			}
+
+			// Propagate Desktop read/unread annotation updates to gateway caches & /gateway/events
+			// even while a mobile client holds an active chat stream open.
+			if !firstPass && cascadeIDRe.MatchString(cid) && !IsCascadeDeletedOrEvicted(cid) {
+				invalidateAnnotationCache(cid)
+				diskView, hasDiskView, diskMarked, hasDiskMarked := readAnnotationReadStateInDirs(candidates, cid)
+				if hasDiskView || hasDiskMarked {
+					var markedPtr *bool
+					if hasDiskMarked {
+						v := diskMarked
+						markedPtr = &v
+					}
+					p.summariesHub.PatchEntryReadState(port, cid, diskView, markedPtr)
+					anyReadStateChanged = true
+				}
+			}
+
+			if activeStreamID != "" {
 				continue
 			}
 
@@ -510,9 +548,14 @@ func (p *Proxy) startDesktopFocusWatcherWithInterval(ctx context.Context, interv
 			}
 			p.cursorMu.Unlock()
 		}
+		firstPass = false
+		if anyReadStateChanged {
+			p.invalidateAllTrajectories()
+			p.notifyEnrichedListChanged()
+		}
 
-		// Periodic cleanup of removed session mtimes (avoid rebuilding activeCids every pass when >256 files exist)
-		if len(lastSeenMtimes) > 256 && (len(lastSeenMtimes) > len(entries)+64 || now.Sub(lastCleanupAt) >= 60*time.Second) {
+		// Periodic cleanup of removed session stamps (avoid rebuilding activeCids every pass when >256 files exist)
+		if len(lastSeenStamps) > 256 && (len(lastSeenStamps) > len(entries)+64 || now.Sub(lastCleanupAt) >= 60*time.Second) {
 			lastCleanupAt = now
 			activeCids := make(map[string]bool, len(entries))
 			for _, e := range entries {
@@ -520,9 +563,9 @@ func (p *Proxy) startDesktopFocusWatcherWithInterval(ctx context.Context, interv
 					activeCids[strings.TrimSuffix(e.Name(), ".pbtxt")] = true
 				}
 			}
-			for cid := range lastSeenMtimes {
+			for cid := range lastSeenStamps {
 				if !activeCids[cid] {
-					delete(lastSeenMtimes, cid)
+					delete(lastSeenStamps, cid)
 				}
 			}
 		}

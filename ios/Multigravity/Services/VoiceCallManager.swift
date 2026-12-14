@@ -9,7 +9,7 @@ import UIKit
 public final class VoiceCallManager {
     public static let shared = VoiceCallManager()
 
-    /// 语音连接失败后，用户点「一键排查」时发送给智能体的预设提示词（按当前客户端语言选择 zh-Hans / zh-Hant / en / ja / tr / vi / ko / pt-BR / ru / es / de / fr / id / th，三端保持一致）。
+    /// 语音连接失败后，用户点「一键排查」时发送给智能体的预设提示词（按当前客户端语言选择 zh-Hans / zh-Hant / en / ja / tr / vi / ko / pt-BR / ru / es / de / fr / id / th / it / pl / ar / uk / he / ms，三端保持一致）。
     public static var troubleshootPrompt: String {
         troubleshootPrompt(forLanguage: AppUILanguage.current.rawValue)
     }
@@ -354,6 +354,162 @@ public final class VoiceCallManager {
             - ดำเนินการแก้ไขที่ปลอดภัยได้ทันที แต่ให้อธิบายก่อนหากต้องเปลี่ยนการตั้งค่า รีสตาร์ตบริการ หรือเข้าสู่ระบบใหม่
             - ทดสอบยืนยันว่าการเชื่อมต่อเสียงกลับมาใช้งานได้หลังแก้ไข
             """
+        case .it:
+            return """
+            [Attività] Diagnostica perché la voce in tempo reale (Gemini Live) non riesce a connettersi o si interrompe improvvisamente su questo computer.
+
+            [Sintomi]
+            - Le chiamate vocali non si connettono o si disconnettono subito (es. "Couldn't connect / Try again").
+
+            [Passaggi di verifica (in ordine)]
+            1. Accesso e permessi OAuth:
+               - Verifica se il token OAuth corrente include tutti gli scope vocali richiesti; le sessioni precedenti potrebbero non avere i permessi vocali.
+               - Se è necessaria una nuova autorizzazione, chiudi completamente Antigravity, rinomina o sposta il file `jetski-standalone-oauth-token`, quindi riapri ed effettua di nuovo l'accesso per aggiornare i permessi.
+            2. Rete, firewall, VPN e streaming gRPC:
+               - La voce in tempo reale richiede un flusso bidirezionale HTTP/2 / gRPC persistente verso `*.googleapis.com`.
+               - Verifica se la rete, la VPN, il firewall aziendale o il proxy stanno bloccando o interrompendo le connessioni HTTP/2 / gRPC.
+               - Controlla i log per errori di timeout o caduta dello stream come `context canceled while waiting for connections`.
+            3. Microfono di sistema:
+               - Verifica che l'app desktop abbia il permesso per il microfono e che il dispositivo di ingresso predefinito funzioni senza essere occupato in esclusiva da un'altra app.
+            4. Collegamento Gateway locale:
+               - Controlla il Relay WebSocket `/voice/ws` del Gateway locale e i log di `mgy` per eventuali errori upstream.
+               - Se `/voice/ws` restituisce HTTP 404, il Relay vocale in tempo reale è disattivato su questo backend (es. modalità `agy remote-control serve`).
+
+            [Formato risposta]
+            - Riporta prima la causa principale con prove concrete (log o output dei comandi), poi i passaggi di risoluzione.
+            - Applica subito le correzioni sicure; avvisa prima di modificare configurazioni, riavviare servizi o richiedere un nuovo accesso.
+            - Verifica che la connessione vocale funzioni correttamente dopo la correzione.
+            """
+        case .pl:
+            return """
+            [Zadanie] Zdiagnozuj, dlaczego głos w czasie rzeczywistym (Gemini Live) nie może się połączyć lub nieoczekiwanie przerywa połączenie na tym komputerze.
+
+            [Objawy]
+            - Połączenia głosowe nie mogą się połączyć lub natychmiast się rozłączają (np. „Couldn't connect / Try again”).
+
+            [Kroki sprawdzania (po kolei)]
+            1. Logowanie i uprawnienia OAuth:
+               - Sprawdź, czy bieżący token OAuth zawiera wszystkie wymagane zakresy (scope) dla głosu; starsze sesje mogą nie mieć uprawnień głosowych.
+               - Jeśli wymagana jest ponowna autoryzacja, zamknij całkowicie Antigravity, zmień nazwę lub przenieś plik `jetski-standalone-oauth-token`, a następnie uruchom ponownie i zaloguj się jeszcze raz, aby odświeżyć uprawnienia.
+            2. Sieć, zapora, VPN i strumieniowanie gRPC:
+               - Głos w czasie rzeczywistym wymaga trwałego dwukierunkowego połączenia HTTP/2 / gRPC z `*.googleapis.com`.
+               - Sprawdź, czy sieć, VPN, zapora firmowa lub proxy nie blokują ani nie przerywają połączeń HTTP/2 / gRPC.
+               - Przejrzyj logi pod kątem timeoutów lub zerwań strumienia, takich jak `context canceled while waiting for connections`.
+            3. Mikrofon systemowy:
+               - Sprawdź, czy aplikacja desktopowa ma dostęp do mikrofonu oraz czy domyślne urządzenie wejściowe działa i nie jest zablokowane przez inną aplikację.
+            4. Połączenie z lokalnym Gatewayem:
+               - Sprawdź WebSocket Relay `/voice/ws` lokalnego Gatewaya oraz logi `mgy` pod kątem błędów upstream.
+               - Jeśli `/voice/ws` zwraca HTTP 404, oznacza to, że głosowy Relay w czasie rzeczywistym jest wyłączony w tym backendzie (np. tryb `agy remote-control serve`).
+
+            [Wymagany format odpowiedzi]
+            - Najpierw podaj główną przyczynę wraz z konkretnymi dowodami (logi lub wyniki poleceń), a następnie kroki naprawy.
+            - Bezpieczne poprawki zastosuj od razu; wcześniej uprzedź, jeśli wymagana jest zmiana konfiguracji, restart usługi lub ponowne logowanie.
+            - Po naprawie potwierdź, że połączenie głosowe działa prawidłowo.
+            """
+        case .ar:
+            return """
+            [المهمة] شخّص سبب تعذّر اتصال الصوت الفوري (Gemini Live) أو انقطاعه المفاجئ على هذا الكمبيوتر.
+
+            [الأعراض]
+            - تفشل المكالمة الصوتية في الاتصال أو تنقطع فجأة (مثل "Couldn't connect / Try again").
+
+            [خطوات الفحص (بالترتيب)]
+            1. تسجيل الدخول وصلاحيات OAuth:
+               - تحقّق مما إذا كان رمز OAuth الحالي يتضمن جميع النطاقات (scopes) المطلوبة للصوت؛ فقد تفتقر الجلسات القديمة إلى أذونات الصوت.
+               - إذا لزم تجديد التفويض، أغلق Antigravity بالكامل، وأعد تسمية ملف `jetski-standalone-oauth-token` أو انقله، ثم أعد التشغيل وسجّل الدخول مجددًا لتحديث النطاقات.
+            2. الشبكة وجدار الحماية وVPN وبث gRPC:
+               - يتطلب الصوت الفوري اتصال بث ثنائي الاتجاه مستمرًا عبر HTTP/2 / gRPC إلى `*.googleapis.com`.
+               - تحقّق مما إذا كانت الشبكة أو VPN أو جدار الحماية أو الوكيل يقطع أو يعيق اتصالات HTTP/2 / gRPC.
+               - افحص السجلات بحثًا عن أخطاء انتهاء المهلة أو انقطاع البث مثل `context canceled while waiting for connections`.
+            3. ميكروفون النظام:
+               - تأكّد من منح تطبيق سطح المكتب إذن الميكروفون، وأن جهاز الإدخال الافتراضي يعمل وغير محجوز حصريًا لتطبيق آخر.
+            4. ارتباط البوابة المحلية:
+               - افحص مرحل WebSocket `/voice/ws` للبوابة المحلية وسجلات `mgy` بحثًا عن أخطاء المنبع.
+               - إذا أعاد `/voice/ws` الخطأ HTTP 404، فهذا يعني أن Relay الصوت الفوري معطّل في هذه الخلفية (مثل وضع `agy remote-control serve`).
+
+            [متطلبات المخرجات]
+            - اذكر السبب الجذري أولًا مع أدلة ملموسة (السجلات أو مخرجات الأوامر)، ثم خطوات الإصلاح.
+            - طبّق الإصلاحات الآمنة تلقائيًا؛ واشرح قبل تعديل الإعدادات أو إعادة تشغيل الخدمات أو طلب إعادة تسجيل الدخول.
+            - تحقّق من استعادة الاتصال الصوتي بعد الإصلاح.
+            """
+        case .uk:
+            return """
+            [Завдання] З’ясуй, чому голосовий зв’язок у реальному часі (Gemini Live) не підключається або раптово переривається на цьому комп’ютері.
+
+            [Симптоми]
+            - Голосовий дзвінок не підключається або раптово переривається (наприклад, «Couldn't connect / Try again»).
+
+            [Порядок перевірки]
+            1. Авторизація та права OAuth:
+               - Перевір, чи містить поточний OAuth-токен усі потрібні scopes для голосу; давніші сесії можуть не мати голосових дозволів.
+               - Якщо потрібна повторна авторизація, повністю закрий Antigravity, перейменуй або перемісти файл `jetski-standalone-oauth-token`, перезапусти застосунок і увійди знову.
+            2. Мережа, брандмауер, VPN і потоковий gRPC:
+               - Голосовий зв’язок у реальному часі потребує постійного двоспрямованого потоку HTTP/2 / gRPC до `*.googleapis.com`.
+               - Перевір, чи не блокують і не обривають з’єднання HTTP/2 / gRPC мережа, VPN, брандмауер або проксі.
+               - Перевір логи на наявність таймаутів або обривів потоку, наприклад `context canceled while waiting for connections`.
+            3. Системний мікрофон:
+               - Переконайся, що настільний застосунок має дозвіл на мікрофон, а типовий пристрій введення працює і не зайнятий монопольно іншою програмою.
+            4. Локальний шлюз:
+               - Перевір WebSocket-маршрут `/voice/ws` локального шлюзу та логи `mgy` на наявність помилок upstream.
+               - Якщо `/voice/ws` повертає HTTP 404, ретрансляція голосу в реальному часі вимкнена на цьому бекенді (наприклад, режим `agy remote-control serve`).
+
+            [Формат відповіді]
+            - Спочатку назви першопричину з конкретними доказами (логи або вивід команд), а потім кроки виправлення.
+            - Безпечні виправлення застосуй одразу; попередь заздалегідь перед зміною конфігурації, перезапуском сервісів чи повторним входом.
+            - Після виправлення підтвердь, що голосове з’єднання відновлено.
+            """
+        case .he:
+            return """
+            [משימה] אבחן מדוע שיחת הקול בזמן אמת (Gemini Live) אינה מתחברת או מתנתקת במפתיע במחשב זה.
+
+            [תסמינים]
+            - שיחת הקול נכשלת בהתחברות או נקטעת בפתאומיות (למשל "Couldn't connect / Try again").
+
+            [שלבי בדיקה (לפי סדר)]
+            1. התחברות והרשאות OAuth:
+               - בדוק אם אסימון ה-OAuth הנוכחי כולל את כל ההרשאות (scopes) הנדרשות לקול; ייתכן שסשנים ישנים חסרים הרשאות קול.
+               - אם נדרש אישור מחדש, סגור את Antigravity לחלוטין, שנה שם או העבר את הקובץ `jetski-standalone-oauth-token`, הפעל מחדש והתחבר שוב לעדכון ההרשאות.
+            2. רשת, חומת אש, VPN וזרם gRPC:
+               - קול בזמן אמת דורש חיבור זרימה דו-כיווני מתמשך ב-HTTP/2 / gRPC אל `*.googleapis.com`.
+               - בדוק אם הרשת, VPN, חומת אש או פרוקסי קוטעים או חוסמים חיבורי HTTP/2 / gRPC.
+               - בדוק בלוגים שגיאות תפוגת זמן או ניתוק זרם כגון `context canceled while waiting for connections`.
+            3. מיקרופון מערכת:
+               - ודא שלאפליקציית המחשב יש הרשאת מיקרופון, ושהתקן הקלט ברירת המחדל פועל ואינו נעול בלעדית על ידי תוכנה אחרת.
+            4. קישור ל-Gateway מקומי:
+               - בדוק את נתיב ה-WebSocket `/voice/ws` של ה-Gateway המקומי ואת לוגי `mgy` לאיתור שגיאות upstream.
+               - אם `/voice/ws` מחזיר HTTP 404, ממסר הקול בזמן אמת מושבת בשרת זה (למשל במצב `agy remote-control serve`).
+
+            [דרישות פלט]
+            - ציין תחילה את סיבת השורש עם ראיות קונקרטיות (לוגים או פלט פקודות), ואז את שלבי התיקון.
+            - יישם תיקונים בטוחים אוטומטית; עדכן מראש לפני שינוי הגדרות, הפעלת שירותים מחדש או התחברות מחדש.
+            - ודא שהחיבור הקולי חזר לפעול לאחר התיקון.
+            """
+        case .ms:
+            return """
+            [Tugas] Diagnosis punca suara masa nyata (Gemini Live) gagal disambungkan atau terputus secara tiba-tiba pada komputer ini.
+
+            [Simptom]
+            - Panggilan suara gagal bersambung atau terputus secara mengejut (contohnya "Couldn't connect / Try again").
+
+            [Langkah Pemeriksaan (Mengikut Urutan)]
+            1. Log Masuk & Skop OAuth:
+               - Semak sama ada token OAuth semasa merangkumi semua skop suara yang diperlukan; sesi terdahulu mungkin kekurangan kebenaran suara.
+               - Jika pengesahan semula diperlukan, tutup Antigravity sepenuhnya, namakan semula atau alihkan fail `jetski-standalone-oauth-token`, kemudian buka semula dan log masuk lagi untuk menyegarkan skop.
+            2. Rangkaian, Tembok Api, VPN & Penstriman gRPC:
+               - Suara masa nyata memerlukan sambungan penstriman dwiarah berterusan HTTP/2 / gRPC ke `*.googleapis.com`.
+               - Semak sama ada rangkaian, VPN, tembok api atau proksi menyekat atau memutuskan sambungan HTTP/2 / gRPC.
+               - Periksa log untuk ralat tamat masa atau gangguan strim seperti `context canceled while waiting for connections`.
+            3. Mikrofon Sistem:
+               - Sahkan aplikasi desktop mempunyai kebenaran mikrofon dan peranti input lalai berfungsi serta tidak dikunci secara eksklusif oleh aplikasi lain.
+            4. Pautan Gateway Tempatan:
+               - Semak geganti WebSocket `/voice/ws` bagi gateway tempatan serta log `mgy` untuk ralat huluan.
+               - Jika `/voice/ws` memulangkan HTTP 404, geganti suara masa nyata dinyahdayakan pada bahagian belakang ini (contohnya mod `agy remote-control serve`).
+
+            [Keperluan Output]
+            - Nyatakan punca utama terlebih dahulu dengan bukti konkrit (log atau output arahan), diikuti langkah pembaikan.
+            - Laksanakan pembaikan selamat secara automatik; maklumkan dahulu sebelum menukar tetapan, memulakan semula perkhidmatan atau meminta log masuk semula.
+            - Sahkan sambungan suara telah pulih selepas pembaikan.
+            """
         case .en:
             return """
             [Task] Diagnose why real-time voice (Gemini Live) cannot connect or was unexpectedly interrupted on this computer.
@@ -560,10 +716,8 @@ public final class VoiceCallManager {
         soundLevels = Array(repeating: 0.12, count: 18)
 
         if wasInCall && !endedCascadeId.isEmpty && !endedLines.isEmpty {
-            let iso = ISO8601DateFormatter()
-            iso.formatOptions = [.withInternetDateTime]
-            let startedISO = endedStart.map { iso.string(from: $0) }
-            let stoppedISO = iso.string(from: Date())
+            let startedISO = endedStart.map { Self.isoStandardFormatter.string(from: $0) }
+            let stoppedISO = Self.isoStandardFormatter.string(from: Date())
             lastEndedCascadeId = endedCascadeId
             lastEndedVoiceChat = VoiceChatItem(
                 startedAt: startedISO,
@@ -985,9 +1139,9 @@ public final class VoiceCallManager {
 
         var sumSquares: Float = 0
         pcmData.withUnsafeBytes { rawBuf in
-            guard let base = rawBuf.baseAddress?.assumingMemoryBound(to: Int16.self) else { return }
+            guard rawBuf.baseAddress != nil else { return }
             for i in 0..<sampleCount {
-                let s = Int16(littleEndian: base[i])
+                let s = Int16(littleEndian: rawBuf.loadUnaligned(fromByteOffset: i * 2, as: Int16.self))
                 let f = Float(s) / 32768.0
                 floatChannel[i] = f
                 sumSquares += f * f
@@ -1081,9 +1235,7 @@ public final class VoiceCallManager {
     private func appendLiveSessionLine(text: String, role: TranscriptRole) {
         let roleKey = (role == .user) ? "user" : "ai"
         let now = Date()
-        let iso = ISO8601DateFormatter()
-        iso.formatOptions = [.withInternetDateTime]
-        let ts = iso.string(from: now)
+        let ts = Self.isoStandardFormatter.string(from: now)
 
         if let last = liveSessionLines.last, last.role == roleKey {
             if text == last.text {
@@ -1124,10 +1276,8 @@ public final class VoiceCallManager {
     public func pendingVoiceBubbleItem(for cascadeId: String, existingMessages: [ChatMessage]) -> (voiceChat: VoiceChatItem, isLive: Bool)? {
         guard !cascadeId.isEmpty else { return nil }
         if isInCall && activeCascadeId == cascadeId && !liveSessionLines.isEmpty {
-            let iso = ISO8601DateFormatter()
-            iso.formatOptions = [.withInternetDateTime]
             let vc = VoiceChatItem(
-                startedAt: liveSessionStartedAt.map { iso.string(from: $0) },
+                startedAt: liveSessionStartedAt.map { Self.isoStandardFormatter.string(from: $0) },
                 stoppedAt: nil,
                 durationSec: max(0, Int(round(duration))),
                 summary: nil,
@@ -1156,15 +1306,23 @@ public final class VoiceCallManager {
         return nil
     }
 
+    private static let isoStandardFormatter: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime]
+        return f
+    }()
+
+    private static let isoFractionalFormatter: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f
+    }()
+
     private static func parseISODate(_ raw: String) -> Date? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
-        let f1 = ISO8601DateFormatter()
-        f1.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let d = f1.date(from: trimmed) { return d }
-        let f2 = ISO8601DateFormatter()
-        f2.formatOptions = [.withInternetDateTime]
-        return f2.date(from: trimmed)
+        if let d = isoFractionalFormatter.date(from: trimmed) { return d }
+        return isoStandardFormatter.date(from: trimmed)
     }
 
     // MARK: - Protobuf Wire Encoding / Decoding (exa.remote_agent_proxy_pb)

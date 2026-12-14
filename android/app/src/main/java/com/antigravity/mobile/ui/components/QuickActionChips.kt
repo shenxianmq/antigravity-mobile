@@ -188,10 +188,15 @@ fun QuickActionChips(
             showLongPressTip = false
             return@LaunchedEffect
         }
-        val hasSeen = com.antigravity.mobile.data.service.DiscoveryTooltipManager.hasSeenModelLongPressTip(context)
+        val hasSeen = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            com.antigravity.mobile.data.service.DiscoveryTooltipManager.hasSeenModelLongPressTip(context)
+        }
         if (!hasSeen) {
             kotlinx.coroutines.delay(600)
-            if (!com.antigravity.mobile.data.service.DiscoveryTooltipManager.hasSeenModelLongPressTip(context) &&
+            val stillUnseen = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                !com.antigravity.mobile.data.service.DiscoveryTooltipManager.hasSeenModelLongPressTip(context)
+            }
+            if (stillUnseen &&
                 modelSlidePickerState?.isPresented != true
             ) {
                 com.antigravity.mobile.data.service.DiscoveryTooltipManager.markModelLongPressTipSeen(context)
@@ -221,25 +226,31 @@ fun QuickActionChips(
             return@LaunchedEffect
         }
         val hasLiveCatalog = modelCatalog?.live == true
-        if (!com.antigravity.mobile.data.service.DiscoveryTooltipManager.canShowFavoriteModelsTip(
+        val canShowInitially = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            com.antigravity.mobile.data.service.DiscoveryTooltipManager.canShowFavoriteModelsTip(
                 context = context,
                 hasLiveCatalog = hasLiveCatalog,
                 isCustomized = false,
                 shownModelTipThisVisit = shownModelTipThisVisit
             )
-        ) {
+        }
+        if (!canShowInitially) {
             return@LaunchedEffect
         }
         kotlinx.coroutines.delay(750)
+        val liveNow = modelCatalog?.live == true
+        val customizedNow = modelCatalog?.modelPreferences?.customized == true
         if (!showLongPressTip &&
             modelSlidePickerState?.isPresented != true &&
             chipBoundsInRoot.width > 0f &&
-            com.antigravity.mobile.data.service.DiscoveryTooltipManager.canShowFavoriteModelsTip(
-                context = context,
-                hasLiveCatalog = modelCatalog?.live == true,
-                isCustomized = modelCatalog?.modelPreferences?.customized == true,
-                shownModelTipThisVisit = shownModelTipThisVisit
-            )
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                com.antigravity.mobile.data.service.DiscoveryTooltipManager.canShowFavoriteModelsTip(
+                    context = context,
+                    hasLiveCatalog = liveNow,
+                    isCustomized = customizedNow,
+                    shownModelTipThisVisit = shownModelTipThisVisit
+                )
+            }
         ) {
             com.antigravity.mobile.data.service.DiscoveryTooltipManager.markFavoriteModelsTipSeen(
                 context = context,
@@ -327,6 +338,12 @@ fun QuickActionChips(
                     L10n.AppLang.FR -> "Continuer"
                     L10n.AppLang.ID -> "Lanjutkan"
                     L10n.AppLang.TH -> "ทำต่อ"
+                    L10n.AppLang.IT -> "Continua"
+                    L10n.AppLang.PL -> "Kontynuuj"
+                    L10n.AppLang.AR -> "متابعة"
+                    L10n.AppLang.UK -> "Продовжити"
+                    L10n.AppLang.HE -> "המשך"
+                    L10n.AppLang.MS -> "Teruskan"
                     L10n.AppLang.EN -> "Continue"
                 }
                 Icon(
@@ -702,7 +719,7 @@ fun QuickActionChips(
             }
         }
 
-        // 2.1 当前对话权限快捷胶囊（默认关闭，需在「设置 → Agent 权限模式」开启；轻点循环四种权限，长按上滑快捷直选）
+        // 2.1 当前对话权限快捷胶囊（默认关闭，需在「设置 → Agent 权限模式」开启；轻点循环三种权限，长按上滑快捷直选）
         if (showPermissionChip && onSelectPermissionMode != null) {
             ConversationPermissionChip(
                 effectiveMode = effectivePermissionMode,
@@ -919,6 +936,12 @@ fun QuickActionChips(
                         L10n.AppLang.FR -> "Modifications"
                         L10n.AppLang.ID -> "Perubahan"
                         L10n.AppLang.TH -> "การเปลี่ยนแปลง"
+                        L10n.AppLang.IT -> "Modifiche"
+                        L10n.AppLang.PL -> "Zmiany"
+                        L10n.AppLang.AR -> "التغييرات"
+                        L10n.AppLang.UK -> "Зміни"
+                        L10n.AppLang.HE -> "שינויים"
+                        L10n.AppLang.MS -> "Perubahan"
                         L10n.AppLang.EN -> "Changes"
                     },
                     color = colors.textPrimary,
@@ -971,15 +994,16 @@ private fun SuggestedReplyChip(
                     val p = holdProgress.value
                     if (p > 0.001f) {
                         val w = size.width * p
+                        val startX = if (layoutDirection == androidx.compose.ui.unit.LayoutDirection.Rtl) size.width - w else 0f
                         drawRect(
                             color = colors.accentIndigo.copy(alpha = 0.22f),
-                            topLeft = Offset.Zero,
+                            topLeft = Offset(startX, 0f),
                             size = androidx.compose.ui.geometry.Size(w, size.height)
                         )
                         val barH = 2.5.dp.toPx()
                         drawRect(
                             color = colors.accentIndigo,
-                            topLeft = Offset(0f, size.height - barH),
+                            topLeft = Offset(startX, size.height - barH),
                             size = androidx.compose.ui.geometry.Size(w, barH)
                         )
                     }
@@ -1104,6 +1128,12 @@ private fun SuggestedReplyChip(
                             com.antigravity.mobile.ui.util.L10n.AppLang.FR -> "Masquer la suggestion"
                             com.antigravity.mobile.ui.util.L10n.AppLang.ID -> "Tutup saran"
                             com.antigravity.mobile.ui.util.L10n.AppLang.TH -> "ปิดคำแนะนำ"
+                            com.antigravity.mobile.ui.util.L10n.AppLang.IT -> "Chiudi suggerimento"
+                            com.antigravity.mobile.ui.util.L10n.AppLang.PL -> "Ukryj podpowiedź"
+                            com.antigravity.mobile.ui.util.L10n.AppLang.AR -> "إغلاق الاقتراح"
+                            com.antigravity.mobile.ui.util.L10n.AppLang.UK -> "Приховати підказку"
+                            com.antigravity.mobile.ui.util.L10n.AppLang.HE -> "סגירת הצעה"
+                            com.antigravity.mobile.ui.util.L10n.AppLang.MS -> "Tutup cadangan"
                             com.antigravity.mobile.ui.util.L10n.AppLang.ZH_HANT -> "關閉建議"
                             com.antigravity.mobile.ui.util.L10n.AppLang.ZH -> "关闭建议"
                         },

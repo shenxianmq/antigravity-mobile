@@ -47,6 +47,10 @@ private nonisolated struct ArchiveAnnotationsPayload: Encodable, Sendable {
     let archived: Bool
 }
 
+private nonisolated struct MoveProjectAnnotationsPayload: Encodable, Sendable {
+    let projectId: String
+}
+
 extension APIClient {
     // Conditional conversation-list fetch supporting ETag / 304 Not Modified, X-Exclude-Archived, and X-Hub-Partial-Nodes.
     public func fetchConversationsConditional(
@@ -276,16 +280,27 @@ extension APIClient {
     }
     
     // Mark conversation as read both locally and report to upstream language_server
-    public func markConversationAsRead(cascadeId: String, baseURL: URL) async {
+    public func markConversationAsRead(
+        cascadeId: String,
+        lastModified: Date? = nil,
+        baseURL: URL
+    ) async {
         guard !cascadeId.isEmpty else { return }
         if CacheManager.shared.isDeletedConversation(cascadeId: cascadeId) {
             return
         }
-        CacheManager.shared.markConversationAsRead(cascadeId: cascadeId)
+        var effectiveViewDate = Date()
+        if let mod = lastModified {
+            let floor = mod.addingTimeInterval(1.0)
+            if floor.timeIntervalSinceReferenceDate > effectiveViewDate.timeIntervalSinceReferenceDate {
+                effectiveViewDate = floor
+            }
+        }
+        CacheManager.shared.markConversationAsRead(cascadeId: cascadeId, at: effectiveViewDate)
         
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        let nowStr = formatter.string(from: Date())
+        let nowStr = formatter.string(from: effectiveViewDate)
         
         let body = ConversationAnnotationUpdateReq(
             cascadeIds: [cascadeId],
@@ -293,7 +308,15 @@ extension APIClient {
             mergeAnnotations: true
         )
         
-        _ = try? await rpc(method: "UpdateConversationAnnotations", body: body, baseURL: baseURL) as EmptyResponse
+        do {
+            _ = try await rpc(method: "UpdateConversationAnnotations", body: body, baseURL: baseURL) as EmptyResponse
+        } catch {
+            DiagnosticLogStore.shared.recordError(
+                tag: "Unread",
+                message: "UpdateConversationAnnotations(read) failed for \(cascadeId)",
+                error: error
+            )
+        }
     }
 
     /// Manually mark a conversation as unread (or read) and sync to upstream annotations.
@@ -345,6 +368,16 @@ extension APIClient {
         let body = ConversationAnnotationUpdateReq(
             cascadeIds: [cascadeId],
             annotations: ArchiveAnnotationsPayload(archived: archived),
+            mergeAnnotations: true
+        )
+        _ = try await rpc(method: "UpdateConversationAnnotations", body: body, baseURL: baseURL) as EmptyResponse
+    }
+
+    /// Move a top-level conversation into another project or out of its current project ("outside-of-project").
+    public func moveConversationToProject(cascadeId: String, projectId: String, baseURL: URL) async throws {
+        let body = ConversationAnnotationUpdateReq(
+            cascadeIds: [cascadeId],
+            annotations: MoveProjectAnnotationsPayload(projectId: projectId),
             mergeAnnotations: true
         )
         _ = try await rpc(method: "UpdateConversationAnnotations", body: body, baseURL: baseURL) as EmptyResponse

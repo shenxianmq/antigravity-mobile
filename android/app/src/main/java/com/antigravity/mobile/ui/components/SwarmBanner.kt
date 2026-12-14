@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.NavigateNext
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Icon
@@ -91,7 +92,9 @@ fun SwarmBanner(
                 Text(
                     text = "${brief.workingCount}/${brief.totalMembers} 活跃".loc,
                     color = SwarmColors.muted(isDark),
-                    fontSize = 11.sp
+                    fontSize = 11.sp,
+                    maxLines = 1,
+                    softWrap = false
                 )
                 Text(
                     text = "·",
@@ -101,7 +104,9 @@ fun SwarmBanner(
                 Text(
                     text = "#${brief.latestSeq} 看板".loc,
                     color = SwarmColors.muted(isDark),
-                    fontSize = 11.sp
+                    fontSize = 11.sp,
+                    maxLines = 1,
+                    softWrap = false
                 )
                 if (brief.headline.isNotBlank()) {
                     Text(
@@ -109,7 +114,8 @@ fun SwarmBanner(
                         color = SwarmColors.muted(isDark),
                         fontSize = 11.sp,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
                     )
                 }
             }
@@ -136,14 +142,16 @@ fun SwarmBanner(
                     text = "${brief.attentionCount} 待关注".loc,
                     color = SwarmColors.warnAmber(isDark),
                     fontSize = 11.sp,
-                    fontWeight = FontWeight.Medium
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    softWrap = false
                 )
             }
             Spacer(modifier = Modifier.width(6.dp))
         }
 
         Icon(
-            imageVector = Icons.Default.ChevronRight,
+            imageVector = Icons.AutoMirrored.Filled.NavigateNext,
             contentDescription = null,
             tint = SwarmColors.muted(isDark),
             modifier = Modifier.size(16.dp)

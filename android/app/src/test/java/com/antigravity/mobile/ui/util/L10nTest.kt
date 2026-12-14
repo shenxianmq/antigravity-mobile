@@ -289,12 +289,62 @@ class L10nTest {
             assertTrue(L10n.isThai)
             assertTrue(L10n.isTh())
 
-            // Unsupported locale (e.g. Italian) must fall back to English, never Chinese.
             java.util.Locale.setDefault(java.util.Locale.ITALY)
+            assertEquals(L10n.AppLang.IT, L10n.currentLang)
+            assertTrue(L10n.isItalian)
+            assertTrue(L10n.isIt())
+
+            java.util.Locale.setDefault(java.util.Locale.forLanguageTag("it-CH"))
+            assertEquals(L10n.AppLang.IT, L10n.currentLang)
+            assertTrue(L10n.isIt())
+
+            java.util.Locale.setDefault(java.util.Locale.forLanguageTag("pl-PL"))
+            assertEquals(L10n.AppLang.PL, L10n.currentLang)
+            assertTrue(L10n.isPolish)
+            assertTrue(L10n.isPl())
+
+            java.util.Locale.setDefault(java.util.Locale.forLanguageTag("ar-SA"))
+            assertEquals(L10n.AppLang.AR, L10n.currentLang)
+            assertTrue(L10n.isArabic)
+            assertTrue(L10n.isAr())
+            assertTrue(L10n.isRtl)
+
+            java.util.Locale.setDefault(java.util.Locale.forLanguageTag("ar-EG"))
+            assertEquals(L10n.AppLang.AR, L10n.currentLang)
+            assertTrue(L10n.isAr())
+
+            java.util.Locale.setDefault(java.util.Locale.forLanguageTag("uk-UA"))
+            assertEquals(L10n.AppLang.UK, L10n.currentLang)
+            assertTrue(L10n.isUkrainian)
+            assertTrue(L10n.isUk())
+            assertFalse(L10n.isRtl)
+
+            java.util.Locale.setDefault(java.util.Locale.forLanguageTag("he-IL"))
+            assertEquals(L10n.AppLang.HE, L10n.currentLang)
+            assertTrue(L10n.isHebrew)
+            assertTrue(L10n.isHe())
+            assertTrue(L10n.isRtl)
+
+            @Suppress("DEPRECATION")
+            java.util.Locale.setDefault(java.util.Locale("iw", "IL"))
+            assertEquals(L10n.AppLang.HE, L10n.currentLang)
+            assertTrue(L10n.isHe())
+            assertTrue(L10n.isRtl)
+
+            java.util.Locale.setDefault(java.util.Locale.forLanguageTag("ms-MY"))
+            assertEquals(L10n.AppLang.MS, L10n.currentLang)
+            assertTrue(L10n.isMalay)
+            assertTrue(L10n.isMs())
+            assertFalse(L10n.isRtl)
+
+            // Unsupported locale (e.g. Dutch) must fall back to English, never Chinese.
+            @Suppress("DEPRECATION")
+            java.util.Locale.setDefault(java.util.Locale("nl", "NL"))
             assertEquals(L10n.AppLang.EN, L10n.currentLang)
+            assertFalse(L10n.isRtl)
             assertEquals("Settings", "设置".loc)
 
-            // Preference normalization for legacy "in" / "in_ID" / "id-ID" / "fr-CA" / "th-TH"
+            // Preference normalization for legacy "in" / "in_ID" / "id-ID" / "fr-CA" / "th-TH" / "it-IT" / "pl-PL"
             L10n.setLanguagePreference("in")
             assertEquals("id", L10n.getLanguagePreference())
             assertEquals(L10n.AppLang.ID, L10n.currentLang)
@@ -308,6 +358,44 @@ class L10nTest {
             L10n.setLanguagePreference("th-TH")
             assertEquals("th", L10n.getLanguagePreference())
             assertEquals(L10n.AppLang.TH, L10n.currentLang)
+            L10n.setLanguagePreference("it-IT")
+            assertEquals("it", L10n.getLanguagePreference())
+            assertEquals(L10n.AppLang.IT, L10n.currentLang)
+            L10n.setLanguagePreference("it-CH")
+            assertEquals("it", L10n.getLanguagePreference())
+            L10n.setLanguagePreference("pl-PL")
+            assertEquals("pl", L10n.getLanguagePreference())
+            assertEquals(L10n.AppLang.PL, L10n.currentLang)
+            L10n.setLanguagePreference("ar-SA")
+            assertEquals("ar", L10n.getLanguagePreference())
+            assertEquals(L10n.AppLang.AR, L10n.currentLang)
+            L10n.setLanguagePreference("ar_EG")
+            assertEquals("ar", L10n.getLanguagePreference())
+            L10n.setLanguagePreference("arabic")
+            assertEquals("ar", L10n.getLanguagePreference())
+            L10n.setLanguagePreference("uk-UA")
+            assertEquals("uk", L10n.getLanguagePreference())
+            assertEquals(L10n.AppLang.UK, L10n.currentLang)
+            L10n.setLanguagePreference("ukrainian")
+            assertEquals("uk", L10n.getLanguagePreference())
+            L10n.setLanguagePreference("he-IL")
+            assertEquals("he", L10n.getLanguagePreference())
+            assertEquals(L10n.AppLang.HE, L10n.currentLang)
+            assertTrue(L10n.isRtl)
+            L10n.setLanguagePreference("iw")
+            assertEquals("he", L10n.getLanguagePreference())
+            assertEquals(L10n.AppLang.HE, L10n.currentLang)
+            L10n.setLanguagePreference("iw_IL")
+            assertEquals("he", L10n.getLanguagePreference())
+            L10n.setLanguagePreference("hebrew")
+            assertEquals("he", L10n.getLanguagePreference())
+            L10n.setLanguagePreference("ms-MY")
+            assertEquals("ms", L10n.getLanguagePreference())
+            assertEquals(L10n.AppLang.MS, L10n.currentLang)
+            L10n.setLanguagePreference("malay")
+            assertEquals("ms", L10n.getLanguagePreference())
+            L10n.setLanguagePreference("bahasa melayu")
+            assertEquals("ms", L10n.getLanguagePreference())
             L10n.setLanguagePreference("system")
 
             java.util.Locale.setDefault(java.util.Locale.JAPAN)
@@ -390,10 +478,64 @@ class L10nTest {
 
             Locale.setDefault(Locale.ITALY)
             val itLocale = com.antigravity.mobile.data.service.DeviceTitleTargetLanguage.current()
-            assertEquals(com.antigravity.mobile.data.service.DeviceTitleTargetLanguage.Kind.OTHER_NON_ENGLISH, itLocale.kind)
+            assertEquals(com.antigravity.mobile.data.service.DeviceTitleTargetLanguage.Kind.ITALIAN, itLocale.kind)
             assertTrue(itLocale.shouldShowSmartTranslation)
-            assertEquals("it-IT", itLocale.bcp47Tag)
+            assertEquals("it", itLocale.bcp47Tag)
             assertEquals("Italian", itLocale.englishDisplayName)
+            assertEquals(L10n.AppLang.IT, L10n.currentLang)
+
+            Locale.setDefault(Locale.forLanguageTag("pl-PL"))
+            val plLocale = com.antigravity.mobile.data.service.DeviceTitleTargetLanguage.current()
+            assertEquals(com.antigravity.mobile.data.service.DeviceTitleTargetLanguage.Kind.POLISH, plLocale.kind)
+            assertTrue(plLocale.shouldShowSmartTranslation)
+            assertEquals("pl", plLocale.bcp47Tag)
+            assertEquals("Polish", plLocale.englishDisplayName)
+            assertEquals(L10n.AppLang.PL, L10n.currentLang)
+
+            Locale.setDefault(Locale.forLanguageTag("ar-SA"))
+            val arLocale = com.antigravity.mobile.data.service.DeviceTitleTargetLanguage.current()
+            assertEquals(com.antigravity.mobile.data.service.DeviceTitleTargetLanguage.Kind.ARABIC, arLocale.kind)
+            assertTrue(arLocale.shouldShowSmartTranslation)
+            assertEquals("ar", arLocale.bcp47Tag)
+            assertEquals("Arabic", arLocale.englishDisplayName)
+            assertEquals(L10n.AppLang.AR, L10n.currentLang)
+
+            Locale.setDefault(Locale.forLanguageTag("uk-UA"))
+            val ukLocale = com.antigravity.mobile.data.service.DeviceTitleTargetLanguage.current()
+            assertEquals(com.antigravity.mobile.data.service.DeviceTitleTargetLanguage.Kind.UKRAINIAN, ukLocale.kind)
+            assertTrue(ukLocale.shouldShowSmartTranslation)
+            assertEquals("uk", ukLocale.bcp47Tag)
+            assertEquals("Ukrainian", ukLocale.englishDisplayName)
+            assertEquals(L10n.AppLang.UK, L10n.currentLang)
+
+            Locale.setDefault(Locale.forLanguageTag("he-IL"))
+            val heLocale = com.antigravity.mobile.data.service.DeviceTitleTargetLanguage.current()
+            assertEquals(com.antigravity.mobile.data.service.DeviceTitleTargetLanguage.Kind.HEBREW, heLocale.kind)
+            assertTrue(heLocale.shouldShowSmartTranslation)
+            assertEquals("he", heLocale.bcp47Tag)
+            assertEquals("Hebrew", heLocale.englishDisplayName)
+            assertEquals(L10n.AppLang.HE, L10n.currentLang)
+
+            @Suppress("DEPRECATION")
+            Locale.setDefault(Locale("iw", "IL"))
+            val legacyIw = com.antigravity.mobile.data.service.DeviceTitleTargetLanguage.current()
+            assertEquals(com.antigravity.mobile.data.service.DeviceTitleTargetLanguage.Kind.HEBREW, legacyIw.kind)
+            assertEquals("he", legacyIw.bcp47Tag)
+
+            Locale.setDefault(Locale.forLanguageTag("ms-MY"))
+            val msLocale = com.antigravity.mobile.data.service.DeviceTitleTargetLanguage.current()
+            assertEquals(com.antigravity.mobile.data.service.DeviceTitleTargetLanguage.Kind.MALAY, msLocale.kind)
+            assertTrue(msLocale.shouldShowSmartTranslation)
+            assertEquals("ms", msLocale.bcp47Tag)
+            assertEquals("Malay", msLocale.englishDisplayName)
+            assertEquals(L10n.AppLang.MS, L10n.currentLang)
+
+            Locale.setDefault(Locale.forLanguageTag("nl-NL"))
+            val nlLocale = com.antigravity.mobile.data.service.DeviceTitleTargetLanguage.current()
+            assertEquals(com.antigravity.mobile.data.service.DeviceTitleTargetLanguage.Kind.OTHER_NON_ENGLISH, nlLocale.kind)
+            assertTrue(nlLocale.shouldShowSmartTranslation)
+            assertEquals("nl-NL", nlLocale.bcp47Tag)
+            assertEquals("Dutch", nlLocale.englishDisplayName)
             assertEquals(L10n.AppLang.EN, L10n.currentLang)
 
             Locale.setDefault(Locale.FRANCE)
@@ -483,9 +625,39 @@ class L10nTest {
         val prevLocale = Locale.getDefault()
         try {
             L10n.setLanguagePreference("system")
-            Locale.setDefault(Locale.ITALY)
+            Locale.setDefault(Locale.forLanguageTag("nl-NL"))
             assertEquals(
                 "Mon, Wed, Fri 09:05",
+                com.antigravity.mobile.ui.components.AutomationCronHelper.humanSummary("5 9 * * 1,3,5")
+            )
+            Locale.setDefault(Locale.ITALY)
+            assertEquals(
+                "Lun, Mer, Ven 09:05",
+                com.antigravity.mobile.ui.components.AutomationCronHelper.humanSummary("5 9 * * 1,3,5")
+            )
+            Locale.setDefault(Locale.forLanguageTag("pl-PL"))
+            assertEquals(
+                "Pn, Śr, Pt 09:05",
+                com.antigravity.mobile.ui.components.AutomationCronHelper.humanSummary("5 9 * * 1,3,5")
+            )
+            Locale.setDefault(Locale.forLanguageTag("ar-SA"))
+            assertEquals(
+                "الإثنين، الأربعاء، الجمعة 09:05",
+                com.antigravity.mobile.ui.components.AutomationCronHelper.humanSummary("5 9 * * 1,3,5")
+            )
+            Locale.setDefault(Locale.forLanguageTag("uk-UA"))
+            assertEquals(
+                "Пн, Ср, Пт 09:05",
+                com.antigravity.mobile.ui.components.AutomationCronHelper.humanSummary("5 9 * * 1,3,5")
+            )
+            Locale.setDefault(Locale.forLanguageTag("he-IL"))
+            assertEquals(
+                "שני, רביעי, שישי 09:05",
+                com.antigravity.mobile.ui.components.AutomationCronHelper.humanSummary("5 9 * * 1,3,5")
+            )
+            Locale.setDefault(Locale.forLanguageTag("ms-MY"))
+            assertEquals(
+                "Isn, Rab, Jum 09:05",
                 com.antigravity.mobile.ui.components.AutomationCronHelper.humanSummary("5 9 * * 1,3,5")
             )
             Locale.setDefault(Locale.FRANCE)
@@ -869,7 +1041,7 @@ class L10nTest {
             assertEquals("\"Demo\" içinde Çalışıyor sohbet yok", "「%s」暂无%s会话".loc("Demo", "Çalışıyor"))
             assertEquals("Görev 2 · Ajan 1", "终端 %1\$d · 子智能体 %2\$d".loc(2, 1))
 
-            // Key-set parity & zero-duplicate check across all 13 localized dictionaries
+            // Key-set parity & zero-duplicate check across all 19 localized dictionaries
             val enKeys = L10n.dictEnForTest().keys
             assertEquals(enKeys, L10n.dictJaForTest().keys)
             assertEquals(enKeys, L10n.dictZhHantForTest().keys)
@@ -883,6 +1055,12 @@ class L10nTest {
             assertEquals(enKeys, L10n.dictFrForTest().keys)
             assertEquals(enKeys, L10n.dictIdForTest().keys)
             assertEquals(enKeys, L10n.dictThForTest().keys)
+            assertEquals(enKeys, L10n.dictItForTest().keys)
+            assertEquals(enKeys, L10n.dictPlForTest().keys)
+            assertEquals(enKeys, L10n.dictArForTest().keys)
+            assertEquals(enKeys, L10n.dictUkForTest().keys)
+            assertEquals(enKeys, L10n.dictHeForTest().keys)
+            assertEquals(enKeys, L10n.dictMsForTest().keys)
             assertEquals(emptyList<String>(), L10n.duplicateKeysForTest(L10n.AppLang.EN))
             assertEquals(emptyList<String>(), L10n.duplicateKeysForTest(L10n.AppLang.JA))
             assertEquals(emptyList<String>(), L10n.duplicateKeysForTest(L10n.AppLang.ZH_HANT))
@@ -896,6 +1074,12 @@ class L10nTest {
             assertEquals(emptyList<String>(), L10n.duplicateKeysForTest(L10n.AppLang.FR))
             assertEquals(emptyList<String>(), L10n.duplicateKeysForTest(L10n.AppLang.ID))
             assertEquals(emptyList<String>(), L10n.duplicateKeysForTest(L10n.AppLang.TH))
+            assertEquals(emptyList<String>(), L10n.duplicateKeysForTest(L10n.AppLang.IT))
+            assertEquals(emptyList<String>(), L10n.duplicateKeysForTest(L10n.AppLang.PL))
+            assertEquals(emptyList<String>(), L10n.duplicateKeysForTest(L10n.AppLang.AR))
+            assertEquals(emptyList<String>(), L10n.duplicateKeysForTest(L10n.AppLang.UK))
+            assertEquals(emptyList<String>(), L10n.duplicateKeysForTest(L10n.AppLang.HE))
+            assertEquals(emptyList<String>(), L10n.duplicateKeysForTest(L10n.AppLang.MS))
 
             // Deduplicated canonical translations & banked quota reset partial scope pills across all 5 languages
             val partialReset = com.antigravity.mobile.data.model.BankedQuotaReset(
@@ -1013,6 +1197,41 @@ class L10nTest {
             L10n.setLanguagePreference("th")
             assertEquals("การตั้งค่า", "设置".loc)
             assertEquals(setOf(L10n.AppLang.TH), L10n.loadedLangsForTest())
+
+            L10n.clearPackCache()
+            L10n.setLanguagePreference("it")
+            assertEquals("Impostazioni", "设置".loc)
+            assertEquals(setOf(L10n.AppLang.IT), L10n.loadedLangsForTest())
+
+            L10n.clearPackCache()
+            L10n.setLanguagePreference("pl")
+            assertEquals("Ustawienia", "设置".loc)
+            assertEquals(setOf(L10n.AppLang.PL), L10n.loadedLangsForTest())
+
+            L10n.clearPackCache()
+            L10n.setLanguagePreference("ar")
+            assertEquals("الإعدادات", "设置".loc)
+            assertEquals(setOf(L10n.AppLang.AR), L10n.loadedLangsForTest())
+
+            L10n.clearPackCache()
+            L10n.setLanguagePreference("uk")
+            assertEquals("Налаштування", "设置".loc)
+            assertEquals(setOf(L10n.AppLang.UK), L10n.loadedLangsForTest())
+
+            L10n.clearPackCache()
+            L10n.setLanguagePreference("he")
+            assertEquals("הגדרות", "设置".loc)
+            assertEquals(setOf(L10n.AppLang.HE), L10n.loadedLangsForTest())
+
+            L10n.clearPackCache()
+            L10n.setLanguagePreference("iw")
+            assertEquals("הגדרות", "设置".loc)
+            assertEquals(setOf(L10n.AppLang.HE), L10n.loadedLangsForTest())
+
+            L10n.clearPackCache()
+            L10n.setLanguagePreference("ms")
+            assertEquals("Tetapan", "设置".loc)
+            assertEquals(setOf(L10n.AppLang.MS), L10n.loadedLangsForTest())
         } finally {
             L10n.clearPackCache()
             Locale.setDefault(prevLocale)
@@ -1024,8 +1243,8 @@ class L10nTest {
     fun testViKoPtBRQualityPlaceholdersAndRules() {
         val prevLocale = Locale.getDefault()
         val cjkRe = Regex("[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]")
-        val forbiddenRe = Regex("(反代|反向代理|封号|封號|reverse\\s*proxy|リバースプロキシ|proxy\\s*ngược|역방향\\s*프록시|proxy\\s*reverso|proxy\\s*inverso|proxy\\s*inverse|proksi\\s*balik|พร็อกซีย้อนกลับ|обратн\\w*\\s*прокси|khóa\\s*tài\\s*khoản|계정\\s*정지|계정\\s*차단|banimento\\s*de\\s*conta|блокировк\\w*\\s*аккаунт|бан\\s*аккаунт|bloqueo\\s*de\\s*cuenta|suspensión\\s*de\\s*cuenta|kontosperrung|account-sperre|bannissement\\s*de\\s*compte|compte\\s*banni|suspension\\s*de\\s*compte|pemblokiran\\s*akun|akun\\s*diblokir|ถูกแบน|แบนบัญชี|ระงับบัญชี)", RegexOption.IGNORE_CASE)
-        val iosLeakRe = Regex("(Dynamic\\s*Island|動態島|灵动岛)", RegexOption.IGNORE_CASE)
+        val forbiddenRe = Regex("(反代|反向代理|封号|封號|reverse\\s*proxy|リバースプロキシ|proxy\\s*ngược|역방향\\s*프록시|proxy\\s*reverso|proxy\\s*inverso|proxy\\s*inverse|proksi\\s*balik|proksi\\s*songsang|พร็อกซีย้อนกลับ|обратн\\w*\\s*прокси|зворотн\\w*\\s*проксі|реверс\\w*\\s*проксі|odwrotn\\w*\\s*proxy|بروكسي\\s*عكسي|وكيل\\s*عكسي|פרוקסי\\s*הפוך|khóa\\s*tài\\s*khoản|계정\\s*정지|계정\\s*차단|banimento\\s*de\\s*conta|блокировк\\w*\\s*аккаунт|бан\\s*аккаунт|блокуванн\\w*\\s*акаунт|блокуванн\\w*\\s*обліков|бан\\s*акаунт|бан\\s*обліков|bloqueo\\s*de\\s*cuenta|suspensión\\s*de\\s*cuenta|kontosperrung|account-sperre|bannissement\\s*de\\s*compte|compte\\s*banni|suspension\\s*de\\s*compte|pemblokiran\\s*akun|akun\\s*diblokir|sekatan\\s*akaun|akaun\\s*disekat|penggantungan\\s*akaun|ถูกแบน|แบนบัญชี|ระงับบัญชี|blocco\\s*(?:dell')?account|account\\s*bloccato|sospensione\\s*(?:dell')?account|blokad\\w*\\s*konta|zablokowan\\w*\\s*kont|zawieszeni\\w*\\s*konta|ban\\s*konta|حظر\\s*الحساب|تجميد\\s*الحساب|حظر|חסימת\\s*חשבון|השעיית\\s*חשבון)", RegexOption.IGNORE_CASE)
+        val iosLeakRe = Regex("(Dynamic\\s*Island|動態島|灵动岛|الجزيرة\\s*الديناميكية|Динамічн\\w*\\s*остр|האי\\s*הדינמי|Pulau\\s*Dinamik)", RegexOption.IGNORE_CASE)
         val placeholderRe = Regex("(%\\d+\\$[@sdif]|%\\.\\d+f|%[sdif]|\\{[a-zA-Z0-9_]+\\})")
         val enDict = L10n.dictEnForTest()
 
@@ -1043,6 +1262,12 @@ class L10nTest {
             "fr" to L10n.dictFrForTest(),
             "id" to L10n.dictIdForTest(),
             "th" to L10n.dictThForTest(),
+            "it" to L10n.dictItForTest(),
+            "pl" to L10n.dictPlForTest(),
+            "ar" to L10n.dictArForTest(),
+            "uk" to L10n.dictUkForTest(),
+            "he" to L10n.dictHeForTest(),
+            "ms" to L10n.dictMsForTest(),
         )
         for ((lang, dict) in allPacks) {
             assertEquals("Key count parity for $lang", enDict.size, dict.size)
@@ -1072,6 +1297,12 @@ class L10nTest {
             "fr" to L10n.dictFrForTest(),
             "id" to L10n.dictIdForTest(),
             "th" to L10n.dictThForTest(),
+            "it" to L10n.dictItForTest(),
+            "pl" to L10n.dictPlForTest(),
+            "ar" to L10n.dictArForTest(),
+            "uk" to L10n.dictUkForTest(),
+            "he" to L10n.dictHeForTest(),
+            "ms" to L10n.dictMsForTest(),
         )
         for ((lang, dict) in packs) {
             assertEquals("Key count parity for $lang", enDict.size, dict.size)
@@ -1090,7 +1321,7 @@ class L10nTest {
 
         try {
             // Pattern rules, quota formatting, and zero Clash/TUN troubleshoot prompts
-            for (lang in listOf(L10n.AppLang.VI, L10n.AppLang.KO, L10n.AppLang.PT_BR, L10n.AppLang.RU, L10n.AppLang.ES, L10n.AppLang.DE, L10n.AppLang.FR, L10n.AppLang.ID, L10n.AppLang.TH)) {
+            for (lang in listOf(L10n.AppLang.VI, L10n.AppLang.KO, L10n.AppLang.PT_BR, L10n.AppLang.RU, L10n.AppLang.ES, L10n.AppLang.DE, L10n.AppLang.FR, L10n.AppLang.ID, L10n.AppLang.TH, L10n.AppLang.IT, L10n.AppLang.PL, L10n.AppLang.AR, L10n.AppLang.UK, L10n.AppLang.HE, L10n.AppLang.MS)) {
                 assertEquals(
                     "patternRules count for $lang must match EN",
                     L10n.patternRuleCountForTest(L10n.AppLang.EN),
@@ -1736,6 +1967,559 @@ class L10nTest {
             for ((k, v) in L10n.dictTrForTest()) {
                 assertFalse("TR medical calque in [$k]: $v", trCalqueRe.containsMatchIn(v))
             }
+
+            // Italian (it) — singular/plural, patterns, quota, units, diagnostics, swarm, book equiv
+            L10n.setLanguagePreference("it")
+            assertEquals("Impostazioni", "设置".loc)
+            assertEquals("Nuova chat", "新建对话".loc)
+            assertEquals("Grande (130%)", "大号 (130%)".loc)
+            assertEquals("1 GB (predef.)", "1 GB（默认）".loc)
+            assertEquals("Attivo", "当前生效".loc)
+            assertEquals("Modifiche", "本会话改动".loc)
+            assertEquals("Alveare", "蜂巢".loc)
+            assertEquals("Voce", "语音".loc)
+            assertEquals("Lingua", "语言".loc)
+            assertNotEquals("IT Voice and Language must not collide", "语音".loc, "语言".loc)
+            assertNotEquals("IT Ignore and Skip must not collide", "忽略".loc, "跳过".loc)
+            assertNotEquals("IT Attention and Action Required must not collide", "待处理".loc, "待确认".loc)
+            assertEquals("3 min fa", "3 分钟前".loc)
+            assertEquals("1 file", "1 个文件".loc)
+            assertEquals("12 file", "12 个文件".loc)
+            assertEquals("1 chat", "%d 个会话".loc(1))
+            assertEquals("4 chat", "%d 个会话".loc(4))
+            assertEquals("1 spazio di lavoro", "%d 个工作区".loc(1))
+            assertEquals("3 spazi di lavoro", "%d 个工作区".loc(3))
+            assertEquals("1 agente", "%d 只工蜂".loc(1))
+            assertEquals("2 agenti", "%d 只工蜂".loc(2))
+            assertEquals("Ogni ora", "每 %d 小时".loc(1))
+            assertEquals("Ogni 3 ore", "每 %d 小时".loc(3))
+            assertEquals("1 domanda", "%d 个问题".loc(1))
+            assertEquals("3 domande", "%d 个问题".loc(3))
+            assertEquals("1 in bg", "%d 后台".loc(1))
+            assertEquals("3 in bg", "%d 后台".loc(3))
+            assertEquals("Su", "上一级".loc)
+            assertEquals("Fidati", "信任".loc)
+            assertEquals("Non fissare", "取消置顶".loc)
+            assertEquals("Assistente AI", "智能辅助".loc)
+            assertEquals("Cronologia token", "Token 历史".loc)
+            assertEquals("Filtro eventi", "订阅事件过滤".loc)
+            assertEquals("Invia test push", "发送测试推送".loc)
+            assertEquals("Invia 1 commit locale", "推送 %d 个未推送的提交".loc(1))
+            assertEquals("Invia 3 commit locali", "推送 %d 个未推送的提交".loc(3))
+            assertEquals("1 bloccato", "%d 项卡住".loc(1))
+            assertEquals("38,4K", com.antigravity.mobile.ui.components.formatTokensCompact(38_400L))
+            assertEquals("86,0%", L10n.formatPercent(86.0, decimals = 1))
+            assertEquals("4g 16h", L10n.localizeResetFriendly("4d 16h"))
+            assertEquals("3h 42min", L10n.localizeResetFriendly("3h 42m"))
+            assertEquals("Gemini · 5h", L10n.localizeQuotaTitle("Gemini · 5h"))
+            assertEquals("Gemini · Settimana", L10n.localizeQuotaTitle("Gemini · Weekly"))
+            assertTrue("IT welcome subtitle should contain real newline", "本地反重力 AI Agent 移动伴侣\n随时随地监控任务状态、下发指令".loc.contains('\n'))
+            assertFalse("No iOS mention in IT alert sound text", "跟随 iOS 系统提示音".loc.contains("iOS"))
+            assertFalse("IT network hint must not mention TUN", "**检查网络与代理**：确保 `*.googleapis.com` 长连接（HTTP/2、gRPC）未被拦截（使用代理时请开启 TUN 模式）".loc.contains("TUN"))
+            assertEquals("Settings", L10n.translateWithFallback("设置", L10n.AppLang.IT, itDict = emptyMap(), itRules = emptyList()))
+
+            // Polish (pl) — strict 3-form CLDR cardinal plurals (1 / 2-4 / 0,5,12,21 / 22), patterns, quota, diagnostics
+            L10n.setLanguagePreference("pl")
+            assertEquals("Ustawienia", "设置".loc)
+            assertEquals("Nowy czat", "新建对话".loc)
+            assertEquals("Duży (130%)", "大号 (130%)".loc)
+            assertEquals("1 GB (domyślny)", "1 GB（默认）".loc)
+            assertEquals("Aktywny", "当前生效".loc)
+            assertEquals("Zmiany", "本会话改动".loc)
+            assertEquals("Ul", "蜂巢".loc)
+            assertEquals("Głos", "语音".loc)
+            assertEquals("Język", "语言".loc)
+            assertNotEquals("PL Voice and Language must not collide", "语音".loc, "语言".loc)
+            assertNotEquals("PL Ignore and Skip must not collide", "忽略".loc, "跳过".loc)
+            assertNotEquals("PL Attention and Action Required must not collide", "待处理".loc, "待确认".loc)
+            assertNotEquals("PL Overview and Review must not collide", "概览".loc, "审核".loc)
+            assertEquals("Recenzja", "审核".loc)
+            assertEquals("Commit", "提交".loc)
+            assertEquals("Commit i push", "提交并推送".loc)
+            assertEquals("Domyślny (brama)", "跟随网关默认".loc)
+            assertEquals("Filtr zdarzeń", "订阅事件过滤".loc)
+            assertEquals("Wyślij test push", "发送测试推送".loc)
+            assertEquals("Szukaj czatów i projektów...", "搜索会话或工作区...".loc)
+            assertEquals("Wymagaj akceptacji (sandbox)", "请求审批 (沙箱)".loc)
+            assertEquals("Pełny auto (bez sandboxa)", "全自动 (无沙箱)".loc)
+            assertEquals("3 min temu", "3 分钟前".loc)
+            assertEquals("1 plik", "1 个文件".loc)
+            assertEquals("2 pliki", "2 个文件".loc)
+            assertEquals("4 pliki", "4 个文件".loc)
+            assertEquals("5 plików", "5 个文件".loc)
+            assertEquals("12 plików", "12 个文件".loc)
+            assertEquals("21 plików", "21 个文件".loc)
+            assertEquals("22 pliki", "22 个文件".loc)
+            assertEquals("0 czatów", "%d 个会话".loc(0))
+            assertEquals("1 czat", "%d 个会话".loc(1))
+            assertEquals("2 czaty", "%d 个会话".loc(2))
+            assertEquals("4 czaty", "%d 个会话".loc(4))
+            assertEquals("5 czatów", "%d 个会话".loc(5))
+            assertEquals("12 czatów", "%d 个会话".loc(12))
+            assertEquals("21 czatów", "%d 个会话".loc(21))
+            assertEquals("22 czaty", "%d 个会话".loc(22))
+            assertEquals("1 przestrzeń robocza", "%d 个工作区".loc(1))
+            assertEquals("3 przestrzenie robocze", "%d 个工作区".loc(3))
+            assertEquals("5 przestrzeni roboczych", "%d 个工作区".loc(5))
+            assertEquals("21 przestrzeni roboczych", "%d 个工作区".loc(21))
+            assertEquals("Co godzinę", "每 %d 小时".loc(1))
+            assertEquals("Co 3 godz.", "每 %d 小时".loc(3))
+            assertEquals("1 pytanie", "%d 个问题".loc(1))
+            assertEquals("3 pytania", "%d 个问题".loc(3))
+            assertEquals("5 pytań", "%d 个问题".loc(5))
+            assertEquals("Wypchnij 1 niewysłany commit", "推送 %d 个未推送的提交".loc(1))
+            assertEquals("Wypchnij 3 niewysłane commity", "推送 %d 个未推送的提交".loc(3))
+            assertEquals("Wypchnij 5 niewysłanych commitów", "推送 %d 个未推送的提交".loc(5))
+            assertEquals("1 czeka na @verifier", "%1\$d 项等待 @%2\$s".loc(1, "verifier"))
+            assertEquals("2 czekają na @verifier", "%1\$d 项等待 @%2\$s".loc(2, "verifier"))
+            assertEquals("38,4K", com.antigravity.mobile.ui.components.formatTokensCompact(38_400L))
+            assertEquals("86,0%", L10n.formatPercent(86.0, decimals = 1))
+            assertEquals("4 d 16 godz.", L10n.localizeResetFriendly("4d 16h"))
+            assertEquals("3 godz. 42 min", L10n.localizeResetFriendly("3h 42m"))
+            assertEquals("Gemini · 5h", L10n.localizeQuotaTitle("Gemini · 5h"))
+            assertEquals("Gemini · Tydzień", L10n.localizeQuotaTitle("Gemini · Weekly"))
+            assertTrue("PL welcome subtitle should contain real newline", "本地反重力 AI Agent 移动伴侣\n随时随地监控任务状态、下发指令".loc.contains('\n'))
+            assertFalse("No iOS mention in PL alert sound text", "跟随 iOS 系统提示音".loc.contains("iOS"))
+            assertFalse("PL network hint must not mention TUN", "**检查网络与代理**：确保 `*.googleapis.com` 长连接（HTTP/2、gRPC）未被拦截（使用代理时请开启 TUN 模式）".loc.contains("TUN"))
+            assertEquals("Settings", L10n.translateWithFallback("设置", L10n.AppLang.PL, plDict = emptyMap(), plRules = emptyList()))
+
+            // Merged queue attachment labels, timeout/error/alert classifiers, swarm, book equiv, zero medical calques for IT/PL
+            val itQ = com.antigravity.mobile.ui.viewmodel.mergedQueueAttachmentLabels(L10n.AppLang.IT)
+            assertEquals("Immagine", itQ.image)
+            assertEquals("Documento", itQ.document)
+            val plQ = com.antigravity.mobile.ui.viewmodel.mergedQueueAttachmentLabels(L10n.AppLang.PL)
+            assertEquals("Obraz", plQ.image)
+            assertEquals("Dokument", plQ.document)
+
+            assertTrue(com.antigravity.mobile.ui.viewmodel.isTimeoutOrDispatchedMessage("Connessione di rete interrotta o scaduta"))
+            assertTrue(com.antigravity.mobile.ui.viewmodel.isTimeoutOrDispatchedMessage("Połączenie sieciowe przerwane lub przekroczono czas oczekiwania"))
+            assertTrue(com.antigravity.mobile.ui.viewmodel.isTimeoutOrDispatchedMessage("Przekroczono czas odpowiedzi bramy lub niestabilne połączenie"))
+            assertTrue(com.antigravity.mobile.ui.viewmodel.isTimeoutOrDispatchedMessage("Polecenie dotarło na serwer, ale upłynął limit czasu odpowiedzi (504)"))
+            assertEquals(
+                com.antigravity.mobile.data.service.ErrorCategory.NETWORK_UNAVAILABLE,
+                com.antigravity.mobile.data.service.ErrorDiagnostics.diagnose("Connessione di rete interrotta o scaduta").category
+            )
+            assertEquals(
+                com.antigravity.mobile.data.service.ErrorCategory.NETWORK_UNAVAILABLE,
+                com.antigravity.mobile.data.service.ErrorDiagnostics.diagnose("Połączenie sieciowe przerwane lub przekroczono czas oczekiwania").category
+            )
+            assertEquals(
+                com.antigravity.mobile.data.service.ErrorCategory.PAYLOAD_TOO_LARGE,
+                com.antigravity.mobile.data.service.ErrorDiagnostics.diagnose("Il file supera il limite Relay di 64 MB").category
+            )
+            assertEquals(
+                com.antigravity.mobile.data.service.ErrorCategory.PAYLOAD_TOO_LARGE,
+                com.antigravity.mobile.data.service.ErrorDiagnostics.diagnose("Plik przekracza limit 64 MB dla Relay").category
+            )
+            assertEquals(
+                com.antigravity.mobile.data.service.ErrorCategory.FILE_ACCESS_RESTRICTED,
+                com.antigravity.mobile.data.service.ErrorDiagnostics.diagnose(403, null, "Accesso al file limitato").category
+            )
+            assertEquals(
+                com.antigravity.mobile.data.service.ErrorCategory.FILE_ACCESS_RESTRICTED,
+                com.antigravity.mobile.data.service.ErrorDiagnostics.diagnose(403, null, "Ograniczony dostęp do pliku").category
+            )
+            assertEquals(
+                com.antigravity.mobile.data.service.AlertSoundCategory.ACTION,
+                com.antigravity.mobile.data.service.NotificationSoundOption.classifyAlertCategory(null, null, "Approvazione richiesta")
+            )
+            assertEquals(
+                com.antigravity.mobile.data.service.AlertSoundCategory.ACTION,
+                com.antigravity.mobile.data.service.NotificationSoundOption.classifyAlertCategory(null, null, "Wymagane zatwierdzenie")
+            )
+            assertEquals(
+                com.antigravity.mobile.data.service.AlertSoundCategory.ERROR,
+                com.antigravity.mobile.data.service.NotificationSoundOption.classifyAlertCategory(null, null, "Errore di esecuzione")
+            )
+            assertEquals(
+                com.antigravity.mobile.data.service.AlertSoundCategory.ERROR,
+                com.antigravity.mobile.data.service.NotificationSoundOption.classifyAlertCategory(null, null, "Błąd wykonania")
+            )
+            assertEquals("28 min", com.antigravity.mobile.ui.components.SwarmHiveEngine.formatLocalizedDurationSec(28 * 60L, L10n.AppLang.IT))
+            assertEquals("28 min", com.antigravity.mobile.ui.components.SwarmHiveEngine.formatLocalizedDurationSec(28 * 60L, L10n.AppLang.PL))
+            assertEquals("Agente", com.antigravity.mobile.ui.components.localizedSwarmRole("worker", L10n.AppLang.IT))
+            assertEquals("Agent", com.antigravity.mobile.ui.components.localizedSwarmRole("worker", L10n.AppLang.PL))
+
+            // TokenBookEquivalent IT elision + decimal comma, PL × + decimal comma
+            val historyBritannica = com.antigravity.mobile.data.model.TokenHistoryResponse(
+                summary = com.antigravity.mobile.data.model.TokenHistorySummary(
+                    last7dTokens = 55_000_000L,
+                    totalTokens = 55_000_000L
+                )
+            )
+            L10n.setLanguagePreference("it")
+            val itBrit = com.antigravity.mobile.data.model.TokenBookEquivalent.resolve(historyBritannica, nowMs = 0L)!!
+            assertTrue("IT Britannica must use elision dell' without space: ${itBrit.sentence}", itBrit.sentence.contains("dell'Encyclopædia Britannica"))
+            val itDec = com.antigravity.mobile.data.model.TokenBookEquivalent.resolve(historyDecimal, nowMs = 86_400_000L * 3L)!!
+            assertTrue("IT book eq should use decimal comma: ${itDec.formattedCount}", itDec.formattedCount.contains(','))
+            L10n.setLanguagePreference("pl")
+            val plArxiv = com.antigravity.mobile.data.model.TokenBookEquivalent.resolve(historyArxiv, nowMs = 86_400_000L)!!
+            assertTrue("PL arXiv should use × without doubling: ${plArxiv.sentence}", plArxiv.sentence.contains("1× archiwum naukowego arXiv"))
+            val plDec = com.antigravity.mobile.data.model.TokenBookEquivalent.resolve(historyDecimal, nowMs = 86_400_000L * 3L)!!
+            assertTrue("PL book eq should use decimal comma: ${plDec.formattedCount}", plDec.formattedCount.contains(','))
+
+            val itCalqueRe = Regex("\\b(pillol|capsul)\\w*", RegexOption.IGNORE_CASE)
+            val plCalqueRe = Regex("\\b(pigułk|kapsułk)\\w*", RegexOption.IGNORE_CASE)
+            for ((k, v) in L10n.dictItForTest()) {
+                assertFalse("IT medical calque in [$k]: $v", itCalqueRe.containsMatchIn(v))
+            }
+            for ((k, v) in L10n.dictPlForTest()) {
+                assertFalse("PL medical calque in [$k]: $v", plCalqueRe.containsMatchIn(v))
+            }
+
+            // Arabic (ar) — strict 6-form CLDR cardinal plurals (0 / 1 / 2 / 3-10 / 11-99 / 100+), Western digits 0-9, RTL, Arabic script guard
+            L10n.setLanguagePreference("ar")
+            assertTrue("Arabic must enable RTL flag", L10n.isRtl)
+            assertEquals("الإعدادات", "设置".loc)
+            assertEquals("محادثة جديدة", "新建对话".loc)
+            assertEquals("كبير (130%)", "大号 (130%)".loc)
+            assertEquals("1 GB (افتراضي)", "1 GB（默认）".loc)
+            assertEquals("نشط", "当前生效".loc)
+            assertEquals("التغييرات", "本会话改动".loc)
+            assertEquals("الخلية", "蜂巢".loc)
+            assertEquals("الصوت", "语音".loc)
+            assertEquals("اللغة", "语言".loc)
+            assertNotEquals("AR Voice and Language must not collide", "语音".loc, "语言".loc)
+            assertNotEquals("AR Ignore and Skip must not collide", "忽略".loc, "跳过".loc)
+            assertNotEquals("AR Attention and Action Required must not collide", "待处理".loc, "待确认".loc)
+            assertNotEquals("AR Overview and Review must not collide", "概览".loc, "审核".loc)
+            assertEquals("منذ 3 د", "3 分钟前".loc)
+            // 6-form CLDR Arabic plurals in patternRulesAr
+            assertEquals("0 ملفات", "0 个文件".loc)
+            assertEquals("ملف واحد", "1 个文件".loc)
+            assertEquals("ملفان", "2 个文件".loc)
+            assertEquals("3 ملفات", "3 个文件".loc)
+            assertEquals("10 ملفات", "10 个文件".loc)
+            assertEquals("11 ملفاً", "11 个文件".loc)
+            assertEquals("99 ملفاً", "99 个文件".loc)
+            assertEquals("100 ملف", "100 个文件".loc)
+            assertEquals("103 ملفات", "103 个文件".loc)
+            assertEquals("111 ملفاً", "111 个文件".loc)
+            // 6-form CLDR Arabic plurals in L10n.format
+            assertEquals("0 محادثات", "%d 个会话".loc(0))
+            assertEquals("محادثة واحدة", "%d 个会话".loc(1))
+            assertEquals("محادثتان", "%d 个会话".loc(2))
+            assertEquals("5 محادثات", "%d 个会话".loc(5))
+            assertEquals("12 محادثة", "%d 个会话".loc(12))
+            assertEquals("100 محادثة", "%d 个会话".loc(100))
+            assertEquals("105 محادثات", "%d 个会话".loc(105))
+            assertEquals("مساحة عمل واحدة", "%d 个工作区".loc(1))
+            assertEquals("مساحتا عمل", "%d 个工作区".loc(2))
+            assertEquals("3 مساحات عمل", "%d 个工作区".loc(3))
+            assertEquals("15 مساحة عمل", "%d 个工作区".loc(15))
+            assertEquals("كل ساعة", "每 %d 小时".loc(1))
+            assertEquals("كل ساعتين", "每 %d 小时".loc(2))
+            assertEquals("كل 3 ساعات", "每 %d 小时".loc(3))
+            assertEquals("كل 12 ساعة", "每 %d 小时".loc(12))
+            assertEquals("سؤال واحد", "%d 个问题".loc(1))
+            assertEquals("سؤالان", "%d 个问题".loc(2))
+            assertEquals("5 أسئلة", "%d 个问题".loc(5))
+            assertEquals("12 سؤالاً", "%d 个问题".loc(12))
+            assertEquals("عنصر واحد بانتظار @verifier", "%1\$d 项等待 @%2\$s".loc(1, "verifier"))
+            assertEquals("عنصران بانتظار @verifier", "%1\$d 项等待 @%2\$s".loc(2, "verifier"))
+            assertEquals("3 عناصر بانتظار @verifier", "%1\$d 项等待 @%2\$s".loc(3, "verifier"))
+            assertEquals("11 عنصراً بانتظار @verifier", "%1\$d 项等待 @%2\$s".loc(11, "verifier"))
+            // Western digits 0-9 locked under Arabic locale
+            Locale.setDefault(Locale.forLanguageTag("ar-SA"))
+            assertEquals("38.4K", com.antigravity.mobile.ui.components.formatTokensCompact(38_400L))
+            assertEquals("86.0%", L10n.formatPercent(86.0, decimals = 1))
+            assertEquals("4 ي 16 س", L10n.localizeResetFriendly("4d 16h"))
+            assertEquals("3 س 42 د", L10n.localizeResetFriendly("3h 42m"))
+            assertEquals("Gemini · 5h", L10n.localizeQuotaTitle("Gemini · 5h"))
+            assertEquals("Gemini · أسبوعي", L10n.localizeQuotaTitle("Gemini · Weekly"))
+            assertFalse("Pure Arabic step detail must not be re-translated", com.antigravity.mobile.data.service.AIAssistCache.needsStepDetailTranslation("جارٍ فحص ملفات الإعدادات في مساحة العمل"))
+            assertTrue("English step detail should be translated for Arabic", com.antigravity.mobile.data.service.AIAssistCache.needsStepDetailTranslation("Inspecting workspace configuration files"))
+            assertTrue("AR welcome subtitle should contain real newline", "本地反重力 AI Agent 移动伴侣\n随时随地监控任务状态、下发指令".loc.contains('\n'))
+            assertFalse("No iOS mention in AR alert sound text", "跟随 iOS 系统提示音".loc.contains("iOS"))
+            assertFalse("AR network hint must not mention TUN", "**检查网络与代理**：确保 `*.googleapis.com` 长连接（HTTP/2、gRPC）未被拦截（使用代理时请开启 TUN 模式）".loc.contains("TUN"))
+            assertEquals("Settings", L10n.translateWithFallback("设置", L10n.AppLang.AR, arDict = emptyMap(), arRules = emptyList()))
+
+            // Arabic merged queue labels, timeout/error/alert classifiers, swarm, book equiv, zero Eastern digits & zero medical calques
+            val arQ = com.antigravity.mobile.ui.viewmodel.mergedQueueAttachmentLabels(L10n.AppLang.AR)
+            assertEquals("صورة", arQ.image)
+            assertEquals("مستند", arQ.document)
+            assertEquals("، ", arQ.joiner)
+            assertTrue(com.antigravity.mobile.ui.viewmodel.isTimeoutOrDispatchedMessage("انقطع اتصال الشبكة أو انتهت مهلته"))
+            assertTrue(com.antigravity.mobile.ui.viewmodel.isTimeoutOrDispatchedMessage("انتهت مهلة البوابة أو الاتصال غير مستقر"))
+            assertEquals(
+                com.antigravity.mobile.data.service.ErrorCategory.NETWORK_UNAVAILABLE,
+                com.antigravity.mobile.data.service.ErrorDiagnostics.diagnose("انقطع اتصال الشبكة أو انتهت مهلته").category
+            )
+            assertEquals(
+                com.antigravity.mobile.data.service.ErrorCategory.PAYLOAD_TOO_LARGE,
+                com.antigravity.mobile.data.service.ErrorDiagnostics.diagnose("يتجاوز الملف حد Relay البالغ 64 MB").category
+            )
+            assertEquals(
+                com.antigravity.mobile.data.service.ErrorCategory.FILE_ACCESS_RESTRICTED,
+                com.antigravity.mobile.data.service.ErrorDiagnostics.diagnose(403, null, "الوصول إلى الملف مقيّد").category
+            )
+            assertEquals(
+                com.antigravity.mobile.data.service.AlertSoundCategory.ACTION,
+                com.antigravity.mobile.data.service.NotificationSoundOption.classifyAlertCategory(null, null, "يلزم الموافقة")
+            )
+            assertEquals(
+                com.antigravity.mobile.data.service.AlertSoundCategory.ERROR,
+                com.antigravity.mobile.data.service.NotificationSoundOption.classifyAlertCategory(null, null, "خطأ في التنفيذ")
+            )
+            assertEquals("28 د", com.antigravity.mobile.ui.components.SwarmHiveEngine.formatLocalizedDurationSec(28 * 60L, L10n.AppLang.AR))
+            assertEquals("عامل", com.antigravity.mobile.ui.components.localizedSwarmRole("worker", L10n.AppLang.AR))
+            val arDec = com.antigravity.mobile.data.model.TokenBookEquivalent.resolve(historyDecimal, nowMs = 86_400_000L * 3L)!!
+            assertTrue("AR book eq should use Western decimal dot: ${arDec.formattedCount}", arDec.formattedCount.contains('.'))
+
+            val easternArabicDigitRe = Regex("[\u0660-\u0669\u06F0-\u06F9]")
+            val arCalqueRe = Regex("(كبسول|حبة\\s*دواء|قرص\\s*دواء)")
+            for ((k, v) in L10n.dictArForTest()) {
+                assertFalse("Eastern Arabic digit in AR[$k]: $v", easternArabicDigitRe.containsMatchIn(v))
+                assertFalse("AR medical calque in [$k]: $v", arCalqueRe.containsMatchIn(v))
+            }
+
+            // Ukrainian (uk) — 3-form CLDR cardinal plurals (one/few/many), decimal comma, zero Russianisms/Russian letters, zero medical calques
+            L10n.setLanguagePreference("uk")
+            assertFalse("Ukrainian must stay LTR", L10n.isRtl)
+            assertEquals("Налаштування", "设置".loc)
+            assertEquals("Новий чат", "新建对话".loc)
+            assertEquals("Великий (130%)", "大号 (130%)".loc)
+            assertEquals("1 ГБ (типово)", "1 GB（默认）".loc)
+            assertEquals("Активний", "当前生效".loc)
+            assertEquals("Зміни", "本会话改动".loc)
+            assertEquals("Вулик", "蜂巢".loc)
+            assertEquals("Голос", "语音".loc)
+            assertEquals("Мова", "语言".loc)
+            assertNotEquals("UK Voice and Language must not collide", "语音".loc, "语言".loc)
+            assertNotEquals("UK Ignore and Skip must not collide", "忽略".loc, "跳过".loc)
+            assertNotEquals("UK Attention and Action Required must not collide", "待处理".loc, "待确认".loc)
+            assertNotEquals("UK Overview and Review must not collide", "概览".loc, "审核".loc)
+            assertEquals("3 хв тому", "3 分钟前".loc)
+            assertEquals("1 файл", "1 个文件".loc)
+            assertEquals("2 файли", "2 个文件".loc)
+            assertEquals("5 файлів", "5 个文件".loc)
+            assertEquals("11 файлів", "11 个文件".loc)
+            assertEquals("21 файл", "21 个文件".loc)
+            assertEquals("22 файли", "22 个文件".loc)
+            assertEquals("25 файлів", "25 个文件".loc)
+            assertEquals("1 чат", "%d 个会话".loc(1))
+            assertEquals("2 чати", "%d 个会话".loc(2))
+            assertEquals("Чатів: 5", "%d 个会话".loc(5))
+            assertEquals("Чатів: 11", "%d 个会话".loc(11))
+            assertEquals("21 чат", "%d 个会话".loc(21))
+            assertEquals("1 робочий простір", "%d 个工作区".loc(1))
+            assertEquals("2 робочі простори", "%d 个工作区".loc(2))
+            assertEquals("Робочих просторів: 5", "%d 个工作区".loc(5))
+            assertEquals("Кожну 1 годину", "每 %d 小时".loc(1))
+            assertEquals("Кожні 2 години", "每 %d 小时".loc(2))
+            assertEquals("Кожні 5 год", "每 %d 小时".loc(5))
+            assertEquals("1 чекає на @verifier", "%1\$d 项等待 @%2\$s".loc(1, "verifier"))
+            assertEquals("2 чекають на @verifier", "%1\$d 项等待 @%2\$s".loc(2, "verifier"))
+            Locale.setDefault(Locale.forLanguageTag("uk-UA"))
+            assertEquals("38,4K", com.antigravity.mobile.ui.components.formatTokensCompact(38_400L))
+            assertEquals("86,0%", L10n.formatPercent(86.0, decimals = 1))
+            assertEquals("4 д 16 год", L10n.localizeResetFriendly("4d 16h"))
+            assertEquals("3 год 42 хв", L10n.localizeResetFriendly("3h 42m"))
+            assertEquals("Gemini · 5 год", L10n.localizeQuotaTitle("Gemini · 5h"))
+            assertEquals("Gemini · Тиждень", L10n.localizeQuotaTitle("Gemini · Weekly"))
+            assertFalse("Pure Ukrainian step detail must not be re-translated", com.antigravity.mobile.data.service.AIAssistCache.needsStepDetailTranslation("Перевірка файлів конфігурації робочого простору"))
+            assertTrue("English step detail should be translated for Ukrainian", com.antigravity.mobile.data.service.AIAssistCache.needsStepDetailTranslation("Inspecting workspace configuration files"))
+            assertTrue("UK welcome subtitle should contain real newline", "本地反重力 AI Agent 移动伴侣\n随时随地监控任务状态、下发指令".loc.contains('\n'))
+            assertFalse("No iOS mention in UK alert sound text", "跟随 iOS 系统提示音".loc.contains("iOS"))
+            assertFalse("UK network hint must not mention TUN", "**检查网络与代理**：确保 `*.googleapis.com` 长连接（HTTP/2、gRPC）未被拦截（使用代理时请开启 TUN 模式）".loc.contains("TUN"))
+            assertEquals("Settings", L10n.translateWithFallback("设置", L10n.AppLang.UK, ukDict = emptyMap(), ukRules = emptyList()))
+
+            val ukQ = com.antigravity.mobile.ui.viewmodel.mergedQueueAttachmentLabels(L10n.AppLang.UK)
+            assertEquals("Зображення", ukQ.image)
+            assertEquals("Документ", ukQ.document)
+            assertEquals(", ", ukQ.joiner)
+            assertTrue(com.antigravity.mobile.ui.viewmodel.isTimeoutOrDispatchedMessage("Мережеве з'єднання перервано або час очікування вичерпано"))
+            assertTrue(com.antigravity.mobile.ui.viewmodel.isTimeoutOrDispatchedMessage("Перевищено час очікування шлюзу або нестабільне з'єднання"))
+            assertEquals(
+                com.antigravity.mobile.data.service.ErrorCategory.NETWORK_UNAVAILABLE,
+                com.antigravity.mobile.data.service.ErrorDiagnostics.diagnose("Мережеве з'єднання перервано або час очікування вичерпано").category
+            )
+            assertEquals(
+                com.antigravity.mobile.data.service.ErrorCategory.PAYLOAD_TOO_LARGE,
+                com.antigravity.mobile.data.service.ErrorDiagnostics.diagnose("Файл перевищує ліміт Relay у 64 МБ").category
+            )
+            assertEquals(
+                com.antigravity.mobile.data.service.ErrorCategory.FILE_ACCESS_RESTRICTED,
+                com.antigravity.mobile.data.service.ErrorDiagnostics.diagnose(403, null, "Доступ до файлу обмежено").category
+            )
+            assertEquals(
+                com.antigravity.mobile.data.service.AlertSoundCategory.ACTION,
+                com.antigravity.mobile.data.service.NotificationSoundOption.classifyAlertCategory(null, null, "Потрібне схвалення")
+            )
+            assertEquals(
+                com.antigravity.mobile.data.service.AlertSoundCategory.ERROR,
+                com.antigravity.mobile.data.service.NotificationSoundOption.classifyAlertCategory(null, null, "Помилка виконання")
+            )
+            assertEquals("28 хв", com.antigravity.mobile.ui.components.SwarmHiveEngine.formatLocalizedDurationSec(28 * 60L, L10n.AppLang.UK))
+            assertEquals("Агент", com.antigravity.mobile.ui.components.localizedSwarmRole("worker", L10n.AppLang.UK))
+            val ukDec = com.antigravity.mobile.data.model.TokenBookEquivalent.resolve(historyDecimal, nowMs = 86_400_000L * 3L)!!
+            assertTrue("UK book eq should use decimal comma: ${ukDec.formattedCount}", ukDec.formattedCount.contains(','))
+            assertEquals("Щотижня пн 09:00", com.antigravity.mobile.ui.components.AutomationCronHelper.humanSummary("0 9 * * 1"))
+
+            val ukRussianCharRe = Regex("[ыэёъЫЭЁЪ]")
+            val ukCalqueRe = Regex("\\b(пігулк|таблетк|капсул)\\w*", RegexOption.IGNORE_CASE)
+            for ((k, v) in L10n.dictUkForTest()) {
+                assertFalse("Russian character in UK[$k]: $v", ukRussianCharRe.containsMatchIn(v))
+                assertFalse("UK medical calque in [$k]: $v", ukCalqueRe.containsMatchIn(v))
+            }
+
+            // Hebrew (he / iw) — RTL flag, hePlural, Western digits 0-9 locked under he-IL, regular comma, zero Eastern digits / medical calques
+            L10n.setLanguagePreference("he")
+            assertTrue("Hebrew must enable RTL flag", L10n.isRtl)
+            assertEquals("הגדרות", "设置".loc)
+            assertEquals("צ'אט חדש", "新建对话".loc)
+            assertEquals("גדול (130%)", "大号 (130%)".loc)
+            assertEquals("1 GB (ברירת מחדל)", "1 GB（默认）".loc)
+            assertEquals("פעיל", "当前生效".loc)
+            assertEquals("שינויים", "本会话改动".loc)
+            assertEquals("כוורת", "蜂巢".loc)
+            assertEquals("קול", "语音".loc)
+            assertEquals("שפה", "语言".loc)
+            assertNotEquals("HE Voice and Language must not collide", "语音".loc, "语言".loc)
+            assertNotEquals("HE Ignore and Skip must not collide", "忽略".loc, "跳过".loc)
+            assertNotEquals("HE Attention and Action Required must not collide", "待处理".loc, "待确认".loc)
+            assertNotEquals("HE Overview and Review must not collide", "概览".loc, "审核".loc)
+            assertEquals("לפני 3 ד׳", "3 分钟前".loc)
+            assertEquals("קובץ אחד", "1 个文件".loc)
+            assertEquals("2 קבצים", "2 个文件".loc)
+            assertEquals("5 קבצים", "5 个文件".loc)
+            assertEquals("שיחה אחת", "%d 个会话".loc(1))
+            assertEquals("2 שיחות", "%d 个会话".loc(2))
+            assertEquals("5 שיחות", "%d 个会话".loc(5))
+            assertEquals("סביבת עבודה אחת", "%d 个工作区".loc(1))
+            assertEquals("3 סביבות עבודה", "%d 个工作区".loc(3))
+            assertEquals("כל שעה", "每 %d 小时".loc(1))
+            assertEquals("כל שעתיים", "每 %d 小时".loc(2))
+            assertEquals("כל 4 שעות", "每 %d 小时".loc(4))
+            assertEquals("שאלה אחת", "%d 个问题".loc(1))
+            assertEquals("5 שאלות", "%d 个问题".loc(5))
+            assertEquals("פריט אחד ממתין ל-@verifier", "%1\$d 项等待 @%2\$s".loc(1, "verifier"))
+            assertEquals("3 ממתינים ל-@verifier", "%1\$d 项等待 @%2\$s".loc(3, "verifier"))
+            Locale.setDefault(Locale.forLanguageTag("he-IL"))
+            assertEquals("38.4K", com.antigravity.mobile.ui.components.formatTokensCompact(38_400L))
+            assertEquals("86.0%", L10n.formatPercent(86.0, decimals = 1))
+            assertEquals("4 י׳ 16 ש׳", L10n.localizeResetFriendly("4d 16h"))
+            assertEquals("3 ש׳ 42 ד׳", L10n.localizeResetFriendly("3h 42m"))
+            assertEquals("Gemini · 5h", L10n.localizeQuotaTitle("Gemini · 5h"))
+            assertEquals("Gemini · שבועי", L10n.localizeQuotaTitle("Gemini · Weekly"))
+            assertFalse("Pure Hebrew step detail must not be re-translated", com.antigravity.mobile.data.service.AIAssistCache.needsStepDetailTranslation("בודק את קובצי התצורה של סביבת העבודה"))
+            assertTrue("English step detail should be translated for Hebrew", com.antigravity.mobile.data.service.AIAssistCache.needsStepDetailTranslation("Inspecting workspace configuration files"))
+            assertTrue("HE welcome subtitle should contain real newline", "本地反重力 AI Agent 移动伴侣\n随时随地监控任务状态、下发指令".loc.contains('\n'))
+            assertFalse("No iOS mention in HE alert sound text", "跟随 iOS 系统提示音".loc.contains("iOS"))
+            assertFalse("HE network hint must not mention TUN", "**检查网络与代理**：确保 `*.googleapis.com` 长连接（HTTP/2、gRPC）未被拦截（使用代理时请开启 TUN 模式）".loc.contains("TUN"))
+            assertEquals("Settings", L10n.translateWithFallback("设置", L10n.AppLang.HE, heDict = emptyMap(), heRules = emptyList()))
+
+            val heQ = com.antigravity.mobile.ui.viewmodel.mergedQueueAttachmentLabels(L10n.AppLang.HE)
+            assertEquals("תמונה", heQ.image)
+            assertEquals("מסמך", heQ.document)
+            assertEquals(", ", heQ.joiner)
+            assertTrue(com.antigravity.mobile.ui.viewmodel.isTimeoutOrDispatchedMessage("חיבור הרשת נקטע או שפג הזמן הקצוב"))
+            assertTrue(com.antigravity.mobile.ui.viewmodel.isTimeoutOrDispatchedMessage("פג הזמן הקצוב לשער או קישור לא יציב"))
+            assertEquals(
+                com.antigravity.mobile.data.service.ErrorCategory.NETWORK_UNAVAILABLE,
+                com.antigravity.mobile.data.service.ErrorDiagnostics.diagnose("חיבור הרשת נקטע או שפג הזמן הקצוב").category
+            )
+            assertEquals(
+                com.antigravity.mobile.data.service.ErrorCategory.PAYLOAD_TOO_LARGE,
+                com.antigravity.mobile.data.service.ErrorDiagnostics.diagnose("הקובץ חורג ממגבלת 64 MB של Relay").category
+            )
+            assertEquals(
+                com.antigravity.mobile.data.service.ErrorCategory.FILE_ACCESS_RESTRICTED,
+                com.antigravity.mobile.data.service.ErrorDiagnostics.diagnose(403, null, "גישה לקובץ מוגבלת").category
+            )
+            assertEquals(
+                com.antigravity.mobile.data.service.AlertSoundCategory.ACTION,
+                com.antigravity.mobile.data.service.NotificationSoundOption.classifyAlertCategory(null, null, "נדרש אישור")
+            )
+            assertEquals(
+                com.antigravity.mobile.data.service.AlertSoundCategory.ERROR,
+                com.antigravity.mobile.data.service.NotificationSoundOption.classifyAlertCategory(null, null, "שגיאת ביצוע")
+            )
+            assertEquals("28 ד׳", com.antigravity.mobile.ui.components.SwarmHiveEngine.formatLocalizedDurationSec(28 * 60L, L10n.AppLang.HE))
+            assertEquals("סוכן", com.antigravity.mobile.ui.components.localizedSwarmRole("worker", L10n.AppLang.HE))
+            val heDec = com.antigravity.mobile.data.model.TokenBookEquivalent.resolve(historyDecimal, nowMs = 86_400_000L * 3L)!!
+            assertTrue("HE book eq should use Western decimal dot: ${heDec.formattedCount}", heDec.formattedCount.contains('.'))
+            assertFalse("HE book title should use Hebrew quotes rather than guillemets: ${heDec.bookTitle}", heDec.bookTitle.contains('«') || heDec.bookTitle.contains('»'))
+            assertTrue("HE book eq multiplier should be LRI-isolated: ${heDec.sentence}", heDec.sentence.contains("\u2066${heDec.formattedCount}${heDec.unit}\u2069"))
+            val heDesktopBar = "桌面端 Antigravity %1\$d%% · CLI %2\$d%%".loc(65, 35)
+            assertEquals("\u2066Antigravity\u2069 לשולחן עבודה \u206665%\u2069 · \u2066CLI 35%\u2069", heDesktopBar)
+
+            val heForbiddenGlyphRe = Regex("[\u0660-\u0669\u06F0-\u06F9\u060C]")
+            val heCalqueRe = Regex("(גלול|כמוס|קפסול)")
+            for ((k, v) in L10n.dictHeForTest()) {
+                assertFalse("Eastern digit or Arabic comma in HE[$k]: $v", heForbiddenGlyphRe.containsMatchIn(v))
+                assertFalse("HE medical calque in [$k]: $v", heCalqueRe.containsMatchIn(v))
+            }
+
+            // Malay (ms) — authentic Malaysian Bahasa Melayu, LTR, Western decimal dot, zero medical calques
+            L10n.setLanguagePreference("ms")
+            assertFalse("Malay must stay LTR", L10n.isRtl)
+            assertEquals("Tetapan", "设置".loc)
+            assertEquals("Sembang Baharu", "新建对话".loc)
+            assertEquals("Besar (130%)", "大号 (130%)".loc)
+            assertEquals("1 GB (Lalai)", "1 GB（默认）".loc)
+            assertEquals("Aktif", "当前生效".loc)
+            assertEquals("Perubahan", "本会话改动".loc)
+            assertEquals("Sarang", "蜂巢".loc)
+            assertEquals("Suara", "语音".loc)
+            assertEquals("Bahasa", "语言".loc)
+            assertNotEquals("MS Voice and Language must not collide", "语音".loc, "语言".loc)
+            assertNotEquals("MS Ignore and Skip must not collide", "忽略".loc, "跳过".loc)
+            assertNotEquals("MS Attention and Action Required must not collide", "待处理".loc, "待确认".loc)
+            assertNotEquals("MS Overview and Review must not collide", "概览".loc, "审核".loc)
+            assertEquals("3 min lalu", "3 分钟前".loc)
+            assertEquals("12 fail", "12 个文件".loc)
+            assertEquals("3 sembang", "%d 个会话".loc(3))
+            assertEquals("2 ruang kerja", "%d 个工作区".loc(2))
+            assertEquals("Setiap 4 jam", "每 %d 小时".loc(4))
+            assertEquals("2 menunggu @verifier", "%1\$d 项等待 @%2\$s".loc(2, "verifier"))
+            Locale.setDefault(Locale.forLanguageTag("ms-MY"))
+            assertEquals("38.4K", com.antigravity.mobile.ui.components.formatTokensCompact(38_400L))
+            assertEquals("86.0%", L10n.formatPercent(86.0, decimals = 1))
+            assertEquals("4 hr 16 jam", L10n.localizeResetFriendly("4d 16h"))
+            assertEquals("3 jam 42 min", L10n.localizeResetFriendly("3h 42m"))
+            assertEquals("Gemini · 5 jam", L10n.localizeQuotaTitle("Gemini · 5h"))
+            assertEquals("Gemini · Mingguan", L10n.localizeQuotaTitle("Gemini · Weekly"))
+            assertTrue("MS welcome subtitle should contain real newline", "本地反重力 AI Agent 移动伴侣\n随时随地监控任务状态、下发指令".loc.contains('\n'))
+            assertFalse("No iOS mention in MS alert sound text", "跟随 iOS 系统提示音".loc.contains("iOS"))
+            assertFalse("MS network hint must not mention TUN", "**检查网络与代理**：确保 `*.googleapis.com` 长连接（HTTP/2、gRPC）未被拦截（使用代理时请开启 TUN 模式）".loc.contains("TUN"))
+            assertEquals("Settings", L10n.translateWithFallback("设置", L10n.AppLang.MS, msDict = emptyMap(), msRules = emptyList()))
+
+            val msQ = com.antigravity.mobile.ui.viewmodel.mergedQueueAttachmentLabels(L10n.AppLang.MS)
+            assertEquals("Imej", msQ.image)
+            assertEquals("Dokumen", msQ.document)
+            assertEquals(", ", msQ.joiner)
+            assertTrue(com.antigravity.mobile.ui.viewmodel.isTimeoutOrDispatchedMessage("Sambungan rangkaian terputus atau tamat masa"))
+            assertTrue(com.antigravity.mobile.ui.viewmodel.isTimeoutOrDispatchedMessage("Get laluan tamat masa atau pautan tidak stabil"))
+            assertEquals(
+                com.antigravity.mobile.data.service.ErrorCategory.NETWORK_UNAVAILABLE,
+                com.antigravity.mobile.data.service.ErrorDiagnostics.diagnose("Sambungan rangkaian terputus atau tamat masa").category
+            )
+            assertEquals(
+                com.antigravity.mobile.data.service.ErrorCategory.PAYLOAD_TOO_LARGE,
+                com.antigravity.mobile.data.service.ErrorDiagnostics.diagnose("Fail melebihi had Relay 64 MB").category
+            )
+            assertEquals(
+                com.antigravity.mobile.data.service.ErrorCategory.FILE_ACCESS_RESTRICTED,
+                com.antigravity.mobile.data.service.ErrorDiagnostics.diagnose(403, null, "Akses fail dihadkan").category
+            )
+            assertEquals(
+                com.antigravity.mobile.data.service.AlertSoundCategory.ACTION,
+                com.antigravity.mobile.data.service.NotificationSoundOption.classifyAlertCategory(null, null, "Kelulusan diperlukan")
+            )
+            assertEquals(
+                com.antigravity.mobile.data.service.AlertSoundCategory.ERROR,
+                com.antigravity.mobile.data.service.NotificationSoundOption.classifyAlertCategory(null, null, "Ralat pelaksanaan")
+            )
+            assertEquals("28 min", com.antigravity.mobile.ui.components.SwarmHiveEngine.formatLocalizedDurationSec(28 * 60L, L10n.AppLang.MS))
+            assertEquals("Pekerja", com.antigravity.mobile.ui.components.localizedSwarmRole("worker", L10n.AppLang.MS))
+            val msDec = com.antigravity.mobile.data.model.TokenBookEquivalent.resolve(historyDecimal, nowMs = 86_400_000L * 3L)!!
+            assertTrue("MS book eq should use decimal dot: ${msDec.formattedCount}", msDec.formattedCount.contains('.'))
+
+            val msCalqueRe = Regex("\\b(kapsul|pil)\\b", RegexOption.IGNORE_CASE)
+            for ((k, v) in L10n.dictMsForTest()) {
+                assertFalse("MS medical calque in [$k]: $v", msCalqueRe.containsMatchIn(v))
+            }
         } finally {
             Locale.setDefault(prevLocale)
             L10n.setLanguagePreference("system")
@@ -1743,11 +2527,11 @@ class L10nTest {
     }
 
     @Test
-    fun testShareCardPresetsPushBadgesAlertTitleAndHomeViewParityAcross14Locales() {
+    fun testShareCardPresetsPushBadgesAlertTitleAndHomeViewParityAcross20Locales() {
         val prevLocale = Locale.getDefault()
         val cjkRegex = Regex("""[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff]""")
-        val allPrefs = listOf("zh", "zh-Hant", "en", "ja", "ko", "de", "es", "fr", "id", "pt-BR", "ru", "th", "tr", "vi")
-        val nonZhPrefs = listOf("en", "ja", "ko", "de", "es", "fr", "id", "pt-BR", "ru", "th", "tr", "vi")
+        val allPrefs = listOf("zh", "zh-Hant", "en", "ja", "ko", "de", "es", "fr", "id", "it", "pl", "ar", "uk", "he", "ms", "pt-BR", "ru", "th", "tr", "vi")
+        val nonZhPrefs = listOf("en", "ja", "ko", "de", "es", "fr", "id", "it", "pl", "ar", "uk", "he", "ms", "pt-BR", "ru", "th", "tr", "vi")
         try {
             // 1. ShareCardTheme / ThemePreset name & description must localize without Chinese leaks
             for (pref in nonZhPrefs) {
@@ -1830,6 +2614,84 @@ class L10nTest {
                         val v = k.loc
                         assertFalse("CJK leak for $pref/$k -> $v", cjkRegex.containsMatchIn(v))
                     }
+                }
+            }
+        } finally {
+            Locale.setDefault(prevLocale)
+            L10n.setLanguagePreference("system")
+        }
+    }
+
+    @Test
+    fun testFollowSystemCoversAll20SupportedLocalesAndFallsBackUnsupportedToEnglish() {
+        val prevLocale = Locale.getDefault()
+        try {
+            L10n.setLanguagePreference("system")
+
+            // All 20 supported languages must map to their native AppLang when system locale matches.
+            val supportedCases = listOf(
+                Locale.forLanguageTag("zh-CN") to L10n.AppLang.ZH,
+                Locale.forLanguageTag("zh-SG") to L10n.AppLang.ZH,
+                Locale.forLanguageTag("zh-Hans-TW") to L10n.AppLang.ZH,
+                Locale.forLanguageTag("zh-TW") to L10n.AppLang.ZH_HANT,
+                Locale.forLanguageTag("zh-HK") to L10n.AppLang.ZH_HANT,
+                Locale.forLanguageTag("zh-MO") to L10n.AppLang.ZH_HANT,
+                Locale.forLanguageTag("zh-Hant-US") to L10n.AppLang.ZH_HANT,
+                Locale.forLanguageTag("en-US") to L10n.AppLang.EN,
+                Locale.forLanguageTag("en-GB") to L10n.AppLang.EN,
+                Locale.forLanguageTag("ja-JP") to L10n.AppLang.JA,
+                Locale.forLanguageTag("tr-TR") to L10n.AppLang.TR,
+                Locale.forLanguageTag("vi-VN") to L10n.AppLang.VI,
+                Locale.forLanguageTag("ko-KR") to L10n.AppLang.KO,
+                Locale.forLanguageTag("pt-BR") to L10n.AppLang.PT_BR,
+                Locale.forLanguageTag("pt-PT") to L10n.AppLang.PT_BR,
+                Locale.forLanguageTag("ru-RU") to L10n.AppLang.RU,
+                Locale.forLanguageTag("es-ES") to L10n.AppLang.ES,
+                Locale.forLanguageTag("de-DE") to L10n.AppLang.DE,
+                Locale.forLanguageTag("fr-FR") to L10n.AppLang.FR,
+                Locale.forLanguageTag("id-ID") to L10n.AppLang.ID,
+                @Suppress("DEPRECATION") Locale("in", "ID") to L10n.AppLang.ID,
+                Locale.forLanguageTag("th-TH") to L10n.AppLang.TH,
+                Locale.forLanguageTag("it-IT") to L10n.AppLang.IT,
+                Locale.forLanguageTag("pl-PL") to L10n.AppLang.PL,
+                Locale.forLanguageTag("ar-SA") to L10n.AppLang.AR,
+                Locale.forLanguageTag("uk-UA") to L10n.AppLang.UK,
+                Locale.forLanguageTag("he-IL") to L10n.AppLang.HE,
+                @Suppress("DEPRECATION") Locale("iw", "IL") to L10n.AppLang.HE,
+                Locale.forLanguageTag("ms-MY") to L10n.AppLang.MS
+            )
+            assertEquals("Test cases must cover all 20 AppLang entries", L10n.AppLang.entries.toSet(), supportedCases.map { it.second }.toSet())
+            for ((locale, expected) in supportedCases) {
+                Locale.setDefault(locale)
+                assertEquals("Locale ${locale.toLanguageTag()} should resolve to $expected", expected, L10n.currentLang)
+            }
+
+            // Any system language outside the 20-language list (including 3-letter codes sharing
+            // 2-letter prefixes like kok-IN / jav, or unsupported RTL languages like fa-IR / ur-PK)
+            // must strictly fall back to English (LTR).
+            val unsupportedTags = listOf(
+                "nl-NL", "sv-SE", "hi-IN", "kok-IN", "jav", "fi-FI", "cs-CZ",
+                "fa-IR", "ur-PK", "bn-BD", "el-GR", "ro-RO", "hu-HU", "fil-PH"
+            )
+            for (tag in unsupportedTags) {
+                Locale.setDefault(Locale.forLanguageTag(tag))
+                assertEquals("Unsupported locale $tag must fall back to EN", L10n.AppLang.EN, L10n.currentLang)
+                assertFalse("Unsupported locale $tag falling back to EN must stay LTR", L10n.isRtl)
+                assertEquals("Settings", "设置".loc)
+            }
+
+            // Updated Appearance & Interface footer (without Language option) must be translated in all 20 locales.
+            val footerKey = "调整外观模式与字号缩放，并按首页界面、对话界面与输入交互分别自定义体验。"
+            val cjkRegex = Regex("[\\u4E00-\\u9FFF]")
+            for ((locale, expectedLang) in supportedCases.distinctBy { it.second }) {
+                Locale.setDefault(locale)
+                val localized = footerKey.loc
+                assertTrue("Footer translation must be non-blank for $expectedLang", localized.isNotBlank())
+                if (expectedLang != L10n.AppLang.ZH) {
+                    assertNotEquals("Footer must be localized for $expectedLang", footerKey, localized)
+                }
+                if (expectedLang != L10n.AppLang.ZH && expectedLang != L10n.AppLang.ZH_HANT && expectedLang != L10n.AppLang.JA) {
+                    assertFalse("Footer must not leak CJK for $expectedLang -> $localized", cjkRegex.containsMatchIn(localized))
                 }
             }
         } finally {

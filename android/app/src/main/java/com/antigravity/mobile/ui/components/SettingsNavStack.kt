@@ -14,6 +14,7 @@ internal enum class SettingsSubpage {
     HIDDEN_WORKSPACES,
     FILES_AND_STORAGE,
     AGENT_PERMISSIONS,
+    LIVE_ACTIVITIES,
     NOTIFICATION_ALERTS,
     DESKTOP_APPROVAL_STRATEGY,
     EXTERNAL_PUSH_CHANNELS,
@@ -24,6 +25,8 @@ internal enum class SettingsSubpage {
     AI_ASSIST_NEXT_PROMPT_ENGINE,
     AI_ASSIST_SMART_ROUTE,
     AI_ASSIST_SMART_ROUTE_HISTORY,
+    SMART_TRANSLATION,
+    SMART_TRANSLATION_ENGINE,
     AI_ASSIST_LOGS,
     TIPS,
     HOST_UPDATES;
@@ -40,6 +43,7 @@ internal enum class SettingsSubpage {
             HIDDEN_WORKSPACES -> "已隐藏工作区".loc
             FILES_AND_STORAGE -> "文件与存储".loc
             AGENT_PERMISSIONS -> "Agent 权限模式".loc
+            LIVE_ACTIVITIES -> "实时活动".loc
             NOTIFICATION_ALERTS -> "提醒内容".loc
             DESKTOP_APPROVAL_STRATEGY -> when (L10n.currentLang) {
                 L10n.AppLang.EN -> "Approvals While Active"
@@ -54,6 +58,12 @@ internal enum class SettingsSubpage {
                 L10n.AppLang.FR -> "Approbations au bureau"
                 L10n.AppLang.ID -> "Persetujuan Saat Aktif"
                 L10n.AppLang.TH -> "การอนุมัติขณะอยู่หน้าคอม"
+                L10n.AppLang.IT -> "Approvazioni al desktop"
+                L10n.AppLang.PL -> "Zatwierdzenia przy komputerze"
+                L10n.AppLang.AR -> "موافقات سطح المكتب"
+                L10n.AppLang.UK -> "Підтвердження на ПК"
+                L10n.AppLang.HE -> "אישורים במחשב"
+                L10n.AppLang.MS -> "Kelulusan Desktop"
                 L10n.AppLang.ZH_HANT -> "在席待審核"
                 L10n.AppLang.ZH -> "在席待审批"
             }
@@ -73,10 +83,60 @@ internal enum class SettingsSubpage {
                 L10n.AppLang.FR -> "Assistant IA"
                 L10n.AppLang.ID -> "Asisten AI"
                 L10n.AppLang.TH -> "ผู้ช่วย AI"
+                L10n.AppLang.IT -> "Assistente AI"
+                L10n.AppLang.PL -> "Asystent AI"
+                L10n.AppLang.AR -> "مساعد AI"
+                L10n.AppLang.UK -> "AI-помічник"
+                L10n.AppLang.HE -> "עוזר AI"
+                L10n.AppLang.MS -> "Pembantu AI"
                 L10n.AppLang.ZH_HANT -> "智慧輔助"
                 L10n.AppLang.ZH -> "智能辅助"
             }
             AI_ASSIST_ENGINE -> when (L10n.currentLang) {
+                L10n.AppLang.EN -> "Inference Engine"
+                L10n.AppLang.JA -> "推論エンジン"
+                L10n.AppLang.TR -> "Çıkarım Motoru"
+                L10n.AppLang.VI -> "Công cụ suy luận"
+                L10n.AppLang.KO -> "추론 엔진"
+                L10n.AppLang.PT_BR -> "Motor de Inferência"
+                L10n.AppLang.RU -> "Движок инференса"
+                L10n.AppLang.ES -> "Motor de inferencia"
+                L10n.AppLang.DE -> "Inferenz-Engine"
+                L10n.AppLang.FR -> "Moteur d'inférence"
+                L10n.AppLang.ID -> "Mesin Inferensi"
+                L10n.AppLang.TH -> "เอนจินประมวลผล"
+                L10n.AppLang.IT -> "Motore di inferenza"
+                L10n.AppLang.PL -> "Silnik wnioskowania"
+                L10n.AppLang.AR -> "محرك الاستدلال"
+                L10n.AppLang.UK -> "Рушій інференсу"
+                L10n.AppLang.HE -> "מנוע הסקה"
+                L10n.AppLang.MS -> "Enjin Inferens"
+                L10n.AppLang.ZH_HANT -> "推論引擎"
+                L10n.AppLang.ZH -> "推理引擎"
+            }
+            SMART_TRANSLATION -> when (L10n.currentLang) {
+                L10n.AppLang.EN -> "Smart Translation"
+                L10n.AppLang.JA -> "スマート翻訳"
+                L10n.AppLang.TR -> "Akıllı Çeviri"
+                L10n.AppLang.VI -> "Dịch thông minh"
+                L10n.AppLang.KO -> "스마트 번역"
+                L10n.AppLang.PT_BR -> "Tradução Inteligente"
+                L10n.AppLang.RU -> "Умный перевод"
+                L10n.AppLang.ES -> "Traducción inteligente"
+                L10n.AppLang.DE -> "Intelligente Übersetzung"
+                L10n.AppLang.FR -> "Traduction intelligente"
+                L10n.AppLang.ID -> "Terjemahan Cerdas"
+                L10n.AppLang.TH -> "การแปลอัจฉริยะ"
+                L10n.AppLang.IT -> "Traduzione intelligente"
+                L10n.AppLang.PL -> "Inteligentne tłumaczenie"
+                L10n.AppLang.AR -> "الترجمة الذكية"
+                L10n.AppLang.UK -> "Розумний переклад"
+                L10n.AppLang.HE -> "תרגום חכם"
+                L10n.AppLang.MS -> "Terjemahan Pintar"
+                L10n.AppLang.ZH_HANT -> "智慧翻譯"
+                L10n.AppLang.ZH -> "智能翻译"
+            }
+            SMART_TRANSLATION_ENGINE -> when (L10n.currentLang) {
                 L10n.AppLang.EN -> "Translation Engine"
                 L10n.AppLang.JA -> "翻訳推論チャネル"
                 L10n.AppLang.TR -> "Çeviri Motoru"
@@ -89,6 +149,12 @@ internal enum class SettingsSubpage {
                 L10n.AppLang.FR -> "Moteur de traduction"
                 L10n.AppLang.ID -> "Mesin Terjemahan"
                 L10n.AppLang.TH -> "เอนจินแปลภาษา"
+                L10n.AppLang.IT -> "Motore di traduzione"
+                L10n.AppLang.PL -> "Silnik tłumaczenia"
+                L10n.AppLang.AR -> "محرك الترجمة"
+                L10n.AppLang.UK -> "Рушій перекладу"
+                L10n.AppLang.HE -> "מנוע תרגום"
+                L10n.AppLang.MS -> "Enjin Terjemahan"
                 L10n.AppLang.ZH_HANT -> "翻譯推論通道"
                 L10n.AppLang.ZH -> "翻译推理通道"
             }
@@ -123,6 +189,12 @@ internal enum class SettingsSubpage {
                 L10n.AppLang.FR -> "Journaux de traduction"
                 L10n.AppLang.ID -> "Log Terjemahan"
                 L10n.AppLang.TH -> "บันทึกการแปล"
+                L10n.AppLang.IT -> "Log di traduzione"
+                L10n.AppLang.PL -> "Logi tłumaczenia"
+                L10n.AppLang.AR -> "سجلات الترجمة"
+                L10n.AppLang.UK -> "Журнали перекладу"
+                L10n.AppLang.HE -> "יומני תרגום"
+                L10n.AppLang.MS -> "Log Terjemahan"
                 L10n.AppLang.ZH_HANT -> "翻譯診斷日誌"
                 L10n.AppLang.ZH -> "翻译诊断日志"
             }

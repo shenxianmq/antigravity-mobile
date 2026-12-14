@@ -504,7 +504,7 @@ type SideQuestionOrigin struct {
 	ParentTitle     string `json:"parentTitle,omitempty"`
 	ForkStepIndex   int    `json:"forkStepIndex"`
 	ForkTurnNumber  int    `json:"forkTurnNumber,omitempty"`
-	IsSideQuestion  bool   `json:"isSideQuestion,omitempty"`
+	IsSideQuestion  bool   `json:"isSideQuestion"`
 }
 
 // SideQuestionCardItem represents an inline /btw side-question branch anchored to a parent message.
@@ -542,6 +542,7 @@ type CascadeMessagesResponse struct {
 	QueuedMessages      []QueuedMessageItem    `json:"queuedMessages"`
 	QueueMode           string                 `json:"queueMode,omitempty"`
 	ManagedQueueEnabled bool                   `json:"managedQueueEnabled"`
+	DeliveryStrategy    string                 `json:"deliveryStrategy,omitempty"`
 	RunningTasks       []RunningTaskItem      `json:"runningTasks,omitempty"`
 	Subagents          []SubagentItem         `json:"subagents,omitempty"`
 	HasRunningSubagents bool                  `json:"hasRunningSubagents,omitempty"`
@@ -1127,8 +1128,13 @@ type TrajectoryStep struct {
 		FullError        string `json:"fullError"`
 	} `json:"error"`
 	SystemMessage *struct {
-		Content string `json:"content"`
-		Message string `json:"message,omitempty"`
+		Content    string `json:"content"`
+		Message    string `json:"message,omitempty"`
+		EventType  string `json:"eventType,omitempty"`
+		RenderInfo *struct {
+			Title    string `json:"title,omitempty"`
+			Markdown string `json:"markdown,omitempty"`
+		} `json:"renderInfo,omitempty"`
 	} `json:"systemMessage,omitempty"`
 	Checkpoint *struct {
 		SessionSummary           string `json:"sessionSummary,omitempty"`

@@ -124,11 +124,87 @@ test("web/js/boot.js initializes theme, language, manifest href, and i18n preloa
   assert.equal(rootAttrs.get("data-theme"), "dark");
   assert.equal(metaAttrs.get("content"), "dark");
   assert.equal(rootAttrs.get("lang"), "ja");
+  assert.equal(rootAttrs.get("dir"), "ltr");
   assert.equal(rootAttrs.get("data-lang"), "ja");
   assert.equal(manifestAttrs.get("href"), "/manifest-ja.json");
   assert.equal(fetched.length, 1);
   assert.match(fetched[0], /^\/i18n\/ja\.json\?v=\d+$/);
   assert.ok(ctx.__mgyI18nPreload && ctx.__mgyI18nPreload.ja);
+
+  // Arabic sets dir="rtl", lang="ar", manifest-ar.json, and preloads ONLY /i18n/ar.json
+  const arRootAttrs = new Map();
+  const arManifestAttrs = new Map();
+  const arFetched = [];
+  const arCtx = {
+    window: {},
+    localStorage: {
+      getItem: (k) => (k === "antigravity_language" ? "ar" : null),
+      setItem: () => {},
+    },
+    navigator: { languages: ["en-US"], language: "en-US" },
+    document: {
+      documentElement: { setAttribute: (k, v) => arRootAttrs.set(k, String(v)) },
+      querySelector(sel) {
+        if (sel === 'link[rel="manifest"]') return { setAttribute: (k, v) => arManifestAttrs.set(k, String(v)) };
+        return null;
+      },
+    },
+    fetch(url) {
+      arFetched.push(url);
+      return Promise.resolve({ ok: true, json: () => Promise.resolve({ dict: {}, rules: [] }) });
+    },
+    encodeURIComponent,
+  };
+  arCtx.window = arCtx;
+  vm.runInNewContext(bootSrc, arCtx, { filename: "web/js/boot.js" });
+  assert.equal(arRootAttrs.get("lang"), "ar");
+  assert.equal(arRootAttrs.get("dir"), "rtl");
+  assert.equal(arCtx.document.documentElement.dir, "rtl");
+  assert.equal(arRootAttrs.get("data-lang"), "ar");
+  assert.equal(arManifestAttrs.get("href"), "/manifest-ar.json");
+  assert.equal(arFetched.length, 1);
+  assert.match(arFetched[0], /^\/i18n\/ar\.json\?v=\d+$/);
+
+  // Hebrew (including legacy iw-IL browser tag), Ukrainian, and Malay boot.js initialization
+  for (const tc of [
+    { saved: "he", nav: ["en-US"], lang: "he", dir: "rtl", manifest: "/manifest-he.json", packRe: /^\/i18n\/he\.json\?v=\d+$/ },
+    { saved: null, nav: ["iw-IL"], lang: "he", dir: "rtl", manifest: "/manifest-he.json", packRe: /^\/i18n\/he\.json\?v=\d+$/ },
+    { saved: "uk", nav: ["en-US"], lang: "uk", dir: "ltr", manifest: "/manifest-uk.json", packRe: /^\/i18n\/uk\.json\?v=\d+$/ },
+    { saved: "ms", nav: ["en-US"], lang: "ms", dir: "ltr", manifest: "/manifest-ms.json", packRe: /^\/i18n\/ms\.json\?v=\d+$/ },
+  ]) {
+    const rAttrs = new Map();
+    const mAttrs = new Map();
+    const tFetched = [];
+    const tCtx = {
+      window: {},
+      localStorage: {
+        getItem: (k) => (k === "antigravity_language" ? tc.saved : null),
+        setItem: () => {},
+      },
+      navigator: { languages: tc.nav, language: tc.nav[0] },
+      document: {
+        documentElement: { setAttribute: (k, v) => rAttrs.set(k, String(v)) },
+        querySelector(sel) {
+          if (sel === 'link[rel="manifest"]') return { setAttribute: (k, v) => mAttrs.set(k, String(v)) };
+          return null;
+        },
+      },
+      fetch(url) {
+        tFetched.push(url);
+        return Promise.resolve({ ok: true, json: () => Promise.resolve({ dict: {}, rules: [] }) });
+      },
+      encodeURIComponent,
+    };
+    tCtx.window = tCtx;
+    vm.runInNewContext(bootSrc, tCtx, { filename: "web/js/boot.js" });
+    assert.equal(rAttrs.get("lang"), tc.lang);
+    assert.equal(rAttrs.get("dir"), tc.dir);
+    assert.equal(tCtx.document.documentElement.dir, tc.dir);
+    assert.equal(rAttrs.get("data-lang"), tc.lang);
+    assert.equal(mAttrs.get("href"), tc.manifest);
+    assert.equal(tFetched.length, 1);
+    assert.match(tFetched[0], tc.packRe);
+  }
 });
 
 test("error_diagnostics.js renders zero onclick attributes and dispatches actions via delegated listeners", () => {

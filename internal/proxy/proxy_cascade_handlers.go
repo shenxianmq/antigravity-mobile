@@ -436,9 +436,15 @@ func (p *Proxy) handleSendUserCascadeMessage(w http.ResponseWriter, r *http.Requ
 		bodyBytes = data
 		cleanup = func() {} // no pool to return to
 	} else {
-		bodyBytes, cleanup, err = readBodyToPool(r.Body, maxBodySize)
+		bodyBytes, cleanup, err = readBodyToPool(r.Body, maxBodySize+1)
 		if err != nil {
 			http.Error(w, "Failed to read request body", http.StatusBadRequest)
+			return
+		}
+		if int64(len(bodyBytes)) > maxBodySize {
+			cleanup()
+			w.Header().Set(HeaderMgyError, ErrCodePayloadTooLarge)
+			http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
 			return
 		}
 	}
@@ -720,7 +726,7 @@ func (p *Proxy) handleSendUserCascadeMessage(w http.ResponseWriter, r *http.Requ
 				if prevRecordedModel != "" {
 					targetModel = prevRecordedModel
 				} else if len(configToUse) == 0 {
-					targetModel = "gemini-3.8-flash-high"
+					targetModel = liveModels.defaultSendableModelID("gemini-3.8-flash-high")
 				}
 			} else if isBareOrchestratorAnchor(targetModel) {
 				// Preserve exact synthetic Orchestrator+effort when an older client falls back
@@ -732,10 +738,15 @@ func (p *Proxy) handleSendUserCascadeMessage(w http.ResponseWriter, r *http.Requ
 				}
 			}
 
-			modelEnum := resolveModelEnum(targetModel)
-			canonicalName := canonicalModelName(targetModel)
+			resolvedModel := liveModels.resolveSendableModel(targetModel)
+			logModelDowngrade("SendUserCascadeMessage", cascadeID, resolvedModel)
+			modelEnum := resolvedModel.Enum
+			canonicalName := resolvedModel.CanonicalName
 			if canonicalName == "" {
 				canonicalName = targetModel
+			}
+			if resolvedModel.Downgraded && canonicalName != "" {
+				targetModel = canonicalName
 			}
 
 			if len(configToUse) > 0 {
@@ -746,6 +757,12 @@ func (p *Proxy) handleSendUserCascadeMessage(w http.ResponseWriter, r *http.Requ
 						canonicalName = effectiveCascadeModelName(cfgObj, canonicalName)
 						if verboseRPC {
 							slog.Info(fmt.Sprintf("[Proxy] SendUserCascadeMessage: applied model %s (%s) to cascade %s", targetModel, modelEnum, shortCascadeID(cascadeID)))
+						}
+					} else if patchedCfg, recModel, changed := sanitizeCascadeConfigModelForSend(cfgObj, cascadeID, "SendUserCascadeMessage"); changed {
+						cfgObj = patchedCfg
+						if recModel != "" {
+							canonicalName = recModel
+							targetModel = recModel
 						}
 					}
 					// Strip stale toolConfig permission/runCommand snapshots so Antigravity language_server
@@ -988,12 +1005,19 @@ func (p *Proxy) handleJetboxWriteState(w http.ResponseWriter, r *http.Request, r
 	r.Body = io.NopCloser(bytes.NewReader(bodyBytes))
 
 	forwardBody := bodyBytes
+	touchedDeliveryStrategy := false
 	var stateReq struct {
 		AppState struct {
 			LastSelectedAgentModel string `json:"lastSelectedAgentModel"`
 		} `json:"appState"`
+		UserConfig struct {
+			UserSettings map[string]interface{} `json:"userSettings"`
+		} `json:"userConfig"`
 	}
 	if err := json.Unmarshal(bodyBytes, &stateReq); err == nil {
+		if _, hasDS := stateReq.UserConfig.UserSettings["queuedMessageDeliveryStrategy"]; hasDS {
+			touchedDeliveryStrategy = true
+		}
 		model := strings.TrimSpace(stateReq.AppState.LastSelectedAgentModel)
 		if model != "" {
 			p.ensureLiveModels(r.Context())
@@ -1011,9 +1035,11 @@ func (p *Proxy) handleJetboxWriteState(w http.ResponseWriter, r *http.Request, r
 					preserveOrchEffort = true
 				}
 			}
-			resolvedEnum := resolveModelEnum(model)
+			resolvedStateModel := liveModels.resolveSendableModel(model)
+			logModelDowngrade("JetboxWriteState", cascadeID, resolvedStateModel)
+			resolvedEnum := resolvedStateModel.Enum
 			if !preserveOrchEffort {
-				canonicalName := canonicalModelName(model)
+				canonicalName := resolvedStateModel.CanonicalName
 				if canonicalName == "" {
 					canonicalName = model
 				}
@@ -1035,8 +1061,8 @@ func (p *Proxy) handleJetboxWriteState(w http.ResponseWriter, r *http.Request, r
 				}
 			}
 			// Normalize non-enum model IDs (e.g. synthetic Orchestrator IDs sent by iOS/Android/Web)
-			// to a valid upstream MODEL_* protobuf enum before forwarding JetboxWriteState upstream.
-			if !strings.HasPrefix(model, "MODEL_") && resolvedEnum != "" {
+			// or downgraded unavailable enums to a valid upstream MODEL_* protobuf enum before forwarding.
+			if (!strings.HasPrefix(model, "MODEL_") || resolvedStateModel.Downgraded) && resolvedEnum != "" {
 				var rawState map[string]interface{}
 				if err := json.Unmarshal(bodyBytes, &rawState); err == nil {
 					if appState, ok := rawState["appState"].(map[string]interface{}); ok && appState != nil {
@@ -1057,6 +1083,11 @@ func (p *Proxy) handleJetboxWriteState(w http.ResponseWriter, r *http.Request, r
 	fwdReq.ContentLength = int64(len(forwardBody))
 	fwdReq.Header.Set("Content-Length", strconv.Itoa(len(forwardBody)))
 	rp.ServeHTTP(w, fwdReq)
+	if touchedDeliveryStrategy {
+		invalidateDesktopDeliveryStrategyCache()
+		p.notifyAllStreamTouch()
+		p.notifyEnrichedListChanged()
+	}
 }
 
 func (p *Proxy) handleArtifactProxy(w http.ResponseWriter, r *http.Request) {
@@ -1294,7 +1325,7 @@ func (p *Proxy) handleDeleteCascadeTrajectory(w http.ResponseWriter, r *http.Req
 			p.MarkDraftDeletedForCascade(reqData.CascadeID)
 			// Clean up local files only after upstream confirms deletion.
 			cockpit.ArchiveConversationTokens(reqData.CascadeID)
-			for _, agDir := range p.antigravityHomeCandidates() {
+			for _, agDir := range p.antigravityHomeCandidatesFresh() {
 				annPath := filepath.Join(agDir, "annotations", reqData.CascadeID+".pbtxt")
 				_ = os.Remove(annPath)
 
@@ -1480,6 +1511,7 @@ func (p *Proxy) handleUpdateConversationAnnotations(w http.ResponseWriter, r *ht
 			Pinned           *bool   `json:"pinned,omitempty"`
 			Archived         *bool   `json:"archived,omitempty"`
 			Starred          *bool   `json:"starred,omitempty"`
+			ProjectID        *string `json:"projectId,omitempty"`
 			PermissionPreset *string `json:"permissionPreset,omitempty"`
 		} `json:"annotations"`
 		MergeAnnotations *bool `json:"mergeAnnotations,omitempty"`
@@ -1557,10 +1589,57 @@ func (p *Proxy) handleUpdateConversationAnnotations(w http.ResponseWriter, r *ht
 			p.invalidateAllTrajectories()
 		}
 
+		if payload.Annotations.ProjectID != nil {
+			p.invalidateProjectsListCache()
+			p.invalidateAllTrajectories()
+		}
+
 		var pendingPermPreset *string
 		if payload.Annotations.PermissionPreset != nil {
 			v := strings.TrimSpace(*payload.Annotations.PermissionPreset)
 			pendingPermPreset = &v
+		}
+
+		var effectiveReadViewTime time.Time
+		isReadStateMutation := payload.Annotations.MarkedAsUnread != nil || strings.TrimSpace(payload.Annotations.LastUserViewTime) != ""
+		if strings.TrimSpace(payload.Annotations.LastUserViewTime) != "" &&
+			(payload.Annotations.MarkedAsUnread == nil || !*payload.Annotations.MarkedAsUnread) {
+			reqViewT, parseErr := parseTime(payload.Annotations.LastUserViewTime)
+			floorT := time.Now().UTC()
+			for _, cid := range activeIDs {
+				if cid == "" {
+					continue
+				}
+				if raw := p.LookupSummaryRaw(cid); len(raw) > 0 {
+					var probe struct {
+						LastModifiedTime string `json:"lastModifiedTime"`
+					}
+					if json.Unmarshal(raw, &probe) == nil && strings.TrimSpace(probe.LastModifiedTime) != "" {
+						if modT, merr := parseTime(probe.LastModifiedTime); merr == nil && !modT.IsZero() {
+							if minView := modT.UTC().Add(time.Second); minView.After(floorT) {
+								floorT = minView
+							}
+						}
+					}
+				}
+			}
+			if parseErr != nil || reqViewT.IsZero() || reqViewT.Before(floorT) {
+				effectiveReadViewTime = floorT
+				clampedISO := floorT.UTC().Format("2006-01-02T15:04:05.999Z")
+				payload.Annotations.LastUserViewTime = clampedISO
+				// Rewrite annotations.lastUserViewTime in-place on generic map to preserve all unknown fields.
+				var rawObj map[string]interface{}
+				if json.Unmarshal(bodyBytes, &rawObj) == nil && rawObj != nil {
+					if annObj, ok := rawObj["annotations"].(map[string]interface{}); ok && annObj != nil {
+						annObj["lastUserViewTime"] = clampedISO
+						if rewritten, merr := json.Marshal(rawObj); merr == nil {
+							bodyBytes = rewritten
+						}
+					}
+				}
+			} else {
+				effectiveReadViewTime = reqViewT.UTC()
+			}
 		}
 
 		// Backward compatibility: normalize legacy SetCascadeTrajectoryMetadata for upstream
@@ -1581,7 +1660,7 @@ func (p *Proxy) handleUpdateConversationAnnotations(w http.ResponseWriter, r *ht
 		fwdReq.URL.RawPath = ""
 		fwdReq.Body = io.NopCloser(bytes.NewReader(bodyBytes))
 		fwdReq.ContentLength = int64(len(bodyBytes))
-		if pendingPermPreset != nil {
+		if pendingPermPreset != nil || isReadStateMutation {
 			rw := newBufferedResponseWriter()
 			defer rw.release()
 			rp.ServeHTTP(rw, fwdReq)
@@ -1590,16 +1669,32 @@ func (p *Proxy) handleUpdateConversationAnnotations(w http.ResponseWriter, r *ht
 				return
 			}
 			if rw.statusCode >= 200 && rw.statusCode < 400 {
-				upPreset := upstreamPresetForCanonicalMode(*pendingPermPreset)
-				for _, cid := range activeIDs {
-					if cid != "" {
-						writeAnnotationPermissionPresetInDir(agHomeDir, cid, upPreset)
-						ObserveUpstreamCascadePermissionPreset(cid, upPreset)
-						stripCachedCascadePermissionConfig(cid)
-						ClearTrajectoryCache(cid)
+				if pendingPermPreset != nil {
+					upPreset := upstreamPresetForCanonicalMode(*pendingPermPreset)
+					for _, cid := range activeIDs {
+						if cid != "" {
+							writeAnnotationPermissionPresetInDir(agHomeDir, cid, upPreset)
+							ObserveUpstreamCascadePermissionPreset(cid, upPreset)
+							stripCachedCascadePermissionConfig(cid)
+							ClearTrajectoryCache(cid)
+						}
+					}
+				}
+				if isReadStateMutation {
+					port, _ := p.ActiveUpstream()
+					for _, cid := range activeIDs {
+						if cid == "" {
+							continue
+						}
+						p.summariesHub.PatchEntryReadState(port, cid, effectiveReadViewTime, payload.Annotations.MarkedAsUnread)
+						MarkCascadeMutated(cid, 4*time.Second)
+						invalidateAnnotationCache(cid)
 					}
 				}
 				p.invalidateAllTrajectories()
+				if isReadStateMutation {
+					p.notifyEnrichedListChanged()
+				}
 			}
 			for k, vals := range rw.header {
 				for _, v := range vals {

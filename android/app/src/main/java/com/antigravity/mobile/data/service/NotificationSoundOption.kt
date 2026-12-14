@@ -191,7 +191,21 @@ data class NotificationSoundOption(
                     title.contains("gagal") || title.contains("kesalahan") ||
                     title.contains("macet") || title.contains("terhenti") ||
                     title.contains("ข้อผิดพลาด") || title.contains("ล้มเหลว") ||
-                    title.contains("ผิดพลาด") || title.contains("ค้าง")
+                    title.contains("ผิดพลาด") || title.contains("ค้าง") ||
+                    title.contains("errore") || title.contains("fallito") ||
+                    title.contains("non riuscito") || title.contains("bloccato") ||
+                    title.contains("błąd") || title.contains("niepowodzenie") ||
+                    title.contains("nie udało się") || title.contains("zablokowane") ||
+                    title.contains("zawieszone") ||
+                    title.contains("خطأ") || title.contains("فشل") ||
+                    title.contains("تعذّر") || title.contains("متوقف") ||
+                    title.contains("عالق") ||
+                    title.contains("помилка") || title.contains("збій") ||
+                    title.contains("не вдалося") || title.contains("завис") ||
+                    title.contains("שגיאה") || title.contains("שגיאת") || title.contains("נכשל") ||
+                    title.contains("תקוע") ||
+                    title.contains("ralat") || title.contains("tersekat") ||
+                    title.contains("terhenti")
                 ) {
                     return AlertSoundCategory.ERROR
                 }
@@ -217,7 +231,22 @@ data class NotificationSoundOption(
                     title.contains("konfirmasi") || title.contains("risiko tinggi") ||
                     title.contains("lanjutkan") ||
                     title.contains("อนุมัติ") || title.contains("ยืนยัน") ||
-                    title.contains("ความเสี่ยงสูง") || title.contains("ดำเนินการต่อ")
+                    title.contains("ความเสี่ยงสูง") || title.contains("ดำเนินการต่อ") ||
+                    title.contains("approvazione") || title.contains("approva") ||
+                    title.contains("conferma") || title.contains("rischio elevato") ||
+                    title.contains("continua") ||
+                    title.contains("zatwierdzenie") || title.contains("zatwierdź") ||
+                    title.contains("potwierdzenie") || title.contains("potwierdź") ||
+                    title.contains("wysokie ryzyko") || title.contains("kontynuuj") ||
+                    title.contains("موافقة") || title.contains("تأكيد") ||
+                    title.contains("مخاطر عالية") || title.contains("متابعة") ||
+                    title.contains("схвален") || title.contains("підтверд") ||
+                    title.contains("високий ризик") || title.contains("продовжити") ||
+                    title.contains("אישור") || title.contains("אימות") ||
+                    title.contains("סיכון גבוה") || title.contains("המשך") ||
+                    title.contains("kelulusan") || title.contains("luluskan") ||
+                    title.contains("pengesahan") || title.contains("sahkan") ||
+                    title.contains("teruskan")
                 ) {
                     return AlertSoundCategory.ACTION
                 }

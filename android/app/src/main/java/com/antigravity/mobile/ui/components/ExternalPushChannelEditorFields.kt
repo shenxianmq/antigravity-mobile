@@ -30,6 +30,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -386,33 +387,40 @@ internal fun EditorTextFieldRow(
                 modifier = Modifier.weight(1f),
                 contentAlignment = Alignment.CenterEnd
             ) {
-                if (value.isEmpty() && placeholder.isNotEmpty()) {
-                    Text(
-                        text = placeholder,
-                        color = colors.textMuted,
-                        fontSize = if (monospace) 13.sp else 14.sp,
-                        fontFamily = if (monospace) FontFamily.Monospace else FontFamily.Default,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        textAlign = TextAlign.End,
+                val outerDir = androidx.compose.ui.platform.LocalLayoutDirection.current
+                val isOuterRtl = outerDir == androidx.compose.ui.unit.LayoutDirection.Rtl
+                val forceLtr = monospace || keyboardType == KeyboardType.Uri
+                val fieldDirection = if (forceLtr) androidx.compose.ui.unit.LayoutDirection.Ltr else outerDir
+                val outerEdgeAlign = if (isOuterRtl && forceLtr) TextAlign.Start else TextAlign.End
+                CompositionLocalProvider(androidx.compose.ui.platform.LocalLayoutDirection provides fieldDirection) {
+                    if (value.isEmpty() && placeholder.isNotEmpty()) {
+                        Text(
+                            text = placeholder,
+                            color = colors.textMuted,
+                            fontSize = if (monospace) 13.sp else 14.sp,
+                            fontFamily = if (monospace) FontFamily.Monospace else FontFamily.Default,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            textAlign = outerEdgeAlign,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                    BasicTextField(
+                        value = value,
+                        onValueChange = onValueChange,
+                        enabled = enabled,
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
+                        cursorBrush = SolidColor(colors.accentIndigo),
+                        textStyle = TextStyle(
+                            color = if (enabled) colors.textPrimary else colors.textSecondary,
+                            fontSize = if (monospace) 13.sp else 14.sp,
+                            fontFamily = if (monospace) FontFamily.Monospace else FontFamily.Default,
+                            textAlign = outerEdgeAlign
+                        ),
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
-                BasicTextField(
-                    value = value,
-                    onValueChange = onValueChange,
-                    enabled = enabled,
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
-                    cursorBrush = SolidColor(colors.accentIndigo),
-                    textStyle = TextStyle(
-                        color = if (enabled) colors.textPrimary else colors.textSecondary,
-                        fontSize = if (monospace) 13.sp else 14.sp,
-                        fontFamily = if (monospace) FontFamily.Monospace else FontFamily.Default,
-                        textAlign = TextAlign.End
-                    ),
-                    modifier = Modifier.fillMaxWidth()
-                )
             }
         }
         belowField?.invoke()
@@ -477,22 +485,26 @@ internal fun EditorSecretFieldRow(
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
-                BasicTextField(
-                    value = value,
-                    onValueChange = onValueChange,
-                    enabled = enabled,
-                    singleLine = true,
-                    visualTransformation = if (showPlaintext) VisualTransformation.None else PasswordVisualTransformation(),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                    cursorBrush = SolidColor(colors.accentIndigo),
-                    textStyle = TextStyle(
-                        color = if (enabled) colors.textPrimary else colors.textSecondary,
-                        fontSize = 13.sp,
-                        fontFamily = FontFamily.Monospace,
-                        textAlign = TextAlign.End
-                    ),
-                    modifier = Modifier.fillMaxWidth()
-                )
+                val isOuterRtlSecret = androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl
+                val secretAlign = if (isOuterRtlSecret) TextAlign.Start else TextAlign.End
+                CompositionLocalProvider(androidx.compose.ui.platform.LocalLayoutDirection provides androidx.compose.ui.unit.LayoutDirection.Ltr) {
+                    BasicTextField(
+                        value = value,
+                        onValueChange = onValueChange,
+                        enabled = enabled,
+                        singleLine = true,
+                        visualTransformation = if (showPlaintext) VisualTransformation.None else PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                        cursorBrush = SolidColor(colors.accentIndigo),
+                        textStyle = TextStyle(
+                            color = if (enabled) colors.textPrimary else colors.textSecondary,
+                            fontSize = 13.sp,
+                            fontFamily = FontFamily.Monospace,
+                            textAlign = secretAlign
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
             }
             if (value.isNotEmpty()) {
                 Icon(
@@ -623,7 +635,12 @@ internal fun EditorLanguagePickerRow(
                 text = "通知语言".loc,
                 color = colors.textPrimary,
                 fontSize = 14.sp,
-                fontWeight = FontWeight.Medium
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .weight(1f, fill = false)
+                    .padding(end = 8.dp)
             )
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -633,7 +650,9 @@ internal fun EditorLanguagePickerRow(
                     text = currentDisplay,
                     color = colors.textSecondary,
                     fontSize = 14.sp,
-                    maxLines = 1
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
                 )
                 Icon(
                     imageVector = Icons.Default.UnfoldMore,
@@ -701,7 +720,12 @@ internal fun EditorClickModePickerRow(
                 text = "点击跳转".loc,
                 color = colors.textPrimary,
                 fontSize = 14.sp,
-                fontWeight = FontWeight.Medium
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .weight(1f, fill = false)
+                    .padding(end = 8.dp)
             )
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -712,6 +736,7 @@ internal fun EditorClickModePickerRow(
                     color = colors.textSecondary,
                     fontSize = 14.sp,
                     maxLines = 1,
+                    softWrap = false,
                     overflow = TextOverflow.Ellipsis
                 )
                 Icon(

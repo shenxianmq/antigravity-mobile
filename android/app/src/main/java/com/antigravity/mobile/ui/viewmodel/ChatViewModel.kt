@@ -108,6 +108,8 @@ data class ChatUiState(
     val globalBackgroundTasks: List<GlobalBackgroundTaskItem> = emptyList(),
     /** 本会话派发的子代理（来自 stream，不入缓存）。 */
     val subagents: List<SubagentItem> = emptyList(),
+    /** 网关汇总的活跃子代理标记（包含嵌套后代/工作流子代理）。 */
+    val hasRunningSubagents: Boolean = false,
     /** 本会话关联的 Swarm 蜂群状态（来自 stream）。 */
     val swarmBrief: SwarmBrief? = null,
     /** 非空说明当前会话本身就是子代理，界面只读。 */
@@ -117,6 +119,7 @@ data class ChatUiState(
     val queuedMessages: List<QueuedMessageItem> = emptyList(),
     val queueDeliveryMode: String = "merge",
     val managedQueueEnabled: Boolean = false,
+    val deliveryStrategy: String = "queue",
     val isLoading: Boolean = false,
     val isNewConversation: Boolean = false,
     val isRunning: Boolean = false,
@@ -196,6 +199,7 @@ data class ChatUiState(
     val branchOrigin: SideQuestionOrigin? = null,
     val sideQuestions: List<SideQuestionCardItem> = emptyList(),
     val isStartingBtw: Boolean = false,
+    val isPromotingSideQuestion: Boolean = false,
     val isScheduledTask: Boolean = false,
     val loadingProgressPercent: Int = 0,
     val loadingStageLabel: String = "",
@@ -537,11 +541,29 @@ class ChatViewModel(
             !it.id.startsWith("opt_") && !it.id.startsWith("optimistic-")
         }?.id
 
-    fun markLocallyViewedNow(cascadeId: String) {
+    private var lastUpstreamReadCascadeId: String? = null
+    private var lastUpstreamReadModTime: String? = null
+    private var lastUpstreamReadAtMs: Long = 0L
+
+    fun markLocallyViewedNow(cascadeId: String, forceUpstream: Boolean = false) {
         if (cascadeId.isBlank() || cascadeId.startsWith("local_draft_") || cascadeId.startsWith("draft_")) return
-        val modTime = currentLastModifiedTime?.let { ConversationItem.parseIsoDate(it) } ?: 0L
-        val viewTime = maxOf(System.currentTimeMillis(), modTime + 1000L)
+        val modStr = currentLastModifiedTime
+        val modTime = modStr?.let { ConversationItem.parseIsoDate(it) } ?: 0L
+        val nowMs = System.currentTimeMillis()
+        val viewTime = maxOf(nowMs, modTime + 1000L)
         prefs?.setLastViewTime(cascadeId, viewTime)
+        val sameRecent = !forceUpstream &&
+            lastUpstreamReadCascadeId == cascadeId &&
+            lastUpstreamReadModTime == modStr &&
+            (nowMs - lastUpstreamReadAtMs) < 2000L
+        if (!sameRecent) {
+            lastUpstreamReadCascadeId = cascadeId
+            lastUpstreamReadModTime = modStr
+            lastUpstreamReadAtMs = nowMs
+            viewModelScope.launch {
+                apiClient.markConversationAsRead(cascadeId, viewTime)
+            }
+        }
     }
 
     val latestAgentMessageId: String?
@@ -575,12 +597,15 @@ class ChatViewModel(
     val isRefreshing: StateFlow<Boolean> = _isRefreshing.asStateFlow()
 
     var onConversationUpdated: ((ConversationItem) -> Unit)? = null
+    var onConversationDeleted: ((String) -> Unit)? = null
 
     internal var wsJob: Job? = null
     internal var fetchJob: Job? = null
     internal var runningFallbackPollJob: Job? = null
     internal var backgroundDisconnectJob: Job? = null
     internal var isAppInBackground: Boolean = false
+    internal var isStreamDetached: Boolean = false
+    internal var sessionGeneration: Long = 0L
     internal var mentionSearchJob: Job? = null
     internal var undoPreviewJob: Job? = null
     internal var pendingOptimisticMessageId: String? = null
@@ -937,6 +962,7 @@ class ChatViewModel(
             )
         }
         draftSyncManager?.setActiveComposer(null)
+        detachActiveStreamForRouteExit(effectiveCid)
     }
 
     fun saveDraft(flushRemote: Boolean = false) {
@@ -1084,8 +1110,13 @@ class ChatViewModel(
             activeOpenCascadeId = null
         }
         onConversationUpdated = null
+        onConversationDeleted = null
         runningFallbackPollJob?.cancel()
         runningFallbackPollJob = null
+        backgroundDisconnectJob?.cancel()
+        backgroundDisconnectJob = null
+        isAppInBackground = false
+        isStreamDetached = true
         wsJob?.cancel()
         wsJob = null
         fetchJob?.cancel()

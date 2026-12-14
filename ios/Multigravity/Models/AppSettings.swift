@@ -3,6 +3,21 @@ import Observation
 import SwiftUI
 import UIKit
 
+public enum TaskAssistMode: String, CaseIterable, Identifiable, Equatable, Sendable {
+    /// 方案 A：运行态收纳至顶栏右侧「概览」动态紧凑徽标，正文零遮挡，点击展开概览浮层
+    case topBar = "top_bar"
+    /// 经典概览浮层：正文右上角悬浮运行状态胶囊，点击展开概览浮层
+    case floatingPill = "floating_pill"
+    /// 经典底部任务栏：输入框上方完整展示运行中任务与子代理卡片
+    case bottomBar = "bottom_bar"
+
+    public var id: String { rawValue }
+
+    public var usesOverviewHub: Bool {
+        self != .bottomBar
+    }
+}
+
 public enum GatewayRouteKind: Equatable, Sendable {
     case lan
     case tailscale
@@ -128,6 +143,8 @@ public final class AppSettings {
     public static let pinnedRelayNodeIdDefaultsKey = "antigravity.pinned_relay_node_id_v1"
     private let enableLiveActivityKey = "antigravity.enable_live_activity"
     private let liveActivitySummaryVisibilityKey = QuotaWidgetConstants.liveActivitySummaryVisibilityKey
+    private let liveActivityShowStopButtonKey = QuotaWidgetConstants.liveActivityShowStopButtonKey
+    private let liveActivityShowApprovalButtonsKey = QuotaWidgetConstants.liveActivityShowApprovalButtonsKey
     private let enablePushNotificationsKey = "antigravity.enable_push_notifications"
     private let notificationCompleteSoundKey = "antigravity.notification_complete_sound"
     private let notificationActionSoundKey = "antigravity.notification_action_sound"
@@ -288,10 +305,12 @@ public final class AppSettings {
     private let showHomeStatusFilterBarKey = "antigravity.show_home_status_filter_bar"
     private let showConversationBranchBadgeKey = "antigravity.show_conversation_branch_badge"
     private let showActiveHostAsHomeTitleKey = "antigravity.show_active_host_as_home_title"
+    private let taskAssistModeKey = "antigravity.task_assist_mode"
     private let useFloatingOverviewHubKey = "antigravity.use_floating_overview_hub"
     private let useGlassAttachmentPopoverKey = "antigravity.use_glass_attachment_popover"
     private let useFloatingComposerKey = "antigravity.use_floating_composer"
     private let managedQueueMergeEnabledKey = "antigravity.managed_queue_merge_enabled"
+    private let messageDeliveryStrategyKey = "antigravity.message_delivery_strategy"
     private let cacheRetentionDaysKey = "antigravity.cache_retention_days"
     private let mediaCacheMaxMBKey = "antigravity.media_cache_max_mb"
 
@@ -370,10 +389,26 @@ public final class AppSettings {
         }
     }
 
-    /// 对话页任务与工具面板形态：true = 右上角「概览」浮层 Hub（默认开启），false = 经典底部任务辅助栏
+    /// 对话页任务辅助形态：顶栏徽标 / 悬浮胶囊 / 底部任务栏（新装与原概览浮层用户默认升级为顶栏徽标）
+    public var taskAssistMode: TaskAssistMode {
+        didSet {
+            UserDefaults.standard.set(taskAssistMode.rawValue, forKey: taskAssistModeKey)
+            let expectedHub = taskAssistMode.usesOverviewHub
+            if useFloatingOverviewHub != expectedHub {
+                useFloatingOverviewHub = expectedHub
+            }
+        }
+    }
+
+    /// 对话页是否启用右上角「概览」浮层体系（兼容派生属性，与 taskAssistMode 双向同步）
     public var useFloatingOverviewHub: Bool {
         didSet {
             UserDefaults.standard.set(useFloatingOverviewHub, forKey: useFloatingOverviewHubKey)
+            if useFloatingOverviewHub && taskAssistMode == .bottomBar {
+                taskAssistMode = .topBar
+            } else if !useFloatingOverviewHub && taskAssistMode != .bottomBar {
+                taskAssistMode = .bottomBar
+            }
         }
     }
 
@@ -395,6 +430,18 @@ public final class AppSettings {
     public var managedQueueMergeEnabled: Bool {
         didSet {
             UserDefaults.standard.set(managedQueueMergeEnabled, forKey: managedQueueMergeEnabledKey)
+        }
+    }
+
+    /// 运行中发送消息策略（与 Antigravity 桌面端 queuedMessageDeliveryStrategy 双向同步："immediate" | "queue"）
+    public var messageDeliveryStrategy: String {
+        didSet {
+            let norm = (messageDeliveryStrategy == "immediate") ? "immediate" : "queue"
+            if norm != messageDeliveryStrategy {
+                messageDeliveryStrategy = norm
+                return
+            }
+            UserDefaults.standard.set(norm, forKey: messageDeliveryStrategyKey)
         }
     }
 
@@ -714,6 +761,22 @@ public final class AppSettings {
         }
     }
 
+    /// 灵动岛与锁屏实时活动是否显示停止按钮（默认开启），仅本机生效并双写至 App Group。
+    public var liveActivityShowStopButton: Bool {
+        didSet {
+            UserDefaults.standard.set(liveActivityShowStopButton, forKey: liveActivityShowStopButtonKey)
+            QuotaWidgetStore.shared.saveLiveActivityShowStopButton(liveActivityShowStopButton)
+        }
+    }
+
+    /// 灵动岛与锁屏实时活动是否显示审批按钮（默认开启），仅本机生效并双写至 App Group。
+    public var liveActivityShowApprovalButtons: Bool {
+        didSet {
+            UserDefaults.standard.set(liveActivityShowApprovalButtons, forKey: liveActivityShowApprovalButtonsKey)
+            QuotaWidgetStore.shared.saveLiveActivityShowApprovalButtons(liveActivityShowApprovalButtons)
+        }
+    }
+
     public var enablePushNotifications: Bool {
         didSet {
             UserDefaults.standard.set(enablePushNotifications, forKey: enablePushNotificationsKey)
@@ -849,10 +912,28 @@ public final class AppSettings {
         if low == "th" || low.hasPrefix("th-") {
             return "th"
         }
+        if low == "it" || low.hasPrefix("it-") {
+            return "it"
+        }
+        if low == "pl" || low.hasPrefix("pl-") {
+            return "pl"
+        }
+        if low == "ar" || low.hasPrefix("ar-") {
+            return "ar"
+        }
+        if low == "uk" || low.hasPrefix("uk-") {
+            return "uk"
+        }
+        if low == "he" || low.hasPrefix("he-") || low == "iw" || low.hasPrefix("iw-") {
+            return "he"
+        }
+        if low == "ms" || low.hasPrefix("ms-") {
+            return "ms"
+        }
         return "system"
     }
 
-    /// 跨端漫游应用语言偏好："system" | "zh-CN" | "zh-Hant" | "en" | "ja" | "tr" | "vi" | "ko" | "pt-BR" | "ru" | "es" | "de" | "fr" | "id" | "th"（与 Gateway / Web / Android 对齐）
+    /// 跨端漫游应用语言偏好："system" | "zh-CN" | "zh-Hant" | "en" | "ja" | "tr" | "vi" | "ko" | "pt-BR" | "ru" | "es" | "de" | "fr" | "id" | "th" | "it" | "pl" | "ar" | "uk" | "he" | "ms"（与 Gateway / Web / Android 对齐）
     public var appLanguage: String {
         didSet {
             let normalized = Self.normalizeAppLanguage(appLanguage)
@@ -863,6 +944,25 @@ public final class AppSettings {
             UserDefaults.standard.set(normalized, forKey: appLanguageKey)
             pushRoamingUIPrefPatch(.init(appLanguage: normalized))
         }
+    }
+
+    /// Whether the active app UI language is RTL (Arabic `ar` or Hebrew `he`; all 18 LTR languages return `false`).
+    public var isRTLLanguage: Bool {
+        if appLanguage == "ar" || appLanguage == "he" { return true }
+        if appLanguage == "system" { return AppUILanguage.current.isRTL }
+        return false
+    }
+
+    /// Locale enforcing Western ASCII digits (`0-9`) when an RTL locale (`ar` / `he`) is active
+    /// while preserving that locale's translations; returns `nil` for all 18 LTR languages.
+    public var rtlWesternDigitsLocale: Locale? {
+        if appLanguage == "ar" || (appLanguage == "system" && AppUILanguage.current == .ar) {
+            return Locale(identifier: "ar-u-nu-latn")
+        }
+        if appLanguage == "he" || (appLanguage == "system" && AppUILanguage.current == .he) {
+            return Locale(identifier: "he-u-nu-latn")
+        }
+        return nil
     }
 
     /// 外观主题模式："system"（跟随系统）、"light"（浅色）、"dark"（深色）
@@ -984,7 +1084,17 @@ public final class AppSettings {
     @MainActor
     public func syncUIPreferencesFromGateway(baseURL: URL) async {
         guard !isDemoMode, isPaired else { return }
-        guard let remote = try? await APIClient.shared.fetchUIPreferences(baseURL: baseURL) else { return }
+        async let remoteTask = try? APIClient.shared.fetchUIPreferences(baseURL: baseURL)
+        async let queueStateTask = try? APIClient.shared.fetchQueueModeState(baseURL: baseURL)
+        if let queueState = await queueStateTask {
+            if messageDeliveryStrategy != queueState.deliveryStrategy {
+                messageDeliveryStrategy = queueState.deliveryStrategy
+            }
+            if managedQueueMergeEnabled != queueState.enabled {
+                managedQueueMergeEnabled = queueState.enabled
+            }
+        }
+        guard let remote = await remoteTask else { return }
         if remote.updatedAtMs == 0 {
             let masked = UserDefaults.standard.bool(forKey: "cockpit_email_masked")
             let seed = APIClient.RoamingUIPreferencesPatch(
@@ -1808,6 +1918,40 @@ public final class AppSettings {
         if self.isPaired != nextPaired { self.isPaired = nextPaired }
     }
 
+    /// Releases transient in-memory rendering, image, syntax, KaTeX, and retained chat session caches
+    /// when unpairing, clearing caches, or switching gateways so RSS drops promptly.
+    public static func purgeTransientRenderingCaches(includeSessions: Bool = true) {
+        MarkdownBlockCache.shared.clearAll()
+        MarkdownContentView.InlineMarkdownCache.shared.clearAll()
+        MarkdownContentView.RichTextPreparedCache.shared.clearAll()
+        CodeSyntaxHighlighter.clearCache()
+        MarkdownImageCache.shared.clearAll()
+        VideoThumbnailCache.shared.clearAll()
+        DraftVideoThumbnailCache.shared.clearAll()
+        AgentEmbedCache.shared.removeAll()
+        if includeSessions {
+            CacheManager.shared.handleMemoryWarning()
+            WeChatArchiveCacheManager.shared.handleMemoryWarning()
+        }
+        let mainCleanup: @MainActor () -> Void = {
+            if includeSessions {
+                ChatSessionStore.shared.clearAll()
+            }
+            KaTeXRenderEngine.shared.clearMemoryCaches()
+        }
+        if Thread.isMainThread {
+            MainActor.assumeIsolated {
+                mainCleanup()
+            }
+        } else {
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    mainCleanup()
+                }
+            }
+        }
+    }
+
     public func unpair() {
         clearActiveEndpointDefaults()
         if Thread.isMainThread {
@@ -1818,6 +1962,7 @@ public final class AppSettings {
             KeychainHelper.shared.clearAll()
             KeychainHelper.shared.clearLegacy()
         }
+        Self.purgeTransientRenderingCaches(includeSessions: true)
         QuotaWidgetStore.shared.clearAll()
         QuotaWidgetStore.shared.reloadWidgetTimelines()
     }
@@ -1829,6 +1974,7 @@ public final class AppSettings {
     public func unpairActiveProfile() -> Bool {
         if isDemoMode {
             clearActiveEndpointDefaults()
+            Self.purgeTransientRenderingCaches(includeSessions: true)
             QuotaWidgetStore.shared.clearAll()
             QuotaWidgetStore.shared.reloadWidgetTimelines()
             return false
@@ -1844,6 +1990,7 @@ public final class AppSettings {
             return true
         }
         clearActiveEndpointDefaults()
+        Self.purgeTransientRenderingCaches(includeSessions: true)
         QuotaWidgetStore.shared.clearAll()
         QuotaWidgetStore.shared.reloadWidgetTimelines()
         return false
@@ -2031,6 +2178,16 @@ public final class AppSettings {
         self.liveActivitySummaryVisibility = savedSummaryVisibility
         UserDefaults.standard.set(savedSummaryVisibility.rawValue, forKey: QuotaWidgetConstants.liveActivitySummaryVisibilityKey)
         QuotaWidgetStore.shared.saveLiveActivitySummaryVisibility(savedSummaryVisibility)
+        let savedShowStopButton = (UserDefaults.standard.object(forKey: QuotaWidgetConstants.liveActivityShowStopButtonKey) as? Bool)
+            ?? QuotaWidgetStore.shared.loadLiveActivityShowStopButton()
+        self.liveActivityShowStopButton = savedShowStopButton
+        UserDefaults.standard.set(savedShowStopButton, forKey: QuotaWidgetConstants.liveActivityShowStopButtonKey)
+        QuotaWidgetStore.shared.saveLiveActivityShowStopButton(savedShowStopButton)
+        let savedShowApprovalButtons = (UserDefaults.standard.object(forKey: QuotaWidgetConstants.liveActivityShowApprovalButtonsKey) as? Bool)
+            ?? QuotaWidgetStore.shared.loadLiveActivityShowApprovalButtons()
+        self.liveActivityShowApprovalButtons = savedShowApprovalButtons
+        UserDefaults.standard.set(savedShowApprovalButtons, forKey: QuotaWidgetConstants.liveActivityShowApprovalButtonsKey)
+        QuotaWidgetStore.shared.saveLiveActivityShowApprovalButtons(savedShowApprovalButtons)
         let savedPush = UserDefaults.standard.object(forKey: enablePushNotificationsKey) as? Bool ?? true
         self.enablePushNotifications = savedPush
         let savedCompleteSound = UserDefaults.standard.string(forKey: notificationCompleteSoundKey).flatMap { $0.isEmpty ? nil : $0 } ?? "glass"
@@ -2173,13 +2330,24 @@ public final class AppSettings {
             defaults.set(true, forKey: taskAssistCollapseMigratedKey)
         }
         defaults.set(resolvedOverviewHub, forKey: useFloatingOverviewHubKey)
-        self.useFloatingOverviewHub = resolvedOverviewHub
+        let resolvedTaskAssistMode: TaskAssistMode
+        if let rawMode = defaults.string(forKey: taskAssistModeKey),
+           let parsedMode = TaskAssistMode(rawValue: rawMode) {
+            resolvedTaskAssistMode = parsedMode
+        } else {
+            resolvedTaskAssistMode = resolvedOverviewHub ? .topBar : .bottomBar
+            defaults.set(resolvedTaskAssistMode.rawValue, forKey: taskAssistModeKey)
+        }
+        self.taskAssistMode = resolvedTaskAssistMode
+        self.useFloatingOverviewHub = resolvedTaskAssistMode.usesOverviewHub
+        defaults.set(resolvedTaskAssistMode.usesOverviewHub, forKey: useFloatingOverviewHubKey)
         self.showRunningTasksExpanded = true
         self.useGlassAttachmentPopover = defaults.object(forKey: useGlassAttachmentPopoverKey) == nil
             ? true
             : defaults.bool(forKey: useGlassAttachmentPopoverKey)
         self.useFloatingComposer = defaults.bool(forKey: useFloatingComposerKey)
         self.managedQueueMergeEnabled = defaults.bool(forKey: managedQueueMergeEnabledKey)
+        self.messageDeliveryStrategy = (defaults.string(forKey: messageDeliveryStrategyKey) == "immediate") ? "immediate" : "queue"
         let savedRetention = defaults.integer(forKey: cacheRetentionDaysKey)
         self.cacheRetentionDays = (savedRetention >= 1 && savedRetention <= 30) ? savedRetention : 2
         let savedMediaCap = defaults.integer(forKey: mediaCacheMaxMBKey)

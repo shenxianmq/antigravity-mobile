@@ -175,6 +175,12 @@ fun InteractionCard(
         L10n.AppLang.FR -> "Envoyer"
         L10n.AppLang.ID -> "Kirim"
         L10n.AppLang.TH -> "ส่ง"
+        L10n.AppLang.IT -> "Invia"
+        L10n.AppLang.PL -> "Wyślij"
+        L10n.AppLang.AR -> "إرسال"
+        L10n.AppLang.UK -> "Надіслати"
+        L10n.AppLang.HE -> "שליחה"
+        L10n.AppLang.MS -> "Hantar"
         L10n.AppLang.EN -> "Submit"
     }
     val submitButtonLabel = if (isSingleMultiSelect && singleMultiSelectionCount > 0) {
@@ -576,6 +582,9 @@ fun InteractionCard(
                     }
                     val cwdText = preview?.cwd
                     if (!displayTarget.isNullOrBlank() || !cwdText.isNullOrBlank()) {
+                        androidx.compose.runtime.CompositionLocalProvider(
+                            androidx.compose.ui.platform.LocalLayoutDirection provides androidx.compose.ui.unit.LayoutDirection.Ltr
+                        ) {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -641,6 +650,7 @@ fun InteractionCard(
                                 }
                             }
                         }
+                        }
                     }
                 }
 
@@ -695,23 +705,31 @@ fun InteractionCard(
                                     )
                                 }
                             }
-                            if (added > 0) {
-                                Text(
-                                    text = "+$added",
-                                    color = colors.accentGreen,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontFamily = FontFamily.Monospace
-                                )
-                            }
-                            if (removed > 0) {
-                                Text(
-                                    text = "-$removed",
-                                    color = colors.accentRed,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontFamily = FontFamily.Monospace
-                                )
+                            if (added > 0 || removed > 0) {
+                                androidx.compose.runtime.CompositionLocalProvider(
+                                    androidx.compose.ui.platform.LocalLayoutDirection provides androidx.compose.ui.unit.LayoutDirection.Ltr
+                                ) {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                        if (added > 0) {
+                                            Text(
+                                                text = "+$added",
+                                                color = colors.accentGreen,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                fontFamily = FontFamily.Monospace
+                                            )
+                                        }
+                                        if (removed > 0) {
+                                            Text(
+                                                text = "-$removed",
+                                                color = colors.accentRed,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                fontFamily = FontFamily.Monospace
+                                            )
+                                        }
+                                    }
+                                }
                             }
                             Spacer(modifier = Modifier.weight(1f))
                             Icon(
@@ -729,6 +747,9 @@ fun InteractionCard(
                         ) {
                             val diffVertScroll = rememberScrollState()
                             val diffHorizScroll = rememberScrollState()
+                            androidx.compose.runtime.CompositionLocalProvider(
+                                androidx.compose.ui.platform.LocalLayoutDirection provides androidx.compose.ui.unit.LayoutDirection.Ltr
+                            ) {
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -777,6 +798,7 @@ fun InteractionCard(
                                         )
                                     }
                                 }
+                            }
                             }
                         }
                     }

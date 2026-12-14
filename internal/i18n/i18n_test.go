@@ -122,15 +122,15 @@ func TestEnglishFirstFallbackPolicy(t *testing.T) {
 		t.Fatalf("expected en for Init(nl-NL), got %s", GetLang())
 	}
 
-	t.Setenv("MGY_LANG", "it-IT")
+	t.Setenv("MGY_LANG", "sv-SE")
 	Init("")
 	if !IsEn() {
-		t.Fatalf("expected en for MGY_LANG=it-IT, got %s", GetLang())
+		t.Fatalf("expected en for MGY_LANG=sv-SE, got %s", GetLang())
 	}
 
 	// 2. ResolveLang maps any explicit unsupported locale to en even when gateway activeLang is zh.
 	SetLang(LangZh)
-	for _, raw := range []string{"it-IT", "it", "nl-NL", "en-GB"} {
+	for _, raw := range []string{"sv-SE", "sv", "nl-NL", "en-GB"} {
 		if got := ResolveLang(raw); got != LangEn {
 			t.Fatalf("ResolveLang(%q) under zh host = %q, want en", raw, got)
 		}
@@ -182,8 +182,8 @@ func TestGetNativeLocale_PreservesNonZhJaEnWhileUIFallsBackToEn(t *testing.T) {
 
 	t.Setenv("MGY_LANG", "it_IT.UTF-8")
 	Init("")
-	if gotUI, gotNative := GetLang(), GetNativeLocale(); gotUI != LangEn || gotNative != "it-IT" {
-		t.Fatalf("MGY_LANG=it_IT.UTF-8: ui=%q native=%q, want en / it-IT", gotUI, gotNative)
+	if gotUI, gotNative := GetLang(), GetNativeLocale(); gotUI != LangIt || gotNative != "it-IT" {
+		t.Fatalf("MGY_LANG=it_IT.UTF-8: ui=%q native=%q, want it / it-IT", gotUI, gotNative)
 	}
 
 	t.Setenv("MGY_LANG", "")
@@ -213,8 +213,44 @@ func TestGetNativeLocale_PreservesNonZhJaEnWhileUIFallsBackToEn(t *testing.T) {
 
 	t.Setenv("LANG", "pl_PL.UTF-8")
 	Init("")
-	if gotUI, gotNative := GetLang(), GetNativeLocale(); gotUI != LangEn || gotNative != "pl-PL" {
-		t.Fatalf("LANG=pl_PL.UTF-8: ui=%q native=%q, want en / pl-PL", gotUI, gotNative)
+	if gotUI, gotNative := GetLang(), GetNativeLocale(); gotUI != LangPl || gotNative != "pl-PL" {
+		t.Fatalf("LANG=pl_PL.UTF-8: ui=%q native=%q, want pl / pl-PL", gotUI, gotNative)
+	}
+
+	t.Setenv("LANG", "ar_SA.UTF-8")
+	Init("")
+	if gotUI, gotNative := GetLang(), GetNativeLocale(); gotUI != LangAr || gotNative != "ar-SA" {
+		t.Fatalf("LANG=ar_SA.UTF-8: ui=%q native=%q, want ar / ar-SA", gotUI, gotNative)
+	}
+
+	t.Setenv("LANG", "uk_UA.UTF-8")
+	Init("")
+	if gotUI, gotNative := GetLang(), GetNativeLocale(); gotUI != LangUk || gotNative != "uk-UA" {
+		t.Fatalf("LANG=uk_UA.UTF-8: ui=%q native=%q, want uk / uk-UA", gotUI, gotNative)
+	}
+
+	t.Setenv("LANG", "he_IL.UTF-8")
+	Init("")
+	if gotUI, gotNative := GetLang(), GetNativeLocale(); gotUI != LangHe || gotNative != "he-IL" {
+		t.Fatalf("LANG=he_IL.UTF-8: ui=%q native=%q, want he / he-IL", gotUI, gotNative)
+	}
+
+	t.Setenv("LANG", "iw_IL.UTF-8")
+	Init("")
+	if gotUI, gotNative := GetLang(), GetNativeLocale(); gotUI != LangHe || gotNative != "he-IL" {
+		t.Fatalf("LANG=iw_IL.UTF-8: ui=%q native=%q, want he / he-IL", gotUI, gotNative)
+	}
+
+	t.Setenv("LANG", "ms_MY.UTF-8")
+	Init("")
+	if gotUI, gotNative := GetLang(), GetNativeLocale(); gotUI != LangMs || gotNative != "ms-MY" {
+		t.Fatalf("LANG=ms_MY.UTF-8: ui=%q native=%q, want ms / ms-MY", gotUI, gotNative)
+	}
+
+	t.Setenv("LANG", "sv_SE.UTF-8")
+	Init("")
+	if gotUI, gotNative := GetLang(), GetNativeLocale(); gotUI != LangEn || gotNative != "sv-SE" {
+		t.Fatalf("LANG=sv_SE.UTF-8: ui=%q native=%q, want en / sv-SE", gotUI, gotNative)
 	}
 
 	for _, tc := range []struct {
@@ -224,6 +260,10 @@ func TestGetNativeLocale_PreservesNonZhJaEnWhileUIFallsBackToEn(t *testing.T) {
 		{"fr_fr.UTF-8", "fr-FR"},
 		{"in_ID.UTF-8", "id-ID"},
 		{"in", "id"},
+		{"iw_IL.UTF-8", "he-IL"},
+		{"iw", "he"},
+		{"uk_UA.UTF-8", "uk-UA"},
+		{"ms_MY.UTF-8", "ms-MY"},
 		{"zh_hans_cn", "zh-Hans-CN"},
 		{"zh_HANT_tw.UTF-8", "zh-Hant-TW"},
 		{"C.UTF-8", ""},
@@ -318,7 +358,21 @@ func TestTraditionalChineseWireContract(t *testing.T) {
 		{0x0C0C, LangFr},     // fr-CA -> fr
 		{0x0421, LangId},     // id-ID
 		{0x041E, LangTh},     // th-TH
-		{0x0410, LangEn},     // it-IT (unsupported -> en)
+		{0x0410, LangIt},     // it-IT
+		{0x0810, LangIt},     // it-CH -> it
+		{0x0415, LangPl},     // pl-PL
+		{0x0401, LangAr},     // ar-SA
+		{0x0C01, LangAr},     // ar-EG
+		{0x3801, LangAr},     // ar-AE
+		{0x0001, LangAr},     // ar neutral
+		{0x0422, LangUk},     // uk-UA
+		{0x0022, LangUk},     // uk neutral
+		{0x040D, LangHe},     // he-IL
+		{0x000D, LangHe},     // he neutral
+		{0x043E, LangMs},     // ms-MY
+		{0x083E, LangMs},     // ms-BN
+		{0x003E, LangMs},     // ms neutral
+		{0x0413, LangEn},     // nl-NL (unsupported -> en)
 	}
 	for _, tc := range winCases {
 		if got := windowsLangIDToLang(tc.id); got != tc.want {
@@ -673,5 +727,321 @@ func TestFrIdThWireContract(t *testing.T) {
 	}
 	if got := T14For("th", "设置", "設定", "Settings", "設定", "Ayarlar", "Cài đặt", "설정", "Configurações", "Настройки", "Configuración", "Einstellungen", "Paramètres", "Pengaturan", ""); got != "Settings" {
 		t.Fatalf("T14For missing th should fallback to en, got %q", got)
+	}
+}
+
+func TestItPlWireContract(t *testing.T) {
+	t.Cleanup(func() { SetLang(LangEn) })
+
+	for _, tc := range []struct {
+		raw  string
+		want string
+	}{
+		{"it", LangIt},
+		{"IT", LangIt},
+		{"it-IT", LangIt},
+		{"it-CH", LangIt},
+		{"it_IT.UTF-8", LangIt},
+		{"ita", LangIt},
+		{"italian", LangIt},
+		{"Italiano", LangIt},
+		{"italiano", LangIt},
+		{"pl", LangPl},
+		{"PL", LangPl},
+		{"pl-PL", LangPl},
+		{"pl_PL.UTF-8", LangPl},
+		{"pol", LangPl},
+		{"polish", LangPl},
+		{"Polski", LangPl},
+		{"polski", LangPl},
+	} {
+		if got := NormalizeLang(tc.raw); got != tc.want {
+			t.Errorf("NormalizeLang(%q) = %q, want %q", tc.raw, got, tc.want)
+		}
+		if got := ResolveLang(tc.raw); got != tc.want {
+			t.Errorf("ResolveLang(%q) = %q, want %q", tc.raw, got, tc.want)
+		}
+	}
+
+	SetLang(LangIt)
+	if !IsIt() || IsPl() || IsEn() {
+		t.Fatalf("expected IsIt only, got %q", GetLang())
+	}
+	if got := T16("设置", "設定", "Settings", "設定", "Ayarlar", "Cài đặt", "설정", "Configurações", "Настройки", "Configuración", "Einstellungen", "Paramètres", "Pengaturan", "การตั้งค่า", "Impostazioni", "Ustawienia"); got != "Impostazioni" {
+		t.Fatalf("T16(it) = %q", got)
+	}
+
+	SetLang(LangPl)
+	if !IsPl() || IsIt() || IsEn() {
+		t.Fatalf("expected IsPl only, got %q", GetLang())
+	}
+	if got := T16("设置", "設定", "Settings", "設定", "Ayarlar", "Cài đặt", "설정", "Configurações", "Настройки", "Configuración", "Einstellungen", "Paramètres", "Pengaturan", "การตั้งค่า", "Impostazioni", "Ustawienia"); got != "Ustawienia" {
+		t.Fatalf("T16(pl) = %q", got)
+	}
+
+	if got := Sprintf16For("it-CH", "%d 步", "%d 步", "%d steps", "%d ステップ", "%d adım", "%d bước", "%d단계", "%d passos", "%d шагов", "%d pasos", "%d Schritte", "%d étapes", "%d langkah", "%d ขั้นตอน", "%d passaggi", "%d kroków", 5); got != "5 passaggi" {
+		t.Fatalf("Sprintf16For(it-CH) = %q", got)
+	}
+	if got := Sprintf16For("pl-PL", "%d 步", "%d 步", "%d steps", "%d ステップ", "%d adım", "%d bước", "%d단계", "%d passos", "%d шагов", "%d pasos", "%d Schritte", "%d étapes", "%d langkah", "%d ขั้นตอน", "%d passaggi", "%d kroków", 5); got != "5 kroków" {
+		t.Fatalf("Sprintf16For(pl-PL) = %q", got)
+	}
+	if got := T16For("pl", "设置", "設定", "Settings", "設定", "Ayarlar", "Cài đặt", "설정", "Configurações", "Настройки", "Configuración", "Einstellungen", "Paramètres", "Pengaturan", "การตั้งค่า", "Impostazioni", ""); got != "Settings" {
+		t.Fatalf("T16For missing pl should fallback to en, got %q", got)
+	}
+
+	for _, tc := range []struct {
+		n    int
+		want string
+	}{
+		{0, "kroków"},
+		{1, "krok"},
+		{2, "kroki"},
+		{3, "kroki"},
+		{4, "kroki"},
+		{5, "kroków"},
+		{11, "kroków"},
+		{12, "kroków"},
+		{13, "kroków"},
+		{14, "kroków"},
+		{21, "kroków"},
+		{22, "kroki"},
+		{24, "kroki"},
+		{25, "kroków"},
+		{112, "kroków"},
+		{122, "kroki"},
+	} {
+		if got := PluralPl(tc.n, "krok", "kroki", "kroków"); got != tc.want {
+			t.Errorf("PluralPl(%d) = %q, want %q", tc.n, got, tc.want)
+		}
+	}
+}
+
+func TestArWireContract(t *testing.T) {
+	t.Cleanup(func() { SetLang(LangEn) })
+
+	for _, tc := range []struct {
+		raw  string
+		want string
+	}{
+		{"ar", LangAr},
+		{"AR", LangAr},
+		{"ar-SA", LangAr},
+		{"ar-EG", LangAr},
+		{"ar-AE", LangAr},
+		{"ar-MA", LangAr},
+		{"ar_SA.UTF-8", LangAr},
+		{"ar-Arab-EG", LangAr},
+		{"ara", LangAr},
+		{"arabic", LangAr},
+		{"Arabic", LangAr},
+		{"العربية", LangAr},
+		// es-AR (Spanish Argentina) must remain Spanish, never Arabic.
+		{"es-AR", LangEs},
+		{"es_AR.UTF-8", LangEs},
+	} {
+		if got := NormalizeLang(tc.raw); got != tc.want {
+			t.Errorf("NormalizeLang(%q) = %q, want %q", tc.raw, got, tc.want)
+		}
+		if got := ResolveLang(tc.raw); got != tc.want {
+			t.Errorf("ResolveLang(%q) = %q, want %q", tc.raw, got, tc.want)
+		}
+	}
+
+	SetLang(LangAr)
+	if !IsAr() || IsPl() || IsIt() || IsEn() {
+		t.Fatalf("expected IsAr only, got %q", GetLang())
+	}
+	if got := T17("设置", "設定", "Settings", "設定", "Ayarlar", "Cài đặt", "설정", "Configurações", "Настройки", "Configuración", "Einstellungen", "Paramètres", "Pengaturan", "การตั้งค่า", "Impostazioni", "Ustawienia", "الإعدادات"); got != "الإعدادات" {
+		t.Fatalf("T17(ar) = %q", got)
+	}
+	if got := Sprintf17("端口 %d", "連接埠 %d", "Port %d", "ポート %d", "Port %d", "Cổng %d", "포트 %d", "Porta %d", "Порт %d", "Puerto %d", "Port %d", "Port %d", "Port %d", "พอร์ต %d", "Porta %d", "Port %d", "المنفذ %d", 58900); got != "المنفذ 58900" {
+		t.Fatalf("Sprintf17(ar) = %q", got)
+	}
+	if got := Sprintf17For("ar-EG", "%d 步", "%d 步", "%d steps", "%d ステップ", "%d adım", "%d bước", "%d단계", "%d passos", "%d шагов", "%d pasos", "%d Schritte", "%d étapes", "%d langkah", "%d ขั้นตอน", "%d passaggi", "%d kroków", "%d خطوات", 5); got != "5 خطوات" {
+		t.Fatalf("Sprintf17For(ar-EG) = %q", got)
+	}
+	if got := T17For("ar-SA", "设置", "設定", "Settings", "設定", "Ayarlar", "Cài đặt", "설정", "Configurações", "Настройки", "Configuración", "Einstellungen", "Paramètres", "Pengaturan", "การตั้งค่า", "Impostazioni", "Ustawienia", ""); got != "Settings" {
+		t.Fatalf("T17For missing ar should fallback to en, got %q", got)
+	}
+
+	for _, tc := range []struct {
+		n    int
+		want string
+	}{
+		{0, "zero"},
+		{1, "one"},
+		{2, "two"},
+		{3, "few"},
+		{5, "few"},
+		{10, "few"},
+		{11, "many"},
+		{12, "many"},
+		{20, "many"},
+		{99, "many"},
+		{100, "other"},
+		{101, "other"},
+		{102, "other"},
+		{103, "few"},
+		{110, "few"},
+		{111, "many"},
+		{199, "many"},
+		{200, "other"},
+		{1000, "other"},
+		{-3, "few"},
+	} {
+		if got := PluralAr(tc.n, "zero", "one", "two", "few", "many", "other"); got != tc.want {
+			t.Errorf("PluralAr(%d) = %q, want %q", tc.n, got, tc.want)
+		}
+	}
+}
+
+func TestUkHeMsWireContract(t *testing.T) {
+	t.Cleanup(func() { SetLang(LangEn) })
+
+	for _, tc := range []struct {
+		raw  string
+		want string
+	}{
+		{"uk", LangUk},
+		{"UK", LangUk},
+		{"uk-UA", LangUk},
+		{"uk_UA.UTF-8", LangUk},
+		{"ukr", LangUk},
+		{"ukrainian", LangUk},
+		{"Ukrainian", LangUk},
+		{"Українська", LangUk},
+		{"he", LangHe},
+		{"HE", LangHe},
+		{"he-IL", LangHe},
+		{"he_IL.UTF-8", LangHe},
+		{"iw", LangHe},
+		{"IW", LangHe},
+		{"iw-IL", LangHe},
+		{"iw_IL.UTF-8", LangHe},
+		{"heb", LangHe},
+		{"hebrew", LangHe},
+		{"Hebrew", LangHe},
+		{"עברית", LangHe},
+		{"ms", LangMs},
+		{"MS", LangMs},
+		{"ms-MY", LangMs},
+		{"ms-SG", LangMs},
+		{"ms-BN", LangMs},
+		{"ms_MY.UTF-8", LangMs},
+		{"msa", LangMs},
+		{"may", LangMs},
+		{"zsm", LangMs},
+		{"malay", LangMs},
+		{"Malay", LangMs},
+		{"Bahasa Melayu", LangMs},
+		{"bahasa-melayu", LangMs},
+		{"Bahasa Malaysia", LangMs},
+		{"melayu", LangMs},
+		// Region subtags must not override primary language.
+		{"en-UK", LangEn},
+		{"en-IL", LangEn},
+		{"en-MY", LangEn},
+		{"zh-MY", LangZh},
+	} {
+		if got := NormalizeLang(tc.raw); got != tc.want {
+			t.Errorf("NormalizeLang(%q) = %q, want %q", tc.raw, got, tc.want)
+		}
+		if got := ResolveLang(tc.raw); got != tc.want {
+			t.Errorf("ResolveLang(%q) = %q, want %q", tc.raw, got, tc.want)
+		}
+	}
+
+	SetLang(LangUk)
+	if !IsUk() || IsHe() || IsMs() || IsRu() || IsEn() {
+		t.Fatalf("expected IsUk only, got %q", GetLang())
+	}
+	if IsRTL("") || IsRTL(LangUk) {
+		t.Fatalf("Ukrainian must not be RTL")
+	}
+	if got := T20("设置", "設定", "Settings", "設定", "Ayarlar", "Cài đặt", "설정", "Configurações", "Настройки", "Configuración", "Einstellungen", "Paramètres", "Pengaturan", "การตั้งค่า", "Impostazioni", "Ustawienia", "الإعدادات", "Налаштування", "הגדרות", "Tetapan"); got != "Налаштування" {
+		t.Fatalf("T20(uk) = %q", got)
+	}
+
+	SetLang(LangHe)
+	if !IsHe() || IsUk() || IsMs() || IsAr() || IsEn() {
+		t.Fatalf("expected IsHe only, got %q", GetLang())
+	}
+	if !IsRTL("") || !IsRTL(LangHe) || !IsRTL("iw-IL") || !IsRTL(LangAr) {
+		t.Fatalf("expected IsRTL true for he/iw/ar")
+	}
+	if got := T20("设置", "設定", "Settings", "設定", "Ayarlar", "Cài đặt", "설정", "Configurações", "Настройки", "Configuración", "Einstellungen", "Paramètres", "Pengaturan", "การตั้งค่า", "Impostazioni", "Ustawienia", "الإعدادات", "Налаштування", "הגדרות", "Tetapan"); got != "הגדרות" {
+		t.Fatalf("T20(he) = %q", got)
+	}
+
+	SetLang(LangMs)
+	if !IsMs() || IsUk() || IsHe() || IsId() || IsEn() {
+		t.Fatalf("expected IsMs only, got %q", GetLang())
+	}
+	if IsRTL("") || IsRTL(LangMs) {
+		t.Fatalf("Malay must not be RTL")
+	}
+	if got := T20("设置", "設定", "Settings", "設定", "Ayarlar", "Cài đặt", "설정", "Configurações", "Настройки", "Configuración", "Einstellungen", "Paramètres", "Pengaturan", "การตั้งค่า", "Impostazioni", "Ustawienia", "الإعدادات", "Налаштування", "הגדרות", "Tetapan"); got != "Tetapan" {
+		t.Fatalf("T20(ms) = %q", got)
+	}
+
+	if got := Sprintf20For("uk-UA", "%d 步", "%d 步", "%d steps", "%d ステップ", "%d adım", "%d bước", "%d단계", "%d passos", "%d шагов", "%d pasos", "%d Schritte", "%d étapes", "%d langkah", "%d ขั้นตอน", "%d passaggi", "%d kroków", "%d خطوات", "%d кроків", "%d שלבים", "%d langkah", 5); got != "5 кроків" {
+		t.Fatalf("Sprintf20For(uk-UA) = %q", got)
+	}
+	if got := Sprintf20For("iw-IL", "%d 步", "%d 步", "%d steps", "%d ステップ", "%d adım", "%d bước", "%d단계", "%d passos", "%d шагов", "%d pasos", "%d Schritte", "%d étapes", "%d langkah", "%d ขั้นตอน", "%d passaggi", "%d kroków", "%d خطوات", "%d кроків", "%d שלבים", "%d langkah", 5); got != "5 שלבים" {
+		t.Fatalf("Sprintf20For(iw-IL) = %q", got)
+	}
+	if got := Sprintf20For("ms-MY", "%d 步", "%d 步", "%d steps", "%d ステップ", "%d adım", "%d bước", "%d단계", "%d passos", "%d шагов", "%d pasos", "%d Schritte", "%d étapes", "%d langkah", "%d ขั้นตอน", "%d passaggi", "%d kroków", "%d خطوات", "%d кроків", "%d שלבים", "%d langkah", 5); got != "5 langkah" {
+		t.Fatalf("Sprintf20For(ms-MY) = %q", got)
+	}
+	if got := T20For("uk", "设置", "設定", "Settings", "設定", "Ayarlar", "Cài đặt", "설정", "Configurações", "Настройки", "Configuración", "Einstellungen", "Paramètres", "Pengaturan", "การตั้งค่า", "Impostazioni", "Ustawienia", "الإعدادات", "", "הגדרות", "Tetapan"); got != "Settings" {
+		t.Fatalf("T20For missing uk should fallback to en, got %q", got)
+	}
+	if got := T20For("he", "设置", "設定", "Settings", "設定", "Ayarlar", "Cài đặt", "설정", "Configurações", "Настройки", "Configuración", "Einstellungen", "Paramètres", "Pengaturan", "การตั้งค่า", "Impostazioni", "Ustawienia", "الإعدادات", "Налаштування", "", "Tetapan"); got != "Settings" {
+		t.Fatalf("T20For missing he should fallback to en, got %q", got)
+	}
+	if got := T20For("ms", "设置", "設定", "Settings", "設定", "Ayarlar", "Cài đặt", "설정", "Configurações", "Настройки", "Configuración", "Einstellungen", "Paramètres", "Pengaturan", "การตั้งค่า", "Impostazioni", "Ustawienia", "الإعدادات", "Налаштування", "הגדרות", ""); got != "Settings" {
+		t.Fatalf("T20For missing ms should fallback to en, got %q", got)
+	}
+
+	for _, tc := range []struct {
+		n    int
+		want string
+	}{
+		{0, "кроків"},
+		{1, "крок"},
+		{2, "кроки"},
+		{3, "кроки"},
+		{4, "кроки"},
+		{5, "кроків"},
+		{11, "кроків"},
+		{12, "кроків"},
+		{14, "кроків"},
+		{21, "крок"},
+		{22, "кроки"},
+		{24, "кроки"},
+		{25, "кроків"},
+		{101, "крок"},
+		{111, "кроків"},
+		{-2, "кроки"},
+	} {
+		if got := PluralUk(tc.n, "крок", "кроки", "кроків"); got != tc.want {
+			t.Errorf("PluralUk(%d) = %q, want %q", tc.n, got, tc.want)
+		}
+	}
+
+	for _, tc := range []struct {
+		n    int
+		want string
+	}{
+		{0, "ימים"},
+		{1, "יום"},
+		{2, "יומיים"},
+		{3, "ימים"},
+		{10, "ימים"},
+		{-2, "יומיים"},
+	} {
+		if got := PluralHe(tc.n, "יום", "יומיים", "ימים"); got != tc.want {
+			t.Errorf("PluralHe(%d) = %q, want %q", tc.n, got, tc.want)
+		}
 	}
 }

@@ -189,6 +189,49 @@ func TestStaticWebAssetsAccessible(t *testing.T) {
 			t.Errorf("expected 200 for remote unauthenticated %s, got %d", p, rr.Code)
 		}
 	}
+
+	t.Run("manifest-it, manifest-pl, manifest-ar, manifest-uk, manifest-he, and manifest-ms allowlisted without auth", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		authStore, err := auth.NewAuthStore(filepath.Join(tmpDir, "auth.json"))
+		if err != nil {
+			t.Fatalf("failed to create auth store: %v", err)
+		}
+		t.Cleanup(authStore.Close)
+		pm := auth.NewPairingManager()
+		authHandler := auth.NewAuthHandler(authStore, pm, "127.0.0.1", 58900, false)
+		t.Cleanup(authHandler.Close)
+		insp := inspector.NewInspector(10 * time.Second)
+		p := proxy.NewProxy(insp)
+		t.Cleanup(p.Shutdown)
+
+		var seen []string
+		stubWeb := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			seen = append(seen, r.URL.Path)
+			w.Header().Set("Content-Type", "application/manifest+json")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"name":"Multigravity"}`))
+		})
+		stubRouter := buildRouter(authStore, authHandler, p, insp, time.Now(), stubWeb, auth.AuthPolicy{})
+
+		wantPaths := []string{"/manifest-it.json", "/manifest-pl.json", "/manifest-ar.json", "/manifest-uk.json", "/manifest-he.json", "/manifest-ms.json"}
+		for _, path := range wantPaths {
+			req := httptest.NewRequest(http.MethodGet, path, nil)
+			req.RemoteAddr = "192.168.1.100:12345"
+			rr := httptest.NewRecorder()
+			stubRouter.ServeHTTP(rr, req)
+			if rr.Code != http.StatusOK {
+				t.Errorf("expected 200 for remote unauthenticated %s, got %d", path, rr.Code)
+			}
+		}
+		if len(seen) != len(wantPaths) {
+			t.Fatalf("expected stub webHandler to serve %v, got %v", wantPaths, seen)
+		}
+		for i, want := range wantPaths {
+			if seen[i] != want {
+				t.Fatalf("expected stub webHandler seen[%d]=%q, got %v", i, want, seen)
+			}
+		}
+	})
 }
 
 func TestDetermineViewMode(t *testing.T) {
@@ -615,6 +658,42 @@ func TestExtractLangFlag(t *testing.T) {
 			expectedLang: "th",
 			expectedArgs: []string{"run"},
 		},
+		{
+			name:         "italian separated flag",
+			args:         []string{"--lang", "it", "pair"},
+			expectedLang: "it",
+			expectedArgs: []string{"pair"},
+		},
+		{
+			name:         "polish equals flag",
+			args:         []string{"run", "--lang=pl"},
+			expectedLang: "pl",
+			expectedArgs: []string{"run"},
+		},
+		{
+			name:         "arabic equals flag",
+			args:         []string{"run", "--lang=ar"},
+			expectedLang: "ar",
+			expectedArgs: []string{"run"},
+		},
+		{
+			name:         "ukrainian separated flag",
+			args:         []string{"--lang", "uk", "pair"},
+			expectedLang: "uk",
+			expectedArgs: []string{"pair"},
+		},
+		{
+			name:         "hebrew single dash equals flag",
+			args:         []string{"-lang=he", "help"},
+			expectedLang: "he",
+			expectedArgs: []string{"help"},
+		},
+		{
+			name:         "malay equals flag",
+			args:         []string{"run", "--lang=ms"},
+			expectedLang: "ms",
+			expectedArgs: []string{"run"},
+		},
 	}
 
 	for _, tc := range tests {
@@ -1018,10 +1097,19 @@ func TestRenderDesktopPairingHTML_FourLanguages(t *testing.T) {
 		i18n.LangFr:   `<html lang="fr">`,
 		i18n.LangId:   `<html lang="id">`,
 		i18n.LangTh:   `<html lang="th">`,
+		i18n.LangIt:   `<html lang="it">`,
+		i18n.LangPl:   `<html lang="pl">`,
+		i18n.LangAr:   `<html lang="ar" dir="rtl">`,
+		i18n.LangUk:   `<html lang="uk">`,
+		i18n.LangHe:   `<html lang="he" dir="rtl">`,
+		i18n.LangMs:   `<html lang="ms">`,
 	} {
 		got := renderDesktopPairingHTML(lang)
 		if !strings.Contains(got, wantHTML) {
 			t.Errorf("pairing HTML for %q missing %q", lang, wantHTML)
+		}
+		if !i18n.IsRTL(lang) && strings.Contains(got, `dir="rtl"`) {
+			t.Errorf("LTR pairing HTML for %q must not contain dir=\"rtl\"", lang)
 		}
 		for _, btn := range []string{
 			`data-lang="tr">Türkçe</button>`,
@@ -1034,6 +1122,12 @@ func TestRenderDesktopPairingHTML_FourLanguages(t *testing.T) {
 			`data-lang="fr">Français</button>`,
 			`data-lang="id">Bahasa Indonesia</button>`,
 			`data-lang="th">ภาษาไทย</button>`,
+			`data-lang="it">Italiano</button>`,
+			`data-lang="pl">Polski</button>`,
+			`data-lang="ar">العربية</button>`,
+			`data-lang="uk">Українська</button>`,
+			`data-lang="he">עברית</button>`,
+			`data-lang="ms">Bahasa Melayu</button>`,
 		} {
 			if !strings.Contains(got, btn) {
 				t.Errorf("pairing HTML for %q missing switcher button %q", lang, btn)
@@ -1098,17 +1192,45 @@ func TestRenderDesktopPairingHTML_FourLanguages(t *testing.T) {
 		{"id-ID,id;q=0.9", "id", "Pasangkan Perangkat Ini", "Menghubungkan ke Workbench…"},
 		{"in-ID,in;q=0.9", "id", "Pasangkan Perangkat Ini", "Menghubungkan ke Workbench…"},
 		{"th-TH,th;q=0.9", "th", "จับคู่อุปกรณ์นี้", "กำลังเชื่อมต่อ Workbench…"},
+		{"it-IT,it;q=0.9", "it", "Associa questo dispositivo", "Connessione a Workbench…"},
+		{"pl-PL,pl;q=0.9", "pl", "Sparuj to urządzenie", "Łączenie z Workbench…"},
+		{"uk-UA,uk;q=0.9", "uk", "Сполучити цей пристрій", "Підключення до Workbench…"},
+		{"he-IL,he;q=0.9", "he", "צמד מכשיר זה", "מתחבר אל Workbench…"},
+		{"iw-IL,iw;q=0.9", "he", "צמד מכשיר זה", "מתחבר אל Workbench…"},
+		{"ms-MY,ms;q=0.9", "ms", "Padankan Peranti Ini", "Menyambung ke Workbench…"},
 	} {
+		wantTag := `<html lang="` + tc.lang + `">`
+		if i18n.IsRTL(tc.lang) {
+			wantTag = `<html lang="` + tc.lang + `" dir="rtl">`
+		}
 		r := httptest.NewRequest(http.MethodGet, "/desktop", nil)
 		r.Header.Set("Accept-Language", tc.accept)
 		w := httptest.NewRecorder()
 		serveDesktopPairingPage(w, r)
-		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `<html lang="`+tc.lang+`">`) || !strings.Contains(w.Body.String(), tc.heading) {
+		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), wantTag) || !strings.Contains(w.Body.String(), tc.heading) {
 			t.Errorf("serveDesktopPairingPage(%s) missing localized HTML: status=%d", tc.accept, w.Code)
 		}
+		if !i18n.IsRTL(tc.lang) && strings.Contains(w.Body.String(), `dir="rtl"`) {
+			t.Errorf("serveDesktopPairingPage(%s) LTR HTML must not contain dir=\"rtl\"", tc.accept)
+		}
 		sh := renderDesktopRelayShellHTML(tc.lang)
-		if !strings.Contains(sh, `<html lang="`+tc.lang+`">`) || !strings.Contains(sh, tc.shell) {
+		if !strings.Contains(sh, wantTag) || !strings.Contains(sh, tc.shell) {
 			t.Errorf("renderDesktopRelayShellHTML(%s) missing localized shell copy", tc.lang)
+		}
+		if !i18n.IsRTL(tc.lang) && strings.Contains(sh, `dir="rtl"`) {
+			t.Errorf("renderDesktopRelayShellHTML(%s) LTR HTML must not contain dir=\"rtl\"", tc.lang)
+		}
+		for _, btn := range []string{
+			`data-lang="it">Italiano</button>`,
+			`data-lang="pl">Polski</button>`,
+			`data-lang="ar">العربية</button>`,
+			`data-lang="uk">Українська</button>`,
+			`data-lang="he">עברית</button>`,
+			`data-lang="ms">Bahasa Melayu</button>`,
+		} {
+			if !strings.Contains(sh, btn) {
+				t.Errorf("renderDesktopRelayShellHTML(%s) missing switcher button %q", tc.lang, btn)
+			}
 		}
 	}
 }
@@ -1211,7 +1333,7 @@ func TestFormatCLIConflictBanner(t *testing.T) {
 		t.Fatalf("expected empty conflict banner for headless mode, got %q", got)
 	}
 
-	// 2 & 3. Verify all 14 supported languages render dual-process & prevention notices cleanly.
+	// 2 & 3. Verify all 20 supported languages render dual-process & prevention notices cleanly.
 	prevLang := i18n.GetLang()
 	defer i18n.SetLang(prevLang)
 
@@ -1220,7 +1342,7 @@ func TestFormatCLIConflictBanner(t *testing.T) {
 		PID:                  4321,
 		ExternalConflictPIDs: []int{12345},
 	}
-	for _, lang := range []string{"zh", "zh-Hant", "en", "ja", "tr", "vi", "ko", "pt-BR", "ru", "es", "de", "fr", "id", "th"} {
+	for _, lang := range []string{"zh", "zh-Hant", "en", "ja", "tr", "vi", "ko", "pt-BR", "ru", "es", "de", "fr", "id", "th", "it", "pl", "ar", "uk", "he", "ms"} {
 		i18n.SetLang(lang)
 
 		desc := formatUpstreamBannerDesc(false, managedCur, "", conflictSt)
@@ -1313,7 +1435,7 @@ func TestStandaloneHubStatusAndVoiceAndStepsRouting(t *testing.T) {
 	}
 }
 
-func TestCLIHelp_14LangParityAndZeroForbiddenTerms(t *testing.T) {
+func TestCLIHelp_16LangParityAndZeroForbiddenTerms(t *testing.T) {
 	prev := i18n.GetNativeLocale()
 	t.Cleanup(func() { i18n.SetNativeLocale(prev) })
 
@@ -1369,18 +1491,34 @@ func TestCLIHelp_14LangParityAndZeroForbiddenTerms(t *testing.T) {
 		{i18n.LangFr, "Sous-commandes courantes", "Agrégation multi-hôtes", "Politique d'accès et d'appairage LAN", "Gestionnaire de service d'arrière-plan natif"},
 		{i18n.LangId, "Subperintah Umum", "Agregasi Multi-Host", "Kebijakan Akses & Pemasangan LAN", "Pengelola Layanan Latar Belakang Otomatis Asli"},
 		{i18n.LangTh, "คำสั่งย่อยทั่วไป", "การรวมหลายโฮสต์", "นโยบายการเข้าถึงและการจับคู่ผ่าน LAN", "ตัวจัดการบริการพื้นหลังเริ่มอัตโนมัติของระบบ"},
+		{i18n.LangIt, "Sottocomandi principali", "Aggregazione multi-host", "Criterio di sicurezza accesso e associazione LAN", "Gestore nativo del servizio in background con avvio automatico"},
+		{i18n.LangPl, "Podstawowe polecenia", "Agregacja wielu hostów", "Polityka bezpieczeństwa dostępu i parowania LAN", "Natywny menedżer usługi w tle z autostartem"},
+		{i18n.LangAr, "الأوامر الفرعية الأساسية", "تجميع عدة مضيفين", "سياسة أمان الوصول والإقران عبر LAN", "مدير خدمة الخلفية الأصلية مع التشغيل التلقائي"},
+		{i18n.LangUk, "Основні підкоманди", "Об'єднання кількох хостів", "Політика безпеки доступу та сполучення LAN", "Системний менеджер фонової служби з автозапуском"},
+		{i18n.LangHe, "פקודות משנה נפוצות", "איחוד מספר מארחים", "מדיניות אבטחת גישה וצימוד LAN", "מנהל שירות רקע מובנה עם הפעלה אוטומטית"},
+		{i18n.LangMs, "Subperintah Biasa", "Pengagregatan Berbilang Hos", "Dasar Keselamatan Akses & Pemadanan LAN", "Pengurus Perkhidmatan Latar Belakang Mula Automatik Natif"},
 	}
 
-	forbidden := []string{"反代", "封号", "封號", "reverse-proxy", "reverse proxy", "account ban"}
+	forbidden := []string{
+		"反代", "封号", "封號", "reverse-proxy", "reverse proxy", "proxy inverso", "odwrotne proxy",
+		"account ban", "blocco account", "blokada konta", "بروكسي عكسي", "وكيل عكسي", "حظر الحساب", "تجميد الحساب", "حظر",
+		"зворотний проксі", "зворотній проксі", "блокування акаунт", "призупинення акаунт", "бан акаунт",
+		"פרוקסי הפוך", "חסימת חשבון", "השעיית חשבון", "נעילת חשבון",
+		"proksi terbalik", "sekatan akaun", "penggantungan akaun",
+	}
 
 	for _, tc := range langs {
 		i18n.SetLang(tc.code)
+		mainHelp := captureStdout(runHelpCmd)
+		if !strings.Contains(mainHelp, "-lang <zh|zh-Hant|en|ja|tr|vi|ko|pt-BR|ru|es|de|fr|id|th|it|pl|ar|uk|he|ms>") {
+			t.Errorf("[%s] runHelpCmd missing full 20-locale -lang list", tc.code)
+		}
 		outputs := []struct {
 			name string
 			text string
 			want string
 		}{
-			{"runHelpCmd", captureStdout(runHelpCmd), tc.wantMain},
+			{"runHelpCmd", mainHelp, tc.wantMain},
 			{"printHubHelp", captureStdout(printHubHelp), tc.wantHub},
 			{"runLanHelp", captureStdout(runLanHelp), tc.wantLan},
 			{"runServiceHelp", captureStdout(runServiceHelp), tc.wantService},

@@ -32,7 +32,9 @@ internal fun ChatViewModel.refreshProjectTrust() {
     if (cid.isBlank() || cid.startsWith("local_draft_")) return
     viewModelScope.launch {
         apiClient.fetchProjectTrustStatus(cascadeId = cid).onSuccess { st ->
-            _uiState.value = _uiState.value.copy(trustStatus = st)
+            if (_uiState.value.cascadeId == cid) {
+                _uiState.value = _uiState.value.copy(trustStatus = st)
+            }
         }
     }
 }
@@ -48,13 +50,17 @@ internal fun ChatViewModel.trustCurrentProject(onDone: ((String) -> Unit)? = nul
             projectId = st?.projectId,
             trusted = true
         ).onSuccess { updated ->
-            _uiState.value = _uiState.value.copy(trustStatus = updated, isUpdatingTrust = false)
+            if (_uiState.value.cascadeId == cid) {
+                _uiState.value = _uiState.value.copy(trustStatus = updated, isUpdatingTrust = false)
+            }
             onDone?.invoke("已信任工作区".loc)
         }.onFailure { err ->
-            _uiState.value = _uiState.value.copy(
-                isUpdatingTrust = false,
-                attachmentNotice = "授予工作区信任失败: %s".loc(err.message.orEmpty())
-            )
+            if (_uiState.value.cascadeId == cid) {
+                _uiState.value = _uiState.value.copy(
+                    isUpdatingTrust = false,
+                    attachmentNotice = "授予工作区信任失败: %s".loc(err.message.orEmpty())
+                )
+            }
         }
     }
 }
@@ -95,7 +101,8 @@ internal fun ChatViewModel.setConversationPermissionMode(mode: String, onDone: (
         globalLabel = globalLabel,
         cascadeId = cid,
         cascadeMode = if (isInherit) null else targetMode,
-        isCascadeOverride = !isInherit
+        isCascadeOverride = !isInherit,
+        consolidatedPresets = rollbackState.consolidatedPresets
     )
 
     val gen = ++permissionRequestGen
@@ -158,10 +165,14 @@ internal fun ChatViewModel.searchContextMentions(query: String) {
         delay(150L)
         apiClient.fetchContextMentions(query, cid, wsUri)
             .onSuccess { items ->
-                _uiState.value = _uiState.value.copy(mentionCandidates = items, isLoadingMentions = false)
+                if (_uiState.value.cascadeId == cid) {
+                    _uiState.value = _uiState.value.copy(mentionCandidates = items, isLoadingMentions = false)
+                }
             }
             .onFailure {
-                _uiState.value = _uiState.value.copy(mentionCandidates = emptyList(), isLoadingMentions = false)
+                if (_uiState.value.cascadeId == cid) {
+                    _uiState.value = _uiState.value.copy(mentionCandidates = emptyList(), isLoadingMentions = false)
+                }
             }
     }
 }
@@ -406,6 +417,14 @@ internal fun ChatViewModel.restoreDraftForBtw(snap: BtwDraftSnapshot) {
     )
 }
 
+/** 合并已有父会话草稿与旁路回复结论（保留完整内容，不做字数截断）。 */
+internal fun mergeConclusionIntoParentDraft(existing: String?, conclusion: String): String? {
+    val trimmed = conclusion.trim()
+    if (trimmed.isEmpty()) return null
+    val existingTrimmed = existing?.trim().orEmpty()
+    return if (existingTrimmed.isEmpty()) trimmed else "$existingTrimmed\n\n$trimmed"
+}
+
 /** 在旁路分支内一键将回复结论插入父会话草稿，并切回父会话。 */
 internal fun ChatViewModel.insertConclusionIntoParent(
     text: String,
@@ -414,11 +433,71 @@ internal fun ChatViewModel.insertConclusionIntoParent(
     val origin = _uiState.value.branchOrigin ?: return
     val parentId = origin.parentCascadeId.trim()
     if (parentId.isEmpty()) return
-    val trimmed = text.trim()
-    if (trimmed.isEmpty()) return
-    val snippet = trimmed.take(1600)
-    val existing = prefs?.getDraftText(parentId)?.trim().orEmpty()
-    val merged = if (existing.isEmpty()) snippet else "$existing\n\n$snippet"
+    val merged = mergeConclusionIntoParentDraft(prefs?.getDraftText(parentId), text) ?: return
     prefs?.setDraftText(parentId, merged)
+    draftSyncManager?.onLocalTextEdited(parentId)
     onOpenParent(parentId, origin.parentTitle.orEmpty())
+}
+
+/** 将当前 `/btw` 旁路会话升级为独立会话并清理原旁路记录（对齐 Antigravity 2.39+ 桌面端 Promote 流程）。 */
+internal fun ChatViewModel.promoteSideQuestionToStandalone(
+    createWorktree: Boolean,
+    onPromoted: (cascadeId: String, title: String) -> Unit
+) {
+    val state = _uiState.value
+    val oldSideId = state.cascadeId.trim()
+    if (oldSideId.isEmpty() ||
+        oldSideId.startsWith("local_draft_") ||
+        oldSideId.startsWith("draft_") ||
+        state.isPromotingSideQuestion ||
+        state.isRunning ||
+        state.isAwaitingResponse
+    ) {
+        return
+    }
+    val parentId = state.branchOrigin?.parentCascadeId?.trim()?.takeIf { it.isNotEmpty() }
+    _uiState.value = state.copy(isPromotingSideQuestion = true)
+    viewModelScope.launch {
+        apiClient.promoteBtwSideQuestion(
+            cascadeId = oldSideId,
+            parentCascadeId = parentId,
+            createWorktree = createWorktree
+        ).onSuccess { resp ->
+            val newId = resp.cascadeId?.trim().orEmpty()
+            if (resp.ok == false || newId.isEmpty()) {
+                _uiState.value = _uiState.value.copy(
+                    isPromotingSideQuestion = false,
+                    attachmentNotice = resp.error ?: "转为独立对话失败".loc
+                )
+                return@onSuccess
+            }
+            val resolvedTitle = resp.title?.trim()?.takeIf { it.isNotEmpty() }
+                ?: state.title.trim().takeIf { it.isNotEmpty() }
+                ?: "会话详情".loc
+            val resolvedParentId = resp.parentCascadeId?.trim()?.takeIf { it.isNotEmpty() }
+            val resolvedParentTitle = resp.parentTitle?.trim()?.takeIf { it.isNotEmpty() }
+            val promotedItem = ConversationItem(
+                id = newId,
+                title = resolvedTitle,
+                status = ConversationStatus.IDLE,
+                stepCount = maxOf(1, state.messages.size),
+                workspaceName = state.workspaceName.ifBlank { "Chat" },
+                isSubagent = false,
+                isUnread = false,
+                isSideQuestion = false,
+                branchParentId = resolvedParentId,
+                branchParentTitle = resolvedParentTitle,
+                forkStepIndex = -1
+            )
+            onConversationUpdated?.invoke(promotedItem)
+            onConversationDeleted?.invoke(oldSideId)
+            _uiState.value = _uiState.value.copy(isPromotingSideQuestion = false)
+            onPromoted(newId, resolvedTitle)
+        }.onFailure { err ->
+            _uiState.value = _uiState.value.copy(
+                isPromotingSideQuestion = false,
+                attachmentNotice = "转为独立对话失败: %s".loc(err.message.orEmpty())
+            )
+        }
+    }
 }

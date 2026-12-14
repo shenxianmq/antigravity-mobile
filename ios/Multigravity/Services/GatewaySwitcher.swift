@@ -70,7 +70,10 @@ public final class GatewaySwitcher {
         DraftFileUploadManager.shared.cancelAll()
         DraftFileStore.shared.switchStorageNamespace(target.storageNamespace)
         RoamingDraftSyncManager.shared.switchStorageNamespace(target.storageNamespace)
-        ChatScrollBookmarkStore.shared.clearAll()
+        AgentEmbedCache.shared.removeAll()
+        DraftVideoThumbnailCache.shared.clearAll()
+        ChatSessionStore.shared.clearAll()
+        AppSettings.purgeTransientRenderingCaches(includeSessions: false)
         GatewayCompatStore.shared.update(GatewayCompat())
         ExternalPushChannelsStore.shared.resetForGatewaySwitch()
 
@@ -115,7 +118,7 @@ public final class GatewaySwitcher {
     public func presentSwitchToast(for gatewayName: String, index: Int? = nil, total: Int? = nil) {
         bannerDismissTask?.cancel()
         if let index, let total, total >= 3 {
-            switchBannerText = String(localized: "已切换 · \(gatewayName) (\(index)/\(total))")
+            switchBannerText = String(localized: "已切换 · \(gatewayName) (\(index)/\(total))", locale: AppUILanguage.westernDigitLocale)
         } else {
             switchBannerText = String(localized: "已切换 · \(gatewayName)")
         }

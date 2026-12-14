@@ -766,11 +766,7 @@ func InspectSwarmCoordinatorForList(
 	if mt, ok := rawMemberModTimes[coordID]; ok && !mt.IsZero() {
 		modNano = mt.UnixNano()
 	}
-	primaryBase := ""
-	if len(candidates) > 0 {
-		primaryBase = candidates[0]
-	}
-	missKey := primaryBase + "\x00" + coordID
+	missKey := candidatesCachePrefix(candidates) + "\x00" + coordID
 	now := time.Now()
 	missTTL := swarmMissIdleTTL
 	if isRunning {
@@ -965,10 +961,7 @@ func InspectSwarmActivityForWatcher(
 	rawMemberModTimes map[string]time.Time,
 	now time.Time,
 ) *SwarmActivityState {
-	if coordID == "" || !cascadeIDRe.MatchString(coordID) {
-		return nil
-	}
-	return inspectSwarmActivityForWatcherInDirs(antigravityHomeCandidates(), coordID, rawMemberStatuses, rawMemberBusy, rawMemberModTimes, now)
+	return inspectSwarmActivityForWatcherInDirs(nil, coordID, rawMemberStatuses, rawMemberBusy, rawMemberModTimes, now)
 }
 
 func inspectSwarmActivityForWatcherInDirs(
@@ -986,16 +979,15 @@ func inspectSwarmActivityForWatcherInDirs(
 		now = time.Now()
 	}
 
+	if candidates == nil {
+		candidates = antigravityHomeCandidates()
+	}
 	isRunning := rawMemberStatuses[coordID] == "CASCADE_RUN_STATUS_RUNNING"
 	var modNano int64
 	if mt, ok := rawMemberModTimes[coordID]; ok && !mt.IsZero() {
 		modNano = mt.UnixNano()
 	}
-	primaryBase := ""
-	if len(candidates) > 0 {
-		primaryBase = candidates[0]
-	}
-	missKey := primaryBase + "\x00" + coordID
+	missKey := candidatesCachePrefix(candidates) + "\x00" + coordID
 	wallNow := time.Now()
 	missTTL := swarmMissIdleTTL
 	if isRunning {

@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import os
 import QuartzCore
 import UIKit
 import SwiftUI
@@ -321,8 +322,14 @@ extension ChatViewModel {
         if self.activePlan != payload.activePlan {
             self.activePlan = payload.activePlan
         }
-        if let origin = payload.branchOrigin, self.branchOrigin != origin {
-            self.branchOrigin = origin
+        if let origin = payload.branchOrigin {
+            if self.branchOrigin != origin {
+                self.branchOrigin = origin
+            }
+        } else if (payload.totalSteps ?? 0) > 0 || (payload.messages?.isEmpty == false) {
+            if self.branchOrigin != nil {
+                self.branchOrigin = nil
+            }
         }
         let incomingSides = payload.sideQuestions ?? []
         if self.sideQuestions != incomingSides {
@@ -346,6 +353,7 @@ extension ChatViewModel {
             self.isScheduledTask = true
         }
         
+        var didUseTailFastPath = false
         if let rawMessages = payload.messages {
             // O(1) tail-only fast path: during 20Hz streaming, if the preceding window is structurally
             // unchanged and ONLY the last agent message mutated in place, map and patch just that 1 message.
@@ -481,6 +489,7 @@ extension ChatViewModel {
                 }
                 return true
             }()
+            didUseTailFastPath = didApplyTailFastPath
 
             if !didApplyTailFastPath {
             let parsedMessages = rawMessages.map { item -> ChatMessage in
@@ -555,7 +564,7 @@ extension ChatViewModel {
                     if parsed.isAttempt && prevParsed.isAttempt && APIClient.normalizeErrKey(prevParsed.baseError) == APIClient.normalizeErrKey(parsed.baseError) {
                         let newAttempt = max(parsed.attempt, (last.attemptCount ?? prevParsed.attempt) + 1)
                         let maxAttempts = parsed.maxAttempts > 0 ? parsed.maxAttempts : (last.maxAttempts ?? 9)
-                        let retried = String(localized: "已重试 \(newAttempt) 次")
+                        let retried = String(localized: "已重试 \(newAttempt) 次", locale: AppUILanguage.westernDigitLocale)
                         let formatted = "\(parsed.prefix) (attempt \(newAttempt)/\(maxAttempts) · \(retried)): \(parsed.baseError)"
                         mergedParsedMessages[mergedParsedMessages.count - 1] = ChatMessage(
                             id: last.id,
@@ -703,6 +712,13 @@ extension ChatViewModel {
         }
         
         self.syncQueuedMessages(serverQueue: payload.queuedMessages)
+        if let ds = payload.deliveryStrategy, !ds.isEmpty {
+            let norm = (ds == "immediate") ? "immediate" : "queue"
+            self.serverMessageDeliveryStrategy = norm
+            if settings.messageDeliveryStrategy != norm {
+                settings.messageDeliveryStrategy = norm
+            }
+        }
         if let mqe = payload.managedQueueEnabled {
             self.serverManagedQueueEnabled = mqe
             if settings.managedQueueMergeEnabled != mqe {
@@ -779,7 +795,7 @@ extension ChatViewModel {
             sideQuestions: self.sideQuestions.isEmpty ? nil : self.sideQuestions,
             historyEpoch: self.historyEpoch
         ))
-        if self.pendingOptimisticMessageId == nil {
+        if self.pendingOptimisticMessageId == nil && !(didUseTailFastPath && self.knownServerMessageIds.count == toCache.count) {
             self.knownServerMessageIds = Set(toCache.map(\.id))
         }
         
@@ -976,15 +992,41 @@ extension ChatViewModel {
         }
         let graceSeconds: UInt64 = 3
 
+        let bgBox = OSAllocatedUnfairLock<UIBackgroundTaskIdentifier>(initialState: .invalid)
         let taskId = UIApplication.shared.beginBackgroundTask(withName: "MultigravityStreamGrace") { [weak self] in
-            Task { @MainActor [weak self] in
-                self?.disconnectStream()
+            let idToEnd = bgBox.withLock { current -> UIBackgroundTaskIdentifier in
+                let prev = current
+                current = .invalid
+                return prev
+            }
+            let finishOnMain: @MainActor () -> Void = {
+                if let self {
+                    if self.backgroundTaskId == idToEnd {
+                        self.backgroundTaskId = .invalid
+                        self.activeBackgroundTaskBox = nil
+                    }
+                    self.disconnectStream()
+                }
+                if idToEnd != .invalid {
+                    UIApplication.shared.endBackgroundTask(idToEnd)
+                }
+            }
+            if Thread.isMainThread {
+                MainActor.assumeIsolated {
+                    finishOnMain()
+                }
+            } else {
+                Task { @MainActor in
+                    finishOnMain()
+                }
             }
         }
         guard taskId != .invalid else {
             disconnectStream()
             return
         }
+        bgBox.withLock { $0 = taskId }
+        activeBackgroundTaskBox = bgBox
         backgroundTaskId = taskId
         backgroundDisconnectTask?.cancel()
         backgroundDisconnectTask = Task { @MainActor [weak self] in

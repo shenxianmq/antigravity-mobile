@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"regexp"
 	"strconv"
 	"strings"
@@ -187,18 +188,54 @@ func (t *btwTracker) snapshotAll() map[string]BtwSideQuestionEntry {
 
 // isSideQuestionTrajectoryMap returns true when a GetAllCascadeTrajectories entry is a /btw side question.
 func isSideQuestionTrajectoryMap(s map[string]interface{}, id string) bool {
-	if defaultBtwTracker.isSideQuestion(id) {
-		return true
+	if isTrackedStandaloneFork(id) {
+		return false
 	}
-	if tt, _ := s["trajectoryType"].(string); tt == "CORTEX_TRAJECTORY_TYPE_SIDE_QUESTION" {
+	if tt, _ := s["trajectoryType"].(string); tt != "" {
+		return tt == "CORTEX_TRAJECTORY_TYPE_SIDE_QUESTION"
+	}
+	if meta, ok := s["trajectoryMetadata"].(map[string]interface{}); ok && meta != nil {
+		if tt, _ := meta["trajectoryType"].(string); tt != "" {
+			return tt == "CORTEX_TRAJECTORY_TYPE_SIDE_QUESTION"
+		}
+	}
+	return defaultBtwTracker.isSideQuestion(id)
+}
+
+// isExplicitNonSideSummary reports whether an upstream GetAllCascadeTrajectories entry explicitly
+// declares a non-side-question trajectoryType (such as CORTEX_TRAJECTORY_TYPE_CASCADE).
+func isExplicitNonSideSummary(s map[string]interface{}) bool {
+	if s == nil {
+		return false
+	}
+	if tt, _ := s["trajectoryType"].(string); tt != "" && tt != "CORTEX_TRAJECTORY_TYPE_SIDE_QUESTION" {
 		return true
 	}
 	if meta, ok := s["trajectoryMetadata"].(map[string]interface{}); ok && meta != nil {
-		if tt, _ := meta["trajectoryType"].(string); tt == "CORTEX_TRAJECTORY_TYPE_SIDE_QUESTION" {
+		if tt, _ := meta["trajectoryType"].(string); tt != "" && tt != "CORTEX_TRAJECTORY_TYPE_SIDE_QUESTION" {
 			return true
 		}
 	}
 	return false
+}
+
+func systemMessageCombinedText(s TrajectoryStep) string {
+	if s.SystemMessage == nil {
+		return ""
+	}
+	parts := make([]string, 0, 3)
+	if m := strings.TrimSpace(s.SystemMessage.Message); m != "" {
+		parts = append(parts, m)
+	}
+	if c := strings.TrimSpace(s.SystemMessage.Content); c != "" && (len(parts) == 0 || c != parts[0]) {
+		parts = append(parts, c)
+	}
+	if s.SystemMessage.RenderInfo != nil {
+		if md := strings.TrimSpace(s.SystemMessage.RenderInfo.Markdown); md != "" {
+			parts = append(parts, md)
+		}
+	}
+	return strings.Join(parts, "\n")
 }
 
 // isSideQuestionBoundaryStep reports whether a raw step is the upstream system message inserted
@@ -207,8 +244,112 @@ func isSideQuestionBoundaryStep(s TrajectoryStep) bool {
 	if s.Type != "CORTEX_STEP_TYPE_SYSTEM_MESSAGE" || s.SystemMessage == nil {
 		return false
 	}
+	if strings.EqualFold(strings.TrimSpace(s.SystemMessage.EventType), "side_question_boundary") {
+		return true
+	}
 	msg := strings.ToLower(strings.TrimSpace(firstNonEmpty(s.SystemMessage.Message, s.SystemMessage.Content)))
-	return strings.HasPrefix(msg, "above is the conversation history from the parent conversation")
+	return strings.HasPrefix(msg, "above is the conversation history from the parent conversation") ||
+		strings.HasPrefix(msg, "this conversation is a side question (/btw) branched from a parent conversation")
+}
+
+var (
+	promotedFromSideSourceIDRe = regexp.MustCompile(`(?i)branched from a previous conversation\s*\(\s*id\s*:\s*([^\s)]+)\s*\)`)
+	forkNoticeMarkdownSourceRe = regexp.MustCompile("(?i)branched from conversation\\s*`([^`\\s]+)`")
+)
+
+// isPromotedFromSideQuestionStep reports whether a system message step explicitly states that
+// a /btw side question was promoted ("Continue as a New Conversation") into a standalone cascade.
+func isPromotedFromSideQuestionStep(s TrajectoryStep) bool {
+	if s.Type != "CORTEX_STEP_TYPE_SYSTEM_MESSAGE" || s.SystemMessage == nil {
+		return false
+	}
+	msg := strings.ToLower(systemMessageCombinedText(s))
+	return strings.Contains(msg, "promoted from a side question") ||
+		strings.Contains(msg, "side-question guardrail above no longer applies")
+}
+
+// isForkNoticeStep reports whether a system message step is an upstream <fork_notice> emitted
+// by Antigravity LS when creating a standalone forked/promoted conversation via ForkConversation.
+func isForkNoticeStep(s TrajectoryStep) bool {
+	if s.Type != "CORTEX_STEP_TYPE_SYSTEM_MESSAGE" || s.SystemMessage == nil {
+		return false
+	}
+	if strings.EqualFold(strings.TrimSpace(s.SystemMessage.EventType), "fork_notice") {
+		return true
+	}
+	if isPromotedFromSideQuestionStep(s) {
+		return true
+	}
+	msg := strings.ToLower(systemMessageCombinedText(s))
+	return strings.Contains(msg, "<fork_notice>") ||
+		strings.Contains(msg, "this conversation was branched from a previous conversation") ||
+		strings.Contains(msg, "you are now a standalone top-level conversation") ||
+		forkNoticeMarkdownSourceRe.MatchString(msg)
+}
+
+func extractForkNoticeSourceID(s TrajectoryStep) string {
+	raw := systemMessageCombinedText(s)
+	if raw == "" {
+		return ""
+	}
+	if m := promotedFromSideSourceIDRe.FindStringSubmatch(raw); len(m) > 1 {
+		return strings.TrimSpace(m[1])
+	}
+	if m := forkNoticeMarkdownSourceRe.FindStringSubmatch(raw); len(m) > 1 {
+		return strings.TrimSpace(m[1])
+	}
+	return ""
+}
+
+type sideAndForkStepAnalysis struct {
+	lastSideBoundaryIdx    int
+	lastForkNoticeIdx      int
+	lastForkNoticeSourceID string
+	ephemeralSideSourceIDs map[string]bool
+}
+
+func analyzeSideQuestionAndForkSteps(steps []TrajectoryStep) sideAndForkStepAnalysis {
+	out := sideAndForkStepAnalysis{
+		lastSideBoundaryIdx: -1,
+		lastForkNoticeIdx:   -1,
+	}
+	inSideMode := false
+	for idx, s := range steps {
+		if isSideQuestionBoundaryStep(s) {
+			inSideMode = true
+			out.lastSideBoundaryIdx = idx
+			continue
+		}
+		if isForkNoticeStep(s) {
+			wasSide := inSideMode || isPromotedFromSideQuestionStep(s)
+			inSideMode = false
+			out.lastForkNoticeIdx = idx
+			srcID := extractForkNoticeSourceID(s)
+			out.lastForkNoticeSourceID = srcID
+			if wasSide && srcID != "" {
+				if out.ephemeralSideSourceIDs == nil {
+					out.ephemeralSideSourceIDs = make(map[string]bool, 2)
+				}
+				out.ephemeralSideSourceIDs[srcID] = true
+			}
+		}
+	}
+	return out
+}
+
+// extractPromotedSideQuestionSource inspects steps for a side-question promotion <fork_notice>.
+// It returns (promoted, ephemeralSideCascadeID).
+func extractPromotedSideQuestionSource(steps []TrajectoryStep) (bool, string) {
+	analysis := analyzeSideQuestionAndForkSteps(steps)
+	if analysis.lastForkNoticeIdx >= 0 && analysis.lastForkNoticeIdx > analysis.lastSideBoundaryIdx {
+		if analysis.ephemeralSideSourceIDs[analysis.lastForkNoticeSourceID] {
+			return true, analysis.lastForkNoticeSourceID
+		}
+		if isPromotedFromSideQuestionStep(steps[analysis.lastForkNoticeIdx]) {
+			return true, analysis.lastForkNoticeSourceID
+		}
+	}
+	return false, ""
 }
 
 // resolveSideQuestionForkStepIndex snaps a user-selected message stepIndex in the parent cascade
@@ -244,57 +385,109 @@ func resolveSideQuestionForkStepIndex(steps []TrajectoryStep, requested int) (in
 	return end, true
 }
 
-// extractBranchOrigin inspects upstream parentReferences, side-question boundary system messages,
-// and in-memory tracker metadata to determine whether a trajectory is a /btw side question or fork branch.
+// extractBranchOrigin inspects upstream parentReferences, side-question boundary / fork_notice
+// system messages, persisted fork lineage, and in-memory tracker metadata to determine whether a
+// trajectory is an active /btw side question or a standalone forked/promoted branch.
 func extractBranchOrigin(rawResp *upstreamTrajectoryResp, steps []TrajectoryStep) *SideQuestionOrigin {
 	if rawResp == nil {
 		return nil
 	}
 	cid := strings.TrimSpace(rawResp.Trajectory.CascadeID)
-	isSide := rawResp.Trajectory.TrajectoryType == "CORTEX_TRAJECTORY_TYPE_SIDE_QUESTION" || defaultBtwTracker.isSideQuestion(cid)
+	trajType := strings.TrimSpace(rawResp.Trajectory.TrajectoryType)
+	analysis := analyzeSideQuestionAndForkSteps(steps)
+	forkRec, hasForkLineage := lookupForkLineage(cid)
+
+	maxParentRefStepIndex := -1
+	lastParentRefConvID := ""
+	for _, ref := range rawResp.Trajectory.ParentReferences {
+		refConvID := strings.TrimSpace(ref.ConversationID)
+		if refConvID == "" || refConvID == cid {
+			continue
+		}
+		if ref.StepIndex > maxParentRefStepIndex {
+			maxParentRefStepIndex = ref.StepIndex
+		}
+		lastParentRefConvID = refConvID
+	}
+
+	// A fork_notice proves this trajectory is a standalone forked/promoted conversation when it
+	// appears AFTER any side_question_boundary (preserving active /btw sessions branched from a
+	// previously promoted chat), and—when upstream still reports SIDE_QUESTION—belongs to THIS
+	// trajectory rather than an inherited ancestor notice.
+	isOwnForkNotice := analysis.lastForkNoticeIdx >= 0 &&
+		analysis.lastForkNoticeIdx > analysis.lastSideBoundaryIdx &&
+		(trajType != "CORTEX_TRAJECTORY_TYPE_SIDE_QUESTION" ||
+			maxParentRefStepIndex < 0 ||
+			analysis.lastForkNoticeIdx > maxParentRefStepIndex ||
+			(analysis.lastForkNoticeSourceID != "" && analysis.lastForkNoticeSourceID == lastParentRefConvID))
+
+	isStandalonePromoted := hasForkLineage || isOwnForkNotice
+	isSide := !isStandalonePromoted && (trajType == "CORTEX_TRAJECTORY_TYPE_SIDE_QUESTION" ||
+		(trajType == "" && defaultBtwTracker.isSideQuestion(cid)))
+
+	if hasForkLineage && forkRec.PromotedFromCascadeID != "" {
+		if analysis.ephemeralSideSourceIDs == nil {
+			analysis.ephemeralSideSourceIDs = make(map[string]bool, 1)
+		}
+		analysis.ephemeralSideSourceIDs[forkRec.PromotedFromCascadeID] = true
+	}
 
 	var parentID string
 	forkStepIndex := -1
 	hasForkRef := false
 	for i := len(rawResp.Trajectory.ParentReferences) - 1; i >= 0; i-- {
 		ref := rawResp.Trajectory.ParentReferences[i]
+		refConvID := strings.TrimSpace(ref.ConversationID)
+		if refConvID == "" || refConvID == cid {
+			continue
+		}
+		// Antigravity 2.39+ desktop parity: for standalone cascades (including /btw side questions
+		// promoted via "Continue as a New Conversation"), skip ephemeral SIDE_QUESTION parent refs
+		// because desktop immediately deletes the temporary side-question cascade on promotion and
+		// resolves the fork banner back to the original non-side-question parent conversation.
+		if !isSide && (ref.TrajectoryType == "CORTEX_TRAJECTORY_TYPE_SIDE_QUESTION" || analysis.ephemeralSideSourceIDs[refConvID]) {
+			continue
+		}
 		isExplicitFork := ref.ReferenceType == "CORTEX_TRAJECTORY_REFERENCE_TYPE_FORK" ||
 			ref.ReferenceType == "CORTEX_TRAJECTORY_REFERENCE_TYPE_THOUGHT_REWRITE"
 		isSideFallbackRef := isSide && (ref.ReferenceType == "" || ref.ReferenceType == "CORTEX_TRAJECTORY_REFERENCE_TYPE_UNSPECIFIED")
-		if (isExplicitFork || isSideFallbackRef) &&
-			strings.TrimSpace(ref.ConversationID) != "" &&
-			strings.TrimSpace(ref.ConversationID) != cid {
-			parentID = strings.TrimSpace(ref.ConversationID)
+		if isExplicitFork || isSideFallbackRef {
+			parentID = refConvID
 			forkStepIndex = ref.StepIndex
 			hasForkRef = true
 			break
 		}
 	}
 
-	if entry, ok := defaultBtwTracker.getSide(cid); ok {
-		isSide = true
-		if parentID == "" && entry.ParentCascadeID != "" {
-			parentID = entry.ParentCascadeID
-		}
-		if !hasForkRef && entry.ForkStepIndex != nil && *entry.ForkStepIndex >= 0 {
-			forkStepIndex = *entry.ForkStepIndex
-			hasForkRef = true
+	if !isStandalonePromoted && (isSide || trajType == "") {
+		if entry, ok := defaultBtwTracker.getSide(cid); ok {
+			isSide = true
+			if parentID == "" && entry.ParentCascadeID != "" {
+				parentID = entry.ParentCascadeID
+			}
+			if !hasForkRef && entry.ForkStepIndex != nil && *entry.ForkStepIndex >= 0 {
+				forkStepIndex = *entry.ForkStepIndex
+				hasForkRef = true
+			}
 		}
 	}
 
 	// Fallback: Antigravity LS automatically inserts a CORTEX_STEP_TYPE_SYSTEM_MESSAGE
-	// right after forkStepIndex starting with "Above is the conversation history from the parent conversation".
-	// Only match this exact boundary prefix (and never misclassify an explicit CASCADE trajectory whose
-	// context summary happens to discuss side questions).
-	if !hasForkRef && (isSide || rawResp.Trajectory.TrajectoryType == "") {
-		for idx, s := range steps {
-			if isSideQuestionBoundaryStep(s) {
-				isSide = true
-				forkStepIndex = idx - 1
-				hasForkRef = true
-				break
-			}
-		}
+	// right after forkStepIndex (eventType="side_question_boundary").
+	// Only match this exact boundary (and never misclassify an explicit CASCADE trajectory or
+	// a side question that was promoted into a standalone conversation).
+	if !hasForkRef && !isStandalonePromoted && (isSide || trajType == "") && analysis.lastSideBoundaryIdx >= 0 {
+		isSide = true
+		forkStepIndex = analysis.lastSideBoundaryIdx - 1
+		hasForkRef = true
+	}
+
+	// Fallback to persisted standalone fork/promotion lineage when upstream omitted non-side
+	// parentReferences (for example, only the ephemeral SIDE_QUESTION ref was returned).
+	if !hasForkRef && !isSide && hasForkLineage && forkRec.ParentCascadeID != "" && forkRec.ParentCascadeID != cid {
+		parentID = forkRec.ParentCascadeID
+		forkStepIndex = -1
+		hasForkRef = true
 	}
 
 	if !hasForkRef && !isSide {
@@ -317,12 +510,24 @@ func extractBranchOrigin(rawResp *upstreamTrajectoryResp, steps []TrajectoryStep
 	parentTitle := ""
 	if parentID != "" {
 		parentTitle = getCachedCascadeTitleAny(parentID)
+		if parentTitle == "" && hasForkLineage && forkRec.ParentCascadeID == parentID {
+			parentTitle = strings.TrimSpace(forkRec.ParentTitle)
+		}
+	}
+
+	// Standalone forked / promoted conversations render their full history directly (matching
+	// Antigravity desktop, where only active side-question tabs collapse parent history via
+	// firstVisibleStep). Emit ForkStepIndex = -1 for non-side-question origins so both updated
+	// and legacy mobile/web clients never collapse or hide messages of a standalone conversation.
+	effectiveForkStepIndex := forkStepIndex
+	if !isSide {
+		effectiveForkStepIndex = -1
 	}
 
 	return &SideQuestionOrigin{
 		ParentCascadeID: parentID,
 		ParentTitle:     parentTitle,
-		ForkStepIndex:   forkStepIndex,
+		ForkStepIndex:   effectiveForkStepIndex,
 		ForkTurnNumber:  forkTurnNumber,
 		IsSideQuestion:  isSide,
 	}
@@ -663,9 +868,9 @@ func formatBtwPromptForLang(question, quote, lang string) string {
 	}
 	quoted := strings.Join(lines, "\n")
 	if q == "" {
-		return i18n.T14For(l, "请解释以下内容：\n", "請解釋以下內容：\n", "Please explain the following:\n", "以下の内容を説明してください：\n", "Lütfen aşağıdakini açıklayın:\n", "Vui lòng giải thích nội dung sau:\n", "다음 내용을 설명해 주세요:\n", "Por favor, explique o seguinte:\n", "Пожалуйста, объясните следующее:\n", "Por favor, explica lo siguiente:\n", "Bitte erkläre Folgendes:\n", "Veuillez expliquer ce qui suit :\n", "Tolong jelaskan hal berikut:\n", "โปรดอธิบายเนื้อหาต่อไปนี้:\n") + quoted
+		return i18n.T20For(l, "请解释以下内容：\n", "請解釋以下內容：\n", "Please explain the following:\n", "以下の内容を説明してください：\n", "Lütfen aşağıdakini açıklayın:\n", "Vui lòng giải thích nội dung sau:\n", "다음 내용을 설명해 주세요:\n", "Por favor, explique o seguinte:\n", "Пожалуйста, объясните следующее:\n", "Por favor, explica lo siguiente:\n", "Bitte erkläre Folgendes:\n", "Veuillez expliquer ce qui suit :\n", "Tolong jelaskan hal berikut:\n", "โปรดอธิบายเนื้อหาต่อไปนี้:\n", "Spiega quanto segue:\n", "Wyjaśnij poniższą treść:\n", "يرجى شرح ما يلي:\n", "Будь ласка, поясніть наступне:\n", "אנא הסבר את הדברים הבאים:\n", "Sila terangkan perkara berikut:\n") + quoted
 	}
-	return i18n.T14For(l, "关于以下内容：\n", "關於以下內容：\n", "Regarding the following:\n", "以下の内容について：\n", "Aşağıdaki hakkında:\n", "Về nội dung sau:\n", "다음 내용에 대해:\n", "Sobre o seguinte:\n", "По поводу следующего:\n", "Con respecto a lo siguiente:\n", "Zu Folgendem:\n", "À propos de ce qui suit :\n", "Mengenai hal berikut:\n", "เกี่ยวกับเนื้อหาต่อไปนี้:\n") + quoted + "\n\n" + q
+	return i18n.T20For(l, "关于以下内容：\n", "關於以下內容：\n", "Regarding the following:\n", "以下の内容について：\n", "Aşağıdaki hakkında:\n", "Về nội dung sau:\n", "다음 내용에 대해:\n", "Sobre o seguinte:\n", "По поводу следующего:\n", "Con respecto a lo siguiente:\n", "Zu Folgendem:\n", "À propos de ce qui suit :\n", "Mengenai hal berikut:\n", "เกี่ยวกับเนื้อหาต่อไปนี้:\n", "Riguardo a quanto segue:\n", "W odniesieniu do poniższej treści:\n", "بخصوص ما يلي:\n", "Щодо наступного:\n", "לגבי הדברים הבאים:\n", "Berkenaan perkara berikut:\n") + quoted + "\n\n" + q
 }
 
 func formatBtwInsertText(cascadeID, title, question, answer string) string {
@@ -692,6 +897,7 @@ func formatBtwInsertText(cascadeID, title, question, answer string) string {
 //   - POST /gateway/btw/start
 //   - POST /gateway/btw/reply
 //   - POST /gateway/btw/cancel
+//   - POST /gateway/btw/promote
 //   - GET  /gateway/btw/list?cascadeId=...
 //   - GET  /gateway/btw/status?cascadeId=...
 func (p *Proxy) HandleBtw(w http.ResponseWriter, r *http.Request) {
@@ -702,6 +908,8 @@ func (p *Proxy) HandleBtw(w http.ResponseWriter, r *http.Request) {
 		p.handleBtwReply(w, r)
 	case "/gateway/btw/cancel":
 		p.handleBtwCancel(w, r)
+	case "/gateway/btw/promote":
+		p.handleBtwPromote(w, r)
 	case "/gateway/btw/list":
 		p.handleBtwList(w, r)
 	case "/gateway/btw/status":
@@ -774,6 +982,11 @@ func (p *Proxy) handleBtwStart(w http.ResponseWriter, r *http.Request) {
 	msgMap := map[string]interface{}{
 		"items": items,
 	}
+	defer func() {
+		if !sendCommitted {
+			cleanupStagedMediaPaths(msgMap)
+		}
+	}()
 	if len(req.Media) > 0 {
 		mediaCopy := make([]interface{}, len(req.Media))
 		copy(mediaCopy, req.Media)
@@ -799,40 +1012,33 @@ func (p *Proxy) handleBtwStart(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(req.Attachments) > 0 {
 		msgMap["attachments"] = req.Attachments
-		if _, err := applyAttachmentsToMessage(msgMap); err != nil {
+		_, attMediaIDs, err := applyAttachmentsToMessageDetailed(msgMap, false)
+		if err != nil {
 			w.Header().Set(HeaderMgyError, ErrCodeInvalidAttachments)
 			writeRPCError(w, http.StatusBadRequest, err.Error())
 			return
 		}
+		hydratedMediaIDs = append(hydratedMediaIDs, attMediaIDs...)
 	}
 	if _, hasMedia := msgMap["media"]; hasMedia {
 		if imgErr := validateInlineMediaImages(msgMap); imgErr != nil {
-			cleanupStagedMediaPaths(msgMap)
 			w.Header().Set(HeaderMgyError, ErrCodeInvalidImage)
 			writeRPCError(w, http.StatusBadRequest, imgErr.Error())
 			return
 		}
 	}
-	if len(hydratedMediaIDs) > 0 {
-		if inbox, err := AttachmentInboxDir(); err == nil && inbox != "" {
-			MarkAttachmentsSentInInbox(inbox, hydratedMediaIDs)
-		}
-	}
 	if len(req.ContextItems) > 0 {
 		msgMap["contextItems"] = req.ContextItems
 		if _, err := appendNormalizedContextItems(msgMap); err != nil {
-			cleanupStagedMediaPaths(msgMap)
 			writeRPCError(w, http.StatusBadRequest, err.Error())
 			return
 		}
 	}
 	if err := validateRawScopeItems(msgMap); err != nil {
-		cleanupStagedMediaPaths(msgMap)
 		writeRPCError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	if _, slashErr := p.expandSlashCommandsForLang(r.Context(), msgMap, resolveRequestUILang(r)); slashErr != nil {
-		cleanupStagedMediaPaths(msgMap)
 		w.Header().Set(HeaderMgyError, ErrCodeInvalidSlashCommand)
 		writeRPCError(w, http.StatusBadRequest, slashErr.Error())
 		return
@@ -921,10 +1127,12 @@ func (p *Proxy) handleBtwStart(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if targetModel == "" {
-		targetModel = "gemini-3.8-flash-high"
+		targetModel = liveModels.defaultSendableModelID("gemini-3.8-flash-high")
 	}
-	if modelEnum := resolveModelEnum(targetModel); modelEnum != "" {
-		canonicalName := canonicalModelName(targetModel)
+	resolvedStart := liveModels.resolveSendableModel(targetModel)
+	logModelDowngrade("BtwStart", sideID, resolvedStart)
+	if modelEnum := resolvedStart.Enum; modelEnum != "" {
+		canonicalName := resolvedStart.CanonicalName
 		if canonicalName == "" {
 			canonicalName = targetModel
 		}
@@ -932,6 +1140,13 @@ func (p *Proxy) handleBtwStart(w http.ResponseWriter, r *http.Request) {
 		recordedName := effectiveCascadeModelName(cfgObj, canonicalName)
 		if cfgBytes, err := json.Marshal(cfgObj); err == nil {
 			SetCascadeModel(sideID, recordedName, cfgBytes)
+		}
+	} else if patchedCfg, recModel, changed := sanitizeCascadeConfigModelForSend(cfgObj, sideID, "BtwStart"); changed {
+		cfgObj = patchedCfg
+		if recModel != "" {
+			if cfgBytes, err := json.Marshal(cfgObj); err == nil {
+				SetCascadeModel(sideID, recModel, cfgBytes)
+			}
 		}
 	}
 	if cfgObj != nil {
@@ -958,6 +1173,11 @@ func (p *Proxy) handleBtwStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sendCommitted = true
+	if len(hydratedMediaIDs) > 0 {
+		if inbox, err := AttachmentInboxDir(); err == nil && inbox != "" {
+			MarkAttachmentsSentInInbox(inbox, hydratedMediaIDs)
+		}
+	}
 	if dedupKey != "" {
 		recordBtwStartDedupCascadeID(dedupKey, sideID)
 	}
@@ -999,21 +1219,14 @@ func (p *Proxy) handleBtwStart(w http.ResponseWriter, r *http.Request) {
 
 	// Best-effort annotation sync onto parent cascade so Antigravity desktop shows this side question too.
 	if parentID != "" {
-		entries := defaultBtwTracker.listForParent(parentID)
-		sideIDs := make([]string, 0, len(entries))
-		titles := make(map[string]string, len(entries))
-		for _, e := range entries {
-			sideIDs = append(sideIDs, e.CascadeID)
-			if e.Title != "" {
-				titles[e.CascadeID] = e.Title
-			}
-		}
-		pid, ids, tmap := parentID, sideIDs, titles
+		pid := parentID
+		entryCopy := entry
 		safeGo("btw.syncParentAnnotations", func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 			defer cancel()
+			ids, tmap := p.collectMergedParentSideQuestions(ctx, pid, "", &entryCopy)
 			_, _, _ = p.callUpstreamRPC(ctx, "UpdateConversationAnnotations", map[string]interface{}{
-				"cascadeId":        pid,
+				"cascadeIds":       []string{pid},
 				"mergeAnnotations": true,
 				"annotations": map[string]interface{}{
 					"sideQuestionCascadeIds": ids,
@@ -1100,6 +1313,11 @@ func (p *Proxy) handleBtwReply(w http.ResponseWriter, r *http.Request) {
 		"cascadeId": sideID,
 		"items":     replyItems,
 	}
+	defer func() {
+		if !sendCommitted {
+			cleanupStagedMediaPaths(msgMap)
+		}
+	}()
 	if len(req.Media) > 0 {
 		mediaCopy := make([]interface{}, len(req.Media))
 		copy(mediaCopy, req.Media)
@@ -1125,40 +1343,33 @@ func (p *Proxy) handleBtwReply(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(req.Attachments) > 0 {
 		msgMap["attachments"] = req.Attachments
-		if _, err := applyAttachmentsToMessage(msgMap); err != nil {
+		_, attMediaIDs, err := applyAttachmentsToMessageDetailed(msgMap, false)
+		if err != nil {
 			w.Header().Set(HeaderMgyError, ErrCodeInvalidAttachments)
 			writeRPCError(w, http.StatusBadRequest, err.Error())
 			return
 		}
+		hydratedMediaIDs = append(hydratedMediaIDs, attMediaIDs...)
 	}
 	if _, hasMedia := msgMap["media"]; hasMedia {
 		if imgErr := validateInlineMediaImages(msgMap); imgErr != nil {
-			cleanupStagedMediaPaths(msgMap)
 			w.Header().Set(HeaderMgyError, ErrCodeInvalidImage)
 			writeRPCError(w, http.StatusBadRequest, imgErr.Error())
 			return
 		}
 	}
-	if len(hydratedMediaIDs) > 0 {
-		if inbox, err := AttachmentInboxDir(); err == nil && inbox != "" {
-			MarkAttachmentsSentInInbox(inbox, hydratedMediaIDs)
-		}
-	}
 	if len(req.ContextItems) > 0 {
 		msgMap["contextItems"] = req.ContextItems
 		if _, err := appendNormalizedContextItems(msgMap); err != nil {
-			cleanupStagedMediaPaths(msgMap)
 			writeRPCError(w, http.StatusBadRequest, err.Error())
 			return
 		}
 	}
 	if err := validateRawScopeItems(msgMap); err != nil {
-		cleanupStagedMediaPaths(msgMap)
 		writeRPCError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	if _, slashErr := p.expandSlashCommandsForLang(r.Context(), msgMap, resolveRequestUILang(r)); slashErr != nil {
-		cleanupStagedMediaPaths(msgMap)
 		w.Header().Set(HeaderMgyError, ErrCodeInvalidSlashCommand)
 		writeRPCError(w, http.StatusBadRequest, slashErr.Error())
 		return
@@ -1187,10 +1398,12 @@ func (p *Proxy) handleBtwReply(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if targetModel == "" {
-		targetModel = "gemini-3.8-flash-high"
+		targetModel = liveModels.defaultSendableModelID("gemini-3.8-flash-high")
 	}
-	if modelEnum := resolveModelEnum(targetModel); modelEnum != "" {
-		canonicalName := canonicalModelName(targetModel)
+	resolvedReply := liveModels.resolveSendableModel(targetModel)
+	logModelDowngrade("BtwReply", sideID, resolvedReply)
+	if modelEnum := resolvedReply.Enum; modelEnum != "" {
+		canonicalName := resolvedReply.CanonicalName
 		if canonicalName == "" {
 			canonicalName = targetModel
 		}
@@ -1198,6 +1411,13 @@ func (p *Proxy) handleBtwReply(w http.ResponseWriter, r *http.Request) {
 		recordedName := effectiveCascadeModelName(cfgObj, canonicalName)
 		if cfgBytes, err := json.Marshal(cfgObj); err == nil {
 			SetCascadeModel(sideID, recordedName, cfgBytes)
+		}
+	} else if patchedCfg, recModel, changed := sanitizeCascadeConfigModelForSend(cfgObj, sideID, "BtwReply"); changed {
+		cfgObj = patchedCfg
+		if recModel != "" {
+			if cfgBytes, err := json.Marshal(cfgObj); err == nil {
+				SetCascadeModel(sideID, recModel, cfgBytes)
+			}
 		}
 	}
 	if cfgObj != nil {
@@ -1224,6 +1444,11 @@ func (p *Proxy) handleBtwReply(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sendCommitted = true
+	if len(hydratedMediaIDs) > 0 {
+		if inbox, err := AttachmentInboxDir(); err == nil && inbox != "" {
+			MarkAttachmentsSentInInbox(inbox, hydratedMediaIDs)
+		}
+	}
 
 	ClearTrajectoryCache(sideID)
 	p.invalidateAllTrajectories()
@@ -1285,6 +1510,316 @@ func (p *Proxy) handleBtwCancel(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// handleBtwPromote promotes an active /btw side question into a standalone conversation
+// (aligned with Antigravity 2.39+ desktop "Continue as a New Conversation"):
+//  1. Rejects while the side question is actively running.
+//  2. Calls upstream ForkConversation(sourceCascadeId: sideID, forkAtStepIndex: -1, targetForkWorkspace).
+//  3. Inherits model/config and records fork lineage onto the true non-side-question parent.
+//  4. Deletes the ephemeral side-question cascade upstream and prunes it from parent annotations & tracker.
+func (p *Proxy) handleBtwPromote(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		CascadeID       string `json:"cascadeId"`
+		ParentCascadeID string `json:"parentCascadeId"`
+		CreateWorktree  bool   `json:"createWorktree"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 256*1024)).Decode(&req); err != nil {
+		writeRPCError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	sideID := strings.TrimSpace(req.CascadeID)
+	if sideID == "" {
+		writeRPCError(w, http.StatusBadRequest, "cascadeId is required")
+		return
+	}
+
+	port, token := p.ActiveUpstream()
+	parentID := strings.TrimSpace(req.ParentCascadeID)
+	originalParentID := ""
+	if entry, ok := defaultBtwTracker.getSide(sideID); ok {
+		if parentID == "" {
+			parentID = strings.TrimSpace(entry.ParentCascadeID)
+		}
+	}
+
+	// Best-effort inspect side trajectory to block promotion while running and resolve the true
+	// non-side-question ancestor (matching Antigravity desktop's parentReferences resolution).
+	if port > 0 {
+		if rawResp, err := p.fetchUpstreamTrajectoryWithMaxAgeContext(r.Context(), sideID, port, token, 1500*time.Millisecond); err == nil && rawResp != nil {
+			if rawResp.Status == "CASCADE_RUN_STATUS_RUNNING" {
+				writeRPCError(w, http.StatusConflict, i18n.T20For(
+					i18n.ResolveLang(resolveRequestUILang(r)),
+					"旁路对话正在生成中，请等待完成后再转为独立对话",
+					"旁路對話正在生成中，請等待完成後再轉為獨立對話",
+					"Cannot continue as a new conversation while the side question is still running",
+					"サイド質問の生成中は独立した会話に変換できません。完了後にお試しください",
+					"Yan soru çalışırken yeni sohbete dönüştürülemez",
+					"Không thể chuyển thành hội thoại độc lập khi câu hỏi phụ đang chạy",
+					"사이드 질문이 생성 중일 때는 독립 대화로 전환할 수 없습니다",
+					"Não é possível continuar como nova conversa enquanto a pergunta paralela está em execução",
+					"Нельзя преобразовать в отдельный диалог, пока побочный вопрос выполняется",
+					"No se puede continuar como nueva conversación mientras la pregunta paralela sigue ejecutándose",
+					"Kann nicht in eine eigenständige Unterhaltung umgewandelt werden, solange die Nebenfrage läuft",
+					"Impossible de convertir en conversation indépendante pendant que la question annexe est en cours",
+					"Tidak dapat dijadikan percakapan mandiri saat pertanyaan sampingan masih berjalan",
+					"ไม่สามารถเปลี่ยนเป็นบทสนทนาอิสระได้ในขณะที่คำถามแยกกำลังทำงาน",
+					"Impossibile convertire in conversazione autonoma mentre la domanda a parte è in esecuzione",
+					"Nie można przekształcić w osobną rozmowę, gdy pytanie poboczne nadal działa",
+					"لا يمكن المتابعة كمحادثة جديدة بينما لا يزال السؤال الجانبي قيد التشغيل",
+					"Неможливо продовжити як окрему розмову, поки побічне запитання ще виконується",
+					"לא ניתן להמשיך כשיחה חדשה בזמן ששאלת הצד עדיין רצה",
+					"Tidak dapat diteruskan sebagai perbualan baharu semasa soalan sampingan masih berjalan",
+				))
+				return
+			}
+			for i := len(rawResp.Trajectory.ParentReferences) - 1; i >= 0; i-- {
+				ref := rawResp.Trajectory.ParentReferences[i]
+				refCID := strings.TrimSpace(ref.ConversationID)
+				if refCID == "" || refCID == sideID {
+					continue
+				}
+				if parentID == "" {
+					parentID = refCID
+				}
+				if originalParentID == "" && ref.TrajectoryType != "CORTEX_TRAJECTORY_TYPE_SIDE_QUESTION" {
+					originalParentID = refCID
+				}
+			}
+		}
+	}
+	if originalParentID == "" {
+		originalParentID = parentID
+	}
+
+	target := "FORK_TARGET_CURRENT_WORKSPACE"
+	if req.CreateWorktree {
+		target = "FORK_TARGET_NEW_WORKTREE"
+	}
+	forkPayload := map[string]interface{}{
+		"sourceCascadeId":     sideID,
+		"forkAtStepIndex":     -1,
+		"targetForkWorkspace": target,
+	}
+	forkCtx, forkCancel := context.WithTimeout(r.Context(), 20*time.Second)
+	defer forkCancel()
+	body, status, err := p.callUpstreamRPC(forkCtx, "ForkConversation", forkPayload)
+	if err != nil {
+		annotateUpstreamErrorHeader(w.Header(), status, []byte(err.Error()))
+		writeRPCError(w, status, err.Error())
+		return
+	}
+	if status != http.StatusOK {
+		annotateUpstreamErrorHeader(w.Header(), status, body)
+		writeRPCError(w, status, strings.TrimSpace(string(body)))
+		return
+	}
+
+	var resp map[string]interface{}
+	if err := json.Unmarshal(body, &resp); err != nil {
+		writeRPCError(w, http.StatusBadGateway, "upstream ForkConversation response decode failed")
+		return
+	}
+	newCID, _ := resp["newCascadeId"].(string)
+	if newCID == "" {
+		newCID, _ = resp["cascadeId"].(string)
+	}
+	if newCID == "" {
+		newCID, _ = resp["cascade_id"].(string)
+	}
+	newCID = strings.TrimSpace(newCID)
+	if newCID == "" {
+		writeRPCError(w, http.StatusBadGateway, "upstream ForkConversation returned empty cascadeId")
+		return
+	}
+
+	// Capture display title of the side question before deleting it so clients can
+	// display an immediate header title when navigating to the promoted standalone chat.
+	promotedTitle := ""
+	if entry, ok := defaultBtwTracker.getSide(sideID); ok {
+		promotedTitle = strings.TrimSpace(entry.Title)
+	}
+	if promotedTitle == "" {
+		promotedTitle = strings.TrimSpace(getCachedCascadeTitleAny(sideID))
+	}
+	if promotedTitle == "" && port > 0 {
+		promotedTitle = strings.TrimSpace(p.lookupCascadeTitle(sideID, port, token))
+	}
+
+	// Inherit model & cascade config from the side question onto the newly promoted conversation.
+	sideModel, sideCfg := GetCascadeModel(sideID)
+	var cfgBytes json.RawMessage
+	if len(sideCfg) > 0 {
+		cfgBytes = sideCfg
+	} else if port > 0 {
+		if cfg := p.GetCascadeConfig(sideID, port, token); len(cfg) > 0 {
+			cfgBytes = cfg
+		}
+	}
+	if sideModel != "" || len(cfgBytes) > 0 {
+		SetCascadeModel(newCID, sideModel, cfgBytes)
+	}
+	if promotedTitle != "" {
+		setCachedCascadeTitle(newCID, promotedTitle)
+	}
+
+	originalParentTitle := ""
+	if originalParentID != "" && originalParentID != newCID {
+		if port > 0 {
+			originalParentTitle = p.lookupCascadeTitle(originalParentID, port, token)
+		}
+		if originalParentTitle == "" {
+			originalParentTitle = getCachedCascadeTitleAny(originalParentID)
+		}
+	}
+	// Always persist promoted standalone lineage (even for orphan side questions without an
+	// originalParentID) so newCID can never be misclassified back into side-question mode.
+	recordPromotedForkLineage(newCID, sideID, originalParentID, originalParentTitle, req.CreateWorktree)
+
+	// Clean up the ephemeral side question (mirroring Antigravity desktop A9c cleanup):
+	// snapshot sibling side questions on parent BEFORE pruning so desktop-created siblings stay intact.
+	var keepSideIDs []string
+	keepSideTitles := make(map[string]string)
+	hasParentAnnotationUpdate := false
+	if parentID != "" && port > 0 {
+		if rawEntries, _, errAll := p.fetchAllTrajectoriesEntriesMaxAge(forkCtx, port, token, 0); errAll == nil {
+			if rawParent, ok := rawEntries[parentID]; ok && len(rawParent) > 0 {
+				var parentSum parsedSummaryForBtw
+				if json.Unmarshal(rawParent, &parentSum) == nil {
+					for _, sid := range parentSum.Annotations.SideQuestionCascadeIDs {
+						if sid == "" || sid == sideID || IsDeletedCascade(sid) {
+							continue
+						}
+						keepSideIDs = append(keepSideIDs, sid)
+						if t := strings.TrimSpace(parentSum.Annotations.SideQuestionTitles[sid]); t != "" {
+							keepSideTitles[sid] = t
+						}
+					}
+					hasParentAnnotationUpdate = true
+				}
+			}
+		}
+	}
+
+	RecordDeletedCascade(sideID)
+	defaultBtwTracker.remove(sideID)
+	defaultBtwTracker.remove(newCID)
+	p.liveTextTranslator.PurgeCascade(sideID)
+	ClearTrajectoryCache(sideID)
+	ClearTrajectoryCache(newCID)
+	defaultSummaryEnrichment.Invalidate(sideID)
+	defaultSummaryEnrichment.Invalidate(newCID)
+	invalidateRawSummaryParsedCache(sideID, newCID)
+	ClearCascadeMuted(sideID)
+	ClearCascadeRevertEpoch(sideID)
+	ClearAttentionDismissed(sideID, "all")
+	ClearManagedQueueStateForCascade(sideID)
+	p.summariesHub.DeleteEntry(sideID)
+	p.MarkDraftDeletedForCascade(sideID)
+
+	// Delete the ephemeral side-question trajectory upstream and prune parent annotations.
+	cleanupCtx, cleanupCancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
+	defer cleanupCancel()
+	if delBody, delCode, delErr := p.callUpstreamRPC(cleanupCtx, "DeleteCascadeTrajectory", map[string]interface{}{
+		"cascadeId": sideID,
+	}); delErr == nil && delCode >= 500 && cascadeIDRe.MatchString(sideID) && isBrainDirNotEmptyDeleteError(delBody, sideID) {
+		if brainDir := p.resolveAntigravitySubPath("brain", sideID); brainDir != "" {
+			if rmErr := os.RemoveAll(brainDir); rmErr == nil {
+				_, _, _ = p.callUpstreamRPC(cleanupCtx, "DeleteCascadeTrajectory", map[string]interface{}{
+					"cascadeId": sideID,
+				})
+			}
+		}
+	}
+	if parentID != "" {
+		if !hasParentAnnotationUpdate {
+			entries := defaultBtwTracker.listForParent(parentID)
+			for _, e := range entries {
+				if e.CascadeID == "" || e.CascadeID == sideID || IsDeletedCascade(e.CascadeID) {
+					continue
+				}
+				keepSideIDs = append(keepSideIDs, e.CascadeID)
+				if e.Title != "" {
+					keepSideTitles[e.CascadeID] = e.Title
+				}
+			}
+		}
+		if keepSideIDs == nil {
+			keepSideIDs = []string{}
+		}
+		_, _, _ = p.callUpstreamRPC(cleanupCtx, "UpdateConversationAnnotations", map[string]interface{}{
+			"cascadeIds":       []string{parentID},
+			"mergeAnnotations": true,
+			"annotations": map[string]interface{}{
+				"sideQuestionCascadeIds": keepSideIDs,
+				"sideQuestionTitles":     keepSideTitles,
+			},
+		})
+		p.notifyStreamTouch(parentID)
+	}
+
+	p.invalidateAllTrajectories()
+	p.notifyStreamTouch(newCID)
+
+	writeJSONStatus(w, http.StatusOK, map[string]interface{}{
+		"ok":                    true,
+		"cascadeId":             newCID,
+		"title":                 promotedTitle,
+		"promotedFromCascadeId": sideID,
+		"parentCascadeId":       originalParentID,
+		"parentTitle":           originalParentTitle,
+		"createWorktree":        req.CreateWorktree,
+	})
+}
+
+// collectMergedParentSideQuestions merges upstream parent annotations with locally tracked
+// side questions so desktop-created or pre-restart siblings are never clobbered on add/delete.
+func (p *Proxy) collectMergedParentSideQuestions(ctx context.Context, parentID, excludeSideID string, extraEntry *BtwSideQuestionEntry) ([]string, map[string]string) {
+	ids := make([]string, 0, 8)
+	titles := make(map[string]string)
+	seen := make(map[string]bool)
+	addOne := func(sid, title string) {
+		sid = strings.TrimSpace(sid)
+		if sid == "" || sid == excludeSideID || IsDeletedCascade(sid) {
+			return
+		}
+		if !seen[sid] {
+			seen[sid] = true
+			ids = append(ids, sid)
+		}
+		if t := strings.TrimSpace(title); t != "" {
+			if _, has := titles[sid]; !has {
+				titles[sid] = t
+			}
+		}
+	}
+
+	if p != nil && parentID != "" {
+		port, token := p.ActiveUpstream()
+		if port > 0 {
+			if rawEntries, _, err := p.fetchAllTrajectoriesEntriesMaxAge(ctx, port, token, 0); err == nil {
+				if rawParent, ok := rawEntries[parentID]; ok && len(rawParent) > 0 {
+					var parentSum parsedSummaryForBtw
+					if json.Unmarshal(rawParent, &parentSum) == nil {
+						for _, sid := range parentSum.Annotations.SideQuestionCascadeIDs {
+							addOne(sid, parentSum.Annotations.SideQuestionTitles[sid])
+						}
+					}
+				}
+			}
+		}
+	}
+	for _, e := range defaultBtwTracker.listForParent(parentID) {
+		addOne(e.CascadeID, e.Title)
+	}
+	if extraEntry != nil {
+		addOne(extraEntry.CascadeID, extraEntry.Title)
+	}
+	return ids, titles
+}
+
 // notifySideQuestionDeleted cleans up tracker state and refreshes the parent's stream when a side question is deleted.
 func (p *Proxy) notifySideQuestionDeleted(sideID string) {
 	if sideID == "" {
@@ -1293,24 +1828,13 @@ func (p *Proxy) notifySideQuestionDeleted(sideID string) {
 	parentID := defaultBtwTracker.remove(sideID)
 	if parentID != "" {
 		p.notifyStreamTouch(parentID)
-		entries := defaultBtwTracker.listForParent(parentID)
-		ids := make([]string, 0, len(entries))
-		tmap := make(map[string]string, len(entries))
-		for _, e := range entries {
-			if e.CascadeID == sideID || IsDeletedCascade(e.CascadeID) {
-				continue
-			}
-			ids = append(ids, e.CascadeID)
-			if e.Title != "" {
-				tmap[e.CascadeID] = e.Title
-			}
-		}
-		pid, keepIDs, titlesMap := parentID, ids, tmap
+		pid, sidCopy := parentID, sideID
 		safeGo("btw.pruneParentAnnotations", func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 			defer cancel()
+			keepIDs, titlesMap := p.collectMergedParentSideQuestions(ctx, pid, sidCopy, nil)
 			_, _, _ = p.callUpstreamRPC(ctx, "UpdateConversationAnnotations", map[string]interface{}{
-				"cascadeId":        pid,
+				"cascadeIds":       []string{pid},
 				"mergeAnnotations": true,
 				"annotations": map[string]interface{}{
 					"sideQuestionCascadeIds": keepIDs,
@@ -1342,22 +1866,25 @@ func (p *Proxy) handleBtwList(w http.ResponseWriter, r *http.Request) {
 }
 
 type parsedSummaryForBtw struct {
-	Status      string `json:"status"`
-	Summary     string `json:"summary"`
-	StepCount   int    `json:"stepCount"`
-	CreatedTime string `json:"createdTime"`
-	Annotations struct {
+	Status         string `json:"status"`
+	Summary        string `json:"summary"`
+	StepCount      int    `json:"stepCount"`
+	CreatedTime    string `json:"createdTime"`
+	TrajectoryType string `json:"trajectoryType"`
+	Annotations    struct {
 		SideQuestionCascadeIDs []string          `json:"sideQuestionCascadeIds"`
 		SideQuestionTitles     map[string]string `json:"sideQuestionTitles"`
 	} `json:"annotations"`
 }
+
+const btwTrackerStalePruneGrace = 15 * time.Second
 
 func (p *Proxy) collectSideQuestionEntries(ctx context.Context, parentID string, port int, token string) []BtwSideQuestionEntry {
 	tracked := defaultBtwTracker.listForParent(parentID)
 	items := make([]BtwSideQuestionEntry, 0, len(tracked))
 	seen := make(map[string]int, len(tracked))
 	for _, it := range tracked {
-		if IsDeletedCascade(it.CascadeID) {
+		if IsDeletedCascade(it.CascadeID) || isTrackedStandaloneFork(it.CascadeID) {
 			continue
 		}
 		seen[it.CascadeID] = len(items)
@@ -1386,11 +1913,13 @@ func (p *Proxy) collectSideQuestionEntries(ctx context.Context, parentID string,
 
 	if hasSummaries {
 		decodedSides := make(map[string]parsedSummaryForBtw)
+		parentSideSet := make(map[string]bool)
 		if parentSum, ok := decodeBtwSummary(parentID); ok {
 			for _, sid := range parentSum.Annotations.SideQuestionCascadeIDs {
-				if sid == "" || IsDeletedCascade(sid) {
+				if sid == "" || IsDeletedCascade(sid) || isTrackedStandaloneFork(sid) {
 					continue
 				}
+				parentSideSet[sid] = true
 				title := strings.TrimSpace(parentSum.Annotations.SideQuestionTitles[sid])
 				sideSum, hasSum := decodeBtwSummary(sid)
 				if hasSum {
@@ -1420,6 +1949,38 @@ func (p *Proxy) collectSideQuestionEntries(ctx context.Context, parentID string,
 					items = append(items, e)
 				}
 			}
+		}
+		// Prune stale in-memory tracker entries deleted or promoted to standalone upstream on Desktop.
+		if len(rawEntries) > 0 && len(items) > 0 {
+			now := time.Now()
+			filtered := items[:0]
+			for _, it := range items {
+				sideSum, hasSum := decodedSides[it.CascadeID]
+				if !hasSum {
+					sideSum, hasSum = decodeBtwSummary(it.CascadeID)
+					if hasSum {
+						decodedSides[it.CascadeID] = sideSum
+					}
+				}
+				if isTrackedStandaloneFork(it.CascadeID) || (hasSum && sideSum.TrajectoryType != "" && sideSum.TrajectoryType != "CORTEX_TRAJECTORY_TYPE_SIDE_QUESTION") {
+					defaultBtwTracker.remove(it.CascadeID)
+					continue
+				}
+				if !hasSum && !parentSideSet[it.CascadeID] {
+					withinGrace := false
+					if strings.TrimSpace(it.CreatedAt) != "" {
+						if ts, err := parseTime(it.CreatedAt); err == nil && now.Sub(ts) < btwTrackerStalePruneGrace {
+							withinGrace = true
+						}
+					}
+					if !withinGrace {
+						defaultBtwTracker.remove(it.CascadeID)
+						continue
+					}
+				}
+				filtered = append(filtered, it)
+			}
+			items = filtered
 		}
 		for i := range items {
 			sideSum, hasSum := decodedSides[items[i].CascadeID]
@@ -1550,11 +2111,11 @@ func formatSideQuestionCards(parentID string, entries []BtwSideQuestionEntry, al
 
 func isDefaultSideQuestionTitle(title string) bool {
 	t := strings.TrimSpace(title)
-	return t == "" || t == "旁路提问" || t == "旁路提問" || t == "旁路快问" || t == "旁路快問" || t == "サイド質問" || t == "Yan soru" || t == "Yan Soru" || t == "Hỏi nhanh nhánh phụ" || t == "사이드 질문" || t == "Pergunta paralela" || strings.EqualFold(t, "Side question") || strings.EqualFold(t, "Боковой вопрос") || strings.EqualFold(t, "Pregunta paralela") || strings.EqualFold(t, "Nebenfrage") || strings.EqualFold(t, "Question annexe") || strings.EqualFold(t, "Pertanyaan sampingan") || t == "คำถามแยก"
+	return t == "" || t == "旁路提问" || t == "旁路提問" || t == "旁路快问" || t == "旁路快問" || t == "サイド質問" || t == "Yan soru" || t == "Yan Soru" || t == "Hỏi nhanh nhánh phụ" || t == "사이드 질문" || t == "Pergunta paralela" || strings.EqualFold(t, "Side question") || strings.EqualFold(t, "Боковой вопрос") || strings.EqualFold(t, "Pregunta paralela") || strings.EqualFold(t, "Nebenfrage") || strings.EqualFold(t, "Question annexe") || strings.EqualFold(t, "Pertanyaan sampingan") || t == "คำถามแยก" || strings.EqualFold(t, "Domanda a latere") || strings.EqualFold(t, "Pytanie poboczne") || t == "سؤال جانبي" || strings.EqualFold(t, "Побічне запитання") || t == "שאלת צד" || strings.EqualFold(t, "Soalan sampingan")
 }
 
 func defaultSideQuestionTitleForLang(lang string) string {
-	return i18n.T14For(i18n.ResolveLang(lang), "旁路提问", "旁路提問", "Side question", "サイド質問", "Yan soru", "Hỏi nhanh nhánh phụ", "사이드 질문", "Pergunta paralela", "Боковой вопрос", "Pregunta paralela", "Nebenfrage", "Question annexe", "Pertanyaan sampingan", "คำถามแยก")
+	return i18n.T20For(i18n.ResolveLang(lang), "旁路提问", "旁路提問", "Side question", "サイド質問", "Yan soru", "Hỏi nhanh nhánh phụ", "사이드 질문", "Pergunta paralela", "Боковой вопрос", "Pregunta paralela", "Nebenfrage", "Question annexe", "Pertanyaan sampingan", "คำถามแยก", "Domanda a latere", "Pytanie poboczne", "سؤال جانبي", "Побічне запитання", "שאלת צד", "Soalan sampingan")
 }
 func resolveSideQuestionAnchorMessageID(allMessages []CascadeMessageItem, forkStepIndex int) string {
 	if len(allMessages) == 0 {
@@ -1602,21 +2163,21 @@ func (p *Proxy) sideQuestionLiveSignature(parentID string) string {
 		return ""
 	}
 	tracked := defaultBtwTracker.listForParent(parentID)
-	raw, err := p.fetchAllTrajectoriesRaw(context.Background(), port, token)
+	rawEntries, _, err := p.fetchAllTrajectoriesEntriesMaxAge(context.Background(), port, token, 0)
 	if err != nil && len(tracked) == 0 {
 		return ""
 	}
 	var sideIDs []string
 	seen := map[string]bool{}
-	var parsed struct {
-		Summaries map[string]parsedSummaryForBtw `json:"trajectorySummaries"`
-	}
-	if err == nil && json.Unmarshal(raw, &parsed) == nil {
-		if parentSum, ok := parsed.Summaries[parentID]; ok {
-			for _, sid := range parentSum.Annotations.SideQuestionCascadeIDs {
-				if sid != "" && !IsDeletedCascade(sid) && !seen[sid] {
-					seen[sid] = true
-					sideIDs = append(sideIDs, sid)
+	if err == nil {
+		if rawParent, ok := rawEntries[parentID]; ok && len(rawParent) > 0 {
+			var parentSum parsedSummaryForBtw
+			if json.Unmarshal(rawParent, &parentSum) == nil {
+				for _, sid := range parentSum.Annotations.SideQuestionCascadeIDs {
+					if sid != "" && !IsDeletedCascade(sid) && !seen[sid] {
+						seen[sid] = true
+						sideIDs = append(sideIDs, sid)
+					}
 				}
 			}
 		}
@@ -1634,7 +2195,14 @@ func (p *Proxy) sideQuestionLiveSignature(parentID string) string {
 	for _, sid := range sideIDs {
 		sb.WriteString(sid)
 		sb.WriteByte(':')
-		if sum, ok := parsed.Summaries[sid]; ok {
+		var sum parsedSummaryForBtw
+		hasUpstream := false
+		if err == nil {
+			if rawSide, ok := rawEntries[sid]; ok && len(rawSide) > 0 && json.Unmarshal(rawSide, &sum) == nil {
+				hasUpstream = true
+			}
+		}
+		if hasUpstream {
 			fmt.Fprintf(&sb, "%s:%d:%s;", sum.Status, sum.StepCount, sum.Summary)
 		} else if e, ok := defaultBtwTracker.getSide(sid); ok {
 			fmt.Fprintf(&sb, "%s:%d:%s;", e.Status, e.TurnCount, e.Title)

@@ -39,7 +39,7 @@ const (
 
 type AIAssistTranslateItem struct {
 	ID   string `json:"id"`
-	Kind string `json:"kind,omitempty"` // "thought", "tool_title", "tool_body"
+	Kind string `json:"kind,omitempty"` // "thought", "tool_title", "tool_body", "swarm", "swarm_board", "voice_summary"
 	Text string `json:"text"`
 }
 
@@ -61,6 +61,7 @@ type AIAssistTranslateResponse struct {
 // live_text_translations.json so long thinking paragraphs cannot bloat or evict Live Activity phrases.
 type stepDetailTranslatorState struct {
 	mu          sync.Mutex
+	flushMu     sync.Mutex
 	loaded      bool
 	cachePath   string
 	cache       map[string]liveTextCacheEntry
@@ -68,6 +69,8 @@ type stepDetailTranslatorState struct {
 	inFlight    map[string]chan struct{}
 	failBackoff map[string]time.Time
 	dirty       bool
+	flushSeq    uint64
+	flushedSeq  uint64
 	flushTimer  *time.Timer
 }
 
@@ -127,6 +130,8 @@ func (sd *stepDetailTranslatorState) flushToDisk() {
 		return
 	}
 	sd.dirty = false
+	sd.flushSeq++
+	seq := sd.flushSeq
 	path := sd.cachePath
 	snap := make(map[string]liveTextCacheEntry, len(sd.cache))
 	for k, v := range sd.cache {
@@ -134,19 +139,27 @@ func (sd *stepDetailTranslatorState) flushToDisk() {
 	}
 	sd.mu.Unlock()
 
-	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-		return
-	}
 	data, err := json.Marshal(snap)
 	if err != nil {
 		return
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, append(data, '\n'), 0600); err != nil {
+	payload := append(data, '\n')
+
+	sd.flushMu.Lock()
+	if seq <= sd.flushedSeq {
+		sd.flushMu.Unlock()
 		return
 	}
-	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
+	writeErr := writeFileAtomic(path, payload, 0o600)
+	if writeErr == nil {
+		sd.flushedSeq = seq
+	}
+	sd.flushMu.Unlock()
+
+	if writeErr != nil {
+		sd.mu.Lock()
+		sd.scheduleDiskFlushLocked()
+		sd.mu.Unlock()
 	}
 }
 
@@ -501,6 +514,22 @@ func stepDetailNeedsTranslation(raw, targetLang string) bool {
 			return false
 		}
 		return c.latin >= 4 || c.han >= 2
+	case "ar", "fa":
+		if c.kana >= 2 || c.hangul >= 2 || c.cyrillic >= 3 || c.thai >= 3 || c.hebrew >= 3 {
+			return true
+		}
+		if c.arabic >= 2 && c.arabic*3 >= (c.arabic+c.latin) {
+			return false
+		}
+		return c.latin >= 4 || c.han >= 2
+	case "he", "iw":
+		if c.kana >= 2 || c.hangul >= 2 || c.cyrillic >= 3 || c.arabic >= 3 || c.thai >= 3 {
+			return true
+		}
+		if c.hebrew >= 2 && c.hebrew*3 >= (c.hebrew+c.latin) {
+			return false
+		}
+		return c.latin >= 4 || c.han >= 2
 	default:
 		return c.latin >= 4 || c.han >= 2 || c.kana >= 2 || c.hangul >= 2 || c.cyrillic >= 3 || c.arabic >= 3 || c.thai >= 3 || c.hebrew >= 3
 	}
@@ -728,6 +757,41 @@ func isStepDetailTranslationAcceptable(orig, translated, targetLang string) bool
 	return isTranslationAcceptable(orig, tr, targetLang)
 }
 
+// finalizeStepDetailMachineOutput cleans control characters, caps runaway expansions, and validates
+// machine-translated step detail text while allowing preserved leading fenced code blocks.
+func finalizeStepDetailMachineOutput(orig, raw, targetLang string) (string, bool) {
+	tr := strings.TrimSpace(reControlChars.ReplaceAllString(raw, " "))
+	if tr == "" {
+		return "", false
+	}
+	origRunes := utf8.RuneCountInString(orig)
+	trRunes := utf8.RuneCountInString(tr)
+	maxAllowed := origRunes*3 + 240
+	if maxAllowed < 400 {
+		maxAllowed = 400
+	}
+	if trRunes > maxAllowed {
+		return "", false
+	}
+	origPH := reNonProsePlaceholder.FindAllString(orig, -1)
+	if len(origPH) > 0 {
+		trPH := reNonProsePlaceholder.FindAllString(tr, -1)
+		if len(origPH) != len(trPH) {
+			return "", false
+		}
+		origNoPH := strings.TrimSpace(reNonProsePlaceholder.ReplaceAllString(orig, " "))
+		trNoPH := strings.TrimSpace(reNonProsePlaceholder.ReplaceAllString(tr, " "))
+		if !isTranslationAcceptable(origNoPH, trNoPH, targetLang) {
+			return "", false
+		}
+		return tr, true
+	}
+	if !isTranslationAcceptable(orig, tr, targetLang) {
+		return "", false
+	}
+	return tr, true
+}
+
 // evaluateStepDetailTranslateGate enforces strict per-toggle authorization for
 // POST /gateway/ai-assist/translate so each feature stays within its promised scope:
 //   - Agent final reply bubbles (`*.agent_reply` / bare `prose`) are NEVER auto-translated;
@@ -797,6 +861,10 @@ func evaluateStepDetailTranslateGate(prefs AIAssistPrefs, kinds []string, source
 			cat = "swarm"
 			ok = prefs.SwarmTranslateEnabled
 			reason = "swarmTranslateEnabled=false"
+		case "voice_summary":
+			cat = "voice_summary"
+			ok = prefs.VoiceSummaryTranslateEnabled
+			reason = "voiceSummaryTranslateEnabled=false"
 		default:
 			cat = "step_detail"
 			ok = prefs.StepDetailTranslateEnabled
@@ -870,7 +938,7 @@ func (p *Proxy) HandleAIAssistTranslate(w http.ResponseWriter, r *http.Request) 
 		Translations: make(map[string]string),
 	}
 
-	if p == nil || len(req.Items) == 0 || !p.IsAIAssistAvailable() {
+	if p == nil || len(req.Items) == 0 || !p.IsTranslationAvailable() {
 		writeJSONOK(w, result)
 		return
 	}
@@ -1151,6 +1219,7 @@ func (p *Proxy) HandleAIAssistTranslate(w http.ResponseWriter, r *http.Request) 
 	doneCh := make(chan batchOutcome, 1)
 
 	reqCtx := r.Context()
+	snap := p.translationSnapshot()
 
 	safeGo("stepDetail.translateBatch", func() {
 		sentOutcome := false
@@ -1186,13 +1255,16 @@ func (p *Proxy) HandleAIAssistTranslate(w http.ResponseWriter, r *http.Request) 
 
 		if p.prefersDirectMTTranslation(targetLang) {
 			for i, singleText := range texts {
+				if !snap.current(p) {
+					return
+				}
 				if i > 0 && reqCtx.Err() != nil {
 					canceledNoBackoff = true
 					break
 				}
 				attemptedIdx[i] = true
 				singleCtx, singleCancel := context.WithTimeout(context.Background(), stepDetailTranslateTimeout)
-				sResp, sModel, sErr := p.CallLSModelResponse(singleCtx, redactSensitiveForAI(singleText), nil)
+				sResp, sModel, sErr := p.CallTranslationModelResponse(singleCtx, redactSensitiveForAI(singleText), nil)
 				singleCancel()
 				llmCalls++
 				totalUsage.Add(sModel.Usage)
@@ -1227,9 +1299,13 @@ func (p *Proxy) HandleAIAssistTranslate(w http.ResponseWriter, r *http.Request) 
 		} else {
 			// Pack up to 12 items (<= 4500 runes) per LLM call instead of 4 items, slashing prompt-header overhead 3x.
 			for start := 0; start < len(texts); {
+				if !snap.current(p) {
+					return
+				}
 				if start > 0 && reqCtx.Err() != nil {
-					// Client already disconnected before subsequent chunks: stop launching extra LLM calls.
+					// Client already disconnected before subsequent chunks: stop launching extra calls.
 					canceledNoBackoff = true
+					lastErr = context.Canceled
 					break
 				}
 				end := start
@@ -1246,10 +1322,37 @@ func (p *Proxy) HandleAIAssistTranslate(w http.ResponseWriter, r *http.Request) 
 					attemptedIdx[idx] = true
 				}
 				chunkTexts := texts[start:end]
+				if snap.IsMachine() {
+					machineCtx, cancel := context.WithTimeout(reqCtx, stepDetailTranslateTimeout)
+					rows, err := p.translateMachine(machineCtx, snap, targetLang, chunkTexts)
+					cancel()
+					if !snap.current(p) {
+						return
+					}
+					if reqCtx.Err() != nil {
+						if len(accepted) == 0 {
+							return
+						}
+						canceledNoBackoff = true
+						lastErr = context.Canceled
+						break
+					}
+					for idx, row := range rows {
+						if cleaned, ok := finalizeStepDetailMachineOutput(chunkTexts[idx], row, targetLang); ok {
+							accepted[start+idx] = cleaned
+						}
+					}
+					if err != nil {
+						lastErr = err
+						break
+					}
+					start = end
+					continue
+				}
 				chunkPrompt := buildStepDetailBatchPrompt(chunkTexts, targetLang, targetLangName)
 
 				primaryCtx, primaryCancel := context.WithTimeout(context.Background(), stepDetailTranslateTimeout)
-				rawResp, chunkModel, primaryErr := p.CallLSModelResponse(primaryCtx, chunkPrompt, nil)
+				rawResp, chunkModel, primaryErr := p.CallTranslationModelResponse(primaryCtx, chunkPrompt, nil)
 				primaryCancel()
 				usedModel = chunkModel
 				llmCalls++
@@ -1275,27 +1378,29 @@ func (p *Proxy) HandleAIAssistTranslate(w http.ResponseWriter, r *http.Request) 
 					if len(parsedMap) == 0 && len(chunkTexts) > 1 {
 						recovered := 0
 						for relIdx, singleText := range chunkTexts {
+							if !snap.current(p) {
+								return
+							}
 							if recovered >= maxSingleRecoveryItems {
 								break
 							}
 							absIdx := start + relIdx
+							if _, already := accepted[absIdx]; already {
+								continue
+							}
 							if reqCtx.Err() != nil {
 								canceledNoBackoff = true
 								break
 							}
 							recovered++
 							singleCtx, singleCancel := context.WithTimeout(context.Background(), stepDetailTranslateTimeout)
-							sResp, sModel, sErr := p.CallLSModelResponse(singleCtx, buildSingleItemDirectPrompt(singleText, targetLang, targetLangName), nil)
+							sResp, sModel, sErr := p.CallTranslationModelResponse(singleCtx, buildSingleItemDirectPrompt(singleText, targetLang, targetLangName), nil)
 							singleCancel()
 							llmCalls++
 							totalUsage.Add(sModel.Usage)
 							if sErr != nil {
 								if errors.Is(sErr, ErrAIAssistRateLimited) {
 									rateLimited = true
-									lastErr = sErr
-									break
-								}
-								if errors.Is(sErr, errCustomAIAssistCircuitOpen) {
 									lastErr = sErr
 									break
 								}
@@ -1306,7 +1411,7 @@ func (p *Proxy) HandleAIAssistTranslate(w http.ResponseWriter, r *http.Request) 
 								if isStepDetailTranslationAcceptable(singleText, tr, targetLang) {
 									accepted[absIdx] = strings.TrimSpace(tr)
 									chunkAccepted++
-								} else if isLikelyProperNounIdentityEcho(singleText, tr) {
+								} else if isLikelyProperNounIdentityEcho(pending[absIdx].text, tr) {
 									properNounEchoIdx[absIdx] = true
 								}
 							}
@@ -1337,7 +1442,7 @@ func (p *Proxy) HandleAIAssistTranslate(w http.ResponseWriter, r *http.Request) 
 		}
 
 		// Partial or full fallback retry ONLY for genuine missing/rejected non-proper-noun items.
-		if !rateLimited && !canceledNoBackoff && len(accepted) < len(pending) {
+		if !snap.IsMachine() && snap.current(p) && !rateLimited && !canceledNoBackoff && len(accepted) < len(pending) {
 			missingIdx := make([]int, 0, len(pending)-len(accepted))
 			missingTexts := make([]string, 0, len(pending)-len(accepted))
 			for i, slot := range pending {
@@ -1347,10 +1452,10 @@ func (p *Proxy) HandleAIAssistTranslate(w http.ResponseWriter, r *http.Request) 
 				}
 			}
 			if len(missingTexts) > 0 {
-				if fb := p.ResolveAIAssistFallbackModel(context.Background(), usedModel.Enum); fb != nil {
+				if fb := p.ResolveTranslationFallbackModel(context.Background(), usedModel.Enum); fb != nil {
 					fbCtx, fbCancel := context.WithTimeout(context.Background(), stepDetailFallbackTimeout)
 					fbPrompt := buildStepDetailBatchPrompt(missingTexts, targetLang, targetLangName)
-					fbResp, fbUsed, fbErr := p.CallLSModelResponse(fbCtx, fbPrompt, fb)
+					fbResp, fbUsed, fbErr := p.CallTranslationModelResponse(fbCtx, fbPrompt, fb)
 					fbCancel()
 					llmCalls++
 					totalUsage.Add(fbUsed.Usage)
@@ -1384,6 +1489,11 @@ func (p *Proxy) HandleAIAssistTranslate(w http.ResponseWriter, r *http.Request) 
 		var samples []TranslationLogSample
 		sd.mu.Lock()
 		lt.mu.Lock()
+		if !snap.current(p) {
+			lt.mu.Unlock()
+			sd.mu.Unlock()
+			return
+		}
 		failDur := stepDetailFailBackoffTTL
 		if rateLimited {
 			failDur = time.Minute
@@ -1417,7 +1527,7 @@ func (p *Proxy) HandleAIAssistTranslate(w http.ResponseWriter, r *http.Request) 
 		lt.mu.Unlock()
 		sd.mu.Unlock()
 
-		engMode, prov, mdl := p.activeAIAssistEngineLogMeta(usedModel)
+		engMode, prov, mdl := snap.logMeta(usedModel)
 		status := "ok"
 		errStr := ""
 		if translatedNow == 0 {
