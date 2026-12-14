@@ -586,7 +586,7 @@ func TestAuditCore_AllTrajectoriesSnapshotGenAndUpstreamGuard(t *testing.T) {
 		return p.allTrajectories.gen
 	}()
 
-	if _, _, _, err := p.fetchAllTrajectoriesMaxAgeOpts(context.Background(), port, "tok-a", 0, false, false); err != nil {
+	if _, _, _, err := p.fetchAllTrajectoriesMaxAgeInternal(context.Background(), port, "tok-a", 0, false, false); err != nil {
 		t.Fatalf("first fetch failed: %v", err)
 	}
 	gen1 := func() uint64 {
@@ -600,7 +600,7 @@ func TestAuditCore_AllTrajectoriesSnapshotGenAndUpstreamGuard(t *testing.T) {
 
 	// Second refresh with maxAge=0 must increment s.gen again so any concurrent lazy serializer
 	// from gen1 cannot overwrite s.body after gen2 lands.
-	if _, _, _, err := p.fetchAllTrajectoriesMaxAgeOpts(context.Background(), port, "tok-a", 0, false, false); err != nil {
+	if _, _, _, err := p.fetchAllTrajectoriesMaxAgeInternal(context.Background(), port, "tok-a", 0, false, false); err != nil {
 		t.Fatalf("second fetch failed: %v", err)
 	}
 	gen2 := func() uint64 {
@@ -633,7 +633,7 @@ func TestAuditCore_AllTrajectoriesSnapshotGenAndUpstreamGuard(t *testing.T) {
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		_, _, _, _ = pSlow.fetchAllTrajectoriesMaxAgeOpts(context.Background(), slowPort, "tok-a", 0, true, false)
+		_, _, _, _ = pSlow.fetchAllTrajectoriesMaxAgeInternal(context.Background(), slowPort, "tok-a", 0, true, false)
 	}()
 	<-started
 

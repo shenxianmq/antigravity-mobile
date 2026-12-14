@@ -248,8 +248,13 @@ func TestIsCascadeInProgress_StaleAndResolvedTasks(t *testing.T) {
 					Type:   "CORTEX_STEP_TYPE_SYSTEM_MESSAGE",
 					Status: "CORTEX_STEP_STATUS_DONE",
 					SystemMessage: &struct {
-						Content string `json:"content"`
-						Message string `json:"message,omitempty"`
+						Content    string `json:"content"`
+						Message    string `json:"message,omitempty"`
+						EventType  string `json:"eventType,omitempty"`
+						RenderInfo *struct {
+							Title    string `json:"title,omitempty"`
+							Markdown string `json:"markdown,omitempty"`
+						} `json:"renderInfo,omitempty"`
 					}{
 						Content: `Task id "c/task-21" finished with result: Command exited with code 0.`,
 					},
