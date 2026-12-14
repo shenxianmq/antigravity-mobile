@@ -68,6 +68,9 @@ google-services.json
 firebase-service-account*.json
 fcm-sa.json
 
+# --- Local Build Overrides (personal signing identity etc.) ---
+Makefile.local
+
 # --- Temporary & Swap Files ---
 tmp/
 temp/

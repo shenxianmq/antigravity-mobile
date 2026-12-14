@@ -8,6 +8,19 @@ ifeq ($(OS),Windows_NT)
   BIN_NAME := mgy.exe
 endif
 
+# Optional untracked local overrides (e.g. CODESIGN_IDENTITY). Never commit personal certificate names.
+-include Makefile.local
+
+# With a stable identity the designated requirement is identifier + certificate (not the per-build CDHash),
+# so macOS TCC grants (e.g. Downloads) survive rebuilds. Empty = ad-hoc signing.
+CODESIGN_IDENTITY ?= $(MGY_CODESIGN_IDENTITY)
+CODESIGN_IDENTIFIER ?= com.multigravity.gateway
+
+# $(call codesign_bin,<path>)
+define codesign_bin
+$(if $(strip $(CODESIGN_IDENTITY)),codesign --force --sign "$(CODESIGN_IDENTITY)" --identifier "$(CODESIGN_IDENTIFIER)" $(1),codesign -s - -f $(1) 2>/dev/null || true)
+endef
+
 # Build the unified single binary with embedded web assets
 build:
 	@mkdir -p bin
@@ -16,7 +29,7 @@ ifeq ($(OS),Windows_NT)
 	@echo Build complete: bin/$(BIN_NAME)
 else
 	@ln -sf mgy bin/gateway
-	@codesign -s - -f bin/mgy 2>/dev/null || true
+	@$(call codesign_bin,bin/mgy)
 	@echo "Build complete: bin/mgy (symlinked as bin/gateway)"
 endif
 
@@ -33,8 +46,10 @@ ifeq ($(OS),Windows_NT)
 	@powershell -ExecutionPolicy Bypass -File scripts/install.ps1
 else
 	@mkdir -p $(HOME)/.local/bin
-	@cp bin/mgy $(HOME)/.local/bin/mgy
-	@codesign -s - -f $(HOME)/.local/bin/mgy 2>/dev/null || true
+	@# Atomic replace: never cp/codesign a Mach-O in place (a running mgy would be SIGKILLed on Apple Silicon).
+	@tmp="$(HOME)/.local/bin/.mgy.tmp.$$$$"; \
+	cp bin/mgy "$$tmp" && { $(call codesign_bin,"$$tmp"); } && mv -f "$$tmp" $(HOME)/.local/bin/mgy \
+	  || { rc=$$?; rm -f "$$tmp"; echo "install-local failed" >&2; exit $$rc; }
 	@echo "Installed mgy to $(HOME)/.local/bin/mgy"
 endif
 
