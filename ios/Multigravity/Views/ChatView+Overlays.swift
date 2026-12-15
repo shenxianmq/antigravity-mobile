@@ -451,6 +451,12 @@ extension ChatView {
         if InlineCopyActionRegistry.isInternalCopyURL(url) {
             return .handled
         }
+        if url.scheme?.lowercased() == "conversation" {
+            guard let targetId = MarkdownContentView.conversationId(from: url) else { return .discarded }
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            NotificationCenter.default.post(name: .openConversationById, object: targetId)
+            return .handled
+        }
 
         let clean = url.absoluteString.trimmingCharacters(in: .whitespacesAndNewlines)
         let unescaped = clean.removingPercentEncoding ?? clean
