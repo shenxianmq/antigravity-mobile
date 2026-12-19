@@ -158,3 +158,108 @@ func TestResolveOrScheduleNextPrompt_PullsFromLocalAgyPlusBridge(t *testing.T) {
 		t.Fatal("expected non-empty nextPromptSignature after agy-plus pull cached")
 	}
 }
+
+func TestIsNextPromptAvailable_SkipsTranslationOnlyModels(t *testing.T) {
+	t.Setenv("MULTIGRAVITY_DATA_DIR", t.TempDir())
+	p := NewProxy(inspector.NewInspector(time.Second))
+
+	modeOpenAI := AIAssistEngineOpenAI
+	baseURL := "http://127.0.0.1:9189/v1"
+	key := "sk-test-hymt-1234567890"
+
+	for _, mtModel := range []string{"hy-mt2-dev", "hy-mt2-general", "tencent/hy-mt2-1.8b", "opus-mt-en-zh", "nllb-200-distilled-600M"} {
+		m := mtModel
+		if _, err := p.aiAssistPrefs.Update(AIAssistPrefsPatch{
+			EngineMode:    &modeOpenAI,
+			CustomBaseURL: &baseURL,
+			CustomModel:   &m,
+			CustomAPIKey:  &key,
+		}); err != nil {
+			t.Fatalf("update prefs (%s): %v", mtModel, err)
+		}
+		if !p.IsAIAssistAvailable() {
+			t.Fatalf("expected IsAIAssistAvailable=true for %s", mtModel)
+		}
+		if p.IsNextPromptAvailable() {
+			t.Fatalf("expected IsNextPromptAvailable=false for translation-only model %s", mtModel)
+		}
+	}
+
+	// Explicit direct_mt translation protocol on primary engine must also disable Next-Prompt LLM calls.
+	genModel := "custom-local-model"
+	protoDirect := "direct_mt"
+	if _, err := p.aiAssistPrefs.Update(AIAssistPrefsPatch{
+		EngineMode:          &modeOpenAI,
+		CustomBaseURL:       &baseURL,
+		CustomModel:         &genModel,
+		CustomAPIKey:        &key,
+		TranslationProtocol: &protoDirect,
+	}); err != nil {
+		t.Fatalf("update direct_mt prefs: %v", err)
+	}
+	if p.IsNextPromptAvailable() {
+		t.Fatal("expected IsNextPromptAvailable=false when TranslationProtocol=direct_mt")
+	}
+
+	// General chat model with default protocol must remain available.
+	chatModel := "deepseek-chat"
+	protoAuto := ""
+	if _, err := p.aiAssistPrefs.Update(AIAssistPrefsPatch{
+		EngineMode:          &modeOpenAI,
+		CustomBaseURL:       &baseURL,
+		CustomModel:         &chatModel,
+		CustomAPIKey:        &key,
+		TranslationProtocol: &protoAuto,
+	}); err != nil {
+		t.Fatalf("update chat prefs: %v", err)
+	}
+	if !p.IsNextPromptAvailable() {
+		t.Fatal("expected IsNextPromptAvailable=true for general chat model deepseek-chat")
+	}
+}
+
+func TestSanitizeNextPromptSuggestion_RejectsGarbledAndPromptLeak(t *testing.T) {
+	badCases := []struct {
+		name string
+		raw  string
+	}{
+		{name: "real_hymt_mojibake_with_fffd", raw: "已经结束 輼\uFFFDWà輼_澼聼蠺蠼込込聼込螠迠輠輠貼澼聼込螠Wà\uFFFD\uFFFD_请_请_Wà_Wà_Wà_Wà_Wà_Wà__F)@W."},
+		{name: "real_hymt_mojibake_no_fffd", raw: "已经结束 輼Wà輼_澼聼蠺蠼込込聼込螠迠輠輠貼澼聼込螠Wà_请_请_Wà_Wà_Wà_Wà_Wà_Wà__F)@W."},
+		{name: "real_hymt_rare_plane", raw: "🠠➠à𞠠𞠠⾠𞠶𸠤𸠾⾼ 聼澠荼 聼辻迮込_辯𻓾澼ÝÞ𸠤𸠤𸮠蠮☠"},
+		{name: "real_hymt_token_collapse", raw: "T@T@BT@@BT@@BT@@BT@@BT@_L.T@BT@@BT@@BT@@BT@"},
+		{name: "prompt_leak_goals", raw: "Confirmed recent user goals:"},
+		{name: "prompt_leak_trimmed", raw: "Earlier trimmed turns:"},
+		{name: "prompt_leak_tag", raw: "[TOOL_SUMMARY] run tests"},
+		{name: "control_char", raw: "跑一下测试\x00确认"},
+	}
+	for _, tc := range badCases {
+		if got, reason := sanitizeNextPromptSuggestionWithReason(tc.raw, nextPromptChecklist{}); got != "" || reason == "" {
+			t.Errorf("%s: expected rejected, got=%q reason=%q", tc.name, got, reason)
+		}
+	}
+
+	goodCases := []string{
+		"直接落地并跑单测",
+		"检查 internal/proxy/next_prompt.go 的 diff",
+		"确认下 v1.3.8 (113) 打包好了没",
+		"Vérifie les tests unitaires après déploiement",
+		"把 café 页面样式调一下",
+		"把端口改成 10000000 试试",
+		"テストを実行して確認して",
+	}
+	for _, good := range goodCases {
+		if got, reason := sanitizeNextPromptSuggestionWithReason(good, nextPromptChecklist{}); got != good {
+			t.Errorf("good case %q rejected: got=%q reason=%q", good, got, reason)
+		}
+	}
+
+	cleaned := sanitizeInjectedSuggestions([]string{
+		"已经结束 輼\uFFFDWà輼_Wà_Wà_Wà_Wà_Wà",
+		"Confirmed recent user goals:",
+		"直接落地并跑单测",
+		"先看下 diff 再提交",
+	})
+	if len(cleaned) != 2 || cleaned[0] != "直接落地并跑单测" || cleaned[1] != "先看下 diff 再提交" {
+		t.Fatalf("sanitizeInjectedSuggestions failed to strip garbled items: %#v", cleaned)
+	}
+}

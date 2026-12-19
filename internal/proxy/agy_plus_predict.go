@@ -83,8 +83,14 @@ func sanitizeInjectedSuggestions(raw []string) []string {
 	out := make([]string, 0, len(raw))
 	seen := make(map[string]bool, len(raw))
 	for _, item := range raw {
+		if hasUnexpectedControlRune(item) {
+			continue
+		}
 		clean := strings.TrimSpace(strings.Join(strings.Fields(redactSensitiveForAI(item)), " "))
 		if clean == "" {
+			continue
+		}
+		if garbled, _ := detectGarbledNextPromptSuggestion(clean); garbled {
 			continue
 		}
 		if utf8.RuneCountInString(clean) > agyPlusMaxSuggestionRunes {
