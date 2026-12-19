@@ -158,6 +158,7 @@ public final class AppSettings {
     private let defaultNewSessionProviderKey = "antigravity.default_new_session_provider"
     private let enableVoiceModeKey = "antigravity.enable_voice_mode"
     private let dictationHoldToTalkAutoSendKey = "antigravity.dictation_hold_to_talk_auto_send"
+    private let suggestedReplyTapToSendKey = "antigravity.suggested_reply_tap_to_send"
     private let wechatVoiceBarActiveKey = "antigravity.wechat_voice_bar_active"
     private let voiceTroubleshootBubbleShownKey = "antigravity.voice_troubleshoot_bubble_shown"
     private let weeklyPaceCursorKey = "antigravity.weekly_pace_cursor"
@@ -859,6 +860,13 @@ public final class AppSettings {
     public var dictationHoldToTalkAutoSend: Bool {
         didSet {
             UserDefaults.standard.set(dictationHoldToTalkAutoSend, forKey: dictationHoldToTalkAutoSendKey)
+        }
+    }
+
+    /// 建议提示词胶囊是否支持轻点直接发送上屏（默认开启；关闭时轻点填框、长按 1.2 秒发送）
+    public var suggestedReplyTapToSend: Bool {
+        didSet {
+            UserDefaults.standard.set(suggestedReplyTapToSend, forKey: suggestedReplyTapToSendKey)
         }
     }
 
@@ -2303,6 +2311,11 @@ public final class AppSettings {
         
         self.enableVoiceMode = UserDefaults.standard.bool(forKey: enableVoiceModeKey)
         self.dictationHoldToTalkAutoSend = UserDefaults.standard.bool(forKey: dictationHoldToTalkAutoSendKey)
+        if UserDefaults.standard.object(forKey: suggestedReplyTapToSendKey) == nil {
+            self.suggestedReplyTapToSend = true
+        } else {
+            self.suggestedReplyTapToSend = UserDefaults.standard.bool(forKey: suggestedReplyTapToSendKey)
+        }
         self.wechatVoiceBarActive = UserDefaults.standard.bool(forKey: wechatVoiceBarActiveKey)
         self.hasShownVoiceTroubleshootBubble = UserDefaults.standard.bool(forKey: voiceTroubleshootBubbleShownKey)
         if UserDefaults.standard.object(forKey: weeklyPaceCursorKey) == nil {
