@@ -757,9 +757,6 @@ struct ChatSuggestedReplyChipsHost: View {
                     isPredicted: viewModel.isPredictedSuggestion,
                     tapToSend: tapToSend,
                     onTapFill: {
-                        if AppSettings.shared.wechatVoiceBarActive {
-                            AppSettings.shared.wechatVoiceBarActive = false
-                        }
                         viewModel.dismissedPredictedSuggestion = text
                         viewModel.inputText = text
                         isInputFocused = true
