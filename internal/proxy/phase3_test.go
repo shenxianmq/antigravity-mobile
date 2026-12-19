@@ -568,6 +568,7 @@ func TestHandleCreateProject_UpstreamAndOfflineAndValidation(t *testing.T) {
 }
 
 func TestHandleAudioDictate_Normalization(t *testing.T) {
+	testutil.TempHome(t)
 	p := setupMockUpstreamProxy(t, func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/exa.language_server_pb.LanguageServerService/StreamAudioTranscription":

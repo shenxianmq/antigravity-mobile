@@ -497,26 +497,32 @@ func TestSmartRoute_TimeoutDegradationAndEnginePriority(t *testing.T) {
 		t.Fatalf("expected ambiguous close scores (0.80 vs 0.72, margin < 0.15) to enter disambiguate_10s/5s, got %+v", resp3)
 	}
 
-	// 4. Independent Smart Route engine routing:
+	// 4. Independent Smart Route engine routing (v2 topology: primary AI Assist serves next_prompt & ai_assist;
+	// Smart Translation has its own dedicated translate channel):
 	// Default mode ("builtin") MUST route straight to built-in Hydrogen High (MODEL_PLACEHOLDER_M525)
-	// and NEVER touch configured external translation (ai_assist) or next_prompt endpoints, even on failure.
-	var npHits, mainHits, customHits, builtinHits atomic.Int32
+	// and NEVER touch configured external translation or primary AI Assist endpoints, even on failure.
+	var translateHits, mainHits, customHits, builtinHits atomic.Int32
 	var seenModelEnums []string
 	var seenMu sync.Mutex
 
-	npSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if npHits.Add(1) == 1 {
-			w.Header().Set("Content-Type", "application/json")
+	translateSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		translateHits.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"{\"candidates\":[{\"action\":\"create_in_workspace\",\"projectId\":\"proj-go\",\"confidence\":0.93,\"reason\":\"翻译通道不应被命中\"}]}"}}]}`))
+	}))
+	defer translateSrv.Close()
+
+	mainSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		call := mainHits.Add(1)
+		if call == 2 {
+			http.Error(w, "primary ai_assist temporarily down", http.StatusBadGateway)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if call == 1 {
 			_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"{\"candidates\":[{\"action\":\"create_in_workspace\",\"projectId\":\"proj-ios\",\"confidence\":0.92,\"reason\":\"NextPrompt 通道命中\"}]}"}}]}`))
 			return
 		}
-		http.Error(w, "next_prompt down", http.StatusBadGateway)
-	}))
-	defer npSrv.Close()
-
-	mainSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		mainHits.Add(1)
-		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"{\"candidates\":[{\"action\":\"create_in_workspace\",\"projectId\":\"proj-go\",\"confidence\":0.93,\"reason\":\"主 AI Assist 通道命中\"}]}"}}]}`))
 	}))
 	defer mainSrv.Close()
@@ -546,23 +552,23 @@ func TestSmartRoute_TimeoutDegradationAndEnginePriority(t *testing.T) {
 		return `{"candidates":[{"action":"create_standalone","projectId":"outside-of-project","confidence":0.89,"reason":"内置无状态通道命中"}]}`, nil
 	}
 
-	// Configure both external ai_assist (simulating translation model) and next_prompt channels
+	// Configure primary AI Assist (used by both next_prompt and ai_assist in v2) and dedicated Smart Translation channel
 	modeOpenAI := "openai"
-	npURL := npSrv.URL + "/v1"
-	npModel := "np-fast"
-	npKey := "sk-test-np-key-123456"
 	mainURL := mainSrv.URL + "/v1"
-	mainModel := "translation-tiny-1.8b"
+	mainModel := "np-fast"
 	mainKey := "sk-test-main-key-123456"
+	trURL := translateSrv.URL + "/v1"
+	trModel := "translation-tiny-1.8b"
+	trKey := "sk-test-tr-key-123456"
 	if _, err := p.aiAssistPrefs.Update(AIAssistPrefsPatch{
-		EngineMode:              &modeOpenAI,
-		CustomBaseURL:           &mainURL,
-		CustomModel:             &mainModel,
-		CustomAPIKey:            &mainKey,
-		NextPromptEngineMode:    &modeOpenAI,
-		NextPromptCustomBaseURL: &npURL,
-		NextPromptCustomModel:   &npModel,
-		NextPromptCustomAPIKey:  &npKey,
+		EngineMode:             &modeOpenAI,
+		CustomBaseURL:          &mainURL,
+		CustomModel:            &mainModel,
+		CustomAPIKey:           &mainKey,
+		TranslateEngineMode:    &modeOpenAI,
+		TranslateCustomBaseURL: &trURL,
+		TranslateCustomModel:   &trModel,
+		TranslateCustomAPIKey:  &trKey,
 	}); err != nil {
 		t.Fatalf("configure custom engines: %v", err)
 	}
@@ -572,9 +578,9 @@ func TestSmartRoute_TimeoutDegradationAndEnginePriority(t *testing.T) {
 	p.HandleSmartRoute(recA, httptest.NewRequest(http.MethodPost, "/gateway/smart-route", strings.NewReader(`{"prompt":"今天天气不错聊聊架构设计"}`)))
 	var respA SmartRouteResponse
 	_ = json.Unmarshal(recA.Body.Bytes(), &respA)
-	if respA.Engine != "builtin:gemini-4-hydrogen-high" || mainHits.Load() != 0 || npHits.Load() != 0 || builtinHits.Load() != 1 {
-		t.Fatalf("expected default builtin:gemini-4-hydrogen-high with zero external hits, got engine=%q mainHits=%d npHits=%d builtinHits=%d",
-			respA.Engine, mainHits.Load(), npHits.Load(), builtinHits.Load())
+	if respA.Engine != "builtin:gemini-4-hydrogen-high" || mainHits.Load() != 0 || translateHits.Load() != 0 || builtinHits.Load() != 1 {
+		t.Fatalf("expected default builtin:gemini-4-hydrogen-high with zero external hits, got engine=%q mainHits=%d translateHits=%d builtinHits=%d",
+			respA.Engine, mainHits.Load(), translateHits.Load(), builtinHits.Load())
 	}
 	seenMu.Lock()
 	firstEnum := seenModelEnums[0]
@@ -583,31 +589,31 @@ func TestSmartRoute_TimeoutDegradationAndEnginePriority(t *testing.T) {
 		t.Fatalf("expected default built-in enum MODEL_PLACEHOLDER_M525, got %q", firstEnum)
 	}
 
-	// Call B: Primary Hydrogen High fails -> cascades to safe built-in fallback (NEVER translation ai_assist / next_prompt)
+	// Call B: Primary Hydrogen High fails -> cascades to safe built-in fallback (NEVER external ai_assist / translation)
 	failPrimaryBuiltin.Store(true)
 	recB := httptest.NewRecorder()
 	p.HandleSmartRoute(recB, httptest.NewRequest(http.MethodPost, "/gateway/smart-route", strings.NewReader(`{"prompt":"聊聊一般技术概念"}`)))
 	var respB SmartRouteResponse
 	_ = json.Unmarshal(recB.Body.Bytes(), &respB)
-	if !strings.HasPrefix(respB.Engine, "builtin:") || respB.Engine == "builtin:gemini-4-hydrogen-high" || mainHits.Load() != 0 || npHits.Load() != 0 {
-		t.Fatalf("expected safe built-in fallback without touching external translation/np channels, got engine=%q mainHits=%d npHits=%d",
-			respB.Engine, mainHits.Load(), npHits.Load())
+	if !strings.HasPrefix(respB.Engine, "builtin:") || respB.Engine == "builtin:gemini-4-hydrogen-high" || mainHits.Load() != 0 || translateHits.Load() != 0 {
+		t.Fatalf("expected safe built-in fallback without touching external channels, got engine=%q mainHits=%d translateHits=%d",
+			respB.Engine, mainHits.Load(), translateHits.Load())
 	}
 
-	// Call C: All built-in models fail -> degrades directly to deterministic_fallback (still zero hits on translation model!)
+	// Call C: All built-in models fail -> degrades directly to deterministic_fallback (still zero hits on external channels!)
 	failAllBuiltin.Store(true)
 	recC := httptest.NewRecorder()
 	p.HandleSmartRoute(recC, httptest.NewRequest(http.MethodPost, "/gateway/smart-route", strings.NewReader(`{"prompt":"排查 go-gateway 路由延迟"}`)))
 	var respC SmartRouteResponse
 	_ = json.Unmarshal(recC.Body.Bytes(), &respC)
-	if !respC.Degraded || respC.Engine != "deterministic_fallback" || mainHits.Load() != 0 || npHits.Load() != 0 {
-		t.Fatalf("expected deterministic_fallback with zero hits on translation/np channels, got degraded=%v engine=%q mainHits=%d npHits=%d",
-			respC.Degraded, respC.Engine, mainHits.Load(), npHits.Load())
+	if !respC.Degraded || respC.Engine != "deterministic_fallback" || mainHits.Load() != 0 || translateHits.Load() != 0 {
+		t.Fatalf("expected deterministic_fallback with zero hits on external channels, got degraded=%v engine=%q mainHits=%d translateHits=%d",
+			respC.Degraded, respC.Engine, mainHits.Load(), translateHits.Load())
 	}
 	failPrimaryBuiltin.Store(false)
 	failAllBuiltin.Store(false)
 
-	// Call D: Explicit next_prompt override -> uses next_prompt first, falls back to safe built-in on 502 (not translation)
+	// Call D: Explicit next_prompt override -> uses primary AI Assist first, falls back to safe built-in on 502 (never translation)
 	saveRecNP := httptest.NewRecorder()
 	p.HandleSmartRoutePrefs(saveRecNP, httptest.NewRequest(http.MethodPost, "/gateway/smart-route/prefs", strings.NewReader(`{"engineMode":"next_prompt"}`)))
 	if saveRecNP.Code != http.StatusOK {
@@ -617,15 +623,15 @@ func TestSmartRoute_TimeoutDegradationAndEnginePriority(t *testing.T) {
 	p.HandleSmartRoute(recD1, httptest.NewRequest(http.MethodPost, "/gateway/smart-route", strings.NewReader(`{"prompt":"修一下 iOS 客户端启动卡顿"}`)))
 	var respD1 SmartRouteResponse
 	_ = json.Unmarshal(recD1.Body.Bytes(), &respD1)
-	if !strings.HasPrefix(respD1.Engine, "next_prompt:") || npHits.Load() != 1 || mainHits.Load() != 0 {
-		t.Fatalf("expected explicit next_prompt hit, got engine=%q npHits=%d mainHits=%d", respD1.Engine, npHits.Load(), mainHits.Load())
+	if !strings.HasPrefix(respD1.Engine, "next_prompt:") || mainHits.Load() != 1 || translateHits.Load() != 0 {
+		t.Fatalf("expected explicit next_prompt hit, got engine=%q mainHits=%d translateHits=%d", respD1.Engine, mainHits.Load(), translateHits.Load())
 	}
 	recD2 := httptest.NewRecorder()
 	p.HandleSmartRoute(recD2, httptest.NewRequest(http.MethodPost, "/gateway/smart-route", strings.NewReader(`{"prompt":"通用问题测试回退"}`)))
 	var respD2 SmartRouteResponse
 	_ = json.Unmarshal(recD2.Body.Bytes(), &respD2)
-	if !strings.HasPrefix(respD2.Engine, "builtin:") || mainHits.Load() != 0 {
-		t.Fatalf("expected next_prompt 502 to fall back to builtin without touching ai_assist, got engine=%q mainHits=%d", respD2.Engine, mainHits.Load())
+	if !strings.HasPrefix(respD2.Engine, "builtin:") || mainHits.Load() != 2 || translateHits.Load() != 0 {
+		t.Fatalf("expected next_prompt 502 to fall back to builtin without touching translation, got engine=%q mainHits=%d translateHits=%d", respD2.Engine, mainHits.Load(), translateHits.Load())
 	}
 
 	// Call E: Explicit ai_assist override -> uses main ai_assist endpoint
@@ -638,8 +644,8 @@ func TestSmartRoute_TimeoutDegradationAndEnginePriority(t *testing.T) {
 	p.HandleSmartRoute(recE, httptest.NewRequest(http.MethodPost, "/gateway/smart-route", strings.NewReader(`{"prompt":"分析 go-gateway 日志"}`)))
 	var respE SmartRouteResponse
 	_ = json.Unmarshal(recE.Body.Bytes(), &respE)
-	if !strings.HasPrefix(respE.Engine, "ai_assist:") || mainHits.Load() != 1 {
-		t.Fatalf("expected explicit ai_assist hit, got engine=%q mainHits=%d", respE.Engine, mainHits.Load())
+	if !strings.HasPrefix(respE.Engine, "ai_assist:") || mainHits.Load() != 3 || translateHits.Load() != 0 {
+		t.Fatalf("expected explicit ai_assist hit, got engine=%q mainHits=%d translateHits=%d", respE.Engine, mainHits.Load(), translateHits.Load())
 	}
 
 	// Call F: Explicit dedicated custom OpenAI endpoint + secret slot (without leaking raw key in GET prefs)

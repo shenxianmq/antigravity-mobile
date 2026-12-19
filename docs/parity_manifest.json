@@ -308,6 +308,14 @@
       "ios": "supported",
       "android": "supported"
     },
+    "/gateway/ai-assist/next-prompt/inject": {
+      "category": "ai_assist",
+      "desktop_web": "supported",
+      "web_pwa": "supported",
+      "ios": "supported",
+      "android": "exempt",
+      "note": "Local agy-plus bridge injects synchronized next-prompt suggestions consumed by iOS, Desktop Web, and Web PWA; Android does not consume local agy-plus injection."
+    },
     "/gateway/ai-assist/prefs": {
       "category": "ai_assist",
       "desktop_web": "supported",
