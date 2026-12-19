@@ -1879,3 +1879,498 @@ struct WorkspaceRemoveSafetySheet: View {
         }
     }
 }
+
+// MARK: - Floating Quick New Chat Button & Slide-Up Workspace Picker
+
+enum QuickNewChatPickerAction: Equatable {
+    case project(ProjectItem)
+    case smartRoute
+    case pureChat
+    case openAllPicker
+}
+
+struct QuickNewChatPickerOption: Identifiable, Equatable {
+    let id: String
+    let title: String
+    let subtitle: String?
+    let iconName: String
+    let accentColor: Color
+    let isDefault: Bool
+    let isGroupStart: Bool
+    let action: QuickNewChatPickerAction
+}
+
+@MainActor
+@Observable
+final class QuickNewChatSlidePickerState {
+    var isPresented: Bool = false
+    var isInteractiveTapMode: Bool = false
+    var anchorRect: CGRect = .zero
+    var containerSize: CGSize = .zero
+    var options: [QuickNewChatPickerOption] = []
+    var hoveredIndex: Int? = nil
+    var hasEnteredMenu: Bool = false
+
+    private let selectionHaptic = UISelectionFeedbackGenerator()
+
+    enum Layout {
+        static let rowHeight: CGFloat = 38
+        static let rowSpacing: CGFloat = 3
+        static let cardPadding: CGFloat = 6
+        static let cardMinWidth: CGFloat = 228
+        static let cardMaxWidth: CGFloat = 296
+        static let gapBetweenButtonAndMenu: CGFloat = 10
+        static let horizontalMargin: CGFloat = 14
+        static let topSafeMargin: CGFloat = 16
+    }
+
+    func open(options: [QuickNewChatPickerOption]) {
+        guard !options.isEmpty else { return }
+        self.options = options
+        self.hoveredIndex = nil
+        self.hasEnteredMenu = false
+        self.isInteractiveTapMode = false
+        self.selectionHaptic.prepare()
+        withAnimation(.spring(response: 0.22, dampingFraction: 0.85)) {
+            self.isPresented = true
+        }
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+    }
+
+    func dismiss() {
+        withAnimation(.easeOut(duration: 0.14)) {
+            isPresented = false
+        }
+        isInteractiveTapMode = false
+        hoveredIndex = nil
+        hasEnteredMenu = false
+    }
+
+    var cardSize: CGSize {
+        let count = max(options.count, 1)
+        let height = CGFloat(count) * Layout.rowHeight
+            + CGFloat(max(0, count - 1)) * Layout.rowSpacing
+            + Layout.cardPadding * 2
+        let maxRoom = containerSize.width > 0
+            ? max(190, containerSize.width - Layout.horizontalMargin * 2)
+            : Layout.cardMaxWidth
+        let upperWidth = min(Layout.cardMaxWidth, maxRoom)
+        let preferredWidth = containerSize.width > 0 ? containerSize.width * 0.68 : Layout.cardMinWidth
+        let width = min(upperWidth, max(min(Layout.cardMinWidth, upperWidth), preferredWidth))
+        return CGSize(width: width, height: height)
+    }
+
+    var cardRect: CGRect {
+        let size = cardSize
+        let maxLeftX = max(Layout.horizontalMargin, containerSize.width - size.width - Layout.horizontalMargin)
+        let rawMinX = AppSettings.shared.isRTLLanguage
+            ? anchorRect.minX
+            : (anchorRect.maxX - size.width)
+        let minX = containerSize.width > 0
+            ? min(max(Layout.horizontalMargin, rawMinX), maxLeftX)
+            : max(Layout.horizontalMargin, rawMinX)
+        let minY = max(Layout.topSafeMargin, anchorRect.minY - Layout.gapBetweenButtonAndMenu - size.height)
+        return CGRect(x: minX, y: minY, width: size.width, height: size.height)
+    }
+
+    func updateDrag(at point: CGPoint) {
+        guard isPresented, !options.isEmpty else { return }
+        let rect = cardRect
+        let hitRect = CGRect(
+            x: rect.minX - 28,
+            y: rect.minY - 24,
+            width: rect.width + 56,
+            height: rect.height + 34
+        )
+        if hitRect.contains(point) {
+            hasEnteredMenu = true
+            let localY = point.y - (rect.minY + Layout.cardPadding)
+            let step = Layout.rowHeight + Layout.rowSpacing
+            let idx = min(max(0, Int(floor(localY / step))), options.count - 1)
+            if hoveredIndex != idx {
+                hoveredIndex = idx
+                selectionHaptic.selectionChanged()
+                selectionHaptic.prepare()
+            }
+            return
+        }
+        if hoveredIndex != nil {
+            hoveredIndex = nil
+        }
+    }
+
+    func endDrag(onSelect: (QuickNewChatPickerOption) -> Void) {
+        guard isPresented else { return }
+        if let idx = hoveredIndex, options.indices.contains(idx) {
+            let chosen = options[idx]
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            dismiss()
+            onSelect(chosen)
+            return
+        }
+        if !hasEnteredMenu {
+            isInteractiveTapMode = true
+        } else {
+            dismiss()
+        }
+    }
+}
+
+struct QuickNewChatSlidePickerOverlay: View {
+    @Environment(\.layoutDirection) private var layoutDirection
+    @Environment(\.colorScheme) private var colorScheme
+    @Bindable var state: QuickNewChatSlidePickerState
+    let onSelect: (QuickNewChatPickerOption) -> Void
+
+    var body: some View {
+        if state.isPresented {
+            ZStack(alignment: .topLeading) {
+                Color.clear
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(
+                        Color.black.opacity(state.isInteractiveTapMode ? 0.08 : 0.03)
+                            .ignoresSafeArea()
+                    )
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        state.dismiss()
+                    }
+
+                let rect = state.cardRect
+                menuCard(size: rect.size)
+                    .environment(\.layoutDirection, layoutDirection)
+                    .position(x: rect.midX, y: rect.midY)
+                    .transition(
+                        .asymmetric(
+                            insertion: .opacity.combined(
+                                with: .scale(
+                                    scale: 0.94,
+                                    anchor: layoutDirection == .rightToLeft ? .bottomLeading : .bottomTrailing
+                                )
+                            ),
+                            removal: .opacity
+                        )
+                    )
+            }
+            .environment(\.layoutDirection, .leftToRight)
+            .zIndex(520)
+        }
+    }
+
+    @ViewBuilder
+    private func menuCard(size: CGSize) -> some View {
+        VStack(alignment: .leading, spacing: QuickNewChatSlidePickerState.Layout.rowSpacing) {
+            ForEach(Array(state.options.enumerated()), id: \.element.id) { index, option in
+                let isHovered = state.hoveredIndex == index
+                let rowColor = option.accentColor
+
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    state.dismiss()
+                    onSelect(option)
+                } label: {
+                    HStack(spacing: 9) {
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .fill(rowColor.opacity(colorScheme == .dark ? 0.22 : 0.14))
+                                .frame(width: 24, height: 24)
+                            Image(systemName: option.iconName)
+                                .font(.system(size: 12.5, weight: .semibold))
+                                .foregroundStyle(rowColor)
+                        }
+
+                        Text(option.title)
+                            .font(.system(size: 13.5, weight: (isHovered || option.isDefault) ? .semibold : .medium))
+                            .foregroundStyle(Color.primary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+
+                        Spacer(minLength: 4)
+
+                        if let subtitle = option.subtitle, !subtitle.isEmpty {
+                            Text(subtitle)
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(option.isDefault ? rowColor : Color.secondary)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(
+                                    (option.isDefault ? rowColor.opacity(0.14) : Color.primary.opacity(0.06)),
+                                    in: Capsule()
+                                )
+                                .fixedSize()
+                        }
+                    }
+                    .padding(.horizontal, 10)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: QuickNewChatSlidePickerState.Layout.rowHeight)
+                    .background(rowBackground(color: rowColor, isHovered: isHovered, isDefault: option.isDefault))
+                    .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 9, style: .continuous)
+                            .stroke(
+                                rowBorderColor(color: rowColor, isHovered: isHovered, isDefault: option.isDefault),
+                                lineWidth: isHovered ? 1.25 : 0.9
+                            )
+                    )
+                    .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                }
+                .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                .buttonStyle(.plain)
+                .overlay(alignment: .top) {
+                    if option.isGroupStart {
+                        Rectangle()
+                            .fill(Color.primary.opacity(0.09))
+                            .frame(height: 0.75)
+                            .padding(.horizontal, 6)
+                            .offset(y: -(QuickNewChatSlidePickerState.Layout.rowSpacing / 2))
+                    }
+                }
+            }
+        }
+        .padding(QuickNewChatSlidePickerState.Layout.cardPadding)
+        .frame(width: size.width, height: size.height)
+        .background(
+            ZStack {
+                if colorScheme == .dark {
+                    Rectangle().fill(.ultraThinMaterial)
+                    Color(uiColor: .systemBackground).opacity(0.76)
+                } else {
+                    Color(uiColor: .systemBackground)
+                }
+            }
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .stroke(Color.primary.opacity(colorScheme == .dark ? 0.16 : 0.10), lineWidth: 1)
+        )
+        .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.28 : 0.14), radius: 16, x: 0, y: 8)
+    }
+
+    private func rowBackground(color: Color, isHovered: Bool, isDefault: Bool) -> Color {
+        if isHovered {
+            return color.opacity(colorScheme == .dark ? 0.24 : 0.16)
+        }
+        if isDefault {
+            return color.opacity(colorScheme == .dark ? 0.11 : 0.08)
+        }
+        return Color.clear
+    }
+
+    private func rowBorderColor(color: Color, isHovered: Bool, isDefault: Bool) -> Color {
+        if isHovered {
+            return color.opacity(0.55)
+        }
+        if isDefault {
+            return color.opacity(0.24)
+        }
+        return Color.clear
+    }
+}
+
+struct FloatingQuickNewChatButton: View {
+    @Environment(\.colorScheme) private var colorScheme
+    @Bindable var pickerState: QuickNewChatSlidePickerState
+    let usesSplitLayout: Bool
+    let accessibilityTargetName: String
+    let buildOptions: () -> [QuickNewChatPickerOption]
+    let onTap: () -> Void
+    let onSelectOption: (QuickNewChatPickerOption) -> Void
+
+    @State private var isPressing: Bool = false
+
+    private var defaultBottomPadding: CGFloat {
+        if #available(iOS 26.0, *) {
+            return 74
+        }
+        return usesSplitLayout ? 74 : 18
+    }
+
+    var body: some View {
+        #if compiler(>=6.4.1)
+        if #available(iOS 27.1, *) {
+            FloatingQuickNewChatButtonV27(
+                pickerState: pickerState,
+                accessibilityTargetName: accessibilityTargetName,
+                buildOptions: buildOptions,
+                onTap: onTap,
+                onSelectOption: onSelectOption
+            )
+        } else {
+            buttonCore
+                .padding(.trailing, 18)
+                .padding(.bottom, defaultBottomPadding)
+        }
+        #else
+        buttonCore
+            .padding(.trailing, 18)
+            .padding(.bottom, defaultBottomPadding)
+        #endif
+    }
+
+    @ViewBuilder
+    private var buttonCore: some View {
+        ZStack {
+            if #available(iOS 26.0, *) {
+                Image(systemName: "plus")
+                    .font(.system(size: 20, weight: .semibold))
+                    .foregroundStyle(Color.indigo)
+                    .frame(width: 50, height: 50)
+                    .glassEffect(.regular.tint(.indigo.opacity(colorScheme == .dark ? 0.22 : 0.14)).interactive(), in: .circle)
+            } else {
+                Image(systemName: "plus")
+                    .font(.system(size: 20, weight: .semibold))
+                    .foregroundStyle(Color.indigo)
+                    .frame(width: 50, height: 50)
+                    .background {
+                        if colorScheme == .dark {
+                            ZStack {
+                                Circle().fill(.regularMaterial)
+                                Circle().fill(Color.indigo.opacity(0.18))
+                            }
+                        } else {
+                            Circle().fill(Color(uiColor: .systemBackground))
+                        }
+                    }
+                    .overlay {
+                        Circle()
+                            .strokeBorder(Color.indigo.opacity(colorScheme == .dark ? 0.36 : 0.24), lineWidth: 1)
+                    }
+                    .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.30 : 0.14), radius: 12, x: 0, y: 5)
+            }
+        }
+        .scaleEffect(isPressing ? 0.92 : 1.0)
+        .animation(.spring(response: 0.20, dampingFraction: 0.78), value: isPressing)
+        .contentShape(Circle())
+        .onGeometryChange(for: CGRect.self) { proxy in
+            let r = proxy.frame(in: .named("homeListRoot"))
+            return CGRect(
+                x: r.origin.x.rounded(),
+                y: r.origin.y.rounded(),
+                width: r.size.width.rounded(),
+                height: r.size.height.rounded()
+            )
+        } action: { newRect in
+            guard pickerState.anchorRect != newRect else { return }
+            DispatchQueue.main.async {
+                if pickerState.anchorRect != newRect {
+                    pickerState.anchorRect = newRect
+                }
+            }
+        }
+        .overlay {
+            ChipLongPressSlideGestureOverlay(
+                isLongPressEnabled: true,
+                minimumPressDuration: 0.22,
+                anchorRectProvider: { pickerState.anchorRect },
+                onPressingChanged: { pressing in
+                    isPressing = pressing
+                },
+                onTap: {
+                    if pickerState.isPresented {
+                        pickerState.dismiss()
+                    } else {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        onTap()
+                    }
+                },
+                onLongPressBegan: { point in
+                    if !pickerState.isPresented {
+                        pickerState.open(options: buildOptions())
+                    }
+                    pickerState.updateDrag(at: point)
+                },
+                onLongPressChanged: { point in
+                    pickerState.updateDrag(at: point)
+                },
+                onLongPressEnded: {
+                    pickerState.endDrag(onSelect: onSelectOption)
+                },
+                onLongPressCancelled: {
+                    pickerState.dismiss()
+                }
+            )
+        }
+        .accessibilityLabel(String(localized: "快捷新建会话（默认：\(accessibilityTargetName)）"))
+        .accessibilityHint(String(localized: "轻点立即在默认工作区新建会话，按住上滑快速切换其他工作区"))
+    }
+}
+
+#if compiler(>=6.4.1)
+@available(iOS 27.1, *)
+struct FloatingQuickNewChatButtonV27: View {
+    @Environment(\.toolbarVerticalEdge) private var toolbarVerticalEdge
+    @Environment(\.colorScheme) private var colorScheme
+    @Bindable var pickerState: QuickNewChatSlidePickerState
+    let accessibilityTargetName: String
+    let buildOptions: () -> [QuickNewChatPickerOption]
+    let onTap: () -> Void
+    let onSelectOption: (QuickNewChatPickerOption) -> Void
+
+    @State private var isPressing: Bool = false
+
+    var body: some View {
+        Image(systemName: "plus")
+            .font(.system(size: 20, weight: .semibold))
+            .foregroundStyle(Color.indigo)
+            .frame(width: 50, height: 50)
+            .glassEffect(.regular.tint(.indigo.opacity(colorScheme == .dark ? 0.22 : 0.14)).interactive(), in: .circle)
+            .scaleEffect(isPressing ? 0.92 : 1.0)
+            .animation(.spring(response: 0.20, dampingFraction: 0.78), value: isPressing)
+            .contentShape(Circle())
+            .onGeometryChange(for: CGRect.self) { proxy in
+                let r = proxy.frame(in: .named("homeListRoot"))
+                return CGRect(
+                    x: r.origin.x.rounded(),
+                    y: r.origin.y.rounded(),
+                    width: r.size.width.rounded(),
+                    height: r.size.height.rounded()
+                )
+            } action: { newRect in
+                guard pickerState.anchorRect != newRect else { return }
+                DispatchQueue.main.async {
+                    if pickerState.anchorRect != newRect {
+                        pickerState.anchorRect = newRect
+                    }
+                }
+            }
+            .overlay {
+                ChipLongPressSlideGestureOverlay(
+                    isLongPressEnabled: true,
+                    minimumPressDuration: 0.22,
+                    anchorRectProvider: { pickerState.anchorRect },
+                    onPressingChanged: { pressing in
+                        isPressing = pressing
+                    },
+                    onTap: {
+                        if pickerState.isPresented {
+                            pickerState.dismiss()
+                        } else {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            onTap()
+                        }
+                    },
+                    onLongPressBegan: { point in
+                        if !pickerState.isPresented {
+                            pickerState.open(options: buildOptions())
+                        }
+                        pickerState.updateDrag(at: point)
+                    },
+                    onLongPressChanged: { point in
+                        pickerState.updateDrag(at: point)
+                    },
+                    onLongPressEnded: {
+                        pickerState.endDrag(onSelect: onSelectOption)
+                    },
+                    onLongPressCancelled: {
+                        pickerState.dismiss()
+                    }
+                )
+            }
+            .padding(.trailing, 18)
+            .padding(.bottom, toolbarVerticalEdge != nil ? 18 : 74)
+            .accessibilityLabel(String(localized: "快捷新建会话（默认：\(accessibilityTargetName)）"))
+            .accessibilityHint(String(localized: "轻点立即在默认工作区新建会话，按住上滑快速切换其他工作区"))
+    }
+}
+#endif

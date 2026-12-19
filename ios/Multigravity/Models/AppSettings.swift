@@ -189,6 +189,12 @@ public final class AppSettings {
     private let cachedPermissionPresetKey = "antigravity.cached_permission_preset"
     private let showInputBarPermissionChipKey = "antigravity.show_input_bar_permission_chip"
     private let confirmBeforeStopKey = "antigravity.confirm_before_stop"
+    private let showFloatingQuickNewChatButtonKey = "antigravity.show_floating_quick_new_chat_button"
+    private let quickNewChatTargetModeKey = "antigravity.quick_new_chat_target_mode"
+    private let quickNewChatWorkspaceURIKey = "antigravity.quick_new_chat_workspace_uri"
+    private let quickNewChatWorkspaceNameKey = "antigravity.quick_new_chat_workspace_name"
+    private let lastUsedQuickNewWorkspaceURIKey = "antigravity.last_used_quick_new_workspace_uri"
+    private let lastUsedQuickNewWorkspaceNameKey = "antigravity.last_used_quick_new_workspace_name"
 
     /// Guard flag set during atomic gateway profile switches so intermediate property assignments
     /// do not recursively write back or trigger redundant route-change broadcasts.
@@ -248,6 +254,195 @@ public final class AppSettings {
             case .recent: return String(localized: "最近活跃")
             case .created: return String(localized: "创建时间")
             }
+        }
+    }
+
+    public enum QuickNewChatTargetMode: String, CaseIterable, Identifiable, Sendable {
+        case workspace = "workspace"
+        case lastUsed = "last_used"
+        case pureChat = "pure_chat"
+        case smartRoute = "smart_route"
+        case picker = "picker"
+
+        public var id: String { rawValue }
+
+        public var displayName: String {
+            switch self {
+            case .workspace: return String(localized: "指定默认工作区")
+            case .lastUsed: return String(localized: "记住上次使用的工作区")
+            case .pureChat: return String(localized: "纯对话")
+            case .smartRoute: return String(localized: "智能新建对话")
+            case .picker: return String(localized: "每次弹出工作区列表")
+            }
+        }
+    }
+
+    public var showFloatingQuickNewChatButton: Bool {
+        didSet {
+            UserDefaults.standard.set(showFloatingQuickNewChatButton, forKey: showFloatingQuickNewChatButtonKey)
+        }
+    }
+
+    public var quickNewChatTargetMode: QuickNewChatTargetMode {
+        didSet {
+            UserDefaults.standard.set(quickNewChatTargetMode.rawValue, forKey: quickNewChatTargetModeKey)
+        }
+    }
+
+    public var quickNewChatWorkspaceURI: String {
+        didSet {
+            UserDefaults.standard.set(quickNewChatWorkspaceURI, forKey: quickNewChatWorkspaceURIKey)
+        }
+    }
+
+    public var quickNewChatWorkspaceName: String {
+        didSet {
+            UserDefaults.standard.set(quickNewChatWorkspaceName, forKey: quickNewChatWorkspaceNameKey)
+        }
+    }
+
+    public var lastUsedQuickNewWorkspaceURI: String {
+        didSet {
+            UserDefaults.standard.set(lastUsedQuickNewWorkspaceURI, forKey: lastUsedQuickNewWorkspaceURIKey)
+        }
+    }
+
+    public var lastUsedQuickNewWorkspaceName: String {
+        didSet {
+            UserDefaults.standard.set(lastUsedQuickNewWorkspaceName, forKey: lastUsedQuickNewWorkspaceNameKey)
+        }
+    }
+
+    public static func isAutoPreferredPycharmProjects(_ project: ProjectItem) -> Bool {
+        guard !project.isPureChat && !project.isSmartRoute && !project.isCloud else { return false }
+        let nameLower = project.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if nameLower == "pycharmprojects" { return true }
+        let pathTrimmed = project.path.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        if pathTrimmed.split(separator: "/").last?.lowercased() == "pycharmprojects" { return true }
+        let uriTrimmed = project.uri.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        if uriTrimmed.split(separator: "/").last?.lowercased() == "pycharmprojects" { return true }
+        return false
+    }
+
+    public func selectQuickNewChatDefaultWorkspace(_ project: ProjectItem) {
+        let key = !project.uri.isEmpty ? project.uri : (project.rawId ?? "")
+        quickNewChatWorkspaceURI = key
+        quickNewChatWorkspaceName = project.name
+        quickNewChatTargetMode = .workspace
+    }
+
+    public func recordLastUsedQuickNewWorkspace(_ project: ProjectItem) {
+        guard !project.isPureChat && !project.isSmartRoute && !project.isCloud else { return }
+        let key = !project.uri.isEmpty ? project.uri : (project.rawId ?? "")
+        if !key.isEmpty {
+            lastUsedQuickNewWorkspaceURI = key
+        }
+        if !project.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            lastUsedQuickNewWorkspaceName = project.name
+        }
+    }
+
+    private func matchWorkspaceProject(
+        uriOrId: String,
+        name: String,
+        in projects: [ProjectItem]
+    ) -> ProjectItem? {
+        let cleanKey = uriOrId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let workspaceOnly = projects.filter { !$0.isPureChat && !$0.isSmartRoute && !$0.isCloud }
+        if !cleanKey.isEmpty {
+            if let exact = workspaceOnly.first(where: { $0.uri == cleanKey || $0.rawId == cleanKey || $0.id == cleanKey }) {
+                return exact
+            }
+        }
+        if !cleanName.isEmpty {
+            if let byName = workspaceOnly.first(where: {
+                $0.name.caseInsensitiveCompare(cleanName) == .orderedSame
+                    || $0.displayName.caseInsensitiveCompare(cleanName) == .orderedSame
+            }) {
+                return byName
+            }
+        }
+        return nil
+    }
+
+    public func resolveQuickNewChatProject(from projects: [ProjectItem]) -> ProjectItem? {
+        let workspaceOnly = projects.filter { !$0.isPureChat && !$0.isSmartRoute && !$0.isCloud }
+        switch quickNewChatTargetMode {
+        case .picker:
+            return nil
+        case .pureChat:
+            return .pureChat
+        case .smartRoute:
+            return .smartRoute
+        case .lastUsed:
+            if let matched = matchWorkspaceProject(
+                uriOrId: lastUsedQuickNewWorkspaceURI,
+                name: lastUsedQuickNewWorkspaceName,
+                in: workspaceOnly
+            ) {
+                return matched
+            }
+            if let pycharm = workspaceOnly.first(where: { Self.isAutoPreferredPycharmProjects($0) }) {
+                return pycharm
+            }
+            return workspaceOnly.first
+        case .workspace:
+            let savedKey = quickNewChatWorkspaceURI.trimmingCharacters(in: .whitespacesAndNewlines)
+            let savedName = quickNewChatWorkspaceName.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !savedKey.isEmpty || !savedName.isEmpty {
+                if let matched = matchWorkspaceProject(uriOrId: savedKey, name: savedName, in: workspaceOnly) {
+                    return matched
+                }
+                if !savedKey.isEmpty {
+                    let isURI = savedKey.contains("://")
+                    let fallbackName = !savedName.isEmpty
+                        ? savedName
+                        : (URL(string: savedKey)?.lastPathComponent ?? savedKey)
+                    return ProjectItem(
+                        rawId: isURI ? nil : savedKey,
+                        name: fallbackName,
+                        uri: isURI ? savedKey : "",
+                        path: isURI ? (URL(string: savedKey)?.path(percentEncoded: false) ?? "") : "",
+                        isWorkspace: isURI,
+                        isVirtual: !isURI
+                    )
+                }
+            }
+            // 未手动指定工作区时，自动优先匹配 PycharmProjects；若当前主机不存在则平滑回退到上次使用或首个工作区。
+            if let pycharm = workspaceOnly.first(where: { Self.isAutoPreferredPycharmProjects($0) }) {
+                return pycharm
+            }
+            if let last = matchWorkspaceProject(
+                uriOrId: lastUsedQuickNewWorkspaceURI,
+                name: lastUsedQuickNewWorkspaceName,
+                in: workspaceOnly
+            ) {
+                return last
+            }
+            return workspaceOnly.first
+        }
+    }
+
+    public func quickNewChatTargetSummary(from projects: [ProjectItem]) -> String {
+        switch quickNewChatTargetMode {
+        case .workspace:
+            if let resolved = resolveQuickNewChatProject(from: projects), !resolved.isPureChat && !resolved.isSmartRoute {
+                return resolved.displayName
+            }
+            let savedName = quickNewChatWorkspaceName.trimmingCharacters(in: .whitespacesAndNewlines)
+            return savedName.isEmpty ? "PycharmProjects" : savedName
+        case .lastUsed:
+            if let resolved = resolveQuickNewChatProject(from: projects), !resolved.isPureChat && !resolved.isSmartRoute {
+                return "\(String(localized: "上次")) · \(resolved.displayName)"
+            }
+            return String(localized: "记住上次工作区")
+        case .pureChat:
+            return String(localized: "纯对话")
+        case .smartRoute:
+            return String(localized: "智能新建对话")
+        case .picker:
+            return String(localized: "每次弹出选区")
         }
     }
 
@@ -2386,6 +2581,19 @@ public final class AppSettings {
         self.cachedPermissionPreset = UserDefaults.standard.string(forKey: cachedPermissionPresetKey) ?? "strict"
         self.showInputBarPermissionChip = UserDefaults.standard.bool(forKey: showInputBarPermissionChipKey)
         self.confirmBeforeStop = UserDefaults.standard.bool(forKey: confirmBeforeStopKey)
+        self.showFloatingQuickNewChatButton = defaults.object(forKey: showFloatingQuickNewChatButtonKey) == nil
+            ? true
+            : defaults.bool(forKey: showFloatingQuickNewChatButtonKey)
+        if let rawQuickMode = defaults.string(forKey: quickNewChatTargetModeKey),
+           let parsedQuickMode = QuickNewChatTargetMode(rawValue: rawQuickMode) {
+            self.quickNewChatTargetMode = parsedQuickMode
+        } else {
+            self.quickNewChatTargetMode = .workspace
+        }
+        self.quickNewChatWorkspaceURI = defaults.string(forKey: quickNewChatWorkspaceURIKey) ?? ""
+        self.quickNewChatWorkspaceName = defaults.string(forKey: quickNewChatWorkspaceNameKey) ?? ""
+        self.lastUsedQuickNewWorkspaceURI = defaults.string(forKey: lastUsedQuickNewWorkspaceURIKey) ?? ""
+        self.lastUsedQuickNewWorkspaceName = defaults.string(forKey: lastUsedQuickNewWorkspaceNameKey) ?? ""
         let savedGroupedBool = defaults.object(forKey: groupConversationsByWorkspaceKey) == nil
             ? true
             : defaults.bool(forKey: groupConversationsByWorkspaceKey)

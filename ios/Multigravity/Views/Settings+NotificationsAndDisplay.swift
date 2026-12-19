@@ -897,9 +897,213 @@ struct HomeListSettingsView: View {
                     isOn: $settings.showConversationBranchBadge
                 )
             }
+
+            Section(
+                header: Text("快捷新建会话"),
+                footer: Text("在首页右下角拇指区显示快捷新建按钮：轻点直接进入默认目标，按住上滑可单手秒切其他工作区、纯对话或智能新建。")
+            ) {
+                settingsDisplayToggle(
+                    title: "右下角快捷新建按钮",
+                    subtitle: "单手即可发起新会话，自动避让底部搜索栏",
+                    isOn: $settings.showFloatingQuickNewChatButton
+                )
+
+                NavigationLink {
+                    QuickNewChatTargetSettingsView()
+                } label: {
+                    HStack(spacing: 8) {
+                        Text("默认新建目标")
+                            .lineLimit(1)
+                            .layoutPriority(1)
+                        Spacer(minLength: 8)
+                        Text(settings.quickNewChatTargetSummary(from: ProjectCacheManager.shared.loadProjects()))
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                }
+            }
         }
         .navigationTitle("首页界面")
         .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+struct QuickNewChatTargetSettingsView: View {
+    @State private var settings = AppSettings.shared
+    @State private var projects: [ProjectItem] = ProjectCacheManager.shared.loadProjects()
+    @State private var isLoading: Bool = false
+
+    private var workspaceProjects: [ProjectItem] {
+        projects.filter { !$0.isPureChat && !$0.isSmartRoute && !$0.isCloud }
+    }
+
+    private var resolvedWorkspaceID: String? {
+        guard settings.quickNewChatTargetMode == .workspace else { return nil }
+        return settings.resolveQuickNewChatProject(from: projects)?.id
+    }
+
+    var body: some View {
+        Form {
+            Section(
+                header: Text("快捷新建方式"),
+                footer: Text("未手动指定工作区时，默认自动优先匹配 PycharmProjects；若当前主机没有该目录，则平滑回退到上次使用的工作区。")
+            ) {
+                modeRow(
+                    mode: .lastUsed,
+                    title: "记住上次使用的工作区",
+                    subtitle: "自动跟随你最近一次新建会话所用的工作区",
+                    icon: "clock.arrow.circlepath",
+                    color: .blue
+                )
+                modeRow(
+                    mode: .pureChat,
+                    title: "纯对话",
+                    subtitle: "跳过工作区，直接发起无项目关联的自由对话",
+                    icon: "bubble.left.and.bubble.right.fill",
+                    color: .indigo
+                )
+                modeRow(
+                    mode: .smartRoute,
+                    title: "智能新建对话",
+                    subtitle: "直接输入需求，发送后由网关自动匹配工作区",
+                    icon: "sparkles",
+                    color: .teal
+                )
+                modeRow(
+                    mode: .picker,
+                    title: "每次弹出工作区列表",
+                    subtitle: "轻点时直接打开完整工作区选择页",
+                    icon: "square.grid.2x2",
+                    color: .secondary
+                )
+            }
+
+            Section(
+                header: HStack {
+                    Text("指定默认工作区")
+                    Spacer()
+                    if isLoading {
+                        ProgressView()
+                            .controlSize(.small)
+                    }
+                },
+                footer: Text("轻点任意工作区即锁定为默认目标；之后在首页轻点右下角「+」会直接进入该工作区新开会话。")
+            ) {
+                if workspaceProjects.isEmpty {
+                    Text(isLoading ? "正在拉取工作区列表..." : "暂未获取到工作区，可先返回首页刷新后再试")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(workspaceProjects) { project in
+                        let isSelected = settings.quickNewChatTargetMode == .workspace && resolvedWorkspaceID == project.id
+                        Button {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            settings.selectQuickNewChatDefaultWorkspace(project)
+                        } label: {
+                            HStack(spacing: 10) {
+                                Image(systemName: AppSettings.isAutoPreferredPycharmProjects(project) ? "folder.fill.badge.gearshape" : "folder.fill")
+                                    .font(.system(size: 15, weight: .semibold))
+                                    .foregroundStyle(isSelected ? Color.indigo : Color.secondary)
+                                    .frame(width: 22)
+
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(project.displayName)
+                                        .font(.body)
+                                        .foregroundStyle(.primary)
+                                        .lineLimit(1)
+                                    if !project.path.isEmpty {
+                                        Text(project.path)
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                            .truncationMode(.head)
+                                    }
+                                }
+
+                                Spacer(minLength: 8)
+
+                                if isSelected {
+                                    Image(systemName: "checkmark")
+                                        .font(.system(size: 13, weight: .bold))
+                                        .foregroundStyle(Color.indigo)
+                                }
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+        }
+        .navigationTitle("默认新建目标")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    Task { await refreshProjects() }
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                }
+                .disabled(isLoading)
+            }
+        }
+        .task {
+            await refreshProjects()
+        }
+    }
+
+    private func modeRow(
+        mode: AppSettings.QuickNewChatTargetMode,
+        title: String,
+        subtitle: String,
+        icon: String,
+        color: Color
+    ) -> some View {
+        let isSelected = settings.quickNewChatTargetMode == mode
+        return Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            settings.quickNewChatTargetMode = mode
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: icon)
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(isSelected ? color : .secondary)
+                    .frame(width: 22)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(String(localized: String.LocalizationValue(title)))
+                        .font(.body)
+                        .foregroundStyle(.primary)
+                    Text(String(localized: String.LocalizationValue(subtitle)))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                Spacer(minLength: 8)
+
+                if isSelected {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundStyle(Color.indigo)
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    @MainActor
+    private func refreshProjects() async {
+        guard let url = settings.gatewayURL, !isLoading else { return }
+        isLoading = true
+        defer { isLoading = false }
+        if let fetched = try? await APIClient.shared.fetchProjects(baseURL: url), !fetched.isEmpty {
+            projects = fetched
+            ProjectCacheManager.shared.saveProjects(fetched)
+        }
     }
 }
 
