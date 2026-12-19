@@ -792,11 +792,28 @@ private final class WeChatHoldToTalkControlView: UIView {
 struct DictationActiveBarHost: View {
     let dictationManager: AudioDictationManager
     var horizontalInset: CGFloat = 16
+    @State private var settings = AppSettings.shared
+
+    private var isWeChatHoldOverlay: Bool {
+        settings.wechatVoiceBarActive && dictationManager.triggerSource == .inputBox
+    }
+
+    private var shouldShow: Bool {
+        if dictationManager.isDictating {
+            return true
+        }
+        if isWeChatHoldOverlay && settings.dictationHoldToTalkAutoSend && dictationManager.isFinalizing {
+            return true
+        }
+        return false
+    }
 
     var body: some View {
-        if dictationManager.isDictating {
+        if shouldShow {
             DictationActiveBar(
                 dictationManager: dictationManager,
+                showLiveTranscript: isWeChatHoldOverlay,
+                autoSendOnRelease: settings.dictationHoldToTalkAutoSend,
                 horizontalInset: horizontalInset
             )
         }
@@ -805,10 +822,134 @@ struct DictationActiveBarHost: View {
 
 struct DictationActiveBar: View {
     let dictationManager: AudioDictationManager
+    var showLiveTranscript: Bool = false
+    var autoSendOnRelease: Bool = false
     var horizontalInset: CGFloat = 16
+
+    private var shouldShowTranscriptCard: Bool {
+        showLiveTranscript && dictationManager.hasLivePreviewText
+    }
 
     var body: some View {
         let isCancelling = dictationManager.isCancellingHold
+        let isFinalizingOnly = !dictationManager.isDictating && dictationManager.isFinalizing
+
+        Group {
+            if shouldShowTranscriptCard {
+                liveTranscriptCard(isCancelling: isCancelling, isFinalizingOnly: isFinalizingOnly)
+            } else {
+                compactStatusBar(isCancelling: isCancelling, isFinalizingOnly: isFinalizingOnly)
+            }
+        }
+        .padding(.horizontal, horizontalInset)
+        .animation(.easeOut(duration: 0.14), value: isCancelling)
+        .animation(.easeOut(duration: 0.16), value: shouldShowTranscriptCard)
+    }
+
+    private func liveTranscriptCard(isCancelling: Bool, isFinalizingOnly: Bool) -> some View {
+        let committed = dictationManager.liveCommittedText
+        let interim = dictationManager.liveInterimText
+        let scrollKey = committed + "|" + interim
+
+        return VStack(alignment: .leading, spacing: 8) {
+            ViewThatFits(in: .vertical) {
+                liveTranscriptText(committed: committed, interim: interim, isCancelling: isCancelling)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                ScrollViewReader { proxy in
+                    ScrollView(.vertical, showsIndicators: false) {
+                        VStack(alignment: .leading, spacing: 0) {
+                            liveTranscriptText(committed: committed, interim: interim, isCancelling: isCancelling)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Color.clear
+                                .frame(height: 1)
+                                .id("live-transcript-bottom")
+                        }
+                    }
+                    .defaultScrollAnchor(.bottom)
+                    .frame(height: 112)
+                    .onChange(of: scrollKey) { _, _ in
+                        proxy.scrollTo("live-transcript-bottom", anchor: .bottom)
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: 112, alignment: .leading)
+
+            Divider()
+                .opacity(0.45)
+
+            statusFooterRow(isCancelling: isCancelling, isFinalizingOnly: isFinalizingOnly)
+                .frame(height: 18)
+        }
+        .padding(.horizontal, 13)
+        .padding(.vertical, 10)
+        .background(
+            isCancelling
+                ? Color.red.opacity(0.11)
+                : Color(uiColor: .secondarySystemBackground)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .stroke(
+                    isCancelling ? Color.red.opacity(0.38) : Color.indigo.opacity(0.24),
+                    lineWidth: 0.75
+                )
+        )
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(committed + interim)
+    }
+
+    private func liveTranscriptText(committed: String, interim: String, isCancelling: Bool) -> some View {
+        let primaryColor: Color = isCancelling ? .primary.opacity(0.45) : .primary
+        let interimColor: Color = isCancelling
+            ? .primary.opacity(0.40)
+            : (committed.isEmpty ? .primary.opacity(0.84) : .primary.opacity(0.66))
+        return (
+            Text(committed).foregroundColor(primaryColor)
+                + Text(interim).foregroundColor(interimColor)
+        )
+        .font(.system(size: 15, weight: .regular))
+        .lineSpacing(3)
+        .multilineTextAlignment(.leading)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func compactStatusBar(isCancelling: Bool, isFinalizingOnly: Bool) -> some View {
+        statusFooterRow(isCancelling: isCancelling, isFinalizingOnly: isFinalizingOnly)
+            .frame(height: 20)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(isCancelling ? Color.red.opacity(0.14) : Color.indigo.opacity(0.09))
+            .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                    .stroke(
+                        isCancelling ? Color.red.opacity(0.30) : Color.indigo.opacity(0.20),
+                        lineWidth: 0.75
+                    )
+            )
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel(
+                isCancelling
+                    ? String(localized: "松手取消本次语音")
+                    : (isFinalizingOnly
+                        ? String(localized: "正在定稿发送…")
+                        : (dictationManager.isHoldToTalkActive
+                            ? holdPromptText
+                            : String(localized: "语音输入")))
+            )
+    }
+
+    private var holdPromptText: String {
+        if showLiveTranscript && autoSendOnRelease {
+            return String(localized: "松手发送 · 上滑取消")
+        }
+        return String(localized: "正在转文字，松手完成 · 上滑取消")
+    }
+
+    @ViewBuilder
+    private func statusFooterRow(isCancelling: Bool, isFinalizingOnly: Bool) -> some View {
         let isHold = dictationManager.isHoldToTalkActive
         let levels = dictationManager.soundLevels
 
@@ -822,11 +963,20 @@ struct DictationActiveBar: View {
                     .foregroundColor(.red)
                     .lineLimit(1)
                 Spacer(minLength: 0)
-            } else if isHold {
-                waveformBars(levels: Array(levels.suffix(10)), barWidth: 2.5, spacing: 2, maxHeight: 18)
-                Text(String(localized: "正在转文字，松手完成 · 上滑取消"))
+            } else if isFinalizingOnly {
+                ProgressView()
+                    .controlSize(.mini)
+                    .tint(.indigo)
+                Text(String(localized: "正在定稿发送…"))
                     .font(.system(size: 12, weight: .medium))
-                    .foregroundColor(.primary)
+                    .foregroundColor(.secondary)
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+            } else if isHold {
+                waveformBars(levels: Array(levels.suffix(10)), barWidth: 2.5, spacing: 2, maxHeight: 16)
+                Text(holdPromptText)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundColor(shouldShowTranscriptCard ? .secondary : .primary)
                     .lineLimit(1)
                     .minimumScaleFactor(0.78)
                 Spacer(minLength: 0)
@@ -839,28 +989,6 @@ struct DictationActiveBar: View {
                     .frame(maxWidth: .infinity)
             }
         }
-        .frame(height: 20)
-        .padding(.horizontal, 12)
-        .padding(.vertical, 6)
-        .background(isCancelling ? Color.red.opacity(0.14) : Color.indigo.opacity(0.09))
-        .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 11, style: .continuous)
-                .stroke(
-                    isCancelling ? Color.red.opacity(0.30) : Color.indigo.opacity(0.20),
-                    lineWidth: 0.75
-                )
-        )
-        .padding(.horizontal, horizontalInset)
-        .animation(.easeOut(duration: 0.14), value: isCancelling)
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel(
-            isCancelling
-                ? String(localized: "松手取消本次语音")
-                : (isHold
-                    ? String(localized: "正在转文字，松手完成 · 上滑取消")
-                    : String(localized: "语音输入"))
-        )
     }
 
     private func waveformBars(

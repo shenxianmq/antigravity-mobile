@@ -568,14 +568,87 @@
       this.syncDictationVisuals();
     },
 
-    _joinDictationText(base, append) {
-      const b = String(base || "").trim();
-      const a = String(append || "").trim();
+    _isDictationTrailingPunctuationEnabled() {
+      return Boolean(typeof window !== "undefined" && window.AIAssist?.isDictationTrailingPunctuationEnabled?.());
+    },
+
+    _stripDictationTrailingPunctuation(text) {
+      const trimmed = String(text || "").trim();
+      if (!trimmed) return { body: "", stripped: "" };
+      // Preserve ASCII ellipsis (".." / "...") at the tail.
+      if (trimmed.endsWith("..")) return { body: trimmed, stripped: "" };
+      const strippable = new Set(["。", "，", "、", "；", "：", "？", "！", ".", ",", ";", ":", "?", "!"]);
+      let end = trimmed.length;
+      while (end > 0) {
+        const ch = trimmed[end - 1];
+        if (!strippable.has(ch)) break;
+        if (ch === "." && end >= 2 && trimmed[end - 2] === ".") break;
+        end--;
+      }
+      if (end === trimmed.length) return { body: trimmed, stripped: "" };
+      return {
+        body: trimmed.slice(0, end).trim(),
+        stripped: trimmed.slice(end),
+      };
+    },
+
+    _joinDictationText(base, append, restoredBasePunctuation = "") {
+      const rawBase = String(base || "");
+      const rawAppend = String(append || "");
+      const b = rawBase.trim();
+      const a = rawAppend.trim();
       if (!b) return a;
       if (!a) return b;
-      if (/[\s\n]$/.test(base) || /^\s/.test(append)) return String(base) + String(append);
+      if (/[\s\n]$/.test(rawBase) || /^[\s\n]/.test(rawAppend)) return rawBase + rawAppend;
+      if (/^\/[A-Za-z0-9._:-]+$/.test(b)) return b + " " + a;
+
       const isCjkChar = (ch) => /[\u3000-\u303f\u3040-\u309f\u30a0-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uff00-\uffef]/.test(ch);
-      return (isCjkChar(b[b.length - 1]) || isCjkChar(a[0])) ? (b + a) : (b + " " + a);
+      const hasCjk = (s) => /[\u3000-\u303f\u3040-\u309f\u30a0-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uff00-\uffef]/.test(s);
+      const leadingSep = new Set(["。", "，", "、", "；", "：", "？", "！", ".", ",", ";", ":", "?", "!", "…"]);
+      const asciiPunct = new Set([".", ",", ";", ":", "?", "!"]);
+      const openingOrPrefix = new Set(["(", "（", "[", "【", "{", "“", "‘", "「", "『", "《", "<", "/", "\\", "@", "#", ">", "|"]);
+      const existingBoundary = new Set([
+        "。", "，", "、", "；", "：", "？", "！",
+        ".", ",", ";", ":", "?", "!",
+        "…", "—", "–", "-", "~", "～",
+        ...openingOrPrefix,
+      ]);
+
+      const lastB = b[b.length - 1];
+      const firstA = a[0];
+
+      if (leadingSep.has(firstA)) return b + a;
+      if (existingBoundary.has(lastB)) {
+        if (asciiPunct.has(lastB) && !isCjkChar(firstA)) return b + " " + a;
+        if (isCjkChar(lastB) || isCjkChar(firstA) || openingOrPrefix.has(lastB)) return b + a;
+        return b + " " + a;
+      }
+
+      const restored = String(restoredBasePunctuation || "").trim();
+      if (restored) {
+        const lastRestored = restored[restored.length - 1];
+        const needSpace = asciiPunct.has(lastRestored) && !isCjkChar(firstA);
+        return needSpace ? (b + restored + " " + a) : (b + restored + a);
+      }
+
+      if (hasCjk(b) || hasCjk(a)) return b + "。" + a;
+      return b + ". " + a;
+    },
+
+    _formatDictationOutput(rawText, keepTrailing, updateCache) {
+      if (keepTrailing) {
+        if (updateCache) {
+          this._dictateLastStrippedDisplay = "";
+          this._dictateLastStrippedPunct = "";
+        }
+        return rawText;
+      }
+      const { body, stripped } = this._stripDictationTrailingPunctuation(rawText);
+      if (updateCache) {
+        this._dictateLastStrippedDisplay = body;
+        this._dictateLastStrippedPunct = stripped;
+      }
+      return body;
     },
 
     _resampleTo16kInt16(f32, srcRate) {
@@ -643,7 +716,13 @@
         const ws = new WebSocket(`${proto}//${location.host}/gateway/audio/dictate?cascadeId=${encodeURIComponent(activeCascadeId || "")}&mimeType=${encodeURIComponent("audio/pcm;rate=16000")}${ticketParam}`);
         this.dictateWs = ws;
 
-        this._dictateCommitted = inputEl ? inputEl.value.trim() : "";
+        const initRaw = inputEl ? inputEl.value : "";
+        const initTrimmed = initRaw.trim();
+        this._dictateCommitted = initTrimmed ? initRaw : "";
+        this._dictateRestoredBasePunct =
+          (initTrimmed && initRaw === this._dictateLastStrippedDisplay && this._dictateLastStrippedPunct)
+            ? this._dictateLastStrippedPunct
+            : "";
         this._dictateInterim = "";
         const applyTranscript = (full) => {
           if (!inputEl) return;
@@ -655,6 +734,18 @@
             expandTa.value = full;
             expandTa.dispatchEvent(new Event("input", { bubbles: true }));
           }
+        };
+        const commitDictationText = (segment) => {
+          const clean = String(segment || "").trim();
+          if (!clean) return;
+          const keepTrailing = this._isDictationTrailingPunctuationEnabled();
+          if (!keepTrailing && !String(this._dictateCommitted || "").trim() && !this._stripDictationTrailingPunctuation(clean).body) {
+            return;
+          }
+          this._dictateCommitted = this._joinDictationText(this._dictateCommitted, clean, this._dictateRestoredBasePunct);
+          this._dictateRestoredBasePunct = "";
+          this._dictateInterim = "";
+          applyTranscript(this._formatDictationOutput(this._dictateCommitted, keepTrailing, true));
         };
 
         ws.onmessage = (ev) => {
@@ -671,19 +762,20 @@
             const isFinal = Boolean(msg.isFinal || msg.transcription?.isFinal || msg.update?.isFinal);
             if (txt) {
               if (isFinal) {
-                this._dictateCommitted = this._joinDictationText(this._dictateCommitted, txt);
-                this._dictateInterim = "";
-                applyTranscript(this._dictateCommitted);
+                commitDictationText(txt);
               } else {
-                this._dictateInterim = txt;
-                applyTranscript(this._joinDictationText(this._dictateCommitted, this._dictateInterim));
+                const clean = String(txt).trim();
+                const keepTrailing = this._isDictationTrailingPunctuationEnabled();
+                if (clean && (keepTrailing || String(this._dictateCommitted || "").trim() || this._stripDictationTrailingPunctuation(clean).body)) {
+                  this._dictateInterim = clean;
+                  const mergedRaw = this._joinDictationText(this._dictateCommitted, this._dictateInterim, this._dictateRestoredBasePunct);
+                  applyTranscript(this._formatDictationOutput(mergedRaw, keepTrailing, false));
+                }
               }
             }
             if (msg.type === "complete") {
               if (this._dictateInterim) {
-                this._dictateCommitted = this._joinDictationText(this._dictateCommitted, this._dictateInterim);
-                this._dictateInterim = "";
-                applyTranscript(this._dictateCommitted);
+                commitDictationText(this._dictateInterim);
               }
               if (this._dictateCloseTimer) {
                 clearTimeout(this._dictateCloseTimer);
@@ -703,9 +795,7 @@
         ws.onclose = () => {
           if (gen !== this._dictateGen) return;
           if (this._dictateInterim) {
-            this._dictateCommitted = this._joinDictationText(this._dictateCommitted, this._dictateInterim);
-            this._dictateInterim = "";
-            applyTranscript(this._dictateCommitted);
+            commitDictationText(this._dictateInterim);
           }
           if (this.dictateWs === ws) this.dictateWs = null;
           if (this.isDictating || this.dictateStream || this.dictateCtx) {
@@ -741,7 +831,8 @@
       const restoreRaw = typeof this._dictateInitialRaw === "string" ? this._dictateInitialRaw : "";
       this._dictateGen = (this._dictateGen || 0) + 1;
       this._dictateInterim = "";
-      this._dictateCommitted = restoreRaw.trim();
+      this._dictateCommitted = restoreRaw.trim() ? restoreRaw : "";
+      this._dictateRestoredBasePunct = "";
       this.stopDictation({ immediate: true, cancelled: true });
       const inputEl = document.getElementById("chat-input");
       if (inputEl && inputEl.value !== restoreRaw) {

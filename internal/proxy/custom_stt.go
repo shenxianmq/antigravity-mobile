@@ -22,6 +22,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -48,6 +49,18 @@ const (
 	sttSpeechRMSThreshold   = 0.0035 // ~ -49 dBFS: catches soft iOS .measurement speech while rejecting quiet room floor
 	sttSegmentTimeout       = 25 * time.Second
 	sttRefineTimeout        = 6 * time.Second
+
+	// Incremental live-preview (interim) gates for low-latency LAN/local STT endpoints.
+	sttInterimMinSpeechMs = 400
+	sttInterimMinDeltaMs  = 350
+	sttInterimTimeout     = 6 * time.Second
+)
+
+var (
+	// Tunable in unit tests; defaults match real-time speech cadence so bursty replays never flood STT.
+	sttInterimFirstDelay  = 450 * time.Millisecond
+	sttInterimMinInterval = 550 * time.Millisecond
+	sttInterimCooldown    = 150 * time.Millisecond
 )
 
 // senseVoiceTagRe strips SenseVoice / FunASR inline metadata tags such as <|zh|><|NEUTRAL|><|Speech|><|woitn|>.
@@ -800,6 +813,9 @@ func (p *Proxy) handleCustomSTTDictate(
 	minSpeechSegBytes := bytesPerMs * sttMinSpeechForSegMs
 	minFinalSpeechBytes := bytesPerMs * sttMinFinalSpeechMs
 	silenceBreakBytes := bytesPerMs * sttSilenceBreakMs
+	minInterimSpeechBytes := bytesPerMs * sttInterimMinSpeechMs
+	minInterimDeltaBytes := bytesPerMs * sttInterimMinDeltaMs
+	interimEnabled := isKeyOptionalSTTEndpoint(cfg.BaseURL)
 
 	var randID [6]byte
 	_, _ = rand.Read(randID[:])
@@ -837,13 +853,101 @@ func (p *Proxy) handleCustomSTTDictate(
 	})
 
 	type sttSegment struct {
+		seq uint64
+		pcm []byte
+	}
+	type sttInterimJob struct {
+		seq uint64
 		pcm []byte
 	}
 	segCh := make(chan sttSegment, 8)
 	workerDone := make(chan struct{})
 	var workerErr atomic.Value
 	var textsEmitted atomic.Int64
+	var previewsEmitted atomic.Int64
 	var totalRunes atomic.Int64
+
+	var (
+		emitMu          sync.Mutex
+		lastInterimText string
+		currentSegSeq   atomic.Uint64
+		sessionEnding   atomic.Bool
+	)
+	currentSegSeq.Store(1)
+
+	var (
+		interimMu           sync.Mutex
+		activeInterimCancel context.CancelFunc
+		interimBusy         atomic.Bool
+		lastPreviewStartNs  atomic.Int64
+		lastPreviewDoneNs   atomic.Int64
+		interimCh           chan sttInterimJob
+		interimDone         chan struct{}
+	)
+	cancelActiveInterim := func() {
+		interimMu.Lock()
+		fn := activeInterimCancel
+		activeInterimCancel = nil
+		interimMu.Unlock()
+		if fn != nil {
+			fn()
+		}
+	}
+	if interimEnabled {
+		interimCh = make(chan sttInterimJob, 1)
+		interimDone = make(chan struct{})
+		safeGo("dictateCustomSTT.interimWorker", func() {
+			defer close(interimDone)
+			for job := range interimCh {
+				func() {
+					defer func() {
+						cancelActiveInterim()
+						lastPreviewDoneNs.Store(time.Now().UnixNano())
+						interimBusy.Store(false)
+					}()
+					if ctx.Err() != nil || sessionEnding.Load() || job.seq != currentSegSeq.Load() {
+						return
+					}
+					callCtx, callCancel := context.WithTimeout(ctx, sttInterimTimeout)
+					interimMu.Lock()
+					if job.seq != currentSegSeq.Load() || sessionEnding.Load() || ctx.Err() != nil {
+						interimMu.Unlock()
+						callCancel()
+						return
+					}
+					activeInterimCancel = callCancel
+					interimMu.Unlock()
+
+					txt, err := p.callCustomSTTTranscription(callCtx, cfg, job.pcm, sampleRate, r.Host, uiLang)
+					if err != nil || txt == "" {
+						// Interim preview errors are non-fatal; final worker owns error reporting.
+						return
+					}
+					emitMu.Lock()
+					defer emitMu.Unlock()
+					if ctx.Err() != nil || sessionEnding.Load() || job.seq != currentSegSeq.Load() {
+						return
+					}
+					if txt == lastInterimText {
+						return
+					}
+					if err := writeJSONMsg(map[string]interface{}{
+						"text":       txt,
+						"transcript": txt,
+						"isFinal":    false,
+						"transcription": map[string]interface{}{
+							"text":    txt,
+							"isFinal": false,
+						},
+					}); err != nil {
+						return
+					}
+					lastInterimText = txt
+					previewsEmitted.Add(1)
+				}()
+			}
+		})
+	}
 
 	safeGo("dictateCustomSTT.worker", func() {
 		defer close(workerDone)
@@ -874,7 +978,9 @@ func (p *Proxy) handleCustomSTTDictate(
 				if cfg.Refine.Enabled && cfg.Refine.Ready {
 					txt = p.refineDictationTranscript(ctx, cfg, txt, r.Host, uiLang)
 				}
-				if err := writeJSONMsg(map[string]interface{}{
+				emitMu.Lock()
+				lastInterimText = ""
+				writeErr := writeJSONMsg(map[string]interface{}{
 					"text":       txt,
 					"transcript": txt,
 					"isFinal":    true,
@@ -882,7 +988,9 @@ func (p *Proxy) handleCustomSTTDictate(
 						"text":    txt,
 						"isFinal": true,
 					},
-				}); err != nil {
+				})
+				emitMu.Unlock()
+				if writeErr != nil {
 					cancel()
 					return
 				}
@@ -892,18 +1000,75 @@ func (p *Proxy) handleCustomSTTDictate(
 		}
 	})
 
+	type sttClientTelemetry struct {
+		CapturedChunks    int    `json:"capturedChunks"`
+		SentChunks        int    `json:"sentChunks"`
+		DroppedOverflow   int    `json:"droppedOverflow"`
+		ConvertErrs       int    `json:"convertErrs"`
+		SendErrs          int    `json:"sendErrs"`
+		FirstChunkMs      int64  `json:"firstChunkMs"`
+		LastChunkMs       int64  `json:"lastChunkMs"`
+		LastChunkGapMs    int64  `json:"lastChunkGapMs"`
+		Interruptions     int    `json:"interruptions"`
+		RouteChanges      int    `json:"routeChanges"`
+		ConfigChanges     int    `json:"configChanges"`
+		ConverterRebuilds int    `json:"converterRebuilds"`
+		LastEvent         string `json:"lastEvent"`
+	}
+
 	var (
-		segBuf           bytes.Buffer
-		totalBytes       int
-		totalSpeechBytes int
-		speechBytes      int
-		trailingSilBytes int
-		maxChunkRMS      float64
-		segsSent         int
-		segsDropped      int
-		clientEnded      bool
-		readLoopErr      error
+		segBuf                 bytes.Buffer
+		totalBytes             int
+		totalSpeechBytes       int
+		speechBytes            int
+		trailingSilBytes       int
+		segFirstSpeechAt       time.Time
+		lastPreviewSpeechBytes int
+		maxChunkRMS            float64
+		segsSent               int
+		segsDropped            int
+		clientEnded            bool
+		clientTelemetry        *sttClientTelemetry
+		readLoopErr            error
 	)
+
+	maybeScheduleInterim := func() {
+		if !interimEnabled || interimCh == nil || sessionEnding.Load() || interimBusy.Load() {
+			return
+		}
+		if speechBytes < minInterimSpeechBytes || segFirstSpeechAt.IsZero() {
+			return
+		}
+		if speechBytes-lastPreviewSpeechBytes < minInterimDeltaBytes {
+			return
+		}
+		now := time.Now()
+		if lastPreviewSpeechBytes == 0 {
+			if now.Sub(segFirstSpeechAt) < sttInterimFirstDelay {
+				return
+			}
+		} else {
+			if startNs := lastPreviewStartNs.Load(); startNs > 0 && now.Sub(time.Unix(0, startNs)) < sttInterimMinInterval {
+				return
+			}
+			if doneNs := lastPreviewDoneNs.Load(); doneNs > 0 && now.Sub(time.Unix(0, doneNs)) < sttInterimCooldown {
+				return
+			}
+		}
+		pcmSnap := make([]byte, segBuf.Len())
+		copy(pcmSnap, segBuf.Bytes())
+		seq := currentSegSeq.Load()
+		if !interimBusy.CompareAndSwap(false, true) {
+			return
+		}
+		lastPreviewStartNs.Store(now.UnixNano())
+		lastPreviewSpeechBytes = speechBytes
+		select {
+		case interimCh <- sttInterimJob{seq: seq, pcm: pcmSnap}:
+		default:
+			interimBusy.Store(false)
+		}
+	}
 
 	enqueueSegment := func(force bool) {
 		if segBuf.Len() == 0 {
@@ -919,16 +1084,26 @@ func (p *Proxy) handleCustomSTTDictate(
 			segBuf.Reset()
 			speechBytes = 0
 			trailingSilBytes = 0
+			segFirstSpeechAt = time.Time{}
+			lastPreviewSpeechBytes = 0
 			return
 		}
+		// Advance segment generation and abort any in-flight interim request so final transcription
+		// gets immediate STT capacity and stale interim text can never overwrite a finalized clause.
+		segSeq := currentSegSeq.Load()
+		currentSegSeq.Add(1)
+		cancelActiveInterim()
+
 		pcmCopy := make([]byte, segBuf.Len())
 		copy(pcmCopy, segBuf.Bytes())
 		segBuf.Reset()
 		speechBytes = 0
 		trailingSilBytes = 0
+		segFirstSpeechAt = time.Time{}
+		lastPreviewSpeechBytes = 0
 		segsSent++
 		select {
-		case segCh <- sttSegment{pcm: pcmCopy}:
+		case segCh <- sttSegment{seq: segSeq, pcm: pcmCopy}:
 		case <-ctx.Done():
 		}
 	}
@@ -949,6 +1124,9 @@ func (p *Proxy) handleCustomSTTDictate(
 			maxChunkRMS = rms
 		}
 		if rms >= sttSpeechRMSThreshold {
+			if segFirstSpeechAt.IsZero() {
+				segFirstSpeechAt = time.Now()
+			}
 			speechBytes += len(chunk)
 			totalSpeechBytes += len(chunk)
 			trailingSilBytes = 0
@@ -963,6 +1141,8 @@ func (p *Proxy) handleCustomSTTDictate(
 			enqueueSegment(true)
 		} else if speechBytes >= minSpeechSegBytes && trailingSilBytes >= silenceBreakBytes {
 			enqueueSegment(false)
+		} else {
+			maybeScheduleInterim()
 		}
 	}
 
@@ -983,8 +1163,9 @@ func (p *Proxy) handleCustomSTTDictate(
 		}
 
 		var ctrl struct {
-			Type string `json:"type"`
-			Data string `json:"data"`
+			Type      string              `json:"type"`
+			Data      string              `json:"data"`
+			Telemetry *sttClientTelemetry `json:"telemetry"`
 		}
 		if json.Unmarshal(raw, &ctrl) == nil {
 			switch ctrl.Type {
@@ -993,7 +1174,10 @@ func (p *Proxy) handleCustomSTTDictate(
 					ingestPCM(decoded)
 				}
 			case "end":
+				sessionEnding.Store(true)
+				cancelActiveInterim()
 				clientEnded = true
+				clientTelemetry = ctrl.Telemetry
 				enqueueSegment(true)
 			}
 		}
@@ -1002,6 +1186,11 @@ func (p *Proxy) handleCustomSTTDictate(
 		}
 	}
 
+	sessionEnding.Store(true)
+	cancelActiveInterim()
+	if interimCh != nil {
+		close(interimCh)
+	}
 	if !clientEnded {
 		// Client disconnected or cancelled mid-utterance: abort pending transcriptions immediately.
 		cancel()
@@ -1023,6 +1212,12 @@ func (p *Proxy) handleCustomSTTDictate(
 		case <-time.After(500 * time.Millisecond):
 		}
 	}
+	if interimDone != nil {
+		select {
+		case <-interimDone:
+		case <-time.After(500 * time.Millisecond):
+		}
+	}
 
 	endedBy := "disconnect"
 	if clientEnded {
@@ -1034,6 +1229,18 @@ func (p *Proxy) handleCustomSTTDictate(
 	}
 	durMs := totalBytes / bytesPerMs
 	speechMs := totalSpeechBytes / bytesPerMs
-	log.Printf("[Dictate/CustomSTT] 🏁 会话结束 (session=%s, endedBy=%s, wallMs=%d, audioMs=%d, speechMs=%d, maxRMS=%.4f, segsSent=%d, segsDropped=%d, texts=%d, runes=%d)",
-		sessionID, endedBy, time.Since(sessionStart).Milliseconds(), durMs, speechMs, maxChunkRMS, segsSent, segsDropped, textsEmitted.Load(), totalRunes.Load())
+	clientDiag := ""
+	if clientTelemetry != nil {
+		t := clientTelemetry
+		lastEv := t.LastEvent
+		if len(lastEv) > 48 {
+			lastEv = lastEv[:48]
+		}
+		clientDiag = fmt.Sprintf(", client={cap=%d sent=%d drop=%d convErr=%d sendErr=%d firstMs=%d lastMs=%d gapMs=%d intr=%d route=%d cfg=%d rebuild=%d ev=%q}",
+			t.CapturedChunks, t.SentChunks, t.DroppedOverflow, t.ConvertErrs, t.SendErrs,
+			t.FirstChunkMs, t.LastChunkMs, t.LastChunkGapMs,
+			t.Interruptions, t.RouteChanges, t.ConfigChanges, t.ConverterRebuilds, lastEv)
+	}
+	log.Printf("[Dictate/CustomSTT] 🏁 会话结束 (session=%s, endedBy=%s, wallMs=%d, audioMs=%d, speechMs=%d, maxRMS=%.4f, segsSent=%d, segsDropped=%d, previews=%d, texts=%d, runes=%d%s)",
+		sessionID, endedBy, time.Since(sessionStart).Milliseconds(), durMs, speechMs, maxChunkRMS, segsSent, segsDropped, previewsEmitted.Load(), textsEmitted.Load(), totalRunes.Load(), clientDiag)
 }

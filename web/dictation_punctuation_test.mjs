@@ -1,0 +1,84 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import vm from "node:vm";
+
+const repoRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname), "..");
+
+function loadDictationHelpers() {
+  const src = fs.readFileSync(path.join(repoRoot, "web/js/phase3/03-suggestions-dictation-fork.js"), "utf8");
+  const startIdx = src.indexOf("_isDictationTrailingPunctuationEnabled()");
+  const endIdx = src.indexOf("_resampleTo16kInt16(");
+  assert.ok(startIdx > 0 && endIdx > startIdx, "failed to locate dictation helper block");
+  const snippet = `({ ${src.slice(startIdx, endIdx)} })`;
+  const ctx = {
+    window: {
+      AIAssist: {
+        _keep: false,
+        isDictationTrailingPunctuationEnabled() {
+          return this._keep;
+        },
+      },
+    },
+  };
+  const helpers = vm.runInNewContext(snippet, ctx);
+  return { helpers, ctx };
+}
+
+test("Web dictation trailing punctuation stripping & continuation auto-punctuation", () => {
+  const { helpers, ctx } = loadDictationHelpers();
+
+  // 1. Default strips trailing punctuation, keeps internal punctuation & ellipses.
+  assert.deepEqual({ ...helpers._stripDictationTrailingPunctuation("帮我看一下，顺便修好。") }, {
+    body: "帮我看一下，顺便修好",
+    stripped: "。",
+  });
+  assert.deepEqual({ ...helpers._stripDictationTrailingPunctuation("为什么这样？") }, {
+    body: "为什么这样",
+    stripped: "？",
+  });
+  assert.deepEqual({ ...helpers._stripDictationTrailingPunctuation("等等...") }, {
+    body: "等等...",
+    stripped: "",
+  });
+  assert.deepEqual({ ...helpers._stripDictationTrailingPunctuation("看看 main.go.") }, {
+    body: "看看 main.go",
+    stripped: ".",
+  });
+
+  // 2. Continuing speech on unpunctuated draft automatically inserts punctuation.
+  assert.equal(helpers._joinDictationText("帮我检查日志", "顺便重启一下"), "帮我检查日志。顺便重启一下");
+  assert.equal(helpers._joinDictationText("看看 MGY", "为什么末尾有标点"), "看看 MGY。为什么末尾有标点");
+  assert.equal(helpers._joinDictationText("Check logs", "restart gateway"), "Check logs. restart gateway");
+
+  // 3. Restores exact stripped `?` from previous turn when continuing speech.
+  assert.equal(helpers._joinDictationText("这个怎么改", "顺便测一下", "？"), "这个怎么改？顺便测一下");
+  assert.equal(helpers._joinDictationText("How is it", "let me know", "?"), "How is it? let me know");
+
+  // 4. Does not duplicate existing punctuation or break slash commands / newlines / incoming leading comma.
+  assert.equal(helpers._joinDictationText("先检查配置。", "再重启"), "先检查配置。再重启");
+  assert.equal(helpers._joinDictationText("先检查配置", "，再重启"), "先检查配置，再重启");
+  assert.equal(helpers._joinDictationText("/plan", "帮我重构模块"), "/plan 帮我重构模块");
+  assert.equal(helpers._joinDictationText("第一行\n", "第二行"), "第一行\n第二行");
+
+  // 5. Output formatter respects toggle & updates cross-session memory.
+  ctx.window.AIAssist._keep = false;
+  assert.equal(helpers._formatDictationOutput("这样对吗？", false, true), "这样对吗");
+  assert.equal(helpers._dictateLastStrippedDisplay, "这样对吗");
+  assert.equal(helpers._dictateLastStrippedPunct, "？");
+
+  ctx.window.AIAssist._keep = true;
+  assert.equal(helpers._formatDictationOutput("这样对吗？", true, true), "这样对吗？");
+  assert.equal(helpers._dictateLastStrippedDisplay, "");
+  assert.equal(helpers._dictateLastStrippedPunct, "");
+});
+
+test("Web STT settings UI wires dictationTrailingPunctuation toggle", () => {
+  const html = fs.readFileSync(path.join(repoRoot, "web/index.html"), "utf8");
+  const init4 = fs.readFileSync(path.join(repoRoot, "web/js/init/04-ai-engine-and-rehydrate.js"), "utf8");
+  const init5 = fs.readFileSync(path.join(repoRoot, "web/js/init/05-hooks-search-composer.js"), "utf8");
+  assert.match(html, /id="settings-ai-stt-trailing-punctuation"/);
+  assert.match(init4, /isDictationTrailingPunctuationEnabled/);
+  assert.match(init5, /settings-ai-stt-trailing-punctuation/);
+});

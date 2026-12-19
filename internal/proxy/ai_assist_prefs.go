@@ -77,9 +77,10 @@ type AIAssistPrefs struct {
 	DictationLanguage         string `json:"dictationLanguage,omitempty"`         // Optional ISO-639-1 language code (e.g. zh, en, ja); empty = auto
 	DictationPrompt           string `json:"dictationPrompt,omitempty"`           // Optional hotwords / context prompt injected into STT & refine
 	DictationRefineEnabled    bool   `json:"dictationRefineEnabled,omitempty"`    // Optional fast LLM spoken-text polish (filler removal, punctuation, hotword fix)
-	DictationRefineEngineMode string `json:"dictationRefineEngineMode,omitempty"` // ""/"inherit" (follow primary AI Assist) or "custom" (dedicated OpenAI-compatible endpoint)
-	DictationRefineBaseURL    string `json:"dictationRefineBaseUrl,omitempty"`    // Optional dedicated refine endpoint URL (e.g. https://api.deepseek.com/v1)
-	DictationRefineModel      string `json:"dictationRefineModel,omitempty"`      // Optional dedicated refine model ID (e.g. deepseek-chat)
+	DictationRefineEngineMode    string `json:"dictationRefineEngineMode,omitempty"`    // ""/"inherit" (follow primary AI Assist) or "custom" (dedicated OpenAI-compatible endpoint)
+	DictationRefineBaseURL       string `json:"dictationRefineBaseUrl,omitempty"`       // Optional dedicated refine endpoint URL (e.g. https://api.deepseek.com/v1)
+	DictationRefineModel         string `json:"dictationRefineModel,omitempty"`         // Optional dedicated refine model ID (e.g. deepseek-chat)
+	DictationTrailingPunctuation bool   `json:"dictationTrailingPunctuation,omitempty"` // Whether to keep trailing sentence punctuation at the end of voice dictation (default false = strip trailing punctuation)
 
 	// Deprecated v1 fields kept empty after v2 migration for wire compatibility with older clients.
 	NextPromptEngineMode    string `json:"nextPromptEngineMode,omitempty"`
@@ -124,9 +125,10 @@ type AIAssistPrefsPatch struct {
 	DictationAPIKey           *string `json:"dictationApiKey,omitempty"` // "" clears key for STT origin slot; non-empty saves; nil preserves
 	DictationRefineEnabled    *bool   `json:"dictationRefineEnabled,omitempty"`
 	DictationRefineEngineMode *string `json:"dictationRefineEngineMode,omitempty"`
-	DictationRefineBaseURL    *string `json:"dictationRefineBaseUrl,omitempty"`
-	DictationRefineModel      *string `json:"dictationRefineModel,omitempty"`
-	DictationRefineAPIKey     *string `json:"dictationRefineApiKey,omitempty"` // "" clears key for refine origin slot; non-empty saves; nil preserves
+	DictationRefineBaseURL       *string `json:"dictationRefineBaseUrl,omitempty"`
+	DictationRefineModel         *string `json:"dictationRefineModel,omitempty"`
+	DictationRefineAPIKey        *string `json:"dictationRefineApiKey,omitempty"` // "" clears key for refine origin slot; non-empty saves; nil preserves
+	DictationTrailingPunctuation *bool   `json:"dictationTrailingPunctuation,omitempty"`
 
 	// Deprecated v1 fields tolerated on load/migration so legacy configs and older clients never fail decoding.
 	NextPromptEngineMode    *string `json:"nextPromptEngineMode,omitempty"`
@@ -1145,7 +1147,8 @@ func applyAIAssistPrefsPatch(dst *AIAssistPrefs, keys map[string]string, profile
 		patch.DictationRefineEngineMode != nil ||
 		patch.DictationRefineBaseURL != nil ||
 		patch.DictationRefineModel != nil ||
-		patch.DictationRefineAPIKey != nil
+		patch.DictationRefineAPIKey != nil ||
+		patch.DictationTrailingPunctuation != nil
 	if dictationPatchTouched {
 		if patch.DictationEngineMode != nil {
 			dst.DictationEngineMode = normalizeDictationEngineMode(*patch.DictationEngineMode)
@@ -1187,6 +1190,9 @@ func applyAIAssistPrefsPatch(dst *AIAssistPrefs, keys map[string]string, profile
 		}
 		if patch.DictationRefineEnabled != nil {
 			dst.DictationRefineEnabled = *patch.DictationRefineEnabled
+		}
+		if patch.DictationTrailingPunctuation != nil {
+			dst.DictationTrailingPunctuation = *patch.DictationTrailingPunctuation
 		}
 		if patch.DictationRefineEngineMode != nil {
 			dst.DictationRefineEngineMode = normalizeDictationRefineMode(*patch.DictationRefineEngineMode)
