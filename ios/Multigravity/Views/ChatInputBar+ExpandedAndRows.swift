@@ -708,6 +708,7 @@ struct ChatClassicInputTextAndSendRow: View {
                     onPasteImages: onPasteImages
                 )
                 .frame(maxWidth: .infinity)
+                .allowsHitTesting(!(isHoldVoiceReady || isHoldingInputBox))
                 .overlay {
                     if isHoldVoiceReady || isHoldingInputBox {
                         HoldToDictateInputOverlay(
@@ -971,6 +972,7 @@ struct ChatFloatingInputTextRow: View {
             )
             .frame(maxWidth: .infinity)
             .clipped()
+            .allowsHitTesting(!(isHoldVoiceReady || isHoldingInputBox))
             .overlay {
                 if isHoldVoiceReady || isHoldingInputBox {
                     HoldToDictateInputOverlay(
