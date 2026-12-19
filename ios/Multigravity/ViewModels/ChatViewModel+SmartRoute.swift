@@ -510,18 +510,21 @@ extension ChatViewModel {
             smartRouteState.phase = .idle
             self.currentTitle = candidate.isStandalone ? String(localized: "新对话") : candidate.workspaceName
         } else {
-            // Restore smart route project marker & composer state if creation failed
-            self.draftProject = .smartRoute
-            if let sess = self.draftSession {
-                self.draftSession = LocalDraftSession(
-                    id: sess.id,
-                    project: .smartRoute,
-                    draftText: sess.draftText,
-                    draftImages: sess.draftImages,
-                    draftSlashCommands: sess.draftSlashCommands,
-                    createdAt: sess.createdAt,
-                    updatedAt: Date()
-                )
+            // Restore smart route project marker only while still an unmaterialized draft;
+            // if createCascade already succeeded and a subsequent sendMessage failed, keep the materialized project identity.
+            if self.isDraftConversation {
+                self.draftProject = .smartRoute
+                if let sess = self.draftSession {
+                    self.draftSession = LocalDraftSession(
+                        id: sess.id,
+                        project: .smartRoute,
+                        draftText: sess.draftText,
+                        draftImages: sess.draftImages,
+                        draftSlashCommands: sess.draftSlashCommands,
+                        createdAt: sess.createdAt,
+                        updatedAt: Date()
+                    )
+                }
             }
             cancelSmartRouteToEdit()
         }
