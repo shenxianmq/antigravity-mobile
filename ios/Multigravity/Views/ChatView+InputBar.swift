@@ -823,6 +823,7 @@ extension ChatView {
                     hasTopAttachments: !viewModel.selectedImageData.isEmpty || !viewModel.selectedFiles.isEmpty || !viewModel.selectedContextItems.isEmpty,
                     onExpandComposer: presentExpandedComposer,
                     onPasteImages: { images in handlePickedImages(images) },
+                    onSend: handleSend,
                     onStartDictation: handleStartDictation
                 )
                 .clipped()

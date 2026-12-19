@@ -467,7 +467,7 @@ public final class ConversationEventsClient {
                             self.onProjectsChange?()
                         } else if frame.type == "smart_route_prefs_changed" {
                             Task { @MainActor in
-                                await AIAssistManager.shared.fetchSmartRoutePrefs()
+                                await AIAssistManager.shared.fetchStatus()
                             }
                         } else if frame.type == "hello" {
                             if let pRev = frame.projectsRev {

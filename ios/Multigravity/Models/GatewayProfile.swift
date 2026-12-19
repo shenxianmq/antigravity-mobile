@@ -389,6 +389,7 @@ public nonisolated struct GatewayRequestContext: Sendable {
         lanURL: URL?,
         customURL: URL?,
         cloudURL: URL?,
+        extraRelayURLs: [URL] = [],
         activeURL: URL?,
         cfAccessOrigin: String? = nil,
         cfAccessClientId: String? = nil,
@@ -404,6 +405,7 @@ public nonisolated struct GatewayRequestContext: Sendable {
         self.lanURL = lanURL
         self.customURL = customURL
         self.cloudURL = cloudURL
+        self.extraRelayURLs = extraRelayURLs
         self.activeURL = activeURL
         self.cfAccessOrigin = cfAccessOrigin
         self.cfAccessClientId = cfAccessClientId

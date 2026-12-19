@@ -425,6 +425,190 @@ struct InlineMicDictationButton: View {
     }
 }
 
+/// 微信同款「语音 / 键盘」一键切换圆钮
+struct WeChatVoiceToggleButton: View {
+    let isVoiceBarActive: Bool
+    var size: CGFloat = 34
+    let onToggle: () -> Void
+
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            onToggle()
+        } label: {
+            ZStack {
+                Circle()
+                    .fill(
+                        isVoiceBarActive
+                            ? Color.indigo.opacity(colorScheme == .dark ? 0.26 : 0.14)
+                            : Color(uiColor: .secondarySystemBackground)
+                    )
+                    .frame(width: size, height: size)
+                    .overlay(
+                        Circle()
+                            .stroke(
+                                isVoiceBarActive ? Color.indigo.opacity(0.40) : Color.primary.opacity(0.08),
+                                lineWidth: 0.8
+                            )
+                    )
+                Image(systemName: isVoiceBarActive ? "keyboard" : "waveform")
+                    .font(.system(size: size * 0.44, weight: .semibold))
+                    .foregroundColor(isVoiceBarActive ? .indigo : .primary)
+            }
+            .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(isVoiceBarActive ? String(localized: "切换为键盘输入") : String(localized: "切换为按住说话"))
+    }
+}
+
+/// 微信同款「按住 说话」底部大长条（支持按住即录、上滑取消、松手填入确认或按设置直发）
+struct WeChatHoldToTalkBar: View {
+    let dictationManager: AudioDictationManager
+    let autoSendOnRelease: Bool
+    var barHeight: CGFloat = 42
+    var cornerRadius: CGFloat = 21
+    let onStartDictation: () -> Void
+    let onFinishDictation: (_ cancelled: Bool) -> Void
+
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var isPressing = false
+    @State private var hasTriggered = false
+    @State private var isCancelling = false
+    @GestureState private var isGestureActive = false
+
+    private let cancelDragThreshold: CGFloat = -44
+
+    private var activePress: Bool {
+        isPressing || (dictationManager.isDictating && dictationManager.triggerSource == .inputBox)
+    }
+
+    private var activeCancel: Bool {
+        isCancelling || dictationManager.isCancellingHold
+    }
+
+    private var fillColor: Color {
+        if activePress && activeCancel {
+            return Color.red.opacity(colorScheme == .dark ? 0.26 : 0.14)
+        }
+        if activePress {
+            return Color.indigo.opacity(colorScheme == .dark ? 0.28 : 0.14)
+        }
+        return colorScheme == .dark
+            ? Color(uiColor: .tertiarySystemBackground)
+            : Color(uiColor: .secondarySystemBackground)
+    }
+
+    private var borderColor: Color {
+        if activePress && activeCancel {
+            return Color.red.opacity(0.55)
+        }
+        if activePress {
+            return Color.indigo.opacity(0.45)
+        }
+        return Color.primary.opacity(colorScheme == .dark ? 0.12 : 0.08)
+    }
+
+    private var titleText: String {
+        if activePress && activeCancel {
+            return String(localized: "松开手指，取消发送")
+        }
+        if activePress {
+            return autoSendOnRelease
+                ? String(localized: "松开 发送 · 上滑取消")
+                : String(localized: "松开 转文字 · 上滑取消")
+        }
+        return String(localized: "按住 说话")
+    }
+
+    private var foregroundColor: Color {
+        if activePress && activeCancel { return .red }
+        if activePress { return .indigo }
+        return .primary
+    }
+
+    var body: some View {
+        HStack(spacing: 7) {
+            Image(systemName: activePress && activeCancel ? "xmark.circle.fill" : (activePress ? "waveform" : "mic.fill"))
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundColor(foregroundColor)
+            Text(titleText)
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundColor(foregroundColor)
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
+        }
+        .frame(maxWidth: .infinity)
+        .frame(height: barHeight)
+        .background(
+            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                .fill(fillColor)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                .stroke(borderColor, lineWidth: activePress ? 1.2 : 0.8)
+        )
+        .contentShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+        .highPriorityGesture(
+            DragGesture(minimumDistance: 0, coordinateSpace: .global)
+                .updating($isGestureActive) { _, state, _ in
+                    state = true
+                }
+                .onChanged { value in
+                    if !isPressing {
+                        isPressing = true
+                        hasTriggered = true
+                        isCancelling = false
+                        dictationManager.isCancellingHold = false
+                        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                        onStartDictation()
+                    }
+                    let shouldCancel = value.translation.height < cancelDragThreshold
+                    if shouldCancel != isCancelling {
+                        isCancelling = shouldCancel
+                        dictationManager.isCancellingHold = shouldCancel
+                        if shouldCancel {
+                            UINotificationFeedbackGenerator().notificationOccurred(.warning)
+                        } else {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        }
+                    }
+                }
+                .onEnded { value in
+                    let shouldCancel = isCancelling || value.translation.height < cancelDragThreshold
+                    let didTrigger = hasTriggered || dictationManager.isDictating
+                    isPressing = false
+                    hasTriggered = false
+                    isCancelling = false
+                    dictationManager.isCancellingHold = false
+                    if didTrigger {
+                        if !shouldCancel {
+                            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                        }
+                        onFinishDictation(shouldCancel)
+                    }
+                }
+        )
+        .onChange(of: isGestureActive) { wasActive, nowActive in
+            if wasActive && !nowActive && isPressing {
+                let shouldCancel = isCancelling
+                let didTrigger = hasTriggered || dictationManager.isDictating
+                isPressing = false
+                hasTriggered = false
+                isCancelling = false
+                dictationManager.isCancellingHold = false
+                if didTrigger {
+                    onFinishDictation(shouldCancel)
+                }
+            }
+        }
+        .accessibilityLabel(titleText)
+        .accessibilityHint(String(localized: "按住说话，松开完成语音转文字，向上滑动取消"))
+    }
+}
+
 struct DictationActiveBar: View {
     let dictationManager: AudioDictationManager
     var horizontalInset: CGFloat = 16
