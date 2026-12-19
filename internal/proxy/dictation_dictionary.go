@@ -60,13 +60,15 @@ func normalizedOriginSchemeHost(rawURL string) (string, bool) {
 	return scheme + "://" + host, true
 }
 
+const officialMagpieDeepSeekOrigin = "https://api.deepseek.com"
+
 // resolveMagpieDeepSeekCredential hot-reads the active DeepSeek key from ~/.config/magpie/providers.json
 // without ever persisting external keys into MGY's own config.
-// Security invariant: the Magpie key is strictly bound to Magpie's official DeepSeek host and NEVER sent
-// to any unrelated custom proxy URL.
+// Security invariant: the Magpie key is strictly bound to official https://api.deepseek.com and NEVER sent
+// to any unrelated or non-official proxy URL, even if providers.json is modified.
 func resolveMagpieDeepSeekCredential(targetBaseURL string) (apiKey, keyName string) {
 	targetOrigin, ok := normalizedOriginSchemeHost(targetBaseURL)
-	if !ok {
+	if !ok || targetOrigin != officialMagpieDeepSeekOrigin {
 		return "", ""
 	}
 
@@ -93,7 +95,7 @@ func resolveMagpieDeepSeekCredential(targetBaseURL string) (apiKey, keyName stri
 	if magpieCachePath == path && magpieCacheMod == modNano && magpieCacheSize == size {
 		host, key, name := magpieCacheHost, magpieCacheKey, magpieCacheName
 		magpieCacheMu.RUnlock()
-		if key != "" && host == targetOrigin {
+		if key != "" && host == officialMagpieDeepSeekOrigin && host == targetOrigin {
 			return key, name
 		}
 		return "", ""
@@ -127,10 +129,10 @@ func resolveMagpieDeepSeekCredential(targetBaseURL string) (apiKey, keyName stri
 		}
 		chatURL := strings.TrimSpace(pr.Chat)
 		if chatURL == "" {
-			chatURL = "https://api.deepseek.com/v1"
+			chatURL = officialMagpieDeepSeekOrigin + "/v1"
 		}
 		origin, valid := normalizedOriginSchemeHost(chatURL)
-		if !valid {
+		if !valid || origin != officialMagpieDeepSeekOrigin {
 			continue
 		}
 		foundOrigin = origin
@@ -148,7 +150,7 @@ func resolveMagpieDeepSeekCredential(targetBaseURL string) (apiKey, keyName stri
 	magpieCacheName = foundName
 	magpieCacheMu.Unlock()
 
-	if foundKey != "" && foundOrigin == targetOrigin {
+	if foundKey != "" && foundOrigin == officialMagpieDeepSeekOrigin && foundOrigin == targetOrigin {
 		return foundKey, foundName
 	}
 	return "", ""

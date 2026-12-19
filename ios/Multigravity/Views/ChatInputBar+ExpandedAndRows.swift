@@ -664,9 +664,11 @@ struct ChatClassicInputTextAndSendRow: View {
                             Task {
                                 let result = await dictationManager.stopAndFlushResult(timeoutSeconds: 12.0)
                                 let trimmed = result.text.trimmingCharacters(in: .whitespacesAndNewlines)
-                                if !result.failed && result.recognizedNewSpeech && !trimmed.isEmpty {
+                                if result.canAutoSend {
                                     viewModel.inputText = trimmed
                                     onSend()
+                                } else if !trimmed.isEmpty {
+                                    suppressDraftTextBox = false
                                 }
                             }
                         } else {
@@ -911,9 +913,11 @@ struct ChatFloatingInputTextRow: View {
                                 Task {
                                     let result = await dictationManager.stopAndFlushResult(timeoutSeconds: 12.0)
                                     let trimmed = result.text.trimmingCharacters(in: .whitespacesAndNewlines)
-                                    if !result.failed && result.recognizedNewSpeech && !trimmed.isEmpty {
+                                    if result.canAutoSend {
                                         viewModel.inputText = trimmed
                                         onSend()
+                                    } else if !trimmed.isEmpty {
+                                        suppressDraftTextBox = false
                                     }
                                 }
                             } else {

@@ -908,7 +908,7 @@ struct VoiceDictationEngineSettingsView: View {
     @State private var draftRefineEnabled: Bool = false
     @State private var draftRefineMode: String = "custom" // "" (inherit) | "custom"
     @State private var draftRefineBaseURL: String = "https://api.deepseek.com/v1"
-    @State private var draftRefineModel: String = "deepseek-chat"
+    @State private var draftRefineModel: String = "deepseek-flash"
     @State private var draftRefineApiKey: String = ""
     @State private var revealRefineApiKey: Bool = false
 
@@ -1299,7 +1299,7 @@ struct VoiceDictationEngineSettingsView: View {
                                     draftRefineMode = "custom"
                                     if draftRefineBaseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                                         draftRefineBaseURL = "https://api.deepseek.com/v1"
-                                        draftRefineModel = "deepseek-chat"
+                                        draftRefineModel = "deepseek-flash"
                                     }
                                 } label: {
                                     let label = String(localized: "独立模型（推荐 DeepSeek）")
@@ -1326,7 +1326,7 @@ struct VoiceDictationEngineSettingsView: View {
                         if isCustomRefineMode {
                             let refinePresets: [AIAssistEndpointPreset] = manager.dictationRefinePresets.isEmpty
                                 ? [
-                                    AIAssistEndpointPreset(id: "deepseek-refine", label: "DeepSeek", baseUrl: "https://api.deepseek.com/v1", defaultModel: "deepseek-chat"),
+                                    AIAssistEndpointPreset(id: "deepseek-refine", label: "DeepSeek", baseUrl: "https://api.deepseek.com/v1", defaultModel: "deepseek-flash"),
                                     AIAssistEndpointPreset(id: "siliconflow-refine", label: "SiliconFlow", baseUrl: "https://api.siliconflow.cn/v1", defaultModel: "Qwen/Qwen2.5-7B-Instruct"),
                                     AIAssistEndpointPreset(id: "groq-refine", label: "Groq", baseUrl: "https://api.groq.com/openai/v1", defaultModel: "llama-3.1-8b-instant")
                                 ]
@@ -1375,7 +1375,7 @@ struct VoiceDictationEngineSettingsView: View {
                                 Text(String(localized: "精修模型 ID"))
                                     .font(.caption)
                                     .foregroundColor(.secondary)
-                                TextField("deepseek-chat", text: $draftRefineModel)
+                                TextField("deepseek-flash", text: $draftRefineModel)
                                     .font(.system(size: 13.5, design: .monospaced))
                                     .textInputAutocapitalization(.never)
                                     .autocorrectionDisabled()
@@ -1539,7 +1539,7 @@ struct VoiceDictationEngineSettingsView: View {
         let savedRefineURL = (manager.prefs.dictationRefineBaseUrl ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let savedRefineModel = (manager.prefs.dictationRefineModel ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         draftRefineBaseURL = savedRefineURL.isEmpty ? "https://api.deepseek.com/v1" : savedRefineURL
-        draftRefineModel = savedRefineModel.isEmpty ? "deepseek-chat" : savedRefineModel
+        draftRefineModel = savedRefineModel.isEmpty ? "deepseek-flash" : savedRefineModel
     }
 
     private func saveConfig(testAfterSave: Bool, testTarget: String = "dictation") {

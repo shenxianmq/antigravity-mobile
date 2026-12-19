@@ -11,7 +11,6 @@
       .replace(/>/g, "&gt;")
       .replace(/"/g, "&quot;");
 
-  let lastStatus = null;
   let lastSmartRoutePrefs = null;
   function fetchSharedAIAssistPrefs(force = false) {
     const now = Date.now();
@@ -489,14 +488,12 @@
   }
 
   function init() {
-    document.getElementById("btn-open-ai-next-prompt-engine")?.addEventListener("click", openNextPromptEngineModal);
     document.getElementById("btn-open-smart-route-settings")?.addEventListener("click", openSmartRouteSettingsModal);
     document.getElementById("btn-open-ai-translation-logs")?.addEventListener("click", openTranslationLogsModal);
-    refreshSummary();
     refreshSmartRouteSummary();
   }
 
-  window.MgyAIAssistExtras = { init, refreshSummary, refreshSmartRouteSummary, openNextPromptEngineModal, openSmartRouteSettingsModal, openSmartRouteHistoryModal, openTranslationLogsModal };
+  window.MgyAIAssistExtras = { init, refreshSmartRouteSummary, openSmartRouteSettingsModal, openSmartRouteHistoryModal, openTranslationLogsModal };
   if (document.readyState === "loading") {
     document.addEventListener("DOMContentLoaded", init);
   } else {

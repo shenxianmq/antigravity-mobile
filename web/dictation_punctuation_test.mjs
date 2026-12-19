@@ -82,3 +82,115 @@ test("Web STT settings UI wires dictationTrailingPunctuation toggle", () => {
   assert.match(init4, /isDictationTrailingPunctuationEnabled/);
   assert.match(init5, /settings-ai-stt-trailing-punctuation/);
 });
+
+test("Web dictation late transcript never clobbers manual edit or switched conversation draft", async () => {
+  const src = fs.readFileSync(path.join(repoRoot, "web/js/phase3/03-suggestions-dictation-fork.js"), "utf8");
+  const startIdx = src.indexOf("_isDictationTrailingPunctuationEnabled()");
+  const endIdx = src.indexOf("// --- 7. Fork & Narration ---");
+  assert.ok(startIdx > 0 && endIdx > startIdx, "failed to locate dictation lifecycle block");
+
+  async function runScenario(afterStop) {
+    const sockets = [];
+    const inputEvents = [];
+    const chatInput = {
+      value: "",
+      dispatchEvent(ev) {
+        inputEvents.push({ type: ev.type, value: this.value });
+      },
+    };
+    let currentScope = "conv:session-a";
+    let activeCascadeId = "session-a";
+
+    class FakeWS {
+      constructor(url) {
+        this.url = url;
+        this.readyState = 1;
+        this.sent = [];
+        this.closed = false;
+        sockets.push(this);
+      }
+      send(msg) {
+        this.sent.push(msg);
+      }
+      close() {
+        this.closed = true;
+        this.readyState = 3;
+      }
+    }
+
+    const ctx = {
+      window: {
+        AIAssist: { isDictationTrailingPunctuationEnabled: () => false },
+        AudioContext: class {
+          constructor() { this.sampleRate = 16000; this.destination = {}; }
+          createMediaStreamSource() { return { connect() {} }; }
+          createScriptProcessor() { return { connect() {} }; }
+          close() {}
+        },
+      },
+      navigator: {
+        mediaDevices: {
+          getUserMedia: async () => ({ getTracks: () => [{ stop() {} }] }),
+        },
+      },
+      location: { protocol: "https:", host: "127.0.0.1:58900" },
+      document: {
+        getElementById: (id) => (id === "chat-input" ? chatInput : null),
+      },
+      Event: class { constructor(type) { this.type = type; } },
+      WebSocket: FakeWS,
+      setTimeout,
+      clearTimeout,
+      triggerHaptic: () => {},
+      showToast: () => {},
+      getActiveDraftScopeKey: () => currentScope,
+      get activeCascadeId() { return activeCascadeId; },
+    };
+
+    const obj = vm.runInNewContext(`({
+      isDictating: false,
+      dictateWs: null,
+      dictateStream: null,
+      dictateCtx: null,
+      syncHoldVoiceUi() {},
+      async acquireWsTicketQueryParam() { return ""; },
+      ${src.slice(startIdx, endIdx)}
+    })`, ctx);
+
+    await obj.startDictation({ source: "voice_btn", isHold: false });
+    assert.equal(sockets.length, 1);
+    const ws = sockets[0];
+    ws.onmessage({ data: JSON.stringify({ text: "周一上线", isFinal: false }) });
+    assert.equal(chatInput.value, "周一上线");
+
+    obj.stopDictation();
+    const eventsBeforeLate = inputEvents.length;
+    afterStop({
+      chatInput,
+      obj,
+      switchToB: () => {
+        currentScope = "conv:session-b";
+        activeCascadeId = "session-b";
+        chatInput.value = "B 的待办";
+      },
+    });
+
+    ws.onmessage({ data: JSON.stringify({ text: "周一上线。先暂停发布", isFinal: true }) });
+    ws.onmessage({ data: JSON.stringify({ type: "complete" }) });
+    return { value: chatInput.value, extraInputEvents: inputEvents.length - eventsBeforeLate, closed: ws.closed };
+  }
+
+  const manualEdit = await runScenario(({ chatInput }) => {
+    chatInput.value = "周二上线，等确认";
+  });
+  assert.equal(manualEdit.value, "周二上线，等确认");
+  assert.equal(manualEdit.extraInputEvents, 0);
+  assert.equal(manualEdit.closed, true);
+
+  const switchedConv = await runScenario(({ switchToB }) => {
+    switchToB();
+  });
+  assert.equal(switchedConv.value, "B 的待办");
+  assert.equal(switchedConv.extraInputEvents, 0);
+  assert.equal(switchedConv.closed, true);
+});

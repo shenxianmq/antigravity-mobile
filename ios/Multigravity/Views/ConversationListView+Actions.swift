@@ -693,8 +693,12 @@ extension ConversationListView {
         }
     }
 
-    func startNewConversationInSameWorkspace(as item: ConversationItem) {
+    func startNewConversationInSameWorkspace(as item: ConversationItem, activeProject: ProjectItem? = nil) {
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        if let activeProject {
+            openQuickNewConversation(for: activeProject, replaceStack: true)
+            return
+        }
         if item.isPureChat {
             openQuickNewConversation(for: .pureChat, replaceStack: true)
             return
@@ -709,13 +713,12 @@ extension ConversationListView {
         let hasURI = !itemURI.isEmpty
         let hasPID = !itemPID.isEmpty && itemPID != "outside-of-project"
 
-        if let matched = projects.first(where: { proj in
-            (hasPID && proj.rawId == itemPID)
-                || (hasURI && proj.uri == itemURI)
-                || proj.name == item.workspaceName
-                || proj.displayName == item.workspaceName
-        }) {
-            openQuickNewConversation(for: matched, replaceStack: true)
+        if hasPID, let matchedByPID = projects.first(where: { $0.rawId == itemPID }) {
+            openQuickNewConversation(for: matchedByPID, replaceStack: true)
+            return
+        }
+        if hasURI, let matchedByURI = projects.first(where: { $0.uri == itemURI }) {
+            openQuickNewConversation(for: matchedByURI, replaceStack: true)
             return
         }
 
@@ -729,6 +732,14 @@ extension ConversationListView {
                 isVirtual: !hasURI && hasPID
             )
             openQuickNewConversation(for: synth, replaceStack: true)
+            return
+        }
+
+        let nameMatches = projects.filter { proj in
+            proj.name == item.workspaceName || proj.displayName == item.workspaceName
+        }
+        if nameMatches.count == 1, let matchedByName = nameMatches.first {
+            openQuickNewConversation(for: matchedByName, replaceStack: true)
             return
         }
 

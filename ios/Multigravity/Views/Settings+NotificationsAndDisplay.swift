@@ -1100,9 +1100,9 @@ struct QuickNewChatTargetSettingsView: View {
         guard let url = settings.gatewayURL, !isLoading else { return }
         isLoading = true
         defer { isLoading = false }
-        if let fetched = try? await APIClient.shared.fetchProjects(baseURL: url), !fetched.isEmpty {
+        let fetched = await ProjectCacheManager.shared.fetchAndCacheProjects(baseURL: url, force: true)
+        if !fetched.isEmpty {
             projects = fetched
-            ProjectCacheManager.shared.saveProjects(fetched)
         }
     }
 }

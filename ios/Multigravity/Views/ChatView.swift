@@ -109,7 +109,7 @@ public struct ChatView: View {
     let initialLaunchAction: HomeScreenQuickAction.ChatLaunchAction?
     let onConsumeLaunchAction: (() -> Void)?
     let onRequestBack: (() -> Void)?
-    let onStartNewConversationInCurrentWorkspace: (() -> Void)?
+    let onStartNewConversationInCurrentWorkspace: ((ProjectItem?) -> Void)?
     @State var initialLoadCompletedTick: Int = 0
     @State var hasAutoFocused = false
     @State var initialKeyboardLatch: Bool
@@ -142,7 +142,7 @@ public struct ChatView: View {
         initialLaunchAction: HomeScreenQuickAction.ChatLaunchAction? = nil,
         onConsumeLaunchAction: (() -> Void)? = nil,
         onRequestBack: (() -> Void)? = nil,
-        onStartNewConversationInCurrentWorkspace: (() -> Void)? = nil
+        onStartNewConversationInCurrentWorkspace: ((ProjectItem?) -> Void)? = nil
     ) {
         let resolvedStore = sessionStore ?? ChatSessionStore.shared
         self.initialConversation = conversation
@@ -865,7 +865,7 @@ public struct ChatView: View {
                     Button {
                         markChatToolsPermissionTipSeen()
                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        onStartNew()
+                        onStartNew(viewModel.draftProject)
                     } label: {
                         Label("在此工作区新开会话", systemImage: "plus.bubble")
                     }

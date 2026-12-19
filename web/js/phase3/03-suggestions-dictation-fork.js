@@ -676,6 +676,23 @@
       return i16;
     },
 
+    _currentDictationScopeKey() {
+      if (typeof getActiveDraftScopeKey === "function") {
+        return String(getActiveDraftScopeKey() || "");
+      }
+      return typeof activeCascadeId !== "undefined" && activeCascadeId ? `conv:${activeCascadeId}` : "";
+    },
+
+    abortDictationOnScopeChange() {
+      if (!this.isDictating && !this.dictateWs && !this.dictateStream && !this.dictateCtx && !this._dictateCloseTimer && !this._inputBoxHoldActive) {
+        return;
+      }
+      this._dictateGen = (this._dictateGen || 0) + 1;
+      this._dictateScopeKey = "";
+      this._dictateLastWrittenValue = null;
+      this.stopDictation({ immediate: true, cancelled: true });
+    },
+
     async startDictation({ source = "voice_btn", isHold = false } = {}) {
       if (this.isDictating) return;
       if (this._dictateCloseTimer) {
@@ -686,7 +703,10 @@
       this.dictateWs = null;
 
       const inputEl = document.getElementById("chat-input");
+      const startScopeKey = this._currentDictationScopeKey();
+      this._dictateScopeKey = startScopeKey;
       this._dictateInitialRaw = inputEl ? inputEl.value : "";
+      this._dictateLastWrittenValue = this._dictateInitialRaw;
       this._dictateSource = source;
       this._dictateIsHold = !!isHold;
       this._dictateCancelling = false;
@@ -717,6 +737,13 @@
         this.dictateWs = ws;
 
         const initRaw = inputEl ? inputEl.value : "";
+        if (this._currentDictationScopeKey() !== startScopeKey) {
+          try { ws.close(); } catch (_) {}
+          if (this.dictateWs === ws) this.dictateWs = null;
+          this.abortDictationOnScopeChange();
+          return;
+        }
+        this._dictateLastWrittenValue = initRaw;
         const initTrimmed = initRaw.trim();
         this._dictateCommitted = initTrimmed ? initRaw : "";
         this._dictateRestoredBasePunct =
@@ -724,9 +751,22 @@
             ? this._dictateLastStrippedPunct
             : "";
         this._dictateInterim = "";
+        const isTargetStillOwned = () => {
+          if (gen !== this._dictateGen) return false;
+          if (this._currentDictationScopeKey() !== startScopeKey) return false;
+          if (inputEl && this._dictateLastWrittenValue !== null && inputEl.value !== this._dictateLastWrittenValue) {
+            return false;
+          }
+          return true;
+        };
         const applyTranscript = (full) => {
-          if (!inputEl) return;
+          if (!inputEl) return false;
+          if (!isTargetStillOwned()) {
+            this.abortDictationOnScopeChange();
+            return false;
+          }
           inputEl.value = full;
+          this._dictateLastWrittenValue = full;
           inputEl.dispatchEvent(new Event("input", { bubbles: true }));
           const expandTa = document.getElementById("composer-expand-textarea");
           const expandOverlay = document.getElementById("composer-expand-overlay");
@@ -734,8 +774,13 @@
             expandTa.value = full;
             expandTa.dispatchEvent(new Event("input", { bubbles: true }));
           }
+          return true;
         };
         const commitDictationText = (segment) => {
+          if (!isTargetStillOwned()) {
+            this.abortDictationOnScopeChange();
+            return;
+          }
           const clean = String(segment || "").trim();
           if (!clean) return;
           const keepTrailing = this._isDictationTrailingPunctuationEnabled();
@@ -750,6 +795,10 @@
 
         ws.onmessage = (ev) => {
           if (gen !== this._dictateGen) return;
+          if (!isTargetStillOwned()) {
+            this.abortDictationOnScopeChange();
+            return;
+          }
           try {
             const msg = JSON.parse(ev.data);
             if (msg.error) {
@@ -794,7 +843,7 @@
         };
         ws.onclose = () => {
           if (gen !== this._dictateGen) return;
-          if (this._dictateInterim) {
+          if (this._dictateInterim && isTargetStillOwned()) {
             commitDictationText(this._dictateInterim);
           }
           if (this.dictateWs === ws) this.dictateWs = null;

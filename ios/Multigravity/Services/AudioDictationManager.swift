@@ -618,6 +618,23 @@ public nonisolated struct DictationFlushResult: Sendable {
     public let text: String
     public let recognizedNewSpeech: Bool
     public let failed: Bool
+    public let completedCleanly: Bool
+
+    public init(text: String, recognizedNewSpeech: Bool, failed: Bool, completedCleanly: Bool = false) {
+        self.text = text
+        self.recognizedNewSpeech = recognizedNewSpeech
+        self.failed = failed
+        self.completedCleanly = completedCleanly
+    }
+
+    /// 仅当本轮收到服务端 `complete` 定稿信号、未报错且确有新语音文本时才允许自动发送；
+    /// 断线、超时或主动中止仍可将临时字幕留作草稿，但严禁自动发送半截指令。
+    public var canAutoSend: Bool {
+        !failed
+            && completedCleanly
+            && recognizedNewSpeech
+            && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
 }
 
 /// 原生流式语音听写管理器 (/gateway/audio/dictate)
@@ -654,6 +671,7 @@ public final class AudioDictationManager {
     private var authRejectedInAttempt = false
     private var relayUnavailableInAttempt = false
     private var failedInSession = false
+    private var receivedServerComplete = false
     @ObservationIgnored private nonisolated(unsafe) var finalizeWaiters: [CheckedContinuation<DictationFlushResult, Never>] = []
     private var onTranscriptUpdate: ((String) -> Void)?
     private var onError: ((String) -> Void)?
@@ -737,6 +755,7 @@ public final class AudioDictationManager {
         self.authRejectedInAttempt = false
         self.relayUnavailableInAttempt = false
         self.failedInSession = false
+        self.receivedServerComplete = false
 
         self.onTranscriptUpdate = onTranscriptUpdate
         self.onError = onError
@@ -904,6 +923,7 @@ public final class AudioDictationManager {
         syncLivePreviewState(clear: true)
         let callback = onTranscriptUpdate
         failedInSession = false
+        receivedServerComplete = false
         sessionGeneration &+= 1
         socketGeneration &+= 1
         reconnectTask?.cancel()
@@ -922,7 +942,7 @@ public final class AudioDictationManager {
             let waiters = finalizeWaiters
             finalizeWaiters.removeAll()
             for waiter in waiters {
-                waiter.resume(returning: DictationFlushResult(text: restoreText, recognizedNewSpeech: false, failed: false))
+                waiter.resume(returning: DictationFlushResult(text: restoreText, recognizedNewSpeech: false, failed: false, completedCleanly: false))
             }
         }
     }
@@ -963,7 +983,8 @@ public final class AudioDictationManager {
         DictationFlushResult(
             text: currentMergedText,
             recognizedNewSpeech: transcriptAssembler.recognizedNewSpeech,
-            failed: failedInSession
+            failed: failedInSession,
+            completedCleanly: receivedServerComplete
         )
     }
 
@@ -1110,6 +1131,7 @@ public final class AudioDictationManager {
             return
         }
         if let type = obj["type"] as? String, type == "complete" {
+            receivedServerComplete = true
             cleanupWebSocket(expectedGeneration: gen)
             return
         }

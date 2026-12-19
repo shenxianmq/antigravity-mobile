@@ -831,8 +831,8 @@ public struct ConversationListView: View {
             onRequestBack: shouldPopSharedPath ? {
                 popTopConversationSafely()
             } : nil,
-            onStartNewConversationInCurrentWorkspace: {
-                startNewConversationInSameWorkspace(as: item)
+            onStartNewConversationInCurrentWorkspace: { activeProject in
+                startNewConversationInSameWorkspace(as: item, activeProject: activeProject)
             }
         )
             .id(item.id)

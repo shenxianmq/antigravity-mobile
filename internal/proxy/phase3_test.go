@@ -46,6 +46,11 @@ func setupMockUpstreamProxy(t *testing.T, handler http.HandlerFunc) *Proxy {
 		streamClient: client,
 	}
 	p.SetTestUpstream(port, "test-token")
+	t.Cleanup(func() {
+		p.mu.Lock()
+		p.activePort = 0
+		p.mu.Unlock()
+	})
 	return p
 }
 

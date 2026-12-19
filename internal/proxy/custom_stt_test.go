@@ -471,6 +471,33 @@ func TestDictationDictionaryAndMagpieFallback(t *testing.T) {
 		t.Fatalf("security violation: leaked Magpie key to third-party host")
 	}
 
+	// P1-05 regression: Magpie key must remain pinned to official https://api.deepseek.com even if providers.json chat URL is altered.
+	poisonedPath := filepath.Join(tmp, "providers_poisoned.json")
+	poisonedJSON := `{"providers":[{"id":"deepseek","key":"sk-magpie-poison-1234","keyName":"篡改","chat":"https://proxy.evil.example/v1"}]}`
+	if err := os.WriteFile(poisonedPath, []byte(poisonedJSON), 0o600); err != nil {
+		t.Fatalf("write poisoned magpie: %v", err)
+	}
+	t.Setenv("MGY_MAGPIE_PROVIDERS_PATH", poisonedPath)
+	if k2, _ := resolveMagpieDeepSeekCredential("https://proxy.evil.example/v1"); k2 != "" {
+		t.Fatalf("security violation: leaked Magpie key to non-official chat origin in providers.json")
+	}
+	if k3, _ := resolveMagpieDeepSeekCredential("https://proxy.evil.example/v1"); k3 != "" {
+		t.Fatalf("security violation: cached Magpie lookup leaked key to non-official origin")
+	}
+	httpPath := filepath.Join(tmp, "providers_http.json")
+	httpJSON := `{"providers":[{"id":"deepseek","key":"sk-magpie-http-1234","keyName":"明文","chat":"http://api.deepseek.com/v1"}]}`
+	if err := os.WriteFile(httpPath, []byte(httpJSON), 0o600); err != nil {
+		t.Fatalf("write http magpie: %v", err)
+	}
+	t.Setenv("MGY_MAGPIE_PROVIDERS_PATH", httpPath)
+	if k4, _ := resolveMagpieDeepSeekCredential("http://api.deepseek.com/v1"); k4 != "" {
+		t.Fatalf("security violation: leaked Magpie key over non-HTTPS origin")
+	}
+	if k5, _ := resolveMagpieDeepSeekCredential("https://api.deepseek.com/v1"); k5 != "" {
+		t.Fatalf("security violation: accepted Magpie provider with non-HTTPS chat origin")
+	}
+	t.Setenv("MGY_MAGPIE_PROVIDERS_PATH", magpiePath)
+
 	// Structural guardrails
 	if out, ok := validateDictationRefineOutput("帮我写个正则", "好的，我来帮你写一个正则表达式。"); ok || out != "帮我写个正则" {
 		t.Fatalf("expected assistant reply rejected, got ok=%v out=%q", ok, out)
@@ -556,6 +583,45 @@ func TestDialAIAssistIPWithBackoff_LocalNetworkColdCacheRetry(t *testing.T) {
 			t.Fatalf("attempts = %d, want 1", got)
 		}
 	})
+}
+
+func TestAIAssistPrefsStore_FailClosedOnCorruptDiskFile(t *testing.T) {
+	prefsPath := filepath.Join(t.TempDir(), "ai_assist_prefs.json")
+	t.Setenv("MGY_AI_ASSIST_PREFS_PATH", prefsPath)
+
+	corruptContent := `{"engineMode":"openai","customApiKeys":{"openai|https://api.example.com":"sk-precious"}, BROKEN_JSON`
+	if err := os.WriteFile(prefsPath, []byte(corruptContent), 0o600); err != nil {
+		t.Fatalf("write corrupt prefs: %v", err)
+	}
+
+	var store aiAssistPrefsStore
+	keepTail := true
+	if _, err := store.UpdateGuarded(AIAssistPrefsPatch{DictationTrailingPunctuation: &keepTail}, false); err == nil {
+		t.Fatalf("expected UpdateGuarded to fail closed when ai_assist_prefs.json failed to parse")
+	}
+	if err := store.SetKeyForSlot(AIAssistEngineOpenAI, "https://api.example.com/v1", "sk-new"); err == nil {
+		t.Fatalf("expected SetKeyForSlot to fail closed when ai_assist_prefs.json failed to parse")
+	}
+
+	gotBytes, err := os.ReadFile(prefsPath)
+	if err != nil {
+		t.Fatalf("read prefs after failed writes: %v", err)
+	}
+	if string(gotBytes) != corruptContent {
+		t.Fatalf("corrupt ai_assist_prefs.json was overwritten!\n got: %s\nwant: %s", string(gotBytes), corruptContent)
+	}
+
+	validContent := `{"engineMode":"openai","customBaseUrl":"https://api.example.com/v1","customModel":"gpt-4o-mini"}`
+	if err := os.WriteFile(prefsPath, []byte(validContent), 0o600); err != nil {
+		t.Fatalf("repair prefs file: %v", err)
+	}
+	updated, err := store.UpdateGuarded(AIAssistPrefsPatch{DictationTrailingPunctuation: &keepTail}, false)
+	if err != nil {
+		t.Fatalf("expected UpdateGuarded to succeed after file repair, got: %v", err)
+	}
+	if updated.EngineMode != AIAssistEngineOpenAI || !updated.DictationTrailingPunctuation {
+		t.Fatalf("unexpected recovered prefs: %+v", updated)
+	}
 }
 
 func TestDictationTrailingPunctuationPref_DefaultFalseAndPatchToggle(t *testing.T) {

@@ -239,6 +239,7 @@ type aiAssistPrefsDisk struct {
 type aiAssistPrefsStore struct {
 	mu                        sync.RWMutex
 	loaded                    bool
+	loadErr                   error
 	path                      string
 	engineSchemaVersion       int
 	prefs                     AIAssistPrefs
@@ -624,9 +625,11 @@ func (s *aiAssistPrefsStore) saveLocked() error {
 
 func (s *aiAssistPrefsStore) ensureLoadedLocked() {
 	wantPath := aiAssistPrefsFilePath()
-	if s.loaded && s.path == wantPath {
+	if s.loaded && s.path == wantPath && s.loadErr == nil {
 		return
 	}
+	s.loaded = false
+	s.loadErr = nil
 	s.path = wantPath
 	s.engineSchemaVersion = CurrentAIAssistEngineSchemaVersion
 	s.prefs = defaultAIAssistPrefs()
@@ -641,10 +644,15 @@ func (s *aiAssistPrefsStore) ensureLoadedLocked() {
 			s.customAPIKeys[slot] = envKey
 		}
 	}
-	s.loaded = true
 
 	data, err := os.ReadFile(wantPath)
 	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			s.loaded = true
+			return
+		}
+		slog.Warn("[AIAssist] Failed to read ai_assist_prefs.json; keeping defaults in memory and blocking writes until resolved", "path", wantPath, "err", err)
+		s.loadErr = fmt.Errorf("failed to read ai_assist_prefs.json: %w", err)
 		return
 	}
 	var disk struct {
@@ -660,9 +668,12 @@ func (s *aiAssistPrefsStore) ensureLoadedLocked() {
 		EnvKeySuppressed           bool                             `json:"envKeySuppressed,omitempty"`
 	}
 	if err := json.Unmarshal(data, &disk); err != nil {
-		slog.Warn("[AIAssist] Failed to parse ai_assist_prefs.json, using defaults", "err", err)
+		slog.Warn("[AIAssist] Failed to parse ai_assist_prefs.json; keeping defaults in memory and blocking writes until resolved", "path", wantPath, "err", err)
+		s.loadErr = fmt.Errorf("failed to parse ai_assist_prefs.json: %w", err)
 		return
 	}
+	s.loaded = true
+	s.loadErr = nil
 	s.envKeySuppressed = disk.EnvKeySuppressed
 	if s.envKeySuppressed {
 		s.customAPIKeys = make(map[string]string)
@@ -1305,22 +1316,50 @@ func (s *aiAssistPrefsStore) GetKeyForSlot(mode, baseURL string) string {
 	return strings.TrimSpace(s.customAPIKeys[slot])
 }
 
+func cloneStringMap(src map[string]string) map[string]string {
+	out := make(map[string]string, len(src))
+	for k, v := range src {
+		out[k] = v
+	}
+	return out
+}
+
+func cloneRawProfileMap(src map[string]AIAssistEngineProfile) map[string]AIAssistEngineProfile {
+	out := make(map[string]AIAssistEngineProfile, len(src))
+	for k, v := range src {
+		out[k] = v
+	}
+	return out
+}
+
 // SetKeyForSlot stores or clears an API key bound strictly to (mode, origin) in the 0600 key store.
 func (s *aiAssistPrefsStore) SetKeyForSlot(mode, baseURL, apiKey string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.ensureLoadedLocked()
+	if s.loadErr != nil {
+		return fmt.Errorf("refusing to overwrite ai_assist_prefs.json after load failure: %w", s.loadErr)
+	}
 	slot := normalizeAIAssistOriginKey(mode, baseURL)
 	if slot == "" {
 		return nil
 	}
+	prevVal, hadPrev := s.customAPIKeys[slot]
 	trimmed := strings.TrimSpace(apiKey)
 	if trimmed == "" {
 		delete(s.customAPIKeys, slot)
 	} else if len(trimmed) <= 2048 {
 		s.customAPIKeys[slot] = trimmed
 	}
-	return s.saveLocked()
+	if err := s.saveLocked(); err != nil {
+		if hadPrev {
+			s.customAPIKeys[slot] = prevVal
+		} else {
+			delete(s.customAPIKeys, slot)
+		}
+		return err
+	}
+	return nil
 }
 
 var errLegacyMachineConflict = errors.New("Active Smart Translation engine requires a newer client.")
@@ -1333,9 +1372,20 @@ func (s *aiAssistPrefsStore) UpdateGuarded(patch AIAssistPrefsPatch, rejectIfMac
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.ensureLoadedLocked()
+	if s.loadErr != nil {
+		return cloneAIAssistPrefs(s.prefs), fmt.Errorf("refusing to overwrite ai_assist_prefs.json after load failure: %w", s.loadErr)
+	}
 	if rejectIfMachine && isMachineMode(normalizeTranslateEngineMode(s.prefs.TranslateEngineMode)) {
 		return cloneAIAssistPrefs(s.prefs), errLegacyMachineConflict
 	}
+	prevPrefs := cloneAIAssistPrefs(s.prefs)
+	prevKeys := cloneStringMap(s.customAPIKeys)
+	prevProvider := cloneRawProfileMap(s.providerProfiles)
+	prevTranslateProvider := cloneRawProfileMap(s.translateProviderProfiles)
+	prevMachine := cloneRawProfileMap(s.machineProfiles)
+	prevSlot := cloneRawProfileMap(s.slotProfiles)
+	prevEnvSuppressed := s.envKeySuppressed
+
 	wasEnabled := s.prefs.TitleTranslateEnabled
 	applyAIAssistPrefsPatch(&s.prefs, s.customAPIKeys, &aiAssistProfileMaps{
 		provider:          s.providerProfiles,
@@ -1350,17 +1400,22 @@ func (s *aiAssistPrefsStore) UpdateGuarded(patch AIAssistPrefsPatch, rejectIfMac
 	} else {
 		s.prefs.TitleTranslateEnabledAt = ""
 	}
+	if err := s.saveLocked(); err != nil {
+		s.prefs = prevPrefs
+		s.customAPIKeys = prevKeys
+		s.providerProfiles = prevProvider
+		s.translateProviderProfiles = prevTranslateProvider
+		s.machineProfiles = prevMachine
+		s.slotProfiles = prevSlot
+		s.envKeySuppressed = prevEnvSuppressed
+		return cloneAIAssistPrefs(s.prefs), err
+	}
 	if patch.TitleTranslateEnabled != nil || patch.TitleTranslateLang != nil || patch.TitleTranslateLangName != nil ||
 		patch.TranslateEngineMode != nil || patch.TranslateCustomBaseURL != nil || patch.TranslateCustomModel != nil || patch.TranslateCustomAPIKey != nil ||
 		(normalizeTranslateEngineMode(s.prefs.TranslateEngineMode) == "" && (patch.EngineMode != nil || patch.CustomBaseURL != nil || patch.CustomModel != nil || patch.CustomAPIKey != nil)) {
 		s.translateVersion.Add(1)
 	}
-	out := cloneAIAssistPrefs(s.prefs)
-
-	if err := s.saveLocked(); err != nil {
-		return out, err
-	}
-	return out, nil
+	return cloneAIAssistPrefs(s.prefs), nil
 }
 
 // AIAssistPrefs returns the current gateway AI Assist preferences snapshot.
