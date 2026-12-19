@@ -579,7 +579,6 @@ struct ChatClassicInputTextAndSendRow: View {
     private var isHoldVoiceReady: Bool {
         !isInputFocused
             && viewModel.inputText.isEmpty
-            && AppSettings.shared.enableVoiceMode
             && !voiceCall.isInCall
             && !dictationManager.isDictating
     }
@@ -691,6 +690,7 @@ struct ChatClassicInputTextAndSendRow: View {
                     pendingCursorUTF16Offset: $viewModel.pendingCursorUTF16Offset,
                     isExpanded: false,
                     isActiveHost: !expandedComposerState.isExpandedHostActive,
+                    isHoldToDictateIntercepting: isHoldVoiceReady || isHoldingInputBox,
                     maxCollapsedLines: 5,
                     fontSize: 16,
                     textContainerInset: UIEdgeInsets(
@@ -715,7 +715,10 @@ struct ChatClassicInputTextAndSendRow: View {
                             dictationManager: dictationManager,
                             isHoldingLocal: $isHoldingInputBoxLocal,
                             onTapFocus: { isInputFocused = true },
-                            onStartDictation: { onStartDictation(.inputBox, true) }
+                            onStartDictation: {
+                                isInputFocused = false
+                                onStartDictation(.inputBox, true)
+                            }
                         )
                     }
                 }
@@ -842,7 +845,6 @@ struct ChatFloatingInputTextRow: View {
     private var isHoldVoiceReady: Bool {
         !isInputFocused
             && viewModel.inputText.isEmpty
-            && AppSettings.shared.enableVoiceMode
             && !voiceCall.isInCall
             && !dictationManager.isDictating
     }
@@ -960,6 +962,7 @@ struct ChatFloatingInputTextRow: View {
                 pendingCursorUTF16Offset: $viewModel.pendingCursorUTF16Offset,
                 isExpanded: false,
                 isActiveHost: !expandedComposerState.isExpandedHostActive,
+                isHoldToDictateIntercepting: isHoldVoiceReady || isHoldingInputBox,
                 maxCollapsedLines: hasTopAttachments ? 4 : 5,
                 fontSize: 16,
                 textContainerInset: UIEdgeInsets(
@@ -979,7 +982,10 @@ struct ChatFloatingInputTextRow: View {
                         dictationManager: dictationManager,
                         isHoldingLocal: $isHoldingInputBoxLocal,
                         onTapFocus: { isInputFocused = true },
-                        onStartDictation: { onStartDictation(.inputBox, true) }
+                        onStartDictation: {
+                            isInputFocused = false
+                            onStartDictation(.inputBox, true)
+                        }
                     )
                 }
             }

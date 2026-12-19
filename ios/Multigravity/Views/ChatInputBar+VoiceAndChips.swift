@@ -225,6 +225,13 @@ private struct HoldToDictateTouchCatcherRepresentable: UIViewRepresentable {
         sync(uiView)
     }
 
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: HoldToDictateTouchCatcherView, context: Context) -> CGSize? {
+        if let w = proposal.width, let h = proposal.height, w.isFinite, h.isFinite, w > 0, h > 0 {
+            return CGSize(width: w, height: h)
+        }
+        return nil
+    }
+
     private func sync(_ view: HoldToDictateTouchCatcherView) {
         view.dictationManager = dictationManager
         view.onHoldingChanged = onHoldingChanged
@@ -260,6 +267,25 @@ private final class HoldToDictateTouchCatcherView: UIView {
         isUserInteractionEnabled = true
         isMultipleTouchEnabled = false
         isExclusiveTouch = true
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(applicationWillResignActive(_:)),
+            name: UIApplication.willResignActiveNotification,
+            object: nil
+        )
+    }
+
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+    }
+
+    @objc private func applicationWillResignActive(_ notification: Notification) {
+        cancelActiveGestureIfNeeded(stopDictation: true)
+    }
+
+    override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        // 手指按下期间禁止外层滑动返回/滚动手势劫持触摸，确保长按与上滑取消完整交付给当前拦截层。
+        activeTouch == nil
     }
 
     @available(*, unavailable)
@@ -320,9 +346,20 @@ private final class HoldToDictateTouchCatcherView: UIView {
         finishGesture(touch: touch, cancelledBySystem: true)
     }
 
+    override func willMove(toWindow newWindow: UIWindow?) {
+        if newWindow == nil {
+            cancelActiveGestureIfNeeded(stopDictation: true)
+        }
+        super.willMove(toWindow: newWindow)
+    }
+
     override func didMoveToWindow() {
         super.didMoveToWindow()
         guard window == nil else { return }
+        cancelActiveGestureIfNeeded(stopDictation: true)
+    }
+
+    private func cancelActiveGestureIfNeeded(stopDictation: Bool) {
         holdWorkItem?.cancel()
         holdWorkItem = nil
         if activeTouch != nil {
@@ -331,7 +368,7 @@ private final class HoldToDictateTouchCatcherView: UIView {
             hasTriggeredHold = false
             cancelledBeforeTrigger = false
             onHoldingChanged?(false)
-            if wasHold {
+            if stopDictation && wasHold {
                 dictationManager?.stop()
             }
         }

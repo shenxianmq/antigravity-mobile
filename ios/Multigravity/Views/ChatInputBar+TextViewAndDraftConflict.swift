@@ -17,7 +17,17 @@ final class DraftAwareUITextView: UITextView {
     var visualLineThresholdForCallback: Int = 0
     var onVisualLineThresholdChanged: ((Bool) -> Void)? = nil
     private var lastReportedMeetsLineThreshold: Bool = false
+    var isHoldToDictateIntercepting: Bool = false
     var onPasteImages: (([UIImage]) -> Void)? = nil
+
+    override var canBecomeFirstResponder: Bool {
+        !isHoldToDictateIntercepting && super.canBecomeFirstResponder
+    }
+
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        guard !isHoldToDictateIntercepting else { return nil }
+        return super.hitTest(point, with: event)
+    }
 
     func markTextLayoutDirty() {
         isTextLayoutDirty = true
@@ -339,6 +349,7 @@ struct BracketPlaceholderUITextView: UIViewRepresentable {
     @Binding var pendingCursorUTF16Offset: Int?
     var isExpanded: Bool = false
     var isActiveHost: Bool = true
+    var isHoldToDictateIntercepting: Bool = false
     var maxCollapsedLines: Int = 5
     var fontSize: CGFloat = 16
     var textContainerInset: UIEdgeInsets = UIEdgeInsets(top: 11, left: 14, bottom: 11, right: 14)
@@ -362,6 +373,8 @@ struct BracketPlaceholderUITextView: UIViewRepresentable {
     func makeUIView(context: Context) -> DraftAwareUITextView {
         let textView = DraftAwareUITextView()
         textView.delegate = context.coordinator
+        textView.isHoldToDictateIntercepting = isHoldToDictateIntercepting
+        textView.isUserInteractionEnabled = !isHoldToDictateIntercepting
         textView.font = .systemFont(ofSize: fontSize)
         textView.textColor = .label
         textView.backgroundColor = .clear
@@ -420,6 +433,10 @@ struct BracketPlaceholderUITextView: UIViewRepresentable {
 
     func updateUIView(_ uiView: DraftAwareUITextView, context: Context) {
         context.coordinator.parent = self
+        uiView.isHoldToDictateIntercepting = isHoldToDictateIntercepting
+        if uiView.isUserInteractionEnabled == isHoldToDictateIntercepting {
+            uiView.isUserInteractionEnabled = !isHoldToDictateIntercepting
+        }
         uiView.isExpandedMode = isExpanded
         uiView.visualLineThresholdForCallback = visualLineThreshold
         uiView.onVisualLineThresholdChanged = onVisualLineThresholdChanged
