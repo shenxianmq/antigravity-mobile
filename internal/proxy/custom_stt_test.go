@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -337,6 +338,8 @@ func TestCustomSTTPromptAndRefineFallback(t *testing.T) {
 	t.Setenv("MGY_AI_ASSIST_PREFS_PATH", filepath.Join(t.TempDir(), "ai_assist_prefs.json"))
 	t.Setenv("MGY_STT_BASE_URL", "")
 	t.Setenv("MGY_STT_API_KEY", "")
+	t.Setenv("MGY_MAGPIE_PROVIDERS_PATH", "none")
+	t.Setenv("MGY_DICTATION_DICT_PATH", "none")
 
 	var gotPrompt atomic.Value
 	sttSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -417,6 +420,63 @@ func TestCustomSTTPromptAndRefineFallback(t *testing.T) {
 	fallback := p.refineDictationTranscript(t.Context(), cfg, rawText, "127.0.0.1:58900", "zh-CN")
 	if fallback != rawText {
 		t.Fatalf("expected lossless fallback %q, got %q", rawText, fallback)
+	}
+}
+
+func TestDictationDictionaryAndMagpieFallback(t *testing.T) {
+	tmp := t.TempDir()
+	dictPath := filepath.Join(tmp, "dictation_dictionary.txt")
+	dictContent := strings.Join([]string{
+		"# comment",
+		"DeepSeek",
+		"侧边栏",
+		"云转文字 -> 语音转文字",
+		"de seek | deep seek -> DeepSeek",
+		"侧边难 -> 侧边栏",
+		"开心会花 -> 开新会话",
+		"会画 | 绘画 -> 会话 @Antigravity, Multigravity",
+		"微信错词 -> 仅微信生效 @WeChat",
+		"知薇 | 之薇 -> 知微 @Antigravity, Jarvis",
+		"墨恒 -> 墨衡 @Antigravity, Jarvis",
+	}, "\n")
+	if err := os.WriteFile(dictPath, []byte(dictContent), 0o600); err != nil {
+		t.Fatalf("write dict: %v", err)
+	}
+	t.Setenv("MGY_DICTATION_DICT_PATH", dictPath)
+
+	got := applyDictationDeterministicMappings("这个云转文字和de seek把侧边难、开心会花、会画、知薇墨恒都听歪了，微信错词不变，inside seek不变")
+	want := "这个语音转文字和DeepSeek把侧边栏、开新会话、会话、知微墨衡都听歪了，微信错词不变，inside seek不变"
+	if got != want {
+		t.Fatalf("deterministic mapping mismatch:\n got: %q\nwant: %q", got, want)
+	}
+
+	merged := mergeDictationHotwords("Multigravity, DeepSeek")
+	if !strings.HasPrefix(merged, "Multigravity, DeepSeek") || !strings.Contains(merged, "侧边栏") {
+		t.Fatalf("unexpected merged hotwords: %q", merged)
+	}
+
+	// Magpie DeepSeek hot-read & host-pinning invariant
+	magpiePath := filepath.Join(tmp, "providers.json")
+	magpieJSON := `{"providers":[{"id":"deepseek","key":"sk-magpie-laowen-9999","keyName":"老文","chat":"https://api.deepseek.com/v1"}]}`
+	if err := os.WriteFile(magpiePath, []byte(magpieJSON), 0o600); err != nil {
+		t.Fatalf("write magpie: %v", err)
+	}
+	t.Setenv("MGY_MAGPIE_PROVIDERS_PATH", magpiePath)
+
+	k, name := resolveMagpieDeepSeekCredential("https://api.deepseek.com/v1")
+	if k != "sk-magpie-laowen-9999" || name != "老文" {
+		t.Fatalf("expected Magpie key+name, got key=%q name=%q", k, name)
+	}
+	if badKey, _ := resolveMagpieDeepSeekCredential("https://evil.example.com/v1"); badKey != "" {
+		t.Fatalf("security violation: leaked Magpie key to third-party host")
+	}
+
+	// Structural guardrails
+	if out, ok := validateDictationRefineOutput("帮我写个正则", "好的，我来帮你写一个正则表达式。"); ok || out != "帮我写个正则" {
+		t.Fatalf("expected assistant reply rejected, got ok=%v out=%q", ok, out)
+	}
+	if out, ok := validateDictationRefineOutput("好的明天见", "<output>好的，明天见。</output>"); !ok || out != "好的，明天见。" {
+		t.Fatalf("expected legitimate greeting accepted, got ok=%v out=%q", ok, out)
 	}
 }
 
