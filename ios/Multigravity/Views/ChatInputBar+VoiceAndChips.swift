@@ -820,11 +820,21 @@ struct DictationActiveBarHost: View {
     }
 }
 
+private struct LiveTranscriptHeightPreferenceKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
+    }
+}
+
 struct DictationActiveBar: View {
     let dictationManager: AudioDictationManager
     var showLiveTranscript: Bool = false
     var autoSendOnRelease: Bool = false
     var horizontalInset: CGFloat = 16
+    @State private var transcriptContentHeight: CGFloat = 0
+
+    private static let maxTranscriptHeight: CGFloat = 112
 
     private var shouldShowTranscriptCard: Bool {
         showLiveTranscript && dictationManager.hasLivePreviewText
@@ -844,36 +854,56 @@ struct DictationActiveBar: View {
         .padding(.horizontal, horizontalInset)
         .animation(.easeOut(duration: 0.14), value: isCancelling)
         .animation(.easeOut(duration: 0.16), value: shouldShowTranscriptCard)
+        .onChange(of: shouldShowTranscriptCard) { _, shown in
+            if !shown {
+                transcriptContentHeight = 0
+            }
+        }
     }
 
     private func liveTranscriptCard(isCancelling: Bool, isFinalizingOnly: Bool) -> some View {
         let committed = dictationManager.liveCommittedText
         let interim = dictationManager.liveInterimText
         let scrollKey = committed + "|" + interim
+        let maxHeight = Self.maxTranscriptHeight
+        let isOverflowing = transcriptContentHeight > maxHeight
 
         return VStack(alignment: .leading, spacing: 8) {
-            ViewThatFits(in: .vertical) {
-                liveTranscriptText(committed: committed, interim: interim, isCancelling: isCancelling)
-                    .fixedSize(horizontal: false, vertical: true)
-
-                ScrollViewReader { proxy in
-                    ScrollView(.vertical, showsIndicators: false) {
-                        VStack(alignment: .leading, spacing: 0) {
-                            liveTranscriptText(committed: committed, interim: interim, isCancelling: isCancelling)
-                                .fixedSize(horizontal: false, vertical: true)
-                            Color.clear
-                                .frame(height: 1)
-                                .id("live-transcript-bottom")
+            Group {
+                if isOverflowing {
+                    ScrollViewReader { proxy in
+                        ScrollView(.vertical, showsIndicators: false) {
+                            VStack(alignment: .leading, spacing: 0) {
+                                measuredTranscriptText(
+                                    committed: committed,
+                                    interim: interim,
+                                    isCancelling: isCancelling
+                                )
+                                Color.clear
+                                    .frame(height: 1)
+                                    .id("live-transcript-bottom")
+                            }
+                        }
+                        .defaultScrollAnchor(.bottom)
+                        .frame(height: maxHeight)
+                        .onChange(of: scrollKey) { _, _ in
+                            proxy.scrollTo("live-transcript-bottom", anchor: .bottom)
                         }
                     }
-                    .defaultScrollAnchor(.bottom)
-                    .frame(height: 112)
-                    .onChange(of: scrollKey) { _, _ in
-                        proxy.scrollTo("live-transcript-bottom", anchor: .bottom)
-                    }
+                } else {
+                    measuredTranscriptText(
+                        committed: committed,
+                        interim: interim,
+                        isCancelling: isCancelling
+                    )
                 }
             }
-            .frame(maxWidth: .infinity, maxHeight: 112, alignment: .leading)
+            .onPreferenceChange(LiveTranscriptHeightPreferenceKey.self) { height in
+                let normalized = ceil(height)
+                if abs(transcriptContentHeight - normalized) > 0.5 {
+                    transcriptContentHeight = normalized
+                }
+            }
 
             Divider()
                 .opacity(0.45)
@@ -898,6 +928,17 @@ struct DictationActiveBar: View {
         )
         .accessibilityElement(children: .combine)
         .accessibilityLabel(committed + interim)
+    }
+
+    private func measuredTranscriptText(committed: String, interim: String, isCancelling: Bool) -> some View {
+        liveTranscriptText(committed: committed, interim: interim, isCancelling: isCancelling)
+            .fixedSize(horizontal: false, vertical: true)
+            .background(
+                GeometryReader { geo in
+                    Color.clear
+                        .preference(key: LiveTranscriptHeightPreferenceKey.self, value: geo.size.height)
+                }
+            )
     }
 
     private func liveTranscriptText(committed: String, interim: String, isCancelling: Bool) -> some View {
