@@ -1238,6 +1238,9 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.URL.Path == "/gateway/ai-assist/logs":
 		p.HandleAIAssistLogs(w, r)
 		return
+	case r.URL.Path == "/gateway/ai-assist/next-prompt/inject":
+		p.HandleAIAssistNextPromptInject(w, r)
+		return
 	case r.URL.Path == "/gateway/conversation-order":
 		p.HandleConversationOrder(w, r)
 		return

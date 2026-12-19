@@ -750,6 +750,9 @@ struct ChatSuggestedReplyChipsHost: View {
                     text: text,
                     isPredicted: viewModel.isPredictedSuggestion,
                     onTapFill: {
+                        if AppSettings.shared.wechatVoiceBarActive {
+                            AppSettings.shared.wechatVoiceBarActive = false
+                        }
                         viewModel.dismissedPredictedSuggestion = text
                         viewModel.inputText = text
                         isInputFocused = true
@@ -788,8 +791,8 @@ struct SuggestedReplyChipView: View {
     @State private var holdGraceTask: Task<Void, Never>? = nil
 
     private static let totalHoldDuration: Double = 1.2
-    private static let visualGraceDelay: Double = 0.18
-    private static let fillAnimationDuration: Double = 1.02 // 0.18 + 1.02 = 1.20s
+    private static let visualGraceDelay: Double = 0.32
+    private static let fillAnimationDuration: Double = 0.88 // 0.32 + 0.88 = 1.20s
 
     private func resetHoldVisuals(animated: Bool) {
         holdGraceTask?.cancel()

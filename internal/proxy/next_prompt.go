@@ -32,16 +32,37 @@ const (
 )
 
 type nextPromptCacheEntry struct {
-	TurnKey    string
-	Suggestion string
-	Source     string // SuggestionSourceNative or SuggestionSourcePredicted
-	Abstained  bool
-	UpdatedAt  time.Time
+	TurnKey     string
+	Suggestion  string
+	Suggestions []string
+	Source      string // SuggestionSourceNative or SuggestionSourcePredicted
+	External    bool   // true when produced by local agy-plus predict bridge
+	Abstained   bool
+	UpdatedAt   time.Time
+}
+
+func (e nextPromptCacheEntry) suggestions() []string {
+	if len(e.Suggestions) > 0 {
+		out := make([]string, len(e.Suggestions))
+		copy(out, e.Suggestions)
+		return out
+	}
+	if e.Suggestion != "" {
+		return []string{e.Suggestion}
+	}
+	return nil
+}
+
+type nextPromptInjectedEntry struct {
+	Suggestions []string
+	Source      string
+	UpdatedAt   time.Time
 }
 
 type nextPromptEngine struct {
 	mu          sync.RWMutex
 	cache       map[string]nextPromptCacheEntry
+	injected    map[string]nextPromptInjectedEntry
 	inFlight    map[string]string // cascadeID -> turnKey currently predicting
 	lastSkipLog map[string]string // cascadeID -> "turnKey:reason" for once-per-turn skip logging
 }
@@ -63,11 +84,22 @@ var (
 func (e *nextPromptEngine) clearAll() []string {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	ids := make([]string, 0, len(e.cache))
+	seen := make(map[string]bool, len(e.cache)+len(e.injected))
+	ids := make([]string, 0, len(e.cache)+len(e.injected))
 	for id := range e.cache {
-		ids = append(ids, id)
+		if !seen[id] {
+			seen[id] = true
+			ids = append(ids, id)
+		}
+	}
+	for id := range e.injected {
+		if !seen[id] {
+			seen[id] = true
+			ids = append(ids, id)
+		}
 	}
 	e.cache = make(map[string]nextPromptCacheEntry)
+	e.injected = make(map[string]nextPromptInjectedEntry)
 	e.inFlight = make(map[string]string)
 	e.lastSkipLog = make(map[string]string)
 	return ids
@@ -109,14 +141,94 @@ func (e *nextPromptEngine) get(cascadeID, turnKey string) (nextPromptCacheEntry,
 func (e *nextPromptEngine) signature(cascadeID string) string {
 	e.mu.RLock()
 	defer e.mu.RUnlock()
-	if e.cache == nil {
-		return ""
+	var parts []string
+	if e.injected != nil {
+		if inj, ok := e.injected[cascadeID]; ok && len(inj.Suggestions) > 0 && time.Since(inj.UpdatedAt) <= nextPromptStaleCutoff {
+			parts = append(parts, fmt.Sprintf("inj:%d:%s:%s", inj.UpdatedAt.UnixNano(), inj.Source, strings.Join(inj.Suggestions, "\x1f")))
+		}
 	}
-	entry, ok := e.cache[cascadeID]
-	if !ok || entry.Suggestion == "" {
-		return ""
+	if e.cache != nil {
+		if entry, ok := e.cache[cascadeID]; ok && !entry.Abstained {
+			if sugs := entry.suggestions(); len(sugs) > 0 {
+				parts = append(parts, entry.TurnKey+":"+strings.Join(sugs, "\x1f"))
+			}
+		}
 	}
-	return entry.TurnKey + ":" + entry.Suggestion
+	return strings.Join(parts, "|")
+}
+
+func (e *nextPromptEngine) hasExternalSuggestions(cascadeID string) bool {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	if e.injected != nil {
+		if inj, ok := e.injected[cascadeID]; ok && len(inj.Suggestions) > 0 && time.Since(inj.UpdatedAt) <= nextPromptStaleCutoff {
+			return true
+		}
+	}
+	if e.cache != nil {
+		if entry, ok := e.cache[cascadeID]; ok && entry.External && !entry.Abstained && len(entry.suggestions()) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func (e *nextPromptEngine) putInjected(cascadeID string, suggestions []string, source string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.injected == nil {
+		e.injected = make(map[string]nextPromptInjectedEntry)
+	}
+	if len(e.injected) >= nextPromptMaxCacheSize {
+		var oldestID string
+		var oldestAt time.Time
+		for k, v := range e.injected {
+			if oldestID == "" || v.UpdatedAt.Before(oldestAt) {
+				oldestID = k
+				oldestAt = v.UpdatedAt
+			}
+		}
+		if oldestID != "" {
+			delete(e.injected, oldestID)
+		}
+	}
+	cp := make([]string, len(suggestions))
+	copy(cp, suggestions)
+	if source == "" {
+		source = SuggestionSourcePredicted
+	}
+	e.injected[cascadeID] = nextPromptInjectedEntry{
+		Suggestions: cp,
+		Source:      source,
+		UpdatedAt:   time.Now(),
+	}
+}
+
+func (e *nextPromptEngine) clearStaleInjected(cascadeID string, minAge time.Duration) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.injected == nil {
+		return
+	}
+	if entry, ok := e.injected[cascadeID]; ok && time.Since(entry.UpdatedAt) >= minAge {
+		delete(e.injected, cascadeID)
+	}
+}
+
+func (e *nextPromptEngine) getInjected(cascadeID string) (nextPromptInjectedEntry, bool) {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	if e.injected == nil {
+		return nextPromptInjectedEntry{}, false
+	}
+	entry, ok := e.injected[cascadeID]
+	if !ok || len(entry.Suggestions) == 0 || time.Since(entry.UpdatedAt) > nextPromptStaleCutoff {
+		return nextPromptInjectedEntry{}, false
+	}
+	cp := make([]string, len(entry.Suggestions))
+	copy(cp, entry.Suggestions)
+	entry.Suggestions = cp
+	return entry, true
 }
 
 func (e *nextPromptEngine) put(cascadeID string, entry nextPromptCacheEntry) {
@@ -149,7 +261,10 @@ func (p *Proxy) clearAllNextPromptCache() {
 }
 
 func (p *Proxy) nextPromptSignature(cascadeID string) string {
-	if p == nil || !p.AIAssistPrefs().NextPromptEnabled {
+	if p == nil {
+		return ""
+	}
+	if !p.AIAssistPrefs().NextPromptEnabled && !p.nextPrompt.hasExternalSuggestions(cascadeID) {
 		return ""
 	}
 	return p.nextPrompt.signature(cascadeID)
@@ -825,16 +940,14 @@ func (p *Proxy) ResolveOrScheduleNextPrompt(cascadeID string, details *Trajector
 	if len(details.SuggestedResponses) > 0 {
 		return details.SuggestedResponses, SuggestionSourceNative
 	}
-	if p == nil || !p.AIAssistPrefs().NextPromptEnabled {
-		return nil, ""
-	}
-	canNative := p.canUseUpstreamSuggestedUserInput()
-	canPredict := p.IsNextPromptAvailable()
-	if !canNative && !canPredict {
+	if p == nil {
 		return nil, ""
 	}
 
 	turnKey := computeNextPromptTurnKey(details)
+	if details.Status == "CASCADE_RUN_STATUS_RUNNING" || details.HasRunningSubagents {
+		p.nextPrompt.clearStaleInjected(cascadeID, 5*time.Second)
+	}
 	if skip, reason := shouldSkipNextPromptState(details); skip {
 		if allowSchedule && p.nextPrompt.shouldLogSkip(cascadeID, turnKey, reason) {
 			slog.Info("[NextPrompt] skipped",
@@ -845,18 +958,41 @@ func (p *Proxy) ResolveOrScheduleNextPrompt(cascadeID string, details *Trajector
 		return nil, ""
 	}
 
+	// 1. Prefer externally injected high-quality smart prompts (e.g. from local agy-plus predict bridge)
+	// regardless of whether MGY's built-in NextPromptEnabled toggle is enabled.
+	if inj, ok := p.nextPrompt.getInjected(cascadeID); ok {
+		src := inj.Source
+		if src == "" {
+			src = SuggestionSourcePredicted
+		}
+		return inj.Suggestions, src
+	}
+
+	nextPromptEnabled := p.AIAssistPrefs().NextPromptEnabled
+	canAgyPlus := p.canUseAgyPlusPredict()
+	canNative := nextPromptEnabled && p.canUseUpstreamSuggestedUserInput()
+	canPredict := nextPromptEnabled && p.IsNextPromptAvailable()
+
 	// Serve already-computed predictions for the exact same turn regardless of session age:
-	// staleness only guards spending a new LLM call when opening old historical sessions,
+	// staleness only guards spending a new call when opening old historical sessions,
 	// never discarding an already-cached suggestion that is still valid for the current turn.
 	if entry, ok := p.nextPrompt.get(cascadeID, turnKey); ok {
-		if entry.Abstained || entry.Suggestion == "" {
+		if !entry.External && !nextPromptEnabled {
+			return nil, ""
+		}
+		sugs := entry.suggestions()
+		if entry.Abstained || len(sugs) == 0 {
 			return nil, ""
 		}
 		src := entry.Source
 		if src == "" {
 			src = SuggestionSourcePredicted
 		}
-		return []string{entry.Suggestion}, src
+		return sugs, src
+	}
+
+	if !canAgyPlus && !canNative && !canPredict {
+		return nil, ""
 	}
 
 	if !allowSchedule {
@@ -903,6 +1039,38 @@ func (p *Proxy) ResolveOrScheduleNextPrompt(cascadeID string, details *Trajector
 		startedAt := time.Now()
 		ctx, cancel := context.WithTimeout(context.Background(), nextPromptTimeout)
 		defer cancel()
+
+		// 0. Prefer local agy-plus smart predictor when online (multi-chip context-aware suggestions).
+		if canAgyPlus {
+			agySugs, agyErr := p.fetchAgyPlusSuggestions(ctx, cascadeID)
+			if agyErr == nil && len(agySugs) > 0 {
+				p.nextPrompt.put(cascadeID, nextPromptCacheEntry{
+					TurnKey:     turnKey,
+					Suggestion:  agySugs[0],
+					Suggestions: agySugs,
+					Source:      SuggestionSourcePredicted,
+					External:    true,
+					Abstained:   false,
+					UpdatedAt:   time.Now(),
+				})
+				slog.Info("[NextPrompt] ✨ fetched agy-plus smart prompts",
+					"cascade_id", shortCascadeID(cascadeID),
+					"count", len(agySugs),
+					"took_ms", time.Since(startedAt).Milliseconds(),
+				)
+				p.notifyStreamTouch(cascadeID)
+				return
+			}
+			if !canNative && !canPredict {
+				p.nextPrompt.put(cascadeID, nextPromptCacheEntry{
+					TurnKey:   turnKey,
+					External:  true,
+					Abstained: true,
+					UpdatedAt: time.Now(),
+				})
+				return
+			}
+		}
 
 		// 1. Prefer Antigravity 2.42+ native GetSuggestedUserInput RPC (zero extra LLM token cost).
 		if canNative {

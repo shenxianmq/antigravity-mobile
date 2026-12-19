@@ -370,15 +370,7 @@ extension ChatView {
                         .transition(.scale(scale: 0.9).combined(with: .opacity))
                     }
 
-                    // 1b. 建议回复气泡（短按填入输入框，长按 1.2 秒带进度条防呆直发；优先单行向右延伸挤出模型胶囊，占满可视宽度后再折行）
-                    ChatSuggestedReplyChipsHost(
-                        viewModel: viewModel,
-                        isInputFocused: $isInputFocused,
-                        maxChipWidth: suggestedChipMaxWidth,
-                        onSendSuggestion: handleSendSuggestedReply
-                    )
-
-                    // 2. Model Switch Button (Tap to cycle Gemini/Claude/Orchestrator, Long-press + slide up/right for custom menu)
+                    // 1b. Model Switch Button — 档位胶囊永远排在第一位，不被建议提示词挤走
                     ModelSwitchChipButton(
                         displayName: viewModel.activeModelDisplayName,
                         foregroundColor: modelChipForegroundColor,
@@ -405,6 +397,14 @@ extension ChatView {
                         onLongPressUsed: {
                             markModelLongPressTipSeen()
                         }
+                    )
+
+                    // 2. 建议回复气泡（紧跟模型档位之后；短按填入输入框，长按 1.2 秒带进度条防呆直发）
+                    ChatSuggestedReplyChipsHost(
+                        viewModel: viewModel,
+                        isInputFocused: $isInputFocused,
+                        maxChipWidth: suggestedChipMaxWidth,
+                        onSendSuggestion: handleSendSuggestedReply
                     )
 
                     // 2.1 当前对话 Agent 审核模式快捷胶囊（默认关闭，需在「设置 → Agent 权限模式」中开启；轻点单会话循环三种权限，长按上滑快捷直选）
