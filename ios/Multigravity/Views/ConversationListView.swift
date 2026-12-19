@@ -734,7 +734,7 @@ public struct ConversationListView: View {
                     }
                 )
             )
-            .overlay(alignment: .bottomTrailing) {
+            .overlay {
                 if settings.isPaired
                     && settings.showFloatingQuickNewChatButton
                     && (usesSplitLayout || navigationPath.isEmpty)
@@ -745,6 +745,8 @@ public struct ConversationListView: View {
                     FloatingQuickNewChatButton(
                         pickerState: quickNewChatPickerState,
                         usesSplitLayout: usesSplitLayout,
+                        verticalRatio: $settings.floatingQuickNewChatVerticalRatio,
+                        onLeadingEdge: $settings.floatingQuickNewChatOnLeadingEdge,
                         accessibilityTargetName: settings.quickNewChatTargetSummary(from: availableQuickNewChatProjects()),
                         buildOptions: {
                             if layoutGeometry.width > 0 && layoutGeometry.height > 0 {

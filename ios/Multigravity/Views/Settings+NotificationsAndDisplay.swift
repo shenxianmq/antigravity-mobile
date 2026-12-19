@@ -900,11 +900,11 @@ struct HomeListSettingsView: View {
 
             Section(
                 header: Text("快捷新建会话"),
-                footer: Text("在首页右下角拇指区显示快捷新建按钮：轻点直接进入默认目标，按住上滑可单手秒切其他工作区、纯对话或智能新建。")
+                footer: Text("默认悬浮在首页右侧偏下拇指区：轻点直达默认目标，原地按住滑选其他工作区，直接拖动可自由调整高度与左右吸边并自动记住。")
             ) {
                 settingsDisplayToggle(
-                    title: "右下角快捷新建按钮",
-                    subtitle: "单手即可发起新会话，自动避让底部搜索栏",
+                    title: "悬浮快捷新建按钮",
+                    subtitle: "单手直达新建，支持自由拖动调整位置并吸边记住",
                     isOn: $settings.showFloatingQuickNewChatButton
                 )
 
@@ -989,7 +989,7 @@ struct QuickNewChatTargetSettingsView: View {
                             .controlSize(.small)
                     }
                 },
-                footer: Text("轻点任意工作区即锁定为默认目标；之后在首页轻点右下角「+」会直接进入该工作区新开会话。")
+                footer: Text("轻点任意工作区即锁定为默认目标；之后在首页轻点悬浮「+」会直接进入该工作区新开会话。")
             ) {
                 if workspaceProjects.isEmpty {
                     Text(isLoading ? "正在拉取工作区列表..." : "暂未获取到工作区，可先返回首页刷新后再试")
