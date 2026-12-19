@@ -16,6 +16,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -388,7 +389,7 @@ func newGuardedAIAssistClient(isProtectedPort func(int) bool) *http.Client {
 			// Pin dial strictly to the already-validated IP literal(s) to prevent DNS rebinding.
 			var lastErr error
 			for _, ipa := range orderIPsV4First(ips) {
-				conn, dialErr := dialer.DialContext(ctx, network, net.JoinHostPort(ipa.IP.String(), portStr))
+				conn, dialErr := dialAIAssistIP(ctx, dialer.DialContext, network, ipa.IP, portStr)
 				if dialErr == nil {
 					return conn, nil
 				}
@@ -414,6 +415,74 @@ func newGuardedAIAssistClient(isProtectedPort func(int) bool) *http.Client {
 			proxyFunc:       http.ProxyFromEnvironment,
 		},
 	}
+}
+
+var darwinLocalNetworkDialRetryDelays = []time.Duration{
+	250 * time.Millisecond,
+	350 * time.Millisecond,
+}
+
+func isHostUnreachableDialErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, syscall.EHOSTUNREACH) {
+		return true
+	}
+	return strings.Contains(strings.ToLower(err.Error()), "no route to host")
+}
+
+// dialAIAssistIP dials a validated IP and, on macOS, briefly retries LAN EHOSTUNREACH errors.
+// After rebuilding a locally signed binary, macOS nehelper/nesessionmanager lazily refreshes
+// the kernel Local Network UUID cache (~190ms) on the first blocked LAN connect.
+func dialAIAssistIP(
+	ctx context.Context,
+	dialFn func(context.Context, string, string) (net.Conn, error),
+	network string,
+	ip net.IP,
+	portStr string,
+) (net.Conn, error) {
+	var delays []time.Duration
+	if runtime.GOOS == "darwin" {
+		delays = darwinLocalNetworkDialRetryDelays
+	}
+	return dialAIAssistIPWithBackoff(ctx, dialFn, network, ip, portStr, delays)
+}
+
+func dialAIAssistIPWithBackoff(
+	ctx context.Context,
+	dialFn func(context.Context, string, string) (net.Conn, error),
+	network string,
+	ip net.IP,
+	portStr string,
+	retryDelays []time.Duration,
+) (net.Conn, error) {
+	addr := net.JoinHostPort(ip.String(), portStr)
+	conn, err := dialFn(ctx, network, addr)
+	if err == nil || len(retryDelays) == 0 || ip == nil || !ip.IsPrivate() || !isHostUnreachableDialErr(err) {
+		return conn, err
+	}
+	lastErr := err
+	for idx, delay := range retryDelays {
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, ctx.Err()
+		case <-timer.C:
+		}
+		conn, err = dialFn(ctx, network, addr)
+		if err == nil {
+			slog.Info("[AIAssist/Dial] recovered LAN connection after local-network policy refresh",
+				"target", addr, "attempt", idx+2)
+			return conn, nil
+		}
+		lastErr = err
+		if !isHostUnreachableDialErr(err) {
+			break
+		}
+	}
+	return nil, lastErr
 }
 
 func (rt *guardedAIAssistRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {

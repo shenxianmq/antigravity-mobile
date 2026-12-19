@@ -2,15 +2,19 @@ package proxy
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"io"
 	"math"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -412,4 +416,82 @@ func TestCustomSTTPromptAndRefineFallback(t *testing.T) {
 	if fallback != rawText {
 		t.Fatalf("expected lossless fallback %q, got %q", rawText, fallback)
 	}
+}
+
+func TestDialAIAssistIPWithBackoff_LocalNetworkColdCacheRetry(t *testing.T) {
+	fastBackoff := []time.Duration{5 * time.Millisecond, 5 * time.Millisecond}
+	lanIP := net.ParseIP("192.168.9.89")
+
+	t.Run("recovers after transient LAN EHOSTUNREACH", func(t *testing.T) {
+		var attempts atomic.Int32
+		c1, c2 := net.Pipe()
+		defer c1.Close()
+		defer c2.Close()
+
+		conn, err := dialAIAssistIPWithBackoff(t.Context(), func(ctx context.Context, network, addr string) (net.Conn, error) {
+			if attempts.Add(1) == 1 {
+				return nil, &net.OpError{Op: "dial", Net: "tcp", Err: syscall.EHOSTUNREACH}
+			}
+			return c1, nil
+		}, "tcp", lanIP, "4402", fastBackoff)
+		if err != nil {
+			t.Fatalf("expected recovery on retry, got err=%v", err)
+		}
+		if conn != c1 {
+			t.Fatalf("unexpected conn returned")
+		}
+		if got := attempts.Load(); got != 2 {
+			t.Fatalf("attempts = %d, want 2", got)
+		}
+	})
+
+	t.Run("stops after max retries on persistent EHOSTUNREACH", func(t *testing.T) {
+		var attempts atomic.Int32
+		_, err := dialAIAssistIPWithBackoff(t.Context(), func(ctx context.Context, network, addr string) (net.Conn, error) {
+			attempts.Add(1)
+			return nil, &net.OpError{Op: "dial", Net: "tcp", Err: syscall.EHOSTUNREACH}
+		}, "tcp", lanIP, "4402", fastBackoff)
+		if !errors.Is(err, syscall.EHOSTUNREACH) {
+			t.Fatalf("expected EHOSTUNREACH, got %v", err)
+		}
+		if got := attempts.Load(); got != 3 {
+			t.Fatalf("attempts = %d, want 3 (1 initial + 2 retries)", got)
+		}
+	})
+
+	t.Run("does not retry non-private IP or non-EHOSTUNREACH errors", func(t *testing.T) {
+		var pubAttempts atomic.Int32
+		_, err := dialAIAssistIPWithBackoff(t.Context(), func(ctx context.Context, network, addr string) (net.Conn, error) {
+			pubAttempts.Add(1)
+			return nil, &net.OpError{Op: "dial", Net: "tcp", Err: syscall.EHOSTUNREACH}
+		}, "tcp", net.ParseIP("8.8.8.8"), "443", fastBackoff)
+		if !errors.Is(err, syscall.EHOSTUNREACH) || pubAttempts.Load() != 1 {
+			t.Fatalf("public IP should not retry: attempts=%d err=%v", pubAttempts.Load(), err)
+		}
+
+		var refusedAttempts atomic.Int32
+		_, err = dialAIAssistIPWithBackoff(t.Context(), func(ctx context.Context, network, addr string) (net.Conn, error) {
+			refusedAttempts.Add(1)
+			return nil, &net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED}
+		}, "tcp", lanIP, "4402", fastBackoff)
+		if !errors.Is(err, syscall.ECONNREFUSED) || refusedAttempts.Load() != 1 {
+			t.Fatalf("ECONNREFUSED should not retry: attempts=%d err=%v", refusedAttempts.Load(), err)
+		}
+	})
+
+	t.Run("aborts backoff immediately when context is cancelled", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		var attempts atomic.Int32
+		_, err := dialAIAssistIPWithBackoff(ctx, func(ctx context.Context, network, addr string) (net.Conn, error) {
+			attempts.Add(1)
+			cancel()
+			return nil, &net.OpError{Op: "dial", Net: "tcp", Err: syscall.EHOSTUNREACH}
+		}, "tcp", lanIP, "4402", []time.Duration{5 * time.Second})
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected context.Canceled, got %v", err)
+		}
+		if got := attempts.Load(); got != 1 {
+			t.Fatalf("attempts = %d, want 1", got)
+		}
+	})
 }
