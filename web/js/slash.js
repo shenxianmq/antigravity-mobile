@@ -54,15 +54,24 @@ const DEFAULT_SYSTEM_SLASH_ICONS = {
   automation: "schedule",
   browser: "language",
   teamwork: "graph_2",
+  swarm: "swarm_bee",
   learn: "lightbulb_2",
   boost: "bolt",
   btw: "chat_add_on",
 };
 
 function resolveSlashCommandIcon(name, icon, kind) {
+  const cleanName = String(name || "").trim();
   const trimmed = String(icon || "").trim();
+  if (
+    cleanName.toLowerCase() === "swarm" ||
+    trimmed.toLowerCase() === "swarm_bee" ||
+    trimmed.toLowerCase() === "hub"
+  ) {
+    return "swarm_bee";
+  }
   if (trimmed && SLASH_ICON_PATHS[trimmed]) return trimmed;
-  const sys = DEFAULT_SYSTEM_SLASH_ICONS[String(name || "").trim()];
+  const sys = DEFAULT_SYSTEM_SLASH_ICONS[cleanName] || DEFAULT_SYSTEM_SLASH_ICONS[cleanName.toLowerCase()];
   if (sys) return sys;
   if (kind === "skill") return "code_blocks";
   return "code";
@@ -70,14 +79,27 @@ function resolveSlashCommandIcon(name, icon, kind) {
 
 function renderSlashCommandIconSvg(name, icon, kind, size = 16, className = "") {
   const iconKey = resolveSlashCommandIcon(name, icon, kind);
+  if (iconKey === "swarm_bee") {
+    const w = Math.max(12, Math.round(size * 1.22));
+    const beeUrl =
+      typeof SwarmUI !== "undefined" && typeof SwarmUI.getQueenBeeSpriteURL === "function"
+        ? SwarmUI.getQueenBeeSpriteURL(false)
+        : "";
+    const cls = ["slash-swarm-bee-icon", className].filter(Boolean).join(" ");
+    if (beeUrl) {
+      return `<span class="${cls}" data-slash-icon="swarm_bee" style="width:${w}px;height:${size}px;background-image:url('${beeUrl}');background-size:100% 100%;" aria-hidden="true"></span>`;
+    }
+    return `<svg class="${cls}" data-slash-icon="swarm_bee" width="${w}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M 12 3 L 16.2 5.4 L 16.2 10.2 L 12 12.6 L 7.8 10.2 L 7.8 5.4 Z M 7.8 10.2 L 12 12.6 L 12 17.4 L 7.8 19.8 L 3.6 17.4 L 3.6 12.6 Z M 16.2 10.2 L 20.4 12.6 L 20.4 17.4 L 16.2 19.8 L 12 17.4 L 12 12.6 Z"></path></svg>`;
+  }
   const path = SLASH_ICON_PATHS[iconKey] || SLASH_ICON_PATHS.code_blocks;
   const cls = className ? ` class="${className}"` : "";
-  return `<svg${cls} width="${size}" height="${size}" viewBox="0 0 960 960" fill="currentColor" aria-hidden="true"><path d="${path}"></path></svg>`;
+  return `<svg${cls} data-slash-icon="${iconKey}" width="${size}" height="${size}" viewBox="0 0 960 960" fill="currentColor" aria-hidden="true"><path d="${path}"></path></svg>`;
 }
 
 // 从 trajectory 的 userInput 对象提取展示文字与斜杠命令条目
 function extractUserInputTextAndSlashCommands(userInput) {
   const slashCommands = [];
+  const quotes = [];
   const itemParts = [];
   const items = Array.isArray(userInput?.items) ? userInput.items : [];
   for (const it of items) {
@@ -94,6 +116,12 @@ function extractUserInputTextAndSlashCommands(userInput) {
       const definitionPath = String(scInfo.definitionPath || "").trim();
       slashCommands.push(definitionPath ? { name, icon, kind, definitionPath } : { name, icon, kind });
       itemParts.push("/" + name);
+    } else if (it?.item?.textBlock && typeof it.item.textBlock.content === "string" && it.item.textBlock.content.trim()) {
+      const tb = it.item.textBlock;
+      const content = tb.content.trim();
+      const label = typeof tb.label === "string" && tb.label.trim() ? tb.label.trim() : "Quote";
+      const displayLabel = typeof tb.displayLabel === "string" && tb.displayLabel.trim() ? tb.displayLabel.trim() : "";
+      quotes.push(displayLabel ? { content, label, displayLabel } : { content, label });
     } else if (typeof it?.text === "string" && it.text) {
       itemParts.push(it.text);
     } else if (typeof it?.item?.chunk?.text === "string" && it.item.chunk.text) {
@@ -101,7 +129,35 @@ function extractUserInputTextAndSlashCommands(userInput) {
     }
   }
   const text = String(userInput?.userResponse || itemParts.join("") || "").trim();
-  return { text, slashCommands };
+  return { text, slashCommands, quotes };
+}
+
+function buildUserQuotesHtml(quotes) {
+  if (!Array.isArray(quotes) || quotes.length === 0) return "";
+  const tr = (s) => (typeof t === "function" ? t(s) : s);
+  const quoteSvg = '<svg class="user-bubble-quote-icon" width="11" height="11" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M6 17h3l2-4V7H5v6h3zm8 0h3l2-4V7h-6v6h3z"></path></svg>';
+  const cards = quotes
+    .filter((q) => q && typeof q.content === "string" && q.content.trim())
+    .map((q) => {
+      const content = q.content.trim();
+      const label = (typeof q.displayLabel === "string" && q.displayLabel.trim())
+        ? q.displayLabel.trim()
+        : tr("引用");
+      const isLong = content.length > 120 || content.includes("\n");
+      return `
+        <div class="user-bubble-quote-card${isLong ? " is-expandable" : ""}"${isLong ? ' data-quote-expandable="1" role="button" tabindex="0"' : ""}>
+          <span class="user-bubble-quote-bar" aria-hidden="true"></span>
+          <div class="user-bubble-quote-body">
+            <div class="user-bubble-quote-head">${quoteSvg}<span>${escapeHtml(label)}</span></div>
+            <div class="user-bubble-quote-text" data-i18n-skip="1">${escapeHtml(content)}</div>
+          </div>
+        </div>`;
+    })
+    .join("");
+  return cards ? `<div class="user-bubble-quotes">${cards}</div>` : "";
+}
+if (typeof window !== "undefined") {
+  window.buildUserQuotesHtml = buildUserQuotesHtml;
 }
 
 // 将用户消息中的 /<command> 渲染为桌面端同款 [图标] command 内联样式（不误伤 /Users/... 等路径）

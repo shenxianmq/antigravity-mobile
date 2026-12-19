@@ -262,6 +262,14 @@
       "android": "supported",
       "note": "Push/alert notification preferences configured by Web PWA, iOS, and Android; Desktop Web does not manage push preferences."
     },
+    "/api/v1/shares": {
+      "category": "share",
+      "desktop_web": "exempt",
+      "web_pwa": "supported",
+      "ios": "supported",
+      "android": "supported",
+      "note": "Host-only single-conversation scoped guest share management (create, query, toggle collaborate/readonly, one-tap renew, revoke) across Web PWA, iOS, and Android."
+    },
     "/api/v1/version": {
       "category": "gateway",
       "desktop_web": "exempt",
@@ -717,6 +725,22 @@
       "ios": "supported",
       "android": "supported"
     },
+    "/gateway/guest/message": {
+      "category": "share",
+      "desktop_web": "exempt",
+      "web_pwa": "supported",
+      "ios": "exempt",
+      "android": "exempt",
+      "note": "Scoped guest browser endpoint (/share) for submitting plain-text messages with forced WHEN_IDLE merge queuing; native host apps use host cascade send."
+    },
+    "/gateway/guest/state": {
+      "category": "share",
+      "desktop_web": "exempt",
+      "web_pwa": "supported",
+      "ios": "exempt",
+      "android": "exempt",
+      "note": "Scoped guest browser endpoint (/share) returning sanitized share mode, countdown, and expiry pause status for seamless auto-reconnect after host renew."
+    },
     "/gateway/fs/dirs": {
       "category": "workspace",
       "desktop_web": "native_upstream",
@@ -988,6 +1012,14 @@
       "ios": "supported",
       "android": "supported",
       "note": "Desktop Web has native Plugins Manager."
+    },
+    "/gateway/plugins/updates/dismiss": {
+      "category": "plugins",
+      "desktop_web": "native_upstream",
+      "web_pwa": "supported",
+      "ios": "supported",
+      "android": "supported",
+      "note": "Antigravity 2.41+ Marketplace plugin update dismissal bridge (DismissMarketplacePluginUpdates); Desktop Web dismisses updates natively."
     },
     "/gateway/projects": {
       "category": "workspace",

@@ -123,23 +123,24 @@ public nonisolated final class GatewayRuntimeState: Sendable {
         return origins
     }
 
-    /// Returns `true` when `url` matches an origin configured on an INACTIVE paired gateway profile
-    /// and is NOT configured on the currently active profile. Prevents stale pre-switch tasks from
-    /// leaking the new active gateway's credentials to an old host or poisoning its cloud URL.
-    public func isOriginOwnedByInactiveProfile(_ url: URL?) -> Bool {
+    /// Returns `true` when `url` matches an origin configured on another paired gateway profile
+    /// (excluding `excludingProfileId`) and is NOT configured on `excludingProfileId`.
+    public func isOriginOwnedByOtherProfile(_ url: URL?, excludingProfileId: String?) -> Bool {
         guard let targetOrigin = Self.normalizedOriginKey(url: url) else {
             return false
         }
         return lock.withLock { state in
-            guard state.profilesById.count > 1,
-                  let activeId = state.activeProfileId else {
+            guard state.profilesById.count > 1 else {
                 return false
             }
-            if let active = state.profilesById[activeId],
-               Self.profileOrigins(active).contains(targetOrigin) {
+            guard let excludedId = excludingProfileId ?? state.activeProfileId else {
                 return false
             }
-            for (pid, prof) in state.profilesById where pid != activeId {
+            if let own = state.profilesById[excludedId],
+               Self.profileOrigins(own).contains(targetOrigin) {
+                return false
+            }
+            for (pid, prof) in state.profilesById where pid != excludedId {
                 if Self.profileOrigins(prof).contains(targetOrigin) {
                     return true
                 }
@@ -148,27 +149,42 @@ public nonisolated final class GatewayRuntimeState: Sendable {
         }
     }
 
-    public func isGatewayIdOwnedByInactiveProfile(_ rawGatewayId: String?) -> Bool {
+    /// Returns `true` when `url` matches an origin configured on an INACTIVE paired gateway profile
+    /// and is NOT configured on the currently active profile. Prevents stale pre-switch tasks from
+    /// leaking the new active gateway's credentials to an old host or poisoning its cloud URL.
+    public func isOriginOwnedByInactiveProfile(_ url: URL?) -> Bool {
+        isOriginOwnedByOtherProfile(url, excludingProfileId: nil)
+    }
+
+    /// Returns `true` when `rawGatewayId` matches another paired gateway profile
+    /// (excluding `excludingProfileId`).
+    public func isGatewayIdOwnedByOtherProfile(_ rawGatewayId: String?, excludingProfileId: String?) -> Bool {
         guard let target = rawGatewayId?.trimmingCharacters(in: .whitespacesAndNewlines),
               !target.isEmpty else {
             return false
         }
         return lock.withLock { state in
-            guard state.profilesById.count > 1,
-                  let activeId = state.activeProfileId else {
+            guard state.profilesById.count > 1 else {
                 return false
             }
-            if let active = state.profilesById[activeId],
-               (active.gatewayId == target || active.id == target) {
+            guard let excludedId = excludingProfileId ?? state.activeProfileId else {
                 return false
             }
-            for (pid, prof) in state.profilesById where pid != activeId {
+            if let own = state.profilesById[excludedId],
+               (own.gatewayId == target || own.id == target) {
+                return false
+            }
+            for (pid, prof) in state.profilesById where pid != excludedId {
                 if prof.gatewayId == target || prof.id == target {
                     return true
                 }
             }
             return false
         }
+    }
+
+    public func isGatewayIdOwnedByInactiveProfile(_ rawGatewayId: String?) -> Bool {
+        isGatewayIdOwnedByOtherProfile(rawGatewayId, excludingProfileId: nil)
     }
 
     public func allProfilesSnapshot() -> [GatewayProfile] {
@@ -358,6 +374,41 @@ public nonisolated struct GatewayRequestContext: Sendable {
     public let cloudURL: URL?
     public let extraRelayURLs: [URL]
     public let activeURL: URL?
+    public let cfAccessOrigin: String?
+    public let cfAccessClientId: String?
+    public let cfAccessClientSecret: String?
+
+    public init(
+        profileId: String,
+        gatewayId: String?,
+        displayName: String,
+        deviceID: String?,
+        deviceToken: String?,
+        e2eeKey: Data?,
+        e2eeRequiredHosts: Set<String>,
+        lanURL: URL?,
+        customURL: URL?,
+        cloudURL: URL?,
+        activeURL: URL?,
+        cfAccessOrigin: String? = nil,
+        cfAccessClientId: String? = nil,
+        cfAccessClientSecret: String? = nil
+    ) {
+        self.profileId = profileId
+        self.gatewayId = gatewayId
+        self.displayName = displayName
+        self.deviceID = deviceID
+        self.deviceToken = deviceToken
+        self.e2eeKey = e2eeKey
+        self.e2eeRequiredHosts = e2eeRequiredHosts
+        self.lanURL = lanURL
+        self.customURL = customURL
+        self.cloudURL = cloudURL
+        self.activeURL = activeURL
+        self.cfAccessOrigin = cfAccessOrigin
+        self.cfAccessClientId = cfAccessClientId
+        self.cfAccessClientSecret = cfAccessClientSecret
+    }
 
     public var isE2EEReady: Bool {
         guard let did = deviceID, !did.isEmpty, let key = e2eeKey, key.count == 32 else {
@@ -602,6 +653,12 @@ public final class GatewayProfileStore {
             if let ek = KeychainHelper.shared.readLegacy(key: .e2eeKey), !ek.isEmpty {
                 KeychainHelper.shared.save(key: .e2eeKey, value: ek, profileId: legacyId)
             }
+            if let cfId = KeychainHelper.shared.readLegacy(key: .cfAccessClientId), !cfId.isEmpty {
+                KeychainHelper.shared.save(key: .cfAccessClientId, value: cfId, profileId: legacyId)
+            }
+            if let cfSecret = KeychainHelper.shared.readLegacy(key: .cfAccessClientSecret), !cfSecret.isEmpty {
+                KeychainHelper.shared.save(key: .cfAccessClientSecret, value: cfSecret, profileId: legacyId)
+            }
 
             self.profiles = [migrated]
             self.activeProfileId = legacyId
@@ -682,6 +739,10 @@ public final class GatewayProfileStore {
                 }
             }
         }
+        let cfOrigin = CloudflareAccessAuth.eligibleCustomOrigin(for: p)
+        let cfId = cfOrigin != nil ? CloudflareAccessAuth.sanitizeHeaderValue(KeychainHelper.shared.read(key: .cfAccessClientId, profileId: p.id)) : nil
+        let cfSecret = cfOrigin != nil ? CloudflareAccessAuth.sanitizeHeaderValue(KeychainHelper.shared.read(key: .cfAccessClientSecret, profileId: p.id)) : nil
+        let hasValidCF = (cfOrigin != nil && cfId != nil && cfSecret != nil)
         return GatewayRequestContext(
             profileId: p.id,
             gatewayId: p.gatewayId,
@@ -694,7 +755,10 @@ public final class GatewayProfileStore {
             customURL: p.customServerURL.flatMap { AppSettings.normalize(raw: $0) },
             cloudURL: (p.primaryCloudURL ?? p.relayServerURL).flatMap { AppSettings.normalize(raw: $0) },
             extraRelayURLs: extraRelays,
-            activeURL: (p.activeServerURL ?? (p.rawServerURL.isEmpty ? nil : p.rawServerURL)).flatMap { AppSettings.normalize(raw: $0) }
+            activeURL: (p.activeServerURL ?? (p.rawServerURL.isEmpty ? nil : p.rawServerURL)).flatMap { AppSettings.normalize(raw: $0) },
+            cfAccessOrigin: hasValidCF ? cfOrigin : nil,
+            cfAccessClientId: hasValidCF ? cfId : nil,
+            cfAccessClientSecret: hasValidCF ? cfSecret : nil
         )
     }
 
@@ -716,8 +780,11 @@ public final class GatewayProfileStore {
         lanURL: String?,
         relayURL: String?,
         cloudURL: String?,
+        customURL: String? = nil,
         activeURL: String,
-        e2eeRequiredHosts: [String]
+        e2eeRequiredHosts: [String],
+        cfAccessClientId: String? = nil,
+        cfAccessClientSecret: String? = nil
     ) -> (profile: GatewayProfile, isNew: Bool) {
         let cleanGwId = gatewayId?.trimmingCharacters(in: .whitespacesAndNewlines)
         let validGwId = (cleanGwId?.isEmpty == false) ? cleanGwId : nil
@@ -769,6 +836,9 @@ public final class GatewayProfileStore {
             if let cloud = cloudURL, !cloud.isEmpty, !NetworkTransport.isLocalOrPrivateHost(cloud) {
                 updated.primaryCloudURL = cloud
             }
+            if let custom = customURL?.trimmingCharacters(in: .whitespacesAndNewlines), !custom.isEmpty {
+                updated.customServerURL = custom
+            }
             updated.activeServerURL = activeURL
             updated.rawServerURL = activeURL
             var hostSet = Set(updated.e2eeRequiredHosts)
@@ -781,6 +851,11 @@ public final class GatewayProfileStore {
             KeychainHelper.shared.save(key: .deviceID, value: deviceID, profileId: updated.id)
             if let ek = e2eeKeyB64, !ek.isEmpty {
                 KeychainHelper.shared.save(key: .e2eeKey, value: ek, profileId: updated.id)
+            }
+            if let cleanCfId = CloudflareAccessAuth.sanitizeHeaderValue(cfAccessClientId),
+               let cleanCfSecret = CloudflareAccessAuth.sanitizeHeaderValue(cfAccessClientSecret) {
+                KeychainHelper.shared.save(key: .cfAccessClientId, value: cleanCfId, profileId: updated.id)
+                KeychainHelper.shared.save(key: .cfAccessClientSecret, value: cleanCfSecret, profileId: updated.id)
             }
             persistToDisk()
             return (updated, false)
@@ -809,7 +884,7 @@ public final class GatewayProfileStore {
             primaryCloudURL: (cloudURL != nil && !NetworkTransport.isLocalOrPrivateHost(cloudURL!)) ? cloudURL : nil,
             lanServerURL: lanURL,
             relayServerURL: relayURL,
-            customServerURL: nil,
+            customServerURL: customURL?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? customURL?.trimmingCharacters(in: .whitespacesAndNewlines) : nil,
             activeServerURL: activeURL,
             e2eeRequiredHosts: Array(Set(e2eeRequiredHosts)).sorted(),
             cachedPermissionPreset: "strict",
@@ -821,6 +896,11 @@ public final class GatewayProfileStore {
         KeychainHelper.shared.save(key: .deviceID, value: deviceID, profileId: created.id)
         if let ek = e2eeKeyB64, !ek.isEmpty {
             KeychainHelper.shared.save(key: .e2eeKey, value: ek, profileId: created.id)
+        }
+        if let cleanCfId = CloudflareAccessAuth.sanitizeHeaderValue(cfAccessClientId),
+           let cleanCfSecret = CloudflareAccessAuth.sanitizeHeaderValue(cfAccessClientSecret) {
+            KeychainHelper.shared.save(key: .cfAccessClientId, value: cleanCfId, profileId: created.id)
+            KeychainHelper.shared.save(key: .cfAccessClientSecret, value: cleanCfSecret, profileId: created.id)
         }
         profiles.append(created)
         persistToDisk()
@@ -896,7 +976,11 @@ public final class GatewayProfileStore {
     public func updateCloudURL(profileId: String, cloudURL: String) {
         guard let idx = profiles.firstIndex(where: { $0.id == profileId }) else { return }
         let clean = cloudURL.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        guard !clean.isEmpty, !NetworkTransport.isLocalOrPrivateHost(clean) else { return }
+        guard !clean.isEmpty,
+              !NetworkTransport.isLocalOrPrivateHost(clean),
+              !GatewayRuntimeState.shared.isOriginOwnedByOtherProfile(URL(string: clean), excludingProfileId: profileId) else {
+            return
+        }
         if profiles[idx].primaryCloudURL != clean {
             profiles[idx].primaryCloudURL = clean
             persistToDisk()
@@ -908,7 +992,10 @@ public final class GatewayProfileStore {
         let clean = lanURL
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        guard NetworkTransport.isValidAdvertisedLanURL(clean) else { return }
+        guard NetworkTransport.isValidAdvertisedLanURL(clean),
+              !GatewayRuntimeState.shared.isOriginOwnedByOtherProfile(URL(string: clean), excludingProfileId: profileId) else {
+            return
+        }
         if let existing = profiles[idx].lanServerURL?.trimmingCharacters(in: CharacterSet(charactersIn: "/")),
            !existing.isEmpty {
             if existing.caseInsensitiveCompare(clean) == .orderedSame { return }

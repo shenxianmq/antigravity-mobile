@@ -1,4 +1,5 @@
 import test from "node:test";
+import { readBundledAsset } from "./test_asset_loader.mjs";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
@@ -6,7 +7,7 @@ import vm from "node:vm";
 import { fileURLToPath } from "node:url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const mediaSource = fs.readFileSync(path.join(__dirname, "js", "media.js"), "utf8");
+const mediaSource = readBundledAsset(path.join(__dirname, "js", "media.js"));
 
 function loadMediaRuntime() {
   const ctx = {
@@ -484,10 +485,7 @@ test("KaTeX strips \\label commands and ignores unformatted shell variables", ()
 });
 
 test("Desktop Web power tools safely hooks iframe srcdoc & allow=clipboard-write without literal </script", () => {
-  const desktopSource = fs.readFileSync(
-    path.join(__dirname, "..", "internal", "proxy", "desktop_power_tools.js"),
-    "utf8"
-  );
+  const desktopSource = readBundledAsset(path.join(__dirname, "..", "internal", "proxy", "desktop_power_tools.js"));
   assert.ok(
     !desktopSource.toLowerCase().includes("</script"),
     "desktop_power_tools.js is embedded inline inside <script> in HandleDesktopIndex and must never contain literal </script"
@@ -926,7 +924,7 @@ test("lookbehind-free markdown links, emphasis, streaming $$ split, WeChat prefi
   );
 
   // 3. chat.js: LATEX_TRIGGER_RE / textLikelyContainsLatex
-  const chatSource = fs.readFileSync(path.join(__dirname, "js", "chat.js"), "utf8");
+  const chatSource = readBundledAsset(path.join(__dirname, "js", "chat.js"));
   const latexDeclMatch = chatSource.match(/const LATEX_TRIGGER_RE = [^\n]+;\n[\s\S]*?function textLikelyContainsLatex[\s\S]*?\n\}/);
   assert.ok(latexDeclMatch, "chat.js must define LATEX_TRIGGER_RE and textLikelyContainsLatex");
   const latexCtx = { RegExp, String };
@@ -1395,7 +1393,7 @@ test("#11.1 & #11.11 Phase 2: append-only streaming markdown parts, Mermaid 64-e
   // 3. Mermaid SVG 64-entry LRU cache keyed by theme + rawCode
   let mermaidRenderCalls = 0;
   let darkTheme = true;
-  const mediaSrc = fs.readFileSync(path.join(__dirname, "js", "media.js"), "utf8");
+  const mediaSrc = readBundledAsset(path.join(__dirname, "js", "media.js"));
   const makeTarget = (code) => {
     const attrs = new Map([
       ["data-processed", "false"],
@@ -1573,7 +1571,7 @@ test("findLastSafeMarkdownSplit ignores <styled-components> and <details-menu> l
 test("KaTeX assets preload in index.html before init.js, precache in sw.js with Cache-First fonts, and use LRU cache >= 1000", () => {
   const indexHtml = fs.readFileSync(path.join(__dirname, "index.html"), "utf8");
   const swJs = fs.readFileSync(path.join(__dirname, "sw.js"), "utf8");
-  const mediaJs = fs.readFileSync(path.join(__dirname, "js", "media.js"), "utf8");
+  const mediaJs = readBundledAsset(path.join(__dirname, "js", "media.js"));
 
   assert.ok(
     indexHtml.includes('<link rel="stylesheet" href="/js/vendor/katex/katex.min.css?v=1" data-mgy-katex-css="1" />'),
@@ -1600,4 +1598,66 @@ test("KaTeX assets preload in index.html before init.js, precache in sw.js with 
     "sw.js must serve bundled KaTeX fonts via Cache-First"
   );
   assert.match(mediaJs, /KATEX_CACHE_LIMIT\s*=\s*1200/);
+});
+
+test("literal '#' in directory/filename is preserved and /brain/ .dwg links do not route to markdown viewer", () => {
+  const hashDwg = "file:///Users/alice/.gemini/antigravity/brain/id1/结构CAD/1#厂房/祁东经典科技1#厂房-基础及地梁部分结构图.dwg";
+  assert.equal(media.stripTrailingLocalLocationSuffix(hashDwg), hashDwg);
+  assert.equal(media.extractLocalFileExtension(hashDwg), "dwg");
+  assert.equal(
+    media.stripTrailingLocalLocationSuffix("file:///Users/alice/1#厂房/Report #1.md#L10-L20"),
+    "file:///Users/alice/1#厂房/Report #1.md"
+  );
+  assert.equal(
+    media.stripTrailingLocalLocationSuffix("file:///Users/alice/docs/v1.0#draft.pdf"),
+    "file:///Users/alice/docs/v1.0#draft.pdf"
+  );
+  assert.equal(
+    media.stripTrailingLocalLocationSuffix("file:///Users/alice/docs/guide.md#section-1"),
+    "file:///Users/alice/docs/guide.md"
+  );
+
+  // resolveMediaRawUrl preserves literal '#' as %23 in query param
+  const rawUrl = media.resolveMediaRawUrl(hashDwg);
+  const parsed = new URL(rawUrl, "https://mgy.invalid");
+  assert.equal(
+    parsed.searchParams.get("uri"),
+    "/Users/alice/.gemini/antigravity/brain/id1/结构CAD/1#厂房/祁东经典科技1#厂房-基础及地梁部分结构图.dwg"
+  );
+
+  // Markdown rendering must NOT tag /brain/ .dwg (with or without '#') as markdown-file-link,
+  // and must convert local file:// .dwg to a safe /api/v1/files/raw?...&download=1 link with CAD icon
+  const renderedHashDwg = media.renderMarkdown(`[祁东经典科技1#厂房-基础.dwg](${hashDwg})`);
+  assert.ok(!renderedHashDwg.includes("markdown-file-link"), `brain .dwg must not open MarkdownViewer: ${renderedHashDwg}`);
+  assert.ok(!renderedHashDwg.includes("data-md-url"), `brain .dwg must not carry data-md-url: ${renderedHashDwg}`);
+  assert.match(renderedHashDwg, /\/api\/v1\/files\/raw\?uri(?:=|&#61;)/, `brain .dwg must resolve to /api/v1/files/raw: ${renderedHashDwg}`);
+  assert.match(renderedHashDwg, /download(?:=|&#61;)1/, `brain .dwg must trigger raw download: ${renderedHashDwg}`);
+  assert.ok(renderedHashDwg.includes("%23"), `literal '#' must be encoded in /api/v1/files/raw href: ${renderedHashDwg}`);
+  assert.ok(renderedHashDwg.includes("/icons/files/cad-dwg.svg"), `dwg link must render dedicated CAD DWG icon: ${renderedHashDwg}`);
+
+  const renderedDxf = media.renderMarkdown(`[总平面.dxf](file:///Users/alice/1#厂房/总平面.dxf)`);
+  assert.ok(renderedDxf.includes("/icons/files/cad-dxf.svg"), `dxf link must render dedicated CAD DXF icon: ${renderedDxf}`);
+
+  const plainBrainDwg = "file:///Users/alice/.gemini/antigravity/brain/id1/结构CAD/1号厂房/图.dwg";
+  const renderedPlainDwg = media.renderMarkdown(`[图.dwg](${plainBrainDwg})`);
+  assert.ok(!renderedPlainDwg.includes("markdown-file-link"), `brain .dwg (no #) must not open MarkdownViewer: ${renderedPlainDwg}`);
+  assert.match(renderedPlainDwg, /\/api\/v1\/files\/raw\?uri(?:=|&#61;).*download(?:=|&#61;)1/);
+
+  // Genuine brain markdown artifact with literal '#' still gets markdown-file-link
+  const brainMd = "file:///Users/alice/.gemini/antigravity/brain/id1/1#说明.md";
+  const renderedBrainMd = media.renderMarkdown(`[1#说明.md](${brainMd})`);
+  assert.ok(renderedBrainMd.includes("markdown-file-link"), `brain .md must still route to MarkdownViewer: ${renderedBrainMd}`);
+  assert.ok(renderedBrainMd.includes('data-md-url="file:///Users/alice/.gemini/antigravity/brain/id1/1#说明.md"'));
+
+  // Security: blocked scripts, decoy # suffixes, remote file hosts, and traversal stay unlinked plain text
+  const blockedSamples = [
+    "[deploy.sh](file:///Users/alice/Downloads/deploy.sh)",
+    "[decoy](file:///Users/alice/Downloads/deploy.sh#decoy.dwg)",
+    "[remote](file://evil.example.com/share/plan.dwg)",
+    "[escape](file:///Users/alice/Downloads/../../etc/passwd)",
+  ];
+  for (const sample of blockedSamples) {
+    const out = media.renderMarkdown(sample);
+    assert.ok(!out.includes("<a "), `unsafe file:// link must stay plain text for ${sample}: ${out}`);
+  }
 });

@@ -276,6 +276,9 @@ private enum DemoRouter {
             let pluginId = (obj["pluginId"] as? String) ?? ""
             return json(gw.installPlugin(pluginId: pluginId))
 
+        case ("POST", "/gateway/plugins/updates/dismiss"):
+            return json(["ok": true])
+
         case ("GET", "/gateway/automations"):
             return json(gw.automationsPayload())
 

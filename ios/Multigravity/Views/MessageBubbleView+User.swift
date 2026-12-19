@@ -80,18 +80,31 @@ extension MessageBubbleView {
                     slashCommands: message.slashCommands ?? [],
                     isExpanded: $isScheduledPromptExpanded
                 )
-            } else if !parsed.body.isEmpty {
+            } else if !parsed.body.isEmpty || !(message.quotes?.isEmpty ?? true) {
                 let scale = bodyScale
-                SlashCommandTextRenderer.render(
-                    text: parsed.body,
-                    mentions: message.slashCommands ?? [],
-                    iconColor: .white.withAlphaComponent(0.85),
-                    iconSize: 15 * scale,
-                    enableSkillLinks: true
-                )
-                .font(.system(size: 15.5 * scale))
-                .foregroundColor(.white)
-                .tint(.white)
+                let messageQuotes = message.quotes ?? []
+                VStack(alignment: .leading, spacing: 8) {
+                    if !messageQuotes.isEmpty {
+                        VStack(alignment: .leading, spacing: 6) {
+                            ForEach(messageQuotes) { q in
+                                UserBubbleQuotedTextCard(quote: q, scale: scale)
+                            }
+                        }
+                    }
+                    if !parsed.body.isEmpty {
+                        SlashCommandTextRenderer.render(
+                            text: parsed.body,
+                            mentions: message.slashCommands ?? [],
+                            iconColor: .white.withAlphaComponent(0.85),
+                            iconSize: 15 * scale,
+                            enableSkillLinks: true
+                        )
+                        .font(.system(size: 15.5 * scale))
+                        .foregroundColor(.white)
+                        .tint(.white)
+                        .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 10)
                 .background(Color.indigo)
@@ -133,6 +146,18 @@ extension MessageBubbleView {
                 }()
                 if !parsed.body.isEmpty {
                     Button {
+                        onPresentTextSelection?(BubbleTextSelectionPresentation(
+                            title: String(localized: "选择文本"),
+                            content: parsed.body,
+                            markdownContent: nil,
+                            stepIndex: message.effectiveStepIndex,
+                            canQuote: true,
+                            canSideQuestion: onAskBtw != nil && message.effectiveStepIndex != nil
+                        ))
+                    } label: {
+                        Label("选择文本", systemImage: "selection.pin.in.out")
+                    }
+                    Button {
                         copyWholeText(parsed.body)
                     } label: {
                         Label("复制全文", systemImage: "doc.on.doc")
@@ -147,6 +172,13 @@ extension MessageBubbleView {
                 }
                 if !parsed.body.isEmpty || !attachmentItems.isEmpty {
                     shareLongImageButton
+                }
+                if let onShareFromHere, message.effectiveStepIndex != nil {
+                    Button {
+                        onShareFromHere(message)
+                    } label: {
+                        Label("从此处分享对话", systemImage: "link.badge.plus")
+                    }
                 }
             }
             if let onAskBtw, message.effectiveStepIndex != nil {
@@ -1333,6 +1365,7 @@ struct ScheduledTaskUserBubble: View {
                         .tint(.white)
                         .lineSpacing(3 * scale)
                         .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
                     }
                 }
             }
@@ -1346,4 +1379,71 @@ struct ScheduledTaskUserBubble: View {
         .accessibilityHint(isExpanded ? String(localized: "点击折叠提示词") : String(localized: "点击展开完整提示词"))
     }
 }
+
+private struct UserBubbleQuotedTextCard: View {
+    let quote: QuotedTextItem
+    let scale: CGFloat
+
+    @State private var isExpanded = false
+
+    private var previewText: String {
+        let trimmed = quote.content.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? quote.content : trimmed
+    }
+
+    private var isLongQuote: Bool {
+        previewText.count > 120 || previewText.contains("\n")
+    }
+
+    var body: some View {
+        Button {
+            guard isLongQuote else { return }
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            withAnimation(.easeInOut(duration: 0.18)) {
+                isExpanded.toggle()
+            }
+        } label: {
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 4) {
+                    Image(systemName: "quote.opening")
+                        .font(.system(size: 10 * scale, weight: .semibold))
+                        .foregroundColor(.white.opacity(0.82))
+                    Text(quote.displayLabel?.isEmpty == false ? (quote.displayLabel ?? String(localized: "引用")) : String(localized: "引用"))
+                        .font(.system(size: 11 * scale, weight: .semibold))
+                        .foregroundColor(.white.opacity(0.82))
+                    if isLongQuote {
+                        Spacer(minLength: 4)
+                        Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                            .font(.system(size: 9.5 * scale, weight: .semibold))
+                            .foregroundColor(.white.opacity(0.68))
+                    }
+                }
+
+                Text(previewText)
+                    .font(.system(size: 13 * scale))
+                    .foregroundColor(.white.opacity(0.94))
+                    .lineLimit(isExpanded ? nil : 3)
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.leading, 17)
+            .padding(.trailing, 10)
+            .padding(.vertical, 7)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.white.opacity(0.14))
+            .overlay(alignment: .leading) {
+                Capsule(style: .continuous)
+                    .fill(Color.white.opacity(0.78))
+                    .frame(width: 3)
+                    .padding(.leading, 8)
+                    .padding(.vertical, 6)
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(String(localized: "引用内容"))
+    }
+}
+
 

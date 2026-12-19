@@ -15,42 +15,32 @@ import (
 const (
 	actionNotifyCooldown          = 20 * time.Second
 	pendingApprovalPollTTL        = 2 * time.Hour
-	defaultBgTextWaitTTL          = 10 * time.Minute
-	defaultBgWaitMaxTTL           = 2 * time.Hour
 	watcherAlertQueueSize         = 64
 	watcherAlertWorkers           = 4
 	watcherDetailFetchConcurrency = 4
 	defaultCacheGuardInterval     = 15 * time.Second
 	defaultSwarmIdleGrace         = 8 * time.Second
 	swarmRecentActivityWindow     = 15 * time.Minute
-	defaultReactiveScanMinGap        = 800 * time.Millisecond
-	defaultSteadyDetailInterval      = 3 * time.Second
-	steadyDetailCacheMaxAge          = 2 * time.Second
-	defaultSleepGuardStallTimeout    = 45 * time.Minute
-	defaultSleepGuardApprovalTimeout = 10 * time.Minute
+	defaultSoftBgHoldTTL          = 10 * time.Minute
 )
 
 type sessionTrackingState struct {
-	lastStatus              string
-	lastSteps               int
-	title                   string
-	waitingForBackground    bool
-	waitingBgSince          time.Time
-	waitingBgProgressSig    string
-	wasWaitingSwarm         bool
-	swarmIdleSince          time.Time
-	swarmLastModNano        int64
-	pendingApprovalKey      string
-	pendingApprovalSince    time.Time
-	fetchRetryCount         int
-	actionRetryAfter        time.Time
-	lastCacheGuardCheckAt   time.Time
-	lastProgressAt          time.Time
-	lastProgressSig         string
-	lastDetailFetchAt       time.Time
-	lastSummaryNotFullyIdle bool
-	lastSummaryBgTaskCount  int
-	lastUpdated             time.Time
+	lastStatus            string
+	lastSteps             int
+	title                 string
+	waitingForBackground  bool
+	waitingBgSince        time.Time
+	wasWaitingSwarm       bool
+	swarmIdleSince        time.Time
+	swarmLastModNano      int64
+	pendingApprovalKey    string
+	pendingApprovalSince  time.Time
+	fetchRetryCount       int
+	actionRetryAfter      time.Time
+	lastCacheGuardCheckAt time.Time
+	lastProgressAt        time.Time
+	lastProgressSig       string
+	lastUpdated           time.Time
 }
 
 // Watcher continuously monitors Antigravity sessions in the background
@@ -68,14 +58,9 @@ type Watcher struct {
 	cacheGuardInterval time.Duration
 	stallThreshold     time.Duration
 	stallBgThreshold   time.Duration
-	bgTextWaitTTL           time.Duration
-	bgWaitMaxTTL            time.Duration
-	swarmIdleGrace          time.Duration
-	reactiveScanMinGap      time.Duration
-	steadyDetailInterval    time.Duration
-	steadyDetailCacheMaxAge time.Duration
-	sleepGuardStallTimeout  time.Duration
-	nowFunc                 func() time.Time
+	swarmIdleGrace     time.Duration
+	softBgHoldTTL      time.Duration
+	nowFunc            func() time.Time
 }
 
 func (w *Watcher) now() time.Time {
@@ -99,6 +84,42 @@ func (w *Watcher) effectiveSwarmIdleGrace() time.Duration {
 	return defaultSwarmIdleGrace
 }
 
+func (w *Watcher) effectiveSoftBgHoldTTL() time.Duration {
+	if w != nil && w.softBgHoldTTL > 0 {
+		return w.softBgHoldTTL
+	}
+	return defaultSoftBgHoldTTL
+}
+
+// hasHardLiveProgressSignals reports whether a non-RUNNING session has concrete live runtime work
+// (active non-daemon commands, running/pending steps, active subagents, or actively working Swarm workers),
+// as opposed to soft heuristic completion holds (transitional sentences / stale summary flags).
+func hasHardLiveProgressSignals(details *proxy.TrajectoryDetails, sig CascadeProgressSignals) bool {
+	if sig.HasRunningSubagents {
+		return true
+	}
+	if sig.SwarmState != nil && sig.SwarmState.IsActivelyWorking() {
+		return true
+	}
+	if details == nil {
+		return false
+	}
+	if proxy.HasActiveNonDaemonTasks(details.RunningTasks) {
+		return true
+	}
+	for _, s := range details.Steps {
+		switch s.Status {
+		case "CORTEX_STEP_STATUS_RUNNING":
+			if !proxy.IsDaemonStep(s) {
+				return true
+			}
+		case "CORTEX_STEP_STATUS_PENDING", "CORTEX_STEP_STATUS_WAITING", "CORTEX_STEP_STATUS_GENERATING":
+			return true
+		}
+	}
+	return false
+}
+
 func (w *Watcher) effectiveStallThreshold() time.Duration {
 	if w.stallThreshold > 0 {
 		return w.stallThreshold
@@ -119,41 +140,6 @@ func (w *Watcher) effectiveStallBgThreshold() time.Duration {
 		return 0
 	}
 	return time.Duration(mins) * time.Minute
-}
-
-func (w *Watcher) effectiveBgTextWaitTTL() time.Duration {
-	if w != nil && w.bgTextWaitTTL > 0 {
-		return w.bgTextWaitTTL
-	}
-	return defaultBgTextWaitTTL
-}
-
-func (w *Watcher) effectiveBgWaitMaxTTL() time.Duration {
-	if w != nil && w.bgWaitMaxTTL > 0 {
-		return w.bgWaitMaxTTL
-	}
-	return defaultBgWaitMaxTTL
-}
-
-func (w *Watcher) effectiveReactiveScanMinGap() time.Duration {
-	if w != nil && w.reactiveScanMinGap > 0 {
-		return w.reactiveScanMinGap
-	}
-	return defaultReactiveScanMinGap
-}
-
-func (w *Watcher) effectiveSteadyDetailInterval() time.Duration {
-	if w != nil && w.steadyDetailInterval > 0 {
-		return w.steadyDetailInterval
-	}
-	return defaultSteadyDetailInterval
-}
-
-func (w *Watcher) effectiveSteadyDetailCacheMaxAge() time.Duration {
-	if w != nil && w.steadyDetailCacheMaxAge > 0 {
-		return w.steadyDetailCacheMaxAge
-	}
-	return steadyDetailCacheMaxAge
 }
 
 func hasActiveBackgroundCommand(tasks []proxy.RunningTaskItem) bool {
@@ -205,6 +191,7 @@ func NewWatcher(p *proxy.Proxy, n *Notifier) *Watcher {
 	if p != nil && n != nil {
 		n.SetUpstreamCLIChecker(p.IsCLIUpstream)
 		n.SetUpstreamAppIdentityResolver(p.UpstreamDesktopAppIdentity)
+		n.SetRemoteHostResolver(p.RemoteControlHostForCascade)
 		n.SetApprovalPendingVerifier(func(cascadeID, approvalKey string) (bool, *proxy.TrajectoryDetails) {
 			if proxy.IsCascadeDeletedOrEvicted(cascadeID) {
 				return false, nil
@@ -243,56 +230,6 @@ func (w *Watcher) SetOnActivityChange(fn func(active bool)) {
 	w.mu.Lock()
 	w.onActivity = fn
 	w.mu.Unlock()
-}
-
-func (w *Watcher) effectiveSleepGuardStallTimeout() time.Duration {
-	if w != nil && w.sleepGuardStallTimeout > 0 {
-		return w.sleepGuardStallTimeout
-	}
-	return defaultSleepGuardStallTimeout
-}
-
-// hasActiveSleepGuardSession reports whether at least one active session is still making
-// recent progress (or a remote client is actively streaming), preventing stalled overnight
-// or unattended approval-waiting sessions from pinning macOS caffeinate indefinitely.
-func (w *Watcher) hasActiveSleepGuardSession(now time.Time) bool {
-	if w == nil {
-		return false
-	}
-	if w.proxy != nil && w.proxy.HasAnyActiveDeviceStream() {
-		return true
-	}
-	stallLimit := w.effectiveSleepGuardStallTimeout()
-	w.mu.RLock()
-	defer w.mu.RUnlock()
-	for _, st := range w.knownSessions {
-		if st.lastStatus == "CASCADE_RUN_STATUS_RUNNING" {
-			if st.pendingApprovalKey != "" && !st.pendingApprovalSince.IsZero() && now.Sub(st.pendingApprovalSince) >= defaultSleepGuardApprovalTimeout {
-				continue
-			}
-			lastAct := st.lastProgressAt
-			if lastAct.IsZero() {
-				lastAct = st.lastUpdated
-			}
-			if lastAct.IsZero() || now.Sub(lastAct) < stallLimit {
-				return true
-			}
-		} else if st.waitingForBackground {
-			lastAct := st.waitingBgSince
-			if st.swarmLastModNano > 0 {
-				if workerAt := time.Unix(0, st.swarmLastModNano); workerAt.After(lastAct) {
-					lastAct = workerAt
-				}
-			}
-			if lastAct.IsZero() {
-				lastAct = st.lastUpdated
-			}
-			if lastAct.IsZero() || now.Sub(lastAct) < stallLimit {
-				return true
-			}
-		}
-	}
-	return false
 }
 
 func (w *Watcher) notifyActivity(active bool) {
@@ -378,6 +315,37 @@ func (w *Watcher) dispatchLiveUpdate(details *proxy.TrajectoryDetails) {
 	w.notifier.EmitLiveUpdate(details)
 }
 
+// emitVoiceTaskReport schedules a fallback spoken report on any active /voice/ws session for
+// cascadeID when the session reaches a terminal or approval state.
+func (w *Watcher) emitVoiceTaskReport(cascadeID, eventType, title, fallbackTitle, summary string, totalSteps int, dedupKey string) {
+	if w == nil || w.proxy == nil || !proxy.IsVoiceCallActive(cascadeID) {
+		return
+	}
+	redacted := w.notifier != nil && w.notifier.Redacted()
+	cleanTitle := ""
+	cleanSummary := ""
+	if !redacted {
+		resolvedTitle := strings.TrimSpace(title)
+		if resolvedTitle == "" || resolvedTitle == MsgUntitledSession {
+			resolvedTitle = strings.TrimSpace(fallbackTitle)
+		}
+		if t := SanitizePushText(resolvedTitle); t != "" && t != MsgUntitledSession {
+			cleanTitle = t
+		}
+		if s := SanitizePushText(strings.TrimSpace(summary)); s != "" {
+			cleanSummary = s
+		}
+	}
+	w.proxy.NotifyVoiceTaskEvent(proxy.VoiceTaskReportEvent{
+		CascadeID: cascadeID,
+		EventType: eventType,
+		Title:     cleanTitle,
+		Summary:   cleanSummary,
+		StepCount: totalSteps,
+		DedupKey:  dedupKey,
+	})
+}
+
 // Start initiates the background monitoring loop in a separate goroutine.
 func (w *Watcher) Start(ctx context.Context) {
 	w.mu.RLock()
@@ -430,23 +398,15 @@ func (w *Watcher) run(ctx context.Context) {
 	maxAge := 1500 * time.Millisecond
 	lastReactiveScan := time.Time{}
 	adjustScanCadence := func(runningCount int) {
-		reactiveLive := w.proxy.IsReactiveSummariesLive()
 		if runningCount > 0 {
-			if reactiveLive {
-				// JetboxSubscribeToSummaries updates allTrajectories in-place on every frame;
-				// keep a generous fallback resync window instead of forcing full RPCs every 2.5s.
-				maxAge = 15 * time.Second
+			maxAge = 400 * time.Millisecond
+			if w.proxy.IsReactiveSummariesLive() {
 				scanTicker.Reset(2500 * time.Millisecond)
 			} else {
-				maxAge = 400 * time.Millisecond
 				scanTicker.Reset(1500 * time.Millisecond)
 			}
 		} else {
-			if reactiveLive {
-				maxAge = 30 * time.Second
-			} else {
-				maxAge = 1500 * time.Millisecond
-			}
+			maxAge = 1500 * time.Millisecond
 			scanTicker.Reset(5000 * time.Millisecond)
 		}
 	}
@@ -467,7 +427,7 @@ func (w *Watcher) run(ctx context.Context) {
 			}
 			w.cleanupKnownSessions()
 		case <-sumWake:
-			if wait := w.effectiveReactiveScanMinGap() - time.Since(lastReactiveScan); wait > 0 {
+			if wait := 80*time.Millisecond - time.Since(lastReactiveScan); wait > 0 {
 				select {
 				case <-ctx.Done():
 					return
@@ -476,13 +436,8 @@ func (w *Watcher) run(ctx context.Context) {
 			}
 			lastReactiveScan = time.Now()
 			// Reactive summary stream already updated allTrajectories in-place; read cached snapshot without forcing extra RPC.
-			reactiveMaxAge := 1500 * time.Millisecond
-			if w.proxy.IsReactiveSummariesLive() {
-				reactiveMaxAge = 15 * time.Second
-			}
-			adjustScanCadence(w.scanOnceWithMaxAge(reactiveMaxAge))
+			adjustScanCadence(w.scanOnceWithMaxAge(1500 * time.Millisecond))
 		case <-scanTicker.C:
-			lastReactiveScan = time.Now()
 			adjustScanCadence(w.scanOnceWithMaxAge(maxAge))
 		}
 	}
@@ -506,8 +461,7 @@ type watcherDetailJob struct {
 	prevStatus               string
 	prevSteps                int
 	wasWaitingBg             bool
-	waitingBgSince           time.Time
-	waitingBgProgressSig     string
+	prevWaitingBgSince       time.Time
 	wasWaitingSwarm          bool
 	prevSwarmIdleSince       time.Time
 	prevSwarmLastModNano     int64
@@ -518,7 +472,9 @@ type watcherDetailJob struct {
 	lastCacheGuardCheckAt    time.Time
 	lastProgressAt           time.Time
 	lastProgressSig          string
-	detailMaxAge             time.Duration
+	isSideQuestion           bool
+	isWaitingForUser         bool
+	sideQuestionAdvanced     bool
 }
 
 func approvalKeyForDetails(details *proxy.TrajectoryDetails) string {
@@ -526,7 +482,7 @@ func approvalKeyForDetails(details *proxy.TrajectoryDetails) string {
 		return ""
 	}
 	if hasActiveInteraction(details) {
-		return fmt.Sprintf("pi:%d:%s", details.PendingInteraction.StepIndex, details.PendingInteraction.Type)
+		return pendingInteractionApprovalKey(details.PendingInteraction)
 	}
 	if hasActiveProceed(details) {
 		return fmt.Sprintf("proceed:%d", details.TotalSteps)
@@ -539,13 +495,6 @@ type watcherDetailResult struct {
 	err     error
 }
 
-func isSnapshotSummaryArchived(archivedIDs map[string]bool, id string, summaryArchived bool) bool {
-	if archivedIDs != nil {
-		return archivedIDs[id]
-	}
-	return proxy.IsCascadeArchivedFlag(id, summaryArchived)
-}
-
 func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 	port, _ := w.proxy.ActiveUpstream()
 	if port == 0 {
@@ -555,7 +504,7 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 
 	now := w.now()
 
-	snap, err := w.proxy.FetchWatcherLightweightSnapshot(summaryMaxAge, now)
+	snap, err := w.proxy.FetchWatcherCascadeSnapshot(summaryMaxAge, now)
 	if err != nil {
 		return 0
 	}
@@ -563,8 +512,12 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 	runningSubagents := snap.RunningSubagents
 	swarmStates := snap.SwarmStates
 	archivedIDs := snap.ArchivedIDs
-	isSummaryArchived := func(id string, summaryArchived bool) bool {
-		return isSnapshotSummaryArchived(archivedIDs, id, summaryArchived)
+	sideQuestionIDs := snap.SideQuestionIDs
+	isArchivedSession := func(id string, s map[string]interface{}) bool {
+		if archivedIDs != nil {
+			return archivedIDs[id]
+		}
+		return proxy.IsCascadeArchived(id, s)
 	}
 	if len(summaries) == 0 {
 		hasOrphanPending := false
@@ -590,14 +543,14 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 	if !w.hasInitialSync {
 		var deferred []func()
 		for id, s := range summaries {
-			status := s.Status
-			steps := s.StepCount
-			title := extractWatcherTitle(s)
+			status, _ := s["status"].(string)
+			steps := extractStepCount(s["stepCount"])
+			title := extractTitle(s)
 			sw := swarmStates[id]
-			summaryNotFullyIdle := s.NotFullyIdle
-			summaryBgTaskCount := s.BackgroundTaskCount
-			hasActiveChild := runningSubagents[id] || s.HasRunningSubagents || (sw != nil && sw.IsActivelyWorking())
-			isArchived := isSummaryArchived(id, s.Archived)
+			summaryNotFullyIdle := extractSummaryBool(s, "notFullyIdle")
+			summaryBgTaskCount := extractStepCount(s["backgroundTaskCount"])
+			hasActiveChild := runningSubagents[id] || extractSummaryBool(s, "hasRunningSubagents") || (sw != nil && sw.IsActivelyWorking())
+			isArchived := isArchivedSession(id, s)
 
 			if !isArchived && (status == "CASCADE_RUN_STATUS_RUNNING" || hasActiveChild || len(w.knownSessions) < 300) {
 				stEntry := &sessionTrackingState{
@@ -608,6 +561,7 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 				}
 				if status != "CASCADE_RUN_STATUS_RUNNING" && hasActiveChild {
 					stEntry.waitingForBackground = true
+					stEntry.waitingBgSince = now
 					stEntry.wasWaitingSwarm = sw != nil && sw.HasSwarm && sw.LiveWorkerCount > 0
 					stEntry.swarmLastModNano = swarmStateModNano(sw)
 				}
@@ -638,11 +592,13 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 							details, err := w.proxy.FetchTrajectoryDetails(cid, 250*time.Millisecond)
 							if err == nil && details != nil {
 								if hasActiveInteraction(details) || hasActiveProceed(details) {
-									la.SyncFromDetails(context.Background(), details)
+									// Startup reconciliation must only update an existing Live Activity token,
+									// never fire Push-to-Start for a historical waiting session across restarts.
+									la.SyncExistingFromDetails(context.Background(), details)
 									return
 								}
-								if inProg, _ := IsCascadeInProgressWithSignals(details, initSig); inProg {
-									la.SyncFromDetails(context.Background(), details)
+								if inProg, _ := IsCascadeInProgressWithSignals(details, initSig); inProg && hasHardLiveProgressSignals(details, initSig) {
+									la.SyncExistingFromDetails(context.Background(), details)
 									return
 								}
 								finalStatus := "COMPLETED"
@@ -695,15 +651,17 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 
 	// 2. Pass 1: fast state scan & collect active/transitioning sessions requiring detail fetch
 	for id, s := range summaries {
-		status := s.Status
-		steps := s.StepCount
-		title := extractWatcherTitle(s)
+		status, _ := s["status"].(string)
+		steps := extractStepCount(s["stepCount"])
+		title := extractTitle(s)
 		sw := swarmStates[id]
-		summaryNotFullyIdle := s.NotFullyIdle
-		summaryBgTaskCount := s.BackgroundTaskCount
-		hasSubagent := runningSubagents[id] || s.HasRunningSubagents || (sw != nil && sw.IsActivelyWorking())
+		summaryNotFullyIdle := extractSummaryBool(s, "notFullyIdle")
+		summaryBgTaskCount := extractStepCount(s["backgroundTaskCount"])
+		hasSubagent := runningSubagents[id] || extractSummaryBool(s, "hasRunningSubagents") || (sw != nil && sw.IsActivelyWorking())
+		isSideQ := sideQuestionIDs != nil && sideQuestionIDs[id]
+		isWaitingForUser := extractSummaryWaitingForUser(s, status)
 
-		if isSummaryArchived(id, s.Archived) {
+		if isArchivedSession(id, s) {
 			var prevPendingKey string
 			w.mu.Lock()
 			if prev, exists := w.knownSessions[id]; exists {
@@ -731,10 +689,13 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 
 		w.mu.Lock()
 		prev, exists := w.knownSessions[id]
+		freshPostSyncSideQ := false
 		if !exists {
 			// Do not re-insert unchanged idle/evicted historical sessions into knownSessions;
-			// track them once they actually transition to RUNNING or have active subagents/Swarm work.
-			if status != "CASCADE_RUN_STATUS_RUNNING" && !hasSubagent {
+			// track them once they transition to RUNNING, have active subagents/Swarm work,
+			// report waiting user input, or are newly created /btw side questions modified after startup.
+			freshPostSyncSideQ = isSideQ && isSummaryModifiedAfter(s, w.initialSyncAt)
+			if status != "CASCADE_RUN_STATUS_RUNNING" && !hasSubagent && !isWaitingForUser && !freshPostSyncSideQ {
 				w.mu.Unlock()
 				continue
 			}
@@ -749,8 +710,7 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 		prevStatus := prev.lastStatus
 		prevSteps := prev.lastSteps
 		wasWaitingBg := prev.waitingForBackground
-		waitingBgSince := prev.waitingBgSince
-		waitingBgProgressSig := prev.waitingBgProgressSig
+		prevWaitingBgSince := prev.waitingBgSince
 		wasWaitingSwarm := prev.wasWaitingSwarm
 		prevSwarmIdleSince := prev.swarmIdleSince
 		prevSwarmLastModNano := prev.swarmLastModNano
@@ -761,54 +721,29 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 		lastCacheGuardCheckAt := prev.lastCacheGuardCheckAt
 		lastProgressAt := prev.lastProgressAt
 		lastProgressSig := prev.lastProgressSig
-		lastDetailFetchAt := prev.lastDetailFetchAt
-		lastSummaryNotFullyIdle := prev.lastSummaryNotFullyIdle
-		lastSummaryBgTaskCount := prev.lastSummaryBgTaskCount
+
+		sideQuestionAdvanced := isSideQ && status != "CASCADE_RUN_STATUS_RUNNING" &&
+			(freshPostSyncSideQ || (exists && steps > prevSteps))
 
 		if status == "CASCADE_RUN_STATUS_RUNNING" ||
 			(exists && steps > prevSteps) ||
 			(prevStatus == "CASCADE_RUN_STATUS_RUNNING" && status != "CASCADE_RUN_STATUS_RUNNING") ||
-			wasWaitingBg || hasSubagent {
+			wasWaitingBg || hasSubagent || isWaitingForUser || sideQuestionAdvanced {
 			activitySeen = true
 		}
 
 		watchPendingApproval := prevPendingKey != "" &&
 			(prevPendingSince.IsZero() || now.Sub(prevPendingSince) <= pendingApprovalPollTTL || status != prevStatus || steps != prevSteps)
 
-		needsDetail := (hasAlert || hasLive || hasCacheAudit) &&
+		hasVoice := proxy.IsVoiceCallActive(id)
+		needsDetail := (hasAlert || hasLive || hasCacheAudit || hasVoice) &&
 			(status == "CASCADE_RUN_STATUS_RUNNING" ||
 				(prevStatus == "CASCADE_RUN_STATUS_RUNNING" && status != "CASCADE_RUN_STATUS_RUNNING") ||
 				wasWaitingBg ||
 				hasSubagent ||
-				watchPendingApproval)
-
-		// Throttle steady-state full trajectory refetches on background periodic/reactive scans:
-		// when status, steps, async-work flags and Swarm timestamps have not changed, avoid
-		// re-downloading and streaming-decoding multi-megabyte trajectories every 250ms.
-		summaryChanged := !exists ||
-			status != prevStatus ||
-			steps != prevSteps ||
-			prevRetries > 0 ||
-			lastDetailFetchAt.IsZero() ||
-			lastSummaryNotFullyIdle != summaryNotFullyIdle ||
-			lastSummaryBgTaskCount != summaryBgTaskCount ||
-			swarmStateModNano(sw) != prevSwarmLastModNano
-
-		detailMaxAge := 250 * time.Millisecond
-		if needsDetail && !summaryChanged && summaryMaxAge > 0 {
-			if now.Sub(lastDetailFetchAt) < w.effectiveSteadyDetailInterval() {
-				if status == "CASCADE_RUN_STATUS_RUNNING" || hasSubagent || wasWaitingBg {
-					runningCount++
-					prev.lastUpdated = now
-				}
-				if title != "" && title != MsgUntitledSession {
-					prev.title = title
-				}
-				w.mu.Unlock()
-				continue
-			}
-			detailMaxAge = w.effectiveSteadyDetailCacheMaxAge()
-		}
+				watchPendingApproval ||
+				(isWaitingForUser && (prevPendingKey == "" || steps > prevSteps)) ||
+				sideQuestionAdvanced)
 
 		if !needsDetail {
 			if status == "CASCADE_RUN_STATUS_RUNNING" || hasSubagent {
@@ -844,8 +779,7 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 			prevStatus:               prevStatus,
 			prevSteps:                prevSteps,
 			wasWaitingBg:             wasWaitingBg,
-			waitingBgSince:           waitingBgSince,
-			waitingBgProgressSig:     waitingBgProgressSig,
+			prevWaitingBgSince:       prevWaitingBgSince,
 			wasWaitingSwarm:          wasWaitingSwarm,
 			prevSwarmIdleSince:       prevSwarmIdleSince,
 			prevSwarmLastModNano:     prevSwarmLastModNano,
@@ -856,7 +790,9 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 			lastCacheGuardCheckAt:    lastCacheGuardCheckAt,
 			lastProgressAt:           lastProgressAt,
 			lastProgressSig:          lastProgressSig,
-			detailMaxAge:             detailMaxAge,
+			isSideQuestion:           isSideQ,
+			isWaitingForUser:         isWaitingForUser,
+			sideQuestionAdvanced:     sideQuestionAdvanced,
 		})
 	}
 
@@ -963,6 +899,7 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 						st.pendingApprovalKey = ""
 						st.pendingApprovalSince = time.Time{}
 						st.waitingForBackground = false
+						st.waitingBgSince = time.Time{}
 						st.wasWaitingSwarm = false
 						st.swarmIdleSince = time.Time{}
 						st.fetchRetryCount = 0
@@ -1023,6 +960,7 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 			}
 			if !stillWaitingBg {
 				st.waitingForBackground = false
+				st.waitingBgSince = time.Time{}
 				st.wasWaitingSwarm = false
 				st.swarmIdleSince = time.Time{}
 			}
@@ -1041,7 +979,7 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 			}
 			w.mu.Unlock()
 		}
-		w.notifyActivity(runningCount > 0 && w.hasActiveSleepGuardSession(now))
+		w.notifyActivity(runningCount > 0)
 		if w.notifier != nil && w.notifier.HasDeferredApprovals() {
 			_ = w.dispatchAlert(func() {
 				w.notifier.CheckDeferredApprovals()
@@ -1055,23 +993,20 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 
 	// 3. Pass 2: bounded concurrent FetchTrajectoryDetails (cap = 4)
 	fetchJobDetails := func(job watcherDetailJob) (*proxy.TrajectoryDetails, error) {
-		maxAge := job.detailMaxAge
-		if maxAge <= 0 {
-			maxAge = 250 * time.Millisecond
-		}
 		// 仅在稳态 RUNNING 且无后台任务/子代理/Swarm/待审批时允许走增量尾部拉取；
 		// 状态切换（RUNNING->IDLE、IDLE->RUNNING）与所有终态判定始终走完整 FetchTrajectoryDetails。
 		if job.status == "CASCADE_RUN_STATUS_RUNNING" &&
 			job.prevStatus == "CASCADE_RUN_STATUS_RUNNING" &&
+			!job.isSideQuestion &&
 			!job.wasWaitingBg &&
 			!job.hasSubagent &&
 			!job.wasWaitingSwarm &&
 			!job.summaryNotFullyIdle &&
 			job.summaryBgTaskCount == 0 &&
 			job.prevPendingApprovalKey == "" {
-			return w.proxy.FetchTrajectoryDetailsForRunningWatcher(job.id, maxAge, job.status, job.steps)
+			return w.proxy.FetchTrajectoryDetailsForRunningWatcher(job.id, 250*time.Millisecond, job.status, job.steps)
 		}
-		return w.proxy.FetchTrajectoryDetails(job.id, maxAge)
+		return w.proxy.FetchTrajectoryDetails(job.id, 250*time.Millisecond)
 	}
 	results := make([]watcherDetailResult, len(jobs))
 	if len(jobs) == 1 {
@@ -1104,8 +1039,7 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 		fetchErr := results[idx].err
 
 		nextWaitingBg := job.wasWaitingBg
-		nextWaitingBgSince := job.waitingBgSince
-		nextWaitingBgSig := job.waitingBgProgressSig
+		nextWaitingBgSince := job.prevWaitingBgSince
 		nextWasWaitingSwarm := job.wasWaitingSwarm
 		nextSwarmIdleSince := job.prevSwarmIdleSince
 		nextSwarmLastModNano := job.prevSwarmLastModNano
@@ -1115,13 +1049,6 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 		nextCacheGuardCheckAt := job.lastCacheGuardCheckAt
 		nextProgressAt := job.lastProgressAt
 		nextProgressSig := job.lastProgressSig
-		clearWaitingBg := func() {
-			nextWaitingBg = false
-			nextWaitingBgSince = time.Time{}
-			nextWaitingBgSig = ""
-			nextWasWaitingSwarm = false
-			nextSwarmIdleSince = time.Time{}
-		}
 		progressSignals := CascadeProgressSignals{
 			HasRunningSubagents: job.hasSubagent,
 			SummaryNotFullyIdle: job.summaryNotFullyIdle,
@@ -1130,6 +1057,20 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 		}
 		evalCompletionHold := func(d *proxy.TrajectoryDetails) (bool, string) {
 			if inProg, reason := IsCascadeInProgressWithSignals(d, progressSignals); inProg {
+				// Bound soft heuristic holds (e.g. transitional sentence or stale summary notFullyIdle
+				// without real active commands/steps/subagents/Swarm workers) so a finished session
+				// cannot spin in waitingForBackground indefinitely.
+				if !hasHardLiveProgressSignals(d, progressSignals) {
+					if steps != job.prevSteps || nextWaitingBgSince.IsZero() {
+						nextWaitingBgSince = now
+					} else if ttl := w.effectiveSoftBgHoldTTL(); ttl > 0 && now.Sub(nextWaitingBgSince) >= ttl {
+						nextSwarmIdleSince = time.Time{}
+						nextWasWaitingSwarm = false
+						return false, ""
+					}
+				} else {
+					nextWaitingBgSince = now
+				}
 				nextSwarmIdleSince = time.Time{}
 				nextSwarmLastModNano = swarmStateModNano(job.swarmState)
 				if (job.swarmState != nil && job.swarmState.HasSwarm && job.swarmState.LiveWorkerCount > 0) || strings.Contains(reason, "swarm") {
@@ -1164,9 +1105,25 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 			}
 		}
 
+		// For /btw side questions (especially synthetic Remote Control stubs or between reconciles),
+		// trust authoritative non-RUNNING details.Status so completion/waiting transitions fire immediately
+		// without waiting for a stale summary status to catch up.
+		if job.isSideQuestion && status == "CASCADE_RUN_STATUS_RUNNING" && fetchErr == nil && details != nil &&
+			details.Status != "" && details.Status != "CASCADE_RUN_STATUS_RUNNING" {
+			status = details.Status
+			curKey := approvalKeyForDetails(details)
+			if job.prevPendingApprovalKey == "" || curKey != job.prevPendingApprovalKey {
+				job.prevStatus = "CASCADE_RUN_STATUS_RUNNING"
+			}
+			if details.TotalSteps > steps {
+				steps = details.TotalSteps
+			}
+		}
+
 		if status == "CASCADE_RUN_STATUS_RUNNING" {
 			runningCount++
-			clearWaitingBg()
+			nextWaitingBg = false
+			nextWaitingBgSince = time.Time{}
 			nextRetries = 0
 			nextSwarmIdleSince = time.Time{}
 			nextSwarmLastModNano = swarmStateModNano(job.swarmState)
@@ -1186,9 +1143,10 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 				if hasLive {
 					w.dispatchLiveUpdate(details)
 				}
-				if hasAlert && now.After(job.cooldownUntil) {
-					if hasActiveInteraction(details) {
-						cid, dTitle, pi := id, details.Title, details.PendingInteraction
+				if hasActiveInteraction(details) {
+					cid, dTitle, pi := id, details.Title, details.PendingInteraction
+					w.emitVoiceTaskReport(cid, "action", dTitle, title, proxy.ExtractVoiceActionSummary(pi), details.TotalSteps, approvalKeyForDetails(details))
+					if hasAlert && now.After(job.cooldownUntil) {
 						pState := prev
 						_ = w.dispatchAlert(func() {
 							if nErr := w.notifier.NotifyAction(cid, dTitle, pi); nErr != nil {
@@ -1198,8 +1156,11 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 							}
 						})
 					}
-					if details.CanProceed && !details.ProceedDismissed {
-						cid, dTitle, totalSteps := id, details.Title, details.TotalSteps
+				}
+				if details.CanProceed && !details.ProceedDismissed {
+					cid, dTitle, totalSteps := id, details.Title, details.TotalSteps
+					w.emitVoiceTaskReport(cid, "proceed", dTitle, title, "", totalSteps, approvalKeyForDetails(details))
+					if hasAlert && now.After(job.cooldownUntil) {
 						pState := prev
 						_ = w.dispatchAlert(func() {
 							if nErr := w.notifier.NotifyProceed(cid, dTitle, totalSteps); nErr != nil {
@@ -1352,6 +1313,11 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 								enqueued = false
 							}
 						}
+						if isFailed {
+							w.emitVoiceTaskReport(cid, "failed", dTitle, title, "", st, fmt.Sprintf("failed:%d", st))
+						} else {
+							w.emitVoiceTaskReport(cid, "completed", dTitle, title, "", st, fmt.Sprintf("completed:%d", st))
+						}
 						if !enqueued {
 							runningCount++
 							continue
@@ -1389,8 +1355,10 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 						}
 					}
 				} else if hasActiveInteraction(details) {
-					setPending(approvalKeyForDetails(details))
+					appKey := approvalKeyForDetails(details)
+					setPending(appKey)
 					cid, dTitle, pi := id, details.Title, details.PendingInteraction
+					w.emitVoiceTaskReport(cid, "action", dTitle, title, proxy.ExtractVoiceActionSummary(pi), details.TotalSteps, appKey)
 					if hasAlert && !w.dispatchAlert(func() { _ = w.notifier.NotifyAction(cid, dTitle, pi) }) {
 						enqueued = false
 					}
@@ -1398,8 +1366,10 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 						w.dispatchLiveUpdate(details)
 					}
 				} else if hasActiveProceed(details) {
-					setPending(approvalKeyForDetails(details))
+					appKey := approvalKeyForDetails(details)
+					setPending(appKey)
 					cid, dTitle, totalSteps := id, details.Title, details.TotalSteps
+					w.emitVoiceTaskReport(cid, "proceed", dTitle, title, "", totalSteps, appKey)
 					if hasAlert && !w.dispatchAlert(func() { _ = w.notifier.NotifyProceed(cid, dTitle, totalSteps) }) {
 						enqueued = false
 					}
@@ -1414,6 +1384,7 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 					nextSwarmIdleSince = time.Time{}
 					if !isChild {
 						cid, dTitle, totalSteps := id, details.Title, details.TotalSteps
+						w.emitVoiceTaskReport(cid, "failed", dTitle, title, proxy.ExtractVoiceCompletionSummary(details), totalSteps, fmt.Sprintf("failed:%d", totalSteps))
 						if hasAlert && !w.dispatchAlert(func() {
 							if dismissKey != "" {
 								_ = w.notifier.NotifyDismissApproval(cid, dismissKey)
@@ -1443,8 +1414,6 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 							setPending("")
 						}
 						nextWaitingBg = true
-						nextWaitingBgSince = now
-						nextWaitingBgSig = progressSignatureForDetails(steps, details)
 						runningCount++
 						if hasLive {
 							w.dispatchLiveUpdate(details)
@@ -1452,9 +1421,12 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 					} else {
 						dismissKey := job.prevPendingApprovalKey
 						setPending("")
-						clearWaitingBg()
+						nextWaitingBg = false
+						nextWasWaitingSwarm = false
+						nextSwarmIdleSince = time.Time{}
 						if !isChild {
 							cid, dTitle, totalSteps := id, details.Title, details.TotalSteps
+							w.emitVoiceTaskReport(cid, "completed", dTitle, title, proxy.ExtractVoiceCompletionSummary(details), totalSteps, fmt.Sprintf("completed:%d", totalSteps))
 							if hasAlert && !w.dispatchAlert(func() {
 								if dismissKey != "" {
 									_ = w.notifier.NotifyDismissApproval(cid, dismissKey)
@@ -1488,29 +1460,8 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 			}
 		} else if job.wasWaitingBg {
 			// Session was waiting for background task, Swarm collaboration, or transitional step to finish while in IDLE
-			emitLiveEndIfActive := func(dTitle string, totalSteps int) {
-				if !hasLive {
-					return
-				}
-				la := w.notifier.LiveActivity()
-				w.notifier.mu.RLock()
-				hasHubLiveEnd := w.notifier.hubLiveEnd != nil
-				w.notifier.mu.RUnlock()
-				if (la != nil && la.IsActive()) || hasHubLiveEnd {
-					cid := id
-					if dTitle == "" || dTitle == MsgUntitledSession {
-						dTitle = title
-					}
-					if totalSteps <= 0 {
-						totalSteps = steps
-					}
-					_ = w.dispatchAlert(func() {
-						w.notifier.EmitLiveEnd(context.Background(), cid, dTitle, "COMPLETED", totalSteps)
-					})
-				}
-			}
 			if fetchErr == nil && details != nil {
-				inProgress, reason := evalCompletionHold(details)
+				inProgress, _ := evalCompletionHold(details)
 				if !inProgress {
 					enqueued := true
 					isChild := isChildSubagentDetails(details)
@@ -1531,8 +1482,10 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 							}
 						}
 					} else if hasActiveInteraction(details) {
-						setPending(approvalKeyForDetails(details))
+						appKey := approvalKeyForDetails(details)
+						setPending(appKey)
 						cid, dTitle, pi := id, details.Title, details.PendingInteraction
+						w.emitVoiceTaskReport(cid, "action", dTitle, title, proxy.ExtractVoiceActionSummary(pi), details.TotalSteps, appKey)
 						if hasAlert && !w.dispatchAlert(func() { _ = w.notifier.NotifyAction(cid, dTitle, pi) }) {
 							enqueued = false
 						}
@@ -1540,8 +1493,10 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 							w.dispatchLiveUpdate(details)
 						}
 					} else if hasActiveProceed(details) {
-						setPending(approvalKeyForDetails(details))
+						appKey := approvalKeyForDetails(details)
+						setPending(appKey)
 						cid, dTitle, totalSteps := id, details.Title, details.TotalSteps
+						w.emitVoiceTaskReport(cid, "proceed", dTitle, title, "", totalSteps, appKey)
 						if hasAlert && !w.dispatchAlert(func() { _ = w.notifier.NotifyProceed(cid, dTitle, totalSteps) }) {
 							enqueued = false
 						}
@@ -1553,6 +1508,7 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 						setPending("")
 						if !isChild {
 							cid, dTitle, totalSteps := id, details.Title, details.TotalSteps
+							w.emitVoiceTaskReport(cid, "failed", dTitle, title, proxy.ExtractVoiceCompletionSummary(details), totalSteps, fmt.Sprintf("failed:%d", totalSteps))
 							if hasAlert && !w.dispatchAlert(func() {
 								if dismissKey != "" {
 									_ = w.notifier.NotifyDismissApproval(cid, dismissKey)
@@ -1575,6 +1531,7 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 						setPending("")
 						if !isChild {
 							cid, dTitle, totalSteps := id, details.Title, details.TotalSteps
+							w.emitVoiceTaskReport(cid, "completed", dTitle, title, proxy.ExtractVoiceCompletionSummary(details), totalSteps, fmt.Sprintf("completed:%d", totalSteps))
 							if hasAlert && !w.dispatchAlert(func() {
 								if dismissKey != "" {
 									_ = w.notifier.NotifyDismissApproval(cid, dismissKey)
@@ -1603,7 +1560,9 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 						runningCount++
 						continue
 					}
-					clearWaitingBg()
+					nextWaitingBg = false
+					nextWasWaitingSwarm = false
+					nextSwarmIdleSince = time.Time{}
 				} else {
 					if job.prevPendingApprovalKey != "" && approvalKeyForDetails(details) == "" {
 						if hasAlert {
@@ -1612,39 +1571,9 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 						}
 						setPending("")
 					}
-					curBgSig := progressSignatureForDetails(steps, details)
-					curSwarmModNano := swarmStateModNano(job.swarmState)
-					swarmAdvanced := curSwarmModNano > 0 && curSwarmModNano != job.prevSwarmLastModNano
-					if nextWaitingBgSince.IsZero() || steps > job.prevSteps || swarmAdvanced || (nextWaitingBgSig != "" && curBgSig != nextWaitingBgSig) {
-						nextWaitingBgSince = now
-						nextWaitingBgSig = curBgSig
-					} else if nextWaitingBgSig == "" {
-						nextWaitingBgSig = curBgSig
-					}
-
-					hasActiveStep, _ := hasActiveCurrentTurnStep(details.Steps)
-					hasConcreteActivity := proxy.HasActiveNonDaemonTasks(details.RunningTasks) ||
-						job.hasSubagent ||
-						hasActiveStep ||
-						(job.swarmState != nil && job.swarmState.IsActivelyWorking()) ||
-						job.summaryNotFullyIdle ||
-						job.summaryBgTaskCount > 0
-					waitLimit := w.effectiveBgWaitMaxTTL()
-					waitKind := "max"
-					if !hasConcreteActivity {
-						waitLimit = w.effectiveBgTextWaitTTL()
-						waitKind = "heuristic"
-					}
-					stalled := now.Sub(nextWaitingBgSince)
-					if waitLimit > 0 && stalled >= waitLimit {
-						slog.Info(fmt.Sprintf("[Watcher] ⏱️ 会话 %s 后台等待超时退出 (%s, 无进展 %s, 原因: %s)", shortID(id), waitKind, stalled.Round(time.Second), reason))
-						clearWaitingBg()
-						emitLiveEndIfActive(details.Title, details.TotalSteps)
-					} else {
-						runningCount++ // Still waiting, keep scan frequency fast (1500ms)
-						if hasLive {
-							w.dispatchLiveUpdate(details)
-						}
+					runningCount++ // Still waiting, keep scan frequency fast (1500ms)
+					if hasLive {
+						w.dispatchLiveUpdate(details)
 					}
 				}
 			} else {
@@ -1700,13 +1629,82 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 					if hasLive {
 						w.dispatchLiveUpdate(details)
 					}
-					if hasAlert && now.After(job.cooldownUntil) {
-						if hasActiveInteraction(details) {
-							cid, dTitle, pi := id, details.Title, details.PendingInteraction
+					if hasActiveInteraction(details) {
+						cid, dTitle, pi := id, details.Title, details.PendingInteraction
+						w.emitVoiceTaskReport(cid, "action", dTitle, title, proxy.ExtractVoiceActionSummary(pi), details.TotalSteps, curPendingKey)
+						if hasAlert && now.After(job.cooldownUntil) {
 							_ = w.dispatchAlert(func() { _ = w.notifier.NotifyAction(cid, dTitle, pi) })
-						} else if hasActiveProceed(details) {
-							cid, dTitle, st := id, details.Title, details.TotalSteps
+						}
+					} else if hasActiveProceed(details) {
+						cid, dTitle, st := id, details.Title, details.TotalSteps
+						w.emitVoiceTaskReport(cid, "proceed", dTitle, title, "", st, curPendingKey)
+						if hasAlert && now.After(job.cooldownUntil) {
 							_ = w.dispatchAlert(func() { _ = w.notifier.NotifyProceed(cid, dTitle, st) })
+						}
+					}
+				}
+			}
+		} else if job.isWaitingForUser || job.sideQuestionAdvanced {
+			// Session entered WAITING_FOR_USER (or a /btw side question advanced to waiting/completed
+			// between summary reconciles) without an intermediate observed RUNNING tick.
+			if fetchErr == nil && details != nil {
+				isChild := isChildSubagentDetails(details)
+				if details.TotalSteps > steps {
+					steps = details.TotalSteps
+				}
+				if hasActiveInteraction(details) {
+					appKey := approvalKeyForDetails(details)
+					if appKey != "" && appKey != job.prevPendingApprovalKey {
+						setPending(appKey)
+						cid, dTitle, pi := id, details.Title, details.PendingInteraction
+						w.emitVoiceTaskReport(cid, "action", dTitle, title, proxy.ExtractVoiceActionSummary(pi), details.TotalSteps, appKey)
+						if hasAlert && now.After(job.cooldownUntil) {
+							_ = w.dispatchAlert(func() { _ = w.notifier.NotifyAction(cid, dTitle, pi) })
+						}
+						if hasLive {
+							w.dispatchLiveUpdate(details)
+						}
+					}
+				} else if hasActiveProceed(details) {
+					appKey := approvalKeyForDetails(details)
+					if appKey != "" && appKey != job.prevPendingApprovalKey {
+						setPending(appKey)
+						cid, dTitle, totalSteps := id, details.Title, details.TotalSteps
+						w.emitVoiceTaskReport(cid, "proceed", dTitle, title, "", totalSteps, appKey)
+						if hasAlert && now.After(job.cooldownUntil) {
+							_ = w.dispatchAlert(func() { _ = w.notifier.NotifyProceed(cid, dTitle, totalSteps) })
+						}
+						if hasLive {
+							w.dispatchLiveUpdate(details)
+						}
+					}
+				} else if job.sideQuestionAdvanced && !isChild && !isCanceledRunStatus(status) && !isCanceledRunStatus(details.Status) {
+					if hasActiveError(details) && details.TotalSteps > 0 {
+						cid, dTitle, totalSteps := id, details.Title, details.TotalSteps
+						w.emitVoiceTaskReport(cid, "failed", dTitle, title, proxy.ExtractVoiceCompletionSummary(details), totalSteps, fmt.Sprintf("failed:%d", totalSteps))
+						if hasAlert {
+							_ = w.dispatchAlert(func() { _ = w.notifier.NotifyFailed(cid, dTitle, totalSteps) })
+						}
+						if hasLive {
+							_ = w.dispatchAlert(func() { w.notifier.EmitLiveEnd(context.Background(), cid, dTitle, "FAILED", totalSteps) })
+						}
+					} else if (details.Status == "CASCADE_RUN_STATUS_COMPLETED" || details.Status == "CASCADE_RUN_STATUS_IDLE") && details.TotalSteps > 0 {
+						inProgress, _ := evalCompletionHold(details)
+						if inProgress {
+							nextWaitingBg = true
+							runningCount++
+							if hasLive {
+								w.dispatchLiveUpdate(details)
+							}
+						} else {
+							cid, dTitle, totalSteps := id, details.Title, details.TotalSteps
+							w.emitVoiceTaskReport(cid, "completed", dTitle, title, proxy.ExtractVoiceCompletionSummary(details), totalSteps, fmt.Sprintf("completed:%d", totalSteps))
+							if hasAlert {
+								_ = w.dispatchAlert(func() { _ = w.notifier.NotifyCompleted(cid, dTitle, totalSteps) })
+							}
+							if hasLive {
+								_ = w.dispatchAlert(func() { w.notifier.EmitLiveEnd(context.Background(), cid, dTitle, "COMPLETED", totalSteps) })
+							}
 						}
 					}
 				}
@@ -1714,6 +1712,7 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 		} else if job.hasSubagent {
 			// Parent/coordinator is IDLE while a Swarm worker or subagent woke up and is actively running.
 			nextWaitingBg = true
+			nextWaitingBgSince = now
 			if job.swarmState != nil && job.swarmState.HasSwarm && job.swarmState.LiveWorkerCount > 0 {
 				nextWasWaitingSwarm = true
 				nextSwarmIdleSince = time.Time{}
@@ -1722,23 +1721,36 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 			runningCount++
 			if fetchErr == nil && details != nil {
 				if hasLive {
-					w.dispatchLiveUpdate(details)
+					if !details.HasRunningSubagents {
+						liveSnap := *details
+						liveSnap.HasRunningSubagents = true
+						w.dispatchLiveUpdate(&liveSnap)
+					} else {
+						w.dispatchLiveUpdate(details)
+					}
 				}
 				curPendingKey := approvalKeyForDetails(details)
 				if curPendingKey != "" && curPendingKey != job.prevPendingApprovalKey {
 					setPending(curPendingKey)
-					if hasAlert && now.After(job.cooldownUntil) {
-						if hasActiveInteraction(details) {
-							cid, dTitle, pi := id, details.Title, details.PendingInteraction
+					if hasActiveInteraction(details) {
+						cid, dTitle, pi := id, details.Title, details.PendingInteraction
+						w.emitVoiceTaskReport(cid, "action", dTitle, title, proxy.ExtractVoiceActionSummary(pi), details.TotalSteps, curPendingKey)
+						if hasAlert && now.After(job.cooldownUntil) {
 							_ = w.dispatchAlert(func() { _ = w.notifier.NotifyAction(cid, dTitle, pi) })
-						} else if hasActiveProceed(details) {
-							cid, dTitle, st := id, details.Title, details.TotalSteps
+						}
+					} else if hasActiveProceed(details) {
+						cid, dTitle, st := id, details.Title, details.TotalSteps
+						w.emitVoiceTaskReport(cid, "proceed", dTitle, title, "", st, curPendingKey)
+						if hasAlert && now.After(job.cooldownUntil) {
 							_ = w.dispatchAlert(func() { _ = w.notifier.NotifyProceed(cid, dTitle, st) })
 						}
 					}
 				}
 			}
 		}
+			if job.isSideQuestion && status != "CASCADE_RUN_STATUS_RUNNING" && !nextWaitingBg && nextPendingKey == "" && fetchErr == nil {
+				w.proxy.ClearActiveSideQuestion(id)
+			}
 			if !nextWaitingBg && nextPendingKey == "" {
 				if aud := w.notifier.CacheMissAuditor(); aud != nil && aud.HasOngoingEpisode(id) {
 					cid := id
@@ -1765,8 +1777,11 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 			prev.lastUpdated = now
 		}
 		prev.waitingForBackground = nextWaitingBg
-		prev.waitingBgSince = nextWaitingBgSince
-		prev.waitingBgProgressSig = nextWaitingBgSig
+		if nextWaitingBg {
+			prev.waitingBgSince = nextWaitingBgSince
+		} else {
+			prev.waitingBgSince = time.Time{}
+		}
 		prev.wasWaitingSwarm = nextWasWaitingSwarm
 		prev.swarmIdleSince = nextSwarmIdleSince
 		prev.swarmLastModNano = nextSwarmLastModNano
@@ -1776,11 +1791,6 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 		prev.lastCacheGuardCheckAt = nextCacheGuardCheckAt
 		prev.lastProgressAt = nextProgressAt
 		prev.lastProgressSig = nextProgressSig
-		if fetchErr == nil && details != nil {
-			prev.lastDetailFetchAt = now
-			prev.lastSummaryNotFullyIdle = job.summaryNotFullyIdle
-			prev.lastSummaryBgTaskCount = job.summaryBgTaskCount
-		}
 		prev.lastStatus = status
 		prev.lastSteps = steps
 		if title != "" && title != MsgUntitledSession {
@@ -1796,7 +1806,7 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 		}
 		w.mu.Unlock()
 	}
-	w.notifyActivity(runningCount > 0 && w.hasActiveSleepGuardSession(now))
+	w.notifyActivity(runningCount > 0)
 
 	if w.notifier != nil && w.notifier.HasDeferredApprovals() {
 		_ = w.dispatchAlert(func() {
@@ -1810,6 +1820,63 @@ func (w *Watcher) scanOnceWithMaxAge(summaryMaxAge time.Duration) int {
 	return runningCount
 }
 
+func extractStepCount(v interface{}) int {
+	if v == nil {
+		return 0
+	}
+	switch n := v.(type) {
+	case int:
+		return n
+	case float64:
+		return int(n)
+	case int64:
+		return int(n)
+	default:
+		return 0
+	}
+}
+
+func extractSummaryBool(s map[string]interface{}, key string) bool {
+	if s == nil {
+		return false
+	}
+	b, _ := s[key].(bool)
+	return b
+}
+
+func extractSummaryWaitingForUser(s map[string]interface{}, status string) bool {
+	if status == "CASCADE_RUN_STATUS_WAITING_FOR_USER" {
+		return true
+	}
+	if s == nil {
+		return false
+	}
+	if waitingSteps, ok := s["waitingSteps"].([]interface{}); ok && len(waitingSteps) > 0 {
+		return true
+	}
+	return false
+}
+
+func isSummaryModifiedAfter(s map[string]interface{}, ref time.Time) bool {
+	if s == nil || ref.IsZero() {
+		return false
+	}
+	for _, key := range []string{"lastModifiedTime", "createdTime"} {
+		raw, _ := s[key].(string)
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			continue
+		}
+		if t, err := time.Parse(time.RFC3339Nano, raw); err == nil && !t.IsZero() {
+			return t.After(ref)
+		}
+		if t, err := time.Parse(time.RFC3339, raw); err == nil && !t.IsZero() {
+			return t.After(ref)
+		}
+	}
+	return false
+}
+
 func swarmStateModNano(sw *proxy.SwarmActivityState) int64 {
 	if sw == nil || sw.LatestActivityTime.IsZero() {
 		return 0
@@ -1817,14 +1884,16 @@ func swarmStateModNano(sw *proxy.SwarmActivityState) int64 {
 	return sw.LatestActivityTime.UnixNano()
 }
 
-func extractWatcherTitle(s proxy.WatcherSummary) string {
-	if s.Title != "" {
-		if clean := proxy.SanitizeTitle(s.Title); clean != "" {
-			return clean
+func extractTitle(s map[string]interface{}) string {
+	if ann, ok := s["annotations"].(map[string]interface{}); ok {
+		if t, ok := ann["title"].(string); ok && strings.TrimSpace(t) != "" {
+			if clean := proxy.SanitizeTitle(t); clean != "" {
+				return clean
+			}
 		}
 	}
-	if s.Summary != "" {
-		if clean := proxy.SanitizeTitle(s.Summary); clean != "" {
+	if sm, ok := s["summary"].(string); ok && strings.TrimSpace(sm) != "" {
+		if clean := proxy.SanitizeTitle(sm); clean != "" {
 			return clean
 		}
 	}

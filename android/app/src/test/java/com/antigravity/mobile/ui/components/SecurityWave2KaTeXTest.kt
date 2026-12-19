@@ -1,5 +1,6 @@
 package com.antigravity.mobile.ui.components
 
+import android.content.ComponentCallbacks2
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -178,5 +179,150 @@ class SecurityWave2KaTeXTest {
         assertFalse(rows[1].ok || rows[1].deferred || rows[1].fallbackSingle)
         assertTrue(rows[2].deferred)
         assertTrue(rows[3].fallbackSingle)
+    }
+
+    @Test
+    fun shouldCacheNegativeResult_onlyCachesVerifiedSyntaxErrors() {
+        assertTrue(
+            KaTeXRenderEngine.shouldCacheNegativeResult(
+                rendered = false,
+                isSyntaxError = true,
+                webViewAlive = true,
+                crashGenUnchanged = true
+            )
+        )
+        // Timeouts, blank bitmaps, and transient WebView failures must NEVER poison L1 cache.
+        assertFalse(
+            KaTeXRenderEngine.shouldCacheNegativeResult(
+                rendered = false,
+                isSyntaxError = false,
+                webViewAlive = true,
+                crashGenUnchanged = true
+            )
+        )
+        assertFalse(
+            KaTeXRenderEngine.shouldCacheNegativeResult(
+                rendered = false,
+                isSyntaxError = true,
+                webViewAlive = false,
+                crashGenUnchanged = true
+            )
+        )
+        assertFalse(
+            KaTeXRenderEngine.shouldCacheNegativeResult(
+                rendered = false,
+                isSyntaxError = true,
+                webViewAlive = true,
+                crashGenUnchanged = false
+            )
+        )
+        assertFalse(
+            KaTeXRenderEngine.shouldCacheNegativeResult(
+                rendered = true,
+                isSyntaxError = true,
+                webViewAlive = true,
+                crashGenUnchanged = true
+            )
+        )
+    }
+
+    @Test
+    fun readyPageUrlAndBootstrapGuards_preventOffscreenStalls() {
+        assertTrue(KaTeXRenderEngine.shouldPassThroughMainFrameDataDocument("data", isForMainFrame = true))
+        assertTrue(KaTeXRenderEngine.shouldPassThroughMainFrameDataDocument("DATA", isForMainFrame = true))
+        assertFalse(KaTeXRenderEngine.shouldPassThroughMainFrameDataDocument("data", isForMainFrame = false))
+        assertFalse(KaTeXRenderEngine.shouldPassThroughMainFrameDataDocument("file", isForMainFrame = true))
+        assertFalse(KaTeXRenderEngine.shouldPassThroughMainFrameDataDocument("https", isForMainFrame = true))
+
+        assertFalse(KaTeXRenderEngine.isValidReadyPageUrl(null))
+        assertFalse(KaTeXRenderEngine.isValidReadyPageUrl(""))
+        assertFalse(KaTeXRenderEngine.isValidReadyPageUrl("about:blank"))
+        assertFalse(KaTeXRenderEngine.isValidReadyPageUrl("ABOUT:BLANK"))
+        assertFalse(KaTeXRenderEngine.isValidReadyPageUrl("chrome-error://chromewebdata/"))
+        assertTrue(KaTeXRenderEngine.isValidReadyPageUrl("https://katex.local/"))
+        assertTrue(KaTeXRenderEngine.isValidReadyPageUrl("data:text/html;charset=utf-8;base64,"))
+
+        val bootstrap = KaTeXRenderEngine.BOOTSTRAP_JS
+        assertTrue("Font readiness wait must be bounded by timeout", bootstrap.contains("__raceTimeout"))
+        assertTrue("Paint wait must not deadlock when rAF is throttled offscreen", bootstrap.contains("__waitPaint"))
+        assertTrue("Undefined katex must report non-syntax error code", bootstrap.contains("katex_undefined"))
+        assertTrue(KaTeXRenderEngine.formatDiagnosticSummary().contains("ready="))
+    }
+
+    @Test
+    fun rendererHtmlAndInlineMathLayout_alignScaleAndCapWideFormulas() {
+        val html = KaTeXRenderEngine.RENDERER_HTML
+        assertTrue(
+            "KaTeX CSS must normalize default 1.21em down to match CJK/Latin body text",
+            html.contains("font-size: 1.04em !important;")
+        )
+
+        // Subscript-heavy inline formula gets positive top padding so baseline aligns with text.
+        val subLayout = computeInlineMathLayout(
+            widthDp = 48f,
+            heightDp = 18f,
+            baselineFromBottomDp = 6.5f,
+            bodyFontSizeDp = 15f,
+            maxWidthDp = 320f
+        )
+        assertEquals(48f, subLayout.placeholderWidthDp, 0.01f)
+        assertTrue("Subscript formula should add top padding to raise baseline", subLayout.padTopDp > 0f)
+        assertEquals(0f, subLayout.padBottomDp, 0.01f)
+
+        // Tall inline formula (e.g. integral/sum) receives vertical breathing room on both top and bottom.
+        val tallLayout = computeInlineMathLayout(
+            widthDp = 96f,
+            heightDp = 34f,
+            baselineFromBottomDp = 13f,
+            bodyFontSizeDp = 15f,
+            maxWidthDp = 320f
+        )
+        assertTrue("Tall formula must preserve breathing room above", tallLayout.padTopDp >= 1.5f)
+        assertTrue("Tall formula must preserve breathing room below", tallLayout.padBottomDp >= 1.5f)
+        assertEquals(34f + tallLayout.padTopDp + tallLayout.padBottomDp, tallLayout.placeholderHeightDp, 0.01f)
+
+        // Indivisible wide formula wider than available viewport must scale down instead of clipping.
+        val wideLayout = computeInlineMathLayout(
+            widthDp = 500f,
+            heightDp = 28f,
+            baselineFromBottomDp = 8f,
+            bodyFontSizeDp = 15f,
+            maxWidthDp = 250f
+        )
+        assertEquals(250f, wideLayout.placeholderWidthDp, 0.01f)
+        assertTrue("Scaled height must shrink proportionally", wideLayout.placeholderHeightDp < 24f)
+    }
+
+    @Test
+    fun diskCacheReadGuard_blocksMainThreadAndReleasesWebViewOnCriticalTrim() {
+        assertFalse(
+            "KaTeX disk cache reads must never execute on Android main thread (StrictMode DiskReadViolation)",
+            KaTeXRenderEngine.shouldAllowDiskCacheRead(isMainThread = true)
+        )
+        assertTrue(
+            "KaTeX disk cache reads must remain allowed on background Dispatchers.IO threads",
+            KaTeXRenderEngine.shouldAllowDiskCacheRead(isMainThread = false)
+        )
+
+        @Suppress("DEPRECATION")
+        assertTrue(
+            "Critical memory trim should release idle offscreen WebView",
+            KaTeXRenderEngine.shouldReleaseWebViewOnTrim(ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL)
+        )
+        @Suppress("DEPRECATION")
+        assertTrue(
+            "Complete memory trim should release idle offscreen WebView",
+            KaTeXRenderEngine.shouldReleaseWebViewOnTrim(ComponentCallbacks2.TRIM_MEMORY_COMPLETE)
+        )
+        @Suppress("DEPRECATION")
+        assertFalse(
+            "Ordinary background UI-hidden trim must keep hot WebView until idle timer expires",
+            KaTeXRenderEngine.shouldReleaseWebViewOnTrim(ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN)
+        )
+        @Suppress("DEPRECATION")
+        assertFalse(
+            "Background trim must not prematurely drop hot WebView",
+            KaTeXRenderEngine.shouldReleaseWebViewOnTrim(ComponentCallbacks2.TRIM_MEMORY_BACKGROUND)
+        )
     }
 }

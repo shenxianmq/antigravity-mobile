@@ -71,7 +71,8 @@ fun MarkdownViewerSheet(
     modifier: Modifier = Modifier,
     cascadeId: String = "",
     urlResolver: ((String) -> String)? = null,
-    onImageClick: ((String) -> Unit)? = null
+    onImageClick: ((String) -> Unit)? = null,
+    onFileLinkClick: ((String, String) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
@@ -117,6 +118,7 @@ fun MarkdownViewerSheet(
     }
 
     val effectiveContent = activeSnapshot?.content ?: data.content
+    val canExportOrShare = !data.isLoading && effectiveContent.isNotEmpty()
 
     val rawTitle = data.title.ifBlank { data.filename }
     val displayTitle = remember(rawTitle) {
@@ -232,10 +234,12 @@ fun MarkdownViewerSheet(
                     icon = Icons.Default.FileDownload,
                     contentDescription = "保存Markdown".loc,
                     colors = colors,
+                    enabled = canExportOrShare,
                     onClick = {
+                        if (!canExportOrShare) return@ApplePreviewCircleButton
                         haptic.light()
                         coroutineScope.launch {
-                            saveMarkdownToDownloads(context, displayFilename.ifBlank { "$displayTitle.md" }, data.content)
+                            saveMarkdownToDownloads(context, displayFilename.ifBlank { "$displayTitle.md" }, effectiveContent)
                         }
                     }
                 )
@@ -349,7 +353,9 @@ fun MarkdownViewerSheet(
                         icon = Icons.Default.Share,
                         contentDescription = "分享Markdown".loc,
                         colors = colors,
+                        enabled = canExportOrShare,
                         onClick = {
+                            if (!canExportOrShare) return@ApplePreviewCircleButton
                             haptic.medium()
                             coroutineScope.launch {
                                 shareMarkdown(context, displayFilename.ifBlank { "$displayTitle.md" }, effectiveContent)
@@ -419,7 +425,8 @@ fun MarkdownViewerSheet(
                             MarkdownContentView(
                                 content = renderedLatexMarkdown,
                                 urlResolver = urlResolver,
-                                onImageClick = onImageClick
+                                onImageClick = onImageClick,
+                                onPlanClick = onFileLinkClick
                             )
                         }
                     } else {
@@ -427,7 +434,8 @@ fun MarkdownViewerSheet(
                             MarkdownContentView(
                                 content = displayedContent,
                                 urlResolver = urlResolver,
-                                onImageClick = onImageClick
+                                onImageClick = onImageClick,
+                                onPlanClick = onFileLinkClick
                             )
                         }
                     }
@@ -486,7 +494,7 @@ fun MarkdownViewerSheet(
                         ) {
                             Icon(
                                 imageVector = Icons.Default.PlayArrow,
-                                contentDescription = "Proceed",
+                                contentDescription = "继续执行".loc,
                                 modifier = Modifier.size(14.dp)
                             )
                             Spacer(modifier = Modifier.width(6.dp))

@@ -253,7 +253,13 @@ func (p *Proxy) HandleListBackgroundTasks(w http.ResponseWriter, r *http.Request
 		tasks = filtered
 	}
 
+	uiLang := resolveRequestUILang(r)
 	outTasks := cloneBackgroundTasks(tasks, !wantFull)
+	for i := range outTasks {
+		if outTasks[i].ConversationTitle == "未命名会话" {
+			outTasks[i].ConversationTitle = localizeUntitledSessionForLang(uiLang)
+		}
+	}
 	respBytes, err := json.Marshal(map[string]interface{}{
 		"tasks": outTasks,
 	})
@@ -319,7 +325,7 @@ func (p *Proxy) FetchGlobalBackgroundTasks(ctx context.Context, port int, token 
 }
 
 func (p *Proxy) callListBackgroundTasksUpstream(ctx context.Context, port int, token string) ([]GlobalBackgroundTaskItem, error) {
-	url := fmt.Sprintf("https://127.0.0.1:%d/exa.language_server_pb.LanguageServerService/ListBackgroundTasks", port)
+	url := p.upstreamURL(port, "/exa.language_server_pb.LanguageServerService/ListBackgroundTasks")
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, strings.NewReader("{}"))
 	if err != nil {
 		return nil, err

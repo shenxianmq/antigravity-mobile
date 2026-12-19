@@ -292,6 +292,62 @@ public final class PushNotificationManager: NSObject {
     private var inFlightTokenRequests: [String: InFlightTokenRequest] = [:]
     private var nextPushTokenRequestID: UInt64 = 0
     private var previewPlayer: AVAudioPlayer?
+    @ObservationIgnored private var lastForegroundHapticByCascade: [String: (date: Date, stepCount: Int, type: UINotificationFeedbackGenerator.FeedbackType)] = [:]
+    private static let foregroundHapticDedupWindow: TimeInterval = 12.0
+
+    /// Fires a subtle native haptic cue when the active foreground conversation finishes a turn
+    /// or needs user attention (works in iOS silent mode when System Haptics is enabled).
+    /// Deduplicates per cascade across WebSocket stream completion, HTTP polling, and suppressed
+    /// foreground APNs `willPresent` callbacks so the user never feels a double buzz.
+    public func triggerForegroundCompletionHapticIfNeeded(
+        cascadeId: String,
+        stepCount: Int = 0,
+        type: UINotificationFeedbackGenerator.FeedbackType = .success
+    ) {
+        let cid = cascadeId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cid.isEmpty else { return }
+        guard UIApplication.shared.applicationState == .active else { return }
+        guard !VoiceCallManager.shared.isInCall, !AudioRecorderManager.shared.isRecording else { return }
+
+        let now = Date()
+        if let prev = lastForegroundHapticByCascade[cid], prev.type == type {
+            if stepCount > 0 && prev.stepCount == stepCount {
+                return
+            }
+            if now.timeIntervalSince(prev.date) < Self.foregroundHapticDedupWindow
+                && (stepCount == 0 || prev.stepCount == 0 || stepCount <= prev.stepCount) {
+                return
+            }
+        }
+
+        if lastForegroundHapticByCascade.count > 64 {
+            let keepKeys = lastForegroundHapticByCascade
+                .sorted { $0.value.date.timeIntervalSinceReferenceDate > $1.value.date.timeIntervalSinceReferenceDate }
+                .prefix(32)
+                .map(\.key)
+            let keepSet = Set(keepKeys)
+            lastForegroundHapticByCascade = lastForegroundHapticByCascade.filter { keepSet.contains($0.key) }
+        }
+        let recordedSteps = max(stepCount, lastForegroundHapticByCascade[cid]?.stepCount ?? 0)
+        lastForegroundHapticByCascade[cid] = (date: now, stepCount: recordedSteps, type: type)
+
+        let generator = UINotificationFeedbackGenerator()
+        generator.prepare()
+        generator.notificationOccurred(type)
+    }
+
+    private nonisolated static func foregroundHapticType(for rawCategory: String) -> UINotificationFeedbackGenerator.FeedbackType? {
+        switch rawCategory.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "antigravity_complete":
+            return .success
+        case "antigravity_error", "task_stall_alert":
+            return .error
+        case "antigravity_action", "antigravity_action_high", "antigravity_action_review", "antigravity_proceed":
+            return .warning
+        default:
+            return nil
+        }
+    }
 
     /// Resolves the actual APNs environment from `embedded.mobileprovision`'s
     /// `Entitlements["aps-environment"]` so local Release/Profile or self-signed builds
@@ -344,6 +400,7 @@ public final class PushNotificationManager: NSObject {
 
     public static let categoryAction = "antigravity_action"
     public static let categoryActionHigh = "antigravity_action_high"
+    public static let categoryActionReview = "antigravity_action_review"
     public static let categoryProceed = "antigravity_proceed"
     public static let categoryComplete = "antigravity_complete"
     public static let categoryError = "antigravity_error"
@@ -399,6 +456,14 @@ public final class PushNotificationManager: NSObject {
             intentIdentifiers: [],
             options: []
         )
+        // Interactive questions / workflow reviews / elicitations must be handled inside the app:
+        // expose only a foreground "Review in App" action with zero Allow/Deny buttons.
+        let reviewOnlyApprovalCategory = UNNotificationCategory(
+            identifier: Self.categoryActionReview,
+            actions: [reviewAction],
+            intentIdentifiers: [],
+            options: []
+        )
         let proceedCategory = UNNotificationCategory(
             identifier: Self.categoryProceed,
             actions: [proceedAction, viewPlanAction],
@@ -409,6 +474,7 @@ public final class PushNotificationManager: NSObject {
         UNUserNotificationCenter.current().setNotificationCategories([
             standardApprovalCategory,
             highRiskApprovalCategory,
+            reviewOnlyApprovalCategory,
             proceedCategory,
         ])
     }
@@ -758,6 +824,7 @@ public final class PushNotificationManager: NSObject {
                 let lower = rawCat.lowercased()
                 guard lower == Self.categoryAction
                     || lower == Self.categoryActionHigh
+                    || lower == Self.categoryActionReview
                     || lower == Self.categoryProceed else {
                     return nil
                 }
@@ -1170,11 +1237,28 @@ public final class PushNotificationManager: NSObject {
             return .quota(gatewayId: gwId)
         }
         if let urlStr = userInfo["url"] as? String,
-           let url = URL(string: urlStr.trimmingCharacters(in: .whitespacesAndNewlines)) {
-            if url.host?.lowercased() == "quota" {
+           let url = URL(string: urlStr.trimmingCharacters(in: .whitespacesAndNewlines)),
+           let scheme = url.scheme?.lowercased(),
+           scheme == "antigravity" || scheme == "agy" || scheme == "multigravity" {
+            let host = url.host?.lowercased() ?? ""
+            if host == "quota" {
                 return .quota(gatewayId: gwId)
             }
-            return .deepLink(url)
+            // Only allow safe navigation deep links from remote push payloads; never allow
+            // push notifications to trigger pairing, share handoffs, recording stop/send, or quick actions.
+            if host == "cascade" {
+                let cid = url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                if CacheManager.isValidCascadeId(cid) {
+                    return .cascade(cascadeId: cid, gatewayId: gwId)
+                }
+                return nil
+            }
+            if host == "conversations" || host == "home" {
+                return .deepLink(url)
+            }
+            if let rawHost = url.host, CacheManager.isValidCascadeId(rawHost) {
+                return .cascade(cascadeId: rawHost, gatewayId: gwId)
+            }
         }
         return nil
     }
@@ -1255,7 +1339,7 @@ public final class PushNotificationManager: NSObject {
                             expectedStepIndex: interaction.stepIndex,
                             title: isHighRisk ? String(localized: "🚨 高危操作审批") : String(localized: "⚠️ Antigravity 需要审批"),
                             body: isHighRisk ? String(localized: "高危操作，请打开 App 核验后再允许") : String(localized: "请打开 App 查看完整详情并确认"),
-                            categoryIdentifier: isHighRisk ? Self.categoryActionHigh : Self.categoryAction
+                            categoryIdentifier: isHighRisk ? Self.categoryActionHigh : Self.categoryActionReview
                         )
                         return
                     }
@@ -1277,6 +1361,7 @@ public final class PushNotificationManager: NSObject {
                         skipped: false,
                         target: interaction.target,
                         questionResponses: nil,
+                        source: "ios_notif_approve",
                         context: targetCtx
                     )
                     AppReviewManager.shared.recordBackgroundDelight(.remoteQuickApproval, cascadeId: cid)
@@ -1323,6 +1408,19 @@ public final class PushNotificationManager: NSObject {
                         )
                         return
                     }
+                    // Interactive questions / forms have no binary Deny semantics; never silently cancel/skip them from a notification action.
+                    let kind = interaction.type.lowercased()
+                    if kind == "ask_question" || kind == "elicitation" || !(interaction.questions ?? []).isEmpty {
+                        await postLocalQuickActionNotice(
+                            cascadeId: cid,
+                            gatewayId: targetCtx.gatewayId ?? targetCtx.profileId,
+                            expectedStepIndex: interaction.stepIndex,
+                            title: String(localized: "⚠️ Antigravity 需要审批"),
+                            body: String(localized: "请打开 App 查看完整详情并确认"),
+                            categoryIdentifier: Self.categoryActionReview
+                        )
+                        return
+                    }
                     let denyOpt = interaction.options.first(where: { $0.isDeny == true || $0.id == "5" })
                     try await api.submitInteraction(
                         cascadeId: cid,
@@ -1337,6 +1435,7 @@ public final class PushNotificationManager: NSObject {
                         skipped: denyOpt == nil,
                         target: interaction.target,
                         questionResponses: nil,
+                        source: "ios_notif_reject",
                         context: targetCtx
                     )
                 } else if snap.canProceed {
@@ -1436,9 +1535,15 @@ extension PushNotificationManager: UNUserNotificationCenterDelegate {
         willPresent notification: UNNotification,
         withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
     ) {
-        let userInfo = notification.request.content.userInfo
+        let content = notification.request.content
+        let userInfo = content.userInfo
         let cid = Self.extractCascadeId(from: userInfo)
         let gwId = Self.extractGatewayId(from: userInfo)
+        let rawCategory = !content.categoryIdentifier.isEmpty
+            ? content.categoryIdentifier
+            : ((userInfo["category"] as? String)
+                ?? ((userInfo["aps"] as? [AnyHashable: Any])?["category"] as? String)
+                ?? "")
 
         DispatchQueue.main.async {
             let activeProfile = GatewayProfileStore.shared.activeProfile
@@ -1455,6 +1560,12 @@ extension PushNotificationManager: UNUserNotificationCenterDelegate {
                 && !PushNotificationManager.shared.hasBlockingModalPresented
             )
             if isViewingSame {
+                if let cid, let hapticType = Self.foregroundHapticType(for: rawCategory) {
+                    PushNotificationManager.shared.triggerForegroundCompletionHapticIfNeeded(
+                        cascadeId: cid,
+                        type: hapticType
+                    )
+                }
                 completionHandler([])
             } else {
                 completionHandler([.banner, .list, .sound])

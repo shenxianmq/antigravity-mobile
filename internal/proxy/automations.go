@@ -343,7 +343,7 @@ func (p *Proxy) HandleGetAutomations(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if port > 0 && p.mediumClient != nil {
-		sidecarsURL := fmt.Sprintf("https://127.0.0.1:%d/exa.language_server_pb.LanguageServerService/GetSidecars", port)
+		sidecarsURL := p.upstreamURL(port, "/exa.language_server_pb.LanguageServerService/GetSidecars")
 		req, _ := http.NewRequestWithContext(r.Context(), http.MethodPost, sidecarsURL, strings.NewReader("{}"))
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Connect-Protocol-Version", "1")
@@ -559,9 +559,14 @@ func (p *Proxy) HandleGetAutomations(w http.ResponseWriter, r *http.Request) {
 	}
 
 	allEvents := make([]AutomationEvent, 0)
+	// Only report NextRunAt when the schedule is enabled and healthy (Antigravity 2.41 parity:
+	// automations that failed to start or have an active error must not display a misleading next run time).
 	for sid, sc := range schedulesMap {
-		// Only report NextRunAt when the schedule is enabled (avoid stale timestamps when paused)
-		if sc.Enabled {
+		hasStartupErr := strings.TrimSpace(sc.LastError) != "" ||
+			strings.EqualFold(sc.Status, "ERROR") ||
+			strings.EqualFold(sc.Status, "FAILED") ||
+			strings.EqualFold(sc.Status, "STOPPED")
+		if sc.Enabled && !hasStartupErr {
 			sc.NextRunAt = p.resolveNextRunAt(sid, sc.CronExpression, now)
 		} else {
 			sc.NextRunAt = ""
@@ -707,7 +712,7 @@ func (p *Proxy) HandleManageAutomation(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if port > 0 && p.mediumClient != nil {
-		manageURL := fmt.Sprintf("https://127.0.0.1:%d/exa.language_server_pb.LanguageServerService/ManageSidecar", port)
+		manageURL := p.upstreamURL(port, "/exa.language_server_pb.LanguageServerService/ManageSidecar")
 		bodyBytes, _ := json.Marshal(map[string]interface{}{
 			"sidecarId": req.SidecarID,
 			"action":    mappedAction,
@@ -800,7 +805,7 @@ func (p *Proxy) HandleUpdateAutomation(w http.ResponseWriter, r *http.Request) {
 		// 1. Load existing sidecar config (prefer live GetSidecars to preserve all upstream proto fields)
 		var cfgMap map[string]interface{}
 		if port > 0 && p.mediumClient != nil {
-			sidecarsURL := fmt.Sprintf("https://127.0.0.1:%d/exa.language_server_pb.LanguageServerService/GetSidecars", port)
+			sidecarsURL := p.upstreamURL(port, "/exa.language_server_pb.LanguageServerService/GetSidecars")
 			upReq, _ := http.NewRequestWithContext(r.Context(), http.MethodPost, sidecarsURL, strings.NewReader("{}"))
 			upReq.Header.Set("Content-Type", "application/json")
 			upReq.Header.Set("Connect-Protocol-Version", "1")
@@ -886,6 +891,12 @@ func (p *Proxy) HandleUpdateAutomation(w http.ResponseWriter, r *http.Request) {
 				writeJSONError(w, err.Error(), http.StatusBadRequest)
 				return
 			}
+		} else if req.Model != nil || req.Prompt != nil || req.ReuseConversation != nil {
+			// Guard against silently overwriting/corrupting an existing malformed schedule when saving other args fields.
+			if err := validateAutomationCronExpr(newCron); err != nil {
+				writeJSONError(w, "existing schedule has malformed cron expression; please fix cron before saving: "+err.Error(), http.StatusBadRequest)
+				return
+			}
 		}
 		isCustomCmd := len(origArgs) > 0 && !curParts.isAgentAPI && len(curParts.customCmdArgs) > 0
 		if newPrompt == "" && !isCustomCmd {
@@ -911,7 +922,7 @@ func (p *Proxy) HandleUpdateAutomation(w http.ResponseWriter, r *http.Request) {
 
 		// 2. Persist via upstream ManageSidecar(SIDECAR_ACTION_UPDATE) when online
 		if port > 0 && p.mediumClient != nil {
-			manageURL := fmt.Sprintf("https://127.0.0.1:%d/exa.language_server_pb.LanguageServerService/ManageSidecar", port)
+			manageURL := p.upstreamURL(port, "/exa.language_server_pb.LanguageServerService/ManageSidecar")
 			payload, _ := json.Marshal(map[string]interface{}{
 				"sidecarId": sid,
 				"action":    "SIDECAR_ACTION_UPDATE",
@@ -960,7 +971,7 @@ func (p *Proxy) HandleUpdateAutomation(w http.ResponseWriter, r *http.Request) {
 	if req.ProjectID != nil {
 		projID := strings.TrimSpace(*req.ProjectID)
 		if port > 0 && p.mediumClient != nil {
-			manageURL := fmt.Sprintf("https://127.0.0.1:%d/exa.language_server_pb.LanguageServerService/ManageSidecar", port)
+			manageURL := p.upstreamURL(port, "/exa.language_server_pb.LanguageServerService/ManageSidecar")
 			payload, _ := json.Marshal(map[string]interface{}{
 				"sidecarId": sid,
 				"action":    "SIDECAR_ACTION_SET_PROJECT",
@@ -1567,7 +1578,7 @@ func (p *Proxy) fetchUpstreamSidecarEventsForLang(ctx context.Context, port int,
 	if err != nil {
 		return nil
 	}
-	url := fmt.Sprintf("https://127.0.0.1:%d/exa.language_server_pb.LanguageServerService/GetSidecarEvents", port)
+	url := p.upstreamURL(port, "/exa.language_server_pb.LanguageServerService/GetSidecarEvents")
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(payload))
 	if err != nil {
 		return nil

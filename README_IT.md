@@ -4,12 +4,6 @@
   <a href="README.md">简体中文</a> &nbsp;|&nbsp; <a href="README_ZH_HANT.md">繁體中文</a> &nbsp;|&nbsp; <a href="README_EN.md">English</a> &nbsp;|&nbsp; <a href="README_JA.md">日本語</a> &nbsp;|&nbsp; <a href="README_TR.md">Türkçe</a> &nbsp;|&nbsp; <a href="README_VI.md">Tiếng Việt</a> &nbsp;|&nbsp; <a href="README_KO.md">한국어</a> &nbsp;|&nbsp; <a href="README_PT_BR.md">Português (BR)</a> &nbsp;|&nbsp; <a href="README_RU.md">Русский</a> &nbsp;|&nbsp; <a href="README_ES.md">Español</a> &nbsp;|&nbsp; <a href="README_DE.md">Deutsch</a> &nbsp;|&nbsp; <a href="README_FR.md">Français</a> &nbsp;|&nbsp; <a href="README_ID.md">Bahasa Indonesia</a> &nbsp;|&nbsp; <a href="README_TH.md">ไทย</a> &nbsp;|&nbsp; <b>Italiano</b> &nbsp;|&nbsp; <a href="README_PL.md">Polski</a> &nbsp;|&nbsp; <a href="README_AR.md">العربية</a> &nbsp;|&nbsp; <a href="README_UK.md">Українська</a> &nbsp;|&nbsp; <a href="README_HE.md">עברית</a> &nbsp;|&nbsp; <a href="README_MS.md">Bahasa Melayu</a>
 </p>
 
-> [!WARNING]
-> ⚠️ **Avviso di compatibilità iOS 27.2.0 (Interessa solo i dispositivi con iOS 27.2.0 + App `1.3.3` / `1.3.4`)**  
-> Se il tuo iPhone è esattamente su **iOS 27.2.0** (non ancora 27.2.1+) con App Store `1.3.3` / `1.3.4 (Build 91)` o TestFlight `Build ≤ 90` e un gateway `v1.3.3` / `v1.3.4`, l'apertura della lista conversazioni può causare un crash immediato per un conflitto del simbolo `Date.>=` di Xcode 27.2 SDK (**iOS 27.1 e precedenti, Android e Web non sono interessati**).  
-> 👉 **Soluzione immediata verificata**: Esegui `mgy update --beta` sul computer per aggiornare il gateway a **[`v1.3.5-beta.1`](https://github.com/GHSaiMo/antigravity-mobile/releases/tag/beta)** (include lo scudo di compatibilità per App Store `1.3.4` e corregge l'errore HTTP 400 degli allegati `.xlsx`), oppure aggiorna iOS a **27.2.1+**. La correzione definitiva lato client **`1.3.5 (Build 92)`** è già in revisione su TestFlight.
-
-<!-- -->
 
 > **Il compagno mobile e remoto full-stack per Google Antigravity AI Agent.**  
 > Chat in tempo reale, approvazioni decisionali, workflow multi-agent, soglie di contesto e monitoraggio delle quote su iPhone, iPhone Duo, iPad, Android o browser mobile — ovunque e in qualsiasi momento.  
@@ -37,7 +31,7 @@
 </p>
 
 <p align="center">
-  🌐 <b>Sito ufficiale</b>: <a href="https://multigravity.app/it.html">multigravity.app/it.html</a> &nbsp;·&nbsp; 🍎 <b>App Store</b>: <a href="https://apps.apple.com/app/id6835508934">Scarica per iOS</a> &nbsp;·&nbsp; 🧪 <b>TestFlight</b>: <a href="https://testflight.apple.com/join/YM7f4aSK">Beta pubblica</a> &nbsp;·&nbsp; 📦 <a href="https://github.com/GHSaiMo/antigravity-mobile/releases/latest">Ultima versione v1.3.4</a> &nbsp;·&nbsp; ⚡ <a href="https://github.com/GHSaiMo/antigravity-mobile/releases/tag/beta">Canale Beta</a> &nbsp;·&nbsp; 𝕏 <a href="https://x.com/MultigravityApp">@MultigravityApp</a> &nbsp;·&nbsp; ✈️ <a href="https://t.me/mgyapp">Telegram</a> &nbsp;·&nbsp; 💬 <a href="#wechat-group">Gruppo WeChat</a> &nbsp;·&nbsp; ☕ <a href="#sponsor">Sostieni</a>
+  🌐 <b>Sito ufficiale</b>: <a href="https://multigravity.app/it.html">multigravity.app/it.html</a> &nbsp;·&nbsp; 🍎 <b>App Store</b>: <a href="https://apps.apple.com/app/id6835508934">Scarica per iOS</a> &nbsp;·&nbsp; 🧪 <b>TestFlight</b>: <a href="https://testflight.apple.com/join/YM7f4aSK">Beta pubblica</a> &nbsp;·&nbsp; 📦 <a href="https://github.com/GHSaiMo/antigravity-mobile/releases/latest">Ultima versione v1.3.7</a> &nbsp;·&nbsp; ⚡ <a href="https://github.com/GHSaiMo/antigravity-mobile/releases/tag/beta">Canale Beta</a> &nbsp;·&nbsp; 𝕏 <a href="https://x.com/MultigravityApp">@MultigravityApp</a> &nbsp;·&nbsp; ✈️ <a href="https://t.me/mgyapp">Telegram</a> &nbsp;·&nbsp; 💬 <a href="#wechat-group">Gruppo WeChat</a> &nbsp;·&nbsp; ☕ <a href="#sponsor">Sostieni</a>
 </p>
 
 > 🎉 **Multigravity per iOS è ufficialmente disponibile sull'Apple App Store!**  
@@ -70,7 +64,7 @@ irm https://raw.githubusercontent.com/GHSaiMo/antigravity-mobile/main/scripts/in
 
 **Fallo installare al tuo AI Agent (Antigravity / Claude Code / Cursor / Codex):**
 ```text
-Read https://multigravity.app/install.md, install Multigravity (mgy) as a background service on this machine, and show me the pairing QR code or link.
+Read https://multigravity.app/install.md and install Multigravity (mgy) as a background service on this machine, then show me the pairing QR code or link.
 ```
 <sub>Oppure carica direttamente l'Agent Skill integrata: [`skills/multigravity-setup/SKILL.md`](skills/multigravity-setup/SKILL.md)</sub>
 
@@ -88,9 +82,11 @@ irm https://ghfast.top/https://raw.githubusercontent.com/GHSaiMo/antigravity-mob
 ```
 </details>
 
+> 💡 **Preferisci un'interfaccia grafica con icona nella barra di sistema?** Prova il companion desktop open-source mantenuto in modo indipendente dalla community **[Multigravity Desktop](https://github.com/HelloWorldGitHub114/multigravity-desktop)** (supporta Windows / macOS / Linux, interfaccia e tray in 20 lingue, gestisce il binario ufficiale `mgy` senza finestra console — [scopri di più](#community-ecosystem)).
+
 ### 2. Installa o apri il client mobile / Web
 - **iOS**: 🎉 Rilasciato ufficialmente sull'Apple App Store! Installa con un tocco dall'**[App Store](https://apps.apple.com/app/id6835508934)** (interfaccia nativa in **20 lingue: 简体中文 / 繁體中文 / English / 日本語 / Türkçe / Tiếng Việt / 한국어 / Português (BR) / Русский / Español / Deutsch / Français / Bahasa Indonesia / ไทย / Italiano / Polski / العربية / Українська / עברית / Bahasa Melayu**), partecipa alla **[Beta pubblica TestFlight](https://testflight.apple.com/join/YM7f4aSK)** oppure installa via sideload l'ultima `Multigravity-*-unsigned.ipa` dal **[Canale Beta](https://github.com/GHSaiMo/antigravity-mobile/releases/tag/beta)** (l'IPA non firmato è disponibile solo nel canale Beta; la versione stabile iOS è distribuita tramite App Store; per compilare dai sorgenti consulta la [Guida alla compilazione locale iOS e debug su dispositivo](docs/ios_build_guide_en.md)).
-- **Android**: Scarica `Multigravity-v1.3.4.apk` direttamente da [GitHub Releases](https://github.com/GHSaiMo/antigravity-mobile/releases/latest) (firmato con il nostro keystore privato di rilascio, con aggiornamenti in-app verificati via SHA-256 in **Impostazioni → Informazioni → Versione** e tracciamento tramite [Obtainium](https://github.com/ImranR98/Obtainium); chi utilizza `v1.2.7`–`v1.3.3` aggiorna direttamente sul posto, mentre chi usa `v1.2.6` o versioni precedenti deve disinstallare una sola volta prima di installare).
+- **Android**: Scarica `Multigravity-v1.3.7.apk` direttamente da [GitHub Releases](https://github.com/GHSaiMo/antigravity-mobile/releases/latest) (firmato con il nostro keystore privato di rilascio, con aggiornamenti in-app verificati via SHA-256 in **Impostazioni → Informazioni → Versione** e tracciamento tramite [Obtainium](https://github.com/ImranR98/Obtainium); chi utilizza `v1.2.7`–`v1.3.6` aggiorna direttamente sul posto, mentre chi usa `v1.2.6` o versioni precedenti deve disinstallare una sola volta prima di installare).
 - **Web desktop PC / PWA mobile**: Nessuna app da installare. Apri il tuo sottodominio permanente dedicato (`https://<8hex>.multigravity.app`) mostrato nella console di `mgy` per usare il **Desktop Workbench completo (non-PWA)** su PC oppure aggiungi la PWA mobile (`/?view=pwa`) alla schermata Home — completamente protetta da E2EE e capace di seguire i cambi di nodo senza nuova associazione.
 - **🧪 Canale Beta continuo (Anteprima / Sideload)**: Visita il **[Canale Beta GitHub](https://github.com/GHSaiMo/antigravity-mobile/releases/tag/beta)** permanente per scaricare i binari gateway più recenti, l'APK Android Beta firmato con la stessa chiave e l'**IPA iOS non firmato**. Su desktop esegui `mgy update --beta` (o installa con `MGY_CHANNEL=beta`) per seguire le beta — gli utenti della versione stabile non vengono mai coinvolti e `mgy update` riporta al canale stabile in qualsiasi momento.
 
@@ -205,7 +201,7 @@ Client mobili (iOS / Android / PWA) ──[LAN / Tailscale / Relay E2EE a conosc
 mgy                  # Avvia il gateway in primo piano e stampa il codice QR di associazione (italiano: mgy --lang it)
 mgy service install  # Registra il servizio nativo in avvio automatico (Windows Task Scheduler / macOS launchd / Linux systemd)
 mgy service status   # Controlla stato e log del daemon (supporta start / stop / restart / logs -f / uninstall)
-mgy update           # Verifica e aggiorna automaticamente il gateway mgy (supporta versioni specifiche, es. mgy update v1.3.4)
+mgy update           # Verifica e aggiorna automaticamente il gateway mgy (supporta versioni specifiche, es. mgy update v1.3.7)
 mgy pair             # Genera un nuovo codice QR di associazione (supporta -copy / -uri / -hub per un codice Hub a 6 caratteri)
 mgy hub              # Avvia l'Hub multi-host (scansiona automaticamente gli host mgy in LAN; supporta -headless)
 mgy hub pair <name>  # Associa un host mgy rilevato in LAN con un codice di conferma a 6 caratteri
@@ -273,6 +269,18 @@ make test           # Esegue i test unitari e di integrazione Go
 
 ---
 
+<a id="community-ecosystem"></a>
+## 🧩 Ecosistema della community
+
+Oltre al leggero gateway CLI ufficiale `mgy`, gli sviluppatori della community realizzano strumenti companion open-source indipendenti basati sul [contratto ufficiale CLI v1 `--json`](docs/cli_json_contract.md):
+
+- **[Multigravity Desktop](https://github.com/HelloWorldGitHub114/multigravity-desktop)** (di [@HelloWorldGitHub114](https://github.com/HelloWorldGitHub114) · MIT · [English README](https://github.com/HelloWorldGitHub114/multigravity-desktop/blob/main/README_EN.md) · [Releases](https://github.com/HelloWorldGitHub114/multigravity-desktop/releases/latest) · [Presentazione #176](https://github.com/GHSaiMo/antigravity-mobile/discussions/176))  
+  Un client leggero con GUI e system tray per il gateway ufficiale `mgy` (Tauri v2 + Rust + React). Riutilizza il binario ufficiale `mgy` e la directory dati `~/.multigravity` senza modificare la logica principale del gateway. Supporta la permanenza nella tray (rilasciando automaticamente la WebView alla chiusura della finestra), supervisione dei processi senza finestra console con pulizia dei processi orfani, presa in carico con un clic di istanze esterne/servizi in background, abbinamento QR ad alta definizione con stato in tempo reale, revoca di dispositivi online/offline, log live oscurati, modifica visuale di `.env` con allowlist, download di `mgy` in un clic (verificato SHA-256), accelerazione via proxy/mirror e localizzazione completa in **20 lingue** per interfaccia e tray allineata a `mgy` (incluso layout RTL per arabo ed ebraico). Disponibile per **Windows (x64)** (installer e portatile), **macOS (Apple Silicon)** (`.dmg`) e **Linux (x64)** (`.deb` e `.AppImage`).
+
+> ℹ️ I progetti elencati sono mantenuti in modo indipendente dai contributori della community e non sono artefatti ufficiali di questo repository. Per segnalazioni di bug o richieste di funzionalità, apri una Issue direttamente nel repository del progetto corrispondente.
+
+---
+
 <a id="telegram-group"></a>
 ## 💬 Comunità e feedback
 
@@ -283,10 +291,10 @@ Unisciti al nostro gruppo Telegram ufficiale **[t.me/mgyapp](https://t.me/mgyapp
 <a id="wechat-group"></a>
 ### 💬 Gruppo utenti WeChat
 
-Scansiona il codice QR qui sotto per unirti al **gruppo utenti WeChat mgy** (valido per 7 giorni; se è scaduto, apri una [Issue](https://github.com/GHSaiMo/antigravity-mobile/issues) per richiedere un codice QR aggiornato):
+Scansiona il codice QR qui sotto in WeChat per aggiungere il contatto e scrivi **`mgy`** nella nota di richiesta amicizia per ricevere l'invito al **gruppo utenti WeChat mgy**:
 
 <p align="center">
-  <img src="images/wechat_group.jpg" alt="Codice QR del gruppo utenti WeChat mgy" width="260" />
+  <img src="images/wechat_group.jpg" alt="Codice QR contatto WeChat mgy (indica mgy per l'invito al gruppo)" width="260" />
 </p>
 
 ---

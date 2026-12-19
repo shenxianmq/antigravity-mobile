@@ -8,6 +8,7 @@ import LinkPresentation
 import AVKit
 import AVFoundation
 import Combine
+import CryptoKit
 
 // MARK: - Native QuickLook Presentation Sheet (PPTX, DOCX, XLSX, PDF, KEY, SVG, Images, Videos)
 
@@ -21,6 +22,67 @@ public struct QuickLookPreviewSheet: View {
     @State private var toastSuccessMessage: String? = nil
     @State private var toastErrorMessage: String? = nil
     @State private var showMarkdownSource: Bool = false
+    @State private var compactSheetHeight: CGFloat = 312
+    @State private var retainedCacheURL: URL? = nil
+
+    private static let compactDeliveryArchiveOrCadExtensions: Set<String> = [
+        "dwg", "dxf", "zip", "rar", "7z", "tar", "gz", "tgz", "bz2", "xz"
+    ]
+
+    public static func usesCompactDeliverySheet(for url: URL) -> Bool {
+        guard url.isFileURL else { return false }
+        if isRasterImageStatic(url: url)
+            || isVideoStatic(url: url)
+            || isNotebookStatic(url: url)
+            || isMarkdownStatic(url: url)
+            || isPDFStatic(url: url)
+            || LocalFileLinkRouter.isPlainTextConfigFile(url) {
+            return false
+        }
+        let ext = resolvedExtension(for: url)
+        if compactDeliveryArchiveOrCadExtensions.contains(ext) {
+            return true
+        }
+        return !QLPreviewController.canPreview(url as NSURL)
+    }
+
+    private static func resolvedExtension(for url: URL) -> String {
+        let direct = url.pathExtension.lowercased()
+        if !direct.isEmpty { return direct }
+        if let comps = URLComponents(url: url, resolvingAgainstBaseURL: false),
+           let uri = comps.queryItems?.first(where: { $0.name == "uri" })?.value {
+            let clean = LocalFileLinkRouter.stripTrailingLocalLocationSuffix(uri)
+            return (clean as NSString).pathExtension.lowercased()
+        }
+        return ""
+    }
+
+    private static func isRasterImageStatic(url: URL) -> Bool {
+        let rasterExtensions: Set<String> = ["png", "jpg", "jpeg", "webp", "gif", "heic", "heif", "bmp", "tiff", "tif"]
+        return rasterExtensions.contains(resolvedExtension(for: url))
+    }
+
+    private static func isVideoStatic(url: URL) -> Bool {
+        let videoExtensions: Set<String> = ["mp4", "mov", "m4v", "webm", "avi", "mkv", "3gp", "ts", "flv"]
+        return videoExtensions.contains(resolvedExtension(for: url))
+    }
+
+    private static func isNotebookStatic(url: URL) -> Bool {
+        resolvedExtension(for: url) == "ipynb"
+    }
+
+    private static func isMarkdownStatic(url: URL) -> Bool {
+        let mdExtensions: Set<String> = ["md", "markdown", "rmd", "rmarkdown", "tex", "latex"]
+        return mdExtensions.contains(resolvedExtension(for: url))
+    }
+
+    private static func isPDFStatic(url: URL) -> Bool {
+        resolvedExtension(for: url) == "pdf"
+    }
+
+    private var isCompactDelivery: Bool {
+        Self.usesCompactDeliverySheet(for: url)
+    }
     
     public init(url: URL, title: String = "", onDismiss: @escaping () -> Void) {
         self.url = url
@@ -36,9 +98,7 @@ public struct QuickLookPreviewSheet: View {
                 Button(action: saveToPhotosAlbum) {
                     Label("保存到相册", systemImage: "photo")
                 }
-                Button(action: {
-                    isShowingDocumentPicker = true
-                }) {
+                Button(action: openDocumentExporter) {
                     Label("存储到“文件”", systemImage: "folder")
                 }
             } label: {
@@ -56,9 +116,7 @@ public struct QuickLookPreviewSheet: View {
             .accessibilityLabel("保存到相册或文件")
         } else if isSVG(url: url) {
             Menu {
-                Button(action: {
-                    isShowingDocumentPicker = true
-                }) {
+                Button(action: openDocumentExporter) {
                     Label("存储到“文件”", systemImage: "folder")
                 }
                 Button(action: saveSVGAsImageToPhotos) {
@@ -73,15 +131,12 @@ public struct QuickLookPreviewSheet: View {
                         .font(.system(size: 16, weight: .semibold))
                 }
             } primaryAction: {
-                isShowingDocumentPicker = true
+                openDocumentExporter()
             }
             .disabled(isSavingPhoto)
             .accessibilityLabel("保存到文件或相册")
         } else if isWebM(url: url) {
-            Button(action: {
-                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                isShowingDocumentPicker = true
-            }) {
+            Button(action: openDocumentExporter) {
                 Image(systemName: "square.and.arrow.down")
                     .font(.system(size: 16, weight: .semibold))
             }
@@ -91,9 +146,7 @@ public struct QuickLookPreviewSheet: View {
                 Button(action: saveVideoToPhotosAlbum) {
                     Label("保存到相册", systemImage: "video")
                 }
-                Button(action: {
-                    isShowingDocumentPicker = true
-                }) {
+                Button(action: openDocumentExporter) {
                     Label("存储到“文件”", systemImage: "folder")
                 }
             } label: {
@@ -110,10 +163,7 @@ public struct QuickLookPreviewSheet: View {
             .disabled(isSavingPhoto)
             .accessibilityLabel("保存视频到相册或文件")
         } else {
-            Button(action: {
-                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                isShowingDocumentPicker = true
-            }) {
+            Button(action: openDocumentExporter) {
                 Image(systemName: "square.and.arrow.down")
                     .font(.system(size: 16, weight: .semibold))
             }
@@ -122,61 +172,115 @@ public struct QuickLookPreviewSheet: View {
     }
     
     public var body: some View {
-        NavigationStack {
-            Group {
-                if isRasterImage(url: url) {
-                    HighResolutionImageViewer(url: url)
-                        .ignoresSafeArea(edges: .bottom)
-                } else if isVideo(url: url) {
-                    NativeVideoPlayerViewer(url: url)
-                        .ignoresSafeArea(edges: .bottom)
-                } else if isNotebook(url: url) {
-                    NotebookPreviewView(url: url)
-                } else if isMarkdown(url: url) && !showMarkdownSource {
-                    QuickLookMarkdownPreviewView(url: url)
-                } else if isPDF(url: url) {
-                    PdfDocumentPreviewView(url: url)
-                        .ignoresSafeArea(edges: .bottom)
-                } else {
-                    QuickLookControllerRepresentable(url: url)
-                        .ignoresSafeArea(edges: .bottom)
+        Group {
+            if isCompactDelivery {
+                QuickLookUnsupportedFileView(
+                    url: url,
+                    title: title,
+                    onSaveToFiles: openDocumentExporter,
+                    onShare: {
+                        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                        presentNativeFileShare()
+                    }
+                )
+                .background(
+                    GeometryReader { proxy in
+                        Color.clear
+                            .preference(key: CompactDeliveryHeightPreferenceKey.self, value: proxy.size.height)
+                    }
+                )
+                .onPreferenceChange(CompactDeliveryHeightPreferenceKey.self) { measured in
+                    guard measured > 0 else { return }
+                    let clamped = min(max(ceil(measured), 268), 440)
+                    if abs(clamped - compactSheetHeight) > 1 {
+                        compactSheetHeight = clamped
+                    }
                 }
-            }
-            .navigationTitle(title)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    saveButton
-                }
-                ToolbarItemGroup(placement: .topBarTrailing) {
-                    if isMarkdown(url: url) {
-                        Button {
-                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                            showMarkdownSource.toggle()
-                        } label: {
-                            Image(systemName: showMarkdownSource ? "doc.richtext" : "chevron.left.forwardslash.chevron.right")
-                                .font(.system(size: 15, weight: .semibold))
+            } else {
+                NavigationStack {
+                    Group {
+                        if isRasterImage(url: url) {
+                            HighResolutionImageViewer(url: url)
+                                .ignoresSafeArea(edges: .bottom)
+                        } else if isVideo(url: url) {
+                            NativeVideoPlayerViewer(url: url)
+                                .ignoresSafeArea(edges: .bottom)
+                        } else if isNotebook(url: url) {
+                            NotebookPreviewView(url: url)
+                        } else if isMarkdown(url: url) && !showMarkdownSource {
+                            QuickLookMarkdownPreviewView(url: url)
+                        } else if isPDF(url: url) {
+                            PdfDocumentPreviewView(url: url)
+                                .ignoresSafeArea(edges: .bottom)
+                        } else if LocalFileLinkRouter.isPlainTextConfigFile(url) {
+                            QuickLookPlainTextPreviewView(
+                                url: url,
+                                title: title,
+                                onSaveToFiles: openDocumentExporter,
+                                onShare: {
+                                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                                    presentNativeFileShare()
+                                }
+                            )
+                        } else {
+                            QuickLookControllerRepresentable(url: url)
+                                .ignoresSafeArea(edges: .bottom)
                         }
-                        .accessibilityLabel(showMarkdownSource ? String(localized: "文档详情") : String(localized: "查看源码"))
                     }
-                    ShareLink(item: url, preview: SharePreview(title)) {
-                        Image(systemName: "square.and.arrow.up")
-                            .font(.system(size: 16, weight: .semibold))
+                    .navigationTitle(title)
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .topBarLeading) {
+                            saveButton
+                        }
+                        ToolbarItemGroup(placement: .topBarTrailing) {
+                            if isMarkdown(url: url) {
+                                Button {
+                                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                    showMarkdownSource.toggle()
+                                } label: {
+                                    Image(systemName: showMarkdownSource ? "doc.richtext" : "chevron.left.forwardslash.chevron.right")
+                                        .font(.system(size: 15, weight: .semibold))
+                                }
+                                .accessibilityLabel(showMarkdownSource ? String(localized: "文档详情") : String(localized: "查看源码"))
+                            }
+                            if url.isFileURL {
+                                Button {
+                                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                                    presentNativeFileShare()
+                                } label: {
+                                    Image(systemName: "square.and.arrow.up")
+                                        .font(.system(size: 16, weight: .semibold))
+                                }
+                                .accessibilityLabel("分享")
+                            } else {
+                                ShareLink(item: url, preview: SharePreview(title)) {
+                                    Image(systemName: "square.and.arrow.up")
+                                        .font(.system(size: 16, weight: .semibold))
+                                }
+                                .accessibilityLabel("分享")
+                            }
+                        }
                     }
-                    .accessibilityLabel("分享")
                 }
             }
-            .sheet(isPresented: $isShowingDocumentPicker) {
-                DocumentExporterRepresentable(url: url) { _ in
-                    UINotificationFeedbackGenerator().notificationOccurred(.success)
-                    showSuccessToast(String(localized: "已保存至“文件”"))
-                }
-            }
-            .presentationDragIndicator(.visible)
         }
-        .presentationDragIndicator(.visible)
-        .onChange(of: url) { _, _ in
+        .modifier(CompactDeliveryDetentModifier(enabled: isCompactDelivery, height: compactSheetHeight))
+        .sheet(isPresented: $isShowingDocumentPicker) {
+            DocumentExporterRepresentable(url: preparedExportURL()) { _ in
+                UINotificationFeedbackGenerator().notificationOccurred(.success)
+                showSuccessToast(String(localized: "已保存至“文件”"))
+            }
+        }
+        .onAppear {
+            retainCacheLease(for: url)
+        }
+        .onChange(of: url) { _, newURL in
             showMarkdownSource = false
+            retainCacheLease(for: newURL)
+        }
+        .onDisappear {
+            releaseCacheLease()
         }
         .overlay(alignment: .center) {
             toastOverlay
@@ -246,6 +350,81 @@ public struct QuickLookPreviewSheet: View {
                 toastErrorMessage = nil
             }
         }
+    }
+
+    /// Stages a clean-named hardlink/copy (e.g. `claude_shadowrocket_v2.conf` instead of the internal
+    /// hash-suffixed cache name) in `tmp/mgy-file-export/` so Files export and third-party share targets
+    /// (such as Shadowrocket / OpenVPN / Surge) receive the original filename and extension.
+    private func preparedExportURL() -> URL {
+        guard url.isFileURL else { return url }
+        let desiredName = LocalFileLinkRouter.sanitizedExportFileName(title: title, sourceURL: url)
+        guard !desiredName.isEmpty, desiredName != url.lastPathComponent else {
+            return url
+        }
+        let digest = SHA256.hash(data: Data("\(url.path)|\(desiredName)".utf8))
+        let hashPrefix = digest.compactMap { String(format: "%02x", $0) }.prefix(8).joined()
+        let stageDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("mgy-file-export", isDirectory: true)
+            .appendingPathComponent(hashPrefix, isDirectory: true)
+        let stagedURL = stageDir.appendingPathComponent(desiredName)
+        do {
+            try FileManager.default.createDirectory(at: stageDir, withIntermediateDirectories: true)
+            if FileManager.default.fileExists(atPath: stagedURL.path) {
+                try? FileManager.default.removeItem(at: stagedURL)
+            }
+            do {
+                try FileManager.default.linkItem(at: url, to: stagedURL)
+            } catch {
+                try FileManager.default.copyItem(at: url, to: stagedURL)
+            }
+            return stagedURL
+        } catch {
+            return url
+        }
+    }
+
+    private func retainCacheLease(for targetURL: URL) {
+        if retainedCacheURL == targetURL { return }
+        if let previous = retainedCacheURL {
+            DocumentCacheManager.shared.releaseActiveURL(previous)
+        }
+        if targetURL.isFileURL {
+            DocumentCacheManager.shared.retainActiveURL(targetURL)
+            retainedCacheURL = targetURL
+        } else {
+            retainedCacheURL = nil
+        }
+    }
+
+    private func releaseCacheLease() {
+        if let previous = retainedCacheURL {
+            DocumentCacheManager.shared.releaseActiveURL(previous)
+            retainedCacheURL = nil
+        }
+    }
+
+    private func openDocumentExporter() {
+        if url.isFileURL && !FileManager.default.fileExists(atPath: url.path) {
+            UINotificationFeedbackGenerator().notificationOccurred(.error)
+            showErrorToast(String(localized: "无法读取文件：\(title)"))
+            return
+        }
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        isShowingDocumentPicker = true
+    }
+
+    @MainActor
+    private func presentNativeFileShare() {
+        if url.isFileURL && !FileManager.default.fileExists(atPath: url.path) {
+            UINotificationFeedbackGenerator().notificationOccurred(.error)
+            showErrorToast(String(localized: "无法读取文件：\(title)"))
+            return
+        }
+        let exportURL = preparedExportURL()
+        let items: [Any] = isRasterImage(url: url)
+            ? [ImageActivityItemSource(fileURL: exportURL, title: title)]
+            : [exportURL]
+        NativeSharePresenter.shareItems(items)
     }
     
     private func isRasterImage(url: URL) -> Bool {
@@ -361,6 +540,14 @@ public struct QuickLookPreviewSheet: View {
             }
             
             if self.url.isFileURL {
+                guard FileManager.default.fileExists(atPath: self.url.path) else {
+                    DispatchQueue.main.async {
+                        self.isSavingPhoto = false
+                        UINotificationFeedbackGenerator().notificationOccurred(.error)
+                        self.showErrorToast(String(localized: "无法读取视频内容"))
+                    }
+                    return
+                }
                 performSave(self.url, false)
             } else {
                 Task {
@@ -489,6 +676,7 @@ public struct NativeVideoPlayerViewer: View {
     public let url: URL
     @State private var player: AVPlayer? = nil
     @State private var useWebMFallback: Bool = false
+    @State private var loadErrorMessage: String? = nil
     @State private var statusObserver: NSKeyValueObservation? = nil
     @State private var playbackEndObserver: NSObjectProtocol? = nil
     
@@ -498,12 +686,46 @@ public struct NativeVideoPlayerViewer: View {
         let isWebM = ext == "webm" || url.absoluteString.lowercased().contains(".webm")
         _useWebMFallback = State(initialValue: isWebM)
     }
+
+    static func isMissingLocalFileError(_ error: Error?, url: URL) -> Bool {
+        if url.isFileURL && !FileManager.default.fileExists(atPath: url.path) {
+            return true
+        }
+        var current = error as NSError?
+        var depth = 0
+        while let nsErr = current, depth < 6 {
+            if nsErr.domain == NSCocoaErrorDomain &&
+                (nsErr.code == NSFileReadNoSuchFileError || nsErr.code == NSFileNoSuchFileError) {
+                return true
+            }
+            if nsErr.domain == NSPOSIXErrorDomain && nsErr.code == Int(ENOENT) {
+                return true
+            }
+            if nsErr.domain == NSURLErrorDomain && nsErr.code == NSURLErrorFileDoesNotExist {
+                return true
+            }
+            current = nsErr.userInfo[NSUnderlyingErrorKey] as? NSError
+            depth += 1
+        }
+        return false
+    }
     
     public var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
             
-            if useWebMFallback {
+            if let loadErrorMessage {
+                VStack(spacing: 10) {
+                    Image(systemName: "video.slash")
+                        .font(.system(size: 32))
+                        .foregroundStyle(.secondary)
+                    Text(loadErrorMessage)
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.85))
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 24)
+                }
+            } else if useWebMFallback {
                 WebMVideoPlayerViewer(url: url)
                     .ignoresSafeArea(edges: .bottom)
             } else if let player = player {
@@ -515,17 +737,39 @@ public struct NativeVideoPlayerViewer: View {
             }
         }
         .onAppear {
-            if !useWebMFallback {
-                setupPlayer()
-            }
+            startPlaybackOrReportMissing()
+        }
+        .onChange(of: url) { _, newURL in
+            let ext = newURL.pathExtension.lowercased()
+            useWebMFallback = ext == "webm" || newURL.absoluteString.lowercased().contains(".webm")
+            loadErrorMessage = nil
+            startPlaybackOrReportMissing()
         }
         .onDisappear {
             tearDownPlayer()
         }
     }
+
+    private func startPlaybackOrReportMissing() {
+        if url.isFileURL && !FileManager.default.fileExists(atPath: url.path) {
+            tearDownPlayer()
+            useWebMFallback = false
+            loadErrorMessage = String(localized: "无法加载视频预览")
+            return
+        }
+        loadErrorMessage = nil
+        if !useWebMFallback {
+            setupPlayer()
+        }
+    }
     
     private func setupPlayer() {
         tearDownPlayer()
+        if url.isFileURL && !FileManager.default.fileExists(atPath: url.path) {
+            useWebMFallback = false
+            loadErrorMessage = String(localized: "无法加载视频预览")
+            return
+        }
         do {
             try AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
             try AVAudioSession.sharedInstance().setActive(true)
@@ -534,10 +778,18 @@ public struct NativeVideoPlayerViewer: View {
         }
         
         let item = AVPlayerItem(url: url)
+        let targetURL = url
         statusObserver = item.observe(\.status, options: [.new]) { observedItem, _ in
             if observedItem.status == .failed {
+                let itemError = observedItem.error
                 DispatchQueue.main.async {
-                    self.useWebMFallback = true
+                    if Self.isMissingLocalFileError(itemError, url: targetURL) {
+                        self.tearDownPlayer()
+                        self.useWebMFallback = false
+                        self.loadErrorMessage = String(localized: "无法加载视频预览")
+                    } else {
+                        self.useWebMFallback = true
+                    }
                 }
             }
         }
@@ -795,6 +1047,378 @@ private struct QuickLookMarkdownPreviewView: View {
             }
             isLoading = false
         }
+    }
+}
+
+/// Native selectable monospace preview for plain-text configuration/profile files
+/// (`.conf`, `.cfg`, `.ini`, `.yaml`, `.yml`, `.toml`, `.xml`, `.ovpn`, etc.) that iOS QuickLook
+/// cannot render natively. Falls back cleanly to `QuickLookUnsupportedFileView` for binary payloads.
+private struct QuickLookPlainTextPreviewView: View {
+    let url: URL
+    let title: String
+    let onSaveToFiles: () -> Void
+    let onShare: () -> Void
+
+    private static let maxPreviewBytes = 512 * 1024 // 512 KB render cap; Save/Share exports full file
+
+    @State private var textContent: String? = nil
+    @State private var wasTruncated: Bool = false
+    @State private var isBinaryFallback: Bool = false
+    @State private var isLoading: Bool = true
+
+    private var truncatedCaption: String {
+        switch AppUILanguage.current {
+        case .zhHans:
+            return "文件较大，仅展示前 512 KB 预览；存储到“文件”或分享将导出完整原文件。"
+        case .zhHant:
+            return "檔案較大，僅顯示前 512 KB 預覽；儲存到「檔案」或分享將匯出完整原檔。"
+        case .ja:
+            return "ファイルが大きいため先頭 512 KB のみ表示しています。保存・共有時は完全な元ファイルが出力されます。"
+        default:
+            return "Showing first 512 KB preview. Save to Files or Share exports the full original file."
+        }
+    }
+
+    var body: some View {
+        Group {
+            if isLoading {
+                ProgressView()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if isBinaryFallback {
+                QuickLookUnsupportedFileView(
+                    url: url,
+                    title: title,
+                    onSaveToFiles: onSaveToFiles,
+                    onShare: onShare
+                )
+            } else if let text = textContent, !text.isEmpty {
+                ScrollView(.vertical, showsIndicators: true) {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text(text)
+                            .font(.system(size: 12.5, design: .monospaced))
+                            .foregroundColor(.primary)
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        if wasTruncated {
+                            Text(truncatedCaption)
+                                .font(.system(size: 12))
+                                .foregroundColor(.secondary)
+                                .padding(.top, 4)
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 14)
+                }
+            } else {
+                VStack(spacing: 8) {
+                    Image(systemName: "doc.text")
+                        .font(.system(size: 32))
+                        .foregroundColor(.secondary)
+                    Text("文档内容为空")
+                        .font(.system(size: 14))
+                        .foregroundColor(.secondary)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .task(id: url) {
+            isLoading = true
+            isBinaryFallback = false
+            wasTruncated = false
+            textContent = nil
+            guard url.isFileURL else {
+                isBinaryFallback = true
+                isLoading = false
+                return
+            }
+            let targetURL = url
+            let cap = Self.maxPreviewBytes
+            let result: (text: String?, truncated: Bool, binary: Bool) = await Task.detached(priority: .userInitiated) {
+                guard let handle = try? FileHandle(forReadingFrom: targetURL) else {
+                    return (nil, false, true)
+                }
+                defer { try? handle.close() }
+                let fileSize = ((try? FileManager.default.attributesOfItem(atPath: targetURL.path))?[.size] as? Int64) ?? 0
+                let rawData: Data
+                do {
+                    rawData = try handle.read(upToCount: cap) ?? Data()
+                } catch {
+                    return (nil, false, true)
+                }
+                if rawData.isEmpty {
+                    return ("", false, false)
+                }
+                // Reject binary payloads (e.g. binary .plist) so they get the clear Save/Share fallback card.
+                if rawData.contains(0) {
+                    return (nil, false, true)
+                }
+                let truncated = fileSize > Int64(rawData.count)
+                if let utf8 = String(data: rawData, encoding: .utf8) {
+                    return (utf8, truncated, false)
+                }
+                // If truncated mid multi-byte UTF-8 sequence, trim up to 3 trailing bytes before decoding.
+                if truncated && rawData.count > 4 {
+                    for trim in 1...3 {
+                        if let utf8 = String(data: rawData.dropLast(trim), encoding: .utf8) {
+                            return (utf8, true, false)
+                        }
+                    }
+                }
+                if let utf16 = String(data: rawData, encoding: .utf16) {
+                    return (utf16, truncated, false)
+                }
+                if let latin1 = String(data: rawData, encoding: .isoLatin1) {
+                    return (latin1, truncated, false)
+                }
+                return (nil, false, true)
+            }.value
+            guard !Task.isCancelled else { return }
+            isBinaryFallback = result.binary
+            wasTruncated = result.truncated
+            textContent = result.text
+            isLoading = false
+        }
+    }
+}
+
+/// Clean native fallback view when iOS QuickLook cannot preview a downloaded file format.
+/// Provides prominent Share / Open-in-App and Save-to-Files actions instead of an empty QL placeholder.
+private struct CompactDeliveryHeightPreferenceKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        let next = nextValue()
+        if next > 0 { value = next }
+    }
+}
+
+private struct CompactDeliveryDetentModifier: ViewModifier {
+    let enabled: Bool
+    let height: CGFloat
+
+    func body(content: Content) -> some View {
+        if enabled {
+            content
+                .presentationDetents([.height(height)])
+                .presentationDragIndicator(.visible)
+                .presentationCornerRadius(24)
+        } else {
+            content
+                .presentationDragIndicator(.visible)
+        }
+    }
+}
+
+private struct QuickLookUnsupportedFileView: View {
+    let url: URL
+    let title: String
+    let onSaveToFiles: () -> Void
+    let onShare: () -> Void
+    @Environment(\.colorScheme) private var colorScheme
+
+    private static let archiveExtensions: Set<String> = ["zip", "rar", "7z", "tar", "gz", "tgz", "bz2", "xz"]
+    private static let model3DExtensions: Set<String> = ["stl", "step", "stp", "iges", "igs", "fbx", "glb", "gltf", "obj", "blend"]
+    private static let fullBleedSquareIcons: Set<String> = ["file_icon_cad_dwg", "file_icon_cad_dxf", "file_icon_wechat"]
+
+    private var fileExt: String {
+        let fromURL = url.pathExtension.lowercased()
+        if !fromURL.isEmpty { return fromURL }
+        return (title as NSString).pathExtension.lowercased()
+    }
+
+    private var formattedFileSize: String? {
+        guard url.isFileURL,
+              let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+              let bytes = attrs[.size] as? Int64,
+              bytes >= 0 else {
+            return nil
+        }
+        return ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+    }
+
+    private var formatAccentColor: Color {
+        let isDark = colorScheme == .dark
+        switch fileExt {
+        case "dwg":
+            return isDark ? Color(red: 0.220, green: 0.741, blue: 0.973) : Color(red: 0.008, green: 0.518, blue: 0.780)
+        case "dxf":
+            return isDark ? Color(red: 0.176, green: 0.831, blue: 0.749) : Color(red: 0.051, green: 0.580, blue: 0.533)
+        case let e where Self.archiveExtensions.contains(e):
+            return isDark ? Color(red: 0.984, green: 0.749, blue: 0.141) : Color(red: 0.851, green: 0.467, blue: 0.024)
+        case let e where Self.model3DExtensions.contains(e):
+            return isDark ? Color(red: 0.220, green: 0.741, blue: 0.973) : Color(red: 0.008, green: 0.518, blue: 0.780)
+        default:
+            return Color.indigo
+        }
+    }
+
+    private var formatLabel: String {
+        let upper = fileExt.uppercased()
+        switch fileExt {
+        case "dwg":
+            return String(localized: "DWG 图纸")
+        case "dxf":
+            return String(localized: "DXF 图纸")
+        case let e where Self.archiveExtensions.contains(e):
+            return String(format: String(localized: "%@ 压缩包"), upper)
+        case let e where Self.model3DExtensions.contains(e):
+            return String(localized: "3D 模型")
+        default:
+            return upper.isEmpty ? String(localized: "文件") : String(format: String(localized: "%@ 文件"), upper)
+        }
+    }
+
+    private var unsupportedCaption: String {
+        switch fileExt {
+        case "dwg", "dxf":
+            return String(localized: "手机端暂不支持直接渲染 CAD 图纸，可直接一键转发或交给专业看图软件打开。")
+        case let e where Self.archiveExtensions.contains(e):
+            return String(localized: "手机端暂不支持直接展开此压缩包，可直接一键转发或用其他应用打开。")
+        default:
+            return String(localized: "手机端暂不支持直接预览此格式，可直接一键转发或用其他应用打开。")
+        }
+    }
+
+    @ViewBuilder
+    private var fileIconBadge: some View {
+        let resolvedName = FileIconResolver.resolveIcon(for: title) ?? FileIconResolver.resolveIcon(for: url.lastPathComponent)
+        if let icon = resolvedName, Self.fullBleedSquareIcons.contains(icon), UIImage(named: icon) != nil {
+            Image(icon)
+                .resizable()
+                .scaledToFit()
+                .frame(width: 48, height: 48)
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        } else if let icon = resolvedName, UIImage(named: icon) != nil {
+            ZStack {
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(formatAccentColor.opacity(0.14))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .stroke(formatAccentColor.opacity(0.28), lineWidth: 0.6)
+                    )
+                Image(icon)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: 28, height: 28)
+            }
+            .frame(width: 48, height: 48)
+        } else {
+            let sfName: String = {
+                if Self.archiveExtensions.contains(fileExt) { return "doc.zipper" }
+                if Self.model3DExtensions.contains(fileExt) { return "cube.transparent" }
+                return "doc.fill"
+            }()
+            let shortExt = String(fileExt.prefix(4)).uppercased()
+            ZStack {
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(formatAccentColor.opacity(0.14))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .stroke(formatAccentColor.opacity(0.28), lineWidth: 0.6)
+                    )
+                VStack(spacing: 2) {
+                    Image(systemName: sfName)
+                        .font(.system(size: shortExt.isEmpty ? 22 : 18, weight: .semibold))
+                        .foregroundColor(formatAccentColor)
+                    if !shortExt.isEmpty {
+                        Text(shortExt)
+                            .font(.system(size: 8.5, weight: .bold))
+                            .foregroundColor(formatAccentColor)
+                            .lineLimit(1)
+                    }
+                }
+            }
+            .frame(width: 48, height: 48)
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            // Compact file identity card
+            HStack(alignment: .center, spacing: 12) {
+                fileIconBadge
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(title)
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundColor(.primary)
+                        .lineLimit(3)
+                        .fixedSize(horizontal: false, vertical: true)
+                    HStack(spacing: 6) {
+                        Text(formatLabel)
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundColor(formatAccentColor)
+                            .lineLimit(1)
+                        if let sizeText = formattedFileSize {
+                            Text("·")
+                                .font(.system(size: 12))
+                                .foregroundColor(.secondary)
+                            Text(sizeText)
+                                .font(.system(size: 12))
+                                .foregroundColor(.secondary)
+                                .lineLimit(1)
+                        }
+                        Text("·")
+                            .font(.system(size: 12))
+                            .foregroundColor(.secondary)
+                        Text(String(localized: "已就绪"))
+                            .font(.system(size: 12))
+                            .foregroundColor(.green)
+                            .lineLimit(1)
+                    }
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(14)
+            .background(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(Color(uiColor: colorScheme == .dark ? .tertiarySystemBackground : .secondarySystemGroupedBackground))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .stroke(Color.primary.opacity(colorScheme == .dark ? 0.12 : 0.08), lineWidth: 0.6)
+            )
+
+            Text(unsupportedCaption)
+                .font(.system(size: 12.5))
+                .foregroundColor(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            VStack(spacing: 10) {
+                Button(action: onShare) {
+                    Label(String(localized: "一键转发 / 分享原文件"), systemImage: "square.and.arrow.up")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundColor(.white)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 50)
+                        .background(
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .fill(Color.indigo)
+                        )
+                }
+                .buttonStyle(.plain)
+
+                Button(action: onSaveToFiles) {
+                    Label(String(localized: "存储到“文件”"), systemImage: "square.and.arrow.down")
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundColor(.primary)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 44)
+                        .background(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .fill(Color(uiColor: .secondarySystemFill).opacity(colorScheme == .dark ? 0.65 : 0.8))
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .stroke(Color.primary.opacity(0.10), lineWidth: 0.6)
+                        )
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.top, 2)
+        }
+        .padding(.horizontal, 20)
+        .padding(.top, 26)
+        .padding(.bottom, 20)
+        .frame(maxWidth: .infinity, alignment: .topLeading)
     }
 }
 
@@ -1166,6 +1790,7 @@ public struct HTMLPreviewSheet: View {
     @Environment(\.colorScheme) private var colorScheme
     @State private var isShowingDocumentPicker: Bool = false
     @State private var toastSuccessMessage: String? = nil
+    @State private var retainedCacheURL: URL? = nil
     
     public init(url: URL, title: String = "", onDismiss: @escaping () -> Void) {
         self.url = url
@@ -1210,6 +1835,29 @@ public struct HTMLPreviewSheet: View {
                 }
         }
         .presentationDragIndicator(.visible)
+        .onAppear {
+            if url.isFileURL {
+                DocumentCacheManager.shared.retainActiveURL(url)
+                retainedCacheURL = url
+            }
+        }
+        .onChange(of: url) { _, newURL in
+            if let previous = retainedCacheURL, previous != newURL {
+                DocumentCacheManager.shared.releaseActiveURL(previous)
+            }
+            if newURL.isFileURL {
+                DocumentCacheManager.shared.retainActiveURL(newURL)
+                retainedCacheURL = newURL
+            } else {
+                retainedCacheURL = nil
+            }
+        }
+        .onDisappear {
+            if let previous = retainedCacheURL {
+                DocumentCacheManager.shared.releaseActiveURL(previous)
+                retainedCacheURL = nil
+            }
+        }
         .overlay(alignment: .center) {
             if let msg = toastSuccessMessage {
                 VStack(spacing: 12) {
@@ -2118,6 +2766,28 @@ public enum NativeSharePresenter {
         if let message, !message.isEmpty {
             items.append(ShareMessageActivityItemSource(message: message))
         }
+        let controller = UIActivityViewController(activityItems: items, applicationActivities: nil)
+        if let popover = controller.popoverPresentationController {
+            let anchor = sourceView ?? host.view
+            popover.sourceView = anchor
+            popover.sourceRect = CGRect(
+                x: anchor?.bounds.midX ?? 0,
+                y: anchor?.bounds.midY ?? 0,
+                width: 0,
+                height: 0
+            )
+            popover.permittedArrowDirections = []
+        }
+        host.present(controller, animated: true)
+    }
+
+    @MainActor
+    public static func shareItems(
+        _ items: [Any],
+        from presenter: UIViewController? = nil,
+        sourceView: UIView? = nil
+    ) {
+        guard !items.isEmpty, let host = presenter ?? topViewController() else { return }
         let controller = UIActivityViewController(activityItems: items, applicationActivities: nil)
         if let popover = controller.popoverPresentationController {
             let anchor = sourceView ?? host.view

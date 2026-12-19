@@ -26,63 +26,20 @@ var allTrajectoriesTTL = time.Second
 // Explicit mutations (invalidateAllTrajectories / MarkCascadeMutated) always reconcile immediately.
 var summariesHubReconcileInterval = 20 * time.Second
 
+// sideQuestionReconcileInterval tightens reconciliation while an active /btw side question is
+// running locally, because upstream JetboxSubscribeToSummaries intentionally omits SIDE_QUESTION frames.
+var sideQuestionReconcileInterval = 1500 * time.Millisecond
+
 // maxAllTrajectoriesBody caps the upstream list response we are willing to buffer.
 var maxAllTrajectoriesBody int64 = 128 * 1024 * 1024
 
-// WatcherSummary holds the pre-decoded lightweight fields needed by the background
-// session watcher so periodic scans never re-marshal and json.Unmarshal megabytes
-// of GetAllCascadeTrajectories JSON into dynamic maps.
-type WatcherSummary struct {
-	Status                          string
-	StepCount                       int
-	Title                           string
-	Summary                         string
-	Archived                        bool
-	LatestExecutorTerminationReason string
-	LastModifiedTime                string
-	CreatedTime                     string
-	ParentConversationID            string
-	RootConversationID              string
-	IsSubagent                      bool
-	IsSideQuestion                  bool
-	HasSideQuestions                bool
-	NotFullyIdle                    bool
-	BackgroundTaskCount             int
-	HasRunningTasks                 bool
-	RunningTaskCount                int
-	HasRunningSubagents             bool
-}
-
-func (m WatcherSummary) HasPendingAsyncWork() bool {
-	return m.NotFullyIdle ||
-		m.BackgroundTaskCount > 0 ||
-		m.HasRunningTasks ||
-		m.RunningTaskCount > 0 ||
-		m.HasRunningSubagents
-}
-
-func (m WatcherSummary) ModTime() time.Time {
-	raw := strings.TrimSpace(m.LastModifiedTime)
-	if raw == "" {
-		return time.Time{}
-	}
-	if t, err := time.Parse(time.RFC3339Nano, raw); err == nil {
-		return t
-	}
-	if t, err := time.Parse(time.RFC3339, raw); err == nil {
-		return t
-	}
-	return time.Time{}
-}
-
 // allTrajectoriesParsed holds pre-decoded lightweight indices over a GetAllCascadeTrajectories
-// response so stream change detection, subagent live lookups, watcher scans, and events list
-// hashing never repeatedly json.Unmarshal megabytes of raw list JSON on hot paths.
+// response so stream change detection, subagent live lookups, and events list hashing never
+// repeatedly json.Unmarshal megabytes of raw list JSON on hot paths.
 type allTrajectoriesParsed struct {
 	sortedIDs        []string
 	sigByID          map[string]uint64
 	liveByID         map[string]subagentLive
-	metaByID         map[string]WatcherSummary
 	childrenByParent map[string][]string
 }
 
@@ -100,22 +57,22 @@ func subagentLiveParentKey(id string, l subagentLive) string {
 // keyed by (id, rawHash) so computeGatewaySummary, FetchWatcherCascadeSnapshot, and
 // enrichRawTrajectoriesEntries perform O(|delta|) JSON decodes instead of re-parsing 500+ entries.
 type cachedRawSummary struct {
-	rawHash           uint64
-	data              map[string]interface{}
-	status            string
-	terminationReason string
-	stepCount         int
-	busy              bool
-	modTime           time.Time
-	hasTitle          bool
-	archived          bool
-	isSubagent        bool
-	isSideQuestion    bool
-	parentID          string
-	rootID            string
-	permissionPreset  string
-	sideChildIDs      []string
-	sideTitles        map[string]string
+	rawHash          uint64
+	data             map[string]interface{}
+	status           string
+	stepCount        int
+	busy             bool
+	modTime          time.Time
+	hasTitle         bool
+	hasAnnTitle      bool
+	archived         bool
+	isSubagent       bool
+	isSideQuestion   bool
+	parentID         string
+	rootID           string
+	permissionPreset string
+	sideChildIDs     []string
+	sideTitles       map[string]string
 }
 
 const maxRawSummaryParsedCacheEntries = 4096
@@ -149,9 +106,6 @@ func decodeSingleRawSummary(id string, raw json.RawMessage, rawHash uint64) *cac
 	if st, ok := m["status"].(string); ok {
 		cs.status = st
 	}
-	if reason, ok := m["latestExecutorTerminationReason"].(string); ok {
-		cs.terminationReason = reason
-	}
 	if waitingSteps, _ := m["waitingSteps"].([]interface{}); len(waitingSteps) > 0 || summaryHasPendingAsyncWork(m) {
 		cs.busy = true
 	}
@@ -161,6 +115,7 @@ func decodeSingleRawSummary(id string, raw json.RawMessage, rawHash uint64) *cac
 	if ann, ok := m["annotations"].(map[string]interface{}); ok && ann != nil {
 		if t, ok := ann["title"].(string); ok && strings.TrimSpace(t) != "" && t != "未命名会话" {
 			cs.hasTitle = true
+			cs.hasAnnTitle = true
 		}
 		if preset, ok := ann["permissionPreset"].(string); ok {
 			cs.permissionPreset = strings.TrimSpace(preset)
@@ -266,96 +221,42 @@ func shallowCopySummaryMap(src map[string]interface{}) map[string]interface{} {
 	return cp
 }
 
-func rawJSONNonNull(raw json.RawMessage) bool {
-	trimmed := bytes.TrimSpace(raw)
-	return len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null"))
-}
-
-func parseSingleSummaryEntry(entry json.RawMessage) (uint64, subagentLive, WatcherSummary, bool) {
+func parseSingleSummaryEntry(entry json.RawMessage) (uint64, subagentLive, bool) {
 	h := fnv.New64a()
 	_, _ = h.Write(entry)
 	sig := h.Sum64()
 
 	var s struct {
-		Status                          string            `json:"status"`
-		StepCount                       int               `json:"stepCount"`
-		WaitingSteps                    []json.RawMessage `json:"waitingSteps"`
-		Summary                         string            `json:"summary"`
-		LatestExecutorTerminationReason string            `json:"latestExecutorTerminationReason"`
-		LastModifiedTime                string            `json:"lastModifiedTime"`
-		CreatedTime                     string            `json:"createdTime"`
-		TrajectoryType                  string            `json:"trajectoryType"`
-		ParentConversationID            string            `json:"parentConversationId"`
-		RootConversationID              string            `json:"rootConversationId"`
-		NotFullyIdle                    bool              `json:"notFullyIdle"`
-		BackgroundTaskCount             int               `json:"backgroundTaskCount"`
-		HasRunningTasks                 bool              `json:"hasRunningTasks"`
-		RunningTaskCount                int               `json:"runningTaskCount"`
-		HasRunningSubagents             bool              `json:"hasRunningSubagents"`
-		Annotations                     struct {
-			Title                  string            `json:"title"`
-			Archived               bool              `json:"archived"`
-			SideQuestionCascadeIDs []json.RawMessage `json:"sideQuestionCascadeIds"`
-		} `json:"annotations"`
-		TrajectoryMetadata struct {
-			ParentConversationID string          `json:"parentConversationId"`
-			RootConversationID   string          `json:"rootConversationId"`
-			TrajectoryType       string          `json:"trajectoryType"`
-			IsBattleModeFork     bool            `json:"isBattleModeFork"`
-			SubagentSpec         json.RawMessage `json:"subagentSpec"`
-			AgentScript          json.RawMessage `json:"agentScript"`
-			NestingDepth         float64         `json:"nestingDepth"`
+		Status               string            `json:"status"`
+		StepCount            int               `json:"stepCount"`
+		WaitingSteps         []json.RawMessage `json:"waitingSteps"`
+		Summary              string            `json:"summary"`
+		ParentConversationID string            `json:"parentConversationId"`
+		RootConversationID   string            `json:"rootConversationId"`
+		TrajectoryMetadata   struct {
+			ParentConversationID string `json:"parentConversationId"`
+			RootConversationID   string `json:"rootConversationId"`
 		} `json:"trajectoryMetadata"`
 	}
 	if json.Unmarshal(entry, &s) == nil {
-		metaParent := strings.TrimSpace(s.TrajectoryMetadata.ParentConversationID)
-		parentID := metaParent
-		if parentID == "" {
-			parentID = strings.TrimSpace(s.ParentConversationID)
+		parent := strings.TrimSpace(s.TrajectoryMetadata.ParentConversationID)
+		if parent == "" {
+			parent = strings.TrimSpace(s.ParentConversationID)
 		}
-		rootID := strings.TrimSpace(s.TrajectoryMetadata.RootConversationID)
-		if rootID == "" {
-			rootID = strings.TrimSpace(s.RootConversationID)
+		root := strings.TrimSpace(s.TrajectoryMetadata.RootConversationID)
+		if root == "" {
+			root = strings.TrimSpace(s.RootConversationID)
 		}
-		isSubagent := metaParent != "" ||
-			s.TrajectoryMetadata.IsBattleModeFork ||
-			rawJSONNonNull(s.TrajectoryMetadata.SubagentSpec) ||
-			rawJSONNonNull(s.TrajectoryMetadata.AgentScript) ||
-			s.TrajectoryMetadata.NestingDepth > 0
-		isSideQ := s.TrajectoryType == "CORTEX_TRAJECTORY_TYPE_SIDE_QUESTION" ||
-			s.TrajectoryMetadata.TrajectoryType == "CORTEX_TRAJECTORY_TYPE_SIDE_QUESTION"
-
-		live := subagentLive{
+		return sig, subagentLive{
 			Status:       s.Status,
 			StepCount:    s.StepCount,
 			WaitingSteps: len(s.WaitingSteps),
 			Title:        s.Summary,
-			Parent:       parentID,
-			Root:         rootID,
-		}
-		meta := WatcherSummary{
-			Status:                          s.Status,
-			StepCount:                       s.StepCount,
-			Title:                           strings.TrimSpace(s.Annotations.Title),
-			Summary:                         strings.TrimSpace(s.Summary),
-			Archived:                        s.Annotations.Archived,
-			LatestExecutorTerminationReason: s.LatestExecutorTerminationReason,
-			LastModifiedTime:                s.LastModifiedTime,
-			CreatedTime:                     s.CreatedTime,
-			ParentConversationID:            parentID,
-			RootConversationID:              rootID,
-			IsSubagent:                      isSubagent,
-			IsSideQuestion:                  isSideQ,
-			HasSideQuestions:                len(s.Annotations.SideQuestionCascadeIDs) > 0,
-			NotFullyIdle:                    s.NotFullyIdle,
-			BackgroundTaskCount:             s.BackgroundTaskCount,
-			HasRunningTasks:                 s.HasRunningTasks,
-			RunningTaskCount:                s.RunningTaskCount,
-			HasRunningSubagents:             s.HasRunningSubagents,
-		}
-		return sig, live, meta, true
+			Parent:       parent,
+			Root:         root,
+		}, true
 	}
-	return sig, subagentLive{}, WatcherSummary{}, false
+	return sig, subagentLive{}, false
 }
 
 func parseAllTrajectoriesWithEntries(raw []byte) (map[string]json.RawMessage, *allTrajectoriesParsed) {
@@ -383,7 +284,6 @@ func parseAllTrajectoriesIndex(raw []byte) *allTrajectoriesParsed {
 func (idx *allTrajectoriesParsed) cloneWithDelta(
 	deltaSigs map[string]uint64,
 	deltaLive map[string]subagentLive,
-	deltaMeta map[string]WatcherSummary,
 	hasLive map[string]bool,
 	removed []string,
 ) *allTrajectoriesParsed {
@@ -392,7 +292,6 @@ func (idx *allTrajectoriesParsed) cloneWithDelta(
 			sortedIDs:        []string{},
 			sigByID:          make(map[string]uint64),
 			liveByID:         make(map[string]subagentLive),
-			metaByID:         make(map[string]WatcherSummary),
 			childrenByParent: make(map[string][]string),
 		}
 	}
@@ -404,10 +303,6 @@ func (idx *allTrajectoriesParsed) cloneWithDelta(
 	liveByID := make(map[string]subagentLive, len(idx.liveByID)+len(deltaLive))
 	for k, v := range idx.liveByID {
 		liveByID[k] = v
-	}
-	metaByID := make(map[string]WatcherSummary, len(idx.metaByID)+len(deltaMeta))
-	for k, v := range idx.metaByID {
-		metaByID[k] = v
 	}
 
 	var affectedParents map[string]struct{}
@@ -429,7 +324,6 @@ func (idx *allTrajectoriesParsed) cloneWithDelta(
 		if _, existed := sigByID[id]; existed {
 			delete(sigByID, id)
 			delete(liveByID, id)
-			delete(metaByID, id)
 			idsChanged = true
 		}
 	}
@@ -446,11 +340,9 @@ func (idx *allTrajectoriesParsed) cloneWithDelta(
 		if hasLive[id] {
 			nl := deltaLive[id]
 			liveByID[id] = nl
-			metaByID[id] = deltaMeta[id]
 			newParent = subagentLiveParentKey(id, nl)
 		} else {
 			delete(liveByID, id)
-			delete(metaByID, id)
 		}
 		if oldParent != newParent {
 			markParent(oldParent)
@@ -515,7 +407,6 @@ func (idx *allTrajectoriesParsed) cloneWithDelta(
 		sortedIDs:        sortedIDs,
 		sigByID:          sigByID,
 		liveByID:         liveByID,
-		metaByID:         metaByID,
 		childrenByParent: childrenByParent,
 	}
 }
@@ -614,22 +505,11 @@ type allTrajectoriesSnapshot struct {
 	body                  []byte // lazily encoded when nil and entries != nil
 	parsed                *allTrajectoriesParsed
 	flight                *allTrajectoriesFlight
-	gen                   uint64 // bumped on any cache mutation (invalidate or reactive update)
-	invalGen              uint64 // bumped only by explicit invalidateAllTrajectories
+	gen                   uint64 // bumped by invalidate so an in-flight result fetched before a mutation is not cached
 	lastFullReconcileAt   time.Time
 	lastFullReconcilePort int
 	forceFullReconcile    bool
-}
-
-func cloneRawEntriesMap(src map[string]json.RawMessage) map[string]json.RawMessage {
-	if src == nil {
-		return nil
-	}
-	cp := make(map[string]json.RawMessage, len(src))
-	for k, v := range src {
-		cp[k] = v
-	}
-	return cp
+	liveHealCooldownAt    map[string]time.Time
 }
 
 // fetchAllTrajectoriesRaw returns the raw `{}`-request GetAllCascadeTrajectories body,
@@ -639,11 +519,7 @@ func (p *Proxy) fetchAllTrajectoriesRaw(ctx context.Context, port int, token str
 }
 
 func (p *Proxy) fetchAllTrajectoriesIndex(ctx context.Context, port int, token string) (*allTrajectoriesParsed, error) {
-	return p.fetchAllTrajectoriesIndexWithMaxAge(ctx, port, token, allTrajectoriesTTL)
-}
-
-func (p *Proxy) fetchAllTrajectoriesIndexWithMaxAge(ctx context.Context, port int, token string, maxAge time.Duration) (*allTrajectoriesParsed, error) {
-	_, _, idx, err := p.fetchAllTrajectoriesMaxAgeInternal(ctx, port, token, maxAge, false, false)
+	_, idx, err := p.fetchAllTrajectoriesMaxAgeOpts(ctx, port, token, allTrajectoriesTTL, false)
 	return idx, err
 }
 
@@ -651,13 +527,12 @@ func (p *Proxy) fetchAllTrajectoriesIndexWithMaxAge(ctx context.Context, port in
 // maxAge <= 0 forces a refresh (joining one already in flight) and re-populates the shared snapshot,
 // so a periodic poller such as the Watcher keeps it warm for everyone else.
 func (p *Proxy) fetchAllTrajectoriesRawMaxAge(ctx context.Context, port int, token string, maxAge time.Duration) ([]byte, error) {
-	body, _, _, err := p.fetchAllTrajectoriesMaxAgeInternal(ctx, port, token, maxAge, true, false)
+	body, _, err := p.fetchAllTrajectoriesMaxAgeOpts(ctx, port, token, maxAge, true)
 	return body, err
 }
 
 func (p *Proxy) fetchAllTrajectoriesMaxAge(ctx context.Context, port int, token string, maxAge time.Duration) ([]byte, *allTrajectoriesParsed, error) {
-	body, _, idx, err := p.fetchAllTrajectoriesMaxAgeInternal(ctx, port, token, maxAge, true, false)
-	return body, idx, err
+	return p.fetchAllTrajectoriesMaxAgeOpts(ctx, port, token, maxAge, true)
 }
 
 // fetchAllTrajectoriesEntriesMaxAge returns a shallow copy of the raw per-cascade JSON map
@@ -686,6 +561,17 @@ func (p *Proxy) fetchAllTrajectoriesEntriesMaxAge(ctx context.Context, port int,
 	return entries, idx, nil
 }
 
+func cloneRawEntriesMap(src map[string]json.RawMessage) map[string]json.RawMessage {
+	if src == nil {
+		return nil
+	}
+	cp := make(map[string]json.RawMessage, len(src))
+	for k, v := range src {
+		cp[k] = v
+	}
+	return cp
+}
+
 func (p *Proxy) fetchAllTrajectoriesMaxAgeOpts(ctx context.Context, port int, token string, maxAge time.Duration, needBody bool) ([]byte, *allTrajectoriesParsed, error) {
 	body, _, idx, err := p.fetchAllTrajectoriesMaxAgeInternal(ctx, port, token, maxAge, needBody, false)
 	return body, idx, err
@@ -699,13 +585,6 @@ func (p *Proxy) fetchAllTrajectoriesMaxAgeInternal(ctx context.Context, port int
 
 	s.mu.Lock()
 	if (s.body != nil || s.entries != nil) && s.port == port && s.token == token && time.Since(s.fetchedAt) < maxAge {
-		if needEntries && s.entries == nil && s.body != nil {
-			s.entries, s.parsed = parseAllTrajectoriesWithEntries(s.body)
-		}
-		var entriesOut map[string]json.RawMessage
-		if needEntries && s.entries != nil {
-			entriesOut = cloneRawEntriesMap(s.entries)
-		}
 		if needBody && s.body == nil && s.entries != nil {
 			// Copy map header under lock and marshal outside s.mu so large 500+ session
 			// serialization never stalls concurrent readers or reactive summary updates.
@@ -724,26 +603,23 @@ func (p *Proxy) fetchAllTrajectoriesMaxAgeInternal(ctx context.Context, port int
 			}
 			s.mu.Unlock()
 			if !needEntries {
-				entriesOut = nil
+				entriesCopy = nil
 			}
-			return marshaled, entriesOut, idx, nil
+			return marshaled, entriesCopy, idx, nil
 		}
 		b, idx := s.body, s.parsed
+		var entriesCopy map[string]json.RawMessage
+		if needEntries {
+			entriesCopy = cloneRawEntriesMap(s.entries)
+		}
 		s.mu.Unlock()
-		return b, entriesOut, idx, nil
+		return b, entriesCopy, idx, nil
 	}
 	f := s.flight
 	if f == nil {
 		f = &allTrajectoriesFlight{done: make(chan struct{})}
 		s.flight = f
 		gen := s.gen
-		invalGen := s.invalGen
-		var prevEntries map[string]json.RawMessage
-		var prevParsed *allTrajectoriesParsed
-		if s.port == port && s.token == token && s.entries != nil && s.parsed != nil {
-			prevEntries = cloneRawEntriesMap(s.entries)
-			prevParsed = s.parsed
-		}
 		safeGo("allTrajectories.flight", func() {
 			completed := false
 			defer func() {
@@ -763,7 +639,7 @@ func (p *Proxy) fetchAllTrajectoriesMaxAgeInternal(ctx context.Context, port int
 			var parsed *allTrajectoriesParsed
 			if err == nil {
 				if entries != nil {
-					parsed = buildTrajectoriesIndexReusing(entries, prevEntries, prevParsed)
+					parsed = buildTrajectoriesIndexFromMap(entries)
 					// Leave body nil when entries are available; callers passing needBody=true lazily marshal outside s.mu.
 				} else {
 					entries, parsed = parseAllTrajectoriesWithEntries(body)
@@ -779,45 +655,11 @@ func (p *Proxy) fetchAllTrajectoriesMaxAgeInternal(ctx context.Context, port int
 					resultGen = s.gen
 					resultCached = true
 				} else if (s.body != nil || s.entries != nil) && s.port == port && s.token == token {
-					if s.entries == nil && s.body != nil {
-						s.entries, s.parsed = parseAllTrajectoriesWithEntries(s.body)
-					}
 					entries = s.entries
 					body = s.body
 					parsed = s.parsed
 					resultGen = s.gen
 					resultCached = true
-				} else if s.entries == nil && s.body == nil && s.invalGen == invalGen && entries != nil {
-					// No explicit invalidateAllTrajectories happened during flight; only reactive
-					// summary deltas bumped s.gen while the cache was empty. Merge the latest hub
-					// entries on top so we never regress behind those deltas, then populate s.entries
-					// to break the empty-cache livelock.
-					s.mu.Unlock()
-					if hubEntries, hasHub := p.summariesHub.SnapshotEntries(port); hasHub && len(hubEntries) > 0 {
-						for id, raw := range hubEntries {
-							if !isCascadeRecentlyMutated(id) {
-								entries[id] = raw
-							}
-						}
-						parsed = buildTrajectoriesIndexFromMap(entries)
-						body = nil
-					}
-					s.mu.Lock()
-					if s.entries == nil && s.body == nil && s.invalGen == invalGen {
-						s.port, s.token, s.entries, s.body, s.parsed, s.fetchedAt = port, token, entries, body, parsed, time.Now()
-						s.gen++
-						resultGen = s.gen
-						resultCached = true
-					} else if (s.body != nil || s.entries != nil) && s.port == port && s.token == token {
-						if s.entries == nil && s.body != nil {
-							s.entries, s.parsed = parseAllTrajectoriesWithEntries(s.body)
-						}
-						entries = s.entries
-						body = s.body
-						parsed = s.parsed
-						resultGen = s.gen
-						resultCached = true
-					}
 				}
 			}
 			f.entries, f.body, f.parsed, f.err = entries, body, parsed, err
@@ -884,10 +726,8 @@ func (p *Proxy) invalidateAllTrajectories() {
 	s.parsed = nil
 	s.forceFullReconcile = true
 	s.gen++
-	s.invalGen++
 	s.mu.Unlock()
 	p.invalidateEnrichedListCache()
-	p.invalidateSmartRouteCache()
 	p.events.requestCheck()
 }
 
@@ -898,20 +738,38 @@ type summaryFreshnessProbe struct {
 	Summary          string `json:"summary"`
 	Cloud            bool   `json:"cloud"`
 	Annotations      *struct {
-		Title            string `json:"title"`
-		LastUserViewTime string `json:"lastUserViewTime"`
-		MarkedAsUnread   *bool  `json:"markedAsUnread"`
-		Pinned           *bool  `json:"pinned"`
-		Archived         *bool  `json:"archived"`
-		Starred          *bool  `json:"starred"`
+		Title            string  `json:"title"`
+		LastUserViewTime string  `json:"lastUserViewTime"`
+		MarkedAsUnread   *bool   `json:"markedAsUnread"`
+		Pinned           *bool   `json:"pinned"`
+		Archived         *bool   `json:"archived"`
+		Starred          *bool   `json:"starred"`
+		ProjectID        *string `json:"projectId"`
+		PermissionPreset string  `json:"permissionPreset"`
 	} `json:"annotations"`
 }
 
-func (p summaryFreshnessProbe) hasTitle() bool {
-	if p.Annotations != nil && strings.TrimSpace(p.Annotations.Title) != "" {
-		return true
+func (p summaryFreshnessProbe) annTitle() string {
+	if p.Annotations == nil {
+		return ""
 	}
-	return strings.TrimSpace(p.Summary) != ""
+	t := strings.TrimSpace(p.Annotations.Title)
+	if t == "" || t == "未命名会话" {
+		return ""
+	}
+	return t
+}
+
+func (p summaryFreshnessProbe) summaryTitle() string {
+	s := strings.TrimSpace(p.Summary)
+	if s == "" || s == "未命名会话" {
+		return ""
+	}
+	return s
+}
+
+func (p summaryFreshnessProbe) hasTitle() bool {
+	return p.annTitle() != "" || p.summaryTitle() != ""
 }
 
 func (p summaryFreshnessProbe) viewTime() (time.Time, bool) {
@@ -927,6 +785,32 @@ func (p summaryFreshnessProbe) viewTime() (time.Time, bool) {
 
 func (p summaryFreshnessProbe) markedAsUnread() bool {
 	return p.Annotations != nil && p.Annotations.MarkedAsUnread != nil && *p.Annotations.MarkedAsUnread
+}
+
+func (p summaryFreshnessProbe) pinned() bool {
+	return p.Annotations != nil && p.Annotations.Pinned != nil && *p.Annotations.Pinned
+}
+
+func (p summaryFreshnessProbe) archived() bool {
+	return p.Annotations != nil && p.Annotations.Archived != nil && *p.Annotations.Archived
+}
+
+func (p summaryFreshnessProbe) starred() bool {
+	return p.Annotations != nil && p.Annotations.Starred != nil && *p.Annotations.Starred
+}
+
+func (p summaryFreshnessProbe) projectID() string {
+	if p.Annotations == nil || p.Annotations.ProjectID == nil {
+		return ""
+	}
+	return strings.TrimSpace(*p.Annotations.ProjectID)
+}
+
+func (p summaryFreshnessProbe) permissionPreset() string {
+	if p.Annotations == nil {
+		return ""
+	}
+	return strings.TrimSpace(p.Annotations.PermissionPreset)
 }
 
 // isRawSummaryFresher reports whether candidate (e.g. from GetAllCascadeTrajectories) represents
@@ -980,8 +864,9 @@ func isRawSummaryFresher(candidate, existing json.RawMessage) bool {
 		return false
 	}
 
-	// Same timestamp & stepCount: prefer an active running state, newly backfilled title,
-	// or strictly fresher read/unread annotations (e.g. Desktop viewed or marked unread while
+	// Same timestamp & stepCount: prefer an active running state, newly backfilled or renamed
+	// title, changed annotation metadata (project/pinned/archived/starred/permissionPreset), or
+	// strictly fresher read/unread annotations (e.g. Desktop renamed/viewed/marked unread while
 	// JetboxSubscribeToSummaries missed or delayed the annotation frame).
 	if cand.Status == "CASCADE_RUN_STATUS_RUNNING" && cur.Status != "CASCADE_RUN_STATUS_RUNNING" {
 		return true
@@ -991,12 +876,35 @@ func isRawSummaryFresher(candidate, existing json.RawMessage) bool {
 	}
 	candView, candHasView := cand.viewTime()
 	curView, curHasView := cur.viewTime()
+	curViewStrictlyNewer := curHasView && (!candHasView || curView.After(candView))
+
+	if candAnn := cand.annTitle(); candAnn != "" && candAnn != cur.annTitle() {
+		return true
+	}
+	if !curViewStrictlyNewer {
+		if cand.annTitle() == "" && cur.annTitle() == "" {
+			if candSum := cand.summaryTitle(); candSum != "" && candSum != cur.summaryTitle() {
+				return true
+			}
+		}
+		if cand.Annotations != nil {
+			if candPID := cand.projectID(); candPID != "" && candPID != cur.projectID() {
+				return true
+			}
+			if candPreset := cand.permissionPreset(); candPreset != "" && candPreset != cur.permissionPreset() {
+				return true
+			}
+			if cand.pinned() != cur.pinned() || cand.archived() != cur.archived() || cand.starred() != cur.starred() {
+				return true
+			}
+		}
+	}
 	if candHasView && (!curHasView || candView.After(curView)) {
 		return true
 	}
 	if cand.markedAsUnread() != cur.markedAsUnread() {
 		// Only adopt markedAsUnread difference when existing does not have a strictly newer view time.
-		if !(curHasView && (!candHasView || curView.After(candView))) {
+		if !curViewStrictlyNewer {
 			return true
 		}
 	}
@@ -1004,12 +912,15 @@ func isRawSummaryFresher(candidate, existing json.RawMessage) bool {
 }
 
 // preserveRicherStreamFields copies streaming-only fields (backgroundTaskCount, notFullyIdle)
-// from existing onto candidate when candidate replaces existing on an equal-step annotation refresh.
+// and any strictly newer annotations.lastUserViewTime from existing onto candidate when
+// candidate replaces existing on an equal-step annotation refresh.
 func preserveRicherStreamFields(candidate, existing json.RawMessage) json.RawMessage {
 	if len(candidate) == 0 || len(existing) == 0 {
 		return candidate
 	}
-	if !bytes.Contains(existing, []byte(`"backgroundTaskCount"`)) && !bytes.Contains(existing, []byte(`"notFullyIdle"`)) {
+	hasStreamFields := bytes.Contains(existing, []byte(`"backgroundTaskCount"`)) || bytes.Contains(existing, []byte(`"notFullyIdle"`))
+	hasExistingView := bytes.Contains(existing, []byte(`"lastUserViewTime"`))
+	if !hasStreamFields && !hasExistingView {
 		return candidate
 	}
 	var candMap, curMap map[string]interface{}
@@ -1031,6 +942,32 @@ func preserveRicherStreamFields(candidate, existing json.RawMessage) json.RawMes
 			if v, hasCur := curMap[k]; hasCur {
 				candMap[k] = v
 				changed = true
+			}
+		}
+	}
+	if curAnn, ok := curMap["annotations"].(map[string]interface{}); ok && curAnn != nil {
+		if curViewStr, _ := curAnn["lastUserViewTime"].(string); strings.TrimSpace(curViewStr) != "" {
+			if curView, err := parseTime(curViewStr); err == nil && !curView.IsZero() {
+				candAnn, _ := candMap["annotations"].(map[string]interface{})
+				var candView time.Time
+				if candAnn != nil {
+					if candViewStr, _ := candAnn["lastUserViewTime"].(string); strings.TrimSpace(candViewStr) != "" {
+						if parsed, perr := parseTime(candViewStr); perr == nil {
+							candView = parsed
+						}
+					}
+				}
+				if candView.IsZero() || curView.After(candView) {
+					if candAnn == nil {
+						candAnn = make(map[string]interface{})
+					}
+					candAnn["lastUserViewTime"] = curViewStr
+					if marked, hasMarked := curAnn["markedAsUnread"]; hasMarked {
+						candAnn["markedAsUnread"] = marked
+					}
+					candMap["annotations"] = candAnn
+					changed = true
+				}
 			}
 		}
 	}
@@ -1061,12 +998,16 @@ func (p *Proxy) fetchAllTrajectoriesComplete(ctx context.Context, port int, toke
 
 	hubEntries, hasHub := p.summariesHub.SnapshotEntries(port)
 	if hasHub && len(hubEntries) > 0 && p.summariesHub.IsLive() {
+		reconcileInterval := summariesHubReconcileInterval
+		if p.HasActiveLocalSideQuestions(time.Now()) && sideQuestionReconcileInterval > 0 && sideQuestionReconcileInterval < reconcileInterval {
+			reconcileInterval = sideQuestionReconcileInterval
+		}
 		s := &p.allTrajectories
 		s.mu.Lock()
 		needReconcile := s.forceFullReconcile ||
 			s.lastFullReconcilePort != port ||
 			s.lastFullReconcileAt.IsZero() ||
-			time.Since(s.lastFullReconcileAt) >= summariesHubReconcileInterval
+			time.Since(s.lastFullReconcileAt) >= reconcileInterval
 		s.mu.Unlock()
 		if !needReconcile && !hasAnyRecentlyMutatedCascade() {
 			return hubEntries, nil, nil
@@ -1103,9 +1044,6 @@ func (p *Proxy) fetchAllTrajectoriesComplete(ctx context.Context, port int, toke
 							continue
 						}
 						prev, exists := hubEntries[id]
-						if exists && !isCascadeRecentlyMutated(id) && bytes.Equal(bytes.TrimSpace(raw), bytes.TrimSpace(prev)) {
-							continue
-						}
 						if !exists || isCascadeRecentlyMutated(id) || isRawSummaryFresher(raw, prev) {
 							mergedRaw := preserveRicherStreamFields(raw, prev)
 							hubEntries[id] = mergedRaw
@@ -1179,7 +1117,7 @@ func (p *Proxy) fetchAllTrajectoriesComplete(ctx context.Context, port int, toke
 }
 
 func (p *Proxy) fetchAllTrajectoriesUpstream(ctx context.Context, port int, token string) ([]byte, error) {
-	url := fmt.Sprintf("https://127.0.0.1:%d/exa.language_server_pb.LanguageServerService/GetAllCascadeTrajectories", port)
+	url := p.upstreamURL(port, "/exa.language_server_pb.LanguageServerService/GetAllCascadeTrajectories")
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, strings.NewReader("{}"))
 	if err != nil {
 		return nil, err
@@ -1309,7 +1247,7 @@ func (p *Proxy) computeGatewaySummary(ctx context.Context, allowFetch bool) *Gat
 			}
 		}
 	}
-	if zombies := filterDeletedZombieSummariesForDir(summariesView, findExistingAntigravitySubPathInDirs(candidates, "conversations")); len(zombies) > 0 {
+	if zombies := p.filterDeletedZombieSummaries(summariesView); len(zombies) > 0 {
 		p.evictExternallyDeletedCascades(zombies, true)
 	}
 
@@ -1318,7 +1256,6 @@ func (p *Proxy) computeGatewaySummary(ctx context.Context, allowFetch bool) *Gat
 	parentMap := make(map[string]string, len(summariesView))
 	rootMap := make(map[string]string, len(summariesView))
 	rawStatuses := make(map[string]string, len(summariesView))
-	rawTerminationReasons := make(map[string]string, len(summariesView))
 	rawBusy := make(map[string]bool, len(summariesView))
 	rawModTimes := make(map[string]time.Time, len(summariesView))
 	subagentIDs := make(map[string]bool)
@@ -1330,9 +1267,6 @@ func (p *Proxy) computeGatewaySummary(ctx context.Context, allowFetch bool) *Gat
 		if cs != nil && !hierarchyOverridden[id] {
 			if cs.status != "" {
 				rawStatuses[id] = cs.status
-			}
-			if cs.terminationReason != "" {
-				rawTerminationReasons[id] = cs.terminationReason
 			}
 			if cs.busy {
 				rawBusy[id] = true
@@ -1353,9 +1287,6 @@ func (p *Proxy) computeGatewaySummary(ctx context.Context, allowFetch bool) *Gat
 		}
 		if st, ok := s["status"].(string); ok {
 			rawStatuses[id] = st
-		}
-		if reason, ok := s["latestExecutorTerminationReason"].(string); ok {
-			rawTerminationReasons[id] = reason
 		}
 		if waitingSteps, _ := s["waitingSteps"].([]interface{}); len(waitingSteps) > 0 || summaryHasPendingAsyncWork(s) {
 			rawBusy[id] = true
@@ -1410,20 +1341,20 @@ func (p *Proxy) computeGatewaySummary(ctx context.Context, allowFetch bool) *Gat
 	}
 
 	runningSubagentParents := make(map[string]bool)
-	subagentAncestors := make(map[string]bool)
 	waitingSubagentParents := make(map[string]bool)
 	for id, s := range summariesView {
 		if s == nil || IsCascadeDeletedOrEvicted(id) {
 			continue
 		}
 		if subagentIDs[id] || parentMap[id] != "" || isSubagentTrajectoryMap(s, id) {
-			if anc := resolveAncestor(id); anc != "" {
-				subagentAncestors[anc] = true
-				waitingSteps, _ := s["waitingSteps"].([]interface{})
-				if len(waitingSteps) > 0 {
+			waitingSteps, _ := s["waitingSteps"].([]interface{})
+			if len(waitingSteps) > 0 {
+				if anc := resolveAncestor(id); anc != "" {
 					waitingSubagentParents[anc] = true
 				}
-				if rawStatuses[id] == "CASCADE_RUN_STATUS_RUNNING" || rawBusy[id] {
+			}
+			if (rawStatuses[id] == "CASCADE_RUN_STATUS_RUNNING" || rawBusy[id]) && isSubagentBusyFresh(rawStatuses[id], rawModTimes[id], now) {
+				if anc := resolveAncestor(id); anc != "" {
 					runningSubagentParents[anc] = true
 				}
 			}
@@ -1500,7 +1431,7 @@ func (p *Proxy) computeGatewaySummary(ctx context.Context, allowFetch bool) *Gat
 
 		// Shallow-copy only active non-archived summary maps before annotating transient overlay fields.
 		s := shallowCopySummaryMap(rawS)
-		if !isCloudSummaryMap(s) && !p.IsCloudCascade(id) {
+		if !isCloudSummaryMap(s) && !p.IsCloudCascade(id) && !p.IsRemoteControlCascade(id) {
 			overlayDiskReadStateInDirs(candidates, id, s)
 		}
 
@@ -1524,7 +1455,7 @@ func (p *Proxy) computeGatewaySummary(ctx context.Context, allowFetch bool) *Gat
 			s["needsInput"] = false
 		}
 		isRunning := status == "CASCADE_RUN_STATUS_RUNNING" || runningSubagentParents[id]
-		if !isRunning && subagentAncestors[id] && HasActiveTeamworkExecution(id, rawStatuses, rawTerminationReasons) {
+		if !isRunning && HasActiveTeamworkExecution(id, rawStatuses, nil) {
 			isRunning = true
 		}
 		if waitingSubagentParents[id] {
@@ -1542,7 +1473,9 @@ func (p *Proxy) computeGatewaySummary(ctx context.Context, allowFetch bool) *Gat
 			s["swarmWorkingCount"] = working
 		}
 		modStr, _ := s["lastModifiedTime"].(string)
+		inspectedTasks := false
 		if entry, ok := defaultSummaryEnrichment.GetFresh(id, stepCount, modStr, status); ok {
+			inspectedTasks = true
 			proceedDismissed := entry.CanProceed && IsProceedDismissed(entry.CascadeID, entry.StepCount)
 			interactionDismissed := entry.HasPendingInteract && IsInteractionDismissed(entry.CascadeID, entry.StepCount)
 			errorDismissed := entry.HasError && IsErrorDismissed(entry.CascadeID, entry.StepCount)
@@ -1558,6 +1491,7 @@ func (p *Proxy) computeGatewaySummary(ctx context.Context, allowFetch bool) *Gat
 				s["errorDismissed"] = true
 			}
 		} else if sn, ok := cachedByID[id]; ok && isTrajectorySnapshotFreshForSummary(s, status, sn.fetchedAt, sn.data) {
+			inspectedTasks = true
 			details := p.ParseTrajectoryDetailsCached(sn.data)
 			if (details.PendingInteraction != nil && !details.InteractionDismissed) || (details.CanProceed && !details.ProceedDismissed) {
 				needsInput = true
@@ -1574,8 +1508,8 @@ func (p *Proxy) computeGatewaySummary(ctx context.Context, allowFetch bool) *Gat
 		if needsInput {
 			s["needsInput"] = true
 		}
-		if isRunning && status != "CASCADE_RUN_STATUS_RUNNING" {
-			s["hasRunningTasks"] = true
+		if (isRunning || inspectedTasks) && status != "CASCADE_RUN_STATUS_RUNNING" {
+			s["hasRunningTasks"] = isRunning
 		}
 
 		qCount := p.GetSummaryQueuedCount(id)
@@ -1611,7 +1545,7 @@ func (p *Proxy) sweepDeletedZombiesFromSnapshot(port int, token string) (*allTra
 	if p == nil || port == 0 {
 		return nil, false
 	}
-	convDir := p.resolveAntigravitySubPath("conversations")
+	convDir := findExistingAntigravitySubPathInDirs(p.antigravityHomeCandidates(), "conversations")
 	if convDir == "" {
 		return nil, false
 	}
@@ -1643,7 +1577,7 @@ func (p *Proxy) sweepDeletedZombiesFromSnapshot(port int, token string) (*allTra
 	for id, cs := range parsedEntries {
 		view[id] = cs.data
 	}
-	zombies := filterDeletedZombieSummariesForDir(view, convDir)
+	zombies := p.filterDeletedZombieSummaries(view)
 	if len(zombies) == 0 {
 		return nil, false
 	}

@@ -310,7 +310,7 @@ const maxE2EECompressBytes = 32 << 20 // 32 MiB: keep large conversation lists d
 func isRestrictedInnerHeader(name string) bool {
 	lower := strings.ToLower(strings.TrimSpace(name))
 	switch lower {
-	case "x-mgy-queue-aware", "x-mgy-draft-scope", "x-mgy-lang", "x-mgy-ai-assist-capabilities":
+	case "x-mgy-queue-aware", "x-mgy-draft-scope", "x-mgy-lang", "x-mgy-ai-assist-capabilities", "x-mgy-interaction-source":
 		return false
 	case "accept-encoding", "cf-connecting-ip", "cf-ipcountry", "cf-ray",
 		"x-forwarded-for", "x-forwarded-proto", "x-forwarded-host", "x-real-ip", "forwarded":
@@ -707,7 +707,7 @@ func isRelayStaticWebPath(method, p string) bool {
 	// Desktop Workbench HTML (with CSRF config) is fetched strictly inside `/api/v1/e2ee/rpc`.
 	if method == http.MethodGet || method == http.MethodHead {
 		switch p {
-		case "/", "/index.html", "/desktop", "/pwa", "/style.css", "/sw.js", "/favicon.ico",
+		case "/", "/index.html", "/share", "/share.html", "/desktop", "/pwa", "/style.css", "/sw.js", "/favicon.ico",
 			"/manifest.json", "/manifest-en.json", "/manifest-ja.json", "/manifest-zh-hant.json", "/manifest-tr.json", "/manifest-vi.json", "/manifest-ko.json", "/manifest-pt-br.json", "/manifest-ru.json", "/manifest-es.json", "/manifest-de.json", "/manifest-fr.json", "/manifest-id.json", "/manifest-th.json", "/manifest-it.json", "/manifest-pl.json", "/manifest-ar.json", "/manifest-uk.json", "/manifest-he.json", "/manifest-ms.json", "/mermaid.min.js",
 			"/main.js", "/jetbox.css", "/compiled_tailwind.css", "/prism_bundle.js",
 			"/diff_worker.js", "/audio_processor.js", "/icon.png",
@@ -717,7 +717,7 @@ func isRelayStaticWebPath(method, p string) bool {
 		if IsSafeDesktopSPARoutePath(p) {
 			return true
 		}
-		if strings.HasPrefix(p, "/js/") || strings.HasPrefix(p, "/i18n/") || strings.HasPrefix(p, "/icons/") || strings.HasPrefix(p, "/symbols-icons/") {
+		if strings.HasPrefix(p, "/js/") || strings.HasPrefix(p, "/mgy-i18n/") || strings.HasPrefix(p, "/i18n/") || strings.HasPrefix(p, "/icons/") || strings.HasPrefix(p, "/symbols-icons/") {
 			return true
 		}
 	}
@@ -1130,10 +1130,14 @@ func (h *Handler) HandleEncryptedPair(w http.ResponseWriter, r *http.Request) {
 		status = http.StatusOK
 	}
 
-	wrappedResp, _ := json.Marshal(map[string]any{
+	wrappedResp, err := json.Marshal(map[string]any{
 		"status": status,
 		"body":   json.RawMessage(respPlain),
 	})
+	if err != nil {
+		writeE2EEError(w, http.StatusInternalServerError, "pair_encode_failed")
+		return
+	}
 	respEnc, err := Encrypt(pairKey, wrappedResp, PairFrameAAD(clientPub, "s2c"))
 	if err != nil {
 		writeE2EEError(w, http.StatusInternalServerError, "pair_encrypt_failed")

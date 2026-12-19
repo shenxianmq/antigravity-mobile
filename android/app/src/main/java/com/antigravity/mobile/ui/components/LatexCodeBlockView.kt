@@ -71,12 +71,14 @@ internal fun LatexCodeBlockView(
 
     val clipboardManager = LocalClipboardManager.current
     val context = LocalContext.current
-    val density = LocalDensity.current.density
+    val densityObj = LocalDensity.current
+    val density = densityObj.density
     val haptic = rememberHaptic()
     val isExport = LocalShareExport.current
     val bodyScale = if (isExport) 1.0f else LocalMarkdownBodyScale.current
     val codeScale = if (isExport) 1.0f else LocalMarkdownCodeScale.current
-    val fontSizeSp = 16.5f * bodyScale
+    val effectiveFontScale = if (isExport) 1.0f else densityObj.fontScale.coerceIn(0.75f, 1.8f)
+    val fontSizeSp = 15.5f * bodyScale * effectiveFontScale
 
     var viewMode by remember(code, isPureFormula) {
         mutableStateOf(if (isPureFormula) LatexBlockMode.RENDERED else LatexBlockMode.CODE)
@@ -221,7 +223,7 @@ internal fun LatexCodeBlockView(
                         ) {
                             Icon(
                                 imageVector = if (copied) Icons.Default.Check else Icons.Default.ContentCopy,
-                                contentDescription = "Copy",
+                                contentDescription = "复制".loc,
                                 tint = if (copied) colors.accentIndigo else colors.textSecondary,
                                 modifier = Modifier.size(12.dp)
                             )

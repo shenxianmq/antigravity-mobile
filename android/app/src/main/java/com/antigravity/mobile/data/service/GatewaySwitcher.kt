@@ -77,6 +77,7 @@ object GatewaySwitcher {
         // 3. Tear down active transport / WebSocket / endpoint probing state.
         store.runtimeWsClient()?.disconnect(intentional = true)
         store.runtimeConnectionManager()?.resetForGatewaySwitch()
+        GatewayVersionGuard.resetForGatewaySwitch()
 
         // 4. Commit active profile & swap E2EE / Cache / Prefs namespaces atomically.
         store.setActiveProfileId(target.id)
@@ -103,6 +104,7 @@ object GatewaySwitcher {
 
         // 5. Notify UI/ViewModels to tear down active chat state, reload target cache, and reconnect streams.
         _switchEvents.tryEmit(GatewaySwitchEvent(profileId = target.id, preserveNavigation = preserveNavigation))
+        com.antigravity.mobile.widget.WidgetUpdater.onGatewayOrPairingChanged(prefs.appContext, fetchImmediately = false)
 
         // 6. Keep FCM tokens & multi-gateway subtitles synchronized across all paired gateways.
         // Coalesce/debounce rapid swipes onto a single IO job instead of spawning concurrent scopes.

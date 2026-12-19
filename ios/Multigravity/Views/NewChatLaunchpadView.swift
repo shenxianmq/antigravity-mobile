@@ -1223,16 +1223,24 @@ struct LaunchpadSVGIconView: View {
     var size: CGFloat = 15
 
     var body: some View {
-        LaunchpadSVGShape(iconKey: iconKey)
-            .stroke(
-                tint,
-                style: StrokeStyle(
-                    lineWidth: max(1.45, size * (1.9 / 24.0)),
-                    lineCap: .round,
-                    lineJoin: .round
-                )
+        if iconKey.hasPrefix("wf:slash:") {
+            WorkflowVectorIconView(
+                iconKey: String(iconKey.dropFirst(3)),
+                size: size,
+                color: tint
             )
-            .frame(width: size, height: size)
+        } else {
+            LaunchpadSVGShape(iconKey: iconKey)
+                .stroke(
+                    tint,
+                    style: StrokeStyle(
+                        lineWidth: max(1.45, size * (1.9 / 24.0)),
+                        lineCap: .round,
+                        lineJoin: .round
+                    )
+                )
+                .frame(width: size, height: size)
+        }
     }
 }
 
@@ -1499,13 +1507,14 @@ public struct NewChatLaunchpadView: View {
             guard let tpl = workflowStore.templates.first(where: { $0.id == item.ref }) else {
                 return nil
             }
+            let locSub = tpl.localizedSubtitle
             return LaunchCard(
                 id: "pin_wf_\(tpl.id)",
                 svgKey: "wf:\(WorkflowTemplateStyle.normalizedIconKey(tpl.icon))",
                 tint: LaunchpadCatalog.workflowTint(tpl.color),
-                title: tpl.title,
-                subtitle: tpl.subtitle.isEmpty ? t20("自定义快捷模板", "自訂快捷範本", "Custom quick template", "カスタムショートカット", "Özel hızlı şablon", "Mẫu nhanh tùy chỉnh", "사용자 지정 빠른 템플릿", "Modelo rápido personalizado", "Свой быстрый шаблон", "Plantilla rápida propia", "Eigene Schnellvorlage", "Modèle rapide perso", "Templat cepat kustom", "เทมเพลตด่วนกำหนดเอง", "Modello rapido personalizzato", "Własny szybki szablon", "قالب سريع مخصص", "Власний швидкий шаблон", "תבנית מהירה מותאמת", "Templat pantas tersuai") : tpl.subtitle,
-                action: .applyWorkflow(tpl.templatePrompt),
+                title: tpl.localizedTitle,
+                subtitle: locSub.isEmpty ? t20("自定义快捷模板", "自訂快捷範本", "Custom quick template", "カスタムショートカット", "Özel hızlı şablon", "Mẫu nhanh tùy chỉnh", "사용자 지정 빠른 템플릿", "Modelo rápido personalizado", "Свой быстрый шаблон", "Plantilla rápida propia", "Eigene Schnellvorlage", "Modèle rapide perso", "Templat cepat kustom", "เทมเพลตด่วนกำหนดเอง", "Modello rapido personalizzato", "Własny szybki szablon", "قالب سريع مخصص", "Власний швидкий шаблон", "תבנית מהירה מותאמת", "Templat pantas tersuai") : locSub,
+                action: .applyWorkflow(tpl.localizedTemplatePrompt),
                 shortcutItem: item
             )
         case "slash", "skill":

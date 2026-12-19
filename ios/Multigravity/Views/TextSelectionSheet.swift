@@ -1,364 +1,310 @@
 import SwiftUI
 import UIKit
 
-// MARK: - Q1-A In-Place Smart Chunk/Word Selection + 1-Tap Native Free Select
+// MARK: - Text Selection Card Sheet (Big Bang Tokenized + Native Free Selection)
 
-struct InlineSelectionChunk: Identifiable, Equatable {
-    let id: Int
-    let text: String
-    let isCode: Bool
-}
+public struct TextSelectionSheet: View {
+    public enum SelectionMode: String, CaseIterable, Identifiable {
+        case tokens
+        case free
 
-enum InlineSelectionGranularity: Int, CaseIterable {
-    case sentence
-    case word
-    case free
-
-    var title: String {
-        switch self {
-        case .sentence: return String(localized: "按句段")
-        case .word: return String(localized: "按词块")
-        case .free: return String(localized: "自由拖选")
-        }
-    }
-}
-
-enum InlineSelectionTokenizer {
-    private static let atomicPattern = #"(https?://[^\s"'<>()]+|/(?:[A-Za-z0-9._~-]+/)+[A-Za-z0-9._~-]+|`[^`\n]+`)"#
-    private static let atomicRegex = try? NSRegularExpression(pattern: atomicPattern)
-    private static let commandPrefixes = ["$ ", "docker ", "git ", "npm ", "pnpm ", "go ", "make ", "curl ", "python ", "python3 ", "export ", "cd ", "kubectl ", "xcodebuild "]
-
-    static func tokenize(_ rawText: String, granularity: InlineSelectionGranularity) -> [InlineSelectionChunk] {
-        let normalized = rawText.replacingOccurrences(of: "\r\n", with: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !normalized.isEmpty else { return [] }
-        var result: [InlineSelectionChunk] = []
-        var nextId = 0
-
-        func appendChunk(_ piece: String, isCode: Bool) {
-            let trimmed = piece.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty else { return }
-            result.append(InlineSelectionChunk(id: nextId, text: trimmed, isCode: isCode))
-            nextId += 1
-        }
-
-        func splitProse(_ prose: String) {
-            let trimmed = prose.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty else { return }
-            if granularity == .word {
-                let separators = CharacterSet(charactersIn: "，。！？；：、,.!?;: \t")
-                var buffer = ""
-                for scalar in trimmed.unicodeScalars {
-                    buffer.unicodeScalars.append(scalar)
-                    if separators.contains(scalar) {
-                        appendChunk(buffer, isCode: false)
-                        buffer = ""
-                    }
-                }
-                if !buffer.isEmpty { appendChunk(buffer, isCode: false) }
-            } else {
-                let endPunct = CharacterSet(charactersIn: "。！？.!?")
-                var buffer = ""
-                for scalar in trimmed.unicodeScalars {
-                    buffer.unicodeScalars.append(scalar)
-                    if endPunct.contains(scalar) {
-                        appendChunk(buffer, isCode: false)
-                        buffer = ""
-                    }
-                }
-                if !buffer.isEmpty { appendChunk(buffer, isCode: false) }
-            }
-        }
-
-        for rawLine in normalized.components(separatedBy: "\n") {
-            let line = rawLine.trimmingCharacters(in: .whitespaces)
-            guard !line.isEmpty else { continue }
-            if commandPrefixes.contains(where: { line.hasPrefix($0) }) {
-                appendChunk(line, isCode: true)
-                continue
-            }
-            guard let regex = atomicRegex else {
-                splitProse(line)
-                continue
-            }
-            let nsLine = line as NSString
-            let matches = regex.matches(in: line, range: NSRange(location: 0, length: nsLine.length))
-            if matches.isEmpty {
-                splitProse(line)
-                continue
-            }
-            var cursor = 0
-            for m in matches {
-                if m.range.location > cursor {
-                    let before = nsLine.substring(with: NSRange(location: cursor, length: m.range.location - cursor))
-                    splitProse(before)
-                }
-                var tok = nsLine.substring(with: m.range)
-                if tok.hasPrefix("`") && tok.hasSuffix("`") && tok.count >= 2 {
-                    tok = String(tok.dropFirst().dropLast())
-                }
-                appendChunk(tok, isCode: true)
-                cursor = m.range.location + m.range.length
-            }
-            if cursor < nsLine.length {
-                let tail = nsLine.substring(from: cursor)
-                splitProse(tail)
-            }
-        }
-        return result
-    }
-}
-
-/// Pure SwiftUI wrapping flow layout for tappable selection chips (iOS 16+ / 18+ compatible).
-struct InlineSelectionFlowLayout: Layout {
-    var spacing: CGFloat = 6
-
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let maxWidth = proposal.width ?? 320
-        var x: CGFloat = 0
-        var y: CGFloat = 0
-        var rowHeight: CGFloat = 0
-        for view in subviews {
-            let size = view.sizeThatFits(ProposedViewSize(width: maxWidth, height: nil))
-            if x > 0 && x + size.width > maxWidth {
-                x = 0
-                y += rowHeight + spacing
-                rowHeight = 0
-            }
-            rowHeight = max(rowHeight, size.height)
-            x += size.width + spacing
-        }
-        return CGSize(width: maxWidth, height: y + rowHeight)
+        public var id: String { rawValue }
     }
 
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        var x = bounds.minX
-        var y = bounds.minY
-        var rowHeight: CGFloat = 0
-        for view in subviews {
-            let size = view.sizeThatFits(ProposedViewSize(width: bounds.width, height: nil))
-            if x > bounds.minX && x + size.width > bounds.maxX {
-                x = bounds.minX
-                y += rowHeight + spacing
-                rowHeight = 0
-            }
-            view.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(width: min(size.width, bounds.width), height: size.height))
-            rowHeight = max(rowHeight, size.height)
-            x += size.width + spacing
-        }
-    }
-}
+    @Environment(\.dismiss) var dismiss
+    public let title: String
+    public let content: String
+    public let markdownContent: String?
+    public let onQuote: ((String) -> Void)?
+    public let onSideQuestion: ((String) -> Void)?
 
-/// In-place smart chunk/word selection mode replacing full-screen modal TextSelectionSheet.
-/// Mounts native UITextView ONLY when user explicitly switches to "自由拖选", keeping normal
-/// chat browsing 100% free of iOS 26 full-screen swipe-back conflicts.
-struct InlineMessageSelectionView: View {
-    let content: String
-    let isUserBubble: Bool
-    let onDone: () -> Void
-
-    @State private var granularity: InlineSelectionGranularity = .sentence
-    @State private var selectedIds: Set<Int> = []
+    @State private var mode: SelectionMode = .tokens
+    @State private var tokenSelectionRange: ClosedRange<Int>? = nil
     @State private var freeSelectedText: String = ""
+    @State private var bigBangDocument: BigBangDocument
 
-    private var chunks: [InlineSelectionChunk] {
-        granularity == .free ? [] : InlineSelectionTokenizer.tokenize(content, granularity: granularity)
+    public init(
+        title: String = String(localized: "选择文本"),
+        content: String,
+        markdownContent: String? = nil,
+        onQuote: ((String) -> Void)? = nil,
+        onSideQuestion: ((String) -> Void)? = nil
+    ) {
+        self.title = title
+        self.content = content
+        self.markdownContent = markdownContent
+        self.onQuote = onQuote
+        self.onSideQuestion = onSideQuestion
+        self._bigBangDocument = State(initialValue: BigBangTokenizer.build(plainText: content, markdownContent: markdownContent))
     }
 
-    private var selectedOrderedChunks: [InlineSelectionChunk] {
-        chunks.filter { selectedIds.contains($0.id) }
+    private var activeSelectedText: String {
+        switch mode {
+        case .tokens:
+            guard let range = tokenSelectionRange else { return "" }
+            return bigBangDocument.extractText(for: range).trimmingCharacters(in: .whitespacesAndNewlines)
+        case .free:
+            return freeSelectedText.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
     }
 
-    private var selectedCharCount: Int {
-        selectedOrderedChunks.reduce(0) { $0 + $1.text.count }
+    private var hasSelection: Bool {
+        !activeSelectedText.isEmpty
     }
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            // Mode segmented control
-            HStack(spacing: 8) {
-                HStack(spacing: 2) {
-                    ForEach(InlineSelectionGranularity.allCases, id: \.self) { mode in
-                        Button {
+    private var supportsQuoteOrBtw: Bool {
+        onQuote != nil || onSideQuestion != nil
+    }
+
+    public var body: some View {
+        NavigationStack {
+            VStack(spacing: 0) {
+                // Mode & Hint Strip
+                HStack(spacing: 8) {
+                    HStack(spacing: 5) {
+                        Image(systemName: mode == .tokens ? "hand.draw" : "hand.tap")
+                            .font(.system(size: 11.5, weight: .medium))
+                        Text(
+                            mode == .tokens
+                                ? String(localized: "轻点首尾词块或按住滑动选区")
+                                : String(localized: "长按拖动手柄可精细选择局部文本")
+                        )
+                        .font(.system(size: 11.5))
+                        .lineLimit(1)
+                    }
+                    .foregroundColor(.secondary)
+
+                    Spacer(minLength: 4)
+
+                    Picker("", selection: $mode) {
+                        Text(String(localized: "分词")).tag(SelectionMode.tokens)
+                        Text(String(localized: "自由")).tag(SelectionMode.free)
+                    }
+                    .pickerStyle(.segmented)
+                    .frame(width: 112)
+                    .controlSize(.small)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 7)
+                .background(BigBangPalette.hintStripBackground)
+
+                Divider()
+
+                let effectiveFontSize = 15.5 * AppSettings.shared.fontSizeScale.bodyScale
+
+                if mode == .tokens {
+                    BigBangCollectionViewRepresentable(
+                        document: bigBangDocument,
+                        fontSize: effectiveFontSize,
+                        selectedRange: $tokenSelectionRange
+                    )
+                    .background(BigBangPalette.canvasBackground)
+                } else {
+                    SelectableTextViewRepresentable(
+                        text: content,
+                        fontSize: effectiveFontSize,
+                        onSelectionChange: { sel in
+                            freeSelectedText = sel
+                        },
+                        onQuote: onQuote.map { cb in
+                            { snippet in
+                                cb(snippet)
+                                dismiss()
+                            }
+                        },
+                        onSideQuestion: onSideQuestion.map { cb in
+                            { snippet in
+                                cb(snippet)
+                                dismiss()
+                            }
+                        }
+                    )
+                    .background(Color(uiColor: .systemBackground))
+                }
+
+                Divider()
+
+                bottomActionBar
+            }
+            .navigationTitle(title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    if mode == .tokens && tokenSelectionRange != nil {
+                        Button(String(localized: "取消选择")) {
                             UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                            granularity = mode
-                            selectedIds.removeAll()
+                            tokenSelectionRange = nil
+                        }
+                        .font(.system(size: 15, weight: .medium))
+                        .foregroundStyle(BigBangPalette.accentIndigo)
+                    } else {
+                        Button(String(localized: "关闭")) {
+                            dismiss()
+                        }
+                        .font(.system(size: 15))
+                    }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        copyAllText()
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "doc.on.doc")
+                                .font(.system(size: 13))
+                            Text("全部复制")
+                                .font(.system(size: 15, weight: .medium))
+                        }
+                    }
+                }
+            }
+            .onChange(of: mode) { _, _ in
+                tokenSelectionRange = nil
+                freeSelectedText = ""
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var bottomActionBar: some View {
+        let selected = activeSelectedText
+        let count = selected.count
+        VStack(spacing: 8) {
+            if !selected.isEmpty {
+                HStack(spacing: 8) {
+                    Text(String(localized: "已选 \(count) 字", locale: AppUILanguage.westernDigitLocale))
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundColor(BigBangPalette.accentIndigo)
+                    Text(
+                        selected
+                            .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+                            .trimmingCharacters(in: .whitespacesAndNewlines)
+                    )
+                    .font(.system(size: 12))
+                    .foregroundColor(.secondary)
+                    .lineLimit(1)
+                    Spacer(minLength: 4)
+                    if mode == .free {
+                        Button {
+                            freeSelectedText = ""
                         } label: {
-                            Text(mode.title)
-                                .font(.system(size: 11.5, weight: granularity == mode ? .semibold : .medium))
-                                .foregroundStyle(granularity == mode ? Color.primary : Color.secondary)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 5)
-                                .background(
-                                    granularity == mode
-                                        ? AnyShapeStyle(Color(uiColor: .systemBackground))
-                                        : AnyShapeStyle(Color.clear),
-                                    in: RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                )
+                            Text(String(localized: "清除"))
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundColor(.secondary)
                         }
                         .buttonStyle(.plain)
                     }
                 }
-                .padding(2)
-                .background(Color(uiColor: .tertiarySystemFill), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+            }
 
-                Spacer(minLength: 4)
-
+            HStack(spacing: 8) {
                 Button {
-                    onDone()
+                    copySelection(selected)
                 } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 17))
-                        .foregroundStyle(.secondary)
+                    HStack(spacing: 5) {
+                        Image(systemName: "doc.on.doc")
+                            .font(.system(size: 13, weight: .medium))
+                        Text(String(localized: "复制"))
+                            .font(.system(size: 14, weight: .semibold))
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 10)
+                    .background(Color(uiColor: .secondarySystemBackground))
+                    .foregroundColor(hasSelection ? .primary : .secondary.opacity(0.55))
+                    .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(String(localized: "完成"))
-            }
+                .disabled(!hasSelection)
 
-            if granularity == .free {
-                SelectableTextViewRepresentable(
-                    text: content,
-                    fontSize: 15 * AppSettings.shared.fontSizeScale.bodyScale,
-                    onSelectionChanged: { sel in
-                        freeSelectedText = sel
-                    }
-                )
-                .frame(minHeight: 110, maxHeight: 280)
-                .background(Color(uiColor: .systemBackground), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .stroke(Color.accentColor.opacity(0.55), lineWidth: 1)
-                )
-            } else {
-                InlineSelectionFlowLayout(spacing: 6) {
-                    ForEach(chunks) { chunk in
-                        let isSelected = selectedIds.contains(chunk.id)
-                        Button {
-                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                            if isSelected {
-                                selectedIds.remove(chunk.id)
-                            } else {
-                                selectedIds.insert(chunk.id)
-                            }
-                        } label: {
-                            Text(chunk.text)
-                                .font(chunk.isCode ? .system(size: 12, design: .monospaced) : .system(size: 13.5))
-                                .foregroundStyle(chunk.isCode ? Color.accentColor : Color.primary)
-                                .multilineTextAlignment(.leading)
-                                .fixedSize(horizontal: false, vertical: true)
-                                .padding(.horizontal, 9)
-                                .padding(.vertical, 6)
-                                .background(
-                                    isSelected
-                                        ? Color.accentColor.opacity(0.20)
-                                        : Color(uiColor: .tertiarySystemBackground),
-                                    in: RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                )
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                        .stroke(
-                                            isSelected ? Color.accentColor : Color.primary.opacity(0.10),
-                                            lineWidth: isSelected ? 1.2 : 0.6
-                                        )
-                                )
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-            }
-
-            Divider()
-
-            HStack(spacing: 8) {
-                Group {
-                    if granularity == .free {
-                        Text(String(localized: "长按拖动选择文字"))
-                    } else if selectedOrderedChunks.isEmpty {
-                        Text(String(localized: "轻点词块或路径多选"))
-                    } else {
-                        Text("\(selectedOrderedChunks.count) 项 · \(selectedCharCount) 字")
-                            .monospacedDigit()
-                    }
-                }
-                .font(.system(size: 11.5, weight: .medium))
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-
-                Spacer(minLength: 4)
-
-                if granularity != .free {
+                if let onQuote {
                     Button {
-                        if selectedIds.count == chunks.count {
-                            selectedIds.removeAll()
-                        } else {
-                            selectedIds = Set(chunks.map(\.id))
-                        }
+                        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                        let snippet = selected
+                        onQuote(snippet)
+                        dismiss()
                     } label: {
-                        Text(selectedIds.count == chunks.count ? String(localized: "清空") : String(localized: "全选"))
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(.primary)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                            .background(Color(uiColor: .tertiarySystemFill), in: Capsule())
+                        HStack(spacing: 5) {
+                            Image(systemName: "quote.opening")
+                                .font(.system(size: 12.5, weight: .semibold))
+                            Text(String(localized: "引用"))
+                                .font(.system(size: 14, weight: .semibold))
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 10)
+                        .background(hasSelection ? BigBangPalette.accentIndigo : BigBangPalette.disabledQuoteBg)
+                        .foregroundColor(hasSelection ? .white : BigBangPalette.disabledQuoteFg)
+                        .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
                     }
                     .buttonStyle(.plain)
+                    .disabled(!hasSelection)
                 }
 
-                Button {
-                    copySelection()
-                } label: {
-                    Text(String(localized: "复制选中"))
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 6)
-                        .background(Color.accentColor, in: Capsule())
+                if let onSideQuestion {
+                    Button {
+                        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                        let snippet = selected
+                        onSideQuestion(snippet)
+                        dismiss()
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "questionmark.bubble")
+                                .font(.system(size: 13, weight: .semibold))
+                            Text(String(localized: "旁路提问"))
+                                .font(.system(size: 14, weight: .semibold))
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 10)
+                        .background(hasSelection ? BigBangPalette.activeSideQuestionBg : Color(uiColor: .secondarySystemBackground).opacity(0.6))
+                        .foregroundColor(hasSelection ? BigBangPalette.accentIndigo : .secondary.opacity(0.55))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                .stroke(hasSelection ? BigBangPalette.accentIndigo.opacity(0.32) : Color.clear, lineWidth: 0.8)
+                        )
+                        .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!hasSelection)
                 }
-                .buttonStyle(.plain)
             }
         }
-        .padding(12)
-        .background(Color(uiColor: .secondarySystemBackground), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .stroke(Color.accentColor.opacity(0.65), lineWidth: 1.4)
-        )
+        .padding(.horizontal, 14)
+        .padding(.top, 9)
+        .padding(.bottom, 12)
+        .background(Color(uiColor: .systemBackground))
     }
 
-    private func copySelection() {
-        let text: String
-        if granularity == .free {
-            let trimmed = freeSelectedText.trimmingCharacters(in: .whitespacesAndNewlines)
-            text = trimmed.isEmpty ? content : trimmed
-        } else {
-            let joined = selectedOrderedChunks.map(\.text).joined(separator: "\n")
-            guard !joined.isEmpty else {
-                UINotificationFeedbackGenerator().notificationOccurred(.warning)
-                return
-            }
-            text = joined
-        }
-        let formatted = text.hasSuffix("\n") ? text : "\(text)\n"
+    private func copySelection(_ text: String) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let formatted = trimmed.hasSuffix("\n") ? trimmed : "\(trimmed)\n"
         UIPasteboard.general.string = formatted
         UINotificationFeedbackGenerator().notificationOccurred(.success)
         CopiedHUD.show(String(localized: "已复制选中文本"))
-        onDone()
+        dismiss()
+    }
+
+    private func copyAllText() {
+        let formatted = content.hasSuffix("\n") ? content : "\(content)\n"
+        UIPasteboard.general.string = formatted
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
+        CopiedHUD.show(String(localized: "已复制全部文字"))
     }
 }
 
-// MARK: - Selectable UITextView Representable (Mounted ONLY while in Free-Select Mode)
+// MARK: - Selectable UITextView Representable (Free Mode with Native iOS 16+ Edit Menu)
 
 struct SelectableTextViewRepresentable: UIViewRepresentable {
     let text: String
-    var fontSize: CGFloat = 15.0
-    var onSelectionChanged: ((String) -> Void)? = nil
+    var fontSize: CGFloat = 15.5
+    var onSelectionChange: ((String) -> Void)? = nil
+    var onQuote: ((String) -> Void)? = nil
+    var onSideQuestion: ((String) -> Void)? = nil
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(onSelectionChanged: onSelectionChanged)
+        Coordinator(parent: self)
     }
 
     func makeUIView(context: Context) -> CustomSelectableTextView {
         let textView = CustomSelectableTextView()
-        textView.delegate = context.coordinator
         textView.isEditable = false
         textView.isSelectable = true
         textView.isScrollEnabled = true
@@ -366,14 +312,15 @@ struct SelectableTextViewRepresentable: UIViewRepresentable {
         textView.backgroundColor = .clear
         textView.font = .systemFont(ofSize: fontSize)
         textView.textColor = .label
-        textView.tintColor = .systemBlue
-        textView.textContainerInset = UIEdgeInsets(top: 10, left: 10, bottom: 12, right: 10)
+        textView.tintColor = .systemIndigo
+        textView.textContainerInset = UIEdgeInsets(top: 14, left: 16, bottom: 24, right: 16)
         textView.text = text
+        textView.delegate = context.coordinator
         return textView
     }
 
     func updateUIView(_ uiView: CustomSelectableTextView, context: Context) {
-        context.coordinator.onSelectionChanged = onSelectionChanged
+        context.coordinator.parent = self
         if uiView.text != text {
             uiView.text = text
         }
@@ -382,21 +329,62 @@ struct SelectableTextViewRepresentable: UIViewRepresentable {
         }
     }
 
+    @MainActor
     final class Coordinator: NSObject, UITextViewDelegate {
-        var onSelectionChanged: ((String) -> Void)?
-        init(onSelectionChanged: ((String) -> Void)?) {
-            self.onSelectionChanged = onSelectionChanged
+        var parent: SelectableTextViewRepresentable
+
+        init(parent: SelectableTextViewRepresentable) {
+            self.parent = parent
         }
+
         func textViewDidChangeSelection(_ textView: UITextView) {
-            if let range = textView.selectedTextRange,
-               let selected = textView.text(in: range) {
-                onSelectionChanged?(selected)
-            } else {
-                onSelectionChanged?("")
+            guard let range = textView.selectedTextRange,
+                  let selected = textView.text(in: range) else {
+                parent.onSelectionChange?("")
+                return
             }
+            parent.onSelectionChange?(selected)
+        }
+
+        func textView(
+            _ textView: UITextView,
+            editMenuForTextIn range: NSRange,
+            suggestedActions: [UIMenuElement]
+        ) -> UIMenu? {
+            guard range.length > 0,
+                  let textRange = textView.selectedTextRange,
+                  let selected = textView.text(in: textRange)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !selected.isEmpty else {
+                return UIMenu(children: suggestedActions)
+            }
+            var customActions: [UIMenuElement] = []
+            if let onQuote = parent.onQuote {
+                customActions.append(UIAction(
+                    title: String(localized: "引用"),
+                    image: UIImage(systemName: "quote.opening")
+                ) { _ in
+                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                    onQuote(selected)
+                })
+            }
+            if let onSideQuestion = parent.onSideQuestion {
+                customActions.append(UIAction(
+                    title: String(localized: "旁路提问"),
+                    image: UIImage(systemName: "questionmark.bubble")
+                ) { _ in
+                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                    onSideQuestion(selected)
+                })
+            }
+            guard !customActions.isEmpty else {
+                return UIMenu(children: suggestedActions)
+            }
+            return UIMenu(children: customActions + suggestedActions)
         }
     }
 }
+
+// MARK: - Custom UITextView Intercepting Selection Copy with Linebreak
 
 final class CustomSelectableTextView: UITextView {
     override func copy(_ sender: Any?) {
@@ -406,44 +394,10 @@ final class CustomSelectableTextView: UITextView {
             super.copy(sender)
             return
         }
+
         let formatted = selectedText.hasSuffix("\n") ? selectedText : "\(selectedText)\n"
         UIPasteboard.general.string = formatted
         UINotificationFeedbackGenerator().notificationOccurred(.success)
         CopiedHUD.show(String(localized: "已复制选中文本"))
-    }
-}
-
-/// Sheet wrapper presenting the smart chunk/word/free-drag selector (`InlineMessageSelectionView`).
-public struct TextSelectionSheet: View {
-    let title: String
-    let content: String
-    @Environment(\.dismiss) private var dismiss
-
-    public init(title: String, content: String) {
-        self.title = title
-        self.content = content
-    }
-
-    public var body: some View {
-        NavigationStack {
-            ScrollView {
-                InlineMessageSelectionView(
-                    content: content,
-                    isUserBubble: false,
-                    onDone: { dismiss() }
-                )
-                .padding(.horizontal, 16)
-                .padding(.vertical, 12)
-            }
-            .navigationTitle(title.isEmpty ? String(localized: "选择文本") : title)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button(String(localized: "完成")) {
-                        dismiss()
-                    }
-                }
-            }
-        }
     }
 }

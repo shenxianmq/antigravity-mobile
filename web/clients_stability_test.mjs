@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readBundledAsset } from "./test_asset_loader.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
@@ -9,15 +10,15 @@ import { fileURLToPath } from "node:url";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "..");
 
-const e2eeSource = fs.readFileSync(path.join(__dirname, "js/e2ee.js"), "utf8");
+const e2eeSource = readBundledAsset(path.join(__dirname, "js/e2ee.js"));
 const swSource = fs.readFileSync(path.join(__dirname, "sw.js"), "utf8");
 const coreSource = fs.readFileSync(path.join(__dirname, "js/core.js"), "utf8");
-const navSource = fs.readFileSync(path.join(__dirname, "js/nav.js"), "utf8");
-const chatSource = fs.readFileSync(path.join(__dirname, "js/chat.js"), "utf8");
-const actionsSource = fs.readFileSync(path.join(__dirname, "js/actions.js"), "utf8");
+const navSource = readBundledAsset(path.join(__dirname, "js/nav.js"));
+const chatSource = readBundledAsset(path.join(__dirname, "js/chat.js"));
+const actionsSource = readBundledAsset(path.join(__dirname, "js/actions.js"));
 const modelsSource = fs.readFileSync(path.join(__dirname, "js/models.js"), "utf8");
 const v233Source = fs.readFileSync(path.join(__dirname, "js/v233.js"), "utf8");
-const initSource = fs.readFileSync(path.join(__dirname, "js/init.js"), "utf8");
+const initSource = readBundledAsset(path.join(__dirname, "js/init.js"));
 const desktopOrderSource = fs.readFileSync(
   path.join(repoRoot, "internal/proxy/desktop_conversation_order.js"),
   "utf8"
@@ -1197,6 +1198,34 @@ test("Web PWA prioritizes session activeModel over global desktopActiveModel and
     false,
     "web/js/chat.js must prioritize activeModel over desktopActiveModel"
   );
+
+  // 8. When the active account downgrades from Pro to Free (live catalog drops Neon),
+  // applyModelCatalog AND syncActiveModel must automatically downgrade the open old conversation
+  // off the unavailable Pro model instead of leaving it stuck on a failing model.
+  sandbox.applyModelCatalog({
+    live: true,
+    models: [
+      { id: "gemini-4-hydrogen-high", name: "Gemini 4 Hydrogen (High)", provider: "gemini", enum: "MODEL_PLACEHOLDER_M525" },
+      { id: "gemini-3.8-flash-high", name: "Gemini 3.8 Flash (High)", provider: "gemini", enum: "MODEL_PLACEHOLDER_M318" },
+    ],
+    defaults: { gemini: "gemini-4-hydrogen-high" },
+  }, { fromCache: false, adoptRemote: true });
+  assert.equal(
+    vm.runInContext("activeModel", sandbox),
+    "gemini-4-hydrogen-high",
+    "applyModelCatalog must downgrade unavailable Pro activeModel on an open old conversation"
+  );
+  assert.equal(
+    vm.runInContext("hasUserManuallySelectedModel", sandbox),
+    false,
+    "downgrading an unavailable manual selection should clear stale manual lock"
+  );
+  sandbox.syncActiveModel("gemini-4-neon-high");
+  assert.equal(
+    vm.runInContext("activeModel", sandbox),
+    "gemini-4-hydrogen-high",
+    "syncActiveModel must not re-apply an unavailable Pro model from an old trajectory"
+  );
 });
 
 test("e2ee.js forwards mgy_lang cookie (never auth cookies) and browser Accept-Language inside encrypted RPC and bypasses /gateway/desktop-bundle.js", async () => {
@@ -1976,7 +2005,7 @@ test("sw.js skips Accept: text/event-stream on /gateway/sidecar-ui/ so SSE never
 });
 
 test("#11.6 actions.js clearWebCache preserves agy_e2ee_*/mgy_e2ee_* credentials and dirty offline drafts without calling localStorage.clear()", () => {
-  const actionsSource = fs.readFileSync(path.join(__dirname, "js", "actions.js"), "utf8");
+  const actionsSource = readBundledAsset(path.join(__dirname, "js", "actions.js"));
   assert.equal(actionsSource.includes("localStorage.clear()"), false, "clearWebCache must never call localStorage.clear()");
 
   const startIdx = actionsSource.indexOf("const CACHE_CLEAR_PRESERVE_EXACT_KEYS");
@@ -2190,8 +2219,9 @@ test("#11.2 & #11.14 sw.js preserves mgy-media-cache-v1 on activate, copies unch
   assert.ok(cacheStore.has("mgy-media-cache-v1"), "activate must NEVER delete user mgy-media-cache-v1");
 });
 
-test("#11.14 e2ee.js bypasses /i18n/ static packs, uses zero-copy subarray(1), and drops post-close WS frames", async () => {
-  const e2eeSource = fs.readFileSync(path.join(__dirname, "js", "e2ee.js"), "utf8");
+test("#11.14 e2ee.js bypasses /mgy-i18n/ and /i18n/ static packs, uses zero-copy subarray(1), and drops post-close WS frames", async () => {
+  const e2eeSource = readBundledAsset(path.join(__dirname, "js", "e2ee.js"));
+  assert.match(e2eeSource, /pathname\.startsWith\("\/mgy-i18n\/"\)/);
   assert.match(e2eeSource, /pathname\.startsWith\("\/i18n\/"\)/);
   assert.match(e2eeSource, /const rawPayload = plain\.subarray\(1\);/);
 
@@ -2268,11 +2298,14 @@ test("#11.14 e2ee.js bypasses /i18n/ static packs, uses zero-copy subarray(1), a
   vm.createContext(sandbox);
   vm.runInContext(e2eeSource, sandbox, { filename: "web/js/e2ee.js#phase1" });
 
-  // 1. /i18n/en.json must bypass /api/v1/e2ee/rpc completely
-  const i18nResp = await sandbox.window.fetch("/i18n/en.json?v=8");
-  assert.equal(i18nResp.status, 200);
-  assert.equal(nativeFetchCalls.length, 1);
-  assert.equal(nativeFetchCalls[0], "/i18n/en.json?v=8", "/i18n/ fetch must hit direct nativeFetch, never /api/v1/e2ee/rpc");
+  // 1. Both /mgy-i18n/en.json (PWA) and /i18n/en.json (upstream Desktop) must bypass /api/v1/e2ee/rpc completely
+  const pwaI18nResp = await sandbox.window.fetch("/mgy-i18n/en.json?v=22");
+  assert.equal(pwaI18nResp.status, 200);
+  const desktopI18nResp = await sandbox.window.fetch("/i18n/en.json?v=8");
+  assert.equal(desktopI18nResp.status, 200);
+  assert.equal(nativeFetchCalls.length, 2);
+  assert.equal(nativeFetchCalls[0], "/mgy-i18n/en.json?v=22", "/mgy-i18n/ fetch must hit direct nativeFetch, never /api/v1/e2ee/rpc");
+  assert.equal(nativeFetchCalls[1], "/i18n/en.json?v=8", "/i18n/ fetch must hit direct nativeFetch, never /api/v1/e2ee/rpc");
 
   // 2. E2EEWebSocket must drop queued/incoming encrypted frames after close()
   const ws = new sandbox.window.WebSocket("wss://r-deadbeef.tw2.multigravity.app/gateway/stream");
@@ -2347,7 +2380,7 @@ test("#11.10 & #11.2 core.js and phase3.js revoke blob: URLs across exit paths a
   assert.deepEqual(revoked, ["blob:https://app/vid-1", "blob:https://app/vid-2"], "clearPendingMedia must revoke remaining video blob URLs");
 
   // 2. phase3.js narrationBlobUrl revocation on stop/error/ended
-  const phase3Src = fs.readFileSync(path.join(__dirname, "js", "phase3.js"), "utf8");
+  const phase3Src = readBundledAsset(path.join(__dirname, "js", "phase3.js"));
   assert.match(phase3Src, /narrationBlobUrl:\s*""/);
   const stopMatch = phase3Src.match(/stopNarration\s*\(\)\s*\{[\s\S]*?\n    \},/);
   assert.ok(stopMatch, "expected stopNarration() in web/js/phase3.js");
@@ -2368,7 +2401,7 @@ test("#11.10 & #11.2 core.js and phase3.js revoke blob: URLs across exit paths a
   assert.match(phase3Src, /audio\.onerror\s*=\s*\(\)\s*=>\s*\{\s*this\.stopNarration\(\);/);
 
   // 3. init.js defers SW registration to window.load and calls initApp() in parallel with I18n.ready()
-  const initSrc = fs.readFileSync(path.join(__dirname, "js", "init.js"), "utf8");
+  const initSrc = readBundledAsset(path.join(__dirname, "js", "init.js"));
   assert.match(initSrc, /window\.addEventListener\("load",\s*registerSw,\s*\{\s*once:\s*true\s*\}\)/);
   const bootMatch = initSrc.match(/function bootApp\(\)\s*\{[\s\S]*?\n\}/);
   assert.ok(bootMatch, "expected bootApp() in web/js/init.js");
@@ -2377,7 +2410,7 @@ test("#11.10 & #11.2 core.js and phase3.js revoke blob: URLs across exit paths a
 });
 
 test("#11.1 Phase 2 delta=2: applyStreamDelta reconstructs message & step plannerResponse UTF-16 appends (BMP + emoji) and flags mismatch for delta=1 fallback", () => {
-  const chatSrc = fs.readFileSync(path.join(__dirname, "js", "chat.js"), "utf8");
+  const chatSrc = readBundledAsset(path.join(__dirname, "js", "chat.js"));
   const start = chatSrc.indexOf("const delta2FallbackCascades = new Set();");
   const end = chatSrc.indexOf("let streamWsSeq = 0;", start);
   assert.ok(start > 0 && end > start, "expected delta=2 helpers and applyStreamDelta in chat.js");
@@ -2632,7 +2665,7 @@ test("#11.2, #11.7, #11.9 & #11.11 Phase 2: lazy script loader, sw.js parity, MA
   assert.equal(b404, null, "404 /gateway/bootstrap must return null so callers gracefully fall back");
 
   // 4. nav.js loadConversations singleflight + reqSeq guard + incremental offset prefetch + saveData skip
-  const navSrc = fs.readFileSync(path.join(__dirname, "js", "nav.js"), "utf8");
+  const navSrc = readBundledAsset(path.join(__dirname, "js", "nav.js"));
   assert.match(navSrc, /function buildIncrementalStepsPrefetchUrl\(cid, existing\)/);
   assert.match(navSrc, /url \+= `&offset=\$\{encodeURIComponent\(String\(nextOffset\)\)\}`;/);
   assert.match(navSrc, /if \(isSaveDataEnabled\(\)\) return;/);
@@ -2678,11 +2711,11 @@ test("#11.2, #11.7, #11.9 & #11.11 Phase 2: lazy script loader, sw.js parity, MA
 });
 
 test("Web PWA Issue #127 regressions: action probe, search-clear patch guard, archived route, revert slash guard, retryable lazy stubs, and settings summary sync", () => {
-  const actionsSrc = fs.readFileSync(path.join(__dirname, "js", "actions.js"), "utf8");
+  const actionsSrc = readBundledAsset(path.join(__dirname, "js", "actions.js"));
   const gitSrc = fs.readFileSync(path.join(__dirname, "js", "git.js"), "utf8");
   const changesSrc = fs.readFileSync(path.join(__dirname, "js", "changes.js"), "utf8");
-  const navSrc = fs.readFileSync(path.join(__dirname, "js", "nav.js"), "utf8");
-  const initSrc = fs.readFileSync(path.join(__dirname, "js", "init.js"), "utf8");
+  const navSrc = readBundledAsset(path.join(__dirname, "js", "nav.js"));
+  const initSrc = readBundledAsset(path.join(__dirname, "js", "init.js"));
   const revertSrc = fs.readFileSync(path.join(__dirname, "js", "shared", "revert_sheet.js"), "utf8");
   const indexHtml = fs.readFileSync(path.join(__dirname, "index.html"), "utf8");
 
@@ -2726,7 +2759,7 @@ test("Web PWA Issue #127 regressions: action probe, search-clear patch guard, ar
 });
 
 test("Issue #128: browser subagent screenshot uses /api/v1/files/raw instead of dead /gateway/artifact-raw", () => {
-  const phase3Src = fs.readFileSync(path.join(__dirname, "js", "phase3.js"), "utf8");
+  const phase3Src = readBundledAsset(path.join(__dirname, "js", "phase3.js"));
   const swSrc = fs.readFileSync(path.join(__dirname, "sw.js"), "utf8");
   assert.equal(phase3Src.includes("/gateway/artifact-raw"), false, "phase3.js must not reference non-existent /gateway/artifact-raw");
   assert.equal(swSrc.includes("/gateway/artifact-raw"), false, "sw.js must not list non-existent /gateway/artifact-raw");
@@ -2736,9 +2769,9 @@ test("Issue #128: browser subagent screenshot uses /api/v1/files/raw instead of 
 
 test("Quota status bar sits above sticky workbench/filter chrome and supports long-press/contextmenu quick toggles", () => {
   const indexHtml = fs.readFileSync(path.join(__dirname, "index.html"), "utf8");
-  const cockpitSrc = fs.readFileSync(path.join(__dirname, "js", "cockpit.js"), "utf8");
-  const initSrc = fs.readFileSync(path.join(__dirname, "js", "init.js"), "utf8");
-  const navSrc = fs.readFileSync(path.join(__dirname, "js", "nav.js"), "utf8");
+  const cockpitSrc = readBundledAsset(path.join(__dirname, "js", "cockpit.js"));
+  const initSrc = readBundledAsset(path.join(__dirname, "js", "init.js"));
+  const navSrc = readBundledAsset(path.join(__dirname, "js", "nav.js"));
 
   const quotaIdx = indexHtml.indexOf('id="quota-status-bar"');
   const stickyIdx = indexHtml.indexOf('id="conversations-sticky-header"');
@@ -2765,9 +2798,9 @@ test("Quota status bar sits above sticky workbench/filter chrome and supports lo
 });
 
 test("Translation storm prevention: Web negative backoff/in-flight coalescing, Swarm 12-item chunks, and Desktop zero-token local templates", () => {
-  const initSrc = fs.readFileSync(path.join(__dirname, "js", "init.js"), "utf8");
+  const initSrc = readBundledAsset(path.join(__dirname, "js", "init.js"));
   const swarmSrc = fs.readFileSync(path.join(__dirname, "js", "swarm.js"), "utf8");
-  const desktopAiSrc = fs.readFileSync(path.join(repoRoot, "internal/proxy/desktop_ai_assist.js"), "utf8");
+  const desktopAiSrc = readBundledAsset(path.join(repoRoot, "internal/proxy/desktop_ai_assist.js"));
 
   // 1. Web init.js: 5-min negative backoff, in-flight promise coalescing, 2800ms tail debounce
   assert.match(initSrc, /const STEP_DETAIL_CACHE_MAX = 1200;/);
@@ -2806,9 +2839,9 @@ test("Translation storm prevention: Web negative backoff/in-flight coalescing, S
 
 test("Desktop-synced message delivery strategy: hides merge-queue toggle when immediate and bypasses local queue with NEXT_INVOCATION", () => {
   const indexHtml = fs.readFileSync(path.join(__dirname, "index.html"), "utf8");
-  const initSrc = fs.readFileSync(path.join(__dirname, "js", "init.js"), "utf8");
-  const chatSrc = fs.readFileSync(path.join(__dirname, "js", "chat.js"), "utf8");
-  const actionsSrc = fs.readFileSync(path.join(__dirname, "js", "actions.js"), "utf8");
+  const initSrc = readBundledAsset(path.join(__dirname, "js", "init.js"));
+  const chatSrc = readBundledAsset(path.join(__dirname, "js", "chat.js"));
+  const actionsSrc = readBundledAsset(path.join(__dirname, "js", "actions.js"));
 
   // 1. Settings subpage exposes primary Desktop-synced toggle above conditional merge-queue row
   const strategyIdx = indexHtml.indexOf('id="settings-delivery-strategy-row"');
@@ -2834,8 +2867,8 @@ test("Desktop-synced message delivery strategy: hides merge-queue toggle when im
 
 test("Cloud conversations availability refresh: TTL retry, disconnected no-lockout, openNewSheet force refresh, and account switch refresh", async () => {
   const coreSrc = fs.readFileSync(path.join(__dirname, "js", "core.js"), "utf8");
-  const actionsSrc = fs.readFileSync(path.join(__dirname, "js", "actions.js"), "utf8");
-  const cockpitSrc = fs.readFileSync(path.join(__dirname, "js", "cockpit.js"), "utf8");
+  const actionsSrc = readBundledAsset(path.join(__dirname, "js", "actions.js"));
+  const cockpitSrc = readBundledAsset(path.join(__dirname, "js", "cockpit.js"));
 
   // 1. Static guards: openNewSheet refreshes compat in parallel & re-renders on flip; account switch refreshes compat
   assert.match(actionsSrc, /refreshGatewayCompat\(true\)/);
@@ -2904,4 +2937,524 @@ test("Cloud conversations availability refresh: TTL retry, disconnected no-locko
   await sandbox.refreshGatewayCompat(false);
   assert.equal(statusCalls, 4);
   assert.equal(sandbox.isCloudConversationsAvailable(), false);
+});
+
+test("VOC-20261213-06: /btw lightweight model candidates & model override without mutating activeModel", async () => {
+  const fetchCalls = [];
+  const sandbox = {
+    console,
+    Date,
+    Math,
+    Map,
+    Set,
+    Array,
+    Object,
+    String,
+    Number,
+    Boolean,
+    JSON,
+    Promise,
+    Error,
+    RegExp,
+    URL,
+    encodeURIComponent,
+    setTimeout: () => 1,
+    clearTimeout: () => {},
+    localStorage: createMemStorage(),
+    activeCascadeId: "parent-heavy-1",
+    activeModel: "gemini-pro-orchestrator-neon",
+    t: (s) => s,
+    showToast: () => {},
+    loadConversations: () => {},
+    navigateTo: () => {},
+    document: {
+      readyState: "complete",
+      documentElement: { setAttribute() {}, removeAttribute() {}, classList: { add() {}, remove() {}, toggle() {} } },
+      body: { appendChild() {}, classList: { add() {}, remove() {}, toggle() {} } },
+      addEventListener: () => {},
+      getElementById: () => null,
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      createElement: () => ({ style: {}, classList: { add() {}, remove() {} }, setAttribute() {}, querySelector: () => null, querySelectorAll: () => [] }),
+    },
+    matchMedia: () => ({ matches: false, addEventListener() {} }),
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    location: { origin: "http://127.0.0.1:58900", host: "127.0.0.1:58900", protocol: "http:" },
+    fetch: async (url, init) => {
+      fetchCalls.push({ url, body: init?.body ? JSON.parse(init.body) : null });
+      return { ok: true, status: 200, json: async () => ({ ok: true, cascadeId: "side-light-1" }) };
+    },
+  };
+  sandbox.window = sandbox;
+  vm.createContext(sandbox);
+  vm.runInContext(modelsSource, sandbox, { filename: "web/js/models.js" });
+  vm.runInContext(v233Source, sandbox, { filename: "web/js/v233.js" });
+
+  // Seed live catalog with Orchestrator + flagship + lightweight tiers
+  vm.runInContext(`
+    modelCatalog.models = [
+      { id: "gemini-pro-orchestrator-neon", name: "Orchestrator (Neon)", provider: "orchestrator" },
+      { id: "gemini-4-hydrogen-high", name: "Gemini 4 Hydrogen (High)", provider: "gemini" },
+      { id: "gemini-4-neon-high", name: "Gemini 4 Neon (High)", provider: "gemini" },
+      { id: "gemini-4-neon-low", name: "Gemini 4 Neon (Low)", provider: "gemini" },
+      { id: "gemini-4-carbon-medium", name: "Gemini 4 Carbon (Medium)", provider: "gemini" },
+      { id: "gemini-4-carbon-low", name: "Gemini 4 Carbon (Low)", provider: "gemini" },
+      { id: "claude-opus-5-5-high", name: "Claude Opus 5.5 (High)", provider: "claude" },
+      { id: "claude-sonnet-5-5-low", name: "Claude Sonnet 5.5 (Low)", provider: "claude" }
+    ];
+  `, sandbox);
+
+  const quick = Array.from(sandbox.btwQuickLightModelOptions("gemini-pro-orchestrator-neon", 3), (m) => m.id);
+  assert.deepEqual(quick, ["gemini-4-carbon-low", "gemini-4-neon-low", "claude-sonnet-5-5-low"]);
+
+  const ok = await sandbox.window.V233.startBtwAndOpen({
+    parentCascadeId: "parent-heavy-1",
+    question: "快速确认个问题",
+    model: "gemini-4-carbon-low",
+  });
+  assert.equal(ok, true);
+  assert.equal(fetchCalls.length, 1);
+  assert.equal(fetchCalls[0].url, "/gateway/btw/start");
+  assert.equal(fetchCalls[0].body.model, "gemini-4-carbon-low");
+  assert.equal(sandbox.activeModel, "gemini-pro-orchestrator-neon", "main conversation activeModel must remain untouched");
+});
+
+test("phase3.js bindSidecarLinks narrows Swarm match to exact sidecarId and injects trusted mgy_cascade/mgy_theme", () => {
+  const phase3Src = readBundledAsset(path.join(__dirname, "js", "phase3.js"));
+  const clickListeners = [];
+  const swarmCalls = [];
+  const openedSheets = [];
+  let themeAttr = "dark";
+
+  const ctx = {
+    window: {
+      addEventListener: () => {},
+      matchMedia: () => ({ matches: false }),
+    },
+    document: {
+      readyState: "loading",
+      documentElement: {
+        getAttribute: (name) => (name === "data-theme" ? themeAttr : null),
+      },
+      addEventListener: (ev, fn) => {
+        if (ev === "click") clickListeners.push(fn);
+      },
+      getElementById: () => null,
+      querySelectorAll: () => [],
+    },
+    location: { origin: "https://app.example.com", host: "app.example.com", protocol: "https:" },
+    navigator: { language: "en-US" },
+    Intl,
+    URL,
+    URLSearchParams,
+    encodeURIComponent,
+    decodeURIComponent,
+    escapeHtml: (s) => String(s ?? ""),
+    activeCascadeId: "550e8400-e29b-41d4-a716-446655440000",
+    activeDraftSession: null,
+    SwarmManager: {
+      toggleSwarmModal: (open) => swarmCalls.push(open),
+    },
+    console,
+    Map,
+    Set,
+    Array,
+    Object,
+    String,
+    Number,
+    Boolean,
+  };
+  ctx.window.window = ctx.window;
+  vm.runInNewContext(phase3Src, ctx, { filename: "web/js/phase3.js#sidecar-links" });
+  const p3 = ctx.window.Phase3;
+  p3.openSidecarSheet = (sid, url) => openedSheets.push({ sid, url });
+  p3.bindSidecarLinks();
+  assert.equal(clickListeners.length, 1);
+
+  const clickLink = (href) => {
+    let prevented = false;
+    const fakeAnchor = { getAttribute: (k) => (k === "href" ? href : null) };
+    clickListeners[0]({
+      preventDefault: () => { prevented = true; },
+      target: {
+        closest: (sel) => (sel === 'a[href^="sidecar://"]' ? fakeAnchor : null),
+      },
+    });
+    assert.equal(prevented, true, `expected preventDefault for ${href}`);
+  };
+
+  // 1. Exact swarm / swarm_board sidecarId triggers native Swarm modal
+  for (const swarmHref of [
+    "sidecar://swarm/swarm_board/",
+    "sidecar://swarm",
+    "sidecar://swarm_board/",
+    "sidecar://SWARM_BOARD?tab=1",
+  ]) {
+    const before = swarmCalls.length;
+    clickLink(swarmHref);
+    assert.equal(swarmCalls.length, before + 1, `expected SwarmManager.toggleSwarmModal(true) for ${swarmHref}`);
+    assert.equal(swarmCalls[swarmCalls.length - 1], true);
+  }
+  assert.equal(openedSheets.length, 0);
+
+  // 2. Third-party plugins containing "swarm_board" in path or query must NOT trigger SwarmManager
+  const nonSwarmCases = [
+    { href: "sidecar://other-plugin/xswarm_board/", sid: "other-plugin", path: "/gateway/sidecar-ui/other-plugin/xswarm_board/" },
+    { href: "sidecar://my-plugin/swarm_board/", sid: "my-plugin", path: "/gateway/sidecar-ui/my-plugin/swarm_board/" },
+    { href: "sidecar://demo/panel?from=swarm_board&mgy_cascade=evil&mgy_theme=light&ticket=fake&TICKET=fake2", sid: "demo", path: "/gateway/sidecar-ui/demo/panel" },
+    { href: "sidecar://demo?from=swarm_board", sid: "demo", path: "/gateway/sidecar-ui/demo/" },
+  ];
+  const swarmBefore = swarmCalls.length;
+  for (const tc of nonSwarmCases) {
+    clickLink(tc.href);
+    assert.equal(swarmCalls.length, swarmBefore, `must not intercept ${tc.href} into Swarm modal`);
+    const opened = openedSheets[openedSheets.length - 1];
+    assert.equal(opened.sid, tc.sid);
+    const parsed = new URL(opened.url, "https://app.example.com");
+    assert.equal(parsed.pathname, tc.path);
+    assert.equal(parsed.searchParams.get("mgy_cascade"), "550e8400-e29b-41d4-a716-446655440000");
+    assert.equal(parsed.searchParams.get("mgy_theme"), "dark");
+    assert.equal(parsed.searchParams.get("ticket"), null, "spoofed ticket must be stripped before opening sidecar sheet");
+    assert.equal(parsed.searchParams.get("TICKET"), null, "uppercase spoofed TICKET must be stripped");
+    if (tc.href.includes("from=swarm_board")) {
+      assert.equal(parsed.searchParams.get("from"), "swarm_board");
+    }
+  }
+
+  // 3. Light theme & draft conversation (including local_draft_* prefix) omit mgy_cascade and set mgy_theme=light
+  themeAttr = "light";
+  ctx.activeCascadeId = "";
+  ctx.activeDraftSession = { isPure: true };
+  clickLink("sidecar://demo/panel?mgy_cascade=spoofed&ticket=spoofed&tab=3");
+  const draftOpened = openedSheets[openedSheets.length - 1];
+  const draftParsed = new URL(draftOpened.url, "https://app.example.com");
+  assert.equal(draftParsed.searchParams.get("mgy_cascade"), null);
+  assert.equal(draftParsed.searchParams.get("ticket"), null);
+  assert.equal(draftParsed.searchParams.get("mgy_theme"), "light");
+  assert.equal(draftParsed.searchParams.get("tab"), "3");
+
+  ctx.activeDraftSession = null;
+  ctx.activeCascadeId = "local_draft_123";
+  clickLink("sidecar://demo/panel?mgy_cascade=spoofed&tab=4");
+  const localDraftOpened = openedSheets[openedSheets.length - 1];
+  const localDraftParsed = new URL(localDraftOpened.url, "https://app.example.com");
+  assert.equal(localDraftParsed.searchParams.get("mgy_cascade"), null);
+  assert.equal(localDraftParsed.searchParams.get("mgy_theme"), "light");
+  assert.equal(localDraftParsed.searchParams.get("tab"), "4");
+});
+
+test("sidecar SDK context bridge integrates with preload.js across top-level window, mobile sheet iframe, and desktop workbench yield", async () => {
+  const goSrc = fs.readFileSync(path.join(__dirname, "../internal/proxy/phase3_mcp_sidecar_git.go"), "utf8");
+  const shimMatch = goSrc.match(/shimCode := `([^`]+)` \+ quotedPrefix \+ `([^`]+)`/);
+  assert.ok(shimMatch, "expected shimCode template in phase3_mcp_sidecar_git.go");
+  const bridgeMatch = goSrc.match(/return `(\(function\(\)\{var C=)` \+ safeJSON \+ `([^`]+)`/);
+  assert.ok(bridgeMatch, "expected buildSidecarSDKBridgeJS template in phase3_mcp_sidecar_git.go");
+
+  const bridgePayload = {
+    cid: "550e8400-e29b-41d4-a716-446655440000",
+    hasCascade: true,
+    uris: ["file:///Users/demo/my%20repo"],
+    theme: "dark",
+    cssVars: {
+      "--background": "#09090b",
+      "--foreground": "#fafafa",
+      "color-scheme": "dark",
+    },
+  };
+  const baseShim = shimMatch[1] + JSON.stringify("/gateway/sidecar-ui/demo-plugin/panel") + shimMatch[2];
+  const bridgeJS = bridgeMatch[1] + JSON.stringify(bridgePayload) + bridgeMatch[2];
+  const fullShim = baseShim + bridgeJS;
+
+  // Faithful simulation of Antigravity's official sidecar_sdk/preload.js behavior
+  const mockPreloadJS = `
+    (function () {
+      var cfg = window.__ANTIGRAVITY_SIDECAR_CONFIG__ || {};
+      var currentWorkspaceUris = [];
+      var hasInitialWorkspace = false;
+      var wsListeners = new Set();
+      var resolveInitial;
+      var initialWorkspacePromise = new Promise(function (r) { resolveInitial = r; });
+
+      window.addEventListener("message", function (ev) {
+        var d = ev && ev.data;
+        if (!d || typeof d !== "object") return;
+        if (d.type === "workspace-change" && d.payload && Array.isArray(d.payload.workspaceUris)) {
+          currentWorkspaceUris = d.payload.workspaceUris.slice();
+          hasInitialWorkspace = true;
+          resolveInitial(currentWorkspaceUris.slice());
+          wsListeners.forEach(function (cb) { cb(currentWorkspaceUris.slice()); });
+        }
+      });
+
+      window.sidecar = {
+        conversationId: cfg.conversationId || null,
+        getWorkspaceUris: function () {
+          if (window.parent === window) {
+            return Promise.resolve([]);
+          }
+          return hasInitialWorkspace ? Promise.resolve(currentWorkspaceUris.slice()) : initialWorkspacePromise;
+        },
+        onWorkspaceChange: function (cb) {
+          wsListeners.add(cb);
+          if (hasInitialWorkspace) {
+            Promise.resolve().then(function () { cb(currentWorkspaceUris.slice()); });
+          }
+          return function () { wsListeners.delete(cb); };
+        },
+      };
+    })();
+  `;
+
+  async function runScenario({ isTopLevel, frameElement, parentPathname, existingConfig, preloadSrc = mockPreloadJS, beforeDomContentLoaded }) {
+    const cssProps = new Map();
+    const docListeners = new Map();
+    const winListeners = new Map();
+    const postedMessages = [];
+
+    const sandbox = {
+      console,
+      URL,
+      URLSearchParams,
+      Headers,
+      Request,
+      Response,
+      Uint8Array,
+      Event,
+      EventTarget,
+      AbortController,
+      Promise,
+      Set,
+      Object,
+      Array,
+      String,
+      setTimeout,
+      clearTimeout,
+      location: {
+        href: "https://app.example.com/gateway/sidecar-ui/demo-plugin/panel/",
+        origin: "https://app.example.com",
+        host: "app.example.com",
+        pathname: "/gateway/sidecar-ui/demo-plugin/panel/",
+        search: "",
+      },
+      document: {
+        readyState: "loading",
+        documentElement: {
+          style: {
+            setProperty: (k, v) => cssProps.set(k, v),
+          },
+        },
+        addEventListener: (ev, fn) => {
+          if (!docListeners.has(ev)) docListeners.set(ev, []);
+          docListeners.get(ev).push(fn);
+        },
+      },
+      fetch: () => Promise.resolve(new Response("ok")),
+      addEventListener: (ev, fn) => {
+        if (!winListeners.has(ev)) winListeners.set(ev, []);
+        winListeners.get(ev).push(fn);
+      },
+      postMessage: (data, targetOrigin) => {
+        postedMessages.push({ data, targetOrigin });
+        queueMicrotask(() => {
+          for (const fn of winListeners.get("message") || []) {
+            fn({ data, origin: sandbox.location.origin, source: sandbox.window });
+          }
+        });
+      },
+    };
+    if (existingConfig) {
+      sandbox.__ANTIGRAVITY_SIDECAR_CONFIG__ = existingConfig;
+    }
+    sandbox.window = sandbox;
+    if (isTopLevel) {
+      sandbox.parent = sandbox;
+      sandbox.frameElement = null;
+    } else {
+      sandbox.parent = { location: { pathname: parentPathname } };
+      sandbox.frameElement = frameElement;
+    }
+
+    vm.createContext(sandbox);
+    // 1. Gateway-injected <script data-mgy-sidecar-base> executes first in <head>
+    vm.runInContext(fullShim, sandbox, { filename: "sidecar-bridge-shim.js" });
+    const cssPropsBeforePreload = new Map(cssProps);
+    // 2. Plugin's /preload.js executes next
+    vm.runInContext(preloadSrc, sandbox, { filename: "preload.js" });
+    // 2.5 Optional module/defer script executing strictly BEFORE DOMContentLoaded
+    let preDomResult;
+    if (typeof beforeDomContentLoaded === "function") {
+      preDomResult = await beforeDomContentLoaded(sandbox);
+    }
+    // 3. DOMContentLoaded fires once document scripts finish
+    sandbox.document.readyState = "interactive";
+    for (const fn of docListeners.get("DOMContentLoaded") || []) {
+      fn();
+    }
+    await new Promise((r) => setTimeout(r, 15));
+
+    return { sandbox, cssProps, cssPropsBeforePreload, postedMessages, winListeners, preDomResult };
+  }
+
+  // Scenario 1: Top-level window (iOS SFSafariViewController / Android Custom Tabs)
+  // Must also resolve workspace URIs for ESM/defer scripts calling getWorkspaceUris() BEFORE DOMContentLoaded.
+  const top = await runScenario({
+    isTopLevel: true,
+    beforeDomContentLoaded: async (sb) => Array.from(await sb.sidecar.getWorkspaceUris()),
+  });
+  assert.deepEqual(
+    top.preDomResult,
+    ["file:///Users/demo/my%20repo"],
+    "top-level module/defer script calling getWorkspaceUris() before DOMContentLoaded must receive workspace URIs"
+  );
+  assert.equal(top.cssPropsBeforePreload.get("--background"), "#09090b", "CSS vars must apply synchronously before preload.js");
+  assert.equal(top.cssPropsBeforePreload.get("color-scheme"), "dark");
+  assert.equal(top.sandbox.__ANTIGRAVITY_SIDECAR_CONFIG__.remoteHost, true);
+  assert.equal(top.sandbox.sidecar.conversationId, bridgePayload.cid);
+  const topUris = await top.sandbox.sidecar.getWorkspaceUris();
+  assert.deepEqual(Array.from(topUris), ["file:///Users/demo/my%20repo"]);
+  const wsEvents = [];
+  top.sandbox.sidecar.onWorkspaceChange((u) => wsEvents.push(Array.from(u)));
+  await new Promise((r) => setTimeout(r, 10));
+  assert.deepEqual(wsEvents, [["file:///Users/demo/my%20repo"]]);
+  const themeMsg = top.postedMessages.find((m) => m.data?.type === "theme-change");
+  assert.ok(themeMsg, "expected theme-change postMessage in top-level window");
+  assert.equal(themeMsg.targetOrigin, "https://app.example.com");
+  assert.equal(themeMsg.data.payload.theme, "dark");
+
+  // Scenario 1b: Top-level window where preload.js assigns window.sidecar = {} then attaches getWorkspaceUris
+  const topIncremental = await runScenario({
+    isTopLevel: true,
+    preloadSrc: `
+      window.sidecar = {};
+      window.sidecar.getWorkspaceUris = function () { return Promise.resolve([]); };
+    `,
+    beforeDomContentLoaded: async (sb) => Array.from(await sb.sidecar.getWorkspaceUris()),
+  });
+  assert.deepEqual(
+    topIncremental.preDomResult,
+    ["file:///Users/demo/my%20repo"],
+    "top-level incrementally attached window.sidecar.getWorkspaceUris must be wrapped before DOMContentLoaded"
+  );
+
+  // Scenario 2: Mobile Web Sheet iframe (#sidecar-web-frame inside parent pathname "/")
+  const sheet = await runScenario({
+    isTopLevel: false,
+    frameElement: { id: "sidecar-web-frame" },
+    parentPathname: "/",
+  });
+  assert.equal(sheet.sandbox.sidecar.conversationId, bridgePayload.cid);
+  const sheetUris = await sheet.sandbox.sidecar.getWorkspaceUris();
+  assert.deepEqual(Array.from(sheetUris), ["file:///Users/demo/my%20repo"]);
+  assert.ok(sheet.postedMessages.some((m) => m.data?.type === "theme-change"));
+  assert.ok(sheet.postedMessages.some((m) => m.data?.type === "workspace-change"));
+
+  // Scenario 3: Desktop Workbench iframe (parent pathname "/desktop/") automatically yields
+  const desktop = await runScenario({
+    isTopLevel: false,
+    frameElement: { id: "sidecar-web-frame" },
+    parentPathname: "/desktop/",
+    existingConfig: { conversationId: "desktop-owned-cid", remoteHost: false },
+  });
+  assert.equal(desktop.sandbox.__ANTIGRAVITY_SIDECAR_CONFIG__.conversationId, "desktop-owned-cid");
+  assert.equal(desktop.sandbox.__ANTIGRAVITY_SIDECAR_CONFIG__.remoteHost, false);
+  assert.equal(desktop.cssProps.size, 0, "desktop workbench iframe must not mutate CSS vars");
+  assert.equal(desktop.postedMessages.length, 0, "desktop workbench iframe must not emit duplicate postMessage events");
+});
+
+test("Configurable maxUploadMB syncs across Web PWA, Desktop Control Center, and enforces 64MB relay hard cap", () => {
+  const indexHtml = fs.readFileSync(path.join(__dirname, "index.html"), "utf8");
+  const initSrc = readBundledAsset(path.join(__dirname, "js", "init.js"));
+  const v233Src = fs.readFileSync(path.join(__dirname, "js", "v233.js"), "utf8");
+  const coreSrc = fs.readFileSync(path.join(__dirname, "js", "core.js"), "utf8");
+  const desktopSrc = readBundledAsset(path.join(__dirname, "..", "internal", "proxy", "desktop_power_tools.js"));
+
+  assert.match(indexHtml, /id="settings-max-upload-mb"/);
+  assert.match(initSrc, /getElementById\("settings-max-upload-mb"\)/);
+  assert.match(initSrc, /boot\.fileLimits\.maxUploadMB/);
+  assert.match(initSrc, /JSON\.stringify\(\{\s*maxUploadMB:\s*v\s*\}\)/);
+  assert.match(coreSrc, /window\.V233\?\.getConfiguredMaxUploadMB/);
+  assert.match(desktopSrc, /data-roam-fl="maxUploadMB"/);
+  assert.match(desktopSrc, /window\.__mgyUploadLimitBytes\s*=/);
+
+  // Execute V233 upload limit helpers inside a clean VM sandbox
+  const storage = new Map();
+  let relayActive = false;
+  const ctx = {
+    window: {
+      __MGY_E2EE__: { isRelayOrigin: () => relayActive },
+      addEventListener() {},
+      matchMedia: () => ({ matches: false, addEventListener() {} }),
+    },
+    document: {
+      documentElement: { setAttribute() {}, removeAttribute() {}, classList: { toggle() {}, add() {}, remove() {} } },
+      body: { classList: { toggle() {}, add() {}, remove() {} } },
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      getElementById: () => null,
+      addEventListener() {},
+      readyState: "complete",
+    },
+    localStorage: {
+      getItem: (k) => (storage.has(k) ? storage.get(k) : null),
+      setItem: (k, v) => storage.set(k, String(v)),
+      removeItem: (k) => storage.delete(k),
+    },
+    URL,
+    Set,
+    Map,
+    Math,
+    Number,
+    String,
+    Boolean,
+    Array,
+    Object,
+    RegExp,
+    Date,
+    console,
+  };
+  vm.createContext(ctx);
+  vm.runInNewContext(v233Src, ctx, { filename: "web/js/v233.js" });
+
+  const v233 = ctx.window.V233;
+  assert.equal(v233.getConfiguredMaxUploadMB(), 200, "default maxUploadMB should be 200 MB");
+  assert.equal(v233.maxUploadBytesForFile({ name: "wechat_chat.zip", type: "application/zip" }), 200 * 1024 * 1024);
+
+  v233.setConfiguredMaxUploadMB(1024);
+  assert.equal(v233.getConfiguredMaxUploadMB(), 1024);
+  assert.equal(v233.maxUploadBytesForFile({ name: "wechat_chat.zip", type: "application/zip" }), 1024 * 1024 * 1024);
+
+  relayActive = true;
+  assert.equal(v233.maxUploadBytesForFile({ name: "wechat_chat.zip", type: "application/zip" }), 64 * 1024 * 1024, "relay must hard-cap uploads at 64 MB");
+
+  v233.setConfiguredMaxUploadMB(32);
+  assert.equal(v233.maxUploadBytesForFile({ name: "report.pdf", type: "application/pdf" }), 32 * 1024 * 1024, "stricter user cap must apply even over relay");
+});
+
+test("Custom OpenAI-compatible STT dictation engine: Web/Desktop UI contracts and 12s post-end finalize timeout", () => {
+  const indexHtml = fs.readFileSync(path.join(__dirname, "index.html"), "utf8");
+  const initSrc = readBundledAsset(path.join(__dirname, "js", "init.js"));
+  const phase3Src = readBundledAsset(path.join(__dirname, "js", "phase3.js"));
+  const v233Src = fs.readFileSync(path.join(__dirname, "js", "v233.js"), "utf8");
+  const desktopAiSrc = readBundledAsset(path.join(__dirname, "..", "internal", "proxy", "desktop_ai_assist.js"));
+
+  // Web dictation post-end close timeout raised to 12000ms for custom STT final chunk flush
+  assert.match(phase3Src, /this\._dictateCloseTimer\s*=\s*setTimeout\([\s\S]{0,220}12000\);/);
+
+  // Web Settings -> AI Assist -> Voice Dictation Engine entry & subpage wiring
+  assert.match(indexHtml, /id="btn-open-ai-assist-stt"/);
+  assert.match(indexHtml, /id="settings-sub-ai-assist-stt"/);
+  assert.match(indexHtml, /id="settings-ai-stt-mode"/);
+  assert.match(indexHtml, /id="settings-ai-stt-base-url"/);
+  assert.match(indexHtml, /id="btn-ai-stt-save-test"/);
+  assert.match(v233Src, /kind === "aiAssistDictation"/);
+  assert.match(v233Src, /mountDictationSubpage/);
+  assert.match(initSrc, /testTarget\s*=\s*"dictation"/);
+  assert.match(initSrc, /dictationEngineMode/);
+  assert.match(initSrc, /renderDictationEngineSubpage/);
+
+  // Desktop AI Assist modal includes Voice Dictation Engine card with dictation test target
+  assert.match(desktopAiSrc, /renderDictationEngineCardInto/);
+  assert.match(desktopAiSrc, /testTarget\s*[:=]\s*"dictation"/);
+  assert.match(desktopAiSrc, /dictationEngineMode/);
 });

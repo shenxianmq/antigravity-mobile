@@ -540,20 +540,20 @@ internal fun ChatViewModel.sendMessage(
     val canQueue = !forceImmediate && !isImmediateStrategy && isBusyOrQueued && cascadeId.isNotBlank() && !cascadeId.startsWith("local_draft_")
 
     if (canQueue) {
-        val trimmed = displayText.trim()
-        if (trimmed.isNotEmpty()) {
-            val norm = normalizeForComparison(trimmed)
-            deletedQueueTombstones.removeAll { normalizeForComparison(it.text) == norm }
+        val queueDisplayText = displayText.ifBlank {
+            ctxItems.firstOrNull { it.isQuote }?.let { "“${it.quoteCompactPreview}”" } ?: displayText
+        }
+        if (queueDisplayText.isNotBlank()) {
+            disarmMatchingTextTombstones(deletedQueueTombstones, queueDisplayText)
         }
         val mediaBase64 = attachments.map { att ->
             Base64.encodeToString(att.byteArray, Base64.NO_WRAP)
         }.takeIf { it.isNotEmpty() }
-
         // 同一个 uuid 既做本地乐观条目的 id，也随消息发给网关（写进 tags），之后在服务端队列里按它精确对应
         val queueClientMsgId = UUID.randomUUID().toString()
         val queueItem = QueuedMessageItem(
             id = "queue-$queueClientMsgId",
-            text = displayText,
+            text = queueDisplayText,
             media = mediaBase64,
             clientMessageId = queueClientMsgId
         )
@@ -561,7 +561,7 @@ internal fun ChatViewModel.sendMessage(
         pendingOptimisticQueueItems.add(
             PendingOptimisticQueueItem(
                 id = queueItem.id,
-                text = displayText,
+                text = queueDisplayText,
                 media = mediaBase64,
                 imageUrls = null,
                 createdAt = System.currentTimeMillis(),
@@ -598,25 +598,20 @@ internal fun ChatViewModel.sendMessage(
                 null
             }
 
-            suspend fun attemptSend(): Result<Unit> = runCatching {
-                apiClient.sendMessage(
-                    cascadeId = targetCascadeId,
-                    text = text,
-                    model = model,
-                    images = resolvedImages.inlineImages,
-                    deliveryStrategy = 2,
-                    clientMessageId = queueClientMsgId,
-                    attachmentIds = attachmentIds,
-                    mediaAttachmentIds = resolvedImages.mediaAttachmentIds,
-                    slashCommands = cleanSlashes,
-                    contextItems = ctxItems,
-                    draftScopeKey = draftScopeKey,
-                    useCloudDraft = cloudDraft != null,
-                    draftRev = cloudDraft?.rev
-                )
-            }.fold(
-                onSuccess = { it },
-                onFailure = { Result.failure(it) }
+            suspend fun attemptSend(): Result<Unit> = apiClient.sendMessage(
+                cascadeId = targetCascadeId,
+                text = text,
+                model = model,
+                images = resolvedImages.inlineImages,
+                deliveryStrategy = 2,
+                clientMessageId = queueClientMsgId,
+                attachmentIds = attachmentIds,
+                mediaAttachmentIds = resolvedImages.mediaAttachmentIds,
+                slashCommands = cleanSlashes,
+                contextItems = ctxItems,
+                draftScopeKey = draftScopeKey,
+                useCloudDraft = cloudDraft != null,
+                draftRev = cloudDraft?.rev
             )
 
             var result = attemptSend()
@@ -730,6 +725,10 @@ internal fun ChatViewModel.sendMessage(
             com.antigravity.mobile.data.model.SlashCommandMention(name = cmdName, icon = icon, kind = kind, definitionPath = matched?.definitionPath)
         }
     } else null
+    val optQuotes = ctxItems
+        .filter { it.isQuote && it.quoteText.isNotEmpty() }
+        .map { com.antigravity.mobile.data.model.QuotedTextItem(content = it.quoteText, label = "Quote") }
+        .takeIf { it.isNotEmpty() }
     val optimisticUserMsg = GatewayMessageItem(
         id = optId,
         type = "user",
@@ -739,6 +738,7 @@ internal fun ChatViewModel.sendMessage(
         timestamp = com.antigravity.mobile.data.model.MessageTimestampFormatter.isoNow(),
         imageDataList = imageBytesList,
         slashCommands = optSlashMentions,
+        quotes = optQuotes,
         clientMessageId = optId
     )
     awaitingStartedAtMs = System.currentTimeMillis()
@@ -997,6 +997,7 @@ internal fun ChatViewModel.sendMessage(
                             subagents = payload.subagents.orEmpty(),
                             hasRunningSubagents = payload.hasRunningSubagents || payload.subagents.orEmpty().any { it.isRunning },
                             swarmBrief = payload.swarm ?: _uiState.value.swarmBrief,
+                            activeGuestShare = if (com.antigravity.mobile.data.service.DemoGateway.isEnabled) _uiState.value.activeGuestShare else payload.guestShare?.takeIf { !it.isRevoked },
                             parentConversationId = payload.parentConversationId?.takeIf { it.isNotBlank() },
                             subagentRole = payload.subagentRole,
                             subagentModel = payload.subagentModel?.takeIf { it.isNotBlank() }
@@ -1114,8 +1115,13 @@ internal fun ChatViewModel.sendMessage(
                         isAwaitingResponse = false
                     )
                     viewModelScope.launch {
-                        delay(2000L)
-                        if (_uiState.value.cascadeId == cascadeId) refresh()
+                        for (delayMs in longArrayOf(2000L, 6000L, 14000L)) {
+                            delay(delayMs)
+                            if (_uiState.value.cascadeId != cascadeId || pendingOptimisticMessageId != optId) {
+                                break
+                            }
+                            refresh()
+                        }
                     }
                 }
             } else {
@@ -1159,6 +1165,17 @@ internal fun ChatViewModel.cancelExecution() {
         isAwaitingResponse = false,
         runningTasks = _uiState.value.runningTasks.filter { !it.blocksTurn }
     )
+    pendingOptimisticMessageId?.let { optId ->
+        val optMsg = _uiState.value.messages.firstOrNull { it.id == optId }
+            ?: PendingOptimisticSendStore.activeRecord(cascadeId)?.message
+        val currentStatus = optMsg?.let { _uiState.value.deliveryStatusFor(it) }
+            ?: _uiState.value.messageDeliveryStates[optId]
+        if (currentStatus == MessageDeliveryStatus.SENDING) {
+            PendingOptimisticSendStore.markConfirming(cascadeId, optId)
+            val keys = optMsg?.let { deliveryKeysFor(it) } ?: listOf(optId)
+            setMessageDeliveryStatus(MessageDeliveryStatus.CONFIRMING, keys)
+        }
+    }
     liveActivityManager?.endActivity(cascadeId = cascadeId, finalStatus = "CANCELLED", title = _uiState.value.title)
     com.antigravity.mobile.data.service.AppReviewManager.recordFriction()
     notifyConversationUpdated()

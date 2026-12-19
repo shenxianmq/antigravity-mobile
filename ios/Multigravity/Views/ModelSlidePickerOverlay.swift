@@ -189,15 +189,29 @@ public final class ModelSlidePickerState {
         return CGSize(width: width, height: height)
     }
 
+    private var isRTL: Bool {
+        AppSettings.shared.isRTLLanguage
+    }
+
     public var leftCardRect: CGRect {
         let size = leftCardSize
-        let maxLeftX = max(
-            Layout.horizontalMargin,
-            containerSize.width - size.width - Layout.rightCardWidth - Layout.gapBetweenColumns - Layout.horizontalMargin
-        )
-        let minX = containerSize.width > 0
-            ? min(max(Layout.horizontalMargin, anchorRect.minX), maxLeftX)
-            : max(Layout.horizontalMargin, anchorRect.minX)
+        let minX: CGFloat
+        if isRTL {
+            let minLeftX = Layout.horizontalMargin + Layout.rightCardWidth + Layout.gapBetweenColumns
+            let maxLeftX = max(minLeftX, containerSize.width - size.width - Layout.horizontalMargin)
+            let rawMinX = anchorRect.maxX - size.width
+            minX = containerSize.width > 0
+                ? min(max(minLeftX, rawMinX), maxLeftX)
+                : max(Layout.horizontalMargin, rawMinX)
+        } else {
+            let maxLeftX = max(
+                Layout.horizontalMargin,
+                containerSize.width - size.width - Layout.rightCardWidth - Layout.gapBetweenColumns - Layout.horizontalMargin
+            )
+            minX = containerSize.width > 0
+                ? min(max(Layout.horizontalMargin, anchorRect.minX), maxLeftX)
+                : max(Layout.horizontalMargin, anchorRect.minX)
+        }
         let minY = max(Layout.topSafeMargin, anchorRect.minY - Layout.gapBetweenButtonAndMenu - size.height)
         return CGRect(x: minX, y: minY, width: size.width, height: size.height)
     }
@@ -221,7 +235,9 @@ public final class ModelSlidePickerState {
         let rawMinY = leftRowCenterY(at: rowIndex) - anchorOffset
         let maxMinY = containerSize.height > 0 ? max(Layout.topSafeMargin, containerSize.height - height - 6) : rawMinY
         let minY = min(max(Layout.topSafeMargin, rawMinY), maxMinY)
-        let minX = leftCardRect.maxX + Layout.gapBetweenColumns
+        let minX = isRTL
+            ? (leftCardRect.minX - Layout.gapBetweenColumns - Layout.rightCardWidth)
+            : (leftCardRect.maxX + Layout.gapBetweenColumns)
         return CGRect(x: minX, y: minY, width: Layout.rightCardWidth, height: height)
     }
 
@@ -230,13 +246,20 @@ public final class ModelSlidePickerState {
     public func updateDrag(at point: CGPoint) {
         guard isPresented, !rows.isEmpty else { return }
         let leftRect = leftCardRect
+        let rtl = isRTL
 
         if isInRightColumn, let rowIdx = hoveredRowIndex, let rightRect = rightCardRect(for: rowIdx) {
-            if point.x < leftRect.maxX - Layout.columnLockHysteresis {
+            let returnedToPrimary = rtl
+                ? (point.x > leftRect.minX + Layout.columnLockHysteresis)
+                : (point.x < leftRect.maxX - Layout.columnLockHysteresis)
+            let outsideSubmenuX = rtl
+                ? (point.x < rightRect.minX - 64)
+                : (point.x > rightRect.maxX + 64)
+            if returnedToPrimary {
                 isInRightColumn = false
                 hoveredVariantIndex = nil
-                // Fall through to left column evaluation
-            } else if point.x > rightRect.maxX + 64 || point.y < rightRect.minY - 56 || point.y > rightRect.maxY + 56 {
+                // Fall through to primary column evaluation
+            } else if outsideSubmenuX || point.y < rightRect.minY - 56 || point.y > rightRect.maxY + 56 {
                 clearHover()
                 return
             } else {
@@ -252,30 +275,34 @@ public final class ModelSlidePickerState {
             }
         }
 
-        // Check if finger slid horizontally right from an active multi-variant row into the effort column
+        // Check if finger slid horizontally from an active multi-variant row into the effort column
+        // (physically right in LTR, physically left in RTL).
         if let rowIdx = hoveredRowIndex,
            rows[rowIdx].hasSubmenu,
-           let rightRect = rightCardRect(for: rowIdx),
-           point.x > leftRect.maxX + 2,
-           point.x <= rightRect.maxX + 48,
-           point.y >= rightRect.minY - 24,
-           point.y <= rightRect.maxY + 24 {
-            isInRightColumn = true
-            hasEnteredMenu = true
-            let count = rows[rowIdx].variantsTopToBottom.count
-            let localY = point.y - (rightRect.minY + Layout.cardPadding)
-            let step = rightRowHeight + rightRowSpacing
-            let vIdx = min(max(0, Int(floor(localY / step))), count - 1)
-            if hoveredVariantIndex != vIdx {
-                hoveredVariantIndex = vIdx
-                selectionHaptic.selectionChanged()
+           let rightRect = rightCardRect(for: rowIdx) {
+            let enteredSubmenuX = rtl
+                ? (point.x < leftRect.minX - 2 && point.x >= rightRect.minX - 48)
+                : (point.x > leftRect.maxX + 2 && point.x <= rightRect.maxX + 48)
+            if enteredSubmenuX,
+               point.y >= rightRect.minY - 24,
+               point.y <= rightRect.maxY + 24 {
+                isInRightColumn = true
+                hasEnteredMenu = true
+                let count = rows[rowIdx].variantsTopToBottom.count
+                let localY = point.y - (rightRect.minY + Layout.cardPadding)
+                let step = rightRowHeight + rightRowSpacing
+                let vIdx = min(max(0, Int(floor(localY / step))), count - 1)
+                if hoveredVariantIndex != vIdx {
+                    hoveredVariantIndex = vIdx
+                    selectionHaptic.selectionChanged()
+                }
+                return
             }
-            return
         }
 
-        // Left column hit zone (generous horizontal/top tolerance so sliding up feels effortless)
+        // Primary column hit zone (generous outer tolerance, tight toward effort submenu side)
         let leftHitRect = CGRect(
-            x: leftRect.minX - 28,
+            x: leftRect.minX - (rtl ? 12 : 28),
             y: leftRect.minY - 24,
             width: leftRect.width + 40,
             height: leftRect.height + 30
@@ -467,6 +494,8 @@ public extension ModelProviderKind {
 }
 
 public struct ModelSlidePickerOverlay: View {
+    @Environment(\.layoutDirection) private var layoutDirection
+    @Environment(\.scenePhase) private var scenePhase
     @Bindable var state: ModelSlidePickerState
     var isRunning: Bool = false
     let onSelectModel: (String) -> Void
@@ -496,7 +525,8 @@ public struct ModelSlidePickerOverlay: View {
                         state.dismiss()
                     }
 
-                // Left upward menu: All models color-coded by provider (Blue / Orange / Purple)
+                // Primary upward menu: All models color-coded by provider
+                let isRTL = layoutDirection == .rightToLeft
                 let leftRect = state.leftCardRect
                 if isRunning {
                     HStack(spacing: 5) {
@@ -505,6 +535,7 @@ public struct ModelSlidePickerOverlay: View {
                         Text("运行中 · 切换下轮生效")
                             .font(.system(size: 11, weight: .medium))
                     }
+                    .environment(\.layoutDirection, layoutDirection)
                     .foregroundColor(.orange)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 4)
@@ -516,25 +547,48 @@ public struct ModelSlidePickerOverlay: View {
                     .transition(.opacity)
                 }
                 leftColumnCard(size: leftRect.size)
+                    .environment(\.layoutDirection, layoutDirection)
                     .transition(
                         .asymmetric(
-                            insertion: .opacity.combined(with: .scale(scale: 0.94, anchor: .bottomLeading)),
+                            insertion: .opacity.combined(with: .scale(scale: 0.94, anchor: isRTL ? .bottomTrailing : .bottomLeading)),
                             removal: .opacity
                         )
                     )
                     .position(x: leftRect.midX, y: leftRect.midY)
 
-                // Right column: Thinking intensity Low -> Medium -> High -> Extra (top to bottom), Medium aligned to hovered row
+                // Effort column: Thinking intensity Low -> Medium -> High -> Extra (top to bottom)
                 if let hoveredIdx = state.hoveredRowIndex,
                    state.rows.indices.contains(hoveredIdx),
                    let rightRect = state.rightCardRect(for: hoveredIdx) {
                     let row = state.rows[hoveredIdx]
                     rightColumnCard(for: row, rowIndex: hoveredIdx, width: rightRect.width)
-                        .transition(.opacity.combined(with: .scale(scale: 0.95, anchor: .leading)))
+                        .environment(\.layoutDirection, layoutDirection)
+                        .transition(.opacity.combined(with: .scale(scale: 0.95, anchor: isRTL ? .trailing : .leading)))
                         .position(x: rightRect.midX, y: rightRect.midY)
                 }
             }
+            .environment(\.layoutDirection, .leftToRight)
             .zIndex(500)
+            .task(id: state.isPresented) {
+                guard state.isPresented else { return }
+                await refreshQuotaOnce()
+                while !Task.isCancelled && state.isPresented {
+                    try? await Task.sleep(nanoseconds: 5_000_000_000)
+                    guard !Task.isCancelled && state.isPresented else { break }
+                    if scenePhase == .active {
+                        await refreshQuotaOnce()
+                    }
+                }
+            }
+        }
+    }
+
+    private func refreshQuotaOnce() async {
+        let settings = AppSettings.shared
+        guard settings.isPaired, settings.shouldShowModelPickerQuota, let url = settings.serverURL else { return }
+        if let fetched = try? await APIClient.shared.fetchCockpitQuotas(baseURL: url),
+           let acc = fetched.currentAccount, acc.hasDisplayableQuota {
+            ModelPickerQuotaCache.shared.account = acc
         }
     }
 

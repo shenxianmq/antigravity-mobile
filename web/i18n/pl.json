@@ -1,11 +1,11 @@
 {
   "dict": {
+    "1": "1",
+    "2": "2",
     "机器翻译": "Tłumaczenie maszynowe",
     "免费免密钥": "Bezpłatnie, bez klucza",
     "选填": "Opcjonalne",
     "Base URL 留空时，密钥以 :fx 结尾使用 Free，否则使用 Pro。": "Gdy pole Base URL jest puste, klucze z końcówką :fx używają Free, pozostałe Pro.",
-    "1": "1",
-    "2": "2",
     "桌面端: --": "Komputer: --",
     "CLI 端: --": "CLI: --",
     "桌面端:": "Komputer:",
@@ -1775,7 +1775,7 @@
     "🎙️ 正在聆听实时听写（松开结束）…": "🎙️ Trwa dyktowanie (puść, aby zakończyć)…",
     "🎬": "🎬",
     "📄": "📄",
-    "📎 附件（已上传到本机，可直接读取）：": "📎 Załączniki (przesłane na komputer, gotowe do odczytu):",
+    "📎 附件（已上传到本机，可直接读取）：": "📎 Załączniki (przesłane lokalnie, gotowe do odczytu):",
     "🔊 正在合成语音…": "🔊 Syntezowanie mowy…",
     "🔊 正在播报…": "🔊 Odtwarzanie mowy…",
     "🔊 正在语音播报": "🔊 Mówi",
@@ -3232,7 +3232,74 @@
     "运行中发送消息": "Wiadomości podczas pracy",
     "排队等待": "Kolejka",
     "与桌面端同步：在当前工具调用结束后立即发送，不进入队列": "Synchronizacja z pulpitem: wyślij natychmiast po bieżącym wywołaniu narzędzia, bez kolejki",
-    "与桌面端同步：等当前回复全部完成后再发送": "Synchronizacja z pulpitem: kolejkuj do zakończenia bieżącej odpowiedzi"
+    "与桌面端同步：等当前回复全部完成后再发送": "Synchronizacja z pulpitem: kolejkuj do zakończenia bieżącej odpowiedzi",
+    "移除引用": "Usuń cytat",
+    "引用局部片段提问": "Zapytaj o cytowany fragment",
+    "对选中内容补充问题（可选）...": "Dodaj pytanie do cytatu (opcjonalnie)...",
+    "选中文本操作": "Akcje dla zaznaczonego tekstu",
+    "输入旁路问题（/btw）...": "Zadaj pytanie poboczne (/btw)...",
+    "可按住 转文字": "Przytrzymaj, by dyktować",
+    "正在转文字，松手完成 · 上滑取消": "Dyktowanie · Puść, aby zakończyć · Przesuń w górę, aby anulować",
+    "松手取消本次语音": "Puść, aby anulować dyktowanie",
+    "语音输入": "Wprowadzanie głosowe",
+    "去授权登录": "Zaloguj się",
+    "已禁用": "Wyłączona",
+    "组织禁用": "Zablokowane",
+    "插件已安装，需完成账号授权后方可使用。": "Wtyczka zainstalowana. Zaloguj się, aby autoryzować konto przed użyciem.",
+    "插件已安装并就绪。": "Wtyczka zainstalowana i gotowa.",
+    "插件已安装但已禁用，请前往插件管理启用。": "Wtyczka jest zainstalowana, ale wyłączona. Włącz ją w menedżerze wtyczek.",
+    "未获取到授权链接，请前往插件管理或电脑端完成登录。": "Link autoryzacji niedostępny. Zaloguj się w menedżerze wtyczek lub na komputerze.",
+    "该插件已被组织策略禁用。": "Ta wtyczka jest wyłączona przez zasady Twojej organizacji.",
+    "当前电脑网关版本较旧，不支持切换「运行中发送消息」，请先运行 mgy update 升级网关。": "Gateway na komputerze jest nieaktualny i nie obsługuje zmiany tej opcji. Najpierw uruchom mgy update na komputerze.",
+    "已引用到输入框": "Dodano do czatu",
+    "可用插件更新": "Dostępne aktualizacje wtyczek",
+    "更新": "Aktualizuj",
+    "更新中...": "Aktualizowanie...",
+    "插件已更新": "Wtyczka zaktualizowana",
+    "更新失败": "Aktualizacja nie powiodła się",
+    "已忽略此更新": "Aktualizacja zignorowana",
+    "语音通话中": "Trwa połączenie głosowe",
+    "语音通话": "Połączenie głosowe",
+    "通话摘要": "Podsumowanie rozmowy",
+    "正在生成通话摘要…": "Generowanie podsumowania rozmowy…",
+    "用户": "Użytkownik",
+    "仓库名": "nazwa repozytorium",
+    "断开 SSH 连接失败": "Nie udało się rozłączyć SSH",
+    "跳过操作失败": "Nie udało się pominąć kroku",
+    "添加白名单失败": "Nie udało się dodać do listy dozwolonych",
+    "发送终端输入失败": "Nie udało się wysłać danych do terminala",
+    "单文件上传上限": "Limit wysyłania pojedynczego pliku",
+    "控制附件在线预览、下载与上传的体积上限，修改后实时同步至本机网关（中继硬上限 64 MB）。": "Określa limity rozmiaru podglądu, pobierania i wysyłania załączników; synchronizuje się na żywo z lokalnym gatewayem (twardy limit Relay 64 MB).",
+    "查看工具参数": "Pokaż argumenty narzędzia",
+    "待审核": "Wymaga przeglądu",
+    "定时自动化": "Zaplanowana automatyzacja",
+    "查看详情": "Zobacz szczegóły",
+    "立即启用": "Włącz",
+    "启用中...": "Włączanie...",
+    "插件已暂停待审核，请在桌面端确认并启用。": "Wtyczka jest wstrzymana do przeglądu. Sprawdź ją i włącz na komputerze.",
+    "定时自动化任务，点击查看详情或直接启用。": "Zaplanowana automatyzacja. Dotknij, aby zobaczyć szczegóły lub ją włączyć.",
+    "语音识别": "Rozpoznawanie mowy",
+    "语音识别引擎": "Silnik rozpoznawania mowy",
+    "识别通道": "Kanał rozpoznawania",
+    "当前生效通道": "Aktywny kanał",
+    "Antigravity 原生": "Natywny Antigravity",
+    "Antigravity 原生（默认）": "Natywny Antigravity (domyślny)",
+    "自定义 OpenAI 兼容 STT": "Własne STT zgodne z OpenAI",
+    "接口配置": "Konfiguracja punktu końcowego",
+    "模型 ID（可选）": "ID modelu (opcjonalne)",
+    "语言提示（可选）": "Wskazówka języka (opcjonalne)",
+    "API Key（可选）": "Klucz API (opcjonalne)",
+    "切换为 Antigravity 原生": "Użyj natywnego Antigravity",
+    "单模型服务可留空": "Zostaw puste dla serwerów z jednym modelem",
+    "留空自动检测，如 zh / en / ja": "Puste dla autowykrywania, np. zh / en / ja",
+    "保存并测试 STT": "Zapisz i testuj STT",
+    "未配置 STT": "STT nieskonfigurowane",
+    "默认使用 Antigravity 原生语音听写；也可切换为本地 SenseVoice / Whisper 或任意 OpenAI 兼容 STT 接口。": "Domyślnie używa natywnego dyktowania Antigravity. Możesz przełączyć na lokalny SenseVoice / Whisper lub dowolne STT zgodne z OpenAI.",
+    "当前语音听写已切换为自定义 STT（%@），音频仅发往所配地址，失败时直接报错不回退 Google。": "Dyktowanie używa własnego STT (%@). Dźwięk trafia tylko pod Twój adres i w razie błędu nie wraca do Google.",
+    "当前已选择自定义 STT，但尚未配置 Base URL；点进上方补全接口地址后生效。": "Wybrano własne STT, ale brakuje Base URL. Dotknij powyżej, aby wpisać adres punktu końcowego.",
+    "说明：Antigravity 原生语音听写通过本地上游语音通道实时转写，无需额外配置。若希望离线本地识别（如 SenseVoice / Whisper.cpp）或使用自有 STT 服务，可切换为自定义 OpenAI 兼容 STT。": "Uwaga: Natywny Antigravity transkrybuje w czasie rzeczywistym bez dodatkowej konfiguracji. Przełącz na własne STT zgodne z OpenAI, aby używać lokalnego SenseVoice / Whisper.cpp lub własnej usługi.",
+    "自定义 STT 音频将直接以 WAV 格式发送到上方 Base URL（/v1/audio/transcriptions），失败时直接报错而不会回退到 Google 原生通道；本机或局域网服务可留空 API Key。": "Własne STT wysyła dźwięk WAV bezpośrednio pod powyższy Base URL (/v1/audio/transcriptions) i przy błędzie nie wraca do Google. Klucz API jest opcjonalny dla serwerów lokalnych / LAN.",
+    "请先填写自定义 STT 的 Base URL": "Najpierw wpisz adres Base URL dla własnego STT"
   },
   "rules": [
     [
@@ -3624,8 +3691,8 @@
       "Bieżący model: $1 · Klik — przełącz ulubione · Przytrzymaj/PPM — wybierz"
     ],
     [
-      "^「(.+)」超过中继\\s*(\\d+)\\s*MB\\s*上限（局域网直连最高支持\\s*200\\s*MB）$",
-      "„$1” przekracza limit Relay $2 MB (do 200 MB w bezpośrednim LAN)"
+      "^「(.+)」超过中继\\s*(\\d+)\\s*MB\\s*上限（局域网直连最高支持\\s*(\\d+)\\s*MB）$",
+      "„$1” przekracza limit Relay $2 MB (do $3 MB w bezpośrednim LAN)"
     ],
     [
       "^「(.+)」超过\\s*(\\d+)\\s*MB\\s*上传上限$",
@@ -4094,6 +4161,18 @@
     [
       "^为「(.+)」设置备注$",
       "Ustaw alias dla \"$1\""
+    ],
+    [
+      "^(\\d+)分(\\d+)秒$",
+      "$1 min $2 s"
+    ],
+    [
+      "^(\\d+)秒$",
+      "$1 s"
+    ],
+    [
+      "^(\\d+)小时(\\d+)分$",
+      "$1g $2min"
     ]
   ]
 }

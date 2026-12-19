@@ -426,18 +426,32 @@ public struct SwarmNudgeRequest: Codable, Sendable {
 
 public struct CascadePluginItem: Codable, Sendable, Identifiable, Equatable {
     public let id: String
+    public let catalogId: String?
     public let name: String
     public let description: String
     public let version: String?
     public let enabled: Bool
     public let installed: Bool
+    public let blockedByOrgPolicy: Bool
+    public let needsReview: Bool
+    public let hasHooks: Bool
+    public let hooksJson: String?
     public let kind: String?
     public let icon: String?
     public let authStatus: String?
+    public let authAction: String?
+    public let authPlugin: String?
+    public let authProvider: String?
+    public let authMcpServer: String?
+    public let authReason: String?
     public let accounts: [String]
+    public let updateAvailableVersion: String?
+    public let updateCatalogId: String?
 
     enum CodingKeys: String, CodingKey {
-        case id, name, description, version, enabled, installed, kind, icon, authStatus, accounts
+        case id, catalogId, name, description, version, enabled, installed, blockedByOrgPolicy, needsReview, hasHooks, hooksJson
+        case kind, icon, authStatus, authAction, authPlugin, authProvider, authMcpServer, authReason, accounts
+        case updateAvailableVersion, updateCatalogId
     }
 
     public init(from decoder: Decoder) throws {
@@ -445,16 +459,72 @@ public struct CascadePluginItem: Codable, Sendable, Identifiable, Equatable {
         let rawId = (try c.decodeIfPresent(String.self, forKey: .id) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let rawName = (try c.decodeIfPresent(String.self, forKey: .name) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         self.id = !rawId.isEmpty ? rawId : (!rawName.isEmpty ? rawName : UUID().uuidString)
+        self.catalogId = try c.decodeIfPresent(String.self, forKey: .catalogId)
         self.name = !rawName.isEmpty ? rawName : self.id
         self.description = try c.decodeIfPresent(String.self, forKey: .description) ?? ""
         self.version = try c.decodeIfPresent(String.self, forKey: .version)
         self.enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? false
         self.installed = try c.decodeIfPresent(Bool.self, forKey: .installed) ?? false
+        self.blockedByOrgPolicy = try c.decodeIfPresent(Bool.self, forKey: .blockedByOrgPolicy) ?? false
+        self.needsReview = try c.decodeIfPresent(Bool.self, forKey: .needsReview) ?? false
+        self.hasHooks = try c.decodeIfPresent(Bool.self, forKey: .hasHooks) ?? false
+        self.hooksJson = try c.decodeIfPresent(String.self, forKey: .hooksJson)
         self.kind = try c.decodeIfPresent(String.self, forKey: .kind)
         self.icon = try c.decodeIfPresent(String.self, forKey: .icon)
         self.authStatus = try c.decodeIfPresent(String.self, forKey: .authStatus)
+        self.authAction = try c.decodeIfPresent(String.self, forKey: .authAction)
+        self.authPlugin = try c.decodeIfPresent(String.self, forKey: .authPlugin)
+        self.authProvider = try c.decodeIfPresent(String.self, forKey: .authProvider)
+        self.authMcpServer = try c.decodeIfPresent(String.self, forKey: .authMcpServer)
+        self.authReason = try c.decodeIfPresent(String.self, forKey: .authReason)
         self.accounts = try c.decodeIfPresent([String].self, forKey: .accounts) ?? []
+        self.updateAvailableVersion = try c.decodeIfPresent(String.self, forKey: .updateAvailableVersion)
+        self.updateCatalogId = try c.decodeIfPresent(String.self, forKey: .updateCatalogId)
     }
+}
+
+public struct PluginUpdateItem: Codable, Sendable, Identifiable, Equatable {
+    public let id: String
+    public let pluginId: String
+    public let catalogId: String?
+    public let name: String
+    public let description: String
+    public let installedVersion: String?
+    public let availableVersion: String?
+    public let kind: String?
+
+    enum CodingKeys: String, CodingKey {
+        case id, pluginId, catalogId, name, description, installedVersion, availableVersion, kind
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let rawId = (try c.decodeIfPresent(String.self, forKey: .id) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawPluginId = (try c.decodeIfPresent(String.self, forKey: .pluginId) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawCatalogId = try c.decodeIfPresent(String.self, forKey: .catalogId)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.id = !rawId.isEmpty ? rawId : (!rawPluginId.isEmpty ? rawPluginId : UUID().uuidString)
+        self.pluginId = !rawPluginId.isEmpty ? rawPluginId : self.id
+        self.catalogId = (rawCatalogId?.isEmpty == false) ? rawCatalogId : nil
+        let rawName = (try c.decodeIfPresent(String.self, forKey: .name) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        self.name = !rawName.isEmpty ? rawName : self.pluginId
+        self.description = try c.decodeIfPresent(String.self, forKey: .description) ?? ""
+        self.installedVersion = try c.decodeIfPresent(String.self, forKey: .installedVersion)
+        self.availableVersion = try c.decodeIfPresent(String.self, forKey: .availableVersion)
+        self.kind = try c.decodeIfPresent(String.self, forKey: .kind)
+    }
+
+    public var upgradeTargetId: String {
+        if let cat = catalogId, !cat.isEmpty { return cat }
+        return !id.isEmpty ? id : pluginId
+    }
+}
+
+public struct DismissPluginUpdatesRequest: Encodable, Sendable {
+    public let ids: [String]
+}
+
+public struct DismissPluginUpdatesResponse: Decodable, Sendable {
+    public let ok: Bool?
 }
 
 public struct PluginAuthProviderItem: Codable, Sendable, Identifiable, Equatable {
@@ -627,6 +697,11 @@ public struct CascadePluginsResponse: Codable, Sendable {
     public let plugins: [CascadePluginItem]
     public let providers: [PluginAuthProviderItem]
     public let permissionGrants: [PluginPermissionGrantItem]
+    public let updates: [PluginUpdateItem]
+
+    enum CodingKeys: String, CodingKey {
+        case plugins, providers, permissionGrants, updates
+    }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -646,6 +721,7 @@ public struct CascadePluginsResponse: Codable, Sendable {
             return candidate == item.id ? item : PluginAuthProviderItem(id: candidate, name: item.name, signedIn: item.signedIn)
         }
         self.permissionGrants = try c.decodeIfPresent([PluginPermissionGrantItem].self, forKey: .permissionGrants) ?? []
+        self.updates = try c.decodeIfPresent([PluginUpdateItem].self, forKey: .updates) ?? []
     }
 }
 
@@ -653,6 +729,14 @@ public struct PluginInstallRequest: Codable, Sendable {
     public let pluginId: String
     public let cascadeId: String?
     public let autoResume: Bool
+    public let isUpgrade: Bool?
+
+    public init(pluginId: String, cascadeId: String? = nil, autoResume: Bool = true, isUpgrade: Bool? = nil) {
+        self.pluginId = pluginId
+        self.cascadeId = cascadeId
+        self.autoResume = autoResume
+        self.isUpgrade = isUpgrade
+    }
 }
 
 public struct PluginInstallResponse: Codable, Sendable {

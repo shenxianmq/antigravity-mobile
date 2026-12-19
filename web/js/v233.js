@@ -4,8 +4,9 @@
 // and 200 MB Audio/Video/.amr & PDF/Code modal preview.
 
 (function () {
-  const MAX_GENERAL_UPLOAD_BYTES = 50 * 1024 * 1024;
-  const MAX_MEDIA_UPLOAD_BYTES = 200 * 1024 * 1024;
+  const DEFAULT_MAX_UPLOAD_MB = 200;
+  const MIN_MAX_UPLOAD_MB = 10;
+  const MAX_CONFIGURABLE_UPLOAD_MB = 4096;
   const MAX_RELAY_UPLOAD_BYTES = 64 * 1024 * 1024;
 
   const AUDIO_EXTS = new Set(["mp3", "m4a", "wav", "aac", "flac", "ogg", "oga", "opus", "aif", "aiff", "wma", "amr", "caf"]);
@@ -24,6 +25,7 @@
   let activeBtwStepIndex = null;
   let activeBtwPreview = "";
   let activeBtwQuote = "";
+  let activeBtwModelOverride = "";
   const branchStateByCascade = new Map();
   const sharedExpandedByCascade = new Map();
   const promotingSideIds = new Set();
@@ -50,7 +52,11 @@
   }
 
   function fileExt(nameOrUrl) {
-    const clean = String(nameOrUrl || "").split("?")[0].split("#")[0].toLowerCase();
+    const raw = String(nameOrUrl || "");
+    const stripped = typeof window !== "undefined" && typeof window.stripTrailingLocalLocationSuffix === "function"
+      ? window.stripTrailingLocalLocationSuffix(raw)
+      : raw.split("?")[0].split("#")[0];
+    const clean = stripped.toLowerCase();
     const dot = clean.lastIndexOf(".");
     return dot >= 0 ? clean.slice(dot + 1) : "";
   }
@@ -70,8 +76,26 @@
     }
   }
 
-  function maxUploadBytesForFile(file) {
-    const base = isAudioOrVideoFile(file) ? MAX_MEDIA_UPLOAD_BYTES : MAX_GENERAL_UPLOAD_BYTES;
+  function getConfiguredMaxUploadMB() {
+    try {
+      const v = Number(localStorage.getItem("mgy_max_upload_mb") || String(DEFAULT_MAX_UPLOAD_MB));
+      if (Number.isFinite(v) && v >= MIN_MAX_UPLOAD_MB) {
+        return Math.min(MAX_CONFIGURABLE_UPLOAD_MB, Math.round(v));
+      }
+    } catch (_) {}
+    return DEFAULT_MAX_UPLOAD_MB;
+  }
+
+  function setConfiguredMaxUploadMB(mb) {
+    const v = Number(mb);
+    if (!Number.isFinite(v) || v < MIN_MAX_UPLOAD_MB) return getConfiguredMaxUploadMB();
+    const clamped = Math.min(MAX_CONFIGURABLE_UPLOAD_MB, Math.round(v));
+    try { localStorage.setItem("mgy_max_upload_mb", String(clamped)); } catch (_) {}
+    return clamped;
+  }
+
+  function maxUploadBytesForFile(_file) {
+    const base = getConfiguredMaxUploadMB() * 1024 * 1024;
     if (isRelayUploadActive()) {
       return Math.min(base, MAX_RELAY_UPLOAD_BYTES);
     }
@@ -113,6 +137,7 @@
       kind === "alerts" ||
       kind === "aiAssist" ||
       kind === "aiAssistEngine" ||
+      kind === "aiAssistDictation" ||
       kind === "smartTranslate" ||
       kind === "smartTranslateEngine" ||
       kind === "hooks" ||
@@ -133,6 +158,7 @@
     const subAiAssist = document.getElementById("settings-sub-ai-assist");
     const subSmartTranslate = document.getElementById("settings-sub-smart-translate");
     const subAiAssistEngine = document.getElementById("settings-sub-ai-assist-engine");
+    const subAiAssistStt = document.getElementById("settings-sub-ai-assist-stt");
     const subHooks = document.getElementById("settings-sub-hooks");
     const subPermissions = document.getElementById("settings-sub-permissions");
     const subHostUpdates = document.getElementById("settings-sub-host-updates");
@@ -148,6 +174,9 @@
     const isEngineSubpage = activeSettingsSubpage === "aiAssistEngine" || activeSettingsSubpage === "smartTranslateEngine";
     if (wasEngineSubpage && (!isEngineSubpage || prevSubpage !== activeSettingsSubpage)) {
       window.AIAssist?.unmountEngineSubpage?.();
+    }
+    if (prevSubpage === "aiAssistDictation" && activeSettingsSubpage !== "aiAssistDictation") {
+      window.AIAssist?.unmountDictationSubpage?.();
     }
 
     if (mainBody) {
@@ -176,6 +205,7 @@
     subAiAssist?.classList.add("hidden");
     subSmartTranslate?.classList.add("hidden");
     subAiAssistEngine?.classList.add("hidden");
+    subAiAssistStt?.classList.add("hidden");
     subHooks?.classList.add("hidden");
     subPermissions?.classList.add("hidden");
     subHostUpdates?.classList.add("hidden");
@@ -190,7 +220,7 @@
     if (subBody) subBody.scrollTop = 0;
 
     if (subBackLabel) {
-      const backKey = (activeSettingsSubpage === "aiAssistEngine" || activeSettingsSubpage === "hooks")
+      const backKey = (activeSettingsSubpage === "aiAssistEngine" || activeSettingsSubpage === "aiAssistDictation" || activeSettingsSubpage === "hooks")
         ? "智能辅助"
         : (activeSettingsSubpage === "smartTranslateEngine" ? "智能翻译" : "设置");
       subBackLabel.textContent = typeof t === "function" ? t(backKey) : backKey;
@@ -220,6 +250,10 @@
       if (subTitle) subTitle.textContent = typeof t === "function" ? t("推理引擎") : "推理引擎";
       subAiAssistEngine?.classList.remove("hidden");
       window.AIAssist?.mountEngineSubpage?.("assist");
+    } else if (activeSettingsSubpage === "aiAssistDictation") {
+      if (subTitle) subTitle.textContent = typeof t === "function" ? t("语音识别引擎") : "语音识别引擎";
+      subAiAssistStt?.classList.remove("hidden");
+      window.AIAssist?.mountDictationSubpage?.();
     } else if (activeSettingsSubpage === "smartTranslate") {
       if (subTitle) subTitle.textContent = typeof t === "function" ? t("智能翻译") : "智能翻译";
       subSmartTranslate?.classList.remove("hidden");
@@ -258,7 +292,7 @@
     const subBackLabel = document.getElementById("settings-sub-back-label");
     const trLocal = (s) => (typeof t === "function" ? t(s) : s);
     if (subBackLabel) {
-      const backKey = (activeSettingsSubpage === "aiAssistEngine" || activeSettingsSubpage === "hooks")
+      const backKey = (activeSettingsSubpage === "aiAssistEngine" || activeSettingsSubpage === "aiAssistDictation" || activeSettingsSubpage === "hooks")
         ? "智能辅助"
         : (activeSettingsSubpage === "smartTranslateEngine" ? "智能翻译" : "设置");
       subBackLabel.textContent = trLocal(backKey);
@@ -272,6 +306,7 @@
         alerts: "提醒内容",
         aiAssist: "智能辅助",
         aiAssistEngine: "推理引擎",
+        aiAssistDictation: "语音识别引擎",
         smartTranslate: "智能翻译",
         smartTranslateEngine: "翻译推理通道",
         hooks: "生命周期 Hooks",
@@ -344,7 +379,7 @@
       mainBody.style.transition = "";
       subBody.style.transition = "";
       if (shouldPop) {
-        const parentPage = (activeSettingsSubpage === "aiAssistEngine" || activeSettingsSubpage === "hooks")
+        const parentPage = (activeSettingsSubpage === "aiAssistEngine" || activeSettingsSubpage === "aiAssistDictation" || activeSettingsSubpage === "hooks")
           ? "aiAssist"
           : (activeSettingsSubpage === "smartTranslateEngine" ? "smartTranslate" : null);
         openSettingsSubpage(parentPage);
@@ -431,13 +466,14 @@
     document.getElementById("btn-open-alerts-settings")?.addEventListener("click", () => openSettingsSubpage("alerts"));
     document.getElementById("btn-open-ai-assist-settings")?.addEventListener("click", () => openSettingsSubpage("aiAssist"));
     document.getElementById("btn-open-ai-assist-engine")?.addEventListener("click", () => openSettingsSubpage("aiAssistEngine"));
+    document.getElementById("btn-open-ai-assist-stt")?.addEventListener("click", () => openSettingsSubpage("aiAssistDictation"));
     document.getElementById("btn-open-smart-translate-settings")?.addEventListener("click", () => openSettingsSubpage("smartTranslate"));
     document.getElementById("btn-open-smart-translate-engine")?.addEventListener("click", () => openSettingsSubpage("smartTranslateEngine"));
     document.getElementById("btn-ai-engine-go-assist")?.addEventListener("click", () => openSettingsSubpage("aiAssistEngine"));
     document.getElementById("btn-open-lifecycle-hooks")?.addEventListener("click", () => openSettingsSubpage("hooks"));
     document.getElementById("btn-open-permissions-settings")?.addEventListener("click", () => openSettingsSubpage("permissions"));
     document.getElementById("btn-settings-sub-back")?.addEventListener("click", () => {
-      const parentPage = (activeSettingsSubpage === "aiAssistEngine" || activeSettingsSubpage === "hooks")
+      const parentPage = (activeSettingsSubpage === "aiAssistEngine" || activeSettingsSubpage === "aiAssistDictation" || activeSettingsSubpage === "hooks")
         ? "aiAssist"
         : (activeSettingsSubpage === "smartTranslateEngine" ? "smartTranslate" : null);
       openSettingsSubpage(parentPage);
@@ -731,8 +767,10 @@
 
   // --- 4. Workspace Trust Gate ---
   let currentTrustPayload = null;
+  let trustCheckSeq = 0;
 
   async function checkWorkspaceTrust(cascadeId, workspaceUri) {
+    const reqSeq = ++trustCheckSeq;
     const banner = document.getElementById("workspace-trust-banner");
     if (!banner) return;
 
@@ -754,8 +792,11 @@
       if (cascadeId) qs.set("cascadeId", cascadeId);
       if (ws) qs.set("workspaceUri", ws);
       const res = await fetch(`/gateway/projects/trust?${qs.toString()}`);
+      if (reqSeq !== trustCheckSeq) return;
       if (!res.ok) return;
       const st = await res.json();
+      if (reqSeq !== trustCheckSeq) return;
+      if (cascadeId && typeof activeCascadeId !== "undefined" && activeCascadeId !== cascadeId) return;
       if (st && st.ok && (st.isProjectTrusted === false || st.hasBlockedItems === true)) {
         currentTrustPayload = { cascadeId, workspaceUri: ws, projectId: st.projectId || "" };
         const desc = document.getElementById("wtb-workspace-path");
@@ -766,7 +807,9 @@
         banner.classList.add("hidden");
       }
     } catch (_) {
-      banner.classList.add("hidden");
+      if (reqSeq === trustCheckSeq) {
+        banner.classList.add("hidden");
+      }
     }
   }
 
@@ -1460,12 +1503,27 @@
     const card = document.getElementById("btw-quote-card");
     const txt = document.getElementById("btw-quote-text");
     const lbl = document.getElementById("btw-quote-label");
+    const clearBtn = document.getElementById("btn-btw-clear-quote");
+    const input = document.getElementById("btw-question-input");
+    const tr = (s) => (typeof t === "function" ? t(s) : s);
     if (!card || !txt) return;
-    if (activeBtwStepIndex !== null) {
+    if (activeBtwQuote) {
       if (lbl) {
-        const ctxLabel = typeof t === "function" ? t("承接至所选消息的上下文") : "承接至所选消息的上下文";
+        const quoteLabel = tr("引用局部片段提问");
+        lbl.innerHTML = `${btwIconHtml(12)}<span>${escapeHtmlLocal(quoteLabel)}</span>`;
+      }
+      if (clearBtn) clearBtn.textContent = tr("移除");
+      if (input) input.placeholder = tr("对选中内容补充问题（可选）...");
+      txt.setAttribute("data-i18n-skip", "1");
+      txt.textContent = activeBtwQuote;
+      card.classList.remove("hidden");
+    } else if (activeBtwStepIndex !== null) {
+      if (lbl) {
+        const ctxLabel = tr("承接至所选消息的上下文");
         lbl.innerHTML = `${btwIconHtml(12)}<span>${escapeHtmlLocal(ctxLabel)}</span>`;
       }
+      if (clearBtn) clearBtn.textContent = tr("改用最新上下文");
+      if (input) input.placeholder = tr("输入旁路问题（/btw）...");
       if (activeBtwPreview) {
         txt.setAttribute("data-i18n-skip", "1");
         txt.innerHTML = renderBtwPreviewMarkdown(activeBtwPreview);
@@ -1474,18 +1532,105 @@
         txt.textContent = `将从 Step #${activeBtwStepIndex} 处分叉，不携带后续消息。`;
       }
       card.classList.remove("hidden");
-    } else if (activeBtwQuote) {
-      if (lbl) lbl.textContent = "引用片段";
-      txt.setAttribute("data-i18n-skip", "1");
-      txt.innerHTML = renderBtwPreviewMarkdown(activeBtwQuote);
-      card.classList.remove("hidden");
     } else {
+      if (clearBtn) clearBtn.textContent = tr("改用最新上下文");
+      if (input) input.placeholder = tr("输入旁路问题（/btw）...");
       txt.textContent = "";
       card.classList.add("hidden");
     }
   }
 
+  function renderBtwModelBar() {
+    const dlg = document.getElementById("dialog-btw");
+    if (!dlg || typeof dlg.querySelector !== "function") return;
+    const footer = dlg.querySelector(".v233-btw-footer");
+    if (!footer) return;
+
+    const tr = (s) => (typeof t === "function" ? t(s) : s);
+    const parentModelId = typeof activeModel !== "undefined" ? String(activeModel || "").trim() : "";
+    const sorted = typeof allSortedModelOptions === "function" ? allSortedModelOptions() : [];
+    const quickLight = typeof btwQuickLightModelOptions === "function"
+      ? btwQuickLightModelOptions(parentModelId, 3)
+      : [];
+
+    let bar = document.getElementById("btw-model-bar");
+    if (!sorted.length) {
+      if (bar) bar.style.display = "none";
+      return;
+    }
+    if (!bar) {
+      bar = document.createElement("div");
+      bar.id = "btw-model-bar";
+      bar.style.cssText = "display:flex;align-items:center;gap:6px;overflow-x:auto;scrollbar-width:none;margin-bottom:8px;padding:1px 0;";
+      const composer = footer.querySelector(".v233-btw-composer");
+      if (composer && typeof footer.insertBefore === "function") {
+        footer.insertBefore(bar, composer);
+      } else {
+        footer.appendChild(bar);
+      }
+    }
+    bar.style.display = "flex";
+
+    const parentCompact = (typeof compactModelDisplayName === "function" && parentModelId)
+      ? compactModelDisplayName(parentModelId)
+      : (parentModelId || tr("默认模型"));
+    const isOverridden = !!(activeBtwModelOverride
+      && activeBtwModelOverride.toLowerCase() !== parentModelId.toLowerCase());
+    if (!isOverridden) activeBtwModelOverride = "";
+
+    const selectBorder = isOverridden ? "rgba(99,102,241,0.52)" : "var(--ios-separator-subtle,rgba(128,128,128,0.28))";
+    const selectBg = isOverridden ? "rgba(99,102,241,0.14)" : "var(--ios-secondary-bg,rgba(128,128,128,0.12))";
+    const selectColor = isOverridden ? "#6366f1" : "inherit";
+
+    const boltSvg = `<svg width="10" height="10" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" style="flex-shrink:0;"><path d="M13 2L4 14h6l-1 8 9-12h-6l1-8z"/></svg>`;
+    const optionsHtml = [
+      `<option value="">${escapeHtmlLocal(`${parentCompact} (${tr("默认")})`)}</option>`,
+      ...sorted.map((opt) => {
+        const label = typeof modelDisplayName === "function" ? modelDisplayName(opt.id) : (opt.name || opt.id);
+        const sel = isOverridden && activeBtwModelOverride.toLowerCase() === String(opt.id).toLowerCase() ? " selected" : "";
+        return `<option value="${escapeHtmlLocal(opt.id)}"${sel}>${escapeHtmlLocal(label)}</option>`;
+      }),
+    ].join("");
+
+    const quickHtml = quickLight.map((opt) => {
+      const id = String(opt.id || "");
+      const isSelected = isOverridden && activeBtwModelOverride.toLowerCase() === id.toLowerCase();
+      const shortName = typeof compactModelDisplayName === "function" ? compactModelDisplayName(id) : (opt.name || id);
+      const chipBg = isSelected ? "rgba(99,102,241,0.14)" : "var(--ios-secondary-bg,rgba(128,128,128,0.10))";
+      const chipBorder = isSelected ? "rgba(99,102,241,0.48)" : "var(--ios-separator-subtle,rgba(128,128,128,0.22))";
+      const chipColor = isSelected ? "#6366f1" : "var(--ios-secondary-label,#8e8e93)";
+      const chipWeight = isSelected ? "600" : "500";
+      return `<button type="button" data-btw-quick-model="${escapeHtmlLocal(id)}" style="display:inline-flex;align-items:center;gap:4px;flex-shrink:0;padding:4px 9px;border-radius:999px;border:0.75px solid ${chipBorder};background:${chipBg};color:${chipColor};font-size:11.5px;font-weight:${chipWeight};line-height:1.25;cursor:pointer;white-space:nowrap;">${boltSvg}<span>${escapeHtmlLocal(shortName)}</span></button>`;
+    }).join("");
+
+    bar.innerHTML =
+      `<select id="btw-model-select" aria-label="${escapeHtmlLocal(tr("模型"))}" style="flex-shrink:0;max-width:170px;padding:4px 22px 4px 9px;border-radius:999px;border:0.75px solid ${selectBorder};background:${selectBg};color:${selectColor};font-size:11.5px;font-weight:600;line-height:1.25;cursor:pointer;outline:none;text-overflow:ellipsis;">${optionsHtml}</select>` +
+      quickHtml;
+
+    const selEl = bar.querySelector("#btw-model-select");
+    if (selEl) {
+      selEl.value = isOverridden ? activeBtwModelOverride : "";
+      selEl.addEventListener("change", () => {
+        const picked = String(selEl.value || "").trim();
+        activeBtwModelOverride = (picked && picked.toLowerCase() !== parentModelId.toLowerCase()) ? picked : "";
+        renderBtwModelBar();
+      });
+    }
+    bar.querySelectorAll("[data-btw-quick-model]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const mid = String(btn.getAttribute("data-btw-quick-model") || "").trim();
+        if (!mid) return;
+        const already = activeBtwModelOverride && activeBtwModelOverride.toLowerCase() === mid.toLowerCase();
+        activeBtwModelOverride = already ? "" : mid;
+        renderBtwModelBar();
+      });
+    });
+  }
+
+  let btwHistoryReqSeq = 0;
+
   async function refreshBtwHistory(parentId) {
+    const reqSeq = ++btwHistoryReqSeq;
     const bar = document.getElementById("btw-history-bar");
     if (!bar || !parentId) {
       bar?.classList.add("hidden");
@@ -1493,8 +1638,10 @@
     }
     try {
       const res = await fetch(`/gateway/btw/list?cascadeId=${encodeURIComponent(parentId)}`);
+      if (reqSeq !== btwHistoryReqSeq || parentId !== activeBtwParentId) return;
       if (!res.ok) return;
       const data = await res.json();
+      if (reqSeq !== btwHistoryReqSeq || parentId !== activeBtwParentId) return;
       const items = Array.isArray(data.items) ? data.items : [];
       if (!items.length) {
         bar.classList.add("hidden");
@@ -1543,8 +1690,11 @@
     } catch (_) {}
   }
 
+  let btwStatusReqSeq = 0;
+
   async function openBtwStatusDrawer(sideCascadeId) {
     if (!sideCascadeId) return;
+    const reqSeq = ++btwStatusReqSeq;
     const tr = (s) => (typeof t === "function" ? t(s) : s);
     let overlay = document.getElementById("sheet-btw-status");
     if (!overlay) {
@@ -1563,8 +1713,16 @@
           <div id="btw-status-body" style="padding:14px 16px calc(18px + env(safe-area-inset-bottom, 0px));display:flex;flex-direction:column;gap:12px;max-height:74dvh;overflow-y:auto;"></div>
         </div>`;
       document.body.appendChild(overlay);
-      overlay.addEventListener("click", (e) => { if (e.target === overlay) overlay.classList.add("hidden"); });
-      overlay.querySelector("#btn-btw-status-close")?.addEventListener("click", () => overlay.classList.add("hidden"));
+      overlay.addEventListener("click", (e) => {
+        if (e.target === overlay) {
+          btwStatusReqSeq++;
+          overlay.classList.add("hidden");
+        }
+      });
+      overlay.querySelector("#btn-btw-status-close")?.addEventListener("click", () => {
+        btwStatusReqSeq++;
+        overlay.classList.add("hidden");
+      });
     } else {
       const hdrTitle = overlay.querySelector(".sheet-title");
       if (hdrTitle) hdrTitle.textContent = tr("/btw 旁路问答详情");
@@ -1575,6 +1733,7 @@
     try {
       const res = await fetch(`/gateway/btw/status?cascadeId=${encodeURIComponent(sideCascadeId)}`, { credentials: "same-origin" });
       const d = await res.json().catch(() => ({}));
+      if (reqSeq !== btwStatusReqSeq || overlay.classList.contains("hidden")) return;
       if (!res.ok) throw new Error(d.error || `HTTP ${res.status}`);
       const answer = String(d.answer || d.answerPreview || "").trim();
       const thinking = String(d.thinking || "").trim();
@@ -1608,18 +1767,21 @@
         if (typeof navigateTo === "function") navigateTo("#c=" + sideCascadeId);
       });
     } catch (err) {
+      if (reqSeq !== btwStatusReqSeq || overlay.classList.contains("hidden")) return;
       bodyEl.innerHTML = `<div class="p3-empty" style="color:var(--ios-red,#ff453a);">${escapeHtmlLocal(err?.message || tr("加载失败"))}</div>`;
     }
   }
 
-  async function startBtwAndOpen({ parentCascadeId, question, stepIndex = null, quote = "", media = null, mediaAttachmentIds = null, attachments = null, contextItems = null, clientMessageId = "" } = {}) {
+  async function startBtwAndOpen({ parentCascadeId, question, stepIndex = null, quote = "", model = "", media = null, mediaAttachmentIds = null, attachments = null, contextItems = null, clientMessageId = "" } = {}) {
     const pid = parentCascadeId || (typeof activeCascadeId !== "undefined" ? activeCascadeId : "");
     const q = String(question || "").trim();
+    const trimmedQuote = String(quote || "").trim();
+    const explicitModel = String(model || "").trim();
     const hasMedia = Array.isArray(media) && media.length > 0;
     const hasMediaAttachmentIds = Array.isArray(mediaAttachmentIds) && mediaAttachmentIds.length > 0;
     const hasAttachments = Array.isArray(attachments) && attachments.length > 0;
     const hasContextItems = Array.isArray(contextItems) && contextItems.length > 0;
-    if ((!q && !hasMedia && !hasMediaAttachmentIds && !hasAttachments && !hasContextItems) || !pid) return false;
+    if ((!q && !trimmedQuote && !hasMedia && !hasMediaAttachmentIds && !hasAttachments && !hasContextItems) || !pid) return false;
     const sendBtn = document.getElementById("btn-btw-send");
     const input = document.getElementById("btw-question-input");
     if (sendBtn) sendBtn.disabled = true;
@@ -1627,12 +1789,13 @@
       const payload = {
         parentCascadeId: pid,
         question: q,
-        model: typeof activeModel !== "undefined" ? activeModel : "",
+        model: explicitModel || (typeof activeModel !== "undefined" ? activeModel : ""),
       };
       if (stepIndex !== null && stepIndex !== undefined && !Number.isNaN(Number(stepIndex)) && Number(stepIndex) >= 0) {
         payload.stepIndex = Number(stepIndex);
-      } else if (quote && String(quote).trim()) {
-        payload.quote = String(quote).trim();
+      }
+      if (trimmedQuote) {
+        payload.quote = trimmedQuote;
       }
       if (hasMedia) payload.media = media;
       if (hasMediaAttachmentIds) payload.mediaAttachmentIds = mediaAttachmentIds;
@@ -1677,9 +1840,11 @@
     activeBtwParentId = parentId;
     activeBtwStepIndex = stepIndex !== null && stepIndex !== undefined && !Number.isNaN(Number(stepIndex)) ? Number(stepIndex) : null;
     activeBtwPreview = String(preview || "").trim().slice(0, 220);
-    activeBtwQuote = activeBtwStepIndex === null ? String(quote || "").trim() : "";
+    activeBtwQuote = String(quote || "").trim();
+    activeBtwModelOverride = "";
 
     renderBtwQuote();
+    renderBtwModelBar();
     refreshBtwHistory(parentId);
 
     const input = document.getElementById("btw-question-input");
@@ -1694,9 +1859,12 @@
       dlg?.close();
     });
     document.getElementById("btn-btw-clear-quote")?.addEventListener("click", () => {
-      activeBtwStepIndex = null;
-      activeBtwPreview = "";
-      activeBtwQuote = "";
+      if (activeBtwQuote) {
+        activeBtwQuote = "";
+      } else {
+        activeBtwStepIndex = null;
+        activeBtwPreview = "";
+      }
       renderBtwQuote();
     });
     document.getElementById("btn-btw-send")?.addEventListener("click", () => {
@@ -1706,6 +1874,7 @@
         question: q,
         stepIndex: activeBtwStepIndex,
         quote: activeBtwQuote,
+        model: activeBtwModelOverride,
       });
     });
     document.getElementById("btw-question-input")?.addEventListener("keydown", (e) => {
@@ -1717,6 +1886,7 @@
           question: e.target.value,
           stepIndex: activeBtwStepIndex,
           quote: activeBtwQuote,
+          model: activeBtwModelOverride,
         });
       }
     });
@@ -1732,11 +1902,32 @@
     }
   }
 
+  function isSameOriginMediaUrl(rawUrl) {
+    const s = String(rawUrl || "").trim();
+    if (!s) return false;
+    if (s.startsWith("blob:")) return true;
+    if (s.startsWith("/") && !s.startsWith("//") && !s.startsWith("/\\")) return true;
+    if (typeof URL !== "function") return false;
+    try {
+      const base = (typeof window !== "undefined" && window.location && window.location.origin && window.location.origin !== "null")
+        ? window.location.origin
+        : "https://mgy.invalid";
+      const parsed = new URL(s, base);
+      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
+      return parsed.origin === base;
+    } catch (_) {
+      return false;
+    }
+  }
+
   function appendDownloadQuery(rawUrl) {
     try {
-      const u = new URL(rawUrl, window.location.origin);
+      const base = (typeof window !== "undefined" && window.location && window.location.origin && window.location.origin !== "null")
+        ? window.location.origin
+        : "https://mgy.invalid";
+      const u = new URL(rawUrl, base);
       u.searchParams.set("download", "1");
-      return u.pathname + u.search;
+      return u.origin === base ? (u.pathname + u.search) : u.href;
     } catch (_) {
       return rawUrl + (rawUrl.includes("?") ? "&download=1" : "?download=1");
     }
@@ -1787,6 +1978,9 @@
     }
     const rawUrl = typeof window.resolveMediaRawUrl === "function" ? window.resolveMediaRawUrl(uri) : `/api/v1/files/raw?uri=${encodeURIComponent(uri)}`;
     if (typeof isSafeURL === "function" && !isSafeURL(rawUrl) && !rawUrl.startsWith("blob:")) {
+      return false;
+    }
+    if (!isSameOriginMediaUrl(rawUrl)) {
       return false;
     }
     const downloadUrl = appendDownloadQuery(rawUrl);
@@ -1881,7 +2075,12 @@
       }
       const prBtn = e.target.closest(".v233-pr-pill");
       if (prBtn) {
-        const u = decodeURIComponent(prBtn.getAttribute("data-pr-url") || "");
+        let u = "";
+        try {
+          u = decodeURIComponent(prBtn.getAttribute("data-pr-url") || "");
+        } catch (_) {
+          u = prBtn.getAttribute("data-pr-url") || "";
+        }
         const pr = prCache.get(u);
         if (pr) openPRDetailModal(pr);
         return;
@@ -1891,8 +2090,11 @@
         const href = link.getAttribute("href") || "";
         const ext = fileExt(href);
         if (AUDIO_EXTS.has(ext) || VIDEO_EXTS.has(ext) || ext === "pdf") {
-          e.preventDefault();
-          openMediaPreviewModal(href, link.textContent.trim());
+          const resolvedHref = typeof window.resolveMediaRawUrl === "function" ? window.resolveMediaRawUrl(href) : href;
+          if (isSameOriginMediaUrl(resolvedHref)) {
+            e.preventDefault();
+            openMediaPreviewModal(href, link.textContent.trim());
+          }
         }
       }
     }, true);
@@ -1917,6 +2119,8 @@
     openSettingsSubpage,
     isAudioOrVideoFile,
     isRelayUploadActive,
+    getConfiguredMaxUploadMB,
+    setConfiguredMaxUploadMB,
     maxUploadBytesForFile,
     hydrateChatPRPills,
     checkWorkspaceTrust,

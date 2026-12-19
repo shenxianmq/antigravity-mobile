@@ -186,9 +186,17 @@ func (t *btwTracker) snapshotAll() map[string]BtwSideQuestionEntry {
 	return out
 }
 
+// isKnownStandaloneCascade reports whether a cascade is known to be a standalone forked or
+// promoted conversation—either via persisted fork_lineage.json or via a previously parsed
+// non-side-question BranchOrigin in summary_enrichment.json (e.g. Desktop-promoted or legacy
+// fork_notice cascades whose upstream trajectoryType remained SIDE_QUESTION).
+func isKnownStandaloneCascade(id string) bool {
+	return isTrackedStandaloneFork(id) || defaultSummaryEnrichment.HasKnownStandaloneOrigin(id)
+}
+
 // isSideQuestionTrajectoryMap returns true when a GetAllCascadeTrajectories entry is a /btw side question.
 func isSideQuestionTrajectoryMap(s map[string]interface{}, id string) bool {
-	if isTrackedStandaloneFork(id) {
+	if isKnownStandaloneCascade(id) {
 		return false
 	}
 	if tt, _ := s["trajectoryType"].(string); tt != "" {
@@ -851,6 +859,32 @@ func repairTruncatedInlineMarkdown(s string) string {
 	return body + suffix
 }
 
+func btwExplainQuotePromptForLang(lang string) string {
+	l := i18n.ResolveLang(lang)
+	return i18n.T20For(l,
+		"请解释以上引用内容",
+		"請解釋以上引用內容",
+		"Please explain the quoted content",
+		"上記の引用内容を説明してください",
+		"Lütfen alıntılanan içeriği açıklayın",
+		"Vui lòng giải thích nội dung được trích dẫn",
+		"인용된 내용을 설명해 주세요",
+		"Por favor, explique o conteúdo citado",
+		"Пожалуйста, объясните процитированное содержание",
+		"Por favor, explica el contenido citado",
+		"Bitte erkläre den zitierten Inhalt",
+		"Veuillez expliquer le contenu cité",
+		"Tolong jelaskan konten yang dikutip",
+		"โปรดอธิบายเนื้อหาที่อ้างอิง",
+		"Spiega il contenuto citato",
+		"Wyjaśnij zacytowaną treść",
+		"يرجى شرح المحتوى المقتبس",
+		"Будь ласка, поясніть процитований вміст",
+		"אנא הסבר את התוכן המצוטט",
+		"Sila terangkan kandungan yang dipetik",
+	)
+}
+
 func formatBtwPrompt(question, quote string) string {
 	return formatBtwPromptForLang(question, quote, i18n.GetLang())
 }
@@ -941,8 +975,19 @@ func (p *Proxy) handleBtwStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	promptText := formatBtwPromptForLang(req.Question, req.Quote, resolveRequestUILang(r))
-	if strings.TrimSpace(promptText) == "" && len(req.Attachments) == 0 && len(req.Media) == 0 && len(req.MediaAttachmentIDs) == 0 && len(req.ContextItems) == 0 {
+	uiLang := resolveRequestUILang(r)
+	trimmedQuestion := strings.TrimSpace(req.Question)
+	trimmedQuote := strings.TrimSpace(req.Quote)
+	var normalizedQuote string
+	if trimmedQuote != "" {
+		nq, qErr := normalizeQuoteContent(trimmedQuote)
+		if qErr != nil {
+			writeRPCError(w, http.StatusBadRequest, qErr.Error())
+			return
+		}
+		normalizedQuote = nq
+	}
+	if trimmedQuestion == "" && normalizedQuote == "" && len(req.Attachments) == 0 && len(req.Media) == 0 && len(req.MediaAttachmentIDs) == 0 && len(req.ContextItems) == 0 {
 		writeRPCError(w, http.StatusBadRequest, "question or quote is required")
 		return
 	}
@@ -975,9 +1020,25 @@ func (p *Proxy) handleBtwStart(w http.ResponseWriter, r *http.Request) {
 
 	// Build and validate the outgoing SendUserCascadeMessage payload (including attachment refs)
 	// BEFORE calling StartCascade so invalid/expired attachments never create orphaned side cascades.
+	// Send quote via native Antigravity Desktop ContextScopeItem.textBlock(label="Quote") so Desktop
+	// renders it as a native quote-scope-pill and mobile renders it cleanly in the quote header.
 	items := []interface{}{}
-	if strings.TrimSpace(promptText) != "" || (len(req.Attachments) == 0 && len(req.ContextItems) == 0) {
-		items = append(items, map[string]interface{}{"text": promptText})
+	if normalizedQuote != "" {
+		items = append(items, map[string]interface{}{
+			"item": map[string]interface{}{
+				"textBlock": map[string]interface{}{
+					"content": normalizedQuote,
+					"label":   "Quote",
+				},
+			},
+		})
+		if trimmedQuestion != "" {
+			items = append(items, map[string]interface{}{"text": " " + trimmedQuestion})
+		} else {
+			items = append(items, map[string]interface{}{"text": " " + btwExplainQuotePromptForLang(uiLang)})
+		}
+	} else if trimmedQuestion != "" || (len(req.Attachments) == 0 && len(req.ContextItems) == 0) {
+		items = append(items, map[string]interface{}{"text": trimmedQuestion})
 	}
 	msgMap := map[string]interface{}{
 		"items": items,
@@ -1012,7 +1073,7 @@ func (p *Proxy) handleBtwStart(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(req.Attachments) > 0 {
 		msgMap["attachments"] = req.Attachments
-		_, attMediaIDs, err := applyAttachmentsToMessageDetailed(msgMap, false)
+		_, attMediaIDs, err := applyAttachmentsToMessageDetailedForLang(msgMap, false, resolveRequestUILang(r))
 		if err != nil {
 			w.Header().Set(HeaderMgyError, ErrCodeInvalidAttachments)
 			writeRPCError(w, http.StatusBadRequest, err.Error())
@@ -1129,25 +1190,32 @@ func (p *Proxy) handleBtwStart(w http.ResponseWriter, r *http.Request) {
 	if targetModel == "" {
 		targetModel = liveModels.defaultSendableModelID("gemini-3.8-flash-high")
 	}
-	resolvedStart := liveModels.resolveSendableModel(targetModel)
+	isCLI := p.IsCLIUpstream()
+	allowSynth := p.allowSyntheticOrchestrator()
+	resolvedStart := liveModels.resolveSendableModelForUpstream(targetModel, isCLI)
 	logModelDowngrade("BtwStart", sideID, resolvedStart)
+	var recordedStartModel string
 	if modelEnum := resolvedStart.Enum; modelEnum != "" {
 		canonicalName := resolvedStart.CanonicalName
 		if canonicalName == "" {
 			canonicalName = targetModel
 		}
-		cfgObj = applyModelToCascadeConfig(cfgObj, modelEnum, canonicalName)
+		cfgObj = applyModelToCascadeConfigForMode(cfgObj, modelEnum, canonicalName, allowSynth)
 		recordedName := effectiveCascadeModelName(cfgObj, canonicalName)
+		recordedStartModel = recordedName
 		if cfgBytes, err := json.Marshal(cfgObj); err == nil {
 			SetCascadeModel(sideID, recordedName, cfgBytes)
 		}
-	} else if patchedCfg, recModel, changed := sanitizeCascadeConfigModelForSend(cfgObj, sideID, "BtwStart"); changed {
+		SetCascadePlanExecute(sideID, cascadeConfigHasPlanExecute(cfgObj))
+	} else if patchedCfg, recModel, changed := sanitizeCascadeConfigModelForSendMode(cfgObj, sideID, "BtwStart", isCLI); changed {
 		cfgObj = patchedCfg
 		if recModel != "" {
+			recordedStartModel = recModel
 			if cfgBytes, err := json.Marshal(cfgObj); err == nil {
 				SetCascadeModel(sideID, recModel, cfgBytes)
 			}
 		}
+		SetCascadePlanExecute(sideID, cascadeConfigHasPlanExecute(cfgObj))
 	}
 	if cfgObj != nil {
 		cfgObj = stripPermissionFieldsFromCascadeConfig(cfgObj)
@@ -1212,6 +1280,8 @@ func (p *Proxy) handleBtwStart(w http.ResponseWriter, r *http.Request) {
 		setCachedCascadeTitle(sideID, title)
 	}
 	ClearTrajectoryCache(sideID)
+	MarkCascadeMutated(sideID, 4*time.Second)
+	p.NoteActiveSideQuestion(sideID)
 	p.invalidateAllTrajectories()
 	if parentID != "" {
 		p.notifyStreamTouch(parentID)
@@ -1247,6 +1317,9 @@ func (p *Proxy) handleBtwStart(w http.ResponseWriter, r *http.Request) {
 	}
 	if requestedForkStep != nil {
 		resp["forkStepIndex"] = *requestedForkStep
+	}
+	if recordedStartModel != "" {
+		resp["model"] = recordedStartModel
 	}
 	writeJSONStatus(w, http.StatusOK, resp)
 }
@@ -1343,7 +1416,7 @@ func (p *Proxy) handleBtwReply(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(req.Attachments) > 0 {
 		msgMap["attachments"] = req.Attachments
-		_, attMediaIDs, err := applyAttachmentsToMessageDetailed(msgMap, false)
+		_, attMediaIDs, err := applyAttachmentsToMessageDetailedForLang(msgMap, false, resolveRequestUILang(r))
 		if err != nil {
 			w.Header().Set(HeaderMgyError, ErrCodeInvalidAttachments)
 			writeRPCError(w, http.StatusBadRequest, err.Error())
@@ -1400,25 +1473,29 @@ func (p *Proxy) handleBtwReply(w http.ResponseWriter, r *http.Request) {
 	if targetModel == "" {
 		targetModel = liveModels.defaultSendableModelID("gemini-3.8-flash-high")
 	}
-	resolvedReply := liveModels.resolveSendableModel(targetModel)
+	isCLI := p.IsCLIUpstream()
+	allowSynth := p.allowSyntheticOrchestrator()
+	resolvedReply := liveModels.resolveSendableModelForUpstream(targetModel, isCLI)
 	logModelDowngrade("BtwReply", sideID, resolvedReply)
 	if modelEnum := resolvedReply.Enum; modelEnum != "" {
 		canonicalName := resolvedReply.CanonicalName
 		if canonicalName == "" {
 			canonicalName = targetModel
 		}
-		cfgObj = applyModelToCascadeConfig(cfgObj, modelEnum, canonicalName)
+		cfgObj = applyModelToCascadeConfigForMode(cfgObj, modelEnum, canonicalName, allowSynth)
 		recordedName := effectiveCascadeModelName(cfgObj, canonicalName)
 		if cfgBytes, err := json.Marshal(cfgObj); err == nil {
 			SetCascadeModel(sideID, recordedName, cfgBytes)
 		}
-	} else if patchedCfg, recModel, changed := sanitizeCascadeConfigModelForSend(cfgObj, sideID, "BtwReply"); changed {
+		SetCascadePlanExecute(sideID, cascadeConfigHasPlanExecute(cfgObj))
+	} else if patchedCfg, recModel, changed := sanitizeCascadeConfigModelForSendMode(cfgObj, sideID, "BtwReply", isCLI); changed {
 		cfgObj = patchedCfg
 		if recModel != "" {
 			if cfgBytes, err := json.Marshal(cfgObj); err == nil {
 				SetCascadeModel(sideID, recModel, cfgBytes)
 			}
 		}
+		SetCascadePlanExecute(sideID, cascadeConfigHasPlanExecute(cfgObj))
 	}
 	if cfgObj != nil {
 		cfgObj = stripPermissionFieldsFromCascadeConfig(cfgObj)
@@ -1451,6 +1528,8 @@ func (p *Proxy) handleBtwReply(w http.ResponseWriter, r *http.Request) {
 	}
 
 	ClearTrajectoryCache(sideID)
+	MarkCascadeMutated(sideID, 4*time.Second)
+	p.NoteActiveSideQuestion(sideID)
 	p.invalidateAllTrajectories()
 	p.notifyStreamTouch(sideID)
 	if entry, ok := defaultBtwTracker.getSide(sideID); ok {
@@ -1704,6 +1783,7 @@ func (p *Proxy) handleBtwPromote(w http.ResponseWriter, r *http.Request) {
 	}
 
 	RecordDeletedCascade(sideID)
+	p.ClearActiveSideQuestion(sideID)
 	defaultBtwTracker.remove(sideID)
 	defaultBtwTracker.remove(newCID)
 	p.liveTextTranslator.PurgeCascade(sideID)
@@ -1884,7 +1964,7 @@ func (p *Proxy) collectSideQuestionEntries(ctx context.Context, parentID string,
 	items := make([]BtwSideQuestionEntry, 0, len(tracked))
 	seen := make(map[string]int, len(tracked))
 	for _, it := range tracked {
-		if IsDeletedCascade(it.CascadeID) || isTrackedStandaloneFork(it.CascadeID) {
+		if IsDeletedCascade(it.CascadeID) || isKnownStandaloneCascade(it.CascadeID) {
 			continue
 		}
 		seen[it.CascadeID] = len(items)
@@ -1916,7 +1996,7 @@ func (p *Proxy) collectSideQuestionEntries(ctx context.Context, parentID string,
 		parentSideSet := make(map[string]bool)
 		if parentSum, ok := decodeBtwSummary(parentID); ok {
 			for _, sid := range parentSum.Annotations.SideQuestionCascadeIDs {
-				if sid == "" || IsDeletedCascade(sid) || isTrackedStandaloneFork(sid) {
+				if sid == "" || IsDeletedCascade(sid) || isKnownStandaloneCascade(sid) {
 					continue
 				}
 				parentSideSet[sid] = true
@@ -1962,7 +2042,7 @@ func (p *Proxy) collectSideQuestionEntries(ctx context.Context, parentID string,
 						decodedSides[it.CascadeID] = sideSum
 					}
 				}
-				if isTrackedStandaloneFork(it.CascadeID) || (hasSum && sideSum.TrajectoryType != "" && sideSum.TrajectoryType != "CORTEX_TRAJECTORY_TYPE_SIDE_QUESTION") {
+				if isKnownStandaloneCascade(it.CascadeID) || (hasSum && sideSum.TrajectoryType != "" && sideSum.TrajectoryType != "CORTEX_TRAJECTORY_TYPE_SIDE_QUESTION") {
 					defaultBtwTracker.remove(it.CascadeID)
 					continue
 				}

@@ -72,6 +72,7 @@ public nonisolated struct StreamUpdatePayload: Decodable, Sendable {
     public let branchOrigin: SideQuestionOrigin?
     public let sideQuestions: [SideQuestionCardItem]?
     public let isScheduledTask: Bool?
+    public let guestShare: GuestShareState?
 }
 
 /// Off-MainActor actor that owns a single reused `JSONDecoder` and the `delta=1`/`delta=2`
@@ -335,7 +336,7 @@ public final class StreamWebSocketClient {
                     guard let self, self.connectionGeneration == gen, !self.isIntentionallyClosed else { return }
                     let errDesc = error.localizedDescription
                     print("[StreamWS] Connection failed: \(errDesc)")
-                    if rejected || errDesc.contains(" 401") || errDesc.contains(" 403") || errDesc.contains("4001") || errDesc.contains("4003") {
+                    if rejected {
                         self.handleAuthRejection()
                         return
                     }

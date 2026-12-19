@@ -4,12 +4,6 @@
   <a href="README.md">简体中文</a> &nbsp;|&nbsp; <b>繁體中文</b> &nbsp;|&nbsp; <a href="README_EN.md">English</a> &nbsp;|&nbsp; <a href="README_JA.md">日本語</a> &nbsp;|&nbsp; <a href="README_TR.md">Türkçe</a> &nbsp;|&nbsp; <a href="README_VI.md">Tiếng Việt</a> &nbsp;|&nbsp; <a href="README_KO.md">한국어</a> &nbsp;|&nbsp; <a href="README_PT_BR.md">Português (BR)</a> &nbsp;|&nbsp; <a href="README_RU.md">Русский</a> &nbsp;|&nbsp; <a href="README_ES.md">Español</a> &nbsp;|&nbsp; <a href="README_DE.md">Deutsch</a> &nbsp;|&nbsp; <a href="README_FR.md">Français</a> &nbsp;|&nbsp; <a href="README_ID.md">Bahasa Indonesia</a> &nbsp;|&nbsp; <a href="README_TH.md">ไทย</a> &nbsp;|&nbsp; <a href="README_IT.md">Italiano</a> &nbsp;|&nbsp; <a href="README_PL.md">Polski</a> &nbsp;|&nbsp; <a href="README_AR.md">العربية</a> &nbsp;|&nbsp; <a href="README_UK.md">Українська</a> &nbsp;|&nbsp; <a href="README_HE.md">עברית</a> &nbsp;|&nbsp; <a href="README_MS.md">Bahasa Melayu</a>
 </p>
 
-> [!WARNING]
-> ⚠️ **iOS 27.2.0 相容提示（僅影響停留在 iOS 27.2.0 + App `1.3.3` / `1.3.4` 的裝置）**  
-> 若你的 iPhone 系統正好停留在 **iOS 27.2.0**（未升至 27.2.1+），且使用 App Store `1.3.3` / `1.3.4 (Build 91)` 或 TestFlight `Build ≤ 90` 連線 `v1.3.3` / `v1.3.4` 閘道，進入對話列表可能會閃退（Xcode 27.2 SDK `Date.>=` 系統符號相容問題；**iOS 27.1 及更早系統、Android 與 Web 均不受影響**）。  
-> 👉 **已驗證的立即可用解法**：於電腦端執行 `mgy update --beta` 將閘道升級至 **[`v1.3.5-beta.1`](https://github.com/GHSaiMo/antigravity-mobile/releases/tag/beta)**（內建舊版 iOS 相容熱盾，立即解除 App Store `1.3.4` 首頁閃退並同步修復 `.xlsx` 附件 400），或將 iPhone 升級至 **iOS 27.2.1+**；客戶端根治版 **`1.3.5 (Build 92)`** 已提交 TestFlight 審核，過審後即可直接更新。
-
-<!-- -->
 
 > **Google Antigravity AI Agent 的全端行動與遠端伴侶。**  
 > 隨時隨地，在 iPhone、iPhone Duo、iPad、Android 或手機瀏覽器上即時對話、審批決策、排程多代理工作流，並掌握上下文水位與額度消耗。  
@@ -37,7 +31,7 @@
 </p>
 
 <p align="center">
-  🌐 <b>官網</b>：<a href="https://multigravity.app/zh-hant.html">multigravity.app/zh-hant.html</a> &nbsp;·&nbsp; 🍎 <b>App Store</b>：<a href="https://apps.apple.com/app/id6835508934">iOS 正式版下載</a> &nbsp;·&nbsp; 🧪 <b>TestFlight</b>：<a href="https://testflight.apple.com/join/YM7f4aSK">公開測試通道</a> &nbsp;·&nbsp; 📦 <a href="https://github.com/GHSaiMo/antigravity-mobile/releases/latest">最新版 v1.3.3</a> &nbsp;·&nbsp; ⚡ <a href="https://github.com/GHSaiMo/antigravity-mobile/releases/tag/beta">測試版通道 (Beta)</a> &nbsp;·&nbsp; 𝕏 <a href="https://x.com/MultigravityApp">@MultigravityApp</a> &nbsp;·&nbsp; ✈️ <a href="https://t.me/mgyapp">Telegram</a> &nbsp;·&nbsp; 💬 <a href="#wechat-group">微信用戶群</a> &nbsp;·&nbsp; ☕ <a href="#sponsor">贊助支持</a>
+  🌐 <b>官網</b>：<a href="https://multigravity.app/zh-hant.html">multigravity.app/zh-hant.html</a> &nbsp;·&nbsp; 🍎 <b>App Store</b>：<a href="https://apps.apple.com/app/id6835508934">iOS 正式版下載</a> &nbsp;·&nbsp; 🧪 <b>TestFlight</b>：<a href="https://testflight.apple.com/join/YM7f4aSK">公開測試通道</a> &nbsp;·&nbsp; 📦 <a href="https://github.com/GHSaiMo/antigravity-mobile/releases/latest">最新版 v1.3.7</a> &nbsp;·&nbsp; ⚡ <a href="https://github.com/GHSaiMo/antigravity-mobile/releases/tag/beta">測試版通道 (Beta)</a> &nbsp;·&nbsp; 𝕏 <a href="https://x.com/MultigravityApp">@MultigravityApp</a> &nbsp;·&nbsp; ✈️ <a href="https://t.me/mgyapp">Telegram</a> &nbsp;·&nbsp; 💬 <a href="#wechat-group">微信用戶群</a> &nbsp;·&nbsp; ☕ <a href="#sponsor">贊助支持</a>
 </p>
 
 > 🎉 **Multigravity（反重力智慧代理行動伴侶）iOS 版現已正式上架 Apple App Store！**  
@@ -70,7 +64,7 @@ irm https://raw.githubusercontent.com/GHSaiMo/antigravity-mobile/main/scripts/in
 
 **讓 AI Agent 幫你自動安裝（Antigravity / Claude Code / Cursor / Codex）：**
 ```text
-Read https://multigravity.app/install.md, install Multigravity (mgy) as a background service on this machine, and show me the pairing QR code or link.
+Read https://multigravity.app/install.md and install Multigravity (mgy) as a background service on this machine, then show me the pairing QR code or link.
 ```
 <sub>亦可直接使用倉庫內建 Skill：[`skills/multigravity-setup/SKILL.md`](skills/multigravity-setup/SKILL.md)</sub>
 
@@ -88,9 +82,11 @@ irm https://ghfast.top/https://raw.githubusercontent.com/GHSaiMo/antigravity-mob
 ```
 </details>
 
+> 💡 **偏好圖形介面／系統匣？** 可選用社群獨立維護的開源桌面伴侶 **[Multigravity Desktop](https://github.com/HelloWorldGitHub114/multigravity-desktop)**（支援 Windows / macOS / Linux，20 語原生介面，無黑框託管官方 `mgy`，[查看介紹](#community-ecosystem)）。
+
 ### 2. 安裝或開啟行動端／網頁端
 - **iOS**：🎉 現已正式上架 Apple App Store，直接前往 **[App Store 下載 Multigravity](https://apps.apple.com/app/id6835508934)** 一鍵安裝（原生支援 **繁體中文 / 简体中文 / English / 日本語 / Türkçe / Tiếng Việt / 한국어 / Português (BR) / Русский / Español / Deutsch / Français / Bahasa Indonesia / ไทย / Italiano / Polski / العربية / Українська / עברית / Bahasa Melayu** 20 語介面），也可加入 **[TestFlight 公開測試](https://testflight.apple.com/join/YM7f4aSK)**，或至 [Beta 測試版通道](https://github.com/GHSaiMo/antigravity-mobile/releases/tag/beta) 下載最新 `Multigravity-*-unsigned.ipa` 自簽側載（正式版不再附帶未簽章 IPA；自行編譯可參考 [iOS 本機建置與實機除錯指南](docs/ios_build_guide_zh_hant.md)）。
-- **Android**：前往 [GitHub Releases](https://github.com/GHSaiMo/antigravity-mobile/releases/latest) 直接下載安裝 `Multigravity-v1.3.3.apk`（採用獨立私有簽章並內建 SHA-256 校驗應用內檢查更新，支援「設定 → 關於 → 版本」一鍵覆蓋升級與 [Obtainium](https://github.com/ImranR98/Obtainium) 訂閱；僅 `v1.2.6` 及更早版本須先解除安裝舊版一次）。
+- **Android**：前往 [GitHub Releases](https://github.com/GHSaiMo/antigravity-mobile/releases/latest) 直接下載安裝 `Multigravity-v1.3.7.apk`（採用獨立私有簽章並內建 SHA-256 校驗應用內檢查更新，支援「設定 → 關於 → 版本」一鍵覆蓋升級與 [Obtainium](https://github.com/ImranR98/Obtainium) 訂閱；僅 `v1.2.6` 及更早版本須先解除安裝舊版一次）。
 - **PC 網頁工作台／手機 PWA**：無須安裝 App，瀏覽器直接開啟終端機顯示的永久專屬子網域（`https://<8位ID>.multigravity.app`）即可於 PC 使用完整**桌面工作台（非 PWA）**或於手機加入主畫面（`/?view=pwa`），全程端對端加密且切節點免重新配對。
 - **🧪 常駐測試版通道（搶先體驗／自簽）**：前往永久入口 **[GitHub Beta Channel](https://github.com/GHSaiMo/antigravity-mobile/releases/tag/beta)** 下載最新預覽版閘道、同私鑰簽章的 Android 測試版 APK 與 **iOS 未簽章 IPA**；桌面閘道亦可執行 `mgy update --beta` 追蹤測試版（正式版用戶完全不受影響，執行 `mgy update` 即可隨時切回正式版）。
 
@@ -205,7 +201,7 @@ mgy
 mgy                  # 前景啟動閘道並列印配對 QR Code
 mgy service install  # 註冊開機自動背景常駐服務 (macOS launchd / Linux systemd / Windows 工作排程)
 mgy service status   # 查看背景服務狀態與日誌 (支援 start / stop / restart / logs -f / uninstall)
-mgy update           # 檢查並一鍵自更新 mgy 閘道 (可指定版本，如 mgy update v1.3.3)
+mgy update           # 檢查並一鍵自更新 mgy 閘道 (可指定版本，如 mgy update v1.3.7)
 mgy pair             # 產生新的 5 分鐘配對 QR Code (支援 -copy / -uri / -hub 6 碼 Hub 接入碼)
 mgy hub              # 啟動多機聚合 Hub（自動掃描區網 mgy，支援 -headless）
 mgy hub pair <名稱>  # 透過 6 碼確認碼接入區網普通 mgy（亦可用 mgy hub scan 掃描）
@@ -273,6 +269,18 @@ make test           # 執行 Go 單元與整合測試
 
 ---
 
+<a id="community-ecosystem"></a>
+## 🧩 社群生態
+
+除官方精簡的 `mgy` 命令列閘道外，社群開發者也基於官方 [CLI v1 `--json` 協定](docs/cli_json_contract.md) 打造了獨立開源的伴生工具：
+
+- **[Multigravity Desktop](https://github.com/HelloWorldGitHub114/multigravity-desktop)**（by [@HelloWorldGitHub114](https://github.com/HelloWorldGitHub114) · MIT · [Releases 下載](https://github.com/HelloWorldGitHub114/multigravity-desktop/releases/latest) · [詳細介紹 #176](https://github.com/GHSaiMo/antigravity-mobile/discussions/176)）  
+  專為官方 `mgy` 閘道設計的輕量圖形系統匣用戶端（Tauri v2 + Rust + React），完整複用官方 `mgy` 執行檔與 `~/.multigravity` 資料目錄，不修改閘道核心邏輯。支援系統匣常駐（關窗自動釋放 WebView）、無黑框託管與防孤兒程序、外部實例／背景服務一鍵接管、高解析度掃碼配對與即時回執、線上／離線裝置撤銷、脫敏即時日誌、白名單 `.env` 視覺化編輯、官方 `mgy` 一鍵下載（SHA-256 驗證）與代理／鏡像加速；同步支援與 `mgy` 一致的 **20 種語言**介面與系統匣（含阿拉伯語／希伯來語 RTL 排版）；提供 **Windows (x64)** 安裝包／可攜版、**macOS (Apple Silicon)** `.dmg` 及 **Linux (x64)** `.deb` / `.AppImage`。
+
+> ℹ️ 上述專案由社群開發者獨立維護，不屬於本倉庫官方發布產物；使用問題、功能建議或回饋請直接前往對應專案倉庫提交 Issue。
+
+---
+
 ## 💬 社群與回饋
 
 - ✈️ **Telegram 全球回饋群**：[t.me/mgyapp](https://t.me/mgyapp)（歡迎使用繁體中文、英文、日文交流回報）
@@ -280,8 +288,11 @@ make test           # 執行 Go 單元與整合測試
 
 <a id="wechat-group"></a>
 ### 💬 微信用戶群
+
+微信掃碼添加好友，**添加好友時備註 `mgy` 拉群**，加入 **mgy 微信用戶群**：
+
 <p align="center">
-  <img src="images/wechat_group.jpg" alt="mgy 微信用戶群 QR Code" width="260" />
+  <img src="images/wechat_group.jpg" alt="mgy 微信好友 QR Code（添加好友時備註 mgy 拉群）" width="260" />
 </p>
 
 <a id="sponsor"></a>

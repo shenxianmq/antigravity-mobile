@@ -296,8 +296,109 @@ func classifyCockpitSwitchError(uiLang string, err error) (status int, code stri
 			"Gagal mengemas kini stor kelayakan sistem (Keychain / Windows Credential Manager). Pastikan komputer anda tidak berkunci dan cuba lagi.",
 		)
 
-	case errors.Is(err, cockpit.ErrSwitchOAuthUnavailable):
+	case errors.Is(err, cockpit.ErrSwitchPowerToolsUnavailable):
+		return http.StatusConflict, "COCKPIT_REQUIRED", i18n.T20For(
+			uiLang,
+			"无法读取本地 Power Tools 账号数据，请先在 Antigravity 桌面端的 Power Tools 中登录并保存账号后再试",
+			"無法讀取本機 Power Tools 帳號資料，請先在 Antigravity 桌面端的 Power Tools 中登入並儲存帳號後再試",
+			"Cannot read local Power Tools account data. Sign in and save your accounts in Power Tools inside Antigravity Desktop, then retry.",
+			"ローカルの Power Tools アカウントデータを読み取れません。Antigravity デスクトップの Power Tools でアカウントを保存してから再試行してください。",
+			"Yerel Power Tools hesap verileri okunamadı. Antigravity masaüstündeki Power Tools içinde hesaplarınızı kaydedip tekrar deneyin.",
+			"Không thể đọc dữ liệu tài khoản Power Tools cục bộ. Hãy đăng nhập và lưu tài khoản trong Power Tools trên Antigravity desktop rồi thử lại.",
+			"로컬 Power Tools 계정 데이터를 읽을 수 없습니다. Antigravity 데스크톱의 Power Tools에서 계정을 로그인 및 저장한 뒤 다시 시도해 주세요.",
+			"Não foi possível ler os dados locais do Power Tools. Faça login e salve suas contas no Power Tools no Antigravity desktop e tente novamente.",
+			"Не удалось прочитать локальные данные аккаунтов Power Tools. Войдите и сохраните аккаунты в Power Tools в Antigravity, затем повторите.",
+			"No se pueden leer los datos locales de cuentas de Power Tools. Inicia sesión y guarda tus cuentas en Power Tools en Antigravity y reintenta.",
+			"Lokale Power Tools-Kontodaten konnten nicht gelesen werden. Melde dich in Power Tools in Antigravity an, speichere deine Konten und versuche es erneut.",
+			"Impossible de lire les données locales de comptes Power Tools. Connectez-vous et enregistrez vos comptes dans Power Tools sur Antigravity, puis réessayez.",
+			"Tidak dapat membaca data akun Power Tools lokal. Masuk dan simpan akun Anda di Power Tools pada Antigravity desktop lalu coba lagi.",
+			"ไม่สามารถอ่านข้อมูลบัญชี Power Tools บนเครื่องได้ กรุณาลงชื่อเข้าใช้และบันทึกบัญชีใน Power Tools บนเดสก์ท็อปแล้วลองอีกครั้ง",
+			"Impossibile leggere i dati locali degli account Power Tools. Accedi e salva gli account in Power Tools su Antigravity desktop, poi riprova.",
+			"Nie można odczytać lokalnych danych kont Power Tools. Zaloguj się i zapisz konta w Power Tools w aplikacji Antigravity, a następnie spróbuj ponownie.",
+			"تعذّر قراءة بيانات حسابات Power Tools المحلية. سجّل الدخول واحفظ حساباتك في Power Tools على سطح المكتب ثم أعد المحاولة.",
+			"Не вдається прочитати локальні дані облікових записів Power Tools. Увійдіть і збережіть облікові записи в Power Tools у Antigravity, потім спробуйте знову.",
+			"לא ניתן לקרוא את נתוני החשבונות המקומיים של Power Tools. היכנס ושמור את החשבונות שלך ב-Power Tools שב-Antigravity ונסה שוב.",
+			"Tidak dapat membaca data akaun Power Tools tempatan. Log masuk dan simpan akaun anda dalam Power Tools pada Antigravity desktop kemudian cuba lagi.",
+		)
+
+	case errors.Is(err, cockpit.ErrSwitchPowerToolsPending):
+		return http.StatusConflict, "SWITCH_FAILED", i18n.T20For(
+			uiLang,
+			"桌面端 Power Tools 正在执行账号切换，请稍候完成后再试",
+			"桌面端 Power Tools 正在執行帳號切換，請稍候完成後再試",
+			"Power Tools on your desktop is currently switching accounts. Please wait for it to finish and retry.",
+			"デスクトップの Power Tools がアカウントを切替中です。完了するまで待ってから再試行してください。",
+			"Masaüstündeki Power Tools şu anda hesap değiştiriyor. Lütfen tamamlanmasını bekleyip tekrar deneyin.",
+			"Power Tools trên máy tính đang chuyển tài khoản. Vui lòng chờ hoàn tất rồi thử lại.",
+			"데스크톱의 Power Tools가 현재 계정을 전환 중입니다. 완료된 후 다시 시도해 주세요.",
+			"O Power Tools no desktop está trocando de conta no momento. Aguarde concluir e tente novamente.",
+			"Power Tools на компьютере сейчас выполняет переключение аккаунта. Дождитесь завершения и повторите.",
+			"Power Tools en tu equipo está cambiando de cuenta en este momento. Espera a que termine e inténtalo de nuevo.",
+			"Power Tools auf deinem Computer wechselt gerade das Konto. Warte kurz ab und versuche es erneut.",
+			"Power Tools sur votre ordinateur change actuellement de compte. Veuillez patienter puis réessayer.",
+			"Power Tools di komputer Anda sedang mengalihkan akun. Harap tunggu hingga selesai lalu coba lagi.",
+			"Power Tools บนคอมพิวเตอร์กำลังสลับบัญชีอยู่ กรุณารอให้เสร็จแล้วลองอีกครั้ง",
+			"Power Tools sul computer sta già cambiando account. Attendi il completamento e riprova.",
+			"Power Tools na komputerze właśnie przełącza konto. Poczekaj na zakończenie i spróbuj ponownie.",
+			"يقوم Power Tools على حاسوبك بتبديل الحساب حالياً. يرجى الانتظار حتى يكتمل ثم المحاولة مجدداً.",
+			"Power Tools на комп'ютері зараз перемикає обліковий запис. Зачекайте завершення та повторіть спробу.",
+			"Power Tools במחשב שלך מחליף כעת חשבון. אנא המתן לסיום ונסה שוב.",
+			"Power Tools pada komputer anda sedang menukar akaun. Sila tunggu sehingga selesai dan cuba lagi.",
+		)
+
+	case errors.Is(err, cockpit.ErrSwitchAccountDisabled):
+		return http.StatusConflict, "SWITCH_FAILED", i18n.T20For(
+			uiLang,
+			"目标账号已在 Power Tools 中被禁用，请先在桌面端启用后再切换",
+			"目標帳號已在 Power Tools 中被停用，請先在桌面端啟用後再切換",
+			"The target account is disabled in Power Tools. Re-enable it on your desktop before switching.",
+			"対象アカウントは Power Tools で無効化されています。デスクトップで有効にしてから切り替えてください。",
+			"Hedef hesap Power Tools içinde devre dışı bırakılmış. Geçiş yapmadan önce masaüstünde yeniden etkinleştirin.",
+			"Tài khoản đích đã bị vô hiệu hóa trong Power Tools. Hãy bật lại trên máy tính trước khi chuyển.",
+			"대상 계정이 Power Tools에서 비활성화되어 있습니다. 데스크톱에서 다시 활성화한 뒤 전환해 주세요.",
+			"A conta de destino está desativada no Power Tools. Reative-a no desktop antes de trocar.",
+			"Целевой аккаунт отключён в Power Tools. Включите его на компьютере перед переключением.",
+			"La cuenta de destino está desactivada en Power Tools. Vuelve a activarla en tu equipo antes de cambiar.",
+			"Das Zielkonto ist in Power Tools deaktiviert. Aktiviere es zuerst auf deinem Computer.",
+			"Le compte cible est désactivé dans Power Tools. Réactivez-le sur votre ordinateur avant de basculer.",
+			"Akun tujuan dinonaktifkan di Power Tools. Aktifkan kembali di desktop sebelum beralih.",
+			"บัญชีปลายทางถูกปิดใช้งานใน Power Tools กรุณาเปิดใช้งานอีกครั้งบนเดสก์ท็อปก่อนสลับ",
+			"L'account di destinazione è disabilitato in Power Tools. Riabilitalo sul computer prima di cambiare.",
+			"Docelowe konto jest wyłączone w Power Tools. Włącz je ponownie na komputerze przed przełączeniem.",
+			"تم تعطيل الحساب المستهدف في Power Tools. أعد تفعيله على حاسوبك قبل التبديل.",
+			"Цільовий обліковий запис вимкнено в Power Tools. Увімкніть його на комп'ютері перед перемиканням.",
+			"חשבון היעד מושבת ב-Power Tools. הפעל אותו מחדש במחשב לפני ההחלפה.",
+			"Akaun sasaran dinyahdayakan dalam Power Tools. Dayakan semula pada desktop sebelum menukar.",
+		)
+
+	case errors.Is(err, cockpit.ErrSwitchAccountQuarantined):
 		return http.StatusConflict, "OAUTH_UNAVAILABLE", i18n.T20For(
+			uiLang,
+			"目标账号的本地凭据已被 Power Tools 隔离，请在桌面端重新登录该账号后再试",
+			"目標帳號的本機憑證已被 Power Tools 隔離，請在桌面端重新登入該帳號後再試",
+			"The target account's local credential is quarantined by Power Tools. Sign in to the account again on your desktop, then retry.",
+			"対象アカウントのローカル資格情報は Power Tools により隔離されています。デスクトップで再ログインしてから再試行してください。",
+			"Hedef hesabın yerel kimlik bilgisi Power Tools tarafından karantinaya alınmış. Masaüstünde hesaba yeniden giriş yapıp tekrar deneyin.",
+			"Thông tin đăng nhập cục bộ của tài khoản đích đã bị Power Tools cách ly. Hãy đăng nhập lại trên máy tính rồi thử lại.",
+			"대상 계정의 로컬 자격 증명이 Power Tools에 의해 격리되었습니다. 데스크톱에서 해당 계정에 다시 로그인한 뒤 시도해 주세요.",
+			"A credencial local da conta foi colocada em quarentena pelo Power Tools. Faça login novamente no desktop e tente de novo.",
+			"Локальные учётные данные аккаунта помещены Power Tools в карантин. Войдите в аккаунт заново на компьютере и повторите.",
+			"La credencial local de la cuenta fue puesta en cuarentena por Power Tools. Vuelve a iniciar sesión en tu equipo y reintenta.",
+			"Die lokalen Anmeldedaten des Zielkontos wurden von Power Tools isoliert. Melde das Konto auf dem Computer neu an und versuche es erneut.",
+			"Les identifiants locaux du compte cible ont été mis en quarantaine par Power Tools. Reconnectez ce compte sur votre ordinateur puis réessayez.",
+			"Kredensial lokal akun tujuan dikarantina oleh Power Tools. Masuk ulang ke akun tersebut di desktop lalu coba lagi.",
+			"ข้อมูลรับรองในเครื่องของบัญชีปลายทางถูก Power Tools กักกันไว้ กรุณาลงชื่อเข้าใช้บัญชีนี้ใหม่บนเดสก์ท็อปแล้วลองอีกครั้ง",
+			"Le credenziali locali dell'account sono state messe in quarantena da Power Tools. Accedi nuovamente sul computer e riprova.",
+			"Lokalne poświadczenia konta zostały poddane kwarantannie przez Power Tools. Zaloguj się ponownie na komputerze i spróbuj ponownie.",
+			"تم عزل بيانات الاعتماد المحلية للحساب المستهدف بواسطة Power Tools. أعد تسجيل الدخول إلى الحساب على حاسوبك ثم أعد المحاولة.",
+			"Локальні облікові дані облікового запису ізольовано Power Tools. Увійдіть у нього знову на комп'ютері та повторіть спробу.",
+			"האישורים המקומיים של חשבון היעד הושמו בהסגר על ידי Power Tools. היכנס שוב לחשבון במחשב ונסה שוב.",
+			"Kelayakan tempatan akaun sasaran telah dikuarantin oleh Power Tools. Log masuk semula ke akaun tersebut pada desktop kemudian cuba lagi.",
+		)
+
+	case errors.Is(err, cockpit.ErrSwitchOAuthUnavailable):
+		backendName := cockpit.ActiveAccountBackendDisplayName()
+		return http.StatusConflict, "OAUTH_UNAVAILABLE", strings.ReplaceAll(i18n.T20For(
 			uiLang,
 			"未找到目标账号的有效登录凭据，请在 Cockpit Tools 中刷新或重新登录该账号后再试",
 			"未找到目標帳號的有效登入憑證，請在 Cockpit Tools 中重新整理或重新登入該帳號後再試",
@@ -319,7 +420,7 @@ func classifyCockpitSwitchError(uiLang string, err error) (status int, code stri
 			"Дійсні облікові дані OAuth для цільового облікового запису не знайдено. Оновіть запис або увійдіть у нього знову в Cockpit Tools і повторіть спробу.",
 			"לא נמצאו אישורי OAuth תקפים עבור חשבון היעד. רענן או היכנס שוב לחשבון ב-Cockpit Tools ונסה שוב.",
 			"Kelayakan OAuth yang sah untuk akaun sasaran tidak ditemui. Segar semula atau log masuk semula ke akaun tersebut dalam Cockpit Tools, kemudian cuba lagi.",
-		)
+		), "Cockpit Tools", backendName)
 
 	case errors.Is(err, cockpit.ErrSwitchCockpitWSUnavailable):
 		return http.StatusConflict, "COCKPIT_WS_UNAVAILABLE", i18n.T20For(
@@ -347,7 +448,8 @@ func classifyCockpitSwitchError(uiLang string, err error) (status int, code stri
 		)
 
 	case err != nil && strings.Contains(strings.ToUpper(err.Error()), "ACCOUNT_NOT_FOUND"):
-		return http.StatusConflict, "ACCOUNT_NOT_FOUND", i18n.T20For(
+		backendName := cockpit.ActiveAccountBackendDisplayName()
+		return http.StatusConflict, "ACCOUNT_NOT_FOUND", strings.ReplaceAll(i18n.T20For(
 			uiLang,
 			"未在 Cockpit Tools 中找到目标账号，请先刷新配额列表后再试",
 			"未在 Cockpit Tools 中找到目標帳號，請先重新整理配額列表後再試",
@@ -369,7 +471,7 @@ func classifyCockpitSwitchError(uiLang string, err error) (status int, code stri
 			"Цільовий обліковий запис не знайдено в Cockpit Tools. Оновіть список квот і спробуйте знову.",
 			"חשבון היעד לא נמצא ב-Cockpit Tools. רענן את רשימת המכסות ונסה שוב.",
 			"Akaun sasaran tidak ditemui dalam Cockpit Tools. Segar semula senarai kuota dan cuba lagi.",
-		)
+		), "Cockpit Tools", backendName)
 
 	default:
 		return http.StatusInternalServerError, "SWITCH_FAILED", i18n.T20For(
@@ -415,29 +517,233 @@ func checkCockpitCLIProfileIsolated(args []string) (bool, string) {
 }
 
 // classifyBankedResetClaimError converts a ClaimBankedQuotaReset failure into a clean HTTP status,
-// machine-readable code, and user-safe error message.
-func classifyBankedResetClaimError(err error) (status int, code string, message string) {
+// machine-readable code, and localized user-safe error message across all 20 locales.
+func classifyBankedResetClaimError(uiLang string, err error) (status int, code string, message string) {
 	var claimErr *cockpit.BankedResetClaimError
 	if errors.As(err, &claimErr) {
 		c := strings.ToLower(strings.TrimSpace(claimErr.Code))
 		switch {
 		case c == "invalid_argument" || claimErr.StatusCode == http.StatusBadRequest:
-			return http.StatusBadRequest, "INVALID_ARGUMENT", "Invalid banked reset request."
+			return http.StatusBadRequest, "INVALID_ARGUMENT", i18n.T20For(
+				uiLang,
+				"无效的备用重置请求。",
+				"無效的備用重設請求。",
+				"Invalid banked reset request.",
+				"無効なストックリセット要求です。",
+				"Geçersiz yedek sıfırlama isteği.",
+				"Yêu cầu đặt lại dự phòng không hợp lệ.",
+				"유효하지 않은 예비 초기화 요청입니다.",
+				"Solicitação de redefinição reservada inválida.",
+				"Некорректный запрос на использование накопленного сброса.",
+				"Solicitud de restablecimiento guardado no válida.",
+				"Ungültige Anfrage für gespeichertes Zurücksetzen.",
+				"Demande de réinitialisation en réserve invalide.",
+				"Permintaan reset cadangan tidak valid.",
+				"คำขอใช้สิทธิ์รีเซ็ตสำรองไม่ถูกต้อง",
+				"Richiesta di ripristino accumulato non valida.",
+				"Nieprawidłowe żądanie użycia zapasowego resetu.",
+				"طلب إعادة تعيين احتياطي غير صالح.",
+				"Неприпустимий запит на використання накопиченого скидання.",
+				"בקשת איפוס שמור אינה תקינה.",
+				"Permintaan tetapan semula simpanan tidak sah.",
+			)
 		case c == "not_found" || claimErr.StatusCode == http.StatusNotFound:
-			return http.StatusNotFound, "RESET_NOT_FOUND", "Banked reset not found or already redeemed."
+			return http.StatusNotFound, "RESET_NOT_FOUND", i18n.T20For(
+				uiLang,
+				"未找到该备用重置机会，或已被使用。",
+				"找不到該備用重設機會，或已被使用。",
+				"Banked reset not found or already redeemed.",
+				"ストックリセットが見つからないか、すでに使用済みです。",
+				"Yedek sıfırlama bulunamadı veya zaten kullanıldı.",
+				"Không tìm thấy lượt đặt lại dự phòng hoặc đã được sử dụng.",
+				"예비 초기화 항목을 찾을 수 없거나 이미 사용되었습니다.",
+				"Redefinição reservada não encontrada ou já resgatada.",
+				"Накопленный сброс не найден или уже использован.",
+				"Restablecimiento guardado no encontrado o ya canjeado.",
+				"Gespeichertes Zurücksetzen nicht gefunden oder bereits eingelöst.",
+				"Réinitialisation en réserve introuvable ou déjà utilisée.",
+				"Reset cadangan tidak ditemukan atau sudah digunakan.",
+				"ไม่พบสิทธิ์รีเซ็ตสำรองหรือถูกใช้ไปแล้ว",
+				"Ripristino accumulato non trovato o già riscattato.",
+				"Nie znaleziono zapasowego resetu lub został już wykorzystany.",
+				"لم يتم العثور على إعادة التعيين الاحتياطية أو تم استخدامها بالفعل.",
+				"Накопичене скидання не знайдено або вже використано.",
+				"האיפוס השמור לא נמצא או כבר נוצל.",
+				"Tetapan semula simpanan tidak ditemui atau telah ditebus.",
+			)
 		case c == "permission_denied" || claimErr.StatusCode == http.StatusForbidden:
-			return http.StatusForbidden, "PERMISSION_DENIED", "Only the plan manager can redeem this banked reset."
+			return http.StatusForbidden, "PERMISSION_DENIED", i18n.T20For(
+				uiLang,
+				"仅套餐管理员可以使用此备用重置机会。",
+				"僅方案管理員可以使用此備用重設機會。",
+				"Only the plan manager can redeem this banked reset.",
+				"このストックリセットはプラン管理者のみ使用できます。",
+				"Bu yedek sıfırlamayı yalnızca plan yöneticisi kullanabilir.",
+				"Chỉ người quản lý gói mới có thể sử dụng lượt đặt lại dự phòng này.",
+				"요금제 관리자만 이 예비 초기화를 사용할 수 있습니다.",
+				"Apenas o administrador do plano pode resgatar esta redefinição reservada.",
+				"Использовать этот накопленный сброс может только администратор плана.",
+				"Solo el administrador del plan puede canjear este restablecimiento guardado.",
+				"Nur der Plan-Administrator kann dieses gespeicherte Zurücksetzen einlösen.",
+				"Seul le gestionnaire du forfait peut utiliser cette réinitialisation en réserve.",
+				"Hanya pengelola paket yang dapat menggunakan reset cadangan ini.",
+				"เฉพาะผู้จัดการแพ็กเกจเท่านั้นที่สามารถใช้สิทธิ์รีเซ็ตสำรองนี้ได้",
+				"Solo il gestore del piano può riscattare questo ripristino accumulato.",
+				"Tylko zarządca planu może wykorzystać ten zapasowy reset.",
+				"يمكن لمدير الخطة فقط استخدام إعادة التعيين الاحتياطية هذه.",
+				"Лише адміністратор тарифного плану може використати це накопичене скидання.",
+				"רק מנהל התוכנית יכול לממש איפוס שמור זה.",
+				"Hanya pengurus pelan boleh menebus tetapan semula simpanan ini.",
+			)
 		case c == "failed_precondition" || claimErr.StatusCode == http.StatusConflict:
-			return http.StatusConflict, "NOT_CLAIMABLE", "This banked reset cannot be redeemed right now."
+			return http.StatusConflict, "NOT_CLAIMABLE", i18n.T20For(
+				uiLang,
+				"当前暂不可使用此备用重置机会。",
+				"目前暫時無法使用此備用重設機會。",
+				"This banked reset cannot be redeemed right now.",
+				"現在このストックリセットは使用できません。",
+				"Bu yedek sıfırlama şu anda kullanılamıyor.",
+				"Hiện không thể sử dụng lượt đặt lại dự phòng này.",
+				"현재 이 예비 초기화를 사용할 수 없습니다.",
+				"Esta redefinição reservada não pode ser resgatada agora.",
+				"Этот накопленный сброс сейчас нельзя использовать.",
+				"Este restablecimiento guardado no se puede canjear en este momento.",
+				"Dieses gespeicherte Zurücksetzen kann derzeit nicht eingelöst werden.",
+				"Cette réinitialisation en réserve ne peut pas être utilisée pour le moment.",
+				"Reset cadangan ini tidak dapat digunakan saat ini.",
+				"ไม่สามารถใช้สิทธิ์รีเซ็ตสำรองนี้ได้ในขณะนี้",
+				"Questo ripristino accumulato non può essere riscattato in questo momento.",
+				"Tego zapasowego resetu nie można teraz wykorzystać.",
+				"لا يمكن استخدام إعادة التعيين الاحتياطية هذه الآن.",
+				"Це накопичене скидання зараз не можна використати.",
+				"לא ניתן לממש את האיפוס השמור הזה כרגע.",
+				"Tetapan semula simpanan ini tidak dapat ditebus buat masa ini.",
+			)
 		case c == "unimplemented" || claimErr.StatusCode == http.StatusNotImplemented:
-			return http.StatusNotImplemented, "UNSUPPORTED_UPSTREAM", "Current Antigravity desktop version does not support banked quota resets."
+			return http.StatusNotImplemented, "UNSUPPORTED_UPSTREAM", i18n.T20For(
+				uiLang,
+				"当前电脑端 Antigravity 版本暂不支持额度备用重置。",
+				"目前電腦端 Antigravity 版本暫不支援額度備用重設。",
+				"Current Antigravity desktop version does not support banked quota resets.",
+				"現在の Antigravity デスクトップ版はクォータのストックリセットに対応していません。",
+				"Mevcut Antigravity masaüstü sürümü yedek kota sıfırlamasını desteklemiyor.",
+				"Phiên bản Antigravity máy tính hiện tại chưa hỗ trợ đặt lại hạn mức dự phòng.",
+				"현재 Antigravity 데스크톱 버전은 예비 할당량 초기화를 지원하지 않습니다.",
+				"A versão atual do Antigravity desktop não oferece suporte a redefinições de cota reservadas.",
+				"Текущая версия Antigravity для ПК не поддерживает накопленный сброс квоты.",
+				"La versión actual de Antigravity de escritorio no admite restablecimientos de cuota guardados.",
+				"Die aktuelle Antigravity-Desktop-Version unterstützt keine gespeicherten Kontingent-Resets.",
+				"La version actuelle d'Antigravity Desktop ne prend pas en charge les réinitialisations de quota en réserve.",
+				"Versi Antigravity desktop saat ini tidak mendukung reset kuota cadangan.",
+				"Antigravity เวอร์ชันเดสก์ท็อปปัจจุบันยังไม่รองรับการรีเซ็ตโควตาสำรอง",
+				"La versione attuale di Antigravity desktop non supporta i ripristini di quota accumulati.",
+				"Bieżąca wersja Antigravity na komputer nie obsługuje zapasowych resetów limitu.",
+				"إصدار Antigravity الحالي على سطح المكتب لا يدعم إعادة تعيين الحصة الاحتياطية.",
+				"Поточна версія Antigravity для ПК не підтримує накопичене скидання квоти.",
+				"הגרסה הנוכחית של Antigravity למחשב אינה תומכת באיפוסי מכסה שמורים.",
+				"Versi desktop Antigravity semasa tidak menyokong tetapan semula kuota simpanan.",
+			)
 		case c == "resource_exhausted" || claimErr.StatusCode == http.StatusTooManyRequests:
-			return http.StatusTooManyRequests, "RATE_LIMITED", "Too many reset attempts. Please try again in a moment."
-		default:
-			return http.StatusBadGateway, "CLAIM_FAILED", "Could not reset quota right now. Please try again in a moment."
+			return http.StatusTooManyRequests, "RATE_LIMITED", i18n.T20For(
+				uiLang,
+				"重置操作过于频繁，请稍后再试。",
+				"重設操作過於頻繁，請稍後再試。",
+				"Too many reset attempts. Please try again in a moment.",
+				"リセット試行が多すぎます。しばらくしてからもう一度お試しください。",
+				"Çok fazla sıfırlama denemesi yapıldı. Lütfen birazdan tekrar deneyin.",
+				"Quá nhiều lần thử đặt lại. Vui lòng thử lại sau giây lát.",
+				"초기화 시도가 너무 많습니다. 잠시 후 다시 시도해 주세요.",
+				"Muitas tentativas de redefinição. Tente novamente em instantes.",
+				"Слишком много попыток сброса. Повторите попытку позже.",
+				"Demasiados intentos de restablecimiento. Inténtalo de nuevo en un momento.",
+				"Zu viele Zurücksetzungsversuche. Bitte versuche es gleich noch einmal.",
+				"Trop de tentatives de réinitialisation. Veuillez réessayer dans un instant.",
+				"Terlalu banyak percobaan reset. Silakan coba lagi sebentar lagi.",
+				"พยายามรีเซ็ตบ่อยเกินไป กรุณาลองใหม่ในอีกสักครู่",
+				"Troppi tentativi di ripristino. Riprova tra un momento.",
+				"Zbyt wiele prób resetu. Spróbuj ponownie za chwilę.",
+				"محاولات إعادة تعيين كثيرة جداً. يرجى المحاولة مرة أخرى بعد قليل.",
+				"Забагато спроб скидання. Спробуйте ще раз за мить.",
+				"יותר מדי ניסיונות איפוס. נא לנסות שוב בעוד רגע.",
+				"Terlalu banyak cubaan tetapan semula. Sila cuba lagi sebentar lagi.",
+			)
 		}
 	}
-	return http.StatusBadGateway, "CLAIM_FAILED", "Could not reset quota right now. Please try again in a moment."
+	return http.StatusBadGateway, "CLAIM_FAILED", i18n.T20For(
+		uiLang,
+		"暂时无法重置额度，请稍后重试。",
+		"暫時無法重設額度，請稍後重試。",
+		"Could not reset quota right now. Please try again in a moment.",
+		"現在クォータをリセットできません。しばらくしてからもう一度お試しください。",
+		"Kota şu anda sıfırlanamadı. Lütfen birazdan tekrar deneyin.",
+		"Hiện không thể đặt lại hạn mức. Vui lòng thử lại sau giây lát.",
+		"지금 할당량을 초기화할 수 없습니다. 잠시 후 다시 시도해 주세요.",
+		"Não foi possível redefinir a cota agora. Tente novamente em instantes.",
+		"Не удалось сбросить квоту прямо сейчас. Повторите попытку позже.",
+		"No se pudo restablecer la cuota ahora. Inténtalo de nuevo en un momento.",
+		"Kontingent konnte derzeit nicht zurückgesetzt werden. Bitte versuche es gleich noch einmal.",
+		"Impossible de réinitialiser le quota pour le moment. Veuillez réessayer dans un instant.",
+		"Tidak dapat mereset kuota saat ini. Silakan coba lagi sebentar lagi.",
+		"ไม่สามารถรีเซ็ตโควตาได้ในขณะนี้ กรุณาลองใหม่ในอีกสักครู่",
+		"Impossibile ripristinare la quota in questo momento. Riprova tra un momento.",
+		"Nie można teraz zresetować limitu. Spróbuj ponownie za chwilę.",
+		"تعذّرت إعادة تعيين الحصة الآن. يرجى المحاولة مرة أخرى بعد قليل.",
+		"Не вдалося скинути квоту зараз. Спробуйте ще раз за мить.",
+		"לא ניתן לאפס את המכסה כרגע. נא לנסות שוב בעוד רגע.",
+		"Tidak dapat menetapkan semula kuota buat masa ini. Sila cuba lagi sebentar lagi.",
+	)
+}
+
+func bankedResetUpstreamUnavailableMessage(uiLang string) string {
+	return i18n.T20For(
+		uiLang,
+		"电脑端 Antigravity 服务暂不可用，请确认已启动后重试。",
+		"電腦端 Antigravity 服務暫時無法使用，請確認已啟動後重試。",
+		"Antigravity language server is unavailable.",
+		"Antigravity 言語サーバーに接続できません。",
+		"Antigravity dil sunucusu şu anda kullanılamıyor.",
+		"Máy chủ ngôn ngữ Antigravity hiện không khả dụng.",
+		"Antigravity 언어 서버를 사용할 수 없습니다.",
+		"O servidor de linguagem do Antigravity não está disponível.",
+		"Языковой сервер Antigravity недоступен.",
+		"El servidor de lenguaje de Antigravity no está disponible.",
+		"Der Antigravity-Sprachserver ist nicht verfügbar.",
+		"Le serveur de langage Antigravity est indisponible.",
+		"Server bahasa Antigravity tidak tersedia.",
+		"เซิร์ฟเวอร์ภาษา Antigravity ไม่พร้อมใช้งาน",
+		"Il server di linguaggio Antigravity non è disponibile.",
+		"Serwer języka Antigravity jest niedostępny.",
+		"خادم لغة Antigravity غير متاح حالياً.",
+		"Мовний сервер Antigravity недоступний.",
+		"שרת השפה של Antigravity אינו זמין.",
+		"Pelayan bahasa Antigravity tidak tersedia.",
+	)
+}
+
+func bankedResetQuotaReloadFailedMessage(uiLang string) string {
+	return i18n.T20For(
+		uiLang,
+		"额度已重置，但刷新最新配额失败，请稍后手动刷新。",
+		"額度已重設，但重新整理最新配額失敗，請稍後手動重新整理。",
+		"Failed to load updated quotas.",
+		"更新後のクォータ取得に失敗しました。",
+		"Güncellenmiş kotalar yüklenemedi.",
+		"Không thể tải hạn mức đã cập nhật.",
+		"업데이트된 할당량을 불러오지 못했습니다.",
+		"Falha ao carregar as cotas atualizadas.",
+		"Не удалось загрузить обновлённые квоты.",
+		"Error al cargar las cuotas actualizadas.",
+		"Aktualisierte Kontingente konnten nicht geladen werden.",
+		"Échec du chargement des quotas mis à jour.",
+		"Gagal memuat kuota terbaru.",
+		"โหลดโควตาที่อัปเดตไม่สำเร็จ",
+		"Impossibile caricare le quote aggiornate.",
+		"Nie udało się wczytać zaktualizowanych limitów.",
+		"فشل تحميل الحصص المحدّثة.",
+		"Не вдалося завантажити оновлені квоти.",
+		"טעינת המכסות המעודכנות נכשלה.",
+		"Gagal memuatkan kuota yang dikemas kini.",
+	)
 }
 
 func runCockpitCmd(args []string, opts globalCLIOptions) {

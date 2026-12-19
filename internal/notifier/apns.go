@@ -278,8 +278,12 @@ func (c *APNsRelayClient) Send(ctx context.Context, payload PushPayload) error {
 			}
 			targetSubtitle := ""
 			threadID := "multigravity"
+			rcHost := strings.TrimSpace(payload.RemoteHost)
+			if !c.Redact() && rcHost != "" {
+				targetSubtitle = truncateString(SanitizePushText(rcHost), 32)
+			}
 			if t.ShowGatewayLabel {
-				if !c.Redact() {
+				if !c.Redact() && targetSubtitle == "" {
 					lbl := strings.TrimSpace(t.GatewayLabel)
 					if lbl == "" {
 						lbl = strings.TrimSpace(payload.GatewayName)
@@ -742,7 +746,7 @@ func extractCascadeIDFromURL(rawURL string) string {
 func resolveAlertSound(target APNsAlertTarget, payload PushPayload) string {
 	var raw string
 	switch payload.Category {
-	case "antigravity_action", "antigravity_action_high", "antigravity_proceed":
+	case "antigravity_action", "antigravity_action_high", "antigravity_action_review", "antigravity_proceed":
 		raw = target.SoundAction
 		if raw == "" {
 			raw = payload.Sound

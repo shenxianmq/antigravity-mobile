@@ -4,58 +4,56 @@ import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Process-local deduplication guard shared between [AntigravityMessagingService] (FCM) and
- * [LiveActivityNotificationManager] (foreground-service / WebSocket polling) so the `direct`
- * flavor does not chime twice when both FCM and local polling observe the exact same approval
- * or terminal completion event within a few seconds.
+ * [LiveActivityNotificationManager] (foreground-service / WebSocket polling) so the device
+ * does not chime or stack duplicate banners when:
+ *  - both FCM and local polling observe the same approval or completion event; or
+ *  - multiple paired gateways observe the same globally unique `cascadeId` (e.g. shared Google
+ *    Cloud conversations or an older peer gateway mirroring Antigravity Remote Control).
  */
 object NotificationAlertDedup {
     internal const val DEFAULT_WINDOW_MS = 15_000L
     private const val MAX_ENTRIES = 128
 
     private val recentPosts = ConcurrentHashMap<String, Long>()
+    private val postedNotifIdsByCascade = ConcurrentHashMap<String, MutableSet<Int>>()
+
+    /**
+     * Strips Antigravity Remote Control's `rc~<instanceId>~` prefix so alerts for the same
+     * underlying cascade deduplicate across direct and Remote Control gateways.
+     */
+    internal fun canonicalCascadeId(cascadeId: String?): String {
+        val trimmed = cascadeId?.trim().orEmpty()
+        if (!trimmed.startsWith("rc~")) return trimmed
+        val sep = trimmed.indexOf('~', startIndex = 3)
+        if (sep <= 3 || sep + 1 >= trimmed.length) return trimmed
+        val raw = trimmed.substring(sep + 1).trim()
+        return if (raw.isEmpty()) trimmed else raw
+    }
 
     /**
      * Records a notification post attempt and returns `true` if the alert should be posted, or
      * `false` if an equivalent alert for the same cascade/bucket/step was already posted within
-     * [windowMs].
+     * [windowMs] (regardless of which paired gateway delivered it).
      */
     @Synchronized
     fun shouldPost(
         cascadeId: String?,
-        gatewayId: String?,
+        @Suppress("UNUSED_PARAMETER") gatewayId: String?,
         bucket: String,
         stepIndex: Int? = null,
         nowMs: Long = System.currentTimeMillis(),
         windowMs: Long = DEFAULT_WINDOW_MS
     ): Boolean {
-        val cid = cascadeId?.trim().orEmpty()
+        val cid = canonicalCascadeId(cascadeId)
         if (cid.isEmpty()) return true
         val normBucket = bucket.trim().lowercase().ifEmpty { "alert" }
-        val gw = gatewayId?.trim().orEmpty()
         val step = stepIndex?.takeIf { it >= 0 } ?: -1
 
         pruneExpiredLocked(nowMs, windowMs)
 
-        val exactKey = makeKey(gw, cid, normBucket, step)
-        if (isFreshLocked(exactKey, nowMs, windowMs)) {
+        val key = makeKey(cid, normBucket, step)
+        if (isFreshLocked(key, nowMs, windowMs)) {
             return false
-        }
-
-        // Cross-match when one producer knows gatewayId (FCM) and the other omitted it (local poll),
-        // or when one carries stepIndex and the other is a terminal completion/error without stepIndex.
-        val wildcardGwKey = makeKey("", cid, normBucket, step)
-        if (gw.isNotEmpty() && isFreshLocked(wildcardGwKey, nowMs, windowMs)) {
-            recentPosts[exactKey] = nowMs
-            return false
-        }
-        if (gw.isEmpty()) {
-            val suffix = "|$cid|$normBucket|$step"
-            for ((k, ts) in recentPosts) {
-                if (k.endsWith(suffix) && nowMs - ts < windowMs) {
-                    recentPosts[exactKey] = nowMs
-                    return false
-                }
-            }
         }
 
         if (recentPosts.size >= MAX_ENTRIES) {
@@ -64,26 +62,47 @@ object NotificationAlertDedup {
                 recentPosts.remove(oldest)
             }
         }
-        recentPosts[exactKey] = nowMs
+        recentPosts[key] = nowMs
         return true
+    }
+
+    /** Tracks a posted Android notification ID for [cascadeId] so cross-gateway dismissals cancel it. */
+    @Synchronized
+    fun recordPostedNotifId(cascadeId: String?, notifId: Int) {
+        val cid = canonicalCascadeId(cascadeId)
+        if (cid.isEmpty()) return
+        if (postedNotifIdsByCascade.size >= MAX_ENTRIES && !postedNotifIdsByCascade.containsKey(cid)) {
+            postedNotifIdsByCascade.keys.firstOrNull()?.let { postedNotifIdsByCascade.remove(it) }
+        }
+        val ids = postedNotifIdsByCascade.getOrPut(cid) { mutableSetOf() }
+        ids.add(notifId)
+    }
+
+    /** Returns and clears all tracked notification IDs previously posted for [cascadeId]. */
+    @Synchronized
+    fun consumePostedNotifIds(cascadeId: String?): Set<Int> {
+        val cid = canonicalCascadeId(cascadeId)
+        if (cid.isEmpty()) return emptySet()
+        return postedNotifIdsByCascade.remove(cid)?.toSet() ?: emptySet()
     }
 
     /** Clears dedup entries for a cascade (e.g., on dismiss_approval or manual clear). */
     @Synchronized
     fun clearCascade(cascadeId: String?) {
-        val cid = cascadeId?.trim().orEmpty()
+        val cid = canonicalCascadeId(cascadeId)
         if (cid.isEmpty()) return
-        val needle = "|$cid|"
-        recentPosts.keys.removeIf { it.contains(needle) }
+        val prefix = "$cid|"
+        recentPosts.keys.removeIf { it.startsWith(prefix) }
     }
 
     @Synchronized
     internal fun resetForTest() {
         recentPosts.clear()
+        postedNotifIdsByCascade.clear()
     }
 
-    private fun makeKey(gw: String, cid: String, bucket: String, step: Int): String {
-        return "$gw|$cid|$bucket|$step"
+    private fun makeKey(cid: String, bucket: String, step: Int): String {
+        return "$cid|$bucket|$step"
     }
 
     private fun isFreshLocked(key: String, nowMs: Long, windowMs: Long): Boolean {

@@ -13,10 +13,80 @@ object AttachmentRules {
     const val MAX_FILE_BYTES: Long = 50L * 1024 * 1024
     const val MAX_MEDIA_FILE_BYTES: Long = 200L * 1024 * 1024
     const val MAX_RELAY_MEDIA_FILE_BYTES: Long = 64L * 1024 * 1024
+    const val DEFAULT_MAX_UPLOAD_MB: Int = 200
+    const val MIN_MAX_UPLOAD_MB: Int = 10
+    const val MAX_CONFIGURABLE_UPLOAD_MB: Int = 4096
     const val MAX_FILES_PER_MESSAGE = 24
     const val MAX_TOTAL_BYTES: Long = 100L * 1024 * 1024
     const val MAX_MEDIA_TOTAL_BYTES: Long = 400L * 1024 * 1024
     const val BLOCK_HEADER = "📎 附件（已上传到本机，可直接读取）："
+
+    @Volatile
+    var configuredMaxUploadMB: Int = DEFAULT_MAX_UPLOAD_MB
+        private set
+
+    fun normalizeMaxUploadMB(raw: Int): Int =
+        if (raw <= 0) DEFAULT_MAX_UPLOAD_MB else raw.coerceIn(MIN_MAX_UPLOAD_MB, MAX_CONFIGURABLE_UPLOAD_MB)
+
+    fun setConfiguredMaxUploadMB(raw: Int): Int {
+        val norm = normalizeMaxUploadMB(raw)
+        configuredMaxUploadMB = norm
+        return norm
+    }
+
+    fun configuredMaxUploadBytes(): Long = configuredMaxUploadMB.toLong() * 1024L * 1024L
+
+    fun localizedBlockHeader(): String = BLOCK_HEADER.loc
+
+    private val knownBlockHeaders: List<String> = listOf(
+        BLOCK_HEADER,
+        "📎 附件（已上傳至本機，可直接讀取）：",
+        "📎 Attachments (uploaded locally, ready to read):",
+        "📎 添付ファイル（ローカルにアップロード済み・読み取り可能）：",
+        "📎 Ekler (yerel olarak yüklendi, okunmaya hazır):",
+        "📎 Tệp đính kèm (đã tải lên máy cục bộ, sẵn sàng đọc):",
+        "📎 첨부 파일 (로컬에 업로드됨, 바로 읽기 가능):",
+        "📎 Anexos (enviados localmente, prontos para leitura):",
+        "📎 Вложения (загружены локально, готовы к чтению):",
+        "📎 Adjuntos (subidos localmente, listos para leer):",
+        "📎 Anhänge (lokal hochgeladen, bereit zum Lesen):",
+        "📎 Pièces jointes (importées localement, prêtes à lire) :",
+        "📎 Lampiran (diunggah secara lokal, siap dibaca):",
+        "📎 ไฟล์แนบ (อัปโหลดไว้ในเครื่องแล้ว พร้อมอ่าน):",
+        "📎 Allegati (caricati localmente, pronti per la lettura):",
+        "📎 Załączniki (przesłane lokalnie, gotowe do odczytu):",
+        "📎 المرفقات (تم رفعها محلياً وجاهزة للقراءة):",
+        "📎 Вкладення (завантажено локально, готові до читання):",
+        "📎 קבצים מצורפים (הועלו מקומית ומוכנים לקריאה):",
+        "📎 Lampiran (dimuat naik secara tempatan, sedia dibaca):"
+    )
+
+    private val structuralHeaderRegex = Regex(
+        """^(📎 [^\r\n]{2,120}[:：])\r?\n-\s+.+?\s+\([^,()]*,\s*[^()]+\)\s*$""",
+        setOf(RegexOption.MULTILINE)
+    )
+
+    fun hasAttachmentBlock(text: String): Boolean = findLastHeaderRange(text) != null
+
+    private fun findLastHeaderRange(text: String): IntRange? {
+        var bestStart = -1
+        var bestEnd = -1
+        val current = localizedBlockHeader()
+        for (h in listOf(current) + knownBlockHeaders) {
+            val idx = text.lastIndexOf(h)
+            if (idx > bestStart || (idx == bestStart && idx >= 0 && idx + h.length > bestEnd)) {
+                bestStart = idx
+                bestEnd = idx + h.length
+            }
+        }
+        val structMatch = structuralHeaderRegex.findAll(text).lastOrNull()
+        val g1 = structMatch?.groups?.get(1)
+        if (g1 != null && g1.range.first > bestStart) {
+            bestStart = g1.range.first
+            bestEnd = g1.range.last + 1
+        }
+        return if (bestStart >= 0) bestStart until bestEnd else null
+    }
 
     private val videoExtensions: Set<String> = setOf(
         "mp4", "mov", "m4v", "webm", "mkv", "avi", "flv", "wmv", "3gp"
@@ -36,7 +106,7 @@ object AttachmentRules {
         largeMediaExtensions.contains(name.substringAfterLast('.', "").lowercase())
 
     fun maxFileBytesFor(name: String, isRelay: Boolean): Long {
-        val directCap = if (isLargeMediaName(name)) MAX_MEDIA_FILE_BYTES else MAX_FILE_BYTES
+        val directCap = configuredMaxUploadBytes()
         return if (isRelay) minOf(directCap, MAX_RELAY_MEDIA_FILE_BYTES) else directCap
     }
 
@@ -83,22 +153,23 @@ object AttachmentRules {
         }
         val isVideo = isVideoName(name) || isVideoMime(mimeType)
         val effectiveLargeMedia = isLargeMediaName(name) || isVideo
-        val directCap = if (effectiveLargeMedia) MAX_MEDIA_FILE_BYTES else MAX_FILE_BYTES
+        val directCap = configuredMaxUploadBytes()
         val fileCap = if (isRelay) minOf(directCap, MAX_RELAY_MEDIA_FILE_BYTES) else directCap
+        val relayCapped = isRelay && directCap > fileCap
         if (size > fileCap) {
             if (isVideo) {
                 return ValidationOutcome.OversizedVideo(maxBytes = fileCap, isRelay = isRelay)
             }
             val limitMB = fileCap / 1024 / 1024
-            val msg = if (isRelay && effectiveLargeMedia) {
-                "当前通过中继连接，单文件上限 %1\$dMB（局域网直连最高 200MB）：%2\$s".loc(limitMB, name)
+            val msg = if (relayCapped) {
+                "当前通过中继连接，单文件上限 %1\$dMB（局域网直连最高 %2\$dMB）：%3\$s".loc(limitMB, configuredMaxUploadMB, name)
             } else {
                 "文件超过 %1\$dMB：%2\$s".loc(limitMB, name)
             }
             return ValidationOutcome.Rejected(msg)
         }
         val hasMedia = effectiveLargeMedia || existing.any { isLargeMediaName(it.name) }
-        val totalCap = if (hasMedia) MAX_MEDIA_TOTAL_BYTES else MAX_TOTAL_BYTES
+        val totalCap = maxOf(if (hasMedia) MAX_MEDIA_TOTAL_BYTES else MAX_TOTAL_BYTES, directCap * 2L)
         if (existing.sumOf { it.size } + size > totalCap) {
             if (isVideo) {
                 val remainingTotal = (totalCap - existing.sumOf { it.size }).coerceAtMost(fileCap)
@@ -123,8 +194,8 @@ object AttachmentRules {
             is ValidationOutcome.Rejected -> outcome.reason
             is ValidationOutcome.OversizedVideo -> {
                 val limitMB = outcome.maxBytes / 1024 / 1024
-                if (outcome.isRelay) {
-                    "当前通过中继连接，单文件上限 %1\$dMB（局域网直连最高 200MB）：%2\$s".loc(limitMB, name)
+                if (outcome.isRelay && configuredMaxUploadMB > limitMB.toInt()) {
+                    "当前通过中继连接，单文件上限 %1\$dMB（局域网直连最高 %2\$dMB）：%3\$s".loc(limitMB, configuredMaxUploadMB, name)
                 } else {
                     "文件超过 %1\$dMB：%2\$s".loc(limitMB, name)
                 }
@@ -136,7 +207,7 @@ object AttachmentRules {
     fun formatBlock(files: List<AttachmentFile>): String {
         val lines = files.mapNotNull { it.line?.takeIf { l -> l.isNotBlank() } }
         if (lines.isEmpty()) return ""
-        return BLOCK_HEADER + "\n" + lines.joinToString("\n")
+        return localizedBlockHeader() + "\n" + lines.joinToString("\n")
     }
 
     fun appendBlock(text: String, files: List<AttachmentFile>): String {
@@ -154,12 +225,14 @@ object AttachmentRules {
      * Returns the original text with no files when no attachment block is present.
      */
     fun parseBlock(text: String): Pair<String, List<ParsedFile>> {
-        val idx = text.lastIndexOf(BLOCK_HEADER)
-        if (idx < 0) return text to emptyList()
-        val tail = text.substring(idx + BLOCK_HEADER.length).trim('\n', '\r')
+        val headerRange = findLastHeaderRange(text) ?: return text to emptyList()
+        val idx = headerRange.first
+        val tail = text.substring(headerRange.last + 1).trim('\n', '\r')
         val files = tail.lines().mapNotNull { raw ->
             val m = lineRegex.matchEntire(raw.trim()) ?: return@mapNotNull null
             val path = m.groupValues[1]
+            val rawSize = m.groupValues[3]
+            val localizedSize = if (rawSize == "已上传") "已上传".loc else rawSize
             ParsedFile(
                 path = path,
                 name = path.substringAfterLast('/').substringAfterLast('\\').let { n ->
@@ -167,7 +240,7 @@ object AttachmentRules {
                     if (n.length > 17 && n[16] == '-' && n.take(16).all { it in '0'..'9' || it in 'a'..'f' }) n.substring(17) else n
                 },
                 ext = m.groupValues[2],
-                sizeLabel = m.groupValues[3]
+                sizeLabel = localizedSize
             )
         }
         if (files.isEmpty()) return text to emptyList()

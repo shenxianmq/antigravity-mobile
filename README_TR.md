@@ -4,12 +4,6 @@
   <a href="README.md">简体中文</a> &nbsp;|&nbsp; <a href="README_ZH_HANT.md">繁體中文</a> &nbsp;|&nbsp; <a href="README_EN.md">English</a> &nbsp;|&nbsp; <a href="README_JA.md">日本語</a> &nbsp;|&nbsp; <b>Türkçe</b> &nbsp;|&nbsp; <a href="README_VI.md">Tiếng Việt</a> &nbsp;|&nbsp; <a href="README_KO.md">한국어</a> &nbsp;|&nbsp; <a href="README_PT_BR.md">Português (BR)</a> &nbsp;|&nbsp; <a href="README_RU.md">Русский</a> &nbsp;|&nbsp; <a href="README_ES.md">Español</a> &nbsp;|&nbsp; <a href="README_DE.md">Deutsch</a> &nbsp;|&nbsp; <a href="README_FR.md">Français</a> &nbsp;|&nbsp; <a href="README_ID.md">Bahasa Indonesia</a> &nbsp;|&nbsp; <a href="README_TH.md">ไทย</a> &nbsp;|&nbsp; <a href="README_IT.md">Italiano</a> &nbsp;|&nbsp; <a href="README_PL.md">Polski</a> &nbsp;|&nbsp; <a href="README_AR.md">العربية</a> &nbsp;|&nbsp; <a href="README_UK.md">Українська</a> &nbsp;|&nbsp; <a href="README_HE.md">עברית</a> &nbsp;|&nbsp; <a href="README_MS.md">Bahasa Melayu</a>
 </p>
 
-> [!WARNING]
-> ⚠️ **iOS 27.2.0 Uyumluluk Bildirimi (Yalnızca iOS 27.2.0 + Uygulama `1.3.3` / `1.3.4` cihazlarını etkiler)**  
-> iPhone'unuz tam olarak **iOS 27.2.0** sürümündeyse (27.2.1+ değil) ve App Store `1.3.3` / `1.3.4 (Build 91)` veya TestFlight `Build ≤ 90` ile `v1.3.3` / `v1.3.4` ağ geçidine bağlanıyorsanız, Xcode 27.2 SDK `Date.>=` sembol uyumsuzluğu nedeniyle sohbet listesi açılırken çökme yaşanabilir (**iOS 27.1 ve öncesi, Android ve Web etkilenmez**).  
-> 👉 **Doğrulanmış Anında Çözüm**: Bilgisayarınızda `mgy update --beta` komutunu çalıştırarak ağ geçidini **[`v1.3.5-beta.1`](https://github.com/GHSaiMo/antigravity-mobile/releases/tag/beta)** sürümüne güncelleyin (App Store `1.3.4` için dahili uyumluluk kalkanı ve `.xlsx` ek HTTP 400 düzeltmesini içerir) veya iOS'u **27.2.1+** sürümüne yükseltin. İstemci tarafı kalıcı düzeltme **`1.3.5 (Build 92)`** TestFlight incelemesindedir.
-
-<!-- -->
 
 > **Google Antigravity AI Agent için Uçtan Uca Mobil ve Uzak Yardımcı Uygulama.**  
 > iPhone, iPhone Duo, iPad, Android veya mobil tarayıcınızdan her zaman, her yerde gerçek zamanlı sohbetler, karar onayları, çoklu ajan (multi-agent) iş akışları, bağlam doluluk göstergeleri ve kota takibi.  
@@ -37,7 +31,7 @@
 </p>
 
 <p align="center">
-  🌐 <b>Web Sitesi</b>: <a href="https://multigravity.app/tr.html">multigravity.app/tr.html</a> &nbsp;·&nbsp; 🍎 <b>App Store</b>: <a href="https://apps.apple.com/app/id6835508934">iOS için İndir</a> &nbsp;·&nbsp; 🧪 <b>TestFlight</b>: <a href="https://testflight.apple.com/join/YM7f4aSK">Herkese Açık Beta</a> &nbsp;·&nbsp; 📦 <a href="https://github.com/GHSaiMo/antigravity-mobile/releases/latest">Son Sürüm v1.3.3</a> &nbsp;·&nbsp; ⚡ <a href="https://github.com/GHSaiMo/antigravity-mobile/releases/tag/beta">Beta Kanalı</a> &nbsp;·&nbsp; 𝕏 <a href="https://x.com/MultigravityApp">@MultigravityApp</a> &nbsp;·&nbsp; ✈️ <a href="https://t.me/mgyapp">Telegram</a> &nbsp;·&nbsp; 💬 <a href="#wechat-group">WeChat Grubu</a> &nbsp;·&nbsp; ☕ <a href="#sponsor">Destek Ol</a>
+  🌐 <b>Web Sitesi</b>: <a href="https://multigravity.app/tr.html">multigravity.app/tr.html</a> &nbsp;·&nbsp; 🍎 <b>App Store</b>: <a href="https://apps.apple.com/app/id6835508934">iOS için İndir</a> &nbsp;·&nbsp; 🧪 <b>TestFlight</b>: <a href="https://testflight.apple.com/join/YM7f4aSK">Herkese Açık Beta</a> &nbsp;·&nbsp; 📦 <a href="https://github.com/GHSaiMo/antigravity-mobile/releases/latest">Son Sürüm v1.3.7</a> &nbsp;·&nbsp; ⚡ <a href="https://github.com/GHSaiMo/antigravity-mobile/releases/tag/beta">Beta Kanalı</a> &nbsp;·&nbsp; 𝕏 <a href="https://x.com/MultigravityApp">@MultigravityApp</a> &nbsp;·&nbsp; ✈️ <a href="https://t.me/mgyapp">Telegram</a> &nbsp;·&nbsp; 💬 <a href="#wechat-group">WeChat Grubu</a> &nbsp;·&nbsp; ☕ <a href="#sponsor">Destek Ol</a>
 </p>
 
 > 🎉 **iOS için Multigravity artık Apple App Store'da resmi olarak yayında!**  
@@ -70,7 +64,7 @@ irm https://raw.githubusercontent.com/GHSaiMo/antigravity-mobile/main/scripts/in
 
 **AI Agent'ınızın kurmasını sağlayın (Antigravity / Claude Code / Cursor / Codex):**
 ```text
-Read https://multigravity.app/install.md, install Multigravity (mgy) as a background service on this machine, and show me the pairing QR code or link.
+Read https://multigravity.app/install.md and install Multigravity (mgy) as a background service on this machine, then show me the pairing QR code or link.
 ```
 <sub>Veya paketle gelen Agent Skill'ini doğrudan yükleyin: [`skills/multigravity-setup/SKILL.md`](skills/multigravity-setup/SKILL.md)</sub>
 
@@ -88,9 +82,11 @@ irm https://ghfast.top/https://raw.githubusercontent.com/GHSaiMo/antigravity-mob
 ```
 </details>
 
+> 💡 **GUI / sistem tepsisi mi tercih edersiniz?** Topluluk tarafından bağımsız olarak sürdürülen açık kaynaklı masaüstü eşlikçisi **[Multigravity Desktop](https://github.com/HelloWorldGitHub114/multigravity-desktop)** aracını deneyebilirsiniz (Windows / macOS / Linux, 20 dilde arayüz ve sistem tepsisi, resmi `mgy` aracını konsol penceresi olmadan yönetir — [ayrıntılar](#community-ecosystem)).
+
 ### 2. Mobil / Web İstemcisini Kurun veya Açın
 - **iOS**: 🎉 Apple App Store'da resmi olarak yayında! Tek dokunuşla **[App Store](https://apps.apple.com/app/id6835508934)** üzerinden yükleyin (yerel **20 dilde arayüz: Türkçe / English / 简体中文 / 繁體中文 / 日本語 / Tiếng Việt / 한국어 / Português (BR) / Русский / Español / Deutsch / Français / Bahasa Indonesia / ไทย / Italiano / Polski / العربية / Українська / עברית / Bahasa Melayu**), **[TestFlight Herkese Açık Beta](https://testflight.apple.com/join/YM7f4aSK)** programına katılın ya da **[Beta Kanalı](https://github.com/GHSaiMo/antigravity-mobile/releases/tag/beta)** üzerinden en güncel `Multigravity-*-unsigned.ipa` dosyasını sideload edin (imzasız IPA yalnızca Beta kanalında yayınlanır; kararlı iOS App Store üzerindedir; kaynak koddan derlemek için bkz. [iOS Yerel Derleme ve Cihaz Hata Ayıklama Rehberi](docs/ios_build_guide_tr.md)).
-- **Android**: [GitHub Releases](https://github.com/GHSaiMo/antigravity-mobile/releases/latest) sayfasından `Multigravity-v1.3.3.apk` dosyasını doğrudan indirin (özel release anahtar depomuzla imzalıdır; **Ayarlar → Hakkında → Sürüm** altında SHA-256 doğrulamalı uygulama içi güncellemeleri ve [Obtainium](https://github.com/ImranR98/Obtainium) takibini destekler; mevcut `v1.2.7`–`v1.3.2` kullanıcıları doğrudan üzerine kurabilir, `v1.2.6` ve öncesi kullanıcıların tek seferlik eski sürümü kaldırması gerekir).
+- **Android**: [GitHub Releases](https://github.com/GHSaiMo/antigravity-mobile/releases/latest) sayfasından `Multigravity-v1.3.7.apk` dosyasını doğrudan indirin (özel release anahtar depomuzla imzalıdır; **Ayarlar → Hakkında → Sürüm** altında SHA-256 doğrulamalı uygulama içi güncellemeleri ve [Obtainium](https://github.com/ImranR98/Obtainium) takibini destekler; mevcut `v1.2.7`–`v1.3.6` kullanıcıları doğrudan üzerine kurabilir, `v1.2.6` ve öncesi kullanıcıların tek seferlik eski sürümü kaldırması gerekir).
 - **PC Masaüstü Web / Mobil PWA**: Uygulama kurulumu gerekmez. `mgy` konsolunda gösterilen kalıcı özel alt alan adınızı (`https://<8hex>.multigravity.app`) açarak PC'de tam **Masaüstü Çalışma Alanını (PWA olmayan)** kullanabilir veya mobil PWA'yı (`/?view=pwa`) Ana Ekranınıza ekleyebilirsiniz — tamamen E2EE korumalıdır ve yeniden eşleştirme gerekmeden düğüm değişikliklerini otomatik izler.
 - **🧪 Sürekli Beta Kanalı (Ön İzleme / Sideload)**: En güncel ön izleme gateway ikilileri, aynı anahtarla imzalı Android Beta APK ve **imzasız iOS IPA** için kalıcı **[GitHub Beta Channel](https://github.com/GHSaiMo/antigravity-mobile/releases/tag/beta)** sayfasını kullanın. Masaüstünde `mgy update --beta` ile Beta kanalını izleyebilir, kararlı sürüm kullanıcılarını etkilemeden `mgy update` ile her zaman kararlı sürüme dönebilirsiniz.
 
@@ -205,7 +201,7 @@ Mobil İstemciler (iOS / Android / PWA) ──[LAN / Tailscale / Sıfır Bilgi E
 mgy                  # Gateway'i ön planda başlatır ve eşleştirme QR kodunu yazdırır (Türkçe için: mgy --lang tr)
 mgy service install  # Yerel otomatik başlayan arka plan servisini kaydeder (Windows Task Scheduler / macOS launchd / Linux systemd)
 mgy service status   # Servis durumunu ve günlükleri inceler (start / stop / restart / logs -f / uninstall destekler)
-mgy update           # mgy gateway güncellemelerini denetler ve uygular (belirli sürüm destekler, örn. mgy update v1.3.3)
+mgy update           # mgy gateway güncellemelerini denetler ve uygular (belirli sürüm destekler, örn. mgy update v1.3.7)
 mgy pair             # Yeni eşleştirme QR kodu üretir (-copy / -uri / 6 karakterli Hub kodu için -hub destekler)
 mgy hub              # Çoklu makine Hub'ını başlatır (LAN üzerindeki mgy makinelerini otomatik tarar; -headless destekler)
 mgy hub pair <ad>    # Keşfedilen bir LAN mgy makinesini 6 karakterli onay koduyla eşleştirir
@@ -273,6 +269,18 @@ make test           # Go birim ve entegrasyon testlerini çalıştırır
 
 ---
 
+<a id="community-ecosystem"></a>
+## 🧩 Topluluk Ekosistemi
+
+Resmi hafif `mgy` CLI gateway'ine ek olarak, topluluk geliştiricileri resmi [CLI v1 `--json` sözleşmesi](docs/cli_json_contract.md) üzerine bağımsız açık kaynaklı yardımcı araçlar geliştirmektedir:
+
+- **[Multigravity Desktop](https://github.com/HelloWorldGitHub114/multigravity-desktop)** ([@HelloWorldGitHub114](https://github.com/HelloWorldGitHub114) · MIT · [English README](https://github.com/HelloWorldGitHub114/multigravity-desktop/blob/main/README_EN.md) · [Releases](https://github.com/HelloWorldGitHub114/multigravity-desktop/releases/latest) · [Tanıtım #176](https://github.com/GHSaiMo/antigravity-mobile/discussions/176))  
+  Resmi `mgy` gateway'i için hafif GUI ve sistem tepsisi istemcisi (Tauri v2 + Rust + React). Çekirdek gateway mantığını değiştirmeden resmi `mgy` yürütülebilir dosyasını ve `~/.multigravity` veri dizinini doğrudan kullanır. Sistem tepsisinde çalışma (pencere kapatıldığında WebView belleğini otomatik serbest bırakma), konsol penceresi olmadan süreç yönetimi ve yetim süreç temizliği, harici örnek/arka plan servislerini tek tıkla devralma, yüksek çözünürlüklü QR eşleştirme ve canlı bildirim, çevrimiçi/çevrimdışı cihaz iptali, maskelenmiş canlı günlükler, izin listeli görsel `.env` düzenleyici, SHA-256 doğrulamalı tek tık `mgy` indirme, vekil/ayna hızlandırma ile `mgy` ile eşleşen **20 dilde** arayüz ve tepsi desteği (Arapça/İbranice RTL dahil) sunar. **Windows (x64)** kurulum/taşınabilir paket, **macOS (Apple Silicon)** `.dmg` ve **Linux (x64)** `.deb` / `.AppImage` sürümleri mevcuttur.
+
+> ℹ️ Burada listelenen projeler topluluk geliştiricileri tarafından bağımsız olarak sürdürülür ve bu deponun resmi sürüm çıktısı değildir. Sorun bildirimleri veya özellik istekleri için lütfen doğrudan ilgili proje deposunda Issue açın.
+
+---
+
 <a id="telegram-group"></a>
 ## 💬 Topluluk ve Geri Bildirim
 
@@ -283,10 +291,10 @@ Hata bildirimleri, özellik istekleri, tartışmalar ve sürüm duyuruları içi
 <a id="wechat-group"></a>
 ### 💬 WeChat Kullanıcı Grubu
 
-**mgy WeChat Kullanıcı Grubuna** katılmak için aşağıdaki QR kodu tarayın (7 gün geçerlidir; süresi dolduysa güncel bir QR kod istemek için lütfen bir [Issue](https://github.com/GHSaiMo/antigravity-mobile/issues) açın):
+**mgy WeChat Kullanıcı Grubuna** davet edilmek için aşağıdaki QR kodu WeChat ile tarayıp arkadaş ekleyin ve arkadaşlık isteği notuna **`mgy`** yazın:
 
 <p align="center">
-  <img src="images/wechat_group.jpg" alt="mgy WeChat Kullanıcı Grubu QR Kodu" width="260" />
+  <img src="images/wechat_group.jpg" alt="mgy WeChat Arkadaş QR Kodu (gruba katılmak için mgy yazın)" width="260" />
 </p>
 
 ---

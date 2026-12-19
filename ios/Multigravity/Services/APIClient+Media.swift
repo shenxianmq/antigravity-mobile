@@ -110,33 +110,9 @@ extension APIClient {
         return comps?.url?.absoluteString ?? clean
     }
 
-    private nonisolated static let imageExtractRegexes: [NSRegularExpression] = [
-        #"\[!\[.*?\]\((?:[^\s\)]+)\)\]\((https?://[^\s\)]+|/static/[^\s\)]+|file://[^\s\)]+|/[^\s\)]+)\)"#,
-        #"!\[.*?\]\((https?://[^\s\)]+|/static/[^\s\)]+|file://[^\s\)]+|/[^\s\)]+)\)"#,
-        #"(?:^|\s)MEDIA:([^\s\)\<\>\"\'\`]+)"#,
-        #"\[.*?\]\((https?://[^\s\)]+\.(?:png|jpg|jpeg|webp|gif|svg|bmp|heic|ico)|file://[^\s\)]+\.(?:png|jpg|jpeg|webp|gif|svg|bmp|heic|ico)|/[^\s\)]+\.(?:png|jpg|jpeg|webp|gif|svg|bmp|heic|ico))\)"#
-    ].compactMap { try? NSRegularExpression(pattern: $0, options: [.caseInsensitive]) }
-
     /// Extracts potential image URLs or media paths from text if not already populated.
     public func extractImageURLs(from text: String) -> [String] {
-        guard !text.isEmpty else { return [] }
-        var urls: [String] = []
-        let nsRange = NSRange(text.startIndex..<text.endIndex, in: text)
-
-        for regex in Self.imageExtractRegexes {
-            let matches = regex.matches(in: text, range: nsRange)
-            for match in matches {
-                if match.numberOfRanges > 1, let range = Range(match.range(at: 1), in: text) {
-                    let candidate = String(text[range])
-                        .trimmingCharacters(in: .whitespacesAndNewlines)
-                        .trimmingCharacters(in: CharacterSet(charactersIn: "`\"'()[]<>"))
-                    if !candidate.isEmpty && !urls.contains(candidate) {
-                        urls.append(candidate)
-                    }
-                }
-            }
-        }
-        return urls
+        MarkdownImageScanner.extractImageURLs(from: text)
     }
 
     // Fetch file or artifact content from Gateway
@@ -185,7 +161,7 @@ extension APIClient {
         }
         guard (200...299).contains(httpResp.statusCode) else {
             if httpResp.statusCode == 401 {
-                postTokenRevokedIfCurrentEpoch(reqEpoch, url: endpoint, data: data)
+                postTokenRevokedIfCurrentEpoch(reqEpoch, url: endpoint, data: data, response: httpResp)
             }
             let msg = Self.formattedServerErrorMessage(data: data, headers: httpResp.allHeaderFields, statusCode: httpResp.statusCode)
             DiagnosticLogStore.shared.record(
@@ -245,17 +221,13 @@ extension APIClient {
         }
         
         let initialFileName: String = {
-            let stripSuffix: (String) -> String = { s in
-                let noHash = s.split(separator: "#", maxSplits: 1).first.map(String.init) ?? s
-                return noHash.split(separator: "?", maxSplits: 1).first.map(String.init) ?? noHash
-            }
             if let comps = URLComponents(string: uri),
                let paramUri = comps.queryItems?.first(where: { $0.name == "uri" })?.value, !paramUri.isEmpty {
-                let cleanParam = stripSuffix(paramUri)
+                let cleanParam = LocalFileLinkRouter.stripTrailingLocalLocationSuffix(paramUri)
                 let fn = (cleanParam as NSString).lastPathComponent.removingPercentEncoding ?? (cleanParam as NSString).lastPathComponent
                 if !fn.isEmpty && fn != "raw" { return fn }
             }
-            let cleanUri = stripSuffix(uri)
+            let cleanUri = LocalFileLinkRouter.stripTrailingLocalLocationSuffix(uri)
             let last = (cleanUri as NSString).lastPathComponent.removingPercentEncoding ?? (cleanUri as NSString).lastPathComponent
             return (last.isEmpty || last == "raw") ? "document" : last
         }()
@@ -389,10 +361,10 @@ extension APIClient {
         }
         
         guard (200...299).contains(httpResp.statusCode) else {
-            let errData = (try? Data(contentsOf: tempDownloadedURL)) ?? Data()
+            let errData = NetworkTransport.readBoundedFilePrefix(at: tempDownloadedURL, maxBytes: 8192) ?? Data()
             try? FileManager.default.removeItem(at: tempDownloadedURL)
             if httpResp.statusCode == 401 {
-                postTokenRevokedIfCurrentEpoch(reqEpoch, url: endpoint, data: errData)
+                postTokenRevokedIfCurrentEpoch(reqEpoch, url: endpoint, data: errData, response: httpResp)
             }
             let msg = Self.formattedServerErrorMessage(data: errData, headers: httpResp.allHeaderFields, statusCode: httpResp.statusCode)
             let ms = Int((CFAbsoluteTimeGetCurrent() - dlStartedAt) * 1000)
@@ -487,7 +459,7 @@ extension APIClient {
         }
         guard (200...299).contains(httpResp.statusCode) else {
             if httpResp.statusCode == 401 {
-                postTokenRevokedIfCurrentEpoch(reqEpoch, url: endpoint, data: data)
+                postTokenRevokedIfCurrentEpoch(reqEpoch, url: endpoint, data: data, response: httpResp)
             }
             let msg = Self.formattedServerErrorMessage(data: data, headers: httpResp.allHeaderFields, statusCode: httpResp.statusCode)
             throw APIError.serverError(statusCode: httpResp.statusCode, message: msg)
@@ -542,7 +514,7 @@ extension APIClient {
         }
         guard (200...299).contains(httpResp.statusCode) else {
             if httpResp.statusCode == 401 {
-                postTokenRevokedIfCurrentEpoch(reqEpoch, url: endpoint, data: data)
+                postTokenRevokedIfCurrentEpoch(reqEpoch, url: endpoint, data: data, response: httpResp)
             }
             let msg = Self.formattedServerErrorMessage(data: data, headers: httpResp.allHeaderFields, statusCode: httpResp.statusCode)
             throw APIError.serverError(statusCode: httpResp.statusCode, message: msg)
@@ -573,9 +545,7 @@ extension APIClient {
     }
 
     private static func diagnosticFileLabel(from uri: String) -> String {
-        let stripped = uri.split(separator: "#", maxSplits: 1).first
-            .flatMap { $0.split(separator: "?", maxSplits: 1).first }
-            .map(String.init) ?? uri
+        let stripped = LocalFileLinkRouter.stripTrailingLocalLocationSuffix(uri)
         let unescaped = stripped.removingPercentEncoding ?? stripped
         let base = (unescaped as NSString).lastPathComponent
         let clean = base.isEmpty || base == "/" ? unescaped : base

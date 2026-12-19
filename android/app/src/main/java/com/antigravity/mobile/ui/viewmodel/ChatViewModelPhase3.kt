@@ -65,7 +65,11 @@ internal fun ChatViewModel.trustCurrentProject(onDone: ((String) -> Unit)? = nul
     }
 }
 
-internal fun ChatViewModel.setConversationPermissionMode(mode: String, onDone: ((String) -> Unit)? = null) {
+internal fun ChatViewModel.setConversationPermissionMode(
+    mode: String,
+    bypassShareRiskConfirm: Boolean = false,
+    onDone: ((String) -> Unit)? = null
+) {
     val norm = mode.trim().lowercase()
     val cur = _uiState.value
     if (cur.isPermissionDraftSession) {
@@ -86,6 +90,25 @@ internal fun ChatViewModel.setConversationPermissionMode(mode: String, onDone: (
     val globalLabel = com.antigravity.mobile.data.model.PermissionStateResponse.localizedLabel(globalMode)
     val isInherit = norm.isEmpty() || norm == "inherit" || norm == "global"
     val targetMode = if (isInherit) globalMode else com.antigravity.mobile.data.model.PermissionStateResponse.canonicalMode(norm)
+
+    // Mandatory share-mode risk confirmation gate (B4):
+    // When a public share is active on this conversation, elevating effective permission to Auto or Turbo
+    // (including via "inherit" when global is Auto/Turbo) MUST confirm via the dedicated share risk dialog.
+    val activeShare = cur.activeGuestShare
+    val isTargetElevated = targetMode == "auto" || targetMode == "turbo"
+    val currentEffective = cur.effectiveConversationPermissionMode
+    if (!bypassShareRiskConfirm && activeShare != null && activeShare.isActive && isTargetElevated && currentEffective != targetMode) {
+        _uiState.value = cur.copy(
+            guestShareRiskPrompt = com.antigravity.mobile.data.model.GuestShareElevatedRiskPrompt(
+                targetPermission = targetMode,
+                isFromReadOnlyResume = false,
+                requestedRawMode = norm,
+                shareId = activeShare.shareId
+            )
+        )
+        return
+    }
+
     val targetLabel = com.antigravity.mobile.data.model.PermissionStateResponse.localizedLabel(targetMode)
     val optimisticState = com.antigravity.mobile.data.model.PermissionStateResponse(
         ok = true,
@@ -106,19 +129,41 @@ internal fun ChatViewModel.setConversationPermissionMode(mode: String, onDone: (
     )
 
     val gen = ++permissionRequestGen
-    _uiState.value = cur.copy(permissionState = optimisticState, localDraftPermissionMode = null)
+    _uiState.value = cur.copy(
+        permissionState = optimisticState,
+        localDraftPermissionMode = null,
+        activeGuestShare = cur.activeGuestShare?.copy(permissionMode = targetMode)
+    )
     viewModelScope.launch {
         apiClient.updateCascadePermissionPreset(cid, norm).onSuccess { st ->
             if (gen == permissionRequestGen) {
                 lastConfirmedPermissionState = st
-                _uiState.value = _uiState.value.copy(permissionState = st, localDraftPermissionMode = null)
+                val resolvedPerm = when (st.effectiveMode) {
+                    "auto", "smart_auto" -> "auto"
+                    "turbo" -> "turbo"
+                    else -> "strict"
+                }
+                if (DemoGateway.isEnabled || prefs?.isDemoMode == true) {
+                    DemoGuestShareStore.syncPermission(cid, resolvedPerm)
+                }
+                _uiState.value = _uiState.value.copy(
+                    permissionState = st,
+                    localDraftPermissionMode = null,
+                    activeGuestShare = _uiState.value.activeGuestShare?.copy(permissionMode = resolvedPerm)
+                )
             }
             onDone?.invoke("权限档位已切换为「%s」".loc(st.localizedEffectiveLabel))
         }.onFailure { err ->
             if (gen == permissionRequestGen) {
+                val rollbackPerm = when (rollbackState.effectiveMode) {
+                    "auto", "smart_auto" -> "auto"
+                    "turbo" -> "turbo"
+                    else -> "strict"
+                }
                 _uiState.value = _uiState.value.copy(
                     permissionState = rollbackState,
                     localDraftPermissionMode = previousDraftMode,
+                    activeGuestShare = _uiState.value.activeGuestShare?.copy(permissionMode = rollbackPerm),
                     attachmentNotice = "单对话审核模式切换失败: %s".loc(err.message.orEmpty())
                 )
             }
@@ -197,6 +242,26 @@ internal fun ChatViewModel.removeContextMention(id: String) {
     )
 }
 
+internal fun ChatViewModel.addQuote(rawText: String) {
+    val normalized = rawText.trim()
+    if (normalized.isEmpty()) return
+    isMentionPickerManual = false
+    isMentionPickerDismissedForCurrentAt = false
+    val cur = _uiState.value.selectedContextItems
+    if (cur.none { it.isQuote && it.quoteText == normalized }) {
+        _uiState.value = _uiState.value.copy(
+            selectedContextItems = cur + ContextMentionItem.quote(normalized),
+            showMentionPicker = false,
+            focusInputTrigger = _uiState.value.focusInputTrigger + 1
+        )
+    } else {
+        _uiState.value = _uiState.value.copy(
+            showMentionPicker = false,
+            focusInputTrigger = _uiState.value.focusInputTrigger + 1
+        )
+    }
+}
+
 internal fun ChatViewModel.forkConversationAt(
     stepIndex: Int,
     createWorktree: Boolean,
@@ -230,11 +295,12 @@ internal fun ChatViewModel.sendTaskToBackground(stepIndex: Int, onNotice: (Strin
     }
 }
 
-/** 发起旁路提问分支（可选 stepIndex 精准继承至该条消息及之前上下文），支持附带图片、文件与 @ 上下文，成功后立即进入完整分支会话。 */
+/** 发起旁路提问分支（可选 stepIndex 精准继承至该条消息及之前上下文、可选 model 仅作用于本条旁路不改主会话模型），支持附带图片、文件与 @ 上下文，成功后立即进入完整分支会话。 */
 internal suspend fun ChatViewModel.startBtwAndOpen(
     question: String,
     stepIndex: Int? = null,
     quote: String? = null,
+    model: String? = null,
     images: List<AttachmentImage> = emptyList(),
     files: List<AttachmentFile> = emptyList(),
     contextItems: List<ContextMentionItem> = emptyList(),
@@ -263,12 +329,13 @@ internal suspend fun ChatViewModel.startBtwAndOpen(
     _uiState.value = state.copy(isStartingBtw = true)
     return try {
         val resolvedImages = resolveImagePayloadsForSend(images, forBtw = true)
+        val requestedModel = model?.trim()?.takeIf { it.isNotEmpty() } ?: state.activeModel
         val res = apiClient.startBtwSideQuestion(
             parentCascadeId = parentId,
             question = trimmedQ,
             quote = trimmedQuote.ifEmpty { null },
             stepIndex = stepIndex,
-            model = state.activeModel,
+            model = requestedModel,
             images = resolvedImages.inlineImages,
             mediaAttachmentIds = resolvedImages.mediaAttachmentIds,
             attachmentIds = attachmentIds,
@@ -340,10 +407,10 @@ internal suspend fun ChatViewModel.startBtwAndOpen(
                 isStartingBtw = false,
                 sideQuestions = updatedCards
             )
+            onOpened(res.cascadeId, resolvedTitle)
         } else {
             _uiState.value = _uiState.value.copy(isStartingBtw = false)
         }
-        onOpened(res.cascadeId, resolvedTitle)
         true
     } catch (ce: kotlinx.coroutines.CancellationException) {
         _uiState.value = _uiState.value.copy(isStartingBtw = false)
@@ -491,8 +558,11 @@ internal fun ChatViewModel.promoteSideQuestionToStandalone(
             )
             onConversationUpdated?.invoke(promotedItem)
             onConversationDeleted?.invoke(oldSideId)
+            val stillViewingOldSide = _uiState.value.cascadeId == oldSideId
             _uiState.value = _uiState.value.copy(isPromotingSideQuestion = false)
-            onPromoted(newId, resolvedTitle)
+            if (stillViewingOldSide) {
+                onPromoted(newId, resolvedTitle)
+            }
         }.onFailure { err ->
             _uiState.value = _uiState.value.copy(
                 isPromotingSideQuestion = false,

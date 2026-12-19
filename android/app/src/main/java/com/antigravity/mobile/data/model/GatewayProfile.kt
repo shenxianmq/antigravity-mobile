@@ -49,17 +49,72 @@ object GatewayRuntimeState {
 
     fun profile(id: String): GatewayProfile? = profilesMap[id]
 
-    fun isGatewayIdOwnedByInactiveProfile(rawGatewayId: String?): Boolean {
+    fun isGatewayIdOwnedByOtherProfile(rawGatewayId: String?, excludingProfileId: String?): Boolean {
         val target = rawGatewayId?.trim()?.takeIf { it.isNotEmpty() } ?: return false
-        val aid = activeProfileId ?: return false
         if (profilesMap.size <= 1) return false
-        val active = profilesMap[aid]
-        if (active != null && (active.gatewayId == target || active.id == target)) {
-            return false
+        if (!excludingProfileId.isNullOrBlank()) {
+            val excluded = profilesMap[excludingProfileId]
+            if (excluded != null && (excluded.gatewayId == target || excluded.id == target)) {
+                return false
+            }
         }
         return profilesMap.entries.any { (pid, prof) ->
-            pid != aid && (prof.gatewayId == target || prof.id == target)
+            pid != excludingProfileId && (prof.gatewayId == target || prof.id == target)
         }
+    }
+
+    fun isGatewayIdOwnedByInactiveProfile(rawGatewayId: String?): Boolean {
+        val aid = activeProfileId ?: return false
+        return isGatewayIdOwnedByOtherProfile(rawGatewayId, excludingProfileId = aid)
+    }
+
+    fun isOriginOwnedByOtherProfile(rawUrl: String?, excludingProfileId: String?): Boolean {
+        val targetOrigin = originKey(rawUrl) ?: return false
+        if (profilesMap.size <= 1) return false
+        if (!excludingProfileId.isNullOrBlank()) {
+            val excluded = profilesMap[excludingProfileId]
+            if (excluded != null && profileOwnsOrigin(excluded, targetOrigin)) {
+                return false
+            }
+        }
+        return profilesMap.entries.any { (pid, prof) ->
+            pid != excludingProfileId && profileOwnsOrigin(prof, targetOrigin)
+        }
+    }
+
+    fun isOriginOwnedByInactiveProfile(rawUrl: String?): Boolean {
+        val aid = activeProfileId ?: return false
+        return isOriginOwnedByOtherProfile(rawUrl, excludingProfileId = aid)
+    }
+
+    internal fun originKey(rawUrl: String?): String? {
+        val clean = rawUrl?.trim()?.trimEnd('/')?.takeIf { it.isNotBlank() } ?: return null
+        val uri = try {
+            java.net.URI(if (!clean.contains("://")) "http://$clean" else clean)
+        } catch (_: Exception) {
+            return null
+        }
+        val scheme = uri.scheme?.lowercase()?.takeIf { it.isNotEmpty() } ?: return null
+        val host = uri.host?.trim('[', ']')?.lowercase()?.takeIf { it.isNotEmpty() } ?: return null
+        val port = when {
+            uri.port > 0 -> uri.port
+            scheme == "https" || scheme == "wss" -> 443
+            scheme == "http" || scheme == "ws" -> 80
+            else -> -1
+        }
+        val formattedHost = if (host.contains(':')) "[$host]" else host
+        return if (port > 0) "$scheme://$formattedHost:$port" else "$scheme://$formattedHost"
+    }
+
+    private fun profileOwnsOrigin(profile: GatewayProfile, targetOrigin: String): Boolean {
+        val candidates = listOf(
+            profile.gatewayBaseUrl,
+            profile.primaryCloudUrl,
+            profile.lanServerUrl,
+            profile.relayServerUrl,
+            profile.customServerUrl
+        )
+        return candidates.any { originKey(it) == targetOrigin }
     }
 
     fun allProfilesSnapshot(): List<GatewayProfile> = profilesMap.values.toList()
@@ -82,8 +137,6 @@ data class GatewayProfile(
     val lanServerUrl: String? = null,
     val relayServerUrl: String? = null,
     val customServerUrl: String? = null,
-    val relayNodes: List<RelayNodeItem> = emptyList(),
-    val pinnedRelayNodeId: String? = null,
     val e2eeRequiredHosts: List<String> = emptyList(),
     val createdAtMs: Long = System.currentTimeMillis(),
     val lastUsedAtMs: Long = System.currentTimeMillis()
@@ -104,20 +157,10 @@ data class GatewayProfile(
         allowVpnLan: Boolean = false,
         verifiedLanCheck: ((String) -> Boolean)? = null
     ): List<String> {
-        val enabledRelays = buildList<String?> {
-            pinnedRelayNodeId?.takeIf { it.isNotBlank() }?.let { pid ->
-                relayNodes.firstOrNull { it.id == pid && it.enabled }?.normalizedUrl()?.let { add(it) }
-            }
-            for (node in relayNodes) {
-                if (node.enabled) {
-                    node.normalizedUrl()?.let { add(it) }
-                }
-            }
-        }
         val ordered = if (isCellular) {
-            listOf(gatewayBaseUrl, customServerUrl, lanServerUrl) + enabledRelays + listOf(primaryCloudUrl, relayServerUrl)
+            listOf(gatewayBaseUrl, customServerUrl, lanServerUrl, primaryCloudUrl, relayServerUrl)
         } else {
-            listOf(lanServerUrl, gatewayBaseUrl, customServerUrl) + enabledRelays + listOf(primaryCloudUrl, relayServerUrl)
+            listOf(lanServerUrl, gatewayBaseUrl, customServerUrl, primaryCloudUrl, relayServerUrl)
         }
         val primaryOut = mutableListOf<String>()
         val deferredLanOut = mutableListOf<String>()
@@ -155,8 +198,10 @@ data class GatewayRequestContext(
     val lanUrl: String?,
     val customUrl: String?,
     val cloudUrl: String?,
-    val extraRelayUrls: List<String> = emptyList(),
-    val activeUrl: String?
+    val activeUrl: String?,
+    val cfAccessOrigin: String? = null,
+    val cfAccessClientId: String? = null,
+    val cfAccessClientSecret: String? = null
 ) {
     val isE2eeReady: Boolean
         get() = !deviceId.isNullOrBlank() && e2eeKey != null && e2eeKey.size == 32
@@ -185,9 +230,9 @@ data class GatewayRequestContext(
         verifiedLanCheck: ((String) -> Boolean)? = null
     ): List<String> {
         val ordered = if (isCellular) {
-            listOf(activeUrl, customUrl, lanUrl) + extraRelayUrls + listOf(cloudUrl)
+            listOf(activeUrl, customUrl, lanUrl, cloudUrl)
         } else {
-            listOf(lanUrl, activeUrl, customUrl) + extraRelayUrls + listOf(cloudUrl)
+            listOf(lanUrl, activeUrl, customUrl, cloudUrl)
         }
         val primaryOut = mutableListOf<String>()
         val deferredLanOut = mutableListOf<String>()

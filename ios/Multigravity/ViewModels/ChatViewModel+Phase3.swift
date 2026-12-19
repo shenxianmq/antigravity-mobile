@@ -57,10 +57,29 @@ extension ChatViewModel {
 
     /// 切换当前单个对话的 Agent 审核模式（"inherit" 跟随全局，或 "strict" | "default" | "auto" | "turbo" 仅对当前会话生效）。
     @MainActor
-    public func updateConversationPermissionMode(_ mode: String, triggerHaptic: Bool = true) async {
+    public func updateConversationPermissionMode(_ mode: String, triggerHaptic: Bool = true, bypassShareRiskConfirm: Bool = false) async {
         let norm = mode.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if triggerHaptic {
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        }
+
+        // In active share mode, elevating to Auto or Turbo (including via "inherit" when global is Auto/Turbo)
+        // MUST pass a dedicated risk confirmation modal warning about trusting the link recipient and monitoring.
+        if !bypassShareRiskConfirm,
+           let share = activeGuestShare,
+           share.isActive && !share.isEffectivelyExpired(at: Date()) {
+            let globalM = (lastConfirmedPermissionState ?? permissionState).effectiveGlobalMode
+            let isInherit = norm == "inherit" || norm == "global" || norm.isEmpty
+            let effectiveTarget = isInherit ? globalM : PermissionStateResponse.canonicalMode(from: norm)
+            if effectiveTarget == "auto" || effectiveTarget == "turbo" {
+                guestShareRiskPrompt = GuestShareElevatedRiskPrompt(
+                    targetMode: effectiveTarget,
+                    rawRequestMode: norm,
+                    isReenablingCollaborate: false,
+                    shareId: share.shareId
+                )
+                return
+            }
         }
 
         if isPermissionDraftSession {
@@ -110,6 +129,9 @@ extension ChatViewModel {
             localDraftPermissionMode = nil
             permissionState = state
             settings.cachedPermissionPreset = state.effectiveGlobalMode
+            if let share = activeGuestShare {
+                activeGuestShare = share.withUpdatedPermissionMode(state.effectiveMode)
+            }
         } catch {
             guard gen == permissionRequestGen else { return }
             permissionState = rollbackState
@@ -234,6 +256,23 @@ extension ChatViewModel {
         selectedContextItems.removeAll(where: { $0.id == id })
     }
 
+    @MainActor
+    public func addQuote(_ rawText: String) {
+        let normalized = rawText
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !normalized.isEmpty else { return }
+        markDraftMutated()
+        if !selectedContextItems.contains(where: { $0.isQuote && $0.quoteText == normalized }) {
+            selectedContextItems.append(ContextMentionItem.quote(normalized))
+        }
+        let key = draftKey
+        if !key.isEmpty && !selectedContextItems.isEmpty {
+            RoamingDraftSyncManager.shared.noteLocalComposerTokensChanged(localKey: key)
+        }
+    }
+
     // MARK: - Phase 3: Fork Conversation & Background Tasks
 
     @MainActor
@@ -312,12 +351,13 @@ extension ChatViewModel {
         }
     }
 
-    /// 发起旁路提问分支（可选 stepIndex 精准继承至该条消息及之前上下文），支持附带图片、文件与 @ 上下文，创建后立即进入完整分支会话。
+    /// 发起旁路提问分支（可选 stepIndex 精准继承至该条消息及之前上下文、可选 model 仅作用于本条旁路不改主会话模型），支持附带图片、文件与 @ 上下文，创建后立即进入完整分支会话。
     @MainActor
     public func startBtwAndOpen(
         question: String,
         stepIndex: Int? = nil,
         quote: String? = nil,
+        model: String? = nil,
         images: [Data] = [],
         files: [DraftFile] = [],
         contextItems: [ContextMentionItem] = []
@@ -347,7 +387,10 @@ extension ChatViewModel {
             let rpcImages = resolvedSend.inlineImages
             let mediaAttachmentIds = resolvedSend.mediaAttachmentIds
             let resolvedAttachmentIds = resolvedSend.attachmentIds.isEmpty ? attachmentIds : resolvedSend.attachmentIds
-            let requestedModel = activeModel.isEmpty ? activeModelEnum : activeModel
+            let explicitModel = model?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let requestedModel = (explicitModel?.isEmpty == false)
+                ? explicitModel!
+                : (activeModel.isEmpty ? activeModelEnum : activeModel)
             let res = try await apiClient.startBtwSideQuestion(
                 parentCascadeId: cascadeId,
                 question: trimmedQ,

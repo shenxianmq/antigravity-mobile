@@ -24,6 +24,8 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.FileDownload
+import androidx.compose.material.icons.filled.FormatQuote
+import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.Schedule
@@ -67,6 +69,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.antigravity.mobile.data.model.ArtifactItem
 import com.antigravity.mobile.data.model.GatewayMessageItem
+import com.antigravity.mobile.data.model.QuotedTextItem
 import com.antigravity.mobile.data.model.SubagentItem
 import com.antigravity.mobile.ui.screen.AntigravityVoiceIcon
 import com.antigravity.mobile.ui.theme.AntigravityTheme
@@ -127,7 +130,10 @@ fun MessageBubble(
     onForkClick: ((GatewayMessageItem) -> Unit)? = null,
     onNarrateClick: ((String) -> Unit)? = null,
     onAskBtwClick: ((Int?, String) -> Unit)? = null,
-    onInsertToParentClick: ((String) -> Unit)? = null
+    onQuoteClick: ((String) -> Unit)? = null,
+    onSideQuestionQuoteClick: ((Int?, String) -> Unit)? = null,
+    onInsertToParentClick: ((String) -> Unit)? = null,
+    onShareFromHereClick: ((GatewayMessageItem) -> Unit)? = null
 ) {
     val colors = AntigravityTheme.colors
     val context = LocalContext.current
@@ -290,7 +296,7 @@ fun MessageBubble(
                 ) {
                     Icon(
                         imageVector = Icons.Default.Warning,
-                        contentDescription = "Error",
+                        contentDescription = "错误".loc,
                         tint = colors.accentRed,
                         modifier = Modifier.size(15.dp)
                     )
@@ -366,12 +372,16 @@ fun MessageBubble(
         )
     }
 
-    // 选择文本：自由选择局部文本弹窗（对齐 iOS TextSelectionSheet）
-    var textSelectionContent by remember { mutableStateOf<String?>(null) }
-    textSelectionContent?.let { content ->
+    // 选择文本：锤子大爆炸分词 + 自由选区双模式弹窗（对齐 iOS TextSelectionSheet）
+    var textSelectionRequest by remember { mutableStateOf<BubbleTextSelectionRequest?>(null) }
+    textSelectionRequest?.let { req ->
         TextSelectionSheet(
-            content = content,
-            onDismiss = { textSelectionContent = null }
+            content = req.content,
+            markdownContent = req.markdownContent,
+            stepIndex = req.stepIndex,
+            onQuote = if (req.canQuote) onQuoteClick else null,
+            onSideQuestion = if (req.canSideQuestion) onSideQuestionQuoteClick else null,
+            onDismiss = { textSelectionRequest = null }
         )
     }
 
@@ -863,6 +873,22 @@ fun MessageBubble(
                                 shareCardRequest = ShareCardRequest(userBodyText, true, allUserImages, isScheduledTask = true)
                             }
                         )
+                        if (onShareFromHereClick != null) {
+                            DropdownMenuItem(
+                                text = { Text("从此处分享对话".loc) },
+                                leadingIcon = {
+                                    Icon(
+                                        Icons.Default.Link,
+                                        contentDescription = "从此处分享对话".loc,
+                                        tint = colors.accentIndigo
+                                    )
+                                },
+                                onClick = {
+                                    showContextMenu = false
+                                    onShareFromHereClick(message)
+                                }
+                            )
+                        }
                         if (onAskBtwClick != null && message.stepIndex != null) {
                             HorizontalDivider(color = colors.border.copy(alpha = 0.4f))
                             DropdownMenuItem(
@@ -892,8 +918,9 @@ fun MessageBubble(
                         }
                     }
                 }
-            } else if (userBodyText.isNotBlank()) {
+            } else if (userBodyText.isNotBlank() || !message.quotes.isNullOrEmpty()) {
                 var showContextMenu by remember { mutableStateOf(false) }
+                val messageQuotes = message.quotes.orEmpty()
 
                 // User Bubble: Apple Indigo, white text, 18.dp continuous corner radius
                 Box(
@@ -943,90 +970,123 @@ fun MessageBubble(
                     var userTextLayoutResult by remember { mutableStateOf<TextLayoutResult?>(null) }
                     val userHaptic = rememberHaptic()
                     val latestUserTextCallbacks by rememberUpdatedState(LocalTextInteractionCallbacks.current)
-                    Text(
-                        text = userAnnotatedText,
-                        inlineContent = inlineContentMap,
-                        color = colors.userBubbleText,
-                        fontSize = (15.5f * bodyScale).sp,
-                        lineHeight = (21f * bodyScale).sp,
-                        onTextLayout = { userTextLayoutResult = it },
-                        modifier = if ((hasSkillDefLinks && onPlanClick != null) || hasWebUrlLinks) {
-                            Modifier.pointerInput(userAnnotatedText, onPlanClick) {
-                                detectTapGestures(
-                                    onTap = { pos ->
-                                        val layout = userTextLayoutResult
-                                        if (layout != null) {
-                                            val offset = layout.getOffsetForPosition(pos)
-                                            val webHit = userAnnotatedText.getStringAnnotations(
-                                                tag = SlashCommandTextRenderer.WEB_URL_ANNOTATION_TAG,
-                                                start = offset,
-                                                end = offset
-                                            ).firstOrNull()
-                                            if (webHit != null) {
-                                                val canonicalUrl = canonicalWebUrlString(webHit.item)
-                                                if (isExternalWebUrl(canonicalUrl) && isSafeExternalHttpUrl(canonicalUrl)) {
-                                                    val onExternalTap = latestUserTextCallbacks.onExternalLinkTapped
-                                                    if (onExternalTap != null) {
-                                                        userHaptic.light()
-                                                        onExternalTap(PendingExternalLinkAction(url = canonicalUrl, label = null))
-                                                    } else {
-                                                        try {
-                                                            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(canonicalUrl)).apply {
-                                                                flags = Intent.FLAG_ACTIVITY_NEW_TASK
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (messageQuotes.isNotEmpty()) {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                messageQuotes.forEach { q ->
+                                    UserBubbleQuotedTextCard(
+                                        quote = q,
+                                        textColor = colors.userBubbleText,
+                                        bodyScale = bodyScale
+                                    )
+                                }
+                            }
+                        }
+                        if (userBodyText.isNotBlank()) {
+                            Text(
+                                text = userAnnotatedText,
+                                inlineContent = inlineContentMap,
+                                color = colors.userBubbleText,
+                                fontSize = (15.5f * bodyScale).sp,
+                                lineHeight = (21f * bodyScale).sp,
+                                onTextLayout = { userTextLayoutResult = it },
+                                modifier = if ((hasSkillDefLinks && onPlanClick != null) || hasWebUrlLinks) {
+                                    Modifier.pointerInput(userAnnotatedText, onPlanClick) {
+                                        detectTapGestures(
+                                            onTap = { pos ->
+                                                val layout = userTextLayoutResult
+                                                if (layout != null) {
+                                                    val offset = layout.getOffsetForPosition(pos)
+                                                    val webHit = userAnnotatedText.getStringAnnotations(
+                                                        tag = SlashCommandTextRenderer.WEB_URL_ANNOTATION_TAG,
+                                                        start = offset,
+                                                        end = offset
+                                                    ).firstOrNull()
+                                                    if (webHit != null) {
+                                                        val canonicalUrl = canonicalWebUrlString(webHit.item)
+                                                        if (isExternalWebUrl(canonicalUrl) && isSafeExternalHttpUrl(canonicalUrl)) {
+                                                            val onExternalTap = latestUserTextCallbacks.onExternalLinkTapped
+                                                            if (onExternalTap != null) {
+                                                                userHaptic.light()
+                                                                onExternalTap(PendingExternalLinkAction(url = canonicalUrl, label = null))
+                                                            } else {
+                                                                try {
+                                                                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(canonicalUrl)).apply {
+                                                                        flags = Intent.FLAG_ACTIVITY_NEW_TASK
+                                                                    }
+                                                                    context.startActivity(intent)
+                                                                } catch (_: Exception) {}
                                                             }
-                                                            context.startActivity(intent)
-                                                        } catch (_: Exception) {}
-                                                    }
-                                                } else if (isSafeExternalHttpUrl(canonicalUrl)) {
-                                                    try {
-                                                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(canonicalUrl)).apply {
-                                                            flags = Intent.FLAG_ACTIVITY_NEW_TASK
+                                                        } else if (isSafeExternalHttpUrl(canonicalUrl)) {
+                                                            try {
+                                                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(canonicalUrl)).apply {
+                                                                    flags = Intent.FLAG_ACTIVITY_NEW_TASK
+                                                                }
+                                                                context.startActivity(intent)
+                                                            } catch (_: Exception) {}
                                                         }
-                                                        context.startActivity(intent)
-                                                    } catch (_: Exception) {}
-                                                }
-                                                return@detectTapGestures
-                                            }
-                                            if (onPlanClick != null) {
-                                                val hit = userAnnotatedText.getStringAnnotations(
-                                                    tag = SlashCommandTextRenderer.SKILL_DEF_ANNOTATION_TAG,
-                                                    start = offset,
-                                                    end = offset
-                                                ).firstOrNull()
-                                                if (hit != null) {
-                                                    val parts = hit.item.split("\n", limit = 2)
-                                                    val defPath = parts.getOrNull(0).orEmpty()
-                                                    val skillName = parts.getOrNull(1).orEmpty().ifBlank { "SKILL.md" }
-                                                    if (defPath.isNotBlank()) {
-                                                        onPlanClick(defPath, "$skillName · SKILL.md")
                                                         return@detectTapGestures
                                                     }
+                                                    if (onPlanClick != null) {
+                                                        val hit = userAnnotatedText.getStringAnnotations(
+                                                            tag = SlashCommandTextRenderer.SKILL_DEF_ANNOTATION_TAG,
+                                                            start = offset,
+                                                            end = offset
+                                                        ).firstOrNull()
+                                                        if (hit != null) {
+                                                            val parts = hit.item.split("\n", limit = 2)
+                                                            val defPath = parts.getOrNull(0).orEmpty()
+                                                            val skillName = parts.getOrNull(1).orEmpty().ifBlank { "SKILL.md" }
+                                                            if (defPath.isNotBlank()) {
+                                                                onPlanClick(defPath, "$skillName · SKILL.md")
+                                                                return@detectTapGestures
+                                                            }
+                                                        }
+                                                    }
                                                 }
-                                            }
-                                        }
-                                        focusManager.clearFocus()
-                                    },
-                                    onLongPress = { showContextMenu = true }
-                                )
-                            }
-                        } else {
-                            Modifier
+                                                focusManager.clearFocus()
+                                            },
+                                            onLongPress = { showContextMenu = true }
+                                        )
+                                    }
+                                } else {
+                                    Modifier
+                                }
+                            )
                         }
-                    )
+                    }
 
                     DropdownMenu(
                         expanded = showContextMenu,
                         onDismissRequest = { showContextMenu = false },
                         containerColor = colors.surface
                     ) {
-                        DropdownMenuItem(
-                            text = { Text("复制全文".loc) },
-                            leadingIcon = { Icon(Icons.Default.ContentCopy, contentDescription = "复制全文".loc) },
-                            onClick = {
-                                showContextMenu = false
-                                copyAll(userBodyText)
-                            }
-                        )
+                        if (userBodyText.isNotBlank()) {
+                            DropdownMenuItem(
+                                text = { Text("选择文本".loc) },
+                                leadingIcon = { Icon(Icons.Default.SelectAll, contentDescription = "选择文本".loc) },
+                                onClick = {
+                                    showContextMenu = false
+                                    textSelectionRequest = BubbleTextSelectionRequest(
+                                        content = userBodyText,
+                                        markdownContent = null,
+                                        stepIndex = message.effectiveStepIndex,
+                                        canQuote = onQuoteClick != null,
+                                        canSideQuestion = onSideQuestionQuoteClick != null && message.effectiveStepIndex != null
+                                    )
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("复制全文".loc) },
+                                leadingIcon = { Icon(Icons.Default.ContentCopy, contentDescription = "复制全文".loc) },
+                                onClick = {
+                                    showContextMenu = false
+                                    copyAll(userBodyText)
+                                }
+                            )
+                        }
                         if (onExportMarkdownClick != null && userBodyText.isNotBlank()) {
                             DropdownMenuItem(
                                 text = { Text("导出MD".loc) },
@@ -1045,6 +1105,22 @@ fun MessageBubble(
                                 shareCardRequest = ShareCardRequest(userBodyText, true, allUserImages)
                             }
                         )
+                        if (onShareFromHereClick != null) {
+                            DropdownMenuItem(
+                                text = { Text("从此处分享对话".loc) },
+                                leadingIcon = {
+                                    Icon(
+                                        Icons.Default.Link,
+                                        contentDescription = "从此处分享对话".loc,
+                                        tint = colors.accentIndigo
+                                    )
+                                },
+                                onClick = {
+                                    showContextMenu = false
+                                    onShareFromHereClick(message)
+                                }
+                            )
+                        }
                         if (onAskBtwClick != null && message.stepIndex != null) {
                             HorizontalDivider(color = colors.border.copy(alpha = 0.4f))
                             DropdownMenuItem(
@@ -1089,43 +1165,7 @@ fun MessageBubble(
                 }.map { u -> ImageViewerItem(url = urlResolver?.invoke(u) ?: u) }
             }
             if (displayText.isNotBlank() || hasArtifacts || standaloneAgentImages.isNotEmpty()) {
-                val aiAssistStatus by AIAssistCache.statusFlow.collectAsState()
-                val manualTranslateAvailable = AIAssistCache.isManualTranslateAvailable(aiAssistStatus)
-                val currentCascadeId = LocalCurrentCascadeId.current
-                val translateScope = rememberCoroutineScope()
-                var translatedAgentContent by remember(message.id, displayText, manualTranslateAvailable) {
-                    mutableStateOf(
-                        if (!isStreaming && manualTranslateAvailable && displayText.isNotBlank()) {
-                            AIAssistCache.cachedManualAgentReplyTranslation(
-                                messageId = message.id,
-                                raw = displayText
-                            )
-                        } else {
-                            null
-                        }
-                    )
-                }
-                var showOriginalAgentContent by remember(message.id) { mutableStateOf(false) }
-                var isTranslatingAgentContent by remember(message.id, displayText) { mutableStateOf(false) }
-
-                val hasTranslatedAgentContent = !isStreaming && manualTranslateAvailable && !translatedAgentContent.isNullOrBlank()
-                val canManuallyTranslateAgentContent = remember(
-                    isStreaming,
-                    manualTranslateAvailable,
-                    hasTranslatedAgentContent,
-                    displayText
-                ) {
-                    !isStreaming &&
-                        manualTranslateAvailable &&
-                        !hasTranslatedAgentContent &&
-                        displayText.isNotBlank() &&
-                        AIAssistCache.needsStepDetailTranslation(displayText)
-                }
-                val effectiveAgentText = if (hasTranslatedAgentContent && !showOriginalAgentContent) {
-                    translatedAgentContent!!
-                } else {
-                    displayText
-                }
+                val effectiveAgentText = displayText
 
                 // Agent Bubble: Card background, textPrimary, 18.dp radius with subtle soft shadow
                 // 非流式状态下：长按文字直接原位选字；长按气泡边缘或文字行尾空白处弹出菜单（菜单内仍保留「选择文本」兜底）
@@ -1231,62 +1271,6 @@ fun MessageBubble(
                         containerColor = colors.surface
                     ) {
                         if (displayText.isNotBlank()) {
-                            if (hasTranslatedAgentContent) {
-                                DropdownMenuItem(
-                                    text = { Text(if (showOriginalAgentContent) "查看译文".loc else "查看原文".loc) },
-                                    leadingIcon = {
-                                        Icon(
-                                            Icons.Default.Translate,
-                                            contentDescription = if (showOriginalAgentContent) "查看译文".loc else "查看原文".loc,
-                                            tint = colors.accentIndigo
-                                        )
-                                    },
-                                    onClick = {
-                                        showAgentMenu = false
-                                        showOriginalAgentContent = !showOriginalAgentContent
-                                    }
-                                )
-                                HorizontalDivider(color = colors.border.copy(alpha = 0.4f))
-                            } else if (canManuallyTranslateAgentContent) {
-                                DropdownMenuItem(
-                                    text = { Text(if (isTranslatingAgentContent) "正在翻译…".loc else "翻译此条".loc) },
-                                    leadingIcon = {
-                                        Icon(
-                                            Icons.Default.Translate,
-                                            contentDescription = "翻译此条".loc,
-                                            tint = colors.accentIndigo
-                                        )
-                                    },
-                                    enabled = !isTranslatingAgentContent,
-                                    onClick = {
-                                        showAgentMenu = false
-                                        if (isTranslatingAgentContent) return@DropdownMenuItem
-                                        isTranslatingAgentContent = true
-                                        Toast.makeText(context, "正在翻译…".loc, Toast.LENGTH_SHORT).show()
-                                        val rawText = displayText
-                                        val msgId = message.id
-                                        val cid = currentCascadeId
-                                        translateScope.launch {
-                                            try {
-                                                val tr = AIAssistCache.translateAgentReplyManually(
-                                                    raw = rawText,
-                                                    messageId = msgId,
-                                                    cascadeId = cid
-                                                )
-                                                if (!tr.isNullOrBlank()) {
-                                                    translatedAgentContent = tr
-                                                    showOriginalAgentContent = false
-                                                } else {
-                                                    Toast.makeText(context, "翻译失败，请稍后重试".loc, Toast.LENGTH_SHORT).show()
-                                                }
-                                            } finally {
-                                                isTranslatingAgentContent = false
-                                            }
-                                        }
-                                    }
-                                )
-                                HorizontalDivider(color = colors.border.copy(alpha = 0.4f))
-                            }
                             if (onInsertToParentClick != null) {
                                 DropdownMenuItem(
                                     text = { Text("插入主对话".loc) },
@@ -1346,7 +1330,13 @@ fun MessageBubble(
                                 onClick = {
                                     showAgentMenu = false
                                     val plain = MarkdownPlainText.convert(effectiveAgentText)
-                                    textSelectionContent = plain.ifEmpty { effectiveAgentText }
+                                    textSelectionRequest = BubbleTextSelectionRequest(
+                                        content = plain.ifEmpty { effectiveAgentText },
+                                        markdownContent = effectiveAgentText,
+                                        stepIndex = message.effectiveStepIndex,
+                                        canQuote = onQuoteClick != null,
+                                        canSideQuestion = onSideQuestionQuoteClick != null && message.effectiveStepIndex != null
+                                    )
                                 }
                             )
                             DropdownMenuItem(
@@ -1734,14 +1724,42 @@ object VoiceTranscriptCleaner {
     }
 }
 
-private fun formatVoiceDurationLabel(sec: Int): String? {
+private fun formatVoiceDurationLabel(
+    sec: Int,
+    lang: com.antigravity.mobile.ui.util.L10n.AppLang = com.antigravity.mobile.ui.util.L10n.currentLang
+): String? {
     if (sec <= 0) return null
     val mins = sec / 60
     val rem = sec % 60
+    val padRem = String.format(java.util.Locale.US, "%02d", rem)
     return if (mins > 0) {
-        "${mins}分${String.format(java.util.Locale.US, "%02d", rem)}秒"
+        when (lang) {
+            com.antigravity.mobile.ui.util.L10n.AppLang.ZH,
+            com.antigravity.mobile.ui.util.L10n.AppLang.ZH_HANT,
+            com.antigravity.mobile.ui.util.L10n.AppLang.JA -> "${mins}分${padRem}秒"
+            com.antigravity.mobile.ui.util.L10n.AppLang.KO -> "${mins}분 ${padRem}초"
+            com.antigravity.mobile.ui.util.L10n.AppLang.RU,
+            com.antigravity.mobile.ui.util.L10n.AppLang.UK -> "${mins}м ${padRem}с"
+            com.antigravity.mobile.ui.util.L10n.AppLang.TR -> "${mins}dk ${padRem}sn"
+            com.antigravity.mobile.ui.util.L10n.AppLang.TH -> "${mins}น. ${padRem}วิ."
+            com.antigravity.mobile.ui.util.L10n.AppLang.AR -> "${mins}د ${padRem}ث"
+            com.antigravity.mobile.ui.util.L10n.AppLang.HE -> "${mins}ד׳ ${padRem}שנ׳"
+            else -> "${mins}m ${padRem}s"
+        }
     } else {
-        "${rem}秒"
+        when (lang) {
+            com.antigravity.mobile.ui.util.L10n.AppLang.ZH,
+            com.antigravity.mobile.ui.util.L10n.AppLang.ZH_HANT,
+            com.antigravity.mobile.ui.util.L10n.AppLang.JA -> "${rem}秒"
+            com.antigravity.mobile.ui.util.L10n.AppLang.KO -> "${rem}초"
+            com.antigravity.mobile.ui.util.L10n.AppLang.RU,
+            com.antigravity.mobile.ui.util.L10n.AppLang.UK -> "${rem}с"
+            com.antigravity.mobile.ui.util.L10n.AppLang.TR -> "${rem}sn"
+            com.antigravity.mobile.ui.util.L10n.AppLang.TH -> "${rem}วิ."
+            com.antigravity.mobile.ui.util.L10n.AppLang.AR -> "${rem}ث"
+            com.antigravity.mobile.ui.util.L10n.AppLang.HE -> "${rem}שנ׳"
+            else -> "${rem}s"
+        }
     }
 }
 
@@ -1862,7 +1880,10 @@ fun VoicePlanABubble(
     val canExpand = structuredLines.isNotEmpty() || summaryLead != null || summaryPoints.isNotEmpty() || cleanedVoiceText.isNotBlank()
     val copyableText = cleanedVoiceText.ifBlank { displayedSummaryLead ?: bodyText }
 
-    val durLabel = remember(voiceChat?.durationSec) { formatVoiceDurationLabel(voiceChat?.durationSec ?: 0) }
+    val activeUiLang = com.antigravity.mobile.ui.util.L10n.currentLang
+    val durLabel = remember(voiceChat?.durationSec, activeUiLang) {
+        formatVoiceDurationLabel(voiceChat?.durationSec ?: 0, activeUiLang)
+    }
     val startClock = remember(voiceChat?.startedAt) { formatVoiceClockHHMM(voiceChat?.startedAt) }
 
     val collapsedHeader = when {
@@ -2159,4 +2180,94 @@ fun VoicePlanABubble(
         }
     }
 }
+
+private data class BubbleTextSelectionRequest(
+    val content: String,
+    val markdownContent: String?,
+    val stepIndex: Int?,
+    val canQuote: Boolean,
+    val canSideQuestion: Boolean
+)
+
+@Composable
+private fun UserBubbleQuotedTextCard(
+    quote: QuotedTextItem,
+    textColor: Color,
+    bodyScale: Float
+) {
+    var expanded by remember(quote.content) { mutableStateOf(false) }
+    val preview = quote.content.trim().ifEmpty { quote.content }
+    val isLong = preview.length > 120 || preview.contains('\n')
+    val labelText = quote.displayLabel?.takeIf { it.isNotBlank() } ?: "引用".loc
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(Color.White.copy(alpha = 0.14f))
+            .then(
+                if (isLong) {
+                    Modifier.clickable { expanded = !expanded }
+                } else {
+                    Modifier
+                }
+            )
+            .padding(horizontal = 9.dp, vertical = 7.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.Top
+    ) {
+        Box(
+            modifier = Modifier
+                .width(2.5.dp)
+                .heightIn(min = 24.dp)
+                .clip(RoundedCornerShape(2.dp))
+                .background(textColor.copy(alpha = 0.78f))
+        )
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.FormatQuote,
+                        contentDescription = null,
+                        tint = textColor.copy(alpha = 0.78f),
+                        modifier = Modifier.size((11f * bodyScale).dp)
+                    )
+                    Text(
+                        text = labelText,
+                        color = textColor.copy(alpha = 0.78f),
+                        fontSize = (11f * bodyScale).sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+                if (isLong) {
+                    Icon(
+                        imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                        contentDescription = null,
+                        tint = textColor.copy(alpha = 0.65f),
+                        modifier = Modifier.size(13.dp)
+                    )
+                }
+            }
+            Text(
+                text = preview,
+                color = textColor.copy(alpha = 0.92f),
+                fontSize = (13f * bodyScale).sp,
+                lineHeight = (18f * bodyScale).sp,
+                maxLines = if (expanded) Int.MAX_VALUE else 3,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
 

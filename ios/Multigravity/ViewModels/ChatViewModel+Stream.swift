@@ -290,7 +290,10 @@ extension ChatViewModel {
                 self.syncModel(from: alignedModel)
             }
         }
-        if !self.hasUserManuallySelectedModel, let name = alignedName, !name.isEmpty, self.activeModelName != name {
+        if !self.hasUserManuallySelectedModel,
+           let name = alignedName, !name.isEmpty,
+           alignedModel == nil || self.activeModel.caseInsensitiveCompare(alignedModel!) == .orderedSame,
+           self.activeModelName != name {
             self.activeModelName = name
         }
         if let started = payload.startedAt, !started.isEmpty, self.startedAt != started {
@@ -411,6 +414,7 @@ extension ChatViewModel {
                         || cur.maxAttempts != inc.maxAttempts
                         || cur.thinkingDuration != inc.thinkingDuration
                         || cur.slashCommands != inc.slashCommands
+                        || cur.quotes != inc.quotes
                         || cur.imageUrls.count != (inc.imageUrls?.count ?? 0)
                         || cur.imageDataList.count != (inc.media?.count ?? 0) {
                         return false
@@ -473,6 +477,7 @@ extension ChatViewModel {
                     timestamp: lastRaw.timestamp,
                     durationMs: lastRaw.durationMs,
                     slashCommands: lastRaw.slashCommands,
+                    quotes: lastRaw.quotes,
                     clientMessageId: lastRaw.clientMessageId,
                     errorKind: lastRaw.errorKind,
                     isOverflow: lastRaw.isOverflow,
@@ -546,6 +551,7 @@ extension ChatViewModel {
                     timestamp: item.timestamp,
                     durationMs: item.durationMs,
                     slashCommands: item.slashCommands,
+                    quotes: item.quotes,
                     clientMessageId: item.clientMessageId,
                     errorKind: item.errorKind,
                     isOverflow: item.isOverflow,
@@ -704,8 +710,20 @@ extension ChatViewModel {
         
         
         if self.isRunning && !self.interactionDismissed {
-            if self.pendingInteraction != payload.pendingInteraction {
+            let prevInteraction = self.pendingInteraction
+            if prevInteraction != payload.pendingInteraction {
                 self.pendingInteraction = payload.pendingInteraction
+                if let incoming = payload.pendingInteraction,
+                   prevInteraction?.stepIndex != incoming.stepIndex || prevInteraction?.type != incoming.type,
+                   self.parentConversationId == nil,
+                   !self.cascadeId.isEmpty,
+                   Self.activeCascadeId == self.cascadeId {
+                    PushNotificationManager.shared.triggerForegroundCompletionHapticIfNeeded(
+                        cascadeId: self.cascadeId,
+                        stepCount: incoming.stepIndex,
+                        type: .warning
+                    )
+                }
             }
         } else if self.pendingInteraction != nil {
             self.pendingInteraction = nil
@@ -735,6 +753,11 @@ extension ChatViewModel {
             if self.swarmBrief != swarm { self.swarmBrief = swarm }
         } else if payload.isFullSnapshot == true, self.swarmBrief != nil {
             self.swarmBrief = nil
+        }
+        if let gs = payload.guestShare {
+            if self.activeGuestShare != gs { self.activeGuestShare = gs }
+        } else if !AppSettings.shared.isDemoMode, payload.isFullSnapshot == true, self.activeGuestShare != nil {
+            self.activeGuestShare = nil
         }
         let newParent = payload.parentConversationId?.trimmingCharacters(in: .whitespacesAndNewlines)
         let normalizedParent = (newParent?.isEmpty == false) ? newParent : nil
@@ -850,6 +873,7 @@ extension ChatViewModel {
                 skipped: false,
                 target: target ?? interaction.target,
                 questionResponses: questionResponses,
+                source: "ios_card_submit",
                 baseURL: url
             )
             
@@ -894,6 +918,7 @@ extension ChatViewModel {
                 skipped: true,
                 target: interaction.target,
                 questionResponses: questionResponses,
+                source: "ios_card_skip",
                 baseURL: url
             )
             

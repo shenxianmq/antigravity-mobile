@@ -1,11 +1,11 @@
 {
   "dict": {
+    "1": "1",
+    "2": "2",
     "机器翻译": "Terjemahan mesin",
     "免费免密钥": "Percuma, tanpa kunci",
     "选填": "Pilihan",
     "Base URL 留空时，密钥以 :fx 结尾使用 Free，否则使用 Pro。": "Jika Base URL kosong, kunci berakhir dengan :fx menggunakan Free, yang lain menggunakan Pro.",
-    "1": "1",
-    "2": "2",
     "桌面端: --": "Desktop: --",
     "CLI 端: --": "CLI: --",
     "桌面端:": "Desktop:",
@@ -1775,7 +1775,7 @@
     "🎙️ 正在聆听实时听写（松开结束）…": "🎙️ Mendengar imlak (lepaskan untuk tamat)…",
     "🎬": "🎬",
     "📄": "📄",
-    "📎 附件（已上传到本机，可直接读取）：": "📎 Lampiran (dimuat naik ke desktop, sedia dibaca):",
+    "📎 附件（已上传到本机，可直接读取）：": "📎 Lampiran (dimuat naik secara tempatan, sedia dibaca):",
     "🔊 正在合成语音…": "🔊 Mensintesis pertuturan…",
     "🔊 正在播报…": "🔊 Sedang membaca…",
     "🔊 正在语音播报": "🔊 Sedang membaca",
@@ -3232,7 +3232,74 @@
     "运行中发送消息": "Hantar mesej semasa berjalan",
     "排队等待": "Baris Gilir",
     "与桌面端同步：在当前工具调用结束后立即发送，不进入队列": "Disegerak dengan Desktop: Hantar serta-merta selepas panggilan alat semasa tanpa baris gilir",
-    "与桌面端同步：等当前回复全部完成后再发送": "Disegerak dengan Desktop: Baris gilir sehingga balasan semasa selesai"
+    "与桌面端同步：等当前回复全部完成后再发送": "Disegerak dengan Desktop: Baris gilir sehingga balasan semasa selesai",
+    "移除引用": "Buang Petikan",
+    "引用局部片段提问": "Tanya tentang petikan ini",
+    "对选中内容补充问题（可选）...": "Tambah soalan tentang petikan ini (pilihan)...",
+    "选中文本操作": "Tindakan teks dipilih",
+    "输入旁路问题（/btw）...": "Masukkan soalan sampingan (/btw)...",
+    "可按住 转文字": "Tahan untuk imlak",
+    "正在转文字，松手完成 · 上滑取消": "Mengimlak · Lepas untuk selesai · Leret atas untuk batal",
+    "松手取消本次语音": "Lepas untuk batal imlak",
+    "语音输入": "Input Suara",
+    "去授权登录": "Log masuk",
+    "已禁用": "Dilumpuhkan",
+    "组织禁用": "Disekat org",
+    "插件已安装，需完成账号授权后方可使用。": "Pemalam dipasang. Log masuk untuk membenarkan akaun anda sebelum digunakan.",
+    "插件已安装并就绪。": "Pemalam dipasang dan sedia digunakan.",
+    "插件已安装但已禁用，请前往插件管理启用。": "Pemalam dipasang tetapi dilumpuhkan. Dayakannya dalam Pengurus Pemalam.",
+    "未获取到授权链接，请前往插件管理或电脑端完成登录。": "Pautan pengesahan tidak tersedia. Sila log masuk melalui Pengurus Pemalam atau di desktop.",
+    "该插件已被组织策略禁用。": "Pemalam ini dilumpuhkan oleh dasar organisasi anda.",
+    "当前电脑网关版本较旧，不支持切换「运行中发送消息」，请先运行 mgy update 升级网关。": "Gateway pada komputer anda versi lama dan belum menyokong pertukaran pilihan ini. Jalankan mgy update pada komputer dahulu.",
+    "已引用到输入框": "Ditambah ke sembang",
+    "可用插件更新": "Kemas kini pemalam tersedia",
+    "更新": "Kemas kini",
+    "更新中...": "Mengemas kini...",
+    "插件已更新": "Pemalam dikemas kini",
+    "更新失败": "Kemas kini gagal",
+    "已忽略此更新": "Kemas kini diabaikan",
+    "语音通话中": "Panggilan suara aktif",
+    "语音通话": "Panggilan suara",
+    "通话摘要": "Ringkasan panggilan",
+    "正在生成通话摘要…": "Menjana ringkasan panggilan…",
+    "用户": "Pengguna",
+    "仓库名": "nama repositori",
+    "断开 SSH 连接失败": "Gagal memutuskan sambungan SSH",
+    "跳过操作失败": "Gagal melangkau langkah",
+    "添加白名单失败": "Gagal menambah ke senarai dibenarkan",
+    "发送终端输入失败": "Gagal menghantar input terminal",
+    "单文件上传上限": "Had Muat Naik Satu Fail",
+    "控制附件在线预览、下载与上传的体积上限，修改后实时同步至本机网关（中继硬上限 64 MB）。": "Mengawal had saiz pratonton, muat turun dan muat naik lampiran; disegerakkan secara langsung ke gerbang tempatan (had keras Relay 64 MB).",
+    "查看工具参数": "Tunjukkan argumen alat",
+    "待审核": "Perlu semakan",
+    "定时自动化": "Automasi berjadual",
+    "查看详情": "Lihat butiran",
+    "立即启用": "Dayakan",
+    "启用中...": "Sedang mendayakan...",
+    "插件已暂停待审核，请在桌面端确认并启用。": "Pemalam dijeda untuk semakan. Semak dan dayakannya di desktop.",
+    "定时自动化任务，点击查看详情或直接启用。": "Automasi berjadual. Ketik untuk melihat butiran atau mendayakan.",
+    "语音识别": "Pengenalan Suara",
+    "语音识别引擎": "Enjin Pengenalan Suara",
+    "识别通道": "Saluran Pengecaman",
+    "当前生效通道": "Saluran Aktif",
+    "Antigravity 原生": "Antigravity Asal",
+    "Antigravity 原生（默认）": "Antigravity Asal (Lalai)",
+    "自定义 OpenAI 兼容 STT": "STT Serasi OpenAI Tersuai",
+    "接口配置": "Tetapan Titik Akhir",
+    "模型 ID（可选）": "ID Model (Pilihan)",
+    "语言提示（可选）": "Petunjuk Bahasa (Pilihan)",
+    "API Key（可选）": "API Key (Pilihan)",
+    "切换为 Antigravity 原生": "Guna Antigravity Asal",
+    "单模型服务可留空": "Biarkan kosong untuk pelayan model tunggal",
+    "留空自动检测，如 zh / en / ja": "Kosongkan untuk kesan automatik, cth. zh / en / ja",
+    "保存并测试 STT": "Simpan & Uji STT",
+    "未配置 STT": "STT Belum Dikonfigurasi",
+    "默认使用 Antigravity 原生语音听写；也可切换为本地 SenseVoice / Whisper 或任意 OpenAI 兼容 STT 接口。": "Menggunakan imlak asal Antigravity secara lalai. Boleh ditukar kepada SenseVoice / Whisper tempatan atau mana-mana STT serasi OpenAI.",
+    "当前语音听写已切换为自定义 STT（%@），音频仅发往所配地址，失败时直接报错不回退 Google。": "Imlak menggunakan STT tersuai (%@). Audio hanya dihantar ke titik akhir anda dan tidak kembali kepada Google jika gagal.",
+    "当前已选择自定义 STT，但尚未配置 Base URL；点进上方补全接口地址后生效。": "STT tersuai dipilih, tetapi Base URL belum ditetapkan. Ketik di atas untuk memasukkan alamat titik akhir.",
+    "说明：Antigravity 原生语音听写通过本地上游语音通道实时转写，无需额外配置。若希望离线本地识别（如 SenseVoice / Whisper.cpp）或使用自有 STT 服务，可切换为自定义 OpenAI 兼容 STT。": "Nota: Antigravity Asal menyalin pertuturan masa nyata tanpa tetapan tambahan. Tukar kepada STT Serasi OpenAI untuk SenseVoice / Whisper.cpp tempatan atau perkhidmatan STT anda sendiri.",
+    "自定义 STT 音频将直接以 WAV 格式发送到上方 Base URL（/v1/audio/transcriptions），失败时直接报错而不会回退到 Google 原生通道；本机或局域网服务可留空 API Key。": "STT tersuai menghantar audio WAV terus ke Base URL di atas (/v1/audio/transcriptions) tanpa kembali kepada Google apabila gagal. API Key pilihan untuk perkhidmatan tempatan / LAN.",
+    "请先填写自定义 STT 的 Base URL": "Sila masukkan Base URL untuk STT tersuai dahulu"
   },
   "rules": [
     [
@@ -3624,8 +3691,8 @@
       "Model semasa: $1 · Ketik untuk tukar kegemaran · Tekan lama/klik kanan untuk pilih"
     ],
     [
-      "^「(.+)」超过中继\\s*(\\d+)\\s*MB\\s*上限（局域网直连最高支持\\s*200\\s*MB）$",
-      "\"$1\" melebihi had Relay $2 MB (sehingga 200 MB melalui LAN tempatan)"
+      "^「(.+)」超过中继\\s*(\\d+)\\s*MB\\s*上限（局域网直连最高支持\\s*(\\d+)\\s*MB）$",
+      "\"$1\" melebihi had Relay $2 MB (sehingga $3 MB melalui LAN tempatan)"
     ],
     [
       "^「(.+)」超过\\s*(\\d+)\\s*MB\\s*上传上限$",
@@ -4094,6 +4161,18 @@
     [
       "^为「(.+)」设置备注$",
       "Tetapkan alias untuk \"$1\""
+    ],
+    [
+      "^(\\d+)分(\\d+)秒$",
+      "$1 min $2 saat"
+    ],
+    [
+      "^(\\d+)秒$",
+      "$1 saat"
+    ],
+    [
+      "^(\\d+)小时(\\d+)分$",
+      "$1j $2m"
     ]
   ]
 }

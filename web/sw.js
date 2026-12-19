@@ -1,8 +1,8 @@
 const SW_CACHE_PREFIX = "antigravity-mobile-";
-const CACHE_NAME = "antigravity-mobile-v195";
+const CACHE_NAME = "antigravity-mobile-v210";
 const ASSETS = [
   "/index.html",
-  "/style.css?v=121",
+  "/style.css?v=127",
   "/js/vendor/katex/katex.min.css?v=1",
   "/js/vendor/katex/katex.min.js?v=1",
   "/js/vendor/katex/mhchem.min.js?v=1",
@@ -13,46 +13,47 @@ const ASSETS = [
   "/js/vendor/katex/fonts/KaTeX_AMS-Regular.woff2",
   "/js/vendor/katex/fonts/KaTeX_Size1-Regular.woff2",
   "/js/vendor/katex/fonts/KaTeX_Size2-Regular.woff2",
-  "/js/boot.js?v=19",
+  "/js/boot.js?v=23",
   "/js/embed_sandbox.html?v=3",
-  "/js/i18n.js?v=60",
+  "/js/i18n.js?v=65",
   "/js/shared/mgy_dialog.js?v=5",
   "/js/shared/text_interactions.js?v=3",
-  "/js/shared/browser_alerts.js?v=5",
+  "/js/shared/browser_alerts.js?v=6",
   "/js/shared/events_bus.js?v=1",
-  "/js/shared/turn_outline.js?v=6",
-  "/js/shared/revert_sheet.js?v=5",
+  "/js/shared/turn_outline.js?v=7",
+  "/js/shared/revert_sheet.js?v=6",
   "/js/shared/ai_assist_extras.js?v=7",
   "/js/shared/share_card.js?v=5",
-  "/js/shared/composer_extras.js?v=2",
+  "/js/shared/composer_extras.js?v=3",
   "/js/shared/power_ux.js?v=4",
-  "/js/shared/hub_devices.js?v=6",
-  "/js/shared/ui_prefs_sync.js?v=13",
+  "/js/shared/hub_devices.js?v=7",
+  "/js/shared/ui_prefs_sync.js?v=14",
   "/js/shared/drafts_sync.js?v=7",
-  "/js/e2ee.js?v=14",
-  "/js/error_diagnostics.js?v=13",
-  "/js/core.js?v=70",
-  "/js/nav.js?v=88",
+  "/js/e2ee.js?v=16",
+  "/js/error_diagnostics.js?v=14",
+  "/js/core.js?v=76",
+  "/js/nav.js?v=92",
   "/js/wechat_archive.js?v=4",
-  "/js/chat.js?v=84",
-  "/js/actions.js?v=71",
-  "/js/media.js?v=59",
+  "/js/chat.js?v=87",
+  "/js/actions.js?v=72",
+  "/js/media.js?v=61",
   "/js/cockpit.js?v=66",
-  "/js/scan.js?v=3",
+  "/js/scan.js?v=4",
   "/js/msgmenu.js?v=15",
-  "/js/slash.js?v=10",
-  "/js/workflows.js?v=4",
-  "/js/changes.js?v=4",
-  "/js/git.js?v=17",
-  "/js/models.js?v=9",
+  "/js/slash.js?v=11",
+  "/js/workflows.js?v=7",
+  "/js/changes.js?v=5",
+  "/js/git.js?v=18",
+  "/js/models.js?v=10",
   "/js/subagents.js?v=8",
-  "/js/swarm.js?v=15",
+  "/js/swarm.js?v=17",
   "/js/egg.js?v=2",
-  "/js/phase3.js?v=36",
-  "/js/v233.js?v=29",
-  "/js/phase4.js?v=12",
+  "/js/phase3.js?v=40",
+  "/js/v233.js?v=32",
+  "/js/phase4.js?v=14",
   "/js/push_channels.js?v=8",
-  "/js/init.js?v=96",
+  "/js/guest_share_host.js?v=1",
+  "/js/init.js?v=100",
   "/favicon.ico?v=4",
   "/icons/favicon-32.png?v=4",
   "/icons/apple-touch-icon.png?v=4",
@@ -382,7 +383,17 @@ async function fetchViaRelayE2EE(request, url, retriedClockSkew = false) {
     for (const [k, v] of Object.entries(decodedHeaders)) {
       const lower = k.toLowerCase();
       if (lower === "set-cookie" || lower === "content-length" || lower === "transfer-encoding") continue;
-      try { respHeaders.set(k, String(v)); } catch (_) {}
+      const valStr = String(v);
+      try {
+        respHeaders.set(k, valStr);
+      } catch (_) {
+        try {
+          const safeAscii = valStr
+            .replace(/[\r\n\u0000]/g, "")
+            .replace(/[^\x20-\x7e\t]/g, "_");
+          if (safeAscii) respHeaders.set(k, safeAscii);
+        } catch (_) {}
+      }
     }
   }
   const numericStatus = Number(status);
@@ -493,7 +504,7 @@ function isCacheableStaticResponse(request, response) {
 
 function isStaticAssetPathname(pathname) {
   const p = String(pathname || "");
-  if (/^\/(?:js|i18n|icons|symbols-icons)\//.test(p) || /^\/manifest(?:-[a-z0-9-]+)?\.json$/i.test(p)) {
+  if (/^\/(?:js|mgy-i18n|icons|symbols-icons)\//.test(p) || /^\/manifest(?:-[a-z0-9-]+)?\.json$/i.test(p)) {
     return true;
   }
   return /\.(?:css|js|mjs|json|png|jpg|jpeg|gif|webp|svg|ico|woff|woff2|ttf|otf|wasm)$/i.test(p);
@@ -534,6 +545,7 @@ self.addEventListener("fetch", (event) => {
     url.pathname === "/connect-websocket" ||
     url.pathname === "/voice/ws" ||
     url.pathname === "/main.js" ||
+    url.pathname.startsWith("/i18n/") ||
     event.request.method !== "GET"
   ) {
     return;

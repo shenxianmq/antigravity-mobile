@@ -905,12 +905,14 @@ public final class ConnectionManager {
                                 .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
                             let lowerType = type.lowercased()
                             if settings.primaryCloudURL == nil && (lowerType == "cloudflare" || lowerType == "relay") {
-                                if NetworkTransport.isValidAdvertisedCloudURL(epUrl) {
+                                if NetworkTransport.isValidAdvertisedCloudURL(epUrl),
+                                   !GatewayRuntimeState.shared.isOriginOwnedByInactiveProfile(URL(string: epUrl)) {
                                     settings.primaryCloudURL = epUrl
                                     settings.syncWidgetConfiguration(reloadWidget: false)
                                 }
                             } else if needsLanHeal && lowerType == "lan" && discoveredLanURL == nil {
-                                if NetworkTransport.isValidAdvertisedLanURL(epUrl) {
+                                if NetworkTransport.isValidAdvertisedLanURL(epUrl),
+                                   !GatewayRuntimeState.shared.isOriginOwnedByInactiveProfile(URL(string: epUrl)) {
                                     discoveredLanURL = epUrl
                                 }
                             }
@@ -1120,7 +1122,8 @@ public final class ConnectionManager {
     public static func testSingleEndpoint(
         urlString: String,
         timeout: TimeInterval? = nil,
-        expectedGatewayId: String? = nil
+        expectedGatewayId: String? = nil,
+        excludingProfileId: String? = nil
     ) async -> EndpointHealthStatus {
         guard let baseURL = AppSettings.normalize(raw: urlString) else {
             return EndpointHealthStatus(
@@ -1185,10 +1188,10 @@ public final class ConnectionManager {
                 let mismatchWithExpected = hasExpected
                     && (gatewayId != nil && !gatewayId!.isEmpty)
                     && gatewayId != expected
-                let ownedByInactive = !hasExpected
+                let ownedByOther = !hasExpected
                     && (gatewayId != nil && !gatewayId!.isEmpty)
-                    && GatewayRuntimeState.shared.isGatewayIdOwnedByInactiveProfile(gatewayId)
-                if mismatchWithExpected || ownedByInactive {
+                    && GatewayRuntimeState.shared.isGatewayIdOwnedByOtherProfile(gatewayId, excludingProfileId: excludingProfileId)
+                if mismatchWithExpected || ownedByOther {
                     return EndpointHealthStatus(
                         id: urlString,
                         urlString: urlString,
@@ -1209,12 +1212,15 @@ public final class ConnectionManager {
                     gatewayId: gatewayId
                 )
             } else {
+                let errMsg = CloudflareAccessAuth.isCloudflareAccessRejection(response: httpResponse, data: data)
+                    ? String(localized: "Cloudflare Access 鉴权失败")
+                    : "HTTP \(httpResponse.statusCode)"
                 return EndpointHealthStatus(
                     id: urlString,
                     urlString: urlString,
                     isReachable: false,
                     latencyMs: elapsedMs,
-                    errorMessage: "HTTP \(httpResponse.statusCode)"
+                    errorMessage: errMsg
                 )
             }
         } catch {

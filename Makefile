@@ -4,8 +4,8 @@ BIN_NAME := mgy
 # Optional untracked local overrides (e.g. CODESIGN_IDENTITY, VERSION). Never commit personal certificate names.
 -include Makefile.local
 
-# Version derives from the latest git tag (leading 'v' stripped); falls back to the default baked into main.go.
-VERSION ?= $(shell git describe --tags --abbrev=0 2>/dev/null | sed 's/^v//')
+# Version derives from the latest v* git tag (leading 'v' stripped); falls back to the default baked into main.go.
+VERSION ?= $(shell git describe --tags --match 'v[0-9]*' --abbrev=0 2>/dev/null | sed 's/^v//')
 LDFLAGS := -s -w $(if $(VERSION),-X 'main.Version=$(VERSION)')
 ifeq ($(OS),Windows_NT)
   BIN_NAME := mgy.exe
@@ -69,7 +69,7 @@ endif
 # 2. 常用环境变量 (推荐在 ~/.multigravity/.env 或项目根目录 .env 中按需配置):
 #    APNS_ENABLED         : 是否启用 iOS 原生 APNs 推送与灵动岛远程更新 (默认 1 开启, 0 关闭)
 #    CF_TUNNEL_ENABLED    : 是否启用 Cloudflare Tunnel 穿透通道 (默认 1 开启, 0 关闭)
-#    CF_WORKER_URL        : Cloudflare Worker 调度服务器地址 (默认 https://mgy-tunnel.multigravity.workers.dev)
+#    CF_WORKER_URL        : Cloudflare Worker 调度服务器地址 (默认 https://dispatcher.multigravity.app)
 #    CF_TUNNEL_TOKEN      : 自定义 Cloudflare Tunnel Token (若不使用动态调度)
 #    MULTIGRAVITY_ADMIN_TOKEN: 管理员特权密钥 (外网访问时用于鉴权与管理设备，留空则自动生成)
 #    AUTH_STORE_PATH      : 设备凭据持久化存储路径 (默认 ~/.multigravity/auth_store.json)

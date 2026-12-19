@@ -69,10 +69,8 @@ func ExtractTokenWithSource(r *http.Request) (string, TokenSource) {
 		return "", TokenSourceNone
 	}
 
-	isWS := strings.Contains(strings.ToLower(r.Header.Get("Upgrade")), "websocket") ||
-		isWebSocketPath(r.URL.Path)
-	isRawFile := e2ee.IsCanonicalCleanPath(r.URL.Path) &&
-		(strings.HasPrefix(r.URL.Path, "/api/v1/files/raw") || strings.HasPrefix(r.URL.Path, "/api/v1/files/zip-entry"))
+	isWS := isWebSocketQueryAuthAllowed(r)
+	isRawFile := isRawFileQueryAuthAllowed(r)
 	if isWS || isRawFile {
 		token := strings.TrimSpace(r.URL.Query().Get("auth_token"))
 		if token == "" {
@@ -113,8 +111,8 @@ func isWhitelistedStaticOrProbePath(path string) bool {
 		return false
 	}
 	// Root and standard static web files
-	if path == "/" || path == "/index.html" || path == "/desktop" || path == "/pwa" || path == "/onboarding" || path == "/manifest.json" || path == "/manifest-en.json" || path == "/manifest-ja.json" || path == "/manifest-zh-hant.json" || path == "/manifest-tr.json" || path == "/manifest-vi.json" || path == "/manifest-ko.json" || path == "/manifest-pt-br.json" || path == "/manifest-ru.json" || path == "/manifest-es.json" || path == "/manifest-de.json" || path == "/manifest-fr.json" || path == "/manifest-id.json" || path == "/manifest-th.json" || path == "/manifest-it.json" || path == "/manifest-pl.json" || path == "/manifest-ar.json" || path == "/manifest-uk.json" || path == "/manifest-he.json" || path == "/manifest-ms.json" ||
-		path == "/sw.js" || path == "/style.css" || strings.HasPrefix(path, "/js/") || strings.HasPrefix(path, "/i18n/") ||
+	if path == "/" || path == "/index.html" || path == "/share" || path == "/share.html" || path == "/desktop" || path == "/pwa" || path == "/onboarding" || path == "/manifest.json" || path == "/manifest-en.json" || path == "/manifest-ja.json" || path == "/manifest-zh-hant.json" || path == "/manifest-tr.json" || path == "/manifest-vi.json" || path == "/manifest-ko.json" || path == "/manifest-pt-br.json" || path == "/manifest-ru.json" || path == "/manifest-es.json" || path == "/manifest-de.json" || path == "/manifest-fr.json" || path == "/manifest-id.json" || path == "/manifest-th.json" || path == "/manifest-it.json" || path == "/manifest-pl.json" || path == "/manifest-ar.json" || path == "/manifest-uk.json" || path == "/manifest-he.json" || path == "/manifest-ms.json" ||
+		path == "/sw.js" || path == "/style.css" || strings.HasPrefix(path, "/js/") || strings.HasPrefix(path, "/mgy-i18n/") || strings.HasPrefix(path, "/i18n/") ||
 		path == "/mermaid.min.js" || path == "/favicon.ico" ||
 		strings.HasPrefix(path, "/c/") || path == "/history" ||
 		e2ee.IsSafeDesktopSPARoutePath(path) {
@@ -124,10 +122,11 @@ func isWhitelistedStaticOrProbePath(path string) bool {
 	// Web directory and static assets (including read-only Desktop Workbench bundles so E2EE relay
 	// browsers can load JS/CSS without plaintext auth cookies; HTML/CSRF/APIs remain authenticated)
 	if strings.HasPrefix(path, "/web/") || strings.HasPrefix(path, "/icons/") ||
-		strings.HasPrefix(path, "/symbols-icons/") ||
+		strings.HasPrefix(path, "/symbols-icons/") || strings.HasPrefix(path, "/workers/") ||
 		path == "/main.js" || path == "/jetbox.css" || path == "/compiled_tailwind.css" ||
 		path == "/prism_bundle.js" || path == "/diff_worker.js" || path == "/audio_processor.js" ||
-		path == "/icon.png" || path == "/gateway/desktop-bundle.js" {
+		path == "/icon.png" || path == "/antigravityCascadeDone.mp3" || path == "/antigravityActionRequired.mp3" ||
+		path == "/gateway/desktop-bundle.js" {
 		return true
 	}
 
@@ -305,10 +304,25 @@ func AuthMiddlewareWithPolicy(store *AuthStore, next http.Handler, policy AuthPo
 		}
 
 		e2eeDevID := e2ee.DecryptedDeviceID(r.Context())
+		// Never grant implicit localhost/LAN admin trust when a scoped guest credential or guest route is used.
+		explicitGuestReq := strings.HasPrefix(e2eeDevID, GuestDevicePrefix) ||
+			strings.HasPrefix(BearerToken(r), GuestTokenPrefix) ||
+			strings.HasPrefix(r.URL.Path, "/gateway/guest/")
+		if !explicitGuestReq && r.URL != nil {
+			if tok := strings.TrimSpace(r.URL.Query().Get("auth_token")); strings.HasPrefix(tok, GuestTokenPrefix) {
+				explicitGuestReq = true
+			} else if tok := strings.TrimSpace(r.URL.Query().Get("token")); strings.HasPrefix(tok, GuestTokenPrefix) {
+				explicitGuestReq = true
+			} else if tick := strings.TrimSpace(r.URL.Query().Get("ticket")); tick != "" {
+				if td, ok := store.PeekWSTicketDevice(tick); ok && strings.HasPrefix(td, GuestDevicePrefix) {
+					explicitGuestReq = true
+				}
+			}
+		}
 		// 1. Genuine Localhost access (no pairing required)
 		// Implicit (address-based) trust is only granted when Host/Origin look legitimate AND no
 		// reverse-proxy forwarding headers or E2EE outer envelope are present (CRIT-01, HIGH-01).
-		implicitOK := ImplicitTrustRequestOK(r) && e2eeDevID == ""
+		implicitOK := ImplicitTrustRequestOK(r) && e2eeDevID == "" && !explicitGuestReq
 		isLocalhost := implicitOK && IsLoopbackAddr(r.RemoteAddr) && !proxied
 
 		// 2. Genuine Private LAN access when policy.TrustLAN is enabled
@@ -344,6 +358,8 @@ func AuthMiddlewareWithPolicy(store *AuthStore, next http.Handler, policy AuthPo
 		}
 
 		var device *PairedDevice
+		var guestShare *GuestShare
+		var guestStatusReason string
 		var ok bool
 
 		// Hub inter-node token authentication (validated in constant time via Hub/NodeAgent callback).
@@ -385,12 +401,15 @@ func AuthMiddlewareWithPolicy(store *AuthStore, next http.Handler, policy AuthPo
 		// S9: Support short-lived one-time ticket for WebSocket and raw file requests
 		// to avoid putting long-lived device tokens into URLs/query strings.
 		isCanonicalPath := e2ee.IsCanonicalCleanPath(r.URL.Path)
-		isWS := strings.Contains(strings.ToLower(r.Header.Get("Upgrade")), "websocket") ||
-			isWebSocketPath(r.URL.Path)
-		isRawFile := isCanonicalPath && (strings.HasPrefix(r.URL.Path, "/api/v1/files/raw") || strings.HasPrefix(r.URL.Path, "/api/v1/files/zip-entry"))
+		// Broad signal used ONLY for restrictive WebSocket CSWSH Origin checks on cookies.
+		isWSSignal := isWebSocketSignal(r)
+		// Strict canonical/method/path allowlists for permissive query-credential (?ticket=) auth.
+		isWSQueryAuth := isWebSocketQueryAuthAllowed(r)
+		isRawFileQueryAuth := isRawFileQueryAuthAllowed(r)
 		isSidecarUI := isCanonicalPath && strings.HasPrefix(r.URL.Path, "/gateway/sidecar-ui/")
+		isSidecarTicketAllowed := isSidecarUI && (r.Method == http.MethodGet || r.Method == http.MethodHead)
 
-		if (isWS || isRawFile || isSidecarUI) && r.URL.Query().Get("ticket") != "" {
+		if (isWSQueryAuth || isRawFileQueryAuth || isSidecarTicketAllowed) && r.URL.Query().Get("ticket") != "" {
 			ticket := strings.TrimSpace(r.URL.Query().Get("ticket"))
 			if e2eeDevID != "" {
 				// Inside E2EE RPC, verify ticket ownership BEFORE consuming it so Device A
@@ -429,7 +448,7 @@ func AuthMiddlewareWithPolicy(store *AuthStore, next http.Handler, policy AuthPo
 		if (!ok || device == nil) && isSidecarUI {
 			if c, err := r.Cookie(SidecarSessionCookieName); err == nil {
 				if sessTok := strings.TrimSpace(c.Value); sessTok != "" {
-					if !CookieWriteCSRFOK(r) || (isWS && !CookieWSOriginOK(r)) {
+					if !CookieWriteCSRFOK(r) || (isWSSignal && !CookieWSOriginOK(r)) {
 						auditWarn("CSRF_REJECTED", "ip", ExtractClientIP(r), "path", r.URL.Path, "origin", r.Header.Get("Origin"))
 						w.Header().Set("Content-Type", "application/json")
 						w.WriteHeader(http.StatusForbidden)
@@ -459,7 +478,7 @@ func AuthMiddlewareWithPolicy(store *AuthStore, next http.Handler, policy AuthPo
 			// the session cookie, enforce same-origin checks on WebSocket upgrades AND state-changing
 			// HTTP methods — even if a dummy ?token= query parameter is also attached.
 			if source == TokenSourceCookie {
-				if isWS && !CookieWSOriginOK(r) {
+				if isWSSignal && !CookieWSOriginOK(r) {
 					auditWarn("CSRF_REJECTED", "ip", ExtractClientIP(r), "path", r.URL.Path, "origin", r.Header.Get("Origin"))
 					w.Header().Set("Content-Type", "application/json")
 					w.WriteHeader(http.StatusForbidden)
@@ -468,7 +487,7 @@ func AuthMiddlewareWithPolicy(store *AuthStore, next http.Handler, policy AuthPo
 					})
 					return
 				}
-				if !isWS && !CookieWriteCSRFOK(r) {
+				if !isWSSignal && !CookieWriteCSRFOK(r) {
 					auditWarn("CSRF_REJECTED", "ip", ExtractClientIP(r), "path", r.URL.Path, "origin", r.Header.Get("Origin"))
 					w.Header().Set("Content-Type", "application/json")
 					w.WriteHeader(http.StatusForbidden)
@@ -489,6 +508,21 @@ func AuthMiddlewareWithPolicy(store *AuthStore, next http.Handler, policy AuthPo
 					LastSeenIP: ExtractClientIP(r),
 				}
 				ok = true
+			} else if strings.HasPrefix(token, GuestTokenPrefix) {
+				sh, reason := store.GuestShares().ValidateGuestToken(token)
+				if sh != nil {
+					guestShare = sh
+					guestStatusReason = reason
+					device = &PairedDevice{
+						DeviceID:   sh.GuestDeviceID,
+						DeviceName: "Guest Share",
+						Platform:   "guest",
+						CreatedAt:  sh.CreatedAt,
+						LastSeenAt: time.Now(),
+						LastSeenIP: ExtractClientIP(r),
+					}
+					ok = true
+				}
 			} else {
 				device, ok = store.ValidateToken(token)
 			}
@@ -515,6 +549,53 @@ func AuthMiddlewareWithPolicy(store *AuthStore, next http.Handler, policy AuthPo
 			json.NewEncoder(w).Encode(map[string]string{
 				"error": "unauthorized: credential does not match E2EE device identity",
 			})
+			return
+		}
+
+		// Enforce strict single-conversation scope and lifecycle gates for guest share credentials.
+		if device.Platform == "guest" || strings.HasPrefix(device.DeviceID, GuestDevicePrefix) {
+			if guestShare == nil {
+				sh, exists := store.GuestShares().GetByDeviceID(device.DeviceID)
+				if !exists || sh == nil {
+					auditWarn("AUTH_FAILURE", "reason", "guest_share_not_found", "ip", ExtractClientIP(r), "path", r.URL.Path)
+					w.Header().Set("Content-Type", "application/json")
+					w.Header().Set("X-Mgy-Error", "invalid_auth")
+					w.WriteHeader(http.StatusUnauthorized)
+					_ = json.NewEncoder(w).Encode(map[string]string{"error": "unauthorized: share revoked or not found"})
+					return
+				}
+				guestShare = sh
+				if sh.Status == GuestShareStatusExpired {
+					guestStatusReason = "share_expired"
+				}
+			}
+			// Allow GET /gateway/guest/state even while in 12h grace pause so the guest browser
+			// can show the "paused - ask host to renew" screen and auto-reconnect on renew.
+			if guestStatusReason == "share_expired" || guestShare.Status == GuestShareStatusExpired {
+				if !(r.Method == http.MethodGet && r.URL.Path == "/gateway/guest/state") {
+					w.Header().Set("Content-Type", "application/json")
+					w.Header().Set("X-Mgy-Error", "share_expired")
+					w.WriteHeader(http.StatusGone)
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"error":   "share_expired",
+						"status":  GuestShareStatusExpired,
+						"message": "Share paused after timeout; ask the host to tap Renew in Multigravity.",
+					})
+					return
+				}
+			}
+			if !isGuestShareAllowedRequest(r, guestShare) {
+				auditWarn("GUEST_SCOPE_DENIED", "ip", ExtractClientIP(r), "share_id", guestShare.ShareID, "method", r.Method, "path", r.URL.Path)
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusForbidden)
+				_ = json.NewEncoder(w).Encode(map[string]string{
+					"error": "forbidden: guest share token is restricted to its shared conversation",
+				})
+				return
+			}
+			ctx := context.WithValue(r.Context(), DeviceContextKey, device)
+			ctx = context.WithValue(ctx, GuestShareContextKey, guestShare)
+			next.ServeHTTP(w, r.WithContext(ctx))
 			return
 		}
 
@@ -545,9 +626,10 @@ const (
 	DesktopWorkbenchCSP = "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' https://www.gstatic.com https://fonts.googleapis.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https: http:; media-src 'self' data: blob:; connect-src 'self' https: wss: http: ws:; worker-src 'self' blob:; frame-src 'self' blob:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'"
 
 	// EmbedSandboxCSP locks /js/embed_sandbox.html into an opaque sandboxed origin with no
-	// network egress, enabling interactive <agent-embed> and HTML artifact previews inside an
-	// isolated iframe without weakening the parent PWA's strict script-src 'self' policy.
-	EmbedSandboxCSP = "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js; style-src 'unsafe-inline'; img-src data: blob: https:; font-src data:; media-src data: blob:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'"
+	// network egress, enabling interactive <agent-embed> and HTML artifact previews (including
+	// Wasm-backed MCP Apps via 'wasm-unsafe-eval', without enabling JS eval) inside an isolated
+	// iframe without weakening the parent PWA's strict script-src 'self' policy.
+	EmbedSandboxCSP = "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline' 'wasm-unsafe-eval' https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js; style-src 'unsafe-inline'; img-src data: blob: https:; font-src data:; media-src data: blob:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'"
 
 	defaultHSTSValue = "max-age=31536000; includeSubDomains"
 
@@ -577,12 +659,14 @@ func isDesktopWorkbenchRequest(r *http.Request) bool {
 	if path == "/desktop" || strings.HasPrefix(path, "/desktop/") ||
 		path == "/main.js" || path == "/prism_bundle.js" ||
 		path == "/diff_worker.js" || path == "/audio_processor.js" ||
+		strings.HasPrefix(path, "/workers/") ||
 		path == "/gateway/desktop-bundle.js" {
 		return true
 	}
 
 	// Explicit PWA, pairing, API, and static web asset routes always receive strict CSP
 	if path == "/pwa" || strings.HasPrefix(path, "/pwa/") ||
+		path == "/share" || path == "/share.html" ||
 		path == "/pair" || strings.HasPrefix(path, "/pair/") ||
 		path == "/healthz" || path == "/readyz" ||
 		path == "/sw.js" || path == "/style.css" ||
@@ -592,6 +676,7 @@ func isDesktopWorkbenchRequest(r *http.Request) bool {
 		strings.HasPrefix(path, "/gateway/") ||
 		strings.HasPrefix(path, "/static/") ||
 		strings.HasPrefix(path, "/js/") ||
+		strings.HasPrefix(path, "/mgy-i18n/") ||
 		strings.HasPrefix(path, "/i18n/") ||
 		strings.HasPrefix(path, "/icons/") ||
 		strings.HasPrefix(path, "/symbols-icons/") ||
@@ -706,6 +791,50 @@ func MaxBytesMiddlewareFunc(limitForRequest func(*http.Request) int64, next http
 	})
 }
 
+// isWebSocketSignal reports whether r looks like a WebSocket upgrade request or targets a
+// gateway WebSocket route. Used ONLY for restrictive CSWSH Origin checks on cookie auth.
+func isWebSocketSignal(r *http.Request) bool {
+	if r == nil || r.URL == nil {
+		return false
+	}
+	return strings.Contains(strings.ToLower(r.Header.Get("Upgrade")), "websocket") ||
+		isWebSocketPath(r.URL.Path)
+}
+
+// isWebSocketQueryAuthAllowed reports whether r is a canonical GET WebSocket handshake on a
+// known WebSocket route (or sidecar UI sub-route with Upgrade: websocket) where query credentials
+// (?ticket= or deprecated ?token=/?auth_token=) are permitted.
+func isWebSocketQueryAuthAllowed(r *http.Request) bool {
+	if r == nil || r.URL == nil || r.Method != http.MethodGet {
+		return false
+	}
+	path := r.URL.Path
+	if !e2ee.IsCanonicalCleanPath(path) {
+		return false
+	}
+	if isWebSocketPath(path) {
+		return true
+	}
+	return strings.HasPrefix(path, "/gateway/sidecar-ui/") &&
+		strings.Contains(strings.ToLower(r.Header.Get("Upgrade")), "websocket")
+}
+
+// isRawFileQueryAuthAllowed reports whether r is a canonical GET/HEAD request to the raw file or
+// zip-entry download endpoints where browsers cannot attach custom Authorization headers.
+func isRawFileQueryAuthAllowed(r *http.Request) bool {
+	if r == nil || r.URL == nil {
+		return false
+	}
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		return false
+	}
+	path := r.URL.Path
+	if !e2ee.IsCanonicalCleanPath(path) {
+		return false
+	}
+	return path == "/api/v1/files/raw" || path == "/api/v1/files/zip-entry"
+}
+
 // isWebSocketPath reports whether path is a gateway WebSocket endpoint that may authenticate with a
 // one-time ticket or query token (browsers cannot set headers on WebSocket connections).
 func isWebSocketPath(path string) bool {
@@ -718,5 +847,36 @@ func isWebSocketPath(path string) bool {
 		path == "/gateway/rpc-mux" ||
 		path == "/gateway/terminal/stream" ||
 		path == "/gateway/audio/dictate" ||
-		strings.HasPrefix(path, "/gateway/cascade/stream")
+		path == "/gateway/cascade/stream" ||
+		strings.HasPrefix(path, "/gateway/cascade/stream/")
+}
+
+// isGuestShareAllowedRequest enforces the hard endpoint + cascade_id allowlist for scoped guest share tokens.
+func isGuestShareAllowedRequest(r *http.Request, sh *GuestShare) bool {
+	if r == nil || r.URL == nil || sh == nil {
+		return false
+	}
+	path := r.URL.Path
+	if !e2ee.IsCanonicalCleanPath(path) {
+		return false
+	}
+	switch {
+	case path == "/gateway/guest/state":
+		return r.Method == http.MethodGet
+	case path == "/gateway/guest/message":
+		return r.Method == http.MethodPost && sh.Status == GuestShareStatusActive && sh.Mode == GuestShareModeCollaborate
+	case path == "/gateway/guest/media":
+		return (r.Method == http.MethodGet || r.Method == http.MethodHead) && sh.Status == GuestShareStatusActive
+	case path == "/gateway/cascade/stream":
+		return r.Method == http.MethodGet && sh.Status == GuestShareStatusActive && strings.TrimSpace(r.URL.Query().Get("cascadeId")) == sh.CascadeID
+	case strings.HasPrefix(path, "/gateway/cascade/stream/"):
+		cid := strings.TrimPrefix(path, "/gateway/cascade/stream/")
+		return r.Method == http.MethodGet && sh.Status == GuestShareStatusActive && cid == sh.CascadeID
+	case path == "/gateway/cascade/steps":
+		return r.Method == http.MethodGet && sh.Status == GuestShareStatusActive && strings.TrimSpace(r.URL.Query().Get("cascadeId")) == sh.CascadeID
+	case path == "/gateway/cascade/interaction":
+		// Handler additionally enforces body.cascadeId == sh.CascadeID and upstream step == ask_question.
+		return r.Method == http.MethodPost && sh.Status == GuestShareStatusActive && sh.Mode == GuestShareModeCollaborate
+	}
+	return false
 }

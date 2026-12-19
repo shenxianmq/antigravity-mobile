@@ -925,6 +925,7 @@ func generateManagedQueueID() string {
 
 func extractDisplayFromRawMessage(rawMap map[string]interface{}) (text string, media []string, imageURLs []string) {
 	var parts []string
+	var firstQuotePreview string
 	if items, ok := rawMap["items"].([]interface{}); ok && len(items) > 0 {
 		for _, it := range items {
 			m, ok := it.(map[string]interface{})
@@ -935,13 +936,28 @@ func extractDisplayFromRawMessage(rawMap map[string]interface{}) (text string, m
 				parts = append(parts, t)
 			} else if name, _, isSlash := slashCommandName(m); isSlash && name != "" {
 				parts = append(parts, "/"+name)
+			} else if firstQuotePreview == "" {
+				if scopeObj, ok := m["item"].(map[string]interface{}); ok {
+					if tb, ok := scopeObj["textBlock"].(map[string]interface{}); ok {
+						if content, _ := tb["content"].(string); strings.TrimSpace(content) != "" {
+							collapsed := strings.Join(strings.Fields(content), " ")
+							runes := []rune(collapsed)
+							if len(runes) > 64 {
+								collapsed = string(runes[:64]) + "…"
+							}
+							firstQuotePreview = "“" + collapsed + "”"
+						}
+					}
+				}
 			}
 		}
 	}
 	if len(parts) > 0 {
 		text = strings.TrimSpace(strings.Join(parts, ""))
-	} else if t, ok := rawMap["text"].(string); ok {
+	} else if t, ok := rawMap["text"].(string); ok && strings.TrimSpace(t) != "" {
 		text = strings.TrimSpace(t)
+	} else if firstQuotePreview != "" {
+		text = firstQuotePreview
 	}
 
 	if mediaList, ok := rawMap["media"].([]interface{}); ok {
@@ -1200,8 +1216,13 @@ func isRecentlyDispatchedLocked(cascadeID string, item QueuedMessageItem, now ti
 		if item.ID != "" && m.ID == item.ID {
 			return true
 		}
-		if itemCID != "" && m.ClientMessageID != "" && m.ClientMessageID == itemCID {
-			return true
+		if itemCID != "" && m.ClientMessageID != "" {
+			if m.ClientMessageID == itemCID {
+				return true
+			}
+			// Provably distinct client submissions: never hide a newly re-queued message
+			// just because an earlier dispatched entry happened to share identical text.
+			continue
 		}
 		if norm != "" && m.NormText != "" && norm == m.NormText {
 			return true
@@ -1305,12 +1326,12 @@ func (p *Proxy) RemoveManagedQueueItem(cascadeID, messageID, clientMsgID string)
 // "📎 附件（已上传到本机，可直接读取）：\n- /path ..." block so merged messages consolidate
 // all attachments cleanly at the end without breaking mid-message client parsing.
 func splitAttachmentBlockFromText(raw string) (body string, attLines []string) {
-	idx := strings.Index(raw, attachmentHeader)
+	idx, end := findFirstAttachmentHeader(raw)
 	if idx < 0 {
 		return strings.TrimSpace(raw), nil
 	}
 	before := strings.TrimSpace(raw[:idx])
-	after := raw[idx+len(attachmentHeader):]
+	after := raw[end:]
 	var trailingProse []string
 	inList := true
 	for _, line := range strings.Split(after, "\n") {
@@ -1486,7 +1507,7 @@ func stripAttachmentBlockFromItems(items []interface{}) ([]interface{}, []string
 			out = append(out, rawIt)
 			continue
 		}
-		if t, hasText := m["text"].(string); hasText && strings.Contains(t, attachmentHeader) {
+		if t, hasText := m["text"].(string); hasText && hasAttachmentHeader(t) {
 			body, lines := splitAttachmentBlockFromText(t)
 			extractedLines = append(extractedLines, lines...)
 			if strings.TrimSpace(body) != "" {
@@ -1712,7 +1733,7 @@ func buildMergedDispatchPayload(entries []managedQueueEntry) (map[string]interfa
 	// Emit ONE consolidated attachment block at the very end so client AttachmentRules.parseBlock
 	// renders every video/document cleanly while inline [k] (视频1: ...) tags map each file to its prompt.
 	if len(consolidatedAttLines) > 0 {
-		block := attachmentHeader + "\n" + strings.Join(consolidatedAttLines, "\n")
+		block := attachmentHeaderForLang(resolvedLang) + "\n" + strings.Join(consolidatedAttLines, "\n")
 		combinedItems = append(combinedItems, map[string]interface{}{"text": "\n\n" + block})
 		combinedTexts = append(combinedTexts, block)
 	}
@@ -2051,7 +2072,14 @@ func (p *Proxy) dispatchEntriesToUpstream(cascadeID string, toSend []managedQueu
 	if len(pendingMediaIDs) > 0 {
 		payloadMap["mediaAttachmentIds"] = pendingMediaIDs
 	}
-	_, hydratedMediaIDs, attErr := applyAttachmentsToMessageDetailed(payloadMap, false)
+	dispatchLang := ""
+	for i := len(toSend) - 1; i >= 0; i-- {
+		if l := i18n.NormalizeLang(toSend[i].UILang); l != "" {
+			dispatchLang = l
+			break
+		}
+	}
+	_, hydratedMediaIDs, attErr := applyAttachmentsToMessageDetailedForLang(payloadMap, false, dispatchLang)
 	if attErr != nil {
 		cleanupStagedMediaPaths(payloadMap)
 		slog.Warn("[ManagedQueue] attachment re-hydration failed; dropping permanent failure", "cascadeId", shortCascadeID(cascadeID), "err", attErr)
@@ -2069,13 +2097,9 @@ func (p *Proxy) dispatchEntriesToUpstream(cascadeID string, toSend []managedQueu
 	// across an account switch or language_server restart never forward an unavailable enum.
 	p.ensureLiveModels(context.Background())
 	if cfgObj, exists := payloadMap["cascadeConfig"]; exists && cfgObj != nil {
-		if patchedCfg, recModel, changed := sanitizeCascadeConfigModelForSend(cfgObj, cascadeID, "ManagedQueueDispatch"); changed {
+		if patchedCfg, recModel, changed := sanitizeCascadeConfigModelForSendMode(cfgObj, cascadeID, "ManagedQueueDispatch", p.IsCLIUpstream()); changed {
 			payloadMap["cascadeConfig"] = patchedCfg
-			if cascadeConfigHasPlanExecute(patchedCfg) {
-				applyOrchestratorAgentSpec(payloadMap, patchedCfg)
-			} else {
-				clearOrchestratorAgentSpec(payloadMap)
-			}
+			applyOrchestratorAgentSpec(payloadMap, patchedCfg)
 			if recModel != "" {
 				targetModel = recModel
 				if cfgBytes, mErr := json.Marshal(patchedCfg); mErr == nil {
@@ -2095,7 +2119,7 @@ func (p *Proxy) dispatchEntriesToUpstream(cascadeID string, toSend []managedQueu
 	// so large video/media sends or yielding turns do not time out prematurely and double-deliver.
 	ctx, cancel := context.WithTimeout(context.Background(), sendUserCascadeUpstreamTimeout)
 	defer cancel()
-	sendURL := fmt.Sprintf("https://127.0.0.1:%d/exa.language_server_pb.LanguageServerService/SendUserCascadeMessage", port)
+	sendURL := p.upstreamURL(port, "/exa.language_server_pb.LanguageServerService/SendUserCascadeMessage")
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, sendURL, bytes.NewReader(bodyBytes))
 	if err != nil {
 		p.retryOrDropInFlightEntries(cascadeID, toSend, err.Error())
@@ -2104,9 +2128,6 @@ func (p *Proxy) dispatchEntriesToUpstream(cascadeID string, toSend []managedQueu
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Connect-Protocol-Version", "1")
 	req.Header.Set("x-codeium-csrf-token", token)
-	if targetModel != "" {
-		req.Header.Set("X-Antigravity-Model", targetModel)
-	}
 
 	client := p.streamClient
 	if client == nil {

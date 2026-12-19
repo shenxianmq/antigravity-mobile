@@ -55,6 +55,20 @@ object DemoGateway {
     private val revCounter = AtomicLong(100L)
     private val msgSeq = AtomicInteger(100)
     private val convSeq = AtomicInteger(10)
+    private val demoCascadePermissions = HashMap<String, String>()
+
+    fun setDemoCascadePermission(cascadeId: String, mode: String) {
+        synchronized(lock) {
+            val cid = cascadeId.trim()
+            if (cid.isEmpty()) return
+            val norm = mode.trim().lowercase()
+            if (norm.isEmpty() || norm == "inherit" || norm == "global") {
+                demoCascadePermissions.remove(cid)
+            } else {
+                demoCascadePermissions[cid] = norm
+            }
+        }
+    }
 
     private val conversationListeners = CopyOnWriteArrayList<(String) -> Unit>()
     private val listListeners = CopyOnWriteArrayList<() -> Unit>()
@@ -755,7 +769,7 @@ object DemoGateway {
                 put("gatewayVersion", "1.3.1")
                 put("os", "darwin")
                 put("platform", "macos")
-                put("hostname", t("演示模式（本地离线）", "Demo Mode (Offline)", "デモモード（オフライン）", zhHant = "演示模式（本機離線）", tr = "Demo Modu (Çevrimdışı)", vi = "Chế độ Demo (Ngoại tuyến)", ko = "데모 모드 (오프라인)", ptBR = "Modo Demo (Offline)", ru = "Демо-режим (офлайн)", es = "Modo Demo (sin conexión)", de = "Demo-Modus (Offline)", fr = "Mode Démo (Hors ligne)", id = "Mode Demo (Offline)", th = "โหมดสาธิต (ออฟไลน์)", it = "Demo Mode (Offline)", pl = "Demo Mode (Offline)", ar = "Demo Mode (غير متصل)", uk = "Демо-режим (офлайн)", he = "מצב הדגמה (לא מקוון)", ms = "Mod Demo (Luar Talian)"))
+                put("hostname", t("演示模式（本地离线）", "Demo Mode (Offline)", "デモモード（オフライン）", zhHant = "演示模式（本機離線）", tr = "Demo Modu (Çevrimdışı)", vi = "Chế độ Demo (Ngoại tuyến)", ko = "데모 모드 (오프라인)", ptBR = "Modo Demo (Offline)", ru = "Демо-режим (офлайн)", es = "Modo Demo (sin conexión)", de = "Demo-Modus (Offline)", fr = "Mode Démo (Hors ligne)", id = "Mode Demo (Offline)", th = "โหมดสาธิต (ออฟไลน์)", it = "Modalità demo (offline)", pl = "Tryb demo (offline)", ar = "الوضع التجريبي (غير متصل)", uk = "Демо-режим (офлайн)", he = "מצב הדגמה (לא מקוון)", ms = "Mod Demo (Luar Talian)"))
                 put("upstream", "antigravity")
                 put("upstreamConnected", true)
                 put("capabilities", buildJsonArray {
@@ -1210,13 +1224,41 @@ object DemoGateway {
                 put("demo", true)
             })
 
-            path == "/gateway/permissions" || path == "/gateway/cascade/permissions" -> jsonOk(buildJsonObject {
-                put("ok", true)
-                put("preset", "strict")
-                put("mode", "strict")
-                put("effectiveMode", "strict")
-                put("consolidatedPresets", true)
-            })
+            path == "/gateway/permissions" || path == "/gateway/cascade/permissions" -> {
+                val parsed = runCatching { requestBody?.takeIf { it.isNotBlank() }?.let { Json.parseToJsonElement(it).jsonObject } }.getOrNull()
+                val cid = parsed?.get("cascadeId")?.jsonPrimitive?.contentOrNull?.trim()
+                    ?: url.queryParameter("cascadeId")?.trim().orEmpty()
+                if (method == "POST" && parsed != null) {
+                    val reqMode = parsed["mode"]?.jsonPrimitive?.contentOrNull?.trim()?.lowercase().orEmpty()
+                    if (cid.isNotEmpty()) {
+                        setDemoCascadePermission(cid, reqMode)
+                    }
+                }
+                val overrideMode = synchronized(lock) { demoCascadePermissions[cid] }
+                val effectiveMode = overrideMode ?: "strict"
+                val preset = when (effectiveMode) {
+                    "strict" -> "strict"
+                    "default" -> "sandbox"
+                    else -> "auto"
+                }
+                jsonOk(buildJsonObject {
+                    put("ok", true)
+                    put("preset", preset)
+                    put("mode", effectiveMode)
+                    put("effectiveMode", effectiveMode)
+                    put("globalMode", "strict")
+                    if (cid.isNotEmpty()) {
+                        put("cascadeId", cid)
+                        if (overrideMode != null) {
+                            put("cascadeMode", overrideMode)
+                            put("isCascadeOverride", true)
+                        } else {
+                            put("isCascadeOverride", false)
+                        }
+                    }
+                    put("consolidatedPresets", true)
+                })
+            }
 
             path == "/gateway/plugins" -> jsonOk(buildJsonObject { put("plugins", buildJsonArray {}) })
             path == "/gateway/memories" -> jsonOk(buildJsonObject { put("memories", buildJsonArray {}) })
@@ -1317,9 +1359,10 @@ object DemoGateway {
             put(
                 "messages",
                 buildJsonArray {
-                    for (m in conv.messages) {
+                    conv.messages.forEachIndexed { idx, m ->
                         add(buildJsonObject {
                             put("id", m.id)
+                            put("stepIndex", idx)
                             put("type", m.type)
                             put("role", m.role)
                             put("text", m.text)

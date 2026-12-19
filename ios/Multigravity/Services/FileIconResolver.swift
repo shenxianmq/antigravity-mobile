@@ -732,6 +732,8 @@ public enum FileIconResolver {
         "drawio": "file_icon_drawio",
         "dtd": "file_icon_xml",
         "dtx": "file_icon_tex",
+        "dwg": "file_icon_cad_dwg",
+        "dxf": "file_icon_cad_dxf",
         "earthlyignore": "file_icon_earthfile",
         "editorconfig": "file_icon_editorconfig",
         "eex": "file_icon_elixir",
@@ -1063,15 +1065,8 @@ public enum FileIconResolver {
             str = String(str[schemeRange.upperBound...])
         }
 
-        // Strip URL fragments (#L173-L179, #anchor)
-        if let hashIdx = str.firstIndex(of: "#") {
-            str = String(str[..<hashIdx])
-        }
-
-        // Strip URL query parameters (?foo=bar)
-        if let queryIdx = str.firstIndex(of: "?") {
-            str = String(str[..<queryIdx])
-        }
+        // Strip genuine trailing location fragments (#L173-L179, #anchor) while preserving literal '#' in paths
+        str = LocalFileLinkRouter.stripTrailingLocalLocationSuffix(str)
 
         // Strip trailing line/column specifiers (e.g. :123, :123:45, :L123-L145)
         if let regex = lineSuffixRegex {
@@ -1125,8 +1120,7 @@ public enum FileIconResolver {
         var str = pathOrName.trimmingCharacters(in: CharacterSet(charactersIn: " \t\n\r`'\""))
         guard !str.isEmpty else { return false }
         if str.hasPrefix("file://") { str = String(str.dropFirst(7)) }
-        if let hashIdx = str.firstIndex(of: "#") { str = String(str[..<hashIdx]) }
-        if let queryIdx = str.firstIndex(of: "?") { str = String(str[..<queryIdx]) }
+        str = LocalFileLinkRouter.stripTrailingLocalLocationSuffix(str)
         let base = stripHexCollisionPrefix((str as NSString).lastPathComponent)
         let lower = base.lowercased()
         guard lower.hasSuffix(".zip") else { return false }
@@ -1174,9 +1168,7 @@ public enum FileIconResolver {
             .trimmingCharacters(in: CharacterSet(charactersIn: "`'\""))
         guard !trimmed.isEmpty else { return false }
 
-        var str = trimmed
-        if let hashIdx = str.firstIndex(of: "#") { str = String(str[..<hashIdx]) }
-        if let queryIdx = str.firstIndex(of: "?") { str = String(str[..<queryIdx]) }
+        let str = LocalFileLinkRouter.stripTrailingLocalLocationSuffix(trimmed)
         let ext = (str as NSString).pathExtension.lowercased()
         if imageExtensionsSet.contains(ext) {
             return true
@@ -1186,9 +1178,7 @@ public enum FileIconResolver {
         if let comps = URLComponents(string: trimmed),
            let uriVal = comps.queryItems?.first(where: { $0.name == "uri" })?.value,
            !uriVal.isEmpty {
-            var inner = uriVal.trimmingCharacters(in: .whitespacesAndNewlines)
-            if let hashIdx = inner.firstIndex(of: "#") { inner = String(inner[..<hashIdx]) }
-            if let queryIdx = inner.firstIndex(of: "?") { inner = String(inner[..<queryIdx]) }
+            let inner = LocalFileLinkRouter.stripTrailingLocalLocationSuffix(uriVal)
             let innerExt = (inner as NSString).pathExtension.lowercased()
             return imageExtensionsSet.contains(innerExt)
         }
@@ -1209,8 +1199,7 @@ public enum FileIconResolver {
         var str = tagOrPath.trimmingCharacters(in: .whitespacesAndNewlines)
         if str.hasPrefix("`") && str.hasSuffix("`") { str = String(str.dropFirst().dropLast()) }
         if str.hasPrefix("file://") { str = String(str.dropFirst(7)) }
-        if let hashIdx = str.firstIndex(of: "#") { str = String(str[..<hashIdx]) }
-        if let queryIdx = str.firstIndex(of: "?") { str = String(str[..<queryIdx]) }
+        str = LocalFileLinkRouter.stripTrailingLocalLocationSuffix(str)
         
         let lower = str.lowercased()
         let filename = (lower as NSString).lastPathComponent
@@ -1659,7 +1648,7 @@ public enum FileIconResolver {
         "flex": FileTypeInfo(displayName: "Flex", color: hexColor(0x5C6BC0)),
         "lex": FileTypeInfo(displayName: "Lex", color: hexColor(0x5C6BC0)),
 
-        // Documents
+        // Documents & CAD Drawings
         "pdf": FileTypeInfo(displayName: "PDF", color: hexColor(0xF40F02)),
         "docx": FileTypeInfo(displayName: "Word", color: hexColor(0x185ABD)),
         "doc": FileTypeInfo(displayName: "Word", color: hexColor(0x185ABD)),
@@ -1667,7 +1656,17 @@ public enum FileIconResolver {
         "xls": FileTypeInfo(displayName: "Excel", color: hexColor(0x1D6F42)),
         "pptx": FileTypeInfo(displayName: "PowerPoint", color: hexColor(0xD24726)),
         "ppt": FileTypeInfo(displayName: "PowerPoint", color: hexColor(0xD24726)),
-        "key": FileTypeInfo(displayName: "Keynote", color: hexColor(0x007AFF))
+        "key": FileTypeInfo(displayName: "Keynote", color: hexColor(0x007AFF)),
+        "dwg": FileTypeInfo(displayName: "AutoCAD DWG", color: hexColor(0x0284C7)),
+        "dxf": FileTypeInfo(displayName: "AutoCAD DXF", color: hexColor(0x0D9488)),
+        "zip": FileTypeInfo(displayName: "ZIP", color: hexColor(0xD97706)),
+        "rar": FileTypeInfo(displayName: "RAR", color: hexColor(0xD97706)),
+        "7z": FileTypeInfo(displayName: "7-Zip", color: hexColor(0xD97706)),
+        "tar": FileTypeInfo(displayName: "TAR", color: hexColor(0xD97706)),
+        "gz": FileTypeInfo(displayName: "GZIP", color: hexColor(0xD97706)),
+        "tgz": FileTypeInfo(displayName: "TAR.GZ", color: hexColor(0xD97706)),
+        "bz2": FileTypeInfo(displayName: "BZIP2", color: hexColor(0xD97706)),
+        "xz": FileTypeInfo(displayName: "XZ", color: hexColor(0xD97706))
     ]
 }
 

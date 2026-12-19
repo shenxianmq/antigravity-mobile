@@ -1,11 +1,11 @@
 {
   "dict": {
+    "1": "1",
+    "2": "2",
     "机器翻译": "Terjemahan mesin",
     "免费免密钥": "Gratis, tanpa kunci",
     "选填": "Opsional",
     "Base URL 留空时，密钥以 :fx 结尾使用 Free，否则使用 Pro。": "Jika Base URL kosong, kunci berakhiran :fx memakai Free, lainnya Pro.",
-    "1": "1",
-    "2": "2",
     "桌面端: --": "Desktop: --",
     "CLI 端: --": "CLI: --",
     "桌面端:": "Desktop:",
@@ -1775,7 +1775,7 @@
     "🎙️ 正在聆听实时听写（松开结束）…": "🎙️ Mendengarkan dikte (lepas untuk selesai)…",
     "🎬": "🎬",
     "📄": "📄",
-    "📎 附件（已上传到本机，可直接读取）：": "📎 Lampiran (diunggah ke desktop, siap dibaca):",
+    "📎 附件（已上传到本机，可直接读取）：": "📎 Lampiran (diunggah secara lokal, siap dibaca):",
     "🔊 正在合成语音…": "🔊 Menyintesis suara…",
     "🔊 正在播报…": "🔊 Sedang membacakan…",
     "🔊 正在语音播报": "🔊 Sedang membacakan",
@@ -2082,7 +2082,7 @@
     "SSH 远端主机": "Host SSH Jarak Jauh",
     "+ 添加主机": "+ Tambah Host",
     "主机名称": "Nama Host",
-    "主机地址 (IP / 域名)": "Host (IP / Domain)",
+    "主机地址 (IP / 域名)": "Alamat Host (IP / Domain)",
     "用户名": "Nama Pengguna",
     "连接": "Hubungkan",
     "断开": "Putuskan",
@@ -3232,7 +3232,74 @@
     "运行中发送消息": "Kirim pesan saat berjalan",
     "排队等待": "Antrekan",
     "与桌面端同步：在当前工具调用结束后立即发送，不进入队列": "Sinkron dengan Desktop: Kirim segera setelah panggilan alat saat ini tanpa antrean",
-    "与桌面端同步：等当前回复全部完成后再发送": "Sinkron dengan Desktop: Antrekan hingga balasan saat ini selesai"
+    "与桌面端同步：等当前回复全部完成后再发送": "Sinkron dengan Desktop: Antrekan hingga balasan saat ini selesai",
+    "移除引用": "Hapus Kutipan",
+    "引用局部片段提问": "Tanya tentang kutipan ini",
+    "对选中内容补充问题（可选）...": "Tambahkan pertanyaan tentang kutipan ini (opsional)...",
+    "选中文本操作": "Tindakan teks terpilih",
+    "输入旁路问题（/btw）...": "Tanyakan pertanyaan sampingan (/btw)...",
+    "可按住 转文字": "Tahan untuk dikte",
+    "正在转文字，松手完成 · 上滑取消": "Mendikte · Lepas untuk selesai · Geser ke atas untuk batal",
+    "松手取消本次语音": "Lepas untuk membatalkan dikte",
+    "语音输入": "Input Suara",
+    "去授权登录": "Masuk",
+    "已禁用": "Dinonaktifkan",
+    "组织禁用": "Diblokir org",
+    "插件已安装，需完成账号授权后方可使用。": "Plugin terpasang. Masuk untuk mengotorisasi akun Anda sebelum digunakan.",
+    "插件已安装并就绪。": "Plugin terpasang dan siap digunakan.",
+    "插件已安装但已禁用，请前往插件管理启用。": "Plugin terpasang tetapi dinonaktifkan. Aktifkan di Pengelola Plugin.",
+    "未获取到授权链接，请前往插件管理或电脑端完成登录。": "Tautan otorisasi tidak tersedia. Silakan masuk melalui Pengelola Plugin atau di desktop.",
+    "该插件已被组织策略禁用。": "Plugin ini dinonaktifkan oleh kebijakan organisasi Anda.",
+    "当前电脑网关版本较旧，不支持切换「运行中发送消息」，请先运行 mgy update 升级网关。": "Gateway di komputer Anda versi lama dan belum mendukung pengalihan opsi ini. Jalankan mgy update di komputer terlebih dahulu.",
+    "已引用到输入框": "Ditambahkan ke chat",
+    "可用插件更新": "Pembaruan plugin tersedia",
+    "更新": "Perbarui",
+    "更新中...": "Memperbarui...",
+    "插件已更新": "Plugin diperbarui",
+    "更新失败": "Gagal memperbarui",
+    "已忽略此更新": "Pembaruan diabaikan",
+    "语音通话中": "Panggilan suara aktif",
+    "语音通话": "Panggilan suara",
+    "通话摘要": "Ringkasan panggilan",
+    "正在生成通话摘要…": "Membuat ringkasan panggilan…",
+    "用户": "Pengguna",
+    "仓库名": "nama repositori",
+    "断开 SSH 连接失败": "Gagal memutuskan koneksi SSH",
+    "跳过操作失败": "Gagal melewati langkah",
+    "添加白名单失败": "Gagal menambahkan ke daftar izin",
+    "发送终端输入失败": "Gagal mengirim input terminal",
+    "单文件上传上限": "Batas Unggahan per File",
+    "控制附件在线预览、下载与上传的体积上限，修改后实时同步至本机网关（中继硬上限 64 MB）。": "Mengatur batas ukuran pratinjau, unduhan, dan unggahan lampiran; disinkronkan langsung ke gateway lokal (batas keras Relay 64 MB).",
+    "查看工具参数": "Tampilkan argumen alat",
+    "待审核": "Perlu ditinjau",
+    "定时自动化": "Otomatisasi terjadwal",
+    "查看详情": "Lihat detail",
+    "立即启用": "Aktifkan",
+    "启用中...": "Mengaktifkan...",
+    "插件已暂停待审核，请在桌面端确认并启用。": "Plugin dijeda untuk ditinjau. Tinjau dan aktifkan di desktop.",
+    "定时自动化任务，点击查看详情或直接启用。": "Otomatisasi terjadwal. Ketuk untuk melihat detail atau mengaktifkan.",
+    "语音识别": "Dikte Suara",
+    "语音识别引擎": "Mesin Dikte Suara",
+    "识别通道": "Saluran Dikte",
+    "当前生效通道": "Saluran Aktif",
+    "Antigravity 原生": "Antigravity Bawaan",
+    "Antigravity 原生（默认）": "Antigravity Bawaan (Default)",
+    "自定义 OpenAI 兼容 STT": "STT Kompatibel OpenAI Kustom",
+    "接口配置": "Pengaturan Endpoint",
+    "模型 ID（可选）": "ID Model (Opsional)",
+    "语言提示（可选）": "Petunjuk Bahasa (Opsional)",
+    "API Key（可选）": "API Key (Opsional)",
+    "切换为 Antigravity 原生": "Gunakan Antigravity Bawaan",
+    "单模型服务可留空": "Biarkan kosong untuk server model tunggal",
+    "留空自动检测，如 zh / en / ja": "Kosongkan untuk deteksi otomatis, mis. zh / en / ja",
+    "保存并测试 STT": "Simpan & Uji STT",
+    "未配置 STT": "STT belum diatur",
+    "默认使用 Antigravity 原生语音听写；也可切换为本地 SenseVoice / Whisper 或任意 OpenAI 兼容 STT 接口。": "Menggunakan dikte bawaan Antigravity secara default. Dapat dialihkan ke SenseVoice / Whisper lokal atau endpoint STT kompatibel OpenAI.",
+    "当前语音听写已切换为自定义 STT（%@），音频仅发往所配地址，失败时直接报错不回退 Google。": "Dikte menggunakan STT kustom (%@). Audio hanya dikirim ke endpoint Anda dan tidak jatuh kembali ke Google jika gagal.",
+    "当前已选择自定义 STT，但尚未配置 Base URL；点进上方补全接口地址后生效。": "STT kustom dipilih, tetapi Base URL belum diisi. Ketuk di atas untuk menambahkan alamat endpoint.",
+    "说明：Antigravity 原生语音听写通过本地上游语音通道实时转写，无需额外配置。若希望离线本地识别（如 SenseVoice / Whisper.cpp）或使用自有 STT 服务，可切换为自定义 OpenAI 兼容 STT。": "Catatan: Antigravity Bawaan mentranskripsi secara real-time tanpa pengaturan tambahan. Beralihlah ke STT Kompatibel OpenAI untuk SenseVoice / Whisper.cpp lokal atau layanan STT Anda sendiri.",
+    "自定义 STT 音频将直接以 WAV 格式发送到上方 Base URL（/v1/audio/transcriptions），失败时直接报错而不会回退到 Google 原生通道；本机或局域网服务可留空 API Key。": "STT kustom mengirim audio WAV langsung ke Base URL di atas (/v1/audio/transcriptions) dan tidak kembali ke Google jika gagal. API Key opsional untuk endpoint lokal / LAN.",
+    "请先填写自定义 STT 的 Base URL": "Harap masukkan Base URL untuk STT kustom terlebih dahulu"
   },
   "rules": [
     [
@@ -3624,8 +3691,8 @@
       "Model saat ini: $1 · Ketuk untuk ganti favorit · Tekan lama/klik kanan untuk memilih"
     ],
     [
-      "^「(.+)」超过中继\\s*(\\d+)\\s*MB\\s*上限（局域网直连最高支持\\s*200\\s*MB）$",
-      "\"$1\" melebihi batas relay $2 MB (hingga 200 MB lewat LAN lokal)"
+      "^「(.+)」超过中继\\s*(\\d+)\\s*MB\\s*上限（局域网直连最高支持\\s*(\\d+)\\s*MB）$",
+      "\"$1\" melebihi batas relay $2 MB (hingga $3 MB lewat LAN lokal)"
     ],
     [
       "^「(.+)」超过\\s*(\\d+)\\s*MB\\s*上传上限$",
@@ -4094,6 +4161,18 @@
     [
       "^为「(.+)」设置备注$",
       "Atur alias untuk \"$1\""
+    ],
+    [
+      "^(\\d+)分(\\d+)秒$",
+      "$1 mnt $2 dtk"
+    ],
+    [
+      "^(\\d+)秒$",
+      "$1 dtk"
+    ],
+    [
+      "^(\\d+)小时(\\d+)分$",
+      "$1j $2m"
     ]
   ]
 }

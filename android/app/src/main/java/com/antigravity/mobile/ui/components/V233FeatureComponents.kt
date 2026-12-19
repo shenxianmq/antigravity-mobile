@@ -36,6 +36,8 @@ import androidx.compose.ui.unit.sp
 import com.antigravity.mobile.data.model.BtwSideQuestionEntry
 import com.antigravity.mobile.data.model.BtwStatusResponse
 import com.antigravity.mobile.data.model.GitPullRequestItem
+import com.antigravity.mobile.data.model.ModelDefaults
+import com.antigravity.mobile.data.model.ModelOption
 import com.antigravity.mobile.data.model.ProjectTrustStatusResponse
 import com.antigravity.mobile.data.model.SideQuestionCardItem
 import com.antigravity.mobile.data.model.SideQuestionOrigin
@@ -759,20 +761,42 @@ fun BranchForkDivider(
 fun BtwSideQuestionBottomSheet(
     parentCascadeId: String,
     parentTitle: String,
+    parentModelId: String = "",
+    availableModels: List<ModelOption> = emptyList(),
     anchorStepIndex: Int?,
     anchorPreview: String?,
+    selectedQuote: String? = null,
     existingBranches: List<SideQuestionCardItem>,
     onOpenBranch: (cascadeId: String, title: String) -> Unit,
-    onStartBranch: suspend (question: String, stepIndex: Int?) -> Boolean,
+    onStartBranch: suspend (question: String, stepIndex: Int?, quote: String?, model: String?) -> Boolean,
     onDismiss: () -> Unit
 ) {
     val colors = AntigravityTheme.colors
     val scope = rememberCoroutineScope()
     var questionText by remember { mutableStateOf("") }
     var useAnchorStep by remember(anchorStepIndex) { mutableStateOf(anchorStepIndex != null) }
+    var includeQuote by remember(selectedQuote) { mutableStateOf(!selectedQuote.isNullOrBlank()) }
+    var selectedModelId by remember(parentCascadeId) { mutableStateOf<String?>(null) }
+    var showModelMenu by remember { mutableStateOf(false) }
     var isStarting by remember { mutableStateOf(false) }
     var loadedBranches by remember { mutableStateOf<List<SideQuestionCardItem>>(emptyList()) }
     val branches = if (loadedBranches.isNotEmpty()) loadedBranches else existingBranches
+    val activeQuote = if (includeQuote) selectedQuote?.trim()?.takeIf { it.isNotEmpty() } else null
+    val effectiveParentModelId = parentModelId.trim().ifEmpty { ModelDefaults.FALLBACK_GEMINI }
+    val sortedModels = remember(availableModels) { ModelDefaults.allSortedOptions(availableModels) }
+    val quickLightModels = remember(sortedModels, effectiveParentModelId) {
+        ModelDefaults.btwQuickLightModels(sortedModels, effectiveParentModelId, limit = 3)
+    }
+    val isModelOverridden = selectedModelId?.trim()?.let {
+        it.isNotEmpty() && !it.equals(effectiveParentModelId, ignoreCase = true)
+    } == true
+    val parentCompactModelName = remember(effectiveParentModelId, sortedModels) {
+        ModelDefaults.compactDisplayName(effectiveParentModelId, sortedModels).ifBlank { "默认模型".loc }
+    }
+    val selectedCompactModelName = remember(selectedModelId, effectiveParentModelId, sortedModels, parentCompactModelName) {
+        val targetId = if (isModelOverridden) selectedModelId.orEmpty() else effectiveParentModelId
+        ModelDefaults.compactDisplayName(targetId, sortedModels).ifBlank { parentCompactModelName }
+    }
 
     LaunchedEffect(parentCascadeId) {
         if (parentCascadeId.isNotBlank()) {
@@ -824,6 +848,68 @@ fun BtwSideQuestionBottomSheet(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                if (activeQuote != null) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(colors.accentIndigo.copy(alpha = 0.08f))
+                            .border(0.8.dp, colors.accentIndigo.copy(alpha = 0.25f), RoundedCornerShape(12.dp))
+                            .padding(horizontal = 11.dp, vertical = 9.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.Top
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .width(2.5.dp)
+                                .heightIn(min = 28.dp)
+                                .clip(RoundedCornerShape(2.dp))
+                                .background(colors.accentIndigo)
+                        )
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.FormatQuote,
+                                        contentDescription = null,
+                                        tint = colors.accentIndigo,
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                    Text(
+                                        text = "引用局部片段提问".loc,
+                                        color = colors.accentIndigo,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                                Text(
+                                    text = "移除".loc,
+                                    color = colors.textSecondary,
+                                    fontSize = 11.5.sp,
+                                    modifier = Modifier.clickable { includeQuote = false }
+                                )
+                            }
+                            Text(
+                                text = activeQuote,
+                                color = colors.textPrimary.copy(alpha = 0.88f),
+                                fontSize = 12.5.sp,
+                                maxLines = 3,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+
                 if (anchorStepIndex != null && useAnchorStep) {
                     Column(
                         modifier = Modifier
@@ -959,6 +1045,157 @@ fun BtwSideQuestionBottomSheet(
                 }
             }
 
+            if (sortedModels.isNotEmpty()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Box {
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(
+                                    if (isModelOverridden) colors.accentIndigo.copy(alpha = 0.14f)
+                                    else colors.surfaceVariant
+                                )
+                                .border(
+                                    width = 0.7.dp,
+                                    color = if (isModelOverridden) colors.accentIndigo.copy(alpha = 0.45f)
+                                    else colors.border,
+                                    shape = RoundedCornerShape(999.dp)
+                                )
+                                .clickable { showModelMenu = true }
+                                .padding(horizontal = 9.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Memory,
+                                contentDescription = null,
+                                tint = if (isModelOverridden) colors.accentIndigo else colors.textSecondary,
+                                modifier = Modifier.size(12.dp)
+                            )
+                            Text(
+                                text = selectedCompactModelName,
+                                color = if (isModelOverridden) colors.accentIndigo else colors.textPrimary,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                            Icon(
+                                imageVector = Icons.Default.ArrowDropDown,
+                                contentDescription = null,
+                                tint = if (isModelOverridden) colors.accentIndigo else colors.textSecondary,
+                                modifier = Modifier.size(14.dp)
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = showModelMenu,
+                            onDismissRequest = { showModelMenu = false }
+                        ) {
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = "$parentCompactModelName (${"默认".loc})",
+                                        fontSize = 13.sp,
+                                        fontWeight = if (!isModelOverridden) FontWeight.SemiBold else FontWeight.Normal,
+                                        color = if (!isModelOverridden) colors.accentIndigo else colors.textPrimary
+                                    )
+                                },
+                                trailingIcon = if (!isModelOverridden) {
+                                    {
+                                        Icon(
+                                            imageVector = Icons.Default.Check,
+                                            contentDescription = null,
+                                            tint = colors.accentIndigo,
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                    }
+                                } else null,
+                                onClick = {
+                                    selectedModelId = null
+                                    showModelMenu = false
+                                }
+                            )
+                            HorizontalDivider()
+                            sortedModels.forEach { opt ->
+                                val isPicked = isModelOverridden && selectedModelId.equals(opt.id, ignoreCase = true)
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = ModelDefaults.displayName(opt.id, sortedModels),
+                                            fontSize = 13.sp,
+                                            fontWeight = if (isPicked) FontWeight.SemiBold else FontWeight.Normal,
+                                            color = if (isPicked) colors.accentIndigo else colors.textPrimary
+                                        )
+                                    },
+                                    trailingIcon = if (isPicked) {
+                                        {
+                                            Icon(
+                                                imageVector = Icons.Default.Check,
+                                                contentDescription = null,
+                                                tint = colors.accentIndigo,
+                                                modifier = Modifier.size(15.dp)
+                                            )
+                                        }
+                                    } else null,
+                                    onClick = {
+                                        selectedModelId = if (opt.id.equals(effectiveParentModelId, ignoreCase = true)) null else opt.id
+                                        showModelMenu = false
+                                    }
+                                )
+                            }
+                        }
+                    }
+
+                    quickLightModels.forEach { opt ->
+                        val isSelected = isModelOverridden && selectedModelId.equals(opt.id, ignoreCase = true)
+                        val shortName = remember(opt.id, sortedModels) {
+                            ModelDefaults.compactDisplayName(opt.id, sortedModels)
+                        }
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(
+                                    if (isSelected) colors.accentIndigo.copy(alpha = 0.14f)
+                                    else colors.surfaceVariant.copy(alpha = 0.7f)
+                                )
+                                .border(
+                                    width = if (isSelected) 0.8.dp else 0.5.dp,
+                                    color = if (isSelected) colors.accentIndigo.copy(alpha = 0.45f)
+                                    else colors.border.copy(alpha = 0.6f),
+                                    shape = RoundedCornerShape(999.dp)
+                                )
+                                .clickable {
+                                    selectedModelId = if (isSelected) null else opt.id
+                                }
+                                .padding(horizontal = 8.5.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Bolt,
+                                contentDescription = null,
+                                tint = if (isSelected) colors.accentIndigo else colors.textSecondary,
+                                modifier = Modifier.size(11.dp)
+                            )
+                            Text(
+                                text = shortName,
+                                color = if (isSelected) colors.accentIndigo else colors.textSecondary,
+                                fontSize = 11.5.sp,
+                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
+                }
+            }
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -967,19 +1204,29 @@ fun BtwSideQuestionBottomSheet(
                 OutlinedTextField(
                     value = questionText,
                     onValueChange = { questionText = it },
-                    placeholder = { Text("输入旁路问题（/btw）...".loc, fontSize = 14.sp) },
+                    placeholder = {
+                        Text(
+                            if (activeQuote != null) "对选中内容补充问题（可选）...".loc else "输入旁路问题（/btw）...".loc,
+                            fontSize = 14.sp
+                        )
+                    },
                     modifier = Modifier.weight(1f),
                     maxLines = 3
                 )
-                val canSend = !isStarting && questionText.isNotBlank()
+                val canSend = !isStarting && (questionText.isNotBlank() || activeQuote != null)
                 IconButton(
                     enabled = canSend,
                     onClick = {
                         val q = questionText.trim()
-                        if (q.isEmpty() || isStarting) return@IconButton
+                        if ((q.isEmpty() && activeQuote == null) || isStarting) return@IconButton
                         isStarting = true
                         scope.launch {
-                            val ok = onStartBranch(q, if (useAnchorStep) anchorStepIndex else null)
+                            val ok = onStartBranch(
+                                q,
+                                if (useAnchorStep) anchorStepIndex else null,
+                                activeQuote,
+                                if (isModelOverridden) selectedModelId else null
+                            )
                             isStarting = false
                             if (ok) onDismiss()
                         }

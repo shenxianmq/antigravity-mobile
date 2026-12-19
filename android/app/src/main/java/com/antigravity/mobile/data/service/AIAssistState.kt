@@ -51,7 +51,11 @@ data class AIAssistPrefsPayload(
     val translateCustomModel: String = "",
     val nextPromptEngineMode: String = "",
     val nextPromptCustomBaseUrl: String = "",
-    val nextPromptCustomModel: String = ""
+    val nextPromptCustomModel: String = "",
+    val dictationEngineMode: String = "",
+    val dictationBaseUrl: String = "",
+    val dictationModel: String = "",
+    val dictationLanguage: String = ""
 ) {
     /** Unified "实时状态翻译" toggle combining live focus status + step plan checklist. */
     val liveStatusTranslateEnabled: Boolean
@@ -63,6 +67,9 @@ data class AIAssistPrefsPayload(
             val raw = translateEngineMode.trim().lowercase(Locale.ROOT)
             return raw.isEmpty() || raw == "inherit"
         }
+
+    val isCustomDictationMode: Boolean
+        get() = dictationEngineMode.trim().lowercase(Locale.ROOT) == "openai_stt"
 }
 
 @Serializable
@@ -84,8 +91,33 @@ data class AIAssistProviderSpec(
     val endpointPresets: List<AIAssistEndpointPreset> = emptyList(),
     val supportsModelFetch: Boolean = false,
     val requiresApiKey: Boolean = true,
+    val translationOnly: Boolean? = null,
+    val usesModel: Boolean? = null,
+    val usesBaseUrl: Boolean? = null,
+    val acceptsApiKey: Boolean? = null,
     val notice: String = ""
-)
+) {
+    private val normalizedId: String
+        get() = id.trim().lowercase(Locale.ROOT)
+
+    val isTranslationOnly: Boolean
+        get() = translationOnly ?: (normalizedId in AIAssistCache.MACHINE_PROVIDER_IDS)
+
+    val isFreeMachine: Boolean
+        get() = normalizedId == "bing_translate" || normalizedId == "google_translate"
+
+    val effectiveUsesModel: Boolean
+        get() = usesModel ?: (normalizedId != "builtin" && normalizedId != "inherit" && !isTranslationOnly)
+
+    val effectiveUsesBaseUrl: Boolean
+        get() = usesBaseUrl ?: (normalizedId != "builtin" && normalizedId != "inherit" && !isFreeMachine)
+
+    val effectiveAcceptsApiKey: Boolean
+        get() = acceptsApiKey ?: (normalizedId != "builtin" && normalizedId != "inherit" && !isFreeMachine)
+
+    val effectiveRequiresApiKey: Boolean
+        get() = if (!effectiveAcceptsApiKey) false else requiresApiKey
+}
 
 @Serializable
 data class AIAssistRemoteModelItem(
@@ -107,43 +139,6 @@ data class AIAssistEngineProfile(
 ) {
     val hasAnyValue: Boolean
         get() = baseUrl.isNotBlank() || model.isNotBlank()
-}
-
-@Serializable
-data class SmartRouteBuiltinModelOption(
-    val id: String = "",
-    val name: String = "",
-    val provider: String = "",
-    val recommended: Boolean = false
-)
-
-@Serializable
-data class SmartRoutePrefsPayload(
-    val showHistoryFolder: Boolean = false,
-    val autoCountdownSec: Int = 2,
-    val disambiguateCountdownSec: Int = 5,
-    val engineMode: String = "builtin",
-    val builtinModel: String = DEFAULT_BUILTIN_MODEL_ID,
-    val customBaseUrl: String = "",
-    val customModel: String = "",
-    val hasCustomApiKey: Boolean = false,
-    val maskedApiKey: String = "",
-    val resolvedEngineLabel: String = DEFAULT_BUILTIN_MODEL_NAME,
-    val resolvedModelId: String = DEFAULT_BUILTIN_MODEL_ID,
-    val resolvedModelName: String = DEFAULT_BUILTIN_MODEL_NAME,
-    val builtinModels: List<SmartRouteBuiltinModelOption> = listOf(
-        SmartRouteBuiltinModelOption(
-            id = DEFAULT_BUILTIN_MODEL_ID,
-            name = DEFAULT_BUILTIN_MODEL_NAME,
-            provider = "gemini",
-            recommended = true
-        )
-    )
-) {
-    companion object {
-        const val DEFAULT_BUILTIN_MODEL_ID = "gemini-4-hydrogen-high"
-        const val DEFAULT_BUILTIN_MODEL_NAME = "Gemini 4 Hydrogen (High)"
-    }
 }
 
 @Serializable
@@ -176,6 +171,12 @@ data class AIAssistStatusPayload(
     val nextPromptHasCustomApiKey: Boolean = false,
     val nextPromptMaskedApiKey: String = "",
     val nextPromptUsingCustomEngine: Boolean = false,
+    val dictationUsingCustomEngine: Boolean = false,
+    val dictationAvailable: Boolean = true,
+    val dictationHasCustomApiKey: Boolean = false,
+    val dictationMaskedApiKey: String = "",
+    val dictationDisplayName: String = "",
+    val dictationPresets: List<AIAssistEndpointPreset> = emptyList(),
     val providers: List<AIAssistProviderSpec> = emptyList(),
     val testOk: Boolean? = null,
     val testMessage: String = "",
@@ -806,9 +807,6 @@ object AIAssistCache {
     private val _statusFlow = MutableStateFlow(AIAssistStatusPayload())
     val statusFlow: StateFlow<AIAssistStatusPayload> = _statusFlow.asStateFlow()
 
-    private val _smartRoutePrefsFlow = MutableStateFlow(SmartRoutePrefsPayload())
-    val smartRoutePrefsFlow: StateFlow<SmartRoutePrefsPayload> = _smartRoutePrefsFlow.asStateFlow()
-
     private val cacheLock = Any()
     private val stepDetailCache = object : LinkedHashMap<String, String>(512, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean {
@@ -851,57 +849,44 @@ object AIAssistCache {
         return client.fetchAIAssistStatus().onSuccess { update(it) }
     }
 
-    fun updateSmartRoutePrefs(prefs: SmartRoutePrefsPayload) {
-        _smartRoutePrefsFlow.value = prefs
+    val MACHINE_PROVIDER_IDS: Set<String> = setOf(
+        "bing_translate",
+        "google_translate",
+        "deepl",
+        "deeplx",
+        "libretranslate"
+    )
+
+    @JvmOverloads
+    fun availableProviders(
+        status: AIAssistStatusPayload,
+        isTranslationTarget: Boolean = true
+    ): List<AIAssistProviderSpec> {
+        val base = if (status.providers.isNotEmpty()) status.providers else defaultProvidersFallback()
+        return if (isTranslationTarget) base else base.filter { !it.isTranslationOnly }
     }
 
-    suspend fun refreshSmartRoutePrefs(apiClient: ApiClient?): Result<SmartRoutePrefsPayload> {
-        val client = apiClient ?: return Result.failure(IllegalStateException("ApiClient unavailable"))
-        return client.fetchSmartRoutePrefs().onSuccess { updateSmartRoutePrefs(it) }
-    }
-
-    fun smartRouteEngineSummaryLabel(prefs: SmartRoutePrefsPayload): String {
-        val mode = prefs.engineMode.trim().lowercase(Locale.ROOT)
-        return when (mode) {
-            "next_prompt" -> when (L10n.currentLang) {
-                L10n.AppLang.EN -> "Follow Next-Prompt"
-                L10n.AppLang.JA -> "プロンプト提案に従う"
-                L10n.AppLang.TR -> "İstem Önerisini İzle"
-                L10n.AppLang.VI -> "Theo gợi ý lệnh"
-                L10n.AppLang.KO -> "프롬프트 제안 따르기"
-                L10n.AppLang.PT_BR -> "Seguir Sugestões"
-                L10n.AppLang.RU -> "Как у подсказок"
-                L10n.AppLang.ES -> "Seguir sugerencias"
-                L10n.AppLang.DE -> "Prompt-Engine folgen"
-                L10n.AppLang.FR -> "Suivre suggestions"
-                L10n.AppLang.ID -> "Ikuti Saran Prompt"
-                L10n.AppLang.TH -> "ตามช่องแนะนำพรอมต์"
-                L10n.AppLang.ZH_HANT -> "跟隨提示詞建議通道"
-                L10n.AppLang.ZH -> "跟随提示词建议通道"
-            }
-            "ai_assist" -> when (L10n.currentLang) {
-                L10n.AppLang.EN -> "Follow Translation"
-                L10n.AppLang.JA -> "翻訳チャネルに従う"
-                L10n.AppLang.TR -> "Çeviriyi İzle"
-                L10n.AppLang.VI -> "Theo kênh dịch"
-                L10n.AppLang.KO -> "번역 채널 따르기"
-                L10n.AppLang.PT_BR -> "Seguir Tradução"
-                L10n.AppLang.RU -> "Как у перевода"
-                L10n.AppLang.ES -> "Seguir traducción"
-                L10n.AppLang.DE -> "Übersetzung folgen"
-                L10n.AppLang.FR -> "Suivre traduction"
-                L10n.AppLang.ID -> "Ikuti Terjemahan"
-                L10n.AppLang.TH -> "ตามช่องแปลภาษา"
-                L10n.AppLang.ZH_HANT -> "跟隨翻譯通道"
-                L10n.AppLang.ZH -> "跟随翻译通道"
-            }
-            else -> prefs.resolvedEngineLabel.ifBlank { SmartRoutePrefsPayload.DEFAULT_BUILTIN_MODEL_NAME }
+    fun activeMachineProviderName(status: AIAssistStatusPayload): String? {
+        if (!status.effectiveTranslateAvailable || status.prefs.translateFollowsPrimary) return null
+        val rawMode = status.prefs.translateEngineMode.trim().lowercase(Locale.ROOT)
+        if (rawMode.isEmpty()) return null
+        val spec = status.providers.firstOrNull { it.id.trim().lowercase(Locale.ROOT) == rawMode }
+        if (spec != null && spec.isTranslationOnly) {
+            return spec.name.trim().ifEmpty { status.effectiveTranslateModelName.ifBlank { spec.id } }
         }
-    }
-
-    fun availableProviders(status: AIAssistStatusPayload): List<AIAssistProviderSpec> {
-        if (status.providers.isNotEmpty()) return status.providers
-        return defaultProvidersFallback()
+        if (rawMode in MACHINE_PROVIDER_IDS) {
+            return status.effectiveTranslateModelName.ifBlank {
+                when (rawMode) {
+                    "bing_translate" -> "Bing Translate"
+                    "google_translate" -> "Google Translate"
+                    "deepl" -> "DeepL"
+                    "deeplx" -> "DeepLX"
+                    "libretranslate" -> "LibreTranslate"
+                    else -> rawMode
+                }
+            }
+        }
+        return null
     }
 
     fun localizedProviderName(spec: AIAssistProviderSpec): String {
@@ -997,20 +982,33 @@ object AIAssistCache {
         )
     }
 
+    @JvmOverloads
     fun originSlotKey(
         mode: String,
         baseUrl: String,
-        providers: List<AIAssistProviderSpec>
+        providers: List<AIAssistProviderSpec>,
+        savedKeySlots: Map<String, String> = emptyMap()
     ): String {
         val m = mode.trim().lowercase(Locale.ROOT).ifEmpty { "openai" }
         if (m == "builtin" || m == "inherit") return ""
-        val fallbackUrl = providers.firstOrNull { it.id == m }?.defaultBaseUrl ?: when (m) {
+        val spec = providers.firstOrNull { it.id.trim().lowercase(Locale.ROOT) == m }
+        if (spec != null && !spec.effectiveAcceptsApiKey) return ""
+        if (spec == null && (m == "bing_translate" || m == "google_translate")) return ""
+        val trimmed = baseUrl.trim()
+        if (m == "deepl" && trimmed.isEmpty()) {
+            val free = "deepl|https://api-free.deepl.com"
+            val pro = "deepl|https://api.deepl.com"
+            return if (!savedKeySlots[free].isNullOrBlank() && savedKeySlots[pro].isNullOrBlank()) free else pro
+        }
+        val fallbackUrl = spec?.defaultBaseUrl?.takeIf { it.isNotBlank() } ?: when (m) {
             "gemini" -> "https://generativelanguage.googleapis.com"
             "openai" -> "https://api.openai.com/v1"
             "anthropic" -> "https://api.anthropic.com"
+            "deepl" -> "https://api.deepl.com"
+            "libretranslate" -> "https://libretranslate.com"
             else -> ""
         }
-        val effective = baseUrl.trim().ifEmpty { fallbackUrl }
+        val effective = trimmed.ifEmpty { fallbackUrl }
         if (effective.isEmpty()) return ""
         return try {
             val uri = URI(effective)
@@ -1028,13 +1026,43 @@ object AIAssistCache {
         }
     }
 
+    fun clearKeySlotKey(
+        status: AIAssistStatusPayload,
+        mode: String,
+        baseUrl: String
+    ): String {
+        val m = mode.trim().lowercase(Locale.ROOT)
+        var effective = baseUrl
+        if (m == "deepl" &&
+            effective.trim().isEmpty() &&
+            !status.prefs.translateFollowsPrimary &&
+            status.prefs.translateEngineMode.trim().lowercase(Locale.ROOT) == "deepl"
+        ) {
+            effective = status.prefs.translateCustomBaseUrl.trim().ifEmpty { "https://api.deepl.com" }
+        }
+        return originSlotKey(m, effective, availableProviders(status, isTranslationTarget = true), status.savedKeySlots)
+    }
+
+    @JvmOverloads
     fun savedMaskedKey(
         status: AIAssistStatusPayload,
         mode: String,
         baseUrl: String,
-        isTranslationTarget: Boolean = false
+        isTranslationTarget: Boolean = false,
+        useActiveFallback: Boolean = true
     ): String? {
-        val slot = originSlotKey(mode, baseUrl, availableProviders(status))
+        val m = mode.trim().lowercase(Locale.ROOT)
+        if (m.isEmpty() || m == "builtin" || m == "inherit") return null
+        val providers = availableProviders(status, isTranslationTarget = isTranslationTarget)
+        val spec = providers.firstOrNull { it.id.trim().lowercase(Locale.ROOT) == m }
+        if (!isTranslationTarget && (spec?.isTranslationOnly == true || m in MACHINE_PROVIDER_IDS)) return null
+        if (spec != null && !spec.effectiveAcceptsApiKey) return null
+        if (spec == null && (m == "bing_translate" || m == "google_translate")) return null
+        val slot = if (useActiveFallback) {
+            clearKeySlotKey(status, m, baseUrl)
+        } else {
+            originSlotKey(m, baseUrl, availableProviders(status, isTranslationTarget = true), status.savedKeySlots)
+        }
         if (slot.isNotEmpty()) {
             val masked = status.savedKeySlots[slot]?.trim()
             if (!masked.isNullOrEmpty()) return masked
@@ -1043,14 +1071,14 @@ object AIAssistCache {
         if (status.savedKeySlots.isEmpty()) {
             if (isTranslationTarget && status.effectiveTranslateHasCustomApiKey) {
                 val activeMode = status.prefs.translateEngineMode.trim().lowercase(Locale.ROOT)
-                val activeSlot = originSlotKey(activeMode, status.prefs.translateCustomBaseUrl, availableProviders(status))
+                val activeSlot = clearKeySlotKey(status, activeMode, status.prefs.translateCustomBaseUrl)
                 if (slot.isNotEmpty() && slot == activeSlot) {
                     return status.effectiveTranslateMaskedApiKey.ifBlank { "••••••••" }
                 }
             }
             if (status.hasCustomApiKey) {
                 val activeMode = status.prefs.engineMode.trim().lowercase(Locale.ROOT).ifEmpty { "openai" }
-                val activeSlot = originSlotKey(activeMode, status.prefs.customBaseUrl, availableProviders(status))
+                val activeSlot = originSlotKey(activeMode, status.prefs.customBaseUrl, availableProviders(status, isTranslationTarget = true), status.savedKeySlots)
                 if (slot.isNotEmpty() && slot == activeSlot) {
                     return status.maskedApiKey.ifBlank { "••••••••" }
                 }
@@ -1098,15 +1126,80 @@ object AIAssistCache {
     ): AIAssistEngineProfile? {
         val m = mode.trim().lowercase(Locale.ROOT)
         if (m.isEmpty() || m == "builtin" || m == "inherit") return null
-        val providers = availableProviders(status)
-        val slot = originSlotKey(m, baseUrl, providers)
+        val providers = availableProviders(status, isTranslationTarget = true)
+        val slot = originSlotKey(m, baseUrl, providers, status.savedKeySlots)
         if (slot.isEmpty()) return null
         savedProfile(status, m, isTranslationTarget)?.let { channelProf ->
-            if (originSlotKey(m, channelProf.baseUrl, providers) == slot) {
+            if (originSlotKey(m, channelProf.baseUrl, providers, status.savedKeySlots) == slot) {
                 return channelProf
             }
         }
         return status.slotProfiles[slot]?.takeIf { it.hasAnyValue }
+    }
+
+    fun dictationOriginSlotKey(baseUrl: String): String {
+        val trimmed = baseUrl.trim()
+        if (trimmed.isEmpty()) return ""
+        return try {
+            val uri = URI(trimmed)
+            val scheme = uri.scheme?.lowercase(Locale.ROOT) ?: return ""
+            if (scheme != "http" && scheme != "https") return ""
+            val rawHost = uri.host?.lowercase(Locale.ROOT)?.trim() ?: return ""
+            if (rawHost.isEmpty()) return ""
+            val host = if (rawHost.contains(":") && !rawHost.startsWith("[")) "[$rawHost]" else rawHost
+            val port = uri.port
+            val includePort = port > 0 && !((scheme == "https" && port == 443) || (scheme == "http" && port == 80))
+            val origin = if (includePort) "$scheme://$host:$port" else "$scheme://$host"
+            "openai_stt|$origin"
+        } catch (_: Exception) {
+            ""
+        }
+    }
+
+    fun savedDictationMaskedKey(status: AIAssistStatusPayload, baseUrl: String): String? {
+        val slot = dictationOriginSlotKey(baseUrl)
+        if (slot.isEmpty()) return null
+        status.savedKeySlots[slot]?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
+        if (status.dictationHasCustomApiKey && status.dictationMaskedApiKey.isNotBlank()) {
+            val activeSlot = dictationOriginSlotKey(status.prefs.dictationBaseUrl)
+            if (slot == activeSlot) return status.dictationMaskedApiKey.trim()
+        }
+        return null
+    }
+
+    fun isKeyOptionalSTTEndpoint(baseUrl: String): Boolean {
+        val trimmed = baseUrl.trim()
+        if (trimmed.isEmpty()) return true
+        return try {
+            val uri = URI(trimmed)
+            val rawHost = uri.host?.lowercase(Locale.ROOT)?.trim()?.trim('[', ']') ?: return true
+            if (rawHost.isEmpty()) return true
+            if (rawHost == "localhost" || rawHost == "127.0.0.1" || rawHost == "::1" || rawHost == "0.0.0.0") return true
+            if (rawHost.endsWith(".local") || rawHost.endsWith(".lan") || rawHost.endsWith(".ts.net")) return true
+            if (rawHost.startsWith("10.") || rawHost.startsWith("192.168.") || rawHost.startsWith("127.")) return true
+            val parts = rawHost.split('.').mapNotNull { it.toIntOrNull() }
+            if (parts.size == 4) {
+                if (parts[0] == 172 && parts[1] in 16..31) return true
+                if (parts[0] == 100 && parts[1] in 64..127) return true
+            }
+            false
+        } catch (_: Exception) {
+            true
+        }
+    }
+
+    fun dictationSummaryLabel(status: AIAssistStatusPayload): String {
+        if (status.dictationUsingCustomEngine) {
+            val d = status.dictationDisplayName.trim()
+            if (d.isNotEmpty()) return d
+            val m = status.prefs.dictationModel.trim()
+            if (m.isNotEmpty()) return m
+            return L10n.t("自定义 OpenAI 兼容 STT")
+        }
+        if (status.prefs.isCustomDictationMode) {
+            return L10n.t("未配置 STT")
+        }
+        return L10n.t("Antigravity 原生")
     }
 
     fun engineSummaryLabel(status: AIAssistStatusPayload): String {
@@ -1217,6 +1310,7 @@ object AIAssistCache {
             }
             return if (includeResolved) "$followShort · ${engineSummaryLabel(status)}" else followShort
         }
+        activeMachineProviderName(status)?.let { return it }
         if (rawMode == "builtin") {
             return when (L10n.currentLang) {
                 L10n.AppLang.EN -> "Antigravity Built-in"

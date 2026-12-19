@@ -2,6 +2,8 @@ package notifier
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -99,6 +101,7 @@ type PushPayload struct {
 	CascadeID   string    `json:"cascade_id,omitempty"`
 	GatewayID   string    `json:"gateway_id,omitempty"`
 	GatewayName string    `json:"gateway_name,omitempty"`
+	RemoteHost  string    `json:"remote_host,omitempty"`
 	Silent      bool      `json:"silent,omitempty"`
 	Action      string    `json:"action,omitempty"`
 	Meta        *PushMeta `json:"meta,omitempty"`
@@ -133,7 +136,9 @@ type Notifier struct {
 	webAlertSink       func(kind, cascadeID, title, body string)
 	upstreamIsCLI      func() bool
 	upstreamAppID      func() proxy.DesktopAppIdentity
-	approvalVerifier   func(cascadeID, approvalKey string) (bool, *proxy.TrajectoryDetails)
+	approvalVerifier        func(cascadeID, approvalKey string) (bool, *proxy.TrajectoryDetails)
+	remoteHostResolver      func(cascadeID string) string
+	activeGuestShareChecker func(cascadeID string) bool
 	deferredMu           sync.Mutex
 	deferredApprovals    map[string]*deferredApproval
 	inFlightApprovals    map[string]struct{}
@@ -249,18 +254,29 @@ func (n *Notifier) SetDesktopPresenceDetector(detector *DesktopPresenceDetector)
 
 func isApprovalPushCategory(category string) bool {
 	switch category {
-	case "antigravity_action", "antigravity_action_high", "antigravity_proceed":
+	case "antigravity_action", "antigravity_action_high", "antigravity_action_review", "antigravity_proceed":
 		return true
 	default:
 		return false
 	}
 }
 
+func requiresInAppReviewInteraction(pi *proxy.PendingInteraction) bool {
+	if pi == nil {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(pi.Type)) {
+	case "ask_question", "workflow_approval", "elicitation":
+		return true
+	}
+	return len(pi.Questions) > 0
+}
+
 func (n *Notifier) shouldSuppressForDesktopActive(payload PushPayload, forwardedFromNode bool) (bool, time.Duration, int) {
 	if n == nil || payload.Silent {
 		return false, 0, 0
 	}
-	return n.shouldSuppressDesktopPush(isApprovalPushCategory(payload.Category), forwardedFromNode)
+	return n.shouldSuppressDesktopPushForCascade(isApprovalPushCategory(payload.Category), forwardedFromNode, payload.CascadeID)
 }
 
 func (n *Notifier) shouldSuppressLiveActivityStart(cascadeID string, hasPendingAction bool) (bool, time.Duration, int) {
@@ -268,10 +284,10 @@ func (n *Notifier) shouldSuppressLiveActivityStart(cascadeID string, hasPendingA
 		if n.isApprovalEscalated(cascadeID) {
 			return false, 0, 0
 		}
-		dec := n.evaluateApprovalDesktopSuppression(false)
+		dec := n.evaluateApprovalDesktopSuppressionForCascade(false, cascadeID)
 		return dec.suppressed, dec.idle, dec.thresholdS
 	}
-	return n.shouldSuppressDesktopPush(false, false)
+	return n.shouldSuppressDesktopPushForCascade(false, false, cascadeID)
 }
 
 // evaluateLiveActivityDesktopRoutine reports whether routine (priority=5) Live Activity progress
@@ -304,12 +320,41 @@ func (n *Notifier) evaluateLiveActivityDesktopRoutine() (muted bool, antigravity
 	return false, ownForeground, snap.IdleDuration, thresholdSec
 }
 
+// SetActiveGuestShareChecker registers a callback reporting whether a cascade currently has
+// an active scoped guest share. Shared conversations always bypass desktop-active approval mute
+// and approval delay so tool approvals immediately reach the host's mobile App.
+func (n *Notifier) SetActiveGuestShareChecker(fn func(cascadeID string) bool) {
+	if n == nil {
+		return
+	}
+	n.mu.Lock()
+	n.activeGuestShareChecker = fn
+	n.mu.Unlock()
+}
+
+func (n *Notifier) hasActiveGuestShare(cascadeID string) bool {
+	if n == nil || strings.TrimSpace(cascadeID) == "" {
+		return false
+	}
+	n.mu.RLock()
+	fn := n.activeGuestShareChecker
+	n.mu.RUnlock()
+	if fn == nil {
+		return false
+	}
+	return fn(strings.TrimSpace(cascadeID))
+}
+
 func (n *Notifier) shouldSuppressDesktopPush(isApproval bool, forwardedFromNode bool) (bool, time.Duration, int) {
+	return n.shouldSuppressDesktopPushForCascade(isApproval, forwardedFromNode, "")
+}
+
+func (n *Notifier) shouldSuppressDesktopPushForCascade(isApproval bool, forwardedFromNode bool, cascadeID string) (bool, time.Duration, int) {
 	if n == nil {
 		return false, 0, 0
 	}
 	if isApproval {
-		dec := n.evaluateApprovalDesktopSuppression(forwardedFromNode)
+		dec := n.evaluateApprovalDesktopSuppressionForCascade(forwardedFromNode, cascadeID)
 		return dec.suppressed, dec.idle, dec.thresholdS
 	}
 	prefs := n.AlertPreferences()
@@ -490,6 +535,21 @@ func (n *Notifier) SetGatewayIdentity(gatewayID, gatewayName string) {
 	}
 }
 
+// SetRemoteHostResolver configures an optional callback mapping a Remote Control cascadeId
+// (e.g. rc~<instanceId>~<rawId>) to its peer machine's display name for alert & Live Activity labels.
+func (n *Notifier) SetRemoteHostResolver(fn func(cascadeID string) string) {
+	if n == nil {
+		return
+	}
+	n.mu.Lock()
+	n.remoteHostResolver = fn
+	la := n.liveActivity
+	n.mu.Unlock()
+	if la != nil {
+		la.SetRemoteHostResolver(fn)
+	}
+}
+
 // GatewayIdentity returns the configured (gatewayID, gatewayName).
 func (n *Notifier) GatewayIdentity() (string, string) {
 	if n == nil {
@@ -655,6 +715,7 @@ func (n *Notifier) AttachAPNsClient(client *APNsRelayClient, liveActivityEnabled
 		}
 		la := NewLiveActivityDispatcher(client, liveActivityEnabled)
 		la.SetGatewayIdentity(n.gatewayID, n.gatewayName)
+		la.SetRemoteHostResolver(n.remoteHostResolver)
 		la.SetRedact(n.cfg.PushRedact)
 		la.SetDesktopMuteStartChecker(n.shouldSuppressLiveActivityStart)
 		la.SetDesktopMuteRoutineChecker(n.evaluateLiveActivityDesktopRoutine)
@@ -983,6 +1044,7 @@ func (n *Notifier) preparePayloadForDispatch(payload PushPayload) (
 	n.mu.RLock()
 	gwID := n.gatewayID
 	gwName := n.gatewayName
+	remoteHostFn := n.remoteHostResolver
 	redacted := n.cfg.PushRedact
 	webSink := n.webAlertSink
 	includeAppSenders := n.cfg.Enabled || (n.pushStore != nil && n.pushStore.HasFCMTargets())
@@ -1003,8 +1065,16 @@ func (n *Notifier) preparePayloadForDispatch(payload PushPayload) (
 	}
 	if redacted {
 		payload.GatewayName = ""
-	} else if payload.GatewayName == "" {
-		payload.GatewayName = gwName
+		payload.RemoteHost = ""
+	} else {
+		if payload.RemoteHost == "" && remoteHostFn != nil && payload.CascadeID != "" {
+			payload.RemoteHost = strings.TrimSpace(remoteHostFn(payload.CascadeID))
+		}
+		if payload.RemoteHost != "" {
+			payload.GatewayName = payload.RemoteHost
+		} else if payload.GatewayName == "" {
+			payload.GatewayName = gwName
+		}
 	}
 	if payload.Meta != nil {
 		payload.Meta = sanitizePushMeta(payload.Meta, redacted)
@@ -1041,7 +1111,7 @@ func emitWebAlertIfNeeded(webSink func(kind, cascadeID, title, body string), pay
 	switch payload.Category {
 	case "antigravity_complete":
 		webKind = "done"
-	case "antigravity_action", "antigravity_action_high", "antigravity_proceed":
+	case "antigravity_action", "antigravity_action_high", "antigravity_action_review", "antigravity_proceed":
 		webKind = "action"
 	case "antigravity_error", "antigravity_stall", "task_stall_alert":
 		webKind = "error"
@@ -1159,13 +1229,81 @@ func (n *Notifier) Dedup() *DedupCache {
 }
 
 // NotifyAction sends a high-priority alert when the agent requires user permission or answers.
+// pendingInteractionResourceFingerprint returns a short, privacy-safe SHA-256 hex digest
+// identifying the permission/action resource within a step so consecutive approval prompts
+// on the same StepIndex targeting different resources (e.g. different files, commands, or MCP
+// tools, matching Antigravity CLI 1.6.0+ notification keying) get distinct approval & dedup keys.
+// Returns "" when no resource-identifying fields are populated so bare legacy keys remain unchanged.
+func pendingInteractionResourceFingerprint(pi *proxy.PendingInteraction) string {
+	if pi == nil {
+		return ""
+	}
+	action := strings.TrimSpace(pi.Action)
+	target := strings.TrimSpace(pi.Target)
+	toolArgs := strings.TrimSpace(pi.ToolArguments)
+	desc := ""
+	if action == "" && target == "" && toolArgs == "" {
+		if pi.WorkflowApproval != nil {
+			if sp := strings.TrimSpace(pi.WorkflowApproval.ScriptPath); sp != "" {
+				target = sp
+			} else {
+				desc = strings.TrimSpace(pi.WorkflowApproval.Description)
+			}
+		}
+		if target == "" && desc == "" {
+			desc = strings.TrimSpace(pi.Description)
+		}
+		if target == "" && desc == "" && pi.Type == "ask_question" {
+			if len(pi.Questions) > 0 {
+				desc = strings.TrimSpace(pi.Questions[0].Question)
+			} else {
+				desc = strings.TrimSpace(pi.Title)
+			}
+		}
+	}
+	if action == "" && target == "" && toolArgs == "" && desc == "" {
+		return ""
+	}
+	h := sha256.New()
+	_, _ = h.Write([]byte(action))
+	_, _ = h.Write([]byte{0})
+	_, _ = h.Write([]byte(target))
+	_, _ = h.Write([]byte{0})
+	_, _ = h.Write([]byte(toolArgs))
+	_, _ = h.Write([]byte{0})
+	_, _ = h.Write([]byte(desc))
+	return hex.EncodeToString(h.Sum(nil)[:6])
+}
+
+func pendingInteractionApprovalKey(pi *proxy.PendingInteraction) string {
+	if pi == nil {
+		return ""
+	}
+	base := fmt.Sprintf("pi:%d:%s", pi.StepIndex, pi.Type)
+	if fp := pendingInteractionResourceFingerprint(pi); fp != "" {
+		return base + ":" + fp
+	}
+	return base
+}
+
+func pendingInteractionDedupKey(cascadeID string, pi *proxy.PendingInteraction) string {
+	if pi == nil {
+		return ""
+	}
+	base := fmt.Sprintf("action:%s:%d:%s", cascadeID, pi.StepIndex, pi.Type)
+	if fp := pendingInteractionResourceFingerprint(pi); fp != "" {
+		return base + ":" + fp
+	}
+	return base
+}
+
 func (n *Notifier) NotifyAction(cascadeID, title string, pi *proxy.PendingInteraction) error {
 	if !n.IsEnabled() || pi == nil || proxy.IsCascadeMuted(cascadeID) {
 		return nil
 	}
 
-	dedupKey := fmt.Sprintf("action:%s:%d:%s", cascadeID, pi.StepIndex, pi.Type)
-	approvalKey := fmt.Sprintf("pi:%d:%s", pi.StepIndex, pi.Type)
+	dedupKey := pendingInteractionDedupKey(cascadeID, pi)
+	approvalKey := pendingInteractionApprovalKey(pi)
 	if n.dedup.IsNotified(dedupKey, 2*time.Hour) || n.isApprovalDeferred(dedupKey) {
 		return nil
 	}
@@ -1252,8 +1390,15 @@ func (n *Notifier) NotifyAction(cascadeID, title string, pi *proxy.PendingIntera
 		return nt, nb
 	}
 
+	requiresReview := requiresInAppReviewInteraction(&piCopy)
 	category := "antigravity_action"
-	if isHighRisk || redacted {
+	if isHighRisk {
+		category = "antigravity_action_high"
+	} else if requiresReview {
+		// Interactions that require answering questions, filling forms, or reviewing
+		// workflow scripts must open the app and never expose lock-screen Allow/Deny buttons.
+		category = "antigravity_action_review"
+	} else if redacted {
 		category = "antigravity_action_high"
 	}
 	notifTitle, notifBody := buildActionCopy("")
@@ -2030,7 +2175,7 @@ func (n *Notifier) OnTrajectoryUpdate(details *proxy.TrajectoryDetails) {
 
 	// 1. Check for Pending Interaction (only while the cascade is actively RUNNING and not dismissed)
 	if details.Status == "CASCADE_RUN_STATUS_RUNNING" && hasActiveInteraction(details) {
-		dedupKey := fmt.Sprintf("action:%s:%d:%s", details.CascadeID, details.PendingInteraction.StepIndex, details.PendingInteraction.Type)
+		dedupKey := pendingInteractionDedupKey(details.CascadeID, details.PendingInteraction)
 		if !n.dedup.IsNotified(dedupKey, 2*time.Hour) && !n.isApprovalDeferredOrInFlight(dedupKey) {
 			n.enqueueTrajectoryAction(dedupKey, details.CascadeID, details.Title, *details.PendingInteraction)
 		}

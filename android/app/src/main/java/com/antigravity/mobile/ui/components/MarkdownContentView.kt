@@ -11,7 +11,9 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.*
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -20,11 +22,36 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 private val CODE_LANG_WHITESPACE_REGEX = Regex("\\s+")
-private const val ASYNC_PARSE_CHAR_THRESHOLD = 8_000
+private const val ASYNC_PARSE_CHAR_THRESHOLD = 24_000
 private const val ASYNC_PREVIEW_CHAR_LIMIT = 1_800
-private const val PROGRESSIVE_MOUNT_BLOCK_THRESHOLD = 16
-private const val PROGRESSIVE_INITIAL_BLOCKS = 10
-private const val PROGRESSIVE_STEP_BLOCKS = 6
+private const val PROGRESSIVE_MOUNT_BLOCK_THRESHOLD = 64
+private const val PROGRESSIVE_MOUNT_MIN_CHARS = 32_000
+private const val PROGRESSIVE_MOUNT_FORCE_CHARS = 48_000
+private const val PROGRESSIVE_INITIAL_BLOCKS = 24
+private const val PROGRESSIVE_STEP_BLOCKS = 12
+
+internal fun shouldParseMarkdownAsync(
+    contentLength: Int,
+    isExport: Boolean,
+    isStreaming: Boolean
+): Boolean {
+    if (isExport || isStreaming) return false
+    return contentLength >= ASYNC_PARSE_CHAR_THRESHOLD
+}
+
+internal fun shouldProgressivelyMountMarkdownBlocks(
+    blockCount: Int,
+    contentLength: Int,
+    isExport: Boolean,
+    isStreaming: Boolean
+): Boolean {
+    if (isExport || isStreaming) return false
+    // Keep ordinary structured chat reports (even 20-64 blocks) deterministic on frame 0 so
+    // LazyColumn initial bottom alignment never lands on a truncated bubble and jumps later.
+    // Reserve progressive frame-by-frame mounting strictly for extreme torture payloads.
+    return contentLength >= PROGRESSIVE_MOUNT_FORCE_CHARS ||
+        (blockCount > PROGRESSIVE_MOUNT_BLOCK_THRESHOLD && contentLength >= PROGRESSIVE_MOUNT_MIN_CHARS)
+}
 
 private fun quickPreviewMarkdownPrefix(content: String): String {
     if (content.length <= ASYNC_PREVIEW_CHAR_LIMIT) return content
@@ -53,7 +80,7 @@ fun MarkdownContentView(
 
     val syncBlocks = remember(content, isStreaming, isExport) {
         when {
-            isExport || isStreaming || content.length < ASYNC_PARSE_CHAR_THRESHOLD ->
+            !shouldParseMarkdownAsync(content.length, isExport = isExport, isStreaming = isStreaming) ->
                 MarkdownParser.parse(content, cacheResult = !isStreaming)
             else -> MarkdownParser.cachedParse(content)
         }
@@ -70,7 +97,12 @@ fun MarkdownContentView(
         MarkdownParser.parse(quickPreviewMarkdownPrefix(content), cacheResult = false)
     }
 
-    val useProgressiveMount = !isExport && !isStreaming && blocks.size > PROGRESSIVE_MOUNT_BLOCK_THRESHOLD
+    val useProgressiveMount = shouldProgressivelyMountMarkdownBlocks(
+        blockCount = blocks.size,
+        contentLength = content.length,
+        isExport = isExport,
+        isStreaming = isStreaming
+    )
     var mountedBlockCount by remember(blocks, useProgressiveMount) {
         mutableIntStateOf(if (useProgressiveMount) PROGRESSIVE_INITIAL_BLOCKS else blocks.size)
     }
@@ -85,22 +117,27 @@ fun MarkdownContentView(
     }
     val visibleBlockCount = if (useProgressiveMount) minOf(mountedBlockCount, blocks.size) else blocks.size
 
-    val mayContainMath = remember(content, blocks) {
-        content.contains('$') ||
-            content.contains("\\[") ||
-            content.contains("\\(") ||
-            content.contains("\\begin{") ||
-            blocks.any { it is MarkdownBlock.MathBlock }
-    }
-    if (!isExport && mayContainMath) {
-        LaunchedEffect(Unit) {
-            KaTeXRenderEngine.prewarm(context)
-        }
-    }
+    // Do not eagerly prewarm the offscreen KaTeX WebView on mere '$' presence:
+    // messages with currency/shell variables or formulas already cached in L1/L2 disk cache
+    // should never spin up Chromium (~80-120 MB PSS). Actual L1+L2 misses warm the WebView
+    // on demand inside KaTeXRenderEngine.render() while still coalescing into one Batch Atlas.
+
+    val densityPx = LocalDensity.current.density
+    var measuredWidthDp by remember { mutableStateOf<Float?>(null) }
 
     val body: @Composable () -> Unit = {
+    CompositionLocalProvider(LocalMarkdownAvailableWidthDp provides measuredWidthDp) {
     Column(
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier
+            .fillMaxWidth()
+            .onSizeChanged { sz ->
+                if (sz.width > 0 && densityPx > 0f) {
+                    val dpW = sz.width / densityPx
+                    if (measuredWidthDp == null || kotlin.math.abs(measuredWidthDp!! - dpW) > 1f) {
+                        measuredWidthDp = dpW
+                    }
+                }
+            },
         verticalArrangement = Arrangement.spacedBy(blockSpacing)
     ) {
         val lastBlock = blocks.lastOrNull()
@@ -360,6 +397,17 @@ fun MarkdownContentView(
                     }
                 }
 
+                is MarkdownBlock.AutomationCard -> {
+                    if (isExport) {
+                        ShareExportPlaceholder("${"定时自动化".loc}：${block.sidecarId}")
+                    } else {
+                        AutomationCardBlockView(
+                            sidecarId = block.sidecarId,
+                            colors = colors
+                        )
+                    }
+                }
+
                 is MarkdownBlock.Carousel -> {
                     if (isExport) {
                         ShareExportPlaceholder("图片轮播（%d 张），请在 App 中查看".loc(block.slides.size))
@@ -377,6 +425,7 @@ fun MarkdownContentView(
             }
             }
         }
+    }
     }
     }
 

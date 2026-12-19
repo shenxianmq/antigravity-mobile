@@ -29,7 +29,7 @@ internal object PendingOptimisticSendStore {
         val deliveredAtMs: Long? = null
     )
 
-    private const val RECORD_TTL_MS = 35_000L
+    private const val RECORD_TTL_MS = 210_000L
     private val records = java.util.concurrent.ConcurrentHashMap<String, Record>()
 
     fun record(
@@ -414,18 +414,33 @@ private fun ChatViewModel.buildStateFromCachedSession(
         canProceed = cached.canProceed ?: false,
         proceedArtifactUri = cached.proceedArtifactUri,
         pendingInteraction = cached.pendingInteraction,
-        activeModel = cached.activeModel?.takeIf { it.isNotBlank() } ?: if (!isDraft) {
-            val desktop = prefs?.cachedModelCatalog?.desktopActiveModel?.takeIf { it.isNotBlank() }
-            ModelDefaults.resolveActive(desktop, favoriteModel1, favoriteModel1, favoriteModel2)
-        } else {
-            favoriteModel1
+        activeModel = run {
+            val catalog = currentModelCatalog
+            val cachedModel = cached.activeModel?.takeIf { it.isNotBlank() }
+            if (cachedModel != null) {
+                ModelDefaults.resolveActive(cachedModel, favoriteModel1, favoriteModel1, favoriteModel2, catalog = catalog)
+            } else if (!isDraft) {
+                val desktop = catalog?.desktopActiveModel?.takeIf { it.isNotBlank() }
+                ModelDefaults.resolveActive(desktop, favoriteModel1, favoriteModel1, favoriteModel2, catalog = catalog)
+            } else {
+                ModelDefaults.validatedActive(favoriteModel1, favoriteModel1, catalog)
+            }
         },
-        activeModelName = if (!cached.activeModel.isNullOrBlank()) {
-            cached.activeModelName ?: _uiState.value.activeModelName
-        } else if (!isDraft && !prefs?.cachedModelCatalog?.desktopActiveModel.isNullOrBlank()) {
-            prefs?.cachedModelCatalog?.desktopActiveModelName ?: _uiState.value.activeModelName
-        } else {
-            cached.activeModelName ?: _uiState.value.activeModelName
+        activeModelName = run {
+            val catalog = currentModelCatalog
+            val rawSource = cached.activeModel?.takeIf { it.isNotBlank() }
+                ?: if (!isDraft) catalog?.desktopActiveModel?.takeIf { it.isNotBlank() } else null
+            val resolved = ModelDefaults.resolveActive(rawSource, favoriteModel1, favoriteModel1, favoriteModel2, catalog = catalog)
+            val downgraded = rawSource != null && !resolved.equals(rawSource, ignoreCase = true)
+            if (downgraded) {
+                null
+            } else if (!cached.activeModel.isNullOrBlank()) {
+                cached.activeModelName ?: _uiState.value.activeModelName
+            } else if (!isDraft && !catalog?.desktopActiveModel.isNullOrBlank()) {
+                catalog?.desktopActiveModelName ?: _uiState.value.activeModelName
+            } else {
+                cached.activeModelName ?: _uiState.value.activeModelName
+            }
         },
         startedAt = cached.startedAt ?: _uiState.value.startedAt,
         errorMessage = null,
@@ -545,14 +560,20 @@ internal fun ChatViewModel.prepareSession(
             proceedArtifactUri = null,
             pendingInteraction = null,
             activeModel = if (!isDraft) {
-                val desktop = prefs?.cachedModelCatalog?.desktopActiveModel?.takeIf { it.isNotBlank() }
-                ModelDefaults.resolveActive(desktop, favoriteModel1, favoriteModel1, favoriteModel2)
+                val catalog = currentModelCatalog
+                val desktop = catalog?.desktopActiveModel?.takeIf { it.isNotBlank() }
+                ModelDefaults.resolveActive(desktop, favoriteModel1, favoriteModel1, favoriteModel2, catalog = catalog)
             } else {
-                favoriteModel1
+                ModelDefaults.validatedActive(favoriteModel1, favoriteModel1, currentModelCatalog)
             },
-            activeModelName = if (!isDraft && !prefs?.cachedModelCatalog?.desktopActiveModel.isNullOrBlank()) {
-                prefs?.cachedModelCatalog?.desktopActiveModelName
-            } else null,
+            activeModelName = run {
+                val catalog = currentModelCatalog
+                val desktop = if (!isDraft) catalog?.desktopActiveModel?.takeIf { it.isNotBlank() } else null
+                if (desktop != null) {
+                    val resolved = ModelDefaults.resolveActive(desktop, favoriteModel1, favoriteModel1, favoriteModel2, catalog = catalog)
+                    if (resolved.equals(desktop, ignoreCase = true)) catalog?.desktopActiveModelName else null
+                } else null
+            },
             errorMessage = null,
             isLatestMessageError = false,
             markdownViewerData = null
@@ -704,28 +725,38 @@ internal fun ChatViewModel.initSession(
                 proceedArtifactUri = null,
                 pendingInteraction = null,
                 activeModel = if (!isDraft) {
-                    val desktop = prefs?.cachedModelCatalog?.desktopActiveModel?.takeIf { it.isNotBlank() }
-                    ModelDefaults.resolveActive(desktop, favoriteModel1, favoriteModel1, favoriteModel2)
+                    val catalog = currentModelCatalog
+                    val desktop = catalog?.desktopActiveModel?.takeIf { it.isNotBlank() }
+                    ModelDefaults.resolveActive(desktop, favoriteModel1, favoriteModel1, favoriteModel2, catalog = catalog)
                 } else {
-                    favoriteModel1
+                    ModelDefaults.validatedActive(favoriteModel1, favoriteModel1, currentModelCatalog)
                 },
-                activeModelName = if (!isDraft && !prefs?.cachedModelCatalog?.desktopActiveModel.isNullOrBlank()) {
-                    prefs?.cachedModelCatalog?.desktopActiveModelName
-                } else null,
+                activeModelName = run {
+                    val catalog = currentModelCatalog
+                    val desktop = if (!isDraft) catalog?.desktopActiveModel?.takeIf { it.isNotBlank() } else null
+                    if (desktop != null) {
+                        val resolved = ModelDefaults.resolveActive(desktop, favoriteModel1, favoriteModel1, favoriteModel2, catalog = catalog)
+                        if (resolved.equals(desktop, ignoreCase = true)) catalog?.desktopActiveModelName else null
+                    } else null
+                },
                 errorMessage = null,
                 isLatestMessageError = false,
                 markdownViewerData = null
             )
         }
     } else {
-        val desktop = if (!isDraft) prefs?.cachedModelCatalog?.desktopActiveModel?.takeIf { it.isNotBlank() } else null
+        val catalog = currentModelCatalog
+        val desktop = if (!isDraft) catalog?.desktopActiveModel?.takeIf { it.isNotBlank() } else null
         val syncedModel = if (!hasUserManuallySelectedModel && desktop != null) {
-            ModelDefaults.resolveActive(desktop, _uiState.value.activeModel, favoriteModel1, favoriteModel2)
+            ModelDefaults.resolveActive(desktop, _uiState.value.activeModel, favoriteModel1, favoriteModel2, catalog = catalog)
         } else {
-            _uiState.value.activeModel
+            ModelDefaults.validatedActive(_uiState.value.activeModel, favoriteModel1, catalog)
         }
+        val desktopDowngraded = desktop != null && !syncedModel.equals(desktop, ignoreCase = true)
         val syncedName = if (!hasUserManuallySelectedModel && desktop != null) {
-            prefs?.cachedModelCatalog?.desktopActiveModelName ?: _uiState.value.activeModelName
+            if (desktopDowngraded) null else (catalog?.desktopActiveModelName ?: _uiState.value.activeModelName)
+        } else if (!syncedModel.equals(_uiState.value.activeModel, ignoreCase = true)) {
+            null
         } else {
             _uiState.value.activeModelName
         }
@@ -889,6 +920,7 @@ internal fun ChatViewModel.initSession(
                         subagents = payload.subagents.orEmpty(),
                         hasRunningSubagents = payload.hasRunningSubagents || payload.subagents.orEmpty().any { it.isRunning },
                         swarmBrief = payload.swarm ?: _uiState.value.swarmBrief,
+                        activeGuestShare = if (com.antigravity.mobile.data.service.DemoGateway.isEnabled) _uiState.value.activeGuestShare else payload.guestShare?.takeIf { !it.isRevoked },
                         parentConversationId = payload.parentConversationId?.takeIf { it.isNotBlank() },
                         subagentRole = payload.subagentRole,
                         subagentModel = payload.subagentModel?.takeIf { it.isNotBlank() }
@@ -906,20 +938,38 @@ internal fun ChatViewModel.initSession(
                         canProceed = effectiveCanProceed,
                         proceedArtifactUri = payload.proceedArtifactUri,
                         pendingInteraction = effectiveInteraction,
-                        activeModel = if (hasUserManuallySelectedModel) _uiState.value.activeModel else {
-                            val serverModel = payload.activeModel?.takeIf { it.isNotBlank() }
-                                ?: (if (!isDraft) payload.desktopActiveModel?.takeIf { it.isNotBlank() } else null)
-                            ModelDefaults.resolveActive(serverModel, _uiState.value.activeModel, favoriteModel1, favoriteModel2)
-                        },
-                        activeModelName = if (hasUserManuallySelectedModel) _uiState.value.activeModelName else {
-                            val serverName = if (!payload.activeModel.isNullOrBlank()) {
-                                payload.activeModelName
-                            } else if (!isDraft) {
-                                payload.desktopActiveModelName
+                        activeModel = run {
+                            val catalog = currentModelCatalog
+                            if (hasUserManuallySelectedModel) {
+                                ModelDefaults.validatedActive(_uiState.value.activeModel, favoriteModel1, catalog)
                             } else {
-                                payload.activeModelName
+                                val serverModel = payload.activeModel?.takeIf { it.isNotBlank() }
+                                    ?: (if (!isDraft) payload.desktopActiveModel?.takeIf { it.isNotBlank() } else null)
+                                ModelDefaults.resolveActive(serverModel, _uiState.value.activeModel, favoriteModel1, favoriteModel2, catalog = catalog)
                             }
-                            serverName ?: _uiState.value.activeModelName
+                        },
+                        activeModelName = run {
+                            val catalog = currentModelCatalog
+                            if (hasUserManuallySelectedModel) {
+                                val validated = ModelDefaults.validatedActive(_uiState.value.activeModel, favoriteModel1, catalog)
+                                if (validated.equals(_uiState.value.activeModel, ignoreCase = true)) _uiState.value.activeModelName else null
+                            } else {
+                                val serverModel = payload.activeModel?.takeIf { it.isNotBlank() }
+                                    ?: (if (!isDraft) payload.desktopActiveModel?.takeIf { it.isNotBlank() } else null)
+                                val resolved = ModelDefaults.resolveActive(serverModel, _uiState.value.activeModel, favoriteModel1, favoriteModel2, catalog = catalog)
+                                if (serverModel != null && !resolved.equals(serverModel, ignoreCase = true)) {
+                                    null
+                                } else {
+                                    val serverName = if (!payload.activeModel.isNullOrBlank()) {
+                                        payload.activeModelName
+                                    } else if (!isDraft) {
+                                        payload.desktopActiveModelName
+                                    } else {
+                                        payload.activeModelName
+                                    }
+                                    serverName ?: _uiState.value.activeModelName
+                                }
+                            }
                         },
                         startedAt = payload.startedAt ?: _uiState.value.startedAt,
                         errorMessage = if (payload.hasError && _uiState.value.messages.isEmpty()) payload.errorMessage else null,
@@ -947,8 +997,10 @@ internal fun ChatViewModel.initSession(
                     if (isRunning) {
                         val stepCount = mergedMsgs.count { !it.isUser }
                         val planFocusSummary = buildPlanOrFocusAction(payload.activePlan, payload.activeFocus)
+                        val pi = payload.pendingInteraction
                         val latestAction = when {
-                            payload.pendingInteraction != null -> payload.pendingInteraction.prompt ?: "需要审批操作".loc
+                            pi != null -> pi.notificationSummaryText
+                                ?: if (pi.type.equals("ask_question", ignoreCase = true)) "询问用户".loc else "需要审批操作".loc
                             activeRunningTasks.hasBlockingTasks -> activeRunningTasks.blockingTasks.firstOrNull()?.displayCommand?.ifBlank { "正在执行后台任务...".loc } ?: "正在执行后台任务...".loc
                             !planFocusSummary.isNullOrBlank() -> planFocusSummary
                             lastMsg?.toolCalls?.isNotEmpty() == true -> "正在执行: ".loc + com.antigravity.mobile.ui.util.ToolLocalization.localizedName(lastMsg.toolCalls.lastOrNull()?.name ?: "操作".loc)
@@ -961,10 +1013,11 @@ internal fun ChatViewModel.initSession(
                             stepCount = maxOf(1, stepCount),
                             latestAction = latestAction,
                             runningTaskCount = activeRunningTasks.blockingTasks.size,
-                            hasPendingAction = payload.pendingInteraction != null,
+                            hasPendingAction = pi != null,
                             isOptimisticStart = !statusRunning,
-                            isHighRiskAction = payload.pendingInteraction?.approvalPreview?.riskLevel.equals("high", ignoreCase = true),
-                            pendingStepIndex = payload.pendingInteraction?.stepIndex
+                            isHighRiskAction = pi?.isHighRiskApproval == true,
+                            pendingStepIndex = pi?.stepIndex,
+                            pendingActionKind = pi?.type
                         )
                         ensureRunningFallbackPolling()
                     } else if (wasRunning || liveActivityManager?.hasNotification(cascadeId) == true) {
@@ -1424,6 +1477,7 @@ internal fun ChatViewModel.ensureWebSocketObserving() {
                     subagents = payload.subagents.orEmpty(),
                     hasRunningSubagents = payload.hasRunningSubagents || payload.subagents.orEmpty().any { it.isRunning },
                     swarmBrief = payload.swarm ?: (if (payload.isFullSnapshot) null else _uiState.value.swarmBrief),
+                    activeGuestShare = if (com.antigravity.mobile.data.service.DemoGateway.isEnabled) _uiState.value.activeGuestShare else payload.guestShare?.takeIf { !it.isRevoked },
                     parentConversationId = payload.parentConversationId?.takeIf { it.isNotBlank() },
                     subagentRole = payload.subagentRole,
                     subagentModel = payload.subagentModel?.takeIf { it.isNotBlank() }
@@ -1441,20 +1495,38 @@ internal fun ChatViewModel.ensureWebSocketObserving() {
                     canProceed = effectiveCanProceed,
                     proceedArtifactUri = payload.proceedArtifactUri,
                     pendingInteraction = effectiveInteraction,
-                    activeModel = if (hasUserManuallySelectedModel) _uiState.value.activeModel else {
-                        val serverModel = payload.activeModel?.takeIf { it.isNotBlank() }
-                            ?: (if (!isCurrentDraft) payload.desktopActiveModel?.takeIf { it.isNotBlank() } else null)
-                        ModelDefaults.resolveActive(serverModel, _uiState.value.activeModel, favoriteModel1, favoriteModel2)
-                    },
-                    activeModelName = if (hasUserManuallySelectedModel) _uiState.value.activeModelName else {
-                        val serverName = if (!payload.activeModel.isNullOrBlank()) {
-                            payload.activeModelName
-                        } else if (!isCurrentDraft) {
-                            payload.desktopActiveModelName
+                    activeModel = run {
+                        val catalog = currentModelCatalog
+                        if (hasUserManuallySelectedModel) {
+                            ModelDefaults.validatedActive(_uiState.value.activeModel, favoriteModel1, catalog)
                         } else {
-                            payload.activeModelName
+                            val serverModel = payload.activeModel?.takeIf { it.isNotBlank() }
+                                ?: (if (!isCurrentDraft) payload.desktopActiveModel?.takeIf { it.isNotBlank() } else null)
+                            ModelDefaults.resolveActive(serverModel, _uiState.value.activeModel, favoriteModel1, favoriteModel2, catalog = catalog)
                         }
-                        serverName ?: _uiState.value.activeModelName
+                    },
+                    activeModelName = run {
+                        val catalog = currentModelCatalog
+                        if (hasUserManuallySelectedModel) {
+                            val validated = ModelDefaults.validatedActive(_uiState.value.activeModel, favoriteModel1, catalog)
+                            if (validated.equals(_uiState.value.activeModel, ignoreCase = true)) _uiState.value.activeModelName else null
+                        } else {
+                            val serverModel = payload.activeModel?.takeIf { it.isNotBlank() }
+                                ?: (if (!isCurrentDraft) payload.desktopActiveModel?.takeIf { it.isNotBlank() } else null)
+                            val resolved = ModelDefaults.resolveActive(serverModel, _uiState.value.activeModel, favoriteModel1, favoriteModel2, catalog = catalog)
+                            if (serverModel != null && !resolved.equals(serverModel, ignoreCase = true)) {
+                                null
+                            } else {
+                                val serverName = if (!payload.activeModel.isNullOrBlank()) {
+                                    payload.activeModelName
+                                } else if (!isCurrentDraft) {
+                                    payload.desktopActiveModelName
+                                } else {
+                                    payload.activeModelName
+                                }
+                                serverName ?: _uiState.value.activeModelName
+                            }
+                        }
                     },
                     startedAt = payload.startedAt ?: _uiState.value.startedAt,
                     errorMessage = if (payload.hasError) payload.errorMessage else null,
@@ -1484,8 +1556,10 @@ internal fun ChatViewModel.ensureWebSocketObserving() {
                 if (isRunning) {
                     val stepCount = msgs.count { !it.isUser }
                     val planFocusSummary = buildPlanOrFocusAction(payload.activePlan, payload.activeFocus)
+                    val pi = payload.pendingInteraction
                     val latestAction = when {
-                        payload.pendingInteraction != null -> payload.pendingInteraction.prompt ?: "需要审批操作".loc
+                        pi != null -> pi.notificationSummaryText
+                            ?: if (pi.type.equals("ask_question", ignoreCase = true)) "询问用户".loc else "需要审批操作".loc
                         activeRunningTasks.hasBlockingTasks -> activeRunningTasks.blockingTasks.firstOrNull()?.displayCommand?.ifBlank { "正在执行后台任务...".loc } ?: "正在执行后台任务...".loc
                         !planFocusSummary.isNullOrBlank() -> planFocusSummary
                         lastMsg?.toolCalls?.isNotEmpty() == true -> "正在执行: ".loc + com.antigravity.mobile.ui.util.ToolLocalization.localizedName(lastMsg.toolCalls.lastOrNull()?.name ?: "操作".loc)
@@ -1499,10 +1573,11 @@ internal fun ChatViewModel.ensureWebSocketObserving() {
                         stepCount = maxOf(1, stepCount),
                         latestAction = latestAction,
                         runningTaskCount = activeRunningTasks.blockingTasks.size,
-                        hasPendingAction = payload.pendingInteraction != null,
+                        hasPendingAction = pi != null,
                         isOptimisticStart = !statusRunning,
-                        isHighRiskAction = payload.pendingInteraction?.approvalPreview?.riskLevel.equals("high", ignoreCase = true),
-                        pendingStepIndex = payload.pendingInteraction?.stepIndex
+                        isHighRiskAction = pi?.isHighRiskApproval == true,
+                        pendingStepIndex = pi?.stepIndex,
+                        pendingActionKind = pi?.type
                     )
                     ensureRunningFallbackPolling()
                 } else if (wasRunning || liveActivityManager?.hasNotification(_uiState.value.cascadeId) == true) {
@@ -1599,6 +1674,7 @@ internal fun ChatViewModel.refresh(onComplete: (() -> Unit)? = null) {
                             subagents = payload.subagents.orEmpty(),
                             hasRunningSubagents = payload.hasRunningSubagents || payload.subagents.orEmpty().any { it.isRunning },
                             swarmBrief = payload.swarm ?: _uiState.value.swarmBrief,
+                            activeGuestShare = if (com.antigravity.mobile.data.service.DemoGateway.isEnabled) _uiState.value.activeGuestShare else payload.guestShare?.takeIf { !it.isRevoked },
                             parentConversationId = payload.parentConversationId?.takeIf { it.isNotBlank() },
                             subagentRole = payload.subagentRole,
                             subagentModel = payload.subagentModel?.takeIf { it.isNotBlank() }
@@ -1640,8 +1716,10 @@ internal fun ChatViewModel.refresh(onComplete: (() -> Unit)? = null) {
                         if (isRunning) {
                             val stepCount = msgs.count { !it.isUser }
                             val planFocusSummary = buildPlanOrFocusAction(payload.activePlan, payload.activeFocus)
+                            val pi = payload.pendingInteraction
                             val latestAction = when {
-                                payload.pendingInteraction != null -> payload.pendingInteraction.prompt ?: "需要审批操作".loc
+                                pi != null -> pi.notificationSummaryText
+                                    ?: if (pi.type.equals("ask_question", ignoreCase = true)) "询问用户".loc else "需要审批操作".loc
                                 activeRunningTasks.hasBlockingTasks -> activeRunningTasks.blockingTasks.firstOrNull()?.displayCommand?.ifBlank { "正在执行后台任务...".loc } ?: "正在执行后台任务...".loc
                                 !planFocusSummary.isNullOrBlank() -> planFocusSummary
                                 lastMsg?.toolCalls?.isNotEmpty() == true -> "正在执行: ".loc + com.antigravity.mobile.ui.util.ToolLocalization.localizedName(lastMsg.toolCalls.lastOrNull()?.name ?: "操作".loc)
@@ -1655,10 +1733,11 @@ internal fun ChatViewModel.refresh(onComplete: (() -> Unit)? = null) {
                                 stepCount = maxOf(1, stepCount),
                                 latestAction = latestAction,
                                 runningTaskCount = activeRunningTasks.blockingTasks.size,
-                                hasPendingAction = payload.pendingInteraction != null,
+                                hasPendingAction = pi != null,
                                 isOptimisticStart = !statusRunning,
-                                isHighRiskAction = payload.pendingInteraction?.approvalPreview?.riskLevel.equals("high", ignoreCase = true),
-                                pendingStepIndex = payload.pendingInteraction?.stepIndex
+                                isHighRiskAction = pi?.isHighRiskApproval == true,
+                                pendingStepIndex = pi?.stepIndex,
+                                pendingActionKind = pi?.type
                             )
                             ensureRunningFallbackPolling()
                         } else if (wasRunning || liveActivityManager?.hasNotification(cid) == true) {

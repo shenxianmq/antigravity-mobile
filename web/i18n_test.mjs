@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readBundledAsset } from "./test_asset_loader.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
@@ -36,7 +37,7 @@ function loadI18nInBrowserSandbox({ navigatorLanguages = ["en-US"], savedLang = 
   const fetchedUrls = [];
   const fetchMock = async (url) => {
     fetchedUrls.push(String(url));
-    const m = String(url).match(/^\/i18n\/([^/?]+)\.json/);
+    const m = String(url).match(/^\/mgy-i18n\/([^/?]+)\.json/);
     if (!m) return { ok: false, status: 404 };
     const code = decodeURIComponent(m[1]);
     const fp = path.join(i18nDir, `${code}.json`);
@@ -173,7 +174,7 @@ test("lazy loading fetches ONLY the active locale pack and translates dynamic ru
   const { I18n } = env;
   await I18n.ready();
 
-  assert.deepEqual(env.fetchedUrls, [`/i18n/tr.json?v=${I18n.PACK_VERSION}`]);
+  assert.deepEqual(env.fetchedUrls, [`/mgy-i18n/tr.json?v=${I18n.PACK_VERSION}`]);
   assert.equal(I18n.isPackLoaded("tr"), true);
   assert.equal(I18n.isPackLoaded("ja"), false);
   assert.equal(I18n.isPackLoaded("zh-Hant"), false);
@@ -228,7 +229,7 @@ test("lazy loading fetches ONLY the active locale pack and translates dynamic ru
   ]) {
     const lenv = loadI18nInBrowserSandbox({ navigatorLanguages: tc.nav });
     await lenv.I18n.ready();
-    assert.deepEqual(lenv.fetchedUrls, [`/i18n/${tc.lang}.json?v=${lenv.I18n.PACK_VERSION}`]);
+    assert.deepEqual(lenv.fetchedUrls, [`/mgy-i18n/${tc.lang}.json?v=${lenv.I18n.PACK_VERSION}`]);
     assert.equal(lenv.I18n.getLanguage(), tc.lang);
     assert.equal(lenv.I18n[tc.flag](), true);
     assert.equal(lenv.sandbox[tc.flag](), true);
@@ -360,7 +361,7 @@ test("head preload promise is consumed without duplicate fetch, and setLanguage 
   assert.equal(env.I18n.t("安全确认"), "Safety Confirmation");
 
   await env.I18n.setLanguage("tr");
-  assert.deepEqual(env.fetchedUrls, [`/i18n/tr.json?v=${env.I18n.PACK_VERSION}`]);
+  assert.deepEqual(env.fetchedUrls, [`/mgy-i18n/tr.json?v=${env.I18n.PACK_VERSION}`]);
   assert.equal(env.I18n.getLanguage(), "tr");
   assert.equal(env.I18n.getPreference(), "tr");
   assert.equal(env.getDocLang(), "tr");
@@ -414,11 +415,14 @@ test("manifests (tr/vi/ko/pt-BR/ru/es/de/fr/id/th/it/pl/ar/uk/he/ms) are valid J
   assert.match(html, /<option value="uk" data-i18n-skip="1">Українська<\/option>/);
   assert.match(html, /<option value="he" data-i18n-skip="1">עברית<\/option>/);
   assert.match(html, /<option value="ms" data-i18n-skip="1">Bahasa Melayu<\/option>/);
-  // sw.js must NOT eagerly precache duplicate "/" or all 17 locale manifests / /i18n/ packs
-  // (active manifest lazy-caches via SWR on first fetch; /i18n/ packs lazy-cache via ?v=...)
-  assert.equal(sw.includes('  "/",\n'), false, 'sw.js ASSETS must not duplicate "/" alongside "/index.html"');
-  assert.equal(sw.includes('"/manifest-'), false, "sw.js ASSETS must not eagerly precache non-active manifest-*.json files");
-  assert.equal(sw.includes('"/i18n/'), false, "sw.js ASSETS must not eagerly precache all /i18n/ packs");
+  // sw.js must NOT eagerly precache duplicate "/" or all 19 locale manifests / /mgy-i18n/ packs
+  // (active manifest lazy-caches via SWR on first fetch; /mgy-i18n/ packs lazy-cache via ?v=...; upstream /i18n/ stays network-only)
+  const swAssetsBlock = (sw.match(/const ASSETS = \[[\s\S]*?\];/) || [""])[0];
+  assert.equal(swAssetsBlock.includes('  "/",\n'), false, 'sw.js ASSETS must not duplicate "/" alongside "/index.html"');
+  assert.equal(swAssetsBlock.includes('"/manifest-'), false, "sw.js ASSETS must not eagerly precache non-active manifest-*.json files");
+  assert.equal(swAssetsBlock.includes('"/i18n/'), false, "sw.js ASSETS must not eagerly precache /i18n/ packs");
+  assert.equal(swAssetsBlock.includes('"/mgy-i18n/'), false, "sw.js ASSETS must not eagerly precache all /mgy-i18n/ packs");
+  assert.equal(sw.includes('url.pathname.startsWith("/i18n/")'), true, "sw.js must keep upstream Desktop /i18n/ network-only");
 
   const htmlAssets = [...html.matchAll(/(?:href|src)="(\/(?:style\.css|js\/[^"]+)\?v=\d+)"/g)].map((m) => m[1]);
   assert.ok(htmlAssets.length > 20, "expected versioned CSS/JS assets in index.html");
@@ -1035,7 +1039,7 @@ test("fork/alias dynamic rules, context-overflow notice, and .monospaced explici
   assert.ok(htmlSource.includes("使用代理时请开启 TUN 模式"), "zh-CN index.html troubleshooting tip must stay intact");
 
   // 4. Zero-LTR-regression Arabic RTL & Bidi technical isolation CSS contract
-  const cssSource = fs.readFileSync(path.join(__dirname, "style.css"), "utf8");
+  const cssSource = readBundledAsset(path.join(__dirname, "style.css"));
   const rtlSectionIdx = cssSource.indexOf("Arabic RTL Layout Mirroring & Mandatory Bidi Technical Isolation");
   assert.ok(rtlSectionIdx > 0, "web/style.css must include scoped Arabic RTL section");
   const rtlTail = cssSource.slice(rtlSectionIdx);
@@ -1074,6 +1078,136 @@ test("fork/alias dynamic rules, context-overflow notice, and .monospaced explici
   const swarmSrc = fs.readFileSync(path.join(__dirname, "js", "swarm.js"), "utf8");
   assert.ok(!swarmSrc.includes('">动态:'), "swarm.js must not leak raw Chinese 动态: label in member cards");
   assert.ok(swarmSrc.includes("const phaseText = swarmBrief.phase ? tr(swarmBrief.phase)"), "swarm.js must translate swarmBrief.phase before joining title");
-  const navSrc = fs.readFileSync(path.join(__dirname, "js", "nav.js"), "utf8");
+  const navSrc = readBundledAsset(path.join(__dirname, "js", "nav.js"));
   assert.ok(navSrc.includes('<bdi dir="ltr">${escapeHtml(m[1])}</bdi>'), "nav.js launchpad must Bidi-isolate leading /command prefixes");
+
+  // 5. Built-in Workflow Templates canonical localization (Issue #182) & Voice-call bubble duration rules
+  const wfSrc = fs.readFileSync(path.join(__dirname, "js", "workflows.js"), "utf8");
+  assert.ok(wfSrc.includes("function localizeWorkflowTemplateField("), "workflows.js must expose localizeWorkflowTemplateField");
+  assert.ok(wfSrc.includes("function canonicalizeWorkflowTemplateForSave("), "workflows.js must expose canonicalizeWorkflowTemplateForSave");
+  const chatSrc = readBundledAsset(path.join(__dirname, "js", "chat.js"));
+  assert.ok(chatSrc.includes("function formatWebVoiceDuration("), "chat.js must localize voice-call durations via formatWebVoiceDuration");
+  assert.ok(chatSrc.includes('tr("通话摘要")'), "chat.js voice bubble must translate 通话摘要 inside data-i18n-skip");
+
+  const ruEnv = loadI18nInBrowserSandbox({ navigatorLanguages: ["ru-RU"] });
+  await ruEnv.I18n.ready();
+  for (const key of [
+    "并发代码审查",
+    "并行启动安全、性能、类型规范多角度 Sub-Agents 进行深度审计",
+    "并发单测与故障修复",
+    "并行运行各模块单元测试，定位失败用例并尝试由子代理生成补丁",
+    "多维度综合调研",
+    "分派多个子代理从技术实现、竞品方案、生产实践分头研究并归纳",
+    "自定义动态工作流",
+    "自由描述任务，让 Agent 依据依赖自主规划 parallel / pipeline 阶段",
+    "语音通话中",
+    "语音通话",
+    "语音交互",
+    "通话摘要",
+    "正在生成通话摘要…",
+    "我",
+    "用户",
+    "智能体",
+  ]) {
+    const val = ruEnv.I18n.t(key);
+    assert.notEqual(val, key, `ru pack must translate ${key}`);
+    assert.equal(/[\u4e00-\u9fff]/.test(val), false, `ru translation must not leak CJK for ${key}: ${val}`);
+  }
+  assert.equal(/[\u4e00-\u9fff]/.test(ruEnv.I18n.t("2分15秒")), false, "ru duration rule must translate 2分15秒");
+  assert.equal(/[\u4e00-\u9fff]/.test(ruEnv.I18n.t("45秒")), false, "ru duration rule must translate 45秒");
+  assert.equal(/[\u4e00-\u9fff]/.test(ruEnv.I18n.t("1小时2分")), false, "ru duration rule must translate 1小时2分");
+
+  // 6. Localized attachment block header (Issue #182 voice follow-up) & remaining Web JS i18n fixes
+  const attHeaderKey = "📎 附件（已上传到本机，可直接读取）：";
+  const ruAttHeader = ruEnv.I18n.t(attHeaderKey);
+  assert.notEqual(ruAttHeader, attHeaderKey, "ru pack must translate attachment header");
+  assert.equal(/[\u4e00-\u9fff]/.test(ruAttHeader), false, `ru attachment header must not leak CJK: ${ruAttHeader}`);
+
+  for (const loc of ["en", "ja", "ko", "vi", "ru", "ar", "he", "de", "fr", "es", "pt-BR"]) {
+    const env = loadI18nInBrowserSandbox({ navigatorLanguages: [loc] });
+    await env.I18n.ready();
+    const translated = env.I18n.t(attHeaderKey);
+    assert.notEqual(translated, attHeaderKey, `${loc} pack must translate attachment header`);
+    if (loc !== "ja") {
+      assert.equal(/[\u4e00-\u9fff]/.test(translated), false, `${loc} attachment header must not leak CJK: ${translated}`);
+    }
+    const hm = env.I18n.t("2小时15分");
+    assert.notEqual(hm, "2小时15分", `${loc} pack must translate 小时/分 duration rule`);
+    if (loc !== "ja") {
+      assert.equal(/[\u4e00-\u9fff]/.test(hm), false, `${loc} 小时/分 duration must not leak CJK: ${hm}`);
+    }
+  }
+
+  const wechatArchiveSrc = fs.readFileSync(path.join(__dirname, "js", "wechat_archive.js"), "utf8");
+  assert.ok(wechatArchiveSrc.includes("function findLastAttachmentHeaderRange("), "wechat_archive.js must parse multi-locale attachment headers");
+  assert.ok(wechatArchiveSrc.includes("function findFirstAttachmentHeaderRange("), "wechat_archive.js must export findFirstAttachmentHeaderRange for queue merging");
+  assert.ok(wechatArchiveSrc.includes('rawSize === "已上传" && typeof t === "function" ? t("已上传") : rawSize'), "wechat_archive.js must localize 已上传 size fallback");
+  assert.ok(wechatArchiveSrc.includes('toast.textContent = typeof t === "function" ? t(msg) : msg;'), "wechat_archive.js showMiniToast must translate toast messages");
+  assert.ok(chatSrc.includes("getLocalizedAttachmentHeader()"), "chat.js merged queue dispatch must emit localized attachment header");
+  assert.ok(chatSrc.includes("findFirstAttachmentHeaderRange(rawText)"), "chat.js merged queue dispatch must split multi-locale attachment headers");
+  const subagentsSrc = fs.readFileSync(path.join(__dirname, "js", "subagents.js"), "utf8");
+  assert.ok(subagentsSrc.includes('tr("关停子代理失败：")'), "subagents.js must localize kill error prefix");
+  const phase3Src = readBundledAsset(path.join(__dirname, "js", "phase3.js"));
+  assert.ok(phase3Src.includes('trNarr("🔊 正在播报…")'), "phase3.js narration bar must localize speaking label");
+  assert.ok(phase3Src.includes('t("🔊 正在合成语音…")'), "phase3.js narration bar must localize synthesizing label");
+});
+
+test("Web PWA i18n QA regression: missing error toasts, workflows aria-labels, and non-CJK punctuation hygiene across all 19 packs", async () => {
+  const missingKeys = [
+    "断开 SSH 连接失败",
+    "跳过操作失败",
+    "添加白名单失败",
+    "发送终端输入失败",
+  ];
+  for (const lang of PACK_LANGS) {
+    const pack = readPackJson(lang);
+    for (const key of missingKeys) {
+      const val = pack.dict[key];
+      assert.equal(typeof val, "string", `${lang}.json must define ${key}`);
+      assert.notEqual(val.trim(), "", `${lang}.json[${key}] must not be empty`);
+      if (lang !== "zh-Hant" && lang !== "ja") {
+        assert.equal(/[\u4e00-\u9fff]/.test(val), false, `${lang}.json[${key}] must not leak CJK: ${val}`);
+      }
+    }
+  }
+
+  // Verify Korean pack no longer leaks CJK corner brackets in Gemini API key hint
+  const koPack = readPackJson("ko");
+  assert.equal(/[「」]/.test(koPack.dict["前往「设置 → Gemini API 密钥」检查或重新填写个人密钥"] || ""), false);
+
+  // Verify workflows.js translates dynamic aria-label attributes on header buttons
+  const wfSrc = fs.readFileSync(path.join(__dirname, "js", "workflows.js"), "utf8");
+  assert.ok(wfSrc.includes('leftBtn.setAttribute("aria-label", tr("返回"))'), "workflows.js must translate back aria-label");
+  assert.ok(wfSrc.includes('rightBtn.setAttribute("aria-label", tr("保存"))'), "workflows.js must translate save aria-label");
+  assert.ok(wfSrc.includes('rightBtn.setAttribute("aria-label", tr("新增 Workflow 模板"))'), "workflows.js must translate add workflow aria-label");
+
+  // Verify core.js avoids fullwidth CJK parentheses in non-CJK compat banner and translates media fallbacks
+  const coreSrc = fs.readFileSync(path.join(__dirname, "js", "core.js"), "utf8");
+  assert.ok(coreSrc.includes('isCjk ? `（${gatewayCompat.version}）` : ` (${gatewayCompat.version})`'), "core.js compat banner must use ASCII parens for non-CJK locales");
+  assert.ok(coreSrc.includes('t("图片")'), "core.js image preview alt fallback must be localized");
+
+  // Verify nav/03 avoids CJK corner brackets around /btw parent title for non-CJK locales
+  const navSrc = readBundledAsset(path.join(__dirname, "js", "nav.js"));
+  assert.ok(navSrc.includes("isCjkQuoteLocale"), "nav.js must localize /btw parent quotes for non-CJK locales");
+
+  // Commit 3 RTL, i18n, and version formatting guards
+  const esPack = readPackJson("es");
+  assert.equal(esPack.dict["桌面端:"], "Escritorio:", "es.json 桌面端: must match Escritorio:");
+  assert.ok(navSrc.includes('data-i18n="独立会话"'), "nav.js standalone folder header must remain translatable");
+  assert.ok(!navSrc.includes('conv-pin-icon" title=' ) || navSrc.includes('conv-pin-icon') && !navSrc.includes('margin-right: 4px; flex-shrink: 0;"><path d="M16 12V4'), "conv-pin-icon must use logical margin-inline-end");
+  const rtlCss = readBundledAsset(path.join(__dirname, "style.css"));
+  for (const sel of [
+    'html[dir="rtl"] .katex',
+    'html[dir="rtl"] .math-display-block',
+    'html[dir="rtl"] .project-card-chevron',
+    'html[dir="rtl"] .step-plan-chip-chevron',
+    'html[dir="rtl"] .conv-pr-pill',
+    'html[dir="rtl"] .conv-rc-host-pill',
+    'html[dir="rtl"] .quota-vault-coin-stamp',
+    'html[dir="rtl"] .wf-swipe-actions',
+  ]) {
+    assert.ok(rtlCss.includes(sel), `style.css must include RTL rule ${sel}`);
+  }
+  const phase4Src = fs.readFileSync(path.join(__dirname, "js", "phase4.js"), "utf8");
+  assert.ok(phase4Src.includes('String(v).replace(/^v/i, "")'), "phase4.js host updates must strip leading v before formatting version");
 });

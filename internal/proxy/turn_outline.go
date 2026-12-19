@@ -199,6 +199,11 @@ func extractTurnPromptSummary(userMsg *CascadeMessageItem) (string, bool) {
 	if summary := firstTwoLinesTruncated(body, 48); summary != "" {
 		return summary, false
 	}
+	if len(userMsg.Quotes) > 0 {
+		if qSummary := firstTwoLinesTruncated(userMsg.Quotes[0].Content, 48); qSummary != "" {
+			return qSummary, false
+		}
+	}
 	if len(fileNames) > 0 {
 		firstFile := fileNames[0]
 		if len(fileNames) == 1 {
@@ -214,12 +219,12 @@ func extractTurnPromptSummary(userMsg *CascadeMessageItem) (string, bool) {
 }
 
 func splitAttachmentBlock(text string) (string, []string) {
-	idx := strings.LastIndex(text, attachmentHeader)
+	idx, end := findLastAttachmentHeader(text)
 	if idx < 0 {
 		return strings.TrimSpace(text), nil
 	}
 	body := strings.TrimSpace(text[:idx])
-	block := strings.TrimSpace(text[idx+len(attachmentHeader):])
+	block := strings.TrimSpace(text[end:])
 	var files []string
 	for _, rawLine := range strings.Split(block, "\n") {
 		line := strings.TrimSpace(rawLine)

@@ -42,6 +42,10 @@ func (r *modelRegistry) defaultSendableModelID(fallback string) string {
 //     (not in liveModels, not in static maps, not MODEL_*, not an Orchestrator ID), Enum stays "".
 //   - Keeps liveModels.byID/byEnum intact so historical conversations still render old model names.
 func (r *modelRegistry) resolveSendableModel(requested string) resolvedSendModel {
+	return r.resolveSendableModelForUpstream(requested, false)
+}
+
+func (r *modelRegistry) resolveSendableModelForUpstream(requested string, isCLI bool) resolvedSendModel {
 	req := strings.TrimSpace(requested)
 	if req == "" {
 		return resolvedSendModel{}
@@ -55,7 +59,22 @@ func (r *modelRegistry) resolveSendableModel(requested string) resolvedSendModel
 
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	if len(r.options) == 0 {
+	if len(r.options) == 0 && len(r.rawOptions) == 0 {
+		if isCLI {
+			// On Antigravity CLI cold start, map synthetic Orchestrator+effort IDs back to
+			// their server-managed bare anchor so we never inject planExecuteConfig on CLI.
+			if fam, _, isSynth := parseSyntheticOrchestratorSlug(strings.ToLower(req)); isSynth {
+				if anchorID, anchorEnum, ok := bareOrchestratorAnchorOption(fam); ok {
+					return resolvedSendModel{
+						Enum:          normalizeLegacyEnum(anchorEnum),
+						CanonicalName: anchorID,
+						Downgraded:    true,
+						Reason:        "cli_server_managed_orchestrator",
+						Requested:     req,
+					}
+				}
+			}
+		}
 		return resolvedSendModel{
 			Enum:          baseEnum,
 			CanonicalName: baseCanon,
@@ -65,7 +84,7 @@ func (r *modelRegistry) resolveSendableModel(requested string) resolvedSendModel
 
 	// 1. Orchestrator requests (synthetic IDs, bare anchors, or live orchestrator rows).
 	if r.isOrchestratorRequestLocked(req) {
-		return r.resolveSendableOrchestratorLocked(req, baseEnum)
+		return r.resolveSendableOrchestratorLocked(req, baseEnum, isCLI)
 	}
 
 	// 2. Preserve unknown custom model ID passthrough when nothing recognized it.
@@ -141,57 +160,102 @@ func parseSyntheticOrchestratorSlug(lowerID string) (family, effort string, ok b
 	return basePart, eff, true
 }
 
-func (r *modelRegistry) resolveSendableOrchestratorLocked(req, baseEnum string) resolvedSendModel {
+func (r *modelRegistry) activeOptionsLocked(isCLI bool) []ModelOption {
+	if isCLI && len(r.rawOptions) > 0 {
+		return r.rawOptions
+	}
+	return r.options
+}
+
+func (r *modelRegistry) bestLiveNativeOrchOptionLocked(family string, isCLI bool) (ModelOption, bool) {
+	opts := r.activeOptionsLocked(isCLI)
+	var native []ModelOption
+	for _, opt := range opts {
+		if opt.Provider != "orchestrator" || opt.Enum == "" || r.unavailableIDs[strings.ToLower(opt.ID)] {
+			continue
+		}
+		if !r.isSendableEnumLocked(opt.Enum) {
+			continue
+		}
+		native = append(native, opt)
+	}
+	if len(native) == 0 {
+		return ModelOption{}, false
+	}
+	if fam := strings.ToLower(strings.TrimSpace(family)); fam != "" {
+		for _, opt := range native {
+			if bareOrchestratorAnchorFamily(opt.ID) == fam || bareOrchestratorAnchorFamily(opt.Enum) == fam {
+				return opt, true
+			}
+		}
+		return ModelOption{}, false
+	}
+	for _, want := range preferredDefaults["orchestrator"] {
+		for _, opt := range native {
+			if strings.EqualFold(opt.ID, want) {
+				return opt, true
+			}
+		}
+	}
+	return native[0], true
+}
+
+func (r *modelRegistry) resolveSendableOrchestratorLocked(req, baseEnum string, isCLI bool) resolvedSendModel {
 	lower := strings.ToLower(req)
+	useSynthetic := !isCLI && len(r.orchSpecs) > 0
 
-	// Exact hit in live orchSpecs with both planner and executor verified sendable.
-	if spec, ok := r.orchSpecs[lower]; ok {
-		if r.isSendableEnumLocked(spec.PlannerEnum) && r.isSendableEnumLocked(spec.ExecutionEnum) {
-			return resolvedSendModel{
-				Enum:          normalizeLegacyEnum(spec.PlannerEnum),
-				CanonicalName: spec.ID,
-				Requested:     req,
+	if useSynthetic {
+		// Exact hit in live orchSpecs with both planner and executor verified sendable.
+		if spec, ok := r.orchSpecs[lower]; ok {
+			if r.isSendableEnumLocked(spec.PlannerEnum) && r.isSendableExecutorEnumLocked(spec.ExecutionEnum) {
+				return resolvedSendModel{
+					Enum:          normalizeLegacyEnum(spec.PlannerEnum),
+					CanonicalName: spec.ID,
+					Requested:     req,
+				}
 			}
 		}
-	}
 
-	// Bare anchor expanded onto live orchSpecs (normal behavior, not a downgrade).
-	if fam := bareOrchestratorAnchorFamily(req); fam != "" && len(r.orchSpecs) > 0 {
-		if spec, ok := r.bestLiveOrchSpecLocked(fam, ""); ok {
-			return resolvedSendModel{
-				Enum:          normalizeLegacyEnum(spec.PlannerEnum),
-				CanonicalName: spec.ID,
-				Requested:     req,
+		// Bare anchor expanded onto live orchSpecs (normal Desktop behavior, not a downgrade).
+		if fam := bareOrchestratorAnchorFamily(req); fam != "" {
+			if spec, ok := r.bestLiveOrchSpecLocked(fam, ""); ok {
+				return resolvedSendModel{
+					Enum:          normalizeLegacyEnum(spec.PlannerEnum),
+					CanonicalName: spec.ID,
+					Requested:     req,
+				}
 			}
 		}
-	}
-
-	// Native (non-expanded) orchestrator option present directly in live r.options.
-	if len(r.orchSpecs) == 0 {
-		for _, opt := range r.options {
-			if opt.Provider != "orchestrator" || opt.Enum == "" {
+	} else {
+		// Server-managed native Orchestrator mode (Antigravity CLI or Desktop without Mendel
+		// custom Orchestrator selection): allow live bare/native Orchestrator rows verbatim so
+		// upstream language_server routes via its built-in server profile (e.g. M537 -> M669).
+		reqFam := bareOrchestratorAnchorFamily(req)
+		for _, opt := range r.activeOptionsLocked(isCLI) {
+			if opt.Provider != "orchestrator" || opt.Enum == "" || r.unavailableIDs[strings.ToLower(opt.ID)] {
 				continue
 			}
-			if strings.EqualFold(opt.ID, req) || (baseEnum != "" && opt.Enum == baseEnum) {
-				// Avoid returning a bare anchor that applyModelToCascadeConfig would statically
-				// expand to an unavailable planner/executor pair on this LS.
-				if !isBareOrchestratorAnchor(opt.ID) && !isBareOrchestratorAnchor(opt.Enum) {
-					return resolvedSendModel{
-						Enum:          normalizeLegacyEnum(opt.Enum),
-						CanonicalName: opt.ID,
-						Requested:     req,
-					}
+			if !r.isSendableEnumLocked(opt.Enum) {
+				continue
+			}
+			if strings.EqualFold(opt.ID, req) ||
+				(baseEnum != "" && opt.Enum == baseEnum) ||
+				(reqFam != "" && (bareOrchestratorAnchorFamily(opt.ID) == reqFam || bareOrchestratorAnchorFamily(opt.Enum) == reqFam)) {
+				return resolvedSendModel{
+					Enum:          normalizeLegacyEnum(opt.Enum),
+					CanonicalName: opt.ID,
+					Requested:     req,
 				}
 			}
 		}
 	}
 
-	// Downgrade path: try nearest live Orchestrator spec first.
+	// Downgrade path: try nearest live Orchestrator first.
 	family, effort, isSynth := parseSyntheticOrchestratorSlug(lower)
 	if !isSynth {
 		family = bareOrchestratorAnchorFamily(req)
 	}
-	if len(r.orchSpecs) > 0 {
+	if useSynthetic {
 		if spec, ok := r.bestLiveOrchSpecLocked(family, effort); ok {
 			return resolvedSendModel{
 				Enum:          normalizeLegacyEnum(spec.PlannerEnum),
@@ -207,6 +271,31 @@ func (r *modelRegistry) resolveSendableOrchestratorLocked(req, baseEnum string) 
 				CanonicalName: spec.ID,
 				Downgraded:    true,
 				Reason:        "orchestrator_unavailable",
+				Requested:     req,
+			}
+		}
+	} else {
+		// Smoothly map cached synthetic Orchestrator+effort IDs (e.g. gemini-pro-orchestrator-neon-high)
+		// to the live native server-managed Orchestrator row (e.g. gemini-pro-orchestrator-neon / M537).
+		reason := "orchestrator_unavailable"
+		if isCLI && isSynth {
+			reason = "cli_server_managed_orchestrator"
+		}
+		if opt, ok := r.bestLiveNativeOrchOptionLocked(family, isCLI); ok {
+			return resolvedSendModel{
+				Enum:          normalizeLegacyEnum(opt.Enum),
+				CanonicalName: opt.ID,
+				Downgraded:    true,
+				Reason:        reason,
+				Requested:     req,
+			}
+		}
+		if opt, ok := r.bestLiveNativeOrchOptionLocked("", isCLI); ok {
+			return resolvedSendModel{
+				Enum:          normalizeLegacyEnum(opt.Enum),
+				CanonicalName: opt.ID,
+				Downgraded:    true,
+				Reason:        reason,
 				Requested:     req,
 			}
 		}
@@ -279,7 +368,7 @@ func (r *modelRegistry) bestLiveOrchSpecLocked(family, requestedEffort string) (
 	if fam := strings.ToLower(strings.TrimSpace(family)); fam != "" {
 		for _, eff := range effortFallbackOrder(requestedEffort) {
 			if spec, ok := r.orchSpecs["gemini-pro-orchestrator-"+fam+"-"+eff]; ok {
-				if r.isSendableEnumLocked(spec.PlannerEnum) && r.isSendableEnumLocked(spec.ExecutionEnum) {
+				if r.isSendableEnumLocked(spec.PlannerEnum) && r.isSendableExecutorEnumLocked(spec.ExecutionEnum) {
 					return spec, true
 				}
 			}
@@ -288,7 +377,7 @@ func (r *modelRegistry) bestLiveOrchSpecLocked(family, requestedEffort string) (
 	}
 	for _, want := range preferredDefaults["orchestrator"] {
 		if spec, ok := r.orchSpecs[strings.ToLower(want)]; ok {
-			if r.isSendableEnumLocked(spec.PlannerEnum) && r.isSendableEnumLocked(spec.ExecutionEnum) {
+			if r.isSendableEnumLocked(spec.PlannerEnum) && r.isSendableExecutorEnumLocked(spec.ExecutionEnum) {
 				return spec, true
 			}
 		}
@@ -298,7 +387,7 @@ func (r *modelRegistry) bestLiveOrchSpecLocked(family, requestedEffort string) (
 			continue
 		}
 		if spec, ok := r.orchSpecs[strings.ToLower(opt.ID)]; ok {
-			if r.isSendableEnumLocked(spec.PlannerEnum) && r.isSendableEnumLocked(spec.ExecutionEnum) {
+			if r.isSendableEnumLocked(spec.PlannerEnum) && r.isSendableExecutorEnumLocked(spec.ExecutionEnum) {
 				return spec, true
 			}
 		}
@@ -311,6 +400,29 @@ func (r *modelRegistry) isSendableEnumLocked(enum string) bool {
 	return ok
 }
 
+func (r *modelRegistry) isSendableExecutorEnumLocked(enum string) bool {
+	ok, _ := r.checkSendableExecutorEnumLocked(enum)
+	return ok
+}
+
+func (r *modelRegistry) checkSendableExecutorEnumLocked(enum string) (bool, string) {
+	if ok, _ := r.checkSendableEnumLocked(enum, ""); ok {
+		return true, ""
+	}
+	norm := normalizeLegacyEnum(strings.TrimSpace(enum))
+	if norm == "" {
+		return false, "empty_enum"
+	}
+	for _, opt := range r.orchExecutorOptions {
+		if normalizeLegacyEnum(strings.TrimSpace(opt.Enum)) == norm &&
+			!r.unavailableIDs[strings.ToLower(strings.TrimSpace(opt.ID))] &&
+			!isUnavailableModelTag(opt.Tag) {
+			return true, ""
+		}
+	}
+	return r.checkSendableEnumLocked(enum, "")
+}
+
 func (r *modelRegistry) checkSendableEnumLocked(enum, reqID string) (bool, string) {
 	norm := normalizeLegacyEnum(strings.TrimSpace(enum))
 	if norm == "" {
@@ -321,18 +433,78 @@ func (r *modelRegistry) checkSendableEnumLocked(enum, reqID string) (bool, strin
 			return false, "marked_unavailable"
 		}
 	}
+	// Only models present in the live selectable catalog (r.options / r.rawOptions) are
+	// sendable on the active account. Non-curated, non-recommended, or plan-gated models
+	// remain in r.byEnum strictly for historical display-name lookups and must downgrade.
+	for _, list := range [][]ModelOption{r.options, r.rawOptions} {
+		for _, opt := range list {
+			if normalizeLegacyEnum(strings.TrimSpace(opt.Enum)) != norm {
+				continue
+			}
+			if r.unavailableIDs[strings.ToLower(strings.TrimSpace(opt.ID))] || isUnavailableModelTag(opt.Tag) {
+				return false, "marked_unavailable"
+			}
+			return true, ""
+		}
+	}
 	if opt, ok := r.byEnum[norm]; ok && strings.TrimSpace(opt.Enum) != "" {
 		if r.unavailableIDs[strings.ToLower(strings.TrimSpace(opt.ID))] || isUnavailableModelTag(opt.Tag) {
 			return false, "marked_unavailable"
 		}
-		return true, ""
-	}
-	for _, opt := range r.options {
-		if opt.Enum == norm && !r.unavailableIDs[strings.ToLower(strings.TrimSpace(opt.ID))] {
-			return true, ""
-		}
 	}
 	return false, "not_in_live_models"
+}
+
+// selectableOptionSignature returns a deterministic fingerprint of the active selectable model IDs
+// so reactive rechecks can detect tier/model-gate changes even if GetUserStatus.userTier lags.
+func (r *modelRegistry) selectableOptionSignature(isCLI bool) string {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	opts := r.activeOptionsLocked(isCLI)
+	if len(opts) == 0 {
+		return ""
+	}
+	ids := make([]string, 0, len(opts))
+	for _, opt := range opts {
+		if id := strings.ToLower(strings.TrimSpace(opt.ID)); id != "" {
+			ids = append(ids, id)
+		}
+	}
+	return strings.Join(ids, ",")
+}
+
+// isModelUnavailableErrorText detects upstream errors indicating the requested model is not
+// available or not entitled for the active account tier (e.g. after Pro -> Free downgrade).
+// Generic rate-limit / quota exhaustion messages are intentionally excluded.
+func isModelUnavailableErrorText(msg string) bool {
+	lower := strings.ToLower(strings.TrimSpace(msg))
+	if lower == "" {
+		return false
+	}
+	for _, needle := range []string{
+		"model unavailable",
+		"model is unavailable",
+		"model is not available",
+		"model not available",
+		"model not found",
+		"unsupported model",
+		"invalid model",
+		"not eligible for this model",
+		"not available on your",
+		"not available for your",
+		"requires a pro",
+		"requires pro",
+		"requires ultra",
+		"requires a paid",
+		"upgrade to pro",
+		"upgrade your plan",
+		"plan does not include",
+	} {
+		if strings.Contains(lower, needle) {
+			return true
+		}
+	}
+	return false
 }
 
 func (r *modelRegistry) fallbackRegularModelLocked(hintID, hintEnum, hintProvider string) (id, enum string) {
@@ -470,6 +642,10 @@ func (r *modelRegistry) globalLiveRegularDefaultLocked() (id, enum string) {
 // planner/executor model enum against liveModels. No-op when liveModels is not live or all
 // enums in cfgObj are already valid.
 func sanitizeCascadeConfigModelForSend(cfgObj interface{}, cascadeID, source string) (patchedCfg interface{}, recordedModel string, changed bool) {
+	return sanitizeCascadeConfigModelForSendMode(cfgObj, cascadeID, source, false)
+}
+
+func sanitizeCascadeConfigModelForSendMode(cfgObj interface{}, cascadeID, source string, isCLI bool) (patchedCfg interface{}, recordedModel string, changed bool) {
 	cfgMap, ok := cfgObj.(map[string]interface{})
 	if !ok || cfgMap == nil {
 		return cfgObj, "", false
@@ -507,10 +683,11 @@ func sanitizeCascadeConfigModelForSend(cfgObj interface{}, cascadeID, source str
 	}
 
 	liveModels.mu.RLock()
-	if len(liveModels.options) == 0 {
+	if len(liveModels.options) == 0 && len(liveModels.rawOptions) == 0 {
 		liveModels.mu.RUnlock()
 		return cfgObj, "", false
 	}
+	allowSynth := !isCLI && len(liveModels.orchSpecs) > 0
 	planOK := primaryEnum == ""
 	reason := ""
 	if primaryEnum != "" {
@@ -518,10 +695,21 @@ func sanitizeCascadeConfigModelForSend(cfgObj interface{}, cascadeID, source str
 	}
 	execOK := execModel == ""
 	if execModel != "" {
-		var execReason string
-		execOK, execReason = liveModels.checkSendableEnumLocked(execModel, "")
-		if !execOK && reason == "" {
-			reason = "config_executor_" + execReason
+		if !allowSynth {
+			// CLI / non-expanded upstream uses server-managed Orchestrator routing (e.g. M537 -> M669)
+			// rather than client-injected planExecuteConfig.executionModel (e.g. M525).
+			execOK = false
+			if isCLI {
+				reason = "cli_server_managed_orchestrator"
+			} else {
+				reason = "orchestrator_server_managed"
+			}
+		} else {
+			var execReason string
+			execOK, execReason = liveModels.checkSendableExecutorEnumLocked(execModel)
+			if !execOK && reason == "" {
+				reason = "config_executor_" + execReason
+			}
 		}
 	}
 	liveModels.mu.RUnlock()
@@ -544,18 +732,18 @@ func sanitizeCascadeConfigModelForSend(cfgObj interface{}, cascadeID, source str
 		hint = primaryEnum
 	}
 
-	res := liveModels.resolveSendableModel(hint)
+	res := liveModels.resolveSendableModelForUpstream(hint, isCLI)
 	if res.Enum == "" {
 		fallbackID := liveModels.defaultSendableModelID("")
 		if fallbackID != "" {
-			res = liveModels.resolveSendableModel(fallbackID)
+			res = liveModels.resolveSendableModelForUpstream(fallbackID, isCLI)
 		}
 	}
 	if res.Enum == "" {
 		return cfgObj, "", false
 	}
 
-	patchedCfg = applyModelToCascadeConfig(cfgObj, res.Enum, res.CanonicalName)
+	patchedCfg = applyModelToCascadeConfigForMode(cfgObj, res.Enum, res.CanonicalName, allowSynth)
 	recordedModel = effectiveCascadeModelName(patchedCfg, res.CanonicalName)
 	slog.Warn("[Models] sanitized unavailable model in cascadeConfig before send",
 		"source", source,

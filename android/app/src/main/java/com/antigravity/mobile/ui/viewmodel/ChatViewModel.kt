@@ -88,7 +88,8 @@ data class PendingOptimisticQueueItem(
 data class QueuedMessageTombstone(
     val id: String?,
     val text: String,
-    val deletedAt: Long = System.currentTimeMillis()
+    val deletedAt: Long = System.currentTimeMillis(),
+    val clientMessageId: String? = null
 )
 
 @androidx.compose.runtime.Immutable
@@ -112,6 +113,11 @@ data class ChatUiState(
     val hasRunningSubagents: Boolean = false,
     /** 本会话关联的 Swarm 蜂群状态（来自 stream）。 */
     val swarmBrief: SwarmBrief? = null,
+    /** 当前会话的受限访客外链分享状态（Refined Variant A + B1-B5）。 */
+    val activeGuestShare: GuestShareState? = null,
+    val isGuestShareBusy: Boolean = false,
+    val guestShareCreatePrompt: GuestShareCreatePrompt? = null,
+    val guestShareRiskPrompt: GuestShareElevatedRiskPrompt? = null,
     /** 非空说明当前会话本身就是子代理，界面只读。 */
     val parentConversationId: String? = null,
     val subagentRole: String? = null,
@@ -684,7 +690,7 @@ class ChatViewModel(
                     val currentCid = _uiState.value.cascadeId
                     when (update) {
                         is RemoteDraftUpdate.Adopted -> {
-                            if (currentCid == update.localCascadeId) {
+                            if (currentCid == update.localCascadeId && draftSyncManager?.isInRestoreGrace(update.localCascadeId) != true) {
                                 _inputText.value = update.text
                                 val existingByAttId = _uiState.value.selectedImages
                                     .mapNotNull { img -> img.attachmentId?.lowercase()?.let { id -> id to img } }
@@ -722,7 +728,7 @@ class ChatViewModel(
                             }
                         }
                         is RemoteDraftUpdate.Cleared -> {
-                            if (currentCid == update.localCascadeId) {
+                            if (currentCid == update.localCascadeId && draftSyncManager?.isInRestoreGrace(update.localCascadeId) != true) {
                                 _inputText.value = ""
                                 _uiState.value = _uiState.value.copy(
                                     selectedImages = emptyList(),
@@ -821,16 +827,46 @@ class ChatViewModel(
         _uiState.value = _uiState.value.copy(activeModel = modelId, activeModelName = null)
     }
 
+    internal val currentModelCatalog: com.antigravity.mobile.data.model.ModelsResponse?
+        get() = prefs?.modelCatalogFlow?.value ?: prefs?.cachedModelCatalog
+
     fun syncModel(model: String) {
         if (hasUserManuallySelectedModel) return
-        _uiState.value = _uiState.value.copy(
-            activeModel = ModelDefaults.resolveActive(
-                raw = model,
-                current = _uiState.value.activeModel,
-                geminiDefault = favoriteModel1,
-                claudeDefault = favoriteModel2
-            )
+        val resolved = ModelDefaults.resolveActive(
+            raw = model,
+            current = _uiState.value.activeModel,
+            geminiDefault = favoriteModel1,
+            claudeDefault = favoriteModel2,
+            catalog = currentModelCatalog
         )
+        val downgraded = !resolved.equals(model.trim(), ignoreCase = true)
+        _uiState.value = _uiState.value.copy(
+            activeModel = resolved,
+            activeModelName = if (downgraded) null else _uiState.value.activeModelName
+        )
+    }
+
+    /**
+     * 实时模型目录刷新后（如切号或同账号 Pro 降级 Free）重新校验当前已打开会话的选中模型，
+     * 若已不在可用目录内则自动平滑回落，避免老会话沿用过期高级模型持续报错。
+     */
+    fun revalidateActiveModelAgainstCatalog(
+        catalog: com.antigravity.mobile.data.model.ModelsResponse? = currentModelCatalog
+    ) {
+        if (catalog == null || !catalog.live) return
+        val cur = _uiState.value.activeModel
+        val validated = ModelDefaults.validatedActive(
+            model = cur,
+            favorite1 = favoriteModel1,
+            catalog = catalog
+        )
+        if (!validated.equals(cur, ignoreCase = true)) {
+            hasUserManuallySelectedModel = false
+            _uiState.value = _uiState.value.copy(
+                activeModel = validated,
+                activeModelName = null
+            )
+        }
     }
 
     internal val favoriteModel1: String

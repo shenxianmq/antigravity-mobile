@@ -374,13 +374,17 @@ func (f *FCMClient) sendOneRelay(
 	f.mu.RUnlock()
 
 	gwLabel := ""
-	if target.ShowGatewayLabel && !redact {
-		lbl := strings.TrimSpace(target.GatewayLabel)
-		if lbl == "" {
-			lbl = strings.TrimSpace(payload.GatewayName)
-		}
-		if lbl != "" {
-			gwLabel = truncateString(SanitizePushText(lbl), 32)
+	if !redact {
+		if rcHost := strings.TrimSpace(payload.RemoteHost); rcHost != "" {
+			gwLabel = truncateString(SanitizePushText(rcHost), 32)
+		} else if target.ShowGatewayLabel {
+			lbl := strings.TrimSpace(target.GatewayLabel)
+			if lbl == "" {
+				lbl = strings.TrimSpace(payload.GatewayName)
+			}
+			if lbl != "" {
+				gwLabel = truncateString(SanitizePushText(lbl), 32)
+			}
 		}
 	}
 
@@ -476,6 +480,11 @@ func (f *FCMClient) sendOneRelay(
 		}
 		if gwLabel != "" {
 			data["gatewayLabel"] = gwLabel
+		}
+		if !redact && payload.Meta != nil && isApprovalPushCategory(payload.Category) {
+			if it := strings.TrimSpace(payload.Meta.EventType); it != "" {
+				data["interactionType"] = it
+			}
 		}
 
 		collapseKey := ""
@@ -695,13 +704,17 @@ func (f *FCMClient) sendOne(
 	redact := f.redact
 	f.mu.RUnlock()
 	gwLabel := ""
-	if target.ShowGatewayLabel && !redact {
-		lbl := strings.TrimSpace(target.GatewayLabel)
-		if lbl == "" {
-			lbl = strings.TrimSpace(payload.GatewayName)
-		}
-		if lbl != "" {
-			gwLabel = truncateString(SanitizePushText(lbl), 32)
+	if !redact {
+		if rcHost := strings.TrimSpace(payload.RemoteHost); rcHost != "" {
+			gwLabel = truncateString(SanitizePushText(rcHost), 32)
+		} else if target.ShowGatewayLabel {
+			lbl := strings.TrimSpace(target.GatewayLabel)
+			if lbl == "" {
+				lbl = strings.TrimSpace(payload.GatewayName)
+			}
+			if lbl != "" {
+				gwLabel = truncateString(SanitizePushText(lbl), 32)
+			}
 		}
 	}
 
@@ -788,6 +801,11 @@ func (f *FCMClient) sendOne(
 		}
 		if gwLabel != "" {
 			data["gatewayLabel"] = gwLabel
+		}
+		if !redact && payload.Meta != nil && isApprovalPushCategory(payload.Category) {
+			if it := strings.TrimSpace(payload.Meta.EventType); it != "" {
+				data["interactionType"] = it
+			}
 		}
 
 		fcmMsg = FCMPayload{
@@ -936,7 +954,7 @@ type resolvedFCMSound struct {
 // configurable notification sound groups ("complete", "action", "error"), mirroring apns.go.
 func classifyFCMSoundGroup(payload PushPayload) string {
 	switch strings.ToLower(strings.TrimSpace(payload.Category)) {
-	case "antigravity_action", "antigravity_action_high", "antigravity_proceed":
+	case "antigravity_action", "antigravity_action_high", "antigravity_action_review", "antigravity_proceed":
 		return fcmGroupAction
 	case "antigravity_error", "antigravity_stall", "cockpit_alert", "task_stall_alert", "cache_miss_alert":
 		return fcmGroupError

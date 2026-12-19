@@ -19,13 +19,54 @@ type PluginItem struct {
 	Name               string   `json:"name"`
 	Description        string   `json:"description,omitempty"`
 	Version            string   `json:"version,omitempty"`
-	Enabled            bool     `json:"enabled"`
-	Installed          bool     `json:"installed"`
-	BlockedByOrgPolicy bool     `json:"blockedByOrgPolicy,omitempty"`
+	Enabled                bool     `json:"enabled"`
+	Installed              bool     `json:"installed"`
+	NeedsReview            bool     `json:"needsReview,omitempty"`
+	HasHooks               bool     `json:"hasHooks,omitempty"`
+	HooksJSON              string   `json:"hooksJson,omitempty"`
+	BlockedByOrgPolicy     bool     `json:"blockedByOrgPolicy,omitempty"`
 	Kind               string   `json:"kind,omitempty"`
 	Icon               string   `json:"icon,omitempty"`
 	AuthStatus         string   `json:"authStatus,omitempty"`
-	Accounts           []string `json:"accounts,omitempty"`
+	AuthAction         string   `json:"authAction,omitempty"`
+	AuthPlugin         string   `json:"authPlugin,omitempty"`
+	AuthProvider       string   `json:"authProvider,omitempty"`
+	AuthMcpServer          string   `json:"authMcpServer,omitempty"`
+	AuthReason             string   `json:"authReason,omitempty"`
+	Accounts               []string `json:"accounts,omitempty"`
+	UpdateAvailableVersion string   `json:"updateAvailableVersion,omitempty"`
+	UpdateCatalogID        string   `json:"updateCatalogId,omitempty"`
+}
+
+// PluginUpdateItem represents an available Marketplace upgrade for an installed plugin (Antigravity 2.41+).
+type PluginUpdateItem struct {
+	ID                 string   `json:"id"`
+	PluginID           string   `json:"pluginId"`
+	CatalogID          string   `json:"catalogId,omitempty"`
+	Name               string   `json:"name"`
+	Description        string   `json:"description,omitempty"`
+	InstalledVersion   string   `json:"installedVersion,omitempty"`
+	AvailableVersion   string   `json:"availableVersion,omitempty"`
+	Kind               string   `json:"kind,omitempty"`
+	Logo               string   `json:"logo,omitempty"`
+	OwningBundleNames  []string `json:"owningBundleNames,omitempty"`
+	AddedMemberNames   []string `json:"addedMemberNames,omitempty"`
+	RemovedMemberNames []string `json:"removedMemberNames,omitempty"`
+}
+
+// PluginAutoUpdateItem represents a recently auto-updated Marketplace plugin (Antigravity 2.41+).
+type PluginAutoUpdateItem struct {
+	ID              string   `json:"id"`
+	PluginID        string   `json:"pluginId"`
+	CustomizationID string   `json:"customizationId,omitempty"`
+	DisplayName     string   `json:"displayName"`
+	Logo            string   `json:"logo,omitempty"`
+	PreviousVersion string   `json:"previousVersion,omitempty"`
+	NewVersion      string   `json:"newVersion,omitempty"`
+	Kind            string   `json:"kind,omitempty"`
+	BundleNames     []string `json:"bundleNames,omitempty"`
+	UpdatedAtUnixMs int64    `json:"updatedAtUnixMs,omitempty"`
+	NeedsSetup      bool     `json:"needsSetup,omitempty"`
 }
 
 // PluginAuthAccountInfo represents one connected account under a plugin auth provider.
@@ -76,6 +117,8 @@ type PluginListResponse struct {
 	Plugins                 []PluginItem            `json:"plugins"`
 	Providers               []PluginAuthProvider    `json:"providers,omitempty"`
 	PermissionGrants        []PluginPermissionGrant `json:"permissionGrants,omitempty"`
+	Updates                 []PluginUpdateItem      `json:"updates,omitempty"`
+	RecentAutoUpdates       []PluginAutoUpdateItem  `json:"recentAutoUpdates,omitempty"`
 	AdminControlsApplicable bool                    `json:"adminControlsApplicable,omitempty"`
 	MarketplaceDisabled     bool                    `json:"marketplaceDisabled,omitempty"`
 	PluginsDisabled         bool                    `json:"pluginsDisabled,omitempty"`
@@ -116,7 +159,7 @@ func (p *Proxy) HandleGetPlugins(w http.ResponseWriter, r *http.Request) {
 		hasEnabled bool
 	}
 	fetchUpstreamJSON := func(method string) ([]byte, bool) {
-		u := fmt.Sprintf("https://127.0.0.1:%d/exa.language_server_pb.LanguageServerService/%s", port, method)
+		u := p.upstreamURL(port, "/exa.language_server_pb.LanguageServerService/"+method)
 		reqUp, err := http.NewRequestWithContext(r.Context(), http.MethodPost, u, strings.NewReader("{}"))
 		if err != nil {
 			return nil, false
@@ -136,12 +179,17 @@ func (p *Proxy) HandleGetPlugins(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var (
-		scBody, allPluginsBody, authProvidersBody, grantsBody []byte
-		okSc, okAll, okAuth, okGrants                         bool
-		adminCtrl                                             AdminControlsSnapshot
-		wg                                                    sync.WaitGroup
+		scBody, allPluginsBody, authProvidersBody, grantsBody, mcpStatesBody, updatesBody []byte
+		okSc, okAll, okAuth, okGrants, okMcp, okUpdates                                   bool
+		adminCtrl                                                                         AdminControlsSnapshot
+		wg                                                                                sync.WaitGroup
 	)
-	wg.Add(5)
+	updatesKnown, updatesSupported := p.hasUpstreamLSRPC("GetMarketplacePluginUpdates")
+	fetchUpdates := !updatesKnown || updatesSupported
+	wg.Add(6)
+	if fetchUpdates {
+		wg.Add(1)
+	}
 	safeGo("plugins.getSidecars", func() {
 		defer wg.Done()
 		scBody, okSc = fetchUpstreamJSON("GetSidecars")
@@ -158,10 +206,20 @@ func (p *Proxy) HandleGetPlugins(w http.ResponseWriter, r *http.Request) {
 		defer wg.Done()
 		grantsBody, okGrants = fetchUpstreamJSON("ListPluginPermissionGrants")
 	})
+	safeGo("plugins.getMcpServerStates", func() {
+		defer wg.Done()
+		mcpStatesBody, okMcp = fetchUpstreamJSON("GetMcpServerStates")
+	})
 	safeGo("plugins.fetchAdminControls", func() {
 		defer wg.Done()
 		adminCtrl = p.fetchAdminControls(r.Context())
 	})
+	if fetchUpdates {
+		safeGo("plugins.getMarketplacePluginUpdates", func() {
+			defer wg.Done()
+			updatesBody, okUpdates = fetchUpstreamJSON("GetMarketplacePluginUpdates")
+		})
+	}
 	wg.Wait()
 	resp.AdminControlsApplicable = adminCtrl.Applicable
 	resp.MarketplaceDisabled = adminCtrl.MarketplaceDisabled
@@ -196,6 +254,7 @@ func (p *Proxy) HandleGetPlugins(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Parse GetAllPlugins
+	var pluginExtraKeys []map[string]bool
 	if okAll {
 		body := allPluginsBody
 		var raw struct {
@@ -212,6 +271,10 @@ func (p *Proxy) HandleGetPlugins(w http.ResponseWriter, r *http.Request) {
 				IsGlobal      bool   `json:"isGlobal"`
 				IsBuiltin     bool   `json:"isBuiltin"`
 				Kind          string `json:"kind"`
+				HooksJSON     string `json:"hooksJson"`
+				UserConfig    *struct {
+					DisabledForReview bool `json:"disabledForReview"`
+				} `json:"userConfig"`
 				InstalledFrom *struct {
 					ID        string   `json:"id"`
 					BundleIDs []string `json:"bundleIds"`
@@ -308,6 +371,13 @@ func (p *Proxy) HandleGetPlugins(w http.ResponseWriter, r *http.Request) {
 					}
 				}
 
+				needsReview := pl.Disabled && pl.UserConfig != nil && pl.UserConfig.DisabledForReview
+				hooksJSON := strings.TrimSpace(pl.HooksJSON)
+				hasHooks := hooksJSON != "" && hooksJSON != "{}" && hooksJSON != "null"
+				if len(hooksJSON) > 16*1024 {
+					hooksJSON = hooksJSON[:16*1024] + "…"
+				}
+
 				catalogID := strings.TrimSpace(pl.CatalogID)
 				if catalogID == "" && pl.InstalledFrom != nil {
 					catalogID = strings.TrimSpace(pl.InstalledFrom.ID)
@@ -327,9 +397,13 @@ func (p *Proxy) HandleGetPlugins(w http.ResponseWriter, r *http.Request) {
 					Version:            pl.Version,
 					Enabled:            enabled,
 					Installed:          true,
+					NeedsReview:        needsReview,
+					HasHooks:           hasHooks,
+					HooksJSON:          hooksJSON,
 					BlockedByOrgPolicy: blockedByOrg,
 					Kind:               kind,
 				})
+				pluginExtraKeys = append(pluginExtraKeys, buildPluginKeySet(pid, catalogID, pl.Name, displayName, pl.Path))
 			}
 		}
 	}
@@ -475,8 +549,337 @@ func (p *Proxy) HandleGetPlugins(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// Parse GetMarketplacePluginUpdates (Antigravity 2.41+; absent on older servers)
+	if okUpdates && len(updatesBody) > 2 {
+		resp.Updates, resp.RecentAutoUpdates = parseMarketplacePluginUpdates(updatesBody)
+		if len(resp.Updates) > 0 && len(resp.Plugins) > 0 {
+			enrichPluginUpdateStatus(resp.Plugins, pluginExtraKeys, resp.Updates)
+		}
+	}
+
+	if len(resp.Plugins) > 0 {
+		enrichPluginAuthStatus(resp.Plugins, pluginExtraKeys, resp.Providers, mcpStatesBody, okMcp)
+	}
+
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(resp)
+}
+
+func parseMarketplacePluginUpdates(raw []byte) ([]PluginUpdateItem, []PluginAutoUpdateItem) {
+	var doc struct {
+		Updates []struct {
+			PluginID         string `json:"pluginId"`
+			InstalledVersion string `json:"installedVersion"`
+			Customization    *struct {
+				ID          string          `json:"id"`
+				Name        string          `json:"name"`
+				DisplayName string          `json:"displayName"`
+				Description string          `json:"description"`
+				Version     string          `json:"version"`
+				Kind        string          `json:"kind"`
+				Logo        string          `json:"logo"`
+				Plugin      json.RawMessage `json:"plugin"`
+				Skill       json.RawMessage `json:"skill"`
+				Bundle      json.RawMessage `json:"bundle"`
+			} `json:"customization"`
+			OwningBundleNames  []string `json:"owningBundleNames"`
+			AddedMemberNames   []string `json:"addedMemberNames"`
+			RemovedMemberNames []string `json:"removedMemberNames"`
+		} `json:"updates"`
+		RecentAutoUpdates []struct {
+			ID              string          `json:"id"`
+			PluginID        string          `json:"pluginId"`
+			CustomizationID string          `json:"customizationId"`
+			DisplayName     string          `json:"displayName"`
+			Logo            string          `json:"logo"`
+			PreviousVersion string          `json:"previousVersion"`
+			NewVersion      string          `json:"newVersion"`
+			Kind            string          `json:"kind"`
+			BundleNames     []string        `json:"bundleNames"`
+			UpdatedAtUnixMs json.RawMessage `json:"updatedAtUnixMs"`
+			NeedsSetup      bool            `json:"needsSetup"`
+		} `json:"recentAutoUpdates"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return nil, nil
+	}
+	var updates []PluginUpdateItem
+	seenUpdate := make(map[string]bool, len(doc.Updates))
+	for _, u := range doc.Updates {
+		pluginID := strings.TrimSpace(u.PluginID)
+		var catalogID, name, desc, availVer, kind, logo string
+		if u.Customization != nil {
+			catalogID = strings.TrimSpace(u.Customization.ID)
+			name = firstNonEmpty(strings.TrimSpace(u.Customization.DisplayName), strings.TrimSpace(u.Customization.Name))
+			desc = strings.TrimSpace(u.Customization.Description)
+			availVer = strings.TrimSpace(u.Customization.Version)
+			kind = detectMarketplaceKind(catalogID, u.Customization.Kind, u.Customization.Plugin, u.Customization.Skill, u.Customization.Bundle)
+			logo = strings.TrimSpace(u.Customization.Logo)
+		}
+		itemID := firstNonEmpty(catalogID, pluginID)
+		if itemID == "" || seenUpdate[itemID] {
+			continue
+		}
+		seenUpdate[itemID] = true
+		if name == "" {
+			name = firstNonEmpty(pluginBaseSegment(pluginID), pluginBaseSegment(catalogID), itemID)
+		}
+		if pluginID == "" {
+			pluginID = itemID
+		}
+		updates = append(updates, PluginUpdateItem{
+			ID:                 itemID,
+			PluginID:           pluginID,
+			CatalogID:          catalogID,
+			Name:               name,
+			Description:        desc,
+			InstalledVersion:   strings.TrimSpace(u.InstalledVersion),
+			AvailableVersion:   availVer,
+			Kind:               kind,
+			Logo:               logo,
+			OwningBundleNames:  u.OwningBundleNames,
+			AddedMemberNames:   u.AddedMemberNames,
+			RemovedMemberNames: u.RemovedMemberNames,
+		})
+	}
+	var recent []PluginAutoUpdateItem
+	for _, a := range doc.RecentAutoUpdates {
+		id := firstNonEmpty(strings.TrimSpace(a.ID), strings.TrimSpace(a.CustomizationID), strings.TrimSpace(a.PluginID))
+		if id == "" {
+			continue
+		}
+		displayName := firstNonEmpty(strings.TrimSpace(a.DisplayName), pluginBaseSegment(a.PluginID), pluginBaseSegment(a.CustomizationID), id)
+		recent = append(recent, PluginAutoUpdateItem{
+			ID:              id,
+			PluginID:        strings.TrimSpace(a.PluginID),
+			CustomizationID: strings.TrimSpace(a.CustomizationID),
+			DisplayName:     displayName,
+			Logo:            strings.TrimSpace(a.Logo),
+			PreviousVersion: strings.TrimSpace(a.PreviousVersion),
+			NewVersion:      strings.TrimSpace(a.NewVersion),
+			Kind:            strings.TrimSpace(a.Kind),
+			BundleNames:     a.BundleNames,
+			UpdatedAtUnixMs: parseFlexibleInt64(a.UpdatedAtUnixMs),
+			NeedsSetup:      a.NeedsSetup,
+		})
+	}
+	return updates, recent
+}
+
+func enrichPluginUpdateStatus(plugins []PluginItem, keySets []map[string]bool, updates []PluginUpdateItem) {
+	if len(plugins) == 0 || len(updates) == 0 {
+		return
+	}
+	if len(keySets) != len(plugins) {
+		keySets = make([]map[string]bool, len(plugins))
+		for i, pl := range plugins {
+			keySets[i] = buildPluginKeySet(pl.ID, pl.CatalogID, pl.Name, pl.Name, "")
+		}
+	}
+	for _, u := range updates {
+		keys := buildPluginKeySet(u.PluginID, u.CatalogID, u.Name, u.Name, "")
+		for i := range plugins {
+			matched := false
+			for k := range keys {
+				if keySets[i][k] {
+					matched = true
+					break
+				}
+			}
+			if matched {
+				if u.AvailableVersion != "" {
+					plugins[i].UpdateAvailableVersion = u.AvailableVersion
+				}
+				if u.CatalogID != "" {
+					plugins[i].UpdateCatalogID = u.CatalogID
+				} else if u.ID != "" {
+					plugins[i].UpdateCatalogID = u.ID
+				}
+			}
+		}
+	}
+}
+
+func pluginBaseSegment(raw string) string {
+	trimmed := strings.TrimRight(strings.TrimSpace(raw), "/\\")
+	if trimmed == "" {
+		return ""
+	}
+	if idx := strings.LastIndexAny(trimmed, "/\\"); idx >= 0 {
+		return strings.TrimSpace(trimmed[idx+1:])
+	}
+	return trimmed
+}
+
+func buildPluginKeySet(id, catalogID, rawName, displayName, pluginPath string) map[string]bool {
+	keys := make(map[string]bool, 8)
+	add := func(v string) {
+		if k := strings.ToLower(strings.TrimSpace(v)); k != "" {
+			keys[k] = true
+		}
+	}
+	add(id)
+	add(pluginBaseSegment(id))
+	add(catalogID)
+	add(pluginBaseSegment(catalogID))
+	add(rawName)
+	add(displayName)
+	add(pluginBaseSegment(pluginPath))
+	return keys
+}
+
+func appendUniqueString(dst []string, val string) []string {
+	val = strings.TrimSpace(val)
+	if val == "" {
+		return dst
+	}
+	for _, existing := range dst {
+		if strings.EqualFold(existing, val) {
+			return dst
+		}
+	}
+	return append(dst, val)
+}
+
+// enrichPluginAuthStatus aggregates plugin-level auth providers (ListPluginAuthProviders)
+// and plugin-managed MCP OAuth states (GetMcpServerStates, e.g. Cloudflare MCP) onto each
+// PluginItem so clients rendering <plugin-card> or plugin rows can distinguish installed+ready
+// plugins from installed plugins awaiting OAuth sign-in.
+func enrichPluginAuthStatus(plugins []PluginItem, keySets []map[string]bool, providers []PluginAuthProvider, mcpBody []byte, okMcp bool) {
+	if len(plugins) == 0 {
+		return
+	}
+	if len(keySets) != len(plugins) {
+		keySets = make([]map[string]bool, len(plugins))
+		for i, pl := range plugins {
+			keySets[i] = buildPluginKeySet(pl.ID, pl.CatalogID, pl.Name, pl.Name, "")
+		}
+	}
+
+	// 1. Fold ListPluginAuthProviders into matching plugins.
+	for _, pv := range providers {
+		pvPlugin := strings.ToLower(strings.TrimSpace(pv.Plugin))
+		if pvPlugin == "" {
+			if idx := strings.Index(pv.ID, ":"); idx > 0 {
+				pvPlugin = strings.ToLower(strings.TrimSpace(pv.ID[:idx]))
+			} else {
+				pvPlugin = strings.ToLower(strings.TrimSpace(pv.ID))
+			}
+		}
+		if pvPlugin == "" {
+			continue
+		}
+		for i := range plugins {
+			if !keySets[i][pvPlugin] {
+				continue
+			}
+			if pv.Identity != "" {
+				plugins[i].Accounts = appendUniqueString(plugins[i].Accounts, pv.Identity)
+			}
+			for _, acc := range pv.Accounts {
+				if acc.Identity != "" {
+					plugins[i].Accounts = appendUniqueString(plugins[i].Accounts, acc.Identity)
+				}
+			}
+			needsAuth := pv.NeedsAuth || !pv.SignedIn
+			if needsAuth {
+				plugins[i].AuthStatus = "needs_auth"
+				if plugins[i].AuthAction == "" {
+					plugins[i].AuthAction = "plugin_auth"
+					plugins[i].AuthPlugin = firstNonEmpty(strings.TrimSpace(pv.Plugin), plugins[i].ID)
+					plugins[i].AuthProvider = firstNonEmpty(strings.TrimSpace(pv.Provider), strings.TrimSpace(pv.ID))
+					plugins[i].AuthReason = firstNonEmpty(strings.TrimSpace(pv.NeedsAuthReason), strings.TrimSpace(pv.LastSignInError))
+				}
+			} else if plugins[i].AuthStatus == "" {
+				plugins[i].AuthStatus = "signed_in"
+			}
+		}
+	}
+
+	// 2. Fold GetMcpServerStates for plugin-bundled MCP servers (e.g. cloudflare_cloudflare).
+	if !okMcp || len(mcpBody) <= 2 {
+		return
+	}
+	var rawMcp struct {
+		States []struct {
+			Spec struct {
+				ServerName         string `json:"serverName"`
+				Disabled           bool   `json:"disabled"`
+				PluginName         string `json:"pluginName"`
+				PluginAuthProvider string `json:"pluginAuthProvider"`
+			} `json:"spec"`
+			Status            string `json:"status"`
+			Error             string `json:"error"`
+			AuthURL           string `json:"authUrl"`
+			HasAuthToken      bool   `json:"hasAuthToken"`
+			NeedsPluginSignIn bool   `json:"needsPluginSignIn"`
+		} `json:"states"`
+	}
+	if json.Unmarshal(mcpBody, &rawMcp) != nil {
+		return
+	}
+	for _, s := range rawMcp.States {
+		upperStatus := strings.ToUpper(strings.TrimSpace(s.Status))
+		if s.Spec.Disabled || upperStatus == "MCP_SERVER_STATUS_DISABLED" || strings.Contains(upperStatus, "DISABLED_BY_ADMIN") {
+			continue
+		}
+		pluginName := strings.ToLower(strings.TrimSpace(s.Spec.PluginName))
+		serverName := strings.TrimSpace(s.Spec.ServerName)
+		serverLower := strings.ToLower(serverName)
+		if pluginName == "" && serverLower == "" {
+			continue
+		}
+
+		matchedIdx := -1
+		for i := range plugins {
+			if pluginName != "" {
+				if keySets[i][pluginName] {
+					matchedIdx = i
+					break
+				}
+			} else {
+				for k := range keySets[i] {
+					if serverLower == k+"_"+k {
+						matchedIdx = i
+						break
+					}
+				}
+				if matchedIdx >= 0 {
+					break
+				}
+			}
+		}
+		if matchedIdx < 0 {
+			continue
+		}
+
+		mcpNeedsAuth := s.NeedsPluginSignIn || strings.TrimSpace(s.AuthURL) != "" || strings.Contains(upperStatus, "NEEDS_AUTH")
+		if mcpNeedsAuth {
+			plugins[matchedIdx].AuthStatus = "needs_auth"
+			if plugins[matchedIdx].AuthAction == "" {
+				if s.NeedsPluginSignIn {
+					if prov := strings.TrimSpace(s.Spec.PluginAuthProvider); prov != "" {
+						plugins[matchedIdx].AuthAction = "plugin_auth"
+						plugins[matchedIdx].AuthPlugin = firstNonEmpty(strings.TrimSpace(s.Spec.PluginName), plugins[matchedIdx].ID)
+						plugins[matchedIdx].AuthProvider = prov
+						plugins[matchedIdx].AuthReason = strings.TrimSpace(s.Error)
+					} else if strings.TrimSpace(s.AuthURL) != "" && serverName != "" {
+						plugins[matchedIdx].AuthAction = "mcp_oauth"
+						plugins[matchedIdx].AuthMcpServer = serverName
+						plugins[matchedIdx].AuthReason = strings.TrimSpace(s.Error)
+					} else if plugins[matchedIdx].AuthReason == "" {
+						plugins[matchedIdx].AuthReason = strings.TrimSpace(s.Error)
+					}
+				} else if serverName != "" {
+					plugins[matchedIdx].AuthAction = "mcp_oauth"
+					plugins[matchedIdx].AuthMcpServer = serverName
+					plugins[matchedIdx].AuthReason = strings.TrimSpace(s.Error)
+				}
+			}
+		} else if s.HasAuthToken && plugins[matchedIdx].AuthStatus == "" {
+			plugins[matchedIdx].AuthStatus = "signed_in"
+		}
+	}
 }
 
 type PayloadPluginsResp = PluginListResponse
@@ -564,7 +967,7 @@ func (p *Proxy) HandleInstallPlugin(w http.ResponseWriter, r *http.Request) {
 	}
 	bodyBytes, _ := json.Marshal(installPayload)
 
-	installURL := fmt.Sprintf("https://127.0.0.1:%d/exa.language_server_pb.LanguageServerService/InstallCustomization", port)
+	installURL := p.upstreamURL(port, "/exa.language_server_pb.LanguageServerService/InstallCustomization")
 	upReq, err := http.NewRequestWithContext(r.Context(), http.MethodPost, installURL, bytes.NewReader(bodyBytes))
 	if err != nil {
 		writeJSONError(w, "failed to build request: "+err.Error(), http.StatusInternalServerError)
@@ -601,8 +1004,9 @@ func (p *Proxy) HandleInstallPlugin(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, "invalid install response from upstream", http.StatusBadGateway)
 		return
 	}
+	uiLang := resolveRequestUILang(r)
 	if !upResp.Success {
-		errMsg := firstNonEmpty(strings.TrimSpace(upResp.Message), "插件安装失败")
+		errMsg := firstNonEmpty(strings.TrimSpace(upResp.Message), LocalizeAPITextForLang(uiLang, "插件安装失败"))
 		writeJSONStatus(w, http.StatusUnprocessableEntity, map[string]interface{}{
 			"status":    "error",
 			"success":   false,
@@ -618,7 +1022,7 @@ func (p *Proxy) HandleInstallPlugin(w http.ResponseWriter, r *http.Request) {
 	resumed := false
 	if autoResume && req.CascadeID != "" {
 		time.Sleep(200 * time.Millisecond)
-		resumeText := fmt.Sprintf("已成功安装插件 %s，请继续执行。", pluginID)
+		resumeText := LocalizeAPITextForLang(uiLang, fmt.Sprintf("已成功安装插件 %s，请继续执行。", pluginID))
 		if err := p.sendCascadeTextMessage(r.Context(), req.CascadeID, resumeText); err == nil {
 			resumed = true
 			slog.Info("[Plugins] Auto-resumed conversation after installing plugin", "cascadeId", shortCascadeID(req.CascadeID), "pluginId", pluginID)
@@ -632,7 +1036,7 @@ func (p *Proxy) HandleInstallPlugin(w http.ResponseWriter, r *http.Request) {
 		"pluginId":  pluginID,
 		"installed": true,
 		"resumed":   resumed,
-		"message":   firstNonEmpty(strings.TrimSpace(upResp.Message), "插件安装成功"),
+		"message":   firstNonEmpty(strings.TrimSpace(upResp.Message), LocalizeAPITextForLang(uiLang, "插件安装成功")),
 	}
 	if dir := strings.TrimSpace(upResp.InstallDir); dir != "" {
 		out["installDir"] = dir
@@ -691,7 +1095,7 @@ func (p *Proxy) HandleRevokePluginPermissionGrant(w http.ResponseWriter, r *http
 	}
 	bodyBytes, _ := json.Marshal(payload)
 
-	revokeURL := fmt.Sprintf("https://127.0.0.1:%d/exa.language_server_pb.LanguageServerService/RevokePluginPermissionGrant", port)
+	revokeURL := p.upstreamURL(port, "/exa.language_server_pb.LanguageServerService/RevokePluginPermissionGrant")
 	upReq, err := http.NewRequestWithContext(r.Context(), http.MethodPost, revokeURL, bytes.NewReader(bodyBytes))
 	if err != nil {
 		writeJSONError(w, "failed to build request: "+err.Error(), http.StatusInternalServerError)
@@ -720,5 +1124,83 @@ func (p *Proxy) HandleRevokePluginPermissionGrant(w http.ResponseWriter, r *http
 	_ = json.NewEncoder(w).Encode(map[string]interface{}{
 		"ok":    true,
 		"grant": req.Grant,
+	})
+}
+
+// HandleDismissPluginUpdates serves POST /gateway/plugins/updates/dismiss (Antigravity 2.41+).
+func (p *Proxy) HandleDismissPluginUpdates(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, `{"error":"Method not allowed"}`, http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		IDs []string `json:"ids"`
+		ID  string   `json:"id"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 64*1024)).Decode(&req); err != nil {
+		writeJSONError(w, "invalid request: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+	var ids []string
+	seen := make(map[string]bool)
+	for _, raw := range req.IDs {
+		if trimmed := strings.TrimSpace(raw); trimmed != "" && !seen[trimmed] {
+			seen[trimmed] = true
+			ids = append(ids, trimmed)
+		}
+	}
+	if trimmed := strings.TrimSpace(req.ID); trimmed != "" && !seen[trimmed] {
+		seen[trimmed] = true
+		ids = append(ids, trimmed)
+	}
+	if len(ids) == 0 {
+		writeJSONError(w, "ids cannot be empty", http.StatusBadRequest)
+		return
+	}
+
+	port, token := p.ActiveUpstream()
+	if p.insp != nil {
+		if cur := p.insp.Current(); cur != nil && cur.IsHealthy && cur.Port > 0 {
+			port = cur.Port
+			token = cur.CSRFToken
+		}
+	}
+	if port <= 0 {
+		writeJSONError(w, "upstream language_server unavailable", http.StatusServiceUnavailable)
+		return
+	}
+
+	bodyBytes, _ := json.Marshal(map[string]interface{}{"ids": ids})
+	dismissURL := p.upstreamURL(port, "/exa.language_server_pb.LanguageServerService/DismissMarketplacePluginUpdates")
+	upReq, err := http.NewRequestWithContext(r.Context(), http.MethodPost, dismissURL, bytes.NewReader(bodyBytes))
+	if err != nil {
+		writeJSONError(w, "failed to build request: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+	upReq.Header.Set("Content-Type", "application/json")
+	upReq.Header.Set("Connect-Protocol-Version", "1")
+	if token != "" {
+		upReq.Header.Set("x-codeium-csrf-token", token)
+	}
+
+	resp, err := p.mediumClient.Do(upReq)
+	if err != nil {
+		writeJSONError(w, "dismiss updates request failed: "+err.Error(), http.StatusBadGateway)
+		return
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode >= 400 {
+		respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+		msg := extractConnectErrorMessage(respBody, fmt.Sprintf("dismiss failed (%d)", resp.StatusCode))
+		writeJSONError(w, msg, resp.StatusCode)
+		return
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]interface{}{
+		"ok":  true,
+		"ids": ids,
 	})
 }

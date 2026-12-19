@@ -883,6 +883,94 @@ object ModelDefaults {
         return ordered
     }
 
+    /**
+     * 为 /btw 旁路提问筛选最多 [limit] 个轻量/快速切模型候选（优先 Flash / Carbon Low / Neon Low / Sonnet Low，
+     * 每模型家族至多保留 1 个最轻档位，排除主会话当前模型及 Orchestrator）。
+     */
+    fun btwQuickLightModels(
+        options: List<ModelOption>,
+        excludingModelId: String,
+        limit: Int = 3
+    ): List<ModelOption> {
+        if (limit <= 0) return emptyList()
+        val sorted = allSortedOptions(options)
+        val activeKey = excludingModelId.trim().lowercase()
+
+        data class Scored(val rank: Int, val idx: Int, val option: ModelOption)
+        val scored = ArrayList<Scored>()
+        sorted.forEachIndexed { idx, opt ->
+            val idLower = opt.id.trim().lowercase()
+            if (idLower.isEmpty() || idLower == activeKey) return@forEachIndexed
+            if (providerKind(opt.id) == "orchestrator" ||
+                opt.provider.equals("orchestrator", ignoreCase = true) ||
+                idLower.contains("orchestrator") ||
+                idLower.contains("coordinator")
+            ) {
+                return@forEachIndexed
+            }
+            val rank = btwLightweightRank(idLower, opt.name.lowercase())
+            if (rank < 99) {
+                scored.add(Scored(rank, idx, opt))
+            }
+        }
+        scored.sortWith(compareBy<Scored> { it.rank }.thenBy { it.idx })
+
+        val result = ArrayList<ModelOption>(limit)
+        val seenFamilies = HashSet<String>()
+        for (item in scored) {
+            val famKey = btwBaseFamilyKey(item.option, sorted)
+            if (seenFamilies.add(famKey)) {
+                result.add(item.option)
+                if (result.size >= limit) break
+            }
+        }
+        return result
+    }
+
+    private fun btwLightweightRank(idLower: String, nameLower: String): Int {
+        val s = "$idLower $nameLower"
+        val isLow = idLower.endsWith("-low") || nameLower.contains("(low)")
+        val isMedium = idLower.endsWith("-medium") || nameLower.contains("(medium)")
+        val isHigh = idLower.endsWith("-high") || idLower.endsWith("-xhigh") ||
+            nameLower.contains("(high)") || nameLower.contains("(extra")
+        val isFlash = s.contains("flash")
+        val isCarbon = s.contains("carbon")
+        val isNeon = s.contains("neon")
+        val isSonnet = s.contains("sonnet")
+        val isOpus = s.contains("opus")
+        val isHydrogen = s.contains("hydrogen")
+
+        if (s.contains("flash-lite") || s.contains("haiku") || (isFlash && isLow) || (isCarbon && isLow)) {
+            return 0
+        }
+        if ((isFlash && !isHigh) || (isNeon && isLow) || (isSonnet && isLow)) {
+            return 1
+        }
+        if ((isCarbon && isMedium) || isFlash || (isLow && !isOpus && !isHydrogen)) {
+            return 2
+        }
+        if ((isNeon && isMedium) || (isSonnet && isMedium) || (isOpus && isLow) || (isHydrogen && isLow)) {
+            return 3
+        }
+        return 99
+    }
+
+    private fun btwBaseFamilyKey(option: ModelOption, options: List<ModelOption>): String {
+        val full = normalizeDisplayName(displayName(option.id, options))
+        val openParen = full.lastIndexOf('(')
+        if (openParen > 0 && full.endsWith(')')) {
+            return full.substring(0, openParen).trim().lowercase()
+        }
+        var id = option.id.trim().lowercase()
+        for (suffix in listOf("-xhigh", "-extra-high", "-high", "-medium", "-low")) {
+            if (id.endsWith(suffix)) {
+                id = id.removeSuffix(suffix)
+                break
+            }
+        }
+        return id
+    }
+
     fun modelFamilies(options: List<ModelOption> = emptyList(), provider: String? = null): List<ModelFamily> {
         val filteredOptions = options.filterNot { isExcludedPickerModelId(it.id) }
         val effective = if (filteredOptions.isEmpty()) fallbackOptions() else filteredOptions
@@ -1006,30 +1094,152 @@ object ModelDefaults {
         else -> geminiDefault
     }
 
+    private fun resolvedPlannerModelId(orchestratorId: String): String? {
+        val lower = orchestratorId.trim().lowercase()
+        if (lower.isEmpty()) return null
+        when (lower) {
+            "gemini-pro-orchestrator-neon", "orchestrator-neon" -> return "gemini-4-neon-high"
+            "gemini-pro-orchestrator", "gemini-pro-coordinator", "orchestrator-carbon" -> return "gemini-4-carbon-high"
+            "gemini-pro-orchestrator-argon", "orchestrator-argon" -> return "gemini-4-argon-high"
+        }
+        val prefix = "gemini-pro-orchestrator-"
+        if (!lower.startsWith(prefix)) return null
+        val rest = lower.removePrefix(prefix)
+        val suffixes = listOf(
+            "-extra-high" to "xhigh",
+            "-xhigh" to "xhigh",
+            "-high" to "high",
+            "-medium" to "medium",
+            "-low" to "low"
+        )
+        var basePart = ""
+        var normEffort = ""
+        for ((suffix, norm) in suffixes) {
+            if (rest.endsWith(suffix) && rest.length > suffix.length) {
+                basePart = rest.removeSuffix(suffix)
+                normEffort = norm
+                break
+            }
+        }
+        if (basePart.isEmpty() || normEffort.isEmpty()) return null
+        return when (basePart) {
+            "neon", "carbon", "argon", "hydrogen" -> "gemini-4-$basePart-$normEffort"
+            "opus-5-5", "sonnet-5-5" -> "claude-$basePart-$normEffort"
+            else -> null
+        }
+    }
+
+    private fun splitModelBaseAndEffort(id: String): Pair<String, String> {
+        val lower = id.trim().lowercase()
+        val suffixes = listOf(
+            "-extra-high" to "xhigh",
+            "-xhigh" to "xhigh",
+            "-high" to "high",
+            "-medium" to "medium",
+            "-low" to "low"
+        )
+        for ((suffix, norm) in suffixes) {
+            if (lower.endsWith(suffix) && lower.length > suffix.length) {
+                return lower.removeSuffix(suffix) to norm
+            }
+        }
+        return lower to ""
+    }
+
+    private fun effortFallbackOrder(effort: String): List<String> = when (effort.lowercase()) {
+        "xhigh" -> listOf("high", "medium", "low")
+        "high" -> listOf("medium", "xhigh", "low")
+        "medium" -> listOf("high", "low", "xhigh")
+        "low" -> listOf("medium", "high", "xhigh")
+        else -> listOf("high", "medium", "xhigh", "low")
+    }
+
+    /**
+     * 校验会话当前选中模型是否仍在实时可选目录中；若因账号降级（如 Pro -> Free）或切号不可用，
+     * 按「同家族就近档位 -> 同厂商实时默认 -> 首选常用模型 -> 网关全局默认」自动回落。
+     * 非实时目录（离线/冷启动）不做任何改动。
+     */
+    fun validatedActive(
+        model: String,
+        favorite1: String,
+        catalog: ModelsResponse?
+    ): String {
+        val trimmed = model.trim()
+        if (trimmed.isEmpty() || catalog == null || !catalog.live || catalog.models.isEmpty()) {
+            return model
+        }
+        val selectable = catalog.models.filterNot { isExcludedPickerModelId(it.id) }
+        if (selectable.isEmpty()) return model
+
+        selectable.firstOrNull { it.id.equals(trimmed, ignoreCase = true) }?.let { return it.id }
+
+        val candidateHint = resolvedPlannerModelId(trimmed) ?: trimmed
+        selectable.firstOrNull { it.id.equals(candidateHint, ignoreCase = true) }?.let { return it.id }
+
+        val (base, effort) = splitModelBaseAndEffort(candidateHint)
+        if (base.isNotEmpty()) {
+            for (wantEffort in effortFallbackOrder(effort)) {
+                selectable.firstOrNull { opt ->
+                    val (oBase, oEff) = splitModelBaseAndEffort(opt.id)
+                    oBase == base && oEff == wantEffort
+                }?.let { return it.id }
+            }
+            selectable.firstOrNull { splitModelBaseAndEffort(it.id).first == base }?.let { return it.id }
+        }
+
+        val targetProvider = providerKind(candidateHint)
+        if (targetProvider != "orchestrator" && targetProvider != "other") {
+            catalog.defaults[targetProvider]?.let { def ->
+                selectable.firstOrNull { it.id.equals(def, ignoreCase = true) }?.let { return it.id }
+            }
+            selectable.firstOrNull { opt ->
+                val k = providerKind(opt.id)
+                k != "orchestrator" && (opt.provider.equals(targetProvider, ignoreCase = true) || k == targetProvider)
+            }?.let { return it.id }
+        }
+
+        val fav1 = favorite1.trim()
+        if (fav1.isNotEmpty()) {
+            selectable.firstOrNull { it.id.equals(fav1, ignoreCase = true) }?.let { return it.id }
+        }
+        for (prov in listOf("gemini", "claude")) {
+            catalog.defaults[prov]?.let { def ->
+                selectable.firstOrNull { it.id.equals(def, ignoreCase = true) }?.let { return it.id }
+            }
+        }
+        return selectable.firstOrNull()?.id ?: model
+    }
+
     /**
      * 网关推送的 activeModel 如何落到界面状态：
-     * - 为空：保持当前；
-     * - 已是可读模型 id：原样保留，让后续消息继续用该会话实际的模型；
-     * - 只拿到未解析的裸枚举（MODEL_...）：优先用静态枚举反查，再退回该厂商的默认模型。
+     * - 为空：保持当前（若实时目录已就绪仍会校验可用性）；
+     * - 拿到裸枚举（MODEL_...）：优先查实时目录与静态枚举映射；
+     * - 传入实时目录（`catalog.live == true`）且目标模型已不可用时，自动回落至当前账号可用模型。
      */
     fun resolveActive(
         raw: String?,
         current: String,
         geminiDefault: String,
         claudeDefault: String,
-        orchestratorDefault: String = FALLBACK_ORCHESTRATOR
+        orchestratorDefault: String = FALLBACK_ORCHESTRATOR,
+        catalog: ModelsResponse? = null
     ): String {
         val value = raw?.trim().orEmpty()
-        if (value.isEmpty()) return current
-        if (value.startsWith("MODEL_", ignoreCase = true)) {
-            STATIC_ID_BY_ENUM[value.uppercase()]?.let { return it }
-            return when (providerKind(value)) {
-                "claude" -> claudeDefault
-                "orchestrator" -> orchestratorDefault
-                else -> geminiDefault
-            }
+        if (value.isEmpty()) {
+            return validatedActive(current, favorite1 = geminiDefault, catalog = catalog)
         }
-        return value
+        val resolved = if (value.startsWith("MODEL_", ignoreCase = true)) {
+            catalog?.models?.firstOrNull { it.enum.equals(value, ignoreCase = true) }?.id
+                ?: STATIC_ID_BY_ENUM[value.uppercase()]
+                ?: when (providerKind(value)) {
+                    "claude" -> claudeDefault
+                    "orchestrator" -> orchestratorDefault
+                    else -> geminiDefault
+                }
+        } else {
+            value
+        }
+        return validatedActive(resolved, favorite1 = geminiDefault, catalog = catalog)
     }
 
     /** 设置里保存的默认模型已不在实时列表时，换成网关建议的默认值。 */
@@ -1655,13 +1865,44 @@ data class CascadePluginItem(
     val version: String? = null,
     val enabled: Boolean = false,
     val installed: Boolean = false,
+    val blockedByOrgPolicy: Boolean = false,
+    val needsReview: Boolean = false,
+    val hasHooks: Boolean = false,
+    val hooksJson: String? = null,
     val kind: String? = null,
     val icon: String? = null,
     val authStatus: String? = null,
-    val accounts: List<String> = emptyList()
+    val authAction: String? = null,
+    val authPlugin: String? = null,
+    val authProvider: String? = null,
+    val authMcpServer: String? = null,
+    val authReason: String? = null,
+    val accounts: List<String> = emptyList(),
+    val updateAvailableVersion: String? = null,
+    val updateCatalogId: String? = null
 ) {
     val effectiveId: String get() = id.ifBlank { name }
 }
+
+@Serializable
+data class PluginUpdateItem(
+    val id: String = "",
+    val pluginId: String = "",
+    val catalogId: String? = null,
+    val name: String = "",
+    val description: String = "",
+    val installedVersion: String? = null,
+    val availableVersion: String? = null,
+    val kind: String? = null
+) {
+    val effectiveId: String get() = id.ifBlank { pluginId.ifBlank { name } }
+    val upgradeTargetId: String get() = catalogId?.takeIf { it.isNotBlank() } ?: effectiveId
+}
+
+@Serializable
+data class DismissPluginUpdatesRequest(
+    val ids: List<String>
+)
 
 @Serializable
 data class PluginAuthProviderItem(
@@ -1723,6 +1964,7 @@ data class CascadePluginsResponse(
     val plugins: List<CascadePluginItem> = emptyList(),
     val providers: List<PluginAuthProviderItem> = emptyList(),
     val permissionGrants: List<PluginPermissionGrantItem> = emptyList(),
+    val updates: List<PluginUpdateItem> = emptyList(),
     val adminControlsApplicable: Boolean = false,
     val marketplaceDisabled: Boolean = false,
     val pluginsDisabled: Boolean = false
@@ -1732,7 +1974,8 @@ data class CascadePluginsResponse(
 data class PluginInstallRequest(
     val pluginId: String,
     val cascadeId: String? = null,
-    val autoResume: Boolean = true
+    val autoResume: Boolean = true,
+    val isUpgrade: Boolean? = null
 )
 
 @Serializable
@@ -1829,7 +2072,16 @@ data class WorkflowTemplateRecord(
     val color: String = "indigo",
     val templatePrompt: String = "",
     val inQuickMenu: Boolean = false
-)
+) {
+    /** 展示用标题：未修改的系统内置模板规范中文键按当前语言动态本地化，用户自定义标题原样保留。 */
+    fun localizedTitle(): String = WorkflowTemplateDefaults.localizedTitle(this)
+
+    /** 展示用副标题：未修改的系统内置模板规范中文键按当前语言动态本地化，用户自定义副标题原样保留。 */
+    fun localizedSubtitle(): String = WorkflowTemplateDefaults.localizedSubtitle(this)
+
+    /** 填入输入框用的提示词：未修改的系统内置模板规范中文键按当前语言动态本地化，用户自定义提示词原样保留。 */
+    fun localizedTemplatePrompt(): String = WorkflowTemplateDefaults.localizedPrompt(this)
+}
 
 @Serializable
 data class WorkflowTemplatesResponse(
@@ -1843,8 +2095,59 @@ data class WorkflowTemplatesUpdateRequest(
 )
 
 object WorkflowTemplateDefaults {
-    fun normalizeIconKey(key: String): String =
-        if (key == "star") "build" else key.ifBlank { "workflow" }
+    const val SLASH_ICON_PREFIX = "slash:"
+
+    /** 从 Workflow 模板的 `icon` 字段提取对应的斜杠图标键（例如 `"slash:swarm_bee"` -> `"swarm_bee"`），无效或普通图标返回 null。 */
+    fun slashIconKey(iconKey: String): String? {
+        val trimmed = iconKey.trim()
+        if (!trimmed.startsWith(SLASH_ICON_PREFIX, ignoreCase = true)) return null
+        val raw = trimmed.substring(SLASH_ICON_PREFIX.length).trim()
+        if (raw.isEmpty()) return null
+        if (raw.equals("swarm_bee", ignoreCase = true) || raw.equals("hub", ignoreCase = true)) {
+            return "swarm_bee"
+        }
+        if (SlashCommandIconCatalog.svgPaths.containsKey(raw)) return raw
+        val lower = raw.lowercase()
+        if (SlashCommandIconCatalog.svgPaths.containsKey(lower)) return lower
+        return null
+    }
+
+    /** 将斜杠命令转换为 Workflow 模板可持久化的图标键（直接采用斜杠菜单中的真实图标，如 `/swarm` -> `"slash:swarm_bee"`）。 */
+    fun slashWorkflowIconKey(command: SlashCommandOption): String {
+        val lower = command.name.trim().lowercase()
+        if (lower == "workflow" && !command.kind.equals("skill", ignoreCase = true)) {
+            return "workflow"
+        }
+        val resolved = SlashCommandIconCatalog.resolveIcon(command.name, command.icon, command.kind)
+        return "$SLASH_ICON_PREFIX$resolved"
+    }
+
+    /** 根据模板正文开头的 `/<cmd>` 推导对应的斜杠图标键（离线/未拉全量命令时仍可命中内置系统斜杠图标）。 */
+    fun leadingSlashIconKey(
+        templatePrompt: String,
+        availableCommands: List<SlashCommandOption> = emptyList()
+    ): String? {
+        val extracted = extractLeadingSlashCommands(templatePrompt, availableCommands)
+        val first = extracted?.first?.firstOrNull()
+        if (first != null) {
+            val key = slashWorkflowIconKey(first)
+            return if (slashIconKey(key) != null) key else null
+        }
+        val trimmedStart = templatePrompt.trimStart()
+        if (!trimmedStart.startsWith("/")) return null
+        val token = trimmedStart.substring(1).takeWhile { !it.isWhitespace() }
+        val lower = token.lowercase()
+        if (lower.isEmpty() || lower.contains("/") || lower == "workflow") return null
+        val sysIcon = SlashCommandIconCatalog.defaultSystemIcons[lower] ?: return null
+        return "$SLASH_ICON_PREFIX$sysIcon"
+    }
+
+    fun normalizeIconKey(key: String): String {
+        if (key == "star") return "build"
+        val slashKey = slashIconKey(key)
+        if (slashKey != null) return "$SLASH_ICON_PREFIX$slashKey"
+        return key.ifBlank { "workflow" }
+    }
 
     fun partition(list: List<WorkflowTemplateRecord>): List<WorkflowTemplateRecord> {
         val quick = list.filter { it.inQuickMenu }
@@ -1992,25 +2295,27 @@ object WorkflowTemplateDefaults {
             .take(limit)
     }
 
-    /** 为斜杠命令匹配安全的默认图标与非洋红主题色（遵守禁用洋红色系规范）。 */
+    /** 为斜杠命令匹配对应的真实斜杠图标与非洋红主题色（遵守禁用洋红色系规范）。 */
     fun recommendedStyle(command: SlashCommandOption): Pair<String, String> {
-        return when (command.name.trim().lowercase()) {
-            "btw" -> "sparkles" to "indigo"
-            "plan", "grill-me" -> "checklist" to "blue"
-            "goal", "boost" -> "bolt" to "orange"
-            "compact" -> "pipeline" to "teal"
-            "schedule", "automation" -> "pipeline" to "teal"
-            "browser" -> "search" to "blue"
-            "learn" -> "doc" to "green"
-            "swarm", "teamwork", "workflow" -> "workflow" to "indigo"
-            else -> if (command.kind.equals("skill", ignoreCase = true)) "code" to "teal" else "bolt" to "indigo"
+        val icon = slashWorkflowIconKey(command)
+        val color = when (command.name.trim().lowercase()) {
+            "btw" -> "indigo"
+            "plan", "grill-me" -> "blue"
+            "goal", "boost", "swarm" -> "orange"
+            "compact", "schedule", "automation" -> "teal"
+            "browser" -> "blue"
+            "learn" -> "green"
+            "teamwork", "workflow" -> "indigo"
+            else -> if (command.kind.equals("skill", ignoreCase = true)) "teal" else "indigo"
         }
+        return icon to color
     }
 
     /**
      * 编辑页点击常用斜杠胶囊或「全部斜杠」条目后更新表单状态：
-     * - 新增且标题/正文均为空时：自动填标题、简介、正文 `/<name>`、推荐图标/主题色并开启「加入长按快捷菜单」；
-     * - 已有标题/正文或编辑已有模板时：保留元信息，仅在正文前置插入 `/<name>`（若已在开头则去重不重复插）。
+     * - 新增且标题/正文均为空时：自动填标题、简介、正文 `/<name>`、对应斜杠图标/主题色并开启「加入长按快捷菜单」；
+     * - 新增且仅填了标题/简介（正文为空且图标仍为默认 `workflow`）时：在填入 `/<name>` 的同时顺手切换为对应斜杠图标；
+     * - 已有正文或编辑已有模板时：保留元信息，仅在正文前置插入 `/<name>`（若已在开头则去重不重复插）。
      */
     fun applyQuickSlashToDraft(
         command: SlashCommandOption,
@@ -2033,6 +2338,7 @@ object WorkflowTemplateDefaults {
         val trimmedTitle = title.trim()
         val trimmedPrompt = templatePrompt.trim()
         val isPristineNew = isNew && trimmedTitle.isEmpty() && (trimmedPrompt.isEmpty() || trimmedPrompt == "/workflow 请使用 run_workflow")
+        val (recIcon, recColor) = recommendedStyle(command)
 
         if (isPristineNew) {
             val autoTitle = when {
@@ -2041,7 +2347,6 @@ object WorkflowTemplateDefaults {
                 else -> slashToken
             }
             val autoSubtitle = command.description.trim().ifEmpty { slashToken }
-            val (recIcon, recColor) = recommendedStyle(command)
             return WorkflowTemplateRecord(
                 id = id,
                 title = autoTitle,
@@ -2061,50 +2366,115 @@ object WorkflowTemplateDefaults {
                 trimmedPrompt[slashToken.length].isWhitespace() -> templatePrompt
             else -> "$slashToken $trimmedPrompt"
         }
+        val shouldAdoptStyle = isNew && trimmedPrompt.isEmpty() && icon == "workflow"
+        val nextIcon = if (shouldAdoptStyle) recIcon else icon
+        val nextColor = if (shouldAdoptStyle && color == "indigo") recColor else color
+
         return WorkflowTemplateRecord(
             id = id,
             title = title,
             subtitle = subtitle,
-            icon = icon,
-            color = color,
+            icon = nextIcon,
+            color = nextColor,
             templatePrompt = nextPrompt,
             inQuickMenu = inQuickMenu
         )
     }
-    val all: List<WorkflowTemplateRecord> = listOf(
-        WorkflowTemplateRecord(
+    private data class BuiltinCanonicalSpec(
+        val id: String,
+        val titleKey: String,
+        val subtitleKey: String,
+        val promptKey: String,
+        val icon: String,
+        val color: String
+    )
+
+    private val builtinSpecs: List<BuiltinCanonicalSpec> = listOf(
+        BuiltinCanonicalSpec(
             id = "code_review",
-            title = "并发代码审查".loc,
-            subtitle = "并行启动安全、性能、类型规范多角度 Sub-Agents 进行深度审计".loc,
+            titleKey = "并发代码审查",
+            subtitleKey = "并行启动安全、性能、类型规范多角度 Sub-Agents 进行深度审计",
+            promptKey = "/workflow 请使用 run_workflow 动态编排工作流，以 parallel 并发对 [模块/文件路径] 进行多维度审计（安全/性能/类型规范），并在最终阶段输出结构化修复建议。",
             icon = "security",
-            color = "indigo",
-            templatePrompt = "/workflow 请使用 run_workflow 动态编排工作流，以 parallel 并发对 [模块/文件路径] 进行多维度审计（安全/性能/类型规范），并在最终阶段输出结构化修复建议。".loc
+            color = "indigo"
         ),
-        WorkflowTemplateRecord(
+        BuiltinCanonicalSpec(
             id = "test_and_fix",
-            title = "并发单测与故障修复".loc,
-            subtitle = "并行运行各模块单元测试，定位失败用例并尝试由子代理生成补丁".loc,
+            titleKey = "并发单测与故障修复",
+            subtitleKey = "并行运行各模块单元测试，定位失败用例并尝试由子代理生成补丁",
+            promptKey = "/workflow 请使用 run_workflow 编排自动化单测，以 parallel 同时运行 [测试目标或路径] 的单元测试，聚合失败信息并生成修复方案。",
             icon = "bug",
-            color = "green",
-            templatePrompt = "/workflow 请使用 run_workflow 编排自动化单测，以 parallel 同时运行 [测试目标或路径] 的单元测试，聚合失败信息并生成修复方案。".loc
+            color = "green"
         ),
-        WorkflowTemplateRecord(
+        BuiltinCanonicalSpec(
             id = "research",
-            title = "多维度综合调研".loc,
-            subtitle = "分派多个子代理从技术实现、竞品方案、生产实践分头研究并归纳".loc,
+            titleKey = "多维度综合调研",
+            subtitleKey = "分派多个子代理从技术实现、竞品方案、生产实践分头研究并归纳",
+            promptKey = "/workflow 请使用 run_workflow 编排调研工作流，分派子代理分别调查 [调研主题] 的核心技术方案、竞品对比与最佳实践，并汇总为结构化报告。",
             icon = "search",
-            color = "blue",
-            templatePrompt = "/workflow 请使用 run_workflow 编排调研工作流，分派子代理分别调查 [调研主题] 的核心技术方案、竞品对比与最佳实践，并汇总为结构化报告。".loc
+            color = "blue"
         ),
-        WorkflowTemplateRecord(
+        BuiltinCanonicalSpec(
             id = "custom",
-            title = "自定义动态工作流".loc,
-            subtitle = "自由描述任务，让 Agent 依据依赖自主规划 parallel / pipeline 阶段".loc,
+            titleKey = "自定义动态工作流",
+            subtitleKey = "自由描述任务，让 Agent 依据依赖自主规划 parallel / pipeline 阶段",
+            promptKey = "/workflow 请使用 run_workflow 编写 Python 动态工作流脚本，分阶段执行以下任务：[描述具体任务]，要求使用 parallel 并发加速并给出 finish 契约结果。",
             icon = "workflow",
-            color = "indigo",
-            templatePrompt = "/workflow 请使用 run_workflow 编写 Python 动态工作流脚本，分阶段执行以下任务：[描述具体任务]，要求使用 parallel 并发加速并给出 finish 契约结果。".loc
+            color = "indigo"
         )
     )
+
+    /** 跨端持久化与本地缓存使用的规范简体中文键值列表（配合展示层动态本地化，切语言不固化旧语种）。 */
+    val canonicalAll: List<WorkflowTemplateRecord> = builtinSpecs.map { spec ->
+        WorkflowTemplateRecord(
+            id = spec.id,
+            title = spec.titleKey,
+            subtitle = spec.subtitleKey,
+            icon = spec.icon,
+            color = spec.color,
+            templatePrompt = spec.promptKey
+        )
+    }
+
+    val all: List<WorkflowTemplateRecord>
+        get() = builtinSpecs.map { spec ->
+            WorkflowTemplateRecord(
+                id = spec.id,
+                title = spec.titleKey.loc,
+                subtitle = spec.subtitleKey.loc,
+                icon = spec.icon,
+                color = spec.color,
+                templatePrompt = spec.promptKey.loc
+            )
+        }
+
+    fun localizedTitle(record: WorkflowTemplateRecord): String {
+        val spec = builtinSpecs.firstOrNull { it.id == record.id && it.titleKey == record.title }
+            ?: builtinSpecs.firstOrNull { it.titleKey == record.title }
+        return spec?.titleKey?.loc ?: record.title
+    }
+
+    fun localizedSubtitle(record: WorkflowTemplateRecord): String {
+        val spec = builtinSpecs.firstOrNull { it.id == record.id && it.subtitleKey == record.subtitle }
+            ?: builtinSpecs.firstOrNull { it.subtitleKey == record.subtitle }
+        return spec?.subtitleKey?.loc ?: record.subtitle
+    }
+
+    fun localizedPrompt(record: WorkflowTemplateRecord): String {
+        val spec = builtinSpecs.firstOrNull { it.id == record.id && it.promptKey == record.templatePrompt }
+            ?: builtinSpecs.firstOrNull { it.promptKey == record.templatePrompt }
+        return spec?.promptKey?.loc ?: record.templatePrompt
+    }
+
+    /** 编辑器保存时：若内置模板某字段仍等于当前语言的默认译文，写回规范中文键，保障切语种持续自适应。 */
+    fun canonicalizeForPersistence(record: WorkflowTemplateRecord): WorkflowTemplateRecord {
+        val spec = builtinSpecs.firstOrNull { it.id == record.id } ?: return record
+        return record.copy(
+            title = if (record.title == spec.titleKey.loc) spec.titleKey else record.title,
+            subtitle = if (record.subtitle == spec.subtitleKey.loc) spec.subtitleKey else record.subtitle,
+            templatePrompt = if (record.templatePrompt == spec.promptKey.loc) spec.promptKey else record.templatePrompt
+        )
+    }
 }
 
 @Serializable

@@ -41,7 +41,7 @@ var (
 	refreshRE  = regexp.MustCompile(`1//[A-Za-z0-9_-]+`)
 	jwtRE      = regexp.MustCompile(`eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+`)
 	lsCSRFRE   = regexp.MustCompile(`--csrf_token[=\s]+([0-9a-fA-F-]+)`)
-	lsListenRE = regexp.MustCompile(`127\.0\.0\.1:(\d+)`)
+	lsListenRE = regexp.MustCompile(`(?:127\.0\.0\.1|\[::1\]|localhost|\*):(\d+)\s+\(LISTEN\)`)
 )
 
 type jetskiOAuthFile struct {
@@ -55,6 +55,7 @@ type jetskiOAuthFile struct {
 	AuthMethod   string `json:"auth_method"`
 	IDToken      string `json:"id_token,omitempty"`
 	IDTokenEmail string `json:"id_token_email,omitempty"`
+	Unified      bool   `json:"unified,omitempty"`
 }
 
 type parsedOAuth struct {
@@ -65,6 +66,7 @@ type parsedOAuth struct {
 	Expiry       time.Time
 	ExpiresIn    int64
 	IsGCPToS     *bool
+	Unified      bool
 }
 
 // applyLanguageServerOAuth is the post-Cockpit hook. Tests replace it.
@@ -146,6 +148,7 @@ func applyJetskiOAuthAndRelaunch(accountID string) error {
 	if err := writeGeminiKeychainFn(tok); err != nil {
 		return fmt.Errorf("%w: %v", ErrSwitchKeychainWriteFailed, err)
 	}
+	clearWindowsCredentialUserScope()
 	if want != "" {
 		syncAntigravityAppStorageOnboarding(want, tok.IsGCPToS)
 	}
@@ -168,7 +171,155 @@ func applyJetskiOAuthAndRelaunch(accountID string) error {
 	return nil
 }
 
-const windowsCredMaxBlobSize = 2560
+const (
+	windowsCredMaxBlobSize = 2560
+
+	geminiKeyringService           = "gemini"
+	geminiLegacyKeyringAccount     = "antigravity"
+	geminiUnifiedKeyringAccount    = "antigravity-unified"
+	geminiLegacyWinCredTarget      = "gemini:antigravity"
+	geminiUnifiedWinCredTarget     = "gemini:antigravity-unified"
+	antigravityUnifiedFlagFileName = "antigravity-unified-session"
+	antigravityUnifiedFlagSuffix   = "-unified-session"
+	antigravityUnifiedTokenSuffix  = "-unified"
+)
+
+// Platform credential seams so Windows, macOS, and Linux dual-slot credential flows
+// can be unit-tested deterministically on any host OS without mutating real keychains.
+var (
+	winCredReadFn         = readWindowsGenericCredential
+	winCredWriteFn        = writeWindowsGenericCredentialBytes
+	winCredDeleteFn       = deleteWindowsGenericCredential
+	linuxSecretToolLookFn = exec.LookPath
+)
+
+func antigravityUnifiedSessionFlagPath() string {
+	home, err := os.UserHomeDir()
+	if err != nil || strings.TrimSpace(home) == "" {
+		return ""
+	}
+	return filepath.Join(home, ".gemini", antigravityUnifiedFlagFileName)
+}
+
+func isAntigravityUnifiedSessionActive() bool {
+	flagPath := antigravityUnifiedSessionFlagPath()
+	if flagPath == "" {
+		return false
+	}
+	_, err := os.Stat(flagPath)
+	return err == nil
+}
+
+func markAntigravityUnifiedSessionFlag(path string) error {
+	if strings.TrimSpace(path) == "" {
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	if fi, err := os.Lstat(path); err == nil {
+		if fi.Mode().IsRegular() {
+			return nil
+		}
+		return fmt.Errorf("refusing to write non-regular unified session flag %s", path)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		if errors.Is(err, os.ErrExist) {
+			if fi, statErr := os.Lstat(path); statErr == nil && fi.Mode().IsRegular() {
+				return nil
+			}
+		}
+		return err
+	}
+	return f.Close()
+}
+
+func removeRegularFileIfExists(path string) (bool, error) {
+	if strings.TrimSpace(path) == "" {
+		return false, nil
+	}
+	fi, err := os.Lstat(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return false, nil
+		}
+		return false, err
+	}
+	if !fi.Mode().IsRegular() {
+		slog.Warn("[Cockpit] skipping non-regular file during unified session cleanup", "path", path)
+		return false, nil
+	}
+	if err := os.Remove(path); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return false, nil
+		}
+		return false, err
+	}
+	return true, nil
+}
+
+// clearAntigravityUnifiedSessionFiles removes Antigravity 2.41+'s unified-session routing
+// flag (~/.gemini/antigravity-unified-session) as well as any file-fallback unified token
+// and flag files (<tokenFilePath>-unified and <tokenFilePath>-unified-session) so legacy
+// credential switches are not shadowed by a stale unified session slot.
+func clearAntigravityUnifiedSessionFiles() error {
+	var primaryErr error
+	if flagPath := antigravityUnifiedSessionFlagPath(); flagPath != "" {
+		removed, err := removeRegularFileIfExists(flagPath)
+		if err != nil {
+			primaryErr = err
+		} else if removed {
+			slog.Info("[Cockpit] removed Antigravity unified session flag", "path", flagPath)
+		}
+	}
+
+	var tokenBasePaths []string
+	if jp := jetskiOAuthPath(); jp != "" {
+		tokenBasePaths = append(tokenBasePaths, jp)
+	}
+	tokenBasePaths = append(tokenBasePaths, antigravityOAuthTargetPaths()...)
+
+	seen := make(map[string]struct{}, len(tokenBasePaths)*2)
+	for _, base := range tokenBasePaths {
+		for _, p := range []string{base + antigravityUnifiedFlagSuffix, base + antigravityUnifiedTokenSuffix} {
+			clean := filepath.Clean(p)
+			if _, dup := seen[clean]; dup {
+				continue
+			}
+			seen[clean] = struct{}{}
+			removed, err := removeRegularFileIfExists(clean)
+			if err != nil {
+				slog.Warn("[Cockpit] failed to remove unified fallback file", "path", clean, "err", err)
+				if primaryErr == nil && strings.HasSuffix(clean, antigravityUnifiedFlagSuffix) {
+					primaryErr = err
+				}
+				continue
+			}
+			if removed {
+				slog.Info("[Cockpit] removed Antigravity unified fallback file", "path", clean)
+			}
+		}
+	}
+	return primaryErr
+}
+
+func deleteUnifiedGeminiKeyringForOS(goos string) error {
+	switch goos {
+	case "windows":
+		return winCredDeleteFn(geminiUnifiedWinCredTarget)
+	case "darwin":
+		return deleteMacKeychainGenericPassword(geminiKeyringService, geminiUnifiedKeyringAccount)
+	default:
+		if _, err := linuxSecretToolLookFn("secret-tool"); err == nil {
+			_ = deleteLinuxSecretTool(geminiKeyringService, geminiUnifiedKeyringAccount)
+			_ = linuxSecretToolExecFn(5*time.Second, "", "secret-tool", "clear", "service", geminiKeyringService, "account", geminiUnifiedKeyringAccount)
+		}
+		return nil
+	}
+}
 
 // buildGeminiKeychainSecret encodes the Antigravity OAuth token into the go-keyring JSON envelope
 // matching Antigravity 2.x's codeassistclient.StoredToken schema (including id_token_email and
@@ -233,8 +384,12 @@ func buildGeminiKeychainSecret(tok *parsedOAuth, maxBytes int) (string, error) {
 }
 
 func writeGeminiKeychainOAuth(tok *parsedOAuth) error {
+	return writeGeminiKeychainOAuthForOS(runtime.GOOS, tok)
+}
+
+func writeGeminiKeychainOAuthForOS(goos string, tok *parsedOAuth) error {
 	maxBytes := 0
-	if runtime.GOOS == "windows" {
+	if goos == "windows" {
 		maxBytes = windowsCredMaxBlobSize
 	}
 	secret, err := buildGeminiKeychainSecret(tok, maxBytes)
@@ -242,36 +397,48 @@ func writeGeminiKeychainOAuth(tok *parsedOAuth) error {
 		return err
 	}
 
-	if runtime.GOOS == "windows" {
-		if err := writeWindowsGenericCredential("gemini:antigravity", "antigravity", secret); err != nil {
+	switch goos {
+	case "windows":
+		if err := winCredWriteFn(geminiLegacyWinCredTarget, geminiLegacyKeyringAccount, []byte(secret)); err != nil {
 			return fmt.Errorf("windows credential write: %w", err)
 		}
-		slog.Info(fmt.Sprintf("[Cockpit] updated Windows Credential Manager gemini/antigravity for %s", logx.MaskEmail(tok.Email)))
+		if err := deleteUnifiedGeminiKeyringForOS(goos); err != nil {
+			return fmt.Errorf("windows unified credential clear: %w", err)
+		}
+		if err := clearAntigravityUnifiedSessionFiles(); err != nil {
+			return fmt.Errorf("clear unified session flag: %w", err)
+		}
+		slog.Info(fmt.Sprintf("[Cockpit] updated Windows Credential Manager gemini/antigravity (and cleared antigravity-unified) for %s", logx.MaskEmail(tok.Email)))
+		return nil
+
+	case "darwin":
+		if err := writeMacKeychainGenericPassword(geminiKeyringService, geminiLegacyKeyringAccount, secret); err != nil {
+			return err
+		}
+		if err := deleteUnifiedGeminiKeyringForOS(goos); err != nil {
+			return fmt.Errorf("macOS unified keychain clear: %w", err)
+		}
+		if err := clearAntigravityUnifiedSessionFiles(); err != nil {
+			return fmt.Errorf("clear unified session flag: %w", err)
+		}
+		slog.Info(fmt.Sprintf("[Cockpit] updated keychain gemini/antigravity (and cleared antigravity-unified) for %s", logx.MaskEmail(tok.Email)))
+		return nil
+
+	default:
+		// Linux / Headless:
+		// Secret Service (secret-tool) is optional.
+		// Primary credential store for language_server is jetski-standalone-oauth-token and google_accounts.json.
+		if _, err := linuxSecretToolLookFn("secret-tool"); err == nil {
+			_ = writeLinuxSecretTool(geminiKeyringService, geminiLegacyKeyringAccount, []byte(secret))
+			_ = linuxSecretToolExecFn(5*time.Second, secret, "secret-tool", "store", "--label=antigravity", "service", geminiKeyringService, "account", geminiLegacyKeyringAccount)
+			_ = deleteUnifiedGeminiKeyringForOS(goos)
+			slog.Info(fmt.Sprintf("[Cockpit] updated secret-tool gemini/antigravity (and cleared antigravity-unified) for %s", logx.MaskEmail(tok.Email)))
+		}
+		if err := clearAntigravityUnifiedSessionFiles(); err != nil {
+			return fmt.Errorf("clear unified session flag: %w", err)
+		}
 		return nil
 	}
-
-	if runtime.GOOS == "darwin" {
-		if strings.ContainsAny(secret, " \t\r\n\"'\\") {
-			return fmt.Errorf("invalid characters in encoded keychain secret")
-		}
-		stdinCmd := fmt.Sprintf("add-generic-password -U -s gemini -a antigravity -w \"%s\"\n", secret)
-		out, err := runCmdCombinedStdinTimeout(5*time.Second, stdinCmd, "security", "-i")
-		if err != nil {
-			cleanOut := strings.ReplaceAll(strings.TrimSpace(string(out)), secret, "[REDACTED]")
-			return fmt.Errorf("%w: %s", err, cleanOut)
-		}
-		slog.Info(fmt.Sprintf("[Cockpit] updated keychain gemini/antigravity for %s", logx.MaskEmail(tok.Email)))
-		return nil
-	}
-
-	// Linux / Headless:
-	// Secret Service (secret-tool) is optional.
-	// Primary credential store for language_server is jetski-standalone-oauth-token and google_accounts.json.
-	if _, err := exec.LookPath("secret-tool"); err == nil {
-		_, _ = runCmdStdinTimeout(5*time.Second, secret, "secret-tool", "store", "--label=antigravity", "service", "gemini", "account", "antigravity")
-		slog.Info(fmt.Sprintf("[Cockpit] updated secret-tool gemini/antigravity for %s", logx.MaskEmail(tok.Email)))
-	}
-	return nil
 }
 
 func isSafeProxyURL(raw string) bool {
@@ -336,6 +503,15 @@ func launchAntigravityWithCockpitProxy() error {
 }
 
 func resolveAccountEmail(accountID string) string {
+	if b := ActiveAccountBackend(); b != nil {
+		if resolved := b.ResolveAccountEmail(accountID); resolved != "" {
+			return resolved
+		}
+	}
+	return resolveCockpitAccountEmail(accountID)
+}
+
+func resolveCockpitAccountEmail(accountID string) string {
 	accountID = strings.TrimSpace(accountID)
 	if accountID == "" {
 		return ""
@@ -653,6 +829,7 @@ func writeJetskiOAuthFile(tok *parsedOAuth) error {
 		AuthMethod:   "consumer",
 		IDToken:      tok.IDToken,
 		IDTokenEmail: email,
+		Unified:      tok.Unified,
 	}
 	doc.Token.AccessToken = tok.AccessToken
 	doc.Token.TokenType = "Bearer"
@@ -662,6 +839,33 @@ func writeJetskiOAuthFile(tok *parsedOAuth) error {
 	raw, err := json.Marshal(doc)
 	if err != nil {
 		return err
+	}
+	if tok.Unified {
+		unifiedPath := path + antigravityUnifiedTokenSuffix
+		if err := securefile.WriteFileAtomic(unifiedPath, raw); err != nil {
+			return err
+		}
+		if err := markAntigravityUnifiedSessionFlag(path + antigravityUnifiedFlagSuffix); err != nil {
+			slog.Warn("[Cockpit] failed to mark jetski unified session flag", "err", err)
+		}
+		slog.Info(fmt.Sprintf("[Cockpit] wrote jetski-standalone-oauth-token-unified for %s", logx.MaskEmail(email)))
+
+		var syncErr error
+		for _, target := range antigravityOAuthTargetPaths() {
+			unifiedTarget := target + antigravityUnifiedTokenSuffix
+			if err := securefile.WriteFileAtomic(unifiedTarget, raw); err != nil {
+				slog.Warn("[Cockpit] failed to sync antigravity-oauth-token-unified", "path", unifiedTarget, "err", err)
+				if syncErr == nil {
+					syncErr = err
+				}
+				continue
+			}
+			if err := markAntigravityUnifiedSessionFlag(target + antigravityUnifiedFlagSuffix); err != nil {
+				slog.Warn("[Cockpit] failed to mark antigravity unified session flag", "path", target+antigravityUnifiedFlagSuffix, "err", err)
+			}
+			slog.Info(fmt.Sprintf("[Cockpit] synced antigravity-oauth-token-unified to %s for %s", unifiedTarget, logx.MaskEmail(email)))
+		}
+		return syncErr
 	}
 	if err := securefile.WriteFileAtomic(path, raw); err != nil {
 		return err
@@ -819,34 +1023,40 @@ func queryLiveUserEmail(port int, csrf string) (string, error) {
 	if port <= 0 {
 		return "", fmt.Errorf("invalid language_server port %d", port)
 	}
-	endpoint := fmt.Sprintf("https://127.0.0.1:%d/exa.language_server_pb.LanguageServerService/GetUserStatus", port)
-	req, err := http.NewRequest(http.MethodPost, endpoint, strings.NewReader("{}"))
-	if err != nil {
-		return "", err
+	var lastErr error
+	for _, scheme := range []string{"https", "http"} {
+		endpoint := fmt.Sprintf("%s://127.0.0.1:%d/exa.language_server_pb.LanguageServerService/GetUserStatus", scheme, port)
+		req, err := http.NewRequest(http.MethodPost, endpoint, strings.NewReader("{}"))
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Connect-Protocol-Version", "1")
+		if csrf != "" {
+			req.Header.Set("x-codeium-csrf-token", csrf)
+		}
+		resp, err := liveUserHTTPClient.Do(req)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			return "", fmt.Errorf("GetUserStatus status %d", resp.StatusCode)
+		}
+		var data struct {
+			UserStatus struct {
+				Email string `json:"email"`
+			} `json:"userStatus"`
+		}
+		if err := json.Unmarshal(body, &data); err != nil {
+			return "", err
+		}
+		return strings.TrimSpace(data.UserStatus.Email), nil
 	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Connect-Protocol-Version", "1")
-	if csrf != "" {
-		req.Header.Set("x-codeium-csrf-token", csrf)
-	}
-	resp, err := liveUserHTTPClient.Do(req)
-	if err != nil {
-		return "", err
-	}
-	defer resp.Body.Close()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("GetUserStatus status %d", resp.StatusCode)
-	}
-	var data struct {
-		UserStatus struct {
-			Email string `json:"email"`
-		} `json:"userStatus"`
-	}
-	if err := json.Unmarshal(body, &data); err != nil {
-		return "", err
-	}
-	return strings.TrimSpace(data.UserStatus.Email), nil
+	return "", lastErr
 }
 
 func liveUserEmail() (string, error) {
@@ -873,13 +1083,14 @@ func liveUserEmail() (string, error) {
 
 	// 2. Probe live daemon discovery candidates ({hub,ls}_*.json; dead PIDs already filtered).
 	for _, cand := range inspector.DiscoverDaemonCandidates() {
-		if cand.HTTPSPort <= 0 || tried[cand.HTTPSPort] {
+		port, _ := cand.EffectiveEndpoint()
+		if port <= 0 || tried[port] {
 			continue
 		}
-		tried[cand.HTTPSPort] = true
-		email, err := queryLiveUserEmailFn(cand.HTTPSPort, cand.CSRFToken)
+		tried[port] = true
+		email, err := queryLiveUserEmailFn(port, cand.CSRFToken)
 		if err == nil {
-			cacheFoundLS(cand.HTTPSPort, cand.CSRFToken)
+			cacheFoundLS(port, cand.CSRFToken)
 			return email, nil
 		}
 		lastErr = err
@@ -966,9 +1177,10 @@ func lookupLanguageServer() (int, string, error) {
 	// Fast path 1: check daemon discovery files across ~/.gemini/antigravity/daemon and
 	// ~/.gemini/antigravity-cli/daemon (filtered by process exclusion rules, dead-PID check & prioritized).
 	for _, cand := range inspector.DiscoverDaemonCandidates() {
-		if IsCockpitListening(cand.HTTPSPort, 300*time.Millisecond) {
-			cacheFoundLS(cand.HTTPSPort, cand.CSRFToken)
-			return cand.HTTPSPort, cand.CSRFToken, nil
+		port, _ := cand.EffectiveEndpoint()
+		if port > 0 && IsCockpitListening(port, 300*time.Millisecond) {
+			cacheFoundLS(port, cand.CSRFToken)
+			return port, cand.CSRFToken, nil
 		}
 	}
 
@@ -1030,7 +1242,7 @@ func discoverProcessLSCandidates() ([]lsEndpointCandidate, error) {
 	}
 
 	if runtime.GOOS == "windows" {
-		psScript := `Get-CimInstance Win32_Process | Where-Object { $_.Name -like '*language_server*' -or $_.Name -eq 'agy.exe' -or $_.Name -eq 'antigravity-cli.exe' } | Select-Object ProcessId,CommandLine | ConvertTo-Json -Compress`
+		psScript := `$ProgressPreference='SilentlyContinue'; [Console]::OutputEncoding=[System.Text.Encoding]::UTF8; Get-CimInstance Win32_Process | Where-Object { $_.Name -like '*language_server*' -or $_.Name -eq 'agy.exe' -or $_.Name -eq 'antigravity-cli.exe' } | Select-Object ProcessId,CommandLine | ConvertTo-Json -Compress`
 		out, err := runCmdTimeout(5*time.Second, "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", psScript)
 		if err != nil {
 			return nil, err
@@ -1107,7 +1319,7 @@ func discoverProcessLSCandidates() ([]lsEndpointCandidate, error) {
 		return outCands, nil
 	}
 
-	out, err := runCmdTimeout(5*time.Second, "ps", "-axo", "pid=,command=")
+	out, err := runCmdTimeout(5*time.Second, "ps", "-ww", "-axo", "pid=,command=")
 	if err != nil {
 		return nil, err
 	}

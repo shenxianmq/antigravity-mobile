@@ -93,6 +93,15 @@ func isCriticalLiveActivityStatusTransition(prevStatus, nextStatus string) bool 
 	return true
 }
 
+func isTerminalLiveActivityStatus(status string) bool {
+	switch status {
+	case "COMPLETED", "FAILED", "CANCELLED":
+		return true
+	default:
+		return false
+	}
+}
+
 type liveActivityMember struct {
 	pending  bool
 	lastSeen time.Time
@@ -163,6 +172,7 @@ type LiveActivityDispatcher struct {
 	startDelay              time.Duration
 	gatewayID               string
 	gatewayName             string
+	remoteHostResolver      func(cascadeID string) string
 	nowFunc                 func() time.Time
 	tracks                  map[string]*liveActivityTrack  // cascadeID -> tracking state
 	endedAt                 map[string]time.Time           // cascadeID -> recent EndSession timestamp
@@ -397,6 +407,17 @@ func (d *LiveActivityDispatcher) SetGatewayIdentity(gatewayID, gatewayName strin
 	d.mu.Unlock()
 }
 
+// SetRemoteHostResolver configures an optional callback resolving a Remote Control cascadeId
+// to its peer machine display name for Live Activity GatewayLabel attribution.
+func (d *LiveActivityDispatcher) SetRemoteHostResolver(fn func(cascadeID string) string) {
+	if d == nil {
+		return
+	}
+	d.mu.Lock()
+	d.remoteHostResolver = fn
+	d.mu.Unlock()
+}
+
 func cascadeStripeIndex(cascadeID string) uint32 {
 	h := fnv.New32a()
 	_, _ = h.Write([]byte(cascadeID))
@@ -609,8 +630,10 @@ func BuildContentStateForLang(details *proxy.TrajectoryDetails, now time.Time, l
 	status := "RUNNING"
 	if hasPending {
 		status = "WAITING_APPROVAL"
-	} else if len(blockingTasks) > 0 && !isRunning {
+	} else if (len(blockingTasks) > 0 || details.HasRunningSubagents) && !isRunning {
 		status = "TASK_RUNNING"
+	} else if isCanceledRunStatus(details.Status) {
+		status = "CANCELLED"
 	} else if hasActiveError(details) {
 		status = "FAILED"
 	} else if !isRunning {
@@ -700,8 +723,10 @@ func BuildRedactedContentStateForLang(details *proxy.TrajectoryDetails, now time
 	status := "RUNNING"
 	if hasPending {
 		status = "WAITING_APPROVAL"
-	} else if blockingCount > 0 && !isRunning {
+	} else if (blockingCount > 0 || details.HasRunningSubagents) && !isRunning {
 		status = "TASK_RUNNING"
+	} else if isCanceledRunStatus(details.Status) {
+		status = "CANCELLED"
 	} else if hasActiveError(details) {
 		status = "FAILED"
 	} else if !isRunning {
@@ -841,6 +866,17 @@ func buildPlanOrFocusSummary(details *proxy.TrajectoryDetails) string {
 
 // SyncFromDetails dispatches a Live Activity start or update push when warranted by state change and throttling rules.
 func (d *LiveActivityDispatcher) SyncFromDetails(ctx context.Context, details *proxy.TrajectoryDetails) {
+	d.syncFromDetails(ctx, details, true)
+}
+
+// SyncExistingFromDetails updates already-running Live Activities (those with an active update token)
+// without ever emitting a brand-new Push-to-Start ("start") event. Used during gateway startup
+// reconciliation so historical sessions never spontaneously resurrect on Dynamic Island after restarts.
+func (d *LiveActivityDispatcher) SyncExistingFromDetails(ctx context.Context, details *proxy.TrajectoryDetails) {
+	d.syncFromDetails(ctx, details, false)
+}
+
+func (d *LiveActivityDispatcher) syncFromDetails(ctx context.Context, details *proxy.TrajectoryDetails, allowStart bool) {
 	if !d.IsActive() || details == nil || strings.TrimSpace(details.CascadeID) == "" {
 		return
 	}
@@ -869,11 +905,6 @@ func (d *LiveActivityDispatcher) SyncFromDetails(ctx context.Context, details *p
 	}
 	d.mu.Unlock()
 
-	targets := d.client.Store().ListLiveActivityTargetsAt(cascadeID, true, now)
-	if len(targets) == 0 {
-		return
-	}
-
 	redact := d.Redact()
 	d.mu.Lock()
 	preproc := d.detailsPreprocessor
@@ -884,6 +915,17 @@ func (d *LiveActivityDispatcher) SyncFromDetails(ctx context.Context, details *p
 		baseState = BuildRedactedContentStateForLang(details, now, i18n.GetLang())
 	} else {
 		baseState = BuildContentState(details, now)
+	}
+
+	// Never Push-to-Start or emit non-end updates for terminal states (COMPLETED / FAILED / CANCELLED).
+	// Terminal transitions are handled exclusively by EndSession / EndSessionImmediate.
+	if isTerminalLiveActivityStatus(baseState.Status) {
+		return
+	}
+
+	targets := d.client.Store().ListLiveActivityTargetsAt(cascadeID, allowStart, now)
+	if len(targets) == 0 {
+		return
 	}
 
 	hasStartTarget := false
@@ -1216,7 +1258,12 @@ func (d *LiveActivityDispatcher) SyncFromDetails(ctx context.Context, details *p
 	}
 	gwID := d.gatewayID
 	gwName := d.gatewayName
+	remoteHostFn := d.remoteHostResolver
 	d.mu.Unlock()
+	rcHost := ""
+	if remoteHostFn != nil && cascadeID != "" {
+		rcHost = strings.TrimSpace(remoteHostFn(cascadeID))
+	}
 
 	collapseID := liveActivityCollapseID(cascadeID)
 	sendPrepared := func(item preparedTarget) {
@@ -1242,12 +1289,16 @@ func (d *LiveActivityDispatcher) SyncFromDetails(ctx context.Context, details *p
 			req.CollapseID = ""
 			req.AttributesType = "AgentActivityAttributes"
 			gwLabel := ""
-			if target.ShowGatewayLabel && !redact {
-				gwLabel = strings.TrimSpace(target.GatewayLabel)
-				if gwLabel == "" {
-					gwLabel = gwName
+			if !redact {
+				if rcHost != "" {
+					gwLabel = truncateString(SanitizePushText(rcHost), 24)
+				} else if target.ShowGatewayLabel {
+					gwLabel = strings.TrimSpace(target.GatewayLabel)
+					if gwLabel == "" {
+						gwLabel = gwName
+					}
+					gwLabel = truncateString(SanitizePushText(gwLabel), 24)
 				}
-				gwLabel = truncateString(SanitizePushText(gwLabel), 24)
 			}
 			req.Attributes = &LiveActivityAttributes{
 				ConversationTitle: targetState.ConversationTitle,

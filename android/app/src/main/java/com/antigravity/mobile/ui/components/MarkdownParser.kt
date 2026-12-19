@@ -475,6 +475,14 @@ object MarkdownParser {
                 continue
             }
 
+            // 6b3. Standalone automation card: <automation-card sidecar-id="..."></automation-card>
+            val standaloneAutomation = parseStandaloneAutomationCard(trimmed)
+            if (standaloneAutomation != null) {
+                blocks.add(MarkdownBlock.AutomationCard("block-${blockIdx++}", standaloneAutomation))
+                i++
+                continue
+            }
+
             // 6c. Blockquote & GitHub Alerts (> [!NOTE], > [!TIP], > ...)
             if (trimmed.startsWith(">")) {
                 val quoteLines = mutableListOf<String>()
@@ -555,7 +563,8 @@ object MarkdownParser {
                     ORDERED_LIST_REGEX.containsMatchIn(nTrimmed) ||
                     parseStandaloneImage(nTrimmed) != null ||
                     parseStandaloneAgentEmbed(nTrimmed) != null ||
-                    parseStandalonePluginCard(nTrimmed) != null
+                    parseStandalonePluginCard(nTrimmed) != null ||
+                    parseStandaloneAutomationCard(nTrimmed) != null
                 ) {
                     break
                 }
@@ -582,9 +591,10 @@ object MarkdownParser {
         val imagesInPara = findImages(paraText)
         val embedsInPara = findAgentEmbeds(paraText)
         val pluginsInPara = findPluginCards(paraText)
+        val automationsInPara = findAutomationCards(paraText)
         val multilineMathInPara = findMultilineDisplayMath(paraText)
 
-        if (imagesInPara.isEmpty() && embedsInPara.isEmpty() && pluginsInPara.isEmpty() && multilineMathInPara.isEmpty()) {
+        if (imagesInPara.isEmpty() && embedsInPara.isEmpty() && pluginsInPara.isEmpty() && automationsInPara.isEmpty() && multilineMathInPara.isEmpty()) {
             val trimmed = paraText.trim()
             if (trimmed.isNotEmpty()) {
                 blocks.add(MarkdownBlock.Paragraph("block-${blockIdx++}", paraText))
@@ -596,6 +606,7 @@ object MarkdownParser {
         imagesInPara.forEach { allItems.add(ParagraphInlineItem.Img(it.alt, it.url, it.range)) }
         embedsInPara.forEach { allItems.add(ParagraphInlineItem.Embed(it.src, it.range)) }
         pluginsInPara.forEach { allItems.add(ParagraphInlineItem.PluginCardItem(it.pluginId, it.range)) }
+        automationsInPara.forEach { allItems.add(ParagraphInlineItem.AutomationCardItem(it.sidecarId, it.range)) }
         multilineMathInPara.forEach { allItems.add(ParagraphInlineItem.MathBlockItem(it.latex, it.range)) }
         allItems.sortBy { it.range.first }
 
@@ -621,6 +632,7 @@ object MarkdownParser {
                 is ParagraphInlineItem.Img -> blocks.add(MarkdownBlock.Image("block-${blockIdx++}", item.alt, item.url))
                 is ParagraphInlineItem.Embed -> blocks.add(MarkdownBlock.AgentEmbed("block-${blockIdx++}", item.src))
                 is ParagraphInlineItem.PluginCardItem -> blocks.add(MarkdownBlock.PluginCard("block-${blockIdx++}", item.pluginId))
+                is ParagraphInlineItem.AutomationCardItem -> blocks.add(MarkdownBlock.AutomationCard("block-${blockIdx++}", item.sidecarId))
                 is ParagraphInlineItem.MathBlockItem -> blocks.add(MarkdownBlock.MathBlock("block-${blockIdx++}", item.latex))
             }
             curIdx = item.range.last + 1
@@ -794,48 +806,336 @@ object MarkdownParser {
         }
     }
 
-    private val linkedImageRegex = Regex("""\[!\[(.*?)\]\(([^\s\)]+)(?:\s+"[^"]*")?\)\]\(([^\s\)]+)(?:\s+"[^"]*")?\)""")
-    private val markdownImageRegex = Regex("""!\[(.*?)\]\(([^\s\)]+)(?:\s+"[^"]*")?\)""")
-    private val mediaPrefixRegex = Regex("""(?:^|\s|<br\s*/?>)MEDIA:\s*([^\s)<>"'`]+)""", RegexOption.IGNORE_CASE)
+    private val mediaExtensions = listOf(
+        ".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg", ".bmp", ".heic", ".heif", ".ico",
+        ".mp4", ".mov", ".webm", ".m4v", ".avi", ".mkv"
+    )
 
     private fun cleanImageURL(raw: String): String {
         return raw.trim().trim('`', '"', '\'', '(', ')', '[', ']', '<', '>')
+    }
+
+    private fun cleanMarkdownDestination(raw: String): String {
+        var s = raw.trim()
+        if (s.length >= 2 && s.startsWith('<') && s.endsWith('>')) {
+            s = s.substring(1, s.length - 1).trim()
+        }
+        return s.trim('`', '"', '\'')
+    }
+
+    private fun hasMediaExtension(raw: String): Boolean {
+        val base = raw.substringBefore('?').substringBefore('#').lowercase()
+        return mediaExtensions.any { base.endsWith(it) }
+    }
+
+    private fun isHorizontalSpace(c: Char): Boolean = c == ' ' || c == '\t'
+    private fun isNewline(c: Char): Boolean = c == '\n' || c == '\r'
+    private fun isWhitespaceChar(c: Char): Boolean = c == ' ' || c == '\t' || c == '\n' || c == '\r'
+
+    private fun scanBracketText(text: String, openIdx: Int): Pair<String, Int>? {
+        val n = text.length
+        if (openIdx >= n || text[openIdx] != '[') return null
+        var depth = 1
+        var j = openIdx + 1
+        while (j < n) {
+            val c = text[j]
+            if (isNewline(c)) return null
+            if (c == '\\' && j + 1 < n) {
+                if (isNewline(text[j + 1])) return null
+                j += 2
+                continue
+            }
+            if (c == '[') {
+                depth++
+            } else if (c == ']') {
+                depth--
+                if (depth == 0) {
+                    return Pair(text.substring(openIdx + 1, j), j)
+                }
+            }
+            j++
+        }
+        return null
+    }
+
+    private fun tryScanQuotedTitleToCloseParen(text: String, quoteIdx: Int): Int? {
+        val n = text.length
+        if (quoteIdx >= n) return null
+        val quote = text[quoteIdx]
+        var k = quoteIdx + 1
+        while (k < n) {
+            val c = text[k]
+            if (isNewline(c)) return null
+            if (c == '\\' && k + 1 < n) {
+                if (isNewline(text[k + 1])) return null
+                k += 2
+                continue
+            }
+            if (c == quote) {
+                var after = k + 1
+                while (after < n && isHorizontalSpace(text[after])) after++
+                if (after < n && text[after] == ')') return after
+                return null
+            }
+            k++
+        }
+        return null
+    }
+
+    private fun scanParenDestination(text: String, openIdx: Int): Pair<String, Int>? {
+        val n = text.length
+        if (openIdx >= n || text[openIdx] != '(') return null
+        var j = openIdx + 1
+        while (j < n && isHorizontalSpace(text[j])) j++
+        if (j >= n || isNewline(text[j])) return null
+
+        // CommonMark angle-bracketed destination: (<...>)
+        if (text[j] == '<') {
+            val urlStart = j + 1
+            j++
+            while (j < n) {
+                val c = text[j]
+                if (isNewline(c) || c == '<') return null
+                if (c == '\\' && j + 1 < n) {
+                    if (isNewline(text[j + 1])) return null
+                    j += 2
+                    continue
+                }
+                if (c == '>') {
+                    val rawUrl = text.substring(urlStart, j).trim()
+                    if (rawUrl.isEmpty()) return null
+                    var after = j + 1
+                    while (after < n && isHorizontalSpace(text[after])) after++
+                    if (after >= n) return null
+                    if (text[after] == ')') return Pair(rawUrl, after)
+                    if (text[after] == '"' || text[after] == '\'') {
+                        val closeParen = tryScanQuotedTitleToCloseParen(text, after)
+                        if (closeParen != null) return Pair(rawUrl, closeParen)
+                    }
+                    return null
+                }
+                j++
+            }
+            return null
+        }
+
+        // Standard single-line destination with balanced parentheses and optional trailing quoted title.
+        val rawStart = j
+        var parenDepth = 1
+        while (j < n) {
+            val c = text[j]
+            if (isNewline(c)) return null
+            if (parenDepth == 1 &&
+                (c == '"' || c == '\'') &&
+                j > rawStart &&
+                isHorizontalSpace(text[j - 1])
+            ) {
+                val closeParen = tryScanQuotedTitleToCloseParen(text, j)
+                if (closeParen != null) {
+                    val rawUrl = text.substring(rawStart, j).trim()
+                    if (rawUrl.isEmpty()) return null
+                    return Pair(rawUrl, closeParen)
+                }
+            }
+            if (c == '(') {
+                parenDepth++
+            } else if (c == ')') {
+                parenDepth--
+                if (parenDepth == 0) {
+                    val rawUrl = text.substring(rawStart, j).trim()
+                    if (rawUrl.isEmpty()) return null
+                    return Pair(rawUrl, j)
+                }
+            }
+            j++
+        }
+        return null
+    }
+
+    private fun scanMarkdownImage(text: String, start: Int): Triple<String, String, Int>? {
+        val n = text.length
+        if (start + 1 >= n || text[start] != '!' || text[start + 1] != '[') return null
+        val (alt, altClose) = scanBracketText(text, start + 1) ?: return null
+        val openParen = altClose + 1
+        if (openParen >= n || text[openParen] != '(') return null
+        val (url, closeParen) = scanParenDestination(text, openParen) ?: return null
+        return Triple(alt, url, closeParen + 1)
+    }
+
+    private fun scanLinkedImage(text: String, start: Int): Triple<String, String, Int>? {
+        val n = text.length
+        if (start + 2 >= n || text[start] != '[' || text[start + 1] != '!' || text[start + 2] != '[') return null
+        val (alt, _, innerEnd) = scanMarkdownImage(text, start + 1) ?: return null
+        if (innerEnd + 1 >= n || text[innerEnd] != ']' || text[innerEnd + 1] != '(') return null
+        val (orig, origClose) = scanParenDestination(text, innerEnd + 1) ?: return null
+        return Triple(alt, orig, origClose + 1)
+    }
+
+    private fun hasValidMediaBoundary(text: String, start: Int): Boolean {
+        if (start == 0) return true
+        val prev = text[start - 1]
+        if (isWhitespaceChar(prev)) return true
+        if (prev == '>') {
+            var k = start - 2
+            var steps = 0
+            while (k >= 0 && steps < 8) {
+                if (text[k] == '<') {
+                    val tag = text.substring(k + 1, start - 1).replace(" ", "").replace("\t", "").replace("/", "")
+                    return tag.equals("br", ignoreCase = true)
+                }
+                k--
+                steps++
+            }
+        }
+        return false
+    }
+
+    private fun isStartOfLine(text: String, start: Int): Boolean {
+        var k = start - 1
+        while (k >= 0) {
+            val c = text[k]
+            if (isNewline(c)) return true
+            if (!isHorizontalSpace(c)) return false
+            k--
+        }
+        return true
+    }
+
+    private fun scanMediaPrefix(text: String, start: Int): Pair<String, Int>? {
+        val n = text.length
+        if (start + 6 > n || !text.regionMatches(start, "MEDIA:", 0, 6, ignoreCase = true)) return null
+        if (!hasValidMediaBoundary(text, start)) return null
+        var pos = start + 6
+        while (pos < n && isHorizontalSpace(text[pos])) pos++
+        if (pos >= n || isNewline(text[pos])) return null
+
+        // 1. Angle-bracketed MEDIA:<path with spaces>
+        if (text[pos] == '<') {
+            val urlStart = pos + 1
+            var j = urlStart
+            while (j < n) {
+                val c = text[j]
+                if (isNewline(c) || c == '<') return null
+                if (c == '>') {
+                    val raw = cleanMarkdownDestination(text.substring(urlStart, j))
+                    if (raw.isEmpty()) return null
+                    return Pair(raw, j + 1)
+                }
+                j++
+            }
+            return null
+        }
+
+        // 2. Standalone line MEDIA:/C:/Users/.../AGY Lab/demo.png ending in a media extension
+        if (isStartOfLine(text, start)) {
+            var lineEnd = pos
+            while (lineEnd < n && !isNewline(text[lineEnd])) lineEnd++
+            var trimmedEnd = lineEnd
+            while (trimmedEnd > pos && isHorizontalSpace(text[trimmedEnd - 1])) trimmedEnd--
+            if (trimmedEnd > pos) {
+                var hasSpace = false
+                var hasForbidden = false
+                for (idx in pos until trimmedEnd) {
+                    val ch = text[idx]
+                    if (isHorizontalSpace(ch)) hasSpace = true
+                    if (ch == '<' || ch == '>' || ch == '"' || ch == '\'' || ch == '`') {
+                        hasForbidden = true
+                        break
+                    }
+                }
+                if (hasSpace && !hasForbidden) {
+                    val candidate = text.substring(pos, trimmedEnd)
+                    if (hasMediaExtension(candidate)) {
+                        return Pair(candidate, trimmedEnd)
+                    }
+                }
+            }
+        }
+
+        // 3. Inline token: stop at whitespace or delimiter
+        var end = pos
+        while (end < n) {
+            val ch = text[end]
+            if (isWhitespaceChar(ch) || ch == ')' || ch == '<' || ch == '>' || ch == '"' || ch == '\'' || ch == '`') {
+                break
+            }
+            end++
+        }
+        if (end <= pos) return null
+        val cleaned = cleanImageURL(text.substring(pos, end))
+        if (cleaned.isEmpty()) return null
+        return Pair(cleaned, end)
     }
 
     private data class FoundImage(val alt: String, val url: String, val range: IntRange)
 
     private fun findImages(text: String): List<FoundImage> {
         if (text.isEmpty()) return emptyList()
+        if (!text.contains("![") && !text.contains("MEDIA:", ignoreCase = true)) return emptyList()
+
+        val codeSpans = inlineCodeSpanRanges(text)
+        fun overlapsCode(range: IntRange): Boolean =
+            codeSpans.any { span -> range.first <= span.last && range.last >= span.first }
+
+        val n = text.length
         val results = mutableListOf<FoundImage>()
+        var i = 0
+        while (i < n) {
+            val c = text[i]
 
-        linkedImageRegex.findAll(text).forEach { match ->
-            val alt = match.groups[1]?.value.orEmpty()
-            val orig = match.groups[3]?.value.orEmpty()
-            val cleaned = cleanImageURL(orig)
-            if (cleaned.isNotBlank()) {
-                results.add(FoundImage(alt.trim(), cleaned, match.range))
+            // 1. Linked image: [![alt](thumb)](orig)
+            if (c == '[' && i + 2 < n && text[i + 1] == '!' && text[i + 2] == '[' && !isEscapedAt(text, i)) {
+                val linked = scanLinkedImage(text, i)
+                if (linked != null) {
+                    val (alt, orig, endExclusive) = linked
+                    val range = i until endExclusive
+                    if (!overlapsCode(range)) {
+                        val cleaned = cleanMarkdownDestination(orig)
+                        if (cleaned.isNotBlank()) {
+                            results.add(FoundImage(alt.trim(), cleaned, range))
+                            i = endExclusive
+                            continue
+                        }
+                    }
+                }
             }
+
+            // 2. Standard image: ![alt](url)
+            if (c == '!' && i + 1 < n && text[i + 1] == '[' && !isEscapedAt(text, i)) {
+                val img = scanMarkdownImage(text, i)
+                if (img != null) {
+                    val (alt, url, endExclusive) = img
+                    val range = i until endExclusive
+                    if (!overlapsCode(range)) {
+                        val cleaned = cleanMarkdownDestination(url)
+                        if (cleaned.isNotBlank()) {
+                            results.add(FoundImage(alt.trim(), cleaned, range))
+                            i = endExclusive
+                            continue
+                        }
+                    }
+                }
+            }
+
+            // 3. MEDIA: prefix
+            if (c == 'M' || c == 'm') {
+                val media = scanMediaPrefix(text, i)
+                if (media != null) {
+                    val (url, endExclusive) = media
+                    val range = i until endExclusive
+                    if (!overlapsCode(range)) {
+                        val fileName = url.substringAfterLast('/').substringAfterLast('\\')
+                        results.add(FoundImage(fileName, url, range))
+                        i = endExclusive
+                        continue
+                    }
+                }
+            }
+
+            i++
         }
 
-        markdownImageRegex.findAll(text).forEach { match ->
-            val alt = match.groups[1]?.value.orEmpty()
-            val url = match.groups[2]?.value.orEmpty()
-            val cleaned = cleanImageURL(url)
-            if (cleaned.isNotBlank() && results.none { it.range.contains(match.range.first) }) {
-                results.add(FoundImage(alt.trim(), cleaned, match.range))
-            }
-        }
-
-        mediaPrefixRegex.findAll(text).forEach { match ->
-            val url = match.groups[1]?.value.orEmpty()
-            val cleaned = cleanImageURL(url)
-            if (cleaned.isNotBlank() && results.none { it.range.contains(match.range.first) }) {
-                val fileName = cleaned.substringAfterLast('/')
-                results.add(FoundImage(fileName, cleaned, match.range))
-            }
-        }
-
-        return results.sortedBy { it.range.first }
+        return results
     }
 
     private fun parseStandaloneImage(trimmed: String): Pair<String, String>? {
@@ -966,10 +1266,38 @@ object MarkdownParser {
         return if (before.isEmpty() && after.isEmpty()) item.pluginId else null
     }
 
+    private val automationCardRegex = Regex("""<automation-card\b[^>]*?\bsidecar-id=["']([^"']+)["'][^>]*>(?:\s*<\/automation-card>)?""", RegexOption.IGNORE_CASE)
+
+    private data class FoundAutomationCard(val sidecarId: String, val range: IntRange)
+
+    private fun findAutomationCards(text: String): List<FoundAutomationCard> {
+        if (!text.contains("automation-card", ignoreCase = true)) return emptyList()
+        val codeSpans = inlineCodeSpanRanges(text)
+        val results = mutableListOf<FoundAutomationCard>()
+        automationCardRegex.findAll(text).forEach { match ->
+            if (isInsideCodeSpan(match.range.first, codeSpans)) return@forEach
+            val sid = match.groups[1]?.value?.trim().orEmpty()
+            if (sid.isNotEmpty()) {
+                results.add(FoundAutomationCard(sid, match.range))
+            }
+        }
+        return results.sortedBy { it.range.first }
+    }
+
+    private fun parseStandaloneAutomationCard(trimmed: String): String? {
+        val found = findAutomationCards(trimmed)
+        if (found.size != 1) return null
+        val item = found[0]
+        val before = trimmed.substring(0, item.range.first).trim()
+        val after = trimmed.substring(item.range.last + 1).trim()
+        return if (before.isEmpty() && after.isEmpty()) item.sidecarId else null
+    }
+
     private sealed class ParagraphInlineItem(val range: IntRange) {
         class Img(val alt: String, val url: String, range: IntRange) : ParagraphInlineItem(range)
         class Embed(val src: String, range: IntRange) : ParagraphInlineItem(range)
         class PluginCardItem(val pluginId: String, range: IntRange) : ParagraphInlineItem(range)
+        class AutomationCardItem(val sidecarId: String, range: IntRange) : ParagraphInlineItem(range)
         class MathBlockItem(val latex: String, range: IntRange) : ParagraphInlineItem(range)
     }
 

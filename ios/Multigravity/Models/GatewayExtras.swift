@@ -166,11 +166,19 @@ public struct BtwSheetPresentation: Identifiable, Hashable, Sendable {
     public let id: UUID
     public let anchorStepIndex: Int?
     public let anchorPreview: String?
+    /// Explicit partial text selection to send as a native Desktop `textBlock(label: "Quote")`.
+    public let selectedQuote: String?
 
-    public init(id: UUID = UUID(), anchorStepIndex: Int? = nil, anchorPreview: String? = nil) {
+    public init(
+        id: UUID = UUID(),
+        anchorStepIndex: Int? = nil,
+        anchorPreview: String? = nil,
+        selectedQuote: String? = nil
+    ) {
         self.id = id
         self.anchorStepIndex = anchorStepIndex
         self.anchorPreview = anchorPreview
+        self.selectedQuote = selectedQuote
     }
 }
 
@@ -782,6 +790,29 @@ public nonisolated struct SlashCommandMention: Codable, Sendable, Hashable {
     enum CodingKeys: String, CodingKey { case name, icon, kind, definitionPath }
 }
 
+/// Native Antigravity Desktop / mobile `ContextScopeItem.textBlock` quote attached to a user message.
+public nonisolated struct QuotedTextItem: Codable, Sendable, Hashable, Identifiable {
+    public let content: String
+    public let label: String?
+    public let displayLabel: String?
+
+    public var id: String {
+        "\(label ?? "Quote")|\(displayLabel ?? "")|\(content)"
+    }
+
+    public var compactPreview: String {
+        content
+            .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    public init(content: String, label: String? = "Quote", displayLabel: String? = nil) {
+        self.content = content
+        self.label = label
+        self.displayLabel = displayLabel
+    }
+}
+
 /// 桌面端（Antigravity Desktop）斜杠命令与技能图标矢量目录（统一归一化到 0..960 坐标系，仅含 M/L/Q/Z 指令）。
 public nonisolated enum SlashCommandIconCatalog {
     public static let defaultSystemIcons: [String: String] = [
@@ -1219,6 +1250,21 @@ public struct WorkflowTemplateRecord: Codable, Sendable, Identifiable, Equatable
         let more = list.filter { !$0.inQuickMenu }
         return quick + more
     }
+
+    /// 展示用标题：未修改的系统内置模板规范中文键按当前语言动态本地化，用户自定义标题原样保留。
+    public var localizedTitle: String {
+        WorkflowTemplateDefaults.localizedTitle(for: self)
+    }
+
+    /// 展示用副标题：未修改的系统内置模板规范中文键按当前语言动态本地化，用户自定义副标题原样保留。
+    public var localizedSubtitle: String {
+        WorkflowTemplateDefaults.localizedSubtitle(for: self)
+    }
+
+    /// 填入输入框用的提示词：未修改的系统内置模板规范中文键按当前语言动态本地化，用户自定义提示词原样保留。
+    public var localizedTemplatePrompt: String {
+        WorkflowTemplateDefaults.localizedPrompt(for: self)
+    }
 }
 
 public struct WorkflowTemplatesResponse: Codable, Sendable {
@@ -1244,41 +1290,139 @@ struct WorkflowTemplatesUpdateRequest: Encodable {
 }
 
 public enum WorkflowTemplateDefaults {
-    public static var all: [WorkflowTemplateRecord] {
-        [
+    private struct BuiltinCanonicalSpec {
+        let id: String
+        let titleKey: String
+        let subtitleKey: String
+        let promptKey: String
+        let icon: String
+        let color: String
+        let localizedTitle: () -> String
+        let localizedSubtitle: () -> String
+        let localizedPrompt: () -> String
+    }
+
+    private static let builtinSpecs: [BuiltinCanonicalSpec] = [
+        BuiltinCanonicalSpec(
+            id: "code_review",
+            titleKey: "并发代码审查",
+            subtitleKey: "并行启动安全、性能、类型规范多角度 Sub-Agents 进行深度审计",
+            promptKey: "/workflow 请使用 run_workflow 动态编排工作流，以 parallel 并发对 [模块/文件路径] 进行多维度审计（安全/性能/类型规范），并在最终阶段输出结构化修复建议。",
+            icon: "security",
+            color: "indigo",
+            localizedTitle: { String(localized: "并发代码审查") },
+            localizedSubtitle: { String(localized: "并行启动安全、性能、类型规范多角度 Sub-Agents 进行深度审计") },
+            localizedPrompt: { String(localized: "/workflow 请使用 run_workflow 动态编排工作流，以 parallel 并发对 [模块/文件路径] 进行多维度审计（安全/性能/类型规范），并在最终阶段输出结构化修复建议。") }
+        ),
+        BuiltinCanonicalSpec(
+            id: "test_and_fix",
+            titleKey: "并发单测与故障修复",
+            subtitleKey: "并行运行各模块单元测试，定位失败用例并尝试由子代理生成补丁",
+            promptKey: "/workflow 请使用 run_workflow 编排自动化单测，以 parallel 同时运行 [测试目标或路径] 的单元测试，聚合失败信息并生成修复方案。",
+            icon: "bug",
+            color: "green",
+            localizedTitle: { String(localized: "并发单测与故障修复") },
+            localizedSubtitle: { String(localized: "并行运行各模块单元测试，定位失败用例并尝试由子代理生成补丁") },
+            localizedPrompt: { String(localized: "/workflow 请使用 run_workflow 编排自动化单测，以 parallel 同时运行 [测试目标或路径] 的单元测试，聚合失败信息并生成修复方案。") }
+        ),
+        BuiltinCanonicalSpec(
+            id: "research",
+            titleKey: "多维度综合调研",
+            subtitleKey: "分派多个子代理从技术实现、竞品方案、生产实践分头研究并归纳",
+            promptKey: "/workflow 请使用 run_workflow 编排调研工作流，分派子代理分别调查 [调研主题] 的核心技术方案、竞品对比与最佳实践，并汇总为结构化报告。",
+            icon: "search",
+            color: "blue",
+            localizedTitle: { String(localized: "多维度综合调研") },
+            localizedSubtitle: { String(localized: "分派多个子代理从技术实现、竞品方案、生产实践分头研究并归纳") },
+            localizedPrompt: { String(localized: "/workflow 请使用 run_workflow 编排调研工作流，分派子代理分别调查 [调研主题] 的核心技术方案、竞品对比与最佳实践，并汇总为结构化报告。") }
+        ),
+        BuiltinCanonicalSpec(
+            id: "custom",
+            titleKey: "自定义动态工作流",
+            subtitleKey: "自由描述任务，让 Agent 依据依赖自主规划 parallel / pipeline 阶段",
+            promptKey: "/workflow 请使用 run_workflow 编写 Python 动态工作流脚本，分阶段执行以下任务：[描述具体任务]，要求使用 parallel 并发加速并给出 finish 契约结果。",
+            icon: "workflow",
+            color: "indigo",
+            localizedTitle: { String(localized: "自定义动态工作流") },
+            localizedSubtitle: { String(localized: "自由描述任务，让 Agent 依据依赖自主规划 parallel / pipeline 阶段") },
+            localizedPrompt: { String(localized: "/workflow 请使用 run_workflow 编写 Python 动态工作流脚本，分阶段执行以下任务：[描述具体任务]，要求使用 parallel 并发加速并给出 finish 契约结果。") }
+        )
+    ]
+
+    /// 跨端持久化与本地缓存使用的规范简体中文键值列表（配合展示层动态本地化，切语种无须重置模板）。
+    public static var canonicalAll: [WorkflowTemplateRecord] {
+        builtinSpecs.map { spec in
             WorkflowTemplateRecord(
-                id: "code_review",
-                title: String(localized: "并发代码审查"),
-                subtitle: String(localized: "并行启动安全、性能、类型规范多角度 Sub-Agents 进行深度审计"),
-                icon: "security",
-                color: "indigo",
-                templatePrompt: String(localized: "/workflow 请使用 run_workflow 动态编排工作流，以 parallel 并发对 [模块/文件路径] 进行多维度审计（安全/性能/类型规范），并在最终阶段输出结构化修复建议。")
-            ),
-            WorkflowTemplateRecord(
-                id: "test_and_fix",
-                title: String(localized: "并发单测与故障修复"),
-                subtitle: String(localized: "并行运行各模块单元测试，定位失败用例并尝试由子代理生成补丁"),
-                icon: "bug",
-                color: "green",
-                templatePrompt: String(localized: "/workflow 请使用 run_workflow 编排自动化单测，以 parallel 同时运行 [测试目标或路径] 的单元测试，聚合失败信息并生成修复方案。")
-            ),
-            WorkflowTemplateRecord(
-                id: "research",
-                title: String(localized: "多维度综合调研"),
-                subtitle: String(localized: "分派多个子代理从技术实现、竞品方案、生产实践分头研究并归纳"),
-                icon: "search",
-                color: "blue",
-                templatePrompt: String(localized: "/workflow 请使用 run_workflow 编排调研工作流，分派子代理分别调查 [调研主题] 的核心技术方案、竞品对比与最佳实践，并汇总为结构化报告。")
-            ),
-            WorkflowTemplateRecord(
-                id: "custom",
-                title: String(localized: "自定义动态工作流"),
-                subtitle: String(localized: "自由描述任务，让 Agent 依据依赖自主规划 parallel / pipeline 阶段"),
-                icon: "workflow",
-                color: "indigo",
-                templatePrompt: String(localized: "/workflow 请使用 run_workflow 编写 Python 动态工作流脚本，分阶段执行以下任务：[描述具体任务]，要求使用 parallel 并发加速并给出 finish 契约结果。")
+                id: spec.id,
+                title: spec.titleKey,
+                subtitle: spec.subtitleKey,
+                icon: spec.icon,
+                color: spec.color,
+                templatePrompt: spec.promptKey
             )
-        ]
+        }
+    }
+
+    public static var all: [WorkflowTemplateRecord] {
+        builtinSpecs.map { spec in
+            WorkflowTemplateRecord(
+                id: spec.id,
+                title: spec.localizedTitle(),
+                subtitle: spec.localizedSubtitle(),
+                icon: spec.icon,
+                color: spec.color,
+                templatePrompt: spec.localizedPrompt()
+            )
+        }
+    }
+
+    public static func localizedTitle(for record: WorkflowTemplateRecord) -> String {
+        if let spec = builtinSpecs.first(where: { $0.id == record.id && $0.titleKey == record.title }) {
+            return spec.localizedTitle()
+        }
+        if let spec = builtinSpecs.first(where: { $0.titleKey == record.title }) {
+            return spec.localizedTitle()
+        }
+        return record.title
+    }
+
+    public static func localizedSubtitle(for record: WorkflowTemplateRecord) -> String {
+        if let spec = builtinSpecs.first(where: { $0.id == record.id && $0.subtitleKey == record.subtitle }) {
+            return spec.localizedSubtitle()
+        }
+        if let spec = builtinSpecs.first(where: { $0.subtitleKey == record.subtitle }) {
+            return spec.localizedSubtitle()
+        }
+        return record.subtitle
+    }
+
+    public static func localizedPrompt(for record: WorkflowTemplateRecord) -> String {
+        if let spec = builtinSpecs.first(where: { $0.id == record.id && $0.promptKey == record.templatePrompt }) {
+            return spec.localizedPrompt()
+        }
+        if let spec = builtinSpecs.first(where: { $0.promptKey == record.templatePrompt }) {
+            return spec.localizedPrompt()
+        }
+        return record.templatePrompt
+    }
+
+    /// 编辑器保存时：若内置模板某字段仍等于当前语言的默认译文（用户仅改了图标/颜色/快捷菜单开关等），
+    /// 写回规范中文键，确保多端或后续切换语言时仍可自动跟随本地化。
+    public static func canonicalizeForPersistence(_ record: WorkflowTemplateRecord) -> WorkflowTemplateRecord {
+        guard let spec = builtinSpecs.first(where: { $0.id == record.id }) else {
+            return record
+        }
+        var copy = record
+        if copy.title == spec.localizedTitle() {
+            copy.title = spec.titleKey
+        }
+        if copy.subtitle == spec.localizedSubtitle() {
+            copy.subtitle = spec.subtitleKey
+        }
+        if copy.templatePrompt == spec.localizedPrompt() {
+            copy.templatePrompt = spec.promptKey
+        }
+        return copy
     }
 
     /// 将 Workflow 模板追加到已有输入文本末尾：
@@ -1431,26 +1575,87 @@ public enum WorkflowTemplateDefaults {
         return Array(sorted.prefix(limit))
     }
 
-    /// 为斜杠命令匹配安全的默认图标与非洋红主题色（遵守禁用洋红色系规范）。
+    public static let slashIconPrefix = "slash:"
+
+    /// 从 Workflow 模板的 `icon` 字段提取对应的斜杠图标键（例如 `"slash:swarm_bee"` -> `"swarm_bee"`），无效或普通图标返回 nil。
+    public static func slashIconKey(from iconKey: String) -> String? {
+        let trimmed = iconKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.lowercased().hasPrefix(slashIconPrefix) else { return nil }
+        let raw = String(trimmed.dropFirst(slashIconPrefix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !raw.isEmpty else { return nil }
+        if raw.caseInsensitiveCompare("swarm_bee") == .orderedSame ||
+           raw.caseInsensitiveCompare("hub") == .orderedSame {
+            return "swarm_bee"
+        }
+        if SlashCommandIconCatalog.svgPaths[raw] != nil {
+            return raw
+        }
+        let lower = raw.lowercased()
+        if SlashCommandIconCatalog.svgPaths[lower] != nil {
+            return lower
+        }
+        return nil
+    }
+
+    /// 将斜杠命令转换为 Workflow 模板可持久化的图标键（直接采用该命令在斜杠菜单中的真实图标，如 `/swarm` -> `"slash:swarm_bee"`）。
+    public static func slashWorkflowIconKey(for command: SlashCommandOption) -> String {
+        let lower = command.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if lower == "workflow" && command.kind.lowercased() != "skill" {
+            return "workflow"
+        }
+        let resolved = SlashCommandIconCatalog.resolveIcon(
+            name: command.name,
+            icon: command.icon,
+            kind: command.kind
+        )
+        return "\(slashIconPrefix)\(resolved)"
+    }
+
+    /// 根据模板正文开头的 `/<cmd>` 推导对应的斜杠图标键（离线/未拉全量命令时仍可命中内置系统斜杠图标）。
+    public static func leadingSlashIconKey(
+        from templatePrompt: String,
+        availableCommands: [SlashCommandOption] = []
+    ) -> String? {
+        if let extracted = extractLeadingSlashCommands(from: templatePrompt, availableCommands: availableCommands),
+           let first = extracted.commands.first {
+            let key = slashWorkflowIconKey(for: first)
+            return slashIconKey(from: key) != nil ? key : nil
+        }
+        let trimmedStart = templatePrompt.drop(while: { $0.isWhitespace })
+        guard trimmedStart.hasPrefix("/") else { return nil }
+        let token = String(trimmedStart.dropFirst().prefix(while: { !$0.isWhitespace }))
+        let lower = token.lowercased()
+        guard !lower.isEmpty, !lower.contains("/"), lower != "workflow" else { return nil }
+        if let sysIcon = SlashCommandIconCatalog.defaultSystemIcons[lower] {
+            return "\(slashIconPrefix)\(sysIcon)"
+        }
+        return nil
+    }
+
+    /// 为斜杠命令匹配对应的真实斜杠图标与非洋红主题色（遵守禁用洋红色系规范）。
     public static func recommendedStyle(for command: SlashCommandOption) -> (icon: String, color: String) {
         let lower = command.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        switch lower {
-        case "btw": return ("sparkles", "indigo")
-        case "plan", "grill-me": return ("checklist", "blue")
-        case "goal", "boost": return ("bolt", "orange")
-        case "compact": return ("pipeline", "teal")
-        case "schedule", "automation": return ("pipeline", "teal")
-        case "browser": return ("search", "blue")
-        case "learn": return ("doc", "green")
-        case "swarm", "teamwork", "workflow": return ("workflow", "indigo")
-        default:
-            return command.kind.lowercased() == "skill" ? ("code", "teal") : ("bolt", "indigo")
-        }
+        let icon = slashWorkflowIconKey(for: command)
+        let color: String = {
+            switch lower {
+            case "btw": return "indigo"
+            case "plan", "grill-me": return "blue"
+            case "goal", "boost", "swarm": return "orange"
+            case "compact", "schedule", "automation": return "teal"
+            case "browser": return "blue"
+            case "learn": return "green"
+            case "teamwork", "workflow": return "indigo"
+            default:
+                return command.kind.lowercased() == "skill" ? "teal" : "indigo"
+            }
+        }()
+        return (icon, color)
     }
 
     /// 编辑页点击常用斜杠胶囊或「全部斜杠」条目后更新表单状态：
-    /// - 新增且标题/正文均为空时：自动填标题、简介、正文 `/<name>`、推荐图标/主题色并开启「加入长按快捷菜单」；
-    /// - 已有标题/正文或编辑已有模板时：保留元信息，仅在正文前置插入 `/<name>`（若已在开头则去重不重复插）。
+    /// - 新增且标题/正文均为空时：自动填标题、简介、正文 `/<name>`、对应斜杠图标/主题色并开启「加入长按快捷菜单」；
+    /// - 新增且仅填了标题/简介（正文为空且图标仍为默认 `workflow`）时：在填入 `/<name>` 的同时顺手切换为对应斜杠图标；
+    /// - 已有正文或编辑已有模板时：保留元信息，仅在正文前置插入 `/<name>`（若已在开头则去重不重复插）。
     public static func applyQuickSlashToDraft(
         command: SlashCommandOption,
         isNew: Bool,
@@ -1472,6 +1677,7 @@ public enum WorkflowTemplateDefaults {
         let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedPrompt = templatePrompt.trimmingCharacters(in: .whitespacesAndNewlines)
         let isPristineNew = isNew && trimmedTitle.isEmpty && (trimmedPrompt.isEmpty || trimmedPrompt == "/workflow 请使用 run_workflow")
+        let style = recommendedStyle(for: command)
 
         if isPristineNew {
             let autoTitle: String = {
@@ -1483,7 +1689,6 @@ public enum WorkflowTemplateDefaults {
                 let d = command.description.trimmingCharacters(in: .whitespacesAndNewlines)
                 return d.isEmpty ? slashToken : d
             }()
-            let style = recommendedStyle(for: command)
             return WorkflowTemplateRecord(
                 id: id,
                 title: autoTitle,
@@ -1513,12 +1718,16 @@ public enum WorkflowTemplateDefaults {
             return "\(slashToken) \(trimmedPrompt)"
         }()
 
+        let shouldAdoptStyle = isNew && trimmedPrompt.isEmpty && icon == "workflow"
+        let nextIcon = shouldAdoptStyle ? style.icon : icon
+        let nextColor = (shouldAdoptStyle && color == "indigo") ? style.color : color
+
         return WorkflowTemplateRecord(
             id: id,
             title: title,
             subtitle: subtitle,
-            icon: icon,
-            color: color,
+            icon: nextIcon,
+            color: nextColor,
             templatePrompt: nextPrompt,
             inQuickMenu: inQuickMenu
         )

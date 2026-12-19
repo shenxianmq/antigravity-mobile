@@ -891,6 +891,9 @@ func (h *AuthHandler) HandleEndpoints(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *AuthHandler) isAuthenticated(r *http.Request) bool {
+	if r == nil {
+		return false
+	}
 	if h.isAuthorizedAdmin(r) {
 		return true
 	}
@@ -899,7 +902,13 @@ func (h *AuthHandler) isAuthenticated(r *http.Request) bool {
 		return false
 	}
 	device, ok := h.store.ValidateToken(token)
-	return ok && device != nil
+	if !ok || device == nil {
+		return false
+	}
+	if e2eeDevID := e2ee.DecryptedDeviceID(r.Context()); e2eeDevID != "" && device.DeviceID != e2eeDevID {
+		return false
+	}
+	return true
 }
 
 // requestIsHTTPS reports whether the client reached us over HTTPS (directly or via a TLS-terminating
@@ -919,8 +928,12 @@ func (h *AuthHandler) RequestAuthorized(r *http.Request) bool {
 	if r == nil {
 		return false
 	}
+	e2eeDevID := e2ee.DecryptedDeviceID(r.Context())
 	if dev, ok := DeviceFromContext(r.Context()); ok && dev != nil && dev.DeviceID != "" {
-		return true
+		return e2eeDevID == "" || dev.DeviceID == e2eeDevID
+	}
+	if e2eeDevID != "" {
+		return h.hasValidToken(r)
 	}
 	policy := h.getPolicy()
 	proxied := IsProxiedRequest(r)
@@ -937,15 +950,27 @@ func (h *AuthHandler) RequestAuthorized(r *http.Request) bool {
 }
 
 func (h *AuthHandler) hasValidToken(r *http.Request) bool {
+	if r == nil {
+		return false
+	}
 	token := ExtractToken(r)
 	if token == "" {
 		return false
 	}
-	if adminTok := GetAdminToken(); adminTok != "" && ConstantTimeTokenEquals(token, adminTok) {
-		return true
+	e2eeDevID := e2ee.DecryptedDeviceID(r.Context())
+	if e2eeDevID == "" && !e2ee.IsRelayTransport(r.Context()) {
+		if adminTok := GetAdminToken(); adminTok != "" && ConstantTimeTokenEquals(token, adminTok) {
+			return true
+		}
 	}
 	device, ok := h.store.ValidateToken(token)
-	return ok && device != nil
+	if !ok || device == nil {
+		return false
+	}
+	if e2eeDevID != "" && device.DeviceID != e2eeDevID {
+		return false
+	}
+	return true
 }
 
 func (h *AuthHandler) allowPairAttempt(r *http.Request) bool {
@@ -1302,9 +1327,28 @@ func (h *AuthHandler) HandleLogout(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	e2eeDevID := e2ee.DecryptedDeviceID(r.Context())
 	var removedID string
 	if token := ExtractToken(r); token != "" {
+		if e2eeDevID != "" {
+			if adminTok := GetAdminToken(); adminTok != "" && ConstantTimeTokenEquals(token, adminTok) {
+				auditWarn("AUTH_FAILURE", "action", "logout", "reason", "e2ee_device_mismatch", "e2ee_device", e2eeDevID, "auth_device", "admin-local", "ip", CleanIP(r.RemoteAddr))
+				w.Header().Set("Content-Type", "application/json")
+				w.Header().Set("X-Mgy-Error", "invalid_auth")
+				w.WriteHeader(http.StatusUnauthorized)
+				json.NewEncoder(w).Encode(map[string]string{"error": "unauthorized: credential does not match E2EE device identity"})
+				return
+			}
+		}
 		if dev, ok := h.store.ValidateToken(token); ok && dev != nil {
+			if e2eeDevID != "" && dev.DeviceID != e2eeDevID {
+				auditWarn("AUTH_FAILURE", "action", "logout", "reason", "e2ee_device_mismatch", "e2ee_device", e2eeDevID, "auth_device", dev.DeviceID, "ip", CleanIP(r.RemoteAddr))
+				w.Header().Set("Content-Type", "application/json")
+				w.Header().Set("X-Mgy-Error", "invalid_auth")
+				w.WriteHeader(http.StatusUnauthorized)
+				json.NewEncoder(w).Encode(map[string]string{"error": "unauthorized: credential does not match E2EE device identity"})
+				return
+			}
 			removedID = dev.DeviceID
 			_ = h.store.RemoveDevice(dev.DeviceID)
 			auditInfo("LOGOUT_UNPAIR_SUCCESS", "device_id", dev.DeviceID, "ip", CleanIP(r.RemoteAddr))
@@ -1377,7 +1421,8 @@ func (h *AuthHandler) HandleUnpair(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if hasCookie && targetID == "" {
+	e2eeDevID := e2ee.DecryptedDeviceID(r.Context())
+	if e2eeDevID == "" && !e2ee.IsRelayTransport(r.Context()) && hasCookie && targetID == "" {
 		if adminTok := GetAdminToken(); adminTok != "" && ConstantTimeTokenEquals(token, adminTok) {
 			clearDeviceCookie(w, r)
 			w.Header().Set("Content-Type", "application/json")
@@ -1386,6 +1431,17 @@ func (h *AuthHandler) HandleUnpair(w http.ResponseWriter, r *http.Request) {
 				"status":    "unpaired",
 				"device_id": "admin-local",
 			})
+			return
+		}
+	}
+
+	if e2eeDevID != "" {
+		if adminTok := GetAdminToken(); adminTok != "" && ConstantTimeTokenEquals(token, adminTok) {
+			auditWarn("AUTH_FAILURE", "action", "unpair", "reason", "e2ee_device_mismatch", "e2ee_device", e2eeDevID, "auth_device", "admin-local", "ip", CleanIP(r.RemoteAddr))
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("X-Mgy-Error", "invalid_auth")
+			w.WriteHeader(http.StatusUnauthorized)
+			json.NewEncoder(w).Encode(map[string]string{"error": "unauthorized: credential does not match E2EE device identity"})
 			return
 		}
 	}
@@ -1399,6 +1455,15 @@ func (h *AuthHandler) HandleUnpair(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusUnauthorized)
 		json.NewEncoder(w).Encode(map[string]string{"error": "invalid or expired token"})
+		return
+	}
+
+	if e2eeDevID != "" && device.DeviceID != e2eeDevID {
+		auditWarn("AUTH_FAILURE", "action", "unpair", "reason", "e2ee_device_mismatch", "e2ee_device", e2eeDevID, "auth_device", device.DeviceID, "ip", CleanIP(r.RemoteAddr))
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("X-Mgy-Error", "invalid_auth")
+		w.WriteHeader(http.StatusUnauthorized)
+		json.NewEncoder(w).Encode(map[string]string{"error": "unauthorized: credential does not match E2EE device identity"})
 		return
 	}
 
@@ -1660,8 +1725,14 @@ func isQuietPairingRequest(r *http.Request) bool {
 }
 
 // isAuthorizedAdmin checks if the request carries a valid admin token,
-// or is genuinely from localhost (not behind a reverse proxy or tunnel).
+// or is genuinely from localhost (not behind a reverse proxy, tunnel, relay, or E2EE envelope).
 func (h *AuthHandler) isAuthorizedAdmin(r *http.Request) bool {
+	if r == nil {
+		return false
+	}
+	if e2ee.IsRelayTransport(r.Context()) || e2ee.IsE2EEDecrypted(r.Context()) {
+		return false
+	}
 	adminToken := strings.TrimSpace(GetAdminToken())
 	if adminToken != "" {
 		// Query-string admin tokens are rejected (they leak via logs/Referer).
@@ -1698,9 +1769,12 @@ func (h *AuthHandler) HandleWSTicket(w http.ResponseWriter, r *http.Request) {
 	policy := h.getPolicy()
 	proxied := IsProxiedRequest(r)
 
+	e2eeDevID := e2ee.DecryptedDeviceID(r.Context())
+	isGuestBearer := strings.HasPrefix(BearerToken(r), GuestTokenPrefix) || strings.HasPrefix(e2eeDevID, GuestDevicePrefix)
 	// Check if genuinely from localhost (no pairing required) or trusted LAN, gated by
-	// ImplicitTrustRequestOK and !IsProxiedRequest to defeat DNS rebinding, CSRF, and reverse-proxy spoofing.
-	implicitOK := ImplicitTrustRequestOK(r)
+	// ImplicitTrustRequestOK, !IsProxiedRequest, and no relay/E2EE outer envelope to defeat
+	// DNS rebinding, CSRF, reverse-proxy spoofing, and E2EE identity escalation.
+	implicitOK := ImplicitTrustRequestOK(r) && e2eeDevID == "" && !e2ee.IsRelayTransport(r.Context()) && !isGuestBearer
 	isLocalhost := implicitOK && IsLoopbackAddr(r.RemoteAddr) && !proxied
 	isTrustedLAN := implicitOK && policy.TrustLAN && IsPrivateLANAddr(r.RemoteAddr) && !proxied
 
@@ -1761,7 +1835,40 @@ func (h *AuthHandler) HandleWSTicket(w http.ResponseWriter, r *http.Request) {
 
 	var issueDeviceID string
 	if adminTok := GetAdminToken(); adminTok != "" && ConstantTimeTokenEquals(token, adminTok) {
+		if e2eeDevID != "" || e2ee.IsRelayTransport(r.Context()) {
+			auditWarn("AUTH_FAILURE", "action", "issue_wsticket", "reason", "e2ee_admin_token_rejected", "e2ee_device", e2eeDevID, "ip", CleanIP(r.RemoteAddr))
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("X-Mgy-Error", "invalid_auth")
+			w.WriteHeader(http.StatusUnauthorized)
+			json.NewEncoder(w).Encode(map[string]string{"error": "unauthorized: credential does not match E2EE device identity"})
+			return
+		}
 		issueDeviceID = "admin-local"
+	} else if strings.HasPrefix(token, GuestTokenPrefix) {
+		sh, reason := h.store.GuestShares().ValidateGuestToken(token)
+		if sh == nil {
+			auditWarn("AUTH_FAILURE", "action", "issue_wsticket", "reason", "invalid_guest_token", "ip", CleanIP(r.RemoteAddr))
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusUnauthorized)
+			json.NewEncoder(w).Encode(map[string]string{"error": "unauthorized: invalid or revoked share token"})
+			return
+		}
+		if reason == "share_expired" || sh.Status != GuestShareStatusActive {
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("X-Mgy-Error", "share_expired")
+			w.WriteHeader(http.StatusGone)
+			json.NewEncoder(w).Encode(map[string]string{"error": "share_expired", "status": GuestShareStatusExpired})
+			return
+		}
+		if e2eeDevID != "" && sh.GuestDeviceID != e2eeDevID {
+			auditWarn("AUTH_FAILURE", "action", "issue_wsticket", "reason", "e2ee_guest_mismatch", "e2ee_device", e2eeDevID, "guest_device", sh.GuestDeviceID, "ip", CleanIP(r.RemoteAddr))
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("X-Mgy-Error", "invalid_auth")
+			w.WriteHeader(http.StatusUnauthorized)
+			json.NewEncoder(w).Encode(map[string]string{"error": "unauthorized: credential does not match E2EE guest identity"})
+			return
+		}
+		issueDeviceID = sh.GuestDeviceID
 	} else {
 		dev, ok := h.store.ValidateToken(token)
 		if !ok || dev == nil {
@@ -1776,6 +1883,14 @@ func (h *AuthHandler) HandleWSTicket(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusUnauthorized)
 			json.NewEncoder(w).Encode(map[string]string{"error": "unauthorized: invalid token"})
+			return
+		}
+		if e2eeDevID != "" && dev.DeviceID != e2eeDevID {
+			auditWarn("AUTH_FAILURE", "action", "issue_wsticket", "reason", "e2ee_device_mismatch", "e2ee_device", e2eeDevID, "auth_device", dev.DeviceID, "ip", CleanIP(r.RemoteAddr))
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("X-Mgy-Error", "invalid_auth")
+			w.WriteHeader(http.StatusUnauthorized)
+			json.NewEncoder(w).Encode(map[string]string{"error": "unauthorized: credential does not match E2EE device identity"})
 			return
 		}
 		issueDeviceID = dev.DeviceID

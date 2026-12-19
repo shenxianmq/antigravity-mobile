@@ -27,10 +27,16 @@ extension ChatViewModel {
         let originalIsRunning = self.isRunning
         let originalIsAwaiting = self.isAwaitingResponse
         let trimmedText = item.text.trimmingCharacters(in: .whitespacesAndNewlines)
-        self.deletedQueueItemTombstones.append(QueuedMessageTombstone(id: item.id, text: trimmedText, deletedAt: Date()))
+        let sentTombstone = QueuedMessageTombstone(
+            id: item.id,
+            clientMessageId: item.clientMessageId,
+            text: Self.isServerQueueItemId(item.id) ? "" : trimmedText,
+            deletedAt: Date()
+        )
+        self.deletedQueueItemTombstones.append(sentTombstone)
         
         // Remove from optimistic queue list
-        self.pendingOptimisticQueueItems.removeAll(where: { $0.id == item.id || (!trimmedText.isEmpty && $0.text.trimmingCharacters(in: .whitespacesAndNewlines) == trimmedText) })
+        self.pendingOptimisticQueueItems.removeAll(where: { Self.matchesOptimisticQueueItem($0, target: item, trimmedText: trimmedText) })
         withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
             self.queuedMessages.removeAll(where: { $0.id == item.id })
         }
@@ -181,7 +187,7 @@ extension ChatViewModel {
                 self.cancelledQueueClientIds.remove(cid)
             }
             self.lastLocalSendAt = .distantPast
-            self.deletedQueueItemTombstones.removeAll(where: { $0.id == item.id || $0.text == trimmedText })
+            self.deletedQueueItemTombstones.removeAll(where: { $0 == sentTombstone })
             self.setMessageDeliveryStatus(nil, forKeys: deliveryKeys(for: optMsg))
             self.isRunning = originalIsRunning
             self.isAwaitingResponse = originalIsAwaiting
@@ -220,10 +226,18 @@ extension ChatViewModel {
         let originalIsRunning = self.isRunning
         let originalIsAwaiting = self.isAwaitingResponse
         let now = Date()
+        var addedTombstones: [QueuedMessageTombstone] = []
         for it in itemsToMerge {
             cancelInFlightQueueUpload(clientMessageId: it.clientMessageId)
             let trimmed = it.text.trimmingCharacters(in: .whitespacesAndNewlines)
-            self.deletedQueueItemTombstones.append(QueuedMessageTombstone(id: it.id, text: trimmed, deletedAt: now))
+            let tb = QueuedMessageTombstone(
+                id: it.id,
+                clientMessageId: it.clientMessageId,
+                text: Self.isServerQueueItemId(it.id) ? "" : trimmed,
+                deletedAt: now
+            )
+            addedTombstones.append(tb)
+            self.deletedQueueItemTombstones.append(tb)
         }
         self.pendingOptimisticQueueItems.removeAll()
         withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
@@ -329,7 +343,7 @@ extension ChatViewModel {
         if consolidatedFileLines.isEmpty {
             mergedPreviewText = bodyJoined
         } else {
-            let block = AttachmentRules.blockHeader + "\n" + consolidatedFileLines.joined(separator: "\n")
+            let block = AttachmentRules.localizedBlockHeader + "\n" + consolidatedFileLines.joined(separator: "\n")
             mergedPreviewText = bodyJoined.isEmpty ? block : bodyJoined + "\n\n" + block
         }
 
@@ -409,9 +423,8 @@ extension ChatViewModel {
                 if let cid = it.clientMessageId, !cid.isEmpty {
                     self.cancelledQueueClientIds.remove(cid)
                 }
-                let trimmed = it.text.trimmingCharacters(in: .whitespacesAndNewlines)
-                self.deletedQueueItemTombstones.removeAll(where: { $0.id == it.id || (!trimmed.isEmpty && $0.text == trimmed) })
             }
+            self.deletedQueueItemTombstones.removeAll(where: { addedTombstones.contains($0) })
             self.setMessageDeliveryStatus(nil, forKeys: deliveryKeys(for: optMsg))
             self.isRunning = originalIsRunning
             self.isAwaitingResponse = originalIsAwaiting
@@ -427,6 +440,30 @@ extension ChatViewModel {
         }
     }
     
+    private static func matchesOptimisticQueueItem(
+        _ opt: PendingOptimisticQueueItem,
+        target: QueuedMessageItem,
+        trimmedText: String
+    ) -> Bool {
+        if opt.id == target.id { return true }
+        let optCid = opt.clientMessageId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let targetCid = target.clientMessageId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !optCid.isEmpty && !targetCid.isEmpty {
+            return optCid == targetCid
+        }
+        return !trimmedText.isEmpty && Self.normalizeForComparison(opt.text) == Self.normalizeForComparison(trimmedText)
+    }
+
+    private static func extractGatewayAttachmentId(from rawURL: String) -> String? {
+        let trimmed = rawURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let range = trimmed.range(of: "/api/v1/attachments/", options: .caseInsensitive) else { return nil }
+        let suffix = trimmed[range.upperBound...]
+        let end = suffix.firstIndex(where: { $0 == "/" || $0 == "?" || $0 == "#" }) ?? suffix.endIndex
+        let id = String(suffix[..<end]).removingPercentEncoding ?? String(suffix[..<end])
+        let clean = id.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return clean.isEmpty ? nil : clean
+    }
+
     @MainActor
     public func editQueuedMessage(item: QueuedMessageItem) {
         guard !inFlightDeletingQueueIds.contains(item.id) else { return }
@@ -434,15 +471,130 @@ extension ChatViewModel {
         cancelInFlightQueueUpload(clientMessageId: item.clientMessageId)
         
         let targetCascadeId = self.cascadeId
+        let activeDraftKey = self.draftKey
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
+
+        // 1. Arm draft tombstone protection & cancel any in-flight local draft restore BEFORE mutating
+        //    the composer or issuing remote delete, so a queued-send "sent" tombstone (with matching
+        //    sentTextHash) or stale disk restore can never wipe the freshly backfilled input.
+        self.markDraftMutated()
+        if !activeDraftKey.isEmpty {
+            RoamingDraftSyncManager.shared.markRestoredFromUndo(localKey: activeDraftKey)
+        }
+
         let trimmedText = item.text.trimmingCharacters(in: .whitespacesAndNewlines)
-        self.deletedQueueItemTombstones.append(QueuedMessageTombstone(id: item.id, text: trimmedText, deletedAt: Date()))
-        self.pendingOptimisticQueueItems.removeAll(where: { $0.id == item.id || $0.text.trimmingCharacters(in: .whitespacesAndNewlines) == trimmedText })
+        self.deletedQueueItemTombstones.append(
+            QueuedMessageTombstone(
+                id: item.id,
+                clientMessageId: item.clientMessageId,
+                text: Self.isServerQueueItemId(item.id) ? "" : trimmedText,
+                deletedAt: Date()
+            )
+        )
+        self.pendingOptimisticQueueItems.removeAll(where: { Self.matchesOptimisticQueueItem($0, target: item, trimmedText: trimmedText) })
         withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
             self.queuedMessages.removeAll(where: { $0.id == item.id })
         }
+
+        // 2. Non-destructively backfill text, slash commands, and inline images into the composer
+        //    (merging with any pre-existing unsent draft content instead of clobbering it).
+        let split = SlashCommandFilter.splitLeadingCommands(item.text, commands: slashCommands)
+        let mergedText = Self.mergeEditedQueuedText(existing: self.inputText, restored: split.rest)
+        if mergedText != self.inputText {
+            self.inputText = mergedText
+        }
+        if !split.commands.isEmpty {
+            var mergedCommands = self.selectedSlashCommands
+            for cmd in split.commands where !mergedCommands.contains(where: { $0.name.lowercased() == cmd.name.lowercased() }) {
+                mergedCommands.append(cmd)
+            }
+            self.selectedSlashCommands = mergedCommands
+            if !activeDraftKey.isEmpty {
+                RoamingDraftSyncManager.shared.noteLocalComposerTokensChanged(localKey: activeDraftKey)
+            }
+        }
+        var restoredInlineImages: [Data] = []
+        if let media = item.media, !media.isEmpty {
+            restoredInlineImages = media.compactMap { raw -> Data? in
+                let cleaned: String
+                if let commaIndex = raw.firstIndex(of: ",") {
+                    cleaned = String(raw[raw.index(after: commaIndex)...])
+                } else {
+                    cleaned = raw
+                }
+                return Data(base64Encoded: cleaned)
+            }
+            if !restoredInlineImages.isEmpty {
+                var mergedImages = self.selectedImageData
+                var seenHashes = Set(mergedImages.map { RoamingDraftSyncManager.sha256Hex($0) })
+                for img in restoredInlineImages {
+                    let h = RoamingDraftSyncManager.sha256Hex(img)
+                    if seenHashes.insert(h).inserted {
+                        mergedImages.append(img)
+                    }
+                }
+                if mergedImages.count > Self.maxDraftImages {
+                    mergedImages = Array(mergedImages.prefix(Self.maxDraftImages))
+                }
+                self.selectedImageData = mergedImages
+            }
+        }
+
+        // 3. Persist local draft immediately & authoritatively force-push to Gateway so any prior
+        //    "sent" tombstone on this scope is overwritten with the live restored draft.
+        self.saveCurrentDraft(includeImages: true)
+        if !activeDraftKey.isEmpty {
+            if !restoredInlineImages.isEmpty {
+                RoamingDraftSyncManager.shared.noteLocalImagesChanged(localKey: activeDraftKey, images: self.selectedImageData)
+            }
+            let hasSyncedContent = !self.inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                || !self.selectedImageData.isEmpty
+                || !self.selectedFiles.isEmpty
+            if hasSyncedContent {
+                RoamingDraftSyncManager.shared.forcePushRestoredDraft(localKey: activeDraftKey)
+            }
+        }
+
+        // 4. Fallback image hydration when gateway stripped inline base64 and only exposed /api/v1/attachments/<id>.
+        let attachmentIdsToHydrate: [String] = restoredInlineImages.isEmpty
+            ? item.filteredImageUrls.compactMap { Self.extractGatewayAttachmentId(from: $0) }
+            : []
+        if !attachmentIdsToHydrate.isEmpty, let url = settings.serverURL, !activeDraftKey.isEmpty {
+            let capturedDraftKey = activeDraftKey
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                var fetched: [Data] = []
+                for attId in attachmentIdsToHydrate {
+                    if let data = try? await self.apiClient.fetchAttachmentData(id: attId, preview: nil, baseURL: url),
+                       !data.isEmpty {
+                        fetched.append(data)
+                    }
+                }
+                guard !fetched.isEmpty,
+                      !self.isSending,
+                      self.cascadeId == targetCascadeId,
+                      self.draftKey == capturedDraftKey else { return }
+                self.markDraftMutated()
+                RoamingDraftSyncManager.shared.markRestoredFromUndo(localKey: capturedDraftKey)
+                var mergedImages = self.selectedImageData
+                var seenHashes = Set(mergedImages.map { RoamingDraftSyncManager.sha256Hex($0) })
+                for img in fetched {
+                    let h = RoamingDraftSyncManager.sha256Hex(img)
+                    if seenHashes.insert(h).inserted {
+                        mergedImages.append(img)
+                    }
+                }
+                if mergedImages.count > Self.maxDraftImages {
+                    mergedImages = Array(mergedImages.prefix(Self.maxDraftImages))
+                }
+                self.selectedImageData = mergedImages
+                self.saveCurrentDraft(includeImages: true)
+                RoamingDraftSyncManager.shared.noteLocalImagesChanged(localKey: capturedDraftKey, images: mergedImages)
+                RoamingDraftSyncManager.shared.forcePushRestoredDraft(localKey: capturedDraftKey)
+            }
+        }
         
-        // Persist to local cache immediately
+        // 5. Persist updated queue cache immediately
         let toCache = self.messages.filter { $0.id != self.pendingOptimisticMessageId && !$0.id.hasPrefix("optimistic-") }
         cacheManager.saveSession(CachedChatSession(
             cascadeId: targetCascadeId,
@@ -494,7 +646,16 @@ extension ChatViewModel {
                 if let currentMsgs = try? await self.apiClient.fetchMessages(cascadeId: targetCascadeId, limit: 15, offset: nil, baseURL: url),
                    let match = Self.findServerQueueItem(in: currentMsgs.queuedMessages, for: item, trimmedText: trimmedText),
                    !match.id.hasPrefix("queue-") {
-                    self.deletedQueueItemTombstones.append(QueuedMessageTombstone(id: match.id, text: trimmedText, deletedAt: Date()))
+                    if self.cascadeId == targetCascadeId {
+                        self.deletedQueueItemTombstones.append(
+                            QueuedMessageTombstone(
+                                id: match.id,
+                                clientMessageId: match.clientMessageId ?? item.clientMessageId,
+                                text: "",
+                                deletedAt: Date()
+                            )
+                        )
+                    }
                     self.inFlightDeletingQueueIds.insert(match.id)
                     _ = try? await self.apiClient.deleteAgentMessage(
                         messageId: match.id,
@@ -508,26 +669,6 @@ extension ChatViewModel {
         } else {
             inFlightDeletingQueueIds.remove(item.id)
         }
-        
-        let split = SlashCommandFilter.splitLeadingCommands(item.text, commands: slashCommands)
-        self.inputText = split.rest
-        if !split.commands.isEmpty {
-            self.selectedSlashCommands = split.commands
-        }
-        if let media = item.media, !media.isEmpty {
-            let images = media.compactMap { raw -> Data? in
-                let cleaned: String
-                if let commaIndex = raw.firstIndex(of: ",") {
-                    cleaned = String(raw[raw.index(after: commaIndex)...])
-                } else {
-                    cleaned = raw
-                }
-                return Data(base64Encoded: cleaned)
-            }
-            if !images.isEmpty {
-                self.selectedImageData = images
-            }
-        }
     }
     
     @MainActor
@@ -539,8 +680,15 @@ extension ChatViewModel {
         let targetCascadeId = self.cascadeId
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
         let trimmedText = item.text.trimmingCharacters(in: .whitespacesAndNewlines)
-        self.deletedQueueItemTombstones.append(QueuedMessageTombstone(id: item.id, text: trimmedText, deletedAt: Date()))
-        self.pendingOptimisticQueueItems.removeAll(where: { $0.id == item.id || $0.text.trimmingCharacters(in: .whitespacesAndNewlines) == trimmedText })
+        self.deletedQueueItemTombstones.append(
+            QueuedMessageTombstone(
+                id: item.id,
+                clientMessageId: item.clientMessageId,
+                text: Self.isServerQueueItemId(item.id) ? "" : trimmedText,
+                deletedAt: Date()
+            )
+        )
+        self.pendingOptimisticQueueItems.removeAll(where: { Self.matchesOptimisticQueueItem($0, target: item, trimmedText: trimmedText) })
         withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
             self.queuedMessages.removeAll(where: { $0.id == item.id })
         }
@@ -595,7 +743,16 @@ extension ChatViewModel {
                 if let currentMsgs = try? await self.apiClient.fetchMessages(cascadeId: targetCascadeId, limit: 15, offset: nil, baseURL: url),
                    let match = Self.findServerQueueItem(in: currentMsgs.queuedMessages, for: item, trimmedText: trimmedText),
                    !match.id.hasPrefix("queue-") {
-                    self.deletedQueueItemTombstones.append(QueuedMessageTombstone(id: match.id, text: trimmedText, deletedAt: Date()))
+                    if self.cascadeId == targetCascadeId {
+                        self.deletedQueueItemTombstones.append(
+                            QueuedMessageTombstone(
+                                id: match.id,
+                                clientMessageId: match.clientMessageId ?? item.clientMessageId,
+                                text: "",
+                                deletedAt: Date()
+                            )
+                        )
+                    }
                     self.inFlightDeletingQueueIds.insert(match.id)
                     _ = try? await self.apiClient.deleteAgentMessage(
                         messageId: match.id,
@@ -712,23 +869,11 @@ extension ChatViewModel {
         if lower.hasPrefix("http://") || lower.hasPrefix("https://") || lower.hasPrefix("ui://") {
             return trimmed
         }
-        if var comps = URLComponents(string: trimmed),
-           comps.fragment != nil || (lower.hasPrefix("file://") && comps.query != nil) {
-            comps.fragment = nil
-            if lower.hasPrefix("file://") {
-                comps.query = nil
-            }
-            if let stripped = comps.string, !stripped.isEmpty {
-                return stripped
-            }
+        let stripped = LocalFileLinkRouter.stripTrailingLocalLocationSuffix(trimmed)
+        if lower.hasPrefix("file://") {
+            return stripped.replacingOccurrences(of: "#", with: "%23")
         }
-        if let hashIdx = trimmed.firstIndex(of: "#") {
-            let prefix = String(trimmed[..<hashIdx])
-            if !prefix.isEmpty {
-                return prefix
-            }
-        }
-        return trimmed
+        return stripped
     }
 
     @MainActor
@@ -737,9 +882,7 @@ extension ChatViewModel {
         guard !cleanURI.isEmpty else { return }
         
         let unescapedURI = cleanURI.removingPercentEncoding ?? cleanURI
-        let pathOnlyURI = unescapedURI.split(separator: "#", maxSplits: 1).first
-            .flatMap { $0.split(separator: "?", maxSplits: 1).first }
-            .map(String.init) ?? unescapedURI
+        let pathOnlyURI = LocalFileLinkRouter.stripTrailingLocalLocationSuffix(unescapedURI)
         let rawFileName = (pathOnlyURI as NSString).lastPathComponent
         var fileName = rawFileName.removingPercentEncoding ?? rawFileName
         if fileName.isEmpty || fileName == "/" {
@@ -855,6 +998,22 @@ extension ChatViewModel {
                 }
             } catch {
                 if self.viewingMarkdownFile?.id == viewerId {
+                    let isBinaryNotPreviewable: Bool = {
+                        if case APIError.serverError(let statusCode, let msg) = error {
+                            return statusCode == 415 || msg.lowercased().contains("binary_file_not_previewable")
+                        }
+                        return false
+                    }()
+                    if isBinaryNotPreviewable,
+                       let fallbackURL = URL(string: targetURI),
+                       LocalFileLinkRouter.route(url: fallbackURL) != .blockedOrIgnored {
+                        let fallbackName = (rawFileName.removingPercentEncoding ?? rawFileName).isEmpty
+                            ? resolvedTitle
+                            : (rawFileName.removingPercentEncoding ?? rawFileName)
+                        self.viewingMarkdownFile = nil
+                        self.downloadAndPreviewDocument(uri: targetURI, fileName: fallbackName, isHTML: false)
+                        return
+                    }
                     self.viewingMarkdownFile?.isRefreshing = false
                     if !hasCache {
                         self.viewingMarkdownFile?.isLoading = false
@@ -871,9 +1030,7 @@ extension ChatViewModel {
         guard !cleanURI.isEmpty, let url = settings.serverURL else { return }
         
         let unescapedURI = cleanURI.removingPercentEncoding ?? cleanURI
-        let pathOnlyURI = unescapedURI.split(separator: "#", maxSplits: 1).first
-            .flatMap { $0.split(separator: "?", maxSplits: 1).first }
-            .map(String.init) ?? unescapedURI
+        let pathOnlyURI = LocalFileLinkRouter.stripTrailingLocalLocationSuffix(unescapedURI)
         let rawFileName = (pathOnlyURI as NSString).lastPathComponent
         var fileName = rawFileName.removingPercentEncoding ?? rawFileName
         if fileName.isEmpty || fileName == "/" {
@@ -932,28 +1089,65 @@ extension ChatViewModel {
         }
     }
     
+    /// Validates that a local path refers to an existing regular file strictly contained within
+    /// app-owned preview/staging directories (`antigravity_documents`, `pending_share`, `draft_files`,
+    /// or `tmp`). Prevents untrusted Markdown links from previewing arbitrary sandbox or system files.
+    private static func validatedSafeLocalPreviewURL(for rawPath: String) -> URL? {
+        let trimmed = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.hasPrefix("/") else { return nil }
+        let fm = FileManager.default
+        let candidate = URL(fileURLWithPath: trimmed).resolvingSymlinksInPath().standardizedFileURL
+        var isDir: ObjCBool = false
+        guard fm.fileExists(atPath: candidate.path, isDirectory: &isDir), !isDir.boolValue else {
+            return nil
+        }
+        guard (try? candidate.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else {
+            return nil
+        }
+
+        var allowedRoots: [URL] = [fm.temporaryDirectory]
+        if let caches = fm.urls(for: .cachesDirectory, in: .userDomainMask).first {
+            allowedRoots.append(caches.appendingPathComponent("antigravity_documents", isDirectory: true))
+            allowedRoots.append(caches.appendingPathComponent("pending_share", isDirectory: true))
+        }
+        if let appSupport = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first {
+            allowedRoots.append(appSupport.appendingPathComponent("draft_files", isDirectory: true))
+        }
+
+        let candidatePath = candidate.path
+        for root in allowedRoots {
+            let resolvedRoot = root.resolvingSymlinksInPath().standardizedFileURL.path
+            let prefix = resolvedRoot.hasSuffix("/") ? resolvedRoot : resolvedRoot + "/"
+            if candidatePath.hasPrefix(prefix) {
+                return candidate
+            }
+        }
+        return nil
+    }
+
     @MainActor
     public func downloadAndPreviewDocument(uri: String, fileName: String, isHTML: Bool) {
         documentDownloadTask?.cancel()
         documentDownloadTask = nil
         activeDocumentDownloadID = nil
         
-        // 0. Fast-path: If uri is already a local file path
+        // 0. Fast-path: Only open a local file directly if it is a regular file strictly contained
+        // inside trusted app-owned preview/staging directories (prevents untrusted chat links from
+        // reading arbitrary local sandbox/system files or intercepting remote host paths like /etc/...).
         let localPath: String = {
             if uri.hasPrefix("file://") {
                 return (URL(string: uri)?.path ?? String(uri.dropFirst(7)))
             }
             return uri
         }()
-        if FileManager.default.fileExists(atPath: localPath) {
+        if let safeLocalURL = Self.validatedSafeLocalPreviewURL(for: localPath) {
             self.isDownloadingDocument = false
-            let localURL = URL(fileURLWithPath: localPath)
             if isHTML {
                 self.htmlPreviewTitle = fileName
-                self.htmlPreviewURL = localURL
+                self.htmlPreviewURL = safeLocalURL
             } else {
                 self.quickLookTitle = fileName
-                self.quickLookURL = localURL
+                self.quickLookURL = safeLocalURL
             }
             return
         }
@@ -1118,6 +1312,21 @@ extension ChatViewModel {
         awaitingResponseSince = nil
         isRunning = false
         canProceed = false
+        // If an optimistic send is still displaying a `.sending` spinner when the user stops the turn,
+        // transition its receipt to `.confirming` so the UI never leaves a stuck spinner next to an idle bar.
+        if let optId = self.pendingOptimisticMessageId {
+            let optMsg = self.messages.first(where: { $0.id == optId })
+                ?? PendingOptimisticSendStore.shared.activeRecord(for: cascadeId)?.message
+            let currentStatus = optMsg.flatMap { self.deliveryStatus(for: $0) }
+            if currentStatus == .sending {
+                PendingOptimisticSendStore.shared.markConfirming(cascadeId: cascadeId, messageId: optId)
+                if let optMsg {
+                    self.setMessageDeliveryStatus(.confirming, forKeys: self.deliveryKeys(for: optMsg))
+                } else {
+                    self.setMessageDeliveryStatus(.confirming, forKeys: [optId])
+                }
+            }
+        }
         // Only stop turn-blocking tasks; standing daemons (IsDaemon=true) stay alive and remain in the overlay.
         let hasDaemon = self.runningTasks.contains(where: { $0.isDaemon == true })
         let tasksToStop = self.runningTasks.blockingTasks

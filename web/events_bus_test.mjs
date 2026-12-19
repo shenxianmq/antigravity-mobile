@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readBundledAsset } from "./test_asset_loader.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
@@ -9,8 +10,8 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const eventsBusSrc = fs.readFileSync(path.join(__dirname, "js/shared/events_bus.js"), "utf8");
 const browserAlertsSrc = fs.readFileSync(path.join(__dirname, "js/shared/browser_alerts.js"), "utf8");
 const phase4Src = fs.readFileSync(path.join(__dirname, "js/phase4.js"), "utf8");
-const initSrc = fs.readFileSync(path.join(__dirname, "js/init.js"), "utf8");
-const cockpitSrc = fs.readFileSync(path.join(__dirname, "js/cockpit.js"), "utf8");
+const initSrc = readBundledAsset(path.join(__dirname, "js/init.js"));
+const cockpitSrc = readBundledAsset(path.join(__dirname, "js/cockpit.js"));
 
 function loadEventsBusFactory() {
   const sandbox = {
@@ -531,4 +532,37 @@ test("init.js does not duplicate unthrottled fetchCockpitQuotas on visibilitycha
   // Receiving a broadcasted quota snapshot must NOT re-broadcast (prevent broadcast storm)
   sandbox.window.onSharedCockpitQuotaSnapshot({ account_epoch: 6, updated_at: 2000 });
   assert.equal(auxBroadcasts.length, 1, "shared quota snapshot must not re-broadcast");
+
+  // 3. Same-epoch empty current_account must preserve existing displayable current_account,
+  // while a newer account_epoch (sign-out or switch) clears it cleanly.
+  const validSnapshot = {
+    account_epoch: 7,
+    updated_at: 3000,
+    current_account: {
+      email: "user@example.com",
+      subscription_tier: "PRO",
+      gemini_5h: { remaining_percent: 74, reset_friendly: "4h 12m" },
+    },
+    accounts: [],
+  };
+  assert.equal(sandbox.applyCockpitQuotaSnapshot(validSnapshot, { fromBroadcast: true }), true);
+  assert.equal(sandbox.applyCockpitQuotaSnapshot({
+    account_epoch: 7,
+    updated_at: 4000,
+    current_account: null,
+    accounts: [],
+  }, { fromBroadcast: true }), true);
+  assert.equal(
+    vm.runInContext("currentCockpitQuotas.current_account && currentCockpitQuotas.current_account.gemini_5h.remaining_percent", vm.createContext ? sandbox : sandbox),
+    74
+  );
+
+  // Newer epoch with null current_account clears prior account
+  assert.equal(sandbox.applyCockpitQuotaSnapshot({
+    account_epoch: 8,
+    updated_at: 5000,
+    current_account: null,
+    accounts: [],
+  }, { fromBroadcast: true }), true);
+  assert.equal(vm.runInContext("currentCockpitQuotas.current_account", sandbox), null);
 });

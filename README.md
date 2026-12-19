@@ -4,12 +4,6 @@
   <b>简体中文</b> &nbsp;|&nbsp; <a href="README_ZH_HANT.md">繁體中文</a> &nbsp;|&nbsp; <a href="README_EN.md">English</a> &nbsp;|&nbsp; <a href="README_JA.md">日本語</a> &nbsp;|&nbsp; <a href="README_TR.md">Türkçe</a> &nbsp;|&nbsp; <a href="README_VI.md">Tiếng Việt</a> &nbsp;|&nbsp; <a href="README_KO.md">한국어</a> &nbsp;|&nbsp; <a href="README_PT_BR.md">Português (BR)</a> &nbsp;|&nbsp; <a href="README_RU.md">Русский</a> &nbsp;|&nbsp; <a href="README_ES.md">Español</a> &nbsp;|&nbsp; <a href="README_DE.md">Deutsch</a> &nbsp;|&nbsp; <a href="README_FR.md">Français</a> &nbsp;|&nbsp; <a href="README_ID.md">Bahasa Indonesia</a> &nbsp;|&nbsp; <a href="README_TH.md">ไทย</a> &nbsp;|&nbsp; <a href="README_IT.md">Italiano</a> &nbsp;|&nbsp; <a href="README_PL.md">Polski</a> &nbsp;|&nbsp; <a href="README_AR.md">العربية</a> &nbsp;|&nbsp; <a href="README_UK.md">Українська</a> &nbsp;|&nbsp; <a href="README_HE.md">עברית</a> &nbsp;|&nbsp; <a href="README_MS.md">Bahasa Melayu</a>
 </p>
 
-> [!WARNING]
-> ⚠️ **iOS 27.2.0 兼容提示（仅影响停留在 iOS 27.2.0 + App `1.3.3` / `1.3.4` 的设备）**  
-> 若你的 iPhone 系统正好停留在 **iOS 27.2.0**（未升至 27.2.1+），且使用 App Store `1.3.3` / `1.3.4 (Build 91)` 或 TestFlight `Build ≤ 90` 连接 `v1.3.3` / `v1.3.4` 网关，进入会话列表可能会秒退（Xcode 27.2 SDK `Date.>=` 系统符号兼容问题；**iOS 27.1 及更早系统、Android 与 Web 均不受影响**）。  
-> 👉 **已验证的立即可用解决方案**：在电脑端运行 `mgy update --beta` 将网关升级至 **[`v1.3.5-beta.1`](https://github.com/GHSaiMo/antigravity-mobile/releases/tag/beta)**（内置旧版 iOS 兼容热盾，可立刻解决 App Store `1.3.4` 进首页闪退并同步修复 `.xlsx` 附件报 400），或将 iPhone 升级至 **iOS 27.2.1+**；客户端根治版 **`1.3.5 (Build 92)`** 已提交 TestFlight 审核，过审后即可直接更新。
-
-<!-- -->
 
 > **The Full-Stack Mobile & Remote Companion for Google Antigravity AI Agent.**  
 > 随时随地，在 iPhone、iPhone Duo、iPad、Android 或手机浏览器上实时对话、审批决策、调度多智能体工作流，并掌握上下文水位与配额消耗。  
@@ -36,7 +30,7 @@
 </p>
 
 <p align="center">
-  🌐 <b>官网</b>：<a href="https://multigravity.app/zh.html">multigravity.app/zh.html</a> &nbsp;·&nbsp; 🍎 <b>App Store</b>：<a href="https://apps.apple.com/app/id6835508934">iOS 正式版下载</a> &nbsp;·&nbsp; 🧪 <b>TestFlight</b>：<a href="https://testflight.apple.com/join/YM7f4aSK">公开测试通道</a> &nbsp;·&nbsp; 📦 <a href="https://github.com/GHSaiMo/antigravity-mobile/releases/latest">最新版 v1.3.3</a> &nbsp;·&nbsp; ⚡ <a href="https://github.com/GHSaiMo/antigravity-mobile/releases/tag/beta">测试版通道 (Beta)</a> &nbsp;·&nbsp; 𝕏 <a href="https://x.com/MultigravityApp">@MultigravityApp</a> &nbsp;·&nbsp; 💬 <a href="#wechat-group">微信 / QQ 用户群</a> &nbsp;·&nbsp; ☕ <a href="#sponsor">赞助支持</a>
+  🌐 <b>官网</b>：<a href="https://multigravity.app/zh.html">multigravity.app/zh.html</a> &nbsp;·&nbsp; 🍎 <b>App Store</b>：<a href="https://apps.apple.com/app/id6835508934">iOS 正式版下载</a> &nbsp;·&nbsp; 🧪 <b>TestFlight</b>：<a href="https://testflight.apple.com/join/YM7f4aSK">公开测试通道</a> &nbsp;·&nbsp; 📦 <a href="https://github.com/GHSaiMo/antigravity-mobile/releases/latest">最新版 v1.3.7</a> &nbsp;·&nbsp; ⚡ <a href="https://github.com/GHSaiMo/antigravity-mobile/releases/tag/beta">测试版通道 (Beta)</a> &nbsp;·&nbsp; 𝕏 <a href="https://x.com/MultigravityApp">@MultigravityApp</a> &nbsp;·&nbsp; 💬 <a href="#wechat-group">微信 / QQ 用户群</a> &nbsp;·&nbsp; ☕ <a href="#sponsor">赞助支持</a>
 </p>
 
 > 🎉 **反重力智能体移动伴侣 iOS 版现已正式上架 Apple App Store！**  
@@ -69,7 +63,7 @@ irm https://ghfast.top/https://raw.githubusercontent.com/GHSaiMo/antigravity-mob
 
 **让 AI Agent 帮你自动安装（Antigravity / Claude Code / Cursor / Codex）：**
 ```text
-Read https://multigravity.app/install.md, install Multigravity (mgy) as a background service on this machine, and show me the pairing QR code or link.
+Read https://multigravity.app/install.md and install Multigravity (mgy) as a background service on this machine, then show me the pairing QR code or link.
 ```
 <sub>也可直接使用仓库内置 Skill：[`skills/multigravity-setup/SKILL.md`](skills/multigravity-setup/SKILL.md)</sub>
 
@@ -87,9 +81,11 @@ irm https://raw.githubusercontent.com/GHSaiMo/antigravity-mobile/main/scripts/in
 ```
 </details>
 
+> 💡 **偏好图形界面 / 系统托盘？** 可选社区独立维护的开源桌面伴侣 **[Multigravity Desktop](https://github.com/HelloWorldGitHub114/multigravity-desktop)**（支持 Windows / macOS / Linux，20 语原生界面，无黑框托管官方 `mgy`，[查看介绍](#community-ecosystem)）。
+
 ### 2. 安装或打开移动端 / 网页端
 - **iOS**：🎉 现已正式上架 Apple App Store，直接前往 **[App Store 下载 Multigravity](https://apps.apple.com/app/id6835508934)** 一键安装（支持简体中文 / 繁體中文 / English / 日本語 / Türkçe / Tiếng Việt / 한국어 / Português (BR) / Русский / Español / Deutsch / Français / Bahasa Indonesia / ไทย / Italiano / Polski / العربية / Українська / עברית / Bahasa Melayu 20 语原生界面），也可通过 **[TestFlight 公开测试](https://testflight.apple.com/join/YM7f4aSK)** 抢先体验，或从 [Beta 测试版通道](https://github.com/GHSaiMo/antigravity-mobile/releases/tag/beta) 下载最新 `Multigravity-*-unsigned.ipa` 自签侧载（正式版不再附带未签名 IPA；自行编译参考 [iOS 本地构建与真机调试指南](docs/ios_build_guide.md)）。
-- **Android**：前往 [GitHub Releases](https://github.com/GHSaiMo/antigravity-mobile/releases/latest) 直接下载安装 `Multigravity-v1.3.3.apk`（启用独立私有签名并内置 SHA-256 校验应用内检查更新，支持「设置 → 关于 → 版本」一键覆盖升级及 [Obtainium](https://github.com/ImranR98/Obtainium) 订阅；仅 `v1.2.6` 及更早老版本首次升级需先卸载旧版再安装一次）。
+- **Android**：前往 [GitHub Releases](https://github.com/GHSaiMo/antigravity-mobile/releases/latest) 直接下载安装 `Multigravity-v1.3.7.apk`（启用独立私有签名并内置 SHA-256 校验应用内检查更新，支持「设置 → 关于 → 版本」一键覆盖升级及 [Obtainium](https://github.com/ImranR98/Obtainium) 订阅；仅 `v1.2.6` 及更早老版本首次升级需先卸载旧版再安装一次）。
 - **PC 网页工作台 / 手机 PWA**：无需安装 App，浏览器直接访问控制台显示的永久专属子域名（`https://<8位ID>.multigravity.app`）即可在 PC 使用完整**桌面工作台（非 PWA）**或在手机浏览器添加到主屏幕（`/?view=pwa`），全程端到端加密且切节点免重配。
 - **🧪 常驻测试版通道（尝鲜 / 自签）**：访问永久入口 **[GitHub Beta Channel](https://github.com/GHSaiMo/antigravity-mobile/releases/tag/beta)** 获取最新预览版网关、同私钥签名的 Android 测试版 APK 及 **iOS 未签名 IPA**；桌面网关也可执行 `mgy update --beta`（或首次安装 `MGY_CHANNEL=beta curl -fsSL https://raw.githubusercontent.com/GHSaiMo/antigravity-mobile/main/scripts/install.sh | bash`）追踪测试版，正式版用户完全不受影响，运行 `mgy update` 即可随时切回正式版。
 
@@ -204,7 +200,7 @@ mgy
 mgy                  # 前台启动网关并打印配对二维码
 mgy service install  # 注册开机自动接管后台守护 (Windows 任务计划 / macOS launchd / Linux systemd)
 mgy service status   # 查看后台自启服务状态与日志 (支持 start / stop / restart / logs -f / uninstall)
-mgy update           # 检查并一键自更新 mgy 网关 (支持指定版本，如 mgy update v1.3.3)
+mgy update           # 检查并一键自更新 mgy 网关 (支持指定版本，如 mgy update v1.3.7)
 mgy pair             # 申请新的 5 分钟有效配对二维码 (支持 -copy / -uri / -hub 签发 6 位 Hub 接入码)
 mgy hub              # 启动多机聚合 Hub（启动自动扫描局域网 mgy，支持 -headless）
 mgy hub pair <名>    # 通过 6 位确认码热接入局域网普通 mgy（亦可用 mgy hub scan 扫描）
@@ -272,18 +268,30 @@ make test           # 运行 Go 单元与集成测试
 
 ---
 
+<a id="community-ecosystem"></a>
+## 🧩 社区生态
+
+除官方精简的 `mgy` 命令行网关外，社区开发者也基于官方 [CLI v1 `--json` 协议](docs/cli_json_contract.md) 构建了独立开源的伴生工具：
+
+- **[Multigravity Desktop](https://github.com/HelloWorldGitHub114/multigravity-desktop)**（by [@HelloWorldGitHub114](https://github.com/HelloWorldGitHub114) · MIT · [Releases 下载](https://github.com/HelloWorldGitHub114/multigravity-desktop/releases/latest) · [详细介绍 #176](https://github.com/GHSaiMo/antigravity-mobile/discussions/176)）  
+  面向官方 `mgy` 网关的轻量图形托盘客户端（Tauri v2 + Rust + React），完整复用官方 `mgy` 可执行文件与 `~/.multigravity` 数据目录，不修改网关核心逻辑。支持系统托盘常驻（关窗自动释放 WebView）、无黑框托管与防孤儿进程、外部实例/后台服务一键接管、高清扫码配对与实时回执、在线/离线设备吊销、脱敏实时日志、白名单 `.env` 可视化编辑、官方 `mgy` 一键下载（SHA-256 校验）与代理/镜像加速；同步支持与 `mgy` 一致的 **20 种语言**界面与系统托盘（含阿拉伯语 / 希伯来语 RTL 排版）；提供 **Windows (x64)** 安装包/便携包、**macOS (Apple Silicon)** `.dmg` 及 **Linux (x64)** `.deb` / `.AppImage`。
+
+> ℹ️ 上述项目由社区开发者独立维护，不属于本仓库官方发布产物；使用问题、功能建议或反馈请直接前往对应项目仓库提交 Issue。
+
+---
+
 <a id="wechat-group"></a>
 <a id="qq-group"></a>
 ## 💬 微信 / QQ 用户群
 
-欢迎扫码加入 **mgy 中文用户交流群**，交流使用心得、反馈建议或第一时间获取版本更新动态（微信群二维码 7 天内有效，若过期请提交 [Issue](https://github.com/GHSaiMo/antigravity-mobile/issues) 提醒更新；QQ 群二维码永久有效，也可直接搜索群号 **`818276086`** 或点击 [一键加群](https://qm.qq.com/q/jBDwP8HVa8)）：
+欢迎加入 **mgy 中文用户交流群**，交流使用心得、反馈建议或第一时间获取版本更新动态（微信扫码添加「小M」好友，**添加好友时备注 `mgy` 拉群**；QQ 群二维码永久有效，也可直接搜索群号 **`818276086`** 或点击 [一键加群](https://qm.qq.com/q/jBDwP8HVa8)）：
 
 <table>
   <tr>
     <td align="center" width="50%">
-      <img src="images/wechat_group.jpg" alt="mgy 微信用户群二维码" width="260" /><br/>
+      <img src="images/wechat_group.jpg" alt="mgy 微信好友二维码（添加好友时备注 mgy 拉群）" width="240" /><br/>
       <b>微信用户群</b><br/>
-      <sub>微信扫一扫加入（二维码 7 天内有效）</sub>
+      <sub>微信扫码添加好友，添加好友时备注 <b>mgy</b> 拉群</sub>
     </td>
     <td align="center" width="50%">
       <img src="images/qq_group.jpg" alt="mgy QQ 用户群二维码（群号 818276086）" width="260" /><br/>

@@ -1298,7 +1298,7 @@ func (p *Proxy) CallLSModelResponseStream(
 		binary.BigEndian.PutUint32(framed[1:5], uint32(len(payloadBytes)))
 		copy(framed[5:], payloadBytes)
 
-		streamURL := fmt.Sprintf("https://127.0.0.1:%d/exa.language_server_pb.LanguageServerService/StreamModelResponse", port)
+		streamURL := p.upstreamURL(port, "/exa.language_server_pb.LanguageServerService/StreamModelResponse")
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, streamURL, bytes.NewReader(framed))
 		if err != nil {
 			return err
@@ -1548,8 +1548,93 @@ func resolveAnthropicMessagesURL(baseURL string) string {
 	return trimmed + "/v1/messages"
 }
 
+// extractUpstreamJSONErrorMessage unwraps common JSON error envelopes returned by
+// OpenAI-compatible, Google Gemini, Anthropic, DeepL, and self-hosted gateways BEFORE
+// truncation so pretty-printed JSON or long metadata arrays never crowd out the real message.
+func extractUpstreamJSONErrorMessage(raw []byte) string {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) < 2 || trimmed[0] != '{' {
+		return ""
+	}
+	var env struct {
+		Error   interface{} `json:"error"`
+		Message string      `json:"message"`
+		Msg     string      `json:"msg"`
+		Detail  interface{} `json:"detail"`
+		Errors  []struct {
+			Message string `json:"message"`
+			Detail  string `json:"detail"`
+		} `json:"errors"`
+	}
+	if err := json.Unmarshal(trimmed, &env); err != nil {
+		return ""
+	}
+	cleanOneLine := func(s string) string {
+		s = strings.TrimSpace(s)
+		if s == "" {
+			return ""
+		}
+		return strings.Join(strings.Fields(s), " ")
+	}
+	switch e := env.Error.(type) {
+	case string:
+		if s := cleanOneLine(e); s != "" {
+			return s
+		}
+	case map[string]interface{}:
+		msg := ""
+		if m, ok := e["message"].(string); ok {
+			msg = cleanOneLine(m)
+		}
+		if msg == "" {
+			if m, ok := e["msg"].(string); ok {
+				msg = cleanOneLine(m)
+			}
+		}
+		if msg == "" {
+			if m, ok := e["detail"].(string); ok {
+				msg = cleanOneLine(m)
+			}
+		}
+		if msg != "" {
+			return msg
+		}
+		for _, k := range []string{"status", "type", "code"} {
+			if v, ok := e[k].(string); ok {
+				if s := cleanOneLine(v); s != "" {
+					return s
+				}
+			}
+		}
+	}
+	if s := cleanOneLine(env.Message); s != "" {
+		return s
+	}
+	if s := cleanOneLine(env.Msg); s != "" {
+		return s
+	}
+	if d, ok := env.Detail.(string); ok {
+		if s := cleanOneLine(d); s != "" {
+			return s
+		}
+	}
+	for _, item := range env.Errors {
+		if s := cleanOneLine(item.Message); s != "" {
+			return s
+		}
+		if s := cleanOneLine(item.Detail); s != "" {
+			return s
+		}
+	}
+	return ""
+}
+
 func truncateHTTPErrorSnippet(raw []byte, apiKey string) string {
-	s := redactSensitiveForAI(string(raw))
+	s := extractUpstreamJSONErrorMessage(raw)
+	if s == "" {
+		s = strings.Join(strings.Fields(strings.TrimSpace(string(raw))), " ")
+	}
+	s = redactSensitiveForAI(s)
 	if k := strings.TrimSpace(apiKey); len(k) >= 6 {
 		s = strings.ReplaceAll(s, k, "[REDACTED]")
 	}

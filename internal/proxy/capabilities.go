@@ -74,6 +74,7 @@ var Features = []Feature{
 	{ID: "github", RPCs: []string{"GetGitHubPullRequests"}},
 	{ID: "background_tasks", RPCs: []string{"ListBackgroundTasks"}},
 	{ID: "plugins", RPCs: []string{"GetAllPlugins", "InstallCustomization", "DeletePlugin", "ListPluginAuthProviders"}},
+	{ID: "plugin_updates", RPCs: []string{"GetMarketplacePluginUpdates", "DismissMarketplacePluginUpdates"}},
 	{ID: "plugin_grants", RPCs: []string{"ListPluginPermissionGrants", "RevokePluginPermissionGrant"}},
 	{ID: "marketplace", RPCs: []string{"SearchMarketplace", "GetMarketplaceFeatured", "GetMarketplaceBundles"}},
 	{ID: "plugin_auth", RPCs: []string{"StartPluginAuthSignIn", "SignOutPluginAuthProvider", "SetDefaultPluginAuthAccount", "SetPluginAuthAccountLabel"}},
@@ -82,10 +83,11 @@ var Features = []Feature{
 	{ID: "context_meter", RPCs: []string{"GetCascadeTrajectoryGeneratorMetadata"}},
 	{ID: "trajectory_steps", RPCs: []string{"GetCascadeTrajectorySteps"}}, // 长会话单包被上游截断时按 stepOffset 分页补齐，缺失不影响常规会话
 	{ID: "live_summaries", RPCs: []string{"JetboxSubscribeToSummaries"}}, // 网关自带轮询兜底，缺失不影响列表功能
+	{ID: "remote_control_locations", RPCs: []string{"SubscribeToRemoteControlLocations"}}, // MGY_INCLUDE_REMOTE_CONTROL=1 时用于映射对端设备显示名
 	{ID: "context_mentions", RPCs: []string{"GetMatchingContextScopeItems"}},
 	{ID: "worktree_fork", RPCs: []string{"ForkConversation", "CreateWorktree", "CheckoutWorktree", "GetWorktreeDiff", "DeleteWorktree", "CloneGitHubRepo"}},
 	{ID: "worktree_pr", RPCs: []string{"UpdatePRForWorktree"}},
-	{ID: "permissions", RPCs: []string{"GetPermissionSettings", "UpdatePermissionSettings"}},
+	{ID: "permissions", RPCs: []string{"JetboxWriteState", "UpdatePermissionSettings"}},
 	{ID: "terminals", RPCs: []string{"ListTerminals", "CreateTerminal", "StreamTerminalOutput", "SendTerminalInput", "CloseTerminal"}},
 	{ID: "subagent_collab", RPCs: []string{"SendAgentMessage", "GetAgentTeamMetadata", "SkipBrowserSubagent"}},
 	{ID: "audio_narration", RPCs: []string{"StreamAudioTranscription", "SendAudioChunk", "EndAudioSession", "StartNarration", "SendNarrationTurn", "EndNarration"}},
@@ -107,6 +109,7 @@ var Features = []Feature{
 	{ID: "native_memory", RPCs: []string{"ListNativeMemories", "GetNativeMemory", "PutNativeMemory", "DeleteNativeMemory", "ClearNativeMemories"}},
 	{ID: "project_archive", RPCs: []string{"SetProjectArchived"}},
 	{ID: "remote_tools", RPCs: []string{"CreateProject", "UpdateAgentRemoteSession", "UploadRemoteSkill", "DeleteRemoteSkill", "ListRemotePlugins", "DisconnectRemotePlugin", "SetDefaultRemotePlugin"}},
+	{ID: "suggested_user_input", RPCs: []string{"GetSuggestedUserInput"}},
 }
 
 // Compatibility is the result of comparing the running language_server with what the gateway needs.
@@ -259,28 +262,32 @@ func defaultProbeVoiceRelay(client *http.Client, port int, csrfToken string) voi
 	if client == nil || port <= 0 {
 		return voiceRelayUnknown
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
+	for _, scheme := range []string{"https", "http"} {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("%s://127.0.0.1:%d/voice/health", scheme, port), nil)
+		if err != nil {
+			cancel()
+			continue
+		}
+		if csrfToken != "" {
+			req.Header.Set("x-codeium-csrf-token", csrfToken)
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			cancel()
+			continue
+		}
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		_ = resp.Body.Close()
+		cancel()
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("https://127.0.0.1:%d/voice/health", port), nil)
-	if err != nil {
+		if resp.StatusCode == http.StatusNotFound {
+			return voiceRelayDisabled
+		}
+		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+			return voiceRelayEnabled
+		}
 		return voiceRelayUnknown
-	}
-	if csrfToken != "" {
-		req.Header.Set("x-codeium-csrf-token", csrfToken)
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return voiceRelayUnknown
-	}
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-	_ = resp.Body.Close()
-
-	if resp.StatusCode == http.StatusNotFound {
-		return voiceRelayDisabled
-	}
-	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-		return voiceRelayEnabled
 	}
 	return voiceRelayUnknown
 }
@@ -476,7 +483,7 @@ func (p *Proxy) refreshCompatibility(info inspector.InstanceInfo) {
 		applyVoiceRelayProbe(&result, voiceProbe)
 		p.compat.set(key, result)
 		if voiceProbe == voiceRelayDisabled {
-			slog.Info("[Compat] ℹ️  无法定位 language_server 二进制，但探测到上游未启用实时语音中继（/voice/health 返回 404，常见于 agy CLI remote-control serve 模式）", "version", version)
+			slog.Info("[Compat] ℹ️  无法定位 language_server 二进制，但探测到上游未启用实时语音中继（/voice/health 返回 404，常见于 agy CLI 模式）", "version", version)
 		} else {
 			slog.Info("[Compat] 无法定位 language_server 二进制，跳过升级自检（所有功能按可用处理）", "version", version)
 		}
@@ -504,7 +511,7 @@ func (p *Proxy) refreshCompatibility(info inspector.InstanceInfo) {
 	case !result.CoreOK:
 		slog.Error(fmt.Sprintf("[Compat] ❌ Antigravity %s 缺少核心接口，网关与它不兼容: %s（需要升级 mgy）", label, strings.Join(result.MissingRPCs, ", ")))
 	case len(result.MissingRPCs) == 0 && voiceProbe == voiceRelayDisabled:
-		slog.Info(fmt.Sprintf("[Compat] ℹ️  Antigravity %s：依赖的 %d 个 RPC 接口均存在，但上游未启用实时语音中继（/voice/health 返回 404，常见于 agy CLI remote-control serve 模式）；移动端仍可使用长按语音听写（扫描耗时 %s）",
+		slog.Info(fmt.Sprintf("[Compat] ℹ️  Antigravity %s：依赖的 %d 个 RPC 接口均存在，但上游未启用实时语音中继（/voice/health 返回 404，常见于 agy CLI 模式）；移动端仍可使用长按语音听写（扫描耗时 %s）",
 			label, countFeatureRPCs(), time.Since(start).Round(time.Millisecond)))
 	case len(result.Unavailable) > 0:
 		slog.Warn(fmt.Sprintf("[Compat] ⚠️ Antigravity %s 缺少部分接口，相关功能已在客户端隐藏: %s（缺少 %s）",

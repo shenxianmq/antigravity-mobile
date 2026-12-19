@@ -62,6 +62,7 @@ extension APIClient {
                 timestamp: item.timestamp,
                 durationMs: item.durationMs,
                 slashCommands: item.slashCommands,
+                quotes: item.quotes,
                 clientMessageId: item.clientMessageId,
                 errorKind: item.errorKind,
                 isOverflow: item.isOverflow,
@@ -314,6 +315,7 @@ extension APIClient {
                 let extracted = step.userInput?.extractTextAndSlashCommands() ?? (text: "", slashCommands: [])
                 let text = extracted.text
                 let slashCommands = extracted.slashCommands
+                let quotes = step.userInput?.extractQuotes() ?? []
                 let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
                 let isSystemApproval = trimmed.hasPrefix("Comments on artifact URI:") || trimmed.contains("The user has approved this document")
                 
@@ -347,8 +349,8 @@ extension APIClient {
                 }
                 
                 var effectiveText = text
-                if !nonImageMediaFiles.isEmpty && !effectiveText.contains(AttachmentRules.blockHeader) {
-                    var lines: [String] = [AttachmentRules.blockHeader]
+                if !nonImageMediaFiles.isEmpty && !AttachmentRules.hasAttachmentBlock(in: effectiveText) {
+                    var lines: [String] = [AttachmentRules.localizedBlockHeader]
                     for rawURI in nonImageMediaFiles {
                         let path = rawURI.hasPrefix("file://") ? String(rawURI.dropFirst(7)) : rawURI
                         let ext = (path as NSString).pathExtension.lowercased()
@@ -376,7 +378,7 @@ extension APIClient {
                     }
                 }
                 
-                if (!trimmed.isEmpty && !isSystemApproval) || !images.isEmpty || !imageUrls.isEmpty || !nonImageMediaFiles.isEmpty {
+                if (!trimmed.isEmpty && !isSystemApproval) || !images.isEmpty || !imageUrls.isEmpty || !nonImageMediaFiles.isEmpty || !quotes.isEmpty {
                     messages.append(ChatMessage(
                         id: "step-\(idx)",
                         sender: .user,
@@ -384,7 +386,8 @@ extension APIClient {
                         imageDataList: images,
                         imageUrls: imageUrls,
                         stepIndex: idx,
-                        slashCommands: slashCommands.isEmpty ? nil : slashCommands
+                        slashCommands: slashCommands.isEmpty ? nil : slashCommands,
+                        quotes: quotes.isEmpty ? nil : quotes
                     ))
                 }
             } else if type == "CORTEX_STEP_TYPE_PLANNER_RESPONSE" {

@@ -148,14 +148,14 @@ const sessionStepsLRU = [];
 // preserving strict script-src 'self' CSP and exact sw.js ?v=N Cache-First parity.
 const LAZY_SCRIPT_URLS = {
   cockpit: "/js/cockpit.js?v=66",
-  phase4: "/js/phase4.js?v=12",
-  workflows: "/js/workflows.js?v=4",
-  hub_devices: "/js/shared/hub_devices.js?v=6",
+  phase4: "/js/phase4.js?v=14",
+  workflows: "/js/workflows.js?v=7",
+  hub_devices: "/js/shared/hub_devices.js?v=7",
   share_card: "/js/shared/share_card.js?v=5",
-  git: "/js/git.js?v=17",
-  changes: "/js/changes.js?v=4",
-  scan: "/js/scan.js?v=3",
-  revert_sheet: "/js/shared/revert_sheet.js?v=5",
+  git: "/js/git.js?v=18",
+  changes: "/js/changes.js?v=5",
+  scan: "/js/scan.js?v=4",
+  revert_sheet: "/js/shared/revert_sheet.js?v=6",
   egg: "/js/egg.js?v=2",
 };
 
@@ -1143,7 +1143,7 @@ function renderImagePreviews() {
       : "";
     return `
       <div class="image-preview-item${img.uploading ? " is-uploading" : ""}" data-id="${escapeHtml(img.id)}">
-        <img src="${escapeHtml(imgSrc)}" alt="${escapeHtml(img.name || '图片')}" />
+        <img src="${escapeHtml(imgSrc)}" alt="${escapeHtml(img.name || (typeof t === "function" ? t("图片") : "图片"))}" />
         ${uploadingOverlay}
         <button class="image-preview-remove" type="button" aria-label="删除图片" data-action="remove-pending-image" data-id="${escapeHtml(img.id)}">✕</button>
       </div>
@@ -1161,7 +1161,7 @@ function renderImagePreviews() {
       ? `<video class="video-thumb-media" src="${escapeHtml(vidSrc)}#t=0.1" muted playsinline preload="metadata"></video>`
       : `<div class="video-thumb-placeholder"></div>`;
     return `
-      <div class="image-preview-item is-video${att.uploading ? " is-uploading" : ""}" data-id="${escapeHtml(att.id)}" data-action="preview-video" data-url="${escapeHtml(vidSrc)}" data-name="${escapeHtml(att.name || '视频')}">
+      <div class="image-preview-item is-video${att.uploading ? " is-uploading" : ""}" data-id="${escapeHtml(att.id)}" data-action="preview-video" data-url="${escapeHtml(vidSrc)}" data-name="${escapeHtml(att.name || (typeof t === "function" ? t("视频") : "视频"))}">
         ${mediaEl}
         ${uploadingOverlay}
         <div class="video-thumb-badge"><svg width="9" height="9" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M17 10.5V7c0-.55-.45-1-1-1H4c-.55 0-1 .45-1 1v10c0 .55.45 1 1 1h12c.55 0 1-.45 1-1v-3.5l4 4v-11l-4 4z"/></svg><span>${escapeHtml(ext)}</span></div>
@@ -1234,8 +1234,8 @@ function removePendingAttachment(id) {
   }
 }
 
-// Phone photos are 3-12 MB, so shrink them like the iOS app does before uploading: longest side 1600 px, JPEG.
-const UPLOAD_IMAGE_MAX_DIM = 1600;
+// Phone photos are 3-12 MB, so shrink them like Antigravity 2.42+ does before uploading: longest side 2000 px, JPEG.
+const UPLOAD_IMAGE_MAX_DIM = 2000;
 const UPLOAD_IMAGE_JPEG_QUALITY = 0.8;
 const UPLOAD_IMAGE_KEEP_BELOW_BYTES = 1.5 * 1024 * 1024;
 
@@ -1357,7 +1357,7 @@ function handleFilesSelected(files) {
             addedAtMs: Date.now(),
             addedByDeviceId: window.MgyDraftsSync?.getDeviceId?.() || "",
           };
-          const sameScopeNow = targetScopeKey && getActiveDraftScopeKey() === targetScopeKey;
+          const sameScopeNow = getActiveDraftScopeKey() === targetScopeKey;
           const idx = pendingImages.findIndex((i) => i.id === tempId);
           if (sameScopeNow && idx >= 0) {
             const dupIdx = pendingImages.findIndex((i, j) => j !== idx && i.attachmentId === data.id);
@@ -1382,6 +1382,10 @@ function handleFilesSelected(files) {
             }
             renderImagePreviews();
           } else {
+            if (idx >= 0) {
+              pendingImages.splice(idx, 1);
+              renderImagePreviews();
+            }
             try { URL.revokeObjectURL(previewUrl); } catch (_) {}
           }
           if (targetScopeKey && window.MgyDraftsSync) {
@@ -1415,13 +1419,17 @@ function handleFilesSelected(files) {
 
     const isAV = window.V233?.isAudioOrVideoFile?.(file);
     const isRelay = window.V233?.isRelayUploadActive?.() || false;
+    const directLimitMB = window.V233?.getConfiguredMaxUploadMB
+      ? window.V233.getConfiguredMaxUploadMB()
+      : 200;
     const maxBytes = window.V233?.maxUploadBytesForFile
       ? window.V233.maxUploadBytesForFile(file)
-      : 50 * 1024 * 1024;
+      : directLimitMB * 1024 * 1024;
     if (file.size > maxBytes) {
       const limitMB = Math.round(maxBytes / (1024 * 1024));
-      const overMsg = isRelay && isAV
-        ? `「${file.name}」超过中继 ${limitMB} MB 上限（局域网直连最高支持 200 MB）`
+      const relayCapped = isRelay && directLimitMB > limitMB;
+      const overMsg = relayCapped
+        ? `「${file.name}」超过中继 ${limitMB} MB 上限（局域网直连最高支持 ${directLimitMB} MB）`
         : `「${file.name}」超过 ${limitMB} MB 上传上限`;
       if (typeof showToast === "function") showToast(overMsg, 3600);
       else if (window.MgyDialog?.alert) window.MgyDialog.alert(typeof t === "function" ? t(overMsg) : overMsg);
@@ -1473,7 +1481,7 @@ function handleFilesSelected(files) {
           addedAtMs: Date.now(),
           addedByDeviceId: window.MgyDraftsSync?.getDeviceId?.() || "",
         };
-        const sameScopeNow = targetScopeKey && getActiveDraftScopeKey() === targetScopeKey;
+        const sameScopeNow = getActiveDraftScopeKey() === targetScopeKey;
         const idx = pendingAttachments.findIndex((a) => a.id === tempId);
         if (sameScopeNow && idx >= 0) {
           const dupIdx = pendingAttachments.findIndex((a, j) => j !== idx && (a.attachmentId === data.id || a.id === data.id));
@@ -1498,7 +1506,13 @@ function handleFilesSelected(files) {
           }
           renderImagePreviews();
         } else {
-          revokeMediaBlobUrl(localPreviewUrl);
+          if (idx >= 0) {
+            revokeMediaBlobUrl(pendingAttachments[idx]?.previewUrl || localPreviewUrl);
+            pendingAttachments.splice(idx, 1);
+            renderImagePreviews();
+          } else {
+            revokeMediaBlobUrl(localPreviewUrl);
+          }
         }
         if (targetScopeKey && window.MgyDraftsSync) {
           window.MgyDraftsSync.addAttachment(targetScopeKey, descriptor, targetMeta);
@@ -1707,13 +1721,114 @@ async function rpc(method, body = {}, extraHeaders = {}, options = {}) {
   return parsed;
 }
 
+let settingsUpstreamLaunching = false;
+
+function updateSettingsUpstreamLaunchUI(data) {
+  const launchBtn = document.getElementById("btn-launch-upstream-settings");
+  const feedbackEl = document.getElementById("settings-launch-feedback");
+  if (!launchBtn) return;
+  const _t = (s) => (typeof t === "function" ? t(s) : s);
+
+  if (data && (data.status === "connected" || data.upstream?.is_healthy)) {
+    launchBtn.classList.add("hidden");
+    launchBtn.disabled = false;
+    launchBtn.dataset.launchTarget = "";
+    if (feedbackEl) {
+      feedbackEl.textContent = "";
+      feedbackEl.classList.add("hidden");
+    }
+    return;
+  }
+
+  const reason = String(data?.upstream_reason || "").trim().toLowerCase();
+  const canLaunch = Boolean(data?.can_launch_upstream) && (!reason || reason === "antigravity_not_running");
+  const target = String(data?.launch_target || "").trim().toLowerCase();
+  if (canLaunch || settingsUpstreamLaunching) {
+    launchBtn.classList.remove("hidden");
+    if (target) launchBtn.dataset.launchTarget = target;
+    if (!settingsUpstreamLaunching) {
+      const label = target === "cli"
+        ? _t("启动电脑端 Antigravity CLI")
+        : _t("启动电脑端 Antigravity");
+      const span = launchBtn.querySelector("span");
+      if (span) span.textContent = label;
+      else launchBtn.textContent = label;
+    }
+  } else {
+    launchBtn.classList.add("hidden");
+    launchBtn.dataset.launchTarget = "";
+    if (feedbackEl) {
+      feedbackEl.textContent = "";
+      feedbackEl.classList.add("hidden");
+    }
+  }
+}
+
+async function launchUpstreamFromSettings() {
+  const launchBtn = document.getElementById("btn-launch-upstream-settings");
+  const feedbackEl = document.getElementById("settings-launch-feedback");
+  if (!launchBtn || settingsUpstreamLaunching || launchBtn.disabled) return;
+  const _t = (s) => (typeof t === "function" ? t(s) : s);
+  const target = String(launchBtn.dataset.launchTarget || "").trim().toLowerCase();
+  const setLabel = (msg) => {
+    const span = launchBtn.querySelector("span");
+    if (span) span.textContent = msg;
+    else launchBtn.textContent = msg;
+  };
+  const origLabel = target === "cli" ? _t("启动电脑端 Antigravity CLI") : _t("启动电脑端 Antigravity");
+
+  settingsUpstreamLaunching = true;
+  launchBtn.disabled = true;
+  if (feedbackEl) {
+    feedbackEl.textContent = "";
+    feedbackEl.classList.add("hidden");
+  }
+
+  try {
+    const runner = window.ErrorDiagnostics?.launchUpstreamAndWait;
+    const result = typeof runner === "function"
+      ? await runner({
+          targetHint: target,
+          onStatus: (msg) => setLabel(msg)
+        })
+      : { ok: false, message: _t("启动电脑端 Antigravity 失败，请检查电脑状态后重试") };
+
+    settingsUpstreamLaunching = false;
+    launchBtn.disabled = false;
+
+    if (result?.ok) {
+      launchBtn.classList.add("hidden");
+      if (feedbackEl) {
+        feedbackEl.textContent = "";
+        feedbackEl.classList.add("hidden");
+      }
+      await checkGatewayStatus();
+      if (typeof loadConversations === "function") loadConversations(false);
+      return;
+    }
+    setLabel(origLabel);
+    if (feedbackEl && !result?.cancelled) {
+      feedbackEl.textContent = result?.message || _t("启动电脑端 Antigravity 失败，请检查电脑状态后重试");
+      feedbackEl.classList.remove("hidden");
+    }
+  } catch (err) {
+    settingsUpstreamLaunching = false;
+    launchBtn.disabled = false;
+    setLabel(origLabel);
+    if (feedbackEl) {
+      feedbackEl.textContent = err?.message || _t("启动电脑端 Antigravity 失败，请检查电脑状态后重试");
+      feedbackEl.classList.remove("hidden");
+    }
+  }
+}
+
 async function checkGatewayStatus() {
   const statusPill = document.getElementById("settings-status-pill");
   const portEl = document.getElementById("settings-upstream-port");
   const pidEl = document.getElementById("settings-upstream-pid");
 
   try {
-    const resp = await fetch("/gateway/status");
+    const resp = await fetch("/gateway/status", { cache: "no-store" });
     if (resp.status === 401) {
       throw new Error("unauthorized");
     }
@@ -1731,12 +1846,16 @@ async function checkGatewayStatus() {
         statusPill.className = "status-badge disconnected";
         statusPill.textContent = "未连接";
       }
+      if (portEl) portEl.textContent = "-";
+      if (pidEl) pidEl.textContent = "-";
     }
+    updateSettingsUpstreamLaunchUI(data);
   } catch (err) {
     if (statusPill) {
       statusPill.className = "status-badge disconnected";
       statusPill.textContent = "未连接";
     }
+    updateSettingsUpstreamLaunchUI(null);
   }
 
   const versionEl = document.getElementById("settings-app-version");
@@ -1828,7 +1947,10 @@ function isGatewayIncompatible() {
 }
 
 function gatewayCompatBannerText() {
-  const ver = gatewayCompat.version ? `（${gatewayCompat.version}）` : "";
+  const isCjk = typeof window !== "undefined" && window.I18n && (window.I18n.isZh?.() || window.I18n.isJa?.());
+  const ver = gatewayCompat.version
+    ? (isCjk ? `（${gatewayCompat.version}）` : ` (${gatewayCompat.version})`)
+    : "";
   return `当前 Antigravity 版本${ver} 与网关不兼容，部分基础功能可能无法使用。请升级网关（mgy）。`;
 }
 

@@ -132,7 +132,41 @@ func TestClassifyCockpitSwitchError(t *testing.T) {
 			wantSubZH:  "切换账号失败",
 			wantSubEN:  "Failed to switch account",
 		},
+		{
+			name:       "powertools_unavailable",
+			err:        fmt.Errorf("%w: %s", cockpit.ErrSwitchPowerToolsUnavailable, secretLeak),
+			wantStatus: http.StatusConflict,
+			wantCode:   "COCKPIT_REQUIRED",
+			wantSubZH:  "Power Tools",
+			wantSubEN:  "Power Tools",
+		},
+		{
+			name:       "powertools_pending",
+			err:        fmt.Errorf("%w: %s", cockpit.ErrSwitchPowerToolsPending, secretLeak),
+			wantStatus: http.StatusConflict,
+			wantCode:   "SWITCH_FAILED",
+			wantSubZH:  "Power Tools 正在执行账号切换",
+			wantSubEN:  "currently switching accounts",
+		},
+		{
+			name:       "account_disabled",
+			err:        fmt.Errorf("%w: %s", cockpit.ErrSwitchAccountDisabled, secretLeak),
+			wantStatus: http.StatusConflict,
+			wantCode:   "SWITCH_FAILED",
+			wantSubZH:  "被禁用",
+			wantSubEN:  "disabled in Power Tools",
+		},
+		{
+			name:       "account_quarantined",
+			err:        fmt.Errorf("%w: %s", cockpit.ErrSwitchAccountQuarantined, secretLeak),
+			wantStatus: http.StatusConflict,
+			wantCode:   "OAUTH_UNAVAILABLE",
+			wantSubZH:  "隔离",
+			wantSubEN:  "quarantined",
+		},
 	}
+
+	t.Setenv("MGY_ACCOUNT_BACKEND", "cockpit")
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -216,6 +250,18 @@ func TestClassifyCockpitSwitchError(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestClassifyCockpitSwitchError_PowerToolsBackendName(t *testing.T) {
+	t.Setenv("MGY_ACCOUNT_BACKEND", "powertools")
+	_, codeOAuth, msgOAuth := classifyCockpitSwitchError(i18n.LangZh, cockpit.ErrSwitchOAuthUnavailable)
+	if codeOAuth != "OAUTH_UNAVAILABLE" || !strings.Contains(msgOAuth, "Power Tools") || strings.Contains(msgOAuth, "Cockpit Tools") {
+		t.Fatalf("unexpected oauth message under powertools: code=%q msg=%q", codeOAuth, msgOAuth)
+	}
+	_, codeNotFound, msgNotFound := classifyCockpitSwitchError(i18n.LangEn, errors.New("ACCOUNT_NOT_FOUND"))
+	if codeNotFound != "ACCOUNT_NOT_FOUND" || !strings.Contains(msgNotFound, "Power Tools") || strings.Contains(msgNotFound, "Cockpit Tools") {
+		t.Fatalf("unexpected not_found message under powertools: code=%q msg=%q", codeNotFound, msgNotFound)
 	}
 }
 
@@ -690,5 +736,164 @@ func TestClaimBankedResetEndpoint(t *testing.T) {
 	}
 	if qResp.CurrentAccount == nil || qResp.CurrentAccount.Gemini5h == nil || qResp.CurrentAccount.Gemini5h.RemainingPercent != 100 {
 		t.Fatalf("expected restored 100%% Gemini5h in response, got %+v", qResp.CurrentAccount)
+	}
+
+	// 4. Non-English Accept-Language localizes claim-banked-reset errors cleanly.
+	reqRuConflict := newAuthedPost(`{"reset_id":"not-claimable"}`)
+	reqRuConflict.Header.Set("Accept-Language", "ru-RU,ru;q=0.9")
+	rrRuConflict := httptest.NewRecorder()
+	router.ServeHTTP(rrRuConflict, reqRuConflict)
+	if rrRuConflict.Code != http.StatusConflict {
+		t.Fatalf("ru failed_precondition status = %d, want 409; body=%s", rrRuConflict.Code, rrRuConflict.Body.String())
+	}
+	var ruErr map[string]string
+	if err := json.Unmarshal(rrRuConflict.Body.Bytes(), &ruErr); err != nil {
+		t.Fatalf("decode ru error: %v", err)
+	}
+	if ruErr["code"] != "NOT_CLAIMABLE" || !strings.Contains(ruErr["error"], "сброс") {
+		t.Fatalf("ru conflict response = %+v, want localized Russian NOT_CLAIMABLE error", ruErr)
+	}
+}
+
+func TestClassifyBankedResetClaimError_All20Locales(t *testing.T) {
+	allLocales := []string{
+		i18n.LangZh, i18n.LangZhHant, i18n.LangEn, i18n.LangJa, i18n.LangTr,
+		i18n.LangVi, i18n.LangKo, i18n.LangPtBR, i18n.LangRu, i18n.LangEs,
+		i18n.LangDe, i18n.LangFr, i18n.LangId, i18n.LangTh, i18n.LangIt,
+		i18n.LangPl, i18n.LangAr, i18n.LangUk, i18n.LangHe, i18n.LangMs,
+	}
+	cases := []struct {
+		name       string
+		err        error
+		wantStatus int
+		wantCode   string
+	}{
+		{"invalid_argument", &cockpit.BankedResetClaimError{StatusCode: http.StatusBadRequest, Code: "invalid_argument"}, http.StatusBadRequest, "INVALID_ARGUMENT"},
+		{"not_found", &cockpit.BankedResetClaimError{StatusCode: http.StatusNotFound, Code: "not_found"}, http.StatusNotFound, "RESET_NOT_FOUND"},
+		{"permission_denied", &cockpit.BankedResetClaimError{StatusCode: http.StatusForbidden, Code: "permission_denied"}, http.StatusForbidden, "PERMISSION_DENIED"},
+		{"failed_precondition", &cockpit.BankedResetClaimError{StatusCode: http.StatusConflict, Code: "failed_precondition"}, http.StatusConflict, "NOT_CLAIMABLE"},
+		{"unimplemented", &cockpit.BankedResetClaimError{StatusCode: http.StatusNotImplemented, Code: "unimplemented"}, http.StatusNotImplemented, "UNSUPPORTED_UPSTREAM"},
+		{"resource_exhausted", &cockpit.BankedResetClaimError{StatusCode: http.StatusTooManyRequests, Code: "resource_exhausted"}, http.StatusTooManyRequests, "RATE_LIMITED"},
+		{"generic_fallback", errors.New("boom"), http.StatusBadGateway, "CLAIM_FAILED"},
+	}
+
+	hasHan := func(s string) bool {
+		for _, r := range s {
+			if r >= 0x4E00 && r <= 0x9FFF {
+				return true
+			}
+		}
+		return false
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, _, msgEN := classifyBankedResetClaimError(i18n.LangEn, tc.err)
+			if strings.TrimSpace(msgEN) == "" || hasHan(msgEN) {
+				t.Fatalf("en message invalid: %q", msgEN)
+			}
+			for _, lang := range allLocales {
+				st, code, msg := classifyBankedResetClaimError(lang, tc.err)
+				if st != tc.wantStatus || code != tc.wantCode {
+					t.Fatalf("lang=%s got (%d, %q), want (%d, %q)", lang, st, code, tc.wantStatus, tc.wantCode)
+				}
+				if strings.TrimSpace(msg) == "" {
+					t.Fatalf("lang=%s returned empty message", lang)
+				}
+				if lang != i18n.LangEn && msg == msgEN {
+					t.Errorf("lang=%s fell back to English: %q", lang, msg)
+				}
+				if lang != i18n.LangZh && lang != i18n.LangZhHant && lang != i18n.LangJa && hasHan(msg) {
+					t.Errorf("lang=%s leaked Han rune: %q", lang, msg)
+				}
+			}
+		})
+	}
+
+	for _, lang := range allLocales {
+		for _, msg := range []string{bankedResetUpstreamUnavailableMessage(lang), bankedResetQuotaReloadFailedMessage(lang)} {
+			if strings.TrimSpace(msg) == "" {
+				t.Fatalf("lang=%s helper message empty", lang)
+			}
+			if lang != i18n.LangZh && lang != i18n.LangZhHant && lang != i18n.LangJa && hasHan(msg) {
+				t.Errorf("lang=%s helper leaked Han rune: %q", lang, msg)
+			}
+		}
+	}
+}
+
+func TestCockpitSwitchEndpoint_LocalizesInstallHint(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("MGY_ACCOUNT_BACKEND", "cockpit")
+	for _, k := range []string{
+		"MGY_PROFILE",
+		"MULTIGRAVITY_PROFILE",
+		"MGY_ANTIGRAVITY_DATA_DIR",
+		"MULTIGRAVITY_ANTIGRAVITY_DATA_DIR",
+		"MGY_STRICT_DATA_DIR",
+		"MULTIGRAVITY_STRICT_DATA_DIR",
+	} {
+		t.Setenv(k, "")
+	}
+	t.Setenv("MULTIGRAVITY_DATA_DIR", filepath.Join(home, "mgy"))
+
+	authStore, err := auth.NewAuthStore(filepath.Join(home, "auth.json"))
+	if err != nil {
+		t.Fatalf("NewAuthStore: %v", err)
+	}
+	t.Cleanup(authStore.Close)
+	pairedToken := "mgy_test_switch_hint_l10n_token_123456"
+	if err := authStore.AddDevice(auth.PairedDevice{
+		DeviceID:   "paired-phone",
+		DeviceName: "iPhone",
+		Platform:   "ios",
+		TokenHash:  auth.HashToken(pairedToken),
+		CreatedAt:  time.Now(),
+	}); err != nil {
+		t.Fatalf("AddDevice: %v", err)
+	}
+	pm := auth.NewPairingManager()
+	authHandler := auth.NewAuthHandler(authStore, pm, "127.0.0.1", 58902, false)
+	t.Cleanup(authHandler.Close)
+
+	insp := &staticBankedResetDiscoverer{}
+	p := proxy.NewProxy(insp)
+	t.Cleanup(p.Shutdown)
+	router := buildRouter(authStore, authHandler, p, insp, time.Now(), web.Handler(), auth.AuthPolicy{})
+
+	for _, tc := range []struct {
+		lang       string
+		wantSubstr string
+	}{
+		{"en-US", "Install Cockpit Tools"},
+		{"ru-RU", "Cockpit Tools"},
+		{"ar-SA", "Cockpit Tools"},
+	} {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/cockpit/switch", strings.NewReader(`{"account_id":"user@example.com"}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept-Language", tc.lang)
+		req.RemoteAddr = "127.0.0.1:12345"
+		req.Header.Set("Authorization", "Bearer "+pairedToken)
+		rr := httptest.NewRecorder()
+		router.ServeHTTP(rr, req)
+		if rr.Code != http.StatusConflict {
+			t.Fatalf("lang=%s status = %d, want 409; body=%s", tc.lang, rr.Code, rr.Body.String())
+		}
+		var body map[string]string
+		if err := json.Unmarshal(rr.Body.Bytes(), &body); err != nil {
+			t.Fatalf("lang=%s decode: %v", tc.lang, err)
+		}
+		if body["code"] != "COCKPIT_REQUIRED" {
+			t.Fatalf("lang=%s code = %q, want COCKPIT_REQUIRED", tc.lang, body["code"])
+		}
+		if !strings.Contains(body["error"], tc.wantSubstr) {
+			t.Fatalf("lang=%s error = %q, missing %q", tc.lang, body["error"], tc.wantSubstr)
+		}
+		for _, r := range body["error"] {
+			if r >= 0x4E00 && r <= 0x9FFF {
+				t.Fatalf("lang=%s COCKPIT_REQUIRED error leaked Han rune: %q", tc.lang, body["error"])
+			}
+		}
 	}
 }

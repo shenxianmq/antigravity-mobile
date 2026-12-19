@@ -17,6 +17,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -26,6 +27,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.ConnectionPool
@@ -48,7 +52,8 @@ data class EndpointHealthStatus(
     val isReachable: Boolean,
     val latencyMs: Long,
     val errorMessage: String? = null,
-    val platform: String? = null
+    val platform: String? = null,
+    val gatewayId: String? = null
 )
 
 enum class GatewayRouteKind {
@@ -612,6 +617,27 @@ class ConnectionManager(private val context: Context) {
             opportunisticLanJob?.cancel()
             opportunisticLanJob = null
         }
+        val oldProbe: CompletableDeferred<String?>?
+        synchronized(probeLock) {
+            oldProbe = inFlightProbe
+            inFlightProbe = null
+        }
+        val oldLanProbe: CompletableDeferred<Boolean>?
+        synchronized(lanProbeLock) {
+            oldLanProbe = inFlightLanProbe
+            inFlightLanProbe = null
+        }
+        val oldMigration: InFlightMigration?
+        synchronized(migrationLock) {
+            oldMigration = inFlightMigration
+            inFlightMigration = null
+        }
+        oldProbe?.complete(null)
+        oldLanProbe?.complete(false)
+        oldMigration?.deferred?.complete(null)
+        oldMigration?.job?.cancel()
+        migrationScope.coroutineContext.cancelChildren()
+        _isProbing.value = false
         val ownedScope = if (ownsMonitoringScope) monitoringScope else null
         monitoringScope = null
         ownsMonitoringScope = false
@@ -632,6 +658,11 @@ class ConnectionManager(private val context: Context) {
         networkCallback = null
         vpnNetworkCallback = null
         isMonitoring = false
+    }
+
+    internal fun hasActiveMigrationJobsForTest(): Boolean {
+        val job = migrationScope.coroutineContext[kotlinx.coroutines.Job] ?: return false
+        return job.children.any { it.isActive }
     }
 
     val isCellular: Boolean
@@ -726,7 +757,8 @@ class ConnectionManager(private val context: Context) {
     suspend fun testSingleEndpoint(
         urlString: String,
         overrideClient: OkHttpClient? = null,
-        expectedGatewayId: String? = null
+        expectedGatewayId: String? = null,
+        excludingProfileId: String? = null
     ): EndpointHealthStatus = withContext(Dispatchers.IO) {
         val clean = urlString.trim().trimEnd('/')
         if (clean.isBlank()) {
@@ -752,25 +784,31 @@ class ConnectionManager(private val context: Context) {
                     var platform: String? = null
                     var gatewayId: String? = null
                     try {
-                        val json = JSONObject(body)
-                        platform = json.optString("platform").takeIf { it.isNotBlank() }
-                            ?: json.optString("os").takeIf { it.isNotBlank() }
-                        gatewayId = json.optString("gateway_id").takeIf { it.isNotBlank() }
-                            ?: json.optString("e2ee_pub").takeIf { it.isNotBlank() }?.let {
+                        val jsonObj = JsonConfig.instance.parseToJsonElement(body).jsonObject
+                        platform = jsonObj["platform"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                            ?: jsonObj["os"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                        gatewayId = jsonObj["gateway_id"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                            ?: jsonObj["e2ee_pub"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }?.let {
                                 com.antigravity.mobile.data.model.GatewayProfileUtils.deriveGatewayId(it)
                             }
                     } catch (_: Exception) {}
                     val expected = expectedGatewayId?.trim()?.takeIf { it.isNotEmpty() }
                     val mismatchWithExpected = (expected != null && !gatewayId.isNullOrBlank() && gatewayId != expected)
-                    val ownedByInactive = (expected == null && !gatewayId.isNullOrBlank() &&
-                        com.antigravity.mobile.data.model.GatewayRuntimeState.isGatewayIdOwnedByInactiveProfile(gatewayId))
-                    if (mismatchWithExpected || ownedByInactive) {
+                    val ownerCheckProfileId = excludingProfileId?.trim()?.takeIf { it.isNotEmpty() }
+                        ?: com.antigravity.mobile.data.model.GatewayRuntimeState.activeProfileId
+                    val ownedByOther = (expected == null && !gatewayId.isNullOrBlank() &&
+                        com.antigravity.mobile.data.model.GatewayRuntimeState.isGatewayIdOwnedByOtherProfile(
+                            gatewayId,
+                            excludingProfileId = ownerCheckProfileId
+                        ))
+                    if (mismatchWithExpected || ownedByOther) {
                         return@use EndpointHealthStatus(
                             urlString = urlString,
                             isReachable = false,
                             latencyMs = took,
                             errorMessage = "网关身份不匹配".loc,
-                            platform = platform
+                            platform = platform,
+                            gatewayId = gatewayId
                         )
                     }
                     EndpointHealthStatus(
@@ -778,14 +816,20 @@ class ConnectionManager(private val context: Context) {
                         isReachable = true,
                         latencyMs = took,
                         errorMessage = null,
-                        platform = platform
+                        platform = platform,
+                        gatewayId = gatewayId
                     )
                 } else {
+                    val errMsg = if (CloudflareAccessAuth.isCloudflareAccessRejection(resp)) {
+                        "Cloudflare Access 鉴权失败".loc
+                    } else {
+                        "HTTP ${resp.code}"
+                    }
                     EndpointHealthStatus(
                         urlString = urlString,
                         isReachable = false,
                         latencyMs = took,
-                        errorMessage = "HTTP ${resp.code}"
+                        errorMessage = errMsg
                     )
                 }
             }
@@ -1495,7 +1539,11 @@ class ConnectionManager(private val context: Context) {
                                         )
                                     }
                                     resp.header("X-Antigravity-Lan-URL")?.trim()?.trimEnd('/')?.let { headerLan ->
-                                        if (needsLanHeal && discoveredLanUrl == null && isValidAdvertisedLanUrl(headerLan)) {
+                                        if (needsLanHeal &&
+                                            discoveredLanUrl == null &&
+                                            isValidAdvertisedLanUrl(headerLan) &&
+                                            !com.antigravity.mobile.data.model.GatewayRuntimeState.isOriginOwnedByInactiveProfile(headerLan)
+                                        ) {
                                             discoveredLanUrl = headerLan
                                         }
                                     }
@@ -1515,6 +1563,7 @@ class ConnectionManager(private val context: Context) {
                                             if (prefs.primaryCloudUrl.isNullOrBlank() &&
                                                 (type == "cloudflare" || type == "relay") &&
                                                 isValidAdvertisedCloudUrl(epUrl, prefs, trustedByE2ee = expectedE2eeDecrypted) &&
+                                                !com.antigravity.mobile.data.model.GatewayRuntimeState.isOriginOwnedByInactiveProfile(epUrl) &&
                                                 !wouldDowngradeE2eeRoute(
                                                     advertisedHost = extractHost(epUrl),
                                                     existingEndpoints = existingE2eeEndpoints,
@@ -1526,7 +1575,8 @@ class ConnectionManager(private val context: Context) {
                                             } else if (needsLanHeal &&
                                                 type == "lan" &&
                                                 discoveredLanUrl == null &&
-                                                isValidAdvertisedLanUrl(epUrl)
+                                                isValidAdvertisedLanUrl(epUrl) &&
+                                                !com.antigravity.mobile.data.model.GatewayRuntimeState.isOriginOwnedByInactiveProfile(epUrl)
                                             ) {
                                                 discoveredLanUrl = epUrl
                                             }
@@ -1737,6 +1787,7 @@ class ConnectionManager(private val context: Context) {
         val statusUrl = "$normalized/gateway/status"
 
         val start = System.currentTimeMillis()
+        val reqEpoch = com.antigravity.mobile.data.model.GatewayRuntimeState.epoch
         val prefs = PreferencesManager.shared(context)
         try {
             val req = Request.Builder().url(statusUrl).build()
@@ -1751,9 +1802,16 @@ class ConnectionManager(private val context: Context) {
                         val upstream = json.optJSONObject("upstream")
                         val pid = upstream?.optInt("pid", 0) ?: 0
                         if (pid > 0) pidInfo = " PID $pid ·"
+                        val gwId = json.optString("gateway_id").takeIf { it.isNotBlank() }
+                            ?: json.optString("e2ee_pub").takeIf { it.isNotBlank() }?.let {
+                                com.antigravity.mobile.data.model.GatewayProfileUtils.deriveGatewayId(it)
+                            }
                         val platform = json.optString("platform").takeIf { it.isNotBlank() }
                             ?: json.optString("os").takeIf { it.isNotBlank() }
-                        if (!platform.isNullOrBlank()) {
+                        if (!platform.isNullOrBlank() &&
+                            com.antigravity.mobile.data.model.GatewayRuntimeState.epoch == reqEpoch &&
+                            !com.antigravity.mobile.data.model.GatewayRuntimeState.isGatewayIdOwnedByInactiveProfile(gwId)
+                        ) {
                             prefs.gatewayPlatform = platform
                         }
                     } catch (_: Exception) {}
@@ -1771,9 +1829,16 @@ class ConnectionManager(private val context: Context) {
                             val hBody = hResp.body?.string() ?: ""
                             try {
                                 val hJson = JSONObject(hBody)
+                                val gwId = hJson.optString("gateway_id").takeIf { it.isNotBlank() }
+                                    ?: hJson.optString("e2ee_pub").takeIf { it.isNotBlank() }?.let {
+                                        com.antigravity.mobile.data.model.GatewayProfileUtils.deriveGatewayId(it)
+                                    }
                                 val platform = hJson.optString("platform").takeIf { it.isNotBlank() }
                                     ?: hJson.optString("os").takeIf { it.isNotBlank() }
-                                if (!platform.isNullOrBlank()) {
+                                if (!platform.isNullOrBlank() &&
+                                    com.antigravity.mobile.data.model.GatewayRuntimeState.epoch == reqEpoch &&
+                                    !com.antigravity.mobile.data.model.GatewayRuntimeState.isGatewayIdOwnedByInactiveProfile(gwId)
+                                ) {
                                     prefs.gatewayPlatform = platform
                                 }
                             } catch (_: Exception) {}
@@ -2363,6 +2428,7 @@ class ConnectionManager(private val context: Context) {
         ): Boolean {
             val clean = rawHeader?.trim()?.trimEnd('/')?.takeIf { it.isNotBlank() } ?: return false
             if (!isValidAdvertisedLanUrl(clean)) return false
+            if (com.antigravity.mobile.data.model.GatewayRuntimeState.isOriginOwnedByInactiveProfile(clean)) return false
             val current = prefs.lanServerUrl?.trim()?.trimEnd('/')
             if (!current.isNullOrBlank()) {
                 if (current.equals(clean, ignoreCase = true)) return false
@@ -2386,6 +2452,7 @@ class ConnectionManager(private val context: Context) {
         ) {
             val clean = rawHeader?.trim()?.trimEnd('/')?.takeIf { it.isNotBlank() } ?: return
             if (!isValidAdvertisedCloudUrl(clean, prefs, trustedByE2ee = trustedByE2ee)) return
+            if (com.antigravity.mobile.data.model.GatewayRuntimeState.isOriginOwnedByInactiveProfile(clean)) return
             val host = extractHost(clean)
             val isE2eeReady = E2eeCrypto.isReady(prefs)
             if (wouldDowngradeE2eeRoute(

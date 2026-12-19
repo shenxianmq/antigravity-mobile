@@ -461,7 +461,11 @@ func (p *Proxy) startDesktopFocusWatcherWithInterval(ctx context.Context, interv
 
 	scanPass := func() {
 		activeStreamID, _ := p.ActiveStream()
-		annDir := p.resolveAntigravitySubPath("annotations")
+		candidates := p.antigravityHomeCandidates()
+		annDir := findExistingAntigravitySubPathInDirs(candidates, "annotations")
+		if annDir == "" {
+			annDir = p.resolveAntigravitySubPath("annotations")
+		}
 		if annDir == "" {
 			return
 		}
@@ -471,7 +475,6 @@ func (p *Proxy) startDesktopFocusWatcherWithInterval(ctx context.Context, interv
 		}
 
 		now := time.Now()
-		candidates := p.antigravityHomeCandidates()
 		port, _ := p.ActiveUpstream()
 
 		// Check anti-reflection suppression
@@ -482,7 +485,7 @@ func (p *Proxy) startDesktopFocusWatcherWithInterval(ctx context.Context, interv
 		p.cursorMu.RUnlock()
 
 		isSuppressed := now.Before(suppressUntil)
-		anyReadStateChanged := false
+		anyAnnotationChanged := false
 
 		for _, e := range entries {
 			if e.IsDir() || !strings.HasSuffix(e.Name(), ".pbtxt") {
@@ -501,25 +504,50 @@ func (p *Proxy) startDesktopFocusWatcherWithInterval(ctx context.Context, interv
 			}
 			lastSeenStamps[cid] = stamp
 
-			// Anti-reflection check: Ignore if within suppression window or matches mobile's recent focus
-			if isSuppressed || (cid == mobileID && now.Sub(mobileTime) < 2*time.Second) {
-				continue
-			}
+			isFocusSuppressed := isSuppressed || (cid == mobileID && now.Sub(mobileTime) < 2*time.Second)
 
-			// Propagate Desktop read/unread annotation updates to gateway caches & /gateway/events
-			// even while a mobile client holds an active chat stream open.
+			// Propagate Desktop annotation updates (title renames, read/unread, archive/star, new .pbtxt)
+			// to gateway caches & /gateway/events even while a mobile client holds an active chat stream
+			// open or during the short mobile focus anti-reflection window.
 			if !firstPass && cascadeIDRe.MatchString(cid) && !IsCascadeDeletedOrEvicted(cid) {
 				invalidateAnnotationCache(cid)
-				diskView, hasDiskView, diskMarked, hasDiskMarked := readAnnotationReadStateInDirs(candidates, cid)
-				if hasDiskView || hasDiskMarked {
+				annFields := readAnnotationFieldsInDirs(candidates, cid)
+				patchedRead := false
+				if annFields.hasLastUserViewTime || annFields.hasMarkedAsUnread {
 					var markedPtr *bool
-					if hasDiskMarked {
-						v := diskMarked
+					if annFields.hasMarkedAsUnread {
+						v := annFields.markedAsUnread
+						markedPtr = &v
+					} else if annFields.hasLastUserViewTime {
+						v := false
 						markedPtr = &v
 					}
-					p.summariesHub.PatchEntryReadState(port, cid, diskView, markedPtr)
-					anyReadStateChanged = true
+					patchedRead = p.summariesHub.PatchEntryReadState(port, cid, annFields.lastUserViewTime, markedPtr)
 				}
+				patchedTitle := false
+				titleChanged := false
+				trimmedTitle := strings.TrimSpace(annFields.title)
+				if trimmedTitle != "" && trimmedTitle != "未命名会话" {
+					prevTitle := strings.TrimSpace(getCachedCascadeTitleAny(cid))
+					titleChanged = trimmedTitle != prevTitle
+					patchedTitle = p.summariesHub.PatchEntryTitle(port, cid, trimmedTitle)
+					setCachedCascadeTitle(cid, trimmedTitle)
+					if !isFocusSuppressed {
+						p.MarkConversationTitleUserEdited(cid, trimmedTitle)
+					}
+				}
+				missingFromHub := p.summariesHub.IsLive() && len(p.summariesHub.LookupRaw(cid)) == 0
+				hasAnyField := annFields.hasLastUserViewTime || annFields.hasMarkedAsUnread ||
+					(trimmedTitle != "" && trimmedTitle != "未命名会话") ||
+					annFields.hasArchived || annFields.hasStarred || annFields.permissionPreset != ""
+				if patchedRead || patchedTitle || titleChanged || missingFromHub || (!isFocusSuppressed && hasAnyField) {
+					anyAnnotationChanged = true
+				}
+			}
+
+			// Anti-reflection check: suppress desktop focus migration if within suppression window or matches mobile's recent focus
+			if isFocusSuppressed {
+				continue
 			}
 
 			if activeStreamID != "" {
@@ -549,7 +577,7 @@ func (p *Proxy) startDesktopFocusWatcherWithInterval(ctx context.Context, interv
 			p.cursorMu.Unlock()
 		}
 		firstPass = false
-		if anyReadStateChanged {
+		if anyAnnotationChanged {
 			p.invalidateAllTrajectories()
 			p.notifyEnrichedListChanged()
 		}

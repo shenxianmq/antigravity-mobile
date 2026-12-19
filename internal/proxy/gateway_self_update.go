@@ -24,7 +24,8 @@ type GatewaySelfUpdateStatus struct {
 	LatestVersion      string `json:"latestVersion,omitempty"`
 	Tag                string `json:"tag,omitempty"`
 	Channel            string `json:"channel,omitempty"`       // "stable" | "beta"
-	InstallMethod      string `json:"installMethod,omitempty"` // "standalone" | "homebrew" | "winget" | "dev" | "go_run" | "readonly" | "policy" | "unsupported"
+	InstallMethod      string `json:"installMethod,omitempty"` // "standalone" | "homebrew" | "winget" | "container" | "bind_mount" | "noexec" | "dev" | "go_run" | "readonly" | "policy" | "unsupported"
+	HubHeadless        bool   `json:"hubHeadless,omitempty"`
 	UpdateAvailable    bool   `json:"updateAvailable"`
 	CanSelfUpdate      bool   `json:"canSelfUpdate"`
 	CannotUpdateReason string `json:"cannotUpdateReason,omitempty"`
@@ -278,7 +279,7 @@ func (p *Proxy) inspectSelfUpdateCapability(curVer, lang string) updater.SelfUpd
 	return updater.InspectSelfUpdateCapabilityForLang("", curVer, lang)
 }
 
-func (p *Proxy) checkLatestSelfTag(ctx context.Context, curVer, channel string, force bool) (string, error) {
+func (p *Proxy) checkLatestSelfTag(ctx context.Context, curVer, channel string, force bool, lang string) (string, error) {
 	if channel == selfUpdateChannelBeta {
 		if p.selfUpdateCheckBetaFn != nil {
 			return p.selfUpdateCheckBetaFn(ctx, curVer, force)
@@ -289,6 +290,7 @@ func (p *Proxy) checkLatestSelfTag(ctx context.Context, curVer, channel string, 
 		tag, _, err := updater.CheckLatestBetaCached(ctx, curVer, force, updater.Options{
 			CurrentVersion: curVer,
 			Beta:           true,
+			Lang:           lang,
 		})
 		return tag, err
 	}
@@ -297,6 +299,7 @@ func (p *Proxy) checkLatestSelfTag(ctx context.Context, curVer, channel string, 
 	}
 	tag, _, err := updater.CheckLatestCached(ctx, curVer, force, updater.Options{
 		CurrentVersion: curVer,
+		Lang:           lang,
 	})
 	return tag, err
 }
@@ -420,7 +423,7 @@ func (p *Proxy) handleGatewaySelfUpdateStatus(w http.ResponseWriter, r *http.Req
 	} else {
 		ctx, cancel := context.WithTimeout(r.Context(), selfUpdateCheckTimeout)
 		defer cancel()
-		tag, err := p.checkLatestSelfTag(ctx, curVer, channel, forceRefresh)
+		tag, err := p.checkLatestSelfTag(ctx, curVer, channel, forceRefresh, uiLang)
 		latestTag = strings.TrimSpace(tag)
 		if err != nil {
 			checkErrMsg = err.Error()
@@ -490,6 +493,10 @@ func (p *Proxy) handleGatewaySelfUpdateStatus(w http.ResponseWriter, r *http.Req
 		)
 	}
 
+	p.upstreamLaunch.mu.Lock()
+	hubHeadless := p.upstreamLaunch.cfg.Headless
+	p.upstreamLaunch.mu.Unlock()
+
 	resp := GatewaySelfUpdateStatus{
 		OK:                 true,
 		CurrentVersion:     curVer,
@@ -497,6 +504,7 @@ func (p *Proxy) handleGatewaySelfUpdateStatus(w http.ResponseWriter, r *http.Req
 		Tag:                latestTag,
 		Channel:            channel,
 		InstallMethod:      installMethod,
+		HubHeadless:        hubHeadless,
 		UpdateAvailable:    updateAvailable,
 		CanSelfUpdate:      capInfo.CanUpdate,
 		CannotUpdateReason: capInfo.Reason,

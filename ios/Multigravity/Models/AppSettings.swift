@@ -164,6 +164,7 @@ public final class AppSettings {
     private let modelPickerQuotaWeeklyKey = "antigravity.model_picker_quota_weekly"
     private let themeModeKey = "antigravity.theme_mode"
     private let appLanguageKey = "antigravity.app_language"
+    private let tabletDesktopWorkbenchEnabledKey = "antigravity.tablet_desktop_workbench_enabled"
     private let shareCardSkinKey = "antigravity.share_card_skin_id"
     private let displayCurrencyKey = "antigravity.display_currency"
     private let tokenHistoryChartKey = "antigravity.token_history_chart_type"
@@ -593,6 +594,44 @@ public final class AppSettings {
             mirrorToActiveGatewayProfileIfNeeded()
         }
     }
+
+    public var cfAccessClientId: String? {
+        guard !isDemoMode else { return nil }
+        return CloudflareAccessAuth.sanitizeHeaderValue(KeychainHelper.shared.read(key: .cfAccessClientId))
+    }
+
+    public var cfAccessClientSecret: String? {
+        guard !isDemoMode else { return nil }
+        return CloudflareAccessAuth.sanitizeHeaderValue(KeychainHelper.shared.read(key: .cfAccessClientSecret))
+    }
+
+    public var hasCloudflareAccessCredentials: Bool {
+        cfAccessClientId != nil && cfAccessClientSecret != nil
+    }
+
+    public func saveCloudflareAccessCredentials(clientId: String, clientSecret: String) {
+        guard !isDemoMode else { return }
+        guard let cleanId = CloudflareAccessAuth.sanitizeHeaderValue(clientId),
+              let cleanSecret = CloudflareAccessAuth.sanitizeHeaderValue(clientSecret) else {
+            return
+        }
+        KeychainHelper.shared.save(key: .cfAccessClientId, value: cleanId)
+        KeychainHelper.shared.save(key: .cfAccessClientSecret, value: cleanSecret)
+        syncWidgetConfiguration(reloadWidget: true)
+        DispatchQueue.main.async {
+            NotificationCenter.default.post(name: .networkRoutingPreferenceChanged, object: nil)
+        }
+    }
+
+    public func clearCloudflareAccessCredentials() {
+        guard !isDemoMode else { return }
+        KeychainHelper.shared.delete(key: .cfAccessClientId)
+        KeychainHelper.shared.delete(key: .cfAccessClientSecret)
+        syncWidgetConfiguration(reloadWidget: true)
+        DispatchQueue.main.async {
+            NotificationCenter.default.post(name: .networkRoutingPreferenceChanged, object: nil)
+        }
+    }
     
     public var activeServerURL: String? {
         didSet {
@@ -934,6 +973,13 @@ public final class AppSettings {
     }
 
     /// 跨端漫游应用语言偏好："system" | "zh-CN" | "zh-Hant" | "en" | "ja" | "tr" | "vi" | "ko" | "pt-BR" | "ru" | "es" | "de" | "fr" | "id" | "th" | "it" | "pl" | "ar" | "uk" | "he" | "ms"（与 Gateway / Web / Android 对齐）
+    /// 平板/宽屏可选：内嵌电脑端桌面工作台模式（默认关闭，仅已配对且非演示模式下生效）
+    public var tabletDesktopWorkbenchEnabled: Bool {
+        didSet {
+            UserDefaults.standard.set(tabletDesktopWorkbenchEnabled, forKey: tabletDesktopWorkbenchEnabledKey)
+        }
+    }
+
     public var appLanguage: String {
         didSet {
             let normalized = Self.normalizeAppLanguage(appLanguage)
@@ -1086,6 +1132,8 @@ public final class AppSettings {
         guard !isDemoMode, isPaired else { return }
         async let remoteTask = try? APIClient.shared.fetchUIPreferences(baseURL: baseURL)
         async let queueStateTask = try? APIClient.shared.fetchQueueModeState(baseURL: baseURL)
+        async let fileLimitsTask = try? APIClient.shared.fetchFileTransferLimits(baseURL: baseURL)
+        _ = await fileLimitsTask
         if let queueState = await queueStateTask {
             if messageDeliveryStrategy != queueState.deliveryStrategy {
                 messageDeliveryStrategy = queueState.deliveryStrategy
@@ -1589,7 +1637,14 @@ public final class AppSettings {
             scheme = allowsCleartextHTTP(clean) ? "http://" : "https://"
         }
         
-        return URL(string: scheme + clean)
+        guard let url = URL(string: scheme + clean),
+              url.user == nil,
+              url.password == nil,
+              let host = url.host,
+              !host.isEmpty else {
+            return nil
+        }
+        return url
     }
     
     public var serverURL: URL? {
@@ -1701,6 +1756,7 @@ public final class AppSettings {
         URLProtocol.registerClass(DemoURLProtocol.self)
         DemoGateway.seedDrafts()
         UserDefaults.standard.set(true, forKey: demoModeKey)
+        self.tabletDesktopWorkbenchEnabled = false
         self.isDemoMode = true
         self.isPaired = true
         syncWidgetConfiguration()
@@ -1867,7 +1923,8 @@ public final class AppSettings {
         let clean = rawLanURL
             .trimmingCharacters(in: .whitespacesAndNewlines)
             .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        guard NetworkTransport.isValidAdvertisedLanURL(clean) else {
+        guard NetworkTransport.isValidAdvertisedLanURL(clean),
+              !GatewayRuntimeState.shared.isOriginOwnedByInactiveProfile(URL(string: clean)) else {
             return false
         }
         let currentLan = lanServerURL?
@@ -1929,6 +1986,7 @@ public final class AppSettings {
         VideoThumbnailCache.shared.clearAll()
         DraftVideoThumbnailCache.shared.clearAll()
         AgentEmbedCache.shared.removeAll()
+        URLCache.shared.removeAllCachedResponses()
         if includeSessions {
             CacheManager.shared.handleMemoryWarning()
             WeChatArchiveCacheManager.shared.handleMemoryWarning()
@@ -2001,6 +2059,7 @@ public final class AppSettings {
         defer { isApplyingGatewayProfile = false }
         DemoGateway.isEnabled = false
         UserDefaults.standard.removeObject(forKey: demoModeKey)
+        self.tabletDesktopWorkbenchEnabled = false
         self.isDemoMode = false
         self.isPaired = false
         self.rawServerURL = ""
@@ -2058,12 +2117,22 @@ public final class AppSettings {
 
         let preferClaude = (selectedQuotaBucket == .claude5h || selectedQuotaBucket == .claudeWeekly)
         let isEmailMasked = UserDefaults.standard.bool(forKey: "cockpit_email_masked")
+        let cfOrigin: String? = isDemoMode ? nil : (
+            CloudflareAccessAuth.normalizedCustomOrigin(from: customServerURL)
+                ?? CloudflareAccessAuth.normalizedCustomOrigin(from: primaryCloudURL)
+        )
+        let cfId = cfOrigin != nil ? cfAccessClientId : nil
+        let cfSecret = cfOrigin != nil ? cfAccessClientSecret : nil
+        let hasValidCF = (cfOrigin != nil && cfId != nil && cfSecret != nil)
         let config = QuotaWidgetEndpointConfig(
             candidateBaseURLs: urls,
             deviceToken: isDemoMode ? nil : deviceToken,
             deviceID: isDemoMode ? nil : E2EECrypto.shared.currentDeviceID,
             e2eeKeyB64: isDemoMode ? nil : E2EECrypto.shared.currentDeviceKeyB64,
             e2eeRequiredHosts: isDemoMode ? [] : E2EECrypto.shared.snapshotRequiredHosts(),
+            cfAccessOrigin: hasValidCF ? cfOrigin : nil,
+            cfAccessClientId: hasValidCF ? cfId : nil,
+            cfAccessClientSecret: hasValidCF ? cfSecret : nil,
             preferClaude: preferClaude,
             selectedBucketRaw: selectedQuotaBucket.rawValue,
             paceCursorEnabled: shouldShowWeeklyPaceCursor,
@@ -2243,6 +2312,8 @@ public final class AppSettings {
         self.themeMode = resolvedThemeMode
         QuotaWidgetStore.shared.saveAppThemeMode(rawValue: resolvedThemeMode)
         self.appLanguage = Self.normalizeAppLanguage(UserDefaults.standard.string(forKey: appLanguageKey))
+        let savedDemoMode = UserDefaults.standard.bool(forKey: demoModeKey)
+        self.tabletDesktopWorkbenchEnabled = !savedDemoMode && UserDefaults.standard.bool(forKey: tabletDesktopWorkbenchEnabledKey)
         self.shareCardSkinID = UserDefaults.standard.string(forKey: shareCardSkinKey) ?? "auto"
         self.displayCurrency = DisplayCurrencyFormatter.normalize(UserDefaults.standard.string(forKey: displayCurrencyKey))
         self.tokenHistoryChartType = UserDefaults.standard.string(forKey: tokenHistoryChartKey) ?? ""

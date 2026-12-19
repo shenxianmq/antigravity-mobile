@@ -240,7 +240,7 @@ func (p *Proxy) HandleTerminalStream(w http.ResponseWriter, r *http.Request) {
 	frame, _ := buildConnectFrame(map[string]interface{}{
 		"terminalId": terminalID,
 	})
-	url := fmt.Sprintf("https://127.0.0.1:%d/exa.language_server_pb.LanguageServerService/StreamTerminalOutput", port)
+	url := p.upstreamURL(port, "/exa.language_server_pb.LanguageServerService/StreamTerminalOutput")
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(frame))
 	if err != nil {
 		return
@@ -546,12 +546,19 @@ func appendLocalBrowserWhitelist(targetURL string) error {
 	})
 }
 
-// HandleAudioDictate bridges browser/mobile PCM16 audio chunks via StreamAudioTranscription -> SendAudioChunk -> EndAudioSession.
+// HandleAudioDictate bridges browser/mobile PCM16 audio chunks either to a user-configured
+// OpenAI-compatible /v1/audio/transcriptions backend (e.g. local SenseVoice / Whisper) or
+// to Antigravity native StreamAudioTranscription -> SendAudioChunk -> EndAudioSession.
 func (p *Proxy) HandleAudioDictate(w http.ResponseWriter, r *http.Request) {
-	port, token, _ := p.ensureActiveUpstream(r.Context())
-	if port <= 0 {
-		http.Error(w, "No upstream", http.StatusServiceUnavailable)
-		return
+	dictCfg := p.activeCustomDictationConfig()
+	var port int
+	var token string
+	if !dictCfg.Configured {
+		port, token, _ = p.ensureActiveUpstream(r.Context())
+		if port <= 0 {
+			http.Error(w, "No upstream", http.StatusServiceUnavailable)
+			return
+		}
 	}
 
 	deviceID := p.resolveDeviceID(r)
@@ -595,6 +602,11 @@ func (p *Proxy) HandleAudioDictate(w http.ResponseWriter, r *http.Request) {
 
 	cascadeID := strings.TrimSpace(r.URL.Query().Get("cascadeId"))
 	mimeType := firstNonEmpty(r.URL.Query().Get("mimeType"), "audio/pcm;rate=16000")
+	uiLang := resolveRequestUILang(r)
+	if dictCfg.Configured {
+		p.handleCustomSTTDictate(r, conn, writeJSONMsg, writeRawMsg, cascadeID, mimeType, uiLang, dictCfg)
+		return
+	}
 	log.Printf("[Dictate] 🎙️ 原生流式听写开始 (cascadeId=%s, mime=%s)", cascadeID, mimeType)
 
 	ctx, cancel := context.WithCancel(r.Context())
@@ -626,7 +638,7 @@ func (p *Proxy) HandleAudioDictate(w http.ResponseWriter, r *http.Request) {
 		"mimeType":   mimeType,
 		"continuous": true,
 	})
-	streamURL := fmt.Sprintf("https://127.0.0.1:%d/exa.language_server_pb.LanguageServerService/StreamAudioTranscription", port)
+	streamURL := p.upstreamURL(port, "/exa.language_server_pb.LanguageServerService/StreamAudioTranscription")
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, streamURL, bytes.NewReader(frame))
 	if err != nil {
 		log.Printf("[Dictate] ❌ 创建上游流式请求失败: %v", err)
@@ -642,16 +654,25 @@ func (p *Proxy) HandleAudioDictate(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		log.Printf("[Dictate] ❌ 请求上游 StreamAudioTranscription 失败: %v", err)
 		p.triggerBackgroundRescanOnUpstreamError(port)
-		_ = writeJSONMsg(map[string]interface{}{"type": "error", "error": err.Error()})
+		friendlyMsg, errCode := classifyDictationError(uiLang, err.Error())
+		payload := map[string]interface{}{"type": "error", "error": friendlyMsg}
+		if errCode != "" {
+			payload["code"] = errCode
+		}
+		_ = writeJSONMsg(payload)
 		return
 	}
 	defer resp.Body.Close()
-	uiLang := resolveRequestUILang(r)
 	if resp.StatusCode != http.StatusOK {
 		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		msg := extractConnectErrorMessage(errBody, fmt.Sprintf("upstream HTTP %d", resp.StatusCode))
 		log.Printf("[Dictate] ❌ 上游 StreamAudioTranscription 返回 HTTP %d: %s", resp.StatusCode, msg)
-		_ = writeJSONMsg(map[string]interface{}{"type": "error", "error": friendlyDictationError(uiLang, msg)})
+		friendlyMsg, errCode := classifyDictationError(uiLang, msg)
+		payload := map[string]interface{}{"type": "error", "error": friendlyMsg}
+		if errCode != "" {
+			payload["code"] = errCode
+		}
+		_ = writeJSONMsg(payload)
 		return
 	}
 
@@ -663,11 +684,16 @@ func (p *Proxy) HandleAudioDictate(w http.ResponseWriter, r *http.Request) {
 		var streamErr error
 		defer func() {
 			if !gotComplete && ctx.Err() == nil {
-				errMsg := "上游听写流已断开"
+				errMsg := LocalizeAPITextForLang(uiLang, "上游听写流已断开")
+				errCode := ""
 				if streamErr != nil && streamErr != io.EOF {
-					errMsg = streamErr.Error()
+					errMsg, errCode = classifyDictationError(uiLang, streamErr.Error())
 				}
-				_ = writeJSONMsg(map[string]interface{}{"type": "error", "error": errMsg})
+				payload := map[string]interface{}{"type": "error", "error": errMsg}
+				if errCode != "" {
+					payload["code"] = errCode
+				}
+				_ = writeJSONMsg(payload)
 			}
 			cancel()
 			// Unblock main loop's conn.ReadMessage() immediately so client doesn't hang up to 70s.
@@ -689,8 +715,22 @@ func (p *Proxy) HandleAudioDictate(w http.ResponseWriter, r *http.Request) {
 					} `json:"error"`
 				}
 				if json.Unmarshal(body, &endStream) == nil && endStream.Error != nil && (endStream.Error.Code != "" || endStream.Error.Message != "") {
-					rawErr := strings.TrimSpace(endStream.Error.Code + ": " + endStream.Error.Message)
-					_ = writeJSONMsg(map[string]interface{}{"type": "error", "error": friendlyDictationError(uiLang, rawErr)})
+					var rawErr string
+					switch {
+					case endStream.Error.Code != "" && endStream.Error.Message != "":
+						rawErr = strings.TrimSpace(endStream.Error.Code + ": " + endStream.Error.Message)
+					case endStream.Error.Message != "":
+						rawErr = strings.TrimSpace(endStream.Error.Message)
+					default:
+						rawErr = strings.TrimSpace(endStream.Error.Code)
+					}
+					log.Printf("[Dictate] ❌ 上游听写流返回错误 (sessionReady=%v): %s", sentSession, rawErr)
+					friendlyMsg, errCode := classifyDictationError(uiLang, rawErr)
+					payload := map[string]interface{}{"type": "error", "error": friendlyMsg}
+					if errCode != "" {
+						payload["code"] = errCode
+					}
+					_ = writeJSONMsg(payload)
 				} else {
 					_ = writeJSONMsg(map[string]interface{}{"type": "complete"})
 				}
@@ -747,13 +787,13 @@ func (p *Proxy) HandleAudioDictate(w http.ResponseWriter, r *http.Request) {
 			case sid := <-sessionCh:
 				sessionID = sid
 			case <-doneCh:
-				_ = writeJSONMsg(map[string]interface{}{"type": "error", "error": "上游听写流已提前关闭"})
+				_ = writeJSONMsg(map[string]interface{}{"type": "error", "error": LocalizeAPITextForLang(uiLang, "上游听写流已提前关闭")})
 				return
 			case <-ctx.Done():
 				return
 			case <-time.After(3 * time.Second):
 				log.Printf("[Dictate] ⚠️ 上游听写会话建立超时")
-				_ = writeJSONMsg(map[string]interface{}{"type": "error", "error": "上游听写会话建立超时"})
+				_ = writeJSONMsg(map[string]interface{}{"type": "error", "error": LocalizeAPITextForLang(uiLang, "上游听写会话建立超时")})
 				return
 			}
 		}
@@ -1017,7 +1057,7 @@ func (p *Proxy) tryUpstreamNarration(parent context.Context, text string) ([]byt
 	if err != nil {
 		return nil, ""
 	}
-	url := fmt.Sprintf("https://127.0.0.1:%d/exa.language_server_pb.LanguageServerService/StartNarration", port)
+	url := p.upstreamURL(port, "/exa.language_server_pb.LanguageServerService/StartNarration")
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(frame))
 	if err != nil {
 		return nil, ""

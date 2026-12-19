@@ -527,16 +527,13 @@ func TestHandleCreateCascadeCloudPayloads(t *testing.T) {
 }
 
 func TestCloudBackendSurvivesZeroFrameIdleEOFAndTransientProbeFailure(t *testing.T) {
-	origBase := reactiveRetryBaseDelay
-	origMax := reactiveRetryMaxDelay
-	origIdle := remoteCloudAvailableIdleDelay
-	reactiveRetryBaseDelay = 20 * time.Millisecond
-	reactiveRetryMaxDelay = 60 * time.Millisecond
-	remoteCloudAvailableIdleDelay = 30 * time.Millisecond
+	origBase := reactiveRetryBaseDelay.Swap(20 * time.Millisecond)
+	origMax := reactiveRetryMaxDelay.Swap(60 * time.Millisecond)
+	origIdle := remoteCloudAvailableIdleDelay.Swap(30 * time.Millisecond)
 	t.Cleanup(func() {
-		reactiveRetryBaseDelay = origBase
-		reactiveRetryMaxDelay = origMax
-		remoteCloudAvailableIdleDelay = origIdle
+		reactiveRetryBaseDelay.Store(origBase)
+		reactiveRetryMaxDelay.Store(origMax)
+		remoteCloudAvailableIdleDelay.Store(origIdle)
 	})
 
 	var aiCodeProbeCalls int32
@@ -695,13 +692,11 @@ func TestCloudBackendSurvivesZeroFrameIdleEOFAndTransientProbeFailure(t *testing
 }
 
 func TestCloudBackendDisablesOnPermanentStreamErrorAndBlocksLateTimer(t *testing.T) {
-	origBase := reactiveRetryBaseDelay
-	origIdle := remoteCloudAvailableIdleDelay
-	reactiveRetryBaseDelay = 20 * time.Millisecond
-	remoteCloudAvailableIdleDelay = 40 * time.Millisecond
+	origBase := reactiveRetryBaseDelay.Swap(20 * time.Millisecond)
+	origIdle := remoteCloudAvailableIdleDelay.Swap(40 * time.Millisecond)
 	t.Cleanup(func() {
-		reactiveRetryBaseDelay = origBase
-		remoteCloudAvailableIdleDelay = origIdle
+		reactiveRetryBaseDelay.Store(origBase)
+		remoteCloudAvailableIdleDelay.Store(origIdle)
 	})
 
 	var streamCalls int32
@@ -1101,5 +1096,518 @@ func TestExtractRealSessionActivityHonorsAnnotationsProjectID(t *testing.T) {
 	}
 	if pid, uris, _, ok := extractRealSessionActivity("c3", itemOutside, nil); ok {
 		t.Fatalf("expected moved outside-of-project chat to be excluded, got pid=%q uris=%v", pid, uris)
+	}
+}
+
+func TestCloudBackendSurvivesExtendedWarmupPreconditionAndNudgeWake(t *testing.T) {
+	origBase := reactiveRetryBaseDelay.Swap(15 * time.Millisecond)
+	origMax := reactiveRetryMaxDelay.Swap(60 * time.Millisecond)
+	origPrecondMax := remoteProbePreconditionMaxDelay.Swap(5 * time.Second)
+	origWakeMin := remoteProbeWakeMinInterval.Swap(10 * time.Millisecond)
+	origIdle := remoteCloudAvailableIdleDelay.Swap(25 * time.Millisecond)
+	t.Cleanup(func() {
+		reactiveRetryBaseDelay.Store(origBase)
+		reactiveRetryMaxDelay.Store(origMax)
+		remoteProbePreconditionMaxDelay.Store(origPrecondMax)
+		remoteProbeWakeMinInterval.Store(origWakeMin)
+		remoteCloudAvailableIdleDelay.Store(origIdle)
+	})
+
+	var aiCodeProbeCalls int32
+	var enterpriseProbeCalls int32
+	var cloudReady int32
+	doneCh := make(chan struct{})
+	t.Cleanup(func() { close(doneCh) })
+
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/ListProjects"):
+			var req struct {
+				Backend string `json:"backend"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			switch req.Backend {
+			case backendTypeRemoteAICode:
+				atomic.AddInt32(&aiCodeProbeCalls, 1)
+				if atomic.LoadInt32(&cloudReady) == 0 {
+					w.WriteHeader(http.StatusPreconditionFailed)
+					_, _ = w.Write([]byte(`{"code":"failed_precondition","message":"cloud proxy warming up"}`))
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"projectIds":["cloud-proj-warmed"]}`))
+			case backendTypeRemoteEnterprise:
+				atomic.AddInt32(&enterpriseProbeCalls, 1)
+				w.WriteHeader(http.StatusNotImplemented)
+				_, _ = w.Write([]byte(`{"code":"unimplemented"}`))
+			default:
+				w.WriteHeader(http.StatusNotImplemented)
+				_, _ = w.Write([]byte(`{"code":"unimplemented"}`))
+			}
+
+		case strings.HasSuffix(r.URL.Path, "/ReadProjects"):
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"projects":[{"id":"cloud-proj-warmed","name":"Warmed Cloud Project"}]}`))
+
+		case strings.HasSuffix(r.URL.Path, "/JetboxSubscribeToSummaries"):
+			var req struct {
+				Backend string `json:"backend"`
+			}
+			_ = json.Unmarshal(readConnectRequestBody(r), &req)
+			flusher, _ := w.(http.Flusher)
+			w.Header().Set("Content-Type", "application/connect+json")
+			w.WriteHeader(http.StatusOK)
+			if req.Backend == backendTypeRemoteAICode {
+				payload := []byte(`{"updates":{"cloud-warmed-1":{"summary":"Warmed Cloud Chat","cloud":true,"status":"CASCADE_RUN_STATUS_IDLE","trajectoryMetadata":{"projectId":"cloud-proj-warmed"}}}}`)
+				_, _ = w.Write(encodeConnectEnvelope(payload))
+			} else {
+				_, _ = w.Write(encodeConnectEnvelope([]byte(`{"updates":{"local-1":{"summary":"Local","status":"CASCADE_RUN_STATUS_IDLE"}}}`)))
+			}
+			if flusher != nil {
+				flusher.Flush()
+			}
+			select {
+			case <-r.Context().Done():
+			case <-doneCh:
+			}
+
+		case strings.HasSuffix(r.URL.Path, "/GetAllCascadeTrajectories"):
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"trajectorySummaries":{}}`))
+
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	_, portStr, _ := net.SplitHostPort(srv.Listener.Addr().String())
+	port, _ := strconv.Atoi(portStr)
+
+	p := &Proxy{
+		shortClient:  srv.Client(),
+		mediumClient: srv.Client(),
+		streamClient: func() *http.Client {
+			cp := *srv.Client()
+			cp.Timeout = 0
+			return &cp
+		}(),
+		activePort:  port,
+		activeToken: "tok",
+	}
+	t.Cleanup(p.Shutdown)
+
+	p.summariesHub.EnsureStarted(p, port)
+
+	// Wait until more than the old 2-retry limit of failed_precondition probes have occurred,
+	// proving the coordinator no longer gives up permanently during multi-minute warmup.
+	deadline := time.Now().Add(3 * time.Second)
+	for atomic.LoadInt32(&aiCodeProbeCalls) < 5 {
+		if time.Now().After(deadline) {
+			t.Fatalf("expected >=5 failed_precondition probe attempts, got %d", atomic.LoadInt32(&aiCodeProbeCalls))
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if got := p.CloudBackend(); got != "" {
+		t.Fatalf("expected CloudBackend empty while warming up, got %q", got)
+	}
+
+	// Simulate Antigravity finishing its ~3-minute cloud warmup while the probe goroutine
+	// is sleeping on a long backoff (5s), then trigger a client pull-to-refresh on /gateway/projects.
+	atomic.StoreInt32(&cloudReady, 1)
+	nudgeAt := time.Now()
+	rec := httptest.NewRecorder()
+	p.HandleProjects(rec, httptest.NewRequest(http.MethodGet, "/gateway/projects", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("HandleProjects status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// Cloud backend and summary must recover almost immediately via NudgeRemoteProbe (well below 5s backoff).
+	recoverDeadline := nudgeAt.Add(1500 * time.Millisecond)
+	for {
+		snap, ok := p.summariesHub.SnapshotEntries(port)
+		if ok && p.CloudBackend() == backendTypeRemoteAICode && snap["cloud-warmed-1"] != nil {
+			break
+		}
+		if time.Now().After(recoverDeadline) {
+			t.Fatalf("timed out waiting for immediate NudgeRemoteProbe recovery (elapsed=%v, cloudBackend=%q, probeCalls=%d)",
+				time.Since(nudgeAt), p.CloudBackend(), atomic.LoadInt32(&aiCodeProbeCalls))
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	// Permanent 501 backend must still have stopped after a single probe even after nudges.
+	if got := atomic.LoadInt32(&enterpriseProbeCalls); got != 1 {
+		t.Fatalf("expected permanent 501 enterprise backend to stay at 1 probe, got %d", got)
+	}
+}
+
+func TestCloudBackendRecoversFromStreamFailedPreconditionWithoutPermanentLockout(t *testing.T) {
+	origBase := reactiveRetryBaseDelay.Swap(15 * time.Millisecond)
+	origMax := reactiveRetryMaxDelay.Swap(50 * time.Millisecond)
+	origPrecondMax := remoteProbePreconditionMaxDelay.Swap(60 * time.Millisecond)
+	origIdle := remoteCloudAvailableIdleDelay.Swap(25 * time.Millisecond)
+	t.Cleanup(func() {
+		reactiveRetryBaseDelay.Store(origBase)
+		reactiveRetryMaxDelay.Store(origMax)
+		remoteProbePreconditionMaxDelay.Store(origPrecondMax)
+		remoteCloudAvailableIdleDelay.Store(origIdle)
+	})
+
+	var streamCalls int32
+	doneCh := make(chan struct{})
+	t.Cleanup(func() { close(doneCh) })
+
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/ListProjects"):
+			var req struct {
+				Backend string `json:"backend"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			if req.Backend == backendTypeRemoteAICode {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"projectIds":[]}`))
+				return
+			}
+			w.WriteHeader(http.StatusNotImplemented)
+			_, _ = w.Write([]byte(`{"code":"unimplemented"}`))
+
+		case strings.HasSuffix(r.URL.Path, "/JetboxSubscribeToSummaries"):
+			var req struct {
+				Backend string `json:"backend"`
+			}
+			_ = json.Unmarshal(readConnectRequestBody(r), &req)
+			flusher, _ := w.(http.Flusher)
+
+			if req.Backend == backendTypeRemoteAICode {
+				n := atomic.AddInt32(&streamCalls, 1)
+				if n == 1 {
+					// Attempt 1: Connect EndStream frame (flag=2) with failed_precondition
+					w.Header().Set("Content-Type", "application/connect+json")
+					w.WriteHeader(http.StatusOK)
+					env := encodeConnectEnvelope([]byte(`{"error":{"code":"failed_precondition","message":"cloud auth warming"}}`))
+					env[0] = 2
+					_, _ = w.Write(env)
+					if flusher != nil {
+						flusher.Flush()
+					}
+					return
+				}
+				if n == 2 {
+					// Attempt 2: HTTP 412 failed_precondition
+					w.WriteHeader(http.StatusPreconditionFailed)
+					_, _ = w.Write([]byte(`{"code":"failed_precondition","message":"cloud auth still warming"}`))
+					return
+				}
+				// Attempt 3: succeeds
+				w.Header().Set("Content-Type", "application/connect+json")
+				w.WriteHeader(http.StatusOK)
+				payload := []byte(`{"updates":{"cloud-stream-precond-recovered":{"summary":"Recovered After Precondition","cloud":true,"status":"CASCADE_RUN_STATUS_IDLE"}}}`)
+				_, _ = w.Write(encodeConnectEnvelope(payload))
+				if flusher != nil {
+					flusher.Flush()
+				}
+				select {
+				case <-r.Context().Done():
+				case <-doneCh:
+				}
+				return
+			}
+
+			w.Header().Set("Content-Type", "application/connect+json")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(encodeConnectEnvelope([]byte(`{"updates":{"local-1":{"summary":"Local","status":"CASCADE_RUN_STATUS_IDLE"}}}`)))
+			if flusher != nil {
+				flusher.Flush()
+			}
+			select {
+			case <-r.Context().Done():
+			case <-doneCh:
+			}
+
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	_, portStr, _ := net.SplitHostPort(srv.Listener.Addr().String())
+	port, _ := strconv.Atoi(portStr)
+
+	p := &Proxy{
+		shortClient:  srv.Client(),
+		mediumClient: srv.Client(),
+		streamClient: func() *http.Client {
+			cp := *srv.Client()
+			cp.Timeout = 0
+			return &cp
+		}(),
+		activePort:  port,
+		activeToken: "tok",
+	}
+	t.Cleanup(p.Shutdown)
+
+	p.summariesHub.EnsureStarted(p, port)
+
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		snap, ok := p.summariesHub.SnapshotEntries(port)
+		if ok && p.CloudBackend() == backendTypeRemoteAICode && snap["cloud-stream-precond-recovered"] != nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("expected cloud stream to recover after failed_precondition frames (streamCalls=%d, cloudBackend=%q)",
+				atomic.LoadInt32(&streamCalls), p.CloudBackend())
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if got := atomic.LoadInt32(&streamCalls); got < 3 {
+		t.Fatalf("expected >=3 stream attempts through both failed_precondition errors, got %d", got)
+	}
+}
+
+func TestRemoteControlBackendIsNotSubscribedAndOfflineMirrorFilteredFromWatcher(t *testing.T) {
+	t.Setenv("MGY_INCLUDE_REMOTE_CONTROL", "")
+	t.Setenv("MULTIGRAVITY_INCLUDE_REMOTE_CONTROL", "")
+	var rcListCalls int32
+	var rcStreamCalls int32
+	doneCh := make(chan struct{})
+	t.Cleanup(func() { close(doneCh) })
+
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/ListProjects"):
+			var req struct {
+				Backend string `json:"backend"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			if req.Backend == backendTypeRemoteControl {
+				atomic.AddInt32(&rcListCalls, 1)
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"projectIds":["peer-proj-1"]}`))
+				return
+			}
+			w.WriteHeader(http.StatusNotImplemented)
+			_, _ = w.Write([]byte(`{"code":"unimplemented","message":"unimplemented"}`))
+
+		case strings.HasSuffix(r.URL.Path, "/JetboxSubscribeToSummaries"):
+			var req struct {
+				Backend string `json:"backend"`
+			}
+			_ = json.Unmarshal(readConnectRequestBody(r), &req)
+			flusher, _ := w.(http.Flusher)
+			if req.Backend == backendTypeRemoteControl {
+				atomic.AddInt32(&rcStreamCalls, 1)
+				w.Header().Set("Content-Type", "application/connect+json")
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write(encodeConnectEnvelope([]byte(`{"updates":{"peer-cas-1":{"summary":"Peer Task","status":"CASCADE_RUN_STATUS_IDLE","stepCount":138}}}`)))
+				if flusher != nil {
+					flusher.Flush()
+				}
+				return
+			}
+			w.Header().Set("Content-Type", "application/connect+json")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(encodeConnectEnvelope([]byte(`{"updates":{"local-cas-1":{"summary":"Local Task","status":"CASCADE_RUN_STATUS_IDLE","stepCount":12},"offline-rc-1":{"summary":"Cached Peer Task","status":"CASCADE_RUN_STATUS_IDLE","stepCount":138,"offlineRemoteControlCache":true}}}`)))
+			if flusher != nil {
+				flusher.Flush()
+			}
+			select {
+			case <-r.Context().Done():
+			case <-doneCh:
+			}
+
+		case strings.HasSuffix(r.URL.Path, "/GetAllCascadeTrajectories"):
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"trajectorySummaries":{"local-cas-1":{"summary":"Local Task","status":"CASCADE_RUN_STATUS_IDLE","stepCount":12},"offline-rc-1":{"summary":"Cached Peer Task","status":"CASCADE_RUN_STATUS_IDLE","stepCount":138,"offlineRemoteControlCache":true}}}`))
+
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	_, portStr, _ := net.SplitHostPort(srv.Listener.Addr().String())
+	port, _ := strconv.Atoi(portStr)
+
+	p := &Proxy{
+		shortClient:  srv.Client(),
+		mediumClient: srv.Client(),
+		streamClient: func() *http.Client {
+			cp := *srv.Client()
+			cp.Timeout = 0
+			return &cp
+		}(),
+		activePort:  port,
+		activeToken: "tok",
+	}
+	t.Cleanup(p.Shutdown)
+
+	p.summariesHub.EnsureStarted(p, port)
+
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		snap, ok := p.summariesHub.SnapshotEntries(port)
+		if ok && snap["local-cas-1"] != nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for local summary hub ready")
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	// Give remote coordinator a brief moment to ensure BACKEND_TYPE_REMOTE_CONTROL is never probed.
+	time.Sleep(80 * time.Millisecond)
+
+	if got := atomic.LoadInt32(&rcListCalls); got != 0 {
+		t.Fatalf("expected 0 ListProjects probes for BACKEND_TYPE_REMOTE_CONTROL, got %d", got)
+	}
+	if got := atomic.LoadInt32(&rcStreamCalls); got != 0 {
+		t.Fatalf("expected 0 JetboxSubscribeToSummaries streams for BACKEND_TYPE_REMOTE_CONTROL, got %d", got)
+	}
+
+	wSnap, err := p.FetchWatcherCascadeSnapshot(0, time.Now())
+	if err != nil {
+		t.Fatalf("FetchWatcherCascadeSnapshot failed: %v", err)
+	}
+	if _, ok := wSnap.Summaries["local-cas-1"]; !ok {
+		t.Fatalf("expected local-cas-1 in watcher snapshot")
+	}
+	if _, leaked := wSnap.Summaries["offline-rc-1"]; leaked {
+		t.Fatalf("expected offlineRemoteControlCache mirror offline-rc-1 to be excluded from watcher snapshot")
+	}
+	if _, leaked := wSnap.Summaries["peer-cas-1"]; leaked {
+		t.Fatalf("expected peer-cas-1 from BACKEND_TYPE_REMOTE_CONTROL to never enter watcher snapshot")
+	}
+}
+
+func TestRemoteControlBackendOptInEnvEnablesSubscriptionAndProtectsFromZombieEviction(t *testing.T) {
+	t.Setenv("MGY_INCLUDE_REMOTE_CONTROL", "1")
+	t.Setenv("MULTIGRAVITY_INCLUDE_REMOTE_CONTROL", "")
+
+	var rcListCalls int32
+	var rcStreamCalls int32
+	doneCh := make(chan struct{})
+	t.Cleanup(func() { close(doneCh) })
+
+	const (
+		localUUID  = "11111111-2222-4333-8444-555555555555"
+		peerUUID   = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+		offlineUID = "99999999-8888-4777-8666-555555555555"
+	)
+
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/ListProjects"):
+			var req struct {
+				Backend string `json:"backend"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			if req.Backend == backendTypeRemoteControl {
+				atomic.AddInt32(&rcListCalls, 1)
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"projectIds":["peer-proj-gb14"]}`))
+				return
+			}
+			w.WriteHeader(http.StatusNotImplemented)
+			_, _ = w.Write([]byte(`{"code":"unimplemented","message":"unimplemented"}`))
+
+		case strings.HasSuffix(r.URL.Path, "/JetboxSubscribeToSummaries"):
+			var req struct {
+				Backend string `json:"backend"`
+			}
+			_ = json.Unmarshal(readConnectRequestBody(r), &req)
+			flusher, _ := w.(http.Flusher)
+			w.Header().Set("Content-Type", "application/connect+json")
+			w.WriteHeader(http.StatusOK)
+			if req.Backend == backendTypeRemoteControl {
+				atomic.AddInt32(&rcStreamCalls, 1)
+				_, _ = w.Write(encodeConnectEnvelope([]byte(`{"updates":{"` + peerUUID + `":{"summary":"Googlebook Task","status":"CASCADE_RUN_STATUS_IDLE","stepCount":24,"lastModifiedTime":"2026-01-01T00:00:00Z","trajectoryMetadata":{"environmentId":"gb14-env-9988"}},"` + offlineUID + `":{"summary":"Offline Cached Peer","status":"CASCADE_RUN_STATUS_IDLE","stepCount":10,"offlineRemoteControlCache":true}}}`)))
+			} else {
+				_, _ = w.Write(encodeConnectEnvelope([]byte(`{"updates":{"` + localUUID + `":{"summary":"Local Task","status":"CASCADE_RUN_STATUS_IDLE","stepCount":12,"lastModifiedTime":"2026-01-01T00:00:00Z"}}}`)))
+			}
+			if flusher != nil {
+				flusher.Flush()
+			}
+			select {
+			case <-r.Context().Done():
+			case <-doneCh:
+			}
+
+		case strings.HasSuffix(r.URL.Path, "/GetAllCascadeTrajectories"):
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"trajectorySummaries":{"` + localUUID + `":{"summary":"Local Task","status":"CASCADE_RUN_STATUS_IDLE","stepCount":12}}}`))
+
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	// Prepare a fake local conversations dir containing ONLY localUUID (so peerUUID is missing on disk).
+	tmpHome := t.TempDir()
+	t.Setenv("HOME", tmpHome)
+	convDir := filepath.Join(tmpHome, ".gemini", "antigravity", "conversations")
+	if err := os.MkdirAll(convDir, 0o755); err != nil {
+		t.Fatalf("mkdir conversations: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(convDir, localUUID+".pb"), []byte("x"), 0o644); err != nil {
+		t.Fatalf("write local pb: %v", err)
+	}
+
+	_, portStr, _ := net.SplitHostPort(srv.Listener.Addr().String())
+	port, _ := strconv.Atoi(portStr)
+
+	p := &Proxy{
+		shortClient:  srv.Client(),
+		mediumClient: srv.Client(),
+		streamClient: func() *http.Client {
+			cp := *srv.Client()
+			cp.Timeout = 0
+			return &cp
+		}(),
+		activePort:  port,
+		activeToken: "tok",
+	}
+	t.Cleanup(p.Shutdown)
+
+	p.summariesHub.EnsureStarted(p, port)
+
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		snap, ok := p.summariesHub.SnapshotEntries(port)
+		if ok && snap[localUUID] != nil && snap[peerUUID] != nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for opted-in BACKEND_TYPE_REMOTE_CONTROL sync (rcList=%d rcStream=%d)",
+				atomic.LoadInt32(&rcListCalls), atomic.LoadInt32(&rcStreamCalls))
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	if !p.IsRemoteControlCascade(peerUUID) {
+		t.Fatalf("expected IsRemoteControlCascade(%s)=true", peerUUID)
+	}
+	if p.IsCloudCascade(peerUUID) {
+		t.Fatalf("expected IsCloudCascade(%s)=false for Remote Control peer cascade", peerUUID)
+	}
+	if p.IsRemoteControlCascade(localUUID) {
+		t.Fatalf("expected IsRemoteControlCascade(%s)=false for local cascade", localUUID)
+	}
+
+	wSnap, err := p.FetchWatcherCascadeSnapshot(0, time.Now())
+	if err != nil {
+		t.Fatalf("FetchWatcherCascadeSnapshot failed: %v", err)
+	}
+	if _, ok := wSnap.Summaries[localUUID]; !ok {
+		t.Fatalf("expected local cascade in watcher snapshot")
+	}
+	if _, ok := wSnap.Summaries[peerUUID]; !ok {
+		t.Fatalf("expected opted-in active Remote Control cascade %s to survive zombie filtering and appear in watcher snapshot", peerUUID)
+	}
+	if _, leaked := wSnap.Summaries[offlineUID]; leaked {
+		t.Fatalf("expected offlineRemoteControlCache mirror %s to stay excluded even when opted in", offlineUID)
 	}
 }

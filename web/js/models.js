@@ -360,6 +360,77 @@ function allSortedModelOptions() {
   return ordered;
 }
 
+function btwLightweightModelRank(idLower, nameLower) {
+  const s = `${idLower} ${nameLower}`;
+  const isLow = idLower.endsWith("-low") || nameLower.includes("(low)");
+  const isMedium = idLower.endsWith("-medium") || nameLower.includes("(medium)");
+  const isHigh = idLower.endsWith("-high") || idLower.endsWith("-xhigh")
+    || nameLower.includes("(high)") || nameLower.includes("(extra");
+  const isFlash = s.includes("flash");
+  const isCarbon = s.includes("carbon");
+  const isNeon = s.includes("neon");
+  const isSonnet = s.includes("sonnet");
+  const isOpus = s.includes("opus");
+  const isHydrogen = s.includes("hydrogen");
+
+  if (s.includes("flash-lite") || s.includes("haiku") || (isFlash && isLow) || (isCarbon && isLow)) {
+    return 0;
+  }
+  if ((isFlash && !isHigh) || (isNeon && isLow) || (isSonnet && isLow)) {
+    return 1;
+  }
+  if ((isCarbon && isMedium) || isFlash || (isLow && !isOpus && !isHydrogen)) {
+    return 2;
+  }
+  if ((isNeon && isMedium) || (isSonnet && isMedium) || (isOpus && isLow) || (isHydrogen && isLow)) {
+    return 3;
+  }
+  return 99;
+}
+
+function btwBaseModelFamilyKey(opt) {
+  const full = String(modelDisplayName(opt.id) || opt.name || opt.id).trim();
+  const openParen = full.lastIndexOf("(");
+  if (openParen > 0 && full.endsWith(")")) {
+    return full.slice(0, openParen).trim().toLowerCase();
+  }
+  return String(opt.id || "")
+    .trim()
+    .toLowerCase()
+    .replace(/-(xhigh|extra-high|high|medium|low)$/, "");
+}
+
+function btwQuickLightModelOptions(excludingModelId, limit = 3) {
+  if (limit <= 0) return [];
+  const sorted = allSortedModelOptions();
+  const activeKey = String(excludingModelId || "").trim().toLowerCase();
+  const scored = [];
+  sorted.forEach((opt, idx) => {
+    const idLower = String(opt?.id || "").trim().toLowerCase();
+    if (!idLower || idLower === activeKey) return;
+    if (modelProviderKind(opt.id) === "orchestrator"
+      || String(opt.provider || "").toLowerCase() === "orchestrator"
+      || idLower.includes("orchestrator")
+      || idLower.includes("coordinator")) {
+      return;
+    }
+    const rank = btwLightweightModelRank(idLower, String(opt.name || "").toLowerCase());
+    if (rank < 99) scored.push({ rank, idx, opt });
+  });
+  scored.sort((a, b) => (a.rank !== b.rank ? a.rank - b.rank : a.idx - b.idx));
+
+  const out = [];
+  const seenFamilies = new Set();
+  for (const item of scored) {
+    const famKey = btwBaseModelFamilyKey(item.opt);
+    if (seenFamilies.has(famKey)) continue;
+    seenFamilies.add(famKey);
+    out.push(item.opt);
+    if (out.length >= limit) break;
+  }
+  return out;
+}
+
 function parseEffortRank(labelOrId) {
   const pure = parsePureEffortRank(labelOrId);
   if (pure >= 0) return pure;
@@ -543,15 +614,133 @@ function isViewingExistingConversation() {
     (typeof activeDraftSession === "undefined" || !activeDraftSession);
 }
 
+function resolvedPlannerModelIdFromOrchestrator(id) {
+  const lower = String(id || "").trim().toLowerCase();
+  if (!lower) return "";
+  if (lower === "gemini-pro-orchestrator-neon" || lower === "orchestrator-neon") return "gemini-4-neon-high";
+  if (lower === "gemini-pro-orchestrator" || lower === "gemini-pro-coordinator" || lower === "orchestrator-carbon") return "gemini-4-carbon-high";
+  if (lower === "gemini-pro-orchestrator-argon" || lower === "orchestrator-argon") return "gemini-4-argon-high";
+  const prefix = "gemini-pro-orchestrator-";
+  if (!lower.startsWith(prefix)) return "";
+  const rest = lower.slice(prefix.length);
+  const suffixes = [
+    ["-extra-high", "xhigh"],
+    ["-xhigh", "xhigh"],
+    ["-high", "high"],
+    ["-medium", "medium"],
+    ["-low", "low"]
+  ];
+  for (const [suffix, norm] of suffixes) {
+    if (rest.endsWith(suffix) && rest.length > suffix.length) {
+      const basePart = rest.slice(0, -suffix.length);
+      if (["neon", "carbon", "argon", "hydrogen"].includes(basePart)) {
+        return `gemini-4-${basePart}-${norm}`;
+      }
+      if (["opus-5-5", "sonnet-5-5"].includes(basePart)) {
+        return `claude-${basePart}-${norm}`;
+      }
+      return "";
+    }
+  }
+  return "";
+}
+
+function splitModelBaseAndEffortWeb(id) {
+  const lower = String(id || "").trim().toLowerCase();
+  const suffixes = [
+    ["-extra-high", "xhigh"],
+    ["-xhigh", "xhigh"],
+    ["-high", "high"],
+    ["-medium", "medium"],
+    ["-low", "low"]
+  ];
+  for (const [suffix, norm] of suffixes) {
+    if (lower.endsWith(suffix) && lower.length > suffix.length) {
+      return { base: lower.slice(0, -suffix.length), effort: norm };
+    }
+  }
+  return { base: lower, effort: "" };
+}
+
+function effortFallbackOrderWeb(effort) {
+  switch (String(effort || "").toLowerCase()) {
+    case "xhigh": return ["high", "medium", "low"];
+    case "high": return ["medium", "xhigh", "low"];
+    case "medium": return ["high", "low", "xhigh"];
+    case "low": return ["medium", "high", "xhigh"];
+    default: return ["high", "medium", "xhigh", "low"];
+  }
+}
+
+// 校验会话当前模型是否仍在实时可选目录中；账号降级（如 Pro -> Free）或切号后若已不可用，
+// 按「同家族就近档位 -> 同厂商实时默认 -> 首选常用模型 -> 网关全局默认」自动回落。
+function validatedActiveModel(modelId, fallbackFavorite = getFavoriteModel(1)) {
+  const trimmed = String(modelId || "").trim();
+  const selectable = (modelCatalog.models || []).filter((m) => !isExcludedPickerModelId(m.id));
+  if (!trimmed || !modelCatalog.live || !selectable.length) return modelId;
+
+  const exact = selectable.find((m) => m.id.toLowerCase() === trimmed.toLowerCase());
+  if (exact) return exact.id;
+
+  const hint = resolvedPlannerModelIdFromOrchestrator(trimmed) || trimmed;
+  const exactHint = selectable.find((m) => m.id.toLowerCase() === hint.toLowerCase());
+  if (exactHint) return exactHint.id;
+
+  const { base, effort } = splitModelBaseAndEffortWeb(hint);
+  if (base) {
+    for (const wantEffort of effortFallbackOrderWeb(effort)) {
+      const m = selectable.find((opt) => {
+        const parsed = splitModelBaseAndEffortWeb(opt.id);
+        return parsed.base === base && parsed.effort === wantEffort;
+      });
+      if (m) return m.id;
+    }
+    const sameFam = selectable.find((opt) => splitModelBaseAndEffortWeb(opt.id).base === base);
+    if (sameFam) return sameFam.id;
+  }
+
+  const targetProv = modelProviderKind(hint);
+  if (targetProv !== "orchestrator" && targetProv !== "other") {
+    const provDef = modelCatalog.defaults[targetProv];
+    if (provDef) {
+      const m = selectable.find((opt) => opt.id.toLowerCase() === String(provDef).toLowerCase());
+      if (m) return m.id;
+    }
+    const sameProv = selectable.find((opt) => {
+      const k = modelProviderKind(opt.id);
+      return k !== "orchestrator" && ((opt.provider || "").toLowerCase() === targetProv || k === targetProv);
+    });
+    if (sameProv) return sameProv.id;
+  }
+
+  const fav1 = String(fallbackFavorite || "").trim();
+  if (fav1) {
+    const m = selectable.find((opt) => opt.id.toLowerCase() === fav1.toLowerCase());
+    if (m) return m.id;
+  }
+  for (const prov of ["gemini", "claude"]) {
+    const def = modelCatalog.defaults[prov];
+    if (def) {
+      const m = selectable.find((opt) => opt.id.toLowerCase() === String(def).toLowerCase());
+      if (m) return m.id;
+    }
+  }
+  return selectable[0]?.id || modelId;
+}
+
 function resolveActiveModel(raw, current) {
   const value = String(raw || "").trim();
-  if (!value) return current;
+  if (!value) return validatedActiveModel(current);
+  let resolved = value;
   if (value.toUpperCase().startsWith("MODEL_")) {
     const m = modelCatalog.models.find((x) => x.enum === value);
-    if (m) return m.id;
-    return modelProviderKind(value) === "claude" ? getFavoriteModel(2) : getFavoriteModel(1);
+    if (m) {
+      resolved = m.id;
+    } else {
+      resolved = modelProviderKind(value) === "claude" ? getFavoriteModel(2) : getFavoriteModel(1);
+    }
   }
-  return value;
+  return validatedActiveModel(resolved);
 }
 
 async function saveFavoriteModelsToGateway(fav1, fav2, ifUnset = false) {
@@ -634,6 +823,18 @@ function applyModelCatalog(data, opts = {}) {
       (typeof hasResolvedSessionModel !== "undefined" && hasResolvedSessionModel);
     if (typeof activeModel !== "undefined" && (!activeModel || (!lockedSessionModel && activeModel === oldFav1))) {
       activeModel = f1;
+    }
+    if (typeof activeModel !== "undefined" && activeModel && modelCatalog.live) {
+      const validated = validatedActiveModel(activeModel, f1);
+      if (validated && validated !== activeModel) {
+        activeModel = validated;
+        if (typeof hasUserManuallySelectedModel !== "undefined") {
+          hasUserManuallySelectedModel = false;
+        }
+        try { localStorage.setItem("agy_active_model", activeModel); } catch (_) {}
+        const newModelSelect = document.getElementById("new-model");
+        if (newModelSelect) newModelSelect.value = activeModel;
+      }
     }
     if (!fromCache && remote && remote.customized) {
       window.MgyDiscoveryTips?.markFavoriteModelsSeen?.();
@@ -845,8 +1046,17 @@ function initModelSettings() {
 
 // Web 端长按 / 右键全模型二级菜单（蓝色 Gemini / 橙色 Claude / 石墨钛灰 Orchestrator；二级菜单 Low -> Medium -> High -> Extra，默认 Medium）
 let webPickerState = null;
+let _webModelPickerQuotaTimer = null;
+
+function stopWebModelPickerQuotaTimer() {
+  if (_webModelPickerQuotaTimer) {
+    clearInterval(_webModelPickerQuotaTimer);
+    _webModelPickerQuotaTimer = null;
+  }
+}
 
 function dismissWebModelPicker() {
+  stopWebModelPickerQuotaTimer();
   const overlay = document.getElementById("model-picker-overlay");
   if (overlay) {
     overlay.classList.add("hidden");
@@ -985,6 +1195,22 @@ function openWebModelPicker(anchorEl) {
   webPickerState = { rows, anchor, hoveredIdx };
   renderWebModelPicker();
   overlay.classList.remove("hidden");
+  stopWebModelPickerQuotaTimer();
+  if (typeof fetchCockpitQuotas === "function") {
+    Promise.resolve(fetchCockpitQuotas(false)).then(() => {
+      if (webPickerState) renderWebModelPicker();
+    }).catch(() => {});
+    _webModelPickerQuotaTimer = setInterval(() => {
+      if (!webPickerState) {
+        stopWebModelPickerQuotaTimer();
+        return;
+      }
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+      Promise.resolve(fetchCockpitQuotas(false)).then(() => {
+        if (webPickerState) renderWebModelPicker();
+      }).catch(() => {});
+    }, 5000);
+  }
 }
 
 function renderWebModelPicker() {

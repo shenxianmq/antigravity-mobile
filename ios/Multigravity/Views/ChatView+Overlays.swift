@@ -4,11 +4,92 @@ import UIKit
 import PhotosUI
 import AVFoundation
 
+private struct ChatFloatingCardsBudget {
+    let runningTasksMaxHeight: CGFloat
+    let subagentsMaxHeight: CGFloat
+    let queuedAvailableHeight: CGFloat
+    let interactionAvailableHeight: CGFloat?
+
+    static func compute(
+        chatAreaHeight: CGFloat,
+        topReserve: CGFloat,
+        bottomReserve: CGFloat,
+        isCompactContext: Bool,
+        showsRunningTasks: Bool,
+        showsSubagents: Bool,
+        showsQueuedMessages: Bool,
+        showsInteraction: Bool,
+        showsVoiceCall: Bool,
+        showsAudioRecording: Bool
+    ) -> ChatFloatingCardsBudget {
+        let hasMeasuredChatArea = chatAreaHeight > 0
+        let rawHeight = hasMeasuredChatArea ? chatAreaHeight : (isCompactContext ? 280 : 460)
+        let fixedReserve: CGFloat = topReserve + bottomReserve
+            + (showsVoiceCall ? 78 : 0)
+            + (showsAudioRecording ? 112 : 0)
+        let usableHeight = max(96, rawHeight - fixedReserve)
+        let compact = isCompactContext || usableHeight < 360
+        let taskCardCount = (showsRunningTasks ? 1 : 0) + (showsSubagents ? 1 : 0)
+
+        let perTaskCardBudget: CGFloat
+        if taskCardCount == 0 {
+            perTaskCardBudget = compact ? 150 : 280
+        } else if showsInteraction {
+            let combinedCap = min(
+                compact ? 112 : 220,
+                max(96, usableHeight * (taskCardCount == 1 ? 0.28 : 0.36))
+            )
+            perTaskCardBudget = max(92, (combinedCap / CGFloat(taskCardCount)).rounded(.down))
+        } else if showsQueuedMessages {
+            let fraction: CGFloat = taskCardCount == 1 ? (compact ? 0.34 : 0.32) : 0.46
+            let maxCap: CGFloat = taskCardCount == 1 ? (compact ? 150 : 220) : (compact ? 210 : 320)
+            let combinedCap = min(maxCap, max(96, usableHeight * fraction))
+            perTaskCardBudget = max(92, (combinedCap / CGFloat(taskCardCount)).rounded(.down))
+        } else if taskCardCount == 1 {
+            let preferred = compact
+                ? min(210, max(104, usableHeight * 0.46))
+                : min(320, max(132, usableHeight * 0.46))
+            perTaskCardBudget = min(preferred, max(92, usableHeight - 16)).rounded(.down)
+        } else {
+            let combinedPreferred = compact
+                ? min(260, usableHeight * 0.70)
+                : min(440, usableHeight * 0.68)
+            let combinedCap = min(combinedPreferred, max(184, usableHeight - 16))
+            perTaskCardBudget = max(92, (combinedCap / 2).rounded(.down))
+        }
+
+        let taskCardsReserved = CGFloat(taskCardCount) * perTaskCardBudget
+        let queuedAvail: CGFloat
+        if taskCardCount > 0 || showsInteraction {
+            let interactionReserveForQueue: CGFloat = showsInteraction ? min(200, usableHeight * 0.40) : 0
+            queuedAvail = max(160, (usableHeight - taskCardsReserved - interactionReserveForQueue).rounded(.down))
+        } else {
+            queuedAvail = hasMeasuredChatArea ? max(160, usableHeight) : 460
+        }
+
+        let interactionAvail: CGFloat?
+        if hasMeasuredChatArea {
+            let otherCardsReserve = taskCardsReserved + (showsQueuedMessages ? (compact ? 110 : 140) : 0)
+            let minInteractionFloor = min(usableHeight, max(120, usableHeight * 0.52))
+            interactionAvail = max(minInteractionFloor, (usableHeight - otherCardsReserve).rounded(.down))
+        } else {
+            interactionAvail = nil
+        }
+
+        return ChatFloatingCardsBudget(
+            runningTasksMaxHeight: perTaskCardBudget,
+            subagentsMaxHeight: perTaskCardBudget,
+            queuedAvailableHeight: queuedAvail,
+            interactionAvailableHeight: interactionAvail
+        )
+    }
+}
+
 extension ChatView {
     @ViewBuilder
     var floatingActivityHub: some View {
         let suppressForVoiceTip = showVoiceTroubleshootBubble && !voiceCall.isInCall
-        if !suppressForVoiceTip && !isInputExpanded {
+        if !suppressForVoiceTip {
             let deliverables = isOverviewHubExpanded ? Self.extractOverviewDeliverables(from: viewModel.messages) : []
             ChatActivityFloatingHubView(
                 isExpanded: $isOverviewHubExpanded,
@@ -112,46 +193,65 @@ extension ChatView {
     @ViewBuilder
     var floatingCards: some View {
         let suppressAuxCardsForVoiceTip = showVoiceTroubleshootBubble && !voiceCall.isInCall
+        let runningSubagents = viewModel.subagents.filter(\.isRunning)
+        let showsRunningTasksCard = !AppSettings.shared.useFloatingOverviewHub && !viewModel.runningTasks.isEmpty && !suppressAuxCardsForVoiceTip
+        let showsSubagentsCard = !AppSettings.shared.useFloatingOverviewHub && !runningSubagents.isEmpty && !suppressAuxCardsForVoiceTip
+        let showsQueuedCard = !viewModel.queuedMessages.isEmpty && !suppressAuxCardsForVoiceTip
+        let showsVoiceCallCard = voiceCall.isInCall
+        let showsAudioRecordingCard = audioRecorder.isRecording && audioRecorder.currentCascadeId == viewModel.draftKey
+        let showsInteractionCard = viewModel.pendingInteraction != nil
+        let showsErrorBanner = viewModel.errorMessage != nil && (!viewModel.messages.isEmpty || viewModel.isNewConversation)
+        let cardBudget = ChatFloatingCardsBudget.compute(
+            chatAreaHeight: chatAreaHeight,
+            topReserve: floatingActivityHubTopInset + (showsErrorBanner ? 60 : 0),
+            bottomReserve: interactionEditingBottomPadding,
+            isCompactContext: isDockedKeyboardVisible || isInputFocused,
+            showsRunningTasks: showsRunningTasksCard,
+            showsSubagents: showsSubagentsCard,
+            showsQueuedMessages: showsQueuedCard,
+            showsInteraction: showsInteractionCard,
+            showsVoiceCall: showsVoiceCallCard,
+            showsAudioRecording: showsAudioRecordingCard
+        )
 
-        if !AppSettings.shared.useFloatingOverviewHub {
-            if !viewModel.runningTasks.isEmpty && !suppressAuxCardsForVoiceTip {
-                RunningTasksCardView(
-                    cascadeId: viewModel.cascadeId,
-                    items: viewModel.runningTasks,
-                    onStop: { task in
-                        Task {
-                            await viewModel.stopTask(task)
-                        }
-                    },
-                    onSendToBackground: { task in
-                        Task {
-                            await viewModel.sendTaskToBackground(stepIndices: [task.stepIndex])
-                        }
-                    },
-                    onToggleExpand: { isExpanded in
-                        handleFloatingCardToggle(isExpanded: isExpanded)
+        if showsRunningTasksCard {
+            RunningTasksCardView(
+                cascadeId: viewModel.cascadeId,
+                items: viewModel.runningTasks,
+                maxAvailableHeight: cardBudget.runningTasksMaxHeight,
+                onStop: { task in
+                    Task {
+                        await viewModel.stopTask(task)
                     }
-                )
-                .transition(.move(edge: .bottom).combined(with: .opacity))
-            }
-
-            // 底部只放仍在运行的子代理（方便随时关停）；已结束的留在消息流里的内联卡片中，不占底部位置
-            let runningSubagents = viewModel.subagents.filter(\.isRunning)
-            if !runningSubagents.isEmpty && !suppressAuxCardsForVoiceTip {
-                SubagentsCardView(
-                    items: runningSubagents,
-                    canStop: GatewayCompatStore.shared.isAvailable(GatewayFeature.subagents),
-                    onStop: { item in
-                        Task { await viewModel.stopSubagent(item) }
-                    },
-                    onToggleExpand: { isExpanded in
-                        handleFloatingCardToggle(isExpanded: isExpanded)
+                },
+                onSendToBackground: { task in
+                    Task {
+                        await viewModel.sendTaskToBackground(stepIndices: [task.stepIndex])
                     }
-                )
-                .transition(.move(edge: .bottom).combined(with: .opacity))
-            }
+                },
+                onToggleExpand: { isExpanded in
+                    handleFloatingCardToggle(isExpanded: isExpanded)
+                }
+            )
+            .transition(.move(edge: .bottom).combined(with: .opacity))
         }
-        if !viewModel.queuedMessages.isEmpty && !suppressAuxCardsForVoiceTip {
+
+        // 底部只放仍在运行的子代理（方便随时关停）；已结束的留在消息流里的内联卡片中，不占底部位置
+        if showsSubagentsCard {
+            SubagentsCardView(
+                items: runningSubagents,
+                canStop: GatewayCompatStore.shared.isAvailable(GatewayFeature.subagents),
+                maxAvailableHeight: cardBudget.subagentsMaxHeight,
+                onStop: { item in
+                    Task { await viewModel.stopSubagent(item) }
+                },
+                onToggleExpand: { isExpanded in
+                    handleFloatingCardToggle(isExpanded: isExpanded)
+                }
+            )
+            .transition(.move(edge: .bottom).combined(with: .opacity))
+        }
+        if showsQueuedCard {
             let activeSubagents = viewModel.subagents.filter { $0.isRunning }
             let blockingTasks = viewModel.runningTasks.filter { $0.isDaemon != true }
             let effectiveTasks = blockingTasks.isEmpty ? viewModel.runningTasks : blockingTasks
@@ -196,7 +296,7 @@ extension ChatView {
                 confirmingClientIds: viewModel.confirmingQueueClientIds,
                 queueMode: viewModel.queueDeliveryMode,
                 managedQueueEnabled: managedQueueOn,
-                maxAvailableHeight: chatAreaHeight > 0 ? chatAreaHeight : 460,
+                maxAvailableHeight: cardBudget.queuedAvailableHeight,
                 isInputFocused: isInputFocused,
                 onSelectQueueMode: managedQueueOn ? { mode in
                     viewModel.setQueueDeliveryMode(mode)
@@ -303,16 +403,11 @@ extension ChatView {
         }
         
         if let interaction = viewModel.pendingInteraction {
-            let bannerReserve: CGFloat = floatingActivityHubTopInset
-            let bottomReserve: CGFloat = interactionEditingBottomPadding
-            let availableInteractionHeight: CGFloat? = chatAreaHeight > 0
-                ? max(120, chatAreaHeight - bannerReserve - bottomReserve)
-                : nil
             InteractionCardView(
                 interaction: interaction,
                 cascadeId: viewModel.cascadeId,
                 isSubmitting: viewModel.isSubmittingInteraction,
-                maxAvailableHeight: availableInteractionHeight,
+                maxAvailableHeight: cardBudget.interactionAvailableHeight,
                 onSubmit: { optionId, writeInText, target, questionResponses in
                     Task {
                         await viewModel.submitInteraction(optionId: optionId, writeInText: writeInText, target: target, questionResponses: questionResponses)
@@ -418,6 +513,24 @@ extension ChatView {
         }
     }
     
+    func openExternalWebURLInDefaultBrowser(_ url: URL) {
+        let webURL = MarkdownContentView.canonicalWebURL(url)
+        guard let scheme = webURL.scheme?.lowercased(),
+              (scheme == "http" || scheme == "https"),
+              let host = webURL.host,
+              !host.isEmpty else {
+            return
+        }
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        UIApplication.shared.open(webURL, options: [:]) { opened in
+            if !opened {
+                Task { @MainActor in
+                    viewModel.openInAppBrowser(url: webURL)
+                }
+            }
+        }
+    }
+
     func openExternalWebURLDirectly(_ url: URL) {
         let webURL = MarkdownContentView.canonicalWebURL(url)
         if GitHubPRLinkExtractor.parse(url: webURL) != nil {
@@ -458,22 +571,6 @@ extension ChatView {
             return .handled
         }
 
-        let clean = url.absoluteString.trimmingCharacters(in: .whitespacesAndNewlines)
-        let unescaped = clean.removingPercentEncoding ?? clean
-        let lower = unescaped.lowercased()
-        let pathLower = url.path.lowercased()
-        let fileTargetURI: String = {
-            if url.scheme?.lowercased() == "file",
-               var comps = URLComponents(url: url, resolvingAgainstBaseURL: false) {
-                comps.fragment = nil
-                comps.query = nil
-                if let stripped = comps.url?.absoluteString, !stripped.isEmpty {
-                    return stripped
-                }
-            }
-            return unescaped
-        }()
-
         // 0. Native Sidecar UI links (sidecar://<id>/...)
         if url.scheme?.lowercased() == "sidecar" {
             let sidecarId = (url.host ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -485,7 +582,8 @@ extension ChatView {
             }
             if !sidecarId.isEmpty, let gwURL = AppSettings.shared.gatewayURL {
                 let relPath = url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-                if sidecarId.lowercased() == "swarm" || relPath.lowercased().contains("swarm_board") {
+                let lowerSidecarId = sidecarId.lowercased()
+                if lowerSidecarId == "swarm" || lowerSidecarId == "swarm_board" {
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
                     showSwarmSheet = true
                     return .handled
@@ -515,21 +613,48 @@ extension ChatView {
                 guard targetStdPath == baseStdPath || targetStdPath.hasPrefix(baseStdPath + "/") else {
                     return .handled
                 }
-                if let query = url.query, !query.isEmpty, var comps = URLComponents(url: target, resolvingAgainstBaseURL: false) {
-                    comps.percentEncodedQuery = query
+                if let srcComps = URLComponents(url: url, resolvingAgainstBaseURL: false),
+                   var comps = URLComponents(url: target, resolvingAgainstBaseURL: false) {
+                    if let query = srcComps.percentEncodedQuery, !query.isEmpty {
+                        comps.percentEncodedQuery = query
+                    }
+                    if let fragment = srcComps.percentEncodedFragment, !fragment.isEmpty {
+                        comps.percentEncodedFragment = fragment
+                    }
                     if let full = comps.url { target = full }
                 }
+                let effectiveLight: Bool = {
+                    if let cs = AppSettings.shared.colorScheme {
+                        return cs == .light
+                    }
+                    let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+                    let activeScene = scenes.first(where: { $0.activationState == .foregroundActive }) ?? scenes.first
+                    let windowStyle = (activeScene?.windows.first(where: \.isKeyWindow) ?? activeScene?.windows.first)?.traitCollection.userInterfaceStyle
+                    let resolvedStyle = (windowStyle != nil && windowStyle != .unspecified)
+                        ? windowStyle!
+                        : UITraitCollection.current.userInterfaceStyle
+                    return resolvedStyle == .light
+                }()
+                let mgyTheme = effectiveLight ? "light" : "dark"
+                let trimmedCascadeId = viewModel.cascadeId.trimmingCharacters(in: .whitespacesAndNewlines)
+                let mgyCascade: String? = (!viewModel.isDraftConversation && !trimmedCascadeId.isEmpty) ? trimmedCascadeId : nil
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
                 Task { @MainActor in
+                    let ticket = try? await APIClient.shared.fetchWSTicket(baseURL: gwURL)
                     var finalTarget = target
-                    if let ticket = try? await APIClient.shared.fetchWSTicket(baseURL: gwURL),
-                       var comps = URLComponents(url: target, resolvingAgainstBaseURL: false) {
+                    if var comps = URLComponents(url: target, resolvingAgainstBaseURL: false) {
                         var items = comps.queryItems ?? []
-                        items.removeAll { $0.name == "ticket" }
-                        items.append(URLQueryItem(name: "ticket", value: ticket))
+                        items.removeAll { ["ticket", "mgy_cascade", "mgy_theme"].contains($0.name.lowercased()) }
+                        if let mgyCascade {
+                            items.append(URLQueryItem(name: "mgy_cascade", value: mgyCascade))
+                        }
+                        items.append(URLQueryItem(name: "mgy_theme", value: mgyTheme))
+                        if let ticket, !ticket.isEmpty {
+                            items.append(URLQueryItem(name: "ticket", value: ticket))
+                        }
                         comps.queryItems = items
-                        if let authedURL = comps.url {
-                            finalTarget = authedURL
+                        if let resolvedURL = comps.url {
+                            finalTarget = resolvedURL
                         }
                     }
                     viewModel.openInAppBrowser(url: finalTarget)
@@ -550,95 +675,30 @@ extension ChatView {
             return .handled
         }
 
-        let uriParam = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "uri" })?.value
-        let decodedFileName: String = {
-            if let param = uriParam, !param.isEmpty {
-                let fn = (param as NSString).lastPathComponent.removingPercentEncoding ?? (param as NSString).lastPathComponent
-                if !fn.isEmpty && fn != "raw" { return fn }
-            }
-            if let last = url.lastPathComponent.removingPercentEncoding, !last.isEmpty, last != "raw" {
-                return last
-            }
-            let fn = (unescaped as NSString).lastPathComponent
-            return fn.isEmpty ? String(localized: "文档详情") : fn
-        }()
-        
-        let uriLower = (uriParam ?? "").lowercased()
-        let uriPathLower = uriLower.split(separator: "#", maxSplits: 1).first
-            .flatMap { $0.split(separator: "?", maxSplits: 1).first }
-            .map(String.init) ?? uriLower
-        let isZipFile = lower.hasSuffix(".zip") || pathLower.hasSuffix(".zip") || uriLower.hasSuffix(".zip") ||
-            lower.contains(".zip?") || lower.contains(".zip#")
-        if isZipFile {
+        // 1. Local file:// and gateway raw/artifact links (configs, documents, media, markdown, and safe fallback download)
+        switch LocalFileLinkRouter.route(url: url, defaultTitle: String(localized: "文档详情")) {
+        case .weChatArchive(let targetURI, let fileName):
             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-            if FileIconResolver.isWeChatChatArchive(decodedFileName) || FileIconResolver.isWeChatChatArchive(fileTargetURI) {
-                viewModel.openWeChatArchive(uri: fileTargetURI, fileName: decodedFileName)
-            } else {
-                viewModel.downloadAndPreviewDocument(uri: fileTargetURI, fileName: decodedFileName, isHTML: false)
-            }
+            viewModel.openWeChatArchive(uri: targetURI, fileName: fileName)
             return .handled
-        }
-
-        // 1. Images, Presentations, Videos, Audio & Office documents (PNG, JPG, MP4, MOV, M4A, MP3, PPTX, PPT, KEY, DOCX, XLSX, PDF, HTML, etc.)
-        let isHTML = lower.hasSuffix(".html") || lower.hasSuffix(".htm") ||
-            pathLower.hasSuffix(".html") || pathLower.hasSuffix(".htm") ||
-            uriLower.hasSuffix(".html") || uriLower.hasSuffix(".htm") ||
-            uriPathLower.hasSuffix(".html") || uriPathLower.hasSuffix(".htm") ||
-            lower.contains(".html?") || lower.contains(".htm?") ||
-            lower.contains(".html#") || lower.contains(".htm#")
-        let documentExtensions = [".pptx", ".ppt", ".key", ".pdf", ".docx", ".doc", ".xlsx", ".xls", ".numbers", ".pages", ".ipynb", ".html", ".htm", ".txt", ".csv", ".json", ".log", ".r"]
-        let imageExtensions = [".png", ".jpg", ".jpeg", ".webp", ".gif", ".heic", ".heif", ".bmp", ".svg", ".ico", ".tiff", ".tif"]
-        let videoExtensions = [".mp4", ".mov", ".m4v", ".webm", ".avi", ".mkv", ".3gp", ".ts", ".flv"]
-        let audioExtensions = [".m4a", ".mp3", ".wav", ".aac", ".caf", ".flac", ".ogg", ".oga", ".opus", ".amr", ".wma"]
-        let allPreviewExtensions = documentExtensions + imageExtensions + videoExtensions + audioExtensions
-        
-        let isPreviewableFile = allPreviewExtensions.contains { ext in
-            lower.hasSuffix(ext) || pathLower.hasSuffix(ext) || uriPathLower.hasSuffix(ext) || lower.contains(ext + "?") || lower.contains(ext + "#")
-        }
-        
-        if isPreviewableFile {
+        case .downloadAndPreview(let targetURI, let fileName, let isHTML):
             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-            viewModel.downloadAndPreviewDocument(uri: fileTargetURI, fileName: decodedFileName, isHTML: isHTML)
+            viewModel.downloadAndPreviewDocument(uri: targetURI, fileName: fileName, isHTML: isHTML)
             return .handled
-        }
-        
-        // 2. Markdown, LaTeX & Plan Artifacts
-        let markdownExtensions = [".md", ".markdown", ".rmd", ".rmarkdown", ".tex", ".latex"]
-        let isMarkdownArtifact = markdownExtensions.contains { ext in
-            lower.hasSuffix(ext) || pathLower.hasSuffix(ext) || uriPathLower.hasSuffix(ext) ||
-            lower.contains(ext + "#") || lower.contains(ext + "?")
-        } || lower.contains("implementation_plan") || lower.contains("walkthrough") ||
-            lower.contains("/brain/") || lower.contains("/static/artifacts/")
-        if isMarkdownArtifact {
+        case .markdownViewer(let targetURI, let title, let isWalkthrough, let isImplementationPlan):
             let docTitle: String = {
-                if lower.contains("walkthrough") {
+                if isWalkthrough {
                     return String(localized: "演练总结")
-                } else if lower.contains("implementation_plan") {
+                } else if isImplementationPlan {
                     return String(localized: "实施方案")
                 }
-                return decodedFileName
+                return title
             }()
-            viewModel.openMarkdownViewer(uri: fileTargetURI, title: docTitle)
+            viewModel.openMarkdownViewer(uri: targetURI, title: docTitle)
+            return .handled
+        case .blockedOrIgnored:
             return .handled
         }
-        
-        // 3. GitHub Pull Request links (live status + details before opening Safari)
-        if let scheme = url.scheme?.lowercased(), (scheme == "http" || scheme == "https"),
-           GitHubPRLinkExtractor.parse(url: url) != nil {
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            selectedGitHubPRItem = IdentifiableURL(url: MarkdownContentView.canonicalWebURL(url))
-            return .handled
-        }
-
-        // 4. External Web links (Open in immersive in-app Safari)
-        if let scheme = url.scheme?.lowercased(), (scheme == "http" || scheme == "https") {
-            let webURL = MarkdownContentView.canonicalWebURL(url)
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            viewModel.openInAppBrowser(url: webURL)
-            return .handled
-        }
-        
-        return .handled
     }
     
     @ViewBuilder

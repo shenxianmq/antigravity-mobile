@@ -46,7 +46,7 @@ object FileIconResolver {
             trimmed
         }
 
-        var path = effective.substringBefore('#').substringBefore('?')
+        var path = LocalFileLinkRouter.stripTrailingLocalLocationSuffix(effective)
         path = path.replace(lineSuffixRegex, "").trim().trimEnd('/')
         return path
     }
@@ -99,9 +99,24 @@ object FileIconResolver {
         "erl", "hrl", "zig", "nim", "sol", "proto", "sql", "gradle", "diff", "patch"
     )
 
+    private val blockedExecutableExtensions = setOf(
+        "csh", "tcsh", "ksh", "command", "psm1", "psd1",
+        "vbs", "vbe", "wsf", "wsh", "hta", "awk", "sed", "pl", "pm",
+        "scpt", "applescript",
+        "exe", "msi", "msp", "dll", "so", "dylib", "com", "scr", "pif", "lnk", "reg",
+        "app", "pkg", "dmg", "jar", "war", "apk"
+    )
+
     private val documentExtensions = listOf(
         ".pdf", ".pptx", ".ppt", ".key", ".docx", ".doc", ".xlsx", ".xls",
-        ".numbers", ".pages", ".html", ".htm", ".txt", ".csv", ".json", ".log", ".ipynb"
+        ".numbers", ".pages", ".html", ".htm", ".txt", ".csv", ".json", ".log", ".ipynb",
+        ".rtf", ".odt", ".ods", ".odp", ".epub", ".mrs", ".srs",
+        ".conf", ".cfg", ".ini", ".yaml", ".yml", ".toml", ".xml", ".ovpn",
+        ".properties", ".plist", ".pac", ".list", ".rules",
+        ".sgmodule", ".stoverride", ".snippet",
+        ".tsv", ".jsonl", ".ndjson", ".jsonc", ".json5",
+        ".srt", ".vtt", ".ass", ".sub",
+        ".ics", ".vcf", ".gpx", ".kml"
     )
 
     private val imageExtensions = listOf(
@@ -125,9 +140,7 @@ object FileIconResolver {
     fun isImage(pathOrName: String): Boolean {
         val trimmed = pathOrName.trim().trim('`', '\'', '"')
         if (trimmed.isEmpty()) return false
-        var str = trimmed
-        if (str.contains('#')) str = str.substringBefore('#')
-        if (str.contains('?')) str = str.substringBefore('?')
+        var str = LocalFileLinkRouter.stripTrailingLocalLocationSuffix(trimmed)
         str = str.replace(lineSuffixRegex, "").trim()
         val lower = str.lowercase()
         if (imageExtensions.any { ext -> lower.endsWith(ext) }) return true
@@ -138,11 +151,9 @@ object FileIconResolver {
                 .firstOrNull { it.startsWith("uri=") }
                 ?.substringAfter("uri=")
             if (!uriParam.isNullOrEmpty()) {
-                val decoded = try {
-                    java.net.URLDecoder.decode(uriParam, "UTF-8")
-                } catch (_: Exception) {
-                    uriParam
-                }.substringBefore('#').substringBefore('?').replace(lineSuffixRegex, "").trim().lowercase()
+                val decoded = LocalFileLinkRouter.stripTrailingLocalLocationSuffix(
+                    decodePercentPreservingPlus(uriParam)
+                ).replace(lineSuffixRegex, "").trim().lowercase()
                 return imageExtensions.any { ext -> decoded.endsWith(ext) }
             }
         }
@@ -155,8 +166,7 @@ object FileIconResolver {
     fun isAudio(pathOrName: String): Boolean {
         var str = pathOrName.trim().trim('`', '\'', '"')
         if (str.isEmpty()) return false
-        if (str.contains('#')) str = str.substringBefore('#')
-        if (str.contains('?')) str = str.substringBefore('?')
+        str = LocalFileLinkRouter.stripTrailingLocalLocationSuffix(str)
         str = str.replace(lineSuffixRegex, "").trim()
         val lower = str.lowercase()
         return audioExtensions.any { ext -> lower.endsWith(ext) }
@@ -171,7 +181,7 @@ object FileIconResolver {
         val str = pathOrName.trim().trim('`', '\'', '"')
         if (str.isEmpty()) return false
         val lower = str.lowercase()
-        val pathLower = lower.substringBefore('#').substringBefore('?').replace(lineSuffixRegex, "")
+        val pathLower = LocalFileLinkRouter.stripTrailingLocalLocationSuffix(lower).replace(lineSuffixRegex, "")
         if (allPreviewExtensions.any { ext ->
                 pathLower.endsWith(ext) || lower.endsWith(ext) || lower.contains("$ext?") || lower.contains("$ext#")
             }
@@ -218,8 +228,7 @@ object FileIconResolver {
         var str = pathOrName.trim().trim('`', '\'', '"')
         if (str.isEmpty()) return false
         if (str.startsWith("file://")) str = str.removePrefix("file://")
-        if (str.contains('#')) str = str.substringBefore('#')
-        if (str.contains('?')) str = str.substringBefore('?')
+        str = LocalFileLinkRouter.stripTrailingLocalLocationSuffix(str)
         val base = stripHexCollisionPrefix(str.substringAfterLast('/').substringAfterLast('\\'))
         val lower = base.lowercase()
         if (!lower.endsWith(".zip")) return false
@@ -274,15 +283,8 @@ object FileIconResolver {
             }
         }
 
-        // Strip URL fragments (#L173-L179, #anchor)
-        if (str.contains('#')) {
-            str = str.substringBefore('#')
-        }
-
-        // Strip URL query parameters (?foo=bar)
-        if (str.contains('?')) {
-            str = str.substringBefore('?')
-        }
+        // Strip genuine trailing location fragments (#L173-L179, #anchor) while preserving literal '#' in paths
+        str = LocalFileLinkRouter.stripTrailingLocalLocationSuffix(str)
 
         // Strip trailing line/column specifiers (e.g. :123, :123:45, :L123-L145)
         str = str.replace(lineSuffixRegex, "")
@@ -302,19 +304,37 @@ object FileIconResolver {
 
     /**
      * Checks whether a file path or URL represents a script/source code file.
-     * These files do not need to be accessible/previewed on mobile devices.
+     * Also unwraps gateway `/api/v1/files/raw?uri=...` URLs so wrapped scripts stay filtered.
      */
     fun isScriptFile(pathOrName: String): Boolean {
-        var str = pathOrName.trim().trim('`', '\'', '"')
-        if (str.isEmpty()) return false
-        if (str.startsWith("file://")) str = str.removePrefix("file://")
-        if (str.contains('#')) str = str.substringBefore('#')
-        if (str.contains('?')) str = str.substringBefore('?')
-        str = str.replace(lineSuffixRegex, "").trim()
+        return extractExtensionsForSafetyCheck(pathOrName).any { it in scriptExtensions }
+    }
 
-        val fileName = str.substringAfterLast('/').substringAfterLast('\\').lowercase()
-        val ext = if (fileName.contains('.')) fileName.substringAfterLast('.') else ""
-        return ext.isNotEmpty() && scriptExtensions.contains(ext)
+    /**
+     * Checks whether a file path or URL represents an OS executable, installer, or automation script
+     * that must never be downloaded or auto-executed from chat links.
+     */
+    fun isBlockedExecutableFile(pathOrName: String): Boolean {
+        return extractExtensionsForSafetyCheck(pathOrName).any {
+            it in scriptExtensions || it in blockedExecutableExtensions
+        }
+    }
+
+    private fun extractExtensionsForSafetyCheck(pathOrName: String): List<String> {
+        val clean = extractCleanFilePath(pathOrName)
+        var str = if (clean.isNotEmpty()) clean else pathOrName.trim().trim('`', '\'', '"')
+        if (str.isEmpty()) return emptyList()
+        if (str.startsWith("file://", ignoreCase = true)) str = str.substring(7)
+        val candidates = listOf(
+            LocalFileLinkRouter.stripTrailingLocalLocationSuffix(str),
+            str.substringBefore('#').substringBefore('?')
+        ).distinct()
+        return candidates.mapNotNull { cand ->
+            val stripped = cand.replace(lineSuffixRegex, "").trim()
+            val fileName = stripped.substringAfterLast('/').substringAfterLast('\\').lowercase()
+            val dotIdx = fileName.lastIndexOf('.')
+            if (dotIdx <= 0 || dotIdx >= fileName.lastIndex) null else fileName.substring(dotIdx + 1)
+        }.distinct()
     }
 
     private val markdownExtensions = listOf(".md", ".markdown", ".rmd", ".rmarkdown")
@@ -326,7 +346,7 @@ object FileIconResolver {
         val str = pathOrName.trim().trim('`', '\'', '"')
         if (str.isEmpty()) return false
         val lower = str.lowercase()
-        val pathLower = lower.substringBefore('#').substringBefore('?').replace(lineSuffixRegex, "")
+        val pathLower = LocalFileLinkRouter.stripTrailingLocalLocationSuffix(lower).replace(lineSuffixRegex, "")
         val cleanPathLower = extractCleanFilePath(str).lowercase()
         return markdownExtensions.any { ext ->
             pathLower.endsWith(ext) || cleanPathLower.endsWith(ext)
@@ -815,7 +835,7 @@ object FileIconResolver {
         "flex" to FileTypeInfo("Flex", Color(0xFF5C6BC0)),
         "lex" to FileTypeInfo("Lex", Color(0xFF5C6BC0)),
 
-        // Documents
+        // Documents & CAD Drawings
         "pdf" to FileTypeInfo("PDF", Color(0xFFF40F02)),
         "docx" to FileTypeInfo("Word", Color(0xFF185ABD)),
         "doc" to FileTypeInfo("Word", Color(0xFF185ABD)),
@@ -823,7 +843,17 @@ object FileIconResolver {
         "xls" to FileTypeInfo("Excel", Color(0xFF1D6F42)),
         "pptx" to FileTypeInfo("PowerPoint", Color(0xFFD24726)),
         "ppt" to FileTypeInfo("PowerPoint", Color(0xFFD24726)),
-        "key" to FileTypeInfo("Keynote", Color(0xFF007AFF))
+        "key" to FileTypeInfo("Keynote", Color(0xFF007AFF)),
+        "dwg" to FileTypeInfo("AutoCAD DWG", Color(0xFF0284C7)),
+        "dxf" to FileTypeInfo("AutoCAD DXF", Color(0xFF0D9488)),
+        "zip" to FileTypeInfo("ZIP", Color(0xFFD97706)),
+        "rar" to FileTypeInfo("RAR", Color(0xFFD97706)),
+        "7z" to FileTypeInfo("7-Zip", Color(0xFFD97706)),
+        "tar" to FileTypeInfo("TAR", Color(0xFFD97706)),
+        "gz" to FileTypeInfo("GZIP", Color(0xFFD97706)),
+        "tgz" to FileTypeInfo("TAR.GZ", Color(0xFFD97706)),
+        "bz2" to FileTypeInfo("BZIP2", Color(0xFFD97706)),
+        "xz" to FileTypeInfo("XZ", Color(0xFFD97706))
     )
 
     private val fileNames: Map<String, String> = mapOf(
@@ -1556,6 +1586,8 @@ object FileIconResolver {
         "drawio" to "file_icon_drawio",
         "dtd" to "file_icon_xml",
         "dtx" to "file_icon_tex",
+        "dwg" to "file_icon_cad_dwg",
+        "dxf" to "file_icon_cad_dxf",
         "earthlyignore" to "file_icon_earthfile",
         "editorconfig" to "file_icon_editorconfig",
         "eex" to "file_icon_elixir",

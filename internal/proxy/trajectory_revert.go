@@ -78,7 +78,7 @@ func (p *Proxy) GetRevertPreviewContext(ctx context.Context, cascadeID string, m
 		targetIndex = *targetIndexOverride
 	}
 
-	apiURL := fmt.Sprintf("https://127.0.0.1:%d/exa.language_server_pb.LanguageServerService/GetRevertPreview", port)
+	apiURL := p.upstreamURL(port, "/exa.language_server_pb.LanguageServerService/GetRevertPreview")
 	reqPayload, _ := json.Marshal(map[string]interface{}{
 		"cascadeId": cascadeID,
 		"stepIndex": targetIndex,
@@ -250,7 +250,7 @@ func (p *Proxy) ExecuteRevertContext(ctx context.Context, cascadeID string, mess
 		return targetIndex, err
 	}
 
-	apiURL := fmt.Sprintf("https://127.0.0.1:%d/exa.language_server_pb.LanguageServerService/RevertToCascadeStep", port)
+	apiURL := p.upstreamURL(port, "/exa.language_server_pb.LanguageServerService/RevertToCascadeStep")
 
 	// Build overrideConfig to supply plannerConfig.planModel and plannerConfig.requestedModel
 	// which upstream RevertToCascadeStep strictly requires, without clobbering an existing model
@@ -264,20 +264,22 @@ func (p *Proxy) ExecuteRevertContext(ctx context.Context, cascadeID string, mess
 		_ = json.Unmarshal(configBytes, &cfgObj)
 	}
 	p.ensureLiveModels(ctx)
+	isCLI := p.IsCLIUpstream()
+	allowSynth := p.allowSyntheticOrchestrator()
 	if lastModel, _ := GetCascadeModel(cascadeID); lastModel != "" {
-		resolved := liveModels.resolveSendableModel(lastModel)
+		resolved := liveModels.resolveSendableModelForUpstream(lastModel, isCLI)
 		logModelDowngrade("RevertToCascadeStep", cascadeID, resolved)
 		if resolved.Enum != "" {
-			cfgObj = applyModelToCascadeConfig(cfgObj, resolved.Enum, resolved.CanonicalName)
+			cfgObj = applyModelToCascadeConfigForMode(cfgObj, resolved.Enum, resolved.CanonicalName, allowSynth)
 		}
 	} else if cfgObj != nil {
-		if patchedCfg, _, changed := sanitizeCascadeConfigModelForSend(cfgObj, cascadeID, "RevertToCascadeStep"); changed {
+		if patchedCfg, _, changed := sanitizeCascadeConfigModelForSendMode(cfgObj, cascadeID, "RevertToCascadeStep", isCLI); changed {
 			cfgObj = patchedCfg
 		}
 	}
 	if !hasValidPlanModel(cfgObj) {
 		defaultModel := liveModels.defaultSendableModelID("gemini-3.8-flash-high")
-		resolvedDef := liveModels.resolveSendableModel(defaultModel)
+		resolvedDef := liveModels.resolveSendableModelForUpstream(defaultModel, isCLI)
 		defaultEnum := resolvedDef.Enum
 		if defaultEnum == "" {
 			defaultEnum = "MODEL_PLACEHOLDER_M318"
@@ -286,7 +288,7 @@ func (p *Proxy) ExecuteRevertContext(ctx context.Context, cascadeID string, mess
 		if defaultName == "" {
 			defaultName = defaultModel
 		}
-		cfgObj = applyModelToCascadeConfig(cfgObj, defaultEnum, defaultName)
+		cfgObj = applyModelToCascadeConfigForMode(cfgObj, defaultEnum, defaultName, allowSynth)
 	} else {
 		cfgObj = ensureRequestedModelFromPlanModel(cfgObj)
 	}
@@ -359,7 +361,7 @@ func (p *Proxy) cancelBeforeRevert(parentCtx context.Context, client *http.Clien
 	ctx, cancel := context.WithTimeout(parentCtx, 2500*time.Millisecond)
 	defer cancel()
 
-	cancelURL := fmt.Sprintf("https://127.0.0.1:%d/exa.language_server_pb.LanguageServerService/CancelCascadeInvocation", port)
+	cancelURL := p.upstreamURL(port, "/exa.language_server_pb.LanguageServerService/CancelCascadeInvocation")
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, cancelURL, bytes.NewReader(cancelPayload))
 	if err != nil {
 		return

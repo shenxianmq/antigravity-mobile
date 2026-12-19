@@ -1,11 +1,11 @@
 {
   "dict": {
+    "1": "1",
+    "2": "2",
     "机器翻译": "Dịch máy",
     "免费免密钥": "Miễn phí, không cần khóa",
     "选填": "Tùy chọn",
     "Base URL 留空时，密钥以 :fx 结尾使用 Free，否则使用 Pro。": "Nếu để trống Base URL, khóa kết thúc bằng :fx dùng Free, các khóa khác dùng Pro.",
-    "1": "1",
-    "2": "2",
     "桌面端: --": "Desktop: --",
     "CLI 端: --": "CLI: --",
     "桌面端:": "Desktop:",
@@ -1317,7 +1317,7 @@
     "湛蓝": "Xanh dương",
     "演示模式": "Chế độ Demo",
     "演示模式暂不支持实时语音通话，请发送文字或体验离线演示对话": "Cuộc gọi thoại trực tiếp yêu cầu Gateway trên máy tính. Hãy thử gửi tin nhắn hoặc xem trước các quy trình trong Chế độ Demo.",
-    "灵动岛与实时活动": "Dynamic Island & Live Activities",
+    "灵动岛与实时活动": "Dynamic Island & Hoạt động trực tiếp",
     "点击任意步骤即可平滑瞬达对应提问与上下文": "Chạm vào bất kỳ bước nào để chuyển thẳng tới lượt hỏi và ngữ cảnh tương ứng",
     "点击加载": "Chạm để tải",
     "点击卡片编辑，按住 ≡ 可拖入上方快捷菜单": "Chạm để sửa, giữ ≡ để kéo vào menu nhanh",
@@ -1775,7 +1775,7 @@
     "🎙️ 正在聆听实时听写（松开结束）…": "🎙️ Đang nghe nhập liệu giọng nói (thả ra để kết thúc)…",
     "🎬": "🎬",
     "📄": "📄",
-    "📎 附件（已上传到本机，可直接读取）：": "📎 Tệp đính kèm (đã tải lên máy tính, sẵn sàng đọc):",
+    "📎 附件（已上传到本机，可直接读取）：": "📎 Tệp đính kèm (đã tải lên máy cục bộ, sẵn sàng đọc):",
     "🔊 正在合成语音…": "🔊 Đang tổng hợp giọng nói…",
     "🔊 正在播报…": "🔊 Đang đọc…",
     "🔊 正在语音播报": "🔊 Đang đọc",
@@ -3232,7 +3232,74 @@
     "运行中发送消息": "Gửi tin khi đang chạy",
     "排队等待": "Xếp hàng đợi",
     "与桌面端同步：在当前工具调用结束后立即发送，不进入队列": "Đồng bộ với máy tính: Gửi ngay sau lệnh gọi công cụ hiện tại, không đưa vào hàng đợi",
-    "与桌面端同步：等当前回复全部完成后再发送": "Đồng bộ với máy tính: Xếp hàng đợi đến khi phản hồi hiện tại hoàn tất"
+    "与桌面端同步：等当前回复全部完成后再发送": "Đồng bộ với máy tính: Xếp hàng đợi đến khi phản hồi hiện tại hoàn tất",
+    "移除引用": "Xóa trích dẫn",
+    "引用局部片段提问": "Hỏi về đoạn trích dẫn",
+    "对选中内容补充问题（可选）...": "Thêm câu hỏi về đoạn trích dẫn (không bắt buộc)...",
+    "选中文本操作": "Thao tác với văn bản đã chọn",
+    "输入旁路问题（/btw）...": "Nhập câu hỏi nhánh (/btw)...",
+    "可按住 转文字": "Giữ để nhập giọng nói",
+    "正在转文字，松手完成 · 上滑取消": "Đang nhận giọng nói · Thả để xong · Vuốt lên để hủy",
+    "松手取消本次语音": "Thả tay để hủy nhập giọng nói",
+    "语音输入": "Nhập giọng nói",
+    "去授权登录": "Đăng nhập",
+    "已禁用": "Đã tắt",
+    "组织禁用": "Tổ chức đã chặn",
+    "插件已安装，需完成账号授权后方可使用。": "Plugin đã được cài đặt. Hãy đăng nhập để cấp quyền tài khoản trước khi dùng.",
+    "插件已安装并就绪。": "Plugin đã được cài đặt và sẵn sàng.",
+    "插件已安装但已禁用，请前往插件管理启用。": "Plugin đã cài nhưng đang tắt. Hãy bật trong Quản lý plugin.",
+    "未获取到授权链接，请前往插件管理或电脑端完成登录。": "Không lấy được liên kết ủy quyền. Vui lòng đăng nhập qua Quản lý plugin hoặc trên máy tính.",
+    "该插件已被组织策略禁用。": "Plugin này bị tắt theo chính sách của tổ chức bạn.",
+    "当前电脑网关版本较旧，不支持切换「运行中发送消息」，请先运行 mgy update 升级网关。": "Gateway trên máy tính đã cũ và chưa hỗ trợ chuyển chế độ này. Hãy chạy mgy update trên máy tính để cập nhật trước.",
+    "已引用到输入框": "Đã thêm vào cuộc trò chuyện",
+    "可用插件更新": "Bản cập nhật plugin có sẵn",
+    "更新": "Cập nhật",
+    "更新中...": "Đang cập nhật...",
+    "插件已更新": "Đã cập nhật plugin",
+    "更新失败": "Cập nhật thất bại",
+    "已忽略此更新": "Đã bỏ qua bản cập nhật",
+    "语音通话中": "Đang gọi thoại",
+    "语音通话": "Cuộc gọi thoại",
+    "通话摘要": "Tóm tắt cuộc gọi",
+    "正在生成通话摘要…": "Đang tạo tóm tắt cuộc gọi…",
+    "用户": "Người dùng",
+    "仓库名": "tên kho lưu trữ",
+    "断开 SSH 连接失败": "Ngắt kết nối SSH thất bại",
+    "跳过操作失败": "Bỏ qua thao tác thất bại",
+    "添加白名单失败": "Thêm vào danh sách cho phép thất bại",
+    "发送终端输入失败": "Gửi dữ liệu đầu vào terminal thất bại",
+    "单文件上传上限": "Giới hạn tải lên mỗi tệp",
+    "控制附件在线预览、下载与上传的体积上限，修改后实时同步至本机网关（中继硬上限 64 MB）。": "Kiểm soát giới hạn xem trước, tải xuống và tải lên tệp đính kèm; đồng bộ tức thì tới cổng kết nối cục bộ (giới hạn cứng Relay 64 MB).",
+    "查看工具参数": "Xem tham số công cụ",
+    "待审核": "Cần xem xét",
+    "定时自动化": "Tự động hóa theo lịch",
+    "查看详情": "Xem chi tiết",
+    "立即启用": "Bật ngay",
+    "启用中...": "Đang bật...",
+    "插件已暂停待审核，请在桌面端确认并启用。": "Plugin đang tạm dừng để xem xét. Hãy kiểm tra và bật trên máy tính.",
+    "定时自动化任务，点击查看详情或直接启用。": "Tác vụ tự động theo lịch. Chạm để xem chi tiết hoặc bật ngay.",
+    "语音识别": "Nhận dạng giọng nói",
+    "语音识别引擎": "Động cơ nhận dạng giọng nói",
+    "识别通道": "Kênh nhận dạng",
+    "当前生效通道": "Kênh đang hoạt động",
+    "Antigravity 原生": "Antigravity Gốc",
+    "Antigravity 原生（默认）": "Antigravity Gốc (Mặc định)",
+    "自定义 OpenAI 兼容 STT": "STT tương thích OpenAI tùy chỉnh",
+    "接口配置": "Cấu hình điểm cuối",
+    "模型 ID（可选）": "ID mô hình (Tùy chọn)",
+    "语言提示（可选）": "Gợi ý ngôn ngữ (Tùy chọn)",
+    "API Key（可选）": "API Key (Tùy chọn)",
+    "切换为 Antigravity 原生": "Dùng Antigravity Gốc",
+    "单模型服务可留空": "Có thể để trống với máy chủ đơn mô hình",
+    "留空自动检测，如 zh / en / ja": "Để trống để tự nhận diện, vd: zh / en / ja",
+    "保存并测试 STT": "Lưu & Kiểm tra STT",
+    "未配置 STT": "Chưa cấu hình STT",
+    "默认使用 Antigravity 原生语音听写；也可切换为本地 SenseVoice / Whisper 或任意 OpenAI 兼容 STT 接口。": "Mặc định dùng nhận dạng giọng nói gốc của Antigravity. Có thể chuyển sang SenseVoice / Whisper cục bộ hoặc STT tương thích OpenAI.",
+    "当前语音听写已切换为自定义 STT（%@），音频仅发往所配地址，失败时直接报错不回退 Google。": "Nhận dạng giọng nói đang dùng STT tùy chỉnh (%@). Âm thanh chỉ gửi tới địa chỉ đã cấu hình và báo lỗi trực tiếp, không quay về Google.",
+    "当前已选择自定义 STT，但尚未配置 Base URL；点进上方补全接口地址后生效。": "Đã chọn STT tùy chỉnh nhưng chưa đặt Base URL. Nhấn ở trên để nhập địa chỉ điểm cuối.",
+    "说明：Antigravity 原生语音听写通过本地上游语音通道实时转写，无需额外配置。若希望离线本地识别（如 SenseVoice / Whisper.cpp）或使用自有 STT 服务，可切换为自定义 OpenAI 兼容 STT。": "Lưu ý: Antigravity Gốc phiên âm trực tiếp không cần cấu hình thêm. Chuyển sang STT tương thích OpenAI tùy chỉnh để dùng SenseVoice / Whisper.cpp cục bộ hoặc dịch vụ STT riêng.",
+    "自定义 STT 音频将直接以 WAV 格式发送到上方 Base URL（/v1/audio/transcriptions），失败时直接报错而不会回退到 Google 原生通道；本机或局域网服务可留空 API Key。": "STT tùy chỉnh gửi trực tiếp âm thanh WAV tới Base URL ở trên (/v1/audio/transcriptions) và báo lỗi ngay khi thất bại, không quay về Google. Có thể để trống API Key cho máy chủ cục bộ / LAN.",
+    "请先填写自定义 STT 的 Base URL": "Vui lòng nhập Base URL cho STT tùy chỉnh trước"
   },
   "rules": [
     [
@@ -3624,8 +3691,8 @@
       "Mô hình hiện tại: $1 · Chạm để chuyển nhanh mục ưa thích · Nhấn giữ/nhấp chuột phải để chọn"
     ],
     [
-      "^「(.+)」超过中继\\s*(\\d+)\\s*MB\\s*上限（局域网直连最高支持\\s*200\\s*MB）$",
-      "\"$1\" vượt quá giới hạn $2 MB của Relay (tối đa 200 MB qua LAN nội bộ)"
+      "^「(.+)」超过中继\\s*(\\d+)\\s*MB\\s*上限（局域网直连最高支持\\s*(\\d+)\\s*MB）$",
+      "\"$1\" vượt quá giới hạn $2 MB của Relay (tối đa $3 MB qua LAN nội bộ)"
     ],
     [
       "^「(.+)」超过\\s*(\\d+)\\s*MB\\s*上传上限$",
@@ -4094,6 +4161,18 @@
     [
       "^为「(.+)」设置备注$",
       "Đặt bí danh cho \"$1\""
+    ],
+    [
+      "^(\\d+)分(\\d+)秒$",
+      "$1 phút $2 giây"
+    ],
+    [
+      "^(\\d+)秒$",
+      "$1 giây"
+    ],
+    [
+      "^(\\d+)小时(\\d+)分$",
+      "$1h $2m"
     ]
   ]
 }

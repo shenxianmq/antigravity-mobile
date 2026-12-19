@@ -218,13 +218,24 @@ func (s *SummaryEnrichmentStore) scheduleFlushLocked() {
 	if s.flushTimer != nil {
 		return
 	}
+	expectedPath := s.loadedPath
+	if expectedPath == "" {
+		expectedPath = s.resolvePathLocked()
+	}
 	s.flushTimer = time.AfterFunc(summaryEnrichmentFlushDelay, func() {
-		_ = s.Flush()
+		_ = s.flushIfPathMatches(expectedPath)
 	})
 }
 
 // Flush immediately persists pending summary enrichments atomically (0600) to disk.
 func (s *SummaryEnrichmentStore) Flush() error {
+	return s.flushIfPathMatches("")
+}
+
+func (s *SummaryEnrichmentStore) flushIfPathMatches(expectedPath string) error {
+	s.flushMu.Lock()
+	defer s.flushMu.Unlock()
+
 	s.mu.Lock()
 	if s.flushTimer != nil {
 		s.flushTimer.Stop()
@@ -234,7 +245,18 @@ func (s *SummaryEnrichmentStore) Flush() error {
 		s.mu.Unlock()
 		return nil
 	}
-	path := s.resolvePathLocked()
+	currentPath := s.resolvePathLocked()
+	if (expectedPath != "" && currentPath != expectedPath) || (s.loadedPath != "" && currentPath != s.loadedPath) {
+		// Active data dir changed before the flush ran (e.g. test cleanup switched HOME);
+		// drop stale dirty state without writing into the new directory or resurrecting the old one.
+		s.dirty = false
+		s.mu.Unlock()
+		return nil
+	}
+	path := s.loadedPath
+	if path == "" {
+		path = currentPath
+	}
 	ver := s.version
 	s.dirty = false
 	snap := summaryEnrichmentDiskSnapshot{
@@ -248,7 +270,9 @@ func (s *SummaryEnrichmentStore) Flush() error {
 
 	markDirty := func() {
 		s.mu.Lock()
-		s.scheduleFlushLocked()
+		if s.resolvePathLocked() == path && (s.loadedPath == "" || s.loadedPath == path) {
+			s.scheduleFlushLocked()
+		}
 		s.mu.Unlock()
 	}
 
@@ -258,16 +282,13 @@ func (s *SummaryEnrichmentStore) Flush() error {
 		return err
 	}
 
-	s.flushMu.Lock()
 	if ver > 0 && ver <= s.flushedVer {
-		s.flushMu.Unlock()
 		return nil
 	}
 	err = writeFileAtomic(path, raw, 0600)
 	if err == nil && ver > s.flushedVer {
 		s.flushedVer = ver
 	}
-	s.flushMu.Unlock()
 	if err != nil {
 		markDirty()
 		return err
@@ -278,8 +299,8 @@ func (s *SummaryEnrichmentStore) Flush() error {
 // ResetForTest clears in-memory entries and optionally redirects persistence to a temp file.
 func (s *SummaryEnrichmentStore) ResetForTest(customPath string) {
 	s.flushMu.Lock()
+	defer s.flushMu.Unlock()
 	s.flushedVer = 0
-	s.flushMu.Unlock()
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -305,6 +326,45 @@ func (s *SummaryEnrichmentStore) SetFetchedAtForTest(cid string, t time.Time) {
 		entry.UpdatedAtUnix = t.Unix()
 		s.entries[cid] = entry
 	}
+}
+
+// GetKnownStandaloneOrigin returns a copy of the cached BranchOrigin when this cascade was
+// previously parsed as a standalone (non-side-question) forked/promoted conversation.
+// Standalone promotion is monotonic: even if stepCount/modTime advances and GetFresh misses,
+// a standalone conversation must never regress into side-question classification or have its
+// title clobbered by a stale parent sideQuestionTitles entry.
+func (s *SummaryEnrichmentStore) GetKnownStandaloneOrigin(cid string) (*SideQuestionOrigin, bool) {
+	if cid == "" {
+		return nil, false
+	}
+	s.mu.RLock()
+	path := s.resolvePathLocked()
+	if s.loadedPath == path {
+		entry, ok := s.entries[cid]
+		s.mu.RUnlock()
+		if !ok || entry.BranchOrigin == nil || entry.BranchOrigin.IsSideQuestion {
+			return nil, false
+		}
+		cp := *entry.BranchOrigin
+		return &cp, true
+	}
+	s.mu.RUnlock()
+
+	s.ensureLoaded()
+	s.mu.RLock()
+	entry, ok := s.entries[cid]
+	s.mu.RUnlock()
+	if !ok || entry.BranchOrigin == nil || entry.BranchOrigin.IsSideQuestion {
+		return nil, false
+	}
+	cp := *entry.BranchOrigin
+	return &cp, true
+}
+
+// HasKnownStandaloneOrigin reports whether cid is persisted/cached with a non-side-question BranchOrigin.
+func (s *SummaryEnrichmentStore) HasKnownStandaloneOrigin(cid string) bool {
+	_, ok := s.GetKnownStandaloneOrigin(cid)
+	return ok
 }
 
 // GetFresh returns the cached enrichment if it still matches the live upstream summary's
@@ -451,7 +511,6 @@ func (s *SummaryEnrichmentStore) RecordFromDetails(
 
 	s.ensureLoaded()
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	s.ensureLoadedLocked()
 
 	prev, existed := s.entries[cid]
@@ -462,11 +521,17 @@ func (s *SummaryEnrichmentStore) RecordFromDetails(
 		next.RawStatus = prev.RawStatus
 	}
 
+	becameStandalone := next.BranchOrigin != nil && !next.BranchOrigin.IsSideQuestion &&
+		(!existed || prev.BranchOrigin == nil || prev.BranchOrigin.IsSideQuestion)
+
 	var listChanged bool
 	if existed {
 		listChanged = !prev.listSignalsEqual(next, wasUntitled)
 	} else {
 		listChanged = next.hasListVisibleSignal(wasUntitled)
+	}
+	if becameStandalone {
+		listChanged = true
 	}
 	// Cloud summaries omit stepCount from upstream JetboxSubscribeToSummaries; once we backfill
 	// a non-zero TotalSteps from GetConversationMetadata/GetCascadeTrajectorySteps, surface the change.
@@ -483,6 +548,10 @@ func (s *SummaryEnrichmentStore) RecordFromDetails(
 	if !existed || listChanged || prev.StepCount != next.StepCount || prev.LastModifiedTime != next.LastModifiedTime {
 		s.version++
 		s.scheduleFlushLocked()
+	}
+	s.mu.Unlock()
+	if becameStandalone {
+		invalidateRawSummaryParsedCache(cid)
 	}
 	return listChanged
 }
@@ -602,7 +671,11 @@ func ApplySummaryEnrichmentToMap(s map[string]interface{}, entry SummaryEnrichme
 		if entry.HasRunningTasks {
 			s["hasRunningTasks"] = true
 			s["status"] = "CASCADE_RUN_STATUS_RUNNING"
+		} else if entry.DerivedStatus != "CASCADE_RUN_STATUS_RUNNING" {
+			s["hasRunningTasks"] = false
 		}
+	} else if entry.DerivedStatus != "CASCADE_RUN_STATUS_RUNNING" {
+		s["hasRunningTasks"] = false
 	}
 	if entry.HasRunningSubagents {
 		s["hasRunningSubagents"] = true

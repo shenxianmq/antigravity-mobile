@@ -4,12 +4,6 @@
   <a href="README.md">简体中文</a> &nbsp;|&nbsp; <a href="README_ZH_HANT.md">繁體中文</a> &nbsp;|&nbsp; <a href="README_EN.md">English</a> &nbsp;|&nbsp; <a href="README_JA.md">日本語</a> &nbsp;|&nbsp; <a href="README_TR.md">Türkçe</a> &nbsp;|&nbsp; <a href="README_VI.md">Tiếng Việt</a> &nbsp;|&nbsp; <a href="README_KO.md">한국어</a> &nbsp;|&nbsp; <a href="README_PT_BR.md">Português (BR)</a> &nbsp;|&nbsp; <a href="README_RU.md">Русский</a> &nbsp;|&nbsp; <a href="README_ES.md">Español</a> &nbsp;|&nbsp; <a href="README_DE.md">Deutsch</a> &nbsp;|&nbsp; <a href="README_FR.md">Français</a> &nbsp;|&nbsp; <a href="README_ID.md">Bahasa Indonesia</a> &nbsp;|&nbsp; <a href="README_TH.md">ไทย</a> &nbsp;|&nbsp; <a href="README_IT.md">Italiano</a> &nbsp;|&nbsp; <a href="README_PL.md">Polski</a> &nbsp;|&nbsp; <a href="README_AR.md">العربية</a> &nbsp;|&nbsp; <b>Українська</b> &nbsp;|&nbsp; <a href="README_HE.md">עברית</a> &nbsp;|&nbsp; <a href="README_MS.md">Bahasa Melayu</a>
 </p>
 
-> [!WARNING]
-> ⚠️ **Попередження про сумісність з iOS 27.2.0 (стосується лише пристроїв з iOS 27.2.0 + застосунок `1.3.3` / `1.3.4`)**  
-> Якщо ваш iPhone працює саме на **iOS 27.2.0** (ще не оновлено до 27.2.1+) із версією з App Store `1.3.3` / `1.3.4 (Build 91)` або TestFlight `Build ≤ 90` і підключений до шлюзу `v1.3.3` / `v1.3.4`, відкриття списку чатів може спричиняти миттєве аварійне завершення через конфлікт символу `Date.>=` у Xcode 27.2 SDK (**iOS 27.1 і старіші версії, Android та Web жодним чином не зачеплені**).  
-> 👉 **Перевірене негайне рішення**: Виконайте `mgy update --beta` на комп'ютері, щоб оновити шлюз до **[`v1.3.5-beta.1`](https://github.com/GHSaiMo/antigravity-mobile/releases/tag/beta)** (вбудований щит сумісності одразу захищає реліз App Store `1.3.4` і водночас виправляє помилку HTTP 400 для вкладень `.xlsx`), або оновіть iOS до **27.2.1+**. Клієнтське виправлення **`1.3.5 (Build 92)`** уже передано на перевірку в TestFlight.
-
-<!-- -->
 
 > **Повноцінний мобільний та віддалений супутник для AI-агента Google Antigravity.**  
 > Чати в реальному часі, схвалення критичних рішень, багатоагентні робочі процеси, індикатори заповнення контексту та моніторинг квот на iPhone, iPhone Duo, iPad, Android або в мобільному браузері — будь-коли й будь-де.  
@@ -37,7 +31,7 @@
 </p>
 
 <p align="center">
-  🌐 <b>Офіційний сайт</b>: <a href="https://multigravity.app/uk.html">multigravity.app/uk.html</a> &nbsp;·&nbsp; 📱 <b>Мобільний посібник</b>: <a href="https://multigravity.app/uk-mobile-guide.html">uk-mobile-guide.html</a> &nbsp;·&nbsp; 🍎 <b>App Store</b>: <a href="https://apps.apple.com/app/id6835508934">Завантажити для iOS</a> &nbsp;·&nbsp; 🧪 <b>TestFlight</b>: <a href="https://testflight.apple.com/join/YM7f4aSK">Публічна бета</a> &nbsp;·&nbsp; 📦 <a href="https://github.com/GHSaiMo/antigravity-mobile/releases/latest">Останній реліз v1.3.4</a> &nbsp;·&nbsp; ⚡ <a href="https://github.com/GHSaiMo/antigravity-mobile/releases/tag/beta">Бета-канал</a> &nbsp;·&nbsp; 𝕏 <a href="https://x.com/MultigravityApp">@MultigravityApp</a> &nbsp;·&nbsp; ✈️ <a href="https://t.me/mgyapp">Telegram</a> &nbsp;·&nbsp; 💬 <a href="#wechat-group">Група WeChat</a> &nbsp;·&nbsp; ☕ <a href="#sponsor">Підтримати</a>
+  🌐 <b>Офіційний сайт</b>: <a href="https://multigravity.app/uk.html">multigravity.app/uk.html</a> &nbsp;·&nbsp; 📱 <b>Мобільний посібник</b>: <a href="https://multigravity.app/uk-mobile-guide.html">uk-mobile-guide.html</a> &nbsp;·&nbsp; 🍎 <b>App Store</b>: <a href="https://apps.apple.com/app/id6835508934">Завантажити для iOS</a> &nbsp;·&nbsp; 🧪 <b>TestFlight</b>: <a href="https://testflight.apple.com/join/YM7f4aSK">Публічна бета</a> &nbsp;·&nbsp; 📦 <a href="https://github.com/GHSaiMo/antigravity-mobile/releases/latest">Останній реліз v1.3.7</a> &nbsp;·&nbsp; ⚡ <a href="https://github.com/GHSaiMo/antigravity-mobile/releases/tag/beta">Бета-канал</a> &nbsp;·&nbsp; 𝕏 <a href="https://x.com/MultigravityApp">@MultigravityApp</a> &nbsp;·&nbsp; ✈️ <a href="https://t.me/mgyapp">Telegram</a> &nbsp;·&nbsp; 💬 <a href="#wechat-group">Група WeChat</a> &nbsp;·&nbsp; ☕ <a href="#sponsor">Підтримати</a>
 </p>
 
 > 🎉 **Multigravity для iOS офіційно доступний в Apple App Store!**  
@@ -70,7 +64,7 @@ irm https://raw.githubusercontent.com/GHSaiMo/antigravity-mobile/main/scripts/in
 
 **Дозвольте вашому AI-агенту встановити все автоматично (Antigravity / Claude Code / Cursor / Codex):**
 ```text
-Read https://multigravity.app/install.md, install Multigravity (mgy) as a background service on this machine, and show me the pairing QR code or link.
+Read https://multigravity.app/install.md and install Multigravity (mgy) as a background service on this machine, then show me the pairing QR code or link.
 ```
 <sub>Або завантажте вбудовану навичку агента напряму: [`skills/multigravity-setup/SKILL.md`](skills/multigravity-setup/SKILL.md)</sub>
 
@@ -88,9 +82,11 @@ irm https://ghfast.top/https://raw.githubusercontent.com/GHSaiMo/antigravity-mob
 ```
 </details>
 
+> 💡 **Надаєте перевагу графічному інтерфейсу й системному трею?** Спробуйте незалежний open-source десктоп-компаньйон від спільноти **[Multigravity Desktop](https://github.com/HelloWorldGitHub114/multigravity-desktop)** (Windows / macOS / Linux, інтерфейс і трей 20 мовами, керує офіційним `mgy` без вікна консолі — [докладніше](#community-ecosystem)).
+
 ### 2. Встановіть або відкрийте мобільний чи вебклієнт
 - **iOS**: 🎉 Офіційно в Apple App Store! Встановіть в один дотик з **[App Store](https://apps.apple.com/app/id6835508934)** (нативний інтерфейс **20 мовами: 简体中文 / 繁體中文 / English / 日本語 / Türkçe / Tiếng Việt / 한국어 / Português (BR) / Русский / Español / Deutsch / Français / Bahasa Indonesia / ไทย / Italiano / Polski / العربية / Українська / עברית / Bahasa Melayu**), приєднуйтеся до **[публічної бети TestFlight](https://testflight.apple.com/join/YM7f4aSK)** або встановіть через sideload найновіший `Multigravity-*-unsigned.ipa` із **[Бета-каналу](https://github.com/GHSaiMo/antigravity-mobile/releases/tag/beta)** (непідписаний IPA публікується лише в бета-каналі; стабільна версія iOS розповсюджується через App Store; інструкцію зі збирання з початкового коду див. у [Посібнику з локального збирання та налагодження iOS](docs/ios_build_guide_en.md)).
-- **Android**: Завантажте `Multigravity-v1.3.4.apk` напряму з [GitHub Releases](https://github.com/GHSaiMo/antigravity-mobile/releases/latest) (підписано нашим приватним ключем релізу з вбудованими оновленнями всередині застосунку з перевіркою SHA-256 у розділі **Налаштування → Про застосунок → Версія** та відстеженням через [Obtainium](https://github.com/ImranR98/Obtainium); користувачі `v1.2.7`–`v1.3.3` оновлюються поверх без видалення, тоді як користувачам `v1.2.6` і старіших версій потрібно одноразово видалити попередню версію перед встановленням).
+- **Android**: Завантажте `Multigravity-v1.3.7.apk` напряму з [GitHub Releases](https://github.com/GHSaiMo/antigravity-mobile/releases/latest) (підписано нашим приватним ключем релізу з вбудованими оновленнями всередині застосунку з перевіркою SHA-256 у розділі **Налаштування → Про застосунок → Версія** та відстеженням через [Obtainium](https://github.com/ImranR98/Obtainium); користувачі `v1.2.7`–`v1.3.6` оновлюються поверх без видалення, тоді як користувачам `v1.2.6` і старіших версій потрібно одноразово видалити попередню версію перед встановленням).
 - **Десктопна вебпанель на ПК / мобільна PWA**: Без встановлення застосунку. Відкрийте свій постійний виділений піддомен (`https://<8hex>.multigravity.app`), показаний у консолі `mgy`, щоб працювати в повноцінній **десктопній вебпанелі (не PWA)** на ПК або додати мобільну PWA (`/?view=pwa`) на початковий екран — із повним E2EE та автоматичним перемиканням вузлів без повторного сполучення.
 - **🧪 Постійний бета-канал (попередній перегляд / sideload)**: Відвідайте постійний **[GitHub Beta Channel](https://github.com/GHSaiMo/antigravity-mobile/releases/tag/beta)**, щоб отримати найновіші тестові бінарні файли шлюзу, Android Beta APK із тим самим ключем підпису та **непідписаний iOS IPA**. На комп'ютері виконайте `mgy update --beta` (або встановіть із `MGY_CHANNEL=beta`), щоб стежити за бета-збірками — стабільний канал не зачіпається, а команда `mgy update` у будь-який момент повертає на стабільну гілку.
 - **📖 Повний посібник українською**: Перегляньте [Посібник із використання Google Antigravity на смартфоні](https://multigravity.app/uk-mobile-guide.html), де докладно описано налаштування, сполучення та порівняння підходів.
@@ -206,7 +202,7 @@ Mobile Clients (iOS / Android / PWA) ──[LAN / Tailscale / Zero-Knowledge E2E
 mgy                  # Запустити шлюз на передньому плані й показати QR-код сполучення (українською: mgy --lang uk)
 mgy service install  # Зареєструвати нативну фонову службу автозапуску (Windows Task Scheduler / macOS launchd / Linux systemd)
 mgy service status   # Перевірити стан служби та логи (підтримує start / stop / restart / logs -f / uninstall)
-mgy update           # Перевірити й автоматично оновити шлюз mgy (підтримує конкретну версію, напр. mgy update v1.3.4)
+mgy update           # Перевірити й автоматично оновити шлюз mgy (підтримує конкретну версію, напр. mgy update v1.3.7)
 mgy pair             # Згенерувати новий QR-код сполучення (підтримує -copy / -uri / -hub для 6-значного коду Hub)
 mgy hub              # Запустити мультихостовий Hub (автоматично сканує хости mgy у LAN; підтримує -headless)
 mgy hub pair <name>  # Сполучити знайдений у LAN хост mgy за 6-значним кодом підтвердження
@@ -274,6 +270,18 @@ make test           # Запустити модульні та інтеграц�
 
 ---
 
+<a id="community-ecosystem"></a>
+## 🧩 Екосистема спільноти
+
+Окрім офіційного легкого CLI-шлюзу `mgy`, розробники спільноти створюють незалежні open-source інструменти на основі офіційного [контракту CLI v1 `--json`](docs/cli_json_contract.md):
+
+- **[Multigravity Desktop](https://github.com/HelloWorldGitHub114/multigravity-desktop)** (від [@HelloWorldGitHub114](https://github.com/HelloWorldGitHub114) · MIT · [English README](https://github.com/HelloWorldGitHub114/multigravity-desktop/blob/main/README_EN.md) · [Releases](https://github.com/HelloWorldGitHub114/multigravity-desktop/releases/latest) · [Огляд #176](https://github.com/GHSaiMo/antigravity-mobile/discussions/176))  
+  Легкий GUI-клієнт із системним треєм для офіційного шлюзу `mgy` (Tauri v2 + Rust + React). Повністю повторно використовує офіційний виконуваний файл `mgy` і каталог даних `~/.multigravity`, не змінюючи ядро шлюзу. Підтримує роботу в треї (з автоматичним вивільненням WebView після закриття вікна), запуск без вікна консолі із захистом від «осиротілих» процесів, перехоплення зовнішніх екземплярів і фонових служб в один клік, HD QR-підключення зі статусом наживо, відкликання онлайн/офлайн-пристроїв, живі логи з маскуванням чутливих даних, візуальне редагування дозволених ключів `.env`, завантаження офіційного `mgy` в один клік (із перевіркою SHA-256), прискорення через проксі/дзеркала та повну локалізацію інтерфейсу й трею **20 мовами** синхронно з `mgy` (включно з RTL для арабської та івриту). Доступні збірки для **Windows (x64)** (інсталятор і portable), **macOS (Apple Silicon)** (`.dmg`) та **Linux (x64)** (`.deb` і `.AppImage`).
+
+> ℹ️ Зазначені проєкти підтримуються учасниками спільноти незалежно та не є офіційними релізами цього репозиторію. З питаннями чи пропозиціями відкривайте Issue безпосередньо в репозиторії відповідного проєкту.
+
+---
+
 <a id="telegram-group"></a>
 ## 💬 Спільнота та зворотний зв'язок
 
@@ -284,10 +292,10 @@ make test           # Запустити модульні та інтеграц�
 <a id="wechat-group"></a>
 ### 💬 Група користувачів WeChat
 
-Відскануйте QR-код нижче, щоб приєднатися до **групи користувачів WeChat для mgy** (дійсний 7 днів; якщо термін дії минув, відкрийте [Issue](https://github.com/GHSaiMo/antigravity-mobile/issues), щоб отримати оновлений QR-код):
+Відскануйте QR-код нижче у WeChat, щоб додати контакт у друзі, і вкажіть **`mgy`** у примітці до запиту, щоб отримати запрошення до **групи користувачів WeChat для mgy**:
 
 <p align="center">
-  <img src="images/wechat_group.jpg" alt="QR-код групи користувачів WeChat для mgy" width="260" />
+  <img src="images/wechat_group.jpg" alt="QR-код контакту WeChat для mgy (вкажіть mgy для запрошення в групу)" width="260" />
 </p>
 
 ---

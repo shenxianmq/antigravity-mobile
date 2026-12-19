@@ -12,10 +12,14 @@ import android.graphics.Color as AndroidColor
 import android.os.Handler
 import android.os.Looper
 import android.util.LruCache
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.webkit.ConsoleMessage
 import android.webkit.JavascriptInterface
 import android.webkit.RenderProcessGoneDetail
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
@@ -33,6 +37,7 @@ import com.antigravity.mobile.ui.util.WebViewSafety
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -70,19 +75,24 @@ data class RenderedMathFormula(
 /**
  * Persistent L2 disk cache for rendered KaTeX formulas.
  * Stores a 24-byte little-endian metadata header followed by lossless PNG bytes under
- * `<cacheDir>/katex_formula_cache/v1/<sha256>.mgyk`, guarded by an in-memory filename set so
- * cache misses perform zero filesystem I/O while hits decode synchronously on Frame 0.
+ * `<cacheDir>/katex_formula_cache/v2/<sha256>.mgyk`, guarded by an in-memory filename set so
+ * cache misses perform zero filesystem I/O. All filesystem access is strictly off-main-thread
+ * (`Dispatchers.IO`) so Compose rendering never triggers StrictMode `DiskReadViolation`.
  */
 private object KaTeXDiskCache {
     private val MAGIC = byteArrayOf(0x4D, 0x47, 0x59, 0x4B) // "MGYK"
-    private const val FORMAT_VERSION: Byte = 1
+    private const val FORMAT_VERSION: Byte = 2
     private const val HEADER_SIZE = 24
     private const val MAX_DISK_BYTES = 32L * 1024L * 1024L // 32 MiB ceiling
     private const val MAX_DISK_FILES = 900
     private const val PRUNE_INTERVAL = 32
 
     @Volatile
+    private var appContextRef: Context? = null
+    @Volatile
     private var cacheDir: File? = null
+    @Volatile
+    private var legacyV1Dir: File? = null
     @Volatile
     private var indexLoaded = false
     private val indexLoadStarted = AtomicBoolean(false)
@@ -90,16 +100,40 @@ private object KaTeXDiskCache {
     private val writesSincePrune = AtomicInteger(0)
     private val pruneLock = Any()
 
+    private fun isMainThread(): Boolean = runCatching {
+        val looper = Looper.myLooper()
+        looper != null && looper == Looper.getMainLooper()
+    }.getOrDefault(false)
+
+    private fun ensureDirResolvedOnIo(ctx: Context?): File? {
+        cacheDir?.let { return it }
+        val appCtx = ctx ?: appContextRef ?: return null
+        val base = runCatching { appCtx.cacheDir }.getOrNull() ?: return null
+        val root = File(base, "katex_formula_cache")
+        val v2 = File(root, "v2")
+        legacyV1Dir = File(root, "v1")
+        cacheDir = v2
+        return v2
+    }
+
     fun init(appContext: Context) {
-        if (cacheDir == null) {
-            val base = runCatching { appContext.cacheDir }.getOrNull() ?: return
-            cacheDir = File(File(base, "katex_formula_cache"), "v1")
-        }
+        val ctx = appContext.applicationContext
+        appContextRef = ctx
         if (indexLoadStarted.compareAndSet(false, true)) {
             MultigravityApplication.appScope.launch(Dispatchers.IO) {
+                ensureDirResolvedOnIo(ctx)
+                runCatching {
+                    val oldDir = legacyV1Dir
+                    if (oldDir != null && oldDir.exists()) oldDir.deleteRecursively()
+                }
                 loadIndexAndPrune()
             }
         }
+    }
+
+    fun isDefinitelyMissing(cacheKey: String): Boolean {
+        if (!indexLoaded) return false
+        return !knownHashes.contains(hashKey(cacheKey))
     }
 
     private fun hashKey(cacheKey: String): String {
@@ -112,11 +146,6 @@ private object KaTeXDiskCache {
             out[i * 2 + 1] = hexChars[v and 0x0F]
         }
         return String(out)
-    }
-
-    private fun fileForHash(hash: String): File? {
-        val dir = cacheDir ?: return null
-        return File(dir, "$hash.mgyk")
     }
 
     private fun loadIndexAndPrune() {
@@ -142,12 +171,15 @@ private object KaTeXDiskCache {
     }
 
     fun read(cacheKey: String): RenderedMathFormula? {
-        if (cacheDir == null) return null
+        if (!KaTeXRenderEngine.shouldAllowDiskCacheRead(isMainThread = isMainThread())) {
+            return null
+        }
+        val dir = ensureDirResolvedOnIo(appContextRef) ?: return null
         val hash = hashKey(cacheKey)
         val present = knownHashes.contains(hash)
         if (indexLoaded && !present) return null
 
-        val file = fileForHash(hash) ?: return null
+        val file = File(dir, "$hash.mgyk")
         val bytes = try {
             if (!file.exists()) {
                 if (present) knownHashes.remove(hash)
@@ -170,11 +202,11 @@ private object KaTeXDiskCache {
     }
 
     fun writeAsync(formula: RenderedMathFormula, cacheKey: String, density: Float) {
-        if (cacheDir == null) return
+        if (cacheDir == null && appContextRef == null) return
         val hash = hashKey(cacheKey)
         MultigravityApplication.appScope.launch(Dispatchers.IO) {
             runCatching {
-                val dir = cacheDir ?: return@runCatching
+                val dir = ensureDirResolvedOnIo(appContextRef) ?: return@runCatching
                 if (!dir.exists()) dir.mkdirs()
                 val payload = encode(formula, density) ?: return@runCatching
                 val target = File(dir, "$hash.mgyk")
@@ -286,7 +318,8 @@ object KaTeXRenderEngine {
     private const val MAX_CACHE_BYTES = 36 * 1024 * 1024 // 36 MiB bitmap budget
     private const val MIN_ENTRY_BYTES = 1024
     private const val BATCH_COALESCE_MS = 6L
-    private const val MAX_BATCH_JOBS = 16
+    private const val MAX_BATCH_JOBS = 24
+    private const val WEBVIEW_IDLE_RELEASE_MS = 25_000L
 
     private data class CacheEntry(
         val formula: RenderedMathFormula?,
@@ -318,6 +351,7 @@ object KaTeXRenderEngine {
     fun prewarm(context: Context) {
         val appCtx = context.applicationContext
         KaTeXDiskCache.init(appCtx)
+        cancelIdleWebViewRelease()
         if (webView != null) return
         if (!prewarmInFlight.compareAndSet(false, true)) return
         val actRef = WeakReference(findActivity(context))
@@ -326,19 +360,28 @@ object KaTeXRenderEngine {
                 ensureWebViewReady(actRef.get() ?: appCtx)
             } finally {
                 prewarmInFlight.set(false)
+                scheduleIdleWebViewReleaseIfNeeded()
             }
         }
+    }
+
+    internal fun shouldAllowDiskCacheRead(isMainThread: Boolean): Boolean = !isMainThread
+
+    internal fun shouldReleaseWebViewOnTrim(level: Int): Boolean {
+        @Suppress("DEPRECATION")
+        return level >= ComponentCallbacks2.TRIM_MEMORY_COMPLETE ||
+            level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL
     }
 
     fun trimMemory(level: Int) {
         @Suppress("DEPRECATION")
         when {
-            // Only clear hot L1 bitmaps under critical/complete memory pressure.
-            // Switching apps (TRIM_MEMORY_UI_HIDDEN=20) or sitting in background (TRIM_MEMORY_BACKGROUND=40)
-            // must NOT wipe cached formulas and cause LaTeX re-renders every time the user returns.
-            level >= ComponentCallbacks2.TRIM_MEMORY_COMPLETE ||
-                level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL -> {
+            // Only clear hot L1 bitmaps and release the offscreen WebView under critical/complete
+            // memory pressure. Switching apps (TRIM_MEMORY_UI_HIDDEN=20) or sitting in background
+            // (TRIM_MEMORY_BACKGROUND=40) must NOT wipe cached formulas and cause LaTeX re-renders.
+            shouldReleaseWebViewOnTrim(level) -> {
                 cache.evictAll()
+                releaseIdleWebViewAsync()
             }
             level >= ComponentCallbacks2.TRIM_MEMORY_MODERATE ||
                 level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW -> {
@@ -347,11 +390,119 @@ object KaTeXRenderEngine {
         }
     }
 
+    private fun cancelIdleWebViewRelease() {
+        synchronized(idleReleaseLock) {
+            idleReleaseJob?.cancel()
+            idleReleaseJob = null
+        }
+    }
+
+    private fun scheduleIdleWebViewReleaseIfNeeded() {
+        if (webView == null) return
+        synchronized(idleReleaseLock) {
+            idleReleaseJob?.cancel()
+            idleReleaseJob = MultigravityApplication.appScope.launch(Dispatchers.Default) {
+                delay(WEBVIEW_IDLE_RELEASE_MS)
+                releaseIdleWebViewIfUnused()
+            }
+        }
+    }
+
+    private fun releaseIdleWebViewAsync() {
+        cancelIdleWebViewRelease()
+        if (webView == null) return
+        MultigravityApplication.appScope.launch(Dispatchers.Default) {
+            releaseIdleWebViewIfUnused()
+        }
+    }
+
+    private suspend fun releaseIdleWebViewIfUnused() {
+        renderMutex.withLock {
+            val busy = synchronized(queueLock) {
+                pendingQueue.isNotEmpty() || isDrainingQueue || inFlight.isNotEmpty() || prewarmInFlight.get()
+            }
+            if (busy || webView == null) return@withLock
+            withContext(Dispatchers.Main) {
+                val stillBusy = synchronized(queueLock) {
+                    pendingQueue.isNotEmpty() || isDrainingQueue || inFlight.isNotEmpty() || prewarmInFlight.get()
+                }
+                if (!stillBusy && webView != null) {
+                    releaseWebViewCleanlyOnMainLocked()
+                }
+            }
+        }
+    }
+
     private val inFlight = ConcurrentHashMap<String, CompletableDeferred<RenderedMathFormula?>>()
     private val renderMutex = Mutex()
+    private val idleReleaseLock = Any()
+    @Volatile
+    private var idleReleaseJob: Job? = null
     private val mainHandler = Handler(Looper.getMainLooper())
     private val requestSeq = AtomicLong(1L)
     private val prewarmInFlight = AtomicBoolean(false)
+    private val diagOkCount = AtomicInteger(0)
+    private val diagSyntaxErrCount = AtomicInteger(0)
+    private val diagTimeoutCount = AtomicInteger(0)
+    private val diagBlankCount = AtomicInteger(0)
+    private val diagBlankRetryOkCount = AtomicInteger(0)
+    private val diagWebViewErrCount = AtomicInteger(0)
+    private val diagLoggedFailures = AtomicInteger(0)
+    @Volatile
+    private var lastDiagError: String = ""
+    @Volatile
+    private var preferUnlayeredSoftwareDraw: Boolean = false
+
+    private const val MAX_DIAG_FAILURE_LOGS = 10
+    private const val VISUAL_STATE_FALLBACK_MS = 220L
+    private const val BLANK_RETRY_DELAY_MS = 64L
+
+    private class OffscreenMathHostLayout(context: Context) : FrameLayout(context) {
+        override fun onInterceptTouchEvent(ev: MotionEvent?): Boolean = false
+        override fun dispatchTouchEvent(ev: MotionEvent?): Boolean = false
+    }
+
+    private data class SingleRenderOutcome(
+        val formula: RenderedMathFormula?,
+        val isSyntaxError: Boolean = false
+    )
+
+    internal fun shouldCacheNegativeResult(
+        rendered: Boolean,
+        isSyntaxError: Boolean,
+        webViewAlive: Boolean,
+        crashGenUnchanged: Boolean
+    ): Boolean = !rendered && isSyntaxError && webViewAlive && crashGenUnchanged
+
+    internal fun shouldPassThroughMainFrameDataDocument(
+        scheme: String?,
+        isForMainFrame: Boolean
+    ): Boolean = isForMainFrame && scheme.equals("data", ignoreCase = true)
+
+    internal fun isValidReadyPageUrl(url: String?): Boolean {
+        val clean = url?.trim().orEmpty()
+        if (clean.isEmpty()) return false
+        if (clean.equals("about:blank", ignoreCase = true)) return false
+        if (clean.startsWith("chrome-error://", ignoreCase = true)) return false
+        return clean.startsWith(KATEX_BASE_URL, ignoreCase = true) ||
+            clean.startsWith("data:", ignoreCase = true)
+    }
+
+    private fun recordDiagnosticFailure(kind: String, detail: String, throwable: Throwable? = null) {
+        val summary = "$kind: ${detail.trim().take(180)}"
+        lastDiagError = summary
+        val count = diagLoggedFailures.incrementAndGet()
+        if (count <= MAX_DIAG_FAILURE_LOGS) {
+            DiagnosticLogStore.recordError("KaTeXRenderEngine", summary, throwable)
+        }
+    }
+
+    fun formatDiagnosticSummary(): String {
+        val wvReady = webView != null && pageReadyDeferred?.isCompleted == true
+        val mode = if (preferUnlayeredSoftwareDraw) "unlayered" else "software"
+        val errTail = if (lastDiagError.isBlank()) "" else " · lastErr=$lastDiagError"
+        return "ready=$wvReady · draw=$mode · ok=${diagOkCount.get()} · syntaxErr=${diagSyntaxErrCount.get()} · timeout=${diagTimeoutCount.get()} · blank=${diagBlankCount.get()}(retryOk=${diagBlankRetryOkCount.get()}) · wvErr=${diagWebViewErrCount.get()}$errTail"
+    }
 
     private data class RenderJob(
         val cacheKey: String,
@@ -384,7 +535,9 @@ object KaTeXRenderEngine {
         val ok: Boolean,
         val widthCss: Float,
         val heightCss: Float,
-        val baselineFromBottomCss: Float
+        val baselineFromBottomCss: Float,
+        val isSyntaxError: Boolean = false,
+        val error: String = ""
     )
 
     internal data class BatchRowMeasure(
@@ -402,7 +555,8 @@ object KaTeXRenderEngine {
         val ok: Boolean,
         val batchWidthCss: Float,
         val batchHeightCss: Float,
-        val rows: List<BatchRowMeasure>
+        val rows: List<BatchRowMeasure>,
+        val error: String = ""
     )
 
     internal data class BatchJsItem(
@@ -423,15 +577,63 @@ object KaTeXRenderEngine {
         return "$modeTag|$themeTag|$bucketFont|$normalized"
     }
 
+    /**
+     * Pure in-memory L1 cache lookup safe to call synchronously during Jetpack Compose composition.
+     * Never performs filesystem I/O (L2 disk cache hits are hydrated off-main-thread via
+     * [loadFromDiskCacheBatch] and [render]).
+     */
     fun cached(latex: String, displayMode: Boolean, fontSizeSp: Float, isDark: Boolean): RenderedMathFormula? {
         val key = cacheKey(latex, displayMode, fontSizeSp, isDark)
-        cache.get(key)?.let { return it.formula }
-        val diskHit = KaTeXDiskCache.read(key)
-        if (diskHit != null) {
-            cache.put(key, CacheEntry(diskHit))
-            return diskHit
+        return cache.get(key)?.formula
+    }
+
+    /**
+     * Hydrates a batch of formulas from the persistent L2 disk cache strictly on [Dispatchers.IO]
+     * and promotes hits into the L1 memory cache without instantiating the offscreen WebView.
+     */
+    suspend fun loadFromDiskCacheBatch(
+        context: Context,
+        items: List<Pair<String, Boolean>>,
+        fontSizeSp: Float,
+        isDark: Boolean
+    ): Map<String, RenderedMathFormula> {
+        if (items.isEmpty()) return emptyMap()
+        KaTeXDiskCache.init(context.applicationContext)
+
+        val hits = LinkedHashMap<String, RenderedMathFormula>()
+        val diskCandidates = ArrayList<String>()
+        val seenKeys = HashSet<String>(items.size)
+        for ((latex, displayMode) in items) {
+            val normalized = MathSymbolProcessor.sanitizeForKaTeX(latex)
+            if (normalized.isEmpty()) continue
+            val key = cacheKey(normalized, displayMode, fontSizeSp, isDark)
+            if (!seenKeys.add(key)) continue
+            val memEntry = cache.get(key)
+            if (memEntry != null) {
+                memEntry.formula?.let { hits[key] = it }
+                continue
+            }
+            if (!KaTeXDiskCache.isDefinitelyMissing(key)) {
+                diskCandidates.add(key)
+            }
         }
-        return null
+        if (diskCandidates.isEmpty()) return hits
+
+        val loadedFromDisk = withContext(Dispatchers.IO) {
+            val decoded = LinkedHashMap<String, RenderedMathFormula>()
+            for (key in diskCandidates) {
+                val formula = KaTeXDiskCache.read(key)
+                if (formula != null) {
+                    decoded[key] = formula
+                }
+            }
+            decoded
+        }
+        for ((key, formula) in loadedFromDisk) {
+            cache.put(key, CacheEntry(formula))
+            hits[key] = formula
+        }
+        return hits
     }
 
     suspend fun render(
@@ -450,10 +652,17 @@ object KaTeXRenderEngine {
 
         val key = cacheKey(normalized, displayMode, fontSizeSp, isDark)
         cache.get(key)?.let { return it.formula }
-        KaTeXDiskCache.read(key)?.let { hit ->
-            cache.put(key, CacheEntry(hit))
-            return hit
+        if (!KaTeXDiskCache.isDefinitelyMissing(key)) {
+            val diskHit = withContext(Dispatchers.IO) {
+                KaTeXDiskCache.read(key)
+            }
+            if (diskHit != null) {
+                cache.put(key, CacheEntry(diskHit))
+                return diskHit
+            }
         }
+
+        cancelIdleWebViewRelease()
 
         val newDeferred = CompletableDeferred<RenderedMathFormula?>()
         val existing = inFlight.putIfAbsent(key, newDeferred)
@@ -580,6 +789,8 @@ object KaTeXRenderEngine {
                 MultigravityApplication.appScope.launch(Dispatchers.Default) {
                     drainPendingQueue()
                 }
+            } else {
+                scheduleIdleWebViewReleaseIfNeeded()
             }
         }
     }
@@ -590,7 +801,7 @@ object KaTeXRenderEngine {
             return
         }
         val crashGenBefore = rendererCrashGen.get()
-        val rendered = try {
+        val outcome = try {
             renderSingleFormula(
                 context = job.activityRef.get() ?: job.appContext,
                 latex = job.latex,
@@ -600,11 +811,22 @@ object KaTeXRenderEngine {
                 isDark = job.isDark
             )
         } catch (t: Throwable) {
-            DiagnosticLogStore.recordError("KaTeXRenderEngine", "KaTeX render failed", t)
-            null
+            diagWebViewErrCount.incrementAndGet()
+            recordDiagnosticFailure("single_exception", "KaTeX render failed", t)
+            SingleRenderOutcome(null, isSyntaxError = false)
         }
-        val cacheNegative = (rendered == null && webView != null && rendererCrashGen.get() == crashGenBefore)
-        finishJob(job, rendered, cacheNegative = cacheNegative)
+        if (outcome.formula != null) {
+            diagOkCount.incrementAndGet()
+        } else if (outcome.isSyntaxError) {
+            diagSyntaxErrCount.incrementAndGet()
+        }
+        val cacheNegative = shouldCacheNegativeResult(
+            rendered = outcome.formula != null,
+            isSyntaxError = outcome.isSyntaxError,
+            webViewAlive = webView != null,
+            crashGenUnchanged = rendererCrashGen.get() == crashGenBefore
+        )
+        finishJob(job, outcome.formula, cacheNegative = cacheNegative)
     }
 
     private suspend fun executeMonochromeBatchLocked(batch: List<RenderJob>) {
@@ -648,8 +870,9 @@ object KaTeXRenderEngine {
                     )
                     wv.evaluateJavascript(script, null)
                 }.onFailure { t ->
-                    DiagnosticLogStore.recordError("KaTeXRenderEngine", "KaTeX batch evaluateJavascript failed", t)
-                    measureDeferred.complete(BatchMeasureResult(false, 0f, 0f, emptyList()))
+                    diagWebViewErrCount.incrementAndGet()
+                    recordDiagnosticFailure("batch_eval", "KaTeX batch evaluateJavascript failed", t)
+                    measureDeferred.complete(BatchMeasureResult(false, 0f, 0f, emptyList(), error = "eval_failed"))
                 }
             }
             withTimeoutOrNull(4500L) { measureDeferred.await() }
@@ -658,6 +881,16 @@ object KaTeXRenderEngine {
         }
 
         if (batchMeasure == null || !batchMeasure.ok || batchMeasure.rows.size != activeJobs.size) {
+            if (batchMeasure == null) {
+                diagTimeoutCount.incrementAndGet()
+                recordDiagnosticFailure("batch_measure_timeout", "batch measure timed out (count=${activeJobs.size})")
+            } else if (!batchMeasure.ok) {
+                diagWebViewErrCount.incrementAndGet()
+                recordDiagnosticFailure("batch_js_fail", batchMeasure.error.ifBlank { "batch ok=false" })
+                if (batchMeasure.error.contains("katex_undefined", ignoreCase = true)) {
+                    withContext(Dispatchers.Main) { handleRendererCrashLocked(wv) }
+                }
+            }
             for (job in activeJobs) executeSingleJobLocked(job)
             return
         }
@@ -673,7 +906,14 @@ object KaTeXRenderEngine {
                 row.deferred -> deferredJobs.add(activeJobs[i])
                 row.ok && row.widthCss > 1f && row.heightCss > 1f -> validIndices.add(i)
                 else -> {
-                    val cacheNeg = (webView != null && rendererCrashGen.get() == crashGenBefore)
+                    // Token "0" in batch payload comes strictly from per-item katex.render() parse failure.
+                    diagSyntaxErrCount.incrementAndGet()
+                    val cacheNeg = shouldCacheNegativeResult(
+                        rendered = false,
+                        isSyntaxError = true,
+                        webViewAlive = webView != null,
+                        crashGenUnchanged = rendererCrashGen.get() == crashGenBefore
+                    )
                     finishJob(activeJobs[i], null, cacheNegative = cacheNeg)
                 }
             }
@@ -702,45 +942,19 @@ object KaTeXRenderEngine {
             val snapDpH = min(ceil(maxBottomCss.toDouble()).toFloat(), 1200f)
             val pxW = max(2, min(ceil((snapDpW * density).toDouble()).toInt(), 3600))
             val pxH = max(2, min(ceil((snapDpH * density).toDouble()).toInt(), 3200))
+            val needW = max(pxW + 16, min((900 * density).toInt(), 3600))
+            val needH = max(pxH + 16, min((700 * density).toInt(), 3200))
 
-            val bitmapDeferred = CompletableDeferred<Bitmap?>()
-            withContext(Dispatchers.Main) {
-                val needW = max(pxW + 16, min((900 * density).toInt(), 3600))
-                val needH = max(pxH + 16, min((700 * density).toInt(), 3200))
-                if (wv.width < pxW || wv.height < pxH) {
-                    wv.layoutParams = FrameLayout.LayoutParams(needW, needH)
-                    wv.measure(
-                        View.MeasureSpec.makeMeasureSpec(needW, View.MeasureSpec.EXACTLY),
-                        View.MeasureSpec.makeMeasureSpec(needH, View.MeasureSpec.EXACTLY)
-                    )
-                    wv.layout(0, 0, needW, needH)
-                }
-                wv.invalidate()
-
-                val captureAction = Runnable {
-                    try {
-                        val bmp = Bitmap.createBitmap(pxW, pxH, Bitmap.Config.ARGB_8888)
-                        val canvas = Canvas(bmp)
-                        wv.scrollTo(0, 0)
-                        wv.draw(canvas)
-                        bitmapDeferred.complete(bmp)
-                    } catch (_: Throwable) {
-                        bitmapDeferred.complete(null)
-                    }
-                }
-
-                try {
-                    wv.postVisualStateCallback(reqId, object : WebView.VisualStateCallback() {
-                        override fun onComplete(requestId: Long) {
-                            mainHandler.postDelayed(captureAction, 16L)
-                        }
-                    })
-                } catch (_: Throwable) {
-                    mainHandler.postDelayed(captureAction, 32L)
-                }
-            }
-
-            val batchBitmap = withTimeoutOrNull(3000L) { bitmapDeferred.await() }
+            val batchBitmap = captureBitmapWithBlankRecovery(
+                wv = wv,
+                reqId = reqId,
+                needW = needW,
+                needH = needH,
+                pxW = pxW,
+                pxH = pxH,
+                isMonochrome = true,
+                timeoutMs = 3000L
+            )
             if (batchBitmap == null) {
                 for (idx in validIndices) fallbackSingleJobs.add(activeJobs[idx])
             } else {
@@ -779,6 +993,7 @@ object KaTeXRenderEngine {
                 }
                 for ((idx, formula) in sliced) {
                     if (formula != null) {
+                        diagOkCount.incrementAndGet()
                         finishJob(activeJobs[idx], formula, cacheNegative = false)
                     } else {
                         fallbackSingleJobs.add(activeJobs[idx])
@@ -827,12 +1042,27 @@ object KaTeXRenderEngine {
     }
 
     @SuppressLint("SetJavaScriptEnabled")
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     private suspend fun ensureWebViewReady(context: Context): WebView? {
         val ready = withContext(Dispatchers.Main) {
             val existing = webView
-            if (existing != null) {
-                attachToActivityDecorIfNeeded(context, existing)
-                return@withContext pageReadyDeferred
+            val existingReady = pageReadyDeferred
+            if (existing != null && existingReady != null) {
+                if (existingReady.isCompleted) {
+                    val wasOk = runCatching { existingReady.getCompleted() }.getOrDefault(false)
+                    if (wasOk) {
+                        attachToActivityDecorIfNeeded(context, existing)
+                        runCatching { existing.onResume() }
+                        return@withContext existingReady
+                    }
+                    // Previous WebView failed to become ready; tear down cleanly so we can recreate it.
+                    handleRendererCrashLocked(existing)
+                } else {
+                    attachToActivityDecorIfNeeded(context, existing)
+                    return@withContext existingReady
+                }
+            } else if (existing != null) {
+                handleRendererCrashLocked(existing)
             }
 
             val deferred = CompletableDeferred<Boolean>()
@@ -841,23 +1071,32 @@ object KaTeXRenderEngine {
             val appCtx = context.applicationContext
             val created = WebViewSafety.createSafeWebView(context, "KaTeXRenderEngine")
             if (created == null) {
+                diagWebViewErrCount.incrementAndGet()
+                recordDiagnosticFailure("webview_create_null", "WebViewSafety.createSafeWebView returned null")
                 pageReadyDeferred = null
                 deferred.complete(false)
                 return@withContext null
             }
+            val initPxW = 1200
+            val initPxH = 900
             val wv = try {
                 created.apply {
                     setBackgroundColor(AndroidColor.TRANSPARENT)
-                    // Software layer guarantees deterministic synchronous Canvas drawing even offscreen.
-                    // Keep WebView at alpha = 1.0f inside an offscreen 1x1 container so drawn pixels stay 100% opaque.
-                    setLayerType(View.LAYER_TYPE_SOFTWARE, null)
+                    // Prefer software layer for deterministic offscreen Canvas draws; auto-switches
+                    // to LAYER_TYPE_NONE if a device ROM (e.g. Android 16) outputs blank software frames.
+                    setLayerType(
+                        if (preferUnlayeredSoftwareDraw) View.LAYER_TYPE_NONE else View.LAYER_TYPE_SOFTWARE,
+                        null
+                    )
                     alpha = 1.0f
                     isClickable = false
                     isFocusable = false
+                    isFocusableInTouchMode = false
                     importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
                     settings.apply {
                         javaScriptEnabled = true
                         domStorageEnabled = false
+                        @Suppress("DEPRECATION")
                         databaseEnabled = false
                         allowFileAccess = false
                         allowContentAccess = false
@@ -874,6 +1113,18 @@ object KaTeXRenderEngine {
                         displayZoomControls = false
                     }
                     addJavascriptInterface(JsBridge(), "KaTeXBridge")
+                    webChromeClient = object : WebChromeClient() {
+                        override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
+                            if (consoleMessage != null && consoleMessage.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
+                                diagWebViewErrCount.incrementAndGet()
+                                recordDiagnosticFailure(
+                                    "js_console",
+                                    "${consoleMessage.message()} (${consoleMessage.sourceId()}:${consoleMessage.lineNumber()})"
+                                )
+                            }
+                            return super.onConsoleMessage(consoleMessage)
+                        }
+                    }
                     webViewClient = object : WebViewClient() {
                         override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                             // Block all external and script-initiated navigations inside the KaTeX renderer.
@@ -882,6 +1133,12 @@ object KaTeXRenderEngine {
 
                         override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
                             val reqUrl = request?.url
+                            // loadDataWithBaseURL() delivers the initial main-frame HTML as a data:
+                            // URL to shouldInterceptRequest; allow only that main-frame document while
+                            // strictly denying all data:/non-allowlisted subresources with 403.
+                            if (shouldPassThroughMainFrameDataDocument(reqUrl?.scheme, request?.isForMainFrame == true)) {
+                                return super.shouldInterceptRequest(view, request)
+                            }
                             val rawPath = reqUrl?.encodedPath ?: reqUrl?.path
                             val resolved = resolveKaTeXAsset(reqUrl?.scheme, reqUrl?.host, rawPath)
                                 ?: return WebResourceResponse(
@@ -892,13 +1149,17 @@ object KaTeXRenderEngine {
                                     emptyMap(),
                                     ByteArrayInputStream(ByteArray(0))
                                 )
+                            val responseHeaders = mapOf(
+                                "Cache-Control" to "no-store",
+                                "Access-Control-Allow-Origin" to "*"
+                            )
                             resolved.inlineBody?.let { body ->
                                 return WebResourceResponse(
                                     resolved.mimeType,
                                     resolved.encoding,
                                     200,
                                     "OK",
-                                    mapOf("Cache-Control" to "no-store"),
+                                    responseHeaders,
                                     ByteArrayInputStream(body.toByteArray(Charsets.UTF_8))
                                 )
                             }
@@ -917,11 +1178,12 @@ object KaTeXRenderEngine {
                                     resolved.encoding,
                                     200,
                                     "OK",
-                                    mapOf("Cache-Control" to "no-store"),
+                                    responseHeaders,
                                     stream
                                 )
                             } catch (t: Throwable) {
-                                DiagnosticLogStore.recordError("KaTeXRenderEngine", "Failed to load bundled KaTeX asset: $assetPath", t)
+                                diagWebViewErrCount.incrementAndGet()
+                                recordDiagnosticFailure("asset_open", "Failed to load bundled KaTeX asset: $assetPath", t)
                                 WebResourceResponse(
                                     "text/plain",
                                     "UTF-8",
@@ -933,19 +1195,50 @@ object KaTeXRenderEngine {
                             }
                         }
 
+                        override fun onReceivedError(
+                            view: WebView?,
+                            request: WebResourceRequest?,
+                            error: WebResourceError?
+                        ) {
+                            super.onReceivedError(view, request, error)
+                            diagWebViewErrCount.incrementAndGet()
+                            recordDiagnosticFailure(
+                                "res_error",
+                                "code=${error?.errorCode} desc=${error?.description} url=${request?.url}"
+                            )
+                        }
+
+                        override fun onReceivedHttpError(
+                            view: WebView?,
+                            request: WebResourceRequest?,
+                            errorResponse: WebResourceResponse?
+                        ) {
+                            super.onReceivedHttpError(view, request, errorResponse)
+                            val status = errorResponse?.statusCode ?: 0
+                            if (status >= 400) {
+                                diagWebViewErrCount.incrementAndGet()
+                                recordDiagnosticFailure("http_error", "status=$status url=${request?.url}")
+                            }
+                        }
+
                         override fun onPageFinished(view: WebView?, url: String?) {
                             super.onPageFinished(view, url)
+                            if (view !== webView) return
+                            if (!isValidReadyPageUrl(url)) return
                             deferred.complete(true)
                         }
 
                         override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
+                            diagWebViewErrCount.incrementAndGet()
+                            recordDiagnosticFailure(
+                                "render_process_gone",
+                                "didCrash=${detail?.didCrash()}"
+                            )
                             handleRendererCrashLocked(view)
                             deferred.complete(false)
                             return true
                         }
                     }
-                    val initPxW = 1200
-                    val initPxH = 900
                     layoutParams = FrameLayout.LayoutParams(initPxW, initPxH)
                     measure(
                         View.MeasureSpec.makeMeasureSpec(initPxW, View.MeasureSpec.EXACTLY),
@@ -954,7 +1247,8 @@ object KaTeXRenderEngine {
                     layout(0, 0, initPxW, initPxH)
                 }
             } catch (t: Throwable) {
-                DiagnosticLogStore.recordError("KaTeXRenderEngine", "KaTeX WebView setup failed", t)
+                diagWebViewErrCount.incrementAndGet()
+                recordDiagnosticFailure("webview_setup", "KaTeX WebView setup failed", t)
                 WebViewSafety.releaseSafeWebView(created, listOf("KaTeXBridge"), clearTouchListener = false)
                 pageReadyDeferred = null
                 deferred.complete(false)
@@ -962,13 +1256,19 @@ object KaTeXRenderEngine {
             }
 
             try {
-                val container = FrameLayout(appCtx).apply {
-                    layoutParams = FrameLayout.LayoutParams(1, 1)
-                    translationX = -20000f
-                    clipChildren = true
-                    clipToPadding = true
+                // Keep the host full-sized and in-window at index 0 (behind the opaque Compose root)
+                // with sub-quantization alpha (0.001f -> 0/255 visually) and clipChildren=false.
+                // Using a 1x1 container translated to -20000px causes Android 16 / Chromium 130+
+                // WebView to see an empty globalVisibleRect, stall rAF/VisualStateCallback, and
+                // rasterize blank software tiles.
+                val container = OffscreenMathHostLayout(appCtx).apply {
+                    layoutParams = FrameLayout.LayoutParams(initPxW, initPxH)
+                    alpha = 0.001f
+                    clipChildren = false
+                    clipToPadding = false
                     isClickable = false
                     isFocusable = false
+                    isFocusableInTouchMode = false
                     importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
                     addView(wv)
                 }
@@ -976,6 +1276,7 @@ object KaTeXRenderEngine {
                 webView = wv
                 hostContainer = container
                 attachToActivityDecorIfNeeded(context, wv)
+                runCatching { wv.onResume() }
                 wv.loadDataWithBaseURL(
                     KATEX_BASE_URL,
                     RENDERER_HTML,
@@ -985,7 +1286,8 @@ object KaTeXRenderEngine {
                 )
                 deferred
             } catch (t: Throwable) {
-                DiagnosticLogStore.recordError("KaTeXRenderEngine", "KaTeX WebView attach/load failed", t)
+                diagWebViewErrCount.incrementAndGet()
+                recordDiagnosticFailure("webview_attach", "KaTeX WebView attach/load failed", t)
                 handleRendererCrashLocked(wv)
                 deferred.complete(false)
                 null
@@ -993,7 +1295,207 @@ object KaTeXRenderEngine {
         } ?: return null
 
         val ok = withTimeoutOrNull(6000L) { ready.await() } == true
-        return if (ok) webView else null
+        if (!ok) {
+            diagTimeoutCount.incrementAndGet()
+            recordDiagnosticFailure("page_ready_timeout", "KaTeX WebView did not reach ready state within 6s")
+            withContext(Dispatchers.Main) {
+                if (pageReadyDeferred === ready) {
+                    handleRendererCrashLocked(webView)
+                }
+            }
+            return null
+        }
+        return webView
+    }
+
+    private fun resizeOffscreenHostOnMain(wv: WebView, needW: Int, needH: Int) {
+        val container = hostContainer
+        if (container != null) {
+            val cLp = container.layoutParams
+            if (cLp == null || cLp.width < needW || cLp.height < needH) {
+                val targetW = max(cLp?.width ?: 0, needW)
+                val targetH = max(cLp?.height ?: 0, needH)
+                container.layoutParams = FrameLayout.LayoutParams(targetW, targetH)
+                container.measure(
+                    View.MeasureSpec.makeMeasureSpec(targetW, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(targetH, View.MeasureSpec.EXACTLY)
+                )
+                container.layout(0, 0, targetW, targetH)
+            }
+        }
+        val wvLp = wv.layoutParams
+        if (wvLp == null || wv.width < needW || wv.height < needH || wvLp.width < needW || wvLp.height < needH) {
+            val targetW = max(wv.width, needW)
+            val targetH = max(wv.height, needH)
+            wv.layoutParams = FrameLayout.LayoutParams(targetW, targetH)
+            wv.measure(
+                View.MeasureSpec.makeMeasureSpec(targetW, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(targetH, View.MeasureSpec.EXACTLY)
+            )
+            wv.layout(0, 0, targetW, targetH)
+        }
+    }
+
+    private fun hasVisiblePixels(bmp: Bitmap, isMonochrome: Boolean): Boolean {
+        val w = bmp.width
+        val h = bmp.height
+        if (w <= 0 || h <= 0) return false
+        val corners = intArrayOf(
+            bmp.getPixel(0, 0),
+            bmp.getPixel(w - 1, 0),
+            bmp.getPixel(0, h - 1),
+            bmp.getPixel(w - 1, h - 1)
+        )
+        val hasOpaqueWhiteBg = isMonochrome && corners.all { p ->
+            val a = (p ushr 24) and 0xFF
+            val r = (p ushr 16) and 0xFF
+            val g = (p ushr 8) and 0xFF
+            val b = p and 0xFF
+            a >= 250 && r >= 250 && g >= 250 && b >= 250
+        }
+        val row = IntArray(w)
+        for (y in 0 until h) {
+            bmp.getPixels(row, 0, w, 0, y, w, 1)
+            if (hasOpaqueWhiteBg) {
+                for (p in row) {
+                    val r = (p ushr 16) and 0xFF
+                    val g = (p ushr 8) and 0xFF
+                    val b = p and 0xFF
+                    val luma = (r * 77 + g * 150 + b * 29) shr 8
+                    if (255 - luma > 2) return true
+                }
+            } else {
+                for (p in row) {
+                    if (((p ushr 24) and 0xFF) > 8) return true
+                }
+            }
+        }
+        return false
+    }
+
+    private suspend fun captureRawWebViewBitmapOnce(
+        wv: WebView,
+        reqId: Long,
+        needW: Int,
+        needH: Int,
+        pxW: Int,
+        pxH: Int,
+        useUnlayeredDraw: Boolean,
+        timeoutMs: Long
+    ): Bitmap? {
+        val bitmapDeferred = CompletableDeferred<Bitmap?>()
+        withContext(Dispatchers.Main) {
+            if (wv !== webView) {
+                bitmapDeferred.complete(null)
+                return@withContext
+            }
+            val targetLayer = if (useUnlayeredDraw) View.LAYER_TYPE_NONE else View.LAYER_TYPE_SOFTWARE
+            if (wv.layerType != targetLayer) {
+                wv.setLayerType(targetLayer, null)
+            }
+            runCatching { wv.onResume() }
+            resizeOffscreenHostOnMain(wv, needW, needH)
+            wv.invalidate()
+
+            val captured = AtomicBoolean(false)
+            val captureOnce = Runnable {
+                if (!captured.compareAndSet(false, true)) return@Runnable
+                if (wv !== webView) {
+                    bitmapDeferred.complete(null)
+                    return@Runnable
+                }
+                try {
+                    val bmp = Bitmap.createBitmap(pxW, pxH, Bitmap.Config.ARGB_8888)
+                    val canvas = Canvas(bmp)
+                    wv.scrollTo(0, 0)
+                    wv.draw(canvas)
+                    bitmapDeferred.complete(bmp)
+                } catch (t: Throwable) {
+                    diagWebViewErrCount.incrementAndGet()
+                    recordDiagnosticFailure("draw_exception", "wv.draw failed", t)
+                    bitmapDeferred.complete(null)
+                }
+            }
+
+            // Guarantee capture still executes promptly even if Chromium throttles
+            // postVisualStateCallback on an occluded / offscreen WebView.
+            mainHandler.postDelayed(captureOnce, VISUAL_STATE_FALLBACK_MS)
+            try {
+                wv.postVisualStateCallback(reqId, object : WebView.VisualStateCallback() {
+                    override fun onComplete(requestId: Long) {
+                        mainHandler.postDelayed(captureOnce, 16L)
+                    }
+                })
+            } catch (_: Throwable) {
+                mainHandler.postDelayed(captureOnce, 32L)
+            }
+        }
+        val bmp = withTimeoutOrNull(timeoutMs) { bitmapDeferred.await() }
+        if (bmp == null) {
+            diagTimeoutCount.incrementAndGet()
+            recordDiagnosticFailure("capture_timeout", "bitmap capture timed out (${pxW}x${pxH})")
+        }
+        return bmp
+    }
+
+    private suspend fun captureBitmapWithBlankRecovery(
+        wv: WebView,
+        reqId: Long,
+        needW: Int,
+        needH: Int,
+        pxW: Int,
+        pxH: Int,
+        isMonochrome: Boolean,
+        timeoutMs: Long
+    ): Bitmap? {
+        val primaryUnlayered = preferUnlayeredSoftwareDraw
+        val first = captureRawWebViewBitmapOnce(
+            wv = wv,
+            reqId = reqId,
+            needW = needW,
+            needH = needH,
+            pxW = pxW,
+            pxH = pxH,
+            useUnlayeredDraw = primaryUnlayered,
+            timeoutMs = timeoutMs
+        ) ?: return null
+
+        val firstHasInk = withContext(Dispatchers.Default) { hasVisiblePixels(first, isMonochrome) }
+        if (firstHasInk) return first
+
+        runCatching { first.recycle() }
+        delay(BLANK_RETRY_DELAY_MS)
+        val altUnlayered = !primaryUnlayered
+        val second = captureRawWebViewBitmapOnce(
+            wv = wv,
+            reqId = requestSeq.getAndIncrement(),
+            needW = needW,
+            needH = needH,
+            pxW = pxW,
+            pxH = pxH,
+            useUnlayeredDraw = altUnlayered,
+            timeoutMs = timeoutMs
+        ) ?: return null
+
+        val secondHasInk = withContext(Dispatchers.Default) { hasVisiblePixels(second, isMonochrome) }
+        if (secondHasInk) {
+            preferUnlayeredSoftwareDraw = altUnlayered
+            if (diagBlankRetryOkCount.incrementAndGet() == 1) {
+                DiagnosticLogStore.record(
+                    "KaTeXRenderEngine",
+                    "Recovered from blank draw by switching layerType=${if (altUnlayered) "NONE" else "SOFTWARE"}"
+                )
+            }
+            return second
+        }
+
+        runCatching { second.recycle() }
+        diagBlankCount.incrementAndGet()
+        recordDiagnosticFailure(
+            "blank_bitmap",
+            "captured blank bitmap twice (${pxW}x${pxH}, primaryUnlayered=$primaryUnlayered)"
+        )
+        return null
     }
 
     private fun attachToActivityDecorIfNeeded(context: Context, wv: WebView) {
@@ -1008,6 +1510,21 @@ object KaTeXRenderEngine {
             decor.addView(container, 0)
             hostDecorRef = WeakReference(decor)
         }
+    }
+
+    /** Intentionally releases the idle offscreen WebView to reclaim Chromium memory without failing jobs. */
+    private fun releaseWebViewCleanlyOnMainLocked() {
+        val current = webView ?: return
+        webView = null
+        val container = hostContainer
+        hostContainer = null
+        hostDecorRef = null
+        pageReadyDeferred?.complete(false)
+        pageReadyDeferred = null
+        runCatching {
+            (container?.parent as? ViewGroup)?.removeView(container)
+        }
+        WebViewSafety.releaseSafeWebView(current, listOf("KaTeXBridge"), clearTouchListener = false)
     }
 
     /** Cleanly tears down a crashed offscreen WebView so the app process survives and next render recreates it. */
@@ -1059,8 +1576,8 @@ object KaTeXRenderEngine {
         fontSizeSp: Float,
         density: Float,
         isDark: Boolean
-    ): RenderedMathFormula? {
-        val wv = ensureWebViewReady(context) ?: return null
+    ): SingleRenderOutcome {
+        val wv = ensureWebViewReady(context) ?: return SingleRenderOutcome(null, isSyntaxError = false)
         val isMonochrome = !MathSymbolProcessor.hasExplicitColor(latex)
         val colorHex = if (isMonochrome) "#000000" else if (isDark) "#F2F2F7" else "#1C1C1E"
         val reqId = requestSeq.getAndIncrement()
@@ -1080,8 +1597,9 @@ object KaTeXRenderEngine {
                     )
                     wv.evaluateJavascript(script, null)
                 }.onFailure { t ->
-                    DiagnosticLogStore.recordError("KaTeXRenderEngine", "KaTeX evaluateJavascript failed", t)
-                    measureDeferred.complete(MeasureResult(false, 0f, 0f, 0f))
+                    diagWebViewErrCount.incrementAndGet()
+                    recordDiagnosticFailure("single_eval", "KaTeX evaluateJavascript failed", t)
+                    measureDeferred.complete(MeasureResult(false, 0f, 0f, 0f, isSyntaxError = false, error = "eval_failed"))
                 }
             }
 
@@ -1089,62 +1607,62 @@ object KaTeXRenderEngine {
         } finally {
             pendingMeasures.remove(reqId)
         }
-        if (measure == null || !measure.ok || measure.widthCss <= 1f || measure.heightCss <= 1f) {
-            return null
+        if (measure == null) {
+            diagTimeoutCount.incrementAndGet()
+            recordDiagnosticFailure("single_measure_timeout", "single measure timed out (display=$displayMode, len=${latex.length})")
+            return SingleRenderOutcome(null, isSyntaxError = false)
+        }
+        if (!measure.ok) {
+            if (!measure.isSyntaxError) {
+                diagWebViewErrCount.incrementAndGet()
+                recordDiagnosticFailure("single_js_fail", measure.error.ifBlank { "measure ok=false" })
+                if (measure.error.contains("katex_undefined", ignoreCase = true)) {
+                    withContext(Dispatchers.Main) { handleRendererCrashLocked(wv) }
+                }
+            }
+            return SingleRenderOutcome(null, isSyntaxError = measure.isSyntaxError)
+        }
+        if (measure.widthCss <= 1f || measure.heightCss <= 1f) {
+            recordDiagnosticFailure("single_empty_box", "box=${measure.widthCss}x${measure.heightCss}")
+            return SingleRenderOutcome(null, isSyntaxError = false)
         }
 
         val targetDpW = min(ceil(measure.widthCss.toDouble()).toFloat(), 2200f)
         val targetDpH = min(ceil(measure.heightCss.toDouble()).toFloat(), 1400f)
         val pxW = max(2, min(ceil((targetDpW * density).toDouble()).toInt(), 3600))
         val pxH = max(2, min(ceil((targetDpH * density).toDouble()).toInt(), 2400))
+        val needW = max(pxW + 16, min((1000 * density).toInt(), 3600))
+        val needH = max(pxH + 16, min((400 * density).toInt(), 2400))
 
-        val bitmapDeferred = CompletableDeferred<Bitmap?>()
-        withContext(Dispatchers.Main) {
-            val needW = max(pxW + 16, min((1000 * density).toInt(), 3600))
-            val needH = max(pxH + 16, min((400 * density).toInt(), 2400))
-            if (wv.width < pxW || wv.height < pxH) {
-                wv.layoutParams = FrameLayout.LayoutParams(needW, needH)
-                wv.measure(
-                    View.MeasureSpec.makeMeasureSpec(needW, View.MeasureSpec.EXACTLY),
-                    View.MeasureSpec.makeMeasureSpec(needH, View.MeasureSpec.EXACTLY)
-                )
-                wv.layout(0, 0, needW, needH)
-            }
-            wv.invalidate()
+        val rawBitmap = captureBitmapWithBlankRecovery(
+            wv = wv,
+            reqId = reqId,
+            needW = needW,
+            needH = needH,
+            pxW = pxW,
+            pxH = pxH,
+            isMonochrome = isMonochrome,
+            timeoutMs = 2500L
+        ) ?: return SingleRenderOutcome(null, isSyntaxError = false)
 
-            val captureAction = Runnable {
-                try {
-                    val bmp = Bitmap.createBitmap(pxW, pxH, Bitmap.Config.ARGB_8888)
-                    val canvas = Canvas(bmp)
-                    wv.scrollTo(0, 0)
-                    wv.draw(canvas)
-                    bitmapDeferred.complete(bmp)
-                } catch (_: Throwable) {
-                    bitmapDeferred.complete(null)
-                }
-            }
-
-            try {
-                wv.postVisualStateCallback(reqId, object : WebView.VisualStateCallback() {
-                    override fun onComplete(requestId: Long) {
-                        mainHandler.postDelayed(captureAction, 16L)
-                    }
-                })
-            } catch (_: Throwable) {
-                mainHandler.postDelayed(captureAction, 32L)
-            }
-        }
-
-        val rawBitmap = withTimeoutOrNull(2500L) { bitmapDeferred.await() } ?: return null
         val finalBitmap = withContext(Dispatchers.Default) {
             normalizeBitmapTransparency(rawBitmap, isMonochrome)
-        } ?: return null
-        return RenderedMathFormula(
-            imageBitmap = finalBitmap.asImageBitmap(),
-            widthDp = targetDpW,
-            heightDp = targetDpH,
-            baselineFromBottomDp = measure.baselineFromBottomCss.coerceIn(0f, targetDpH),
-            isMonochrome = isMonochrome
+        }
+        if (finalBitmap == null) {
+            runCatching { rawBitmap.recycle() }
+            diagBlankCount.incrementAndGet()
+            recordDiagnosticFailure("normalize_blank", "normalizeBitmapTransparency returned null (${pxW}x${pxH})")
+            return SingleRenderOutcome(null, isSyntaxError = false)
+        }
+        return SingleRenderOutcome(
+            formula = RenderedMathFormula(
+                imageBitmap = finalBitmap.asImageBitmap(),
+                widthDp = targetDpW,
+                heightDp = targetDpH,
+                baselineFromBottomDp = measure.baselineFromBottomCss.coerceIn(0f, targetDpH),
+                isMonochrome = isMonochrome
+            ),
+            isSyntaxError = false
         )
     }
 
@@ -1227,13 +1745,23 @@ object KaTeXRenderEngine {
 
     private class JsBridge {
         @JavascriptInterface
-        fun onRendered(reqId: Long, ok: Boolean, widthCss: Float, heightCss: Float, baselineFromBottomCss: Float) {
+        fun onRendered(
+            reqId: Long,
+            ok: Boolean,
+            widthCss: Float,
+            heightCss: Float,
+            baselineFromBottomCss: Float,
+            isSyntaxError: Boolean,
+            errorMsg: String?
+        ) {
             pendingMeasures[reqId]?.complete(
                 MeasureResult(
                     ok = ok,
                     widthCss = widthCss,
                     heightCss = heightCss,
-                    baselineFromBottomCss = baselineFromBottomCss
+                    baselineFromBottomCss = baselineFromBottomCss,
+                    isSyntaxError = isSyntaxError,
+                    error = errorMsg.orEmpty()
                 )
             )
         }
@@ -1252,7 +1780,8 @@ object KaTeXRenderEngine {
                     ok = ok,
                     batchWidthCss = batchWidthCss,
                     batchHeightCss = batchHeightCss,
-                    rows = rows
+                    rows = rows,
+                    error = if (ok) "" else rowsPayload
                 )
             )
         }
@@ -1386,33 +1915,53 @@ window.__fontsWarmed = false;
   }).catch(function() {});
 })();
 
+function __raceTimeout(promise, ms) {
+  return Promise.race([
+    promise,
+    new Promise(function(resolve) { setTimeout(resolve, ms); })
+  ]);
+}
+
+function __waitPaint(timeoutMs) {
+  return new Promise(function(resolve) {
+    var done = false;
+    var finish = function() {
+      if (done) return;
+      done = true;
+      resolve();
+    };
+    var timer = setTimeout(finish, timeoutMs);
+    if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(function() {
+        clearTimeout(timer);
+        finish();
+      });
+    }
+  });
+}
+
 async function __waitLayoutAndFonts(el) {
   void el.offsetWidth;
   var neededFontWait = false;
   if (document.fonts && document.fonts.status !== 'loaded') {
     neededFontWait = true;
-    try { await document.fonts.ready; } catch (_) {}
+    try { await __raceTimeout(document.fonts.ready, 350); } catch (_) {}
   }
   if (neededFontWait || !window.__fontsWarmed) {
-    await new Promise(function(resolve) {
-      requestAnimationFrame(function() {
-        requestAnimationFrame(resolve);
-      });
-    });
+    await __waitPaint(32);
+    await __waitPaint(32);
     if (document.fonts && document.fonts.status !== 'loaded') {
-      try { await document.fonts.ready; } catch (_) {}
+      try { await __raceTimeout(document.fonts.ready, 200); } catch (_) {}
     }
   } else {
-    await new Promise(function(resolve) {
-      requestAnimationFrame(resolve);
-    });
+    await __waitPaint(32);
   }
 }
 
 window.__renderFormula = async function(reqId, latex, displayMode, fontSizePx, textColorHex) {
   try {
     if (typeof katex === 'undefined') {
-      KaTeXBridge.onRendered(reqId, false, 0, 0, 0);
+      KaTeXBridge.onRendered(reqId, false, 0, 0, 0, false, 'katex_undefined');
       return;
     }
     const batchStage = document.getElementById('batch-stage');
@@ -1428,34 +1977,41 @@ window.__renderFormula = async function(reqId, latex, displayMode, fontSizePx, t
     stage.style.fontSize = fontSizePx + 'px';
     stage.style.color = textColorHex || '#000000';
     formulaEl.textContent = '';
-    katex.render(latex, formulaEl, {
-      displayMode: !!displayMode,
-      throwOnError: true,
-      strict: 'ignore',
-      trust: false,
-      output: 'html',
-      maxSize: 50,
-      maxExpand: 300
-    });
+    try {
+      katex.render(latex, formulaEl, {
+        displayMode: !!displayMode,
+        throwOnError: true,
+        strict: 'ignore',
+        trust: false,
+        output: 'html',
+        maxSize: 50,
+        maxExpand: 300
+      });
+    } catch (parseErr) {
+      var errText = String((parseErr && parseErr.message) || parseErr || 'parse_error');
+      var isSyntax = !!(parseErr && (parseErr.name === 'ParseError' || /KaTeX parse error/i.test(errText)));
+      KaTeXBridge.onRendered(reqId, false, 0, 0, 0, isSyntax, errText);
+      return;
+    }
     await __waitLayoutAndFonts(formulaEl);
     const stageRect = stage.getBoundingClientRect();
     const katexEl = formulaEl.querySelector('.katex-html') || formulaEl;
     const formulaRect = formulaEl.getBoundingClientRect();
     const katexRect = katexEl.getBoundingClientRect();
     const probeRect = probe.getBoundingClientRect();
-    const w = Math.ceil(Math.max(stageRect.width, formulaRect.right, katexRect.right) + 4);
+    const w = Math.ceil(Math.max(stageRect.width, formulaRect.right, katexRect.right) + 2);
     const h = Math.ceil(Math.max(stageRect.height, formulaRect.bottom, katexRect.bottom) + 2);
     const baselineFromBottom = Math.max(0, h - probeRect.bottom);
-    KaTeXBridge.onRendered(reqId, true, w, h, baselineFromBottom);
+    KaTeXBridge.onRendered(reqId, true, w, h, baselineFromBottom, false, '');
   } catch (e) {
-    KaTeXBridge.onRendered(reqId, false, 0, 0, 0);
+    KaTeXBridge.onRendered(reqId, false, 0, 0, 0, false, String((e && e.message) || e || 'render_exception'));
   }
 };
 
 window.__renderBatch = async function(reqId, items) {
   try {
     if (typeof katex === 'undefined' || !Array.isArray(items)) {
-      KaTeXBridge.onBatchRendered(reqId, false, 0, 0, '');
+      KaTeXBridge.onBatchRendered(reqId, false, 0, 0, 'err:katex_undefined');
       return;
     }
     const singleStage = document.getElementById('stage');
@@ -1523,7 +2079,7 @@ window.__renderBatch = async function(reqId, items) {
       var probeRect = n.probe.getBoundingClientRect();
       var left = Math.max(0, Math.floor(Math.min(rowRect.left, formulaRect.left, katexRect.left)));
       var top = Math.max(0, Math.floor(Math.min(rowRect.top, formulaRect.top, katexRect.top)));
-      var right = Math.ceil(Math.max(rowRect.right, formulaRect.right, katexRect.right) + 4);
+      var right = Math.ceil(Math.max(rowRect.right, formulaRect.right, katexRect.right) + 2);
       var bottom = Math.ceil(Math.max(rowRect.bottom, formulaRect.bottom, katexRect.bottom) + 2);
       var w = Math.max(1, right - left);
       var h = Math.max(1, bottom - top);
@@ -1550,7 +2106,7 @@ window.__renderBatch = async function(reqId, items) {
 
     KaTeXBridge.onBatchRendered(reqId, true, maxW, maxH, tokens.join(';'));
   } catch (e) {
-    KaTeXBridge.onBatchRendered(reqId, false, 0, 0, '');
+    KaTeXBridge.onBatchRendered(reqId, false, 0, 0, 'err:' + String((e && e.message) || e || 'batch_exception'));
   }
 };
 """
@@ -1583,8 +2139,13 @@ window.__renderBatch = async function(reqId, items) {
       color: #000000;
       white-space: nowrap;
     }
+    #stage .katex,
+    .batch-row .katex {
+      font-size: 1.04em !important;
+      line-height: 1.18 !important;
+    }
     #stage.display-mode {
-      padding: 3px 5px;
+      padding: 3px 4px;
     }
     #stage .katex-display,
     .batch-row .katex-display {
@@ -1625,7 +2186,7 @@ window.__renderBatch = async function(reqId, items) {
       white-space: nowrap;
     }
     .batch-row.display-mode {
-      padding: 3px 5px;
+      padding: 3px 4px;
     }
   </style>
   <script src="https://katex.local/katex.min.js"></script>

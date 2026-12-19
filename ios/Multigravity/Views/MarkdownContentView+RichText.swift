@@ -4,12 +4,14 @@ import UIKit
 
 /// Marks inline code runs inside SwiftUI `Text` so `InlineCodePillTextRenderer`
 /// can paint continuous rounded neutral capsules per line without breaking wrapping.
+@available(iOS 18.0, *)
 struct InlineCodePillAttribute: TextAttribute {
     let spanID: Int
 }
 
 /// Renders soft neutral rounded pills behind inline code spans on iOS 18+.
 /// Preserves native CoreText wrapping, multi-line continuation corners, and links.
+@available(iOS 18.0, *)
 struct InlineCodePillTextRenderer: TextRenderer {
     let isDark: Bool
 
@@ -380,8 +382,13 @@ extension MarkdownContentView {
 
             let spanID = nextSpanID
             nextSpanID += 1
-            let codeText = Text(AttributedString(fullAttr[run.range]))
-                .customAttribute(InlineCodePillAttribute(spanID: spanID))
+            let codeText: Text
+            if #available(iOS 18.0, *) {
+                codeText = Text(AttributedString(fullAttr[run.range]))
+                    .customAttribute(InlineCodePillAttribute(spanID: spanID))
+            } else {
+                codeText = Text(AttributedString(fullAttr[run.range]))
+            }
             combined = combined + codeText
 
             if let next = nextChar {
@@ -433,7 +440,8 @@ extension MarkdownContentView {
         colorScheme: ColorScheme? = nil,
         inlineMathImages: [String: RenderedMathFormula] = [:],
         isStreaming: Bool = false,
-        enableInlineCopyLinks: Bool = true
+        enableInlineCopyLinks: Bool = true,
+        maxInlineWidth: CGFloat? = nil
     ) -> Text {
         let hasInlineMathDelimiters = rawText.contains("$") || rawText.contains(#"\("#) || rawText.contains(#"\["#)
         let canUsePreparedCache = inlineMathImages.isEmpty && !hasInlineMathDelimiters
@@ -480,12 +488,22 @@ extension MarkdownContentView {
                         rebuilt.append(s)
                     }
                 case .math(let latex, let isDisplay):
-                    let trimmed = latex.trimmingCharacters(in: .whitespacesAndNewlines)
-                    let token = "\u{E020}M\(extractedMath.count)\u{E021}"
-                    let normalizedForFallback = isDisplay ? trimmed.replacingOccurrences(of: #"\\\\"#, with: "\n") : trimmed
-                    let fallback = MathSymbolProcessor.cleanMathExpression(normalizedForFallback)
-                    extractedMath.append(ExtractedInlineMath(token: token, latex: trimmed, isDisplay: isDisplay, fallback: fallback))
-                    rebuilt.append(token)
+                    let chunks = MathSymbolProcessor.inlineKaTeXChunks(latex, isDisplay: isDisplay)
+                    for (chunkIdx, chunk) in chunks.enumerated() {
+                        if chunkIdx > 0 {
+                            rebuilt.append("\u{200B}")
+                        }
+                        let token = "\u{E020}M\(extractedMath.count)\u{E021}"
+                        extractedMath.append(
+                            ExtractedInlineMath(
+                                token: token,
+                                latex: chunk.renderLatex,
+                                isDisplay: chunk.isDisplay,
+                                fallback: chunk.fallbackText
+                            )
+                        )
+                        rebuilt.append(token)
+                    }
                 }
             }
             text = rebuilt
@@ -592,10 +610,10 @@ extension MarkdownContentView {
         
         if !extractedMath.isEmpty {
             let isDark = (colorScheme == .dark)
-            let mathFontSize = size * 1.04
+            let mathFontSize = size
             for item in extractedMath {
                 guard let tokenRange = attr.range(of: item.token) else { continue }
-                let shouldUseRich = item.isDisplay || MathSymbolProcessor.needsRichMathRendering(item.latex)
+                let shouldUseRich = item.isDisplay || MathSymbolProcessor.shouldRenderInlineKaTeX(item.latex)
                 if shouldUseRich {
                     let key = KaTeXRenderEngine.cacheKey(
                         latex: item.latex,
@@ -610,7 +628,7 @@ extension MarkdownContentView {
                         isDark: isDark
                     )
                     if let formula {
-                        overlayOps.append(.mathImage(formula: formula, range: tokenRange))
+                        overlayOps.append(.mathImage(formula: formula.fitted(maxWidth: maxInlineWidth), range: tokenRange))
                         continue
                     }
                 }
@@ -625,7 +643,7 @@ extension MarkdownContentView {
         if !overlayOps.isEmpty {
             overlayOps.removeAll(keepingCapacity: true)
             let isDark = (colorScheme == .dark)
-            let mathFontSize = size * 1.04
+            let mathFontSize = size
             for item in extractedMath {
                 guard let tokenRange = attr.range(of: item.token) else { continue }
                 let key = KaTeXRenderEngine.cacheKey(
@@ -640,7 +658,7 @@ extension MarkdownContentView {
                     fontSize: mathFontSize,
                     isDark: isDark
                 ) {
-                    overlayOps.append(.mathImage(formula: formula, range: tokenRange))
+                    overlayOps.append(.mathImage(formula: formula.fitted(maxWidth: maxInlineWidth), range: tokenRange))
                 }
             }
         }
@@ -1283,16 +1301,20 @@ extension MarkdownContentView {
         "/Volumes/", "/opt/", "/mnt/", "/root/", "/vol1/", "~/"
     ]
 
-    private static let bareLocalPathSafeExtensions: Set<String> = [
-        "md", "markdown",
-        "pdf", "pptx", "ppt", "key", "docx", "doc", "xlsx", "xls",
-        "numbers", "pages", "ipynb", "html", "htm", "txt", "csv", "json", "log",
-        "rmd", "rmarkdown", "tex", "latex",
-        "png", "jpg", "jpeg", "webp", "gif", "heic", "heif", "bmp", "svg", "ico", "tiff", "tif",
-        "mp4", "mov", "m4v", "webm", "avi", "mkv", "3gp", "flv",
-        "m4a", "mp3", "wav", "aac", "caf", "flac", "ogg", "oga", "opus", "amr", "wma",
-        "zip"
-    ]
+    private static let bareLocalPathSafeExtensions: Set<String> = {
+        var set: Set<String> = [
+            "md", "markdown",
+            "pdf", "pptx", "ppt", "key", "docx", "doc", "xlsx", "xls",
+            "numbers", "pages", "ipynb", "html", "htm", "txt", "csv", "json", "log",
+            "rmd", "rmarkdown", "tex", "latex",
+            "png", "jpg", "jpeg", "webp", "gif", "heic", "heif", "bmp", "svg", "ico", "tiff", "tif",
+            "mp4", "mov", "m4v", "webm", "avi", "mkv", "3gp", "flv",
+            "m4a", "mp3", "wav", "aac", "caf", "flac", "ogg", "oga", "opus", "amr", "wma",
+            "zip"
+        ]
+        set.formUnion(LocalFileLinkRouter.bareLocalPathExtraExtensions)
+        return set
+    }()
 
     private static let bareLocalPathStopChars: Set<Character> = [
         "<", ">", "\"", "'", "`", "]", "}",
@@ -1464,6 +1486,7 @@ extension MarkdownContentView {
                             if let dotIdx = fileName.lastIndex(of: "."), dotIdx > fileName.startIndex {
                                 let ext = String(fileName[fileName.index(after: dotIdx)...]).lowercased()
                                 if bareLocalPathSafeExtensions.contains(ext),
+                                   !LocalFileLinkRouter.isSensitiveOrUnsafePath(rawURI: basePath, effectivePath: basePath, decodedFileName: fileName),
                                    let uri = buildFileURI(for: basePath) {
                                     out += "[\(escapeMarkdownLabel(candidate))](\(uri))"
                                     i = end
@@ -2378,6 +2401,19 @@ extension MarkdownContentView {
                 if run.link == nil, let intent = run.intent, intent.contains(.code) {
                     attr[run.range].foregroundColor = codeFgColor
                     attr[run.range].font = .system(size: size * 0.88, weight: runWeight, design: .monospaced)
+                    if #available(iOS 18.0, *) {
+                        // Rounded pills are rendered by InlineCodePillTextRenderer on iOS 18+.
+                    } else {
+                        let fallbackCodeBg: Color = {
+                            switch colorScheme {
+                            case .dark: return Color.white.opacity(0.11)
+                            case .light: return Color.primary.opacity(0.068)
+                            case nil: return Color.secondary.opacity(0.12)
+                            @unknown default: return Color.secondary.opacity(0.12)
+                            }
+                        }()
+                        attr[run.range].backgroundColor = fallbackCodeBg
+                    }
                     if enableInlineCopyLinks {
                         let rawCode = String(attr[run.range].characters)
                         if let copyURL = InlineCopyActionRegistry.shared.register(text: rawCode, kind: .code, isStreaming: isStreaming) {

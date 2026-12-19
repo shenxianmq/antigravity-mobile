@@ -7,11 +7,9 @@ internal enum class SettingsSubpage {
     MAIN,
     PAIRED_HOSTS,
     NETWORK_DIAGNOSTICS,
-    RELAY_NODES,
     HOME_LIST,
     CHAT_INTERFACE,
     INPUT_INTERACTION,
-    HIDDEN_WORKSPACES,
     FILES_AND_STORAGE,
     AGENT_PERMISSIONS,
     LIVE_ACTIVITIES,
@@ -22,9 +20,7 @@ internal enum class SettingsSubpage {
     NOTIFICATION_SOUNDS,
     AI_ASSIST,
     AI_ASSIST_ENGINE,
-    AI_ASSIST_NEXT_PROMPT_ENGINE,
-    AI_ASSIST_SMART_ROUTE,
-    AI_ASSIST_SMART_ROUTE_HISTORY,
+    AI_ASSIST_DICTATION,
     SMART_TRANSLATION,
     SMART_TRANSLATION_ENGINE,
     AI_ASSIST_LOGS,
@@ -36,11 +32,9 @@ internal enum class SettingsSubpage {
             MAIN -> "设置".loc
             PAIRED_HOSTS -> "已配对主机".loc
             NETWORK_DIAGNOSTICS -> "网络连接与诊断".loc
-            RELAY_NODES -> "中继节点管理".loc
             HOME_LIST -> "首页界面".loc
             CHAT_INTERFACE -> "对话界面".loc
             INPUT_INTERACTION -> "输入与交互".loc
-            HIDDEN_WORKSPACES -> "已隐藏工作区".loc
             FILES_AND_STORAGE -> "文件与存储".loc
             AGENT_PERMISSIONS -> "Agent 权限模式".loc
             LIVE_ACTIVITIES -> "实时活动".loc
@@ -114,6 +108,7 @@ internal enum class SettingsSubpage {
                 L10n.AppLang.ZH_HANT -> "推論引擎"
                 L10n.AppLang.ZH -> "推理引擎"
             }
+            AI_ASSIST_DICTATION -> "语音识别引擎".loc
             SMART_TRANSLATION -> when (L10n.currentLang) {
                 L10n.AppLang.EN -> "Smart Translation"
                 L10n.AppLang.JA -> "スマート翻訳"
@@ -158,24 +153,6 @@ internal enum class SettingsSubpage {
                 L10n.AppLang.ZH_HANT -> "翻譯推論通道"
                 L10n.AppLang.ZH -> "翻译推理通道"
             }
-            AI_ASSIST_NEXT_PROMPT_ENGINE -> when (L10n.currentLang) {
-                L10n.AppLang.EN -> "Next-Prompt Engine"
-                L10n.AppLang.JA -> "プロンプト提案チャネル"
-                L10n.AppLang.TR -> "İstem Öneri Motoru"
-                L10n.AppLang.VI -> "Công cụ gợi ý lệnh"
-                L10n.AppLang.KO -> "다음 프롬프트 엔진"
-                L10n.AppLang.PT_BR -> "Motor de Sugestões"
-                L10n.AppLang.RU -> "Движок подсказок"
-                L10n.AppLang.ES -> "Motor de sugerencias"
-                L10n.AppLang.DE -> "Prompt-Engine"
-                L10n.AppLang.FR -> "Moteur de suggestions"
-                L10n.AppLang.ID -> "Mesin Saran Prompt"
-                L10n.AppLang.TH -> "เอนจินแนะนำพรอมต์"
-                L10n.AppLang.ZH_HANT -> "提示詞建議通道"
-                L10n.AppLang.ZH -> "提示词建议通道"
-            }
-            AI_ASSIST_SMART_ROUTE -> "智能对话路由".loc
-            AI_ASSIST_SMART_ROUTE_HISTORY -> "路由历史与调试".loc
             AI_ASSIST_LOGS -> when (L10n.currentLang) {
                 L10n.AppLang.EN -> "Translation Logs"
                 L10n.AppLang.JA -> "翻訳ログ"

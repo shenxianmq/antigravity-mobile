@@ -115,6 +115,77 @@ extension ChatViewModel {
         return serverQueue.first(where: { $0.text.trimmingCharacters(in: .whitespacesAndNewlines) == trimmedText })
     }
 
+    public static func isServerQueueItemId(_ id: String?) -> Bool {
+        guard let clean = id?.trimmingCharacters(in: .whitespacesAndNewlines), !clean.isEmpty else { return false }
+        return !clean.hasPrefix("queue-")
+    }
+
+    static func isQueuedItemTombstoned(
+        id: String,
+        clientMessageId: String?,
+        text: String,
+        tombstones: [QueuedMessageTombstone]
+    ) -> Bool {
+        guard !tombstones.isEmpty else { return false }
+        let cleanId = id.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanCid = clientMessageId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let normItem = normalizeForComparison(text)
+        let itemHasServerId = isServerQueueItemId(cleanId)
+
+        for tb in tombstones {
+            let tbId = tb.id?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if !tbId.isEmpty && tbId == cleanId {
+                return true
+            }
+            let tbCid = tb.clientMessageId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if !tbCid.isEmpty && !cleanCid.isEmpty {
+                if tbCid == cleanCid {
+                    return true
+                }
+                // Provably distinct client submissions: never hide by text equality.
+                continue
+            }
+            if itemHasServerId && isServerQueueItemId(tbId) && tbId != cleanId {
+                // Provably distinct server queue entries: never hide by text equality.
+                continue
+            }
+            let normTb = normalizeForComparison(tb.text)
+            if !normItem.isEmpty && !normTb.isEmpty && normItem == normTb {
+                return true
+            }
+        }
+        return false
+    }
+
+    static func disarmMatchingTextTombstones(
+        _ tombstones: inout [QueuedMessageTombstone],
+        forText text: String
+    ) {
+        let norm = normalizeForComparison(text)
+        guard !norm.isEmpty else { return }
+        tombstones = tombstones.compactMap { tb in
+            guard normalizeForComparison(tb.text) == norm else { return tb }
+            let hasExactIdentity = isServerQueueItemId(tb.id)
+                || !(tb.clientMessageId?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+            guard hasExactIdentity else { return nil }
+            return QueuedMessageTombstone(
+                id: tb.id,
+                clientMessageId: tb.clientMessageId,
+                text: "",
+                deletedAt: tb.deletedAt
+            )
+        }
+    }
+
+    public static func mergeEditedQueuedText(existing: String, restored: String) -> String {
+        let existingTrimmed = existing.trimmingCharacters(in: .whitespacesAndNewlines)
+        let restoredTrimmed = restored.trimmingCharacters(in: .whitespacesAndNewlines)
+        if existingTrimmed.isEmpty { return restored }
+        if restoredTrimmed.isEmpty { return existing }
+        if existingTrimmed == restoredTrimmed { return existing }
+        return "\(existing)\n\(restored)"
+    }
+
     func syncQueuedMessages(serverQueue: [QueuedMessageItem]?) {
         let now = Date()
         // 1. Expire stale optimistic items older than 15 seconds
@@ -122,8 +193,7 @@ extension ChatViewModel {
         
         // 2. Expire stale tombstones older than 10 seconds
         deletedQueueItemTombstones.removeAll(where: { now.timeIntervalSince($0.deletedAt) > 10.0 })
-        let tombstoneIds = Set(deletedQueueItemTombstones.compactMap(\.id))
-        let tombstoneTexts = Set(deletedQueueItemTombstones.map { Self.normalizeForComparison($0.text) })
+        let activeTombstones = deletedQueueItemTombstones
         
         // 3. Identify user messages in the active conversation
         let userMessages = self.messages.filter { $0.isUser }
@@ -149,6 +219,10 @@ extension ChatViewModel {
             let inServer = serverQueue?.contains(where: {
                 // 网关把客户端 id 写进了消息 tags，服务端队列里能精确认出这一条
                 if let cid = opt.clientMessageId, !cid.isEmpty, $0.clientMessageId == cid { return true }
+                if let cid = opt.clientMessageId, !cid.isEmpty,
+                   let sCid = $0.clientMessageId, !sCid.isEmpty, cid != sCid {
+                    return false
+                }
                 if !normOpt.isEmpty {
                     return Self.normalizeForComparison($0.text) == normOpt
                 }
@@ -162,12 +236,24 @@ extension ChatViewModel {
                 clientMessageId: opt.clientMessageId,
                 userMessages: userMessages
             )
-            let isTombstoned = tombstoneIds.contains(opt.id) || (!normOpt.isEmpty && tombstoneTexts.contains(normOpt))
+            let isTombstoned = Self.isQueuedItemTombstoned(
+                id: opt.id,
+                clientMessageId: opt.clientMessageId,
+                text: opt.text,
+                tombstones: activeTombstones
+            )
             if inServer, let cid = opt.clientMessageId, !cid.isEmpty, self.confirmingQueueClientIds.contains(cid) {
                 self.markQueueItemDelivered(clientMessageId: cid)
             }
             if inChat {
-                self.deletedQueueItemTombstones.append(QueuedMessageTombstone(id: opt.id, text: trimmed, deletedAt: Date()))
+                self.deletedQueueItemTombstones.append(
+                    QueuedMessageTombstone(
+                        id: opt.id,
+                        clientMessageId: opt.clientMessageId,
+                        text: trimmed,
+                        deletedAt: Date()
+                    )
+                )
             }
             return inServer || inChat || isTombstoned
         }
@@ -205,7 +291,6 @@ extension ChatViewModel {
                     clientMessageId: rawItem.clientMessageId
                 )
                 let trimmed = sItem.text.trimmingCharacters(in: .whitespacesAndNewlines)
-                let normItem = Self.normalizeForComparison(sItem.text)
                 let inChat = Self.isQueuedItemInMessages(
                     text: sItem.text,
                     media: sItem.media,
@@ -214,16 +299,27 @@ extension ChatViewModel {
                     clientMessageId: sItem.clientMessageId,
                     userMessages: userMessages
                 )
-                let isTombstoned = tombstoneIds.contains(sItem.id) || (!normItem.isEmpty && tombstoneTexts.contains(normItem))
+                let isTombstoned = Self.isQueuedItemTombstoned(
+                    id: sItem.id,
+                    clientMessageId: sItem.clientMessageId,
+                    text: sItem.text,
+                    tombstones: activeTombstones
+                )
                 if inChat {
-                    self.deletedQueueItemTombstones.append(QueuedMessageTombstone(id: sItem.id, text: trimmed, deletedAt: Date()))
+                    self.deletedQueueItemTombstones.append(
+                        QueuedMessageTombstone(
+                            id: sItem.id,
+                            clientMessageId: sItem.clientMessageId,
+                            text: Self.isServerQueueItemId(sItem.id) ? "" : trimmed,
+                            deletedAt: Date()
+                        )
+                    )
                 }
                 return (Self.isUserQueuedItem(sItem) && !inChat && !isTombstoned) ? sItem : nil
             }
         } else {
             baseQueue = self.queuedMessages.filter { qm in
                 let trimmed = qm.text.trimmingCharacters(in: .whitespacesAndNewlines)
-                let normItem = Self.normalizeForComparison(qm.text)
                 let inChat = Self.isQueuedItemInMessages(
                     text: qm.text,
                     media: qm.media,
@@ -232,9 +328,21 @@ extension ChatViewModel {
                     clientMessageId: qm.clientMessageId,
                     userMessages: userMessages
                 )
-                let isTombstoned = tombstoneIds.contains(qm.id) || (!normItem.isEmpty && tombstoneTexts.contains(normItem))
+                let isTombstoned = Self.isQueuedItemTombstoned(
+                    id: qm.id,
+                    clientMessageId: qm.clientMessageId,
+                    text: qm.text,
+                    tombstones: activeTombstones
+                )
                 if inChat {
-                    self.deletedQueueItemTombstones.append(QueuedMessageTombstone(id: qm.id, text: trimmed, deletedAt: Date()))
+                    self.deletedQueueItemTombstones.append(
+                        QueuedMessageTombstone(
+                            id: qm.id,
+                            clientMessageId: qm.clientMessageId,
+                            text: Self.isServerQueueItemId(qm.id) ? "" : trimmed,
+                            deletedAt: Date()
+                        )
+                    )
                 }
                 return Self.isUserQueuedItem(qm) && !qm.id.hasPrefix("queue-") && !inChat && !isTombstoned
             }
@@ -243,11 +351,20 @@ extension ChatViewModel {
         // 6. Append unconfirmed optimistic items (not yet in server queue, not entered chat, not tombstoned)
         let remainingOptItems = pendingOptimisticQueueItems.compactMap { opt -> QueuedMessageItem? in
             let normOpt = Self.normalizeForComparison(opt.text)
-            if tombstoneIds.contains(opt.id) || (!normOpt.isEmpty && tombstoneTexts.contains(normOpt)) {
+            if Self.isQueuedItemTombstoned(
+                id: opt.id,
+                clientMessageId: opt.clientMessageId,
+                text: opt.text,
+                tombstones: activeTombstones
+            ) {
                 return nil
             }
             if baseQueue.contains(where: {
                 if let cid = opt.clientMessageId, !cid.isEmpty, $0.clientMessageId == cid { return true }
+                if let cid = opt.clientMessageId, !cid.isEmpty,
+                   let bCid = $0.clientMessageId, !bCid.isEmpty, cid != bCid {
+                    return false
+                }
                 if !normOpt.isEmpty {
                     return Self.normalizeForComparison($0.text) == normOpt
                 }
@@ -529,11 +646,15 @@ extension ChatViewModel {
         // Acquire `isSending` BEFORE awaiting attachment resolution so rapid double-taps during
         // in-flight upload wait cannot trigger a duplicate concurrent send!
         isSending = true
+        if !cascadeId.isEmpty {
+            activityManager.clearDismissedActivityWatermark(for: cascadeId)
+        }
         if !isPostSendStopGuarded {
             armPostSendStopGuard(duration: 0.65)
         }
         defer {
             isSending = false
+            ChatSessionStore.shared.notifySendFinished(for: self)
         }
         // The gateway appends the attachment block to the text; mirror it locally so optimistic
         // bubbles and queued items match what the server will echo back.
@@ -591,22 +712,29 @@ extension ChatViewModel {
             if isDraftSend {
                 clearCurrentDraftForSubmission()
             }
-            if !displayText.isEmpty {
-                self.deletedQueueItemTombstones.removeAll(where: { $0.text == displayText })
+            let queueDisplayText: String = {
+                if !displayText.isEmpty { return displayText }
+                if let firstQuote = currentContextItems.first(where: \.isQuote) {
+                    return "“\(firstQuote.quoteCompactPreview)”"
+                }
+                return displayText
+            }()
+            if !queueDisplayText.isEmpty {
+                Self.disarmMatchingTextTombstones(&self.deletedQueueItemTombstones, forText: queueDisplayText)
             }
             let mediaBase64 = sendImages.isEmpty ? nil : sendImages.map { $0.base64EncodedString() }
             // 同一个 uuid 既做本地乐观条目的 id，也随消息发给网关（写进 tags），之后在服务端队列里按它精确对应
             let queueClientMsgId = UUID().uuidString
             let queueItem = QueuedMessageItem(
                 id: "queue-\(queueClientMsgId)",
-                text: displayText,
+                text: queueDisplayText,
                 media: mediaBase64,
                 clientMessageId: queueClientMsgId
             )
             let lastUserMsgId = self.messages.last(where: { $0.isUser })?.id
             self.pendingOptimisticQueueItems.append(PendingOptimisticQueueItem(
                 id: queueItem.id,
-                text: displayText,
+                text: queueDisplayText,
                 media: mediaBase64,
                 imageUrls: nil,
                 createdAt: Date(),
@@ -658,67 +786,6 @@ extension ChatViewModel {
                 }
                 if isSupersededOrCancelled() { return }
 
-                let isTimeoutError: (Error) -> Bool = { err in
-                    if err is NetworkTransportError { return true }
-                    let desc = err.localizedDescription
-                    let lower = desc.lowercased()
-                    return desc.contains("超时")
-                        || desc.contains("逾時")
-                        || lower.contains("timed out")
-                        || desc.contains("タイムアウト")
-                        || lower.contains("zaman aşımı")
-                        || lower.contains("hết thời gian")
-                        || lower.contains("quá thời gian")
-                        || desc.contains("시간 초과")
-                        || lower.contains("tempo esgotado")
-                        || lower.contains("tempo limite")
-                        || lower.contains("время ожидания")
-                        || lower.contains("таймаут")
-                        || lower.contains("agotó el tiempo")
-                        || lower.contains("tiempo agotado")
-                        || lower.contains("tiempo de espera")
-                        || lower.contains("zeitüberschreitung")
-                        || lower.contains("délai dépassé")
-                        || lower.contains("a expiré")
-                        || lower.contains("waktu habis")
-                        || lower.contains("habis waktu")
-                        || lower.contains("waktu tunggu")
-                        || desc.contains("หมดเวลา")
-                        || lower.contains("tempo scaduto")
-                        || lower.contains("scadut")
-                        || lower.contains("przekroczono limit czasu")
-                        || lower.contains("upłynął limit czasu")
-                        || desc.contains("انتهت مهلة")
-                        || desc.contains("انتهاء المهلة")
-                        || lower.contains("час очікування")
-                        || desc.contains("פג תוקף הזמן")
-                        || desc.contains("חרג מהזמן")
-                        || lower.contains("tamat masa")
-                        || desc.contains("送达服务器")
-                        || desc.contains("送達伺服器")
-                        || desc.contains("サーバーに届き")
-                        || lower.contains("sunucuya ulaşmış olabilir")
-                        || lower.contains("đã đến máy chủ")
-                        || desc.contains("서버에 전달")
-                        || lower.contains("chegado ao servidor")
-                        || lower.contains("дошла до сервера")
-                        || lower.contains("llegó al servidor")
-                        || lower.contains("server erreicht")
-                        || lower.contains("a atteint le serveur")
-                        || lower.contains("tiba di server")
-                        || desc.contains("ถึงเซิร์ฟเวอร์แล้ว")
-                        || lower.contains("raggiunto il server")
-                        || lower.contains("dotarła do serwera")
-                        || lower.contains("dotarło do serwera")
-                        || desc.contains("وصلت إلى الخادم")
-                        || desc.contains("وصل إلى الخادم")
-                        || lower.contains("дійшло до сервера")
-                        || lower.contains("доставлено на сервер")
-                        || desc.contains("הגיע לשרת")
-                        || desc.contains("הגיעה לשרת")
-                        || lower.contains("sampai ke pelayan")
-                        || lower.contains("dihantar ke pelayan")
-                }
                 let attemptSend: () async throws -> Void = {
                     try await self.apiClient.sendMessage(
                         cascadeId: targetCascadeId,
@@ -744,7 +811,7 @@ extension ChatViewModel {
                     try await attemptSend()
                 } catch {
                     if isSupersededOrCancelled() { return }
-                    if isTimeoutError(error) {
+                    if Self.isTimeoutOrDispatchedSendError(error) {
                         finalError = error
                     } else {
                         try? await Task.sleep(nanoseconds: 800_000_000)
@@ -768,7 +835,7 @@ extension ChatViewModel {
                 }
 
                 print("⚠️ Failed to deliver queued message upstream: \(err)")
-                if isTimeoutError(err) {
+                if Self.isTimeoutOrDispatchedSendError(err) {
                     self.confirmingQueueClientIds.insert(queueClientMsgId)
                     // Server may have received the queued message; refresh after a short pause without duplicating input.
                     try? await Task.sleep(nanoseconds: 2_000_000_000)
@@ -843,7 +910,11 @@ extension ChatViewModel {
                 return SlashCommandMention(name: slash, icon: icon, kind: kind, definitionPath: matched?.definitionPath)
             }
         }()
-        let optimisticMsg = ChatMessage(id: optId, sender: .user, content: displayText, imageDataList: sendImages, timestamp: MessageTimestampFormatter.isoNow(), slashCommands: optSlashMentions, clientMessageId: clientMessageId)
+        let optQuotes: [QuotedTextItem]? = {
+            let quoted = currentContextItems.filter(\.isQuote).map { QuotedTextItem(content: $0.quoteText, label: "Quote") }
+            return quoted.isEmpty ? nil : quoted
+        }()
+        let optimisticMsg = ChatMessage(id: optId, sender: .user, content: displayText, imageDataList: sendImages, timestamp: MessageTimestampFormatter.isoNow(), slashCommands: optSlashMentions, quotes: optQuotes, clientMessageId: clientMessageId)
         messages.append(optimisticMsg)
         self.setMessageDeliveryStatus(.sending, forKeys: deliveryKeys(for: optimisticMsg))
         self.isShowingCachedMessages = false
@@ -1056,80 +1127,33 @@ extension ChatViewModel {
             print("❌ sendMessage error: \(error)")
             clearPostSendStopGuard()
             let errorDesc = error.localizedDescription
-            
-            let errorLower = errorDesc.lowercased()
-            let isTimeoutOrDispatched = (error is NetworkTransportError) ||
-                                       errorDesc.contains("超时") ||
-                                       errorDesc.contains("逾時") ||
-                                       errorLower.contains("timed out") ||
-                                       errorDesc.contains("タイムアウト") ||
-                                       errorLower.contains("zaman aşımı") ||
-                                       errorLower.contains("hết thời gian") ||
-                                       errorLower.contains("quá thời gian") ||
-                                       errorDesc.contains("시간 초과") ||
-                                       errorLower.contains("tempo esgotado") ||
-                                       errorLower.contains("tempo limite") ||
-                                       errorLower.contains("время ожидания") ||
-                                       errorLower.contains("таймаут") ||
-                                       errorLower.contains("agotó el tiempo") ||
-                                       errorLower.contains("tiempo agotado") ||
-                                       errorLower.contains("tiempo de espera") ||
-                                       errorLower.contains("zeitüberschreitung") ||
-                                       errorLower.contains("délai dépassé") ||
-                                       errorLower.contains("a expiré") ||
-                                       errorLower.contains("waktu habis") ||
-                                       errorLower.contains("habis waktu") ||
-                                       errorLower.contains("waktu tunggu") ||
-                                       errorDesc.contains("หมดเวลา") ||
-                                       errorLower.contains("tempo scaduto") ||
-                                       errorLower.contains("scadut") ||
-                                       errorLower.contains("przekroczono limit czasu") ||
-                                       errorLower.contains("upłynął limit czasu") ||
-                                       errorDesc.contains("انتهت مهلة") ||
-                                       errorDesc.contains("انتهاء المهلة") ||
-                                       errorLower.contains("час очікування") ||
-                                       errorDesc.contains("פג תוקף הזמן") ||
-                                       errorDesc.contains("חרג מהזמן") ||
-                                       errorLower.contains("tamat masa") ||
-                                       errorDesc.contains("送达服务器") ||
-                                       errorDesc.contains("送達伺服器") ||
-                                       errorDesc.contains("サーバーに届き") ||
-                                       errorLower.contains("sunucuya ulaşmış olabilir") ||
-                                       errorLower.contains("đã đến máy chủ") ||
-                                       errorDesc.contains("서버에 전달") ||
-                                       errorLower.contains("chegado ao servidor") ||
-                                       errorLower.contains("дошла до сервера") ||
-                                       errorLower.contains("llegó al servidor") ||
-                                       errorLower.contains("server erreicht") ||
-                                       errorLower.contains("a atteint le serveur") ||
-                                       errorLower.contains("tiba di server") ||
-                                       errorDesc.contains("ถึงเซิร์ฟเวอร์แล้ว") ||
-                                       errorLower.contains("raggiunto il server") ||
-                                       errorLower.contains("dotarła do serwera") ||
-                                       errorLower.contains("dotarło do serwera") ||
-                                       errorDesc.contains("وصلت إلى الخادم") ||
-                                       errorDesc.contains("وصل إلى الخادم") ||
-                                       errorLower.contains("дійшло до сервера") ||
-                                       errorLower.contains("доставлено на сервер") ||
-                                       errorDesc.contains("הגיע לשרת") ||
-                                       errorDesc.contains("הגיעה לשרת") ||
-                                       errorLower.contains("sampai ke pelayan") ||
-                                       errorLower.contains("dihantar ke pelayan")
+            let isTimeoutOrDispatched = Self.isTimeoutOrDispatchedSendError(error)
             
             if isTimeoutOrDispatched {
                 PendingOptimisticSendStore.shared.markConfirming(cascadeId: cascadeId, messageId: optId)
                 self.setMessageDeliveryStatus(.confirming, forKeys: deliveryKeys(for: optimisticMsg))
                 self.errorMessage = nil
-                // Keep the optimistic message in the chat list, but stop active loading spinners so user can see it
+                // Keep the optimistic message in the chat list, stop active loading spinners so user can see it,
+                // and keep WS / fallback polling alive so delayed gateway completion (e.g. slow video parsing)
+                // still lands promptly without requiring manual refresh.
                 self.isAwaitingResponse = false
                 self.awaitingResponseSince = nil
                 self.isRunning = false
-                // Do NOT restore draft text/images/files: keep input empty so user won't duplicate send!
-                // Trigger background refresh after a short delay to check if server actually executed it
-                Task { [weak self] in
-                    try? await Task.sleep(nanoseconds: 2_000_000_000)
-                    guard let self else { return }
-                    await self.loadMessages(isBackgroundPoll: true)
+                if !cascadeId.isEmpty {
+                    connectStream()
+                    if streamClient.status != .connected {
+                        startPollingFallback()
+                    }
+                }
+                let confirmingCascadeId = cascadeId
+                let confirmingOptId = optId
+                Task { @MainActor [weak self] in
+                    for delayNs: UInt64 in [2_000_000_000, 6_000_000_000, 14_000_000_000] {
+                        try? await Task.sleep(nanoseconds: delayNs)
+                        guard let self, self.cascadeId == confirmingCascadeId else { return }
+                        guard self.pendingOptimisticMessageId == confirmingOptId else { return }
+                        await self.loadMessages(isBackgroundPoll: true)
+                    }
                 }
             } else {
                 errorMessage = errorDesc
@@ -1159,10 +1183,76 @@ extension ChatViewModel {
                         contextItems: currentContextItems
                     )
                 }
+                stopPollingFallback()
             }
-            stopPollingFallback()
             return false
         }
+    }
+
+    internal static func isTimeoutOrDispatchedSendError(_ err: Error) -> Bool {
+        if err is NetworkTransportError { return true }
+        if case APIError.serverError(let statusCode, _) = err,
+           statusCode == 408 || statusCode == 504 || statusCode == 524 {
+            return true
+        }
+        let desc = err.localizedDescription
+        let lower = desc.lowercased()
+        return desc.contains("超时")
+            || desc.contains("逾時")
+            || lower.contains("timed out")
+            || desc.contains("タイムアウト")
+            || lower.contains("zaman aşımı")
+            || lower.contains("hết thời gian")
+            || lower.contains("quá thời gian")
+            || desc.contains("시간 초과")
+            || lower.contains("tempo esgotado")
+            || lower.contains("tempo limite")
+            || lower.contains("время ожидания")
+            || lower.contains("таймаут")
+            || lower.contains("agotó el tiempo")
+            || lower.contains("tiempo agotado")
+            || lower.contains("tiempo de espera")
+            || lower.contains("zeitüberschreitung")
+            || lower.contains("délai dépassé")
+            || lower.contains("a expiré")
+            || lower.contains("waktu habis")
+            || lower.contains("habis waktu")
+            || lower.contains("waktu tunggu")
+            || desc.contains("หมดเวลา")
+            || lower.contains("tempo scaduto")
+            || lower.contains("scadut")
+            || lower.contains("przekroczono limit czasu")
+            || lower.contains("upłynął limit czasu")
+            || desc.contains("انتهت مهلة")
+            || desc.contains("انتهاء المهلة")
+            || lower.contains("час очікування")
+            || desc.contains("פג תוקף הזמן")
+            || desc.contains("חרג מהזמן")
+            || lower.contains("tamat masa")
+            || desc.contains("送达服务器")
+            || desc.contains("送達伺服器")
+            || desc.contains("サーバーに届き")
+            || lower.contains("sunucuya ulaşmış olabilir")
+            || lower.contains("đã đến máy chủ")
+            || desc.contains("서버에 전달")
+            || lower.contains("chegado ao servidor")
+            || lower.contains("дошла до сервера")
+            || lower.contains("llegó al servidor")
+            || lower.contains("server erreicht")
+            || lower.contains("a atteint le serveur")
+            || lower.contains("tiba di server")
+            || desc.contains("ถึงเซิร์ฟเวอร์แล้ว")
+            || lower.contains("raggiunto il server")
+            || lower.contains("dotarła do serwera")
+            || lower.contains("dotarło do serwera")
+            || desc.contains("وصلت إلى الخادم")
+            || desc.contains("وصل إلى الخادم")
+            || lower.contains("дійшло до сервера")
+            || lower.contains("доставлено на сервер")
+            || desc.contains("הגיע לשרת")
+            || desc.contains("הגיעה לשרת")
+            || lower.contains("sampai ke pelayan")
+            || lower.contains("dihantar ke pelayan")
     }
 
     @MainActor

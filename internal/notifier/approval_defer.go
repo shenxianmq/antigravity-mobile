@@ -171,12 +171,16 @@ func (n *Notifier) verifyApprovalStillPending(cascadeID, approvalKey string) (bo
 }
 
 func (n *Notifier) evaluateApprovalDesktopSuppression(forwardedFromNode bool) approvalSuppressionDecision {
+	return n.evaluateApprovalDesktopSuppressionForCascade(forwardedFromNode, "")
+}
+
+func (n *Notifier) evaluateApprovalDesktopSuppressionForCascade(forwardedFromNode bool, cascadeID string) approvalSuppressionDecision {
 	if n == nil {
 		return approvalSuppressionDecision{}
 	}
-	// Remote node approvals relayed through a Hub must not be suppressed merely because the
-	// Hub host's local Antigravity desktop window happens to be open in front.
-	if forwardedFromNode {
+	// Remote node approvals relayed through a Hub, or approvals in a conversation with an active
+	// public guest share, must NEVER be muted or delayed on the host's mobile App.
+	if forwardedFromNode || n.hasActiveGuestShare(cascadeID) {
 		return approvalSuppressionDecision{}
 	}
 	prefs := n.AlertPreferences()
@@ -339,7 +343,7 @@ func (n *Notifier) dispatchApprovalPush(dedupKey, cascadeID, approvalKey string,
 	}
 	defer releaseClaim()
 
-	decision := n.evaluateApprovalDesktopSuppression(false)
+	decision := n.evaluateApprovalDesktopSuppressionForCascade(false, cascadeID)
 	if !decision.suppressed {
 		if !n.dedup.TryNotify(dedupKey, 2*time.Hour) {
 			return nil
@@ -570,6 +574,23 @@ func (n *Notifier) CheckDeferredApprovals() {
 	}
 }
 
+// approvalDismissKeyMatches reports whether dismissKey cancels a deferred approval keyed by entryKey.
+// Supports exact matches, legacy coarse "pi:<step>:<type>" keys matching resource-scoped
+// "pi:<step>:<type>:<hash>" entries, and "proceed" prefix matches, while ensuring a
+// resource-scoped dismiss key never cancels a different resource on the same step.
+func approvalDismissKeyMatches(entryKey, dismissKey string) bool {
+	if entryKey == dismissKey {
+		return true
+	}
+	if strings.HasPrefix(dismissKey, "proceed") && strings.HasPrefix(entryKey, "proceed:") {
+		return true
+	}
+	if strings.HasPrefix(dismissKey, "pi:") && strings.Count(dismissKey, ":") == 2 && strings.HasPrefix(entryKey, dismissKey+":") {
+		return true
+	}
+	return false
+}
+
 // cancelDeferredApprovalsForCascade cancels pending deferred approvals for cascadeID matching dismissKey.
 // Returns (cancelledCount, wasSpecificUnpushedOnly). When wasSpecificUnpushedOnly is true, the specific
 // approval was never delivered to mobile, so callers can safely skip sending a redundant silent dismiss push.
@@ -588,9 +609,8 @@ func (n *Notifier) cancelDeferredApprovalsForCascade(cascadeID, dismissKey strin
 			continue
 		}
 		match := broad ||
-			entry.approvalKey == key ||
-			entry.dedupKey == key ||
-			(strings.HasPrefix(key, "proceed") && strings.HasPrefix(entry.approvalKey, "proceed:"))
+			approvalDismissKeyMatches(entry.approvalKey, key) ||
+			entry.dedupKey == key
 		if !match {
 			continue
 		}
@@ -610,9 +630,8 @@ func (n *Notifier) cancelDeferredApprovalsForCascade(cascadeID, dismissKey strin
 			continue
 		}
 		match := broad ||
-			entry.approvalKey == key ||
-			entry.dedupKey == key ||
-			(strings.HasPrefix(key, "proceed") && strings.HasPrefix(entry.approvalKey, "proceed:"))
+			approvalDismissKeyMatches(entry.approvalKey, key) ||
+			entry.dedupKey == key
 		if !match {
 			continue
 		}

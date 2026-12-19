@@ -32,6 +32,7 @@ import androidx.compose.material.icons.automirrored.filled.HelpOutline
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Difference
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.FileDownload
@@ -58,6 +59,8 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -70,6 +73,29 @@ import com.antigravity.mobile.data.model.InteractionQuestion
 import com.antigravity.mobile.data.model.PendingInteraction
 import com.antigravity.mobile.data.model.QuestionResponse
 import com.antigravity.mobile.ui.theme.AntigravityTheme
+
+internal data class SingleQuestionSpec(
+    val options: List<InteractionOption>,
+    val defaultOptionId: String?,
+    val isMultiSelect: Boolean,
+    val hasWriteIn: Boolean,
+    val writeInLabel: String?,
+    val writeInPlaceholder: String?,
+    val questionText: String?
+)
+
+internal fun resolveSingleQuestionSpec(interaction: PendingInteraction): SingleQuestionSpec {
+    val singleQuestion = interaction.questions?.takeIf { it.size == 1 }?.firstOrNull()
+    return SingleQuestionSpec(
+        options = interaction.options.ifEmpty { singleQuestion?.options.orEmpty() },
+        defaultOptionId = interaction.defaultOptionId ?: singleQuestion?.defaultOptionId,
+        isMultiSelect = interaction.isMultiSelect || (singleQuestion?.isMultiSelect == true),
+        hasWriteIn = interaction.hasWriteIn || (singleQuestion?.hasWriteIn == true),
+        writeInLabel = interaction.writeInLabel ?: singleQuestion?.writeInLabel,
+        writeInPlaceholder = interaction.writeInPlaceholder ?: singleQuestion?.writeInPlaceholder,
+        questionText = singleQuestion?.question?.trim()?.takeIf { it.isNotEmpty() }
+    )
+}
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -100,17 +126,17 @@ fun InteractionCard(
 
     val questions = interaction.questions
     val hasMultipleQuestions = questions != null && questions.size > 1
+    val singleSpec = remember(interaction) { resolveSingleQuestionSpec(interaction) }
     val isPermissionType = interaction.type == "permission" || interaction.type == "file_permission"
-    val isSingleMultiSelect = !hasMultipleQuestions &&
-        (interaction.isMultiSelect || (questions?.firstOrNull()?.isMultiSelect == true))
+    val isSingleMultiSelect = !hasMultipleQuestions && singleSpec.isMultiSelect
     val interactionKey = "${interaction.trajectoryId}:${interaction.stepIndex}:${interaction.title.hashCode()}"
 
     // State for single question (single-select)
     var selectedOptionId by remember(interactionKey) {
         mutableStateOf(
-            interaction.defaultOptionId
-                ?: interaction.options.firstOrNull()?.id
-                ?: if (interaction.hasWriteIn) "__write_in__" else "1"
+            singleSpec.defaultOptionId
+                ?: singleSpec.options.firstOrNull()?.id
+                ?: if (singleSpec.hasWriteIn) "__write_in__" else "1"
         )
     }
     var singleWriteInText by remember(interactionKey) { mutableStateOf("") }
@@ -251,7 +277,10 @@ fun InteractionCard(
         else -> colors.accentOrange
     }
 
-    val singleQuestionTitle = interaction.title.ifBlank { interaction.prompt ?: "需要用户审批操作".loc }
+    val singleQuestionTitle = interaction.title.ifBlank {
+        singleSpec.questionText ?: interaction.prompt ?: "需要用户审批操作".loc
+    }
+    val singleQuestionSubtitle = singleSpec.questionText?.takeIf { it != singleQuestionTitle }
     val isLongSingleQuestion = !hasMultipleQuestions && (singleQuestionTitle.contains("\n") || singleQuestionTitle.length > 48)
     val compactCategoryTitle = when {
         pg != null -> "权限确认".loc
@@ -268,6 +297,7 @@ fun InteractionCard(
     // 默认自适应高度，只有超出半屏才截断至半屏，支持一键扩展到会话全屏（严格不超过可用高度，避免遮挡顶栏或挤没底部按钮）
     var isExpanded by remember(interactionKey) { mutableStateOf(false) }
     var isDiffExpanded by remember(interactionKey) { mutableStateOf(false) }
+    var isToolArgsExpanded by remember(interactionKey) { mutableStateOf(false) }
     val screenHeight = LocalConfiguration.current.screenHeightDp.dp
     val effectiveAvailable = maxAvailableHeight ?: (screenHeight * 0.72f)
     val maxAllowedHeight = (effectiveAvailable - 16.dp).coerceAtLeast(200.dp)
@@ -575,7 +605,11 @@ fun InteractionCard(
                     }
                 } else {
                     // Target / Command Monospace Preview Box
-                    val displayTarget = if (!preview?.displayPath.isNullOrBlank() && interaction.type != "run_command") {
+                    val trimmedToolArgs = interaction.toolArguments?.trim().orEmpty()
+                    val hideRedundantMcpTarget = interaction.type == "mcp" && trimmedToolArgs.isNotEmpty()
+                    val displayTarget = if (hideRedundantMcpTarget) {
+                        null
+                    } else if (!preview?.displayPath.isNullOrBlank() && interaction.type != "run_command") {
                         preview?.displayPath
                     } else {
                         interaction.target ?: interaction.command
@@ -650,6 +684,81 @@ fun InteractionCard(
                                 }
                             }
                         }
+                        }
+                    }
+                }
+
+                // Collapsible Tool Arguments (Antigravity 2.42.0 MCP & Elicitation)
+                val toolArgsText = interaction.toolArguments?.trim().orEmpty()
+                if (toolArgsText.isNotEmpty() && (interaction.type == "mcp" || interaction.type == "elicitation")) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(colors.surfaceVariant.copy(alpha = 0.75f))
+                                .clickable {
+                                    haptic.light()
+                                    isToolArgsExpanded = !isToolArgsExpanded
+                                }
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Code,
+                                contentDescription = null,
+                                tint = colors.textSecondary,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                text = "查看工具参数".loc,
+                                color = colors.textPrimary,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Spacer(modifier = Modifier.weight(1f))
+                            Icon(
+                                imageVector = if (isToolArgsExpanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                                contentDescription = null,
+                                tint = colors.textSecondary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+
+                        AnimatedVisibility(
+                            visible = isToolArgsExpanded,
+                            enter = expandVertically() + fadeIn(),
+                            exit = shrinkVertically() + fadeOut()
+                        ) {
+                            val argsVertScroll = rememberScrollState()
+                            val argsHorizScroll = rememberScrollState()
+                            androidx.compose.runtime.CompositionLocalProvider(
+                                androidx.compose.ui.platform.LocalLayoutDirection provides androidx.compose.ui.unit.LayoutDirection.Ltr
+                            ) {
+                                SelectionContainer {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(max = 160.dp)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(colors.surfaceVariant)
+                                            .verticalScroll(argsVertScroll)
+                                            .horizontalScroll(argsHorizScroll)
+                                            .padding(8.dp)
+                                    ) {
+                                        Text(
+                                            text = toolArgsText,
+                                            color = colors.textPrimary,
+                                            fontSize = 11.sp,
+                                            fontFamily = FontFamily.Monospace
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -854,13 +963,26 @@ fun InteractionCard(
                         )
                     }
                 } else {
-                    val singleHasWriteIn = interaction.hasWriteIn && interaction.options.none { it.id == "__write_in__" || it.isDeny }
-                    val displayOptions = remember(interaction) {
+                    if (!singleQuestionSubtitle.isNullOrBlank()) {
+                        SelectionContainer {
+                            Text(
+                                text = singleQuestionSubtitle,
+                                color = colors.textPrimary,
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                lineHeight = 20.sp,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    }
+
+                    val singleHasWriteIn = singleSpec.hasWriteIn && singleSpec.options.none { it.id == "__write_in__" || it.isDeny }
+                    val displayOptions = remember(singleSpec, singleHasWriteIn) {
                         if (singleHasWriteIn) {
-                            val label = resolveWriteInLabel(interaction.writeInLabel)
-                            interaction.options + InteractionOption(id = "__write_in__", text = label)
+                            val label = resolveWriteInLabel(singleSpec.writeInLabel)
+                            singleSpec.options + InteractionOption(id = "__write_in__", text = label)
                         } else {
-                            interaction.options
+                            singleSpec.options
                         }
                     }
 
@@ -869,14 +991,14 @@ fun InteractionCard(
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             displayOptions.forEachIndexed { optIdx, opt ->
-                                val isWriteIn = isOptionWriteIn(opt, interaction.hasWriteIn, isPermissionType)
+                                val isWriteIn = isOptionWriteIn(opt, singleSpec.hasWriteIn, isPermissionType)
                                 val isSelected = if (isSingleMultiSelect) {
                                     if (isWriteIn) singleWriteInActive else singleMultiSelectedIds.contains(opt.id)
                                 } else {
                                     selectedOptionId == opt.id
                                 }
                                 val placeholderText = resolveWriteInPlaceholder(
-                                    interaction.writeInPlaceholder,
+                                    singleSpec.writeInPlaceholder,
                                     isDeny = opt.isDeny || (isPermissionType && opt.id == "5")
                                 )
                                 OptionRow(
@@ -991,13 +1113,24 @@ fun InteractionCard(
                     ),
                     shape = RoundedCornerShape(10.dp)
                 ) {
-                    Text(
-                        text = "跳过".loc,
-                        fontSize = 13.sp,
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    // Isolate descendant text semantics so third-party splash-ad skippers
+                    // (e.g. GKD / LiTiaoTiao matching [text*="跳过" || text*="Skip"] on foreground resume)
+                    // cannot auto-click this button via AccessibilityNodeInfo, while keeping a clear
+                    // keyword-safe TalkBack description and identical visual appearance across all locales.
+                    val skipA11yDesc = resolveSkipButtonAccessibilityDescription()
+                    Box(
+                        modifier = Modifier.clearAndSetSemantics {
+                            contentDescription = skipA11yDesc
+                        }
+                    ) {
+                        Text(
+                            text = "跳过".loc,
+                            fontSize = 13.sp,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
 
                 Button(
@@ -1034,7 +1167,7 @@ fun InteractionCard(
                             val primaryOptId = responses?.firstOrNull()?.selectedOptionIds?.firstOrNull() ?: ""
                             onSubmit(primaryOptId, null, responses)
                         } else if (isSingleMultiSelect) {
-                            val orderedIds = interaction.options.map { it.id }.filter { singleMultiSelectedIds.contains(it) }
+                            val orderedIds = singleSpec.options.map { it.id }.filter { singleMultiSelectedIds.contains(it) }
                             val trimmedWriteIn = if (singleWriteInActive) singleWriteInText.trim() else ""
                             val response = QuestionResponse(
                                 questionIndex = 0,
@@ -1045,7 +1178,7 @@ fun InteractionCard(
                             val primaryOptId = orderedIds.firstOrNull() ?: if (trimmedWriteIn.isNotEmpty()) "__write_in__" else ""
                             onSubmit(primaryOptId, trimmedWriteIn.ifBlank { null }, listOf(response))
                         } else {
-                            val selectedOpt = interaction.options.find { it.id == selectedOptionId }
+                            val selectedOpt = singleSpec.options.find { it.id == selectedOptionId }
                             val isWriteInOrDeny = selectedOptionId == "__write_in__" ||
                                 (selectedOpt?.isDeny == true) ||
                                 (isPermissionType && selectedOptionId == "5")
@@ -1509,4 +1642,33 @@ private fun resolveWriteInPlaceholder(raw: String?, isDeny: Boolean): String {
         lower.contains("tell the agent") || lower.contains("what to do instead") -> "告诉 Agent 应该怎么做...".loc
         else -> raw
     }
+}
+
+/**
+ * Accessibility description for the InteractionCard skip button that deliberately avoids
+ * ad-skipper global rule keywords ("跳过", "Skip", "スキップ", "건너뛰기", "略過")
+ * while remaining meaningful for TalkBack / screen-reader users.
+ */
+internal fun resolveSkipButtonAccessibilityDescription(
+    lang: L10n.AppLang = L10n.currentLang
+): String = when (lang) {
+    L10n.AppLang.ZH -> "暂不作答当前交互"
+    L10n.AppLang.ZH_HANT -> "暫不作答目前互動"
+    L10n.AppLang.JA -> "回答せずに続行"
+    L10n.AppLang.KO -> "응답하지 않고 진행"
+    else -> "Dismiss without answering"
+}
+
+/**
+ * Accessibility description for the browser subagent step-bypass button, avoiding
+ * ad-skipper global rule keywords while staying clear for TalkBack users.
+ */
+internal fun resolveBypassStepAccessibilityDescription(
+    lang: L10n.AppLang = L10n.currentLang
+): String = when (lang) {
+    L10n.AppLang.ZH -> "暂不执行当前浏览器步骤"
+    L10n.AppLang.ZH_HANT -> "暫不執行目前瀏覽器步驟"
+    L10n.AppLang.JA -> "現在のブラウザ手順を中断"
+    L10n.AppLang.KO -> "현재 브라우저 단계 중단"
+    else -> "Bypass current browser step"
 }

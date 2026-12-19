@@ -176,11 +176,25 @@ func TestBtwSideQuestionLifecycleAndHiddenFromMainList(t *testing.T) {
 				CascadeID string `json:"cascadeId"`
 				Items     []struct {
 					Text string `json:"text"`
+					Item *struct {
+						TextBlock *struct {
+							Content string `json:"content"`
+							Label   string `json:"label"`
+						} `json:"textBlock"`
+					} `json:"item"`
 				} `json:"items"`
 			}
 			_ = json.NewDecoder(r.Body).Decode(&body)
 			if len(body.Items) > 0 && sentParentMsg == "" {
-				sentParentMsg = body.Items[0].Text
+				var parts []string
+				for _, it := range body.Items {
+					if it.Item != nil && it.Item.TextBlock != nil {
+						parts = append(parts, "[textBlock:"+it.Item.TextBlock.Label+"]"+it.Item.TextBlock.Content)
+					} else if it.Text != "" {
+						parts = append(parts, it.Text)
+					}
+				}
+				sentParentMsg = strings.Join(parts, "")
 			}
 			replyCount.Add(1)
 			_, _ = w.Write([]byte(`{}`))
@@ -274,8 +288,8 @@ func TestBtwSideQuestionLifecycleAndHiddenFromMainList(t *testing.T) {
 	if forkFrom == nil || forkFrom["cascadeId"] != "main-conv" || forkFrom["stepIndex"] != float64(1) || forkFrom["referenceType"] != "CORTEX_TRAJECTORY_REFERENCE_TYPE_FORK" {
 		t.Fatalf("expected baseTrajectoryIdentifier.forkFrom(main-conv, 1, FORK), got: %+v", startBase)
 	}
-	if !strings.Contains(sentParentMsg, "> #2E3440") || !strings.Contains(sentParentMsg, "What is Nord?") {
-		t.Fatalf("unexpected formatted btw prompt: %q", sentParentMsg)
+	if !strings.Contains(sentParentMsg, "[textBlock:Quote]#2E3440") || !strings.Contains(sentParentMsg, "What is Nord?") {
+		t.Fatalf("unexpected native textBlock btw prompt: %q", sentParentMsg)
 	}
 
 	// Verify status endpoint returns ONLY branch messages after forkStepIndex=1 (never parent history!).
@@ -465,7 +479,11 @@ func TestBtwStartAndReplyContextItemsAndImageValidation(t *testing.T) {
 
 func TestLargeMedia200MBLimitsAndAMR(t *testing.T) {
 	setupInbox(t)
-	// Without explicit MGY_MAX_UPLOAD_MB override, audio/video allows 200 MB while docs stay 50 MB.
+	tmpData := t.TempDir()
+	t.Setenv("MULTIGRAVITY_DATA_DIR", tmpData)
+	ResetFileTransferPrefsCache()
+	t.Cleanup(ResetFileTransferPrefsCache)
+	// Without explicit MGY_MAX_UPLOAD_MB override, all file kinds follow FileTransferPrefs.MaxUploadMB (default 200 MB).
 	t.Setenv("MGY_MAX_UPLOAD_MB", "")
 	if got := maxUploadBytesForKind("audio"); got != 200*1024*1024 {
 		t.Fatalf("audio maxUploadBytes = %d, want 200MB", got)
@@ -473,8 +491,8 @@ func TestLargeMedia200MBLimitsAndAMR(t *testing.T) {
 	if got := maxUploadBytesForKind("video"); got != 200*1024*1024 {
 		t.Fatalf("video maxUploadBytes = %d, want 200MB", got)
 	}
-	if got := maxUploadBytesForKind("document"); got != 50*1024*1024 {
-		t.Fatalf("document maxUploadBytes = %d, want 50MB", got)
+	if got := maxUploadBytesForKind("document"); got != 200*1024*1024 {
+		t.Fatalf("document maxUploadBytes = %d, want 200MB", got)
 	}
 
 	if !supportsNativeAttachment(Attachment{Kind: "audio", Size: 180 * 1024 * 1024}) {
@@ -802,5 +820,98 @@ func TestFormatBtwInsertTextPreservesLongAnswerWithoutTruncation(t *testing.T) {
 	}
 	if !strings.Contains(formatted, "> "+strings.Split(longAnswer, "\n")[0]) {
 		t.Fatalf("expected blockquoted full first line in formatted insertText")
+	}
+}
+
+func TestBtwStart_ExplicitLightweightModelOverridesOrchestratorParent(t *testing.T) {
+	parentID := "parent-orch-btw-model-test"
+	sideID := "side-light-btw-model-test"
+	defer defaultBtwTracker.remove(sideID)
+
+	parentCfg := json.RawMessage(`{
+		"plannerConfig": {
+			"planModel": "MODEL_PLACEHOLDER_M532",
+			"requestedModel": {"model": "MODEL_PLACEHOLDER_M532"},
+			"modelName": "gemini-pro-orchestrator-neon-high",
+			"planExecuteConfig": {"executionModel": "MODEL_PLACEHOLDER_M427"}
+		}
+	}`)
+	SetCascadeModel(parentID, "gemini-pro-orchestrator-neon-high", parentCfg)
+	SetCascadePlanExecute(parentID, true)
+	defer SetCascadePlanExecute(parentID, false)
+	defer SetCascadePlanExecute(sideID, false)
+
+	var capturedSend map[string]interface{}
+	p := newFakeLSProxy(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/StartCascade"):
+			_, _ = w.Write([]byte(`{"cascadeId":"` + sideID + `"}`))
+		case strings.HasSuffix(r.URL.Path, "/SendUserCascadeMessage"):
+			_ = json.NewDecoder(r.Body).Decode(&capturedSend)
+			_, _ = w.Write([]byte(`{}`))
+		case strings.HasSuffix(r.URL.Path, "/GetCascadeTrajectory"):
+			_, _ = w.Write([]byte(`{"trajectory":{"cascadeId":"` + sideID + `","steps":[]}}`))
+		case strings.HasSuffix(r.URL.Path, "/GetAllCascadeTrajectories"):
+			_, _ = w.Write([]byte(`{"trajectorySummaries":{}}`))
+		case strings.HasSuffix(r.URL.Path, "/UpdateConversationAnnotations"):
+			_, _ = w.Write([]byte(`{}`))
+		default:
+			_, _ = w.Write([]byte(`{}`))
+		}
+	})
+
+	rec := httptest.NewRecorder()
+	p.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/gateway/btw/start", strings.NewReader(`{
+		"parentCascadeId": "`+parentID+`",
+		"question": "快速确认下这个函数签名",
+		"model": "gemini-4-carbon-low"
+	}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d body=%s", rec.Code, rec.Body.String())
+	}
+	var startResp map[string]interface{}
+	if err := json.Unmarshal(rec.Body.Bytes(), &startResp); err != nil {
+		t.Fatalf("unmarshal response: %v", err)
+	}
+	if startResp["cascadeId"] != sideID {
+		t.Fatalf("expected cascadeId=%q, got %+v", sideID, startResp)
+	}
+	if startResp["model"] != "gemini-4-carbon-low" {
+		t.Fatalf("expected response model=gemini-4-carbon-low, got %+v", startResp["model"])
+	}
+
+	// Verify SendUserCascadeMessage applied lightweight model and stripped parent Orchestrator planExecuteConfig.
+	wantEnum := liveModels.resolveSendableModelForUpstream("gemini-4-carbon-low", false).Enum
+	cfgMap, _ := capturedSend["cascadeConfig"].(map[string]interface{})
+	plannerMap, _ := cfgMap["plannerConfig"].(map[string]interface{})
+	if wantEnum == "" || plannerMap["planModel"] != wantEnum || plannerMap["modelName"] != "gemini-4-carbon-low" {
+		t.Fatalf("expected planModel=%q modelName=gemini-4-carbon-low, got %+v", wantEnum, plannerMap)
+	}
+	if _, hasPlanExec := plannerMap["planExecuteConfig"]; hasPlanExec {
+		t.Fatalf("expected planExecuteConfig stripped for lightweight /btw model, got %+v", plannerMap)
+	}
+	if cascadeConfigHasPlanExecute(cfgMap) {
+		t.Fatalf("expected cascadeConfigHasPlanExecute=false for lightweight /btw model")
+	}
+	specMap, _ := capturedSend["customAgentSpec"].(map[string]interface{})
+	builtinMap, _ := specMap["builtinAgent"].(map[string]interface{})
+	defaultAgent, _ := builtinMap["defaultAgent"].(map[string]interface{})
+	if pe, ok := defaultAgent["planExecute"].(bool); !ok || pe {
+		t.Fatalf("expected customAgentSpec.builtinAgent.defaultAgent.planExecute=false, got %+v", capturedSend["customAgentSpec"])
+	}
+
+	// Side cascade records lightweight model; parent cascade stays untouched as Orchestrator.
+	if gotSideModel, _ := GetCascadeModel(sideID); gotSideModel != "gemini-4-carbon-low" {
+		t.Fatalf("expected side cascade model=gemini-4-carbon-low, got %q", gotSideModel)
+	}
+	if IsCascadePlanExecute(sideID) {
+		t.Fatalf("expected side cascade planExecute=false")
+	}
+	if gotParentModel, _ := GetCascadeModel(parentID); gotParentModel != "gemini-pro-orchestrator-neon-high" {
+		t.Fatalf("parent cascade model was mutated to %q", gotParentModel)
+	}
+	if !IsCascadePlanExecute(parentID) {
+		t.Fatalf("parent cascade planExecute was unexpectedly cleared")
 	}
 }

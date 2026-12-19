@@ -4,12 +4,6 @@
   <a href="README.md">简体中文</a> &nbsp;|&nbsp; <a href="README_ZH_HANT.md">繁體中文</a> &nbsp;|&nbsp; <a href="README_EN.md">English</a> &nbsp;|&nbsp; <a href="README_JA.md">日本語</a> &nbsp;|&nbsp; <a href="README_TR.md">Türkçe</a> &nbsp;|&nbsp; <a href="README_VI.md">Tiếng Việt</a> &nbsp;|&nbsp; <b>한국어</b> &nbsp;|&nbsp; <a href="README_PT_BR.md">Português (BR)</a> &nbsp;|&nbsp; <a href="README_RU.md">Русский</a> &nbsp;|&nbsp; <a href="README_ES.md">Español</a> &nbsp;|&nbsp; <a href="README_DE.md">Deutsch</a> &nbsp;|&nbsp; <a href="README_FR.md">Français</a> &nbsp;|&nbsp; <a href="README_ID.md">Bahasa Indonesia</a> &nbsp;|&nbsp; <a href="README_TH.md">ไทย</a> &nbsp;|&nbsp; <a href="README_IT.md">Italiano</a> &nbsp;|&nbsp; <a href="README_PL.md">Polski</a> &nbsp;|&nbsp; <a href="README_AR.md">العربية</a> &nbsp;|&nbsp; <a href="README_UK.md">Українська</a> &nbsp;|&nbsp; <a href="README_HE.md">עברית</a> &nbsp;|&nbsp; <a href="README_MS.md">Bahasa Melayu</a>
 </p>
 
-> [!WARNING]
-> ⚠️ **iOS 27.2.0 호환성 안내 (iOS 27.2.0 + 앱 `1.3.3` / `1.3.4` 기기에만 해당)**  
-> iPhone이 **iOS 27.2.0**(27.2.1+ 미업데이트) 상태이고 App Store `1.3.3` / `1.3.4 (Build 91)` 또는 TestFlight `Build ≤ 90`으로 `v1.3.3` / `v1.3.4` 게이트웨이에 연결하면 Xcode 27.2 SDK의 `Date.>=` 런타임 심볼 불일치로 대화 목록 진입 시 즉시 종료될 수 있습니다 (**iOS 27.1 이하, Android, Web은 전혀 영향 없음**).  
-> 👉 **검증된 즉시 해결 방법**: PC에서 `mgy update --beta`를 실행해 게이트웨이를 **[`v1.3.5-beta.1`](https://github.com/GHSaiMo/antigravity-mobile/releases/tag/beta)**로 업데이트하거나(기존 App Store `1.3.4` 보호 실드 및 `.xlsx` 첨부 HTTP 400 수정 포함), iOS를 **27.2.1+**로 업데이트하세요. 클라이언트 근본 수정 버전 **`1.3.5 (Build 92)`**는 TestFlight 심사 중입니다.
-
-<!-- -->
 
 > **Google Antigravity AI Agent를 위한 풀스택 모바일 및 원격 컴패니언.**  
 > 언제 어디서나 iPhone, iPhone Duo, iPad, Android 또는 모바일 브라우저에서 실시간 대화, 명령 승인, 멀티 에이전트 워크플로 제어, 컨텍스트 수위 및 할당량 모니터링을 수행하세요.  
@@ -37,7 +31,7 @@
 </p>
 
 <p align="center">
-  🌐 <b>공식 사이트</b>: <a href="https://multigravity.app/ko.html">multigravity.app/ko.html</a> &nbsp;·&nbsp; 🍎 <b>App Store</b>: <a href="https://apps.apple.com/app/id6835508934">iOS 다운로드</a> &nbsp;·&nbsp; 🧪 <b>TestFlight</b>: <a href="https://testflight.apple.com/join/YM7f4aSK">공개 베타</a> &nbsp;·&nbsp; 📦 <a href="https://github.com/GHSaiMo/antigravity-mobile/releases/latest">최신 릴리스 v1.3.3</a> &nbsp;·&nbsp; ⚡ <a href="https://github.com/GHSaiMo/antigravity-mobile/releases/tag/beta">베타 채널 (Beta)</a> &nbsp;·&nbsp; 𝕏 <a href="https://x.com/MultigravityApp">@MultigravityApp</a> &nbsp;·&nbsp; ✈️ <a href="https://t.me/mgyapp">Telegram</a> &nbsp;·&nbsp; 💬 <a href="#wechat-group">WeChat 그룹</a> &nbsp;·&nbsp; ☕ <a href="#sponsor">후원하기</a>
+  🌐 <b>공식 사이트</b>: <a href="https://multigravity.app/ko.html">multigravity.app/ko.html</a> &nbsp;·&nbsp; 🍎 <b>App Store</b>: <a href="https://apps.apple.com/app/id6835508934">iOS 다운로드</a> &nbsp;·&nbsp; 🧪 <b>TestFlight</b>: <a href="https://testflight.apple.com/join/YM7f4aSK">공개 베타</a> &nbsp;·&nbsp; 📦 <a href="https://github.com/GHSaiMo/antigravity-mobile/releases/latest">최신 릴리스 v1.3.7</a> &nbsp;·&nbsp; ⚡ <a href="https://github.com/GHSaiMo/antigravity-mobile/releases/tag/beta">베타 채널 (Beta)</a> &nbsp;·&nbsp; 𝕏 <a href="https://x.com/MultigravityApp">@MultigravityApp</a> &nbsp;·&nbsp; ✈️ <a href="https://t.me/mgyapp">Telegram</a> &nbsp;·&nbsp; 💬 <a href="#wechat-group">WeChat 그룹</a> &nbsp;·&nbsp; ☕ <a href="#sponsor">후원하기</a>
 </p>
 
 > 🎉 **iOS용 Multigravity가 Apple App Store에 정식 출시되었습니다!**  
@@ -70,7 +64,7 @@ irm https://raw.githubusercontent.com/GHSaiMo/antigravity-mobile/main/scripts/in
 
 **AI 에이전트에게 설치 맡기기 (Antigravity / Claude Code / Cursor / Codex):**
 ```text
-Read https://multigravity.app/install.md, install Multigravity (mgy) as a background service on this machine, and show me the pairing QR code or link.
+Read https://multigravity.app/install.md and install Multigravity (mgy) as a background service on this machine, then show me the pairing QR code or link.
 ```
 <sub>또는 내장 Agent Skill 직접 로드: [`skills/multigravity-setup/SKILL.md`](skills/multigravity-setup/SKILL.md)</sub>
 
@@ -88,9 +82,11 @@ irm https://ghfast.top/https://raw.githubusercontent.com/GHSaiMo/antigravity-mob
 ```
 </details>
 
+> 💡 **GUI 및 시스템 트레이를 선호하시나요?** 커뮤니티에서 독립적으로 유지관리하는 오픈소스 데스크톱 컴패니언 **[Multigravity Desktop](https://github.com/HelloWorldGitHub114/multigravity-desktop)** 을 사용해 보세요 (Windows / macOS / Linux 지원, 20개 언어 UI·트레이, 콘솔 창 없이 공식 `mgy` 관리 — [자세히 보기](#community-ecosystem)).
+
 ### 2. 모바일 / 웹 클라이언트 설치 또는 열기
 - **iOS**: 🎉 Apple App Store 정식 출시! **[App Store](https://apps.apple.com/app/id6835508934)**에서 원탭 설치 (**한국어 / English / 简体中文 / 繁體中文 / 日本語 / Türkçe / Tiếng Việt / Português (BR) / Русский / Español / Deutsch / Français / Bahasa Indonesia / ไทย / Italiano / Polski / العربية / Українська / עברית / Bahasa Melayu 20개 언어 네이티브 UI**), **[TestFlight 공개 베타](https://testflight.apple.com/join/YM7f4aSK)** 참여, 또는 **[베타 채널](https://github.com/GHSaiMo/antigravity-mobile/releases/tag/beta)**에서 최신 `Multigravity-*-unsigned.ipa` 사이드로드 가능(미서명 IPA는 베타 채널에만 제공되며 안정판 iOS는 App Store 배포; 소스 빌드는 [iOS 로컬 빌드 가이드](docs/ios_build_guide_en.md) 참고).
-- **Android**: [GitHub Releases](https://github.com/GHSaiMo/antigravity-mobile/releases/latest)에서 `Multigravity-v1.3.3.apk`를 직접 다운로드하세요(고정 릴리스 키스토어 서명, **설정 → 정보 → 버전** 내 SHA-256 검증 앱 내 자동 업데이트 및 [Obtainium](https://github.com/ImranR98/Obtainium) 추적 지원; `v1.2.7`–`v1.3.2` 사용자는 바로 덮어쓰기 업그레이드 가능하며 `v1.2.6` 이하 버전은 1회 삭제 후 설치 필요).
+- **Android**: [GitHub Releases](https://github.com/GHSaiMo/antigravity-mobile/releases/latest)에서 `Multigravity-v1.3.7.apk`를 직접 다운로드하세요(고정 릴리스 키스토어 서명, **설정 → 정보 → 버전** 내 SHA-256 검증 앱 내 자동 업데이트 및 [Obtainium](https://github.com/ImranR98/Obtainium) 추적 지원; `v1.2.7`–`v1.3.6` 사용자는 바로 덮어쓰기 업그레이드 가능하며 `v1.2.6` 이하 버전은 1회 삭제 후 설치 필요).
 - **PC 데스크톱 웹 / 모바일 PWA**: 앱 설치 불필요. `mgy` 콘솔에 표시된 영구 전용 서브도메인(`https://<8hex>.multigravity.app`)을 열면 PC에서 풀 **데스크톱 워크벤치(비 PWA)**를, 모바일에서는 홈 화면에 **PWA(`/?view=pwa`)**를 추가해 사용할 수 있으며 전 구간 E2EE 및 노드 전환 자동 추적을 지원합니다.
 - **🧪 상시 베타 채널 (미리보기 / 사이드로드)**: 고정 주소 **[GitHub Beta Channel](https://github.com/GHSaiMo/antigravity-mobile/releases/tag/beta)**에서 최신 프리뷰 게이트웨이, 동일 서명 키의 Android 베타 APK 및 **iOS 미서명 IPA**를 바로 다운로드할 수 있습니다. 데스크톱에서는 `mgy update --beta`로 베타를 추적하며, 안정판 사용자에게 영향을 주지 않고 `mgy update`로 언제든 안정판으로 복귀할 수 있습니다.
 
@@ -205,7 +201,7 @@ mgy
 mgy                  # 포그라운드로 게이트웨이 시작 및 페어링 QR 출력 (한국어: mgy --lang ko)
 mgy service install  # OS 네이티브 자동 실행 백그라운드 서비스 등록 (Windows Task Scheduler / macOS launchd / Linux systemd)
 mgy service status   # 데몬 상태 및 로그 조회 (start / stop / restart / logs -f / uninstall 지원)
-mgy update           # mgy 게이트웨이 버전 확인 및 자체 업데이트 (버전 지정 가능, 예: mgy update v1.3.3)
+mgy update           # mgy 게이트웨이 버전 확인 및 자체 업데이트 (버전 지정 가능, 예: mgy update v1.3.7)
 mgy pair             # 새 페어링 QR 코드 생성 (-copy / -uri / -hub 6자리 Hub 코드 지원)
 mgy hub              # 멀티 호스트 Hub 시작 (LAN 내 mgy 호스트 자동 스캔; -headless 지원)
 mgy hub pair <name>  # 6자리 확인 코드로 LAN 내 mgy 호스트 페어링
@@ -273,6 +269,18 @@ make test           # Go 단위 및 통합 테스트 실행
 
 ---
 
+<a id="community-ecosystem"></a>
+## 🧩 커뮤니티 생태계
+
+공식 경량 `mgy` CLI 게이트웨이 외에도 커뮤니티 개발자가 공식 [CLI v1 `--json` 규약](docs/cli_json_contract.md)을 기반으로 독립 오픈소스 보조 도구를 구축했습니다:
+
+- **[Multigravity Desktop](https://github.com/HelloWorldGitHub114/multigravity-desktop)** (by [@HelloWorldGitHub114](https://github.com/HelloWorldGitHub114) · MIT · [English README](https://github.com/HelloWorldGitHub114/multigravity-desktop/blob/main/README_EN.md) · [Releases](https://github.com/HelloWorldGitHub114/multigravity-desktop/releases/latest) · [소개 #176](https://github.com/GHSaiMo/antigravity-mobile/discussions/176))  
+  공식 `mgy` 게이트웨이용 경량 GUI 및 시스템 트레이 클라이언트(Tauri v2 + Rust + React)입니다. 게이트웨이 핵심 로직을 수정하지 않고 공식 `mgy` 바이너리와 `~/.multigravity` 데이터 디렉터리를 그대로 재사용합니다. 시스템 트레이 상주(창 닫힘 시 WebView 자동 해제), 콘솔 창 없는 프로세스 관리 및 고아 프로세스 방지, 외부 인스턴스/백그라운드 서비스 원클릭 인계, 고해상도 QR 페어링 및 실시간 확인, 온라인/오프라인 기기 해지, 마스킹된 실시간 로그, 허용 목록 기반 `.env` 시각적 편집, 공식 `mgy` 원클릭 다운로드(SHA-256 검증), 프록시/미러 가속을 지원하며 `mgy`와 동일한 **20개 언어** UI 및 트레이(아랍어·히브리어 RTL 포함)를 제공합니다. **Windows (x64)** 설치/포터블 패키지, **macOS (Apple Silicon)** `.dmg`, **Linux (x64)** `.deb` / `.AppImage`를 제공합니다.
+
+> ℹ️ 위 프로젝트는 커뮤니티 기여자가 독립적으로 유지관리하며 본 저장소의 공식 릴리스 산출물이 아닙니다. 사용 문의나 기능 제안은 해당 프로젝트 저장소에 직접 Issue로 등록해 주세요.
+
+---
+
 <a id="telegram-group"></a>
 ## 💬 커뮤니티 & 피드백
 
@@ -283,10 +291,10 @@ make test           # Go 단위 및 통합 테스트 실행
 <a id="wechat-group"></a>
 ### 💬 WeChat 사용자 그룹
 
-아래 QR 코드를 스캔해 **mgy WeChat 사용자 그룹**에 참여하세요(유효 기간 7일; 만료 시 [Issue](https://github.com/GHSaiMo/antigravity-mobile/issues)로 새 QR 코드를 요청해 주세요):
+WeChat에서 아래 QR 코드를 스캔해 친구를 추가하고, **친구 요청 메모에 `mgy`를 입력**하면 **mgy WeChat 사용자 그룹**으로 초대해 드립니다:
 
 <p align="center">
-  <img src="images/wechat_group.jpg" alt="mgy WeChat 사용자 그룹 QR 코드" width="260" />
+  <img src="images/wechat_group.jpg" alt="mgy WeChat 친구 추가 QR 코드 (mgy 메모 시 그룹 초대)" width="260" />
 </p>
 
 ---

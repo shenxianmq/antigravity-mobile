@@ -61,8 +61,11 @@ class AntigravityMessagingService : FirebaseMessagingService() {
                 NotificationAlertDedup.clearCascade(cascadeId)
                 dismissAlertNotification(applicationContext, cascadeId, gatewayId)
             }
+            com.antigravity.mobile.widget.WidgetUpdater.onPushReceived(applicationContext, category)
             return
         }
+
+        com.antigravity.mobile.widget.WidgetUpdater.onPushReceived(applicationContext, category)
 
         val prefs = PreferencesManager.shared(applicationContext)
         if (!prefs.enablePushNotifications) return
@@ -127,8 +130,11 @@ class AntigravityMessagingService : FirebaseMessagingService() {
         )
 
         val lowerCat = category.lowercase()
+        val interactionType = data["interactionType"]?.trim()?.lowercase().orEmpty()
         val isHighRiskApproval = lowerCat == "antigravity_action_high"
-        val isStandardApproval = lowerCat == "antigravity_action" || lowerCat == "antigravity_proceed"
+        val isReviewOnlyApproval = isReviewOnlyNotificationCategory(lowerCat, interactionType)
+        val isStandardApproval = !isReviewOnlyApproval &&
+            (lowerCat == "antigravity_action" || lowerCat == "antigravity_proceed")
 
         val publicNotif = NotificationCompat.Builder(applicationContext, channelId)
             .setContentTitle("Multigravity")
@@ -187,8 +193,18 @@ class AntigravityMessagingService : FirebaseMessagingService() {
         ) {
             return
         }
+        if (isAction || isError) {
+            DiagnosticLogStore.record(
+                "Push",
+                "fcm cat=${lowerCat.ifBlank { "-" }} type=${interactionType.ifBlank { "-" }} cid=${cascadeId?.take(8) ?: "-"} step=${expectedStepIndex ?: -1} reviewOnly=$isReviewOnlyApproval"
+            )
+        }
         if (!cascadeId.isNullOrBlank()) {
-            if (isStandardApproval) {
+            if (isReviewOnlyApproval) {
+                // Interactive questions / workflow reviews / elicitations must open the app;
+                // never attach background Allow/Reject actions to the notification banner.
+                builder.addAction(0, "打开核验".loc, pendingIntent)
+            } else if (isStandardApproval) {
                 builder.addAction(
                     NotificationActionReceiver.buildAuthenticatedAction(
                         title = "允许".loc,
@@ -236,6 +252,9 @@ class AntigravityMessagingService : FirebaseMessagingService() {
 
         try {
             NotificationManagerCompat.from(applicationContext).notify(notifId, builder.build())
+            if (!cascadeId.isNullOrBlank()) {
+                NotificationAlertDedup.recordPostedNotifId(cascadeId, notifId)
+            }
         } catch (e: SecurityException) {
             Log.w("FCM", "Cannot post notification: permission not granted: ${e.message}")
         }
@@ -251,6 +270,21 @@ class AntigravityMessagingService : FirebaseMessagingService() {
     companion object {
         private val ALLOWED_PUSH_DEEPLINK_SCHEMES = setOf("antigravity", "multigravity")
         private val ALLOWED_PUSH_DEEPLINK_HOSTS = setOf("cascade", "session", "quota", "conversations", "home")
+
+        /**
+         * Returns true when a push notification represents an interaction that must be reviewed
+         * inside the app (e.g. ask_question / workflow_approval / elicitation) and must never
+         * attach quick Allow/Reject notification action buttons.
+         */
+        internal fun isReviewOnlyNotificationCategory(
+            category: String?,
+            interactionType: String? = null
+        ): Boolean {
+            if (category?.trim()?.equals("antigravity_action_review", ignoreCase = true) == true) {
+                return true
+            }
+            return NotificationActionReceiver.requiresInAppReview(interactionType)
+        }
 
         /**
          * Restricts untrusted remote FCM `deeplink` / `url` values strictly to internal navigation
@@ -336,12 +370,14 @@ class AntigravityMessagingService : FirebaseMessagingService() {
         }
 
         fun extractCascadeId(data: Map<String, String>, deeplink: String): String? {
-            return data["cascadeId"]?.trim()?.takeIf { it.isNotBlank() }
-                ?: data["cascade_id"]?.trim()?.takeIf { it.isNotBlank() }
-                ?: runCatching { Uri.parse(deeplink).lastPathSegment }
-                    .getOrNull()
-                    ?.trim()
-                    ?.takeIf { it.isNotBlank() && it != "cascade" }
+            data["cascadeId"]?.trim()?.takeIf { CacheManager.isValidCascadeId(it) }?.let { return it }
+            data["cascade_id"]?.trim()?.takeIf { CacheManager.isValidCascadeId(it) }?.let { return it }
+            val parsed = runCatching { java.net.URI(deeplink.trim()) }.getOrNull() ?: return null
+            if (!parsed.host.equals("cascade", ignoreCase = true)) return null
+            val rawSeg = parsed.rawPath?.removePrefix("/")?.trim().orEmpty()
+            if (rawSeg.isEmpty() || rawSeg.contains('/')) return null
+            val decoded = runCatching { java.net.URLDecoder.decode(rawSeg, "UTF-8") }.getOrDefault(rawSeg).trim()
+            return decoded.takeIf { it != "cascade" && CacheManager.isValidCascadeId(it) }
         }
 
         fun dismissAlertNotification(context: Context, cascadeId: String, gatewayId: String? = null) {
@@ -356,6 +392,7 @@ class AntigravityMessagingService : FirebaseMessagingService() {
             if (!gatewayId.isNullOrBlank()) {
                 ids.add(alertNotificationIdForCascade(cid, gatewayId))
             }
+            ids.addAll(NotificationAlertDedup.consumePostedNotifIds(cid))
             ids.forEach { id ->
                 try {
                     nm.cancel(id)

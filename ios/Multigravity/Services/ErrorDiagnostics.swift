@@ -12,6 +12,7 @@ public nonisolated struct FriendlyErrorGuide: Identifiable, Sendable, Equatable 
         case protocolMismatch = "protocol_mismatch"
         case policyBlocked = "policy_blocked"
         case fileAccessRestricted = "file_access_restricted"
+        case cfAccessRejected = "cf_access_rejected"
         case authExpired = "auth_expired"
         case notFound = "not_found"
         case payloadTooLarge = "payload_too_large"
@@ -199,6 +200,7 @@ public nonisolated enum ErrorDiagnostics {
         "relay_response_too_large",
         "preview_limit_exceeded",
         "download_limit_exceeded",
+        "cf_access_rejected",
         "cloudflare_1033",
         "unknown_host"
     ]
@@ -770,6 +772,29 @@ public nonisolated enum ErrorDiagnostics {
             )
         }
 
+        // 7d. Cloudflare Access Service Token rejected / redirected (HTTP 302 / 403 / edge 401) — classify BEFORE authExpired
+        if code == "cf_access_rejected" ||
+            lower.contains("cf_access_rejected") ||
+            lower.contains("cloudflareaccess.com") ||
+            lower.contains("/cdn-cgi/access/") ||
+            lower.contains("cloudflare access") {
+            return FriendlyErrorGuide(
+                category: .cfAccessRejected,
+                severity: .critical,
+                title: String(localized: "Cloudflare Access 鉴权未通过"),
+                summary: String(localized: "自定义域名已启用 Cloudflare Access 保护，本次请求被边缘层拦截（非 Multigravity 设备配对失效）。"),
+                checks: [
+                    String(localized: "前往「设置 → 网络 → 自定义 → Cloudflare Access」核对或更新 CF-Access-Client-Id 与 Client-Secret"),
+                    String(localized: "确认 Cloudflare Zero Trust 的 Access Policy 已放行该 Service Token（失效或策略拒绝可能表现为相同报错）"),
+                    String(localized: "若与电脑在同一局域网，可先切回局域网直连或点击重试")
+                ],
+                primaryAction: .openSettings,
+                secondaryAction: .retry,
+                technicalDetail: techDetail,
+                showsLinkDiagnostics: true
+            )
+        }
+
         // 8. Auth / permission expired (HTTP 401 / 403)
         if statusCode == 401 || statusCode == 403 ||
             code == "upstream_auth_expired" ||
@@ -976,9 +1001,13 @@ public nonisolated enum ErrorDiagnostics {
         }
 
         // 10d. Daily voice dictation limit (Antigravity 2.40.0)
-        if lower.contains("daily voice dictation limit") ||
+        if code == "dictation_daily_limit" ||
+            lower.contains("daily voice dictation limit") ||
             lower.contains("voice dictation limit") ||
-            lower.contains("dictation limit reached") {
+            lower.contains("dictation limit reached") ||
+            lower.contains("今日语音听写额度已达上限") ||
+            lower.contains("今日語音聽寫額度已達上限") ||
+            lower.contains("本日の音声入力の上限") {
             return FriendlyErrorGuide(
                 category: .rateLimited,
                 severity: .warning,
@@ -987,6 +1016,31 @@ public nonisolated enum ErrorDiagnostics {
                 checks: [
                     String(localized: "可先改用系统键盘语音听写或文字输入继续对话"),
                     String(localized: "等待次日额度自动重置后再试")
+                ],
+                primaryAction: .dismiss,
+                secondaryAction: nil,
+                technicalDetail: techDetail,
+                showsLinkDiagnostics: false
+            )
+        }
+
+        // 10e. Transient voice dictation rate limit or concurrent-session busy state
+        if code == "dictation_rate_limited" ||
+            code == "dictation_busy" ||
+            lower.contains("voice dictation is temporarily rate-limited") ||
+            lower.contains("voice dictation is busy or another session is active") ||
+            lower.contains("语音听写触发频率限制") ||
+            lower.contains("語音聽寫觸發頻率限制") ||
+            lower.contains("语音听写暂时繁忙") ||
+            lower.contains("語音聽寫暫時忙碌") {
+            return FriendlyErrorGuide(
+                category: .rateLimited,
+                severity: .warning,
+                title: localizedDictationRateLimitedTitle(),
+                summary: cleanRaw.isEmpty ? localizedDictationRateLimitedTitle() : cleanRaw,
+                checks: [
+                    String(localized: "等待 3~5 秒后点击重试即可恢复"),
+                    String(localized: "可先改用系统键盘语音听写或文字输入继续对话")
                 ],
                 primaryAction: .dismiss,
                 secondaryAction: nil,
@@ -1450,6 +1504,31 @@ public nonisolated enum ErrorDiagnostics {
         return s
     }
 
+    private static func localizedDictationRateLimitedTitle() -> String {
+        switch AppUILanguage.current {
+        case .zhHans: return "语音听写触发频率限制或繁忙"
+        case .zhHant: return "語音聽寫觸發頻率限制或忙碌"
+        case .ja: return "音声入力が一時的に制限または混雑しています"
+        case .tr: return "Sesli dikte geçici olarak sınırlandı veya meşgul"
+        case .vi: return "Nhập liệu giọng nói tạm thời bị giới hạn hoặc bận"
+        case .ko: return "음성 받아쓰기가 일시적으로 제한되거나 혼잡합니다"
+        case .ptBR: return "Ditado por voz temporariamente limitado ou ocupado"
+        case .ru: return "Голосовой ввод временно ограничен или занят"
+        case .es: return "Dictado por voz limitado o ocupado temporalmente"
+        case .de: return "Spracheingabe vorübergehend begrenzt oder ausgelastet"
+        case .fr: return "Dictée vocale temporairement limitée ou occupée"
+        case .id: return "Dikte suara sementara dibatasi atau sedang sibuk"
+        case .th: return "การป้อนด้วยเสียงถูกจำกัดชั่วคราวหรือกำลังไม่ว่าง"
+        case .it: return "Dettatura vocale temporaneamente limitata o occupata"
+        case .pl: return "Dyktowanie głosowe chwilowo ograniczone lub zajęte"
+        case .ar: return "الإملاء الصوتي محدود مؤقتًا أو مشغول"
+        case .uk: return "Голосове введення тимчасово обмежено або зайнято"
+        case .he: return "ההכתבה הקולית מוגבלת זמנית או עמוסה"
+        case .ms: return "Imlak suara dihadkan sementara atau sibuk"
+        case .en: return "Voice dictation temporarily rate-limited or busy"
+        }
+    }
+
     private static func buildTechnicalDetail(statusCode: Int?, code: String, action: String?, raw: String) -> String {
         var parts: [String] = []
         if let sc = statusCode { parts.append("HTTP \(sc)") }
@@ -1709,6 +1788,11 @@ public enum LinkDiagnosticRunner {
                     "Verify gateway connectivity with `mgy service status`, `curl -s http://127.0.0.1:58900/healthz`, and `mgy service logs` (for headless CLI mode, run `mgy -cli`)."
                 ]
             }
+        case .cfAccessRejected:
+            return [
+                "The user's custom HTTPS domain is fronted by Cloudflare Access and rejected the edge request (NOT a revoked MGY device token — do NOT run `mgy clear` or re-pair).",
+                "Ask the user to verify or rotate `CF-Access-Client-Id` / `CF-Access-Client-Secret` in Settings -> Network -> Custom -> Cloudflare Access, and confirm their Cloudflare Zero Trust Service Auth policy allows this Service Token."
+            ]
         case .authExpired, .protocolMismatch:
             return [
                 "Check `mgy version` (update via `mgy update` if outdated) and `mgy list` to inspect paired devices and E2EE status.",
@@ -1757,7 +1841,7 @@ public enum LinkDiagnosticRunner {
         var out = input
         let patterns: [(String, String)] = [
             ("(?i)(Bearer\\s+)[A-Za-z0-9._~+/=-]+", "$1[REDACTED]"),
-            ("(?i)((?:Authorization|X-Mgy-Token|X-Mgy-E2EE-Device)\\s*:\\s*)[^\\r\\n]+", "$1[REDACTED]"),
+            ("(?i)((?:Authorization|X-Mgy-Token|X-Mgy-E2EE-Device|CF-Access-Client-Id|CF-Access-Client-Secret)\\s*:\\s*)[^\\r\\n]+", "$1[REDACTED]"),
             ("(?i)([?&]|\\b)(token|t|pk|secret|key|auth|csrf|password|authorization)=([^&\\s,;]+)", "$1$2=[REDACTED]"),
             ("(?i)\\br-[a-f0-9]{6,}\\.", "r-[REDACTED].")
         ]
@@ -1834,6 +1918,7 @@ public enum UpstreamLaunchRunner {
         guard let activeURL = AppSettings.shared.serverURL else {
             return .failed(String(localized: "尚未配置有效的网关地址，请先扫码配对或在设置中填写"))
         }
+        let startEpoch = GatewayRuntimeState.shared.epoch
 
         let initialMsg = (targetHint == "cli")
             ? String(localized: "正在唤醒电脑端 Antigravity CLI...")
@@ -1842,7 +1927,7 @@ public enum UpstreamLaunchRunner {
 
         do {
             let resp = try await APIClient.shared.launchUpstream(baseURL: activeURL)
-            if Task.isCancelled { return .cancelled }
+            if Task.isCancelled || GatewayRuntimeState.shared.epoch != startEpoch { return .cancelled }
             if !resp.ok {
                 let msg = (resp.message?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
                     ? resp.message!
@@ -1856,18 +1941,19 @@ public enum UpstreamLaunchRunner {
                 onStatusUpdate(String(localized: "已启动，等待服务就绪..."))
             }
         } catch {
-            if Task.isCancelled { return .cancelled }
+            if Task.isCancelled || GatewayRuntimeState.shared.epoch != startEpoch { return .cancelled }
             return .failed(error.localizedDescription)
         }
 
         let deadline = Date().addingTimeInterval(25.0)
         var lastReason = ""
         while Date() < deadline {
-            if Task.isCancelled { return .cancelled }
+            if Task.isCancelled || GatewayRuntimeState.shared.epoch != startEpoch { return .cancelled }
             try? await Task.sleep(nanoseconds: 1_500_000_000)
-            if Task.isCancelled { return .cancelled }
+            if Task.isCancelled || GatewayRuntimeState.shared.epoch != startEpoch { return .cancelled }
 
             if let st = try? await APIClient.shared.testConnection(baseURL: activeURL) {
+                if Task.isCancelled || GatewayRuntimeState.shared.epoch != startEpoch { return .cancelled }
                 if st.status == "connected" || st.upstream?.is_healthy == true {
                     return .connected
                 }
