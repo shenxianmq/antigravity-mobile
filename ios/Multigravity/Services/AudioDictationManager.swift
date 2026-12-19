@@ -619,19 +619,28 @@ public nonisolated struct DictationFlushResult: Sendable {
     public let recognizedNewSpeech: Bool
     public let failed: Bool
     public let completedCleanly: Bool
+    public let userEditedManually: Bool
 
-    public init(text: String, recognizedNewSpeech: Bool, failed: Bool, completedCleanly: Bool = false) {
+    public init(
+        text: String,
+        recognizedNewSpeech: Bool,
+        failed: Bool,
+        completedCleanly: Bool = false,
+        userEditedManually: Bool = false
+    ) {
         self.text = text
         self.recognizedNewSpeech = recognizedNewSpeech
         self.failed = failed
         self.completedCleanly = completedCleanly
+        self.userEditedManually = userEditedManually
     }
 
-    /// 仅当本轮收到服务端 `complete` 定稿信号、未报错且确有新语音文本时才允许自动发送；
-    /// 断线、超时或主动中止仍可将临时字幕留作草稿，但严禁自动发送半截指令。
+    /// 仅当本轮收到服务端 `complete` 定稿信号、全程未发生断线重连、用户未手动接管编辑、未报错且确有新语音文本时才允许自动发送；
+    /// 断线、超时、主动中止或用户已改稿仍保留草稿，但严禁自动发送半截指令。
     public var canAutoSend: Bool {
         !failed
             && completedCleanly
+            && !userEditedManually
             && recognizedNewSpeech
             && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
@@ -672,6 +681,10 @@ public final class AudioDictationManager {
     private var relayUnavailableInAttempt = false
     private var failedInSession = false
     private var receivedServerComplete = false
+    private var hadTransportDisconnectInSession = false
+    private var readCurrentText: (() -> String)?
+    private var lastWrittenText: String?
+    private var userEditedManuallyInSession = false
     @ObservationIgnored private nonisolated(unsafe) var finalizeWaiters: [CheckedContinuation<DictationFlushResult, Never>] = []
     private var onTranscriptUpdate: ((String) -> Void)?
     private var onError: ((String) -> Void)?
@@ -737,6 +750,7 @@ public final class AudioDictationManager {
         initialText: String = "",
         triggerSource: DictationTriggerSource = .voiceButton,
         isHoldToTalk: Bool = false,
+        readCurrentText: (() -> String)? = nil,
         onTranscriptUpdate: @escaping (String) -> Void,
         onError: @escaping (String) -> Void
     ) {
@@ -756,6 +770,10 @@ public final class AudioDictationManager {
         self.relayUnavailableInAttempt = false
         self.failedInSession = false
         self.receivedServerComplete = false
+        self.hadTransportDisconnectInSession = false
+        self.readCurrentText = readCurrentText
+        self.lastWrittenText = initialText
+        self.userEditedManuallyInSession = false
 
         self.onTranscriptUpdate = onTranscriptUpdate
         self.onError = onError
@@ -893,9 +911,10 @@ public final class AudioDictationManager {
 
         if !authRejectedInAttempt && reconnectAttempts < Self.maxReconnectAttempts {
             reconnectAttempts += 1
+            hadTransportDisconnectInSession = true
             if let committed = transcriptAssembler.commitPendingInterim(keepTrailingPunctuation: keepTrailingPunctuation) {
                 syncLivePreviewState()
-                onTranscriptUpdate?(committed)
+                emitTranscriptUpdate(committed)
             }
             pcmGate.markDisconnected(keepPending: true)
             let delayNs: UInt64 = reconnectAttempts == 1 ? 300_000_000 : 800_000_000
@@ -924,6 +943,10 @@ public final class AudioDictationManager {
         let callback = onTranscriptUpdate
         failedInSession = false
         receivedServerComplete = false
+        hadTransportDisconnectInSession = false
+        userEditedManuallyInSession = false
+        lastWrittenText = nil
+        readCurrentText = nil
         sessionGeneration &+= 1
         socketGeneration &+= 1
         reconnectTask?.cancel()
@@ -979,12 +1002,34 @@ public final class AudioDictationManager {
         await stopAndFlushResult(timeoutSeconds: timeoutSeconds).text
     }
 
+    private func hasUserEditedTarget() -> Bool {
+        if userEditedManuallyInSession {
+            return true
+        }
+        guard let readCurrentText, let expected = lastWrittenText else {
+            return false
+        }
+        if readCurrentText() != expected {
+            userEditedManuallyInSession = true
+            return true
+        }
+        return false
+    }
+
+    private func emitTranscriptUpdate(_ fullText: String) {
+        guard !hasUserEditedTarget() else { return }
+        lastWrittenText = fullText
+        onTranscriptUpdate?(fullText)
+    }
+
     private var flushResult: DictationFlushResult {
-        DictationFlushResult(
+        let editedManually = hasUserEditedTarget()
+        return DictationFlushResult(
             text: currentMergedText,
             recognizedNewSpeech: transcriptAssembler.recognizedNewSpeech,
             failed: failedInSession,
-            completedCleanly: receivedServerComplete
+            completedCleanly: receivedServerComplete && !hadTransportDisconnectInSession && !editedManually,
+            userEditedManually: editedManually
         )
     }
 
@@ -993,6 +1038,10 @@ public final class AudioDictationManager {
             return flushResult
         }
         let gen = sessionGeneration
+        if hasUserEditedTarget() {
+            cleanupWebSocket(expectedGeneration: gen)
+            return flushResult
+        }
         if isDictating || audioRuntime.hasActiveEngine {
             stop()
         }
@@ -1076,9 +1125,9 @@ public final class AudioDictationManager {
         webSocketTask?.cancel()
         webSocketTask = nil
 
-        // 若连接关闭时仍有尚未定稿的临时文本，自动提交定稿
+        // 若连接关闭时仍有尚未定稿的临时文本，自动提交定稿（用户已手动编辑草稿时绝不覆写）
         if hadActive, let committed = transcriptAssembler.commitPendingInterim(keepTrailingPunctuation: keepTrailingPunctuation) {
-            onTranscriptUpdate?(committed)
+            emitTranscriptUpdate(committed)
         }
         syncLivePreviewState(clear: true)
         if !finalizeWaiters.isEmpty {
@@ -1152,13 +1201,13 @@ public final class AudioDictationManager {
                 // 当前句子已定稿：提交并按末尾标点策略输出
                 if let updated = transcriptAssembler.applyFinal(resolved, keepTrailingPunctuation: keepTail) {
                     syncLivePreviewState()
-                    onTranscriptUpdate?(updated)
+                    emitTranscriptUpdate(updated)
                 }
             } else {
                 // 当前句子正在流式识别中：拼在已定稿文本后面实时预览
                 if let updated = transcriptAssembler.applyInterim(resolved, keepTrailingPunctuation: keepTail) {
                     syncLivePreviewState()
-                    onTranscriptUpdate?(updated)
+                    emitTranscriptUpdate(updated)
                 }
             }
         }

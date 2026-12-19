@@ -865,7 +865,7 @@ public struct ChatView: View {
                     Button {
                         markChatToolsPermissionTipSeen()
                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        onStartNew(viewModel.draftProject)
+                        onStartNew(viewModel.activeWorkspaceProject)
                     } label: {
                         Label("在此工作区新开会话", systemImage: "plus.bubble")
                     }

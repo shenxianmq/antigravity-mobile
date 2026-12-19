@@ -719,8 +719,10 @@
       }
       this.syncHoldVoiceUi();
 
+      let localStream = null;
       try {
         const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, sampleRate: 16000 } });
+        localStream = stream;
         if (!this.isDictating || gen !== this._dictateGen) {
           stream.getTracks().forEach((t) => t.stop());
           return;
@@ -729,7 +731,9 @@
         const ticketParam = await this.acquireWsTicketQueryParam("&");
         if (!this.isDictating || gen !== this._dictateGen) {
           stream.getTracks().forEach((t) => t.stop());
-          this.dictateStream = null;
+          if (this.dictateStream === stream) {
+            this.dictateStream = null;
+          }
           return;
         }
         const proto = location.protocol === "https:" ? "wss:" : "ws:";
@@ -871,6 +875,13 @@
         src.connect(proc);
         proc.connect(ac.destination);
       } catch (err) {
+        if (gen !== this._dictateGen) {
+          localStream?.getTracks()?.forEach((t) => t.stop());
+          if (localStream && this.dictateStream === localStream) {
+            this.dictateStream = null;
+          }
+          return;
+        }
         showToast?.("麦克风或听写初始化失败: " + err.message, 2500);
         this.stopDictation({ immediate: true });
       }

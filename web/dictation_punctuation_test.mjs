@@ -194,3 +194,116 @@ test("Web dictation late transcript never clobbers manual edit or switched conve
   assert.equal(switchedConv.extraInputEvents, 0);
   assert.equal(switchedConv.closed, true);
 });
+
+test("stale Web dictation ticket callback must not clear newer session dictateStream or stop its tracks", async () => {
+  const src = fs.readFileSync(new URL("./js/phase3/03-suggestions-dictation-fork.js", import.meta.url), "utf8");
+  const startIdx = src.indexOf("_isDictationTrailingPunctuationEnabled()");
+  const endIdx = src.indexOf("// --- 7. Fork & Narration ---");
+  assert.ok(startIdx >= 0 && endIdx > startIdx, "dictation lifecycle methods must exist");
+
+  async function runLateTicketScenario(rejectStaleTicket) {
+    let currentScope = "conv:session-a";
+    let activeCascadeId = "session-a";
+    const chatInput = { value: "", dispatchEvent() {} };
+    const trackStates = [];
+    const ticketResolvers = [];
+
+    class FakeWS {
+      constructor(url) {
+        this.url = url;
+        this.readyState = 1;
+        this.closed = false;
+      }
+      send() {}
+      close() {
+        this.closed = true;
+        this.readyState = 3;
+      }
+    }
+
+    const ctx = {
+      window: {
+        AIAssist: { isDictationTrailingPunctuationEnabled: () => false },
+        AudioContext: class {
+          constructor() { this.sampleRate = 16000; this.destination = {}; }
+          createMediaStreamSource() { return { connect() {} }; }
+          createScriptProcessor() { return { connect() {} }; }
+          close() {}
+        },
+      },
+      navigator: {
+        mediaDevices: {
+          getUserMedia: async () => {
+            const state = { stopped: 0 };
+            trackStates.push(state);
+            return { getTracks: () => [{ stop() { state.stopped += 1; } }] };
+          },
+        },
+      },
+      location: { protocol: "https:", host: "127.0.0.1:58900" },
+      document: {
+        getElementById: (id) => (id === "chat-input" ? chatInput : null),
+      },
+      Event: class { constructor(type) { this.type = type; } },
+      WebSocket: FakeWS,
+      setTimeout,
+      clearTimeout,
+      triggerHaptic: () => {},
+      showToast: () => {},
+      getActiveDraftScopeKey: () => currentScope,
+      get activeCascadeId() { return activeCascadeId; },
+    };
+
+    const obj = vm.runInNewContext(`({
+      isDictating: false,
+      dictateWs: null,
+      dictateStream: null,
+      dictateCtx: null,
+      syncHoldVoiceUi() {},
+      acquireWsTicketQueryParam() {
+        return new Promise((resolve, reject) => {
+          __ticketResolvers.push({ resolve, reject });
+        });
+      },
+      ${src.slice(startIdx, endIdx)}
+    })`, { ...ctx, __ticketResolvers: ticketResolvers });
+
+    const flushMicrotasks = () => new Promise((r) => setTimeout(r, 0));
+
+    const startA = obj.startDictation({ source: "voice_btn", isHold: false });
+    await flushMicrotasks();
+    assert.equal(ticketResolvers.length, 1);
+
+    // Switch conversation & start B before A's ticket resolves
+    currentScope = "conv:session-b";
+    activeCascadeId = "session-b";
+    obj.abortDictationOnScopeChange();
+    const startB = obj.startDictation({ source: "voice_btn", isHold: false });
+    await flushMicrotasks();
+    assert.equal(ticketResolvers.length, 2);
+
+    const streamB = obj.dictateStream;
+    assert.ok(streamB, "session B must hold active dictateStream");
+
+    if (rejectStaleTicket) {
+      ticketResolvers[0].reject(new Error("stale ticket timeout"));
+    } else {
+      ticketResolvers[0].resolve("&ticket=stale-a");
+    }
+    await startA;
+
+    assert.equal(obj.isDictating, true, "session B must stay dictating after stale A finishes");
+    assert.equal(obj.dictateStream, streamB, "stale A must not clear session B dictateStream");
+
+    ticketResolvers[1].resolve("&ticket=fresh-b");
+    await startB;
+
+    obj.stopDictation({ immediate: true });
+    assert.equal(trackStates.length, 2);
+    assert.ok(trackStates[0].stopped >= 1, "session A track must be stopped");
+    assert.equal(trackStates[1].stopped, 1, "session B track must be stopped on stopDictation");
+  }
+
+  await runLateTicketScenario(false);
+  await runLateTicketScenario(true);
+});
