@@ -22,6 +22,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"antigravity-mobile/internal/i18n"
@@ -40,11 +41,11 @@ const (
 	sttMinSampleRate        = 8000
 	sttMaxSampleRate        = 48000
 	sttMaxSessionDurationS  = 300 // 5 minutes max buffered PCM per dictation session
-	sttMaxSegmentDurationMs = 15000
+	sttMaxSegmentDurationMs = 30000
 	sttSilenceBreakMs       = 700
 	sttMinSpeechForSegMs    = 1200
 	sttMinFinalSpeechMs     = 200
-	sttSpeechRMSThreshold   = 0.012 // ~ -38 dBFS: separates spoken voice from quiet room floor
+	sttSpeechRMSThreshold   = 0.0035 // ~ -49 dBFS: catches soft iOS .measurement speech while rejecting quiet room floor
 	sttSegmentTimeout       = 25 * time.Second
 	sttRefineTimeout        = 6 * time.Second
 )
@@ -803,6 +804,7 @@ func (p *Proxy) handleCustomSTTDictate(
 	var randID [6]byte
 	_, _ = rand.Read(randID[:])
 	sessionID := "custom-stt-" + hex.EncodeToString(randID[:])
+	sessionStart := time.Now()
 	log.Printf("[Dictate/CustomSTT] 🎙️ 自定义语音识别开始 (session=%s, cascadeId=%s, endpoint=%s, rate=%dHz)",
 		sessionID, cascadeID, cfg.DisplayName, sampleRate)
 
@@ -839,7 +841,9 @@ func (p *Proxy) handleCustomSTTDictate(
 	}
 	segCh := make(chan sttSegment, 8)
 	workerDone := make(chan struct{})
-	var workerErr error
+	var workerErr atomic.Value
+	var textsEmitted atomic.Int64
+	var totalRunes atomic.Int64
 
 	safeGo("dictateCustomSTT.worker", func() {
 		defer close(workerDone)
@@ -854,7 +858,7 @@ func (p *Proxy) handleCustomSTTDictate(
 				if ctx.Err() != nil {
 					return
 				}
-				workerErr = err
+				workerErr.Store(err.Error())
 				friendly := localizeCustomSTTError(uiLang, err, cfg.APIKey)
 				slog.Warn("[Dictate/CustomSTT] transcription failed", "session", sessionID, "endpoint", cfg.DisplayName, "err", redactCustomAIAssistError(err, cfg.APIKey))
 				_ = writeJSONMsg(map[string]interface{}{
@@ -882,16 +886,23 @@ func (p *Proxy) handleCustomSTTDictate(
 					cancel()
 					return
 				}
+				textsEmitted.Add(1)
+				totalRunes.Add(int64(len([]rune(txt))))
 			}
 		}
 	})
 
 	var (
-		segBuf          bytes.Buffer
-		totalBytes      int
-		speechBytes     int
+		segBuf           bytes.Buffer
+		totalBytes       int
+		totalSpeechBytes int
+		speechBytes      int
 		trailingSilBytes int
-		clientEnded     bool
+		maxChunkRMS      float64
+		segsSent         int
+		segsDropped      int
+		clientEnded      bool
+		readLoopErr      error
 	)
 
 	enqueueSegment := func(force bool) {
@@ -904,6 +915,7 @@ func (p *Proxy) handleCustomSTTDictate(
 		}
 		if speechBytes < minNeed {
 			// Skip pure-silence taps so Whisper/SenseVoice never hallucinates phantom text.
+			segsDropped++
 			segBuf.Reset()
 			speechBytes = 0
 			trailingSilBytes = 0
@@ -914,6 +926,7 @@ func (p *Proxy) handleCustomSTTDictate(
 		segBuf.Reset()
 		speechBytes = 0
 		trailingSilBytes = 0
+		segsSent++
 		select {
 		case segCh <- sttSegment{pcm: pcmCopy}:
 		case <-ctx.Done():
@@ -931,15 +944,24 @@ func (p *Proxy) handleCustomSTTDictate(
 		totalBytes += len(chunk)
 		_, _ = segBuf.Write(chunk)
 
-		if pcm16RMS(chunk) >= sttSpeechRMSThreshold {
+		rms := pcm16RMS(chunk)
+		if rms > maxChunkRMS {
+			maxChunkRMS = rms
+		}
+		if rms >= sttSpeechRMSThreshold {
 			speechBytes += len(chunk)
+			totalSpeechBytes += len(chunk)
 			trailingSilBytes = 0
 		} else if speechBytes > 0 {
 			trailingSilBytes += len(chunk)
 		}
 
 		// Flush completed utterance on natural pause or max segment cap so text appears progressively.
-		if segBuf.Len() >= maxSegBytes || (speechBytes >= minSpeechSegBytes && trailingSilBytes >= silenceBreakBytes) {
+		// When hitting the max segment cap, use the lower final-speech threshold (force=true) so
+		// long low-volume speech is never silently discarded by the stricter mid-pause VAD gate.
+		if segBuf.Len() >= maxSegBytes {
+			enqueueSegment(true)
+		} else if speechBytes >= minSpeechSegBytes && trailingSilBytes >= silenceBreakBytes {
 			enqueueSegment(false)
 		}
 	}
@@ -950,6 +972,7 @@ func (p *Proxy) handleCustomSTTDictate(
 		}
 		msgType, raw, readErr := conn.ReadMessage()
 		if readErr != nil || ctx.Err() != nil {
+			readLoopErr = readErr
 			break
 		}
 		_ = conn.SetReadDeadline(time.Now().Add(70 * time.Second))
@@ -991,7 +1014,7 @@ func (p *Proxy) handleCustomSTTDictate(
 		case <-time.After(sttSegmentTimeout):
 			cancel()
 		}
-		if workerErr == nil && ctx.Err() == nil {
+		if workerErr.Load() == nil && ctx.Err() == nil {
 			_ = writeJSONMsg(map[string]interface{}{"type": "complete"})
 		}
 	} else {
@@ -1000,4 +1023,17 @@ func (p *Proxy) handleCustomSTTDictate(
 		case <-time.After(500 * time.Millisecond):
 		}
 	}
+
+	endedBy := "disconnect"
+	if clientEnded {
+		endedBy = "client_end"
+	} else if workerErr.Load() != nil {
+		endedBy = "stt_error"
+	} else if readLoopErr != nil {
+		endedBy = fmt.Sprintf("read_err(%v)", readLoopErr)
+	}
+	durMs := totalBytes / bytesPerMs
+	speechMs := totalSpeechBytes / bytesPerMs
+	log.Printf("[Dictate/CustomSTT] 🏁 会话结束 (session=%s, endedBy=%s, wallMs=%d, audioMs=%d, speechMs=%d, maxRMS=%.4f, segsSent=%d, segsDropped=%d, texts=%d, runes=%d)",
+		sessionID, endedBy, time.Since(sessionStart).Milliseconds(), durMs, speechMs, maxChunkRMS, segsSent, segsDropped, textsEmitted.Load(), totalRunes.Load())
 }

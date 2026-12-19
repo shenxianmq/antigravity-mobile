@@ -227,6 +227,55 @@ func TestCustomSTTPrefsAndWebSocketDictation(t *testing.T) {
 		t.Fatalf("unexpected transcripts = %v, want [第1句 第2句]", texts)
 	}
 
+	// 2b. Soft iOS .measurement-mode speech (~ -45 dBFS, amplitude 0.008 -> RMS ~0.0056) in second half
+	// after an initial louder clause must NOT be silently dropped by the VAD gate.
+	callCount.Store(0)
+	connSoft, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	if err != nil {
+		t.Fatalf("dial soft ws: %v", err)
+	}
+	defer connSoft.Close()
+	sendSoftSlices := func(pcm []byte) {
+		const sliceBytes = 16000 * 2 * 200 / 1000
+		for off := 0; off < len(pcm); off += sliceBytes {
+			end := off + sliceBytes
+			if end > len(pcm) {
+				end = len(pcm)
+			}
+			if err := connSoft.WriteMessage(websocket.BinaryMessage, pcm[off:end]); err != nil {
+				t.Fatalf("write soft pcm: %v", err)
+			}
+		}
+	}
+	sendSoftSlices(synthSpeechPCM16(16000, 1400, 0.25))
+	sendSoftSlices(make([]byte, 16000*2*800/1000))
+	sendSoftSlices(synthSpeechPCM16(16000, 1500, 0.008)) // soft tail (RMS ~0.0056 < old 0.012)
+	if err := connSoft.WriteJSON(map[string]string{"type": "end"}); err != nil {
+		t.Fatalf("write soft end: %v", err)
+	}
+	var softTexts []string
+	softComplete := false
+	_ = connSoft.SetReadDeadline(time.Now().Add(5 * time.Second))
+	for {
+		_, msgBytes, rErr := connSoft.ReadMessage()
+		if rErr != nil {
+			break
+		}
+		var m map[string]interface{}
+		if json.Unmarshal(msgBytes, &m) == nil {
+			if txt, ok := m["text"].(string); ok && txt != "" {
+				softTexts = append(softTexts, txt)
+			}
+			if m["type"] == "complete" {
+				softComplete = true
+				break
+			}
+		}
+	}
+	if !softComplete || len(softTexts) != 2 {
+		t.Fatalf("soft tail dropped: complete=%v texts=%v, want 2 segments", softComplete, softTexts)
+	}
+
 	// 3. Pure silence tap must skip calling STT (anti-hallucination) and still send complete
 	beforeCalls := callCount.Load()
 	connSil, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
