@@ -57,6 +57,15 @@ extension ConversationListViewModel {
             guard let self, let url = self.settings.serverURL else { return }
             Task { await self.syncConversationOrderPrefsFromGateway(baseURL: url) }
         }
+        eventsClient.onProjectsChange = { [weak self] in
+            guard let self, let url = self.settings.serverURL else { return }
+            Task { @MainActor in
+                await ProjectCacheManager.shared.fetchAndCacheProjects(baseURL: url)
+                await self.fetchHiddenWorkspaces(baseURL: url)
+                self.conversationsListETag = nil
+                await self.fetchConversations(isBackgroundPoll: true)
+            }
+        }
         eventsClient.onConnectionStateChange = { [weak self] _ in
             guard let self, self.pollTask != nil else { return }
             self.restartPollLoop()
@@ -99,6 +108,7 @@ extension ConversationListViewModel {
         eventsClient.onNeedRouteProbe = nil
         eventsClient.onUIPreferencesChange = nil
         eventsClient.onConversationOrderChange = nil
+        eventsClient.onProjectsChange = nil
         eventsClient.onSummariesDelta = nil
         eventsClient.onAccountSwitched = nil
         eventsClient.onQuotaChanged = nil
@@ -489,6 +499,7 @@ extension ConversationListViewModel {
         contentHits = []
         isSearchingContent = false
         selectedWorkspaceFilter = nil
+        hiddenWorkspaces = []
         expandedBranchParentIDs.removeAll()
         searchCollapsedBranchParentIDs.removeAll()
         manuallyCollapsedActionBranchParentIDs.removeAll()
@@ -881,8 +892,9 @@ extension ConversationListViewModel {
             guard let self else { return }
             async let quotas: Void = self.fetchQuotas()
             async let tasks: Void = self.fetchGlobalBackgroundTasks()
+            async let hidden: Void = self.fetchHiddenWorkspaces(baseURL: baseURL)
             async let catalog: Void = ModelCatalogStore.shared.refreshIfNeeded(settings: self.settings, baseURL: baseURL)
-            _ = await (quotas, tasks, catalog)
+            _ = await (quotas, tasks, hidden, catalog)
         }
     }
 

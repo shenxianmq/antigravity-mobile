@@ -85,6 +85,7 @@ struct NetworkStatusEntryRow: View {
         }
 
         let activeURL = settings.serverURL
+        let matchedRelayNode = settings.relayNode(matchingURL: activeURL?.absoluteString)
         let route = activeURL.map {
             AppSettings.classifyRoute(
                 url: $0,
@@ -92,6 +93,7 @@ struct NetworkStatusEntryRow: View {
                 customURL: settings.customServerURL
             )
         }
+        let resolvedRouteLabel = matchedRelayNode?.displayTitle ?? route?.shortLabel ?? String(localized: "已连接电脑")
         let activeStatus = connectionManager.endpointStatus(for: activeURL?.absoluteString)
         let latencySuffix: String = {
             guard let st = activeStatus, st.isReachable, st.latencyMs > 0 else { return "" }
@@ -102,8 +104,7 @@ struct NetworkStatusEntryRow: View {
             let state = monitor.linkState(at: now)
             switch state {
             case .connected:
-                let base = route?.shortLabel ?? String(localized: "已连接电脑")
-                return NetworkStatusSummary(dotColor: .green, text: "\(base)\(latencySuffix)", textColor: .secondary)
+                return NetworkStatusSummary(dotColor: .green, text: "\(resolvedRouteLabel)\(latencySuffix)", textColor: .secondary)
             case .attention:
                 if monitor.desktopState == "down" {
                     return NetworkStatusSummary(dotColor: .orange, text: String(localized: "电脑端未就绪"), textColor: .orange)
@@ -251,8 +252,19 @@ struct NetworkDiagnosticsSettingsView: View {
 
         appendCandidate(idPrefix: "lan", title: String(localized: "局域网"), raw: settings.lanServerURL)
         appendCandidate(idPrefix: "custom", title: String(localized: "自定义"), raw: settings.customServerURL)
-        let cloudRaw = settings.primaryCloudURL ?? settings.relayServerURL
-        appendCandidate(idPrefix: "cloud", title: String(localized: "云端中继"), raw: cloudRaw)
+        if !settings.relayNodes.isEmpty {
+            for node in settings.enabledRelayNodes {
+                let pinTag = (settings.pinnedRelayNodeId == node.id) ? " · " + String(localized: "已锁定") : ""
+                appendCandidate(
+                    idPrefix: "relay-\(node.id)",
+                    title: "\(node.displayTitle)\(pinTag)",
+                    raw: node.normalizedURLString
+                )
+            }
+        } else {
+            let cloudRaw = settings.primaryCloudURL ?? settings.relayServerURL
+            appendCandidate(idPrefix: "cloud", title: String(localized: "云端中继"), raw: cloudRaw)
+        }
         if let activeURL {
             appendCandidate(idPrefix: "active", title: String(localized: "当前网关"), raw: activeURL.absoluteString)
         } else if items.isEmpty {

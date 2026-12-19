@@ -112,6 +112,7 @@ extension ChatView {
             }
             .onChange(of: scenePhase) { _, newPhase in
                 handleScenePhaseChange(newPhase)
+                viewModel.setSmartRouteViewVisible(newPhase == .active)
             }
             .onChange(of: viewModel.isActivelyRunning) { wasRunning, isRunning in
                 if wasRunning && !isRunning && isViewAppeared && scenePhase == .active {

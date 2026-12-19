@@ -817,3 +817,113 @@ public struct TranslationLogsResponse: Codable, Sendable {
     public let entries: [TranslationLogEntry]?
 }
 
+public struct SmartRouteBuiltinModelOption: Codable, Equatable, Identifiable, Sendable {
+    public let id: String
+    public let name: String
+    public let provider: String?
+    public let recommended: Bool?
+
+    public init(id: String, name: String, provider: String? = nil, recommended: Bool? = nil) {
+        self.id = id
+        self.name = name
+        self.provider = provider
+        self.recommended = recommended
+    }
+}
+
+public struct SmartRoutePrefsPayload: Codable, Equatable, Sendable {
+    public var showHistoryFolder: Bool
+    public var autoCountdownSec: Int
+    public var disambiguateCountdownSec: Int
+    public var engineMode: String
+    public var builtinModel: String
+    public var customBaseUrl: String
+    public var customModel: String
+    public var hasCustomApiKey: Bool
+    public var maskedApiKey: String
+    public var resolvedEngineLabel: String
+    public var resolvedModelId: String
+    public var resolvedModelName: String
+    public var builtinModels: [SmartRouteBuiltinModelOption]
+
+    public static let defaultBuiltinModelId = "gemini-4-hydrogen-high"
+    public static let defaultBuiltinModelName = "Gemini 4 Hydrogen (High)"
+
+    public static let defaultValue = SmartRoutePrefsPayload(
+        showHistoryFolder: false,
+        autoCountdownSec: 2,
+        disambiguateCountdownSec: 5,
+        engineMode: "builtin",
+        builtinModel: defaultBuiltinModelId,
+        customBaseUrl: "",
+        customModel: "",
+        hasCustomApiKey: false,
+        maskedApiKey: "",
+        resolvedEngineLabel: defaultBuiltinModelName,
+        resolvedModelId: defaultBuiltinModelId,
+        resolvedModelName: defaultBuiltinModelName,
+        builtinModels: [SmartRouteBuiltinModelOption(id: defaultBuiltinModelId, name: defaultBuiltinModelName, provider: "gemini", recommended: true)]
+    )
+
+    public init(
+        showHistoryFolder: Bool = false,
+        autoCountdownSec: Int = 2,
+        disambiguateCountdownSec: Int = 5,
+        engineMode: String = "builtin",
+        builtinModel: String = defaultBuiltinModelId,
+        customBaseUrl: String = "",
+        customModel: String = "",
+        hasCustomApiKey: Bool = false,
+        maskedApiKey: String = "",
+        resolvedEngineLabel: String = defaultBuiltinModelName,
+        resolvedModelId: String = defaultBuiltinModelId,
+        resolvedModelName: String = defaultBuiltinModelName,
+        builtinModels: [SmartRouteBuiltinModelOption] = []
+    ) {
+        self.showHistoryFolder = showHistoryFolder
+        self.autoCountdownSec = autoCountdownSec
+        self.disambiguateCountdownSec = disambiguateCountdownSec
+        self.engineMode = engineMode
+        self.builtinModel = builtinModel
+        self.customBaseUrl = customBaseUrl
+        self.customModel = customModel
+        self.hasCustomApiKey = hasCustomApiKey
+        self.maskedApiKey = maskedApiKey
+        self.resolvedEngineLabel = resolvedEngineLabel
+        self.resolvedModelId = resolvedModelId
+        self.resolvedModelName = resolvedModelName
+        self.builtinModels = builtinModels.isEmpty
+            ? [SmartRouteBuiltinModelOption(id: Self.defaultBuiltinModelId, name: Self.defaultBuiltinModelName, provider: "gemini", recommended: true)]
+            : builtinModels
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case showHistoryFolder, autoCountdownSec, disambiguateCountdownSec
+        case engineMode, builtinModel, customBaseUrl, customModel
+        case hasCustomApiKey, maskedApiKey
+        case resolvedEngineLabel, resolvedModelId, resolvedModelName, builtinModels
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.showHistoryFolder = try c.decodeIfPresent(Bool.self, forKey: .showHistoryFolder) ?? false
+        self.autoCountdownSec = try c.decodeIfPresent(Int.self, forKey: .autoCountdownSec) ?? 2
+        self.disambiguateCountdownSec = try c.decodeIfPresent(Int.self, forKey: .disambiguateCountdownSec) ?? 5
+        let rawMode = (try c.decodeIfPresent(String.self, forKey: .engineMode) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        self.engineMode = rawMode.isEmpty ? "builtin" : rawMode
+        let rawBuiltin = (try c.decodeIfPresent(String.self, forKey: .builtinModel) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        self.builtinModel = rawBuiltin.isEmpty ? Self.defaultBuiltinModelId : rawBuiltin
+        self.customBaseUrl = try c.decodeIfPresent(String.self, forKey: .customBaseUrl) ?? ""
+        self.customModel = try c.decodeIfPresent(String.self, forKey: .customModel) ?? ""
+        self.hasCustomApiKey = try c.decodeIfPresent(Bool.self, forKey: .hasCustomApiKey) ?? false
+        self.maskedApiKey = try c.decodeIfPresent(String.self, forKey: .maskedApiKey) ?? ""
+        self.resolvedModelId = try c.decodeIfPresent(String.self, forKey: .resolvedModelId) ?? self.builtinModel
+        self.resolvedModelName = try c.decodeIfPresent(String.self, forKey: .resolvedModelName) ?? Self.defaultBuiltinModelName
+        self.resolvedEngineLabel = try c.decodeIfPresent(String.self, forKey: .resolvedEngineLabel) ?? self.resolvedModelName
+        let decodedModels = try c.decodeIfPresent([SmartRouteBuiltinModelOption].self, forKey: .builtinModels) ?? []
+        self.builtinModels = decodedModels.isEmpty
+            ? [SmartRouteBuiltinModelOption(id: Self.defaultBuiltinModelId, name: Self.defaultBuiltinModelName, provider: "gemini", recommended: true)]
+            : decodedModels
+    }
+}
+

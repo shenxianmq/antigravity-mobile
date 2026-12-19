@@ -142,6 +142,29 @@ extension ConversationListView {
             .presentationDetents([.medium, .large])
             .presentationDragIndicator(.visible)
         }
+        .sheet(item: $workspaceToRemove) { section in
+            WorkspaceRemoveSafetySheet(
+                section: section,
+                onHide: { archiveSessions in
+                    let resp = try await viewModel.hideWorkspace(section: section, archiveConversations: archiveSessions)
+                    UINotificationFeedbackGenerator().notificationOccurred(.success)
+                    let archivedCount = resp.archivedCount ?? 0
+                    if archiveSessions && archivedCount > 0 {
+                        showCopyToast(String(localized: "已隐藏工作区并归档 \(archivedCount) 条会话"))
+                    } else {
+                        showCopyToast(String(localized: "已从列表隐藏工作区，可在设置中恢复"))
+                    }
+                },
+                onDeleteSessionsOnly: {
+                    let resp = try await viewModel.deleteWorkspaceConversationsOnly(section: section)
+                    UINotificationFeedbackGenerator().notificationOccurred(.success)
+                    let deletedCount = resp.deletedCount ?? 0
+                    showCopyToast(String(localized: "已清理 \(deletedCount) 条会话记录，磁盘代码已完整保留"))
+                }
+            )
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
+        }
         .alert("重命名主机", isPresented: $showGatewayRenameAlert) {
             TextField("输入主机名称", text: $gatewayRenameText)
             Button("取消", role: .cancel) {

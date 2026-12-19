@@ -92,6 +92,7 @@ public struct ConversationListView: View {
     @State var reorderVisualSyncToken: Int = 0
     @State var lastReturnedConversationID: String? = nil
     @State var suppressNextReturnedHighlight: Bool = false
+    @State var workspaceToRemove: ConversationListViewModel.WorkspaceSection? = nil
     @State var rootGeometryCoalescer = RootGeometryCoalescer()
     @State var lifecycleCoalescer = NextFrameCoalescer(minInterval: 0.05)
     @State var searchChangeCoalescer = NextFrameCoalescer()
@@ -630,13 +631,22 @@ public struct ConversationListView: View {
                     collapsedNavigationTitleView
                 }
                 ToolbarItem(placement: .topBarTrailing) {
-                    ToolbarNewChatControl(
-                        accessibilityLabel: viewModel.selectedWorkspaceFilter.map { String(localized: "在 \($0.displayName) 新建会话") } ?? String(localized: "新建会话"),
-                        onTap: handleNewConversationTapped,
-                        onLongPress: handleDirectPureChatLongPress
-                    )
-                    .frame(width: 36, height: 36)
-                    .help(viewModel.selectedWorkspaceFilter.map { String(localized: "在 \($0.displayName) 新建会话（长按直接发起纯对话）") } ?? String(localized: "新建会话（长按直接发起纯对话）"))
+                    HStack(spacing: 4) {
+                        ToolbarSmartNewChatControl(
+                            accessibilityLabel: String(localized: "智能新建对话"),
+                            onTap: handleSmartNewConversationTapped
+                        )
+                        .frame(width: 34, height: 36)
+                        .help(String(localized: "智能新建对话"))
+
+                        ToolbarNewChatControl(
+                            accessibilityLabel: viewModel.selectedWorkspaceFilter.map { String(localized: "在 \($0.displayName) 新建会话") } ?? String(localized: "新建会话"),
+                            onTap: handleNewConversationTapped,
+                            onLongPress: handleDirectPureChatLongPress
+                        )
+                        .frame(width: 36, height: 36)
+                        .help(viewModel.selectedWorkspaceFilter.map { String(localized: "在 \($0.displayName) 新建会话（长按直接发起纯对话）") } ?? String(localized: "新建会话（长按直接发起纯对话）"))
+                    }
                 }
             }
             .background(

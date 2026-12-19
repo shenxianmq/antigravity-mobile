@@ -9,6 +9,8 @@ public final class AIAssistManager {
 
     public internal(set) var engineSchemaVersion: Int = 2
     public internal(set) var prefs: AIAssistPrefsPayload = .defaultValue
+    public private(set) var smartRoutePrefs: SmartRoutePrefsPayload = .defaultValue
+    public private(set) var smartRouteSyncError: String? = nil
     public internal(set) var modelName: String = "Gemini 3.8 Flash"
     public internal(set) var translateModelName: String = "Gemini 3.8 Flash"
     public internal(set) var resolvedLangName: String = ""
@@ -39,6 +41,18 @@ public final class AIAssistManager {
 
     public var isNextPromptAvailable: Bool {
         isAvailable
+    }
+
+    public var smartRouteEngineSummaryLabel: String {
+        let mode = smartRoutePrefs.engineMode.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if mode == "next_prompt" {
+            return String(localized: "跟随提示词建议通道")
+        }
+        if mode == "ai_assist" {
+            return String(localized: "跟随翻译通道")
+        }
+        let lbl = smartRoutePrefs.resolvedEngineLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+        return lbl.isEmpty ? SmartRoutePrefsPayload.defaultBuiltinModelName : lbl
     }
     public internal(set) var providers: [AIAssistProviderSpec] = []
     public internal(set) var remoteModels: [AIAssistRemoteModelItem] = []
@@ -505,6 +519,8 @@ public final class AIAssistManager {
     public func resetForGatewaySwitch() {
         engineSchemaVersion = 2
         prefs = .defaultValue
+        smartRoutePrefs = .defaultValue
+        smartRouteSyncError = nil
         resolvedLangName = ""
         isAvailable = true
         isTranslationAvailable = true
@@ -947,6 +963,75 @@ public final class AIAssistManager {
             next.titleTranslateLangName = dev.englishDisplayName
         }
         await patchPrefs(optimistic: next, previous: prev, body: body)
+    }
+
+    public func fetchSmartRoutePrefs() async {
+        guard let req = makeRequest(path: "gateway/smart-route/prefs", method: "GET", timeout: 8.0) else { return }
+        do {
+            let (data, resp) = try await NetworkTransport.shared.send(request: req)
+            if let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode),
+               let decoded = try? JSONDecoder().decode(SmartRoutePrefsPayload.self, from: data) {
+                self.smartRoutePrefs = decoded
+                self.smartRouteSyncError = nil
+            }
+        } catch {
+            // Keep existing cached prefs silently when offline.
+        }
+    }
+
+    @discardableResult
+    public func updateSmartRoutePrefs(
+        engineMode: String,
+        builtinModel: String,
+        customBaseUrl: String,
+        customModel: String,
+        customApiKey: String?,
+        autoCountdownSec: Int,
+        disambiguateCountdownSec: Int,
+        showHistoryFolder: Bool
+    ) async -> Bool {
+        self.smartRouteSyncError = nil
+        guard var req = makeRequest(path: "gateway/smart-route/prefs", method: "POST", timeout: 10.0) else {
+            self.smartRouteSyncError = String(localized: "未连接网关")
+            return false
+        }
+        var body: [String: Any] = [
+            "engineMode": engineMode,
+            "builtinModel": builtinModel,
+            "autoCountdownSec": autoCountdownSec,
+            "disambiguateCountdownSec": disambiguateCountdownSec,
+            "showHistoryFolder": showHistoryFolder
+        ]
+        if engineMode == "openai" || engineMode == "gemini" || engineMode == "anthropic" {
+            body["customBaseUrl"] = customBaseUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+            body["customModel"] = customModel.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let k = customApiKey, !k.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                body["customApiKey"] = k.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        }
+        guard let payload = try? JSONSerialization.data(withJSONObject: body) else { return false }
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = payload
+        do {
+            let (respData, resp) = try await NetworkTransport.shared.send(request: req)
+            if let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode),
+               let decoded = try? JSONDecoder().decode(SmartRoutePrefsPayload.self, from: respData) {
+                self.smartRoutePrefs = decoded
+                self.smartRouteSyncError = nil
+                return true
+            }
+            struct ErrorBody: Decodable { let error: String? }
+            if let parsed = try? JSONDecoder().decode(ErrorBody.self, from: respData),
+               let msg = parsed.error, !msg.isEmpty {
+                self.smartRouteSyncError = msg
+            } else {
+                self.smartRouteSyncError = String(localized: "同步失败，请稍后重试")
+            }
+            return false
+        } catch {
+            self.smartRouteSyncError = String(localized: "同步失败，请检查网关连接")
+            return false
+        }
     }
 
 }

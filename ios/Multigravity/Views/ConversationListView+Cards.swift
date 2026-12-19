@@ -285,6 +285,15 @@ extension ConversationListView {
                     )
                 }
             }
+
+            if section.supportsProjectActions && !section.isPureChat {
+                Divider()
+                Button(role: .destructive) {
+                    workspaceToRemove = section
+                } label: {
+                    Label(String(localized: "移除工作区…"), systemImage: "eye.slash")
+                }
+            }
         }
 
         return WorkspaceFolderOrderDrop(
@@ -1148,32 +1157,10 @@ extension ConversationListView {
                         }
                     } else {
                         let displayWs = item.isPureChat ? String(localized: "独立会话") : item.workspaceName
-                        Button {
-                            toggleWorkspaceFilter(for: item)
-                        } label: {
-                            Image(systemName: item.isPureChat ? "bubble.left" : "folder")
-                                .font(.system(size: item.isPureChat ? 10.5 : 11))
-                                .frame(width: 15, height: 14)
-                                .padding(.vertical, 6)
-                                .padding(.horizontal, 5)
-                                .contentShape(Rectangle())
-                                .modifier(OptionalGlobalRectReporter(isEnabled: isTooltipAnchorCard && navigationPath.isEmpty) { newRect in
-                                    guard newRect.width > 0 else { return }
-                                    if abs(firstCardWorkspaceIconRect.minY - newRect.minY) > 1 || abs(firstCardWorkspaceIconRect.minX - newRect.minX) > 1 {
-                                        tooltipAnchorCoalescer.schedule {
-                                            guard navigationPath.isEmpty else { return }
-                                            if abs(firstCardWorkspaceIconRect.minY - newRect.minY) > 1 || abs(firstCardWorkspaceIconRect.minX - newRect.minX) > 1 {
-                                                firstCardWorkspaceIconRect = newRect
-                                                scheduleHomeDiscoveryTooltipIfNeeded()
-                                            }
-                                        }
-                                    }
-                                })
-                        }
-                        .buttonStyle(.borderless)
-                        .padding(.vertical, -6)
-                        .padding(.horizontal, -5)
-                        .accessibilityLabel(String(localized: "筛选 \(displayWs) 的会话"))
+                        Image(systemName: item.isPureChat ? "bubble.left" : "folder")
+                            .font(.system(size: item.isPureChat ? 10.5 : 11))
+                            .frame(width: 15, height: 14)
+                            .allowsHitTesting(false)
 
                         Text(displayWs)
                             .font(.system(size: 12, design: workspaceDisplayFontDesign(for: displayWs, preferDefault: item.isPureChat)))

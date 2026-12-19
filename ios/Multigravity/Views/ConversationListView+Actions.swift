@@ -89,6 +89,7 @@ extension ConversationListView {
             || showManualInput
             || shareInbox.showSheet
             || showEasterEgg
+            || workspaceToRemove != nil
     }
 
     static func activeRootViewController() -> UIViewController? {
@@ -138,6 +139,7 @@ extension ConversationListView {
             hadModal = true
         }
         if showEasterEgg { showEasterEgg = false; hadModal = true }
+        if workspaceToRemove != nil { workspaceToRemove = nil; hadModal = true }
         if workspaceDrawer.isPresented {
             workspaceDrawer.close(animated: false)
             hadModal = true
@@ -515,6 +517,13 @@ extension ConversationListView {
     func handleDirectPureChatLongPress() {
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
         let session = CacheManager.shared.createLocalDraftSession(project: .pureChat)
+        openConversation(session.toConversationItem())
+    }
+
+    func handleSmartNewConversationTapped() {
+        dismissHomeDiscoveryTooltips()
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        let session = CacheManager.shared.createLocalDraftSession(project: .smartRoute)
         openConversation(session.toConversationItem())
     }
 

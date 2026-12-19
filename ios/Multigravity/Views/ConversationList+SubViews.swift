@@ -1430,6 +1430,23 @@ struct ToolbarSettingsControl: View {
 /// 首页右上角「+」原生导航栏按钮：
 /// - 轻点：走原有新建会话逻辑（选工作区或跟随当前筛选）
 /// - 长按（0.35s）：轻震反馈，直接跳过工作区选择弹窗，进入纯对话并默认唤起键盘。
+struct ToolbarSmartNewChatControl: View {
+    let accessibilityLabel: String
+    let onTap: () -> Void
+
+    var body: some View {
+        ToolbarIconActionControl(
+            systemImage: "sparkles",
+            symbolWeight: .medium,
+            tintColor: .systemBlue,
+            accessibilityLabel: accessibilityLabel,
+            accessibilityHint: String(localized: "发送后自动匹配工作区或相关会话"),
+            onTap: onTap,
+            onLongPress: onTap
+        )
+    }
+}
+
 struct ToolbarNewChatControl: View {
     let accessibilityLabel: String
     let onTap: () -> Void
@@ -1723,6 +1740,142 @@ struct MoveConversationToProjectSheet: View {
                     ProjectCacheManager.shared.saveProjects(fetched)
                 }
             }
+        }
+    }
+}
+
+// MARK: - 工作区移除安全确认弹窗
+
+struct WorkspaceRemoveSafetySheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let section: ConversationListViewModel.WorkspaceSection
+    let onHide: (Bool) async throws -> Void
+    let onDeleteSessionsOnly: () async throws -> Void
+
+    @State private var archiveConversations: Bool = false
+    @State private var isWorking: Bool = false
+    @State private var showDangerZone: Bool = false
+    @State private var showConfirmDeleteSessions: Bool = false
+    @State private var errorMessage: String? = nil
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    HStack(alignment: .top, spacing: 10) {
+                        Image(systemName: "checkmark.shield.fill")
+                            .font(.system(size: 18, weight: .semibold))
+                            .foregroundStyle(.green)
+                            .padding(.top, 1)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("宿主机代码与目录绝对安全")
+                                .font(.subheadline.weight(.semibold))
+                            Text("以下任何操作都绝不会删除或修改电脑磁盘目录中的源代码与文件。")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .padding(.vertical, 4)
+                }
+
+                Section(header: Text("推荐操作（可恢复）")) {
+                    Toggle(isOn: $archiveConversations) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("同时归档旗下会话")
+                                .font(.subheadline.weight(.medium))
+                            Text("将「\(section.title)」内 \(section.totalConversationCount) 条会话移入归档，随时可取消归档。")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .tint(.indigo)
+
+                    Button {
+                        Task { await performHide() }
+                    } label: {
+                        HStack {
+                            Spacer()
+                            if isWorking {
+                                ProgressView().controlSize(.small)
+                            } else {
+                                Label("从列表隐藏工作区", systemImage: "eye.slash")
+                                    .font(.subheadline.weight(.semibold))
+                            }
+                            Spacer()
+                        }
+                        .padding(.vertical, 4)
+                    }
+                    .disabled(isWorking)
+                }
+
+                Section {
+                    DisclosureGroup("进阶清理（不可恢复）", isExpanded: $showDangerZone) {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text("永久删除该工作区在 Antigravity 中的聊天记录并隐藏工作区，仍完整保留电脑磁盘上的项目代码目录。")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Button(role: .destructive) {
+                                showConfirmDeleteSessions = true
+                            } label: {
+                                Label("仅删聊天记录（保留磁盘代码）", systemImage: "trash")
+                                    .font(.subheadline.weight(.semibold))
+                            }
+                            .disabled(isWorking)
+                        }
+                        .padding(.vertical, 4)
+                    }
+                }
+
+                if let err = errorMessage {
+                    Section {
+                        Text(err)
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                    }
+                }
+            }
+            .navigationTitle("移除「\(section.title)」")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                        .disabled(isWorking)
+                }
+            }
+            .alert("确认仅删除聊天记录？", isPresented: $showConfirmDeleteSessions) {
+                Button("取消", role: .cancel) {}
+                Button("永久删除聊天记录", role: .destructive) {
+                    Task { await performDeleteSessions() }
+                }
+            } message: {
+                Text("将永久删除「\(section.title)」下的全部 \(section.totalConversationCount) 条聊天记录（不可恢复），宿主机磁盘目录中的源代码与文件不会被删除。")
+            }
+        }
+    }
+
+    @MainActor
+    private func performHide() async {
+        isWorking = true
+        errorMessage = nil
+        defer { isWorking = false }
+        do {
+            try await onHide(archiveConversations)
+            dismiss()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    @MainActor
+    private func performDeleteSessions() async {
+        isWorking = true
+        errorMessage = nil
+        defer { isWorking = false }
+        do {
+            try await onDeleteSessionsOnly()
+            dismiss()
+        } catch {
+            errorMessage = error.localizedDescription
         }
     }
 }

@@ -184,6 +184,19 @@ public struct SettingsSheet: View {
                         )
                     }
 
+                    NavigationLink {
+                        RelayNodesSettingsView(linkMonitor: linkMonitor)
+                    } label: {
+                        HStack(spacing: 10) {
+                            Text("中继节点管理")
+                            Spacer()
+                            Text(relayNodesEntrySummary)
+                                .font(.subheadline)
+                                .foregroundColor(.secondary)
+                                .lineLimit(1)
+                        }
+                    }
+
                     // 局域网 (扫码配对默认填写)
                     VStack(alignment: .leading, spacing: 6) {
                         HStack {
@@ -513,6 +526,23 @@ public struct SettingsSheet: View {
                                     .foregroundColor(.secondary)
                                     .lineLimit(1)
                                     .minimumScaleFactor(0.85)
+                            }
+                        }
+                    }
+
+                    if settings.isPaired && !settings.isDemoMode {
+                        NavigationLink {
+                            HiddenWorkspacesSettingsView()
+                        } label: {
+                            HStack(spacing: 8) {
+                                Text("已隐藏工作区")
+                                    .lineLimit(1)
+                                    .layoutPriority(1)
+                                Spacer(minLength: 8)
+                                Text("管理与恢复")
+                                    .font(.subheadline)
+                                    .foregroundColor(.secondary)
+                                    .lineLimit(1)
                             }
                         }
                     }
@@ -1039,6 +1069,11 @@ public struct SettingsSheet: View {
         .task {
             DiagnosticLogStore.shared.setCurrentScreen("Settings")
             async let authRefresh: Void = pushManager.refreshAuthorizationStatus()
+            if settings.isPaired && !settings.isDemoMode {
+                Task { @MainActor in
+                    _ = await connectionManager.syncRelayNodesFromGateway(triggerProbeIfChanged: false)
+                }
+            }
             async let aiAssistRefresh: Void = aiAssist.fetchStatus()
             async let alertPrefsRefresh: Void = pushManager.fetchAlertPreferences()
             async let tipJarRefresh: Void = tipJar.loadProductsIfNeeded()
@@ -1226,6 +1261,18 @@ public struct SettingsSheet: View {
         .sheet(isPresented: $showTipJarSheet) {
             TipJarSheet()
         }
+    }
+
+    private var relayNodesEntrySummary: String {
+        if let pinned = settings.pinnedRelayNode {
+            return String(localized: "已锁定 · \(pinned.displayTitle)")
+        }
+        let nodes = settings.relayNodes
+        if nodes.isEmpty {
+            return String(localized: "自动优选")
+        }
+        let enabledCount = nodes.filter(\.enabled).count
+        return String(localized: "自动优选 · \(enabledCount)/\(nodes.count)")
     }
 
     private func normalizeURLString(_ raw: String) -> String {
@@ -1715,6 +1762,205 @@ extension SettingsSheet {
                     }
                 }
             }
+        }
+    }
+}
+
+// MARK: - 已隐藏工作区管理（Q5-A 恢复与仅删聊天记录）
+
+private struct HiddenWorkspacesSettingsView: View {
+    @State private var settings = AppSettings.shared
+    @State private var items: [APIClient.HiddenWorkspaceEntry] = []
+    @State private var isLoading = false
+    @State private var busyKey: String? = nil
+    @State private var errorMessage: String? = nil
+    @State private var entryToPurge: APIClient.HiddenWorkspaceEntry? = nil
+
+    var body: some View {
+        List {
+            Section {
+                HStack(alignment: .top, spacing: 10) {
+                    Image(systemName: "checkmark.shield.fill")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(.green)
+                        .padding(.top, 1)
+                    Text("隐藏或清理工作区仅作用于 Multigravity 会话列表，绝不删除宿主机磁盘目录中的任何代码或文件。")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.vertical, 2)
+            }
+
+            if isLoading && items.isEmpty {
+                Section {
+                    HStack {
+                        Spacer()
+                        ProgressView()
+                        Spacer()
+                    }
+                    .padding(.vertical, 12)
+                }
+            } else if items.isEmpty {
+                Section {
+                    VStack(spacing: 8) {
+                        Image(systemName: "folder.badge.checkmark")
+                            .font(.system(size: 26, weight: .medium))
+                            .foregroundStyle(.secondary)
+                        Text("暂无已隐藏的工作区")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 24)
+                }
+            } else {
+                Section(header: Text("已隐藏列表 (\(items.count))")) {
+                    ForEach(items) { entry in
+                        HStack(spacing: 10) {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(entry.displayName)
+                                    .font(.body.weight(.medium))
+                                    .lineLimit(1)
+                                if let path = entry.path, !path.isEmpty {
+                                    Text(path)
+                                        .font(.caption.monospaced())
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+                                }
+                            }
+                            Spacer(minLength: 8)
+                            if busyKey == entry.key {
+                                ProgressView()
+                                    .controlSize(.small)
+                            } else {
+                                Button("恢复") {
+                                    Task { await restore(entry) }
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                                .tint(.indigo)
+                            }
+                        }
+                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                            Button(role: .destructive) {
+                                entryToPurge = entry
+                            } label: {
+                                Label("仅删记录", systemImage: "trash")
+                            }
+                        }
+                        .contextMenu {
+                            Button {
+                                Task { await restore(entry) }
+                            } label: {
+                                Label("恢复显示", systemImage: "eye")
+                            }
+                            Button(role: .destructive) {
+                                entryToPurge = entry
+                            } label: {
+                                Label("仅删聊天记录（保留磁盘代码）", systemImage: "trash")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .navigationTitle("已隐藏工作区")
+        .navigationBarTitleDisplayMode(.inline)
+        .task {
+            await load()
+        }
+        .refreshable {
+            await load()
+        }
+        .alert("仅清理聊天记录", isPresented: Binding(
+            get: { entryToPurge != nil },
+            set: { if !$0 { entryToPurge = nil } }
+        )) {
+            Button("取消", role: .cancel) {
+                entryToPurge = nil
+            }
+            Button("确认删除聊天记录", role: .destructive) {
+                if let target = entryToPurge {
+                    entryToPurge = nil
+                    Task { await purgeSessions(target) }
+                }
+            }
+        } message: {
+            if let target = entryToPurge {
+                Text("将永久删除「\(target.displayName)」下的历史会话记录，不可恢复。宿主机磁盘目录中的代码与文件不会被修改或删除。")
+            }
+        }
+        .alert("操作失败", isPresented: Binding(
+            get: { errorMessage != nil },
+            set: { if !$0 { errorMessage = nil } }
+        )) {
+            Button("确定") { errorMessage = nil }
+        } message: {
+            if let msg = errorMessage {
+                Text(msg)
+            }
+        }
+    }
+
+    @MainActor
+    private func load() async {
+        guard let url = settings.serverURL else { return }
+        isLoading = true
+        defer { isLoading = false }
+        do {
+            items = try await APIClient.shared.fetchHiddenWorkspaces(baseURL: url)
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    @MainActor
+    private func restore(_ entry: APIClient.HiddenWorkspaceEntry) async {
+        guard let url = settings.serverURL else { return }
+        busyKey = entry.key
+        defer { busyKey = nil }
+        do {
+            let resp = try await APIClient.shared.updateWorkspaceVisibility(
+                action: "unhide",
+                key: entry.key,
+                projectId: entry.projectId,
+                uri: entry.uri,
+                path: entry.path,
+                name: entry.name,
+                baseURL: url
+            )
+            items = resp.hidden ?? items.filter { $0.key != entry.key }
+            await ProjectCacheManager.shared.fetchAndCacheProjects(baseURL: url)
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    @MainActor
+    private func purgeSessions(_ entry: APIClient.HiddenWorkspaceEntry) async {
+        guard let url = settings.serverURL else { return }
+        busyKey = entry.key
+        defer { busyKey = nil }
+        do {
+            let resp = try await APIClient.shared.updateWorkspaceVisibility(
+                action: "delete_sessions",
+                key: entry.key,
+                projectId: entry.projectId,
+                uri: entry.uri,
+                path: entry.path,
+                name: entry.name,
+                archiveConversations: false,
+                deleteConversations: true,
+                confirmDeleteConversations: true,
+                baseURL: url
+            )
+            if let updated = resp.hidden {
+                items = updated
+            }
+            await ProjectCacheManager.shared.fetchAndCacheProjects(baseURL: url)
+        } catch {
+            errorMessage = error.localizedDescription
         }
     }
 }

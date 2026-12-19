@@ -426,4 +426,122 @@ extension ConversationListViewModel {
             self.errorMessage = String(localized: "重命名会话失败: \(error.localizedDescription)")
         }
     }
+
+    @MainActor
+    public func fetchHiddenWorkspaces(baseURL: URL? = nil) async {
+        guard settings.isPaired, !settings.isDemoMode, let url = baseURL ?? settings.serverURL else { return }
+        let startEpoch = GatewayRuntimeState.shared.epoch
+        if let list = try? await apiClient.fetchHiddenWorkspaces(baseURL: url),
+           GatewayRuntimeState.shared.epoch == startEpoch {
+            if hiddenWorkspaces != list {
+                hiddenWorkspaces = list
+            }
+        }
+    }
+
+    private func resolvedPathForSection(_ section: WorkspaceSection) -> String? {
+        if let uri = section.workspaceURI, !uri.isEmpty {
+            if uri.hasPrefix("file://"), let u = URL(string: uri) {
+                return u.path(percentEncoded: false)
+            }
+            return uri
+        }
+        let cached = ProjectCacheManager.shared.loadProjects()
+        if let pid = section.projectID, !pid.isEmpty,
+           let matched = cached.first(where: { $0.rawId == pid }) {
+            return matched.path.isEmpty ? matched.uri : matched.path
+        }
+        if let matched = cached.first(where: { !$0.isPureChat && ($0.displayName == section.title || $0.name == section.workspaceName) }) {
+            return matched.path.isEmpty ? matched.uri : matched.path
+        }
+        return nil
+    }
+
+    @MainActor
+    @discardableResult
+    public func hideWorkspace(section: WorkspaceSection, archiveConversations: Bool) async throws -> APIClient.WorkspaceVisibilityActionResponse {
+        guard !section.isPureChat, let url = settings.serverURL else {
+            return APIClient.WorkspaceVisibilityActionResponse(ok: false, key: nil, action: "hide", archivedCount: 0, deletedCount: 0, hidden: nil, error: nil)
+        }
+        let path = resolvedPathForSection(section)
+        let resp = try await apiClient.updateWorkspaceVisibility(
+            action: "hide",
+            projectId: section.projectID,
+            uri: section.workspaceURI,
+            path: path,
+            name: section.title,
+            archiveConversations: archiveConversations,
+            deleteConversations: false,
+            confirmDeleteConversations: false,
+            baseURL: url
+        )
+        if let updated = resp.hidden {
+            hiddenWorkspaces = updated
+        } else {
+            await fetchHiddenWorkspaces(baseURL: url)
+        }
+        if case .workspace(let activeName) = selectedWorkspaceFilter,
+           activeName == section.workspaceName || activeName == section.title {
+            selectedWorkspaceFilter = nil
+        }
+        await ProjectCacheManager.shared.fetchAndCacheProjects(baseURL: url)
+        conversationsListETag = nil
+        await fetchConversations(isBackgroundPoll: false)
+        return resp
+    }
+
+    @MainActor
+    @discardableResult
+    public func deleteWorkspaceConversationsOnly(section: WorkspaceSection) async throws -> APIClient.WorkspaceVisibilityActionResponse {
+        guard !section.isPureChat, let url = settings.serverURL else {
+            return APIClient.WorkspaceVisibilityActionResponse(ok: false, key: nil, action: "delete_sessions", archivedCount: 0, deletedCount: 0, hidden: nil, error: nil)
+        }
+        let path = resolvedPathForSection(section)
+        let resp = try await apiClient.updateWorkspaceVisibility(
+            action: "delete_sessions",
+            projectId: section.projectID,
+            uri: section.workspaceURI,
+            path: path,
+            name: section.title,
+            archiveConversations: false,
+            deleteConversations: true,
+            confirmDeleteConversations: true,
+            baseURL: url
+        )
+        if let updated = resp.hidden {
+            hiddenWorkspaces = updated
+        } else {
+            await fetchHiddenWorkspaces(baseURL: url)
+        }
+        if case .workspace(let activeName) = selectedWorkspaceFilter,
+           activeName == section.workspaceName || activeName == section.title {
+            selectedWorkspaceFilter = nil
+        }
+        await ProjectCacheManager.shared.fetchAndCacheProjects(baseURL: url)
+        conversationsListETag = nil
+        await fetchConversations(isBackgroundPoll: false)
+        return resp
+    }
+
+    @MainActor
+    public func unhideWorkspace(_ entry: APIClient.HiddenWorkspaceEntry) async throws {
+        guard let url = settings.serverURL else { return }
+        let resp = try await apiClient.updateWorkspaceVisibility(
+            action: "unhide",
+            key: entry.key,
+            projectId: entry.projectId,
+            uri: entry.uri,
+            path: entry.path,
+            name: entry.name,
+            baseURL: url
+        )
+        if let updated = resp.hidden {
+            hiddenWorkspaces = updated
+        } else {
+            hiddenWorkspaces.removeAll(where: { $0.key == entry.key })
+        }
+        await ProjectCacheManager.shared.fetchAndCacheProjects(baseURL: url)
+        conversationsListETag = nil
+        await fetchConversations(isBackgroundPoll: false)
+    }
 }

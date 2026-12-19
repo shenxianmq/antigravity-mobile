@@ -406,6 +406,7 @@ final class ToolbarHitExpandedButton: UIButton {
 struct ToolbarIconActionControl: UIViewRepresentable {
     let systemImage: String
     let symbolWeight: UIImage.SymbolWeight
+    var tintColor: UIColor = .systemIndigo
     let accessibilityLabel: String
     let accessibilityHint: String
     let onTap: () -> Void
@@ -419,7 +420,7 @@ struct ToolbarIconActionControl: UIViewRepresentable {
         let button = ToolbarHitExpandedButton(type: .system)
         let config = UIImage.SymbolConfiguration(pointSize: 16, weight: symbolWeight)
         button.setImage(UIImage(systemName: systemImage, withConfiguration: config), for: .normal)
-        button.tintColor = .systemIndigo
+        button.tintColor = tintColor
         button.backgroundColor = .clear
         button.isOpaque = false
         button.accessibilityLabel = accessibilityLabel
@@ -437,8 +438,8 @@ struct ToolbarIconActionControl: UIViewRepresentable {
     func updateUIView(_ uiView: ToolbarHitExpandedButton, context: Context) {
         context.coordinator.onTap = onTap
         context.coordinator.onLongPress = onLongPress
-        if uiView.tintColor != .systemIndigo {
-            uiView.tintColor = .systemIndigo
+        if uiView.tintColor != tintColor {
+            uiView.tintColor = tintColor
         }
         if uiView.accessibilityLabel != accessibilityLabel {
             uiView.accessibilityLabel = accessibilityLabel

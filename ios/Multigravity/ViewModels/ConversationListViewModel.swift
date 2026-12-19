@@ -236,6 +236,30 @@ public final class ConversationListViewModel {
     /// True during the brief window after unarchiving the last archived item while its row
     /// finishes sliding out before exiting the `.archived` filter, preventing the empty-state flash.
     public var isAutoExitingArchive: Bool = false
+    public var hiddenWorkspaces: [APIClient.HiddenWorkspaceEntry] = [] {
+        didSet { hiddenWorkspacesRevision &+= 1 }
+    }
+    @ObservationIgnored var hiddenWorkspacesRevision: UInt64 = 0
+
+    public func isHiddenWorkspace(_ item: ConversationItem) -> Bool {
+        guard !hiddenWorkspaces.isEmpty, !item.isPureChat else { return false }
+        let folderKey = item.manualFolderID
+        let pidKey = item.projectID.flatMap { $0.isEmpty ? nil : "project:\($0)" }
+        let decodedPath = item.decodedWorkspacePath?.trimmingCharacters(in: CharacterSet(charactersIn: "/")).lowercased()
+        let rawURI = item.workspaceURI?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        for entry in hiddenWorkspaces {
+            if entry.key == folderKey { return true }
+            if let pidKey, entry.key == pidKey { return true }
+            if let pid = entry.projectId, !pid.isEmpty, item.projectID == pid { return true }
+            if let rawURI, !rawURI.isEmpty, let eURI = entry.uri?.lowercased(), eURI == rawURI { return true }
+            if let decodedPath, !decodedPath.isEmpty,
+               let ePath = entry.path?.trimmingCharacters(in: CharacterSet(charactersIn: "/")).lowercased(),
+               !ePath.isEmpty, ePath == decodedPath {
+                return true
+            }
+        }
+        return false
+    }
     public var isLoading: Bool = false
     /// True while fetching live list updates on top of already-rendered cached conversations.
     public var isSyncingLive: Bool = false
@@ -623,6 +647,7 @@ public final class ConversationListViewModel {
         let serverArchivedCount: Int?
         let deleteTombstoneRevision: UInt64
         let deletedTombstonesRevision: UInt64
+        let hiddenWorkspacesRevision: UInt64
     }
 
     @ObservationIgnored var _cachedBaseVisibility: (key: BaseVisibilityCacheKey, visible: [ConversationItem], archived: [ConversationItem])? = nil
@@ -633,13 +658,15 @@ public final class ConversationListViewModel {
         let _ = archivedPageItems.count
         let _ = pendingDeleteCascadeIDs.count
         let _ = recentlyDeletedIDs.count
+        let _ = hiddenWorkspaces.count
         let archivedServerCount = serverArchivedCount
         let key = BaseVisibilityCacheKey(
             conversationsRevision: conversationsRevision,
             archivedItemsRevision: archivedItemsRevision,
             serverArchivedCount: archivedServerCount,
             deleteTombstoneRevision: deleteTombstoneRevision,
-            deletedTombstonesRevision: cacheManager.deletedTombstonesRevision
+            deletedTombstonesRevision: cacheManager.deletedTombstonesRevision,
+            hiddenWorkspacesRevision: hiddenWorkspacesRevision
         )
         if let cached = _cachedBaseVisibility, cached.key == key {
             return (cached.visible, cached.archived)
@@ -662,7 +689,7 @@ public final class ConversationListViewModel {
                 if archivedServerCount == nil {
                     localArchived.append(item)
                 }
-            } else {
+            } else if !isHiddenWorkspace(item) {
                 visible.append(item)
             }
         }
