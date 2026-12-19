@@ -146,7 +146,6 @@ func (h *reactiveAgentStateHub) startSlotLocked(p *Proxy, slot *agentStateStream
 	h.activeDone = append(pruneClosedDoneChannels(h.activeDone), done)
 	safeGo("reactiveAgentState.runSlot", func() {
 		defer close(done)
-		defer h.setSlotLive(slot, gen, false)
 		h.runSlot(ctx, p, slot, gen, cid)
 	})
 }
@@ -342,6 +341,7 @@ func (h *reactiveAgentStateHub) runSlot(ctx context.Context, p *Proxy, slot *age
 		}
 
 		framesRead, supported := h.streamOnce(ctx, p, slot, gen, cascadeID, port, token)
+		h.setSlotLive(slot, gen, false)
 		if ctx.Err() != nil {
 			return
 		}

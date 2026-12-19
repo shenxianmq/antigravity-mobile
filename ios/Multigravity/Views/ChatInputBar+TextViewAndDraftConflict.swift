@@ -448,6 +448,9 @@ struct BracketPlaceholderUITextView: UIViewRepresentable {
         let focusChangedFromParent = (parentFocused != context.coordinator.lastParentFocused) || (!wasActiveHost && isActiveHost)
         context.coordinator.lastParentFocused = parentFocused
 
+        if !isActiveHost || (focusChangedFromParent && !parentFocused) {
+            context.coordinator.placeholderFocusGeneration &+= 1
+        }
         if !isActiveHost {
             // 非活跃宿主处于遮挡态或动画过渡态时跳过同步，避免全屏输入时后台内联 UITextView 重复排版与高度抖动；
             // 待重新接管 isActiveHost 时会自动同步最新文本、光标与行数状态。
@@ -538,7 +541,16 @@ struct BracketPlaceholderUITextView: UIViewRepresentable {
             }
             if let firstRange {
                 uiView.pendingInitialBottomScroll = false
+                let coordinator = context.coordinator
+                coordinator.placeholderFocusGeneration &+= 1
+                let gen = coordinator.placeholderFocusGeneration
+                let expectedText = currentText
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+                    guard coordinator.placeholderFocusGeneration == gen,
+                          uiView.window != nil,
+                          coordinator.parent.isActiveHost && coordinator.parent.isFocused,
+                          (uiView.text ?? "") == expectedText,
+                          NSMaxRange(firstRange) <= (expectedText as NSString).length else { return }
                     if !uiView.isFirstResponder {
                         uiView.becomeFirstResponder()
                     }
@@ -607,6 +619,7 @@ struct BracketPlaceholderUITextView: UIViewRepresentable {
 
     final class Coordinator: NSObject, UITextViewDelegate, UIGestureRecognizerDelegate {
         var parent: BracketPlaceholderUITextView
+        var placeholderFocusGeneration: UInt64 = 0
         var lastParentFocused: Bool = false
         var lastExpandedState: Bool = false
         var lastIsActiveHost: Bool = true

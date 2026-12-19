@@ -181,10 +181,20 @@ func muxOpenFrameWithMeta(t *testing.T, id uint32, meta muxOpenMeta, body []byte
 }
 
 func TestHandleRPCMux_SidecarSSEStreamAndCancel(t *testing.T) {
+	testRPCMuxSidecarSSE(t, false)
+}
+
+func TestHandleRPCMux_SidecarSSEUpstreamAbort(t *testing.T) {
+	testRPCMuxSidecarSSE(t, true)
+}
+
+func testRPCMuxSidecarSSE(t *testing.T, abortUpstream bool) {
 	invalidateSidecarUICache()
 	t.Cleanup(invalidateSidecarUICache)
 
 	canceledCh := make(chan struct{}, 1)
+	abortCh := make(chan struct{})
+	requestSeen := make(chan struct{})
 	var seenMethod, seenPath, seenChannel, seenToken, seenSidecarHdr, seenLastEventID, seenAcceptEnc, seenSpoof, seenCookie string
 
 	sidecarSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -197,6 +207,7 @@ func TestHandleRPCMux_SidecarSSEStreamAndCancel(t *testing.T) {
 		seenAcceptEnc = r.Header.Get("Accept-Encoding")
 		seenSpoof = r.Header.Get("X-Mgy-Spoof")
 		seenCookie = r.Header.Get("Cookie")
+		close(requestSeen)
 
 		w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-cache")
@@ -207,7 +218,11 @@ func TestHandleRPCMux_SidecarSSEStreamAndCancel(t *testing.T) {
 		_, _ = w.Write([]byte("event: status\ndata: ok\n\n"))
 		fl.Flush()
 
-		<-r.Context().Done()
+		select {
+		case <-abortCh:
+			panic(http.ErrAbortHandler)
+		case <-r.Context().Done():
+		}
 		select {
 		case canceledCh <- struct{}{}:
 		default:
@@ -295,6 +310,7 @@ func TestHandleRPCMux_SidecarSSEStreamAndCancel(t *testing.T) {
 	if gotStatus != http.StatusOK || !strings.HasPrefix(strings.ToLower(gotCT), "text/event-stream") {
 		t.Fatalf("unexpected head status=%d ct=%q", gotStatus, gotCT)
 	}
+	<-requestSeen
 	if seenMethod != http.MethodGet || seenPath != "/events" || seenChannel != "live" {
 		t.Fatalf("unexpected upstream request: %s %s channel=%q", seenMethod, seenPath, seenChannel)
 	}
@@ -306,6 +322,18 @@ func TestHandleRPCMux_SidecarSSEStreamAndCancel(t *testing.T) {
 	}
 	if seenSpoof != "" || seenCookie != "" {
 		t.Fatalf("expected sensitive headers stripped, got spoof=%q cookie=%q", seenSpoof, seenCookie)
+	}
+
+	if abortUpstream {
+		close(abortCh)
+		_, msg, err := conn.ReadMessage()
+		if err != nil {
+			t.Fatalf("read abort frame: %v", err)
+		}
+		if msg[0] != muxErr || binary.BigEndian.Uint32(msg[1:5]) != 11 || string(msg[5:]) != "upstream stream aborted" {
+			t.Fatalf("expected muxErr for stream 11, got %q", msg)
+		}
+		return
 	}
 
 	// Cancel stream and verify upstream context cancels promptly.

@@ -393,7 +393,7 @@ func (h *reactiveSummariesHub) streamRemoteSummariesOnce(ctx context.Context, p 
 		burstTimer     *time.Timer
 		staging        = make(map[string]json.RawMessage)
 	)
-	commitBurstLocked := func() {
+	commitBurstLocked := func(completeBurst bool) {
 		if burstCommitted {
 			return
 		}
@@ -403,6 +403,12 @@ func (h *reactiveSummariesHub) streamRemoteSummariesOnce(ctx context.Context, p 
 			burstTimer = nil
 		}
 		h.setRemoteBackendAvailable(p, port, gen, backend, true)
+		if !completeBurst {
+			if p.applyReactiveSummaryUpdatesForBackendGen(port, token, backend, staging, false, gen, true) {
+				h.broadcast()
+			}
+			return
+		}
 		var prevRemoteIDs []string
 		var mergedSnap map[string]json.RawMessage
 		stagingLen := len(staging)
@@ -467,9 +473,6 @@ func (h *reactiveSummariesHub) streamRemoteSummariesOnce(ctx context.Context, p 
 		if burstTimer != nil {
 			burstTimer.Stop()
 			burstTimer = nil
-		}
-		if !burstCommitted && frames > 0 && ctx.Err() == nil {
-			commitBurstLocked()
 		}
 		burstMu.Unlock()
 	}()
@@ -552,18 +555,20 @@ func (h *reactiveSummariesHub) streamRemoteSummariesOnce(ctx context.Context, p 
 
 		burstMu.Lock()
 		if !burstCommitted {
+			hasDelete := false
 			for id, raw := range env.Updates {
 				trimmed := bytes.TrimSpace(raw)
 				if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
-					delete(staging, id)
+					hasDelete = true
+					staging[id] = json.RawMessage("null")
 					continue
 				}
 				cp := make(json.RawMessage, len(trimmed))
 				copy(cp, trimmed)
 				staging[id] = cp
 			}
-			if len(env.Updates) < summariesInitialChunkSize {
-				commitBurstLocked()
+			if hasDelete || len(env.Updates) < summariesInitialChunkSize {
+				commitBurstLocked(!hasDelete)
 			} else {
 				delay := summariesBurstIdleDelay.Load()
 				if delay <= 0 {
@@ -574,7 +579,7 @@ func (h *reactiveSummariesHub) streamRemoteSummariesOnce(ctx context.Context, p 
 						burstMu.Lock()
 						defer burstMu.Unlock()
 						if !burstCommitted && ctx.Err() == nil {
-							commitBurstLocked()
+							commitBurstLocked(false)
 						}
 					})
 				} else {

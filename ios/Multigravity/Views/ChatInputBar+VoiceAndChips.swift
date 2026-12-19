@@ -573,6 +573,25 @@ private final class WeChatHoldToTalkControlView: UIView {
     override init(frame: CGRect) {
         super.init(frame: frame)
         setupView()
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(applicationWillResignActive(_:)),
+            name: UIApplication.willResignActiveNotification, object: nil
+        )
+    }
+
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+    }
+
+    override func willMove(toWindow newWindow: UIWindow?) {
+        if newWindow == nil {
+            finishCurrentPress(cancelled: true, fireReleaseHaptic: false)
+        }
+        super.willMove(toWindow: newWindow)
+    }
+
+    @objc private func applicationWillResignActive(_ notification: Notification) {
+        finishCurrentPress(cancelled: true, fireReleaseHaptic: false)
     }
 
     @available(*, unavailable)
@@ -700,16 +719,14 @@ private final class WeChatHoldToTalkControlView: UIView {
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
         guard let activeTouch, touches.contains(activeTouch) else { return }
-        let shouldCancel = (pressState == .cancelling)
-        finishCurrentPress(cancelled: shouldCancel, fireReleaseHaptic: false)
+        finishCurrentPress(cancelled: true, fireReleaseHaptic: false)
     }
 
     private func finishCurrentPress(cancelled: Bool, fireReleaseHaptic: Bool) {
-        let wasActive = (pressState != .idle) || externalDictating
+        guard pressState != .idle else { return }
         activeTouch = nil
         pressState = .idle
         applyAppearance()
-        guard wasActive else { return }
         if fireReleaseHaptic {
             startHaptic.impactOccurred()
             startHaptic.prepare()

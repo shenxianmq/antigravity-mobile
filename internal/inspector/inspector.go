@@ -1071,8 +1071,9 @@ func (i *Inspector) markUnhealthyWithReason(reason string) {
 	var disconnected InstanceInfo
 
 	if i.current != nil && i.current.IsHealthy {
-		i.current.IsHealthy = false
 		disconnected = *i.current
+		disconnected.IsHealthy = false
+		i.current = &disconnected
 		notify = true
 		listeners = append([]func(InstanceInfo){}, i.listeners...)
 		slog.Warn("[Inspector] ⚠️  Antigravity 实例已断开")
@@ -1131,7 +1132,8 @@ func (i *Inspector) updateWithMeta(newInfo *InstanceInfo, meta instanceMeta) {
 		notify = true
 		listeners = append([]func(InstanceInfo){}, i.listeners...)
 	}
-	i.current = newInfo
+	cp := *newInfo
+	i.current = &cp
 	i.currentMeta = meta
 	i.lastFailureReason = ReasonNone
 	i.lastLoggedReason = ReasonNone
@@ -1139,7 +1141,7 @@ func (i *Inspector) updateWithMeta(newInfo *InstanceInfo, meta instanceMeta) {
 
 	if notify {
 		for _, fn := range listeners {
-			fn(*newInfo)
+			fn(cp)
 		}
 	}
 }

@@ -393,12 +393,25 @@ func (p *Proxy) HandleRPCMux(w http.ResponseWriter, r *http.Request) {
 			mu.Unlock()
 
 			go func(streamEntry *muxStreamEntry, streamID uint32, method, reqURI string, sidecar bool, reqHeaders map[string]string, reqBody []byte) {
+				abortWedgedWS := func() {
+					cancelAll()
+					_ = conn.Close()
+				}
+				var rw *muxResponseWriter
 				defer func() {
-					// ReverseProxy aborts with http.ErrAbortHandler when the stream is cancelled
-					// mid-copy; net/http normally swallows it, but this goroutine is ours.
-					if rec := recover(); rec != nil && rec != http.ErrAbortHandler {
-						slog.Error("[RPCMux] stream handler panic", "panic", rec)
-						_ = mc.send(muxErr, streamID, []byte("internal stream error"))
+					if rec := recover(); rec != nil {
+						var message string
+						if rec == http.ErrAbortHandler {
+							if reqCtx.Err() == nil && (rw == nil || !rw.failed) {
+								message = "upstream stream aborted"
+							}
+						} else {
+							slog.Error("[RPCMux] stream handler panic", "panic", rec)
+							message = "internal stream error"
+						}
+						if message != "" && mc.send(muxErr, streamID, []byte(message)) != nil {
+							abortWedgedWS()
+						}
 					}
 					cancel()
 					mu.Lock()
@@ -437,11 +450,7 @@ func (p *Proxy) HandleRPCMux(w http.ResponseWriter, r *http.Request) {
 					req.Header.Set("Accept-Language", wsAcceptLang)
 				}
 				req.RemoteAddr = r.RemoteAddr
-				abortWedgedWS := func() {
-					cancelAll()
-					_ = conn.Close()
-				}
-				rw := &muxResponseWriter{mc: mc, id: streamID, header: make(http.Header), onWriteFail: abortWedgedWS}
+				rw = &muxResponseWriter{mc: mc, id: streamID, header: make(http.Header), onWriteFail: abortWedgedWS}
 				p.ServeHTTP(rw, req)
 				if rw.failed {
 					// Slow/wedged consumer already failed a write; close the WS immediately

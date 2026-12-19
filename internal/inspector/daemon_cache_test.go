@@ -55,6 +55,41 @@ func setupDaemonCacheTestEnv(t *testing.T) string {
 	return daemonDir
 }
 
+func TestInspectorConcurrentForceScanSnapshots(t *testing.T) {
+	const pid = 840002
+	writeDaemonFile(t, setupDaemonCacheTestEnv(t), "hub_scan.json", pid, 44002, "scan-tok", "2.41.1", time.Now())
+	insp := NewInspector(time.Hour)
+	insp.pidAliveFn = func(p int) bool { return p == pid }
+	insp.lookupCmdlinesFn = func([]int) map[int]string {
+		return map[int]string{pid: "language_server --csrf_token=scan-tok"}
+	}
+	insp.verifyPortFn = func(port int, csrf string) bool { return port == 44002 && csrf == "scan-tok" }
+	first := insp.ForceScan()
+	if first == nil || !first.IsHealthy {
+		t.Fatal("expected healthy initial scan")
+	}
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for range 10 {
+			if got := insp.ForceScan(); got == nil || !got.IsHealthy {
+				t.Error("scan returned an unhealthy snapshot")
+			}
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for range 10 {
+			insp.markUnhealthyWithReason(ReasonLSNotReady)
+			if !first.IsHealthy || insp.Current().Port != 44002 {
+				t.Error("previously returned snapshot changed")
+			}
+		}
+	}()
+	wg.Wait()
+}
+
 func TestDaemonDiscoveryCacheReusesUnchangedFilesAndChecksLivePID(t *testing.T) {
 	daemonDir := setupDaemonCacheTestEnv(t)
 

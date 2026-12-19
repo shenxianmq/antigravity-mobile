@@ -714,6 +714,52 @@ func TestCascadeStream_FirstFetchTransientErrorEmitsRetryAndRecovers(t *testing.
 	}
 }
 
+func TestCascadeStream_SameContentRecoverySeedsNewSubscriber(t *testing.T) {
+	testutil.TempHome(t)
+	const cid = "cid-stream-same-recovery"
+	defer ClearTrajectoryCache(cid)
+	var failing atomic.Bool
+	p := newFakeLSProxy(t, func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasSuffix(r.URL.Path, "/GetCascadeTrajectory") {
+			_, _ = w.Write([]byte(`{}`))
+			return
+		}
+		if failing.Load() {
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		_, _ = fmt.Fprintf(w, `{"status":"CASCADE_RUN_STATUS_IDLE","trajectory":{"cascadeId":%q,"steps":[{"type":"CORTEX_STEP_TYPE_USER_INPUT","userInput":{"userResponse":"hi"}}]}}`, cid)
+	})
+	defer p.agentStateHub.StopAll()
+	key := cascadeStreamHubKey{cascadeID: cid}
+	next := func(sub *cascadeStreamSub) *cascadeStreamSnapshot {
+		t.Helper()
+		select {
+		case snap := <-sub.ch:
+			return snap
+		case <-time.After(3 * time.Second):
+			t.Fatal("timed out waiting for stream snapshot")
+			return nil
+		}
+	}
+	first, release := p.streamHub.Subscribe(p, key, "Chat")
+	defer release()
+	if snap := next(first); snap.err != nil {
+		t.Fatal(snap.err)
+	}
+	failing.Store(true)
+	p.notifyStreamTouch(cid)
+	if snap := next(first); snap.err == nil {
+		t.Fatal("expected mid-stream error")
+	}
+	failing.Store(false)
+	second, detach := p.streamHub.Subscribe(p, key, "Chat")
+	defer detach()
+	if snap := next(second); snap.err != nil || snap.rawResp == nil {
+		t.Fatalf("expected successful first snapshot after recovery, got %v", snap.err)
+	}
+}
+
 func TestCascadeStream_LegacyClientWithoutRetryFlagPreservesCompat(t *testing.T) {
 	testutil.TempHome(t)
 	const cid = "cid-stream-legacy-compat"

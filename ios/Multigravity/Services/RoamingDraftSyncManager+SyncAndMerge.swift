@@ -637,6 +637,7 @@ extension RoamingDraftSyncManager {
         )
 
         guard GatewayRuntimeState.shared.epoch == reqEpoch, storageNamespace == namespace else { return }
+        guard remote.rev >= (revByScope[scopeKey] ?? 0) else { return }
 
         if isWithinUndoRestoreGrace(scopeKey: scopeKey) {
             revByScope[scopeKey] = max(revByScope[scopeKey] ?? 0, remote.rev)
@@ -645,9 +646,7 @@ extension RoamingDraftSyncManager {
             return
         }
 
-        // Re-check focus/dirty after async thumbnail downloads so we never overwrite typing started mid-download.
         if (localEditGenByScope[scopeKey] ?? 0) != editGenBeforeDownload,
-           focusedScopeKey == scopeKey,
            dirtyScopes.contains(scopeKey) {
             let snap = buildLocalSnapshot(scopeKey: scopeKey, localKey: localKey)
             let mergedAtts = Self.mergeAttachmentsORSet(

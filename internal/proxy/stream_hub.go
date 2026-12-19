@@ -431,6 +431,7 @@ func (s *cascadeStreamSlot) run() {
 
 		desktopModel, desktopModelName := readDesktopSelectedModelCachedForPath(p.resolveAntigravitySubPath("antigravity_state.pbtxt"), time.Second)
 		if err != nil {
+			lastRawSig = ""
 			safeErr := sanitizeStreamErrorForClient(err)
 			firstFetchErrCount++
 			s.publish(&cascadeStreamSnapshot{
