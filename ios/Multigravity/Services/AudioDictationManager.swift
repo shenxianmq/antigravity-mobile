@@ -113,7 +113,7 @@ private nonisolated final class DictationAudioRuntime: @unchecked Sendable {
         var hasEngine = false
     }
 
-    private static let warmSessionHoldSeconds: Double = 1.8
+    private static let warmSessionHoldSeconds: Double = 12.0
 
     private let queue = DispatchQueue(label: "com.multigravity.dictation.audio", qos: .userInteractive)
     private let stateLock = OSAllocatedUnfairLock(initialState: LockState())
@@ -415,11 +415,6 @@ public final class AudioDictationManager {
         self.relayUnavailableInAttempt = false
         self.receivedServerError = false
 
-        guard buildDictationRequest(cascadeId: cascadeId, baseURL: baseURL) != nil else {
-            onError(String(localized: "无法构建语音识别连接"))
-            return
-        }
-
         self.onTranscriptUpdate = onTranscriptUpdate
         self.onError = onError
 
@@ -432,10 +427,9 @@ public final class AudioDictationManager {
         self.isFinalizing = false
         self.isReceiving = true
 
-        // Start WebSocket handshake and background audio hardware bring-up in parallel
-        // so MainActor never blocks on AVAudioSession / AVAudioEngine cold start.
-        openDictationWebSocket(sessionGen: activeGen)
-
+        // Launch CoreAudio capture on the dedicated userInteractive serial queue immediately,
+        // and defer WebSocket + Keychain/E2EE request setup to the next MainActor turn so the
+        // touch-down visual & haptic frame commits with zero synchronous I/O.
         let micUnavailableMsg = Self.localizedMicUnavailableError()
         audioRuntime.startCapture(
             generation: activeGen,
@@ -454,6 +448,10 @@ public final class AudioDictationManager {
                 }
             }
         )
+
+        Task { @MainActor [weak self] in
+            self?.openDictationWebSocket(sessionGen: activeGen)
+        }
     }
 
     private func buildDictationRequest(cascadeId: String, baseURL: URL) -> URLRequest? {
