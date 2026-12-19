@@ -192,7 +192,7 @@ struct HoldToDictateInputOverlay: View {
     @State private var holdTask: Task<Void, Never>? = nil
     @GestureState private var isGestureActive = false
 
-    private let cancelDragThreshold: CGFloat = -44
+    private let cancelDragThreshold: CGFloat = -96
 
     var body: some View {
         Color.clear
@@ -306,7 +306,7 @@ struct InlineMicDictationButton: View {
     @State private var holdTask: Task<Void, Never>? = nil
     @GestureState private var isGestureActive = false
 
-    private let cancelDragThreshold: CGFloat = -44
+    private let cancelDragThreshold: CGFloat = -96
 
     private var isActiveHere: Bool {
         dictationManager.isDictating && dictationManager.triggerSource == .inlineMic
@@ -545,7 +545,7 @@ private final class WeChatHoldToTalkControlView: UIView {
         case cancelling
     }
 
-    private let cancelDragThreshold: CGFloat = -44
+    private let cancelDragThreshold: CGFloat = -96
     private let contentStack = UIStackView()
     private let iconView = UIImageView()
     private let titleLabel = UILabel()
