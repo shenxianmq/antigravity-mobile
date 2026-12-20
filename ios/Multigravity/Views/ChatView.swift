@@ -110,6 +110,7 @@ public struct ChatView: View {
     let onConsumeLaunchAction: (() -> Void)?
     let onRequestBack: (() -> Void)?
     let onStartNewConversationInCurrentWorkspace: ((ProjectItem?) -> Void)?
+    let quickNewChatActions: ChatQuickNewChatActions?
     @State var initialLoadCompletedTick: Int = 0
     @State var hasAutoFocused = false
     @State var initialKeyboardLatch: Bool
@@ -142,7 +143,8 @@ public struct ChatView: View {
         initialLaunchAction: HomeScreenQuickAction.ChatLaunchAction? = nil,
         onConsumeLaunchAction: (() -> Void)? = nil,
         onRequestBack: (() -> Void)? = nil,
-        onStartNewConversationInCurrentWorkspace: ((ProjectItem?) -> Void)? = nil
+        onStartNewConversationInCurrentWorkspace: ((ProjectItem?) -> Void)? = nil,
+        quickNewChatActions: ChatQuickNewChatActions? = nil
     ) {
         let resolvedStore = sessionStore ?? ChatSessionStore.shared
         self.initialConversation = conversation
@@ -154,6 +156,7 @@ public struct ChatView: View {
         self.onConsumeLaunchAction = onConsumeLaunchAction
         self.onRequestBack = onRequestBack
         self.onStartNewConversationInCurrentWorkspace = onStartNewConversationInCurrentWorkspace
+        self.quickNewChatActions = quickNewChatActions
 
         if let retained = resolvedStore.peek(sessionKey: conversation.id) {
             // 纯只读 peek：严禁在 ChatView.init 中修改 retained.scrollHUD，
@@ -285,6 +288,7 @@ public struct ChatView: View {
         self.onConsumeLaunchAction = nil
         self.onRequestBack = nil
         self.onStartNewConversationInCurrentWorkspace = nil
+        self.quickNewChatActions = nil
         if let retained = resolvedStore.peek(sessionKey: draftSession.id) {
             self.restoredFromSessionStore = true
             self.shouldAutoFocus = false
@@ -336,6 +340,7 @@ public struct ChatView: View {
         self.onConsumeLaunchAction = nil
         self.onRequestBack = nil
         self.onStartNewConversationInCurrentWorkspace = nil
+        self.quickNewChatActions = nil
         self.shouldAutoFocus = true
         _initialKeyboardLatch = State(initialValue: !AppSettings.shared.wechatVoiceBarActive)
         let initialHUD = ChatScrollHUDState()
@@ -511,6 +516,12 @@ public struct ChatView: View {
                             }
                             .zIndex(isOverviewHubExpanded ? 60 : 45)
                         }
+                    }
+                    .overlay {
+                        ChatHideWhenComposerExpanded(expandedComposerState: expandedComposerState) {
+                            chatFloatingQuickActionsOverlay
+                        }
+                        .zIndex(40)
                     }
                     .clipped()
                     .onChange(of: viewModel.swarmBrief?.active == true) { _, isActive in

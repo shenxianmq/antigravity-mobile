@@ -7,9 +7,10 @@ import Foundation
 ///    end of the dictated output is stripped, while preserving all internal punctuation and
 ///    remembering the stripped mark so a follow-up continuation can restore the exact original mark
 ///    (e.g. `?` / `！` / `。`).
-/// 2. Whenever new speech is appended onto existing non-empty text whose tail has no punctuation
-///    (whether from a previous stripped turn, a mid-session VAD pause, or manually typed draft),
-///    appropriate separator punctuation is automatically inserted before joining.
+/// 2. Whenever new speech is appended onto existing non-empty text (whether from a previous
+///    stripped turn, a mid-session VAD pause, or manually typed draft), comma punctuation (`，` / `, `)
+///    is used as the default separator, and plain sentence-ending periods (`。` / `.`) on the
+///    preceding segment are softened into commas while preserving explicit `?` / `！` marks.
 public enum DictationPunctuation {
     /// Punctuation marks eligible to be stripped from the end of a dictated utterance.
     private static let strippableTrailingChars: Set<Character> = [
@@ -107,9 +108,30 @@ public enum DictationPunctuation {
             return "\(trimmedBase) \(trimmedAppend)"
         }
 
+        // Helper: whether `trimmedBase` ends with a single plain period (`。` or `.`, excluding ellipsis `..`).
+        let baseEndsWithPlainPeriod: Bool = {
+            if lastB == "。" { return true }
+            if lastB == "." && !trimmedBase.hasSuffix("..") { return true }
+            return false
+        }()
+
         // If incoming text starts with punctuation (e.g. "，还有"), join directly without double punctuation.
         if leadingSeparatorChars.contains(firstA) {
+            if baseEndsWithPlainPeriod {
+                let body = String(trimmedBase.dropLast()).trimmingCharacters(in: .whitespacesAndNewlines)
+                return "\(body)\(trimmedAppend)"
+            }
             return "\(trimmedBase)\(trimmedAppend)"
+        }
+
+        // Soften plain trailing period (`。` / `.`) on base into a comma when continuing speech,
+        // while preserving explicit `？` / `！` / `，` / `；` / `：` and opening/prefix tokens.
+        if baseEndsWithPlainPeriod {
+            let body = String(trimmedBase.dropLast()).trimmingCharacters(in: .whitespacesAndNewlines)
+            if containsCJK(body) || containsCJK(trimmedAppend) {
+                return "\(body)，\(trimmedAppend)"
+            }
+            return "\(body), \(trimmedAppend)"
         }
 
         // If base already ends with punctuation or an opening/prefix token, preserve it and join cleanly.
@@ -123,9 +145,10 @@ public enum DictationPunctuation {
             return "\(trimmedBase) \(trimmedAppend)"
         }
 
-        // Base ends without punctuation -> restore previously stripped punctuation or infer by script.
+        // Base ends without punctuation -> restore previously stripped punctuation (softening plain `。`/`.` to comma)
+        // or default to comma separator by script.
         let restored = restoredBasePunctuation.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !restored.isEmpty {
+        if !restored.isEmpty && restored != "。" && restored != "." {
             let needsSpaceAfterRestored = restored.last.map { asciiPunctuationChars.contains($0) } == true && !isCJK(firstA)
             return needsSpaceAfterRestored
                 ? "\(trimmedBase)\(restored) \(trimmedAppend)"
@@ -133,9 +156,9 @@ public enum DictationPunctuation {
         }
 
         if containsCJK(trimmedBase) || containsCJK(trimmedAppend) {
-            return "\(trimmedBase)。\(trimmedAppend)"
+            return "\(trimmedBase)，\(trimmedAppend)"
         }
-        return "\(trimmedBase). \(trimmedAppend)"
+        return "\(trimmedBase), \(trimmedAppend)"
     }
 
     private static func isBareSlashCommand(_ text: String) -> Bool {

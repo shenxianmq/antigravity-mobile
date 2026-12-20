@@ -402,7 +402,7 @@ func (p *Proxy) LoadTrajectoryContext(ctx context.Context, cascadeID string, por
 // unlimited local history by default, so preloading only the newest sessions avoids
 // unbounded memory bloat and startup stalls; older sessions still load lazily on demand
 // via FetchTrajectory -> LoadTrajectory.
-const defaultMaxHistoricalSync = 200
+const defaultMaxHistoricalSync = 50
 
 func maxHistoricalSyncLimit() int {
 	raw := strings.TrimSpace(os.Getenv("MGY_MAX_HISTORICAL_SYNC"))
@@ -417,7 +417,7 @@ func maxHistoricalSyncLimit() int {
 }
 
 // SyncHistoricalTrajectories scans ~/.gemini/antigravity/conversations for historical session DBs
-// and eagerly preloads the most recent sessions (capped by MGY_MAX_HISTORICAL_SYNC, default 200)
+// and eagerly preloads the most recent sessions (capped by MGY_MAX_HISTORICAL_SYNC, default 50)
 // into upstream language_server memory. Older sessions remain lazily loaded on demand via LoadTrajectory.
 func (p *Proxy) SyncHistoricalTrajectories(port int, token string) error {
 	if port == 0 {

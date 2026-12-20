@@ -833,7 +833,22 @@ public struct ConversationListView: View {
             } : nil,
             onStartNewConversationInCurrentWorkspace: { activeProject in
                 startNewConversationInSameWorkspace(as: item, activeProject: activeProject)
-            }
+            },
+            quickNewChatActions: ChatQuickNewChatActions(
+                pickerState: quickNewChatPickerState,
+                accessibilityTargetName: settings.quickNewChatTargetSummary(from: availableQuickNewChatProjects()),
+                buildOptions: {
+                    if layoutGeometry.width > 0 && layoutGeometry.height > 0 {
+                        quickNewChatPickerState.containerSize = CGSize(
+                            width: layoutGeometry.width,
+                            height: layoutGeometry.height
+                        )
+                    }
+                    return buildQuickNewChatPickerOptions()
+                },
+                onTap: handleFloatingQuickNewChatTapped,
+                onSelectOption: handleQuickNewChatPickerSelect
+            )
         )
             .id(item.id)
             .environment(\.isSplitDetail, forceNonSplitDetail ? false : usesSplitLayout)

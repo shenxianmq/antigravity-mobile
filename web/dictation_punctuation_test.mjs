@@ -47,18 +47,21 @@ test("Web dictation trailing punctuation stripping & continuation auto-punctuati
     stripped: ".",
   });
 
-  // 2. Continuing speech on unpunctuated draft automatically inserts punctuation.
-  assert.equal(helpers._joinDictationText("帮我检查日志", "顺便重启一下"), "帮我检查日志。顺便重启一下");
-  assert.equal(helpers._joinDictationText("看看 MGY", "为什么末尾有标点"), "看看 MGY。为什么末尾有标点");
-  assert.equal(helpers._joinDictationText("Check logs", "restart gateway"), "Check logs. restart gateway");
+  // 2. Continuing speech on unpunctuated draft automatically inserts comma punctuation.
+  assert.equal(helpers._joinDictationText("帮我检查日志", "顺便重启一下"), "帮我检查日志，顺便重启一下");
+  assert.equal(helpers._joinDictationText("看看 MGY", "为什么末尾有标点"), "看看 MGY，为什么末尾有标点");
+  assert.equal(helpers._joinDictationText("Check logs", "restart gateway"), "Check logs, restart gateway");
 
-  // 3. Restores exact stripped `?` from previous turn when continuing speech.
+  // 3. Restores exact stripped `?` from previous turn, while softening plain `。`/`.` to comma.
   assert.equal(helpers._joinDictationText("这个怎么改", "顺便测一下", "？"), "这个怎么改？顺便测一下");
   assert.equal(helpers._joinDictationText("How is it", "let me know", "?"), "How is it? let me know");
+  assert.equal(helpers._joinDictationText("给本机做全面体检与", "要调优", "。"), "给本机做全面体检与，要调优");
 
-  // 4. Does not duplicate existing punctuation or break slash commands / newlines / incoming leading comma.
-  assert.equal(helpers._joinDictationText("先检查配置。", "再重启"), "先检查配置。再重启");
+  // 4. Softens plain trailing period to comma, and does not break slash commands / newlines / incoming leading comma / ellipses.
+  assert.equal(helpers._joinDictationText("先检查配置。", "再重启"), "先检查配置，再重启");
+  assert.equal(helpers._joinDictationText("先检查配置。", "，再重启"), "先检查配置，再重启");
   assert.equal(helpers._joinDictationText("先检查配置", "，再重启"), "先检查配置，再重启");
+  assert.equal(helpers._joinDictationText("等等...", "还有一件事"), "等等...还有一件事");
   assert.equal(helpers._joinDictationText("/plan", "帮我重构模块"), "/plan 帮我重构模块");
   assert.equal(helpers._joinDictationText("第一行\n", "第二行"), "第一行\n第二行");
 

@@ -899,7 +899,8 @@ struct DictationActiveBarHost: View {
     @State private var settings = AppSettings.shared
 
     private var isWeChatHoldOverlay: Bool {
-        settings.wechatVoiceBarActive && dictationManager.triggerSource == .inputBox
+        (settings.wechatVoiceBarActive && dictationManager.triggerSource == .inputBox)
+            || dictationManager.triggerSource == .floatingMic
     }
 
     private var shouldShow: Bool {

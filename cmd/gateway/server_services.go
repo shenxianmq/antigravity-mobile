@@ -24,6 +24,8 @@ func alignGatewayAccountBackend(headless bool) {
 	if !hubCfg.Headless && !config.StrictAntigravityDataDirEnabled() {
 		backendStatus := cockpit.GetAccountBackendStatus()
 		switch backendStatus.ActiveKind {
+		case cockpit.BackendGravitySwitch:
+			slog.Info("[AccountBackend] Active multi-account backend: GravitySwitch", "mode", backendStatus.Mode)
 		case cockpit.BackendPowerTools:
 			slog.Info("[AccountBackend] Active multi-account backend: Power Tools", "mode", backendStatus.Mode)
 		case cockpit.BackendCockpit:
@@ -33,11 +35,16 @@ func alignGatewayAccountBackend(headless bool) {
 				slog.Info("[AccountBackend] Active multi-account backend: Cockpit Tools", "mode", backendStatus.Mode)
 			}
 		default:
-			if backendStatus.Mode == cockpit.AccountBackendModePowerTools {
+			if backendStatus.Mode == cockpit.AccountBackendModeGravitySwitch {
+				slog.Warn("[AccountBackend] MGY_ACCOUNT_BACKEND=gravityswitch is configured, but no valid GravitySwitch account data was detected")
+			} else if backendStatus.Mode == cockpit.AccountBackendModePowerTools {
 				slog.Warn("[AccountBackend] MGY_ACCOUNT_BACKEND=powertools is configured, but no valid Power Tools accounts.json was detected")
 			}
 		}
-		if backendStatus.Mode != cockpit.AccountBackendModePowerTools && backendStatus.ActiveKind != cockpit.BackendPowerTools {
+		if backendStatus.Mode != cockpit.AccountBackendModePowerTools &&
+			backendStatus.ActiveKind != cockpit.BackendPowerTools &&
+			backendStatus.Mode != cockpit.AccountBackendModeGravitySwitch &&
+			backendStatus.ActiveKind != cockpit.BackendGravitySwitch {
 			if err := cockpit.EnsureCockpitAntigravityConfig(); err != nil {
 				slog.Info("[Cockpit] Note: EnsureCockpitAntigravityConfig", "err", err)
 			}

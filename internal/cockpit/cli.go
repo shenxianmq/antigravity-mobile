@@ -73,9 +73,28 @@ func runCockpitStatusCmd() {
 		activeLabel = backendStatus.ActiveDisplayName
 	}
 	fmt.Printf("🔀 账号切换后端模式: MGY_ACCOUNT_BACKEND=%s -> 当前生效: %s\n", backendStatus.Mode, activeLabel)
-	fmt.Printf("   • Cockpit Tools: %v | Power Tools: %v\n", backendStatus.CockpitInstalled, backendStatus.PowerToolsInstalled)
-	if backendStatus.Mode == AccountBackendModeAuto && backendStatus.CockpitInstalled && backendStatus.PowerToolsInstalled {
+	fmt.Printf("   • GravitySwitch: %v | Cockpit Tools: %v | Power Tools: %v\n", backendStatus.GravitySwitchInstalled, backendStatus.CockpitInstalled, backendStatus.PowerToolsInstalled)
+	if backendStatus.Mode == AccountBackendModeAuto && backendStatus.CockpitInstalled && backendStatus.PowerToolsInstalled && !backendStatus.GravitySwitchInstalled {
 		fmt.Println("   💡 检测到同时安装了两套工具（默认优先 Cockpit Tools）；如需切换为 Power Tools，请在 ~/.multigravity/.env 中添加 MGY_ACCOUNT_BACKEND=powertools 后重启 mgy。")
+	}
+
+	if backendStatus.Mode == AccountBackendModeGravitySwitch || backendStatus.ActiveKind == BackendGravitySwitch {
+		state, gsErr := loadGravitySwitchState()
+		if gsErr != nil || state == nil {
+			fmt.Printf("❌ 未检测到有效的 GravitySwitch 账号数据 (%s): %v\n", gravitySwitchDomain, gsErr)
+			fmt.Println("💡 请先打开 GravitySwitch 并刷新账号额度。")
+			return
+		}
+		validAccounts := 0
+		for _, e := range state.Entries {
+			if e.normalizedEmail() != "" {
+				validAccounts++
+			}
+		}
+		fmt.Printf("✅ 已加载 %d 个 GravitySwitch 账号（当前活跃 ID: %s）\n", validAccounts, state.ActiveID)
+		fmt.Println("🎉 GravitySwitch 多账号后端已就绪！配额面板与切号将直接读取 GravitySwitch 实时额度。")
+		fmt.Println("================================================================================")
+		return
 	}
 
 	if backendStatus.Mode == AccountBackendModePowerTools || backendStatus.ActiveKind == BackendPowerTools {

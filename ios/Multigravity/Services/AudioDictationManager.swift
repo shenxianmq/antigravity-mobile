@@ -219,6 +219,7 @@ public enum DictationTriggerSource: Equatable {
     case voiceButton
     case inputBox
     case inlineMic
+    case floatingMic
 }
 
 /// Dedicated serial background runtime for AVAudioSession and AVAudioEngine lifecycle.

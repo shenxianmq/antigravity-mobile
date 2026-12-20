@@ -199,7 +199,7 @@ func TestCustomSTTPrefsAndWebSocketDictation(t *testing.T) {
 		}
 	}
 	sendSlices(synthSpeechPCM16(16000, 1400, 0.25))
-	sendSlices(make([]byte, 16000*2*800/1000)) // 800ms silence -> triggers VAD-lite flush #1
+	sendSlices(make([]byte, 16000*2*1600/1000)) // 1600ms silence -> triggers VAD-lite flush #1
 	sendSlices(synthSpeechPCM16(16000, 500, 0.25))
 	if err := conn.WriteJSON(map[string]string{"type": "end"}); err != nil {
 		t.Fatalf("write end: %v", err)
@@ -255,7 +255,7 @@ func TestCustomSTTPrefsAndWebSocketDictation(t *testing.T) {
 		}
 	}
 	sendSoftSlices(synthSpeechPCM16(16000, 1400, 0.25))
-	sendSoftSlices(make([]byte, 16000*2*800/1000))
+	sendSoftSlices(make([]byte, 16000*2*1600/1000))
 	sendSoftSlices(synthSpeechPCM16(16000, 1500, 0.008)) // soft tail (RMS ~0.0056 < old 0.012)
 	if err := connSoft.WriteJSON(map[string]string{"type": "end"}); err != nil {
 		t.Fatalf("write soft end: %v", err)
@@ -947,4 +947,64 @@ func (w *lockedWriter) Write(p []byte) (int, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return w.buf.Write(p)
+}
+
+func TestDictationRefineDeepSeekThinkingDisabledAndContext(t *testing.T) {
+	if !shouldDisableDeepSeekThinking("https://api.deepseek.com/v1", "deepseek-flash") {
+		t.Fatal("expected deepseek-flash on official endpoint to disable thinking")
+	}
+	if !shouldDisableDeepSeekThinking("https://api.deepseek.com/v1", "deepseek-chat") {
+		t.Fatal("expected deepseek-chat on official endpoint to disable thinking")
+	}
+	if shouldDisableDeepSeekThinking("https://api.deepseek.com/v1", "deepseek-reasoner") {
+		t.Fatal("expected deepseek-reasoner to keep thinking enabled")
+	}
+	if shouldDisableDeepSeekThinking("https://api.openai.com/v1", "deepseek-flash") {
+		t.Fatal("expected non-official endpoint not to inject DeepSeek thinking field")
+	}
+
+	var seenSys, seenUser string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Messages []struct {
+				Role    string `json:"role"`
+				Content string `json:"content"`
+			} `json:"messages"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		for _, m := range body.Messages {
+			if m.Role == "system" {
+				seenSys = m.Content
+			}
+			if m.Role == "user" {
+				seenUser = m.Content
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"choices":[{"finish_reason":"stop","message":{"content":"合并采纳了我的哪些 PR"}}]}`))
+	}))
+	defer srv.Close()
+
+	p := &Proxy{}
+	cfg := customDictationConfig{
+		Refine: customDictationRefineConfig{
+			Enabled: true,
+			Ready:   true,
+			BaseURL: srv.URL + "/v1",
+			Model:   "deepseek-flash",
+		},
+	}
+	got := p.refineDictationTranscriptWithContext(t.Context(), cfg, "合并采到了我的哪些 PR", "看一下 MGY 的官方仓库", false, "127.0.0.1:58900", "zh-CN")
+	if got != "合并采纳了我的哪些 PR" {
+		t.Fatalf("unexpected refined output: %q", got)
+	}
+	if !strings.Contains(seenSys, "严禁强行补句号") {
+		t.Fatalf("expected mid-segment punctuation rule in system prompt, got: %s", seenSys)
+	}
+	if !strings.Contains(seenUser, "<context>\n看一下 MGY 的官方仓库\n</context>") {
+		t.Fatalf("expected prevContext wrapped in <context>, got: %s", seenUser)
+	}
 }

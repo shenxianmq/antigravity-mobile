@@ -52,44 +52,55 @@ enum DictationPunctuationTests {
             assertEq(second, "为什么这里有标点？能不能加个开关", "final restores `?` and strips new tail `。`")
         }
 
-        // 5. Continuation onto manually typed Chinese text without punctuation -> auto insert `。`.
+        // 5. Continuation onto manually typed Chinese text without punctuation -> auto insert `，`.
         do {
             var a = DictationTranscriptAssembler()
             a.beginSession(initialText: "帮我检查一下日志")
             let out = a.applyFinal("顺便把缓存清掉。", keepTrailingPunctuation: false)
-            assertEq(out, "帮我检查一下日志。顺便把缓存清掉", "auto add Chinese period onto unpunctuated draft")
+            assertEq(out, "帮我检查一下日志，顺便把缓存清掉", "auto add Chinese comma onto unpunctuated draft")
         }
 
-        // 6. Continuation onto manually typed mixed CN+EN text ending with English word -> auto insert `。`.
+        // 6. Continuation onto manually typed mixed CN+EN text ending with English word -> auto insert `，`.
         do {
             var a = DictationTranscriptAssembler()
             a.beginSession(initialText: "看看 MGY")
             let out = a.applyFinal("为什么末尾有标点。", keepTrailingPunctuation: false)
-            assertEq(out, "看看 MGY。为什么末尾有标点", "mixed CN+EN gets Chinese period")
+            assertEq(out, "看看 MGY，为什么末尾有标点", "mixed CN+EN gets Chinese comma")
         }
 
-        // 7. Continuation onto pure English text without punctuation -> auto insert `. `.
+        // 7. Continuation onto pure English text without punctuation -> auto insert `, `.
         do {
             var a = DictationTranscriptAssembler()
             a.beginSession(initialText: "Check the server logs")
             let out = a.applyFinal("and restart it.", keepTrailingPunctuation: false)
-            assertEq(out, "Check the server logs. and restart it", "pure English gets `. ` and strips tail `.`")
+            assertEq(out, "Check the server logs, and restart it", "pure English gets `, ` and strips tail `.`")
         }
 
-        // 8. Continuation when keepTrailingPunctuation = true onto unpunctuated draft still inserts punctuation!
+        // 8. Continuation when keepTrailingPunctuation = true onto unpunctuated draft still inserts comma!
         do {
             var a = DictationTranscriptAssembler()
             a.beginSession(initialText: "先检查配置")
             let out = a.applyFinal("然后再重启。", keepTrailingPunctuation: true)
-            assertEq(out, "先检查配置。然后再重启。", "keep=true still adds missing separator punctuation")
+            assertEq(out, "先检查配置，然后再重启。", "keep=true still adds missing comma separator")
         }
 
-        // 9. Existing punctuation at end of draft must NOT be duplicated.
+        // 9. Plain period at end of draft / prior segment softens to comma when continuing speech.
         do {
             var a = DictationTranscriptAssembler()
             a.beginSession(initialText: "先检查配置。")
             let out = a.applyFinal("然后再重启。", keepTrailingPunctuation: false)
-            assertEq(out, "先检查配置。然后再重启", "no duplicate period")
+            assertEq(out, "先检查配置，然后再重启", "plain period softens to comma")
+        }
+
+        // 9b. Cross-session continuation after previous turn stripped `。` softens to `，`.
+        do {
+            var a = DictationTranscriptAssembler()
+            a.beginSession(initialText: "")
+            let first = a.applyFinal("给本机做一下全面的底层体检与。", keepTrailingPunctuation: false)
+            assertEq(first, "给本机做一下全面的底层体检与")
+            a.beginSession(initialText: first ?? "")
+            let second = a.applyFinal("要调优。", keepTrailingPunctuation: false)
+            assertEq(second, "给本机做一下全面的底层体检与，要调优", "cross-session stripped period softens to comma")
         }
 
         // 10. Incoming text starting with punctuation must NOT double-punctuate.
@@ -153,7 +164,7 @@ enum DictationPunctuationTests {
 
             _ = a.applyInterim("继续第二句。", keepTrailingPunctuation: false)
             let p3 = a.livePreviewParts(keepTrailingPunctuation: false)
-            assertEq(p3.committed, "说完了第一句。", "committed keeps internal separator period")
+            assertEq(p3.committed, "说完了第一句，", "committed softens plain period to comma separator")
             assertEq(p3.interim, "继续第二句", "active tail stays in interim")
             assertEq(p3.fullText, a.currentDisplayText(keepTrailingPunctuation: false), "split always sums to full display text")
         }

@@ -252,7 +252,7 @@ extension ChatView {
         }
     }
 
-    private func handleStartDictation(
+    func handleStartDictation(
         source: DictationTriggerSource = .voiceButton,
         isHoldToTalk: Bool = false
     ) {

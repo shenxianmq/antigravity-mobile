@@ -160,9 +160,10 @@ func (m *darwinManager) Restart(ctx context.Context) error {
 		}
 		return err
 	}
-	if _, err := runCmd(ctx, 10*time.Second, "launchctl", "kickstart", "-k", m.serviceTarget()); err == nil {
-		return nil
-	}
+	// Always bootout + bootstrap on macOS instead of `kickstart -k`:
+	// launchd caches a managed LWCR (Launch Constraint) per loaded job, so
+	// kickstarting after an atomic binary swap triggers SIGKILL (Code Signature Invalid /
+	// Launch Constraint Violation) on Apple Silicon until launchd invalidates the constraint.
 	m.bootoutBestEffort(ctx)
 	time.Sleep(300 * time.Millisecond)
 	return m.Start(ctx)

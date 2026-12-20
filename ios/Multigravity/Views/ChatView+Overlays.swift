@@ -702,6 +702,49 @@ extension ChatView {
     }
     
     @ViewBuilder
+    var chatFloatingQuickActionsOverlay: some View {
+        let settings = AppSettings.shared
+        let isReadOnlySubagent = viewModel.isSubagentSession || initialConversation?.isSubagent == true
+        let canShowVoiceHold = !isReadOnlySubagent && !voiceCall.isInCall
+        if settings.showChatFloatingQuickActions
+            && !shouldHideInputBarForInteraction
+            && !isOverviewHubExpanded
+            && !isPoppingBack
+            && (quickNewChatActions != nil || canShowVoiceHold) {
+            ChatFloatingQuickActionsDock(
+                dictationManager: dictationManager,
+                quickNewChatActions: quickNewChatActions,
+                showsVoiceButton: canShowVoiceHold,
+                verticalRatio: Binding(
+                    get: { AppSettings.shared.chatFloatingQuickActionsVerticalRatio },
+                    set: { AppSettings.shared.chatFloatingQuickActionsVerticalRatio = $0 }
+                ),
+                onStartHoldDictation: {
+                    isInputFocused = false
+                    handleStartDictation(source: .floatingMic, isHoldToTalk: true)
+                },
+                onFinishHoldDictation: { cancelled in
+                    if cancelled {
+                        dictationManager.cancel()
+                    } else if AppSettings.shared.dictationHoldToTalkAutoSend {
+                        Task {
+                            let result = await dictationManager.stopAndFlushResult(timeoutSeconds: 12.0)
+                            let trimmed = result.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                            if result.canAutoSend {
+                                viewModel.inputText = trimmed
+                                handleSend()
+                            }
+                        }
+                    } else {
+                        dictationManager.stop()
+                    }
+                }
+            )
+            .transition(.scale(scale: 0.88).combined(with: .opacity))
+        }
+    }
+
+    @ViewBuilder
     func renderMarkdownViewer(data: MarkdownFileViewerData) -> some View {
         MarkdownViewerSheet(
             data: data,
@@ -721,4 +764,412 @@ extension ChatView {
         )
     }
     
+}
+
+/// 对话详情页右侧常驻快捷新建所需的桥接动作（复用首页同款默认目标与长按滑选浮层）。
+public struct ChatQuickNewChatActions {
+    let pickerState: QuickNewChatSlidePickerState
+    let accessibilityTargetName: String
+    let buildOptions: () -> [QuickNewChatPickerOption]
+    let onTap: () -> Void
+    let onSelectOption: (QuickNewChatPickerOption) -> Void
+}
+
+/// 对话详情页右侧常驻悬浮快捷组合钮：
+/// - 上方 `+`：轻点新建会话、按住滑选其他工作区、上下拖动调整整组高度并记住；
+/// - 下方 `mic`：纯 UIKit 0ms 按住语音转文字，上滑取消，松手按设置转文字或直发。
+private struct ChatFloatingQuickActionsDock: View {
+    @Environment(\.colorScheme) private var colorScheme
+    let dictationManager: AudioDictationManager
+    let quickNewChatActions: ChatQuickNewChatActions?
+    let showsVoiceButton: Bool
+    @Binding var verticalRatio: Double
+    let onStartHoldDictation: () -> Void
+    let onFinishHoldDictation: (_ cancelled: Bool) -> Void
+
+    @State private var isPressingPlus: Bool = false
+    @State private var isDraggingDock: Bool = false
+    @State private var dragTranslationY: CGFloat = 0
+    @State private var localPlusAnchorRect: CGRect = .zero
+    @State private var micPressState: ChatFloatingMicPressState = .idle
+
+    private let buttonDiameter: CGFloat = 46
+    private let buttonSpacing: CGFloat = 10
+    private let edgeMargin: CGFloat = 12
+
+    private var dockHeight: CGFloat {
+        let count = (quickNewChatActions != nil ? 1 : 0) + (showsVoiceButton ? 1 : 0)
+        guard count > 0 else { return buttonDiameter }
+        return CGFloat(count) * buttonDiameter + CGFloat(count - 1) * buttonSpacing
+    }
+
+    private func clampedCenterY(in size: CGSize, baseY: CGFloat, deltaY: CGFloat) -> CGFloat {
+        let halfH = dockHeight / 2
+        let minY = max(24 + halfH, 56)
+        let maxY = max(minY, size.height - 16 - halfH)
+        return min(max(baseY + deltaY, minY), maxY)
+    }
+
+    var body: some View {
+        GeometryReader { proxy in
+            let size = proxy.size
+            let centerX = max(edgeMargin + buttonDiameter / 2, size.width - edgeMargin - buttonDiameter / 2)
+            let restingY = clampedCenterY(in: size, baseY: size.height * verticalRatio, deltaY: 0)
+            let liveY = clampedCenterY(in: size, baseY: restingY, deltaY: dragTranslationY)
+
+            VStack(spacing: buttonSpacing) {
+                if let actions = quickNewChatActions {
+                    plusButton(actions: actions, containerSize: size, restingY: restingY)
+                }
+                if showsVoiceButton {
+                    micButton
+                }
+            }
+            .position(x: centerX, y: liveY)
+        }
+    }
+
+    @ViewBuilder
+    private func plusButton(
+        actions: ChatQuickNewChatActions,
+        containerSize: CGSize,
+        restingY: CGFloat
+    ) -> some View {
+        floatingCircleShell(
+            iconName: "plus",
+            tint: .indigo,
+            isActiveFill: false
+        )
+        .scaleEffect(isDraggingDock ? 1.06 : (isPressingPlus ? 0.92 : 1.0))
+        .animation(.spring(response: 0.20, dampingFraction: 0.78), value: isPressingPlus)
+        .animation(.spring(response: 0.22, dampingFraction: 0.80), value: isDraggingDock)
+        .contentShape(Circle())
+        .onGeometryChange(for: CGRect.self) { proxy in
+            let r = proxy.frame(in: .named("homeListRoot"))
+            return CGRect(
+                x: r.origin.x.rounded(),
+                y: r.origin.y.rounded(),
+                width: r.size.width.rounded(),
+                height: r.size.height.rounded()
+            )
+        } action: { newRect in
+            if localPlusAnchorRect != newRect {
+                localPlusAnchorRect = newRect
+            }
+        }
+        .overlay {
+            ChipLongPressSlideGestureOverlay(
+                isLongPressEnabled: true,
+                isPanEnabled: true,
+                minimumPressDuration: 0.25,
+                anchorRectProvider: { localPlusAnchorRect },
+                onPressingChanged: { pressing in
+                    isPressingPlus = pressing
+                },
+                onTap: {
+                    if actions.pickerState.isPresented {
+                        actions.pickerState.dismiss()
+                    } else {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        actions.onTap()
+                    }
+                },
+                onLongPressBegan: { point in
+                    if localPlusAnchorRect != .zero {
+                        actions.pickerState.anchorRect = localPlusAnchorRect
+                    }
+                    if !actions.pickerState.isPresented {
+                        actions.pickerState.open(options: actions.buildOptions())
+                    }
+                    actions.pickerState.updateDrag(at: point)
+                },
+                onLongPressChanged: { point in
+                    actions.pickerState.updateDrag(at: point)
+                },
+                onLongPressEnded: {
+                    actions.pickerState.endDrag(onSelect: actions.onSelectOption)
+                },
+                onLongPressCancelled: {
+                    actions.pickerState.dismiss()
+                },
+                onPanBegan: {
+                    if actions.pickerState.isPresented {
+                        actions.pickerState.dismiss()
+                    }
+                    isDraggingDock = true
+                },
+                onPanChanged: { translation in
+                    dragTranslationY = translation.height
+                },
+                onPanEnded: { translation in
+                    let finalY = clampedCenterY(
+                        in: containerSize,
+                        baseY: restingY,
+                        deltaY: translation.height
+                    )
+                    let nextRatio = containerSize.height > 0
+                        ? Double(finalY / containerSize.height)
+                        : verticalRatio
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    withAnimation(.spring(response: 0.28, dampingFraction: 0.80)) {
+                        verticalRatio = nextRatio
+                        dragTranslationY = 0
+                        isDraggingDock = false
+                    }
+                },
+                onPanCancelled: {
+                    withAnimation(.spring(response: 0.24, dampingFraction: 0.82)) {
+                        dragTranslationY = 0
+                        isDraggingDock = false
+                    }
+                }
+            )
+        }
+        .accessibilityLabel(String(localized: "快捷新建会话（默认：\(actions.accessibilityTargetName)）"))
+        .accessibilityHint(String(localized: "轻点在默认工作区新建会话，按住滑选其他工作区，上下拖动可调整高度"))
+    }
+
+    private var micButton: some View {
+        let isExternalRecording = dictationManager.isDictating && dictationManager.triggerSource == .floatingMic
+        let effectiveState: ChatFloatingMicPressState = {
+            if micPressState == .cancelling || (isExternalRecording && dictationManager.isCancellingHold) {
+                return .cancelling
+            }
+            if micPressState == .recording || isExternalRecording {
+                return .recording
+            }
+            return .idle
+        }()
+
+        let iconName: String = {
+            switch effectiveState {
+            case .idle: return "mic.fill"
+            case .recording: return "waveform"
+            case .cancelling: return "xmark"
+            }
+        }()
+        let tint: Color = {
+            switch effectiveState {
+            case .idle: return .teal
+            case .recording: return .orange
+            case .cancelling: return .red
+            }
+        }()
+
+        return floatingCircleShell(
+            iconName: iconName,
+            tint: tint,
+            isActiveFill: effectiveState != .idle
+        )
+        .scaleEffect(effectiveState == .recording ? 1.12 : (effectiveState == .cancelling ? 0.94 : 1.0))
+        .animation(.spring(response: 0.20, dampingFraction: 0.76), value: effectiveState)
+        .contentShape(Circle())
+        .overlay {
+            ChatFloatingHoldToTalkGestureView(
+                onPressStateChanged: { newState in
+                    micPressState = newState
+                },
+                onStartDictation: {
+                    dictationManager.isCancellingHold = false
+                    onStartHoldDictation()
+                },
+                onCancelStateChanged: { cancelling in
+                    dictationManager.isCancellingHold = cancelling
+                },
+                onFinishDictation: { cancelled in
+                    dictationManager.isCancellingHold = false
+                    onFinishHoldDictation(cancelled)
+                }
+            )
+        }
+        .accessibilityLabel(String(localized: "按住说话"))
+        .accessibilityHint(String(localized: "按住开始语音转文字，向上滑动取消，松手完成"))
+    }
+
+    @ViewBuilder
+    private func floatingCircleShell(iconName: String, tint: Color, isActiveFill: Bool) -> some View {
+        let iconColor: Color = isActiveFill ? .white : tint
+        if #available(iOS 26.0, *) {
+            Image(systemName: iconName)
+                .font(.system(size: 18, weight: .semibold))
+                .foregroundStyle(iconColor)
+                .frame(width: buttonDiameter, height: buttonDiameter)
+                .background {
+                    if isActiveFill {
+                        Circle().fill(tint)
+                    }
+                }
+                .glassEffect(
+                    .regular.tint(tint.opacity(isActiveFill ? 0.35 : (colorScheme == .dark ? 0.22 : 0.14))).interactive(),
+                    in: .circle
+                )
+        } else {
+            Image(systemName: iconName)
+                .font(.system(size: 18, weight: .semibold))
+                .foregroundStyle(iconColor)
+                .frame(width: buttonDiameter, height: buttonDiameter)
+                .background {
+                    if isActiveFill {
+                        Circle().fill(tint)
+                    } else if colorScheme == .dark {
+                        ZStack {
+                            Circle().fill(.regularMaterial)
+                            Circle().fill(tint.opacity(0.18))
+                        }
+                    } else {
+                        Circle().fill(Color(uiColor: .systemBackground))
+                    }
+                }
+                .overlay {
+                    Circle()
+                        .strokeBorder(tint.opacity(isActiveFill ? 0.0 : (colorScheme == .dark ? 0.36 : 0.24)), lineWidth: 1)
+                }
+                .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.30 : 0.14), radius: 10, x: 0, y: 4)
+        }
+    }
+}
+
+private enum ChatFloatingMicPressState: Equatable {
+    case idle
+    case recording
+    case cancelling
+}
+
+private struct ChatFloatingHoldToTalkGestureView: UIViewRepresentable {
+    let onPressStateChanged: (ChatFloatingMicPressState) -> Void
+    let onStartDictation: () -> Void
+    let onCancelStateChanged: (Bool) -> Void
+    let onFinishDictation: (_ cancelled: Bool) -> Void
+
+    func makeUIView(context: Context) -> ChatFloatingHoldToTalkControlView {
+        let view = ChatFloatingHoldToTalkControlView()
+        view.configure(
+            onPressStateChanged: onPressStateChanged,
+            onStartDictation: onStartDictation,
+            onCancelStateChanged: onCancelStateChanged,
+            onFinishDictation: onFinishDictation
+        )
+        return view
+    }
+
+    func updateUIView(_ uiView: ChatFloatingHoldToTalkControlView, context: Context) {
+        uiView.configure(
+            onPressStateChanged: onPressStateChanged,
+            onStartDictation: onStartDictation,
+            onCancelStateChanged: onCancelStateChanged,
+            onFinishDictation: onFinishDictation
+        )
+    }
+}
+
+private final class ChatFloatingHoldToTalkControlView: UIView {
+    private let cancelDragThreshold: CGFloat = -72
+    private let startHaptic = UIImpactFeedbackGenerator(style: .medium)
+    private let lightHaptic = UIImpactFeedbackGenerator(style: .light)
+    private let cancelHaptic = UINotificationFeedbackGenerator()
+
+    private var pressState: ChatFloatingMicPressState = .idle
+    private weak var activeTouch: UITouch?
+    private var startGlobalY: CGFloat = 0
+
+    private var onPressStateChanged: ((ChatFloatingMicPressState) -> Void)?
+    private var onStartDictation: (() -> Void)?
+    private var onCancelStateChanged: ((Bool) -> Void)?
+    private var onFinishDictation: ((_ cancelled: Bool) -> Void)?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .clear
+        isMultipleTouchEnabled = false
+        isExclusiveTouch = true
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(applicationWillResignActive(_:)),
+            name: UIApplication.willResignActiveNotification,
+            object: nil
+        )
+    }
+
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func willMove(toWindow newWindow: UIWindow?) {
+        if newWindow == nil {
+            finishCurrentPress(cancelled: true, fireReleaseHaptic: false)
+        }
+        super.willMove(toWindow: newWindow)
+    }
+
+    @objc private func applicationWillResignActive(_ notification: Notification) {
+        finishCurrentPress(cancelled: true, fireReleaseHaptic: false)
+    }
+
+    func configure(
+        onPressStateChanged: @escaping (ChatFloatingMicPressState) -> Void,
+        onStartDictation: @escaping () -> Void,
+        onCancelStateChanged: @escaping (Bool) -> Void,
+        onFinishDictation: @escaping (_ cancelled: Bool) -> Void
+    ) {
+        self.onPressStateChanged = onPressStateChanged
+        self.onStartDictation = onStartDictation
+        self.onCancelStateChanged = onCancelStateChanged
+        self.onFinishDictation = onFinishDictation
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard activeTouch == nil, let touch = touches.first else { return }
+        activeTouch = touch
+        startGlobalY = touch.location(in: nil).y
+        pressState = .recording
+        startHaptic.prepare()
+        startHaptic.impactOccurred()
+        onPressStateChanged?(.recording)
+        onStartDictation?()
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard let touch = activeTouch, touches.contains(touch), pressState != .idle else { return }
+        let deltaY = touch.location(in: nil).y - startGlobalY
+        let wantCancel = deltaY <= cancelDragThreshold
+        let nextState: ChatFloatingMicPressState = wantCancel ? .cancelling : .recording
+        guard nextState != pressState else { return }
+        pressState = nextState
+        if wantCancel {
+            cancelHaptic.notificationOccurred(.warning)
+        } else {
+            lightHaptic.impactOccurred()
+        }
+        onPressStateChanged?(nextState)
+        onCancelStateChanged?(wantCancel)
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard let touch = activeTouch, touches.contains(touch) else { return }
+        finishCurrentPress(cancelled: pressState == .cancelling, fireReleaseHaptic: true)
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard let touch = activeTouch, touches.contains(touch) else { return }
+        finishCurrentPress(cancelled: true, fireReleaseHaptic: false)
+    }
+
+    private func finishCurrentPress(cancelled: Bool, fireReleaseHaptic: Bool) {
+        guard pressState != .idle else {
+            activeTouch = nil
+            return
+        }
+        activeTouch = nil
+        pressState = .idle
+        if fireReleaseHaptic && !cancelled {
+            lightHaptic.impactOccurred()
+        }
+        onPressStateChanged?(.idle)
+        onFinishDictation?(cancelled)
+    }
 }

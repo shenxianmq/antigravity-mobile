@@ -1158,6 +1158,33 @@ struct ChatInterfaceSettingsView: View {
                 )
             }
 
+            Section(
+                header: Text("右侧快捷悬浮钮"),
+                footer: Text("在对话详情页右侧常驻快捷新建与按住说话按钮：轻点 + 新建会话、按住 + 滑选工作区，按住麦克风语音转文字（上滑取消），上下拖动 + 可调整高度并自动记住。")
+            ) {
+                settingsDisplayToggle(
+                    title: "右侧悬浮快捷按钮",
+                    subtitle: "对话页右侧常驻快捷新建与按住语音转文字",
+                    isOn: $settings.showChatFloatingQuickActions
+                )
+
+                NavigationLink {
+                    QuickNewChatTargetSettingsView()
+                } label: {
+                    HStack(spacing: 8) {
+                        Text("默认新建目标")
+                            .lineLimit(1)
+                            .layoutPriority(1)
+                        Spacer(minLength: 8)
+                        Text(settings.quickNewChatTargetSummary(from: ProjectCacheManager.shared.loadProjects()))
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                }
+            }
+
             Section("模型余量") {
                 settingsDisplayToggle(
                     title: "模型选择器余量",

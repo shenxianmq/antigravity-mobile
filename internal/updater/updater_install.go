@@ -350,7 +350,12 @@ func writeStagedBinary(destPath string, src io.Reader) error {
 
 func prepareDarwinBinary(binPath string) {
 	_ = exec.Command("xattr", "-d", "com.apple.quarantine", binPath).Run()
-	_ = exec.Command("codesign", "-s", "-", "-f", binPath).Run()
+	if identity := strings.TrimSpace(os.Getenv("MGY_CODESIGN_IDENTITY")); identity != "" {
+		if err := exec.Command("codesign", "--force", "--sign", identity, "--identifier", "com.multigravity.gateway", binPath).Run(); err == nil {
+			return
+		}
+	}
+	_ = exec.Command("codesign", "-s", "-", "-f", "--identifier", "com.multigravity.gateway", binPath).Run()
 }
 
 var (

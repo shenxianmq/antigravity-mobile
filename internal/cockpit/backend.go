@@ -12,18 +12,20 @@ import (
 type AccountBackendMode string
 
 const (
-	AccountBackendModeAuto       AccountBackendMode = "auto"
-	AccountBackendModeCockpit    AccountBackendMode = "cockpit"
-	AccountBackendModePowerTools AccountBackendMode = "powertools"
+	AccountBackendModeAuto          AccountBackendMode = "auto"
+	AccountBackendModeGravitySwitch AccountBackendMode = "gravityswitch"
+	AccountBackendModeCockpit       AccountBackendMode = "cockpit"
+	AccountBackendModePowerTools    AccountBackendMode = "powertools"
 )
 
 // AccountBackendKind identifies the active multi-account provider backing /api/v1/cockpit/*.
 type AccountBackendKind string
 
 const (
-	BackendNone       AccountBackendKind = ""
-	BackendCockpit    AccountBackendKind = "cockpit"
-	BackendPowerTools AccountBackendKind = "powertools"
+	BackendNone          AccountBackendKind = ""
+	BackendGravitySwitch AccountBackendKind = "gravityswitch"
+	BackendCockpit       AccountBackendKind = "cockpit"
+	BackendPowerTools    AccountBackendKind = "powertools"
 )
 
 // AccountBackend abstracts local multi-account storage, quota caching, and account switching.
@@ -40,11 +42,12 @@ type AccountBackend interface {
 
 // AccountBackendStatus describes the configured mode and local availability of each backend.
 type AccountBackendStatus struct {
-	Mode                AccountBackendMode
-	ActiveKind          AccountBackendKind
-	ActiveDisplayName   string
-	CockpitInstalled    bool
-	PowerToolsInstalled bool
+	Mode                   AccountBackendMode
+	ActiveKind             AccountBackendKind
+	ActiveDisplayName      string
+	GravitySwitchInstalled bool
+	CockpitInstalled       bool
+	PowerToolsInstalled    bool
 }
 
 var (
@@ -64,6 +67,8 @@ func ConfiguredAccountBackendMode() AccountBackendMode {
 	switch norm {
 	case "", "auto":
 		return AccountBackendModeAuto
+	case "gravityswitch", "gravity-switch", "gravity_switch":
+		return AccountBackendModeGravitySwitch
 	case "cockpit", "cockpit-tools", "cockpit_tools":
 		return AccountBackendModeCockpit
 	case "powertools", "power-tools", "power_tools", "agy-powertools", "agy_powertools":
@@ -72,7 +77,7 @@ func ConfiguredAccountBackendMode() AccountBackendMode {
 		warnedInvalidBackendMu.Lock()
 		if warnedInvalidBackendVal != raw {
 			warnedInvalidBackendVal = raw
-			slog.Warn("[AccountBackend] Unrecognized MGY_ACCOUNT_BACKEND value; falling back to auto (Cockpit > Power Tools)", "value", raw)
+			slog.Warn("[AccountBackend] Unrecognized MGY_ACCOUNT_BACKEND value; falling back to auto (GravitySwitch > Cockpit > Power Tools)", "value", raw)
 		}
 		warnedInvalidBackendMu.Unlock()
 		return AccountBackendModeAuto
@@ -105,23 +110,31 @@ func (cockpitAccountBackend) SwitchAccount(accountID string) error {
 }
 
 var (
-	defaultCockpitBackend    AccountBackend = cockpitAccountBackend{}
-	defaultPowerToolsBackend AccountBackend = powerToolsAccountBackend{}
+	defaultGravitySwitchBackend AccountBackend = gravitySwitchAccountBackend{}
+	defaultCockpitBackend       AccountBackend = cockpitAccountBackend{}
+	defaultPowerToolsBackend    AccountBackend = powerToolsAccountBackend{}
 )
 
 // ActiveAccountBackend resolves the active local multi-account backend installed on the host.
 //
 // Resolution rules:
+//   - MGY_ACCOUNT_BACKEND=gravityswitch strictly selects GravitySwitch.
 //   - MGY_ACCOUNT_BACKEND=powertools strictly selects Power Tools (never silently falls back to Cockpit).
 //   - MGY_ACCOUNT_BACKEND=cockpit strictly selects Cockpit Tools (never silently falls back to Power Tools).
-//   - Default (auto): deterministic fixed priority Cockpit Tools > Power Tools.
-//     When both are installed, Cockpit Tools stays active until the user sets MGY_ACCOUNT_BACKEND=powertools.
+//   - Default (auto): deterministic fixed priority GravitySwitch > Cockpit Tools > Power Tools.
+//     If COCKPIT_DATA_DIR is explicitly set while GRAVITYSWITCH_PLIST_PATH is unset, Cockpit Tools
+//     takes precedence in auto mode so explicit cockpit directories and tests stay deterministic.
 //
 // Note: Strict profile isolation (--profile / MGY_STRICT_DATA_DIR=1) is enforced at every
 // mutating/serving boundary (BuildQuotaResponse, RefreshBackupQuotas, SwitchAccount, AutoSwitch,
 // EnsureCockpitAntigravityConfig) while IsCockpitInstalled() continues to reflect host presence.
 func ActiveAccountBackend() AccountBackend {
 	switch ConfiguredAccountBackendMode() {
+	case AccountBackendModeGravitySwitch:
+		if defaultGravitySwitchBackend.IsAvailable() {
+			return defaultGravitySwitchBackend
+		}
+		return nil
 	case AccountBackendModePowerTools:
 		if defaultPowerToolsBackend.IsAvailable() {
 			return defaultPowerToolsBackend
@@ -133,6 +146,11 @@ func ActiveAccountBackend() AccountBackend {
 		}
 		return nil
 	default:
+		explicitCockpitDir := strings.TrimSpace(os.Getenv("COCKPIT_DATA_DIR")) != ""
+		explicitGSPath := strings.TrimSpace(os.Getenv("GRAVITYSWITCH_PLIST_PATH")) != ""
+		if (!explicitCockpitDir || explicitGSPath) && defaultGravitySwitchBackend.IsAvailable() {
+			return defaultGravitySwitchBackend
+		}
 		if defaultCockpitBackend.IsAvailable() {
 			return defaultCockpitBackend
 		}
@@ -157,30 +175,40 @@ func ActiveAccountBackendDisplayName() string {
 	if b := ActiveAccountBackend(); b != nil {
 		return b.DisplayName()
 	}
-	if ConfiguredAccountBackendMode() == AccountBackendModePowerTools {
+	switch ConfiguredAccountBackendMode() {
+	case AccountBackendModeGravitySwitch:
+		return defaultGravitySwitchBackend.DisplayName()
+	case AccountBackendModePowerTools:
 		return defaultPowerToolsBackend.DisplayName()
+	default:
+		return defaultCockpitBackend.DisplayName()
 	}
-	return defaultCockpitBackend.DisplayName()
 }
 
 // AccountInstallHint returns the install/setup hint appropriate for the configured backend mode.
 func AccountInstallHint() string {
-	if ConfiguredAccountBackendMode() == AccountBackendModePowerTools {
+	switch ConfiguredAccountBackendMode() {
+	case AccountBackendModeGravitySwitch:
+		return GravitySwitchInstallHint
+	case AccountBackendModePowerTools:
 		return PowerToolsInstallHint
+	default:
+		return CockpitInstallHint
 	}
-	return CockpitInstallHint
 }
 
 // GetAccountBackendStatus inspects configured mode and local availability of all backends.
 func GetAccountBackendStatus() AccountBackendStatus {
 	mode := ConfiguredAccountBackendMode()
+	gsOK := isGravitySwitchInstalled()
 	cockpitOK := isCockpitToolsInstalled()
 	ptOK := isPowerToolsInstalled()
 	active := ActiveAccountBackend()
 	status := AccountBackendStatus{
-		Mode:                mode,
-		CockpitInstalled:    cockpitOK,
-		PowerToolsInstalled: ptOK,
+		Mode:                   mode,
+		GravitySwitchInstalled: gsOK,
+		CockpitInstalled:       cockpitOK,
+		PowerToolsInstalled:    ptOK,
 	}
 	if active != nil {
 		status.ActiveKind = active.Kind()

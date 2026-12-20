@@ -577,7 +577,8 @@ extension ConversationListView {
             showNewConversation = true
             return
         }
-        openQuickNewConversation(for: target)
+        let shouldReplace = !usesSplitLayout && !navigationPath.isEmpty
+        openQuickNewConversation(for: target, replaceStack: shouldReplace)
     }
 
     func buildQuickNewChatPickerOptions() -> [QuickNewChatPickerOption] {
@@ -681,13 +682,14 @@ extension ConversationListView {
     }
 
     func handleQuickNewChatPickerSelect(_ option: QuickNewChatPickerOption) {
+        let shouldReplace = !usesSplitLayout && !navigationPath.isEmpty
         switch option.action {
         case .project(let project):
-            openQuickNewConversation(for: project)
+            openQuickNewConversation(for: project, replaceStack: shouldReplace)
         case .smartRoute:
             handleSmartNewConversationTapped()
         case .pureChat:
-            openQuickNewConversation(for: .pureChat)
+            openQuickNewConversation(for: .pureChat, replaceStack: shouldReplace)
         case .openAllPicker:
             showNewConversation = true
         }
@@ -756,7 +758,12 @@ extension ConversationListView {
         dismissHomeDiscoveryTooltips()
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
         let session = CacheManager.shared.createLocalDraftSession(project: .smartRoute)
-        openConversation(session.toConversationItem())
+        let newItem = session.toConversationItem()
+        if !usesSplitLayout && !navigationPath.isEmpty {
+            navigationPath = [newItem]
+        } else {
+            openConversation(newItem)
+        }
     }
 
     func handleNewConversationTapped() {

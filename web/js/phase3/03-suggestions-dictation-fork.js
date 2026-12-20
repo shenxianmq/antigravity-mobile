@@ -617,7 +617,19 @@
       const lastB = b[b.length - 1];
       const firstA = a[0];
 
-      if (leadingSep.has(firstA)) return b + a;
+      const baseEndsWithPlainPeriod = lastB === "。" || (lastB === "." && !b.endsWith(".."));
+
+      if (leadingSep.has(firstA)) {
+        if (baseEndsWithPlainPeriod) return b.slice(0, -1).trim() + a;
+        return b + a;
+      }
+
+      if (baseEndsWithPlainPeriod) {
+        const body = b.slice(0, -1).trim();
+        if (hasCjk(body) || hasCjk(a)) return body + "，" + a;
+        return body + ", " + a;
+      }
+
       if (existingBoundary.has(lastB)) {
         if (asciiPunct.has(lastB) && !isCjkChar(firstA)) return b + " " + a;
         if (isCjkChar(lastB) || isCjkChar(firstA) || openingOrPrefix.has(lastB)) return b + a;
@@ -625,14 +637,14 @@
       }
 
       const restored = String(restoredBasePunctuation || "").trim();
-      if (restored) {
+      if (restored && restored !== "。" && restored !== ".") {
         const lastRestored = restored[restored.length - 1];
         const needSpace = asciiPunct.has(lastRestored) && !isCjkChar(firstA);
         return needSpace ? (b + restored + " " + a) : (b + restored + a);
       }
 
-      if (hasCjk(b) || hasCjk(a)) return b + "。" + a;
-      return b + ". " + a;
+      if (hasCjk(b) || hasCjk(a)) return b + "，" + a;
+      return b + ", " + a;
     },
 
     _formatDictationOutput(rawText, keepTrailing, updateCache) {

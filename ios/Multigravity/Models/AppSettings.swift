@@ -192,6 +192,8 @@ public final class AppSettings {
     private let showFloatingQuickNewChatButtonKey = "antigravity.show_floating_quick_new_chat_button"
     private let floatingQuickNewChatVerticalRatioKey = "antigravity.floating_quick_new_chat_vertical_ratio"
     private let floatingQuickNewChatOnLeadingEdgeKey = "antigravity.floating_quick_new_chat_on_leading_edge"
+    private let showChatFloatingQuickActionsKey = "antigravity.show_chat_floating_quick_actions"
+    private let chatFloatingQuickActionsVerticalRatioKey = "antigravity.chat_floating_quick_actions_vertical_ratio"
     private let quickNewChatTargetModeKey = "antigravity.quick_new_chat_target_mode"
     private let quickNewChatWorkspaceURIKey = "antigravity.quick_new_chat_workspace_uri"
     private let quickNewChatWorkspaceNameKey = "antigravity.quick_new_chat_workspace_name"
@@ -301,6 +303,25 @@ public final class AppSettings {
     public var floatingQuickNewChatOnLeadingEdge: Bool {
         didSet {
             UserDefaults.standard.set(floatingQuickNewChatOnLeadingEdge, forKey: floatingQuickNewChatOnLeadingEdgeKey)
+        }
+    }
+
+    /// 是否在对话详情页右侧常驻悬浮快捷按钮（快捷新建会话 + 按住语音转文字）。
+    public var showChatFloatingQuickActions: Bool {
+        didSet {
+            UserDefaults.standard.set(showChatFloatingQuickActions, forKey: showChatFloatingQuickActionsKey)
+        }
+    }
+
+    /// 对话详情页右侧悬浮快捷按钮组的垂直位置比例（0.0 = 顶部，1.0 = 底部；默认 0.62 位于右侧偏下拇指区）。
+    public var chatFloatingQuickActionsVerticalRatio: Double {
+        didSet {
+            let clamped = min(max(chatFloatingQuickActionsVerticalRatio, 0.16), 0.86)
+            if clamped != chatFloatingQuickActionsVerticalRatio {
+                chatFloatingQuickActionsVerticalRatio = clamped
+                return
+            }
+            UserDefaults.standard.set(clamped, forKey: chatFloatingQuickActionsVerticalRatioKey)
         }
     }
 
@@ -2612,6 +2633,15 @@ public final class AppSettings {
             self.floatingQuickNewChatVerticalRatio = 0.64
         }
         self.floatingQuickNewChatOnLeadingEdge = defaults.bool(forKey: floatingQuickNewChatOnLeadingEdgeKey)
+        self.showChatFloatingQuickActions = defaults.object(forKey: showChatFloatingQuickActionsKey) == nil
+            ? true
+            : defaults.bool(forKey: showChatFloatingQuickActionsKey)
+        if defaults.object(forKey: chatFloatingQuickActionsVerticalRatioKey) != nil {
+            let savedChatRatio = defaults.double(forKey: chatFloatingQuickActionsVerticalRatioKey)
+            self.chatFloatingQuickActionsVerticalRatio = min(max(savedChatRatio, 0.16), 0.86)
+        } else {
+            self.chatFloatingQuickActionsVerticalRatio = 0.62
+        }
         if let rawQuickMode = defaults.string(forKey: quickNewChatTargetModeKey),
            let parsedQuickMode = QuickNewChatTargetMode(rawValue: rawQuickMode) {
             self.quickNewChatTargetMode = parsedQuickMode
