@@ -1159,126 +1159,79 @@ extension ConversationListView {
         pendingUnreadItems: [ConversationItem]
     ) -> some View {
         let visibleFilters = ConversationListViewModel.StatusQuickFilter.allCases
-        let showMarkAllReadButton = viewModel.selectedStatusFilter == .needsAction && !pendingUnreadItems.isEmpty
 
-        return HStack(spacing: 6) {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 6) {
-                    ForEach(visibleFilters, id: \.rawValue) { filter in
-                        let isSelected = viewModel.selectedStatusFilter == filter
-                        let count = counts.count(for: filter)
-                        Button {
-                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                            conversationDragState.reset()
-                            withAnimation(.snappy(duration: 0.22, extraBounce: 0)) {
-                                viewModel.selectedStatusFilter = (isSelected && filter != .all) ? .all : filter
-                            }
-                        } label: {
-                            HStack(spacing: 4.5) {
-                                if filter == .running && count > 0 {
-                                    Circle()
-                                        .fill(isSelected ? Color.white : Color.green)
-                                        .frame(width: 5.5, height: 5.5)
-                                } else if filter == .needsAction && count > 0 {
-                                    Circle()
-                                        .fill(isSelected ? Color.white : Color.blue)
-                                        .frame(width: 5.5, height: 5.5)
-                                } else if filter == .error && count > 0 {
-                                    Circle()
-                                        .fill(isSelected ? Color.white : Color.red)
-                                        .frame(width: 5.5, height: 5.5)
-                                }
-                                Text(filter.title)
-                                    .font(.system(size: 12, weight: isSelected ? .semibold : .medium))
-                                    .lineLimit(1)
-                                if count > 0 || filter == .all {
-                                    Text("\(count)")
-                                        .font(.system(size: 11, weight: .semibold).monospacedDigit())
-                                        .opacity(isSelected ? 0.92 : 0.58)
-                                }
-                            }
-                            .foregroundStyle(isSelected ? Color.white : Color.primary.opacity(0.78))
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 5.5)
-                            .background(
-                                Capsule()
-                                    .fill(isSelected ? Color.indigo : Color(uiColor: .secondarySystemBackground))
-                            )
-                            .overlay(
-                                Capsule()
-                                    .stroke(
-                                        isSelected ? Color.white.opacity(0.16) : Color.primary.opacity(0.06),
-                                        lineWidth: 0.7
-                                    )
-                            )
-                            .contentShape(Capsule())
+        return ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                ForEach(visibleFilters, id: \.rawValue) { filter in
+                    let isSelected = viewModel.selectedStatusFilter == filter
+                    let count = counts.count(for: filter)
+                    Button {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        conversationDragState.reset()
+                        withAnimation(.snappy(duration: 0.22, extraBounce: 0)) {
+                            viewModel.selectedStatusFilter = (isSelected && filter != .all) ? .all : filter
                         }
-                        .buttonStyle(.plain)
-                        .contextMenu {
-                            if filter == .needsAction && !pendingUnreadItems.isEmpty {
-                                Button {
-                                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                                    let itemsToRead = pendingUnreadItems
-                                    Task {
-                                        await viewModel.markAllUnreadAsRead(in: itemsToRead)
-                                    }
-                                } label: {
-                                    Label(
-                                        String(localized: "一键已读 (\(pendingUnreadItems.count))", locale: AppUILanguage.westernDigitLocale),
-                                        systemImage: "checkmark.circle"
-                                    )
+                    } label: {
+                        HStack(spacing: 4.5) {
+                            if filter == .running && count > 0 {
+                                Circle()
+                                    .fill(isSelected ? Color.white : Color.green)
+                                    .frame(width: 5.5, height: 5.5)
+                            } else if filter == .needsAction && count > 0 {
+                                Circle()
+                                    .fill(isSelected ? Color.white : Color.blue)
+                                    .frame(width: 5.5, height: 5.5)
+                            } else if filter == .error && count > 0 {
+                                Circle()
+                                    .fill(isSelected ? Color.white : Color.red)
+                                    .frame(width: 5.5, height: 5.5)
+                            }
+                            Text(filter.title)
+                                .font(.system(size: 12, weight: isSelected ? .semibold : .medium))
+                                .lineLimit(1)
+                            if count > 0 || filter == .all {
+                                Text("\(count)")
+                                    .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                                    .opacity(isSelected ? 0.92 : 0.58)
+                            }
+                        }
+                        .foregroundStyle(isSelected ? Color.white : Color.primary.opacity(0.78))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5.5)
+                        .background(
+                            Capsule()
+                                .fill(isSelected ? Color.indigo : Color(uiColor: .secondarySystemBackground))
+                        )
+                        .overlay(
+                            Capsule()
+                                .stroke(
+                                    isSelected ? Color.white.opacity(0.16) : Color.primary.opacity(0.06),
+                                    lineWidth: 0.7
+                                )
+                        )
+                        .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .contextMenu {
+                        if filter == .needsAction && !pendingUnreadItems.isEmpty {
+                            Button {
+                                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                                let itemsToRead = pendingUnreadItems
+                                Task {
+                                    await viewModel.markAllUnreadAsRead(in: itemsToRead)
                                 }
+                            } label: {
+                                Label(
+                                    String(localized: "一键已读 (\(pendingUnreadItems.count))", locale: AppUILanguage.westernDigitLocale),
+                                    systemImage: "checkmark.circle"
+                                )
                             }
                         }
                     }
                 }
-                .padding(.vertical, 1)
             }
-
-            if showMarkAllReadButton {
-                Button {
-                    guard !viewModel.isMarkingAllRead else { return }
-                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                    let itemsToRead = pendingUnreadItems
-                    Task {
-                        await viewModel.markAllUnreadAsRead(in: itemsToRead)
-                    }
-                } label: {
-                    HStack(spacing: 4) {
-                        if viewModel.isMarkingAllRead {
-                            ProgressView()
-                                .controlSize(.mini)
-                                .tint(.blue)
-                        } else {
-                            Image(systemName: "checkmark.circle")
-                                .font(.system(size: 11.5, weight: .semibold))
-                        }
-                        Text(String(localized: "一键已读"))
-                            .font(.system(size: 12, weight: .semibold))
-                            .lineLimit(1)
-                    }
-                    .fixedSize(horizontal: true, vertical: false)
-                    .foregroundStyle(Color.blue)
-                    .padding(.horizontal, 9.5)
-                    .padding(.vertical, 5.5)
-                    .background(
-                        Capsule()
-                            .fill(Color.blue.opacity(colorScheme == .dark ? 0.18 : 0.11))
-                    )
-                    .overlay(
-                        Capsule()
-                            .stroke(Color.blue.opacity(0.28), lineWidth: 0.7)
-                    )
-                    .contentShape(Capsule())
-                }
-                .buttonStyle(.plain)
-                .disabled(viewModel.isMarkingAllRead)
-                .transition(.opacity.combined(with: .scale(scale: 0.92, anchor: .trailing)))
-                .accessibilityLabel(String(localized: "一键已读"))
-                .accessibilityHint(String(localized: "将当前待处理列表中的未读会话全部标为已读"))
-            }
+            .padding(.vertical, 1)
         }
-        .animation(.snappy(duration: 0.22, extraBounce: 0), value: showMarkAllReadButton)
     }
 
     @ViewBuilder
